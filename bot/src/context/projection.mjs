@@ -89,6 +89,7 @@ export function normalizeRoomMessage(event) {
     references: event.references ?? [],
     mentions: event.mentions ?? [],
     reply_to: event.reply_to ?? event.replyTo ?? null,
+    ...(event.task_id || event.taskId ? { task_id: event.task_id ?? event.taskId } : {}),
     ...(event.prompt ? { prompt: event.prompt } : {}),
     ...(event.prompt_response || event.promptResponse ? { prompt_response: event.prompt_response ?? event.promptResponse } : {}),
     ...(event.prompt_answer || event.promptAnswer ? { prompt_answer: event.prompt_answer ?? event.promptAnswer } : {}),
@@ -111,6 +112,9 @@ export function formatRoomMessage(event, displayName) {
   if (msg.reply_to) {
     const replyId = typeof msg.reply_to === 'string' ? msg.reply_to : msg.reply_to?.id;
     if (replyId) meta.push(`回复: msg:${replyId}`);
+  }
+  if (msg.task_id) {
+    meta.push(`任务: task:${msg.task_id}`);
   }
   if (msg.mentions?.length) {
     const targets = msg.mentions.map(item => (typeof item === 'string' ? item : item?.id)).filter(Boolean);

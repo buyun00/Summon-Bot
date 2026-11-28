@@ -75,9 +75,10 @@ export function readUserProfile(dataRoot) {
 
   const rawVersion = profile?.avatarVersion;
   const avatarVersion = Number.isSafeInteger(rawVersion) && rawVersion > 0 ? rawVersion : 0;
+  const avatarMime = ['image/jpeg', 'image/png', 'image/webp'].includes(profile?.avatarMime) ? profile.avatarMime : 'image/jpeg';
   const avatarPath = hasFile(avatarFile) ? `/api/user-profile/avatar?v=${avatarVersion}` : null;
 
-  return { displayName, avatarPath, avatarVersion };
+  return { displayName, avatarPath, avatarVersion, ...(avatarPath ? { avatarMime } : {}) };
 }
 
 export function writeUserProfile(dataRoot, patch) {
@@ -92,6 +93,10 @@ export function writeUserProfile(dataRoot, patch) {
     }
     if (Object.hasOwn(patch, 'avatarVersion') && Number.isSafeInteger(patch.avatarVersion) && patch.avatarVersion >= 0) {
       next.avatarVersion = patch.avatarVersion;
+    }
+    if (Object.hasOwn(patch, 'avatarMime')) {
+      if (['image/jpeg', 'image/png', 'image/webp'].includes(patch.avatarMime)) next.avatarMime = patch.avatarMime;
+      else delete next.avatarMime;
     }
   }
 

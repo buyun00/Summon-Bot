@@ -189,10 +189,13 @@ export async function startGateway(options = {}) {
     const room = new ChatroomService({ store: records, manager: platform.manager, attachments, platform, emit });
     exec = new ExecRunner({ store: records, dataRoot, releaseRoot, workspace: options.defaultCwd || join(dataRoot, 'workspace'),
       redact: clean,
+      ensureKnowledgeIndex: () => platform.rebuildKnowledgeIndex(),
       onWorkEvent: (sessionId, callId, position, facts) => platform.roomWork.publish(sessionId, callId, position, facts),
       onProgressChange: () => emit('execution'),
+      onObserverSignal: (sessionId, signal) => runtime?.taskObserver?.onSignal(sessionId, signal),
+      onSessionStateChange: (sessionId, status, meta) => platform.tasks?.onSessionStateChange(sessionId, status, meta),
       onEngineHealth: (engineId, status) => {
-        platform.engines.recordRuntimeHealth(engineId, status);
+        if (!status?.cooldownUntil) platform.engines.recordRuntimeHealth(engineId, status);
         emit('engine');
       },
       onEvent: (sessionId, callId, facts) => { const event = platform.recordReceipt(callId, facts, sessionId); emit('execution'); return event; } });
@@ -226,6 +229,20 @@ export async function startGateway(options = {}) {
         try {
           const request = new URL(req.url, 'http://localhost');
           const path = request.pathname, params = request.searchParams;
+          const webhookMatch = req.method === 'POST' && path.match(/^\/api\/webhooks\/([^/]+)\/ingest$/);
+          if (webhookMatch) {
+            if (closing) reject('updating', 'Summon Bot is stopping', 503);
+            const currentInstall = await readInstallationState(dataRoot);
+            applyWindow(currentInstall);
+            if (installation?.intake_closed || currentInstall && ['converting', 'data_ready'].includes(currentInstall.phase)) {
+              reject('updating', 'Summon Bot is being updated', 503);
+            }
+            const rawAuth = req.headers['x-webhook-token'] || (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7).trim() : '');
+            const idempotencyKey = typeof req.headers['x-idempotency-key'] === 'string' ? req.headers['x-idempotency-key'] : null;
+            const body = await requestBody(req, 1024 * 1024);
+            const result = platform.webhooks.ingest(decodeURIComponent(webhookMatch[1]), rawAuth, body, { idempotencyKey });
+            return json(res, 200, result);
+          }
           const authorization = req.headers.authorization;
           if (!same(authorization, `Bearer ${token}`)) reject('unauthorized', 'Authorization required', 401);
           const currentInstall = await readInstallationState(dataRoot);

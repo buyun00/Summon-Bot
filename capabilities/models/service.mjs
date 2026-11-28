@@ -7,7 +7,7 @@ import { idOf, reject } from '../platform/contract.mjs';
 import { connectionPath, readConnectionCatalog, saveModelJson, modelConnection, connectionModel, connectionRuntime,
   ModelCredentialStore, localCodexAuthPath, localGrokAuthPath, localGrokLogin, grokProxyHeaders, codexCredential, decodeModelToken, modelChoices, modelError,
   modelPurposes, engineTiers, defaultEngineTiers, normalizeModelCatalog,
-  validateModelPurpose, resolveConnectionPurpose, resolveBotModelSelection } from '../../bot/src/agent/connections.mjs';
+  validateModelPurpose, resolveConnectionPurpose, resolveBotModelSelection, resolveTaskObserverSelection } from '../../bot/src/agent/connections.mjs';
 
 const number = value => value !== '' && value !== null && value !== undefined && Number.isFinite(Number(value)) ? Number(value) : null;
 const clamp = value => Math.min(100, Math.max(0, value));
@@ -101,6 +101,10 @@ export class ModelConnections {
     const entry = catalog.connections.find(item => item.id === id);
     if (!entry) reject('connection_not_found', 'Model connection is unavailable', 404);
     return entry;
+  }
+  resolveTaskObserver() {
+    try { return resolveTaskObserverSelection(this.catalog()); }
+    catch { return null; }
   }
   resolveForBot(botOrModel, purpose = 'conversation') {
     const botModel = botOrModel && typeof botOrModel === 'object' && Object.hasOwn(botOrModel, 'model') ? botOrModel.model : botOrModel;
@@ -500,6 +504,7 @@ export class ModelConnections {
     const roleRouting = {};
     if (activeConn) {
       roleRouting.fast_read = pickChatModel(fastConn || activeConn, 'fast_read');
+      roleRouting.task_observer = null;
       roleRouting.conversation = pickChatModel(activeConn, 'conversation');
       roleRouting.pi_session = pickChatModel(activeConn, 'pi_session');
     }
@@ -626,6 +631,7 @@ export class ModelConnections {
               '1. 只能从输入 JSON 提供的 connection_id 和 model id 中选择，严禁编造不存在的模型或连接。',
               '2. 聊天角色（roleRouting）：',
               '   - fast_read：高频快读路由，优先速度最快/成本最低的模型，thinking_level 设为 "off"（若支持）。',
+              '   - task_observer：任务轻观察轨（可选，默认设为 null 以自动跟随 fast_read；仅当有更合适的高性价比轻量模型时可单独指定）。',
               '   - conversation：群聊主脑，优先平衡对话理解、工具调用与缓存命中率，优先尊重当前 active 连接，thinking_level 建议 "high" 或 "medium"。',
               '   - pi_session：独立轻量 Pi 阅读会话，选稳定推理档（"high" 或 "max"）。',
               '3. 工作引擎分档（engineRouting，按每个已启用引擎的 id 分别配置）：',
@@ -722,7 +728,11 @@ export class ModelConnections {
         await this.mutate(cat => {
           if (!onlyMissingEngines) {
             for (const purpose of modelPurposes) {
-              if (nextRoleRouting[purpose]) cat.roleRouting[purpose] = nextRoleRouting[purpose];
+              if (purpose === 'task_observer') {
+                cat.roleRouting.task_observer = nextRoleRouting.task_observer || null;
+              } else if (nextRoleRouting[purpose]) {
+                cat.roleRouting[purpose] = nextRoleRouting[purpose];
+              }
             }
             if (cat.roleRouting.conversation?.connection_id) {
               cat.activeId = cat.roleRouting.conversation.connection_id;

@@ -262,8 +262,12 @@ export class Executions {
       ...(originRoomReadable ? { origin_room: record.origin_room } : {}),
       ...(originRoomName ? { origin_room_name: originRoomName } : {}),
       ...(record.origin_message_id ? { origin_message_id: record.origin_message_id } : {}),
+      ...(record.task_id ? { task_id: record.task_id } : {}),
+      ...(record.access ? { access: record.access } : {}),
       ...(record.owner_conversation_id ? { owner_conversation_id: record.owner_conversation_id } : {}),
       ...(record.work_summary ? { work_summary: record.work_summary } : {}),
+      ...(record.cooldown_until ? { cooldown_until: record.cooldown_until } : {}),
+      ...(record.waiting_reason ? { waiting_reason: record.waiting_reason } : {}),
       ...(Array.isArray(record.recent_progress) && record.recent_progress.length ? { recent_progress: record.recent_progress } : {}),
       ...(record.created_at || record.createdAt ? { created_at: record.created_at || record.createdAt } : {}),
       ...(record.updated_at || record.updatedAt ? { updated_at: record.updated_at || record.updatedAt } : {}),
@@ -421,7 +425,7 @@ export class Executions {
   }
 
   async submit(args, context, call) {
-    const { target, kind, input, request_id } = args;
+    const { target, kind, input, request_id, interrupt } = args;
     const current = this.require(target, context);
     if (input === undefined || input === null) reject('invalid_input', 'Input is required');
     this.active(current);
@@ -443,7 +447,7 @@ export class Executions {
     };
 
     try {
-      const options = { session: current, conversation: current, call: this.calls.get(call.id), kind, input, request_id, beforeSubmit, signal: context.signal };
+      const options = { session: current, conversation: current, call: this.calls.get(call.id), kind, input, request_id, interrupt: interrupt === true, beforeSubmit, signal: context.signal };
       const result = target.kind === 'conversation'
         ? await this.platform.runtime.submitConversation(options)
         : current.engine === 'pi'
@@ -627,6 +631,8 @@ export class Executions {
       pending_input: pendingInput,
       can_steer: facts.can_steer ?? (ended ? false : session.can_steer ?? false),
       can_continue: facts.can_continue ?? session.can_continue ?? false,
+      ...(facts.cooldown_until !== undefined ? { cooldown_until: facts.cooldown_until } : (ended || status === 'running' ? { cooldown_until: null } : {})),
+      ...(facts.waiting_reason !== undefined ? { waiting_reason: facts.waiting_reason } : (ended || status === 'running' ? { waiting_reason: null } : {})),
       ...(Array.isArray(facts.recent_progress) && facts.recent_progress.length ? { recent_progress: facts.recent_progress } : {}),
       ...(ended ? { live_progress: null } : {}),
       ...(nextError ? { last_error: nextError } : clearError ? { last_error: null } : {}),

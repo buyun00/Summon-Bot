@@ -187,6 +187,7 @@ data class SummonMessage(
     val prompt: SummonJson? = null,
     val promptResponse: SummonJson? = null,
     val promptAnswer: SummonJson? = null,
+    val taskId: String? = null,
 ) {
     val isOwn: Boolean get() = senderId == "user"
     val stableListID: String get() = if (isOwn) (clientId ?: id) else id
@@ -200,6 +201,7 @@ data class SummonMessage(
         "prompt" to (prompt ?: SummonJson.Null),
         "promptResponse" to (promptResponse ?: SummonJson.Null),
         "promptAnswer" to (promptAnswer ?: SummonJson.Null),
+        "taskId" to taskId.strOrNull(),
     )
 
     companion object {
@@ -219,11 +221,12 @@ data class SummonMessage(
             prompt = json["prompt"].takeIf { it.obj != null },
             promptResponse = json["promptResponse"].takeIf { it.obj != null },
             promptAnswer = json["promptAnswer"].takeIf { it.obj != null },
+            taskId = json["taskId"].string ?: json["task_id"].string,
         )
     }
 }
 
-data class SummonGoalStep(
+data class SummonTaskStep(
     val id: String,
     val title: String,
     val owner: String? = null,
@@ -241,10 +244,10 @@ data class SummonGoalStep(
     )
 
     companion object {
-        fun parse(json: SummonJson): SummonGoalStep? {
+        fun parse(json: SummonJson): SummonTaskStep? {
             val id = json["id"].string ?: return null
             val title = json["title"].string ?: return null
-            return SummonGoalStep(
+            return SummonTaskStep(
                 id = id,
                 title = title,
                 owner = json["owner"].string,
@@ -256,23 +259,70 @@ data class SummonGoalStep(
     }
 }
 
-data class SummonRoomGoal(
+data class SummonTaskMilestone(
+    val text: String,
+    val at: String? = null,
+) {
+    fun toJson(): SummonJson = SummonJson.obj(
+        "text" to SummonJson.Str(text),
+        "at" to at.strOrNull(),
+    )
+
+    companion object {
+        fun parse(json: SummonJson): SummonTaskMilestone? {
+            val text = json["text"].string?.takeIf { it.isNotBlank() } ?: return null
+            return SummonTaskMilestone(text = text, at = json["at"].string)
+        }
+    }
+}
+
+data class SummonTaskAlert(
+    val severity: String = "warning",
+    val summary: String,
+    val suggestion: String? = null,
+    val at: String? = null,
+) {
+    fun toJson(): SummonJson = SummonJson.obj(
+        "severity" to SummonJson.Str(severity),
+        "summary" to SummonJson.Str(summary),
+        "suggestion" to suggestion.strOrNull(),
+        "at" to at.strOrNull(),
+    )
+
+    companion object {
+        fun parse(json: SummonJson): SummonTaskAlert? {
+            if (json.obj == null) return null
+            val summary = json["summary"].string?.takeIf { it.isNotBlank() } ?: return null
+            return SummonTaskAlert(
+                severity = json["severity"].string ?: "warning",
+                summary = summary,
+                suggestion = json["suggestion"].string,
+                at = json["at"].string,
+            )
+        }
+    }
+}
+
+data class SummonRoomTask(
     val id: String,
     val roomId: String,
     val title: String,
     val doneCriteria: String? = null,
     val status: String = "active",
     val ownerBotId: String? = null,
-    val steps: List<SummonGoalStep> = emptyList(),
+    val steps: List<SummonTaskStep> = emptyList(),
     val stalled: Boolean = false,
     val stallReason: String? = null,
+    val liveSummary: String? = null,
+    val milestones: List<SummonTaskMilestone> = emptyList(),
+    val observerAlert: SummonTaskAlert? = null,
     val revision: Int? = null,
     val createdAt: String? = null,
     val updatedAt: String? = null,
 ) {
     val doneCount: Int get() = steps.count { it.status == "done" || it.status == "skipped" }
     val totalCount: Int get() = steps.size
-    val currentStep: SummonGoalStep?
+    val currentStep: SummonTaskStep?
         get() = steps.firstOrNull { it.status == "in_progress" }
             ?: steps.firstOrNull { it.status == "awaiting_user" }
             ?: steps.firstOrNull { it.status == "blocked" }
@@ -292,32 +342,72 @@ data class SummonRoomGoal(
         "done_criteria" to doneCriteria.strOrNull(),
         "status" to SummonJson.Str(status),
         "owner_bot_id" to ownerBotId.strOrNull(),
-        "steps" to SummonJson.Arr(steps.map(SummonGoalStep::toJson)),
+        "steps" to SummonJson.Arr(steps.map(SummonTaskStep::toJson)),
         "stalled" to SummonJson.Bool(stalled),
         "stall_reason" to stallReason.strOrNull(),
+        "live_summary" to liveSummary.strOrNull(),
+        "milestones" to SummonJson.Arr(milestones.map(SummonTaskMilestone::toJson)),
+        "observer_alert" to (observerAlert?.toJson() ?: SummonJson.Null),
         "revision" to revision.numOrNull(),
         "created_at" to createdAt.strOrNull(),
         "updated_at" to updatedAt.strOrNull(),
     )
 
     companion object {
-        fun parse(json: SummonJson): SummonRoomGoal? {
+        fun parse(json: SummonJson): SummonRoomTask? {
             if (json.obj == null) return null
             val id = json["id"].string ?: json["room_id"].string ?: return null
             val title = json["title"].string ?: return null
-            return SummonRoomGoal(
+            return SummonRoomTask(
                 id = id,
                 roomId = json["room_id"].string ?: id,
                 title = title,
                 doneCriteria = json["done_criteria"].string,
                 status = json["status"].string ?: "active",
                 ownerBotId = json["owner_bot_id"].string,
-                steps = json["steps"].array.orEmpty().mapNotNull(SummonGoalStep::parse),
+                steps = json["steps"].array.orEmpty().mapNotNull(SummonTaskStep::parse),
                 stalled = json["stalled"].bool == true,
                 stallReason = json["stall_reason"].string,
+                liveSummary = json["live_summary"].string,
+                milestones = json["milestones"].array.orEmpty().mapNotNull(SummonTaskMilestone::parse),
+                observerAlert = SummonTaskAlert.parse(json["observer_alert"]),
                 revision = json["revision"].int,
                 createdAt = json["created_at"].string,
                 updatedAt = json["updated_at"].string,
+            )
+        }
+    }
+}
+
+data class SummonRoomWebhook(
+    val id: String,
+    val roomId: String,
+    val name: String,
+    val mode: String = "notify",
+    val targetBotId: String? = null,
+    val instructions: String? = null,
+    val pushApns: Boolean = true,
+    val enabled: Boolean = true,
+    val ingestPath: String? = null,
+    val lastReceivedAt: String? = null,
+    val receiveCount: Int = 0,
+) {
+    companion object {
+        fun parse(json: SummonJson): SummonRoomWebhook? {
+            if (json.obj == null) return null
+            val id = json["id"].string ?: return null
+            return SummonRoomWebhook(
+                id = id,
+                roomId = json["room_id"].string.orEmpty(),
+                name = json["name"].string ?: "Webhook",
+                mode = json["mode"].string ?: "notify",
+                targetBotId = json["target_bot_id"].string,
+                instructions = json["instructions"].string,
+                pushApns = json["push_apns"].bool != false,
+                enabled = json["enabled"].bool != false,
+                ingestPath = json["ingest_path"].string ?: "/api/webhooks/$id/ingest",
+                lastReceivedAt = json["last_received_at"].string,
+                receiveCount = json["receive_count"].int ?: 0,
             )
         }
     }
@@ -338,7 +428,7 @@ data class SummonRoom(
     val leadBotId: String? = null,
     val autoTitlePending: Boolean = false,
     val mode: String? = null,
-    val goal: SummonRoomGoal? = null,
+    val tasks: List<SummonRoomTask> = emptyList(),
 ) {
     val isArchived: Boolean get() = !archivedAt.isNullOrBlank()
     val isGroup: Boolean get() = if (mode != null) mode != "direct" else members.size != 2 || "user" !in members
@@ -353,7 +443,7 @@ data class SummonRoom(
         "auto_title_pending" to SummonJson.Bool(autoTitlePending),
         "pins" to SummonJson.Arr(pins.map(SummonReference::toJson)), "revision" to revision.numOrNull(),
         "lastMessage" to (lastMessage?.toJson() ?: SummonJson.Null),
-        "goal" to (goal?.toJson() ?: SummonJson.Null),
+        "tasks" to SummonJson.Arr(tasks.map(SummonRoomTask::toJson)),
         "createdAt" to createdAt.strOrNull(), "updatedAt" to updatedAt.strOrNull(),
     )
 
@@ -373,7 +463,7 @@ data class SummonRoom(
             leadBotId = json["lead_bot_id"].string,
             autoTitlePending = json["auto_title_pending"].bool == true,
             mode = json["mode"].string,
-            goal = SummonRoomGoal.parse(json["goal"]),
+            tasks = json["tasks"].array.orEmpty().mapNotNull(SummonRoomTask::parse),
         )
     }
 }

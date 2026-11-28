@@ -10,7 +10,7 @@ import { attachWindowsJob, cleanEnvironment, terminateTree } from '../../bot/src
 import { botRootDir, hostProfilePath, protectedRuntimeDirs, validateBotRelPath } from '../bot-management/folders.mjs';
 import { engineRootDir, extraToolDirs, validateEngineRelPath } from '../engines/service.mjs';
 import { capabilitiesDataRoot } from '../skills/service.mjs';
-import { knowledgeDataRoot } from '../knowledge/service.mjs';
+import { knowledgeDataRoot, knowledgeIndexPath } from '../knowledge/service.mjs';
 import { keyOf, reject } from '../platform/contract.mjs';
 import { pipeNativeText } from './windows-native-text.mjs';
 
@@ -22,6 +22,76 @@ const plain = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const envNameRe = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const validText = (v, max = 32_768) => typeof v === 'string' && v.length > 0 && v.length <= max && !v.includes('\0');
 const settled = s => ['completed', 'failed', 'stopped', 'unknown', 'unsupported', 'not_submitted'].includes(s);
+const MAX_COOLDOWN_CYCLES = 3;
+const MIN_COOLDOWN_MS = 15_000;
+const DEFAULT_COOLDOWN_MS = 5 * 60_000;
+const MAX_COOLDOWN_MS = 2 * 60 * 60_000;
+
+const QUOTA_ERROR_RE = /\b429\b|resource[_\s-]*exhausted|rate[_\s-]*limit|too many requests|quota.*(?:exhaust|exceed|limit|reset)|capacity.*(?:exhaust|limit)|model_capacity_exhausted/i;
+const READ_ONLY_SHELL_RE = /^\s*(?:git\s+(?:status|log|diff|show|branch|rev-parse|remote|tag)|ls|dir|pwd|whoami|hostname|uname|cat|head|tail|wc|rg|grep|findstr|select-string|get-childitem|get-content|get-item|get-process|get-nettcpconnection|ps|ss|netstat|docker\s+(?:ps|logs|inspect|images)|systemctl\s+(?:status|is-active|list-timers)|journalctl|df|free|uptime|node\s+--check|cargo\s+check)\b/i;
+const SHELL_MUTATION_RE = /(?:^|[^0-9])>>?(?!&)|\|\s*(?:tee|set-content|out-file|add-content)|\b(?:rm|del|remove-item|mv|move-item|cp|copy-item|mkdir|new-item|set-content|out-file|add-content|git\s+(?:commit|push|pull|merge|rebase|reset|checkout|switch|stash|add|clean)|npm\s+(?:install|ci|run\s+release)|docker\s+(?:rm|stop|restart|up|down|compose)|systemctl\s+(?:start|stop|restart|enable|disable)|kill|stop-process|taskkill)\b/i;
+
+function normalizeDirKey(dirPath) {
+  const clean = resolve(dirPath).replace(/[\\/]+$/, '');
+  return windows ? clean.toLowerCase() : clean;
+}
+
+function dirsOverlap(keyA, keyB) {
+  if (!keyA || !keyB) return false;
+  if (keyA === keyB) return true;
+  const sepChar = windows ? '\\' : '/';
+  return keyA.startsWith(keyB + sepChar) || keyB.startsWith(keyA + sepChar);
+}
+
+export function detectQuotaCooldown(text) {
+  const raw = String(text || '').trim();
+  if (!raw || !QUOTA_ERROR_RE.test(raw)) return null;
+  let retryMs = null;
+
+  // Match "Resets in 1h 17m", "Resets in 17m", "Resets in 45s", "try again in 12 minutes"
+  const compound = raw.match(/(?:resets?\s+in|try\s+again\s+in|retry\s+(?:after|in)|wait)\s*(?:(\d+)\s*h(?:ours?|r)?)?\s*(?:(\d+)\s*m(?:in(?:utes?)?)?)?\s*(?:(\d+)\s*s(?:ec(?:onds?)?)?)?/i);
+  if (compound && (compound[1] || compound[2] || compound[3])) {
+    const h = Number(compound[1] || 0);
+    const m = Number(compound[2] || 0);
+    const s = Number(compound[3] || 0);
+    const total = (h * 3600 + m * 60 + s) * 1000;
+    if (total > 0) retryMs = total;
+  }
+  if (retryMs == null) {
+    const simple = raw.match(/\b(\d+)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b/i);
+    if (simple) {
+      const n = Number(simple[1]);
+      const unit = simple[2].toLowerCase();
+      if (unit.startsWith('h')) retryMs = n * 3600_000;
+      else if (unit.startsWith('m')) retryMs = n * 60_000;
+      else retryMs = n * 1000;
+    }
+  }
+  if (retryMs == null) {
+    const isoMatch = raw.match(/\b(20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d))\b/);
+    if (isoMatch) {
+      const targetMs = Date.parse(isoMatch[1]);
+      if (Number.isFinite(targetMs) && targetMs > Date.now()) {
+        retryMs = targetMs - Date.now();
+      }
+    }
+  }
+  const clamped = Math.max(MIN_COOLDOWN_MS, Math.min(MAX_COOLDOWN_MS, (retryMs ?? DEFAULT_COOLDOWN_MS) + 5000));
+  return {
+    retryAfterMs: clamped,
+    reason: raw.replace(/\s+/g, ' ').slice(0, 260),
+  };
+}
+
+function formatCooldownLabel(untilMs) {
+  const remainSec = Math.max(1, Math.ceil((untilMs - Date.now()) / 1000));
+  if (remainSec < 60) return `引擎配额冷却中，约 ${remainSec} 秒后自动续跑`;
+  const mins = Math.ceil(remainSec / 60);
+  if (mins < 60) return `引擎配额冷却中，约 ${mins} 分钟后自动续跑`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `引擎配额冷却中，约 ${h} 小时 ${m} 分钟后自动续跑` : `引擎配额冷却中，约 ${h} 小时后自动续跑`;
+}
 
 function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId = null) {
   const env = cleanEnvironment();
@@ -31,6 +101,7 @@ function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId = null)
   if (dataRoot) {
     env.SUMMON_CAPABILITIES_DIR = capabilitiesDataRoot(dataRoot);
     env.SUMMON_KNOWLEDGE_DIR = knowledgeDataRoot(dataRoot);
+    env.SUMMON_KNOWLEDGE_INDEX_FILE = knowledgeIndexPath(dataRoot);
     env.SUMMON_HOST_PROFILE_FILE = hostProfilePath(dataRoot);
     if (botId) env.SUMMON_BOT_DIR = botRootDir(dataRoot, botId);
   }
@@ -102,7 +173,7 @@ async function readLogPage(filePath, offset = 0, limit = 65_536) {
  * Two modes only: Bot `scripts/*.mjs` (via Summon's built-in Node) or native `shell`.
  */
 export class ExecRunner {
-  constructor({ store, dataRoot, releaseRoot = programRoot, workspace, onEvent, onWorkEvent, onProgressChange, onEngineHealth, redact }) {
+  constructor({ store, dataRoot, releaseRoot = programRoot, workspace, onEvent, onWorkEvent, onProgressChange, onEngineHealth, onObserverSignal, onSessionStateChange, ensureKnowledgeIndex, redact }) {
     Object.assign(this, {
       store,
       dataRoot: resolve(dataRoot),
@@ -112,10 +183,259 @@ export class ExecRunner {
       onWorkEvent,
       onProgressChange,
       onEngineHealth,
+      onObserverSignal,
+      onSessionStateChange,
+      ensureKnowledgeIndex,
       redact: typeof redact === 'function' ? redact : (v => v),
     });
     this.running = new Map(); // sessionId -> LiveRun
+    this.parked = new Map(); // sessionId -> ParkedEntry (cooling_down | waiting_workspace)
+    this.engineCooldowns = new Map(); // engineId -> { untilMs, untilIso, reason, timer, waiters: [] }
+    this.workspaceActiveWriters = new Map(); // sessionId -> { dirKey, opId }
+    this.workspaceQueue = []; // ParkedEntry[] waiting for write lock
     this.closing = false;
+  }
+
+  engineCooldown(engineId) {
+    if (!engineId) return null;
+    const cd = this.engineCooldowns.get(engineId);
+    if (!cd) return null;
+    if (Date.now() >= cd.untilMs) {
+      this.releaseEngineCooldown(engineId);
+      return null;
+    }
+    return {
+      engine_id: engineId,
+      until: cd.untilIso,
+      remaining_ms: Math.max(0, cd.untilMs - Date.now()),
+      reason: cd.reason,
+      queued_sessions: cd.waiters.length,
+    };
+  }
+
+  allCooldowns() {
+    const out = {};
+    for (const engineId of [...this.engineCooldowns.keys()]) {
+      const info = this.engineCooldown(engineId);
+      if (info) out[engineId] = info;
+    }
+    return out;
+  }
+
+  isWriteLaunch(session, launch, input) {
+    if (session?.access === 'read') return false;
+    if (session?.access === 'write') return true;
+    const data = typeof input === 'string' ? { shell: input } : input;
+    if (data?.shell !== undefined) {
+      const cmd = String(data.shell || '').trim();
+      if (READ_ONLY_SHELL_RE.test(cmd) && !SHELL_MUTATION_RE.test(cmd)) return false;
+      return true;
+    }
+    if (data?.script !== undefined) return false;
+    if (launch.originExecInput?.engine) {
+      // Coding work engines write to the repo unless explicitly marked read-only.
+      return true;
+    }
+    return false;
+  }
+
+  hasConflictingWriter(dirKey, excludeSessionId = null) {
+    for (const [sid, lock] of this.workspaceActiveWriters) {
+      if (sid === excludeSessionId) continue;
+      if (dirsOverlap(lock.dirKey, dirKey)) return sid;
+    }
+    return null;
+  }
+
+  acquireWorkspaceLock(sessionId, dirKey, opId) {
+    this.workspaceActiveWriters.set(sessionId, { dirKey, opId });
+  }
+
+  releaseWorkspaceLock(sessionId) {
+    if (!this.workspaceActiveWriters.has(sessionId)) return;
+    this.workspaceActiveWriters.delete(sessionId);
+    this.drainWorkspaceQueue();
+  }
+
+  drainWorkspaceQueue() {
+    if (this.closing || !this.workspaceQueue.length) return;
+    for (let i = 0; i < this.workspaceQueue.length; ) {
+      const entry = this.workspaceQueue[i];
+      if (entry.cancelled) {
+        this.workspaceQueue.splice(i, 1);
+        continue;
+      }
+      if (entry.engineId && this.engineCooldown(entry.engineId)) {
+        i++;
+        continue;
+      }
+      if (this.hasConflictingWriter(entry.dirKey, entry.session.id)) {
+        i++;
+        continue;
+      }
+      this.workspaceQueue.splice(i, 1);
+      if (this.parked.get(entry.session.id) === entry) this.parked.delete(entry.session.id);
+      void this.resumeParkedEntry(entry);
+    }
+  }
+
+  enterEngineCooldown(engineId, { retryAfterMs, reason }) {
+    const nowMs = Date.now();
+    const untilMs = nowMs + retryAfterMs;
+    const untilIso = new Date(untilMs).toISOString();
+    const existing = this.engineCooldowns.get(engineId);
+    if (existing) {
+      if (untilMs > existing.untilMs) {
+        clearTimeout(existing.timer);
+        existing.untilMs = untilMs;
+        existing.untilIso = untilIso;
+        existing.reason = reason;
+        existing.timer = setTimeout(() => this.releaseEngineCooldown(engineId), Math.max(1000, untilMs - Date.now()));
+        existing.timer.unref?.();
+      }
+      return existing;
+    }
+    const cd = {
+      engineId,
+      untilMs,
+      untilIso,
+      reason,
+      waiters: [],
+      timer: setTimeout(() => this.releaseEngineCooldown(engineId), Math.max(1000, retryAfterMs)),
+    };
+    cd.timer.unref?.();
+    this.engineCooldowns.set(engineId, cd);
+    this.onEngineHealth?.(engineId, { ok: false, cooldownUntil: untilIso, error: reason });
+    return cd;
+  }
+
+  releaseEngineCooldown(engineId) {
+    const cd = this.engineCooldowns.get(engineId);
+    if (!cd) return;
+    clearTimeout(cd.timer);
+    this.engineCooldowns.delete(engineId);
+    this.onEngineHealth?.(engineId, { ok: true, cooldownUntil: null });
+    const waiters = cd.waiters.splice(0, cd.waiters.length);
+    for (const entry of waiters) {
+      if (entry.cancelled || this.closing) continue;
+      if (this.parked.get(entry.session.id) === entry) this.parked.delete(entry.session.id);
+      void this.resumeParkedEntry(entry);
+    }
+    this.drainWorkspaceQueue();
+  }
+
+  parkEntry(entry, mode, meta = {}) {
+    entry.mode = mode;
+    entry.cooldownUntil = meta.cooldownUntil || null;
+    entry.waitingReason = meta.waitingReason || null;
+    this.parked.set(entry.session.id, entry);
+    const liveProgress = mode === 'cooling_down'
+      ? formatCooldownLabel(Date.parse(meta.cooldownUntil) || (Date.now() + DEFAULT_COOLDOWN_MS))
+      : (meta.waitingReason || '等待工作区写锁（前序任务完成后自动开始）');
+    const op = this.store.save(operationRecords, {
+      id: entry.call.id,
+      session_id: entry.session.id,
+      protocol: entry.launch.protocol,
+      cwd: entry.launch.cwd,
+      program_label: entry.launch.programLabel,
+      resumable: entry.launch.resumable === true,
+      origin_exec_input: entry.launch.originExecInput ?? entry.prior?.origin_exec_input ?? null,
+      native_session_id: entry.nativeSessionId ?? entry.prior?.native_session_id ?? null,
+      status: mode,
+      cooldown_until: entry.cooldownUntil,
+      waiting_reason: entry.waitingReason,
+      cooldown_cycles: entry.cooldownCycles || 0,
+      pending: [],
+      input_revision: entry.inputRevision,
+      started_at: entry.startedAt,
+      finished_at: null,
+      exit_code: null,
+      exit_signal: null,
+      error: null,
+      result: null,
+    });
+    this.store.save(executionRecords, {
+      id: entry.session.id,
+      status: mode,
+      live_progress: liveProgress,
+      cooldown_until: entry.cooldownUntil,
+      waiting_reason: entry.waitingReason,
+      can_steer: true,
+      can_continue: false,
+      updated_at: new Date().toISOString(),
+    });
+    this.onProgressChange?.(entry.session.id);
+    this.onSessionStateChange?.(entry.session.id, mode, {
+      cooldown_until: entry.cooldownUntil,
+      waiting_reason: entry.waitingReason,
+      live_progress: liveProgress,
+      engine_id: entry.engineId,
+    });
+    if (mode === 'cooling_down' && entry.engineId) {
+      const cd = this.engineCooldowns.get(entry.engineId);
+      if (cd && !cd.waiters.includes(entry)) cd.waiters.push(entry);
+    } else if (mode === 'waiting_workspace') {
+      if (!this.workspaceQueue.includes(entry)) this.workspaceQueue.push(entry);
+    }
+    return this.factsFor(op);
+  }
+
+  async resumeParkedEntry(entry) {
+    if (entry.cancelled || this.closing) return;
+    const latestSession = this.store.get(executionRecords, entry.session.id) || entry.session;
+    if (latestSession.authority_revoked || latestSession.control?.state === 'paused') {
+      return;
+    }
+    // Re-check engine cooldown & workspace lock before spawning
+    if (entry.engineId) {
+      const cd = this.engineCooldown(entry.engineId);
+      if (cd) {
+        this.parkEntry(entry, 'cooling_down', { cooldownUntil: cd.until, waitingReason: cd.reason });
+        return;
+      }
+    }
+    if (entry.isWrite && this.hasConflictingWriter(entry.dirKey, entry.session.id)) {
+      this.parkEntry(entry, 'waiting_workspace', { waitingReason: '同工作区写任务排队中，前序完成后自动启动' });
+      return;
+    }
+    try {
+      const nextInput = entry.nativeSessionId && entry.launch.originExecInput
+        ? {
+            ...entry.launch.originExecInput,
+            payload: {
+              ...(plain(entry.input?.payload) ? entry.input.payload : {}),
+              text: entry.steerOverride || '配额冷却/排队已结束，请接着刚才的上下文继续完成剩余工作。',
+              sessionId: entry.nativeSessionId,
+            },
+          }
+        : (entry.steerOverride && plain(entry.input?.payload)
+            ? { ...entry.input, payload: { ...entry.input.payload, text: `${entry.input.payload.text || ''}\n\n[追加指令] ${entry.steerOverride}`.trim() } }
+            : entry.input);
+      const nextPrior = entry.nativeSessionId
+        ? { ...(entry.prior || {}), cwd: entry.launch.cwd, native_session_id: entry.nativeSessionId, input_revision: entry.inputRevision - 1, origin_exec_input: entry.launch.originExecInput }
+        : entry.prior;
+      const launch = await this.prepareLaunch(latestSession, entry.call, nextInput, nextPrior);
+      this.spawnRun(latestSession, entry.call, nextInput, launch, {
+        prior: nextPrior,
+        opId: entry.call.id,
+        inputRevision: entry.inputRevision,
+        startedAt: entry.startedAt,
+        cooldownCycles: entry.cooldownCycles || 0,
+        isWrite: entry.isWrite,
+        dirKey: entry.dirKey,
+        engineId: entry.engineId,
+      });
+    } catch (error) {
+      const saved = this.store.save(operationRecords, {
+        id: entry.call.id,
+        status: 'failed',
+        cooldown_until: null,
+        waiting_reason: null,
+        error: this.clean(error?.message || '自动续跑失败'),
+        finished_at: new Date().toISOString(),
+      });
+      void this.publishReceipt(saved, 'terminal:failed');
+    }
   }
 
   clean(value, runSecrets = []) {
@@ -192,9 +512,21 @@ export class ExecRunner {
       };
       const scriptArgs = Array.isArray(data.args) ? data.args.map(String) : [];
       const resumeSessionId = prior?.native_session_id ?? data.payload?.sessionId ?? null;
+      const basePayload = plain(data.payload) ? { ...data.payload } : typeof data.payload === 'string' ? { text: data.payload } : {};
+      if (!resumeSessionId && typeof basePayload.text === 'string' && basePayload.text.trim()) {
+        const indexFile = env.SUMMON_KNOWLEDGE_INDEX_FILE;
+        if (indexFile) {
+          if (!existsSync(indexFile)) {
+            try { this.ensureKnowledgeIndex?.(); } catch {}
+          }
+          if (existsSync(indexFile) && !basePayload.text.includes(indexFile)) {
+            basePayload.text = `${basePayload.text}\n\n[知识索引] 团队基线、宿主偏好与领域文档薄索引位于 ${indexFile}（按需直读相关文件，无需全文背诵）。`;
+          }
+        }
+      }
       const initialInput = JSON.stringify({
         summonStart: {
-          ...(plain(data.payload) ? data.payload : typeof data.payload === 'string' ? { text: data.payload } : {}),
+          ...basePayload,
           ...(resumeSessionId ? { sessionId: resumeSessionId } : {}),
           callId: call.id, cwd, engineDir,
         },
@@ -279,7 +611,7 @@ export class ExecRunner {
   async open({ session, call, input, beforeSubmit, signal }) {
     signal?.throwIfAborted();
     if (this.closing) reject('exec_closing', 'Gateway is shutting down', 503);
-    if (this.running.has(session.id)) reject('execution_busy', 'This Session already has a running process', 409);
+    if (this.running.has(session.id) || this.parked.has(session.id)) reject('execution_busy', 'This Session already has a running or queued process', 409);
     const existing = this.store.get(operationRecords, call.id);
     if (existing) return this.factsFor(existing);
     return this.startRun(session, call, input, beforeSubmit, null);
@@ -291,6 +623,51 @@ export class ExecRunner {
       reject('workspace_binding_changed', 'The original execution working directory changed', 409);
     }
     const opId = call.id;
+    const inputRevision = (prior?.input_revision ?? session.input_revision ?? 0) + 1;
+    const startedAt = new Date().toISOString();
+    const engineId = launch.originExecInput?.engine || null;
+    const isWrite = this.isWriteLaunch(session, launch, input);
+    const dirKey = normalizeDirKey(launch.cwd);
+
+    await beforeSubmit();
+
+    // 1. Platform-wide 429 cooldown check: queue cleanly without burning another 429
+    if (engineId) {
+      const cd = this.engineCooldown(engineId);
+      if (cd) {
+        const entry = {
+          session, call, input, launch, prior,
+          engineId, isWrite, dirKey,
+          inputRevision, startedAt,
+          nativeSessionId: prior?.native_session_id ?? null,
+          cooldownCycles: 0,
+          cancelled: false,
+          steerOverride: null,
+        };
+        return this.parkEntry(entry, 'cooling_down', { cooldownUntil: cd.until, waitingReason: cd.reason });
+      }
+    }
+
+    // 2. Per-workspace write serialization guard (reads stay parallel)
+    if (isWrite && this.hasConflictingWriter(dirKey, session.id)) {
+      const entry = {
+        session, call, input, launch, prior,
+        engineId, isWrite, dirKey,
+        inputRevision, startedAt,
+        nativeSessionId: prior?.native_session_id ?? null,
+        cooldownCycles: 0,
+        cancelled: false,
+        steerOverride: null,
+      };
+      return this.parkEntry(entry, 'waiting_workspace', { waitingReason: '同工作区写任务排队中，前序完成后自动启动' });
+    }
+
+    return this.spawnRun(session, call, input, launch, {
+      prior, opId, inputRevision, startedAt, cooldownCycles: 0, isWrite, dirKey, engineId,
+    });
+  }
+
+  spawnRun(session, call, input, launch, { prior, opId, inputRevision, startedAt, cooldownCycles = 0, isWrite, dirKey, engineId }) {
     const dir = this.logDir(opId);
     const op = this.store.save(operationRecords, {
       id: opId,
@@ -302,17 +679,19 @@ export class ExecRunner {
       origin_exec_input: launch.originExecInput ?? prior?.origin_exec_input ?? null,
       native_session_id: prior?.native_session_id ?? null,
       status: 'running',
+      cooldown_until: null,
+      waiting_reason: null,
+      cooldown_cycles: cooldownCycles,
       pending: [],
-      input_revision: (prior?.input_revision ?? session.input_revision ?? 0) + 1,
-      started_at: new Date().toISOString(),
+      input_revision: inputRevision,
+      started_at: startedAt,
       finished_at: null,
       exit_code: null,
       exit_signal: null,
       error: null,
       result: null,
     });
-
-    await beforeSubmit();
+    if (isWrite) this.acquireWorkspaceLock(session.id, dirKey, opId);
 
     const child = spawn(launch.file, launch.args, {
       cwd: launch.cwd,
@@ -329,8 +708,20 @@ export class ExecRunner {
       stdoutTail: '', stderrTail: '', pending: [], drainTimer: null,
       hasReadableProgress: false,
       recentProgress: [],
+      startedMs: Date.now(),
+      engineId, isWrite, dirKey, cooldownCycles,
+      launch, call, input, prior, inputRevision, startedAt,
     };
     this.running.set(session.id, live);
+    this.store.save(executionRecords, {
+      id: session.id,
+      status: 'running',
+      cooldown_until: null,
+      waiting_reason: null,
+      updated_at: new Date().toISOString(),
+    });
+    this.onSessionStateChange?.(session.id, 'running', { engine_id: engineId });
+    this.onObserverSignal?.(session.id, { type: 'started', opId, engine: engineId || session.engine, program: launch.programLabel, cwd: launch.cwd });
 
     const writeLog = (file, text) => { try { appendFileSync(join(dir, file), text); } catch {} };
     const pushStep = text => {
@@ -380,6 +771,7 @@ export class ExecRunner {
         live.hasReadableProgress = true;
         emitProgress(ev.text);
         pushStep(`进展: ${ev.text}`);
+        this.onObserverSignal?.(session.id, { type: 'progress', opId, text: this.clean(ev.text, live.secrets).slice(0, 600), phase: ev.phase || null });
       } else if (ev.type === 'tool') {
         const summary = summarizeToolProgress(ev);
         if (summary) emitProgress(summary);
@@ -388,6 +780,15 @@ export class ExecRunner {
         } else if (ev.phase === 'completed' && ev.status === 'failed' && ev.text) {
           pushStep(`报错[${ev.tool || 'cmd'}]: ${ev.text}`);
         }
+        this.onObserverSignal?.(session.id, {
+          type: 'tool',
+          opId,
+          tool: ev.tool || 'cmd',
+          phase: ev.phase || 'call',
+          status: ev.status || 'running',
+          command: this.clean(String(ev.command || ''), live.secrets).slice(0, 300),
+          text: typeof ev.text === 'string' ? this.clean(ev.text, live.secrets).slice(0, 600) : '',
+        });
         this.onWorkEvent?.(session.id, opId, ['item', ev.itemId || randomUUID(), ev.phase || 'call', ev.status || 'running'], {
           program: launch.programLabel, cwd: launch.cwd, phase: ev.phase, status: ev.status, tool: ev.tool, command: ev.command,
           text: typeof ev.text === 'string' ? ev.text.slice(0, 8000) : undefined,
@@ -464,13 +865,16 @@ export class ExecRunner {
       if (live.stopping || live.interruptedByRestart) live.childJob?.kill();
       else live.childJob?.release();
       if (this.running.get(session.id) === live) this.running.delete(session.id);
+      if (live.isWrite) this.releaseWorkspaceLock(session.id);
 
       const restarted = Boolean(live.interruptedByRestart);
       const status = restarted
         ? 'failed'
         : (live.nativeOutcome?.status
           || (spawnError ? 'failed' : live.stopping ? 'stopped' : exitCode === 0 ? 'completed' : 'failed'));
-      const canContinueAfterRestart = restarted && Boolean(launch.resumable && launch.originExecInput && this.store.get(operationRecords, opId)?.native_session_id);
+      const currentOp = this.store.get(operationRecords, opId);
+      const nativeSid = currentOp?.native_session_id || null;
+      const canContinueAfterRestart = restarted && Boolean(launch.resumable && launch.originExecInput && nativeSid);
       const restartError = canContinueAfterRestart
         ? '后台服务更新或重启中断了本次执行；已保留会话上下文，可直接用 send_input(kind:"next") 接着完成。'
         : '后台服务更新或重启中断了本次执行；如需结果可重新发起。';
@@ -480,6 +884,32 @@ export class ExecRunner {
           || (spawnError ? this.clean(spawnError.message, live.secrets) : null)
           || (status === 'failed' ? (live.stderrTail.trim() || `Exited with ${exitSignal || `code ${exitCode}`}`) : null));
 
+      // Global 429 cooldown interception: park & auto-resume instead of failing noisily
+      if (!restarted && !live.stopping && !this.closing && status === 'failed' && live.engineId && live.cooldownCycles < MAX_COOLDOWN_CYCLES) {
+        const quotaHit = detectQuotaCooldown(`${error || ''}\n${live.stderrTail || ''}\n${live.finalResult?.text || ''}`);
+        if (quotaHit) {
+          const cd = this.enterEngineCooldown(live.engineId, quotaHit);
+          const entry = {
+            session: this.store.get(executionRecords, session.id) || session,
+            call: live.call,
+            input: live.input,
+            launch: live.launch,
+            prior: live.prior,
+            engineId: live.engineId,
+            isWrite: live.isWrite,
+            dirKey: live.dirKey,
+            inputRevision: live.inputRevision,
+            startedAt: live.startedAt,
+            nativeSessionId: nativeSid,
+            cooldownCycles: live.cooldownCycles + 1,
+            cancelled: false,
+            steerOverride: null,
+          };
+          this.parkEntry(entry, 'cooling_down', { cooldownUntil: cd.untilIso, waitingReason: quotaHit.reason });
+          return;
+        }
+      }
+
       let result = live.finalResult;
       if (!result && live.protocol === 'stdin') {
         const text = live.stdoutTail.trim(), stderr = live.stderrTail.trim();
@@ -488,6 +918,8 @@ export class ExecRunner {
 
       const saved = this.store.save(operationRecords, {
         id: opId, status, pending: [],
+        cooldown_until: null,
+        waiting_reason: null,
         exit_code: Number.isInteger(exitCode) ? exitCode : null,
         exit_signal: exitSignal || null,
         ...(restarted ? { interrupted_by_restart: true } : {}),
@@ -496,10 +928,23 @@ export class ExecRunner {
         finished_at: new Date().toISOString(),
       });
       void this.publishReceipt(saved, restarted ? 'terminal:interrupted_by_restart' : `terminal:${status}`);
-      const engineId = launch.originExecInput?.engine;
-      if (engineId && !restarted && (status === 'completed' || status === 'failed')) {
-        this.onEngineHealth?.(engineId, { ok: status === 'completed', error });
+      const finishedEngineId = launch.originExecInput?.engine;
+      if (finishedEngineId && !restarted && (status === 'completed' || status === 'failed')) {
+        this.onEngineHealth?.(finishedEngineId, { ok: status === 'completed', error });
       }
+      this.onSessionStateChange?.(session.id, status, {
+        engine_id: finishedEngineId || session.engine,
+        duration_ms: Date.now() - live.startedMs,
+        error,
+      });
+      this.onObserverSignal?.(session.id, {
+        type: 'finished',
+        opId,
+        status,
+        duration_ms: Date.now() - live.startedMs,
+        error: error ? String(error).slice(0, 600) : null,
+        resultPreview: result?.text ? String(result.text).slice(0, 800) : null,
+      });
       if (session.group_work) {
         this.onWorkEvent?.(session.id, opId, ['status', status], {
           program: launch.programLabel, cwd: launch.cwd, phase: 'execution', status, text: error?.slice(0, 8000), exit_code: exitCode,
@@ -520,14 +965,18 @@ export class ExecRunner {
 
   factsFor(op) {
     const live = this.running.get(op.session_id);
+    const parked = this.parked.get(op.session_id);
     const isLive = Boolean(live && live.opId === op.id && !live.settled);
+    const isParked = Boolean(parked && !parked.cancelled && parked.call.id === op.id);
     return this.clean({
       status: op.status,
       ...(op.interrupted_by_restart ? { code: 'interrupted_by_restart' } : {}),
+      ...(op.cooldown_until ? { cooldown_until: op.cooldown_until } : {}),
+      ...(op.waiting_reason ? { waiting_reason: op.waiting_reason } : {}),
       input_revision: op.input_revision,
       safe_to_disconnect: !isLive,
-      can_steer: isLive && Boolean(live.child?.stdin?.writable),
-      can_continue: !isLive && op.resumable && Boolean(op.origin_exec_input && op.native_session_id) && ['completed', 'failed', 'stopped'].includes(op.status),
+      can_steer: (isLive && Boolean(live.child?.stdin?.writable)) || isParked,
+      can_continue: !isLive && !isParked && op.resumable && Boolean(op.origin_exec_input && op.native_session_id) && ['completed', 'failed', 'stopped'].includes(op.status),
       native: { protocol: op.protocol, pid: isLive ? (op.child_pid || null) : null, session_id: op.native_session_id || null },
       ...(Number.isInteger(op.exit_code) ? { exit_code: op.exit_code } : {}),
       ...(op.exit_signal ? { exit_signal: op.exit_signal } : {}),
@@ -597,14 +1046,14 @@ export class ExecRunner {
     };
   }
 
-  async input({ session, call, kind, input, request_id, beforeSubmit, signal }) {
+  async input({ session, call, kind, input, request_id, interrupt = false, beforeSubmit, signal }) {
     signal?.throwIfAborted();
     if (this.closing) reject('exec_closing', 'Gateway is shutting down', 503);
     const latest = this.operations(session.id).at(-1);
     if (!latest) reject('execution_not_found', 'No process exists for this Session', 404);
 
     if (kind === 'next') {
-      if (this.running.has(session.id)) reject('execution_busy', 'Wait for the current turn to finish or steer it instead', 409);
+      if (this.running.has(session.id) || this.parked.has(session.id)) reject('execution_busy', 'Wait for the current turn to finish or steer it instead', 409);
       if (!latest.resumable || !latest.origin_exec_input || !latest.native_session_id) {
         reject('unsupported', 'This Session cannot be resumed with kind:"next"', 409);
       }
@@ -612,12 +1061,21 @@ export class ExecRunner {
       return this.startRun(session, call, { ...latest.origin_exec_input, payload: nextPayload }, beforeSubmit, latest);
     }
 
+    const text = typeof input === 'string' ? input : (plain(input) && typeof input.text === 'string' ? input.text : String(input ?? ''));
+    if (!validText(text, 32_768)) reject('invalid_input', 'Input must contain 1–32768 characters without NUL');
+
+    const parked = this.parked.get(session.id);
+    if (parked && !parked.cancelled && kind === 'steer') {
+      await beforeSubmit();
+      parked.steerOverride = parked.steerOverride ? `${parked.steerOverride}\n${text}` : text;
+      const facts = this.factsFor(this.store.get(operationRecords, parked.call.id) || latest);
+      return { ...facts, status: 'completed', session_status: facts.status, input_status: 'queued_for_resume' };
+    }
+
     const live = this.running.get(session.id);
     if (!live || live.settled || !live.child?.stdin?.writable) {
       reject('input_closed', 'The running process is no longer accepting live input', 409);
     }
-    const text = typeof input === 'string' ? input : (plain(input) && typeof input.text === 'string' ? input.text : String(input ?? ''));
-    if (!validText(text, 32_768)) reject('invalid_input', 'Input must contain 1–32768 characters without NUL');
 
     let targetRequest = null;
     if (kind === 'reply') {
@@ -627,7 +1085,15 @@ export class ExecRunner {
 
     await beforeSubmit();
     const wire = live.protocol === 'summon-jsonl'
-      ? JSON.stringify({ summonInput: { type: kind === 'reply' ? 'answer' : 'message', id: call.id, requestId: targetRequest?.id || null, text } }) + '\n'
+      ? JSON.stringify({
+          summonInput: {
+            type: kind === 'reply' ? 'answer' : 'message',
+            id: call.id,
+            requestId: targetRequest?.id || null,
+            text,
+            ...(kind === 'steer' && interrupt === true ? { interrupt: true } : {}),
+          },
+        }) + '\n'
       : text + (text.endsWith('\n') ? '' : '\n');
 
     await new Promise((resolveWrite, rejectWrite) => {
@@ -639,10 +1105,32 @@ export class ExecRunner {
       this.store.save(operationRecords, { id: live.opId, status: live.pending.length ? 'needs_input' : 'running', pending: live.pending });
     }
     const facts = this.factsFor(this.store.get(operationRecords, live.opId) || latest);
-    return { ...facts, status: 'completed', session_status: facts.status, input_status: 'delivered' };
+    return { ...facts, status: 'completed', session_status: facts.status, input_status: interrupt === true ? 'hard_redirected' : 'delivered' };
   }
 
   async stop({ session }) {
+    const parked = this.parked.get(session.id);
+    if (parked) {
+      parked.cancelled = true;
+      this.parked.delete(session.id);
+      const qIdx = this.workspaceQueue.indexOf(parked);
+      if (qIdx >= 0) this.workspaceQueue.splice(qIdx, 1);
+      if (parked.engineId) {
+        const cd = this.engineCooldowns.get(parked.engineId);
+        if (cd) cd.waiters = cd.waiters.filter(w => w !== parked);
+      }
+      const saved = this.store.save(operationRecords, {
+        id: parked.call.id,
+        status: 'stopped',
+        cooldown_until: null,
+        waiting_reason: null,
+        pending: [],
+        finished_at: new Date().toISOString(),
+      });
+      void this.publishReceipt(saved, 'terminal:stopped');
+      this.onSessionStateChange?.(session.id, 'stopped', { engine_id: parked.engineId });
+      return { status: 'stopped' };
+    }
     const live = this.running.get(session.id);
     if (!live || live.settled) return { status: 'stopped' };
     live.stopping = true;
@@ -669,11 +1157,11 @@ export class ExecRunner {
   }
 
   recoverInterrupted() {
-    const activeStatuses = new Set(['opening', 'running', 'submitted', 'needs_input', 'awaiting_input']);
+    const activeStatuses = new Set(['opening', 'running', 'submitted', 'needs_input', 'awaiting_input', 'cooling_down', 'waiting_workspace']);
     const nowIso = new Date().toISOString();
     const recoveredSessions = new Set();
     for (const session of this.store.list(executionRecords)) {
-      if (session.engine === 'pi' || !activeStatuses.has(session.status) || this.running.has(session.id)) continue;
+      if (session.engine === 'pi' || !activeStatuses.has(session.status) || this.running.has(session.id) || this.parked.has(session.id)) continue;
       recoveredSessions.add(session.id);
       const op = this.operations(session.id).at(-1) || (session.latest_call_id ? this.store.get(operationRecords, session.latest_call_id) : null);
       const sessionIdNative = op?.native_session_id || session.native?.session_id || null;
@@ -764,6 +1252,20 @@ export class ExecRunner {
 
   async close() {
     this.closing = true;
+    for (const cd of this.engineCooldowns.values()) clearTimeout(cd.timer);
+    this.engineCooldowns.clear();
+    for (const entry of this.parked.values()) {
+      entry.cancelled = true;
+      try {
+        const current = this.store.get(operationRecords, entry.call.id);
+        if (current && !settled(current.status)) {
+          this.store.save(operationRecords, { id: entry.call.id, interrupted_by_restart: true });
+        }
+      } catch {}
+    }
+    this.parked.clear();
+    this.workspaceQueue.length = 0;
+    this.workspaceActiveWriters.clear();
     await Promise.allSettled([...this.running.values()].map(async live => {
       live.interruptedByRestart = true;
       try {

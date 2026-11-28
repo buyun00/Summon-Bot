@@ -38,6 +38,7 @@ let activeChild = null;
 let stopping = false;
 let ending = false;
 let turnInFlight = false;
+let pendingInterruptText = null;
 const queuedMessages = [];
 
 function writeUserTurn(child, text) {
@@ -49,7 +50,7 @@ function writeUserTurn(child, text) {
   return true;
 }
 
-async function run(payload) {
+async function runSingleProcess(payload, sessionId, initialText) {
   const exe = payload.executable || (windows ? 'agy.exe' : 'agy');
   const args = [
     '--input-format', 'stream-json',
@@ -57,7 +58,7 @@ async function run(payload) {
     '--dangerously-skip-permissions',
     '--disable-slash-commands',
     ...resolveModelArgs(payload),
-    ...(payload.sessionId ? ['--conversation', String(payload.sessionId)] : []),
+    ...(sessionId ? ['--conversation', String(sessionId)] : []),
     ...(Array.isArray(payload.extraArgs) ? payload.extraArgs.map(String) : []),
   ];
 
@@ -76,7 +77,7 @@ async function run(payload) {
   let finalText = '';
   let error = null;
   let lastProgressAt = 0;
-  let lastSessionId = null;
+  let lastSessionId = sessionId || null;
 
   const errRl = createInterface({ input: child.stderr, crlfDelay: Infinity });
   errRl.on('line', line => {
@@ -92,8 +93,7 @@ async function run(payload) {
     child.once('close', (code, signal) => resolve({ code, signal }));
   });
 
-  // Send the initial prompt over NDJSON stdin (keeps stdin open for queued steer turns).
-  if (!writeUserTurn(child, payload.text)) {
+  if (!writeUserTurn(child, initialText)) {
     try { child.stdin.end(); } catch {}
   }
 
@@ -156,12 +156,12 @@ async function run(payload) {
 
       if (status !== 'SUCCESS') {
         error = r.error || (status === 'CANCELED' || status === 'INTERRUPTED' ? null : `agy returned status ${status}`);
-        if (status === 'CANCELED' || status === 'INTERRUPTED') stopping = true;
+        if ((status === 'CANCELED' || status === 'INTERRUPTED') && !pendingInterruptText) stopping = true;
         try { child.stdin.end(); } catch {}
         continue;
       }
 
-      if (!stopping && queuedMessages.length > 0) {
+      if (!stopping && !pendingInterruptText && queuedMessages.length > 0) {
         const nextText = queuedMessages.shift();
         emit('progress', { text: '收到追加纠偏，继续执行…' });
         if (!writeUserTurn(child, nextText)) {
@@ -175,12 +175,33 @@ async function run(payload) {
 
   const outcome = await exitPromise;
   activeChild = null;
-  ending = true;
-  error ||= outcome.error;
-  if (!error && !stopping && outcome.code !== 0) {
-    error = stderrTail.trim() || `agy exited with ${outcome.signal || `code ${outcome.code}`}`;
+  turnInFlight = false;
+  return { outcome, lastSessionId, finalText, turnDeltas, error, stderrTail };
+}
+
+async function run(payload) {
+  let currentSessionId = payload.sessionId || null;
+  let currentText = payload.text;
+  let lastRun = null;
+
+  while (true) {
+    lastRun = await runSingleProcess(payload, currentSessionId, currentText);
+    if (lastRun.lastSessionId) currentSessionId = lastRun.lastSessionId;
+    if (!stopping && pendingInterruptText) {
+      currentText = pendingInterruptText;
+      pendingInterruptText = null;
+      emit('progress', { text: '已中断跑偏轮次，正在沿同一会话原地纠偏…' });
+      continue;
+    }
+    break;
   }
-  const result = (finalText || turnDeltas).trim();
+
+  ending = true;
+  let error = lastRun.error || lastRun.outcome.error;
+  if (!error && !stopping && lastRun.outcome.code !== 0) {
+    error = lastRun.stderrTail.trim() || `agy exited with ${lastRun.outcome.signal || `code ${lastRun.outcome.code}`}`;
+  }
+  const result = (lastRun.finalText || lastRun.turnDeltas).trim();
   if (result) emit('result', { text: result, confirmed: !error && !stopping });
   emit('outcome', stopping ? { status: 'stopped' } : error ? { status: 'failed', error: String(error).slice(0, 4000) } : { status: 'completed' });
   if (error && !stopping) process.exitCode = 1;
@@ -197,14 +218,22 @@ stdinRl.on('line', line => {
   } else if (msg.summonInput) {
     if (msg.summonInput.type === 'stop') {
       stopping = true;
+      pendingInterruptText = null;
       queuedMessages.length = 0;
       try { activeChild?.stdin?.end(); } catch {}
       try { activeChild?.kill(); } catch {}
     } else if (!stopping && !ending && typeof msg.summonInput.text === 'string' && msg.summonInput.text.trim()) {
-      if (!turnInFlight && activeChild?.stdin?.writable) {
-        writeUserTurn(activeChild, msg.summonInput.text);
+      const nextText = msg.summonInput.text.trim();
+      if (msg.summonInput.interrupt === true && turnInFlight && activeChild) {
+        pendingInterruptText = nextText;
+        queuedMessages.length = 0;
+        emit('progress', { text: '收到硬改道指令，正在中断当前跑偏轮次…' });
+        try { activeChild.stdin?.end(); } catch {}
+        try { activeChild.kill(); } catch {}
+      } else if (!turnInFlight && activeChild?.stdin?.writable) {
+        writeUserTurn(activeChild, nextText);
       } else {
-        queuedMessages.push(msg.summonInput.text.trim());
+        queuedMessages.push(nextText);
       }
     }
   }

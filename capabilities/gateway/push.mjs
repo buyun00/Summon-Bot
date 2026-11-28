@@ -230,13 +230,14 @@ export class PushService {
       const devices = this.store.list('push-devices');
       for (const row of rows) {
         const message = JSON.parse(row.data), room = this.messages.get('rooms', message.roomId);
-        if (message.senderId && !['user', 'system'].includes(message.senderId) && room?.members?.includes('user')
+        const eligibleSender = (message.senderId && !['user', 'system'].includes(message.senderId)) || message.webhookNotify === true;
+        if (eligibleSender && room?.members?.includes('user')
             && Date.now() - Date.parse(message.createdAt) < ttl) {
           const notificationId = randomUUID();
           const roomName = truncateCodePoints(String(room?.name || '').trim(), 60);
           const roomMode = room?.mode === 'direct' ? 'direct' : 'group';
           const senderBot = this.messages.get('platform-bots', message.senderId) || this.messages.get('deleted-bots', message.senderId);
-          const senderName = truncateCodePoints(String(message.senderName || senderBot?.name || '').trim(), 48);
+          const senderName = truncateCodePoints(String(message.senderName || message.webhookName || senderBot?.name || '').trim(), 48);
           const preview = formatMessagePreview(message, this.redact);
           notified.push({ roomId: message.roomId, roomName, roomMode, senderId: message.senderId, senderName,
             messageId: message.id, preview, notificationId, createdAt: message.createdAt });

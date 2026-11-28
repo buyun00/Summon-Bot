@@ -29,12 +29,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,7 +47,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,8 +66,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -250,6 +258,7 @@ fun RoomDetailsScreen(store: SummonStore, roomID: String, onBack: () -> Unit) {
     var leaving by remember(roomID) { mutableStateOf(false) }
     var botID by remember(roomID) { mutableStateOf<String?>(null) }
     var section by remember(roomID) { mutableStateOf<ResourceSection?>(null) }
+    var showWebhooks by remember(roomID) { mutableStateOf(false) }
     var ref by remember(roomID) { mutableStateOf<SummonReference?>(null) }
     var error by remember(roomID) { mutableStateOf<String?>(null) }
     val space = SummonReference("room", roomID)
@@ -263,6 +272,10 @@ fun RoomDetailsScreen(store: SummonStore, roomID: String, onBack: () -> Unit) {
     }
     if (page != null) {
         ResourcesScreen(store, page, onBack = { section = null }, space = space)
+        return
+    }
+    if (showWebhooks) {
+        RoomWebhooksScreen(store, roomID) { showWebhooks = false }
         return
     }
     if (editingRoom != null) {
@@ -338,6 +351,7 @@ fun RoomDetailsScreen(store: SummonStore, roomID: String, onBack: () -> Unit) {
                     QuickActionTile(if (room.isGroup) "群资料" else "资料", Icons.Filled.Folder, Modifier.weight(1f)) { section = ResourceSection.Files }
                     QuickActionTile("提醒", Icons.Filled.Schedule, Modifier.weight(1f)) { section = ResourceSection.Wakeups }
                     QuickActionTile("执行", Icons.Filled.Terminal, Modifier.weight(1f)) { section = ResourceSection.Executions }
+                    QuickActionTile("Webhook", Icons.Filled.Bolt, Modifier.weight(1f)) { showWebhooks = true }
                 }
 
                 // Visual 4-column member grid (group rooms only)
@@ -621,4 +635,216 @@ internal fun SummonTextField(label: String, text: String, update: (String) -> Un
 @Composable
 internal fun SummonError(error: String) {
     Text(error, color = LocalSummonPalette.current.warn, style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+private fun RoomWebhooksScreen(store: SummonStore, roomID: String, onBack: () -> Unit) {
+    val palette = LocalSummonPalette.current
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    val room = store.room(roomID)
+    val roomBots = room?.members?.mapNotNull { store.bot(it) }.orEmpty()
+    var webhooks by remember(roomID) { mutableStateOf<List<SummonRoomWebhook>>(emptyList()) }
+    var loading by remember(roomID) { mutableStateOf(true) }
+    var busy by remember(roomID) { mutableStateOf(false) }
+    var error by remember(roomID) { mutableStateOf<String?>(null) }
+    var showCreate by remember(roomID) { mutableStateOf(false) }
+    var createdSecret by remember(roomID) { mutableStateOf<Pair<SummonRoomWebhook, String>?>(null) }
+
+    suspend fun reload() {
+        loading = true
+        try {
+            webhooks = store.listRoomWebhooks(roomID)
+            error = null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            error = failure.localizedMessage
+        } finally {
+            loading = false
+        }
+    }
+
+    LaunchedEffect(roomID, store.protocolReady) {
+        if (store.protocolReady) reload()
+    }
+
+    SummonDetailsPage("入站 Webhook", onBack) {
+        Text(
+            "外部服务可通过独立 Token 向本群推送通知（notify，零模型消耗）或触发指定 Bot 加工后播报（event）。",
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.textSecondary,
+        )
+        Button(enabled = store.protocolReady && !busy, onClick = { showCreate = true }) {
+            Text("+ 新建 Webhook")
+        }
+        error?.let { SummonError(it) }
+        if (loading && webhooks.isEmpty()) {
+            CircularProgressIndicator()
+        } else if (webhooks.isEmpty()) {
+            Text("本群尚未配置入站 Webhook。", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+        } else {
+            webhooks.forEach { hook ->
+                val ingestUrl = (store.settings.baseURL.trimEnd('/') + (hook.ingestPath ?: "/api/webhooks/${hook.id}/ingest"))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.surfaceElevated,
+                    border = BorderStroke(0.7.dp, palette.bubbleStroke),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(hook.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                val modeText = if (hook.mode == "event") {
+                                    "事件模式 · ${hook.targetBotId?.let { store.name(it) } ?: "默认 Bot"}"
+                                } else {
+                                    "静默通知" + if (hook.pushApns) " · 推送" else ""
+                                }
+                                Text("$modeText · 已接收 ${hook.receiveCount} 次", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                            }
+                            Switch(
+                                checked = hook.enabled,
+                                enabled = !busy,
+                                onCheckedChange = { enabled ->
+                                    busy = true
+                                    scope.launch {
+                                        try {
+                                            store.updateRoomWebhook(roomID, hook.id, enabled)
+                                            reload()
+                                        } catch (failure: Exception) {
+                                            error = failure.localizedMessage
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        if (!hook.instructions.isNullOrBlank()) {
+                            Text(hook.instructions, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { clipboard.setText(AnnotatedString(ingestUrl)) }) {
+                                Icon(Icons.Filled.ContentCopy, null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("复制 URL")
+                            }
+                            IconButton(
+                                enabled = !busy,
+                                onClick = {
+                                    busy = true
+                                    scope.launch {
+                                        try {
+                                            store.deleteRoomWebhook(roomID, hook.id)
+                                            reload()
+                                        } catch (failure: Exception) {
+                                            error = failure.localizedMessage
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.Filled.Delete, "删除", tint = palette.warn)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreate) {
+        var name by remember { mutableStateOf("") }
+        var mode by remember { mutableStateOf("notify") }
+        var targetBotId by remember { mutableStateOf(room?.leadBotId ?: roomBots.firstOrNull()?.id.orEmpty()) }
+        var instructions by remember { mutableStateOf("") }
+        var pushApns by remember { mutableStateOf(true) }
+        AlertDialog(
+            onDismissRequest = { if (!busy) showCreate = false },
+            title = { Text("新建入站 Webhook") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SummonTextField("名称", name, { name = it })
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = mode == "notify", onClick = { mode = "notify" })
+                        Text("通知（零消耗）", modifier = Modifier.clickable { mode = "notify" })
+                        Spacer(Modifier.width(8.dp))
+                        RadioButton(selected = mode == "event", onClick = { mode = "event" })
+                        Text("事件（Bot 加工）", modifier = Modifier.clickable { mode = "event" })
+                    }
+                    if (mode == "notify") {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = pushApns, onCheckedChange = { pushApns = it })
+                            Text("触发手机推送通知")
+                        }
+                    } else {
+                        if (roomBots.isNotEmpty()) {
+                            SummonChoice(
+                                "指定处理 Bot",
+                                targetBotId,
+                                roomBots.map { it.id to it.name },
+                            ) { targetBotId = it }
+                        }
+                        SummonTextField("加工说明（可选）", instructions, { instructions = it }, multiline = true)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy && name.isNotBlank() && (mode == "notify" || targetBotId.isNotBlank()),
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            try {
+                                val (hook, token) = store.createRoomWebhook(
+                                    roomId = roomID,
+                                    name = name,
+                                    mode = mode,
+                                    targetBotId = if (mode == "event") targetBotId else null,
+                                    instructions = if (mode == "event") instructions else null,
+                                    pushApns = pushApns,
+                                )
+                                showCreate = false
+                                if (!token.isNullOrBlank()) createdSecret = hook to token
+                                reload()
+                            } catch (failure: Exception) {
+                                error = failure.localizedMessage
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                ) { Text("创建") }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { showCreate = false }) { Text("取消") }
+            },
+        )
+    }
+
+    createdSecret?.let { (hook, token) ->
+        val ingestUrl = (store.settings.baseURL.trimEnd('/') + (hook.ingestPath ?: "/api/webhooks/${hook.id}/ingest"))
+        AlertDialog(
+            onDismissRequest = { createdSecret = null },
+            title = { Text("Webhook 已创建") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Token 仅展示一次，请立即保存：", style = MaterialTheme.typography.bodySmall, color = palette.warn)
+                    Text("URL：$ingestUrl", style = MaterialTheme.typography.bodySmall)
+                    Text("X-Webhook-Token：$token", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(token))
+                    createdSecret = null
+                }) { Text("复制 Token 并关闭") }
+            },
+            dismissButton = {
+                TextButton(onClick = { clipboard.setText(AnnotatedString(ingestUrl)) }) { Text("复制 URL") }
+            },
+        )
+    }
 }

@@ -21,7 +21,7 @@ async function runBridge(startPayload) {
   const prompts = new Map();
   const filesByItem = new Map();
   let nextId = 0, threadId = null, turnId = null, finalText = null, lastMessage = null;
-  let ending = false, stopping = false;
+  let ending = false, stopping = false, pendingRedirect = null, threadModel = null, threadEffort = null;
 
   const send = msg => {
     if (!server.stdin.writable) throw new Error('Codex app-server stdin is closed');
@@ -133,6 +133,27 @@ async function runBridge(startPayload) {
         }
       }
       if (msg.method === 'turn/completed' && turnId && p.turn?.id === turnId) {
+        if (!stopping && pendingRedirect && p.turn?.status === 'interrupted') {
+          const nextRedirect = pendingRedirect;
+          pendingRedirect = null;
+          turnId = null;
+          finalText = null;
+          lastMessage = null;
+          emit('progress', { text: '已中断跑偏轮次，正在沿同一会话原地纠偏…' });
+          void rpc('turn/start', {
+            threadId,
+            input: textInput(nextRedirect.text),
+            ...(nextRedirect.id ? { clientUserMessageId: nextRedirect.id } : {}),
+            ...(threadModel ? { model: threadModel } : {}),
+            ...(threadEffort ? { effort: threadEffort } : {}),
+          }, 60_000).then(receipt => {
+            if (receipt?.turn?.id && !turnId) {
+              turnId = receipt.turn.id;
+              emit('turn', { sessionId: threadId, turnId });
+            }
+          }).catch(err => finish('failed', err.message));
+          return;
+        }
         const final = finalText || lastMessage;
         if (final) emit('result', { text: final, confirmed: p.turn.status === 'completed' });
         const map = { completed: 'completed', interrupted: 'stopped', failed: 'failed' };
@@ -152,7 +173,7 @@ async function runBridge(startPayload) {
   server.once('close', () => finish(turnId ? 'unknown' : 'failed', 'Codex app-server closed unexpectedly'));
 
   globalThis.__handleInput = async msg => {
-    if (msg.type === 'stop') { stopping = true; await interrupt(); return; }
+    if (msg.type === 'stop') { stopping = true; pendingRedirect = null; await interrupt(); return; }
     if (!turnId || stopping || ending) return;
     if (msg.type === 'answer') {
       const pr = prompts.get(msg.requestId);
@@ -161,6 +182,12 @@ async function runBridge(startPayload) {
         send({ id: pr.id, result: pr.answer(msg.text) });
         emit('resolved', { id: msg.requestId });
       }
+      return;
+    }
+    if (msg.interrupt === true) {
+      pendingRedirect = { id: msg.id, text: msg.text };
+      emit('progress', { text: '收到硬改道指令，正在中断当前跑偏轮次…' });
+      await interrupt();
       return;
     }
     await rpc('turn/steer', { threadId, expectedTurnId: turnId, input: textInput(msg.text), clientUserMessageId: msg.id }).catch(() => {});
@@ -181,6 +208,8 @@ async function runBridge(startPayload) {
       ...(sessionId ? { threadId: sessionId, excludeTurns: true } : { ephemeral: false, threadSource: 'automation', allowProviderModelFallback: false }),
     }, 60_000);
     threadId = response.thread?.id;
+    threadModel = response.model || null;
+    threadEffort = response.reasoningEffort || null;
     if (!threadId) throw new Error('Codex did not return a thread ID');
     emit('session', { sessionId: threadId });
     if (stopping) return finish('stopped');

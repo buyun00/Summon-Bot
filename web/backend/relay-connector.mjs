@@ -495,6 +495,11 @@ export class RelayConnector {
                 this.broadcastLocalSse(payload);
               } else if (payload.type === 'node.event' && payload.nodeId && payload.nodeId !== this.activeLocalNodeId()) {
                 this.broadcastLocalSse(payload);
+              } else if (payload.type === 'user.profile' && payload.user) {
+                this.state.user = payload.user;
+                void this.saveConfig().catch(() => {});
+                void this.syncCloudProfileToLocal(payload.user).catch(() => {});
+                this.broadcastLocalSse(payload);
               }
             }
           }
@@ -610,9 +615,126 @@ export class RelayConnector {
     };
     this.maxUploadMb = result.maxUploadMb || 20;
     await this.saveConfig();
+    void this.syncCloudProfileToLocal(result.user).catch(() => {});
     this.connectTunnel();
     this.startHubEventsBridge();
     return this.getAuthMe();
+  }
+
+  async localGatewayJson(method, path, body) {
+    const target = new URL(path, this.gatewayUrl);
+    const headers = {
+      Authorization: `Bearer ${this.gatewayToken}`,
+      'X-Summon-Protocol': String(PROTOCOL_VERSION),
+      Accept: 'application/json',
+    };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const res = await fetch(target, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return null;
+    return res.json().catch(() => null);
+  }
+
+  async syncCloudProfileToLocal(cloudUser) {
+    if (!cloudUser) return;
+    if (cloudUser.displayName) {
+      await this.localGatewayJson('PUT', '/api/user-profile', { displayName: cloudUser.displayName }).catch(() => {});
+    }
+    if (!this.state.userToken) return;
+    if (cloudUser.avatarUrl) {
+      try {
+        const res = await fetch(`${this.state.hubUrl}${cloudUser.avatarUrl}`, {
+          headers: { Authorization: `Bearer ${this.state.userToken}` },
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (res.ok) {
+          const mime = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
+          if (['image/jpeg', 'image/png', 'image/webp'].includes(mime)) {
+            const buf = Buffer.from(await res.arrayBuffer());
+            if (buf.length && buf.length <= 1024 * 1024) {
+              const dataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+              await this.localGatewayJson('PUT', '/api/user-profile/avatar', { dataUrl }).catch(() => {});
+            }
+          }
+        }
+      } catch {}
+    } else if (cloudUser.avatarVersion > 0 && !cloudUser.avatarUrl) {
+      await this.localGatewayJson('DELETE', '/api/user-profile/avatar', {}).catch(() => {});
+    }
+  }
+
+  async updateCloudProfile(payload) {
+    if (!this.state.userToken) throw Object.assign(new Error('尚未登录云端账号'), { status: 401 });
+    const data = await this.hubFetchJson('PUT', '/hub/auth/profile', payload);
+    if (data?.user) {
+      this.state.user = data.user;
+      await this.saveConfig().catch(() => {});
+      await this.localGatewayJson('PUT', '/api/user-profile', { displayName: data.user.displayName }).catch(() => {});
+      this.broadcastLocalSse({ type: 'user.profile', user: data.user });
+    }
+    return data;
+  }
+
+  async updateCloudAvatar(payload) {
+    if (!this.state.userToken) throw Object.assign(new Error('尚未登录云端账号'), { status: 401 });
+    const data = await this.hubFetchJson('PUT', '/hub/auth/avatar', payload);
+    if (data?.user) {
+      this.state.user = data.user;
+      await this.saveConfig().catch(() => {});
+      if (typeof payload?.dataUrl === 'string') {
+        await this.localGatewayJson('PUT', '/api/user-profile/avatar', { dataUrl: payload.dataUrl }).catch(() => {});
+      }
+      this.broadcastLocalSse({ type: 'user.profile', user: data.user });
+    }
+    return data;
+  }
+
+  async deleteCloudAvatar() {
+    if (!this.state.userToken) throw Object.assign(new Error('尚未登录云端账号'), { status: 401 });
+    const data = await this.hubFetchJson('DELETE', '/hub/auth/avatar');
+    if (data?.user) {
+      this.state.user = data.user;
+      await this.saveConfig().catch(() => {});
+      await this.localGatewayJson('DELETE', '/api/user-profile/avatar', {}).catch(() => {});
+      this.broadcastLocalSse({ type: 'user.profile', user: data.user });
+    }
+    return data;
+  }
+
+  proxyHubAvatar(req, res, search = '') {
+    if (!this.state.userToken) {
+      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ error: '尚未设置云端头像', code: 'avatar_not_found' }));
+      return;
+    }
+    const target = new URL(`/hub/auth/avatar${search}`, this.state.hubUrl);
+    const reqFn = target.protocol === 'https:' ? httpsRequest : httpRequest;
+    const outgoing = reqFn(target, {
+      method: req.method,
+      headers: { Authorization: `Bearer ${this.state.userToken}` },
+    }, incoming => {
+      const responseHeaders = Object.fromEntries(
+        Object.entries(incoming.headers).filter(([k]) => !hopHeaders.has(k.toLowerCase()) && k.toLowerCase() !== 'set-cookie'),
+      );
+      responseHeaders['X-Content-Type-Options'] = 'nosniff';
+      res.writeHead(incoming.statusCode || 502, responseHeaders);
+      if (req.method === 'HEAD') { incoming.resume(); res.end(); return; }
+      incoming.on('error', () => res.destroy());
+      incoming.pipe(res);
+    });
+    outgoing.once('error', () => {
+      if (!res.headersSent) {
+        res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ error: '中枢头像暂不可达' }));
+      } else res.destroy();
+    });
+    outgoing.setTimeout(15_000, () => outgoing.destroy(new Error('Hub avatar timeout')));
+    res.once('close', () => outgoing.destroy());
+    outgoing.end();
   }
 
   async logoutHub() {

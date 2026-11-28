@@ -195,6 +195,55 @@ struct ModelQuotaDetailsView: View {
             if store.modelSummary["work"].object != nil {
                 Section("工作引擎") { ModelUsageDetails(item: store.modelSummary["work"]) }
             }
+            if !entries.filter({ $0["configured"].bool == true }).isEmpty {
+                Section("角色模型分配") {
+                    let configured = entries.filter { $0["configured"].bool == true }
+                    let routing = data["roleRouting"]
+                    ForEach([("fast_read", "快读", false), ("task_observer", "任务监督", true), ("conversation", "主对话", false), ("pi_session", "独立 Pi", false)], id: \.0) { key, title, optionalFollowFast in
+                        let slot = routing[key]
+                        let currentConnID = slot["connection_id"].string ?? ""
+                        let currentModel = slot["model"].string ?? ""
+                        let connName = configured.first(where: { $0["id"].string == currentConnID })?["name"].string ?? (optionalFollowFast ? "跟随快读（默认）" : "默认")
+                        Menu {
+                            if optionalFollowFast {
+                                Button("跟随快读（默认）") {
+                                    run {
+                                        var next = routing.object ?? [:]
+                                        next[key] = .null
+                                        data = try await store.request(path: "/api/model-settings/routing", method: "POST", body: .object(["roleRouting": .object(next)]))
+                                    }
+                                }
+                            }
+                            ForEach(Array(configured.enumerated()), id: \.offset) { _, conn in
+                                let cid = conn["id"].stringValue
+                                let cname = conn["name"].stringValue
+                                let cmodel = conn["model"].stringValue
+                                Button("\(cname) · \(cmodel)") {
+                                    run {
+                                        var next = routing.object ?? [:]
+                                        next[key] = .object([
+                                            "connection_id": .string(cid),
+                                            "model": .string(cmodel),
+                                            "thinking_level": key == "fast_read" || key == "task_observer" ? .string("off") : .string("high"),
+                                        ])
+                                        data = try await store.request(path: "/api/model-settings/routing", method: "POST", body: .object(["roleRouting": .object(next)]))
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                Text(title).foregroundStyle(.primary)
+                                Spacer()
+                                Text(currentConnID.isEmpty && optionalFollowFast ? "跟随快读（默认）" : (currentModel.isEmpty ? connName : "\(connName) · \(currentModel)"))
+                                    .summonFont(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .disabled(busy)
+                    }
+                }
+            }
             Section("默认模型连接") {
                 ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
                     Button { draft = entry; login = .null } label: {

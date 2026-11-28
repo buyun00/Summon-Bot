@@ -55,6 +55,31 @@ export async function startWeb({ host = '127.0.0.1', port = 8787, dataRoot, getR
     }
   }
 
+  function proxyWebhookToLocalGateway(req, res, apiPathAndSearch) {
+    const target = new URL(apiPathAndSearch, upstream);
+    const headers = { Accept: 'application/json' };
+    if (typeof req.headers['x-webhook-token'] === 'string') headers['X-Webhook-Token'] = req.headers['x-webhook-token'];
+    if (typeof req.headers.authorization === 'string') headers.Authorization = req.headers.authorization;
+    if (typeof req.headers['x-idempotency-key'] === 'string') headers['X-Idempotency-Key'] = req.headers['x-idempotency-key'];
+    if (req.headers['content-type']) headers['Content-Type'] = req.headers['content-type'];
+    if (req.headers['content-length']) headers['Content-Length'] = req.headers['content-length'];
+    const outgoing = (target.protocol === 'https:' ? httpsRequest : httpRequest)(target, { method: 'POST', headers }, incoming => {
+      const responseHeaders = Object.fromEntries(Object.entries(incoming.headers).filter(([key]) => !hopHeaders.has(key.toLowerCase()) && key.toLowerCase() !== 'set-cookie'));
+      responseHeaders['Cache-Control'] = 'private, no-store, no-transform';
+      responseHeaders['X-Content-Type-Options'] = 'nosniff';
+      res.writeHead(incoming.statusCode || 502, responseHeaders);
+      incoming.on('error', () => res.destroy());
+      incoming.pipe(res);
+    });
+    active.add(outgoing);
+    outgoing.once('close', () => active.delete(outgoing));
+    outgoing.once('error', error => { if (!res.headersSent) json(res, 502, { error: '实例暂不可达', code: error?.code || 'upstream_unreachable' }); else res.destroy(); });
+    outgoing.setTimeout(30000, () => outgoing.destroy(new Error('Webhook request timed out')));
+    req.once('error', error => outgoing.destroy(error));
+    res.once('close', () => outgoing.destroy());
+    req.pipe(outgoing);
+  }
+
   function proxyToLocalGateway(req, res, apiPathAndSearch) {
     if (!['GET', 'HEAD', 'POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method)) return json(res, 405, { error: '不支持此方法' });
     const writes = !['GET', 'HEAD'].includes(req.method);
@@ -144,6 +169,10 @@ export async function startWeb({ host = '127.0.0.1', port = 8787, dataRoot, getR
         res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store', 'Service-Worker-Allowed': '/' });
         res.end(req.method === 'HEAD' ? undefined : script); return;
       }
+      if (req.method === 'POST' && /^\/api\/webhooks\/[^/]+\/ingest$/.test(url.pathname)) {
+        proxyWebhookToLocalGateway(req, res, `${url.pathname}${url.search}`);
+        return;
+      }
       const page = Boolean(game);
       if (!authorize(req, res, url, requestOrigin, { page })) return;
       if (game) return await game.serveLauncher(req, res, url);
@@ -168,6 +197,12 @@ export async function startWeb({ host = '127.0.0.1', port = 8787, dataRoot, getR
           if (url.pathname === '/hub/auth/login' && req.method === 'POST') return json(res, 200, await relay.authWithHub('login', await readJsonBody(req)));
           if (url.pathname === '/hub/auth/logout' && req.method === 'POST') return json(res, 200, await relay.logoutHub());
           if (url.pathname === '/hub/auth/password' && req.method === 'POST') return json(res, 200, await relay.hubFetchJson('POST', '/hub/auth/password', await readJsonBody(req)));
+          if (url.pathname === '/hub/auth/profile' && req.method === 'PUT') return json(res, 200, await relay.updateCloudProfile(await readJsonBody(req)));
+          if (url.pathname === '/hub/auth/avatar') {
+            if (['GET', 'HEAD'].includes(req.method)) { relay.proxyHubAvatar(req, res, url.search); return; }
+            if (req.method === 'PUT') return json(res, 200, await relay.updateCloudAvatar(await readJsonBody(req, 2 * 1024 * 1024)));
+            if (req.method === 'DELETE') return json(res, 200, await relay.deleteCloudAvatar());
+          }
           if (url.pathname === '/hub/nodes' && req.method === 'GET') return json(res, 200, { nodes: await relay.listNodes() });
           if (url.pathname === '/hub/events' && req.method === 'GET') { relay.subscribeEvents(res); return; }
           if (url.pathname === '/hub/devices' && req.method === 'GET') {

@@ -1,0 +1,333 @@
+import { randomUUID } from 'node:crypto';
+import { readHostProfile } from '../../../capabilities/bot-management/folders.mjs';
+import { knowledgeIndexPath } from '../../../capabilities/knowledge/service.mjs';
+import { bindModel, boundModel } from '../agent/model.mjs';
+import { textMessage } from '../context/projection.mjs';
+
+const OBSERVER_TIMEOUT_MS = 25_000;
+const SHORT_RUN_BYPASS_MS = 20_000;
+const MIN_FLUSH_GAP_MS = 12_000;
+const HEARTBEAT_FLUSH_MS = 30_000;
+const FIRST_MUTATION_MIN_MS = 8_000;
+const BATCH_EVENT_THRESHOLD = 6;
+const ALERT_COOLDOWN_MS = 90_000;
+const MAX_HISTORY_PAIRS = 24;
+
+// Immutable platform-shared system prompt across all active Task Observers for maximum KV-Cache hit.
+const observerSystemPrompt = [
+  '你是 Summon Bot 平台托管的「任务级轻观察轨（Task Observer）」。你不隶属任何 Bot，也绝不发群聊消息、不惊动无关成员。',
+  '你的唯一职责：基于不可变任务锚点（原始目标、意图、宿主红线）和纯追加的增量执行轨迹，同时产出两项结构化判断：',
+  '1. `panel_update`（纯 UI 进展面板，给用户看，彻底告别黑盒）：',
+  '   - `worth_showing`: boolean — 本段增量是否代表用户能看懂的实质进展（读文件/切目录等碎片琐事判 false，修改关键模块、定位根因、完成构建、进入新阶段判 true）。',
+  '   - `live_summary`: string | null — 一句 8–42 字自然中文人话概括「现在正在干什么/推进到哪了」（无原始命令堆砌、无底层日志噪声）。',
+  '   - `milestone`: string | null — 仅当本段确有阶段性里程碑（如「已定位根因」「已完成后端接口改造」「构建校验通过」）时输出 8–48 字精简节点，否则必须为 null。',
+  '2. `alert`（私有吹哨警报，仅投递给本任务主责 Bot，默认必须为 null）：',
+  '   - **极度克制，宁缺毋滥**：正常试错、单次命令报错随即自修、合理重构均不得触发 alert。',
+  '   - 仅在发现以下确凿问题时才输出 alert 对象：',
+  '     a) `drift`: 明显偏离原始目标或触碰宿主红线（如 `intent:"inquiry"` 阶段动生产配置、擅自修改无关项目）；',
+  '     b) `stall`: 同一错误反复重试 3+ 次原地打转或陷入死循环/无意义等待；',
+  '     c) `conflict`: 同任务下多个并行子会话修改同一批文件发生冲突；',
+  '     d) `scope_violation`: 未经确认擅自缩水需求核心部分或绕过用户明确要求。',
+  '   - 格式：`{"severity":"warn"|"critical","kind":"drift"|"stall"|"conflict"|"scope_violation","summary":"具体证据与问题（<=120字）","suggested_action":"steer"|"hard_redirect"|"ask_user"|"inspect"}`',
+  '严格只输出单个合法 JSON 对象，不加 Markdown 代码块或任何额外解释：',
+  '{"panel_update":{"worth_showing":true|false,"live_summary":"..."|null,"milestone":"..."|null},"alert":null|{...}}',
+].join('\n');
+
+function extractJson(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  try {
+    const parsed = JSON.parse(candidate);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch {}
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    try {
+      const parsed = JSON.parse(candidate.slice(start, end + 1));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch {}
+  }
+  return null;
+}
+
+function isMutationTool(toolName = '', command = '') {
+  const name = String(toolName || '').toLowerCase();
+  if (['filechange', 'edit_file', 'write_file', 'replace_file_content', 'multi_replace_file_content', 'apply_patch'].includes(name)) {
+    return true;
+  }
+  return /\b(edit|write|patch|commit|deploy|release|build)\b/i.test(String(command || ''));
+}
+
+export class TaskObserver {
+  constructor(runtime) {
+    this.runtime = runtime;
+    this.platform = runtime.platform;
+    this.tracks = new Map(); // taskId -> Track
+    this.closed = false;
+  }
+
+  getOrCreateTrack(task) {
+    const existing = this.tracks.get(task.id);
+    if (existing) return existing;
+    const room = this.platform.store.get('rooms', task.room_id);
+    const ownerBot = task.owner_bot_id ? this.platform.store.get('platform-bots', task.owner_bot_id) : null;
+    const hostProfile = readHostProfile(this.platform.dataRoot).content.trim().slice(0, 1200);
+    const anchor = {
+      type: 'task_anchor',
+      task_id: task.id,
+      room_id: task.room_id,
+      room_name: room?.name || task.room_id,
+      title: task.title,
+      intent: task.intent || 'inquiry',
+      done_criteria: task.done_criteria || '',
+      owner_bot: ownerBot?.name || task.owner_bot_id || null,
+      knowledge_index_file: knowledgeIndexPath(this.platform.dataRoot),
+      ...(hostProfile ? { host_red_lines: hostProfile } : {}),
+    };
+    const track = {
+      taskId: task.id,
+      roomId: task.room_id,
+      createdAtMs: Date.now(),
+      anchorMessage: textMessage(anchor, Date.now()),
+      history: [], // append-only [userDelta, assistantJson, ...]
+      pendingDelta: [],
+      errorCountInBatch: 0,
+      sawFirstMutation: false,
+      inFlight: false,
+      lastFlushMs: 0,
+      everEvaluated: false,
+      lastAlertAtByKind: new Map(),
+      heartbeatTimer: null,
+      controller: null,
+    };
+    this.tracks.set(task.id, track);
+    return track;
+  }
+
+  onSignal(sessionId, signal) {
+    if (this.closed || !sessionId || !signal) return;
+    const task = this.platform.tasks?.findBySession?.(sessionId);
+    if (!task || ['completed', 'stopped'].includes(task.status)) return;
+
+    const session = this.platform.store.get('platform-sessions', sessionId);
+    const shortSid = String(sessionId).slice(0, 8);
+    const engine = session?.engine || signal.engine || 'exec';
+    const track = this.getOrCreateTrack(task);
+    const nowMs = Date.now();
+    const elapsedSec = Math.max(0, Math.round((nowMs - track.createdAtMs) / 1000));
+
+    if (signal.type === 'started') {
+      track.pendingDelta.push(`[+${elapsedSec}s ${engine}/${shortSid}] 启动：${signal.program || engine}`);
+      this.armHeartbeat(track);
+      return;
+    }
+
+    if (signal.type === 'progress' && signal.text) {
+      track.pendingDelta.push(`[+${elapsedSec}s ${engine}/${shortSid}] 进展：${signal.text.slice(0, 260)}`);
+    } else if (signal.type === 'tool') {
+      const failed = signal.status === 'failed';
+      const detail = failed ? (signal.text || signal.command || '') : (signal.command || '');
+      track.pendingDelta.push(`[+${elapsedSec}s ${engine}/${shortSid}] ${failed ? '报错' : '工具'}[${signal.tool}/${signal.phase}]: ${String(detail).slice(0, 220)}`);
+      if (failed) track.errorCountInBatch++;
+      if (!track.sawFirstMutation && isMutationTool(signal.tool, signal.command)) {
+        track.sawFirstMutation = true;
+        if (nowMs - track.createdAtMs >= FIRST_MUTATION_MIN_MS) {
+          this.scheduleFlush(track, false);
+          return;
+        }
+      }
+    } else if (signal.type === 'finished') {
+      // Deterministic 0-token bypass for short, clean runs
+      const durationMs = Number(signal.duration_ms || 0);
+      if (durationMs < SHORT_RUN_BYPASS_MS && !track.everEvaluated && signal.status === 'completed') {
+        clearTimeout(track.heartbeatTimer);
+        track.heartbeatTimer = null;
+        track.pendingDelta.length = 0;
+        track.errorCountInBatch = 0;
+        return;
+      }
+      const preview = signal.error ? `失败：${signal.error.slice(0, 240)}` : (signal.resultPreview ? `完成摘要：${signal.resultPreview.slice(0, 260)}` : `结束(${signal.status})`);
+      track.pendingDelta.push(`[+${elapsedSec}s ${engine}/${shortSid}] ${preview}`);
+      this.scheduleFlush(track, true);
+      return;
+    }
+
+    if (track.pendingDelta.length > 24) {
+      track.pendingDelta.splice(0, track.pendingDelta.length - 24);
+    }
+
+    const sinceLast = nowMs - (track.lastFlushMs || track.createdAtMs);
+    const shouldFlush =
+      (track.errorCountInBatch >= 2 && sinceLast >= 6_000) ||
+      (track.pendingDelta.length >= BATCH_EVENT_THRESHOLD && sinceLast >= MIN_FLUSH_GAP_MS) ||
+      (sinceLast >= HEARTBEAT_FLUSH_MS && track.pendingDelta.length > 0);
+
+    if (shouldFlush) {
+      this.scheduleFlush(track, false);
+    } else {
+      this.armHeartbeat(track);
+    }
+  }
+
+  armHeartbeat(track) {
+    if (track.heartbeatTimer || this.closed) return;
+    track.heartbeatTimer = setTimeout(() => {
+      track.heartbeatTimer = null;
+      if (this.closed || !this.tracks.has(track.taskId)) return;
+      if (track.pendingDelta.length > 0 && !track.inFlight) {
+        this.scheduleFlush(track, false);
+      }
+    }, HEARTBEAT_FLUSH_MS);
+    track.heartbeatTimer.unref?.();
+  }
+
+  scheduleFlush(track, force = false) {
+    if (this.closed || !this.tracks.has(track.taskId)) return;
+    clearTimeout(track.heartbeatTimer);
+    track.heartbeatTimer = null;
+    if (track.inFlight) return;
+    if (!track.pendingDelta.length) return;
+    const nowMs = Date.now();
+    if (!force && track.lastFlushMs > 0 && nowMs - track.lastFlushMs < MIN_FLUSH_GAP_MS) {
+      this.armHeartbeat(track);
+      return;
+    }
+    void this.evaluateTrack(track);
+  }
+
+  async evaluateTrack(track) {
+    if (track.inFlight || this.closed || this.runtime.draining || this.platform.draining) return;
+    const task = this.platform.tasks?.get?.(track.taskId);
+    if (!task || ['completed', 'stopped'].includes(task.status)) {
+      this.destroyTrack(track.taskId);
+      return;
+    }
+
+    const resolved = this.platform.models?.resolveTaskObserver?.();
+    if (!resolved?.connection_id || !resolved?.id) return;
+
+    let modelSelection, model;
+    try {
+      modelSelection = bindModel(this.runtime.model, resolved, 'task_observer');
+      model = boundModel(this.runtime.model, modelSelection);
+    } catch {
+      return;
+    }
+
+    const lines = track.pendingDelta.splice(0, track.pendingDelta.length);
+    track.errorCountInBatch = 0;
+    if (!lines.length) return;
+
+    track.inFlight = true;
+    track.lastFlushMs = Date.now();
+    const controller = new AbortController();
+    track.controller = controller;
+
+    try {
+      // Keep bounded append-only history so cache stays hot while preventing unbounded growth
+      if (track.history.length > MAX_HISTORY_PAIRS * 2) {
+        const latestMilestones = (task.milestones || []).slice(-6).map(m => m.text);
+        track.history = latestMilestones.length
+          ? [textMessage({ type: 'folded_milestones', milestones: latestMilestones })]
+          : [];
+      }
+
+      const deltaMsg = {
+        role: 'user',
+        timestamp: Date.now(),
+        content: [{ type: 'text', text: lines.join('\n') }],
+      };
+
+      const systemMsg = {
+        role: 'system',
+        timestamp: track.createdAtMs,
+        content: observerSystemPrompt,
+      };
+      const messages = [systemMsg, track.anchorMessage, ...track.history, deltaMsg];
+      const cacheSessionId = ['openai-codex-responses', 'openai-responses'].includes(model.api)
+        ? `summon-task-observer:${track.taskId}`
+        : undefined;
+
+      const stream = this.runtime.engine.provider.stream(model, { messages }, {
+        signal: controller.signal,
+        maxTokens: 320,
+        timeoutMs: OBSERVER_TIMEOUT_MS,
+        reasoning: modelSelection.thinking_level ?? 'off',
+        cacheSessionId,
+        usageContext: {
+          purpose: 'task_observer',
+          botId: 'platform-observer',
+          roomId: track.roomId,
+          sessionId: `task-observer:${track.taskId}`,
+          runId: randomUUID(),
+          chargeAccount: 'host',
+          submittedBy: { kind: 'platform', id: 'platform' },
+        },
+      });
+      const answer = await stream.result();
+      if (controller.signal.aborted || !this.tracks.has(track.taskId)) return;
+      if (answer?.stopReason !== 'stop') return;
+
+      const raw = (answer.content || [])
+        .filter(part => part?.type === 'text' && typeof part.text === 'string')
+        .map(part => part.text)
+        .join('\n');
+      const parsed = extractJson(raw);
+      if (!parsed) return;
+
+      track.everEvaluated = true;
+      track.history.push(deltaMsg, {
+        role: 'assistant',
+        timestamp: Date.now(),
+        content: [{ type: 'text', text: JSON.stringify(parsed).slice(0, 600) }],
+      });
+
+      const panel = parsed.panel_update;
+      if (panel && typeof panel === 'object' && panel.worth_showing === true) {
+        const liveSummary = typeof panel.live_summary === 'string' && panel.live_summary.trim() ? panel.live_summary.trim() : null;
+        const milestone = typeof panel.milestone === 'string' && panel.milestone.trim() ? panel.milestone.trim() : null;
+        if (liveSummary || milestone) {
+          this.platform.tasks.recordObserverPanel(track.taskId, { live_summary: liveSummary, milestone });
+        }
+      }
+
+      const alert = parsed.alert;
+      if (alert && typeof alert === 'object' && typeof alert.summary === 'string' && alert.summary.trim()) {
+        const kind = String(alert.kind || 'drift');
+        const severity = alert.severity === 'critical' ? 'critical' : 'warn';
+        const lastAlertAt = track.lastAlertAtByKind.get(kind) || 0;
+        if (severity === 'critical' || Date.now() - lastAlertAt >= ALERT_COOLDOWN_MS) {
+          track.lastAlertAtByKind.set(kind, Date.now());
+          this.platform.tasks.deliverTaskAlert(track.taskId, alert);
+        }
+      }
+    } catch {
+      // Observer errors are strictly non-fatal and never disrupt work sessions.
+    } finally {
+      track.inFlight = false;
+      if (track.controller === controller) track.controller = null;
+      if (!this.closed && this.tracks.has(track.taskId) && track.pendingDelta.length > 0) {
+        this.armHeartbeat(track);
+      }
+    }
+  }
+
+  destroyTrack(taskId) {
+    const track = this.tracks.get(taskId);
+    if (!track) return;
+    clearTimeout(track.heartbeatTimer);
+    try { track.controller?.abort(); } catch {}
+    this.tracks.delete(taskId);
+  }
+
+  async close() {
+    this.closed = true;
+    for (const trackId of [...this.tracks.keys()]) {
+      this.destroyTrack(trackId);
+    }
+  }
+}

@@ -196,6 +196,84 @@ private fun modelGauge(item: SummonJson): ModelGaugeData {
                     }
                 }
             }
+            val configuredConnections = data["connections"].array.orEmpty().filter { it["configured"].bool == true }
+            if (configuredConnections.isNotEmpty()) {
+                val routing = data["roleRouting"]
+                Surface(shape = RoundedCornerShape(18.dp), color = palette.surface) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("角色模型分配", style = MaterialTheme.typography.titleMedium)
+                        Text("任务监督默认跟随快读设置，也可单独指定模型。", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
+                        listOf(
+                            Triple("fast_read", "快读", false),
+                            Triple("task_observer", "任务监督", true),
+                            Triple("conversation", "主对话", false),
+                            Triple("pi_session", "独立 Pi", false),
+                        ).forEach { (roleKey, roleTitle, optionalFollowFast) ->
+                            val slot = routing[roleKey]
+                            val currentConnId = slot["connection_id"].string.orEmpty()
+                            val currentModel = slot["model"].string.orEmpty()
+                            val choices = buildList {
+                                if (optionalFollowFast) add("__follow_fast__" to "跟随快读（默认）")
+                                configuredConnections.forEach { conn ->
+                                    val cid = conn["id"].stringValue
+                                    val cname = conn["name"].stringValue
+                                    val cmodel = conn["model"].stringValue
+                                    add("$cid||$cmodel" to if (cmodel.isNotBlank()) "$cname · $cmodel" else cname)
+                                }
+                            }
+                            val currentKey = if (currentConnId.isEmpty() && optionalFollowFast) "__follow_fast__" else "$currentConnId||$currentModel"
+                            val currentLabel = choices.firstOrNull { it.first == currentKey }?.second
+                                ?: if (currentConnId.isEmpty() && optionalFollowFast) "跟随快读（默认）"
+                                else {
+                                    val cname = configuredConnections.firstOrNull { it["id"].string == currentConnId }?.get("name")?.string ?: currentConnId
+                                    if (currentModel.isNotBlank()) "$cname · $currentModel" else cname.ifBlank { "默认" }
+                                }
+                            var menuOpen by remember(roleKey) { mutableStateOf(false) }
+                            Box {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(palette.surfaceElevated)
+                                        .clickable(enabled = !busy) { menuOpen = true }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(roleTitle, style = MaterialTheme.typography.bodyMedium)
+                                    Text(currentLabel, color = palette.textSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                                }
+                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, modifier = Modifier.heightIn(max = 300.dp)) {
+                                    choices.forEach { (choiceKey, label) ->
+                                        DropdownMenuItem(
+                                            text = { Text(label) },
+                                            onClick = {
+                                                menuOpen = false
+                                                perform {
+                                                    val next = routing.obj.orEmpty().toMutableMap()
+                                                    if (choiceKey == "__follow_fast__") {
+                                                        next[roleKey] = SummonJson.Null
+                                                    } else {
+                                                        val parts = choiceKey.split("||", limit = 2)
+                                                        val cid = parts.getOrElse(0) { "" }
+                                                        val cmodel = parts.getOrElse(1) { "" }
+                                                        next[roleKey] = SummonJson.obj(
+                                                            "connection_id" to SummonJson.Str(cid),
+                                                            "model" to SummonJson.Str(cmodel),
+                                                            "thinking_level" to SummonJson.Str(if (roleKey == "fast_read" || roleKey == "task_observer") "off" else "high"),
+                                                        )
+                                                    }
+                                                    data = store.request("/api/model-settings/routing", "POST", SummonJson.obj("roleRouting" to SummonJson.Obj(next)))
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Text("默认模型连接", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 listOf("codex" to "Codex 订阅", "grok" to "Grok 订阅", "api" to "通用 API").forEach { (kind, title) -> TextButton(enabled = !busy, onClick = { draft = SummonJson.obj("kind" to SummonJson.Str(kind), "name" to SummonJson.Str(title), "model" to SummonJson.Str(when(kind) { "codex" -> "gpt-6-luna"; "grok" -> "grok-4.7"; else -> "" })); login = SummonJson.Null }) { Text("+ $title", fontSize = 12.sp) } }

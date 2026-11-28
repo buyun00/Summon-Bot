@@ -23,6 +23,8 @@ final class SummonStore {
     private(set) var draftMentions: [String: [String]] = [:]
     private(set) var draftReplies: [String: String] = [:]
     private(set) var draftReferences: [String: [SummonReference]] = [:]
+    private(set) var draftTaskIDs: [String: String] = [:]
+    private(set) var draftTaskTitles: [String: String] = [:]
     private(set) var selectedRoomID: String?
     private(set) var isLoading = false
     private(set) var isRefreshing = false
@@ -35,7 +37,7 @@ final class SummonStore {
     private(set) var modelSummary: SummonJSONValue = .null
     private(set) var roomExecutions: [String: [SummonJSONValue]] = [:]
     private(set) var roomActivities: [String: [SummonRoomActivity]] = [:]
-    private(set) var roomGoals: [String: SummonRoomGoal] = [:]
+    private(set) var roomTasks: [String: [SummonRoomTask]] = [:]
     private(set) var optimisticRoomWork: [String: SummonOptimisticWork] = [:]
     private(set) var roomSuspendedRuns: [String: [SummonJSONValue]] = [:]
     private(set) var roomMessageStates: [String: [String: SummonJSONValue]] = [:]
@@ -271,7 +273,7 @@ final class SummonStore {
         deliveries = [:]
         messageSummaries = [:]
         roomActivities = [:]
-        roomGoals = [:]
+        roomTasks = [:]
         optimisticRoomWork = [:]
         cursors = [:]
         roomSuspendedRuns = [:]
@@ -350,6 +352,9 @@ final class SummonStore {
     @discardableResult
     func updateUserDisplayName(_ name: String) async throws -> SummonUserProfile {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let client {
+            _ = try? await client.request(SummonJSONValue.self, path: "/hub/auth/profile", method: "PUT", body: .object(["displayName": .string(trimmed)]))
+        }
         let profile = try await business(
             SummonUserProfile.self,
             "/api/user-profile",
@@ -363,6 +368,9 @@ final class SummonStore {
     @discardableResult
     func uploadUserAvatar(dataUrl: String) async throws -> SummonUserProfile {
         do {
+            if let client {
+                _ = try? await client.request(SummonJSONValue.self, path: "/hub/auth/avatar", method: "PUT", body: .object(["dataUrl": .string(dataUrl)]))
+            }
             let profile = try await business(
                 SummonUserProfile.self,
                 "/api/user-profile/avatar",
@@ -375,12 +383,15 @@ final class SummonStore {
             }
             return profile
         } catch SummonAPIError.http(413, _, _) {
-            throw SummonAPIError.http(413, "头像太大了，换一张")
+            throw SummonAPIError.http(413, "头像不能超过 1 MB，换一张试试")
         }
     }
 
     @discardableResult
     func deleteUserAvatar() async throws -> SummonUserProfile {
+        if let client {
+            _ = try? await client.request(SummonJSONValue.self, path: "/hub/auth/avatar", method: "DELETE", body: nil)
+        }
         let profile = try await business(SummonUserProfile.self, "/api/user-profile/avatar", "DELETE", nil)
         userAvatarImages.removeAll()
         applyUserProfile(profile)
@@ -496,7 +507,10 @@ final class SummonStore {
             bots = state.bots
             rooms = state.rooms
             archivedRooms = state.archivedRooms ?? []
-            roomGoals = Dictionary(uniqueKeysWithValues: (rooms + archivedRooms).compactMap { r in r.goal.map { (r.id, $0) } })
+            roomTasks = Dictionary(uniqueKeysWithValues: (rooms + archivedRooms).compactMap { r in
+                guard let list = r.tasks, !list.isEmpty else { return nil }
+                return (r.id, list)
+            })
             if let model = state.modelSettings { modelSummary = model }
             if let profile = state.userProfile {
                 applyUserProfile(profile)
@@ -610,18 +624,52 @@ final class SummonStore {
     func deliveryFacts(_ id: String) -> [SummonDelivery] { deliveries[id] ?? [] }
     func summaryFacts(_ id: String) -> [SummonMessageSummary] { messageSummaries[id] ?? [] }
     func activitiesForRoom(_ id: String) -> [SummonRoomActivity] { roomActivities[id] ?? [] }
-    func goalForRoom(_ id: String) -> SummonRoomGoal? { roomGoals[id] ?? room(id: id)?.goal }
-    func resumeRoomGoal(_ roomID: String) async throws {
-        _ = try await request(path: Self.roomPath(roomID) + "/goal", method: "POST", body: .object(["action": .string("resume")]))
+    func tasksForRoom(_ id: String) -> [SummonRoomTask] {
+        let list = roomTasks[id] ?? room(id: id)?.tasks ?? []
+        return list.filter { !($0.status == "awaiting_user" && !($0.user_replied_at ?? "").isEmpty) }
+    }
+    func resumeRoomTask(_ roomID: String, taskID: String) async throws {
+        _ = try await request(path: Self.roomPath(roomID) + "/tasks/\(SummonAPIClient.component(taskID))", method: "POST", body: .object(["action": .string("resume")]))
         scheduleActiveRoomRefresh(roomID, delayMs: 80)
         scheduleRefresh()
     }
-    func clearRoomGoal(_ roomID: String) async throws {
-        _ = try await request(path: Self.roomPath(roomID) + "/goal", method: "POST", body: .object(["action": .string("clear")]))
-        roomGoals.removeValue(forKey: roomID)
-        if let index = rooms.firstIndex(where: { $0.id == roomID }) { rooms[index].goal = nil }
+    func stopRoomTask(_ roomID: String, taskID: String) async throws {
+        _ = try await request(path: Self.roomPath(roomID) + "/tasks/\(SummonAPIClient.component(taskID))", method: "POST", body: .object(["action": .string("stop")]))
         scheduleActiveRoomRefresh(roomID, delayMs: 80)
         scheduleRefresh()
+    }
+    func dismissTaskAlert(_ roomID: String, taskID: String) async throws {
+        _ = try await request(path: Self.roomPath(roomID) + "/tasks/\(SummonAPIClient.component(taskID))", method: "POST", body: .object(["action": .string("dismiss_alert")]))
+        scheduleActiveRoomRefresh(roomID, delayMs: 80)
+        scheduleRefresh()
+    }
+    func clearRoomTask(_ roomID: String, taskID: String) async throws {
+        _ = try await request(path: Self.roomPath(roomID) + "/tasks/\(SummonAPIClient.component(taskID))", method: "POST", body: .object(["action": .string("clear")]))
+        roomTasks[roomID] = (roomTasks[roomID] ?? []).filter { $0.id != taskID }
+        if draftTaskIDs[roomID] == taskID { draftTaskIDs.removeValue(forKey: roomID); draftTaskTitles.removeValue(forKey: roomID) }
+        if let index = rooms.firstIndex(where: { $0.id == roomID }) { rooms[index].tasks = roomTasks[roomID] }
+        scheduleActiveRoomRefresh(roomID, delayMs: 80)
+        scheduleRefresh()
+    }
+    func fetchRoomWebhooks(_ roomID: String) async throws -> [SummonRoomWebhook] {
+        struct Response: Decodable, Sendable { let items: [SummonRoomWebhook] }
+        return try await business(Response.self, Self.roomPath(roomID) + "/webhooks", "GET", nil).items
+    }
+    func createRoomWebhook(_ roomID: String, name: String, mode: String, botID: String?, pushApns: Bool, instructions: String) async throws -> SummonJSONValue {
+        var payload: [String: SummonJSONValue] = [
+            "name": .string(name),
+            "mode": .string(mode),
+            "push_apns": .bool(pushApns),
+            "instructions": .string(instructions),
+        ]
+        if let botID, !botID.isEmpty { payload["bot_id"] = .string(botID) }
+        return try await request(path: Self.roomPath(roomID) + "/webhooks", method: "POST", body: .object(payload))
+    }
+    func toggleRoomWebhook(_ roomID: String, webhookID: String, enabled: Bool) async throws {
+        _ = try await request(path: Self.roomPath(roomID) + "/webhooks/\(SummonAPIClient.component(webhookID))", method: "PATCH", body: .object(["enabled": .bool(enabled)]))
+    }
+    func deleteRoomWebhook(_ roomID: String, webhookID: String) async throws {
+        _ = try await request(path: Self.roomPath(roomID) + "/webhooks/\(SummonAPIClient.component(webhookID))", method: "DELETE")
     }
     func optimisticWorkForRoom(_ id: String) -> SummonOptimisticWork? {
         guard let work = optimisticRoomWork[id] else { return nil }
@@ -630,7 +678,7 @@ final class SummonStore {
     }
     func executionsForRoom(_ id: String) -> [SummonJSONValue] { roomExecutions[id] ?? [] }
     func activeExecutionsForRoom(_ id: String) -> [SummonJSONValue] {
-        let live: Set<String> = ["opening", "running", "submitted", "waiting", "queued", "needs_input", "awaiting_input"]
+        let live: Set<String> = ["opening", "running", "submitted", "waiting", "queued", "cooling_down", "waiting_workspace", "needs_input", "awaiting_input"]
         return (roomExecutions[id] ?? []).filter { live.contains($0["status"].stringValue) }
     }
     func suspendedRunsForRoom(_ roomID: String) -> [SummonJSONValue] {
@@ -714,13 +762,14 @@ final class SummonStore {
                 let nextSuspended = snapshot.suspendedRuns ?? []
                 roomActivities[id] = nextActivities
                 roomSuspendedRuns[id] = nextSuspended
-                if let nextGoal = snapshot.goal {
-                    roomGoals[id] = nextGoal
+                let nextTasks = snapshot.tasks ?? []
+                if !nextTasks.isEmpty {
+                    roomTasks[id] = nextTasks
                 } else {
-                    roomGoals.removeValue(forKey: id)
+                    roomTasks.removeValue(forKey: id)
                 }
                 if let index = rooms.firstIndex(where: { $0.id == id }) {
-                    rooms[index].goal = snapshot.goal
+                    rooms[index].tasks = nextTasks
                 }
                 if let execs { roomExecutions[id] = execs }
                 reconcileOptimisticWork(roomID: id, messages: sortedMessages, activities: nextActivities, suspendedRuns: nextSuspended)
@@ -910,6 +959,15 @@ final class SummonStore {
     func setDraftMentions(_ value: [String], for id: String) { draftMentions[id] = value; schedulePersistence() }
     func setDraftReply(_ value: String?, for id: String) { draftReplies[id] = value; schedulePersistence() }
     func setDraftReferences(_ value: [SummonReference], for id: String) { draftReferences[id] = value; schedulePersistence() }
+    func setDraftTask(_ task: SummonRoomTask?, for id: String) {
+        if let task {
+            draftTaskIDs[id] = task.id
+            draftTaskTitles[id] = task.title
+        } else {
+            draftTaskIDs.removeValue(forKey: id)
+            draftTaskTitles.removeValue(forKey: id)
+        }
+    }
 
     func sendMessage(roomID: String) async {
         guard protocolReady, !sendingRoomIDs.contains(roomID) else { return }
@@ -921,13 +979,15 @@ final class SummonStore {
         let id = Self.newID()
         let message = SummonMessage(id: "local-\(id)", roomId: roomID, senderId: "user", content: text,
             attachments: attachments, references: refs, mentions: draftMentions[roomID] ?? [],
-            replyTo: draftReplies[roomID], clientId: id, createdAt: ISO8601DateFormatter().string(from: Date()))
+            replyTo: draftReplies[roomID], taskId: draftTaskIDs[roomID], clientId: id, createdAt: ISO8601DateFormatter().string(from: Date()))
         pendingMessages.append(SummonPendingMessage(clientID: id, message: message, status: "queued"))
         drafts[roomID] = nil
         draftAttachments[roomID] = nil
         draftMentions[roomID] = nil
         draftReplies[roomID] = nil
         draftReferences[roomID] = nil
+        draftTaskIDs[roomID] = nil
+        draftTaskTitles[roomID] = nil
         await deliver(id, queryFirst: false)
     }
 
@@ -1028,6 +1088,7 @@ final class SummonStore {
                     "attachments": .array(attachments), "references": .array(message.references.map(\.json)),
                     "mentions": .array(message.mentions.map(SummonJSONValue.string))]
                 if let reply = message.replyTo { body["reply_to"] = SummonReference(kind: "event", id: reply).json }
+                if let taskID = message.taskId, !taskID.isEmpty { body["task_id"] = .string(taskID) }
                 if let promptResponse = message.promptResponse { body["prompt_response"] = promptResponse }
                 submittingMessage = true
                 receipt = try await client.request(SummonReceipt.self, path: path, method: "POST", body: .object(body), clientID: id)
@@ -1039,10 +1100,6 @@ final class SummonStore {
             updatePending(id) { $0.message = receipt.message; $0.status = "sent"; $0.error = nil }
             if let index = rooms.firstIndex(where: { $0.id == item.roomID }) {
                 rooms[index].lastMessage = receipt.message
-                if let currentGoal = goalForRoom(item.roomID), ["completed", "stopped"].contains(currentGoal.status) {
-                    roomGoals.removeValue(forKey: item.roomID)
-                    rooms[index].goal = nil
-                }
             }
             if let targetBotID = preferredWorkingBotID(in: item.roomID, deliveries: receipt.deliveries, mentions: receipt.message.mentions) {
                 optimisticRoomWork[item.roomID] = SummonOptimisticWork(botID: targetBotID, sentMessageID: receipt.message.id, startedAt: Date())
@@ -1265,7 +1322,7 @@ final class SummonStore {
         avatarFetchTasks.removeAll()
         userProfile = nil; userAvatarImages = [:]
         bots = []; rooms = []; archivedRooms = []; messageHistory = [:]; deliveries = [:]; messageSummaries = [:]; cursors = [:]; roomExecutions = [:]
-        roomActivities = [:]; roomGoals = [:]; optimisticRoomWork = [:]; roomSuspendedRuns = [:]; roomMessageStates = [:]
+        roomActivities = [:]; roomTasks = [:]; draftTaskIDs = [:]; draftTaskTitles = [:]; optimisticRoomWork = [:]; roomSuspendedRuns = [:]; roomMessageStates = [:]
         pendingMessages = []; drafts = [:]; draftAttachments = [:]; draftMentions = [:]; draftReplies = [:]; draftReferences = [:]
         selectedRoomID = nil; activeRoomID = nil; historyEpoch = nil; lastSyncAt = nil; modelSummary = .null
     }

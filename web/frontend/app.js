@@ -153,30 +153,19 @@ function renderSettingsPanelBody(tab) {
       <div class="settings-card">
         <div class="settings-row settings-account-row">
           <div class="settings-account-main">
-            ${avatar('user', 42)}
+            <button type="button" class="settings-avatar-trigger" data-action="edit-user-profile" title="编辑资料与头像" aria-label="编辑资料与头像">${avatar('user', 46)}<span class="settings-avatar-edit-badge" aria-hidden="true">${icon('edit', 11)}</span></button>
             <div class="settings-row-copy">
               <strong>${esc(identity.name)}</strong>
-              <small><i class="settings-status-dot ${connected ? 'is-ok' : 'is-warn'}" aria-hidden="true"></i>${identity.signedIn ? `@${esc(identity.username || '')} · 云端账号` : '未登录云端账号 · 仅本机使用'} · ${esc(hostLabel)}</small>
+              <small><i class="settings-status-dot ${connected ? 'is-ok' : 'is-warn'}" aria-hidden="true"></i>${identity.signedIn ? `@${esc(identity.username || '')} · 云端账号（资料与头像自动多端同步）` : '未登录云端账号 · 仅本机使用'} · ${esc(hostLabel)}</small>
             </div>
           </div>
           <div class="settings-row-actions">
+            <button type="button" class="secondary-button small-button" data-action="edit-user-profile" ${!ui.protocolReady ? 'disabled' : ''}>编辑资料</button>
             ${!connected ? '<button type="button" class="secondary-button small-button" data-action="refresh">重新连接</button>' : ''}
             ${identity.signedIn
               ? '<button type="button" class="secondary-button small-button" data-hub-action="logout">退出账号</button>'
               : '<button type="button" class="primary-button small-button" data-action="open-account-login">登录云端账号</button>'}
           </div>
-        </div>
-        <div class="settings-row settings-row-stack">
-          <div class="settings-row-copy">
-            <strong>个人资料</strong>
-            <small>设置你的显示名与头像，同步用于所有对话与称呼</small>
-          </div>
-          <form class="settings-profile-form" id="local-profile-form">
-            <input name="name" type="text" maxlength="24" value="${esc(serverProfile?.displayName || identity.name || '')}" placeholder="输入你的名字（1–24 字）" autocomplete="off" ${ui.userProfileSaving ? 'disabled' : ''}>
-            <button type="submit" class="secondary-button small-button" ${!ui.protocolReady || ui.userProfileSaving ? 'disabled' : ''}>${ui.userProfileSaving ? '保存中…' : '保存名字'}</button>
-            <label class="secondary-button small-button settings-upload-btn">更换头像<input type="file" accept="image/png,image/jpeg,image/webp" data-action="upload-owner-avatar" ${!ui.protocolReady || ui.userProfileSaving ? 'disabled' : ''} hidden></label>
-            ${identity.hasServerAvatar ? `<button type="button" class="text-button" data-action="clear-owner-avatar" ${!ui.protocolReady || ui.userProfileSaving ? 'disabled' : ''}>恢复默认</button>` : ''}
-          </form>
         </div>
       </div>
     </div>
@@ -520,7 +509,8 @@ const icons = {
 const icon = (name, size = 18) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">${icons[name] || icons.chat}</svg>`;
 const labels = {
   queued:'待投递', pending:'待确认', sending:'传输中', submitted:'已提交', accepted:'已受理', received:'Bot 已接收',
-  processed:'本轮已处理', running:'正在运行', waiting:'等待结果', needs_input:'待输入', completed:'执行已结束', failed:'失败',
+  processed:'本轮已处理', running:'正在运行', waiting:'等待结果', cooling_down:'配额冷却中', waiting_workspace:'等待工作区写锁',
+  needs_input:'待输入', completed:'执行已结束', failed:'失败',
   cancelled:'已取消', interrupted:'已中断', active:'启用', idle:'空闲', paused:'已暂停', stopping:'停止中',
   stopped:'已停止', unknown:'状态未知', reception_unknown:'接收情况未知', unsupported:'连接不支持', limited:'达到资源限额',
   revoked:'访问已撤销', access_revoked:'访问已撤销', retry:'等待重试', suspended:'运行已挂起', not_submitted:'未提交',
@@ -566,7 +556,7 @@ const resourceLabels = {
 };
 const ui = {
   view:'chat', lastPanelView:'overview', settingsTab:'general', returnToSettingsTab:null, hostProfileSaving:false, userProfileSaving:false, roomId:null, creatingRoom:false, creatingRoomBusy:false, draftWorkspaceId:'', botId:null, executionRef:null, executionDetail:null, fileId:null, fileDetail:null, fileRevision:null,
-  messages:[], roomActivities:[], roomGoal:null, roomDrawerMode:'plan', optimisticRoomWork:{}, roomWorkEpoch:{}, roomSuspendedRuns:[], activityTickerIndex:0, mobileRoom:false, draftReplies:{}, drafts:{}, draftTargets:{}, draftAttachments:{},
+  messages:[], roomActivities:[], roomTasks:[], selectedTaskIdByRoom:{}, draftTaskByRoom:{}, roomDrawerMode:'plan', optimisticRoomWork:{}, roomWorkEpoch:{}, roomSuspendedRuns:[], activityTickerIndex:0, mobileRoom:false, draftReplies:{}, drafts:{}, draftTargets:{}, draftAttachments:{},
   draftReferences:{}, localMessages:{}, loading:true, refreshing:false, streamConnected:false, connectionNotice:'',
   detailOpen:false, detailTab:'details', profileBotId:null, avatarEditing:false, avatarDraft:null, avatarTab:'bot',
   avatarSelectionRevision:0, searchOpen:false, roomQuery:'', archiveDrawerOpen:false, menu:null, sendingRooms:new Set(), navigationSeq:0,
@@ -811,21 +801,28 @@ async function sendLocalMessage(entry, scrollToEnd = false) {
     if (!message?.id || message.clientId !== entry.clientId || message.roomId !== entry.roomId || message.senderId !== 'user') throw new Error('服务器回执不完整');
     entry.message = message; entry.status = 'saved';
     const currentRoom = roomById(entry.roomId);
-    const activeGoal = (ui.roomGoal && ui.roomGoal.room_id === entry.roomId) ? ui.roomGoal : currentRoom?.goal;
-    if (activeGoal && ['completed', 'stopped'].includes(activeGoal.status)) {
-      if (ui.roomGoal?.room_id === entry.roomId) ui.roomGoal = null;
-      if (currentRoom) currentRoom.goal = null;
-      const cached = ui.messageCache.get(entry.roomId);
-      if (cached?.snapshot) cached.snapshot.goal = null;
-      if (ui.openRoomExecution === entry.roomId && ui.roomDrawerMode !== 'executions') ui.openRoomExecution = null;
-    } else if (activeGoal && activeGoal.status === 'awaiting_user') {
+    const anchoredTaskId = entry.payload?.task_id || null;
+    const rawTasks = (ui.roomId === entry.roomId && ui.roomTasks.length ? ui.roomTasks : (currentRoom?.tasks || []));
+    if (rawTasks.length) {
       const repliedAt = new Date().toISOString();
-      const updatedGoal = { ...activeGoal, user_replied_at: repliedAt };
-      if (ui.roomGoal?.room_id === entry.roomId) ui.roomGoal = updatedGoal;
-      if (currentRoom?.goal) currentRoom.goal = updatedGoal;
+      const awaitingOnlyOne = rawTasks.filter(t => t.status === 'awaiting_user' && !t.user_replied_at).length === 1;
+      const nextTasks = rawTasks.map(task => {
+        if (anchoredTaskId && task.id === anchoredTaskId) {
+          return {
+            ...task,
+            ...(task.alert ? { alert: { ...task.alert, resolved: true } } : {}),
+            ...(task.status === 'awaiting_user' ? { user_replied_at: repliedAt } : {}),
+          };
+        }
+        if (!anchoredTaskId && awaitingOnlyOne && task.status === 'awaiting_user') {
+          return { ...task, user_replied_at: repliedAt };
+        }
+        return task;
+      });
+      if (ui.roomId === entry.roomId) ui.roomTasks = nextTasks;
+      if (currentRoom) currentRoom.tasks = nextTasks;
       const cached = ui.messageCache.get(entry.roomId);
-      if (cached?.snapshot?.goal) cached.snapshot.goal = updatedGoal;
-      if (ui.openRoomExecution === entry.roomId && ui.roomDrawerMode !== 'executions') ui.openRoomExecution = null;
+      if (cached?.snapshot) cached.snapshot.tasks = nextTasks;
     }
     const targetBotId = preferredWorkingBotId(entry.roomId, receipt.deliveries, message.mentions);
     if (targetBotId) {
@@ -1353,7 +1350,7 @@ async function loadCurrent() {
   const baseline = ui.messageCache.get(id);
   const synced = await requestSyncedSnapshot(roomPath(id) + '/messages', baseline);
   if (!synced || request !== ui.roomReadSeq[id] || !roomById(id)) return;
-  const { messages, activities = [], suspendedRuns = [], goal = null, room, cursor } = synced.snapshot;
+  const { messages, activities = [], suspendedRuns = [], tasks = [], room, cursor } = synced.snapshot;
   const earlier = (baseline?.earlier || []).filter(item => !messages.some(message => message.id === item.id));
   const cached = { ...synced, earlier, historyCursor: baseline?.earlier ? baseline.historyCursor : cursor, messages: [...earlier, ...messages] };
   ui.messageCache.set(id, cached);
@@ -1363,14 +1360,14 @@ async function loadCurrent() {
   ui.messagesRoomId = id; ui.messages = cached.messages; ui.historyCursor = cached.historyCursor;
   ui.roomActivities = Array.isArray(activities) ? activities : [];
   ui.roomSuspendedRuns = Array.isArray(suspendedRuns) ? suspendedRuns : [];
-  ui.roomGoal = goal ?? null;
+  ui.roomTasks = Array.isArray(tasks) ? tasks : [];
   const activeIndex = state.rooms.findIndex(item => item.id === id);
   if (room && activeIndex >= 0 && room.revision >= state.rooms[activeIndex].revision) {
-    state.rooms[activeIndex] = { ...state.rooms[activeIndex], ...room, activities: ui.roomActivities, goal: goal ?? null };
+    state.rooms[activeIndex] = { ...state.rooms[activeIndex], ...room, activities: ui.roomActivities, tasks: ui.roomTasks };
   }
   const archivedIndex = (state.archivedRooms || []).findIndex(item => item.id === id);
   if (room && archivedIndex >= 0 && room.revision >= state.archivedRooms[archivedIndex].revision) {
-    state.archivedRooms[archivedIndex] = { ...state.archivedRooms[archivedIndex], ...room, activities: ui.roomActivities, goal: goal ?? null };
+    state.archivedRooms[archivedIndex] = { ...state.archivedRooms[archivedIndex], ...room, activities: ui.roomActivities, tasks: ui.roomTasks };
   }
   const roomRef = encodeURIComponent(id);
   const roomDetails = [
@@ -1383,6 +1380,10 @@ async function loadCurrent() {
         item.rule.scope?.kind === 'room' && item.rule.scope.id === id || item.rule.kind === 'event' && !item.rule.room &&
         (!item.rule.ref || item.rule.ref.kind !== 'room' || item.rule.ref.id === id)));
     }));
+    roomDetails.push(api(roomPath(id) + '/webhooks').then(res => {
+      if (ui.roomId !== id || !current()) return;
+      ui.roomWebhooks = Array.isArray(res?.items) ? res.items : [];
+    }).catch(() => { if (ui.roomId === id && current()) ui.roomWebhooks = []; }));
   }
   if (ui.detailOpen && ui.detailTab === 'library') {
     const bot = profileBot();
@@ -1426,9 +1427,9 @@ async function restoreRoomMessages(id) {
   if (ui.roomId !== id || generation !== ui.historyGeneration) return;
   ui.messages = cached?.messages || []; ui.historyCursor = cached?.historyCursor; ui.messagesRoomId = cached ? id : null;
   ui.roomActivities = Array.isArray(cached?.snapshot.activities) ? cached.snapshot.activities : [];
-  ui.roomGoal = cached?.snapshot.goal || roomById(id)?.goal || null;
+  ui.roomTasks = Array.isArray(cached?.snapshot.tasks) ? cached.snapshot.tasks : (Array.isArray(roomById(id)?.tasks) ? roomById(id).tasks : []);
   ui.roomDrawerMode = 'plan';
-  ui.roomExecutions = []; ui.roomWakeups = []; ui.roomFiles = [];
+  ui.roomExecutions = []; ui.roomWakeups = []; ui.roomWebhooks = []; ui.roomFiles = [];
 }
 
 async function acceptHistoryEpoch(response, generation) {
@@ -1437,7 +1438,7 @@ async function acceptHistoryEpoch(response, generation) {
   if (epoch === ui.historyEpoch) return true;
   if (generation !== ui.historyGeneration || ui.retiredHistoryEpochs.has(epoch)) { scheduleRefresh(); return false; }
   ui.retiredHistoryEpochs.add(ui.historyEpoch); ui.historyEpoch = epoch; ui.historyGeneration++;
-  ui.messages = []; ui.roomActivities = []; ui.roomGoal = null; ui.roomSuspendedRuns = []; ui.messagesRoomId = null;
+  ui.messages = []; ui.roomActivities = []; ui.roomTasks = []; ui.roomSuspendedRuns = []; ui.messagesRoomId = null;
   ui.messageCache.clear(); ui.stateSnapshot = null; ui.stateCursor = null;
   await globalThis.SummonCache?.resetHistory(epoch, clientSessionSnapshot());
   return true;
@@ -1673,7 +1674,7 @@ async function submitDraftGroupMessage(rawText) {
     ui.historyCursor = null;
     ui.roomSuspendedRuns = [];
     ui.roomActivities = [];
-    ui.roomGoal = null;
+    ui.roomTasks = [];
     ui.roomDrawerMode = 'plan';
     ui.openRoomExecution = null;
     ui.activityTickerIndex = 0;
@@ -1715,7 +1716,7 @@ async function selectRoom(id, nodeId = null) {
       }
       ui.navigationSeq++; ui.creatingRoom = false; ui.roomId = id; ui.view = 'chat'; ui.mobileRoom = true;
       ui.menu = null; ui.detailOpen = false; ui.profileBotId = null; ui.avatarEditing = false;
-      ui.roomSuspendedRuns = []; ui.roomActivities = []; ui.roomGoal = null; ui.roomDrawerMode = 'plan'; ui.openRoomExecution = null; ui.activityTickerIndex = 0;
+      ui.roomSuspendedRuns = []; ui.roomActivities = []; ui.roomTasks = []; ui.roomDrawerMode = 'plan'; ui.openRoomExecution = null; ui.activityTickerIndex = 0;
       location.hash = 'chat';
       render();
       await refresh(true);
@@ -1724,7 +1725,7 @@ async function selectRoom(id, nodeId = null) {
   }
   ui.navigationSeq++; ui.creatingRoom = false; ui.roomId = id; ui.view = 'chat'; ui.mobileRoom = true;
   ui.menu = null; ui.detailOpen = false; ui.profileBotId = null; ui.avatarEditing = false;
-  ui.roomSuspendedRuns = []; ui.roomActivities = []; ui.roomGoal = roomById(id)?.goal || null; ui.roomDrawerMode = 'plan';
+  ui.roomSuspendedRuns = []; ui.roomActivities = []; ui.roomTasks = Array.isArray(roomById(id)?.tasks) ? roomById(id).tasks : []; ui.roomDrawerMode = 'plan';
   ui.openRoomExecution = null; ui.activityTickerIndex = 0;
   location.hash = 'chat';
   await restoreRoomMessages(id);
@@ -2558,8 +2559,39 @@ async function act(action, element) {
   }
   if (action === 'edit-user-profile') {
     ui.menu = null;
-    openSettingsModal('general');
-    setTimeout(() => { $('#local-profile-form input[name="name"]')?.focus(); }, 60);
+    openUserProfileModal();
+    return;
+  }
+  if (action === 'add-webhook') {
+    return openWebhookCreateModal(element.dataset.room || ui.roomId);
+  }
+  if (action === 'toggle-webhook') {
+    const roomId = element.dataset.room || ui.roomId;
+    const webhookId = element.dataset.id;
+    const item = (ui.roomWebhooks || []).find(w => w.id === webhookId);
+    if (!roomId || !item) return;
+    await api(`${roomPath(roomId)}/webhooks/${encodeURIComponent(webhookId)}`, 'PATCH', { enabled: !item.enabled });
+    toast(item.enabled ? 'Webhook 已停用' : 'Webhook 已启用');
+    await loadCurrent();
+    return render();
+  }
+  if (action === 'copy-webhook-url') {
+    const path = element.dataset.path || '';
+    const fullUrl = `${location.origin}${path}`;
+    try { await navigator.clipboard.writeText(fullUrl); toast('已复制 Webhook 地址'); }
+    catch { toast(fullUrl); }
+    return;
+  }
+  if (action === 'delete-webhook') {
+    const roomId = element.dataset.room || ui.roomId;
+    const webhookId = element.dataset.id;
+    const item = (ui.roomWebhooks || []).find(w => w.id === webhookId);
+    if (!roomId || !item) return;
+    openModal('删除入站 Webhook', item.name, '<p>删除后该外部推送地址和独立 Token 将立即失效。</p>', async () => {
+      await api(`${roomPath(roomId)}/webhooks/${encodeURIComponent(webhookId)}`, 'DELETE', {});
+      toast('已删除 Webhook');
+      await loadCurrent();
+    }, '确认删除');
     return;
   }
   if (action === 'clear-owner-avatar') {
@@ -2567,8 +2599,14 @@ async function act(action, element) {
     ui.userProfileSaving = true;
     refreshOpenSettingsBody();
     try {
-      const saved = await api('/api/user-profile/avatar', 'DELETE', {});
-      state.userProfile = saved;
+      if (window.SummonHub?.state?.authenticated) {
+        await window.SummonHub.clearAvatar();
+        const fresh = await api('/api/user-profile').catch(() => null);
+        if (fresh) state.userProfile = fresh;
+      } else {
+        const saved = await api('/api/user-profile/avatar', 'DELETE', {});
+        state.userProfile = saved;
+      }
       ui.lastSidebarHtml = null;
       ui.lastMainHtml = null;
       render();
@@ -2647,6 +2685,37 @@ async function act(action, element) {
     render(); $('#message-input')?.focus(); return;
   }
   if (action === 'cancel-reply') { delete ui.draftReplies[ui.roomId]; persistClientSession(); return render(); }
+  if (action === 'cancel-task-anchor') { delete ui.draftTaskByRoom[ui.roomId]; return render(); }
+  if (action === 'anchor-task-reply') {
+    if (!ui.roomId) return;
+    const taskId = element.dataset.taskId;
+    const task = currentRoomTasks(roomById(ui.roomId)).find(t => t.id === taskId);
+    if (!task) return;
+    ui.draftTaskByRoom[ui.roomId] = { id: task.id, title: task.title };
+    ui.selectedTaskIdByRoom[ui.roomId] = task.id;
+    ui.openRoomExecution = null;
+    render();
+    setTimeout(() => { $('#message-input')?.focus(); }, 30);
+    return;
+  }
+  if (action === 'select-room-task') {
+    if (!ui.roomId) return;
+    const taskId = element.dataset.taskId;
+    if (taskId) ui.selectedTaskIdByRoom[ui.roomId] = taskId;
+    return render();
+  }
+  if (action === 'prev-room-task' || action === 'next-room-task') {
+    if (!ui.roomId) return;
+    const tasks = currentRoomTasks(roomById(ui.roomId));
+    if (tasks.length < 2) return;
+    const cur = selectedRoomTask(roomById(ui.roomId));
+    const curIdx = Math.max(0, tasks.findIndex(t => t.id === cur?.id));
+    const nextIdx = action === 'next-room-task'
+      ? (curIdx + 1) % tasks.length
+      : (curIdx - 1 + tasks.length) % tasks.length;
+    ui.selectedTaskIdByRoom[ui.roomId] = tasks[nextIdx].id;
+    return render();
+  }
   if (action === 'retry-message') return sendLocalMessage(ui.localMessages[ui.roomId]?.[id]);
   if (action === 'restore-message-draft') return restoreMessageDraft(ui.localMessages[ui.roomId]?.[id]);
   if (action === 'attach-file') return chooseAttachments();
@@ -2727,21 +2796,46 @@ async function act(action, element) {
     ui.roomDrawerMode = ui.roomDrawerMode === 'executions' ? 'plan' : 'executions';
     return render();
   }
-  if (action === 'resume-room-goal') {
+  if (action === 'resume-room-task') {
     if (!ui.roomId) return;
-    await api(roomPath(ui.roomId) + '/goal', 'POST', { action: 'resume' });
-    toast('已继续推进当前计划');
+    const taskId = element.dataset.taskId || selectedRoomTask(roomById(ui.roomId))?.id;
+    if (!taskId) return;
+    await api(roomPath(ui.roomId) + '/tasks/' + encodeURIComponent(taskId), 'POST', { action: 'resume' });
+    toast('已继续推进此任务');
     return refresh();
   }
-  if (action === 'clear-room-goal') {
+  if (action === 'stop-room-task') {
     if (!ui.roomId) return;
-    await api(roomPath(ui.roomId) + '/goal', 'POST', { action: 'clear' });
-    ui.roomGoal = null;
+    const taskId = element.dataset.taskId || selectedRoomTask(roomById(ui.roomId))?.id;
+    if (!taskId) return;
+    await api(roomPath(ui.roomId) + '/tasks/' + encodeURIComponent(taskId), 'POST', { action: 'stop' });
+    toast('已停止此任务');
+    return refresh();
+  }
+  if (action === 'dismiss-task-alert') {
+    if (!ui.roomId) return;
+    const taskId = element.dataset.taskId || selectedRoomTask(roomById(ui.roomId))?.id;
+    if (!taskId) return;
+    await api(roomPath(ui.roomId) + '/tasks/' + encodeURIComponent(taskId), 'POST', { action: 'dismiss_alert' });
+    return refresh();
+  }
+  if (action === 'clear-room-task') {
+    if (!ui.roomId) return;
+    const taskId = element.dataset.taskId || selectedRoomTask(roomById(ui.roomId))?.id;
+    const url = taskId ? `${roomPath(ui.roomId)}/tasks/${encodeURIComponent(taskId)}` : `${roomPath(ui.roomId)}/tasks`;
+    await api(url, 'POST', { action: 'clear' });
+    if (taskId) {
+      ui.roomTasks = ui.roomTasks.filter(t => t.id !== taskId);
+      if (ui.selectedTaskIdByRoom[ui.roomId] === taskId) delete ui.selectedTaskIdByRoom[ui.roomId];
+      if (ui.draftTaskByRoom[ui.roomId]?.id === taskId) delete ui.draftTaskByRoom[ui.roomId];
+    } else {
+      ui.roomTasks = [];
+    }
     const room = roomById(ui.roomId);
-    if (room) room.goal = null;
+    if (room) room.tasks = ui.roomTasks;
     const cached = ui.messageCache.get(ui.roomId);
-    if (cached?.snapshot) cached.snapshot.goal = null;
-    ui.openRoomExecution = null;
+    if (cached?.snapshot) cached.snapshot.tasks = ui.roomTasks;
+    if (!ui.roomTasks.length) ui.openRoomExecution = null;
     render();
     return refresh();
   }
@@ -3238,11 +3332,13 @@ async function submitRoomMessage(form) {
   const text = form.elements.content.value, attachments = attachmentDrafts(room.id), references = ui.draftReferences[room.id] || [];
   if (!text.trim() && !attachments.length && !references.length) return;
   const payload = { text, mentions:selectedMentions(room), references, attachments:attachments.map(item => ({ kind:'file',id:item.attachment.id })),
-    ...(ui.draftReplies[room.id] ? { reply_to:messageRef(ui.draftReplies[room.id].id) } : {}) };
+    ...(ui.draftReplies[room.id] ? { reply_to:messageRef(ui.draftReplies[room.id].id) } : {}),
+    ...(ui.draftTaskByRoom[room.id]?.id ? { task_id:ui.draftTaskByRoom[room.id].id } : {}) };
   const entry = queueLocalMessage(room.id,payload,attachments);
   for (const item of attachments) if (item.preview) URL.revokeObjectURL(item.preview);
   ui.drafts[room.id] = ''; ui.draftTargets[room.id] = []; ui.draftAttachments[room.id] = []; ui.draftReferences[room.id] = [];
   delete ui.draftReplies[room.id];
+  delete ui.draftTaskByRoom[room.id];
   await sendLocalMessage(entry,true);
 }
 
@@ -3342,20 +3438,278 @@ function ownerIdentity() {
   const serverProfile = serverUserProfile();
   const cloudName = String(hubUser?.displayName || hubUser?.username || '').trim();
   const serverName = serverProfile?.displayName || '';
-  const name = serverName || cloudName || state.user?.name || state.owner?.name || '用户';
-  const hasCustomName = Boolean(serverName && serverName !== '用户');
+  const name = (signedIn ? (cloudName || serverName) : serverName) || cloudName || state.user?.name || state.owner?.name || '用户';
+  const hasCustomName = Boolean(name && name !== '用户');
   const sidebarLabel = hasCustomName
-    ? serverName
+    ? name
     : (signedIn ? (cloudName || serverName || '用户') : (profile.localAccepted ? (serverName || '用户') : '登录'));
+  const cloudAvatar = hubUser?.avatarUrl || '';
+  const localAvatar = userProfileAvatarUrl(serverProfile);
+  const customAvatar = signedIn ? (cloudAvatar || localAvatar) : localAvatar;
   return {
     signedIn,
     username: hubUser?.username || '',
     name,
     sidebarLabel,
-    customAvatar: userProfileAvatarUrl(serverProfile),
-    hasServerAvatar: Boolean(serverProfile?.avatarPath),
+    customAvatar,
+    hasServerAvatar: Boolean(customAvatar),
     localAccepted: profile.localAccepted,
   };
+}
+
+function openWebhookCreateModal(roomId) {
+  const room = roomById(roomId);
+  if (!room || isArchivedRoom(room)) return;
+  const botOptions = (room.members || []).filter(m => m !== 'user' && botById(m)).map(id => ({ value: id, label: nameOf(id) }));
+  const modeField = selectField('入站模式', 'mode', [
+    { value: 'notify', label: '静默通知（notify · 直入群并推送手机，不唤醒 Bot）' },
+    { value: 'event', label: 'AI 事件（event · 私密投递给指定 Bot 提炼后发群）' },
+  ], 'notify');
+  const botField = selectField('归属 / 处理 Bot', 'bot_id', [
+    { value: '', label: '默认（notify 用系统名义，event 用群主控）' },
+    ...botOptions,
+  ], room.lead_bot_id || '');
+  const pushField = '<label class="form-field member-choice"><input type="checkbox" name="push_apns" checked><span>静默通知同时触发手机 APNs 推送</span></label>';
+  const hintField = '<label class="form-field"><span>AI 处理说明（仅 event 模式生效，可选）</span><textarea name="instructions" rows="3" maxlength="1000" placeholder="例如：把 TeslaMate 行程 JSON 总结成自然口语发到群里，重点提起终点、耗时和续航达成率"></textarea></label>';
+  openModal('新建入站 Webhook', room.name, field('名称', 'name', '', { required: true, placeholder: '例如：TeslaMate 行程入站 / CI 构建通知' }) + modeField + botField + pushField + hintField, async data => {
+    const payload = {
+      name: String(data.get('name') || '').trim(),
+      mode: String(data.get('mode') || 'notify'),
+      bot_id: String(data.get('bot_id') || '') || null,
+      push_apns: data.get('push_apns') === 'on',
+      instructions: String(data.get('instructions') || '').trim(),
+    };
+    const res = await api(`${roomPath(room.id)}/webhooks`, 'POST', payload);
+    await loadCurrent();
+    render();
+    if (res?.token) {
+      const fullUrl = `${location.origin}${res.ingest_path}`;
+      const curlExample = `curl -X POST "${fullUrl}" -H "Content-Type: application/json" -H "X-Webhook-Token: ${res.token}" -H "X-Idempotency-Key: evt-001" -d '{"title":"测试通知","body":"已接入 Summon Bot"}'`;
+      setTimeout(() => {
+        openModal('Webhook 已创建（Token 仅显示一次）', res.webhook?.name || '', `
+          <div class="webhook-created-box">
+            <label class="form-field"><span>入站地址</span><input type="text" readonly value="${esc(fullUrl)}" onclick="this.select()"></label>
+            <label class="form-field"><span>独立 Token（X-Webhook-Token）</span><input type="text" readonly value="${esc(res.token)}" onclick="this.select()"></label>
+            <label class="form-field"><span>调用示例</span><textarea rows="4" readonly onclick="this.select()">${esc(curlExample)}</textarea></label>
+          </div>`, async () => {}, '我已保存');
+      }, 60);
+    }
+  }, '创建 Webhook');
+}
+
+function openUserProfileModal() {
+  const modal = $('#modal'), content = $('#modal-content');
+  if (!modal || !content) return;
+  const identity = ownerIdentity();
+  const cropState = {
+    img: null,
+    src: identity.customAvatar || '',
+    zoom: 1,
+    ox: 0,
+    oy: 0,
+    dirtyImage: false,
+    cleared: false,
+    dragging: false,
+    startX: 0,
+    startY: 0,
+    startOx: 0,
+    startOy: 0,
+  };
+  modal.classList.remove('settings-modal', 'create-bot-modal');
+  content.innerHTML = `<div class="modal-header"><div><h2>个人资料与头像</h2><p>${identity.signedIn ? '保存后将自动同步至云端账号与全部在线设备' : '保存至本机，用于对话展示与 Bot 称呼'}</p></div>
+    <button type="button" class="icon-button" data-action="close-modal" aria-label="关闭">${icon('close', 20)}</button></div>
+    <form class="modal-form profile-editor-form" id="profile-editor-form">
+      <div class="profile-avatar-editor">
+        <div class="profile-crop-stage" id="profile-crop-stage" title="拖动调整头像位置">
+          <canvas id="profile-crop-canvas" width="200" height="200"></canvas>
+          <div class="profile-crop-ring" aria-hidden="true"></div>
+        </div>
+        <div class="profile-crop-controls">
+          <label class="profile-zoom-row" id="profile-zoom-row" hidden>
+            <span>缩放</span>
+            <input type="range" id="profile-zoom-range" min="1" max="3" step="0.02" value="1">
+          </label>
+          <div class="profile-avatar-btns">
+            <label class="secondary-button small-button settings-upload-btn">选择图片<input type="file" id="profile-avatar-file" accept="image/png,image/jpeg,image/webp" hidden></label>
+            <button type="button" class="text-button" id="profile-avatar-clear" ${identity.hasServerAvatar ? '' : 'hidden'}>恢复默认</button>
+          </div>
+          <small class="subtle">支持 JPG / PNG / WebP，拖动裁切圆框并导出高清 512×512 头像</small>
+        </div>
+      </div>
+      <label class="form-field"><span>显示名称</span><input name="displayName" type="text" maxlength="24" required value="${esc(identity.name === '用户' ? '' : identity.name)}" placeholder="输入你的名字（1–24 字）" autocomplete="off"></label>
+      <div class="modal-footer"><button type="button" class="secondary-button" data-action="close-modal">取消</button><button type="submit" class="primary-button" id="profile-editor-save">保存资料</button></div>
+    </form>`;
+
+  const canvas = $('#profile-crop-canvas', content);
+  const ctx = canvas?.getContext('2d');
+  const stage = $('#profile-crop-stage', content);
+  const zoomRow = $('#profile-zoom-row', content);
+  const zoomRange = $('#profile-zoom-range', content);
+  const fileInput = $('#profile-avatar-file', content);
+  const clearBtn = $('#profile-avatar-clear', content);
+  const form = $('#profile-editor-form', content);
+
+  const clampOffsets = size => {
+    if (!cropState.img) return;
+    const baseScale = Math.max(size / cropState.img.width, size / cropState.img.height);
+    const drawW = cropState.img.width * baseScale * cropState.zoom;
+    const drawH = cropState.img.height * baseScale * cropState.zoom;
+    const maxOx = Math.max(0, (drawW - size) / 2);
+    const maxOy = Math.max(0, (drawH - size) / 2);
+    cropState.ox = Math.max(-maxOx, Math.min(maxOx, cropState.ox));
+    cropState.oy = Math.max(-maxOy, Math.min(maxOy, cropState.oy));
+  };
+
+  const drawPreview = (targetCtx = ctx, size = 200) => {
+    if (!targetCtx) return;
+    targetCtx.clearRect(0, 0, size, size);
+    targetCtx.fillStyle = '#eceee8';
+    targetCtx.fillRect(0, 0, size, size);
+    if (cropState.img && !cropState.cleared) {
+      clampOffsets(200);
+      const scaleFactor = size / 200;
+      const baseScale = Math.max(size / cropState.img.width, size / cropState.img.height);
+      const drawW = cropState.img.width * baseScale * cropState.zoom;
+      const drawH = cropState.img.height * baseScale * cropState.zoom;
+      const x = (size - drawW) / 2 + cropState.ox * scaleFactor;
+      const y = (size - drawH) / 2 + cropState.oy * scaleFactor;
+      targetCtx.imageSmoothingEnabled = true;
+      targetCtx.imageSmoothingQuality = 'high';
+      targetCtx.drawImage(cropState.img, x, y, drawW, drawH);
+    } else {
+      const ch = ([...(form?.elements?.displayName?.value?.trim() || identity.name || 'U')][0] || 'U').toUpperCase();
+      targetCtx.fillStyle = '#dfe3d6';
+      targetCtx.fillRect(0, 0, size, size);
+      targetCtx.fillStyle = '#475443';
+      targetCtx.font = `700 ${Math.round(size * 0.4)}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      targetCtx.textAlign = 'center';
+      targetCtx.textBaseline = 'middle';
+      targetCtx.fillText(ch, size / 2, size / 2 + 2);
+    }
+  };
+
+  const loadImageUrl = (src, isNewUpload = false) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      cropState.img = img;
+      cropState.zoom = 1;
+      cropState.ox = 0;
+      cropState.oy = 0;
+      cropState.cleared = false;
+      if (isNewUpload) cropState.dirtyImage = true;
+      if (zoomRange) zoomRange.value = '1';
+      if (zoomRow) zoomRow.hidden = !isNewUpload;
+      if (clearBtn) clearBtn.hidden = false;
+      drawPreview();
+    };
+    img.onerror = () => {
+      if (isNewUpload) toast('无法读取这张图片，请换一张重试', true);
+      else drawPreview();
+    };
+    img.src = src;
+  };
+
+  if (cropState.src) loadImageUrl(cropState.src, false);
+  else drawPreview();
+
+  fileInput?.addEventListener('change', () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => loadImageUrl(String(reader.result || ''), true);
+    reader.onerror = () => toast('无法读取图片，请换一张重试', true);
+    reader.readAsDataURL(file);
+  });
+
+  clearBtn?.addEventListener('click', () => {
+    cropState.img = null;
+    cropState.cleared = true;
+    cropState.dirtyImage = false;
+    if (zoomRow) zoomRow.hidden = true;
+    clearBtn.hidden = true;
+    drawPreview();
+  });
+
+  zoomRange?.addEventListener('input', () => {
+    cropState.zoom = Number(zoomRange.value) || 1;
+    cropState.dirtyImage = true;
+    drawPreview();
+  });
+
+  form?.elements?.displayName?.addEventListener('input', () => {
+    if (!cropState.img || cropState.cleared) drawPreview();
+  });
+
+  stage?.addEventListener('pointerdown', e => {
+    if (!cropState.img || cropState.cleared || !cropState.dirtyImage) return;
+    cropState.dragging = true;
+    cropState.startX = e.clientX;
+    cropState.startY = e.clientY;
+    cropState.startOx = cropState.ox;
+    cropState.startOy = cropState.oy;
+    stage.setPointerCapture(e.pointerId);
+  });
+  stage?.addEventListener('pointermove', e => {
+    if (!cropState.dragging) return;
+    cropState.ox = cropState.startOx + (e.clientX - cropState.startX);
+    cropState.oy = cropState.startOy + (e.clientY - cropState.startY);
+    drawPreview();
+  });
+  const endDrag = () => { cropState.dragging = false; };
+  stage?.addEventListener('pointerup', endDrag);
+  stage?.addEventListener('pointercancel', endDrag);
+
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (ui.userProfileSaving) return;
+    const displayName = String(form.elements.displayName?.value || '').trim();
+    if (displayName.length < 1 || displayName.length > 24) {
+      toast('名字需要 1–24 个字', true);
+      return;
+    }
+    const saveBtn = $('#profile-editor-save', content);
+    ui.userProfileSaving = true;
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '保存中…'; }
+    try {
+      const signedIn = Boolean(window.SummonHub?.state?.authenticated);
+      if (displayName !== identity.name) {
+        if (signedIn) await window.SummonHub.updateProfile(displayName);
+        else state.userProfile = await api('/api/user-profile', 'PUT', { displayName });
+      }
+      if (cropState.cleared && identity.hasServerAvatar) {
+        if (signedIn) await window.SummonHub.clearAvatar();
+        else state.userProfile = await api('/api/user-profile/avatar', 'DELETE', {});
+      } else if (cropState.dirtyImage && cropState.img) {
+        const exportCanvas = document.createElement('canvas');
+        exportCanvas.width = 512;
+        exportCanvas.height = 512;
+        const exportCtx = exportCanvas.getContext('2d');
+        drawPreview(exportCtx, 512);
+        const dataUrl = exportCanvas.toDataURL('image/jpeg', 0.92);
+        if (signedIn) await window.SummonHub.uploadAvatar(dataUrl);
+        else state.userProfile = await api('/api/user-profile/avatar', 'PUT', { dataUrl });
+      }
+      if (signedIn) {
+        const fresh = await api('/api/user-profile').catch(() => null);
+        if (fresh) state.userProfile = fresh;
+      }
+      saveLocalProfile({ localAccepted: true });
+      ui.lastSidebarHtml = null;
+      ui.lastMainHtml = null;
+      await closeModal(modal);
+      render();
+      refreshOpenSettingsBody();
+      toast(signedIn ? '资料已保存并同步到云端' : '资料已保存');
+    } catch (error) {
+      toast(userProfileErrorMessage(error, '保存资料失败，请稍后重试'), true);
+    } finally {
+      ui.userProfileSaving = false;
+      if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = '保存资料'; }
+    }
+  };
+  showModal(modal);
 }
 function renderUserAvatar(size) {
   const identity = ownerIdentity();
@@ -4518,7 +4872,7 @@ function selectedMentions(room) {
   return (Array.isArray(value) ? value : value ? [value] : []).filter(id => room.members.includes(id));
 }
 
-const LIVE_EXEC_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'needs_input', 'awaiting_input']);
+const LIVE_EXEC_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'waiting_workspace', 'needs_input', 'awaiting_input']);
 
 function formatLiveStatusText(raw) {
   const cleaned = String(raw || '').replace(/\s+/g, ' ').trim().replace(/[。！？!?,，；;…\.]+$/u, '');
@@ -4704,17 +5058,43 @@ function summarizeRoomWork(room, items) {
   };
 }
 
-function currentRoomGoal(room) {
-  if (!room?.id) return null;
-  const goal = (ui.roomGoal && ui.roomGoal.room_id === room.id) ? ui.roomGoal : (room.goal || null);
-  if (!goal) return null;
-  if (goal.status === 'awaiting_user' && goal.user_replied_at) return null;
-  return goal;
+function currentRoomTasks(room) {
+  if (!room?.id) return [];
+  const raw = (ui.roomId === room.id && Array.isArray(ui.roomTasks) && ui.roomTasks.length)
+    ? ui.roomTasks
+    : (Array.isArray(room.tasks) ? room.tasks : []);
+  return raw.filter(task => task && !(task.status === 'awaiting_user' && task.user_replied_at));
 }
 
-function goalStepSnapshot(goal) {
-  if (!goal) return null;
-  const steps = Array.isArray(goal.steps) ? goal.steps : [];
+function selectedRoomTask(room) {
+  const tasks = currentRoomTasks(room);
+  if (!tasks.length) return null;
+  const preferredId = ui.selectedTaskIdByRoom[room.id];
+  if (preferredId) {
+    const found = tasks.find(t => t.id === preferredId);
+    if (found) return found;
+  }
+  return tasks[0];
+}
+
+function formatCooldownCountdown(untilIsoOrMs) {
+  const ms = typeof untilIsoOrMs === 'number' ? untilIsoOrMs : Date.parse(untilIsoOrMs || '');
+  if (!Number.isFinite(ms)) return '';
+  const remainSec = Math.max(0, Math.ceil((ms - Date.now()) / 1000));
+  if (remainSec <= 0) return '即将恢复';
+  if (remainSec < 60) return `${remainSec}s`;
+  const min = Math.floor(remainSec / 60);
+  const sec = remainSec % 60;
+  return sec ? `${min}m ${sec}s` : `${min}m`;
+}
+
+function taskHasAlert(task) {
+  return Boolean(task?.alert && !task.alert.resolved);
+}
+
+function goalStepSnapshot(task) {
+  if (!task) return null;
+  const steps = Array.isArray(task.steps) ? task.steps : [];
   const total = steps.length;
   const done = steps.filter(s => s.status === 'done' || s.status === 'skipped').length;
   const active = steps.find(s => s.status === 'in_progress')
@@ -4728,8 +5108,8 @@ function goalStepSnapshot(goal) {
   return { steps, total, done, active, activeIdx, pct };
 }
 
-function goalIntentBadge(goal) {
-  if (goal?.intent === 'execute') {
+function goalIntentBadge(task) {
+  if (task?.intent === 'execute') {
     return { text: '施工执行', cls: 'is-execute', title: '你已授权施工执行模式' };
   }
   return { text: '调研探讨', cls: 'is-inquiry', title: '只读调研与方案探讨模式（不动线上服务）' };
@@ -4755,7 +5135,7 @@ function findUnansweredRoomPrompt(room) {
   return null;
 }
 
-function goalAwaitingContext(room, goal, snap) {
+function goalAwaitingContext(room, task, snap) {
   const promptMsg = findUnansweredRoomPrompt(room);
   const promptText = promptMsg?.prompt?.title || promptMsg?.prompt?.questions?.[0]?.label || '';
   const stepNote = snap?.active?.note || '';
@@ -4770,7 +5150,8 @@ function goalAwaitingContext(room, goal, snap) {
 
 function renderRoomExecutionDrawer(room, liveItems) {
   if (ui.openRoomExecution !== room.id) return '';
-  const goal = currentRoomGoal(room);
+  const tasks = currentRoomTasks(room);
+  const task = selectedRoomTask(room);
   const allExecutions = [...(ui.roomExecutions || [])].sort((a, b) => {
     const aLive = LIVE_EXEC_STATUSES.has(a.status) ? 0 : 1;
     const bLive = LIVE_EXEC_STATUSES.has(b.status) ? 0 : 1;
@@ -4784,43 +5165,77 @@ function renderRoomExecutionDrawer(room, liveItems) {
   const liveBotIds = new Set([...liveBotsInExec, ...liveItems.map(item => item.botId)]);
   const activeCount = liveExecutions.length + liveItems.filter(item => !liveBotsInExec.has(item.botId)).length;
 
-  if (goal && ui.roomDrawerMode !== 'executions') {
-    const snap = goalStepSnapshot(goal);
-    const intentBadge = goalIntentBadge(goal);
-    const awaiting = goal.status === 'awaiting_user' ? goalAwaitingContext(room, goal, snap) : null;
+  if (task && ui.roomDrawerMode !== 'executions') {
+    const snap = goalStepSnapshot(task);
+    const intentBadge = goalIntentBadge(task);
+    const awaiting = task.status === 'awaiting_user' ? goalAwaitingContext(room, task, snap) : null;
+    const hasAlert = taskHasAlert(task);
     const statusMap = {
-      active: goal.stalled ? { text: '已暂停', cls: 'warn' } : { text: '进行中', cls: 'live' },
+      active: task.stalled ? { text: '已暂停', cls: 'warn' } : { text: '进行中', cls: 'live' },
+      cooling_down: { text: '配额冷却中', cls: 'warn' },
+      waiting_workspace: { text: '等待写锁', cls: 'warn' },
       awaiting_user: { text: awaiting?.badgeText || '待你回复', cls: 'warn' },
       completed: { text: '已完成', cls: 'done' },
       stopped: { text: '已停止', cls: '' },
     };
-    const badge = statusMap[goal.status] || { text: '进行中', cls: 'live' };
-    const canStop = goal.status === 'active' || activeCount > 0;
-    const canResume = Boolean(goal.stalled || goal.status === 'stopped');
-    const canClear = Boolean(goal.status === 'completed' || goal.status === 'stopped' || goal.status === 'awaiting_user' || goal.stalled || activeCount === 0);
-    const awaitingBannerHtml = goal.status === 'awaiting_user'
+    const badge = statusMap[task.status] || { text: '进行中', cls: 'live' };
+    const canStop = ['active', 'cooling_down', 'waiting_workspace'].includes(task.status);
+    const canResume = Boolean(task.stalled || task.status === 'stopped');
+    const canClear = Boolean(['completed', 'stopped', 'awaiting_user'].includes(task.status) || task.stalled || activeCount === 0);
+    const switcherHtml = tasks.length > 1
+      ? `<div class="task-switcher-bar" data-task-swipe-band>
+          <button type="button" class="cwb-nav-btn" data-action="prev-room-task" aria-label="上一个任务">‹</button>
+          <div class="task-switcher-pills">${tasks.map((t, i) => `
+            <button type="button" class="task-switcher-pill ${t.id === task.id ? 'is-active' : ''} ${taskHasAlert(t) ? 'has-alert' : ''}" data-action="select-room-task" data-task-id="${esc(t.id)}" title="${esc(t.title)}">
+              <span class="goal-band-dot is-${esc(t.stalled ? 'warn' : t.status)}"></span>
+              <span>${i + 1}. ${esc(t.title)}</span>
+            </button>`).join('')}</div>
+          <button type="button" class="cwb-nav-btn" data-action="next-room-task" aria-label="下一个任务">›</button>
+        </div>`
+      : '';
+    const alertBannerHtml = hasAlert
+      ? `<div class="task-alert-banner is-${esc(task.alert.severity || 'warn')}">
+          <div class="task-alert-copy"><strong>观察提示</strong><span>${esc(task.alert.summary)}</span></div>
+          <button type="button" class="text-button" data-action="dismiss-task-alert" data-task-id="${esc(task.id)}">忽略</button>
+        </div>`
+      : '';
+    const cooldownMs = task.cooldown_until ? Date.parse(task.cooldown_until) : NaN;
+    const parkedBannerHtml = task.status === 'cooling_down'
+      ? `<div class="goal-stall-banner">引擎配额冷却中${Number.isFinite(cooldownMs) ? `（剩余 <strong data-live-cooldown data-until="${cooldownMs}">${esc(formatCooldownCountdown(cooldownMs))}</strong>）` : ''}，到点后将自动原会话断点续跑。</div>`
+      : task.status === 'waiting_workspace'
+        ? `<div class="goal-stall-banner">${esc(task.waiting_reason || '等待同工作区前序写任务释放写锁，完成后自动启动。')}</div>`
+        : '';
+    const awaitingBannerHtml = task.status === 'awaiting_user'
       ? `<div class="goal-stall-banner">${esc(
           awaiting?.hasExplicitQuestion
             ? `当前等待你确认：${awaiting.detail}`
-            : `当前等待你的下一步回复（${snap.active?.title || goal.title}）。如已结束或无需继续，可直接点击「清除」关闭此目标。`
+            : `当前等待你的下一步回复（${snap.active?.title || task.title}）。如已结束或无需继续，可直接点击「清除」关闭此任务。`
         )}</div>`
       : '';
+    const milestones = Array.isArray(task.milestones) ? task.milestones.slice(-5).reverse() : [];
+    const observerHtml = (task.live_summary || milestones.length)
+      ? `<div class="task-observer-block">
+          ${task.live_summary ? `<div class="task-observer-summary"><span class="task-observer-tag">进展</span><span>${esc(task.live_summary)}</span></div>` : ''}
+          ${milestones.length ? `<div class="task-milestone-list">${milestones.map(m => `<div class="task-milestone-item is-${esc(m.kind || 'progress')}"><span class="task-milestone-dot"></span><span class="task-milestone-text">${esc(m.text)}</span><time>${esc(formatTime(m.at))}</time></div>`).join('')}</div>` : ''}
+        </div>`
+      : '';
+    const taskSessionSet = new Set(task.session_ids || []);
+    const taskExecutions = liveExecutions.filter(e => taskSessionSet.has(e.execution_ref?.id) || e.task_id === task.id);
     const stepRows = snap.steps.map((step, idx) => {
-      const ownerId = step.owner || null;
+      const ownerId = step.owner || task.owner_bot_id || null;
       const ownerLabel = ownerId === 'user' ? '你' : (ownerId ? nameOf(ownerId) : '');
       const ownerIsBot = Boolean(ownerId && ownerId !== 'user' && botById(ownerId));
       const matchedLive = step.status === 'in_progress'
         ? (liveItems.find(it => it.botId === ownerId) || (snap.active?.id === step.id ? liveItems[0] : null))
         : null;
-      const liveExec = matchedLive?.ref?.kind === 'session'
-        ? liveExecutions.find(e => e.execution_ref?.id === matchedLive.ref.id)
-        : (step.status === 'in_progress' && ownerId ? liveExecutions.find(e => (e.execution_actor?.id || e.bot_id) === ownerId) : null);
+      const liveExec = taskExecutions.find(e => !ownerId || (e.execution_actor?.id || e.bot_id) === ownerId)
+        || (matchedLive?.ref?.kind === 'session' ? liveExecutions.find(e => e.execution_ref?.id === matchedLive.ref.id) : null);
       const liveRef = liveExec?.execution_ref || matchedLive?.ref || null;
       const liveLabel = liveExec
         ? `${executionLabel(liveExec)} · ${liveExec.live_progress || liveExec.work_summary || '执行中'}`
         : (matchedLive ? matchedLive.text : '');
       const ownerWorking = Boolean(ownerIsBot && liveBotIds.has(ownerId));
-      const ownerAvatarKey = ownerWorking ? `drawer-step:${room.id}:${step.id}:${ownerId}` : '';
+      const ownerAvatarKey = ownerWorking ? `drawer-step:${room.id}:${task.id}:${step.id}:${ownerId}` : '';
       return `<div class="goal-step-item is-${esc(step.status)}">
         ${renderGoalStepMarker(step, idx)}
         <div class="goal-step-body">
@@ -4835,24 +5250,29 @@ function renderRoomExecutionDrawer(room, liveItems) {
         </div>
       </div>`;
     }).join('');
-    return `<section class="bot-execution-drawer goal-plan-drawer" role="region" aria-label="当前执行计划">
+    return `<section class="bot-execution-drawer goal-plan-drawer" role="region" aria-label="任务进度卡片" data-task-swipe-band>
+      ${switcherHtml}
       <div class="bot-execution-drawer-head">
         <div class="goal-drawer-heading">
           <span class="goal-intent-pill ${esc(intentBadge.cls)}" title="${esc(intentBadge.title)}">${esc(intentBadge.text)}</span>
           <span class="bot-execution-status ${esc(badge.cls)}">${esc(badge.text)}</span>
-          <strong class="goal-drawer-title">${esc(goal.title)}</strong>
+          <strong class="goal-drawer-title">${esc(task.title)}</strong>
           <span class="goal-drawer-count">${snap.done}/${snap.total} 步</span>
         </div>
         <div class="bot-execution-drawer-actions">
-          ${canResume ? '<button type="button" class="drawer-resume-btn" data-action="resume-room-goal">继续推进</button>' : ''}
-          ${canStop ? '<button type="button" class="drawer-stop-btn" data-action="stop-room" title="停止本群在途工作与计划">停止工作</button>' : ''}
-          ${canClear ? '<button type="button" class="text-button" data-action="clear-room-goal">清除</button>' : ''}
+          <button type="button" class="drawer-reply-btn" data-action="anchor-task-reply" data-task-id="${esc(task.id)}" title="在输入框中针对此任务补充说明或纠偏">补充/纠偏</button>
+          ${canResume ? `<button type="button" class="drawer-resume-btn" data-action="resume-room-task" data-task-id="${esc(task.id)}">继续</button>` : ''}
+          ${canStop ? `<button type="button" class="drawer-stop-btn" data-action="stop-room-task" data-task-id="${esc(task.id)}" title="停止此任务及其工作会话">停止</button>` : ''}
+          ${canClear ? `<button type="button" class="text-button" data-action="clear-room-task" data-task-id="${esc(task.id)}">清除</button>` : ''}
           ${executions.length || activeCount ? `<button type="button" class="text-button" data-action="toggle-drawer-mode">执行明细${activeCount ? ` (${activeCount})` : ''}</button>` : ''}
-          <button type="button" class="icon-button" data-action="close-room-executions" aria-label="收起计划">${icon('close', 15)}</button>
+          <button type="button" class="icon-button" data-action="close-room-executions" aria-label="收起任务卡片">${icon('close', 15)}</button>
         </div>
       </div>
-      ${goal.done_criteria ? `<div class="goal-criteria">验收：${esc(goal.done_criteria)}</div>` : ''}
-      ${goal.stalled && goal.stall_reason ? `<div class="goal-stall-banner">${esc(goal.stall_reason)}</div>` : awaitingBannerHtml}
+      ${task.done_criteria ? `<div class="goal-criteria">验收：${esc(task.done_criteria)}</div>` : ''}
+      ${alertBannerHtml}
+      ${parkedBannerHtml}
+      ${task.stalled && task.stall_reason ? `<div class="goal-stall-banner">${esc(task.stall_reason)}</div>` : awaitingBannerHtml}
+      ${observerHtml}
       <div class="goal-plan-list">${stepRows}</div>
     </section>`;
   }
@@ -4870,10 +5290,11 @@ function renderRoomExecutionDrawer(room, liveItems) {
     const botId = item.execution_actor?.id || item.bot_id;
     const isLive = LIVE_EXEC_STATUSES.has(item.status);
     const needsInput = ['needs_input', 'awaiting_input'].includes(item.status);
-    const statusLabel = needsInput ? '等待输入' : isLive ? '进行中' : (labels[item.status] || item.status || '未知');
+    const isParked = item.status === 'cooling_down' || item.status === 'waiting_workspace';
+    const statusLabel = needsInput ? '等待输入' : item.status === 'cooling_down' ? '冷却中' : item.status === 'waiting_workspace' ? '等待写锁' : isLive ? '进行中' : (labels[item.status] || item.status || '未知');
     const summary = needsInput
       ? (item.pending_requests?.[0]?.question || '等待确认或输入')
-      : (item.live_progress || item.work_summary || '');
+      : (item.live_progress || item.waiting_reason || item.work_summary || '');
     const error = executionError(item);
     return `<button type="button" class="bot-execution-item ${isLive ? 'is-live' : ''}" data-action="open-execution" data-kind="${esc(ref.kind)}" data-id="${esc(ref.id)}">
       ${botId && botById(botId) ? avatar(botId, 24, isLive ? `drawer-exec:${room.id}:${ref.id}:${botId}` : '', isLive ? 'work' : 'idle') : `<span class="bot-execution-dot ${isLive ? 'live' : ''}"></span>`}
@@ -4881,7 +5302,7 @@ function renderRoomExecutionDrawer(room, liveItems) {
         <div class="bot-execution-top">
           <strong>${esc(botId ? nameOf(botId) : executionLabel(item))}</strong>
           <span class="bot-execution-engine">${esc(executionLabel(item))}</span>
-          <span class="bot-execution-status ${needsInput ? 'warn' : isLive ? 'live' : item.status === 'failed' ? 'error' : ''}">${esc(statusLabel)}</span>
+          <span class="bot-execution-status ${needsInput || isParked ? 'warn' : isLive ? 'live' : item.status === 'failed' ? 'error' : ''}">${esc(statusLabel)}</span>
         </div>
         ${summary ? `<div class="bot-execution-summary">${esc(summary)}</div>` : ''}
         ${error ? `<div class="bot-execution-error">${esc(error)}</div>` : ''}
@@ -4892,8 +5313,8 @@ function renderRoomExecutionDrawer(room, liveItems) {
     <div class="bot-execution-drawer-head">
       <strong>${activeCount ? `执行明细 · 进行中（${activeCount}）` : '最近执行明细'}</strong>
       <div class="bot-execution-drawer-actions">
-        ${goal ? '<button type="button" class="text-button" data-action="toggle-drawer-mode">返回计划</button>' : ''}
-        ${activeCount ? '<button type="button" class="drawer-stop-btn" data-action="stop-room" title="停止本群在途工作">停止工作</button>' : ''}
+        ${task ? '<button type="button" class="text-button" data-action="toggle-drawer-mode">返回任务卡片</button>' : ''}
+        ${activeCount ? '<button type="button" class="drawer-stop-btn" data-action="stop-room" title="停止本群全部在途工作">停止全部</button>' : ''}
         <button type="button" class="text-button" data-action="open-panel-room" data-room="${esc(room.id)}">全部记录</button>
         <button type="button" class="icon-button" data-action="close-room-executions" aria-label="收起执行过程">${icon('close', 15)}</button>
       </div>
@@ -4903,71 +5324,95 @@ function renderRoomExecutionDrawer(room, liveItems) {
 }
 
 function renderUnifiedWorkBand(room, items, work, drawerOpen) {
-  const goal = currentRoomGoal(room);
+  const tasks = currentRoomTasks(room);
+  const task = selectedRoomTask(room);
   const isRunning = Boolean(work && items.length);
-  const showGoalBand = Boolean(goal && !(isRunning && (goal.status !== 'active' || goal.stalled)));
-  if (showGoalBand) {
-    const snap = goalStepSnapshot(goal);
-    const intentBadge = goalIntentBadge(goal);
+  if (task) {
+    const taskIdx = Math.max(0, tasks.findIndex(t => t.id === task.id));
+    const snap = goalStepSnapshot(task);
+    const intentBadge = goalIntentBadge(task);
     const active = snap.active;
+    const hasAlert = taskHasAlert(task);
     const displayItems = work?.items || items || [];
     const ownerBotId = active?.owner && active.owner !== 'user' && botById(active.owner)
       ? active.owner
-      : (goal.owner_bot_id && botById(goal.owner_bot_id) ? goal.owner_bot_id : null);
-    const avatarHtml = displayItems.length
-      ? `<div class="cwb-avatars ${displayItems.length > 1 ? 'is-multi' : ''}">${displayItems.slice(0, 3).map(item => face(botAvatar(item.botId), 24, { key: `composer-work:${room.id}:${item.botId}`, identity: `bot:${item.botId}`, state: 'work' })).join('')}</div>`
+      : (task.owner_bot_id && botById(task.owner_bot_id) ? task.owner_bot_id : null);
+    const ownerLive = displayItems.find(it => it.botId === ownerBotId) || (tasks.length === 1 ? displayItems[0] : null);
+    const avatarHtml = ownerLive
+      ? `<div class="cwb-avatars">${face(botAvatar(ownerLive.botId), 24, { key: `composer-work:${room.id}:${ownerLive.botId}`, identity: `bot:${ownerLive.botId}`, state: 'work' })}</div>`
       : ownerBotId
-        ? `<div class="cwb-avatars">${face(botAvatar(ownerBotId), 24, { key: `composer-goal:${room.id}:${ownerBotId}`, identity: `bot:${ownerBotId}`, state: 'idle' })}</div>`
-        : `<span class="goal-band-dot is-${esc(goal.stalled ? 'warn' : goal.status)}"></span>`;
+        ? `<div class="cwb-avatars">${face(botAvatar(ownerBotId), 24, { key: `composer-task:${room.id}:${ownerBotId}`, identity: `bot:${ownerBotId}`, state: task.status === 'active' ? 'work' : 'idle' })}</div>`
+        : `<span class="goal-band-dot is-${esc(task.stalled ? 'warn' : task.status)}"></span>`;
 
-    const awaiting = goal.status === 'awaiting_user' ? goalAwaitingContext(room, goal, snap) : null;
+    const awaiting = task.status === 'awaiting_user' ? goalAwaitingContext(room, task, snap) : null;
+    const cooldownMs = task.cooldown_until ? Date.parse(task.cooldown_until) : NaN;
     let labelText = '';
     let stepHtml = '';
-    if (goal.status === 'completed') {
+    if (task.status === 'completed') {
       labelText = '已完成';
-      stepHtml = `<span class="cwb-step is-done">${esc(goal.title)}</span>`;
-    } else if (goal.status === 'stopped') {
-      labelText = '计划已停止';
-      stepHtml = `<span class="cwb-step is-muted">${esc(goal.title)}</span>`;
-    } else if (goal.stalled) {
+      stepHtml = `<span class="cwb-step is-done">${esc(task.title)}</span>`;
+    } else if (task.status === 'stopped') {
+      labelText = '已停止';
+      stepHtml = `<span class="cwb-step is-muted">${esc(task.title)}</span>`;
+    } else if (task.status === 'cooling_down') {
+      labelText = '冷却中';
+      const cd = Number.isFinite(cooldownMs)
+        ? `剩余 <span data-live-cooldown data-until="${cooldownMs}">${esc(formatCooldownCountdown(cooldownMs))}</span> 后自动续跑`
+        : '配额冷却中，到点自动续跑';
+      stepHtml = `<span class="cwb-waiting">${esc(task.title)} · ${cd}</span>`;
+    } else if (task.status === 'waiting_workspace') {
+      labelText = '等待写锁';
+      stepHtml = `<span class="cwb-waiting">${esc(task.title)} · ${esc(task.waiting_reason || '等待前序写任务完成')}</span>`;
+    } else if (task.stalled) {
       labelText = '已暂停';
-      stepHtml = `<span class="cwb-quiet">${esc(active?.title || goal.title)}（点击查看或继续）</span>`;
-    } else if (goal.status === 'awaiting_user') {
+      stepHtml = `<span class="cwb-quiet">${esc(active?.title || task.title)}（点击查看或继续）</span>`;
+    } else if (task.status === 'awaiting_user') {
       labelText = awaiting?.badgeText || '待你回复';
-      const detailText = awaiting?.detail || active?.title || goal.title;
-      stepHtml = `<span class="cwb-waiting">${esc(detailText)}</span>`;
+      const detailText = awaiting?.detail || active?.title || task.title;
+      stepHtml = `<span class="cwb-waiting">${esc(task.title)} · ${esc(detailText)}</span>`;
     } else {
-      labelText = `第 ${snap.activeIdx}/${snap.total} 步`;
-      const stepTitle = active?.title || goal.title;
-      const liveHint = isRunning && work?.primary?.text && !['正在处理中', '正在查看消息', '正在工作'].includes(work.primary.text)
-        ? ` · ${work.primary.text}`
+      labelText = tasks.length > 1 ? `${taskIdx + 1}/${tasks.length}` : `第 ${snap.activeIdx}/${snap.total} 步`;
+      const observerLine = task.live_summary || '';
+      const fallbackStep = active?.title || task.title;
+      const liveHint = !observerLine && ownerLive?.text && !['正在处理中', '正在查看消息', '正在工作'].includes(ownerLive.text)
+        ? ` · ${ownerLive.text}`
         : '';
-      stepHtml = `<span class="shimmer-status cwb-step">${esc(stepTitle + liveHint)}</span>`;
+      const displayLine = observerLine ? `${task.title} · ${observerLine}` : `${fallbackStep}${liveHint}`;
+      stepHtml = `<span class="shimmer-status cwb-step">${esc(displayLine)}</span>`;
     }
 
-    const startedMs = work?.startedAt || parseTimestampMs(goal.created_at);
-    const showTimer = goal.status === 'active' && !goal.stalled && startedMs > 0;
+    const startedMs = parseTimestampMs(task.created_at) || work?.startedAt || 0;
+    const showTimer = task.status === 'active' && !task.stalled && startedMs > 0;
     const elapsedLabel = showTimer ? formatElapsedClock(Date.now() - startedMs) : '';
-    const railDeterminate = goal.status === 'completed' || goal.status === 'stopped' || goal.status === 'awaiting_user' || goal.stalled || snap.done > 0;
-    const railPct = goal.status === 'completed' ? 100 : (snap.total > 0 ? Math.max(snap.done > 0 ? Math.round((snap.done / snap.total) * 100) : 8, 8) : 0);
-    const canQuickClear = !isRunning && (['completed', 'stopped', 'awaiting_user'].includes(goal.status) || goal.stalled);
+    const railDeterminate = task.status === 'completed' || task.status === 'stopped' || task.status === 'awaiting_user' || task.status === 'cooling_down' || task.status === 'waiting_workspace' || task.stalled || snap.done > 0;
+    const railPct = task.status === 'completed' ? 100 : (snap.total > 0 ? Math.max(snap.done > 0 ? Math.round((snap.done / snap.total) * 100) : 8, 8) : 0);
+    const canQuickClear = ['completed', 'stopped', 'awaiting_user'].includes(task.status) || task.stalled;
+    const multiNavLeft = tasks.length > 1 ? `<button type="button" class="cwb-nav-btn" data-action="prev-room-task" title="上一个任务（支持左右滑动）" aria-label="上一个任务">‹</button>` : '';
+    const multiNavRight = tasks.length > 1 ? `<button type="button" class="cwb-nav-btn" data-action="next-room-task" title="下一个任务（支持左右滑动）" aria-label="下一个任务">›</button>` : '';
+    const multiDots = tasks.length > 1
+      ? `<span class="cwb-dots" aria-hidden="true">${tasks.slice(0, 6).map(t => `<i class="cwb-dot ${t.id === task.id ? 'is-active' : ''} ${taskHasAlert(t) ? 'is-alert' : ''}"></i>`).join('')}</span>`
+      : '';
 
-    return `<div class="composer-work-band ${drawerOpen ? 'drawer-open' : ''}">
+    return `<div class="composer-work-band ${drawerOpen ? 'drawer-open' : ''} ${tasks.length > 1 ? 'is-multi-task' : ''} ${hasAlert ? 'has-alert' : ''}" data-task-swipe-band>
+      ${multiNavLeft}
       <button type="button" class="cwb-main"
           data-action="toggle-room-executions" aria-expanded="${drawerOpen}"
-          title="${esc(intentBadge.text + ' · ' + goal.title)}（点击${drawerOpen ? '收起' : '展开'}当前计划）">
+          title="${esc(intentBadge.text + ' · ' + task.title)}（点击${drawerOpen ? '收起' : '展开'}任务卡片${tasks.length > 1 ? '，左右滑动可切换任务' : ''}）">
         <div class="cwb-row">
           ${avatarHtml}
           <span class="goal-intent-pill ${esc(intentBadge.cls)}" title="${esc(intentBadge.title)}">${esc(intentBadge.text)}</span>
+          ${hasAlert ? '<span class="cwb-alert-badge" title="Task Observer 观察提示">!</span>' : ''}
           <span class="cwb-name">${esc(labelText)}</span>
           <span class="cwb-sep">·</span>
           ${stepHtml}
+          ${multiDots}
           <span class="cwb-batch">${snap.done}/${snap.total} 步</span>
           ${showTimer ? `<span class="cwb-timer" data-live-timer data-started-at="${startedMs}">${esc(elapsedLabel)}</span>` : ''}
           <span class="cwb-chevron" aria-hidden="true">${drawerOpen ? '▴' : '▾'}</span>
         </div>
       </button>
-      ${canQuickClear ? `<button type="button" class="cwb-dismiss" data-action="clear-room-goal" title="清除此目标" aria-label="清除此目标">${icon('close', 14)}</button>` : ''}
+      ${multiNavRight}
+      ${canQuickClear ? `<button type="button" class="cwb-dismiss" data-action="clear-room-task" data-task-id="${esc(task.id)}" title="清除此任务" aria-label="清除此任务">${icon('close', 14)}</button>` : ''}
       <div class="cwb-rail ${railDeterminate ? 'is-determinate' : ''}" aria-hidden="true">
         <span class="cwb-rail-fill" ${railDeterminate ? `style="width:${railPct}%"` : ''}></span>
       </div>
@@ -5014,26 +5459,33 @@ function tickLiveWorkTimers() {
     const startedAt = Number(el.dataset.startedAt || 0);
     if (startedAt > 0) el.textContent = formatElapsedClock(nowMs - startedAt);
   }
+  for (const el of $$('[data-live-cooldown]')) {
+    const until = Number(el.dataset.until || 0);
+    if (until > 0) el.textContent = formatCooldownCountdown(until);
+  }
   for (const el of $$('[data-live-quiet-duration]')) {
     const updatedAt = Number(el.dataset.updatedAt || 0);
     if (updatedAt > 0) el.textContent = formatQuietDuration(nowMs - updatedAt);
   }
   if (ui.view !== 'chat' || !ui.roomId) return;
   const epoch = ui.roomWorkEpoch[ui.roomId];
-  if (!epoch) { stopLiveWorkClock(); return; }
+  if (!epoch) {
+    if (!$('[data-live-timer],[data-live-cooldown]')) stopLiveWorkClock();
+    return;
+  }
   const shouldBeQuiet = (nowMs - epoch.lastUpdateAt) >= WORK_QUIET_THRESHOLD_MS;
   if (!epoch.wasQuiet && shouldBeQuiet) {
     render();
   }
 }
 function ensureLiveWorkClock() {
-  const hasTimers = Boolean($('[data-live-timer]'));
+  const hasTimers = Boolean($('[data-live-timer],[data-live-cooldown]'));
   if (!hasTimers) { stopLiveWorkClock(); return; }
   tickLiveWorkTimers();
   if (!liveWorkClockTimer) {
     liveWorkClockTimer = setInterval(() => {
       if (document.hidden) return;
-      if (!$('[data-live-timer]')) { stopLiveWorkClock(); return; }
+      if (!$('[data-live-timer],[data-live-cooldown]')) { stopLiveWorkClock(); return; }
       tickLiveWorkTimers();
     }, 1000);
   }
@@ -5041,6 +5493,29 @@ function ensureLiveWorkClock() {
 function syncBotActivityDock() {
   ensureLiveWorkClock();
 }
+
+let taskSwipeStart = null;
+document.addEventListener('touchstart', event => {
+  const target = event.target?.closest?.('[data-task-swipe-band]');
+  if (!target || event.touches.length !== 1) return;
+  taskSwipeStart = { x: event.touches[0].clientX, y: event.touches[0].clientY, at: Date.now() };
+}, { passive: true });
+document.addEventListener('touchend', event => {
+  if (!taskSwipeStart || !ui.roomId) return;
+  const start = taskSwipeStart;
+  taskSwipeStart = null;
+  if (Date.now() - start.at > 800 || !event.changedTouches.length) return;
+  const dx = event.changedTouches[0].clientX - start.x;
+  const dy = event.changedTouches[0].clientY - start.y;
+  if (Math.abs(dx) < 42 || Math.abs(dx) < Math.abs(dy) * 1.25) return;
+  const tasks = currentRoomTasks(roomById(ui.roomId));
+  if (tasks.length < 2) return;
+  const cur = selectedRoomTask(roomById(ui.roomId));
+  const curIdx = Math.max(0, tasks.findIndex(t => t.id === cur?.id));
+  const nextIdx = dx < 0 ? (curIdx + 1) % tasks.length : (curIdx - 1 + tasks.length) % tasks.length;
+  ui.selectedTaskIdByRoom[ui.roomId] = tasks[nextIdx].id;
+  render();
+}, { passive: true });
 
 function renderChatComposer(room, members, liveWorkItems, liveWork) {
   if (isArchivedRoom(room)) {
@@ -5055,12 +5530,10 @@ function renderChatComposer(room, members, liveWorkItems, liveWork) {
   const drawer = drawerOpen ? renderRoomExecutionDrawer(room, items) : '';
   const workBand = renderUnifiedWorkBand(room, items, work, drawerOpen);
   const hasWorkShell = Boolean(workBand || drawer);
-  const goal = currentRoomGoal(room);
-  const isRunning = Boolean(work && items.length);
-  const goalVisible = Boolean(goal && !(isRunning && (goal.status !== 'active' || goal.stalled)));
-  const workStateClass = (work?.hasWaitingInput || (goalVisible && goal?.status === 'awaiting_user')) ? 'is-waiting'
-    : (work?.isQuiet || (goalVisible && goal?.stalled)) ? 'is-quiet'
-    : (goalVisible && goal?.status === 'completed') ? 'is-completed'
+  const task = selectedRoomTask(room);
+  const workStateClass = (work?.hasWaitingInput || (task && ['awaiting_user', 'cooling_down', 'waiting_workspace'].includes(task.status)) || taskHasAlert(task)) ? 'is-waiting'
+    : (work?.isQuiet || task?.stalled) ? 'is-quiet'
+    : (task?.status === 'completed') ? 'is-completed'
     : '';
 
   const mentions = selectedMentions(room), references = ui.draftReferences[room.id] || [];
@@ -5070,8 +5543,10 @@ function renderChatComposer(room, members, liveWorkItems, liveWork) {
   const selectedReply = ui.draftReplies[room.id];
   const reply = selectedReply ? `<div class="reply-preview">${avatar(selectedReply.senderId,25,'')}<span>回复 ${esc(nameOf(selectedReply.senderId))}
     · ${esc(messagePreview(selectedReply))}</span><button type="button" class="icon-button" data-action="cancel-reply" aria-label="取消回复">${icon('close',16)}</button></div>` : '';
+  const anchoredTask = ui.draftTaskByRoom[room.id];
+  const taskAnchor = anchoredTask ? `<div class="reply-preview task-anchor-preview"><span class="task-anchor-badge">任务</span><span>针对「${esc(anchoredTask.title)}」补充/纠偏</span><button type="button" class="icon-button" data-action="cancel-task-anchor" aria-label="取消任务关联">${icon('close',16)}</button></div>` : '';
   const suspendedBanner = renderRoomSuspendedBanner();
-  return `<div class="composer-wrap">${suspendedBanner}${reply}${renderAttachmentDrafts()}
+  return `<div class="composer-wrap">${suspendedBanner}${taskAnchor}${reply}${renderAttachmentDrafts()}
     ${references.length ? `<div class="reference-list draft-references">${references.map(ref => `<span>${renderReference(ref)}
       <button type="button" class="icon-button" aria-label="移除引用" data-action="remove-reference" data-kind="${esc(ref.kind)}" ${ref.kind === 'workspace_file' ? `data-workspace-id="${esc(ref.workspace_id)}" data-path="${esc(ref.path)}"` : `data-id="${esc(ref.id)}"`}>${icon('close',14)}</button></span>`).join('')}</div>` : ''}
     <div class="composer-shell ${hasWorkShell ? 'has-work' : ''} ${drawerOpen ? 'drawer-open' : ''} ${workStateClass}" data-composer-shell aria-live="polite">
@@ -5122,12 +5597,24 @@ function renderDetailPanel(room, bot) {
       <button data-action="edit-bot" data-id="${esc(bot.id)}">编辑 Bot</button>${renderBotControls(bot)}</div>`;
   } else {
     const wakeups = ui.roomWakeups || [];
+    const webhooks = ui.roomWebhooks || [];
     const base = wakeups.filter(item => item.rule.kind === 'room_base');
     const extra = wakeups.filter(item => item.rule.kind !== 'room_base');
     const runnable = wakeups.filter(item => item.enabled && botById(item.bot_id)?.enabled &&
       (item.rule.kind === 'room_base' || item.rule.kind === 'event' && item.rule.type === 'message'));
     const allMessages = runnable.some(({ rule }) => rule.mode === 'all' || rule.kind === 'event' && !rule.author && !rule.ref);
-    body = `<div class="profile-section-heading"><span>基础关注</span><button class="text-button" data-action="edit-room">编辑会话</button></div>
+    const webhookRows = webhooks.map(item => `<div class="wakeup-row">
+      <div class="wakeup-copy">
+        <strong>${esc(item.name)} <span class="settings-pill">${item.mode === 'event' ? 'AI 事件' : '静默通知'}</span></strong>
+        <small>${item.enabled ? '已启用' : '已停用'}${item.bot_id ? ` · ${esc(nameOf(item.bot_id))}` : ''} · 触发 ${item.trigger_count || 0} 次</small>
+      </div>
+      <button type="button" class="text-button" data-action="copy-webhook-url" data-path="${esc(item.ingest_path)}">复制地址</button>
+      <button type="button" class="text-button" data-action="toggle-webhook" data-room="${esc(room.id)}" data-id="${esc(item.id)}">${item.enabled ? '停用' : '启用'}</button>
+      <button type="button" class="text-button danger-text" data-action="delete-webhook" data-room="${esc(room.id)}" data-id="${esc(item.id)}">删除</button>
+    </div>`).join('');
+    body = `<div class="profile-section-heading"><span>入站 Webhook（外部推送）</span><button class="icon-button" data-action="add-webhook" data-room="${esc(room.id)}" aria-label="新建入站 Webhook">${icon('plus',20)}</button></div>
+      ${webhookRows || '<p class="panel-empty">暂无外部入站 Webhook</p>'}
+      <div class="profile-section-heading"><span>基础关注</span><button class="text-button" data-action="edit-room">编辑会话</button></div>
       ${base.map(renderWakeupRow).join('') || '<p class="panel-empty">没有成员关注</p>'}
       <div class="profile-section-heading"><span>自定义订阅</span><button class="icon-button" data-action="add-wakeup" data-room="${esc(room.id)}" aria-label="添加订阅">${icon('plus',20)}</button></div>
       ${extra.map(renderWakeupRow).join('') || '<p class="panel-empty">没有自定义订阅</p>'}
@@ -5491,21 +5978,28 @@ document.addEventListener('change', async event => {
         image.src = source;
       });
       const canvas = document.createElement('canvas');
-      canvas.width = 160;
-      canvas.height = 160;
+      canvas.width = 512;
+      canvas.height = 512;
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('浏览器暂不支持图片处理，请换个浏览器重试');
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, 160, 160);
+      ctx.fillRect(0, 0, 512, 512);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       const cropSize = Math.min(img.width, img.height);
       const sx = Math.floor((img.width - cropSize) / 2);
       const sy = Math.floor((img.height - cropSize) / 2);
-      ctx.drawImage(img, sx, sy, cropSize, cropSize, 0, 0, 160, 160);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+      ctx.drawImage(img, sx, sy, cropSize, cropSize, 0, 0, 512, 512);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
       if (!dataUrl.startsWith('data:image/jpeg;base64,')) throw new Error('图片格式转换失败，请换一张图片');
-      if (dataUrl.length > 100000) throw new Error('头像太大了，换一张');
-      const saved = await api('/api/user-profile/avatar', 'PUT', { dataUrl });
-      state.userProfile = saved;
+      if (window.SummonHub?.state?.authenticated) {
+        await window.SummonHub.uploadAvatar(dataUrl);
+        const fresh = await api('/api/user-profile').catch(() => null);
+        if (fresh) state.userProfile = fresh;
+      } else {
+        const saved = await api('/api/user-profile/avatar', 'PUT', { dataUrl });
+        state.userProfile = saved;
+      }
       saveLocalProfile({ localAccepted: true });
       ui.lastSidebarHtml = null;
       ui.lastMainHtml = null;
@@ -5645,6 +6139,12 @@ renderTopbar();
         }
       },
       onActiveNodeEvent: () => scheduleRefresh(),
+      onUserProfileUpdated: () => {
+        ui.lastSidebarHtml = null;
+        ui.lastMainHtml = null;
+        render();
+        refreshOpenSettingsBody();
+      },
       onStreamState: connected => {
         ui.streamConnected = connected;
         renderTopbar();

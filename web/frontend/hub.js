@@ -205,6 +205,11 @@
         } else {
           scheduleRemoteNodeRefresh(msg.nodeId);
         }
+        return;
+      }
+      if (msg.type === 'user.profile' && msg.user) {
+        hub.user = msg.user;
+        hub.callbacks?.onUserProfileUpdated?.(msg.user);
       }
     };
     sse.onerror = () => {
@@ -606,6 +611,33 @@
     hub.callbacks?.onAuthSuccess?.();
   }
 
+  async function updateProfile(displayName) {
+    const res = await hubRequest('/hub/auth/profile', 'PUT', { displayName });
+    if (res?.user) {
+      hub.user = res.user;
+      hub.callbacks?.onUserProfileUpdated?.(res.user);
+    }
+    return res?.user || null;
+  }
+
+  async function uploadAvatar(dataUrl) {
+    const res = await hubRequest('/hub/auth/avatar', 'PUT', { dataUrl });
+    if (res?.user) {
+      hub.user = res.user;
+      hub.callbacks?.onUserProfileUpdated?.(res.user);
+    }
+    return res?.user || null;
+  }
+
+  async function clearAvatar() {
+    const res = await hubRequest('/hub/auth/avatar', 'DELETE');
+    if (res?.user) {
+      hub.user = res.user;
+      hub.callbacks?.onUserProfileUpdated?.(res.user);
+    }
+    return res?.user || null;
+  }
+
   window.SummonHub = Object.freeze({
     state: hub,
     init,
@@ -623,6 +655,9 @@
     openAuthOverlay,
     closeAuthOverlay,
     applyAuthResult,
+    updateProfile,
+    uploadAvatar,
+    clearAvatar,
     renderNodeFilterBar,
     renderNoOnlineNodesEmpty,
     renderHubSettingsSection,

@@ -218,6 +218,129 @@ struct BotDetailsView: View {
     }
 }
 
+struct RoomWebhooksView: View {
+    @Environment(SummonStore.self) private var store
+    let roomID: String
+    @State private var items: [SummonRoomWebhook] = []
+    @State private var showCreate = false
+    @State private var newName = ""
+    @State private var newMode = "notify"
+    @State private var newBotID = ""
+    @State private var newInstructions = ""
+    @State private var createdToken: String?
+    @State private var createdPath: String?
+    @State private var error: String?
+    @State private var busy = false
+
+    private var roomBots: [SummonBot] {
+        store.room(id: roomID)?.members.compactMap { store.bot(id: $0) } ?? []
+    }
+
+    var body: some View {
+        List {
+            if let error { Section { InlineError(message: error) } }
+            if let token = createdToken, let path = createdPath {
+                Section("新建成功（Token 仅显示一次）") {
+                    Text(path).summonFont(.caption).textSelection(.enabled)
+                    Text(token).summonFont(.caption).textSelection(.enabled)
+                    Button("复制 Token") { UIPasteboard.general.string = token }
+                }
+            }
+            Section("入站 Webhook（\(items.count)）") {
+                if items.isEmpty {
+                    Text("暂无外部入站 Webhook").foregroundStyle(.secondary)
+                }
+                ForEach(items) { item in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(item.name).summonFont(.subheadline, weight: .semibold)
+                            Spacer()
+                            Text(item.mode == "event" ? "AI 事件" : "静默通知")
+                                .summonFont(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text("\(item.enabled ? "已启用" : "已停用") · 触发 \(item.trigger_count ?? 0) 次")
+                            .summonFont(.caption2)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 14) {
+                            Button("复制路径") { UIPasteboard.general.string = item.ingest_path }
+                                .summonFont(.caption)
+                            Button(item.enabled ? "停用" : "启用") {
+                                Task {
+                                    do { try await store.toggleRoomWebhook(roomID, webhookID: item.id, enabled: !item.enabled); await reload() }
+                                    catch { self.error = error.localizedDescription }
+                                }
+                            }
+                            .summonFont(.caption)
+                            Button("删除", role: .destructive) {
+                                Task {
+                                    do { try await store.deleteRoomWebhook(roomID, webhookID: item.id); await reload() }
+                                    catch { self.error = error.localizedDescription }
+                                }
+                            }
+                            .summonFont(.caption)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+        .navigationTitle("入站 Webhook")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showCreate = true } label: { Image(systemName: "plus") }
+                    .disabled(!store.protocolReady)
+            }
+        }
+        .task(id: store.protocolReady) { if store.protocolReady { await reload() } }
+        .sheet(isPresented: $showCreate) {
+            NavigationStack {
+                Form {
+                    TextField("名称（如 TeslaMate 行程入站）", text: $newName)
+                    Picker("模式", selection: $newMode) {
+                        Text("静默通知（notify）").tag("notify")
+                        Text("AI 事件（event）").tag("event")
+                    }
+                    Picker("归属 / 处理 Bot", selection: $newBotID) {
+                        Text("默认").tag("")
+                        ForEach(roomBots) { bot in Text(bot.name).tag(bot.id) }
+                    }
+                    if newMode == "event" {
+                        TextField("AI 处理说明（可选）", text: $newInstructions, axis: .vertical).lineLimit(2...5)
+                    }
+                }
+                .navigationTitle("新建 Webhook")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("取消") { showCreate = false } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("创建") {
+                            guard !busy else { return }
+                            busy = true
+                            Task {
+                                defer { busy = false }
+                                do {
+                                    let res = try await store.createRoomWebhook(roomID, name: newName.trimmingCharacters(in: .whitespacesAndNewlines), mode: newMode, botID: newBotID.isEmpty ? nil : newBotID, pushApns: true, instructions: newInstructions)
+                                    createdToken = res["token"].string
+                                    createdPath = res["ingest_path"].string
+                                    newName = ""; newInstructions = ""; showCreate = false
+                                    await reload()
+                                } catch { self.error = error.localizedDescription }
+                            }
+                        }
+                        .disabled(busy || newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+        }
+    }
+
+    private func reload() async {
+        do { items = try await store.fetchRoomWebhooks(roomID); error = nil }
+        catch { self.error = error.localizedDescription }
+    }
+}
+
 struct RoomDetailsView: View {
     @Environment(SummonStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -277,6 +400,9 @@ struct RoomDetailsView: View {
                         }
                         quickActionTile("执行", symbol: "terminal") {
                             SummonObjectList(section: .executions, space: roomRef)
+                        }
+                        quickActionTile("Webhook", symbol: "bolt.horizontal") {
+                            RoomWebhooksView(roomID: roomID)
                         }
                     }
 

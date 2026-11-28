@@ -151,6 +151,7 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
     var references: [SummonReference]
     var mentions: [String]
     var replyTo: String?
+    var taskId: String?
     var clientId: String?
     var createdAt: String?
     var sequence: Int?
@@ -162,7 +163,7 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
     var stableListID: String { isOwn ? (clientId ?? id) : id }
 
     init(id: String, roomId: String, senderId: String, content: String, attachments: [SummonAttachment] = [],
-         references: [SummonReference] = [], mentions: [String] = [], replyTo: String? = nil,
+         references: [SummonReference] = [], mentions: [String] = [], replyTo: String? = nil, taskId: String? = nil,
          clientId: String? = nil, createdAt: String? = nil, prompt: SummonJSONValue? = nil,
          promptResponse: SummonJSONValue? = nil, promptAnswer: SummonJSONValue? = nil) {
         self.id = id
@@ -173,6 +174,7 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
         self.references = references
         self.mentions = mentions
         self.replyTo = replyTo
+        self.taskId = taskId
         self.clientId = clientId
         self.createdAt = createdAt
         self.prompt = prompt
@@ -197,6 +199,7 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
             mentions = try stored.decodeIfPresent(String.self, forKey: .toBotId).map { [$0] } ?? []
         }
         replyTo = try c.decodeIfPresent(String.self, forKey: .replyTo)
+        taskId = try c.decodeIfPresent(String.self, forKey: .taskId)
         clientId = try c.decodeIfPresent(String.self, forKey: .clientId)
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
         sequence = try c.decodeIfPresent(Int.self, forKey: .sequence)
@@ -206,7 +209,7 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-struct SummonGoalStep: Codable, Identifiable, Equatable, Sendable {
+struct SummonTaskStep: Codable, Identifiable, Equatable, Sendable {
     var id: String
     var title: String
     var owner: String?
@@ -215,24 +218,49 @@ struct SummonGoalStep: Codable, Identifiable, Equatable, Sendable {
     var updated_at: String?
 }
 
-struct SummonRoomGoal: Codable, Identifiable, Equatable, Sendable {
+struct SummonTaskMilestone: Codable, Identifiable, Equatable, Sendable {
+    var id: String
+    var text: String
+    var kind: String?
+    var at: String?
+}
+
+struct SummonTaskAlert: Codable, Identifiable, Equatable, Sendable {
+    var id: String
+    var severity: String?
+    var kind: String?
+    var summary: String
+    var suggested_action: String?
+    var at: String?
+    var resolved: Bool?
+}
+
+struct SummonRoomTask: Codable, Identifiable, Equatable, Sendable {
     var id: String
     var room_id: String
     var title: String
+    var intent: String?
     var done_criteria: String?
     var status: String
     var owner_bot_id: String?
-    var steps: [SummonGoalStep]
+    var live_summary: String?
+    var milestones: [SummonTaskMilestone]?
+    var alert: SummonTaskAlert?
+    var cooldown_until: String?
+    var waiting_reason: String?
+    var steps: [SummonTaskStep]
     var stalled: Bool?
     var stall_reason: String?
+    var user_replied_at: String?
     var revision: Int?
     var created_at: String?
     var updated_at: String?
 
     var isStalled: Bool { stalled == true }
+    var hasUnresolvedAlert: Bool { alert != nil && alert?.resolved != true }
     var doneCount: Int { steps.filter { $0.status == "done" || $0.status == "skipped" }.count }
     var totalCount: Int { steps.count }
-    var currentStep: SummonGoalStep? {
+    var currentStep: SummonTaskStep? {
         steps.first { $0.status == "in_progress" }
             ?? steps.first { $0.status == "awaiting_user" }
             ?? steps.first { $0.status == "blocked" }
@@ -245,6 +273,21 @@ struct SummonRoomGoal: Codable, Identifiable, Equatable, Sendable {
         }
         return idx + 1
     }
+}
+
+struct SummonRoomWebhook: Codable, Identifiable, Equatable, Sendable {
+    var id: String
+    var room_id: String
+    var name: String
+    var mode: String
+    var bot_id: String?
+    var push_apns: Bool?
+    var enabled: Bool
+    var instructions: String?
+    var token_preview: String?
+    var ingest_path: String
+    var trigger_count: Int?
+    var last_triggered_at: String?
 }
 
 struct SummonRoom: Codable, Identifiable, Equatable, Sendable {
@@ -260,7 +303,7 @@ struct SummonRoom: Codable, Identifiable, Equatable, Sendable {
     var pins: [SummonReference]?
     var revision: Int?
     var lastMessage: SummonMessage?
-    var goal: SummonRoomGoal? = nil
+    var tasks: [SummonRoomTask]? = nil
     var createdAt: String?
     var updatedAt: String?
 
@@ -342,7 +385,7 @@ struct SummonRoomSnapshot: Decodable, Sendable {
     var summaries: [String: [SummonMessageSummary]]?
     var activities: [SummonRoomActivity]?
     var suspendedRuns: [SummonJSONValue]?
-    var goal: SummonRoomGoal?
+    var tasks: [SummonRoomTask]?
     var messageStates: [String: SummonJSONValue]?
     var cursor: String?
 }

@@ -81,15 +81,15 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       };
       const enrichRoom = roomItem => {
         const room_files = platform.files.list(userContext, { kind: 'room', id: roomItem.id });
-        const goal = platform.goals.view(roomItem.id);
+        const tasks = platform.tasks.listForRoom(roomItem.id);
         const activities = platform.runtime?.roomActivities?.(roomItem.id) || [];
-        return { ...roomItem, room_files, activities, ...(goal ? { goal } : { goal: null }) };
+        return { ...roomItem, room_files, activities, tasks };
       };
       const allRooms = room.rooms(user.id).map(enrichRoom);
       const state = {
         bots: visible.filter(bot => !bot.archivedAt).map(enrichBot),
         archivedBots: visible.filter(bot => Boolean(bot.archivedAt)).map(enrichBot),
-        engines: platform.engines.list(),
+        engines: platform.engines.list().map(item => ({ ...item, cooldown: exec.engineCooldown(item.id) })),
         roles: roleCatalog,
         rooms: allRooms.filter(item => !item.archived_at),
         archivedRooms: allRooms.filter(item => Boolean(item.archived_at)),
@@ -116,23 +116,23 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       return saved;
     }
     if (method === 'PUT' && path === '/api/user-profile/avatar') {
-      const prefix = 'data:image/jpeg;base64,';
-      if (typeof args.dataUrl !== 'string' || !args.dataUrl.startsWith(prefix)) {
-        reject('invalid_avatar', '头像格式无效，请上传 JPG 图片', 400);
+      const m = typeof args.dataUrl === 'string'
+        ? args.dataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/i)
+        : null;
+      if (!m) {
+        reject('invalid_avatar', '头像格式无效，请上传 JPG、PNG 或 WebP 图片', 400);
       }
-      if (args.dataUrl.length > 100000) {
-        reject('avatar_too_large', '头像太大了，换一张', 413);
+      const mime = m[1].toLowerCase();
+      const buf = Buffer.from(m[2], 'base64');
+      if (!buf.length || buf.length > 1024 * 1024) {
+        reject('avatar_too_large', '头像不能超过 1 MB，请换一张图片', 413);
       }
-      const rawBase64 = args.dataUrl.slice(prefix.length);
-      if (!rawBase64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(rawBase64)) {
-        reject('invalid_avatar', '头像图片数据无效，请换一张图片', 400);
-      }
-      const buf = Buffer.from(rawBase64, 'base64');
-      if (buf.length > 48 * 1024) {
-        reject('avatar_too_large', '头像太大了，换一张', 413);
-      }
-      if (buf.length < 3 || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) {
-        reject('invalid_avatar', '头像不是有效的 JPEG 图片，请换一张', 400);
+      const validMagic =
+        (mime === 'image/jpeg' && buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) ||
+        (mime === 'image/png' && buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) ||
+        (mime === 'image/webp' && buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP');
+      if (!validMagic) {
+        reject('invalid_avatar', '头像图片内容无效，请换一张图片', 400);
       }
       const avatarFile = join(resolve(platform.dataRoot), 'config', 'user-avatar.jpg');
       mkdirSync(dirname(avatarFile), { recursive: true });
@@ -150,7 +150,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         }
       }
       const current = readUserProfile(platform.dataRoot);
-      const saved = writeUserProfile(platform.dataRoot, { avatarVersion: current.avatarVersion + 1 });
+      const saved = writeUserProfile(platform.dataRoot, { avatarVersion: current.avatarVersion + 1, avatarMime: mime });
       emit('user_profile');
       return saved;
     }
@@ -162,7 +162,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         if (error?.code !== 'ENOENT') throw error;
       }
       const current = readUserProfile(platform.dataRoot);
-      const saved = writeUserProfile(platform.dataRoot, { avatarVersion: current.avatarVersion + 1 });
+      const saved = writeUserProfile(platform.dataRoot, { avatarVersion: current.avatarVersion + 1, avatarMime: null });
       emit('user_profile');
       return saved;
     }
@@ -175,10 +175,12 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         if (error?.code === 'ENOENT') reject('avatar_not_found', '尚未设置头像', 404);
         throw error;
       }
+      const current = readUserProfile(platform.dataRoot);
+      const mime = current.avatarMime || (buf[0] === 0x89 && buf[1] === 0x50 ? 'image/png' : buf.subarray(0, 4).toString('ascii') === 'RIFF' ? 'image/webp' : 'image/jpeg');
       return {
         bytes: buf,
         headers: {
-          'Content-Type': 'image/jpeg',
+          'Content-Type': mime,
           'Cache-Control': 'private, max-age=31536000, immutable',
           'Content-Length': String(buf.length),
         },
@@ -207,7 +209,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       if (method === 'POST') return mutation('create_room', args, clientId);
     }
     if (path === '/api/engines' && method === 'GET') {
-      return { items: platform.engines.list({ fresh: true }) };
+      return { items: platform.engines.list({ fresh: true }).map(item => ({ ...item, cooldown: exec.engineCooldown(item.id) })) };
     }
     if (path === '/api/capabilities' && method === 'GET') {
       return {
@@ -246,7 +248,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     }
     if ((match = path.match(/^\/api\/engines\/([^/]+)$/))) {
       const id = decodeURIComponent(match[1]);
-      if (method === 'GET') return platform.engines.get(id, { fresh: true });
+      if (method === 'GET') return { ...platform.engines.get(id, { fresh: true }), cooldown: exec.engineCooldown(id) };
       if (method === 'PATCH') {
         const updated = platform.engines.setEnabled(id, args.enabled === undefined ? null : args.enabled);
         emit('engine');
@@ -282,6 +284,9 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
             if (Array.isArray(parsed.env_slots)) patch.env_slots = parsed.env_slots;
             platform.store.save(botRecords, patch);
           } catch {}
+        }
+        if (written.path.startsWith('skills/') || written.path === 'instructions.md') {
+          platform.rebuildKnowledgeIndex();
         }
         emit('bot');
         return { bot_id: id, ...written };
@@ -341,87 +346,45 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     if ((match = path.match(/^\/api\/rooms\/([^/]+)\/stop$/)) && method === 'POST') {
       return platform.stopRoom(decodeURIComponent(match[1]), user);
     }
-    if ((match = path.match(/^\/api\/rooms\/([^/]+)\/goal$/)) && method === 'POST') {
+    if ((match = path.match(/^\/api\/rooms\/([^/]+)\/tasks(?:\/([^/]+))?$/)) && method === 'POST') {
       const id = decodeURIComponent(match[1]);
-      if (args.action === 'stop') return platform.goals.stop(id, user);
-      if (args.action === 'resume') return platform.goals.resume(id, user);
-      if (args.action === 'clear') return platform.goals.update({ room: id, clear: true }, userContext);
-      return mutation('update_goal', { ...args, room: { kind: 'room', id } }, clientId);
-    }
-    function resolveAsBot(roomId, rawBotId) {
-      if (typeof rawBotId !== 'string' || !rawBotId.trim() || rawBotId === user.id) {
-        reject('invalid_as_bot', 'as_bot must be a non-empty bot ID string', 400);
+      const taskId = match[2] ? decodeURIComponent(match[2]) : (typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : null);
+      if (args.action === 'stop') return platform.tasks.stop(id, taskId, user);
+      if (args.action === 'resume') return platform.tasks.resume(id, taskId, user);
+      if (args.action === 'clear') return platform.tasks.update({ room: id, ...(taskId ? { task_id: taskId } : {}), clear: true }, userContext);
+      if (args.action === 'dismiss_alert' && taskId) {
+        platform.tasks.resolveAlert(taskId);
+        return platform.tasks.view(taskId);
       }
-      const bot = platform.store.get(botRecords, rawBotId);
-      if (!bot) reject('bot_not_found', 'Bot not found', 404);
-      if (bot.archivedAt) reject('bot_archived', 'Archived Bot cannot send messages', 409);
-      const targetRoom = platform.store.get('rooms', roomId);
-      if (!targetRoom) reject('room_not_found', 'Room not found', 404);
-      const isMember = Array.isArray(targetRoom.members) && targetRoom.members.some(member =>
-        member === rawBotId || (member && typeof member === 'object' && (member.kind === undefined || member.kind === 'bot') && member.id === rawBotId));
-      if (!isMember) {
-        reject('bot_not_in_room', 'Bot is not a member of this Room', 403);
-      }
-      return rawBotId;
+      return mutation('update_task', { ...args, room: { kind: 'room', id }, ...(taskId ? { task_id: taskId } : {}) }, clientId);
     }
-
+    if ((match = path.match(/^\/api\/rooms\/([^/]+)\/webhooks(?:\/([^/]+))?$/))) {
+      const roomId = decodeURIComponent(match[1]);
+      const webhookId = match[2] ? decodeURIComponent(match[2]) : null;
+      if (!webhookId && method === 'GET') return { items: platform.webhooks.listForRoom(roomId) };
+      if (!webhookId && method === 'POST') return platform.webhooks.create(roomId, args);
+      if (webhookId && method === 'PATCH') return platform.webhooks.update(roomId, webhookId, args);
+      if (webhookId && method === 'DELETE') return platform.webhooks.remove(roomId, webhookId);
+    }
     if ((match = path.match(/^\/api\/rooms\/([^/]+)(?:\/(messages)(\/receipt)?)?$/))) {
       const ref = routeRef('room', match[1]);
-      if (method === 'GET' && match[3]) {
-        const actorId = params.has('as_bot') ? resolveAsBot(ref.id, params.get('as_bot')) : user.id;
-        return room.receipt(ref.id, params.get('clientId'), actorId);
-      }
+      if (method === 'GET' && match[3]) return room.receipt(ref.id, params.get('clientId'), user.id);
       if (method === 'GET') {
         const result = await read(ref, params);
         const activities = platform.runtime?.roomActivities?.(ref.id) || [];
         const suspendedRuns = platform.runtime.suspendedRunsForRoom(ref.id);
-        const goal = platform.goals.view(ref.id);
-        const value = { ...result, activities, suspendedRuns, goal, historyEpoch };
+        const tasks = platform.tasks.listForRoom(ref.id);
+        const value = { ...result, activities, suspendedRuns, tasks, historyEpoch };
         return match[2] ? snapshot('room:' + ref.id, value, params) : value;
       }
       if (method === 'POST' && match[2] && !match[3]) {
-        const { as_bot: asBot, silent, ...messageArgs } = args;
-        if (silent !== undefined && typeof silent !== 'boolean') {
-          reject('invalid_arguments', 'silent must be a boolean', 400);
-        }
-        if (asBot === undefined && silent !== true) {
-          return mutation('send', { ...messageArgs, to: ref }, clientId);
-        }
-        const actor = asBot === undefined ? user : { kind: 'bot', id: resolveAsBot(ref.id, asBot) };
-        validateTool('send', { ...messageArgs, to: ref });
-        const { record, existing } = platform.calls.begin('send', { actor, clientId });
-        if (existing) {
-          return callResponse(platform.calls.replay(record, { actor }), record.id);
-        }
-        try {
-          platform.calls.bind(record.id, { target: ref });
-          const result = room.send(ref.id, { ...messageArgs, clientId }, actor.id, {
-            callId: record.id,
-            skipDelivery: silent === true,
-          });
-          platform.calls.finish(record.id, 'completed', result);
-          if (result?.message) {
-            if (actor.kind === 'user') platform.goals?.onUserMessage?.(ref.id);
-            else if (silent !== true) {
-              if (messageArgs.prompt || messageArgs.awaiting_reply === true) {
-                const reason = messageArgs.prompt?.title || messageArgs.prompt?.questions?.[0]?.label || '';
-                platform.goals?.onAwaitingUser?.(ref.id, reason, { hasPrompt: Boolean(messageArgs.prompt) });
-              } else {
-                platform.goals?.onRoomActivity?.(ref.id, 'bot_message');
-              }
-            }
-          }
-          return callResponse(result, record.id);
-        } catch (error) {
-          platform.calls.fail(record.id, error);
-          error.call_id = record.id;
-          throw error;
-        }
+        return mutation('send', { ...args, to: ref }, clientId);
       }
       if (method === 'PATCH' && !match[2]) return mutation('configure_room', { ...args, room: ref }, clientId);
       if (method === 'DELETE' && !match[2]) {
         const result = room.deleteGroup(ref.id, args.revision, user);
-        platform.goals.remove(ref.id);
+        platform.tasks.remove(ref.id);
+        platform.webhooks.removeForRoom(ref.id);
         emit('room');
         await platform.revokeSessions(ref);
         platform.runtime.wake();
@@ -576,6 +539,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       if (method === 'GET') return readHostProfile(platform.dataRoot);
       if (method === 'PUT' || method === 'POST') {
         const saved = writeHostProfile(platform.dataRoot, String(args.content ?? ''));
+        platform.rebuildKnowledgeIndex();
         emit('host_profile');
         return saved;
       }

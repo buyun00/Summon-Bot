@@ -262,7 +262,7 @@ function rowMessage(row, userName) {
   if (!row) return null;
   const message = JSON.parse(row.data);
   const { id, roomId, senderId, senderName, content, createdAt, clientId, replyTo, replyAuthorId, callId,
-    forSessionId, originMessageId, awaitingReply, prompt, promptResponse, promptAnswer } = message;
+    forSessionId, originMessageId, taskId, awaitingReply, prompt, promptResponse, promptAnswer } = message;
   const author = message.author ?? message.source ?? identity(senderId);
   const resolvedSenderName = senderId === 'user'
     ? (typeof userName === 'string' && userName.trim() ? userName.trim() : '用户')
@@ -271,6 +271,7 @@ function rowMessage(row, userName) {
     author, space: { kind: 'room', id: roomId }, clientId, replyTo, replyAuthorId, callId,
     ...(forSessionId ? { forSessionId } : {}),
     ...(originMessageId ? { originMessageId } : {}),
+    ...(taskId ? { taskId } : {}),
     ...(awaitingReply ? { awaitingReply: true } : {}),
     ...(prompt ? { prompt } : {}),
     ...(promptResponse ? { promptResponse } : {}),
@@ -919,7 +920,9 @@ export class ChatroomService {
     let inserted = false;
     let updatedPromptMessage = null;
     const result = this.store.transaction(() => {
-      const room = this.room(id, actor);
+      const room = actor === 'system' && options.webhookNotify !== undefined
+        ? this.store.get('rooms', id) || fail('会话不存在', 404)
+        : this.room(id, actor);
       if (room.archivedAt) fail('该群聊已归档，请先移出归档后再发送消息', 409);
       const userName = this.currentUserName();
       const eventId = options.eventId || callId || randomUUID();
@@ -973,6 +976,7 @@ export class ChatroomService {
       const forSessionId = input.for_session_id ? identifier(input.for_session_id, '关联会话 ID') : null;
       const [originRef] = input.origin_message_id === undefined ? [] : references([input.origin_message_id], '关联原消息', 'event');
       const originMessageId = originRef?.id ?? parent?.originMessageId ?? (parent?.senderId === 'user' ? parent.id : null);
+      const taskId = input.task_id ? identifier(input.task_id, '关联任务 ID') : (parent?.taskId ?? null);
       const awaitingReply = input.awaiting_reply === true || Boolean(prompt);
       if (actor !== 'user' && Number.isSafeInteger(options.expectedSequence)) {
         const latestSeq = this.latestSequence(id);
@@ -1002,12 +1006,19 @@ export class ChatroomService {
           }
         }
       }
-      const senderName = actor === 'user' ? null : this.store.get('platform-bots', actor)?.name || null;
+      const senderName = actor === 'user'
+        ? null
+        : actor === 'system'
+          ? (options.webhookName || '外部通知')
+          : this.store.get('platform-bots', actor)?.name || null;
       const message = this.store.save('messages', {
-        id: eventId, kind: 'message', roomId: id, senderId: actor, ...(senderName ? { senderName } : {}), author: identity(actor), content, attachments, references: refs, mentions,
+        id: eventId, kind: 'message', roomId: id, senderId: actor, ...(senderName ? { senderName } : {}), author: actor === 'system' ? { kind: 'platform', id: 'platform' } : identity(actor), content, attachments, references: refs, mentions,
         replyTo: parent?.id ?? null, ...(parent ? { replyAuthorId: parent.senderId } : {}),
         ...(forSessionId ? { forSessionId } : {}),
         ...(originMessageId ? { originMessageId } : {}),
+        ...(taskId ? { taskId } : {}),
+        ...(options.webhookNotify ? { webhookNotify: true } : {}),
+        ...(options.webhookName ? { webhookName: options.webhookName } : {}),
         ...(awaitingReply ? { awaitingReply: true } : {}),
         ...(prompt ? { prompt } : {}),
         ...(promptRes ? { promptResponse: promptRes.value } : {}),
@@ -1079,6 +1090,7 @@ export function messageEvent(message) {
     mentions: message.mentions, reply_to: message.replyTo, replyAuthorId: message.replyAuthorId,
     ...(message.forSessionId ? { for_session_id: message.forSessionId } : {}),
     ...(message.originMessageId ? { origin_message_id: message.originMessageId } : {}),
+    ...(message.taskId ? { task_id: message.taskId } : {}),
     ...(message.awaitingReply ? { awaiting_reply: true } : {}),
     ...(message.prompt ? { prompt: message.prompt } : {}),
     ...(message.promptResponse ? { prompt_response: message.promptResponse } : {}),

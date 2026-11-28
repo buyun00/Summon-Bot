@@ -90,6 +90,7 @@ const roomMessageFields = {
   mentions: array(principal),
   reply_to: eventOrId,
   for_session_id: text,
+  task_id: text,
   origin_message_id: eventOrId,
   awaiting_reply: flag,
   prompt: messagePrompt,
@@ -140,23 +141,25 @@ const model = { anyOf: [
     connection_id: text,
     id: text,
     thinking_level: nullableText,
-    purposes: object({ fast_read: purposeModelOverride, conversation: purposeModelOverride, pi_session: purposeModelOverride }),
+    purposes: object({ fast_read: purposeModelOverride, task_observer: purposeModelOverride, conversation: purposeModelOverride, pi_session: purposeModelOverride }),
   }, ['mode', 'connection_id']),
   object({
     connection_id: text,
     id: text,
     thinking_level: nullableText,
-    purposes: object({ fast_read: purposeModelOverride, conversation: purposeModelOverride, pi_session: purposeModelOverride }),
+    purposes: object({ fast_read: purposeModelOverride, task_observer: purposeModelOverride, conversation: purposeModelOverride, pi_session: purposeModelOverride }),
   }, ['connection_id']),
   { type: 'null' },
 ] };
 
-const sessionEngine = { type: 'string', description: 'Execution engine: "pi" (lightweight AI session for research/reading/fallback), "exec" (direct shell or own Bot script), or an enabled work engine id listed in work_engines (e.g. "agy", "codex", "claude-code", "grok-build").' };
+const sessionEngine = { type: 'string', description: 'Execution engine: "pi" (lightweight text/doc session only), "exec" (deterministic one-shot shell or Bot script), or an enabled work engine id listed in work_engines (e.g. "agy", "codex", "claude-code", "grok-build").' };
 const sessionWorkspace = { ...text, description: 'A workspace id from find(kind=workspace) or any absolute host directory path (e.g. D:\\Worktrees\\project).' };
 const openSessionInput = object({
   engine: sessionEngine,
   input: value,
   workspace: sessionWorkspace,
+  access: oneOf('read', 'write'),
+  task_id: text,
   space: ref,
   sharing: { anyOf: [flag, object({ readers: array(principal), submitters: array(principal), controllers: array(principal) }, ['readers', 'submitters', 'controllers'])] },
   resource_refs: array(ref),
@@ -168,31 +171,33 @@ const openSessionInput = object({
 }, ['engine', 'input']);
 const publicOpenSessionInput = { ...openSessionInput, properties: { ...openSessionInput.properties, workspace: { anyOf: [ref, text] } } };
 const configureSessionInput = object({ target: refOrId, work_summary: text }, ['target']);
-const goalStepStatus = oneOf('pending', 'in_progress', 'awaiting_user', 'done', 'blocked', 'skipped');
-const goalStepInput = object({
+const taskStepStatus = oneOf('pending', 'in_progress', 'awaiting_user', 'done', 'blocked', 'skipped');
+const taskStepInput = object({
   id: text,
   title: text,
   owner: principal,
-  status: goalStepStatus,
+  status: taskStepStatus,
   note: text,
 }, ['title']);
-const goalStepUpdate = object({
+const taskStepUpdate = object({
   id: text,
   title: text,
   owner: principal,
-  status: goalStepStatus,
+  status: taskStepStatus,
   note: text,
 }, ['id']);
-const updateGoalInput = object({
+const updateTaskInput = object({
   room: roomOrId,
+  task_id: text,
   title: text,
   intent: oneOf('inquiry', 'execute'),
   done_criteria: text,
-  status: oneOf('active', 'awaiting_user', 'completed', 'stopped'),
+  status: oneOf('active', 'cooling_down', 'waiting_workspace', 'awaiting_user', 'completed', 'stopped'),
   owner: principal,
   origin_message_id: eventOrId,
-  steps: array(goalStepInput),
-  step_updates: array(goalStepUpdate),
+  live_summary: text,
+  steps: array(taskStepInput),
+  step_updates: array(taskStepUpdate),
   clear: flag,
 }, ['room']);
 
@@ -256,14 +261,14 @@ const definitions = [
     }, ['members'])],
   ['configure_room', 'Update the title, membership, pins, or project workspace in one Room revision.',
     object({ room: refOrId, revision: integer, title: text, workspace: { anyOf: [ref, text, { type: 'null' }] }, add_members: array(principal), remove_members: array(principal), pin_add: array(ref), pin_remove: array(ref) }, ['room', 'revision'])],
-  ['open_session', 'Open an async background work Session on your private desk. Choose engine by the NATURE of the work (not arbitrary step counts): use an enabled work_engines id (e.g. "agy", "codex", "claude-code", "grok-build") with input as a task string or {text, tier?:"fast"|"standard"|"deep", model?, effort?} to delegate WHOLE-PACKAGE engineering work to a stronger agent in an isolated context—open-ended live-environment recon/troubleshooting (iterating on clues), writing/editing/debugging code or configs end-to-end, or multi-faceted technical architecture analysis (pick tier from work_engines[].tiers: default "standard" for routine recon/troubleshooting/edits, "deep" ONLY for complex multi-file dev/architecture/hard bugs, "fast" for trivial probes; state goal, known facts, read-only inquiry vs authorized execute constraints, and ask it to batch read-only commands concisely); use engine:"exec" ONLY for a deterministic one-shot shell command ({shell, env?}) or existing Bot script ({script:"scripts/xxx.mjs", bot?, args?, protocol?:"summon-jsonl", payload?, env?}) where you already know the exact command and just need a quick stdout glance—never chain exec calls as an interactive shell from chat; use engine:"pi" for lightweight text/doc reading or fallback when no work engine is enabled. Pass a concise Chinese work_summary (6–24 chars). When wait_ref is registered, end your turn without filler chat; once the receipt returns to your desk, critically verify live environment evidence, blind spots, and host constraints first—use send_input/open_session silently to probe missing ends or fix flaws, and call send to the Room ONLY for non-redundant increments, cross-role handoffs, genuine host trade-offs, or verified conclusions.',
+  ['open_session', 'Open an async background work Session on your private desk. Default minimal start: 1 owner Bot + 1 reusable work_engine session (pass task_id to bind to a Room task, access:"read" for read-only parallel checks or omit/"write" for serialized workspace edits). Work engines automatically receive SUMMON_KNOWLEDGE_INDEX_FILE to read shared docs on demand. Use engine:"exec" only for deterministic one-shot commands/scripts; engine:"pi" only for lightweight text/doc reading (never nest work_engines or sleep loops inside pi). Pass concise Chinese work_summary (6–24 chars).',
     openSessionInput],
   ['configure_session', 'Update work_summary on a Session.',
     configureSessionInput],
-  ['update_goal', 'Create or update the Room’s shared Goal & step-by-step plan (shown live above the user’s composer with its intent badge and monitored by the runtime Goal Loop). ALWAYS set intent accurately to reflect the host’s real intent: "inquiry" (default) for read-only investigation, diagnostics, Q&A, or architecture/option discussion (strictly forbids modifying/stopping production services, changing system configs, or registering recurring set_wakeup schedules; finish via status:"awaiting_user" or "completed"); "execute" ONLY when the host explicitly instructs or approves implementation/changes. Never treat an unrelated follow-up question as approval to switch to "execute". Use title + intent + done_criteria + steps (2–6 crisp concrete steps with owner and status) when tracking a multi-step/multi-Bot task; NEVER add a generic placeholder step like "wait for next instruction" — when the concrete task is finished, mark status:"completed". Whenever setting status:"awaiting_user" (or an awaiting_user step), ALWAYS write a concrete note stating exactly what the host needs to confirm or decide. When the host replies or moves on while an old awaiting_user goal exists, advance, complete, or clear:true it instead of leaving it stale.',
-    updateGoalInput],
-  ['send_input', 'Send reply (with optional request_id), steer (mid-run adjustment), or next (follow-up turn) directly to a Session or Conversation.',
-    object({ target: executionRef, kind: oneOf('reply', 'steer', 'next'), input: value, request_id: text, control_version: integer }, ['target', 'kind'])],
+  ['update_task', 'Create or update a Room Task (a Room can run multiple independent Tasks in parallel, each rendered as a swipeable card with its own Task Observer progress panel). Omit task_id to create a new Task; pass task_id to update or clear an existing Task. ALWAYS set intent accurately: "inquiry" (default, read-only investigation/discussion) vs "execute" (ONLY when explicitly approved by the user). Never add placeholder steps like "wait for next instruction"; mark status:"completed" when finished, and write a concrete note when setting status:"awaiting_user".',
+    updateTaskInput],
+  ['send_input', 'Send reply (with optional request_id), steer (mid-run adjustment; set interrupt:true to immediately abort a drifting turn and redirect in place on the same engine conversation), or next (follow-up turn reusing the same session) directly to a Session or Conversation.',
+    object({ target: executionRef, kind: oneOf('reply', 'steer', 'next'), input: value, request_id: text, interrupt: flag, control_version: integer }, ['target', 'kind'])],
   ['stop_session', 'Interrupt the current in-flight run, turn, or process for the selected scope.',
     object({ target: executionRef, control_version: integer, scope: oneOf('target', 'target_and_owned_calls') }, ['target'])],
   ['set_wakeup', 'Create or update an event subscription or time reminder.',

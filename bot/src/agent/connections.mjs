@@ -68,7 +68,7 @@ const codexSupplementalModels = Object.freeze([
     compat: { supportsOpenAIGrammarTools: true, supportsAdditionalTools: true, supportsToolSearch: true, supportsMidConvoSystemMessages: true } },
 ]);
 
-export const modelPurposes = Object.freeze(['fast_read', 'conversation', 'pi_session']);
+export const modelPurposes = Object.freeze(['fast_read', 'task_observer', 'conversation', 'pi_session']);
 export const engineTiers = Object.freeze(['standard', 'deep', 'fast']);
 
 const DEFAULT_ENGINE_TIERS = Object.freeze({
@@ -102,11 +102,11 @@ function defaultRoleSlot(entry, purpose) {
   try {
     const info = connectionModel(entry);
     const levels = info.thinkingLevels || [];
-    if (purpose === 'fast_read') thinking = levels.includes('off') ? 'off' : null;
+    if (purpose === 'fast_read' || purpose === 'task_observer') thinking = levels.includes('off') ? 'off' : null;
     else if (purpose === 'conversation') thinking = entry.thinkingLevel ?? (levels.includes('high') ? 'high' : null);
     else if (purpose === 'pi_session') thinking = levels.includes('high') ? 'high' : (levels.includes('max') ? 'max' : (entry.thinkingLevel ?? null));
   } catch {
-    if (purpose === 'fast_read') thinking = 'off';
+    if (purpose === 'fast_read' || purpose === 'task_observer') thinking = 'off';
     else if (purpose === 'conversation' && thinking === null) thinking = 'high';
     else if (purpose === 'pi_session' && thinking === null) thinking = 'high';
   }
@@ -144,6 +144,9 @@ export function normalizeModelCatalog(catalog) {
         model: slot.model.trim(),
         thinking_level: slot.thinking_level === '' || slot.thinking_level === undefined ? null : slot.thinking_level,
       };
+    } else if (purpose === 'task_observer') {
+      // Null means "follow fast_read" (default behavior unless explicitly overridden).
+      roleRouting[purpose] = null;
     } else if (activeId) {
       roleRouting[purpose] = defaultRoleSlot(connById.get(activeId), purpose);
     } else {
@@ -298,9 +301,25 @@ export function resolveConnectionPurpose(catalog, connectionId, purpose = 'conve
   const fallback = defaultRoleSlot(entry, purpose);
   return { connection_id: entry.id, id: fallback.model, thinking_level: fallback.thinking_level ?? null, source: 'connection_default' };
 }
+export function resolveTaskObserverSelection(catalog) {
+  const normalized = normalizeModelCatalog(catalog);
+  const direct = normalized.roleRouting?.task_observer;
+  if (direct && direct.connection_id && direct.model && normalized.connections.some(c => c.id === direct.connection_id)) {
+    return { connection_id: direct.connection_id, id: direct.model, thinking_level: direct.thinking_level ?? null, source: 'task_observer_override' };
+  }
+  const fast = normalized.roleRouting?.fast_read;
+  if (fast && fast.connection_id && fast.model && normalized.connections.some(c => c.id === fast.connection_id)) {
+    return { connection_id: fast.connection_id, id: fast.model, thinking_level: fast.thinking_level ?? null, source: 'follow_fast_read' };
+  }
+  return normalized.activeId ? resolveConnectionPurpose(normalized, normalized.activeId, 'task_observer') : null;
+}
+
 export function resolveBotModelSelection(catalog, botModel, purpose = 'conversation') {
   if (!botModel) return null;
   const normalized = normalizeModelCatalog(catalog);
+  if (purpose === 'task_observer') {
+    return resolveTaskObserverSelection(normalized);
+  }
   if (botModel.mode === 'follow_default') {
     const routed = normalized.roleRouting?.[purpose];
     if (routed && routed.connection_id && routed.model && normalized.connections.some(c => c.id === routed.connection_id)) {

@@ -15,9 +15,9 @@ const GITHUB_REPO = 'buyun00/Summon-Bot';
 
 const staticAssets = new Map([
   ['/', ['index.html', 'text/html']],
-  ...['app', 'hub', 'cache', 'avatars', 'motion', 'clients', 'usage', 'models', 'model-icons', 'summon-brand', 'canvas-overview']
+  ...['app', 'hub', 'cache', 'avatars', 'motion', 'clients', 'usage', 'models', 'model-icons', 'summon-brand', 'canvas-overview', 'onboarding', 'secret-input']
     .map(name => [`/${name}.js`, [`${name}.js`, 'text/javascript']]),
-  ...['style', 'group-chat', 'typography', 'summon-brand', 'motion', 'clients', 'usage', 'models', 'cybercab', 'hub']
+  ...['style', 'group-chat', 'typography', 'summon-brand', 'motion', 'clients', 'usage', 'models', 'cybercab', 'hub', 'onboarding', 'secret-input']
     .map(name => [`/${name}.css`, [`${name}.css`, 'text/css']]),
   ['/icons/user-avatar.jpg', ['icons/user-avatar.jpg', 'image/jpeg']],
   ['/icons/owner-paper-frame.png', ['icons/owner-paper-frame.png', 'image/png']],
@@ -26,6 +26,29 @@ const staticAssets = new Map([
   ...['icon-192', 'icon-512', 'apple-touch-icon']
     .map(name => [`/icons/${name}.png`, [`icons/${name}.png`, 'image/png']]),
 ]);
+
+function parseAvatarDataUrl(dataUrl) {
+  if (typeof dataUrl !== 'string') {
+    throw Object.assign(new Error('头像格式无效，请上传 JPG、PNG 或 WebP 图片'), { status: 400, code: 'invalid_avatar' });
+  }
+  const match = dataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/i);
+  if (!match) {
+    throw Object.assign(new Error('头像格式无效，请上传 JPG、PNG 或 WebP 图片'), { status: 400, code: 'invalid_avatar' });
+  }
+  const mime = match[1].toLowerCase();
+  const buf = Buffer.from(match[2], 'base64');
+  if (!buf.length || buf.length > 1024 * 1024) {
+    throw Object.assign(new Error('头像不能超过 1 MB，请换一张图片'), { status: 413, code: 'avatar_too_large' });
+  }
+  const validMagic =
+    (mime === 'image/jpeg' && buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) ||
+    (mime === 'image/png' && buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) ||
+    (mime === 'image/webp' && buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP');
+  if (!validMagic) {
+    throw Object.assign(new Error('头像图片内容无效，请换一张图片'), { status: 400, code: 'invalid_avatar' });
+  }
+  return { buf, mime };
+}
 
 function json(res, status, value, extraHeaders = {}) {
   res.writeHead(status, {
@@ -364,6 +387,40 @@ export async function startRelayServer({
         if (!valid) return json(res, 401, { error: '当前密码不正确', code: 'invalid_credentials' });
         store.updatePassword(user.id, body.newPassword, session.id);
         return json(res, 200, { ok: true });
+      }
+
+      if (pathname === '/hub/auth/profile' && req.method === 'PUT') {
+        const body = await readJsonBody(req);
+        const updated = store.updateUserProfile(user.id, { displayName: body.displayName });
+        broadcastUser(user.id, { type: 'user.profile', user: updated });
+        return json(res, 200, { user: updated });
+      }
+
+      if (pathname === '/hub/auth/avatar') {
+        if (['GET', 'HEAD'].includes(req.method)) {
+          const avatar = store.getUserAvatar(user.id);
+          if (!avatar) return json(res, 404, { error: '尚未设置头像', code: 'avatar_not_found' });
+          res.writeHead(200, {
+            'Content-Type': avatar.mime,
+            'Cache-Control': 'private, max-age=31536000, immutable',
+            'Content-Length': String(avatar.data.length),
+            'X-Content-Type-Options': 'nosniff',
+          });
+          res.end(req.method === 'HEAD' ? undefined : avatar.data);
+          return;
+        }
+        if (req.method === 'PUT') {
+          const body = await readJsonBody(req, 2 * 1024 * 1024);
+          const { buf, mime } = parseAvatarDataUrl(body.dataUrl);
+          const updated = store.updateUserAvatar(user.id, buf, mime);
+          broadcastUser(user.id, { type: 'user.profile', user: updated });
+          return json(res, 200, { user: updated });
+        }
+        if (req.method === 'DELETE') {
+          const updated = store.clearUserAvatar(user.id);
+          broadcastUser(user.id, { type: 'user.profile', user: updated });
+          return json(res, 200, { user: updated });
+        }
       }
 
       if (pathname === '/hub/devices' && req.method === 'GET') {

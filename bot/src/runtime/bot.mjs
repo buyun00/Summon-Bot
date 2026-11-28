@@ -21,6 +21,7 @@ import { UsageLedger } from '../agent/usage.mjs';
 import { createRedactor } from './config.mjs';
 import { textMessage, transcriptPage } from '../context/projection.mjs';
 import { FastReadRuntime } from './fast-read.mjs';
+import { TaskObserver } from './task-observer.mjs';
 
 const conversationRef = executionRef;
 const sessionRef = id => ({ kind: 'session', id });
@@ -62,12 +63,13 @@ const roomEvent = message => ({
   text: message.content, attachments: message.attachments, references: message.references, mentions: message.mentions, reply_to: message.replyTo,
   ...(message.forSessionId ? { for_session_id: message.forSessionId } : {}),
   ...(message.originMessageId ? { origin_message_id: message.originMessageId } : {}),
+  ...(message.taskId ? { task_id: message.taskId } : {}),
   ...(message.prompt ? { prompt: message.prompt } : {}),
   ...(message.promptResponse ? { prompt_response: message.promptResponse } : {}),
   ...(message.promptAnswer ? { prompt_answer: message.promptAnswer } : {}),
 });
 
-const liveSessionStatuses = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'needs_input', 'awaiting_input']);
+const liveSessionStatuses = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'waiting_workspace', 'needs_input', 'awaiting_input']);
 const wRoomOf = work => work?.origin_room || (work?.space?.kind === 'room' ? work.space : null);
 
 function compactActivityText(value, maxLen = 44) {
@@ -123,8 +125,8 @@ function describeToolActivity(name, args = {}, platform = null) {
     }
     case 'configure_session':
       return args.work_summary ? ensureDoingText(args.work_summary, 44) : '正在更新任务状态';
-    case 'update_goal':
-      return args.title ? `正在更新计划：${compactActivityText(args.title, 26)}` : '正在更新目标与执行步骤';
+    case 'update_task':
+      return args.title ? `正在更新任务：${compactActivityText(args.title, 26)}` : '正在更新任务状态与步骤';
     case 'send_input':
       return args.kind === 'reply' ? '正在回应执行请求' : '正在向执行会话发送指令';
     case 'stop_session':
@@ -226,6 +228,7 @@ export class BotRuntime {
         this.emit('engine.usage_unavailable');
       } });
     this.fastRead = new FastReadRuntime(this);
+    this.taskObserver = new TaskObserver(this);
     const submissions = this.platform.executions.pendingPiSubmissions();
     if (submissions.length) {
       try { this.ownsGateway = (await inspectServiceLock(this.dataRoot, 'gateway'))?.pid === process.pid; }
@@ -1228,31 +1231,34 @@ export class BotRuntime {
         facts.push(textMessage({ type: 'room_pins', room: conversation.space, pins: readablePins }));
       }
     }
-    const goalRoomId = conversation.kind === 'room' && conversation.space?.kind === 'room'
+    const taskRoomId = conversation.kind === 'room' && conversation.space?.kind === 'room'
       ? conversation.space.id
       : (view.session?.origin_room?.id || null);
-    const activeRoomGoal = goalRoomId ? this.platform.goals?.view(goalRoomId) : null;
-    if (activeRoomGoal) {
+    const activeRoomTasks = taskRoomId ? (this.platform.tasks?.listForRoom(taskRoomId) || []) : [];
+    if (activeRoomTasks.length) {
       facts.push(textMessage({
-        type: 'room_goal',
-        room: { kind: 'room', id: goalRoomId },
-        goal: {
-          title: activeRoomGoal.title,
-          intent: activeRoomGoal.intent || 'inquiry',
-          done_criteria: activeRoomGoal.done_criteria || '',
-          status: activeRoomGoal.status,
-          owner_bot_id: activeRoomGoal.owner_bot_id,
-          stalled: Boolean(activeRoomGoal.stalled),
-          revision: activeRoomGoal.revision,
-          progress: activeRoomGoal.progress,
-          steps: activeRoomGoal.steps,
-          ...(activeRoomGoal.user_replied_at ? { user_replied_at: activeRoomGoal.user_replied_at } : {}),
-        },
-        ...(activeRoomGoal.status === 'awaiting_user' ? {
-          note: activeRoomGoal.user_replied_at
-            ? '用户已在此旧目标 awaiting_user 后发出新消息。若本轮需要继续推进或改换计划，请调用 update_goal 更新；若旧目标已结束或换题且不再需要跟踪，可直接调 update_goal(clear:true) 清除（未更新时本轮结束后平台也会自动清理）。'
-            : '当前群目标处于 awaiting_user。若本轮用户消息已回应确认、切到了新问题或旧任务已结束，务必调用 update_goal 更新步骤、标记 completed 或 clear:true，避免旧目标长期滞留；若仍需用户确认，务必在对应步骤 note 中写清具体需要确认什么。',
-        } : {}),
+        type: 'room_tasks',
+        room: { kind: 'room', id: taskRoomId },
+        tasks: activeRoomTasks.map(task => ({
+          id: task.id,
+          title: task.title,
+          intent: task.intent || 'inquiry',
+          done_criteria: task.done_criteria || '',
+          status: task.status,
+          owner_bot_id: task.owner_bot_id,
+          live_summary: task.live_summary || '',
+          ...(task.milestones?.length ? { recent_milestones: task.milestones.slice(-3).map(m => m.text) } : {}),
+          ...(task.alert && !task.alert.resolved ? { alert: task.alert } : {}),
+          ...(task.cooldown_until ? { cooldown_until: task.cooldown_until } : {}),
+          ...(task.waiting_reason ? { waiting_reason: task.waiting_reason } : {}),
+          stalled: Boolean(task.stalled),
+          revision: task.revision,
+          progress: task.progress,
+          steps: task.steps,
+          session_ids: task.session_ids || [],
+          ...(task.user_replied_at ? { user_replied_at: task.user_replied_at } : {}),
+        })),
+        note: '本群支持多任务并行独立管理。推进某任务时请在 update_task / open_session / send 中携带对应的 task_id；若开启全新独立事项则不传 task_id 让 update_task 创建新卡片。若某任务已结束或用户已切题，请及时标记 completed 或 clear:true。',
       }));
     }
     const workEngines = this.platform.workEngines?.() || [];
@@ -2083,16 +2089,22 @@ export class BotRuntime {
       const botId = session.execution_actor?.id || session.bot_id || session.owner?.id;
       if (!botId) continue;
       const needsInput = ['needs_input', 'awaiting_input'].includes(session.status);
+      const isCooling = session.status === 'cooling_down';
+      const isWaitingWs = session.status === 'waiting_workspace';
       const piLive = session.engine === 'pi' ? this.conversationLiveProgress(session.conversation_id || session.id) : null;
       const text = needsInput
         ? (session.pending_input?.[0]?.question ? `等待输入：${compactActivityText(session.pending_input[0].question, 30)}` : '等待你的输入')
-        : (piLive || ensureDoingText(session.live_progress || session.work_summary, 44) || '正在执行任务');
+        : isCooling
+          ? (compactActivityText(session.live_progress || session.waiting_reason, 44) || '引擎配额冷却中，到点自动续跑')
+          : isWaitingWs
+            ? (compactActivityText(session.live_progress || session.waiting_reason, 44) || '等待工作区写锁')
+            : (piLive || ensureDoingText(session.live_progress || session.work_summary, 44) || '正在执行任务');
       const existing = byBot.get(botId);
       const updatedAt = session.updated_at || session.created_at || now();
       if (!existing || (needsInput && existing.phase !== 'waiting_input') || updatedAt > existing.updated_at) {
         byBot.set(botId, {
           bot_id: botId,
-          phase: needsInput ? 'waiting_input' : 'session',
+          phase: needsInput ? 'waiting_input' : isCooling ? 'cooling_down' : isWaitingWs ? 'waiting_workspace' : 'session',
           text,
           work_summary: session.work_summary || null,
           execution_ref: sessionRef(session.id),
@@ -2258,8 +2270,9 @@ export class BotRuntime {
     clearImmediate(this.scheduled);
     for (const job of this.active.values()) job.controller.abort(runtimeFailure('runtime_closed', 'Bot runtime is closing', 503));
     const fastReadClose = this.fastRead?.close();
+    const observerClose = this.taskObserver?.close();
     this.engine?.stop();
-    await Promise.allSettled([this.pumpTask, fastReadClose, ...this.opening.values(), ...this.starting.values()]);
+    await Promise.allSettled([this.pumpTask, fastReadClose, observerClose, ...this.opening.values(), ...this.starting.values()]);
     for (const inbox of this.inboxes.values()) inbox.store.close();
     this.usage?.close();
   }

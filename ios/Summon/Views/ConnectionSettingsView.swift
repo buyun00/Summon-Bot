@@ -261,7 +261,7 @@ struct ConnectionSettingsView: View {
         guard let image = UIImage(data: rawData), image.size.width > 0, image.size.height > 0 else {
             throw SummonAPIError.http(0, "无法读取所选图片，请换一张。")
         }
-        let targetSide: CGFloat = 160
+        let targetSide: CGFloat = 512
         let scale = max(targetSide / image.size.width, targetSide / image.size.height)
         let drawSize = CGSize(width: image.size.width * scale, height: image.size.height * scale)
         let drawOrigin = CGPoint(x: (targetSide - drawSize.width) / 2, y: (targetSide - drawSize.height) / 2)
@@ -273,14 +273,13 @@ struct ConnectionSettingsView: View {
             ctx.fill(CGRect(origin: .zero, size: CGSize(width: targetSide, height: targetSide)))
             image.draw(in: CGRect(origin: drawOrigin, size: drawSize))
         }
-        guard let jpeg = rendered.jpegData(compressionQuality: 0.8) else {
+        guard let jpeg = rendered.jpegData(compressionQuality: 0.9) else {
             throw SummonAPIError.http(0, "无法压缩所选图片，请换一张。")
         }
-        let dataUrl = "data:image/jpeg;base64," + jpeg.base64EncodedString()
-        if jpeg.count > 48 * 1024 || dataUrl.count > 100_000 {
-            throw SummonAPIError.http(413, "头像太大了，换一张")
+        if jpeg.count > 1024 * 1024 {
+            throw SummonAPIError.http(413, "头像不能超过 1 MB，请换一张")
         }
-        return dataUrl
+        return "data:image/jpeg;base64," + jpeg.base64EncodedString()
     }
 }
 

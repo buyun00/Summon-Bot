@@ -17,6 +17,7 @@ struct ChatView: View {
     @State private var activeExecutionRef: SummonReference?
     @State private var executionsExpanded = false
     @State private var drawerShowsExecutions = false
+    @State private var selectedTaskID: String?
     @State private var activityTickerIndex = 0
     @State private var localError: String?
     @State private var nearBottom = true
@@ -48,9 +49,13 @@ struct ChatView: View {
         room?.members.compactMap { store.bot(id: $0) } ?? []
     }
     private var title: String { room?.name ?? "聊天" }
-    private var roomGoal: SummonRoomGoal? { store.goalForRoom(roomID) }
+    private var roomTasks: [SummonRoomTask] { store.tasksForRoom(roomID) }
+    private var activeTask: SummonRoomTask? {
+        if let selectedTaskID, let match = roomTasks.first(where: { $0.id == selectedTaskID }) { return match }
+        return roomTasks.first
+    }
     private var roomExecutions: [SummonJSONValue] { store.executionsForRoom(roomID) }
-    private static let liveExecutionStatuses: Set<String> = ["opening", "running", "submitted", "waiting", "queued", "needs_input", "awaiting_input"]
+    private static let liveExecutionStatuses: Set<String> = ["opening", "running", "submitted", "waiting", "queued", "cooling_down", "waiting_workspace", "needs_input", "awaiting_input"]
 
     private static func formatLiveText(_ raw: String?) -> String {
         let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -304,7 +309,7 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    private func goalStepMarker(_ step: SummonGoalStep, index: Int) -> some View {
+    private func taskStepMarker(_ step: SummonTaskStep, index: Int) -> some View {
         switch step.status {
         case "done":
             Image(systemName: "checkmark.circle.fill")
@@ -340,22 +345,49 @@ struct ChatView: View {
         }
     }
 
-    private func goalBadgeInfo(_ goal: SummonRoomGoal) -> (text: String, color: Color) {
-        switch goal.status {
+    private func taskBadgeInfo(_ task: SummonRoomTask) -> (text: String, color: Color) {
+        switch task.status {
         case "completed": return ("已完成", SummonTheme.ok)
         case "stopped": return ("已停止", .secondary)
+        case "cooling_down": return ("冷却中", SummonTheme.warn)
+        case "waiting_workspace": return ("等待写锁", SummonTheme.warn)
         case "awaiting_user": return ("等待确认", SummonTheme.warn)
-        default: return goal.isStalled ? ("已暂停", SummonTheme.warn) : ("进行中", SummonTheme.ok)
+        default: return task.isStalled ? ("已暂停", SummonTheme.warn) : ("进行中", SummonTheme.ok)
         }
     }
 
     @ViewBuilder
-    private func goalPlanDrawer(_ goal: SummonRoomGoal, liveExecs: [SummonJSONValue], activeCount: Int, hasExecutions: Bool) -> some View {
-        let badge = goalBadgeInfo(goal)
-        let canStop = goal.status == "active" || activeCount > 0
-        let canResume = goal.isStalled || goal.status == "stopped"
-        let canClear = goal.status == "completed" || goal.status == "stopped" || goal.isStalled
+    private func taskPlanDrawer(_ task: SummonRoomTask, liveExecs: [SummonJSONValue], activeCount: Int, hasExecutions: Bool) -> some View {
+        let badge = taskBadgeInfo(task)
+        let canStop = ["active", "cooling_down", "waiting_workspace"].contains(task.status)
+        let canResume = task.isStalled || task.status == "stopped"
+        let canClear = ["completed", "stopped", "awaiting_user"].contains(task.status) || task.isStalled
         VStack(alignment: .leading, spacing: 8) {
+            if roomTasks.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(roomTasks.enumerated()), id: \.element.id) { idx, item in
+                            Button {
+                                selectedTaskID = item.id
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Circle()
+                                        .fill(item.hasUnresolvedAlert || ["awaiting_user", "cooling_down", "waiting_workspace"].contains(item.status) ? SummonTheme.warn : SummonTheme.ok)
+                                        .frame(width: 6, height: 6)
+                                    Text("\(idx + 1). \(item.title)")
+                                        .summonFont(.caption2, weight: item.id == task.id ? .semibold : .regular)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(item.id == task.id ? SummonTheme.tint.opacity(0.14) : Color.clear, in: Capsule())
+                                .overlay { Capsule().stroke(item.id == task.id ? SummonTheme.tint.opacity(0.4) : SummonTheme.bubbleStroke, lineWidth: 0.7) }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
             HStack(spacing: 6) {
                 Text(badge.text)
                     .summonFont(.caption2, weight: .semibold)
@@ -363,11 +395,11 @@ struct ChatView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(badge.color.opacity(0.14), in: Capsule())
-                Text(goal.title)
+                Text(task.title)
                     .summonFont(.caption, weight: .semibold)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                Text("\(goal.doneCount)/\(goal.totalCount) 步")
+                Text("\(task.doneCount)/\(task.totalCount) 步")
                     .summonFont(.caption2, weight: .medium)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -389,15 +421,42 @@ struct ChatView: View {
                         .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("收起计划")
+                .accessibilityLabel("收起任务")
             }
-            if let criteria = goal.done_criteria, !criteria.isEmpty {
+            if let criteria = task.done_criteria, !criteria.isEmpty {
                 Text("验收：\(criteria)")
                     .summonFont(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
-            if goal.isStalled, let reason = goal.stall_reason, !reason.isEmpty {
+            if task.hasUnresolvedAlert, let alert = task.alert {
+                HStack(alignment: .top, spacing: 6) {
+                    Text("观察提示：\(alert.summary)")
+                        .summonFont(.caption2, weight: .medium)
+                        .foregroundStyle(SummonTheme.warn)
+                    Spacer(minLength: 4)
+                    Button("忽略") {
+                        Task { try? await store.dismissTaskAlert(roomID, taskID: task.id) }
+                    }
+                    .summonFont(.caption2, weight: .semibold)
+                    .foregroundStyle(SummonTheme.warn)
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(SummonTheme.warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            }
+            if task.status == "cooling_down" || task.status == "waiting_workspace" {
+                Text(task.waiting_reason?.isEmpty == false ? task.waiting_reason! : (task.status == "cooling_down" ? "引擎配额冷却中，到点自动续跑" : "等待同工作区前序写任务完成"))
+                    .summonFont(.caption2, weight: .medium)
+                    .foregroundStyle(SummonTheme.warn)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(SummonTheme.warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            }
+            if task.isStalled, let reason = task.stall_reason, !reason.isEmpty {
                 Text(reason)
                     .summonFont(.caption2, weight: .medium)
                     .foregroundStyle(SummonTheme.warn)
@@ -406,17 +465,41 @@ struct ChatView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(SummonTheme.warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
             }
+            if let summary = task.live_summary, !summary.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Text("进展")
+                        .summonFont(.caption2, weight: .semibold)
+                        .foregroundStyle(SummonTheme.ok)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(SummonTheme.ok.opacity(0.14), in: Capsule())
+                    Text(summary)
+                        .summonFont(.caption2)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if let milestones = task.milestones, !milestones.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(milestones.suffix(4).reversed())) { item in
+                        HStack(spacing: 5) {
+                            Circle().fill(item.kind == "alert" ? SummonTheme.warn : SummonTheme.ok).frame(width: 4, height: 4)
+                            Text(item.text).summonFont(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                }
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(goal.steps.enumerated()), id: \.element.id) { idx, step in
-                        let ownerID = step.owner
+                    ForEach(Array(task.steps.enumerated()), id: \.element.id) { idx, step in
+                        let ownerID = step.owner ?? task.owner_bot_id
                         let ownerLabel: String = {
                             guard let ownerID, !ownerID.isEmpty else { return "" }
                             return ownerID == "user" ? store.userDisplayName : store.name(for: ownerID)
                         }()
                         let ownerBot = ownerID.flatMap { $0 == "user" ? nil : store.bot(id: $0) }
                         let matchedLive: ActiveBotItem? = step.status == "in_progress"
-                            ? (activeBotItems.first { $0.id == ownerID } ?? (goal.currentStep?.id == step.id ? activeBotItems.first : nil))
+                            ? (activeBotItems.first { $0.id == ownerID } ?? (task.currentStep?.id == step.id ? activeBotItems.first : nil))
                             : nil
                         let matchedExec: SummonJSONValue? = {
                             guard step.status == "in_progress" else { return nil }
@@ -438,7 +521,7 @@ struct ChatView: View {
                             return matchedLive?.status ?? ""
                         }()
                         HStack(alignment: .top, spacing: 8) {
-                            goalStepMarker(step, index: idx)
+                            taskStepMarker(step, index: idx)
                                 .padding(.top, 1)
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
@@ -491,48 +574,54 @@ struct ChatView: View {
                 }
             }
             .frame(maxHeight: 220)
-            if canResume || canStop || canClear {
-                HStack(spacing: 12) {
-                    if canResume {
-                        Button("继续推进") {
-                            Task {
-                                do { try await store.resumeRoomGoal(roomID); localError = nil }
-                                catch { localError = error.localizedDescription }
-                            }
-                        }
-                        .summonFont(.caption, weight: .semibold)
-                        .foregroundStyle(SummonTheme.tint)
-                        .buttonStyle(.plain)
-                    }
-                    if canStop {
-                        Button("停止工作") {
-                            Task {
-                                do { try await store.stopRoom(roomID); localError = nil }
-                                catch { localError = error.localizedDescription }
-                            }
-                        }
-                        .summonFont(.caption, weight: .medium)
-                        .foregroundStyle(SummonTheme.warn)
-                        .buttonStyle(.plain)
-                    }
-                    if canClear {
-                        Button("清除") {
-                            Task {
-                                do {
-                                    try await store.clearRoomGoal(roomID)
-                                    executionsExpanded = false
-                                    localError = nil
-                                } catch { localError = error.localizedDescription }
-                            }
-                        }
-                        .summonFont(.caption, weight: .medium)
-                        .foregroundStyle(.secondary)
-                        .buttonStyle(.plain)
-                    }
-                    Spacer()
+            HStack(spacing: 12) {
+                Button("针对此任务补充/纠偏") {
+                    store.setDraftTask(task, for: roomID)
+                    executionsExpanded = false
+                    composing = true
                 }
-                .padding(.top, 2)
+                .summonFont(.caption, weight: .semibold)
+                .foregroundStyle(SummonTheme.tint)
+                .buttonStyle(.plain)
+                if canResume {
+                    Button("继续") {
+                        Task {
+                            do { try await store.resumeRoomTask(roomID, taskID: task.id); localError = nil }
+                            catch { localError = error.localizedDescription }
+                        }
+                    }
+                    .summonFont(.caption, weight: .semibold)
+                    .foregroundStyle(SummonTheme.ok)
+                    .buttonStyle(.plain)
+                }
+                if canStop {
+                    Button("停止") {
+                        Task {
+                            do { try await store.stopRoomTask(roomID, taskID: task.id); localError = nil }
+                            catch { localError = error.localizedDescription }
+                        }
+                    }
+                    .summonFont(.caption, weight: .medium)
+                    .foregroundStyle(SummonTheme.warn)
+                    .buttonStyle(.plain)
+                }
+                if canClear {
+                    Button("清除") {
+                        Task {
+                            do {
+                                try await store.clearRoomTask(roomID, taskID: task.id)
+                                if roomTasks.count <= 1 { executionsExpanded = false }
+                                localError = nil
+                            } catch { localError = error.localizedDescription }
+                        }
+                    }
+                    .summonFont(.caption, weight: .medium)
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                }
+                Spacer()
             }
+            .padding(.top, 2)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -543,54 +632,62 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    private func goalSummaryBand(_ goal: SummonRoomGoal) -> some View {
-        let active = goal.currentStep
+    private func taskSummaryCard(_ task: SummonRoomTask, index: Int, total: Int) -> some View {
+        let active = task.currentStep
         let items = activeBotItems
-        let primaryLive = items.first
         let ownerBotID: String? = {
-            if let primary = primaryLive?.bot?.id { return primary }
             if let owner = active?.owner, owner != "user", store.bot(id: owner) != nil { return owner }
-            if let lead = goal.owner_bot_id, store.bot(id: lead) != nil { return lead }
-            return nil
+            if let lead = task.owner_bot_id, store.bot(id: lead) != nil { return lead }
+            return items.first?.bot?.id
         }()
         let ownerBot = ownerBotID.flatMap { store.bot(id: $0) }
         let labelText: String = {
-            switch goal.status {
+            switch task.status {
             case "completed": return "已完成"
-            case "stopped": return "计划已停止"
-            case "awaiting_user": return "等待确认 · 第 \(goal.currentStepIndex)/\(goal.totalCount) 步"
-            default: return goal.isStalled ? "已暂停 · 第 \(goal.currentStepIndex)/\(goal.totalCount) 步" : "第 \(goal.currentStepIndex)/\(goal.totalCount) 步"
+            case "stopped": return "已停止"
+            case "cooling_down": return "冷却中"
+            case "waiting_workspace": return "等待写锁"
+            case "awaiting_user": return "等待确认"
+            default:
+                if task.isStalled { return "已暂停" }
+                return total > 1 ? "\(index + 1)/\(total)" : "第 \(task.currentStepIndex)/\(task.totalCount) 步"
             }
         }()
         let stepText: String = {
-            if goal.status == "completed" || goal.status == "stopped" { return goal.title }
-            let base = active?.title ?? goal.title
-            if goal.isStalled { return "\(base)（点击查看或继续）" }
-            if goal.status == "active", let hint = primaryLive?.status,
-               !["正在处理中", "正在查看消息", "正在工作"].contains(hint) {
-                return "\(base) · \(hint)"
-            }
+            if task.status == "completed" || task.status == "stopped" { return task.title }
+            if task.status == "cooling_down" { return "\(task.title) · 配额冷却中，到点自动续跑" }
+            if task.status == "waiting_workspace" { return "\(task.title) · \(task.waiting_reason ?? "等待写锁")" }
+            if let summary = task.live_summary, !summary.isEmpty { return "\(task.title) · \(summary)" }
+            let base = active?.title ?? task.title
+            if task.isStalled { return "\(base)（点击查看或继续）" }
             return base
         }()
         let progressRatio: Double = {
-            if goal.status == "completed" { return 1.0 }
-            guard goal.totalCount > 0 else { return 0 }
-            return max(0.08, Double(goal.doneCount) / Double(goal.totalCount))
+            if task.status == "completed" { return 1.0 }
+            guard task.totalCount > 0 else { return 0.1 }
+            return max(0.08, Double(task.doneCount) / Double(task.totalCount))
         }()
+        let isWarn = task.hasUnresolvedAlert || ["awaiting_user", "cooling_down", "waiting_workspace"].contains(task.status) || task.isStalled
         Button {
+            selectedTaskID = task.id
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                 if !executionsExpanded { drawerShowsExecutions = false }
                 executionsExpanded.toggle()
             }
         } label: {
             VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 7) {
+                HStack(spacing: 6) {
                     if let ownerBot {
-                        MemberAvatar(bot: ownerBot, size: 20, motion: (goal.status == "active" && !goal.isStalled) ? "work" : "idle")
+                        MemberAvatar(bot: ownerBot, size: 20, motion: (task.status == "active" && !task.isStalled) ? "work" : "idle")
+                    }
+                    if task.hasUnresolvedAlert {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(SummonTheme.warn)
                     }
                     Text(labelText)
                         .summonFont(.caption, weight: .semibold)
-                        .foregroundStyle(goal.status == "awaiting_user" || goal.isStalled ? SummonTheme.warn : (goal.status == "completed" ? SummonTheme.ok : .primary))
+                        .foregroundStyle(isWarn ? SummonTheme.warn : (task.status == "completed" ? SummonTheme.ok : .primary))
                         .lineLimit(1)
                     Text("·")
                         .summonFont(.caption)
@@ -600,7 +697,7 @@ struct ChatView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Text("\(goal.doneCount)/\(goal.totalCount) 步")
+                    Text("\(task.doneCount)/\(task.totalCount) 步")
                         .summonFont(.caption2, weight: .medium)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
@@ -612,7 +709,7 @@ struct ChatView: View {
                     ZStack(alignment: .leading) {
                         Capsule().fill(SummonTheme.bubbleStroke)
                         Capsule()
-                            .fill(goal.status == "awaiting_user" || goal.isStalled ? SummonTheme.warn : SummonTheme.ok)
+                            .fill(isWarn ? SummonTheme.warn : SummonTheme.ok)
                             .frame(width: max(8, geo.size.width * progressRatio))
                     }
                 }
@@ -621,12 +718,43 @@ struct ChatView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 14))
-            .overlay { RoundedRectangle(cornerRadius: 14).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
+            .overlay { RoundedRectangle(cornerRadius: 14).stroke(isWarn ? SummonTheme.warn.opacity(0.45) : SummonTheme.bubbleStroke, lineWidth: 0.7) }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 14)
-        .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 6)))
+    }
+
+    @ViewBuilder
+    private var taskSummaryDeck: some View {
+        let tasks = roomTasks
+        if tasks.count == 1, let only = tasks.first {
+            taskSummaryCard(only, index: 0, total: 1)
+                .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 6)))
+        } else if tasks.count > 1 {
+            let selectionBinding = Binding<String>(
+                get: { activeTask?.id ?? tasks[0].id },
+                set: { selectedTaskID = $0 }
+            )
+            VStack(spacing: 4) {
+                TabView(selection: selectionBinding) {
+                    ForEach(Array(tasks.enumerated()), id: \.element.id) { idx, task in
+                        taskSummaryCard(task, index: idx, total: tasks.count)
+                            .tag(task.id)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .frame(height: 48)
+                HStack(spacing: 5) {
+                    ForEach(tasks) { t in
+                        Circle()
+                            .fill(t.id == selectionBinding.wrappedValue ? SummonTheme.tint : SummonTheme.bubbleStroke)
+                            .frame(width: t.id == selectionBinding.wrappedValue ? 6 : 4.5, height: t.id == selectionBinding.wrappedValue ? 6 : 4.5)
+                    }
+                }
+            }
+            .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 6)))
+        }
     }
 
     @ViewBuilder
@@ -639,8 +767,8 @@ struct ChatView: View {
         let syntheticLive = activeBotItems.filter { !activeExecBotIDs.contains($0.id) }
         let activeCount = liveExecs.count + syntheticLive.count
         let totalCount = visibleExecs.count + syntheticLive.count
-        if let goal = roomGoal, !drawerShowsExecutions {
-            goalPlanDrawer(goal, liveExecs: liveExecs, activeCount: activeCount, hasExecutions: !visibleExecs.isEmpty)
+        if let task = activeTask, !drawerShowsExecutions {
+            taskPlanDrawer(task, liveExecs: liveExecs, activeCount: activeCount, hasExecutions: !visibleExecs.isEmpty)
         } else {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -648,8 +776,8 @@ struct ChatView: View {
                     .summonFont(.caption, weight: .semibold)
                     .foregroundStyle(.secondary)
                 Spacer()
-                if roomGoal != nil {
-                    Button("返回计划") {
+                if activeTask != nil {
+                    Button("返回任务") {
                         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { drawerShowsExecutions = false }
                     }
                     .summonFont(.caption2, weight: .medium)
@@ -784,8 +912,8 @@ struct ChatView: View {
             if executionsExpanded {
                 executionDrawer
             }
-            if let goal = roomGoal {
-                goalSummaryBand(goal)
+            if !roomTasks.isEmpty {
+                taskSummaryDeck
             } else if !activeBotItems.isEmpty {
                 let items = activeBotItems
                 let safeIndex = items.isEmpty ? 0 : (activityTickerIndex % items.count)
@@ -918,6 +1046,21 @@ struct ChatView: View {
                     .padding(.horizontal, 14)
                     .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 6)))
                 }
+            }
+            if let anchoredTitle = store.draftTaskTitles[roomID] {
+                HStack(spacing: 8) {
+                    Label("针对任务「\(anchoredTitle)」补充/纠偏", systemImage: "scope")
+                        .summonFont(.caption, weight: .medium)
+                        .foregroundStyle(SummonTheme.ok)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("取消关联任务", systemImage: "xmark.circle.fill") { store.setDraftTask(nil, for: roomID) }
+                        .labelStyle(.iconOnly)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 14))
+                .padding(.horizontal, 14)
             }
             if let replyID {
                 HStack {

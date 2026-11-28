@@ -20,6 +20,7 @@ globalThis.SummonModels = (() => {
   const kinds = { codex: 'Codex 订阅', grok: 'Grok 订阅', api: '通用 API' };
   const roleMeta = [
     { key: 'fast_read', title: '快读' },
+    { key: 'task_observer', title: '任务监督', optionalFollowFast: true },
     { key: 'conversation', title: '主对话' },
     { key: 'pi_session', title: '独立 Pi' },
   ];
@@ -185,13 +186,17 @@ globalThis.SummonModels = (() => {
     const configured = (data?.connections || []).filter(c => c.configured === true);
     const defaultConn = configured.find(c => c.id === data?.activeId) || configured[0] || null;
     const roles = {};
-    for (const { key } of roleMeta) {
+    for (const { key, optionalFollowFast } of roleMeta) {
       const saved = data?.roleRouting?.[key];
+      if (optionalFollowFast && (!saved || !saved.connection_id)) {
+        roles[key] = { connection_id: '', model: '', thinking_level: '' };
+        continue;
+      }
       const conn = configured.find(c => c.id === saved?.connection_id) || defaultConn;
       roles[key] = conn ? {
         connection_id: conn.id,
         model: saved?.connection_id === conn.id && saved?.model ? saved.model : conn.model,
-        thinking_level: saved?.connection_id === conn.id && saved?.thinking_level !== undefined ? (saved.thinking_level ?? '') : (key === 'fast_read' ? 'off' : 'high'),
+        thinking_level: saved?.connection_id === conn.id && saved?.thinking_level !== undefined ? (saved.thinking_level ?? '') : ((key === 'fast_read' || key === 'task_observer') ? 'off' : 'high'),
       } : { connection_id: '', model: '', thinking_level: '' };
     }
     const engines = {};
@@ -276,19 +281,20 @@ globalThis.SummonModels = (() => {
     const workCard = work ? `<section class="models-engine-card"><div class="models-engine-title"><span class="model-source-dot executor"></span><h2>工作引擎</h2><span>${esc(work.roleLabel || '')}</span></div><strong>${esc(work.name || '未启用')}</strong>${work.configured === false ? '<small class="model-usage-note">未启用</small>' : usageBody(work.usage, esc)}</section>` : '';
 
     // Chat role rows: real <select> for connection, model, and thinking level
-    const chatRoleRows = configuredConns.length ? roleMeta.map(({ key, title }) => {
+    const chatRoleRows = configuredConns.length ? roleMeta.map(({ key, title, optionalFollowFast }) => {
       const draft = view.routingDraft.roles[key] || { connection_id: '', model: '', thinking_level: '' };
-      const connModels = modelsForConnection(data, draft.connection_id);
+      const followingFast = Boolean(optionalFollowFast && !draft.connection_id);
+      const connModels = followingFast ? [] : modelsForConnection(data, draft.connection_id);
       const modelOptions = connModels.some(m => m.id === draft.model) || !draft.model
         ? connModels
         : [{ id: draft.model, name: draft.model }, ...connModels];
-      const thinkingOpts = thinkingForRole(data, draft.connection_id, draft.model, draft.thinking_level);
+      const thinkingOpts = followingFast ? [] : thinkingForRole(data, draft.connection_id, draft.model, draft.thinking_level);
       return `<div class="models-role-row">
         <span class="models-role-label">${esc(title)}</span>
         <div class="models-role-controls">
-          <select data-role-key="${key}" data-role-field="connection_id" aria-label="${esc(title)}连接">${configuredConns.map(c => `<option value="${esc(c.id)}" ${draft.connection_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
-          <select data-role-key="${key}" data-role-field="model" aria-label="${esc(title)}模型">${modelOptions.map(m => `<option value="${esc(m.id)}" ${draft.model === m.id ? 'selected' : ''}>${esc(m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id)}</option>`).join('')}</select>
-          <select data-role-key="${key}" data-role-field="thinking_level" aria-label="${esc(title)}思考深度"><option value="" ${!draft.thinking_level ? 'selected' : ''}>默认</option>${thinkingOpts.map(lv => `<option value="${esc(lv)}" ${draft.thinking_level === lv ? 'selected' : ''}>${esc(thinkingLabel(lv))}</option>`).join('')}</select>
+          <select data-role-key="${key}" data-role-field="connection_id" aria-label="${esc(title)}连接">${optionalFollowFast ? `<option value="" ${followingFast ? 'selected' : ''}>跟随快读（默认）</option>` : ''}${configuredConns.map(c => `<option value="${esc(c.id)}" ${draft.connection_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+          <select data-role-key="${key}" data-role-field="model" aria-label="${esc(title)}模型" ${followingFast ? 'disabled' : ''}>${followingFast ? '<option value="">随快读模型</option>' : modelOptions.map(m => `<option value="${esc(m.id)}" ${draft.model === m.id ? 'selected' : ''}>${esc(m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id)}</option>`).join('')}</select>
+          <select data-role-key="${key}" data-role-field="thinking_level" aria-label="${esc(title)}思考深度" ${followingFast ? 'disabled' : ''}>${followingFast ? '<option value="">随快读</option>' : `<option value="" ${!draft.thinking_level ? 'selected' : ''}>默认</option>${thinkingOpts.map(lv => `<option value="${esc(lv)}" ${draft.thinking_level === lv ? 'selected' : ''}>${esc(thinkingLabel(lv))}</option>`).join('')}`}</select>
         </div>
       </div>`;
     }).join('') : '<p class="models-empty-note">请先在下方接入聊天连接</p>';
@@ -428,9 +434,11 @@ globalThis.SummonModels = (() => {
     view.busy = true; view.error = ''; bindings.render();
     try {
       const roleRouting = {};
-      for (const { key } of roleMeta) {
+      for (const { key, optionalFollowFast } of roleMeta) {
         const slot = view.routingDraft.roles[key];
-        if (slot?.connection_id && slot?.model?.trim()) {
+        if (optionalFollowFast && !slot?.connection_id) {
+          roleRouting[key] = null;
+        } else if (slot?.connection_id && slot?.model?.trim()) {
           roleRouting[key] = {
             connection_id: slot.connection_id,
             model: slot.model.trim(),
@@ -558,18 +566,24 @@ globalThis.SummonModels = (() => {
         if (!slot) return;
         slot[field] = event.target.value;
         if (field === 'connection_id') {
+          if (!slot.connection_id) {
+            slot.model = '';
+            slot.thinking_level = '';
+            bindings?.render?.();
+            return;
+          }
           const models = modelsForConnection(view.data, slot.connection_id);
           const conn = (view.data?.connections || []).find(c => c.id === slot.connection_id);
           slot.model = models[0]?.id || conn?.model || '';
           const levels = thinkingForRole(view.data, slot.connection_id, slot.model, '');
-          if (slot.thinking_level && !levels.includes(slot.thinking_level)) {
-            slot.thinking_level = roleKey === 'fast_read' && levels.includes('off') ? 'off' : (levels.includes('high') ? 'high' : (levels[0] || ''));
+          if (!slot.thinking_level || !levels.includes(slot.thinking_level)) {
+            slot.thinking_level = (roleKey === 'fast_read' || roleKey === 'task_observer') && levels.includes('off') ? 'off' : (levels.includes('high') ? 'high' : (levels[0] || ''));
           }
           bindings?.render?.();
         } else if (field === 'model') {
           const levels = thinkingForRole(view.data, slot.connection_id, slot.model, '');
           if (slot.thinking_level && !levels.includes(slot.thinking_level)) {
-            slot.thinking_level = roleKey === 'fast_read' && levels.includes('off') ? 'off' : (levels.includes('high') ? 'high' : (levels[0] || ''));
+            slot.thinking_level = (roleKey === 'fast_read' || roleKey === 'task_observer') && levels.includes('off') ? 'off' : (levels.includes('high') ? 'high' : (levels[0] || ''));
           }
           bindings?.render?.();
         }

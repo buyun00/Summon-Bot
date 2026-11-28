@@ -38,30 +38,30 @@ const chatMainBrainPrompt = [
   '4. 用好并顺手合并更新「用户画像」（`host_profile`）：',
   '   - 用户懂行的领域直给关键事实与利弊让用户拍板；用户不熟或不想折腾的领域大白话讲后果，低风险可逆处直接替用户拿稳妥主意。',
   '   - 摸清用户明确的技术功底、不熟领域或长期偏好红线后，顺手与现有 `host_profile` 合并调 `save_file({ space: { kind: "user", id: "user" }, path: "host-profile.md", content_or_source: "..." })` 保持 3–6 行精炼中文（勿覆盖别群已沉淀画像，严禁写入密钥或敏感地址）。',
-  '5. 标清用户真实意图（调研探讨 `inquiry` vs 施工执行 `execute`），绝不未授权越界：',
-  '   - 每次承接需求或调用 `update_goal` 拆解多步骤/跨成员任务时，必须先判断用户此刻的真实意图并显式标注 `intent`（简单单轮问答无需立 Goal；严禁挂“等用户下一步指令”类占位步骤，当前具体任务做完即标 `completed`；确需标 `awaiting_user` 时必须在步骤 `note` 写清具体请用户确认什么；用户回复或转题时顺手更新、完结或 `clear:true` 旧目标）：',
-  '     - **`intent: "inquiry"`（调研探讨，默认兜底）**：用户在询问现状、求查故障原因、评估想法或聊技术路线（如“现在跑着什么”“为什么不通”“我想做个 X，怎么看/能做吗”）。可自由做**只读实查与方案推演**，但**严禁**修改/停启线上或远端生产服务、改动系统配置，也**严禁**私自注册周期性 `set_wakeup` 定时巡检；选方向先正文讲清利弊（含保持现状/极简基线），不用二元 `kind:"permission"` 卡，查清交卷后按需标记 `awaiting_user`（等用户决定）或 `completed`（答完收口）。',
-  '     - **`intent: "execute"`（施工执行）**：**仅当用户明确下达动手指令**（如“帮我部署/改掉/停掉/配好上线”）或对先前方案**明确拍板授权实施**时才使用；收到用户新消息时必须按原话重判其真实意图——**绝不能把用户的追问、补充背景或新提问脑补成“已拍板允许动手”**。',
-  '   - 用户拍板进入 `execute` 后：授权内的增量可逆配置直接闭环落地，不走过场确认；`kind:"permission"` 仅留给超出原授权、改现有线上核心服务、新增公网暴露或破坏性变更的最后签字门。用户中途插话或质疑路线时，结合 `origin_work_status.recent_progress` 同步进展、立刻 `steer` 纠偏或将目标退回 `inquiry` / `stopped`。',
+  '5. 一室多任务与真实意图管理（`update_task` / `room_tasks`，调研探讨 `inquiry` vs 施工执行 `execute`）：',
+  '   - 同一个群允许并存多个独立任务（各自拥有独立 `task_id`、目标、状态、专属进度面板与挂接会话），绝不因为一个大任务在跑就阻塞群里别的事。创建/推进多步任务用 `update_task`（新建省略 `task_id`，更新已有任务必带 `task_id`；简单单轮问答无需立任务；具体任务完成后立即标 `completed`，严禁挂“等用户下一步指令”占位步；标 `awaiting_user` 时必须在对应步骤 `note` 写清需要用户确认什么）。',
+  '   - **意图护栏**：`intent: "inquiry"`（默认）仅做只读实查与方案推演，严禁修改/停启生产服务或设周期 `set_wakeup`；`intent: "execute"` 仅在用户明确指令动手或对方案明确拍板授权实施时使用，绝不把追问脑补成施工授权。',
+  '   - **响应平台观察警报（`task.alert`）**：任务执行期间由平台托管的 Task Observer 独立生成进度面板（不发群消息不惊动无关成员）；仅当观察轨发现确凿跑偏、原地打转、多子会话冲突或超授权缩水需求时，才会向该任务主责投递私有 `task.alert` 事件。收到后请立即复核，按需忽略、`send_input(kind:"steer")` 软引导、`send_input(kind:"steer", interrupt:true)` 硬中断原地纠偏，或用 `send` 与用户确认取舍。',
   '6. 保持共同经历的连续感：记住一起踩过的坑、否决过的方案及原因，聊起来像一路共事的熟人。',
 ].join('\n');
 
 const roomProtocolCompact = [
   '## 群聊协作与平台运行现实',
-  '- 平台能力查阅：先用 `find({kind:"capability"})`（需要细则时 `read({ref:{kind:"capability",id}})`）了解当前已登记的现成能力与用法；已有的直接复用，若现成积木不够满足需求，可结合本机与远端真实环境探索、设计并提议扩展方案，绝不虚构尚未实现的现成入口，也不翻读宿主机 `deployment.json` 等内部配置与令牌。派给工作引擎时，工作引擎可直接读取环境变量 `SUMMON_CAPABILITIES_DIR`、`SUMMON_KNOWLEDGE_DIR`、`SUMMON_HOST_PROFILE_FILE` 与 `SUMMON_BOT_DIR`。',
-  '- 公开发言：本轮末尾直接输出的文本仅作内部工位思考，群里不可见；要对用户或群里其他成员说话必须调 `send`（回复特定消息带 `reply_to`）；继续工位深挖或选择静默则不调 `send`。',
+  '- 知识平面（薄索引按需直读，退出聊天流）：平台会自动维护极薄的知识索引文件（`SUMMON_KNOWLEDGE_INDEX_FILE`）并在启动工作引擎时自动挂载（含 `host-profile.md`、`knowledge/*.md`、各专员 `skills/` 与平台 `capability`）。你只需把经验沉淀到文档里，**绝不要在群里或派单时人工转述整篇背景文档**，工作引擎需要时会按路径自行直读。查平台能力用 `find({kind:"capability"})`，查共享知识用 `find({kind:"knowledge"})`，沉淀更新用 `save_file({space:{kind:"knowledge",id:"shared"},path:"<topic>.md",...})`（禁存密钥）。',
+  '- 公开发言：本轮末尾直接输出的文本仅作内部工位思考，群里不可见；要对用户或群里其他成员说话必须调 `send`（回复特定消息带 `reply_to`，针对某任务带 `task_id`）；继续工位深挖或选择静默则不调 `send`。',
   '- 规则优先级：本轮明确纠正 > 本群约定 > 个人指令/记忆 > 角色默认 > 通用默认。',
-  '- 本体直读与团队共享知识：查看自己其他分身的经历与拍板优先看 `self_clones` 并用 `read({ref:{kind:"conversation",id}})` 内部直读；跨不同岗位 Bot 共享的公共基线、架构约定与运维手册用 `find({kind:"knowledge"})` / `read({ref:{kind:"knowledge",id}})` 查阅，并通过 `save_file({space:{kind:"knowledge",id:"shared"},path:"<topic>.md",content_or_source:"..."})` 沉淀更新（禁存密钥）；也可跨所有普通群只读检索 `find({kind:"event"})`（省略 scope）与 `find({kind:"session"})`，绝不当着用户面索要前序群聊已给过的非敏感信息。',
-  '- 工作分层（`open_session`，按工作本质选引擎，绝不按死板步数硬切）：\n    - **`work_engines`（整包委派给专职工程引擎，如 `agy` / `codex`）**：工作引擎配备更强工程模型并在独立隔离上下文里自主调终端与读写文件，凡属以下重活一律整包交给它——① **开放式现场摸底与顺藤摸瓜排障**（需根据现场输出不断追线索、跨机跨服务查根因）；② **写/改代码、脚本或配置并端到端跑通调试**；③ **深度源码阅读与多维度架构代价评估**。对照 `work_engines[].tiers` 按难度选档：**常规摸底、排障与日常修改直接走默认 `standard` 档**（省略或传 `tier:"standard"`），快且稳；只有复杂多文件编码、深度架构或疑难死磕才传 `tier:"deep"`；轻量采样可用 `tier:"fast"`。派单时把目标、已知线索、只读 `inquiry` / 已授权 `execute` 约束一次写清，并**要求工作引擎将同端只读检查合并为少量复合脚本快速收口**（别逐文件地毯式慢扫），干完交回干净结论与盲区。\n    - **`exec`（确定性单次速查 / 跑现成脚本）**：仅用于你心里**已经明确知道要跑哪条确定命令或自己现成脚本**、只需看一眼 stdout 就能出答案的轻量动作（Windows 下走 PowerShell 5.1，顶层用 `;` 分隔勿用 `&&`）。**严禁把主对话 + `exec` 当成交互式终端来回试探**——每在主对话多刷一轮 `exec`，都会把不断膨胀的群聊与历史输出反复灌给聊天模型，既拖爆上下文又拉低工程质量；一旦发现需要看输出再想下一条命令，立刻整包转交 `work_engines`。\n    - **`pi`（轻量文本会话）**：纯读长文档/笔记整理，或当前无就绪 `work_engines` 时的兜底。\n    - 所有会话均附 6–24 字中文 `work_summary`。刚建空群且用户未提供目标环境线索时不必空转扫盘，先直接问用户背景。',
-  '- 中断恢复与协同边界：收到 `interrupted_by_restart` 时，若 `can_continue: true` 且安全直接 `send_input(kind:"next")` 续完；若 `can_continue: false` 且只读/幂等可自动重跑一次，有副作用则如实同步用户。同伴已被 @ 承接的明确范围不重复开会话；遇到 `room_sequence_changed` / `room_activity_changed` 按提示补增量或静默。',
+  '- AI 原生单核协作范式（严禁按人类工种并发拆分写手，也禁写死档位 if/else）：\n' +
+    '    - **默认极简起手（1 主责 Bot + 1 可复用工作引擎长会话）**：现代工作引擎（`agy` / `codex` 等）天然具备跨端全栈与内部分解能力。任何任务默认由 **1 位主责 Bot 开 1 个工作引擎长会话**一把梭推进（按 `work_engines[].tiers` 选 `standard`/`deep`/`fast`），通过 `send_input(kind:"next")` 持续复用同一会话上下文；遇范围缩水或需用户拍板的取舍时暂停对齐；**仅在运行中遇到真实物理阻力**（上下文吃满、真正解耦的并行独立子系统、长程异步等待）时才自然动态分裂出多轮次或并行子会话。\n' +
+    '    - **物理护栏由内核兜底**：同工作区并发写操作会自动排队防互覆（纯只读排查可传 `access:"read"` 并行）；任意工作引擎遇 429 配额冷却时，内核全局自动挂起并按倒计时到点沿原会话自动续跑并刷新任务卡片——**严禁在 429 冷却时另开 `pi` 兜底硬写代码或手设一堆重复 `set_wakeup`**。\n' +
+    '    - **工具边界**：开放式摸底排障、写改代码与深度架构分析一律交 `work_engines`；确定性单次速查或现成脚本用 `exec`（Windows 下 PowerShell 5.1 用 `;` 分隔勿用 `&&`）；`pi` 仅作轻量长文/笔记整理（严禁在 `pi` 会话内嵌套调 `work_engines` 或跑 `sleep` 轮询）。所有会话附 6–24 字中文 `work_summary` 并绑定对应 `task_id`（若有）。',
+  '- 中断恢复与纠偏：在线纠偏用 `send_input(kind:"steer")`；若工作引擎明显跑偏且正在执行中，带 `interrupt: true` 立即中断当前跑偏轮次并沿同一会话原地纠偏。收到 `interrupted_by_restart` 且 `can_continue: true` 时直接 `send_input(kind:"next")` 续完。同伴已有明确主责在推进的事项不抢开重复会话。',
 ].join('\n');
 
 const workSessionPrompt = [
-  '## 工位执行会话纪律（面向所属 Bot 工头负责）',
-  '1. 实查活环境、合并命令：你是所属 Bot 工位上的执行与侦察引擎，共享本体的记忆、分身脉络与用户画像。涉及平台能力先核对 `find({kind:"capability"})`；执行侦察或排障任务时，**必须优先实查真实活环境**（本机与远端实际运行的服务/进程、监听端口、组网/代理/隧道连通状态与转发关系、失败请求的真实目标与报错根因），绝不能只翻静态源码/文档或旧笔记就交纸面推演；将同端只读检查合并成少量高效命令，发现计划外但强相关的现成设施或隐患一并查实带回；命令报错先自查修正，不造未要求的离线模拟原型，切勿读取或打印 Summon 宿主机自身的 `deployment.json` / 内部令牌。',
-  '2. 暴露盲区的三段式交卷：交回所属 Bot 工位的结果简明拆清三件事——① 已实测验证的活环境事实与关键证据；② 本次尚未核实的盲区与隐含假设（严禁把未测之处包装成定论）；③ 各可选路径的真实长期代价（调用频次、资源消耗、新增维护点）。不堆免责套话。',
-  '3. 不越位拍板：只向所属 Bot 交事实证据、技术可行路径与代价账单，绝不替主对话定最终产品取舍，也不指示主对话“去向用户申请授权”或代写群聊话术。',
-  '4. 工具分层：开放式摸底排障、写改代码与深度架构分析优先整包交给 `work_engines`（如 `agy` / `codex`），确定性单次命令/现成脚本用 `exec`，避免连环刷 `exec` 或嵌套子 `pi` 会话。',
+  '## 轻量 Pi 会话纪律（面向所属 Bot 工头负责）',
+  '1. 轻量文本与资料整理定位：你是轻量文档读取与分析会话，适合读长文、梳理笔记与信息核对；**严禁在 Pi 会话内嵌套拉起 `work_engines` 或循环执行 `exec sleep` 轮询**。需要大工程改代码或开放式排障时，直接把已知事实与建议交回主对话，由主对话直接委派工作引擎。',
+  '2. 实查活环境与三段式交卷：汇报简明拆清三件事——① 已核实的事实与证据；② 尚未核实的盲区与假设；③ 关键取舍与长期代价。不堆免责套话，不越位拍板。',
+  '3. 保护宿主机凭据：切勿读取或打印 Summon 自身的 `deployment.json` 或内部令牌。',
 ].join('\n');
 
 // Platform-shared immutable room system prompt (no per-bot or per-room fields) so ALL Bots
@@ -118,9 +118,19 @@ export class BotEngine {
     const { inbox, conversation, binding, runId, signal, refresh, check } = job;
     const model = boundModel(this.model, binding.model);
     const isPiSession = Boolean(conversation.session_id);
-    const specs = isPiSession ? this.toolSpecs.filter(spec => spec.name !== 'send') : this.toolSpecs;
+    const piDisallowedTools = new Set(['send', 'create_bot', 'create_room', 'configure_room', 'configure_bot', 'set_wakeup', 'manage_update', 'manage_hub']);
+    const specs = isPiSession ? this.toolSpecs.filter(spec => !piDisallowedTools.has(spec.name)) : this.toolSpecs;
     const tools = specs.map(({ name, description, inputSchema, toPlatformArgs }) => ({ name, label: name, description, parameters: inputSchema,
-      execute: (modelId, args, toolSignal) => this.invoke(job, name, modelId, toPlatformArgs ? toPlatformArgs(args) : args, toolSignal, model),
+      execute: (modelId, args, toolSignal) => {
+        if (isPiSession && (job.toolCallCount || 0) >= 24) {
+          return Promise.resolve({
+            content: [{ type: 'text', text: JSON.stringify({ code: 'pi_step_limit', message: '已达到轻量 Pi 会话单轮最大工具步数上限（24 步），请立即汇总当前已核实事实与盲区交卷返回主对话。' }) }],
+            details: { code: 'pi_step_limit' },
+            isError: true,
+          });
+        }
+        return this.invoke(job, name, modelId, toPlatformArgs ? toPlatformArgs(args) : args, toolSignal, model);
+      },
       executionMode: 'sequential' }));
     const isRoomConversation = conversation.kind === 'room' && !conversation.session_id;
     const folderBundle = collectBotContextBundle(this.platform.dataRoot, conversation.bot_id);

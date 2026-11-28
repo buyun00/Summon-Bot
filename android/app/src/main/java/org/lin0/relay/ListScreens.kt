@@ -2061,7 +2061,7 @@ fun rememberPhotoPicker(onPicked: (Uri) -> Unit) = rememberLauncherForActivityRe
 fun photoRequest() = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
 
 private suspend fun encodeUserAvatarDataUrl(context: Context, uri: Uri): String = withContext(Dispatchers.IO) {
-    val targetSide = 160
+    val targetSide = 512
     val source: Bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
         val imageSource = ImageDecoder.createSource(context.contentResolver, uri)
         ImageDecoder.decodeBitmap(imageSource) { decoder, info, _ ->
@@ -2129,14 +2129,14 @@ private suspend fun encodeUserAvatarDataUrl(context: Context, uri: Uri): String 
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         canvas.drawBitmap(source, matrix, paint)
         val jpegBytes = ByteArrayOutputStream().use { out ->
-            if (!outputBitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)) {
+            if (!outputBitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)) {
                 throw SummonApiException("无法压缩所选图片，请换一张。")
             }
             out.toByteArray()
         }
         val encoded = android.util.Base64.encodeToString(jpegBytes, android.util.Base64.NO_WRAP)
         val dataUrl = "data:image/jpeg;base64,$encoded"
-        if (jpegBytes.size > 48 * 1024 || dataUrl.length > 100_000) {
+        if (jpegBytes.size > 1024 * 1024 || dataUrl.length > 1_500_000) {
             throw SummonApiException("头像太大了，换一张", 413)
         }
         dataUrl

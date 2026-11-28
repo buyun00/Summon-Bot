@@ -118,6 +118,10 @@ export class RelayStore {
     if (!pushCols.has('room_mode')) this.db.exec("ALTER TABLE push_queue ADD COLUMN room_mode TEXT NOT NULL DEFAULT 'group'");
     if (!pushCols.has('sender_name')) this.db.exec("ALTER TABLE push_queue ADD COLUMN sender_name TEXT NOT NULL DEFAULT ''");
     if (!pushCols.has('preview')) this.db.exec("ALTER TABLE push_queue ADD COLUMN preview TEXT NOT NULL DEFAULT ''");
+    const userCols = new Set(this.db.prepare('PRAGMA table_info(users)').all().map(col => col.name));
+    if (!userCols.has('avatar_data')) this.db.exec('ALTER TABLE users ADD COLUMN avatar_data BLOB');
+    if (!userCols.has('avatar_mime')) this.db.exec('ALTER TABLE users ADD COLUMN avatar_mime TEXT');
+    if (!userCols.has('avatar_version')) this.db.exec('ALTER TABLE users ADD COLUMN avatar_version INTEGER NOT NULL DEFAULT 0');
   }
 
   close() {
@@ -211,22 +215,58 @@ export class RelayStore {
 
   sanitizeUser(row) {
     if (!row) return null;
+    const avatarVersion = Number(row.avatar_version || 0);
+    const hasAvatar = Boolean(row.avatar_mime && avatarVersion > 0);
     return {
       id: row.id,
       username: row.username,
       displayName: row.display_name,
       role: row.role,
       disabled: Boolean(row.disabled),
+      avatarVersion,
+      avatarUrl: hasAvatar ? `/hub/auth/avatar?v=${avatarVersion}` : null,
       createdAt: row.created_at,
     };
   }
 
   getUserById(id) {
-    return this.sanitizeUser(this.db.prepare('SELECT * FROM users WHERE id = ?').get(id));
+    return this.sanitizeUser(this.db.prepare('SELECT id, username, display_name, role, disabled, avatar_mime, avatar_version, created_at FROM users WHERE id = ?').get(id));
   }
 
   listUsers() {
-    return this.db.prepare('SELECT * FROM users ORDER BY created_at DESC').all().map(row => this.sanitizeUser(row));
+    return this.db.prepare('SELECT id, username, display_name, role, disabled, avatar_mime, avatar_version, created_at FROM users ORDER BY created_at DESC').all().map(row => this.sanitizeUser(row));
+  }
+
+  updateUserProfile(userId, { displayName } = {}) {
+    const clean = typeof displayName === 'string' ? displayName.trim() : '';
+    if (clean.length < 1 || clean.length > 24) {
+      throw Object.assign(new Error('名字需要 1–24 个字'), { status: 400, code: 'invalid_display_name' });
+    }
+    this.db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(clean, userId);
+    return this.getUserById(userId);
+  }
+
+  updateUserAvatar(userId, buffer, mime) {
+    if (!Buffer.isBuffer(buffer) || !buffer.length) {
+      throw Object.assign(new Error('头像数据无效'), { status: 400, code: 'invalid_avatar' });
+    }
+    const cleanMime = ['image/jpeg', 'image/png', 'image/webp'].includes(mime) ? mime : 'image/jpeg';
+    this.db.prepare('UPDATE users SET avatar_data = ?, avatar_mime = ?, avatar_version = COALESCE(avatar_version, 0) + 1 WHERE id = ?')
+      .run(buffer, cleanMime, userId);
+    return this.getUserById(userId);
+  }
+
+  clearUserAvatar(userId) {
+    this.db.prepare('UPDATE users SET avatar_data = NULL, avatar_mime = NULL, avatar_version = COALESCE(avatar_version, 0) + 1 WHERE id = ?')
+      .run(userId);
+    return this.getUserById(userId);
+  }
+
+  getUserAvatar(userId) {
+    const row = this.db.prepare('SELECT avatar_data AS data, avatar_mime AS mime, avatar_version AS version FROM users WHERE id = ?').get(userId);
+    if (!row || !row.data || !row.mime) return null;
+    const data = Buffer.isBuffer(row.data) ? row.data : Buffer.from(row.data);
+    return { data, mime: row.mime, version: Number(row.version || 0) };
   }
 
   setUserDisabled(id, disabled) {
@@ -266,7 +306,7 @@ export class RelayStore {
     if (typeof token !== 'string' || token.length < 20 || token.length > 256) return null;
     const row = this.db.prepare(`
       SELECT s.id AS sid, s.user_id, s.kind, s.label, s.created_at AS s_created_at, s.last_seen_at, s.expires_at,
-             u.id, u.username, u.display_name, u.role, u.disabled, u.created_at
+             u.id, u.username, u.display_name, u.role, u.disabled, u.avatar_mime, u.avatar_version, u.created_at
       FROM sessions s
       JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ?

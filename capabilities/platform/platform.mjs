@@ -16,7 +16,8 @@ import { assertRevision, idOf, identity, keyOf, page, readTools, reject, sameIde
 import { Deliveries, wakeupRecords } from './delivery.mjs';
 import { Executions, conversationRecords, sessionRecords } from './executions.mjs';
 import { HostResources } from './resources.mjs';
-import { GoalManager } from './goals.mjs';
+import { TaskManager } from './tasks.mjs';
+import { WebhookManager } from './webhooks.mjs';
 import { RoomWork } from './room-work.mjs';
 import { workspaceGranted } from './workspace-access.mjs';
 import { userDisplayName } from './user-profile.mjs';
@@ -71,7 +72,8 @@ export class SummonPlatform {
       } });
     this.executions = new Executions({ store, platform: this, calls: this.calls, resources: this.resources });
     this.roomWork = new RoomWork(this);
-    this.goals = new GoalManager(this);
+    this.tasks = new TaskManager(this);
+    this.webhooks = new WebhookManager(this);
     this.selfUpdate = new SelfUpdateService({ dataRoot, releaseRoot, platform: this });
     this.workspaces = workspaces;
   }
@@ -103,6 +105,17 @@ export class SummonPlatform {
     }
   }
 
+  rebuildKnowledgeIndex() {
+    try {
+      return this.knowledge.rebuildIndex({
+        bots: this.manager?.list?.() || [],
+        capabilities: this.capabilities?.list?.() || [],
+      });
+    } catch {
+      return null;
+    }
+  }
+
   initializeDefaults() {
     const defaultWs = this.ensureDefaultWorkspace();
     this.engines.ensureDefaults();
@@ -113,6 +126,7 @@ export class SummonPlatform {
     this.store.transaction(() => {
       this.deliveries.syncObserverMemberships();
     });
+    this.rebuildKnowledgeIndex();
     if (changed) this.emit('bot');
   }
 
@@ -397,9 +411,11 @@ export class SummonPlatform {
   workEngines(options = {}) {
     return this.engines.available(options).map(engine => {
       const tiers = this.models.engineTiers?.(engine.id) || null;
+      const cooldown = this.exec?.engineCooldown?.(engine.id) || null;
       return {
         ...engine,
         ...(tiers && Object.keys(tiers).length ? { tiers } : {}),
+        ...(cooldown ? { cooldown } : {}),
       };
     });
   }
@@ -935,6 +951,16 @@ export class SummonPlatform {
     if (this.draining) reject('updating', 'New execution Sessions are temporarily paused', 503);
     const { actor } = context;
     const rawEngine = typeof args.engine === 'string' ? args.engine.trim() : '';
+    // Enforce Pi boundary: lightweight Pi sessions must never nest work_engines/pi or run sleep loops
+    if (context.session?.engine === 'pi') {
+      if (rawEngine !== 'exec') {
+        reject('pi_nesting_forbidden', 'Lightweight Pi sessions cannot spawn work_engines or nested Pi sessions; return to your main Room conversation to delegate directly.', 403);
+      }
+      const shellCmd = typeof args.input === 'string' ? args.input : (typeof args.input?.shell === 'string' ? args.input.shell : '');
+      if (/\b(?:start-sleep|sleep\s+\d+|timeout\s+\/t|wait-event|ping\s+-[nc]\s+\d+)\b/i.test(shellCmd)) {
+        reject('exec_sleep_forbidden', 'Do not run sleep/polling loops inside exec; return immediately or rely on platform timers.', 400);
+      }
+    }
     let engine;
     let work_engine = null;
     if (rawEngine === 'pi' || rawEngine === 'exec') {
@@ -979,12 +1005,16 @@ export class SummonPlatform {
       group_work.source = { kind: 'event', id: origin_message_id };
     const owner_conversation_id = context.origin?.conversation_id ?? null;
     const work_summary = args.work_summary?.trim() || null;
+    const access = args.access === 'read' || args.access === 'write' ? args.access : null;
+    const explicitTaskId = typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : (context.session?.task_id || null);
     if (origin_room?.id) this.deliveries.noteRoomActivity(origin_room.id, 'tool_progress');
     const nowIso = new Date().toISOString();
-    return this.store.transaction(() => {
+    const created = this.store.transaction(() => {
       const session = this.store.save(sessionRecords, { id: call.id, engine, space, owner: actor, bot_id: bot?.id ?? null,
         source_space: project_room || context.conversation?.space || null, project_room,
         origin_room, origin_message_id, owner_conversation_id, owner_run_id: context.origin?.run_id ?? null, work_summary,
+        ...(access ? { access } : {}),
+        ...(explicitTaskId ? { task_id: explicitTaskId } : {}),
         pending_input: [],
         created_at: nowIso, updated_at: nowIso,
         ...(roomWorkspace && resource_refs.some(ref => sameRef(ref, roomWorkspace)) ? { room_workspace_id: roomWorkspace.id } : {}),
@@ -1001,6 +1031,11 @@ export class SummonPlatform {
       this.calls.bind(call.id, { target: { kind: 'session', id: session.id }, session_id: session.id, execution_actor: actor });
       return session;
     });
+    const boundTaskId = this.tasks.bindSession(created, explicitTaskId);
+    if (boundTaskId && boundTaskId !== created.task_id) {
+      return this.store.save(sessionRecords, { id: created.id, task_id: boundTaskId });
+    }
+    return created;
   }
 
   activeSessions(exclude) {
@@ -1185,7 +1220,11 @@ export class SummonPlatform {
           || (context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null)
           || (args.work_room ? (typeof args.work_room === 'string' ? args.work_room : args.work_room.id) : null);
         if (execRoomId && (name === 'open_session' || name === 'send_input')) {
-          this.goals.onRoomActivity(execRoomId, 'session');
+          const linkedTask = result?.target?.kind === 'session' ? this.tasks.findBySession(result.target.id) : null;
+          this.tasks.onRoomActivity(execRoomId, 'session', linkedTask?.id || args.task_id || null);
+          if (name === 'send_input' && linkedTask?.alert && !linkedTask.alert.resolved) {
+            this.tasks.resolveAlert(linkedTask.id);
+          }
         }
         this.emit('execution', { call_id: record.id });
         return { result, call_id: record.id };
@@ -1215,6 +1254,7 @@ export class SummonPlatform {
         const content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
         if (typeof content !== 'string') reject('invalid_content', 'Provide text content when updating host-profile.md');
         const written = writeHostProfile(this.dataRoot, content);
+        this.rebuildKnowledgeIndex();
         this.emit('host_profile');
         const result = this.store.transaction(() => {
           this.calls.bind(record.id, { target: args.space });
@@ -1241,6 +1281,7 @@ export class SummonPlatform {
         if (typeof content !== 'string') reject('invalid_content', 'Provide text content when saving into shared knowledge');
         const targetPath = String(args.path || (args.space.id !== 'shared' ? args.space.id : '')).trim();
         const written = this.knowledge.write(targetPath, content);
+        this.rebuildKnowledgeIndex();
         this.emit('knowledge');
         const result = this.store.transaction(() => {
           this.calls.bind(record.id, { target: { kind: 'knowledge', id: written.id } });
@@ -1255,6 +1296,7 @@ export class SummonPlatform {
         const content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
         if (typeof content !== 'string') reject('invalid_content', 'Provide text content when saving into a capability folder');
         const written = this.capabilities.writeFile(args.space.id, args.path, content);
+        this.rebuildKnowledgeIndex();
         this.emit('capability');
         const result = this.store.transaction(() => {
           this.calls.bind(record.id, { target: args.space });
@@ -1275,6 +1317,7 @@ export class SummonPlatform {
         const content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
         if (typeof content !== 'string') reject('invalid_content', 'Provide text content when saving into a Bot folder');
         const written = writeBotFolderFile(this.dataRoot, targetBot.id, cleanPath, content);
+        if (written.path.startsWith('skills/')) this.rebuildKnowledgeIndex();
         if (written.path === 'instructions.md') {
           this.store.save(botRecords, { id: targetBot.id, instructions: content, revision: targetBot.revision + 1 });
           this.emit('bot');
@@ -1411,12 +1454,12 @@ export class SummonPlatform {
         }
       }
       if (sendResult?.message) {
-        if (actor.kind === 'user') this.goals.onUserMessage(id);
+        if (actor.kind === 'user') this.tasks.onUserMessage(id, args.task_id || null);
         else if (args.prompt || args.awaiting_reply === true) {
           const reason = args.prompt?.title || args.prompt?.questions?.[0]?.label || '';
-          this.goals.onAwaitingUser(id, reason, { hasPrompt: Boolean(args.prompt) });
+          this.tasks.onAwaitingUser(id, reason, { hasPrompt: Boolean(args.prompt), taskId: args.task_id || null });
         }
-        else this.goals.onRoomActivity(id, 'bot_message');
+        else this.tasks.onRoomActivity(id, 'bot_message', args.task_id || null);
       }
       return sendResult;
     }
@@ -1445,8 +1488,8 @@ export class SummonPlatform {
     if (name === 'configure_session') {
       return this.executions.configure(args, context, call);
     }
-    if (name === 'update_goal') {
-      const value = this.goals.update(args, context);
+    if (name === 'update_task') {
+      const value = this.tasks.update(args, context);
       const roomId = idOf(args.room, 'room');
       this.calls.bind(call.id, { target: { kind: 'room', id: roomId } });
       return value;
@@ -1854,7 +1897,7 @@ export class SummonPlatform {
         this.calls.fail(record.id, error);
       }
     }
-    this.goals.stop(room.id, actor);
+    await this.tasks.stop(room.id, null, actor);
     this.emit('execution');
     return {
       room_id: room.id,
@@ -2163,7 +2206,7 @@ export class SummonPlatform {
     if (!this.draining && observations) {
       this.deliveries.tickTime();
       this.checkUnansweredFallbacks();
-      this.goals.tick();
+      this.tasks.tick();
     }
     if (deliveries) await this.deliveries.flush(this.runtime);
   }

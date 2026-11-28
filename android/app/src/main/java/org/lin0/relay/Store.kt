@@ -58,6 +58,10 @@ class SummonStore(private val app: Context) {
         private set
     var draftReferences by mutableStateOf<Map<String, List<SummonReference>>>(emptyMap())
         private set
+    var draftTaskIds by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+    var draftTaskTitles by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
     var isLoading by mutableStateOf(false)
         private set
     var isRefreshing by mutableStateOf(false)
@@ -80,7 +84,7 @@ class SummonStore(private val app: Context) {
         private set
     var roomActivities by mutableStateOf<Map<String, List<SummonRoomActivity>>>(emptyMap())
         private set
-    var roomGoals by mutableStateOf<Map<String, SummonRoomGoal>>(emptyMap())
+    var roomTasks by mutableStateOf<Map<String, List<SummonRoomTask>>>(emptyMap())
         private set
     var optimisticRoomWork by mutableStateOf<Map<String, SummonOptimisticWork>>(emptyMap())
         private set
@@ -281,7 +285,7 @@ class SummonStore(private val app: Context) {
         avatarFetchInFlight.values.forEach { it.cancel() }
         avatarFetchInFlight.clear()
         messageHistory = emptyMap(); deliveries = emptyMap(); messageSummaries = emptyMap()
-        roomActivities = emptyMap(); roomGoals = emptyMap(); optimisticRoomWork = emptyMap(); cursors = emptyMap(); roomSuspendedRuns = emptyMap(); roomMessageStates = emptyMap()
+        roomActivities = emptyMap(); roomTasks = emptyMap(); optimisticRoomWork = emptyMap(); cursors = emptyMap(); roomSuspendedRuns = emptyMap(); roomMessageStates = emptyMap()
         remoteNodeRooms[nodeID]?.let { rooms = it }
         remoteNodeBots[nodeID]?.let { bots = it }
         protocolReady = false
@@ -344,6 +348,14 @@ class SummonStore(private val app: Context) {
         )
         val profile = SummonUserProfile.parse(json) ?: throw SummonApiException.invalidResponse
         applyUserProfile(profile)
+        if (!settings.hubUsername.isNullOrBlank()) {
+            val api = client
+            if (api != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching { api.requestJson("/hub/auth/profile", "PUT", SummonJson.obj("displayName" to SummonJson.Str(trimmed))) }
+                }
+            }
+        }
         return profile
     }
 
@@ -357,6 +369,14 @@ class SummonStore(private val app: Context) {
             val profile = SummonUserProfile.parse(json) ?: throw SummonApiException.invalidResponse
             applyUserProfile(profile)
             profile.normalizedAvatarPath?.let { loadUserAvatarBitmap(it) }
+            if (!settings.hubUsername.isNullOrBlank()) {
+                val api = client
+                if (api != null) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { api.requestJson("/hub/auth/avatar", "PUT", SummonJson.obj("dataUrl" to SummonJson.Str(dataUrl))) }
+                    }
+                }
+            }
             return profile
         } catch (error: SummonApiException) {
             if (error.status == 413) throw SummonApiException("头像太大了，换一张", 413, error.code)
@@ -369,6 +389,14 @@ class SummonStore(private val app: Context) {
         val profile = SummonUserProfile.parse(json) ?: throw SummonApiException.invalidResponse
         userAvatarBitmaps = emptyMap()
         applyUserProfile(profile)
+        if (!settings.hubUsername.isNullOrBlank()) {
+            val api = client
+            if (api != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching { api.requestJson("/hub/auth/avatar", "DELETE", null) }
+                }
+            }
+        }
         return profile
     }
 
@@ -465,7 +493,7 @@ class SummonStore(private val app: Context) {
             bots = (state["bots"].array ?: throw SummonApiException.invalidResponse).map(SummonBot::parse)
             rooms = (state["rooms"].array ?: throw SummonApiException.invalidResponse).map { SummonRoom.parse(it) }
             archivedRooms = state["archivedRooms"].array.orEmpty().map { SummonRoom.parse(it) }
-            roomGoals = (rooms + archivedRooms).mapNotNull { r -> r.goal?.let { r.id to it } }.toMap()
+            roomTasks = (rooms + archivedRooms).associate { it.id to it.tasks }.filterValues { it.isNotEmpty() }
             if (state["modelSettings"].obj != null) modelSummary = state["modelSettings"]
             val stateProfile = SummonUserProfile.parse(state["userProfile"])
             if (stateProfile != null) {
@@ -580,18 +608,65 @@ class SummonStore(private val app: Context) {
     fun deliveryFacts(id: String): List<SummonDelivery> = deliveries[id].orEmpty()
     fun summaryFacts(id: String): List<SummonMessageSummary> = messageSummaries[id].orEmpty()
     fun activitiesForRoom(id: String): List<SummonRoomActivity> = roomActivities[id].orEmpty()
-    fun goalForRoom(id: String): SummonRoomGoal? = roomGoals[id] ?: room(id)?.goal
-    suspend fun resumeRoomGoal(roomId: String) {
-        request(roomPath(roomId) + "/goal", "POST", SummonJson.obj("action" to SummonJson.Str("resume")))
+    fun tasksForRoom(id: String): List<SummonRoomTask> = roomTasks[id] ?: room(id)?.tasks.orEmpty()
+    suspend fun resumeRoomTask(roomId: String, taskId: String) {
+        request(roomPath(roomId) + "/tasks/" + SummonApiClient.component(taskId), "POST", SummonJson.obj("action" to SummonJson.Str("resume")))
         scheduleActiveRoomRefresh(roomId, 80L)
         scheduleRefresh()
     }
-    suspend fun clearRoomGoal(roomId: String) {
-        request(roomPath(roomId) + "/goal", "POST", SummonJson.obj("action" to SummonJson.Str("clear")))
-        roomGoals = roomGoals - roomId
-        rooms = rooms.map { if (it.id == roomId) it.copy(goal = null) else it }
+    suspend fun stopRoomTask(roomId: String, taskId: String) {
+        request(roomPath(roomId) + "/tasks/" + SummonApiClient.component(taskId), "POST", SummonJson.obj("action" to SummonJson.Str("stop")))
         scheduleActiveRoomRefresh(roomId, 80L)
         scheduleRefresh()
+    }
+    suspend fun clearRoomTask(roomId: String, taskId: String) {
+        request(roomPath(roomId) + "/tasks/" + SummonApiClient.component(taskId), "POST", SummonJson.obj("action" to SummonJson.Str("clear")))
+        val remaining = tasksForRoom(roomId).filterNot { it.id == taskId }
+        roomTasks = if (remaining.isEmpty()) roomTasks - roomId else roomTasks + (roomId to remaining)
+        rooms = rooms.map { if (it.id == roomId) it.copy(tasks = remaining) else it }
+        if (draftTaskIds[roomId] == taskId) setDraftTask(null, null, roomId)
+        scheduleActiveRoomRefresh(roomId, 80L)
+        scheduleRefresh()
+    }
+    suspend fun dismissTaskAlert(roomId: String, taskId: String) {
+        request(roomPath(roomId) + "/tasks/" + SummonApiClient.component(taskId), "POST", SummonJson.obj("action" to SummonJson.Str("dismiss_alert")))
+        val updated = tasksForRoom(roomId).map { if (it.id == taskId) it.copy(observerAlert = null) else it }
+        roomTasks = roomTasks + (roomId to updated)
+        rooms = rooms.map { if (it.id == roomId) it.copy(tasks = updated) else it }
+        scheduleActiveRoomRefresh(roomId, 80L)
+    }
+    suspend fun listRoomWebhooks(roomId: String): List<SummonRoomWebhook> {
+        val data = request(roomPath(roomId) + "/webhooks")
+        return data["webhooks"].array.orEmpty().mapNotNull(SummonRoomWebhook::parse)
+    }
+    suspend fun createRoomWebhook(
+        roomId: String,
+        name: String,
+        mode: String,
+        targetBotId: String?,
+        instructions: String?,
+        pushApns: Boolean,
+    ): Pair<SummonRoomWebhook, String?> {
+        val body = SummonJson.Obj(buildMap {
+            put("name", SummonJson.Str(name.trim()))
+            put("mode", SummonJson.Str(mode))
+            if (mode == "event" && !targetBotId.isNullOrBlank()) put("target_bot_id", SummonJson.Str(targetBotId))
+            if (!instructions.isNullOrBlank()) put("instructions", SummonJson.Str(instructions.trim()))
+            put("push_apns", SummonJson.Bool(pushApns))
+        })
+        val data = request(roomPath(roomId) + "/webhooks", "POST", body)
+        val webhook = SummonRoomWebhook.parse(data["webhook"]) ?: throw SummonApiException.invalidResponse
+        return webhook to data["token"].string
+    }
+    suspend fun updateRoomWebhook(roomId: String, webhookId: String, enabled: Boolean) {
+        request(
+            roomPath(roomId) + "/webhooks/" + SummonApiClient.component(webhookId),
+            "PATCH",
+            SummonJson.obj("enabled" to SummonJson.Bool(enabled)),
+        )
+    }
+    suspend fun deleteRoomWebhook(roomId: String, webhookId: String) {
+        request(roomPath(roomId) + "/webhooks/" + SummonApiClient.component(webhookId), "DELETE", null)
     }
     fun optimisticWorkForRoom(id: String): SummonOptimisticWork? {
         val work = optimisticRoomWork[id] ?: return null
@@ -600,7 +675,7 @@ class SummonStore(private val app: Context) {
     }
     fun executionsForRoom(id: String): List<SummonJson> = roomExecutions[id].orEmpty()
     fun activeExecutionsForRoom(id: String): List<SummonJson> {
-        val live = setOf("opening", "running", "submitted", "waiting", "queued", "needs_input", "awaiting_input")
+        val live = setOf("opening", "running", "submitted", "waiting", "queued", "needs_input", "awaiting_input", "cooling_down", "waiting_workspace")
         return roomExecutions[id].orEmpty().filter { it["status"].stringValue in live }
     }
     fun suspendedRunsForRoom(roomId: String): List<SummonJson> =
@@ -664,11 +739,11 @@ class SummonStore(private val app: Context) {
             if (!older) {
                 val nextActivities = SummonRoomActivity.list(snapshot["activities"])
                 val nextSuspended = snapshot["suspendedRuns"].array.orEmpty()
-                val nextGoal = SummonRoomGoal.parse(snapshot["goal"])
+                val nextTasks = snapshot["tasks"].array.orEmpty().mapNotNull(SummonRoomTask::parse)
                 roomActivities = roomActivities + (id to nextActivities)
                 roomSuspendedRuns = roomSuspendedRuns + (id to nextSuspended)
-                roomGoals = if (nextGoal != null) roomGoals + (id to nextGoal) else roomGoals - id
-                rooms = rooms.map { if (it.id == id) it.copy(goal = nextGoal) else it }
+                roomTasks = if (nextTasks.isNotEmpty()) roomTasks + (id to nextTasks) else roomTasks - id
+                rooms = rooms.map { if (it.id == id) it.copy(tasks = nextTasks) else it }
                 if (execs != null) roomExecutions = roomExecutions + (id to execs)
                 reconcileOptimisticWork(id, all, nextActivities, nextSuspended)
             }
@@ -857,6 +932,15 @@ class SummonStore(private val app: Context) {
         schedulePersistence()
     }
     fun setDraftReferences(value: List<SummonReference>, id: String) { draftReferences = draftReferences + (id to value); schedulePersistence() }
+    fun setDraftTask(taskId: String?, title: String?, roomID: String) {
+        if (taskId.isNullOrBlank()) {
+            draftTaskIds = draftTaskIds - roomID
+            draftTaskTitles = draftTaskTitles - roomID
+        } else {
+            draftTaskIds = draftTaskIds + (roomID to taskId)
+            draftTaskTitles = if (title.isNullOrBlank()) draftTaskTitles - roomID else draftTaskTitles + (roomID to title)
+        }
+    }
 
     suspend fun sendMessage(roomID: String) {
         if (!protocolReady || roomID in sendingRoomIDs) return
@@ -866,11 +950,23 @@ class SummonStore(private val app: Context) {
         if (text.isBlank() && files.isEmpty() && refs.isEmpty()) return
         if (files.size > 8) { errorMessage = SummonApiException.tooManyAttachments.message; return }
         val id = newID()
-        val message = SummonMessage("local-$id", roomID, "user", text, files, refs, draftMentions[roomID].orEmpty(),
-            draftReplies[roomID], id, Instant.now().toString())
+        val message = SummonMessage(
+            id = "local-$id",
+            roomId = roomID,
+            senderId = "user",
+            content = text,
+            attachments = files,
+            references = refs,
+            mentions = draftMentions[roomID].orEmpty(),
+            replyTo = draftReplies[roomID],
+            clientId = id,
+            createdAt = Instant.now().toString(),
+            taskId = draftTaskIds[roomID],
+        )
         pendingMessages = pendingMessages + SummonPendingMessage(id, message, "queued", null)
         drafts = drafts - roomID; draftAttachments = draftAttachments - roomID; draftMentions = draftMentions - roomID
         draftReplies = draftReplies - roomID; draftReferences = draftReferences - roomID
+        draftTaskIds = draftTaskIds - roomID; draftTaskTitles = draftTaskTitles - roomID
         deliver(id, queryFirst = false)
     }
 
@@ -962,6 +1058,7 @@ class SummonStore(private val app: Context) {
                     put("mentions", message.mentions.toJsonStrings())
                     message.replyTo?.let { put("reply_to", SummonReference("event", it).toJson()) }
                     message.promptResponse?.let { put("prompt_response", it) }
+                    message.taskId?.takeIf { it.isNotBlank() }?.let { put("task_id", SummonJson.Str(it)) }
                 })
                 submittingMessage = true
                 receipt = SummonReceipt.parse(withContext(Dispatchers.IO) { api.requestJson(path, "POST", body, id) })
@@ -972,10 +1069,8 @@ class SummonStore(private val app: Context) {
             if (message.clientId != id || message.roomId != item.roomID || !message.isOwn || message.id.isEmpty()) throw SummonApiException.invalidReceipt
             deliveries = deliveries + (message.id to confirmed.deliveries)
             updatePending(id) { it.copy(message = message, status = "sent", error = null) }
-            val clearFinishedGoal = goalForRoom(item.roomID)?.status in setOf("completed", "stopped")
-            if (clearFinishedGoal) roomGoals = roomGoals - item.roomID
             rooms = rooms.map {
-                if (it.id == item.roomID) it.copy(lastMessage = message, goal = if (clearFinishedGoal) null else it.goal)
+                if (it.id == item.roomID) it.copy(lastMessage = message)
                 else it
             }
             preferredWorkingBotId(item.roomID, confirmed.deliveries, message.mentions)?.let { targetBotId ->
@@ -1211,9 +1306,9 @@ class SummonStore(private val app: Context) {
         avatarFetchInFlight.clear()
         userProfile = null; userAvatarBitmaps = emptyMap()
         bots = emptyList(); rooms = emptyList(); archivedRooms = emptyList(); messageHistory = emptyMap(); deliveries = emptyMap(); messageSummaries = emptyMap(); cursors = emptyMap(); roomExecutions = emptyMap()
-        roomActivities = emptyMap(); roomGoals = emptyMap(); optimisticRoomWork = emptyMap(); roomSuspendedRuns = emptyMap(); roomMessageStates = emptyMap()
+        roomActivities = emptyMap(); roomTasks = emptyMap(); optimisticRoomWork = emptyMap(); roomSuspendedRuns = emptyMap(); roomMessageStates = emptyMap()
         pendingMessages = emptyList(); drafts = emptyMap(); draftAttachments = emptyMap(); draftMentions = emptyMap()
-        draftReplies = emptyMap(); draftReferences = emptyMap(); activeRoomID = null; historyEpoch = null; lastSyncAt = null
+        draftReplies = emptyMap(); draftReferences = emptyMap(); draftTaskIds = emptyMap(); draftTaskTitles = emptyMap(); activeRoomID = null; historyEpoch = null; lastSyncAt = null
         modelSummary = SummonJson.Null
     }
 
