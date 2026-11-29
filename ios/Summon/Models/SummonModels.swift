@@ -147,6 +147,8 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
     var roomId: String
     var senderId: String
     var content: String
+    var details: String?
+    var internalOnly: Bool?
     var attachments: [SummonAttachment]
     var references: [SummonReference]
     var mentions: [String]
@@ -161,8 +163,22 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
 
     var isOwn: Bool { senderId == "user" }
     var stableListID: String { isOwn ? (clientId ?? id) : id }
+    var trimmedDetails: String? {
+        guard let raw = details?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        return raw
+    }
+    var isInternalOnly: Bool {
+        if internalOnly == true { return true }
+        return content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && trimmedDetails != nil
+            && attachments.isEmpty
+            && references.isEmpty
+            && prompt == nil
+            && promptResponse == nil
+    }
 
-    init(id: String, roomId: String, senderId: String, content: String, attachments: [SummonAttachment] = [],
+    init(id: String, roomId: String, senderId: String, content: String, details: String? = nil, internalOnly: Bool? = nil,
+         attachments: [SummonAttachment] = [],
          references: [SummonReference] = [], mentions: [String] = [], replyTo: String? = nil, taskId: String? = nil,
          clientId: String? = nil, createdAt: String? = nil, prompt: SummonJSONValue? = nil,
          promptResponse: SummonJSONValue? = nil, promptAnswer: SummonJSONValue? = nil) {
@@ -170,6 +186,8 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
         self.roomId = roomId
         self.senderId = senderId
         self.content = content
+        self.details = details
+        self.internalOnly = internalOnly
         self.attachments = attachments
         self.references = references
         self.mentions = mentions
@@ -183,7 +201,7 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
     }
 
     // The previous on-device snapshot stored a single target. Import it as a mention.
-    private enum StoredFields: String, CodingKey { case toBotId }
+    private enum StoredFields: String, CodingKey { case toBotId, internal_only }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -191,11 +209,14 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
         roomId = try c.decode(String.self, forKey: .roomId)
         senderId = try c.decodeIfPresent(String.self, forKey: .senderId) ?? "platform"
         content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
+        details = try c.decodeIfPresent(String.self, forKey: .details)
+        let stored = try decoder.container(keyedBy: StoredFields.self)
+        internalOnly = try c.decodeIfPresent(Bool.self, forKey: .internalOnly)
+            ?? stored.decodeIfPresent(Bool.self, forKey: .internal_only)
         attachments = try c.decodeIfPresent([SummonAttachment].self, forKey: .attachments) ?? []
         references = try c.decodeIfPresent([SummonReference].self, forKey: .references) ?? []
         if let values = try c.decodeIfPresent([String].self, forKey: .mentions) { mentions = values }
         else {
-            let stored = try decoder.container(keyedBy: StoredFields.self)
             mentions = try stored.decodeIfPresent(String.self, forKey: .toBotId).map { [$0] } ?? []
         }
         replyTo = try c.decodeIfPresent(String.self, forKey: .replyTo)
@@ -207,6 +228,15 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
         promptResponse = try c.decodeIfPresent(SummonJSONValue.self, forKey: .promptResponse)
         promptAnswer = try c.decodeIfPresent(SummonJSONValue.self, forKey: .promptAnswer)
     }
+}
+
+struct SummonTaskHandoff: Codable, Identifiable, Equatable, Sendable {
+    var id: String
+    var sender_id: String
+    var sender_name: String?
+    var details: String
+    var mentions: [String]?
+    var created_at: String?
 }
 
 struct SummonTaskStep: Codable, Identifiable, Equatable, Sendable {
@@ -245,6 +275,7 @@ struct SummonRoomTask: Codable, Identifiable, Equatable, Sendable {
     var owner_bot_id: String?
     var live_summary: String?
     var milestones: [SummonTaskMilestone]?
+    var handoffs: [SummonTaskHandoff]?
     var alert: SummonTaskAlert?
     var cooldown_until: String?
     var waiting_reason: String?

@@ -230,7 +230,13 @@ export class PushService {
       const devices = this.store.list('push-devices');
       for (const row of rows) {
         const message = JSON.parse(row.data), room = this.messages.get('rooms', message.roomId);
-        const eligibleSender = (message.senderId && !['user', 'system'].includes(message.senderId)) || message.webhookNotify === true;
+        const internalOnly = !String(message.content || '').trim()
+          && Boolean(String(message.details || '').trim())
+          && !(message.attachments?.length)
+          && !(message.references?.length)
+          && !message.prompt
+          && !message.promptResponse;
+        const eligibleSender = !internalOnly && ((message.senderId && !['user', 'system'].includes(message.senderId)) || message.webhookNotify === true);
         if (eligibleSender && room?.members?.includes('user')
             && Date.now() - Date.parse(message.createdAt) < ttl) {
           const notificationId = randomUUID();

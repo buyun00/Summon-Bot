@@ -60,7 +60,10 @@ const roomEvent = message => ({
   author: message.author || (message.senderId === 'user' ? { kind: 'user', id: 'user' } :
     message.senderId === 'system' ? { kind: 'platform', id: 'platform' } : botRef(message.senderId)),
   ...(message.senderName ? { sender_name: message.senderName } : {}),
-  text: message.content, attachments: message.attachments, references: message.references, mentions: message.mentions, reply_to: message.replyTo,
+  text: message.content,
+  ...(message.details ? { details: message.details } : {}),
+  ...(message.internalOnly ? { internal_only: true } : {}),
+  attachments: message.attachments, references: message.references, mentions: message.mentions, reply_to: message.replyTo,
   ...(message.forSessionId ? { for_session_id: message.forSessionId } : {}),
   ...(message.originMessageId ? { origin_message_id: message.originMessageId } : {}),
   ...(message.taskId ? { task_id: message.taskId } : {}),

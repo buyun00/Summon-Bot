@@ -85,6 +85,7 @@ const messagePromptResponse = object({
 }, ['prompt_message_id', 'answers']);
 const roomMessageFields = {
   text,
+  details: text,
   attachments: array(refOrId),
   references,
   mentions: array(principal),
@@ -218,7 +219,7 @@ const definitions = [
     object({ kind: oneOf(...kinds), scope: ref, query: text, cursor: text }, ['kind'])],
   ['read', 'Read an accessible object, its history/output, a workspace directory/file, a shared knowledge note ({kind:"knowledge",id:"<path>"} or {kind:"knowledge",id:"shared"} to list), a platform capability SKILL.md ({kind:"capability",id:"<capability-id>"} with optional path), a file or directory inside a Bot folder ({kind:"bot",id:"<bot-id>"} with optional path/directory such as "instructions.md", "skills", "scripts", ".local/memory", or ".local/memory/<file>"), the shared host profile ({kind:"user",id:"user"}, path:"host-profile.md"), or a work engine directory/file ({kind:"engine",id:"<engine-id>"} with optional path:"engine.json"|"bridge.mjs"|"guide.md").',
     object({ ref, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['ref'])],
-  ['send', 'Publish to a Room using message:{to:{kind:"room",id},text}, with optional attachments, references, mentions, reply_to, for_session_id, origin_message_id, awaiting_reply, or an interactive prompt card (prompt:{kind:"question"|"permission"|"confirm"|"secret",title?,description?,submit_label?,secret_target?:{...},questions:[...]}). Whenever asking for passwords, API keys, or tokens, ALWAYS use prompt with kind:"secret" and an appropriate secret_target so secrets go directly to host storage without passing through chat history.',
+  ['send', 'Publish to a Room using message:{to:{kind:"room",id},text?,details?}, with optional attachments, references, mentions, reply_to, for_session_id, origin_message_id, task_id, awaiting_reply, or an interactive prompt card (prompt:{kind:"question"|"permission"|"confirm"|"secret",title?,description?,submit_label?,secret_target?:{...},questions:[...]}). Keep `text` concise (1–3 plain human sentences for the user); put dense technical evidence (line numbers, diff checklists, review rationale, CI asset verification) into `details` (collapsed inline in the bubble, always fully visible to all Bots). For pure Bot-to-Bot internal handoffs/reviews/CI receipts that do not need to interrupt the user, OMIT `text` and fill ONLY `details` (and `mentions`/`task_id`) — it stays silent in the Task Glass-Box with zero chat clutter or push notification while peers read it in full. Whenever asking for passwords, API keys, or tokens, ALWAYS use prompt with kind:"secret" and an appropriate secret_target.',
     object({ message: sendMessage }, ['message']), ({ message }) => message],
   ['save_file', 'Save text or a File source into a Room, Workspace directory, shared team knowledge ({kind:"knowledge",id:"shared"}, path:"<topic>.md", text only, no secrets), Bot folder ({kind:"bot",id:"<bot-id>"}), a platform capability folder ({kind:"capability",id:"<capability-id>"}, path:"SKILL.md" or companion file, text only, no secrets), the shared host profile ({kind:"user",id:"user"}, path:"host-profile.md", text only, no secrets), or (for the Summon maintenance lead) a work engine folder ({kind:"engine",id:"<engine-id>"}, path:"bridge.mjs"|"guide.md"|"engine.json").',
     object({
@@ -267,7 +268,7 @@ const definitions = [
     configureSessionInput],
   ['update_task', 'Create or update a Room Task (a Room can run multiple independent Tasks in parallel, each rendered as a swipeable card with its own Task Observer progress panel). Omit task_id to create a new Task; pass task_id to update or clear an existing Task. ALWAYS set intent accurately: "inquiry" (default, read-only investigation/discussion) vs "execute" (ONLY when explicitly approved by the user). Never add placeholder steps like "wait for next instruction"; mark status:"completed" when finished, and write a concrete note when setting status:"awaiting_user".',
     updateTaskInput],
-  ['send_input', 'Send reply (with optional request_id), steer (mid-run adjustment; set interrupt:true to immediately abort a drifting turn and redirect in place on the same engine conversation), or next (follow-up turn reusing the same session) directly to a Session or Conversation.',
+  ['send_input', 'Send reply (with optional request_id), steer (mid-run redirect — immediately interrupts the current drifting turn in place by default; pass interrupt:false only to queue a soft note after the current turn completes), or next (follow-up turn reusing the same session) directly to a Session or Conversation.',
     object({ target: executionRef, kind: oneOf('reply', 'steer', 'next'), input: value, request_id: text, interrupt: flag, control_version: integer }, ['target', 'kind'])],
   ['stop_session', 'Interrupt the current in-flight run, turn, or process for the selected scope.',
     object({ target: executionRef, control_version: integer, scope: oneOf('target', 'target_and_owned_calls') }, ['target'])],

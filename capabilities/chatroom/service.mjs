@@ -258,16 +258,32 @@ const refKey = ref => ref?.kind === 'workspace_file'
   : JSON.stringify([ref?.kind, ref?.id]);
 const directMembers = members => members.length === 2 && members.includes('user');
 const roomActivity = "(kind='messages' OR (kind='platform-events' AND json_extract(data,'$.type')='work.tool'))";
+export function isInternalOnlyMessage(message) {
+  if (!message || typeof message !== 'object') return false;
+  const text = String(message.content ?? message.text ?? '').trim();
+  const details = String(message.details ?? '').trim();
+  if (text || !details) return false;
+  if (Array.isArray(message.attachments) && message.attachments.length) return false;
+  if (Array.isArray(message.references) && message.references.length) return false;
+  if (message.prompt || message.promptResponse || message.prompt_response) return false;
+  return true;
+}
+
 function rowMessage(row, userName) {
   if (!row) return null;
   const message = JSON.parse(row.data);
-  const { id, roomId, senderId, senderName, content, createdAt, clientId, replyTo, replyAuthorId, callId,
+  const { id, roomId, senderId, senderName, content, details, createdAt, clientId, replyTo, replyAuthorId, callId,
     forSessionId, originMessageId, taskId, awaitingReply, prompt, promptResponse, promptAnswer } = message;
   const author = message.author ?? message.source ?? identity(senderId);
   const resolvedSenderName = senderId === 'user'
     ? (typeof userName === 'string' && userName.trim() ? userName.trim() : '用户')
     : senderName;
-  return { id, ref: { kind: 'event', id }, kind: 'message', roomId, senderId, ...(resolvedSenderName ? { senderName: resolvedSenderName } : {}), content, createdAt, sequence: row.sequence,
+  const normalizedDetails = typeof details === 'string' && details.trim() ? details.trim() : '';
+  const internalOnly = isInternalOnlyMessage(message);
+  return { id, ref: { kind: 'event', id }, kind: 'message', roomId, senderId, ...(resolvedSenderName ? { senderName: resolvedSenderName } : {}), content,
+    ...(normalizedDetails ? { details: normalizedDetails } : {}),
+    ...(internalOnly ? { internalOnly: true } : {}),
+    createdAt, sequence: row.sequence,
     author, space: { kind: 'room', id: roomId }, clientId, replyTo, replyAuthorId, callId,
     ...(forSessionId ? { forSessionId } : {}),
     ...(originMessageId ? { originMessageId } : {}),
@@ -318,6 +334,13 @@ export class ChatroomService {
     this.latestMessage = store.db.prepare(`
       SELECT rowid AS sequence,data FROM records
       WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND json_extract(data,'$.promptResponse') IS NULL
+        AND (
+          COALESCE(TRIM(json_extract(data,'$.content')), '') != ''
+          OR json_extract(data,'$.details') IS NULL
+          OR json_array_length(COALESCE(json_extract(data,'$.attachments'), '[]')) > 0
+          OR json_array_length(COALESCE(json_extract(data,'$.references'), '[]')) > 0
+          OR json_extract(data,'$.prompt') IS NOT NULL
+        )
       ORDER BY created_at DESC,rowid DESC LIMIT 1
     `);
     this.messageRow = store.db.prepare("SELECT rowid AS sequence,created_at,data FROM records WHERE kind='messages' AND id=?");
@@ -937,6 +960,9 @@ export class ChatroomService {
       }
       const content = input.text === undefined ? '' : input.text;
       if (typeof content !== 'string' || content.length > 16000) fail('消息正文须为不超过 16000 个字符的文本');
+      const details = input.details === undefined || input.details === null ? '' : input.details;
+      if (typeof details !== 'string' || details.length > 64000) fail('技术明细须为不超过 64000 个字符的文本');
+      const trimmedDetails = details.trim();
       const prompt = normalizePrompt(input.prompt);
       const promptRes = normalizePromptResponse(input.prompt_response, room, msgId => rowMessage(this.messageRow.get(msgId), userName));
       const rawMentions = list(input.mentions, '@成员').map(member => identity(member).id);
@@ -972,12 +998,22 @@ export class ChatroomService {
           url: sharedFile.url || `/api/files/${encodeURIComponent(ref.id)}/download`,
         };
       });
-      if (!content.trim() && !attachments.length && !refs.length && !prompt && !promptRes) fail('请填写正文，或添加附件、引用或选择框');
+      if (!content.trim() && !trimmedDetails && !attachments.length && !refs.length && !prompt && !promptRes) fail('请填写正文或技术明细，或添加附件、引用或选择框');
       const forSessionId = input.for_session_id ? identifier(input.for_session_id, '关联会话 ID') : null;
       const [originRef] = input.origin_message_id === undefined ? [] : references([input.origin_message_id], '关联原消息', 'event');
       const originMessageId = originRef?.id ?? parent?.originMessageId ?? (parent?.senderId === 'user' ? parent.id : null);
-      const taskId = input.task_id ? identifier(input.task_id, '关联任务 ID') : (parent?.taskId ?? null);
-      const awaitingReply = input.awaiting_reply === true || Boolean(prompt);
+      const internalOnly = !content.trim() && Boolean(trimmedDetails) && !attachments.length && !refs.length && !prompt && !promptRes;
+      let taskId = input.task_id ? identifier(input.task_id, '关联任务 ID') : (parent?.taskId ?? null);
+      if (actor !== 'user' && actor !== 'system' && this.platform.tasks?.resolveMessageTask) {
+        const resolvedTaskId = this.platform.tasks.resolveMessageTask(id, actor, {
+          explicitTaskId: taskId,
+          isInternalOnly: internalOnly,
+          originMessageId,
+          details: trimmedDetails,
+        });
+        if (resolvedTaskId) taskId = resolvedTaskId;
+      }
+      const awaitingReply = !internalOnly && (input.awaiting_reply === true || Boolean(prompt));
       if (actor !== 'user' && Number.isSafeInteger(options.expectedSequence)) {
         const latestSeq = this.latestSequence(id);
         if (latestSeq > options.expectedSequence) {
@@ -997,6 +1033,8 @@ export class ChatroomService {
                 sender_id: msg.senderId,
                 author: msg.author,
                 text: msg.content.slice(0, 8000),
+                ...(msg.details ? { details: msg.details.slice(0, 8000) } : {}),
+                ...(msg.internalOnly ? { internal_only: true } : {}),
                 reply_to: msg.replyTo,
                 mentions: msg.mentions,
                 created_at: msg.createdAt,
@@ -1012,7 +1050,7 @@ export class ChatroomService {
           ? (options.webhookName || '外部通知')
           : this.store.get('platform-bots', actor)?.name || null;
       const message = this.store.save('messages', {
-        id: eventId, kind: 'message', roomId: id, senderId: actor, ...(senderName ? { senderName } : {}), author: actor === 'system' ? { kind: 'platform', id: 'platform' } : identity(actor), content, attachments, references: refs, mentions,
+        id: eventId, kind: 'message', roomId: id, senderId: actor, ...(senderName ? { senderName } : {}), author: actor === 'system' ? { kind: 'platform', id: 'platform' } : identity(actor), content, ...(trimmedDetails ? { details: trimmedDetails } : {}), attachments, references: refs, mentions,
         replyTo: parent?.id ?? null, ...(parent ? { replyAuthorId: parent.senderId } : {}),
         ...(forSessionId ? { forSessionId } : {}),
         ...(originMessageId ? { originMessageId } : {}),
@@ -1087,6 +1125,8 @@ export function messageEvent(message) {
   const author = message.senderId === 'system' ? { kind: 'platform', id: 'platform' } : identity(message.senderId);
   return { id: message.id, type: 'message', kind: 'event', roomId: message.roomId, space: message.space,
     author, ...(message.senderName ? { sender_name: message.senderName } : {}), time: message.createdAt, sequence: message.sequence, text: message.content, content: message.content,
+    ...(message.details ? { details: message.details } : {}),
+    ...(message.internalOnly ? { internal_only: true } : {}),
     mentions: message.mentions, reply_to: message.replyTo, replyAuthorId: message.replyAuthorId,
     ...(message.forSessionId ? { for_session_id: message.forSessionId } : {}),
     ...(message.originMessageId ? { origin_message_id: message.originMessageId } : {}),

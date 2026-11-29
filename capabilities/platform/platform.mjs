@@ -1454,12 +1454,20 @@ export class SummonPlatform {
         }
       }
       if (sendResult?.message) {
-        if (actor.kind === 'user') this.tasks.onUserMessage(id, args.task_id || null);
+        const msgTaskId = sendResult.message.taskId || args.task_id || null;
+        if (actor.kind === 'user') this.tasks.onUserMessage(id, msgTaskId);
+        else if (sendResult.message.internalOnly) {
+          if (msgTaskId) this.tasks.recordHandoffActivity(msgTaskId, sendResult.message);
+          this.tasks.onRoomActivity(id, 'bot_message', msgTaskId);
+        }
         else if (args.prompt || args.awaiting_reply === true) {
           const reason = args.prompt?.title || args.prompt?.questions?.[0]?.label || '';
-          this.tasks.onAwaitingUser(id, reason, { hasPrompt: Boolean(args.prompt), taskId: args.task_id || null });
+          this.tasks.onAwaitingUser(id, reason, { hasPrompt: Boolean(args.prompt), taskId: msgTaskId });
         }
-        else this.tasks.onRoomActivity(id, 'bot_message', args.task_id || null);
+        else {
+          if (sendResult.message.details && msgTaskId) this.tasks.recordHandoffActivity(msgTaskId, sendResult.message);
+          this.tasks.onRoomActivity(id, 'bot_message', msgTaskId);
+        }
       }
       return sendResult;
     }

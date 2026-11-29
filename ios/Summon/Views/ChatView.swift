@@ -129,12 +129,31 @@ struct ChatView: View {
         !store.draft(for: roomID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty || !references.isEmpty
     }
     private var messages: [SummonMessage] { store.messagesForRoom(roomID) }
+    private var visibleMessages: [SummonMessage] { messages.filter { !$0.isInternalOnly } }
+    private var handoffsByTask: [String: [SummonMessage]] {
+        var map: [String: [SummonMessage]] = [:]
+        for item in messages where item.isInternalOnly {
+            if let tid = item.taskId, !tid.isEmpty {
+                map[tid, default: []].append(item)
+            }
+        }
+        return map
+    }
+    private var lastBotMsgIdByTask: [String: String] {
+        var map: [String: String] = [:]
+        for item in visibleMessages where !item.isOwn {
+            if let tid = item.taskId, !tid.isEmpty {
+                map[tid] = item.id
+            }
+        }
+        return map
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if messages.isEmpty && !store.isLoading {
+                    if visibleMessages.isEmpty && !store.isLoading {
                         ContentUnavailableView("开始聊天", systemImage: "bubble.left.and.text.bubble.right", description: Text("发一条消息给 \(title)。"))
                             .padding(.top, 70)
                     }
@@ -143,13 +162,20 @@ struct ChatView: View {
                             .buttonStyle(.bordered).disabled(!store.protocolReady)
                             .padding(.bottom, 12)
                     }
-                    ForEach(Array(messages.enumerated()), id: \.element.stableListID) { index, message in
-                        let previous = index > 0 ? messages[index - 1] : nil
+                    let displayed = visibleMessages
+                    let handoffMap = handoffsByTask
+                    let lastBotByTask = lastBotMsgIdByTask
+                    ForEach(Array(displayed.enumerated()), id: \.element.stableListID) { index, message in
+                        let previous = index > 0 ? displayed[index - 1] : nil
                         let currentDate = SummonDate.parse(message.createdAt)
                         let prevDate = SummonDate.parse(previous?.createdAt)
                         let gapSeconds = (currentDate != nil && prevDate != nil) ? currentDate!.timeIntervalSince(prevDate!) : nil
                         let showTimeDivider = index == 0 || (gapSeconds != nil && gapSeconds! >= 300)
                         let grouped = !showTimeDivider && previous?.senderId == message.senderId && (gapSeconds == nil || (gapSeconds! >= 0 && gapSeconds! <= 120))
+                        let attachedHandoffs: [SummonMessage] = {
+                            guard let tid = message.taskId, !tid.isEmpty, lastBotByTask[tid] == message.id else { return [] }
+                            return handoffMap[tid] ?? []
+                        }()
                         VStack(spacing: 0) {
                             if showTimeDivider {
                                 let label = SummonFormat.dividerTime(message.createdAt)
@@ -162,7 +188,7 @@ struct ChatView: View {
                                         .padding(.bottom, 12)
                                 }
                             }
-                            MessageRow(message: message, roomID: roomID, previousID: previous?.id, grouped: grouped) {
+                            MessageRow(message: message, roomID: roomID, previousID: previous?.id, grouped: grouped, attachedHandoffs: attachedHandoffs) {
                                 store.setDraftReply(message.id, for: roomID)
                                 composing = true
                             }
@@ -199,7 +225,7 @@ struct ChatView: View {
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { proxy.scrollTo("conversation-bottom", anchor: .bottom) }
                 }
             }
-            .onChange(of: messages.last?.stableListID) { _, _ in
+            .onChange(of: visibleMessages.last?.stableListID) { _, _ in
                 guard nearBottom && !userScrolling else { return }
                 Task { @MainActor in
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { proxy.scrollTo("conversation-bottom", anchor: .bottom) }
@@ -221,7 +247,7 @@ struct ChatView: View {
                 .allowsHitTesting(false)
             }
             .overlay(alignment: .bottom) {
-                if !nearBottom && !messages.isEmpty {
+                if !nearBottom && !visibleMessages.isEmpty {
                     Button { nearBottom = true; withAnimation { proxy.scrollTo("conversation-bottom", anchor: .bottom) } } label: {
                         Image(systemName: "chevron.down")
                             .font(.system(size: 14, weight: .semibold))
@@ -574,6 +600,9 @@ struct ChatView: View {
                 }
             }
             .frame(maxHeight: 220)
+            if let handoffs = task.handoffs, !handoffs.isEmpty {
+                TaskHandoffsDisclosure(handoffs: handoffs)
+            }
             HStack(spacing: 12) {
                 Button("针对此任务补充/纠偏") {
                     store.setDraftTask(task, for: roomID)
@@ -1228,18 +1257,63 @@ private struct ComposerActionButtonStyle: ButtonStyle {
     }
 }
 
+private struct TaskHandoffsDisclosure: View {
+    @Environment(SummonStore.self) private var store
+    let handoffs: [SummonTaskHandoff]
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button { expanded.toggle() } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("团队交接记录（\(handoffs.count) 条）")
+                        .summonFont(.caption2)
+                }
+                .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            if expanded {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(handoffs) { item in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.sender_name ?? store.name(for: item.sender_id))
+                                    .summonFont(.caption2, weight: .semibold)
+                                    .foregroundStyle(.secondary)
+                                Text(item.details)
+                                    .summonFont(.caption)
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                }
+                .frame(maxHeight: 160)
+            }
+        }
+    }
+}
+
 private struct MessageRow: View {
     @Environment(SummonStore.self) private var store
     let message: SummonMessage
     let roomID: String
     let previousID: String?
     let grouped: Bool
+    var attachedHandoffs: [SummonMessage] = []
     let onReply: () -> Void
 
     private var bot: SummonBot? { store.bots.first { $0.id == message.senderId } }
     private var pending: SummonPendingMessage? { store.pendingMessage(for: message) }
     @State private var reference: SummonReference?
     @State private var failure: String?
+    @State private var showDetails = false
+    @State private var showHandoffs = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -1290,23 +1364,83 @@ private struct MessageRow: View {
                         }
                     }
                 }
-                if !message.content.isEmpty {
+                if !message.content.isEmpty || message.trimmedDetails != nil {
                     let bubbleShape = UnevenRoundedRectangle(
                         topLeadingRadius: 20,
                         bottomLeadingRadius: message.isOwn ? 20 : 6,
                         bottomTrailingRadius: message.isOwn ? 6 : 20,
                         topTrailingRadius: 20
                     )
-                    MessageContentView(text: message.content, isOwn: message.isOwn)
-                        .equatable()
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-                        .background(message.isOwn ? SummonTheme.userBubble : SummonTheme.botBubble, in: bubbleShape)
-                        .overlay {
-                            if !message.isOwn {
-                                bubbleShape.stroke(SummonTheme.bubbleStroke, lineWidth: 0.7)
+                    VStack(alignment: .leading, spacing: 8) {
+                        if !message.content.isEmpty {
+                            MessageContentView(text: message.content, isOwn: message.isOwn)
+                                .equatable()
+                        }
+                        if let detailText = message.trimmedDetails {
+                            if !message.content.isEmpty {
+                                Divider().opacity(0.45)
+                            }
+                            Button { showDetails.toggle() } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: showDetails ? "chevron.down" : "chevron.right")
+                                        .font(.system(size: 10, weight: .semibold))
+                                    Text(showDetails ? "收起技术明细" : "展开技术明细")
+                                        .summonFont(.caption2)
+                                }
+                                .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            if showDetails {
+                                MessageContentView(text: detailText, isOwn: false)
+                                    .equatable()
+                                    .opacity(0.88)
                             }
                         }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(message.isOwn ? SummonTheme.userBubble : SummonTheme.botBubble, in: bubbleShape)
+                    .overlay {
+                        if !message.isOwn {
+                            bubbleShape.stroke(SummonTheme.bubbleStroke, lineWidth: 0.7)
+                        }
+                    }
+                }
+                if !attachedHandoffs.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Button { showHandoffs.toggle() } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: showHandoffs ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text("协作过程（\(attachedHandoffs.count) 条内部交接）")
+                                    .summonFont(.caption2)
+                            }
+                            .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        if showHandoffs {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(attachedHandoffs) { item in
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(store.name(for: item.senderId))
+                                            .summonFont(.caption2, weight: .semibold)
+                                            .foregroundStyle(.secondary)
+                                        Text(item.trimmedDetails ?? "")
+                                            .summonFont(.caption)
+                                            .foregroundStyle(.primary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .padding(8)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 8))
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(SummonTheme.surface.opacity(0.7), in: RoundedRectangle(cornerRadius: 12))
+                    .overlay { RoundedRectangle(cornerRadius: 12).stroke(SummonTheme.bubbleStroke, lineWidth: 0.6) }
                 }
                 if !message.isOwn, let prompt = message.prompt, !(prompt["questions"].array ?? []).isEmpty {
                     MessagePromptCardView(message: message, roomID: roomID, prompt: prompt)

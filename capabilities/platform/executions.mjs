@@ -447,7 +447,8 @@ export class Executions {
     };
 
     try {
-      const options = { session: current, conversation: current, call: this.calls.get(call.id), kind, input, request_id, interrupt: interrupt === true, beforeSubmit, signal: context.signal };
+      const shouldInterrupt = kind === 'steer' ? interrupt !== false : interrupt === true;
+      const options = { session: current, conversation: current, call: this.calls.get(call.id), kind, input, request_id, interrupt: shouldInterrupt, beforeSubmit, signal: context.signal };
       const result = target.kind === 'conversation'
         ? await this.platform.runtime.submitConversation(options)
         : current.engine === 'pi'

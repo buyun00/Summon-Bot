@@ -4703,7 +4703,32 @@ function renderMessageAcks(message, timeline) {
   }).join('')}</div>`;
 }
 
-function renderChatMessage(message, timeline, grouped, isGroup, previous = null, workingBotIds = null, roomId = ui.roomId) {
+function isInternalOnlyMessage(message) {
+  if (!message || typeof message !== 'object') return false;
+  if (message.internalOnly === true || message.internal_only === true) return true;
+  const content = String(message.content || '').trim();
+  const details = String(message.details || '').trim();
+  return !content && Boolean(details) && !(message.attachments?.length) && !(message.references?.length) && !message.prompt && !message.promptResponse;
+}
+
+function renderTaskHandoffList(handoffs = []) {
+  if (!handoffs.length) return '';
+  return `<div class="task-handoff-items">${handoffs.map(item => {
+    const senderId = item.sender_id || item.senderId;
+    const senderLabel = item.sender_name || item.senderName || nameOf(senderId);
+    const body = item.details || '';
+    const timeStr = item.created_at || item.createdAt ? formatTime(item.created_at || item.createdAt) : '';
+    return `<div class="task-handoff-item">
+      <div class="task-handoff-head">
+        <strong>${esc(senderLabel)}</strong>
+        ${timeStr ? `<time>${esc(timeStr)}</time>` : ''}
+      </div>
+      <div class="task-handoff-body">${richText(body)}</div>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+function renderChatMessage(message, timeline, grouped, isGroup, previous = null, workingBotIds = null, roomId = ui.roomId, attachedHandoffs = []) {
   const sender = message.senderId, own = sender === 'user', platform = ['system', 'platform'].includes(sender);
   const senderLabel = own ? (serverUserProfile()?.displayName || nameOf(sender)) : (message.senderName || nameOf(sender));
   const rawParent = message.replyTo ? timeline.find(item => item.id === message.replyTo) : null;
@@ -4727,6 +4752,12 @@ function renderChatMessage(message, timeline, grouped, isGroup, previous = null,
     <button data-action="${pinned ? 'unpin' : 'pin'}" data-kind="event" data-id="${esc(message.id)}" title="${pinned ? '取消置顶' : '置顶'}" aria-label="${pinned ? '取消置顶' : '置顶'}">${icon('pin',16)}</button>
   </div>`;
   const promptHtml = !own ? renderMessagePrompt(message, timeline) : '';
+  const detailsHtml = message.details
+    ? `<details class="msg-details"><summary>展开技术明细</summary><div class="msg-details-body">${richText(message.details)}</div></details>`
+    : '';
+  const handoffsHtml = attachedHandoffs.length
+    ? `<details class="msg-task-handoffs"><summary>协作过程（${attachedHandoffs.length} 条内部交接）</summary>${renderTaskHandoffList(attachedHandoffs)}</details>`
+    : '';
   return `<article data-message-id="${esc(message.id)}" data-motion-key="message:${esc(message.clientId || message.id)}"
       class="chat-message ${own ? 'outgoing' : 'incoming'} ${isGroup ? 'in-group' : 'direct-message'} ${grouped ? 'continuation' : ''} ${platform ? 'system-message' : ''}"
       style="--member-color:${own || platform ? 'var(--accent)' : esc(botAvatar(sender).color)}">
@@ -4734,12 +4765,13 @@ function renderChatMessage(message, timeline, grouped, isGroup, previous = null,
     <div class="bubble-column">${identity}<div class="message-bubble" tabindex="0">${reply}
       ${mentions.length ? `<div class="bubble-target">${mentions.map(id => id === 'user' ? `<span>@${esc(ownerName())}</span>` : botMention(id)).join('')}</div>` : ''}
       ${message.content ? `<div class="message-content">${richText(message.content)}</div>` : ''}
+      ${detailsHtml}
       ${promptHtml}
       ${renderMessageAttachments(message.attachments)}
       ${message.references?.length ? `<div class="reference-list">${message.references.map(ref => renderReference(ref)).join('')}</div>` : ''}
       ${renderMessageAcks(message, timeline)}
       ${ownTime}
-    </div>${renderDelivery(message)}${actions}</div></article>`;
+    </div>${handoffsHtml}${renderDelivery(message)}${actions}</div></article>`;
 }
 
 function renderNewGroupDraft() {
@@ -4826,7 +4858,18 @@ function renderChat() {
   const liveWork = archived ? null : summarizeRoomWork(room, liveWorkItems);
   const workingBotIds = new Set(liveWorkItems.map(item => item.botId));
   const timeline = mergedRoomMessages(ui.roomId, ui.messages);
-  const visibleTimeline = timeline.filter(message => !message.promptResponse);
+  const handoffsByTask = new Map();
+  for (const item of timeline) {
+    if (isInternalOnlyMessage(item) && item.taskId) {
+      if (!handoffsByTask.has(item.taskId)) handoffsByTask.set(item.taskId, []);
+      handoffsByTask.get(item.taskId).push(item);
+    }
+  }
+  const visibleTimeline = timeline.filter(message => !message.promptResponse && !isInternalOnlyMessage(message));
+  const lastBotMsgIdByTask = new Map();
+  for (const item of visibleTimeline) {
+    if (item.taskId && item.senderId !== 'user') lastBotMsgIdByTask.set(item.taskId, item.id);
+  }
   let previousDay = '';
   const messages = visibleTimeline.map((message, index) => {
     const previous = visibleTimeline[index - 1];
@@ -4835,7 +4878,10 @@ function renderChat() {
     const divider = day !== previousDay ? `<div class="date-divider">${esc(day)}</div>` : '';
     const grouped = day === previousDay && previous?.senderId === message.senderId && !previous?.prompt && elapsed >= 0 && elapsed <= 120000;
     previousDay = day;
-    return divider + renderChatMessage(message, timeline, grouped, isGroup, previous, workingBotIds, room.id);
+    const attachedHandoffs = (message.taskId && lastBotMsgIdByTask.get(message.taskId) === message.id)
+      ? (handoffsByTask.get(message.taskId) || [])
+      : [];
+    return divider + renderChatMessage(message, timeline, grouped, isGroup, previous, workingBotIds, room.id, attachedHandoffs);
   }).join('');
   const subtitleHtml = archived
     ? `<small>${esc(`已归档 · ${members.length} 位伙伴`)}</small>`
@@ -5274,6 +5320,7 @@ function renderRoomExecutionDrawer(room, liveItems) {
       ${task.stalled && task.stall_reason ? `<div class="goal-stall-banner">${esc(task.stall_reason)}</div>` : awaitingBannerHtml}
       ${observerHtml}
       <div class="goal-plan-list">${stepRows}</div>
+      ${Array.isArray(task.handoffs) && task.handoffs.length ? `<details class="task-handoffs-box"><summary>团队交接记录（${task.handoffs.length} 条）</summary>${renderTaskHandoffList(task.handoffs)}</details>` : ''}
     </section>`;
   }
 

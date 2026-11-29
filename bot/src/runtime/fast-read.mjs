@@ -33,6 +33,8 @@ const roomEvent = message => ({
       : botRef(message.senderId)),
   ...(message.senderName ? { sender_name: message.senderName } : {}),
   text: message.content,
+  ...(message.details ? { details: message.details } : {}),
+  ...(message.internalOnly ? { internal_only: true } : {}),
   attachments: message.attachments,
   references: message.references,
   mentions: message.mentions,
@@ -341,7 +343,7 @@ export class FastReadRuntime {
           const promptAuthor = promptTargetId ? msgById.get(promptTargetId)?.senderId : null;
           const taskId = ev?.task_id || stored?.taskId || null;
           const taskOwner = taskId ? taskOwnerById.get(taskId) : null;
-          const text = ev?.text ?? stored?.content ?? '';
+          const text = [ev?.text ?? stored?.content ?? '', ev?.details ?? stored?.details ?? ''].filter(Boolean).join('\n');
 
           const mentionedSelf = mentions.includes(bot.id);
           const repliedSelf = repliedAuthor === bot.id || promptAuthor === bot.id;
@@ -428,10 +430,15 @@ export class FastReadRuntime {
         : [];
       const pendingSet = new Set(eventIds);
       const compactEventForFastRead = ev => {
-        if (!ev.text) return ev;
         const limit = pendingSet.has(ev.id) ? 260 : 100;
-        if (ev.text.length <= limit) return ev;
-        return { ...ev, text: `${ev.text.slice(0, limit)}…` };
+        const next = { ...ev };
+        if (typeof next.text === 'string' && next.text.length > limit) {
+          next.text = `${next.text.slice(0, limit)}…`;
+        }
+        if (typeof next.details === 'string' && next.details.length > limit) {
+          next.details = `${next.details.slice(0, limit)}…`;
+        }
+        return next;
       };
       const rawHistoryEvents = snapshot.messages.map(roomEvent);
       const seenPublicIds = new Set(rawHistoryEvents.map(ev => ev.id));

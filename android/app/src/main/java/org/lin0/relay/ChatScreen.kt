@@ -170,6 +170,21 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
     val directBot = room?.takeIf { !it.isGroup }?.members?.firstNotNullOfOrNull { store.bot(it) }
     val title = room?.name ?: "聊天"
     val messages = store.messagesForRoom(roomID)
+    val handoffsByTask = remember(messages) {
+        messages.filter { it.isInternalOnly && !it.taskId.isNullOrBlank() }
+            .groupBy { it.taskId!! }
+    }
+    val visibleMessages = remember(messages) {
+        messages.filterNot { it.isInternalOnly }
+    }
+    val lastBotMsgIdByTask = remember(visibleMessages) {
+        buildMap<String, String> {
+            for (m in visibleMessages) {
+                val tid = m.taskId
+                if (!tid.isNullOrBlank() && !m.isOwn) put(tid, m.id)
+            }
+        }
+    }
     val roomTasks = store.tasksForRoom(roomID)
     val roomExecutions = store.executionsForRoom(roomID)
     val roomActivities = store.activitiesForRoom(roomID)
@@ -283,7 +298,7 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
     DisposableEffect(roomID) {
         onDispose { store.deactivateRoom(roomID) }
     }
-    LaunchedEffect(messages.lastOrNull()?.stableListID, sentRevision) {
+    LaunchedEffect(visibleMessages.lastOrNull()?.stableListID, sentRevision) {
         val last = listState.layoutInfo.totalItemsCount - 1
         if (nearBottom && last >= 0) listState.animateScrollToItem(last)
     }
@@ -348,7 +363,7 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                 },
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topBarClearance + 8.dp, bottom = bottomClearance),
         ) {
-            if (messages.isEmpty() && !store.isLoading) {
+            if (visibleMessages.isEmpty() && !store.isLoading) {
                 item {
                     Text(
                         "开始聊天\n发一条消息给 $title。",
@@ -364,8 +379,8 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                     }
                 }
             }
-            itemsIndexed(messages, key = { _, it -> it.stableListID }) { index, message ->
-                val previous = if (index > 0) messages[index - 1] else null
+            itemsIndexed(visibleMessages, key = { _, it -> it.stableListID }) { index, message ->
+                val previous = if (index > 0) visibleMessages[index - 1] else null
                 val currentInstant = parseSummonDate(message.createdAt)
                 val prevInstant = parseSummonDate(previous?.createdAt)
                 val gapSeconds = if (currentInstant != null && prevInstant != null) currentInstant.epochSecond - prevInstant.epochSecond else null
@@ -384,7 +399,11 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                 } else {
                     Spacer(Modifier.height(if (grouped) 6.dp else 16.dp))
                 }
-                MessageRow(store, roomID, message, previous?.id, grouped) { store.setDraftReply(message.id, roomID) }
+                val msgTaskId = message.taskId
+                val attachedHandoffs = if (!msgTaskId.isNullOrBlank() && lastBotMsgIdByTask[msgTaskId] == message.id) {
+                    handoffsByTask[msgTaskId].orEmpty()
+                } else emptyList()
+                MessageRow(store, roomID, message, previous?.id, grouped, attachedHandoffs) { store.setDraftReply(message.id, roomID) }
             }
         }
 
@@ -837,6 +856,45 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (task.handoffs.isNotEmpty()) {
+                                var showTaskHandoffs by remember(task.id) { mutableStateOf(false) }
+                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text(
+                                        (if (showTaskHandoffs) "▾ 收起" else "▸ 展开") + "团队交接记录（${task.handoffs.size} 条）",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textSecondary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { showTaskHandoffs = !showTaskHandoffs }
+                                            .padding(vertical = 2.dp),
+                                    )
+                                    if (showTaskHandoffs) {
+                                        Column(
+                                            Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            task.handoffs.forEach { handoff ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = palette.surface,
+                                                    border = BorderStroke(0.6.dp, palette.bubbleStroke),
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                ) {
+                                                    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                        Text(
+                                                            handoff.senderName?.takeIf { it.isNotBlank() } ?: store.name(handoff.senderId),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = palette.textSecondary,
+                                                        )
+                                                        Text(handoff.details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                                                    }
                                                 }
                                             }
                                         }
@@ -1698,6 +1756,7 @@ private fun MessageRow(
     message: SummonMessage,
     previousId: String? = null,
     grouped: Boolean = false,
+    attachedHandoffs: List<SummonMessage> = emptyList(),
     onReply: () -> Unit,
 ) {
     val palette = LocalSummonPalette.current
@@ -1712,6 +1771,8 @@ private fun MessageRow(
     var reference by remember { mutableStateOf<SummonReference?>(null) }
     var menu by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var showDetails by remember(message.id) { mutableStateOf(false) }
+    var showHandoffs by remember(message.id) { mutableStateOf(false) }
 
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (message.isOwn) Alignment.End else Alignment.Start) {
         Row(verticalAlignment = Alignment.Top) {
@@ -1765,14 +1826,14 @@ private fun MessageRow(
                         }
                     }
                 }
-                if (message.content.isNotEmpty()) {
+                if (message.content.isNotEmpty() || message.trimmedDetails != null) {
                     val bubbleShape = RoundedCornerShape(
                         topStart = 20.dp,
                         topEnd = 20.dp,
                         bottomStart = if (message.isOwn) 20.dp else 6.dp,
                         bottomEnd = if (message.isOwn) 6.dp else 20.dp,
                     )
-                    val segments = remember(message.content) { parseMessageSegments(message.content) }
+                    val segments = remember(message.content) { if (message.content.isNotEmpty()) parseMessageSegments(message.content) else emptyList() }
                     val uriHandler = LocalUriHandler.current
                     Surface(
                         shape = bubbleShape,
@@ -1810,7 +1871,73 @@ private fun MessageRow(
                                         is AndroidMessageSegment.Code -> CodeBlockCard(segment.language, segment.code)
                                     }
                                 }
+                                message.trimmedDetails?.let { detailText ->
+                                    if (message.content.isNotEmpty()) {
+                                        HorizontalDivider(thickness = 0.6.dp, color = palette.hairline)
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            if (showDetails) "▾ 收起技术明细" else "▸ 展开技术明细",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.textSecondary,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable { showDetails = !showDetails }
+                                                .padding(vertical = 2.dp),
+                                        )
+                                        if (showDetails) {
+                                            Text(
+                                                detailText,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = palette.textSecondary,
+                                            )
+                                        }
+                                    }
+                                }
                             }
+                    }
+                }
+                if (attachedHandoffs.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.surface,
+                        border = BorderStroke(0.6.dp, palette.bubbleStroke),
+                    ) {
+                        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                (if (showHandoffs) "▾ 收起" else "▸ 查看") + "协作过程（${attachedHandoffs.size} 条内部交接）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { showHandoffs = !showHandoffs }
+                                    .padding(vertical = 2.dp),
+                            )
+                            if (showHandoffs) {
+                                attachedHandoffs.forEach { handoff ->
+                                    Column(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(palette.surfaceElevated)
+                                            .padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            store.name(handoff.senderId),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.textSecondary,
+                                        )
+                                        Text(
+                                            handoff.trimmedDetails.orEmpty(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if (!message.isOwn && message.prompt != null && !message.prompt["questions"].array.isNullOrEmpty()) {

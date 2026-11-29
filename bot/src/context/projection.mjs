@@ -85,6 +85,8 @@ export function normalizeRoomMessage(event) {
     author: event.author,
     ...(senderName ? { sender_name: senderName } : {}),
     text: event.text ?? event.content ?? '',
+    ...(event.details ? { details: event.details } : {}),
+    ...(event.internal_only || event.internalOnly ? { internal_only: true } : {}),
     attachments: event.attachments ?? [],
     references: event.references ?? [],
     mentions: event.mentions ?? [],
@@ -152,6 +154,9 @@ export function formatRoomMessage(event, displayName) {
   const lines = [header];
   if (meta.length) lines.push(`(${meta.join(' | ')})`);
   if (msg.text) lines.push(msg.text);
+  if (msg.details) {
+    lines.push(msg.text ? `[技术明细]\n${msg.details}` : `[内部交接明细（仅团队可见，前台不显示给用户）]\n${msg.details}`);
+  }
   return lines.join('\n');
 }
 

@@ -173,6 +173,27 @@ export class TaskObserver {
     }
   }
 
+  onHandoff(taskId, message) {
+    if (this.closed || !taskId || !message) return;
+    const task = this.platform.tasks?.get?.(taskId);
+    if (!task || ['completed', 'stopped'].includes(task.status)) return;
+    const track = this.getOrCreateTrack(task);
+    const elapsedSec = Math.max(0, Math.round((Date.now() - track.createdAtMs) / 1000));
+    const speaker = message.senderName || message.senderId || '成员';
+    const body = String(message.content || message.details || '').replace(/\s+/g, ' ').trim().slice(0, 260);
+    if (!body) return;
+    track.pendingDelta.push(`[+${elapsedSec}s 团队交接/${speaker}] ${body}`);
+    if (track.pendingDelta.length > 24) {
+      track.pendingDelta.splice(0, track.pendingDelta.length - 24);
+    }
+    const sinceLast = Date.now() - (track.lastFlushMs || track.createdAtMs);
+    if (sinceLast >= MIN_FLUSH_GAP_MS) {
+      this.scheduleFlush(track, false);
+    } else {
+      this.armHeartbeat(track);
+    }
+  }
+
   armHeartbeat(track) {
     if (track.heartbeatTimer || this.closed) return;
     track.heartbeatTimer = setTimeout(() => {

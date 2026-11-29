@@ -157,6 +157,7 @@ export class TaskManager {
       intent: normalizeIntent(task.intent),
       session_ids: sessionIds,
       sessions,
+      handoffs: this.listHandoffs(task.id, task.room_id),
       milestones: Array.isArray(task.milestones) ? task.milestones : [],
       live_summary: task.live_summary || '',
       alert: task.alert || null,
@@ -172,6 +173,33 @@ export class TaskManager {
         current_step_status: active?.status || task.status,
       },
     };
+  }
+
+  listHandoffs(taskId, roomId) {
+    if (!taskId || !roomId) return [];
+    const rows = this.platform.store.db.prepare(`
+      SELECT data FROM records
+      WHERE kind='messages'
+        AND json_extract(data,'$.roomId')=?
+        AND json_extract(data,'$.taskId')=?
+        AND COALESCE(TRIM(json_extract(data,'$.content')), '') = ''
+        AND COALESCE(TRIM(json_extract(data,'$.details')), '') != ''
+      ORDER BY created_at, rowid
+    `).all(roomId, taskId);
+    return rows.slice(-30).map(row => {
+      const m = JSON.parse(row.data);
+      const bot = m.senderId && m.senderId !== 'user' && m.senderId !== 'system'
+        ? this.platform.store.get('platform-bots', m.senderId)
+        : null;
+      return {
+        id: m.id,
+        sender_id: m.senderId,
+        sender_name: m.senderName || bot?.name || m.senderId,
+        details: m.details,
+        mentions: Array.isArray(m.mentions) ? m.mentions : [],
+        created_at: m.createdAt || null,
+      };
+    });
   }
 
   findBySession(sessionId) {
@@ -206,19 +234,35 @@ export class TaskManager {
     }
 
     const explicitId = typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : null;
-    const existing = explicitId ? this.get(explicitId) : null;
+    let existing = explicitId ? this.get(explicitId) : null;
     if (explicitId && (!existing || existing.room_id !== roomId)) {
       reject('task_not_found', `Task not found in this Room: ${explicitId}`, 404);
     }
 
     if (args.clear === true) {
       if (existing) {
+        if (context.actor.kind === 'bot' && this.taskHasLiveSessions(existing)) {
+          reject('task_has_live_sessions', 'Cannot clear a task that still has live running sessions; update or reuse this task_id instead.', 409);
+        }
         this.remove(roomId, existing.id);
         return { room_id: roomId, task_id: existing.id, cleared: true, task: null };
       }
-      const clearable = this.rawForRoom(roomId).filter(t => ['completed', 'stopped', 'awaiting_user'].includes(t.status) || t.stalled);
+      const clearable = this.rawForRoom(roomId).filter(t => (['completed', 'stopped', 'awaiting_user'].includes(t.status) || t.stalled) && !this.taskHasLiveSessions(t));
       for (const item of clearable) this.remove(roomId, item.id);
       return { room_id: roomId, cleared: true, cleared_count: clearable.length, task: null };
+    }
+
+    // Prevent simultaneous duplicate task cards (or upgrade an auto-created task seamlessly)
+    if (!existing && context.actor.kind === 'bot') {
+      const liveStatuses = new Set(['active', 'cooling_down', 'waiting_workspace', 'awaiting_user']);
+      const liveRoomTasks = this.rawForRoom(roomId).filter(t => liveStatuses.has(t.status));
+      const reqOriginId = args.origin_message_id ? idOf(args.origin_message_id, 'event') : null;
+      const nowMs = Date.now();
+      existing = liveRoomTasks.find(t => t.auto_created && t.owner_bot_id === context.actor.id)
+        || (reqOriginId ? liveRoomTasks.find(t => t.origin_message_id === reqOriginId) : null)
+        || liveRoomTasks.find(t => t.auto_created && liveRoomTasks.length === 1)
+        || liveRoomTasks.find(t => (nowMs - (Date.parse(t.created_at || 0) || 0)) < 30_000)
+        || null;
     }
 
     const nowIso = new Date().toISOString();
@@ -308,6 +352,7 @@ export class TaskManager {
       intent,
       done_criteria,
       status,
+      auto_created: false,
       owner_bot_id,
       origin_message_id,
       session_ids: existing?.session_ids || [],
@@ -362,8 +407,11 @@ export class TaskManager {
         const owned = roomTasks.filter(t => t.owner_bot_id === session.owner.id);
         if (owned.length === 1) task = owned[0];
       }
-      if (!task && roomTasks.length === 1 && !session.work_engine) {
-        task = roomTasks[0];
+      if (!task && roomTasks.length === 1) {
+        const sole = roomTasks[0];
+        if (!session.work_engine || sole.owner_bot_id === session.owner?.id || (Date.now() - (Date.parse(sole.created_at || 0) || 0)) < 120_000) {
+          task = sole;
+        }
       }
     }
 
@@ -379,6 +427,7 @@ export class TaskManager {
         intent: session.access === 'read' ? 'inquiry' : 'execute',
         done_criteria: '',
         status: 'active',
+        auto_created: true,
         owner_bot_id: ownerId,
         origin_message_id: session.origin_message_id || null,
         session_ids: [session.id],
@@ -421,6 +470,100 @@ export class TaskManager {
     this.platform.emit('room', { id: roomId });
     this.platform.emit('execution', { room_id: roomId, task_id: task.id });
     return task.id;
+  }
+
+  resolveMessageTask(roomId, botId, { explicitTaskId = null, isInternalOnly = false, originMessageId = null, details = '' } = {}) {
+    if (!roomId) return null;
+    if (explicitTaskId) {
+      const direct = this.get(explicitTaskId);
+      if (direct && direct.room_id === roomId) return direct.id;
+    }
+    const liveStatuses = new Set(['active', 'cooling_down', 'waiting_workspace', 'awaiting_user']);
+    const liveTasks = this.rawForRoom(roomId).filter(t => liveStatuses.has(t.status));
+    if (originMessageId) {
+      const byOrigin = liveTasks.find(t => t.origin_message_id === originMessageId);
+      if (byOrigin) return byOrigin.id;
+    }
+    if (botId) {
+      const owned = liveTasks.filter(t => t.owner_bot_id === botId);
+      if (owned.length === 1) return owned[0].id;
+    }
+    if (liveTasks.length === 1) return liveTasks[0].id;
+
+    if (!isInternalOnly) {
+      const recentDone = this.rawForRoom(roomId)
+        .filter(t => t.status === 'completed' && (Date.now() - (Date.parse(t.updated_at || 0) || 0)) < 180_000)
+        .filter(t => !(originMessageId && t.origin_message_id && t.origin_message_id !== originMessageId))
+        .sort((a, b) => (Date.parse(b.updated_at || 0) || 0) - (Date.parse(a.updated_at || 0) || 0));
+      if (originMessageId) {
+        const byOriginDone = recentDone.find(t => t.origin_message_id === originMessageId);
+        if (byOriginDone) return byOriginDone.id;
+      }
+      if (botId) {
+        const ownedDone = recentDone.find(t => t.owner_bot_id === botId);
+        if (ownedDone) return ownedDone.id;
+      }
+      if (recentDone.length === 1) return recentDone[0].id;
+      return null;
+    }
+    const room = this.platform.store.get('rooms', roomId);
+    if (!room || room.mode !== 'group') return null;
+    const nowIso = new Date().toISOString();
+    const taskId = randomUUID();
+    const firstLine = String(details || '').split(/\r?\n/).map(s => s.trim()).find(Boolean) || '';
+    const title = cleanText(firstLine.replace(/^[#*\-\s]+/, ''), 48) || '团队内部协作';
+    const ownerId = botId || room.lead_bot_id || null;
+    this.platform.store.save(taskRecords, {
+      id: taskId,
+      room_id: roomId,
+      title,
+      intent: 'inquiry',
+      done_criteria: '',
+      status: 'active',
+      auto_created: true,
+      owner_bot_id: ownerId,
+      origin_message_id: originMessageId || null,
+      session_ids: [],
+      steps: [normalizeStep({ id: 's1', title, owner: ownerId, status: 'in_progress' }, 0, room.members, nowIso, null)],
+      live_summary: cleanText(`正在协作：${title}`, 140),
+      milestones: [],
+      alert: null,
+      cooldown_until: null,
+      waiting_reason: null,
+      continuation_count: 0,
+      max_continuations: DEFAULT_MAX_CONTINUATIONS,
+      stalled: false,
+      stall_reason: null,
+      last_progress_at: nowIso,
+      last_continued_at: null,
+      user_replied_at: null,
+      has_prompt: false,
+      revision: 1,
+      created_at: nowIso,
+      updated_at: nowIso,
+      updated_by: botId ? { kind: 'bot', id: botId } : { kind: 'platform', id: 'platform' },
+    });
+    this.platform.emit('room', { id: roomId });
+    this.platform.emit('execution', { room_id: roomId, task_id: taskId });
+    return taskId;
+  }
+
+  recordHandoffActivity(taskId, message) {
+    const task = this.get(taskId);
+    if (!task) return;
+    if (task.status === 'completed' || task.status === 'stopped') {
+      this.platform.emit('room', { id: task.room_id });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    this.platform.store.save(taskRecords, {
+      id: task.id,
+      last_progress_at: nowIso,
+      updated_at: nowIso,
+    });
+    this.platform.runtime?.taskObserver?.onHandoff?.(task.id, message);
+    this.platform.emit('room', { id: task.room_id });
+    this.platform.emit('execution', { room_id: task.room_id, task_id: task.id });
   }
 
   onSessionStateChange(sessionId, status, meta = {}) {
@@ -911,6 +1054,21 @@ export class TaskManager {
         this.latestTaskSessionFinishMs(task),
       );
       if (nowMs - lastActivityMs < TASK_IDLE_DEBOUNCE_MS) continue;
+
+      // Auto-created implicit tasks cleanly auto-complete once all sessions and deliveries settle
+      if (task.auto_created) {
+        const doneSteps = steps.map(s => (['in_progress', 'pending'].includes(s.status) ? { ...s, status: 'done', updated_at: nowIso } : s));
+        this.platform.store.save(taskRecords, {
+          id: task.id,
+          status: 'completed',
+          steps: doneSteps,
+          updated_at: nowIso,
+        });
+        this.platform.runtime?.taskObserver?.destroyTrack?.(task.id);
+        this.platform.emit('room', { id: room.id });
+        this.platform.emit('execution', { room_id: room.id, task_id: task.id });
+        continue;
+      }
 
       const taskIntent = normalizeIntent(task.intent);
       const maxAttempts = Number.isSafeInteger(task.max_continuations) && task.max_continuations > 0

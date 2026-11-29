@@ -188,9 +188,21 @@ data class SummonMessage(
     val promptResponse: SummonJson? = null,
     val promptAnswer: SummonJson? = null,
     val taskId: String? = null,
+    val details: String? = null,
+    val internalOnly: Boolean = false,
 ) {
     val isOwn: Boolean get() = senderId == "user"
     val stableListID: String get() = if (isOwn) (clientId ?: id) else id
+    val trimmedDetails: String? get() = details?.trim()?.takeIf { it.isNotEmpty() }
+    val isInternalOnly: Boolean
+        get() = internalOnly || (
+            content.isBlank()
+                && trimmedDetails != null
+                && attachments.isEmpty()
+                && references.isEmpty()
+                && prompt == null
+                && promptResponse == null
+            )
 
     fun toJson(): SummonJson = SummonJson.obj(
         "id" to SummonJson.Str(id), "roomId" to SummonJson.Str(roomId), "senderId" to SummonJson.Str(senderId),
@@ -202,6 +214,8 @@ data class SummonMessage(
         "promptResponse" to (promptResponse ?: SummonJson.Null),
         "promptAnswer" to (promptAnswer ?: SummonJson.Null),
         "taskId" to taskId.strOrNull(),
+        "details" to details.strOrNull(),
+        "internalOnly" to SummonJson.Bool(isInternalOnly),
     )
 
     companion object {
@@ -222,7 +236,40 @@ data class SummonMessage(
             promptResponse = json["promptResponse"].takeIf { it.obj != null },
             promptAnswer = json["promptAnswer"].takeIf { it.obj != null },
             taskId = json["taskId"].string ?: json["task_id"].string,
+            details = json["details"].string?.trim()?.takeIf { it.isNotEmpty() },
+            internalOnly = json["internalOnly"].bool == true || json["internal_only"].bool == true,
         )
+    }
+}
+
+data class SummonTaskHandoff(
+    val id: String,
+    val senderId: String,
+    val senderName: String? = null,
+    val details: String,
+    val createdAt: String? = null,
+) {
+    fun toJson(): SummonJson = SummonJson.obj(
+        "id" to SummonJson.Str(id),
+        "sender_id" to SummonJson.Str(senderId),
+        "sender_name" to senderName.strOrNull(),
+        "details" to SummonJson.Str(details),
+        "created_at" to createdAt.strOrNull(),
+    )
+
+    companion object {
+        fun parse(json: SummonJson): SummonTaskHandoff? {
+            if (json.obj == null) return null
+            val id = json["id"].string ?: return null
+            val details = json["details"].string?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return SummonTaskHandoff(
+                id = id,
+                senderId = json["sender_id"].string ?: json["senderId"].string ?: "platform",
+                senderName = json["sender_name"].string ?: json["senderName"].string,
+                details = details,
+                createdAt = json["created_at"].string ?: json["createdAt"].string,
+            )
+        }
     }
 }
 
@@ -292,11 +339,12 @@ data class SummonTaskAlert(
     companion object {
         fun parse(json: SummonJson): SummonTaskAlert? {
             if (json.obj == null) return null
+            if (json["resolved"].bool == true) return null
             val summary = json["summary"].string?.takeIf { it.isNotBlank() } ?: return null
             return SummonTaskAlert(
                 severity = json["severity"].string ?: "warning",
                 summary = summary,
-                suggestion = json["suggestion"].string,
+                suggestion = json["suggested_action"].string ?: json["suggestion"].string,
                 at = json["at"].string,
             )
         }
@@ -315,6 +363,7 @@ data class SummonRoomTask(
     val stallReason: String? = null,
     val liveSummary: String? = null,
     val milestones: List<SummonTaskMilestone> = emptyList(),
+    val handoffs: List<SummonTaskHandoff> = emptyList(),
     val observerAlert: SummonTaskAlert? = null,
     val revision: Int? = null,
     val createdAt: String? = null,
@@ -347,7 +396,8 @@ data class SummonRoomTask(
         "stall_reason" to stallReason.strOrNull(),
         "live_summary" to liveSummary.strOrNull(),
         "milestones" to SummonJson.Arr(milestones.map(SummonTaskMilestone::toJson)),
-        "observer_alert" to (observerAlert?.toJson() ?: SummonJson.Null),
+        "handoffs" to SummonJson.Arr(handoffs.map(SummonTaskHandoff::toJson)),
+        "alert" to (observerAlert?.toJson() ?: SummonJson.Null),
         "revision" to revision.numOrNull(),
         "created_at" to createdAt.strOrNull(),
         "updated_at" to updatedAt.strOrNull(),
@@ -370,7 +420,8 @@ data class SummonRoomTask(
                 stallReason = json["stall_reason"].string,
                 liveSummary = json["live_summary"].string,
                 milestones = json["milestones"].array.orEmpty().mapNotNull(SummonTaskMilestone::parse),
-                observerAlert = SummonTaskAlert.parse(json["observer_alert"]),
+                handoffs = json["handoffs"].array.orEmpty().mapNotNull(SummonTaskHandoff::parse),
+                observerAlert = SummonTaskAlert.parse(json["alert"]) ?: SummonTaskAlert.parse(json["observer_alert"]),
                 revision = json["revision"].int,
                 createdAt = json["created_at"].string,
                 updatedAt = json["updated_at"].string,
