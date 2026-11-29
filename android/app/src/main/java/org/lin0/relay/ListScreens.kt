@@ -11,6 +11,7 @@ import android.graphics.Paint
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -269,14 +270,22 @@ private sealed interface HomeDetailsTarget {
     data class Room(val id: String) : HomeDetailsTarget
 }
 
+private sealed interface HomeSheet {
+    data object Settings : HomeSheet
+    data class Quota(val role: String) : HomeSheet
+}
+
+private sealed interface HomeSheetSubPage {
+    data object Models : HomeSheetSubPage
+    data class Resources(val section: ResourceSection) : HomeSheetSubPage
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ConversationListScreen(
     store: SummonStore,
     updater: SummonAppUpdater,
     onOpenPanel: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenQuota: (String) -> Unit,
     onOpenUsage: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenRoom: (String) -> Unit,
@@ -291,6 +300,24 @@ fun ConversationListScreen(
     fun updateOrg(next: HomeOrg) {
         org = next
         next.save(context, store.settings.baseURL)
+    }
+
+    var activeSheet by remember { mutableStateOf<HomeSheet?>(null) }
+    var sheetSubPage by remember { mutableStateOf<HomeSheetSubPage?>(null) }
+    val homeSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    fun openSheet(sheet: HomeSheet) {
+        sheetSubPage = null
+        activeSheet = sheet
+    }
+    fun dismissSheet() {
+        scope.launch {
+            try {
+                homeSheetState.hide()
+            } finally {
+                sheetSubPage = null
+                activeSheet = null
+            }
+        }
     }
 
     var showDisplay by remember { mutableStateOf(false) }
@@ -513,7 +540,7 @@ fun ConversationListScreen(
                             Text(notice, color = palette.warn)
                             Row {
                                 TextButton(onClick = { scope.launch { store.refresh() } }) { Text("重新连接") }
-                                if (store.needsClientUpdate) TextButton(onClick = onOpenSettings) { Text("客户端更新") }
+                                if (store.needsClientUpdate) TextButton(onClick = { openSheet(HomeSheet.Settings) }) { Text("客户端更新") }
                             }
                         }
                     }
@@ -710,7 +737,7 @@ fun ConversationListScreen(
                             Text("你的工作空间", style = MaterialTheme.typography.titleLarge)
                             Text(if (store.errorMessage == null) "点右上角 +，说出你想建的群，立即组建专属团队。" else "暂时无法获取记录，请检查服务连接。", color = palette.textSecondary, modifier = Modifier.padding(16.dp))
                             Button(onClick = onOpenNewGroup) { Text("新建群聊") }
-                            TextButton(onClick = onOpenSettings) { Text("连接设置") }
+                            TextButton(onClick = { openSheet(HomeSheet.Settings) }) { Text("连接设置") }
                         }
                     }
                 } else if (filteredEntries.isEmpty() && trimmedQuery.isNotEmpty()) {
@@ -783,15 +810,15 @@ fun ConversationListScreen(
                         HorizontalDivider(Modifier.padding(vertical = 4.dp), color = palette.hairline)
                     }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        ModelQuotaSignal(model, "聊天模型", Modifier.weight(1f)) { menu = false; onOpenQuota("chat") }
+                        ModelQuotaSignal(model, "聊天模型", Modifier.weight(1f)) { menu = false; openSheet(HomeSheet.Quota("chat")) }
                         if (work.obj != null) {
                             val workLabel = work["roleLabel"].stringValue.ifBlank { "工作引擎" }
-                            ModelQuotaSignal(work, workLabel, Modifier.weight(1f)) { menu = false; onOpenQuota("work") }
+                            ModelQuotaSignal(work, workLabel, Modifier.weight(1f)) { menu = false; openSheet(HomeSheet.Quota("work")) }
                         }
                     }
                     HorizontalDivider(Modifier.padding(vertical = 4.dp), color = palette.hairline)
                     DropdownMenuItem(text = { Text("面板") }, leadingIcon = { Icon(Icons.Filled.BarChart, null) }, onClick = { menu = false; onOpenPanel() })
-                    DropdownMenuItem(text = { Text("设置") }, leadingIcon = { Icon(Icons.Filled.Settings, null) }, onClick = { menu = false; onOpenSettings() })
+                    DropdownMenuItem(text = { Text("设置") }, leadingIcon = { Icon(Icons.Filled.Settings, null) }, onClick = { menu = false; openSheet(HomeSheet.Settings) })
                     if (hiddenEntries.isNotEmpty()) {
                         HorizontalDivider(Modifier.padding(vertical = 4.dp), color = palette.hairline)
                         DropdownMenuItem(
@@ -830,7 +857,7 @@ fun ConversationListScreen(
                     color = palette.glassPill,
                     border = BorderStroke(0.8.dp, palette.bubbleStroke),
                     shadowElevation = 2.dp,
-                    modifier = Modifier.size(48.dp).clip(CircleShape).clickable { onOpenSettings() },
+                    modifier = Modifier.size(48.dp).clip(CircleShape).clickable { openSheet(HomeSheet.Settings) },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(Icons.Filled.Settings, "设置", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
@@ -1002,6 +1029,55 @@ fun ConversationListScreen(
                 TextButton(onClick = { showNewFolderDialog = false; newFolderTargetKey = null }) { Text("取消") }
             },
         )
+    }
+
+    activeSheet?.let { sheet ->
+        ModalBottomSheet(
+            onDismissRequest = {
+                sheetSubPage = null
+                activeSheet = null
+            },
+            sheetState = homeSheetState,
+            containerColor = palette.background,
+        ) {
+            when (val sub = sheetSubPage) {
+                HomeSheetSubPage.Models -> {
+                    BackHandler { sheetSubPage = null }
+                    ModelSettingsScreen(
+                        store = store,
+                        onBack = { sheetSubPage = null },
+                        embedded = true,
+                    )
+                }
+                is HomeSheetSubPage.Resources -> {
+                    BackHandler { sheetSubPage = null }
+                    ResourcesScreen(
+                        store = store,
+                        section = sub.section,
+                        onBack = { sheetSubPage = null },
+                        embedded = true,
+                    )
+                }
+                null -> when (sheet) {
+                    HomeSheet.Settings -> SettingsScreen(
+                        store = store,
+                        updater = updater,
+                        onOpenModels = { sheetSubPage = HomeSheetSubPage.Models },
+                        onOpenWakeups = { sheetSubPage = HomeSheetSubPage.Resources(ResourceSection.Wakeups) },
+                        onOpenConnections = { sheetSubPage = HomeSheetSubPage.Resources(ResourceSection.Connections) },
+                        onBack = { dismissSheet() },
+                        embedded = true,
+                    )
+                    is HomeSheet.Quota -> ModelQuotaDetailsScreen(
+                        store = store,
+                        role = sheet.role,
+                        onBack = { dismissSheet() },
+                        onOpenModels = { sheetSubPage = HomeSheetSubPage.Models },
+                        embedded = true,
+                    )
+                }
+            }
+        }
     }
 
     if (showHidden) {
@@ -1444,6 +1520,7 @@ fun SettingsScreen(
     onOpenWakeups: () -> Unit,
     onOpenConnections: () -> Unit,
     onBack: () -> Unit,
+    embedded: Boolean = false,
 ) {
     val palette = LocalSummonPalette.current
     val context = LocalContext.current
@@ -1482,21 +1559,10 @@ fun SettingsScreen(
             }
         }
     }
-    Scaffold(
-        containerColor = palette.background,
-        topBar = {
-            Row(
-                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
-                Text("设置", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            }
-        },
-    ) { padding ->
+    val settingsBody: @Composable (Modifier, PaddingValues) -> Unit = { listModifier, listPadding ->
         LazyColumn(
-            Modifier.fillMaxSize().padding(padding).imePadding(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
+            listModifier,
+            contentPadding = listPadding,
         ) {
             item(key = "header") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1668,6 +1734,37 @@ fun SettingsScreen(
             item(key = "updates") {
                 ClientUpdateSettings(updater)
             }
+        }
+    }
+    if (embedded) {
+        Column(Modifier.fillMaxWidth().imePadding()) {
+            Text(
+                "设置",
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 8.dp),
+            )
+            settingsBody(
+                Modifier.fillMaxWidth(),
+                PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
+            )
+        }
+    } else {
+        Scaffold(
+            containerColor = palette.background,
+            topBar = {
+                Row(
+                    Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
+                    Text("设置", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                }
+            },
+        ) { padding ->
+            settingsBody(
+                Modifier.fillMaxSize().padding(padding).imePadding(),
+                PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
+            )
         }
     }
 }

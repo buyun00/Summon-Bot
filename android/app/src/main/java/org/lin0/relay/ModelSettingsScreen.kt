@@ -176,34 +176,53 @@ private fun modelGauge(item: SummonJson): ModelGaugeData {
     if (usage["checkedAt"].stringValue.isNotBlank()) Text("更新于 ${usage["checkedAt"].stringValue}", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
 }
 
-@Composable fun ModelQuotaDetailsScreen(store: SummonStore, role: String, onBack: () -> Unit, onOpenModels: () -> Unit) {
+@Composable fun ModelQuotaDetailsScreen(
+    store: SummonStore,
+    role: String,
+    onBack: () -> Unit,
+    onOpenModels: () -> Unit,
+    embedded: Boolean = false,
+) {
     val palette = LocalSummonPalette.current
     val item = store.modelSummary[role]
     val title = if (role == "work" || item["role"].stringValue == "executor") "工作引擎额度" else "聊天模型额度"
-    Scaffold(
-        containerColor = palette.background,
-        topBar = {
-            Row(
-                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
-                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-            }
-        },
-    ) { padding ->
+    if (embedded) {
         Column(
-            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            Text(title, style = MaterialTheme.typography.titleLarge)
             ModelUsageDetails(item)
             HorizontalDivider(color = palette.hairline)
             TextButton(onClick = onOpenModels, modifier = Modifier.fillMaxWidth()) { Text("管理模型") }
+            Spacer(Modifier.height(16.dp))
+        }
+    } else {
+        Scaffold(
+            containerColor = palette.background,
+            topBar = {
+                Row(
+                    Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
+                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                }
+            },
+        ) { padding ->
+            Column(
+                Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                ModelUsageDetails(item)
+                HorizontalDivider(color = palette.hairline)
+                TextButton(onClick = onOpenModels, modifier = Modifier.fillMaxWidth()) { Text("管理模型") }
+            }
         }
     }
 }
 
-@Composable fun ModelSettingsScreen(store: SummonStore, onBack: () -> Unit) {
+@Composable fun ModelSettingsScreen(store: SummonStore, embedded: Boolean = false, onBack: () -> Unit) {
     val palette = LocalSummonPalette.current
     val scope = rememberCoroutineScope()
     val uriHandler = LocalUriHandler.current
@@ -220,8 +239,8 @@ private fun modelGauge(item: SummonJson): ModelGaugeData {
             try { while (isActive) { delay(2000); val result = store.request("/api/model-settings/connections/${SummonApiClient.component(login["id"].stringValue)}/login"); login = result; if (result["status"].stringValue !in listOf("starting", "waiting")) { if (result["status"].stringValue == "completed") reload(); break } } } catch (e: Exception) { if (e is CancellationException) throw e; error = e.localizedMessage }
         }
     }
-    Scaffold(containerColor = palette.background, topBar = { Row(Modifier.fillMaxWidth().statusBarsPadding(), verticalAlignment = Alignment.CenterVertically) { TextButton(onClick = onBack) { Text("返回") }; Text("模型与用量", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium); TextButton(enabled = !busy && store.protocolReady, onClick = { perform { store.refreshModelUsage(true); reload() } }) { Text("刷新") } } }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    val bodyContent: @Composable (Modifier) -> Unit = { contentModifier ->
+        Column(contentModifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             error?.let { Text(it, color = palette.warn) }
             if (store.modelSummary["chat"].obj != null) {
                 Surface(shape = RoundedCornerShape(18.dp), color = palette.surface) {
@@ -370,6 +389,20 @@ private fun modelGauge(item: SummonJson): ModelGaugeData {
             }
             if (login["error"].stringValue.isNotBlank()) Text(login["error"].stringValue, color = palette.warn)
             Text("新建 Bot 使用这里选择的默认模型。", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    if (embedded) {
+        Column(Modifier.fillMaxWidth().imePadding()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onBack) { Text("返回") }
+                Text("模型与用量", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                TextButton(enabled = !busy && store.protocolReady, onClick = { perform { store.refreshModelUsage(true); reload() } }) { Text("刷新") }
+            }
+            bodyContent(Modifier.fillMaxWidth())
+        }
+    } else {
+        Scaffold(containerColor = palette.background, topBar = { Row(Modifier.fillMaxWidth().statusBarsPadding(), verticalAlignment = Alignment.CenterVertically) { TextButton(onClick = onBack) { Text("返回") }; Text("模型与用量", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium); TextButton(enabled = !busy && store.protocolReady, onClick = { perform { store.refreshModelUsage(true); reload() } }) { Text("刷新") } } }) { padding ->
+            bodyContent(Modifier.fillMaxSize().padding(padding))
         }
     }
 }

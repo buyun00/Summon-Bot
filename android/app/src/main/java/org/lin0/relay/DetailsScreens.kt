@@ -613,14 +613,21 @@ private suspend fun avatarFromUri(context: android.content.Context, uri: Uri, av
 }
 
 @Composable
-internal fun SummonDetailsPage(title: String, onBack: () -> Unit, contents: @Composable () -> Unit) {
+internal fun SummonDetailsPage(title: String, onBack: () -> Unit, embedded: Boolean = false, contents: @Composable () -> Unit) {
     BackHandler(onBack = onBack)
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+    Column(
+        if (embedded) Modifier.fillMaxWidth().navigationBarsPadding()
+        else Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(),
+    ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("返回") }
             Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 10.dp))
         }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            (if (embedded) Modifier.fillMaxWidth() else Modifier.fillMaxSize())
+                .verticalScroll(rememberScrollState()).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             contents()
         }
     }

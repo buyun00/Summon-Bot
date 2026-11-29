@@ -148,8 +148,6 @@ private fun SummonApp(model: SummonViewModel = viewModel()) {
                                 store,
                                 updater = model.updater,
                                 onOpenPanel = { nav.navigate("panel") { launchSingleTop = true } },
-                                onOpenSettings = { nav.navigate("settings") { launchSingleTop = true } },
-                                onOpenQuota = { role -> nav.navigate("quota/$role") { launchSingleTop = true } },
                                 onOpenUsage = { nav.navigate("usage") },
                                 onOpenModels = { nav.navigate("models") },
                                 onOpenRoom = { id -> nav.navigate("chat/${URLEncoder.encode(id, "UTF-8")}") },
@@ -162,25 +160,6 @@ private fun SummonApp(model: SummonViewModel = viewModel()) {
                                 store = store,
                                 onBack = { nav.popBackStack() },
                                 onOpenRoom = { id -> nav.navigate("chat/${URLEncoder.encode(id, "UTF-8")}") },
-                            )
-                        }
-                        composable("settings") {
-                            SettingsScreen(
-                                store = store,
-                                updater = model.updater,
-                                onOpenModels = { nav.navigate("models") { launchSingleTop = true } },
-                                onOpenWakeups = { nav.navigate("resources/${ResourceSection.Wakeups.name}") { launchSingleTop = true } },
-                                onOpenConnections = { nav.navigate("resources/${ResourceSection.Connections.name}") { launchSingleTop = true } },
-                                onBack = { nav.popBackStack() },
-                            )
-                        }
-                        composable("quota/{role}", arguments = listOf(navArgument("role") { type = NavType.StringType })) { entry ->
-                            val role = entry.arguments?.getString("role").orEmpty().ifBlank { "chat" }
-                            ModelQuotaDetailsScreen(
-                                store = store,
-                                role = role,
-                                onBack = { nav.popBackStack() },
-                                onOpenModels = { nav.navigate("models") { launchSingleTop = true } },
                             )
                         }
                         composable("new-group") {

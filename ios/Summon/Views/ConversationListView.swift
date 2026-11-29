@@ -116,9 +116,6 @@ private let botMaintenanceRoomID = "room-default-bot-maintenance"
 private enum ConversationRoute: Hashable {
     case room(String)
     case newGroup
-    case panel
-    case settings
-    case quota(String)
     case hidden
 }
 
@@ -140,10 +137,16 @@ private struct HomeEntry: Identifiable {
 }
 
 private enum HomeSheet: Identifiable {
+    case panel
+    case settings
+    case quota(String)
     case archived
     case roomDetails(String)
     var id: String {
         switch self {
+        case .panel: "panel"
+        case .settings: "settings"
+        case .quota(let role): "quota:\(role)"
         case .archived: "archived"
         case .roomDetails(let id): "room:\(id)"
         }
@@ -275,7 +278,8 @@ struct ConversationListView: View {
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
+        ZStack(alignment: .topLeading) {
+            NavigationStack(path: $path) {
             List {
                 if store.hubNodes.count > 1 || !store.offlineNodes.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -419,7 +423,7 @@ struct ConversationListView: View {
                         Text(store.errorMessage == nil ? "点击右上角 +，说出你想建的群，立即组建专属团队。" : "暂时无法获取记录，请检查服务连接。")
                     } actions: {
                         Button("新建群聊") { path.append(.newGroup) }.buttonStyle(.glass)
-                        Button("连接设置") { openRoute(.settings) }
+                        Button("连接设置") { openProfileSheet(.settings) }
                     }
                     .padding(.top, 70)
                     .listRowSeparator(.hidden)
@@ -464,7 +468,12 @@ struct ConversationListView: View {
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { showProfileMenu.toggle() } label: {
+                    Button {
+                        if !showProfileMenu { searchFocused = false }
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.88)) {
+                            showProfileMenu.toggle()
+                        }
+                    } label: {
                         OwnerAvatarView(
                             name: store.userAvatarFallbackName,
                             signedIn: store.hasOwnerIdentity,
@@ -481,10 +490,6 @@ struct ConversationListView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(store.userDisplayName)，菜单，\(store.isConnected ? "已连接" : "正在连接")")
-                    .popover(isPresented: $showProfileMenu, arrowEdge: .top) {
-                        profileMenu
-                            .presentationCompactAdaptation(.popover)
-                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { path.append(.newGroup) } label: {
@@ -502,14 +507,6 @@ struct ConversationListView: View {
                     NewGroupDraftView { room in
                         path = [.room(room.id)]
                     }
-                case .panel:
-                    WorkspacePanelView(embedded: true) { roomID in
-                        openRoom(roomID)
-                    }
-                case .settings:
-                    ConnectionSettingsView(embedded: true)
-                case .quota(let role):
-                    ModelQuotaDetailsView(item: store.modelSummary[role], embedded: true)
                 case .hidden:
                     HiddenConversationsView(entries: hiddenEntries) { key in
                         org.setHidden(key, hidden: false)
@@ -555,6 +552,30 @@ struct ConversationListView: View {
             }
             .summonSheet(item: $activeSheet) { sheet in
                 switch sheet {
+                case .panel:
+                    NavigationStack {
+                        WorkspacePanelView(embedded: true) { roomID in
+                            activeSheet = nil
+                            openRoom(roomID)
+                        }
+                    }
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(28)
+                case .settings:
+                    NavigationStack {
+                        ConnectionSettingsView(embedded: true)
+                    }
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(28)
+                case .quota(let role):
+                    NavigationStack {
+                        ModelQuotaDetailsView(item: store.modelSummary[role], embedded: true)
+                    }
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(28)
                 case .archived:
                     NavigationStack {
                         List {
@@ -597,13 +618,39 @@ struct ConversationListView: View {
                     }
                 }
             }
+            }
+
+            if showProfileMenu {
+                Color.black.opacity(0.18)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                            showProfileMenu = false
+                        }
+                    }
+                    .transition(.opacity)
+                    .zIndex(10)
+
+                profileMenu
+                    .background(SummonTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(SummonTheme.bubbleStroke, lineWidth: 0.8)
+                    }
+                    .shadow(color: Color.black.opacity(0.16), radius: 20, x: 0, y: 8)
+                    .padding(.top, 52)
+                    .padding(.leading, 16)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .topLeading)))
+                    .zIndex(11)
+            }
         }
     }
 
     private var bottomSearchBar: some View {
         GlassEffectContainer(spacing: 12) {
             HStack(spacing: 12) {
-                Button { openRoute(.settings) } label: {
+                Button { openProfileSheet(.settings) } label: {
                     Image(systemName: "gearshape")
                         .font(.system(size: 19, weight: .medium))
                         .foregroundStyle(.primary)
@@ -923,29 +970,29 @@ struct ConversationListView: View {
         return VStack(spacing: 4) {
             HStack(spacing: 12) {
                 ModelQuotaSignal(item: chat, label: "聊天模型") {
-                    openProfileRoute(.quota("chat"))
+                    openProfileSheet(.quota("chat"))
                 }
                 if work.object != nil {
                     let workLabel = work["roleLabel"].stringValue.isEmpty ? "工作引擎" : work["roleLabel"].stringValue
                     ModelQuotaSignal(item: work, label: workLabel) {
-                        openProfileRoute(.quota("work"))
+                        openProfileSheet(.quota("work"))
                     }
                 }
             }.padding(.vertical, 6)
             Divider().padding(.vertical, 4)
-            profileMenuButton("面板", symbol: "square.stack.3d.up", route: .panel)
-            profileMenuButton("设置", symbol: "gearshape", route: .settings)
+            profileMenuButton("面板", symbol: "square.stack.3d.up") { openProfileSheet(.panel) }
+            profileMenuButton("设置", symbol: "gearshape") { openProfileSheet(.settings) }
             if !hiddenEntries.isEmpty {
                 Divider().padding(.vertical, 4)
-                profileMenuButton("已隐藏群聊（\(hiddenEntries.count)）", symbol: "eye.slash", route: .hidden)
+                profileMenuButton("已隐藏群聊（\(hiddenEntries.count)）", symbol: "eye.slash") { openProfileRoute(.hidden) }
             }
         }
         .padding(12)
         .frame(width: 212)
     }
 
-    private func profileMenuButton(_ title: String, symbol: String, route: ConversationRoute) -> some View {
-        Button { openProfileRoute(route) } label: {
+    private func profileMenuButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             Label(title, systemImage: symbol)
                 .summonFont(.body).frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
                 .contentShape(Rectangle())
@@ -956,8 +1003,17 @@ struct ConversationListView: View {
         if path.last != route { path.append(route) }
     }
 
+    private func openProfileSheet(_ sheet: HomeSheet) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+            showProfileMenu = false
+        }
+        activeSheet = sheet
+    }
+
     private func openProfileRoute(_ route: ConversationRoute) {
-        showProfileMenu = false
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+            showProfileMenu = false
+        }
         openRoute(route)
     }
 

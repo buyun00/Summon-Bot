@@ -64,7 +64,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 @Composable
-fun ResourcesScreen(store: SummonStore, section: ResourceSection, onBack: () -> Unit, space: SummonReference? = null) {
+fun ResourcesScreen(
+    store: SummonStore,
+    section: ResourceSection,
+    onBack: () -> Unit,
+    space: SummonReference? = null,
+    embedded: Boolean = false,
+) {
     val scope = rememberCoroutineScope()
     val path = section.path + (space?.let { "?" + it.kind + "=" + SummonApiClient.component(it.id) }).orEmpty()
     var items by remember(path) { mutableStateOf<List<SummonJson>>(emptyList()) }
@@ -100,7 +106,7 @@ fun ResourcesScreen(store: SummonStore, section: ResourceSection, onBack: () -> 
         return
     }
 
-    SummonDetailsPage(section.title, onBack) {
+    SummonDetailsPage(section.title, onBack, embedded = embedded) {
         Row {
             TextButton(enabled = !loading && store.protocolReady, onClick = { scope.launch { reload() } }) { Text("刷新") }
             if (store.protocolReady) when (section) {
