@@ -99,6 +99,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -274,6 +275,8 @@ fun ConversationListScreen(
     store: SummonStore,
     updater: SummonAppUpdater,
     onOpenPanel: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenQuota: (String) -> Unit,
     onOpenUsage: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenRoom: (String) -> Unit,
@@ -290,7 +293,6 @@ fun ConversationListScreen(
         next.save(context, store.settings.baseURL)
     }
 
-    var showSettings by remember { mutableStateOf(false) }
     var showDisplay by remember { mutableStateOf(false) }
     var showHidden by remember { mutableStateOf(false) }
     var showArchived by remember { mutableStateOf(false) }
@@ -304,7 +306,6 @@ fun ConversationListScreen(
     var renamingFolder by remember { mutableStateOf<HomeFolder?>(null) }
     var renameFolderText by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
-    var quotaItem by remember { mutableStateOf<SummonJson?>(null) }
 
     when (val target = detailsTarget) {
         is HomeDetailsTarget.Room -> {
@@ -512,7 +513,7 @@ fun ConversationListScreen(
                             Text(notice, color = palette.warn)
                             Row {
                                 TextButton(onClick = { scope.launch { store.refresh() } }) { Text("重新连接") }
-                                if (store.needsClientUpdate) TextButton(onClick = { showSettings = true }) { Text("客户端更新") }
+                                if (store.needsClientUpdate) TextButton(onClick = onOpenSettings) { Text("客户端更新") }
                             }
                         }
                     }
@@ -709,7 +710,7 @@ fun ConversationListScreen(
                             Text("你的工作空间", style = MaterialTheme.typography.titleLarge)
                             Text(if (store.errorMessage == null) "点右上角 +，说出你想建的群，立即组建专属团队。" else "暂时无法获取记录，请检查服务连接。", color = palette.textSecondary, modifier = Modifier.padding(16.dp))
                             Button(onClick = onOpenNewGroup) { Text("新建群聊") }
-                            TextButton(onClick = { showSettings = true }) { Text("连接设置") }
+                            TextButton(onClick = onOpenSettings) { Text("连接设置") }
                         }
                     }
                 } else if (filteredEntries.isEmpty() && trimmedQuery.isNotEmpty()) {
@@ -782,15 +783,15 @@ fun ConversationListScreen(
                         HorizontalDivider(Modifier.padding(vertical = 4.dp), color = palette.hairline)
                     }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        ModelQuotaSignal(model, "聊天模型", Modifier.weight(1f)) { menu = false; quotaItem = model }
+                        ModelQuotaSignal(model, "聊天模型", Modifier.weight(1f)) { menu = false; onOpenQuota("chat") }
                         if (work.obj != null) {
                             val workLabel = work["roleLabel"].stringValue.ifBlank { "工作引擎" }
-                            ModelQuotaSignal(work, workLabel, Modifier.weight(1f)) { menu = false; quotaItem = work }
+                            ModelQuotaSignal(work, workLabel, Modifier.weight(1f)) { menu = false; onOpenQuota("work") }
                         }
                     }
                     HorizontalDivider(Modifier.padding(vertical = 4.dp), color = palette.hairline)
                     DropdownMenuItem(text = { Text("面板") }, leadingIcon = { Icon(Icons.Filled.BarChart, null) }, onClick = { menu = false; onOpenPanel() })
-                    DropdownMenuItem(text = { Text("设置") }, leadingIcon = { Icon(Icons.Filled.Settings, null) }, onClick = { menu = false; showSettings = true })
+                    DropdownMenuItem(text = { Text("设置") }, leadingIcon = { Icon(Icons.Filled.Settings, null) }, onClick = { menu = false; onOpenSettings() })
                     if (hiddenEntries.isNotEmpty()) {
                         HorizontalDivider(Modifier.padding(vertical = 4.dp), color = palette.hairline)
                         DropdownMenuItem(
@@ -829,7 +830,7 @@ fun ConversationListScreen(
                     color = palette.glassPill,
                     border = BorderStroke(0.8.dp, palette.bubbleStroke),
                     shadowElevation = 2.dp,
-                    modifier = Modifier.size(48.dp).clip(CircleShape).clickable { showSettings = true },
+                    modifier = Modifier.size(48.dp).clip(CircleShape).clickable { onOpenSettings() },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(Icons.Filled.Settings, "设置", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
@@ -1012,23 +1013,7 @@ fun ConversationListScreen(
         )
     }
 
-    quotaItem?.let { item ->
-        ModalBottomSheet(onDismissRequest = { quotaItem = null }, containerColor = palette.surfaceElevated) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                ModelUsageDetails(item)
-                TextButton(onClick = { quotaItem = null; onOpenModels() }, modifier = Modifier.fillMaxWidth()) { Text("管理模型") }
-            }
-        }
-    }
     if (showDisplay) DisplaySettingsSheet { showDisplay = false }
-    if (showSettings) SettingsSheet(
-        store = store,
-        updater = updater,
-        onOpenModels = { showSettings = false; onOpenModels() },
-        onOpenWakeups = { showSettings = false; onOpenResource(ResourceSection.Wakeups) },
-        onOpenConnections = { showSettings = false; onOpenResource(ResourceSection.Connections) },
-        onDismiss = { showSettings = false },
-    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1451,15 +1436,14 @@ private fun messageSummary(message: SummonMessage): String {
     return "共享了引用"
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsSheet(
+fun SettingsScreen(
     store: SummonStore,
     updater: SummonAppUpdater,
     onOpenModels: () -> Unit,
     onOpenWakeups: () -> Unit,
     onOpenConnections: () -> Unit,
-    onDismiss: () -> Unit,
+    onBack: () -> Unit,
 ) {
     val palette = LocalSummonPalette.current
     val context = LocalContext.current
@@ -1498,160 +1482,192 @@ private fun SettingsSheet(
             }
         }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = palette.surfaceElevated) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Image(painterResource(R.drawable.summon_icon), null, Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)))
-                Spacer(Modifier.width(16.dp))
-                Column {
-                    Text("Summon Bot", style = MaterialTheme.typography.titleMedium)
-                    Text("Android 原生客户端", color = palette.textSecondary)
-                }
-            }
-            Spacer(Modifier.height(16.dp))
-            Text("个人资料", style = MaterialTheme.typography.titleSmall, color = palette.textSecondary)
-            Spacer(Modifier.height(10.dp))
+    Scaffold(
+        containerColor = palette.background,
+        topBar = {
             Row(
+                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                OwnerAvatar(
-                    name = store.userAvatarFallbackName,
-                    signedIn = store.hasOwnerIdentity,
-                    size = 56.dp,
-                    modifier = Modifier.border(1.dp, palette.bubbleStroke, CircleShape),
-                    avatarPath = store.userProfile?.normalizedAvatarPath,
-                )
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(store.userDisplayName, style = MaterialTheme.typography.titleSmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(
-                            enabled = !updatingAvatar && store.protocolReady,
-                            onClick = { avatarPicker.launch(photoRequest()) },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Text(if (store.userProfile?.normalizedAvatarPath == null) "设置头像" else "更换头像")
-                        }
-                        if (store.userProfile?.normalizedAvatarPath != null) {
-                            TextButton(
-                                enabled = !updatingAvatar && store.protocolReady,
-                                onClick = {
-                                    if (updatingAvatar) return@TextButton
-                                    scope.launch {
-                                        updatingAvatar = true
-                                        profileError = null
-                                        try {
-                                            store.deleteUserAvatar()
-                                        } catch (failure: Exception) {
-                                            profileError = failure.localizedMessage?.takeIf { it.isNotBlank() } ?: "移除头像失败。"
-                                        } finally {
-                                            updatingAvatar = false
-                                        }
-                                    }
-                                },
-                            ) { Text("移除头像", color = palette.warn) }
-                        }
-                    }
-                    if (updatingAvatar) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                            Text("正在更新头像…", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
-                        }
-                    } else if (!store.protocolReady) {
-                        Text("连接在线电脑后可修改头像与显示名称", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
-                    }
-                }
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
+                Text("设置", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             }
-            Spacer(Modifier.height(10.dp))
-            val trimmedName = userName.trim()
-            OutlinedTextField(
-                value = userName,
-                onValueChange = { userName = it; didEditName = true },
-                label = { Text("显示名称") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (trimmedName.length > 24) {
-                Text("名字需要 1–24 个字", color = palette.warn, style = MaterialTheme.typography.bodySmall)
-            }
-            TextButton(
-                enabled = !savingName && store.protocolReady && trimmedName.isNotEmpty() && trimmedName.length <= 24 && trimmedName != store.editableDisplayName,
-                onClick = {
-                    if (savingName) return@TextButton
-                    scope.launch {
-                        savingName = true
-                        profileError = null
-                        try {
-                            val updated = store.updateUserDisplayName(trimmedName)
-                            userName = updated.trimmedDisplayName.orEmpty()
-                            didEditName = false
-                        } catch (failure: Exception) {
-                            profileError = failure.localizedMessage?.takeIf { it.isNotBlank() } ?: "保存显示名称失败。"
-                        } finally {
-                            savingName = false
-                        }
-                    }
-                },
-            ) { Text(if (savingName) "正在保存…" else "保存显示名称") }
-            profileError?.let { Text(it, color = palette.warn, style = MaterialTheme.typography.bodySmall) }
-            Spacer(Modifier.height(10.dp))
-            Text("显示与外观", style = MaterialTheme.typography.titleSmall, color = palette.textSecondary)
-            DisplaySettingsControls()
-            TextButton(onClick = { display.reset() }) { Text("恢复默认显示") }
-            HorizontalDivider(Modifier.padding(vertical = 12.dp), color = palette.hairline)
-            Text("模型、订阅与连接", style = MaterialTheme.typography.titleSmall, color = palette.textSecondary)
-            Spacer(Modifier.height(6.dp))
-            Surface(shape = RoundedCornerShape(14.dp), color = palette.surface, border = BorderStroke(0.6.dp, palette.hairline)) {
-                Column {
-                    PreviewMenuItem(Icons.Filled.Memory, "模型连接") { if (store.protocolReady) onOpenModels() }
-                    HorizontalDivider(color = palette.hairline)
-                    PreviewMenuItem(Icons.Filled.Schedule, "订阅与提醒") { if (store.protocolReady) onOpenWakeups() }
-                    HorizontalDivider(color = palette.hairline)
-                    PreviewMenuItem(Icons.Filled.Link, "执行连接与目录") { if (store.protocolReady) onOpenConnections() }
-                }
-            }
-            HorizontalDivider(Modifier.padding(vertical = 12.dp), color = palette.hairline)
-            Text("账号与已绑定电脑（${store.onlineNodes.size} 台在线）", style = MaterialTheme.typography.titleSmall, color = palette.textSecondary)
-            Spacer(Modifier.height(6.dp))
-            Text("账号：${store.settings.hubUsername ?: store.userDisplayName}", style = MaterialTheme.typography.bodyMedium)
-            Text("中枢：${store.settings.baseURL.ifEmpty { SummonApiClient.DEFAULT_HUB_URL }}", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
-            Text("实时连接：${if (store.isConnected) "已连接" else "重连中"}", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(8.dp))
-            if (store.hubNodes.isNotEmpty()) {
-                Surface(shape = RoundedCornerShape(14.dp), color = palette.surface, border = BorderStroke(0.6.dp, palette.hairline)) {
+        },
+    ) { padding ->
+        LazyColumn(
+            Modifier.fillMaxSize().padding(padding).imePadding(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
+        ) {
+            item(key = "header") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Image(painterResource(R.drawable.summon_icon), null, Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)))
+                    Spacer(Modifier.width(16.dp))
                     Column {
-                        store.hubNodes.forEachIndexed { idx, node ->
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = node.online && node.id != store.activeNodeID) {
-                                        scope.launch { store.switchNode(node.id) }
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(node.name, color = if (node.online) MaterialTheme.colorScheme.onSurface else palette.textSecondary)
-                                    Text(if (node.online) "在线" else "离线", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                        Text("Summon Bot", style = MaterialTheme.typography.titleMedium)
+                        Text("Android 原生客户端", color = palette.textSecondary)
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+            item(key = "profile") {
+                Column {
+                    Text("个人资料", style = MaterialTheme.typography.titleSmall, color = palette.textSecondary)
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        OwnerAvatar(
+                            name = store.userAvatarFallbackName,
+                            signedIn = store.hasOwnerIdentity,
+                            size = 56.dp,
+                            modifier = Modifier.border(1.dp, palette.bubbleStroke, CircleShape),
+                            avatarPath = store.userProfile?.normalizedAvatarPath,
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(store.userDisplayName, style = MaterialTheme.typography.titleSmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedButton(
+                                    enabled = !updatingAvatar && store.protocolReady,
+                                    onClick = { avatarPicker.launch(photoRequest()) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text(if (store.userProfile?.normalizedAvatarPath == null) "设置头像" else "更换头像")
                                 }
-                                if (node.id == store.activeNodeID) {
-                                    Text("当前配置", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                                if (store.userProfile?.normalizedAvatarPath != null) {
+                                    TextButton(
+                                        enabled = !updatingAvatar && store.protocolReady,
+                                        onClick = {
+                                            if (updatingAvatar) return@TextButton
+                                            scope.launch {
+                                                updatingAvatar = true
+                                                profileError = null
+                                                try {
+                                                    store.deleteUserAvatar()
+                                                } catch (failure: Exception) {
+                                                    profileError = failure.localizedMessage?.takeIf { it.isNotBlank() } ?: "移除头像失败。"
+                                                } finally {
+                                                    updatingAvatar = false
+                                                }
+                                            }
+                                        },
+                                    ) { Text("移除头像", color = palette.warn) }
                                 }
                             }
-                            if (idx < store.hubNodes.lastIndex) HorizontalDivider(color = palette.hairline)
+                            if (updatingAvatar) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    Text("正在更新头像…", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                                }
+                            } else if (!store.protocolReady) {
+                                Text("连接在线电脑后可修改头像与显示名称", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                            }
                         }
                     }
+                    Spacer(Modifier.height(10.dp))
+                    val trimmedName = userName.trim()
+                    OutlinedTextField(
+                        value = userName,
+                        onValueChange = { userName = it; didEditName = true },
+                        label = { Text("显示名称") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (trimmedName.length > 24) {
+                        Text("名字需要 1–24 个字", color = palette.warn, style = MaterialTheme.typography.bodySmall)
+                    }
+                    TextButton(
+                        enabled = !savingName && store.protocolReady && trimmedName.isNotEmpty() && trimmedName.length <= 24 && trimmedName != store.editableDisplayName,
+                        onClick = {
+                            if (savingName) return@TextButton
+                            scope.launch {
+                                savingName = true
+                                profileError = null
+                                try {
+                                    val updated = store.updateUserDisplayName(trimmedName)
+                                    userName = updated.trimmedDisplayName.orEmpty()
+                                    didEditName = false
+                                } catch (failure: Exception) {
+                                    profileError = failure.localizedMessage?.takeIf { it.isNotBlank() } ?: "保存显示名称失败。"
+                                } finally {
+                                    savingName = false
+                                }
+                            }
+                        },
+                    ) { Text(if (savingName) "正在保存…" else "保存显示名称") }
+                    profileError?.let { Text(it, color = palette.warn, style = MaterialTheme.typography.bodySmall) }
+                    Spacer(Modifier.height(10.dp))
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = { scope.launch { store.logoutHub(); onDismiss() } },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("退出账号", color = palette.warn) }
-            HorizontalDivider(Modifier.padding(vertical = 12.dp), color = palette.hairline)
-            ClientUpdateSettings(updater)
-            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("完成") }
-            Spacer(Modifier.height(24.dp))
+            item(key = "display") {
+                Column {
+                    Text("显示与外观", style = MaterialTheme.typography.titleSmall, color = palette.textSecondary)
+                    DisplaySettingsControls()
+                    TextButton(onClick = { display.reset() }) { Text("恢复默认显示") }
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp), color = palette.hairline)
+                }
+            }
+            item(key = "connections") {
+                Column {
+                    Text("模型、订阅与连接", style = MaterialTheme.typography.titleSmall, color = palette.textSecondary)
+                    Spacer(Modifier.height(6.dp))
+                    Surface(shape = RoundedCornerShape(14.dp), color = palette.surface, border = BorderStroke(0.6.dp, palette.hairline)) {
+                        Column {
+                            PreviewMenuItem(Icons.Filled.Memory, "模型连接") { if (store.protocolReady) onOpenModels() }
+                            HorizontalDivider(color = palette.hairline)
+                            PreviewMenuItem(Icons.Filled.Schedule, "订阅与提醒") { if (store.protocolReady) onOpenWakeups() }
+                            HorizontalDivider(color = palette.hairline)
+                            PreviewMenuItem(Icons.Filled.Link, "执行连接与目录") { if (store.protocolReady) onOpenConnections() }
+                        }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp), color = palette.hairline)
+                }
+            }
+            item(key = "account") {
+                Column {
+                    Text("账号与已绑定电脑（${store.onlineNodes.size} 台在线）", style = MaterialTheme.typography.titleSmall, color = palette.textSecondary)
+                    Spacer(Modifier.height(6.dp))
+                    Text("账号：${store.settings.hubUsername ?: store.userDisplayName}", style = MaterialTheme.typography.bodyMedium)
+                    Text("中枢：${store.settings.baseURL.ifEmpty { SummonApiClient.DEFAULT_HUB_URL }}", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
+                    Text("实时连接：${if (store.isConnected) "已连接" else "重连中"}", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(8.dp))
+                    if (store.hubNodes.isNotEmpty()) {
+                        Surface(shape = RoundedCornerShape(14.dp), color = palette.surface, border = BorderStroke(0.6.dp, palette.hairline)) {
+                            Column {
+                                store.hubNodes.forEachIndexed { idx, node ->
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clickable(enabled = node.online && node.id != store.activeNodeID) {
+                                                scope.launch { store.switchNode(node.id) }
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(node.name, color = if (node.online) MaterialTheme.colorScheme.onSurface else palette.textSecondary)
+                                            Text(if (node.online) "在线" else "离线", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                                        }
+                                        if (node.id == store.activeNodeID) {
+                                            Text("当前配置", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                                        }
+                                    }
+                                    if (idx < store.hubNodes.lastIndex) HorizontalDivider(color = palette.hairline)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { scope.launch { store.logoutHub(); onBack() } },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("退出账号", color = palette.warn) }
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp), color = palette.hairline)
+                }
+            }
+            item(key = "updates") {
+                ClientUpdateSettings(updater)
+            }
         }
     }
 }

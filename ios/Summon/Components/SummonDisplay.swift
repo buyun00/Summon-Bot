@@ -99,14 +99,25 @@ extension View {
 }
 
 struct SummonDisplaySettingsView: View {
+    var embedded = false
     @Environment(\.dismiss) private var dismiss
     @AppStorage(SummonDisplayKey.zoom) private var zoom = 100.0
     @AppStorage(SummonDisplayKey.font) private var font = 100.0
     @AppStorage(SummonDisplayKey.appearance) private var appearanceRaw = SummonAppearance.system.rawValue
 
     var body: some View {
-        NavigationStack {
-            Form {
+        if embedded {
+            displayForm
+        } else {
+            NavigationStack {
+                displayForm
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            }
+        }
+    }
+
+    private var displayForm: some View {
+        Form {
                 Section {
                     Picker("外观模式", selection: $appearanceRaw) {
                         ForEach(SummonAppearance.allCases) { item in
@@ -157,7 +168,5 @@ struct SummonDisplaySettingsView: View {
             }
             .navigationTitle("显示与外观")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
-        }
     }
 }

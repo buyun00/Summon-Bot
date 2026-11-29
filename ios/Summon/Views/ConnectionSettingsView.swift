@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 
 struct ConnectionSettingsView: View {
+    var embedded = false
     @Environment(SummonStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var userName = ""
@@ -11,12 +12,21 @@ struct ConnectionSettingsView: View {
     @State private var savingName = false
     @State private var updatingAvatar = false
     @State private var profileError: String?
-    @State private var showDisplay = false
     @State private var switching = false
 
     var body: some View {
-        NavigationStack {
-            Form {
+        if embedded {
+            settingsForm
+        } else {
+            NavigationStack {
+                settingsForm
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            }
+        }
+    }
+
+    private var settingsForm: some View {
+        Form {
                 Section {
                     HStack(spacing: 16) {
                         Image("SummonIcon").resizable().frame(width: 52, height: 52).clipShape(RoundedRectangle(cornerRadius: 14))
@@ -139,7 +149,11 @@ struct ConnectionSettingsView: View {
                     }
                 }
                 Section("通用") {
-                    Button("显示与外观", systemImage: "circle.lefthalf.filled") { showDisplay = true }
+                    NavigationLink {
+                        SummonDisplaySettingsView(embedded: true)
+                    } label: {
+                        Label("显示与外观", systemImage: "circle.lefthalf.filled")
+                    }
                 }
                 Section("当前电脑的模型与配置") {
                     NavigationLink {
@@ -173,8 +187,6 @@ struct ConnectionSettingsView: View {
             }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
-            .summonSheet(isPresented: $showDisplay) { SummonDisplaySettingsView() }
             .onChange(of: store.activeNodeID) { _, _ in
                 didEditName = false
                 userName = store.editableDisplayName
@@ -192,7 +204,6 @@ struct ConnectionSettingsView: View {
                 guard let item else { return }
                 uploadSelectedAvatar(item)
             }
-        }
     }
 
     private var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "" }

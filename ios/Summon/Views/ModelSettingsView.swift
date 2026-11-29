@@ -148,12 +148,33 @@ struct ModelQuotaDetailsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(SummonStore.self) private var store
     let item: SummonJSONValue
+    var embedded = false
     var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 22) { ModelUsageDetails(item: item); Divider(); NavigationLink("管理模型连接") { ModelSettingsView(embedded: true) }; Spacer(minLength: 0) }.padding(24)
-                .background(SummonTheme.background).navigationTitle(item["role"].stringValue == "executor" ? "工作引擎额度" : "聊天模型额度").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
-        }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible).presentationCornerRadius(28)
+        if embedded {
+            quotaContent
+        } else {
+            NavigationStack {
+                quotaContent
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(28)
+        }
+    }
+
+    private var quotaContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                ModelUsageDetails(item: item)
+                Divider()
+                NavigationLink("管理模型连接") { ModelSettingsView(embedded: true) }
+            }
+            .padding(24)
+        }
+        .background(SummonTheme.background)
+        .navigationTitle(item["role"].stringValue == "executor" ? "工作引擎额度" : "聊天模型额度")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +59,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 @Composable
@@ -758,8 +763,13 @@ private fun WorkspaceOverviewBody(
         if (loading || !store.protocolReady) return
         loading = true; error = null
         try {
-            executions = store.list("/api/executions")
-            files = store.list("/api/files")
+            val (nextExecutions, nextFiles) = coroutineScope {
+                val execJob = async { store.list("/api/executions") }
+                val fileJob = async { store.list("/api/files") }
+                execJob.await() to fileJob.await()
+            }
+            executions = nextExecutions
+            files = nextFiles
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -781,21 +791,27 @@ private fun WorkspaceOverviewBody(
         return
     }
 
-    fun execsForRoom(roomId: String) = executions.filter {
-        it["space"]["kind"].string == "room" && it["space"]["id"].string == roomId
+    val executionsByRoom = remember(executions) {
+        executions.filter { it["space"]["kind"].string == "room" }.groupBy { it["space"]["id"].string.orEmpty() }
     }
+    val filesByRoom = remember(files) {
+        files.filter { it["deleted_room"].bool != true && it["space"]["kind"].string == "room" }
+            .groupBy { it["space"]["id"].string.orEmpty() }
+    }
+    val filesByBot = remember(files) {
+        files.filter { it["deleted_room"].bool != true && it["space"]["kind"].string == "bot" }
+            .groupBy { it["space"]["id"].string.orEmpty() }
+    }
+
+    fun execsForRoom(roomId: String) = executionsByRoom[roomId].orEmpty()
 
     fun execsForBot(roomId: String, botId: String) = execsForRoom(roomId).filter {
         (it["execution_actor"]["id"].string ?: it["bot_id"].string) == botId
     }
 
-    fun filesForRoom(roomId: String) = files.filter {
-        it["deleted_room"].bool != true && it["space"]["kind"].string == "room" && it["space"]["id"].string == roomId
-    }
+    fun filesForRoom(roomId: String) = filesByRoom[roomId].orEmpty()
 
-    fun filesForBot(botId: String) = files.filter {
-        it["deleted_room"].bool != true && it["space"]["kind"].string == "bot" && it["space"]["id"].string == botId
-    }
+    fun filesForBot(botId: String) = filesByBot[botId].orEmpty()
 
     fun memoriesForBot(bot: SummonBot, roomId: String) = bot.memoryItems.filter { item ->
         val scopes = item["applies_to"].array.orEmpty()
@@ -816,35 +832,39 @@ private fun WorkspaceOverviewBody(
         else -> null
     }
 
-    val activeGroups = store.rooms
-        .filter { it.isGroup && !it.isArchived }
-        .sortedWith(
-            compareByDescending<SummonRoom> { r -> execsForRoom(r.id).any { it["status"].stringValue in overviewLiveStatuses } }
-                .thenByDescending { it.lastMessage?.createdAt ?: it.updatedAt.orEmpty() },
-        )
-    val assignedBotIds = activeGroups.flatMap { it.members }.toSet()
-    val unassignedBots = store.bots.filter { it.id !in assignedBotIds }
+    val activeGroups = remember(store.rooms, executionsByRoom) {
+        store.rooms
+            .filter { it.isGroup && !it.isArchived }
+            .sortedWith(
+                compareByDescending<SummonRoom> { r -> executionsByRoom[r.id].orEmpty().any { it["status"].stringValue in overviewLiveStatuses } }
+                    .thenByDescending { it.lastMessage?.createdAt ?: it.updatedAt.orEmpty() },
+            )
+    }
+    val assignedBotIds = remember(activeGroups) { activeGroups.flatMap { it.members }.toSet() }
+    val unassignedBots = remember(store.bots, assignedBotIds) { store.bots.filter { it.id !in assignedBotIds } }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 34.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("群聊（点击逐层展开）", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
-            TextButton(enabled = !loading && store.protocolReady, onClick = { scope.launch { reload() } }) { Text("刷新") }
+        item(key = "header") {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("群聊（点击逐层展开）", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                TextButton(enabled = !loading && store.protocolReady, onClick = { scope.launch { reload() } }) { Text("刷新") }
+            }
         }
         if (loading && executions.isEmpty() && files.isEmpty()) {
-            CircularProgressIndicator(Modifier.size(22.dp))
+            item(key = "loading") { CircularProgressIndicator(Modifier.size(22.dp)) }
         }
-        error?.let { SummonError(it) }
+        error?.let { message ->
+            item(key = "error") { SummonError(message) }
+        }
         if (activeGroups.isEmpty() && !loading) {
-            Text("暂无活跃群聊", color = palette.textSecondary, style = MaterialTheme.typography.bodyMedium)
+            item(key = "empty") { Text("暂无活跃群聊", color = palette.textSecondary, style = MaterialTheme.typography.bodyMedium) }
         }
 
-        activeGroups.forEach { room ->
+        items(activeGroups, key = { "active:${it.id}" }) { room ->
             OverviewRoomCard(
                 store = store,
                 room = room,
@@ -872,9 +892,13 @@ private fun WorkspaceOverviewBody(
         }
 
         if (store.archivedRooms.isNotEmpty() || unassignedBots.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            Text("归档与未分组", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
-            store.archivedRooms.forEach { room ->
+            item(key = "archived-header") {
+                Column {
+                    Spacer(Modifier.height(6.dp))
+                    Text("归档与未分组", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                }
+            }
+            items(store.archivedRooms, key = { "archived:${it.id}" }) { room ->
                 OverviewRoomCard(
                     store = store,
                     room = room,
@@ -900,7 +924,7 @@ private fun WorkspaceOverviewBody(
                     },
                 )
             }
-            unassignedBots.forEach { bot ->
+            items(unassignedBots, key = { "bot:${it.id}" }) { bot ->
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = palette.surface,
@@ -917,7 +941,6 @@ private fun WorkspaceOverviewBody(
                 }
             }
         }
-        Spacer(Modifier.height(24.dp))
     }
 }
 

@@ -9,6 +9,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -62,12 +64,26 @@ private class ModelBrandCatalog(context: android.content.Context) {
         return "ai"
     }
 }
+private object ModelBrandCache {
+    @Volatile private var catalog: ModelBrandCatalog? = null
+    private val resourceIds = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    fun catalog(context: android.content.Context): ModelBrandCatalog =
+        catalog ?: synchronized(this) {
+            catalog ?: ModelBrandCatalog(context.applicationContext).also { catalog = it }
+        }
+
+    fun drawableId(context: android.content.Context, brand: String): Int =
+        resourceIds.getOrPut(brand) {
+            val app = context.applicationContext
+            app.resources.getIdentifier("ai_$brand", "drawable", app.packageName)
+        }
+}
 @Composable private fun ModelBrand(item: SummonJson, modifier: Modifier = Modifier.size(24.dp)) {
     val palette = LocalSummonPalette.current
     val context = LocalContext.current
-    val catalog = remember(context) { ModelBrandCatalog(context) }
-    val brand = catalog.brand(item)
-    val resource = remember(brand) { context.resources.getIdentifier("ai_$brand", "drawable", context.packageName) }
+    val brand = remember(item) { ModelBrandCache.catalog(context).brand(item) }
+    val resource = remember(brand) { ModelBrandCache.drawableId(context, brand) }
     Image(painterResource(if (resource != 0) resource else R.drawable.ai_ai), null, modifier, colorFilter = ColorFilter.tint(palette.ok))
 }
 private data class ModelGaugeData(val ring: Double?, val dots: Int?, val value: String, val loading: Boolean = false, val showsBrand: Boolean = true)
@@ -158,6 +174,33 @@ private fun modelGauge(item: SummonJson): ModelGaugeData {
     else if (usage["windows"].array.orEmpty().isEmpty() && usage["balances"].array.orEmpty().isEmpty() && usage["balance"] !is SummonJson.Obj) Text("供应商未返回额度数值", color = palette.textSecondary)
     if (isExecutor && enabledEngines.size > 1) Text("已启用：${enabledEngines.joinToString(" · ")}", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
     if (usage["checkedAt"].stringValue.isNotBlank()) Text("更新于 ${usage["checkedAt"].stringValue}", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable fun ModelQuotaDetailsScreen(store: SummonStore, role: String, onBack: () -> Unit, onOpenModels: () -> Unit) {
+    val palette = LocalSummonPalette.current
+    val item = store.modelSummary[role]
+    val title = if (role == "work" || item["role"].stringValue == "executor") "工作引擎额度" else "聊天模型额度"
+    Scaffold(
+        containerColor = palette.background,
+        topBar = {
+            Row(
+                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            }
+        },
+    ) { padding ->
+        Column(
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            ModelUsageDetails(item)
+            HorizontalDivider(color = palette.hairline)
+            TextButton(onClick = onOpenModels, modifier = Modifier.fillMaxWidth()) { Text("管理模型") }
+        }
+    }
 }
 
 @Composable fun ModelSettingsScreen(store: SummonStore, onBack: () -> Unit) {

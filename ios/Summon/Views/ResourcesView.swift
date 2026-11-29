@@ -1016,52 +1016,64 @@ struct WorkspacePanelView: View {
 
     @Environment(SummonStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    let embedded: Bool
     let onOpenRoom: (String) -> Void
     @State private var selectedTab: PanelTab = .overview
     @State private var showCreateBot = false
 
-    init(onOpenRoom: @escaping (String) -> Void = { _ in }) {
+    init(embedded: Bool = false, onOpenRoom: @escaping (String) -> Void = { _ in }) {
+        self.embedded = embedded
         self.onOpenRoom = onOpenRoom
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                Picker("面板视图", selection: $selectedTab) {
-                    ForEach(PanelTab.allCases) { tab in
-                        Text(tab.title).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+        if embedded {
+            panelContent
+        } else {
+            NavigationStack {
+                panelContent
+            }
+        }
+    }
 
-                if selectedTab == .overview {
-                    WorkspaceOverviewList(onOpenRoom: { roomID in
-                        dismiss()
-                        onOpenRoom(roomID)
-                    })
-                } else {
-                    TokenUsageView(embedded: true)
+    private var panelContent: some View {
+        VStack(spacing: 0) {
+            Picker("面板视图", selection: $selectedTab) {
+                ForEach(PanelTab.allCases) { tab in
+                    Text(tab.title).tag(tab)
                 }
             }
-            .background(SummonTheme.background)
-            .navigationTitle("面板")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            if selectedTab == .overview {
+                WorkspaceOverviewList(onOpenRoom: { roomID in
+                    if !embedded { dismiss() }
+                    onOpenRoom(roomID)
+                })
+            } else {
+                TokenUsageView(embedded: true)
+            }
+        }
+        .background(SummonTheme.background)
+        .navigationTitle("面板")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !embedded {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("完成") { dismiss() }
                 }
-                if selectedTab == .overview {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("创建 Bot", systemImage: "plus") { showCreateBot = true }
-                            .disabled(!store.protocolReady)
-                    }
+            }
+            if selectedTab == .overview {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("创建 Bot", systemImage: "plus") { showCreateBot = true }
+                        .disabled(!store.protocolReady)
                 }
             }
-            .summonSheet(isPresented: $showCreateBot) {
-                CreateBotView { _ in showCreateBot = false }
-            }
+        }
+        .summonSheet(isPresented: $showCreateBot) {
+            CreateBotView { _ in showCreateBot = false }
         }
     }
 }
