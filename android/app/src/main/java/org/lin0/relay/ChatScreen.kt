@@ -170,9 +170,23 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
     val directBot = room?.takeIf { !it.isGroup }?.members?.firstNotNullOfOrNull { store.bot(it) }
     val title = room?.name ?: "聊天"
     val messages = store.messagesForRoom(roomID)
-    val handoffsByTask = remember(messages) {
-        messages.filter { it.isInternalOnly && !it.taskId.isNullOrBlank() }
-            .groupBy { it.taskId!! }
+    val roomTasks = store.tasksForRoom(roomID)
+    val handoffsByTask = remember(roomTasks, messages) {
+        buildMap<String, List<SummonTaskHandoff>> {
+            for (task in roomTasks) {
+                if (task.handoffs.isNotEmpty()) put(task.id, task.handoffs)
+            }
+            for (m in messages) {
+                val tid = m.taskId
+                val det = m.trimmedDetails
+                if (m.isInternalOnly && !tid.isNullOrBlank() && det != null) {
+                    val existing = this[tid].orEmpty()
+                    if (existing.none { it.id == m.id }) {
+                        put(tid, existing + SummonTaskHandoff(id = m.id, senderId = m.senderId, details = det, createdAt = m.createdAt))
+                    }
+                }
+            }
+        }
     }
     val visibleMessages = remember(messages) {
         messages.filterNot { it.isInternalOnly }
@@ -185,7 +199,6 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
             }
         }
     }
-    val roomTasks = store.tasksForRoom(roomID)
     val roomExecutions = store.executionsForRoom(roomID)
     val roomActivities = store.activitiesForRoom(roomID)
     val optimisticWork = store.optimisticWorkForRoom(roomID)
@@ -1756,7 +1769,7 @@ private fun MessageRow(
     message: SummonMessage,
     previousId: String? = null,
     grouped: Boolean = false,
-    attachedHandoffs: List<SummonMessage> = emptyList(),
+    attachedHandoffs: List<SummonTaskHandoff> = emptyList(),
     onReply: () -> Unit,
 ) {
     val palette = LocalSummonPalette.current
@@ -1924,13 +1937,13 @@ private fun MessageRow(
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                     ) {
                                         Text(
-                                            store.name(handoff.senderId),
+                                            handoff.senderName?.takeIf { it.isNotBlank() } ?: store.name(handoff.senderId),
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
                                             color = palette.textSecondary,
                                         )
                                         Text(
-                                            handoff.trimmedDetails.orEmpty(),
+                                            handoff.details,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurface,
                                         )

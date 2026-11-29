@@ -258,13 +258,19 @@ const refKey = ref => ref?.kind === 'workspace_file'
   : JSON.stringify([ref?.kind, ref?.id]);
 const directMembers = members => members.length === 2 && members.includes('user');
 const roomActivity = "(kind='messages' OR (kind='platform-events' AND json_extract(data,'$.type')='work.tool'))";
+const visibleToUserMessage = `(
+  COALESCE(TRIM(json_extract(data,'$.content')), '') != ''
+  OR COALESCE(TRIM(json_extract(data,'$.details')), '') = ''
+  OR json_array_length(COALESCE(json_extract(data,'$.attachments'), '[]')) > 0
+  OR json_extract(data,'$.prompt') IS NOT NULL
+  OR json_extract(data,'$.promptResponse') IS NOT NULL
+)`;
 export function isInternalOnlyMessage(message) {
   if (!message || typeof message !== 'object') return false;
   const text = String(message.content ?? message.text ?? '').trim();
   const details = String(message.details ?? '').trim();
   if (text || !details) return false;
   if (Array.isArray(message.attachments) && message.attachments.length) return false;
-  if (Array.isArray(message.references) && message.references.length) return false;
   if (message.prompt || message.promptResponse || message.prompt_response) return false;
   return true;
 }
@@ -331,16 +337,16 @@ export class ChatroomService {
       WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND (? IS NULL OR (created_at,rowid)<(?,?))
       ORDER BY created_at DESC,rowid DESC LIMIT ?
     `);
+    this.userMessagePage = store.db.prepare(`
+      SELECT rowid AS sequence,data FROM records
+      WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND ${visibleToUserMessage}
+        AND (? IS NULL OR (created_at,rowid)<(?,?))
+      ORDER BY created_at DESC,rowid DESC LIMIT ?
+    `);
     this.latestMessage = store.db.prepare(`
       SELECT rowid AS sequence,data FROM records
       WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND json_extract(data,'$.promptResponse') IS NULL
-        AND (
-          COALESCE(TRIM(json_extract(data,'$.content')), '') != ''
-          OR json_extract(data,'$.details') IS NULL
-          OR json_array_length(COALESCE(json_extract(data,'$.attachments'), '[]')) > 0
-          OR json_array_length(COALESCE(json_extract(data,'$.references'), '[]')) > 0
-          OR json_extract(data,'$.prompt') IS NOT NULL
-        )
+        AND ${visibleToUserMessage}
       ORDER BY created_at DESC,rowid DESC LIMIT 1
     `);
     this.messageRow = store.db.prepare("SELECT rowid AS sequence,created_at,data FROM records WHERE kind='messages' AND id=?");
@@ -578,7 +584,8 @@ export class ChatroomService {
     const room = this.room(ref.id, actor, options);
     const before = cursor == null ? null : this.messageRow.get(identifier(cursor, '消息游标'));
     if (cursor != null && (!before || rowMessage(before).roomId !== room.id)) fail('消息游标已失效', 409);
-    const rows = this.messagePage.all(room.id, before?.sequence ?? null, before?.created_at ?? null, before?.sequence ?? null, limit + 1);
+    const pageQuery = identity(actor).kind === 'user' ? this.userMessagePage : this.messagePage;
+    const rows = pageQuery.all(room.id, before?.sequence ?? null, before?.created_at ?? null, before?.sequence ?? null, limit + 1);
     const userName = this.currentUserName();
     const messages = rows.slice(0, limit).map(row => this.projectMessage(row, userName)).reverse();
     return { room: this.projectRoom(room, userName), messages, cursor: rows.length > limit ? messages[0].id : null };
@@ -1002,7 +1009,7 @@ export class ChatroomService {
       const forSessionId = input.for_session_id ? identifier(input.for_session_id, '关联会话 ID') : null;
       const [originRef] = input.origin_message_id === undefined ? [] : references([input.origin_message_id], '关联原消息', 'event');
       const originMessageId = originRef?.id ?? parent?.originMessageId ?? (parent?.senderId === 'user' ? parent.id : null);
-      const internalOnly = !content.trim() && Boolean(trimmedDetails) && !attachments.length && !refs.length && !prompt && !promptRes;
+      const internalOnly = !content.trim() && Boolean(trimmedDetails) && !attachments.length && !prompt && !promptRes;
       let taskId = input.task_id ? identifier(input.task_id, '关联任务 ID') : (parent?.taskId ?? null);
       if (actor !== 'user' && actor !== 'system' && this.platform.tasks?.resolveMessageTask) {
         const resolvedTaskId = this.platform.tasks.resolveMessageTask(id, actor, {
@@ -1083,7 +1090,7 @@ export class ChatroomService {
       return this.messageReceipt(saved);
     });
     if (updatedPromptMessage) this.emit('message', updatedPromptMessage);
-    if (inserted) this.emit('message', result.message);
+    if (inserted && !result.message.internalOnly) this.emit('message', result.message);
     return result;
   }
 
@@ -1103,7 +1110,7 @@ export class ChatroomService {
       this.store.save('messages', { id: messageId, acks: nextAcks });
       updated = this.projectMessage(this.messageRow.get(messageId));
     });
-    if (updated) this.emit('message', updated);
+    if (updated && !updated.internalOnly) this.emit('message', updated);
     return updated;
   }
 

@@ -1222,6 +1222,8 @@ function setProtocol(ready, notice = '') {
   if (!ui.loading) render();
 }
 
+let loadedWebStamp = null;
+
 async function handshake() {
   const hub = window.SummonHub;
   if (hub?.state?.initialized) {
@@ -1244,6 +1246,22 @@ async function handshake() {
   if (startup.protocolVersion !== protocolVersion) {
     setProtocol(false, protocolMessage('protocol_mismatch', startup));
     return false;
+  }
+  const serverStamp = startup.buildId || startup.version || null;
+  if (hub?.state?.mode !== 'hub' && serverStamp && !startup.updating) {
+    if (!loadedWebStamp) {
+      loadedWebStamp = serverStamp;
+    } else if (loadedWebStamp !== serverStamp) {
+      let alreadyReloaded = false;
+      try { alreadyReloaded = sessionStorage.getItem('summon:webReloadStamp') === serverStamp; } catch {}
+      if (!alreadyReloaded) {
+        try { sessionStorage.setItem('summon:webReloadStamp', serverStamp); } catch {}
+        await persistClientSession();
+        location.reload();
+        return false;
+      }
+      loadedWebStamp = serverStamp;
+    }
   }
   ui.protocolReady = true;
   ui.protocolNotice = startup.updating ? protocolMessage('updating', startup) : '';
@@ -4708,7 +4726,7 @@ function isInternalOnlyMessage(message) {
   if (message.internalOnly === true || message.internal_only === true) return true;
   const content = String(message.content || '').trim();
   const details = String(message.details || '').trim();
-  return !content && Boolean(details) && !(message.attachments?.length) && !(message.references?.length) && !message.prompt && !message.promptResponse;
+  return !content && Boolean(details) && !(message.attachments?.length) && !message.prompt && !message.promptResponse;
 }
 
 function renderTaskHandoffList(handoffs = []) {
@@ -4859,10 +4877,18 @@ function renderChat() {
   const workingBotIds = new Set(liveWorkItems.map(item => item.botId));
   const timeline = mergedRoomMessages(ui.roomId, ui.messages);
   const handoffsByTask = new Map();
+  for (const task of currentRoomTasks(room)) {
+    if (task?.id && Array.isArray(task.handoffs) && task.handoffs.length) {
+      handoffsByTask.set(task.id, [...task.handoffs]);
+    }
+  }
   for (const item of timeline) {
     if (isInternalOnlyMessage(item) && item.taskId) {
-      if (!handoffsByTask.has(item.taskId)) handoffsByTask.set(item.taskId, []);
-      handoffsByTask.get(item.taskId).push(item);
+      const existing = handoffsByTask.get(item.taskId) || [];
+      if (!existing.some(h => h.id === item.id)) {
+        existing.push(item);
+        handoffsByTask.set(item.taskId, existing);
+      }
     }
   }
   const visibleTimeline = timeline.filter(message => !message.promptResponse && !isInternalOnlyMessage(message));

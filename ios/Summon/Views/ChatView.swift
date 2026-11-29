@@ -130,11 +130,19 @@ struct ChatView: View {
     }
     private var messages: [SummonMessage] { store.messagesForRoom(roomID) }
     private var visibleMessages: [SummonMessage] { messages.filter { !$0.isInternalOnly } }
-    private var handoffsByTask: [String: [SummonMessage]] {
-        var map: [String: [SummonMessage]] = [:]
+    private var handoffsByTask: [String: [SummonTaskHandoff]] {
+        var map: [String: [SummonTaskHandoff]] = [:]
+        for task in roomTasks {
+            if let list = task.handoffs, !list.isEmpty {
+                map[task.id] = list
+            }
+        }
         for item in messages where item.isInternalOnly {
-            if let tid = item.taskId, !tid.isEmpty {
-                map[tid, default: []].append(item)
+            guard let tid = item.taskId, !tid.isEmpty, let det = item.trimmedDetails else { continue }
+            var list = map[tid] ?? []
+            if !list.contains(where: { $0.id == item.id }) {
+                list.append(SummonTaskHandoff(id: item.id, sender_id: item.senderId, sender_name: nil, details: det, mentions: item.mentions, created_at: item.createdAt))
+                map[tid] = list
             }
         }
         return map
@@ -172,7 +180,7 @@ struct ChatView: View {
                         let gapSeconds = (currentDate != nil && prevDate != nil) ? currentDate!.timeIntervalSince(prevDate!) : nil
                         let showTimeDivider = index == 0 || (gapSeconds != nil && gapSeconds! >= 300)
                         let grouped = !showTimeDivider && previous?.senderId == message.senderId && (gapSeconds == nil || (gapSeconds! >= 0 && gapSeconds! <= 120))
-                        let attachedHandoffs: [SummonMessage] = {
+                        let attachedHandoffs: [SummonTaskHandoff] = {
                             guard let tid = message.taskId, !tid.isEmpty, lastBotByTask[tid] == message.id else { return [] }
                             return handoffMap[tid] ?? []
                         }()
@@ -1305,7 +1313,7 @@ private struct MessageRow: View {
     let roomID: String
     let previousID: String?
     let grouped: Bool
-    var attachedHandoffs: [SummonMessage] = []
+    var attachedHandoffs: [SummonTaskHandoff] = []
     let onReply: () -> Void
 
     private var bot: SummonBot? { store.bots.first { $0.id == message.senderId } }
@@ -1422,10 +1430,10 @@ private struct MessageRow: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 ForEach(attachedHandoffs) { item in
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(store.name(for: item.senderId))
+                                        Text(item.sender_name ?? store.name(for: item.sender_id))
                                             .summonFont(.caption2, weight: .semibold)
                                             .foregroundStyle(.secondary)
-                                        Text(item.trimmedDetails ?? "")
+                                        Text(item.details)
                                             .summonFont(.caption)
                                             .foregroundStyle(.primary)
                                             .fixedSize(horizontal: false, vertical: true)

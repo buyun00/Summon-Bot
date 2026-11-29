@@ -172,7 +172,6 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
         return content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && trimmedDetails != nil
             && attachments.isEmpty
-            && references.isEmpty
             && prompt == nil
             && promptResponse == nil
     }

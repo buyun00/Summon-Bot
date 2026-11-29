@@ -249,7 +249,7 @@ export async function startGateway(options = {}) {
           applyWindow(currentInstall);
           if (path === '/api/bootstrap' && req.method === 'GET') {
             const updating = platform.draining || closing || ['converting', 'data_ready'].includes(currentInstall?.phase);
-            return json(res, 200, { protocolVersion, updating, version: release?.version ?? options.version ?? null, releasesUrl: '/api/releases' });
+            return json(res, 200, { protocolVersion, updating, version: release?.version ?? options.version ?? null, buildId: release?.buildId ?? null, releasesUrl: '/api/releases' });
           }
           if (closing) reject('updating', 'Summon Bot is stopping', 503);
           if (!path.startsWith('/api/')) reject('not_found', 'Route not found', 404);

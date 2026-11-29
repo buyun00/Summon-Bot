@@ -301,8 +301,23 @@ export class TaskObserver {
       if (!parsed) return;
 
       track.everEvaluated = true;
+      const fallbackUsage = {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      };
       track.history.push(deltaMsg, {
         role: 'assistant',
+        api: answer.api || model.api,
+        provider: answer.provider || model.provider,
+        model: answer.model || model.id,
+        stopReason: answer.stopReason || 'stop',
+        usage: answer.usage && typeof answer.usage === 'object'
+          ? { ...fallbackUsage, ...answer.usage, cost: { ...fallbackUsage.cost, ...(answer.usage.cost || {}) } }
+          : fallbackUsage,
         timestamp: Date.now(),
         content: [{ type: 'text', text: JSON.stringify(parsed).slice(0, 600) }],
       });

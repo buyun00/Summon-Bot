@@ -27,6 +27,20 @@ function cleanText(value, maxLen = 200) {
   return value.replace(/\s+/g, ' ').trim().slice(0, maxLen);
 }
 
+function cleanErrorSummary(value, maxLen = 80) {
+  if (typeof value !== 'string') return '';
+  let text = value;
+  if (text.includes('#< CLIXML') || text.includes('<Objs ')) {
+    const errParts = [...text.matchAll(/<S S="Error">([\s\S]*?)<\/S>/g)]
+      .map(m => m[1].replace(/_x000D__x000A_/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim())
+      .filter(Boolean);
+    text = errParts.length
+      ? errParts.join(' ')
+      : text.replace(/#< CLIXML[\s\S]*/g, '').replace(/<[^>]+>/g, ' ');
+  }
+  return cleanText(text, maxLen) || '命令执行异常';
+}
+
 function normalizeOwner(owner, roomMembers) {
   if (owner == null || owner === '') return null;
   const resolved = typeof owner === 'string'
@@ -184,6 +198,9 @@ export class TaskManager {
         AND json_extract(data,'$.taskId')=?
         AND COALESCE(TRIM(json_extract(data,'$.content')), '') = ''
         AND COALESCE(TRIM(json_extract(data,'$.details')), '') != ''
+        AND json_array_length(COALESCE(json_extract(data,'$.attachments'), '[]')) = 0
+        AND json_extract(data,'$.prompt') IS NULL
+        AND json_extract(data,'$.promptResponse') IS NULL
       ORDER BY created_at, rowid
     `).all(roomId, taskId);
     return rows.slice(-30).map(row => {
@@ -620,7 +637,7 @@ export class TaskManager {
         patch.waiting_reason = null;
       }
       if (status === 'failed' && meta.error) {
-        patch.milestones = this.appendMilestone(task, `会话异常结束：${cleanText(meta.error, 80)}`, 'alert');
+        patch.milestones = this.appendMilestone(task, `会话异常结束：${cleanErrorSummary(meta.error, 80)}`, 'alert');
       }
     }
 

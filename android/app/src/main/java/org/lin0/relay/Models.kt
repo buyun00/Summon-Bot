@@ -199,7 +199,6 @@ data class SummonMessage(
             content.isBlank()
                 && trimmedDetails != null
                 && attachments.isEmpty()
-                && references.isEmpty()
                 && prompt == null
                 && promptResponse == null
             )
