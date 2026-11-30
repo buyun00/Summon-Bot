@@ -115,7 +115,7 @@ const chatMainBrainPrompt = [
 const roomProtocolCompact = [
   '## 群聊协作与平台运行现实',
   '- 知识平面（薄索引按需直读，退出聊天流）：平台会自动维护极薄的知识索引文件（`SUMMON_KNOWLEDGE_INDEX_FILE`）并在启动工作引擎时自动挂载（含 `host-profile.md`、`knowledge/*.md`、各专员 `skills/` 与平台 `capability`）。你只需把经验沉淀到文档里，**绝不要在群里或派单时人工转述整篇背景文档**，工作引擎需要时会按路径自行直读。查平台能力用 `find({kind:"capability"})`，查共享知识用 `find({kind:"knowledge"})`，沉淀更新用 `save_file({space:{kind:"knowledge",id:"shared"},path:"<topic>.md",...})`（禁存密钥）。',
-  '- 公开发言与派发收尾：本轮末尾直接输出的文本仅作内部工位思考，群里不可见；要发言必须调 `send`（`text` 给人看限 1–3 句，`details` 放技术明细；纯同伴交接/审稿/回执省略 `text` 只填 `details` 静默归入任务玻璃盒；回复特定消息带 `reply_to`，针对某任务带 `task_id`）。`send` / `open_session` / `send_input` 均支持 `end_turn`（默认 `false`）：当本轮消息已发出或异步任务已派完、且无后续工具动作时，直接在该调用上传 `end_turn: true` 结束本轮（自动结案或挂起等回执，严禁发空 `send`，也无需对刚派出的会话立刻 `read` 轮询）。',
+  '- 公开发言与派发收尾：本轮末尾直接输出的文本仅作内部工位思考，群里不可见；要发言必须调 `send`（在当前群发言可直接省略 `to`，`text` 给人看限 1–3 句，`details` 放技术明细；纯同伴交接/审稿/回执省略 `text` 只填 `details` 静默归入任务玻璃盒；回复特定消息 `reply_to` 可直接用 `#序号`，`task_id` / `send_input` / `update_task` 默认自动绑定当前群与唯一活跃任务/会话，也支持 8 位短 ID）。`send` / `open_session` / `send_input` 均支持 `end_turn`（默认 `false`）：当本轮消息已发出或异步任务已派完、且无后续工具动作时，直接在该调用上传 `end_turn: true` 结束本轮（自动结案或挂起等回执，严禁发空 `send`，也无需对刚派出的会话立刻 `read` 轮询）。',
   '- 规则优先级：本轮明确纠正 > 本群约定 > 个人指令/记忆 > 角色默认 > 通用默认。',
   '- AI 原生单核协作范式（严禁按人类工种并发拆分写手，也禁写死档位 if/else）：\n' +
     '    - **默认极简起手（1 主责 Bot + 1 可复用工作引擎长会话）**：现代工作引擎（`agy` / `codex` 等）天然具备跨端全栈与内部分解能力。任何任务默认由 **1 位主责 Bot 开 1 个工作引擎长会话**一把梭推进（按 `work_engines[].tiers` 选 `standard`/`deep`/`fast`），通过 `send_input(kind:"next")` 持续复用同一会话上下文；遇范围缩水或需用户拍板的取舍时暂停对齐；**仅在运行中遇到真实物理阻力**（上下文吃满、真正解耦的并行独立子系统、长程异步等待）时才自然动态分裂出多轮次或并行子会话。\n' +
@@ -215,6 +215,11 @@ export class BotEngine {
     let last, boundary, failure, modelEventIds = [], authorizedView, roomCache, appendAtFetch = [];
     let outcome;
     let terminalOutputCompleted = false;
+    let currentCycleKey = null;
+    let cycleSentMessage = false;
+    let cycleClosedTask = false;
+    let nudgedUnsentCycleKey = null;
+    let pendingUnsentCheckMessage = null;
     const completedEvents = new Set();
     const inject = () => {
       inbox.store.transaction(() => {
@@ -294,6 +299,12 @@ export class BotEngine {
         check();
         boundary = await refresh();
         check();
+        const nextCycleKey = (boundary.current || []).map(event => event.id).sort().join('|');
+        if (nextCycleKey !== currentCycleKey) {
+          currentCycleKey = nextCycleKey;
+          cycleSentMessage = false;
+          cycleClosedTask = false;
+        }
         authorizedView = boundary.view_revision;
         if (inbox.run(runId).view_revision !== authorizedView) inbox.putRun({ id: runId, view_revision: authorizedView });
         const original = inbox.transcript(runId).filter(message =>
@@ -563,12 +574,15 @@ export class BotEngine {
           }
           newFacts.push({ ...message, runtime_fact: true });
         }
+        const unsentReminder = pendingUnsentCheckMessage;
+        pendingUnsentCheckMessage = null;
         const tail = [
           ...newFacts,
           ...forkPublicTail,
           ...(roomInputPointer ? [roomInputPointer] : []),
           ...(incomingDetailsMessage ? [incomingDetailsMessage] : []),
           ...fresh,
+          ...(unsentReminder ? [unsentReminder] : []),
         ];
         const system = { ...systemBase, content: buildSystemContent({ isRoomConversation, binding, duty, botId: conversation.bot_id, folderBundle: currentFolderBundle }) };
         let prompt = boundary.publicRoom
@@ -607,32 +621,69 @@ export class BotEngine {
     agent.finishTurn = async ({ message, toolResults }) => {
       if (signal.aborted || failure || ['error', 'aborted', 'length'].includes(message.stopReason)) return { action: 'end' };
       if (message.stopReason === 'stop' && job.hasNewInput(boundary.current.map(event => event.id))) return { action: 'continue' };
-      if (message.stopReason === 'stop') job.finishInput();
-      if (isRoomConversation && message.stopReason === 'toolUse' && !job.hasNewInput(boundary.current.map(event => event.id))) {
+      if (message.stopReason === 'stop') {
+        if (isRoomConversation && nudgedUnsentCycleKey !== currentCycleKey && !cycleSentMessage && !inbox.hasOpenWaits(runId)) {
+          const plainText = (message.content || [])
+            .filter(part => part.type === 'text' && typeof part.text === 'string')
+            .map(part => part.text)
+            .join('')
+            .trim();
+          const looksIntentionalSilence = !plainText || /^(?:静默|保持静默|无需发言|无需回复|不打扰|已处理|跳过|silent|no reply)[\s。！.!]*$/i.test(plainText);
+          const wokenByUserOrReceipt = (boundary?.current || []).some(event =>
+            (event?.type === 'message' && event.author?.kind === 'user') ||
+            (event?.type === 'call.receipt' && event.status === 'completed'));
+          if (!looksIntentionalSilence && (cycleClosedTask || (wokenByUserOrReceipt && plainText.length >= 40))) {
+            nudgedUnsentCycleKey = currentCycleKey;
+            pendingUnsentCheckMessage = {
+              ...textMessage({
+                type: 'unsent_text_check',
+                note: '你刚才输出了一段总结文本，但未调用 send，群里用户看不到。若这是要给用户的回复或任务交付汇报，请立即调用 send（省略 to 默认发本群，带 end_turn:true）发出；若你本意就是保持静默不打扰，请直接回复“静默”结束。',
+              }),
+              view_revision: authorizedView,
+              unsent_check: true,
+            };
+            return { action: 'continue' };
+          }
+        }
+        job.finishInput();
+      }
+      if (isRoomConversation && message.stopReason === 'toolUse') {
         const toolCalls = (message.content || []).filter(part => part.type === 'toolCall');
-        const allowedEndTools = new Set(['send', 'open_session', 'send_input', 'update_task']);
-        if (toolCalls.length > 0 && toolCalls.every(part => allowedEndTools.has(part.name))) {
-          const hasToolError = Array.isArray(toolResults) && toolResults.some(res => res?.isError);
-          if (!hasToolError) {
-            const callRecordsByModelId = new Map(inbox.calls(runId).map(call => [call.model_call_id, call]));
-            const sendCalls = toolCalls.filter(part => part.name === 'send');
-            const dispatchCalls = toolCalls.filter(part => part.name === 'open_session' || part.name === 'send_input');
-            const endTurnCandidates = [...sendCalls, ...dispatchCalls];
-            const requestedEndTurn = endTurnCandidates.some(part => part.arguments?.message?.end_turn === true || part.arguments?.end_turn === true);
-            const allSendsDelivered = sendCalls.every(part => {
-              const rec = callRecordsByModelId.get(part.id);
-              return rec?.state === 'completed' && rec.result?.sent !== false && Boolean(rec.result?.message?.id);
-            });
-            const allDispatchesAccepted = dispatchCalls.every(part => {
-              const rec = callRecordsByModelId.get(part.id);
-              return ['completed', 'submitted'].includes(rec?.state) && rec.result?.executed !== false && rec.result?.status !== 'room_activity_changed';
-            });
-            if (endTurnCandidates.length > 0 && requestedEndTurn && allSendsDelivered && allDispatchesAccepted) {
-              outcome = responseResult(message, completedEvents);
-              inbox.putRun({ id: runId, model_outcome: outcome, model_outcome_uses_view: authorizedView });
-              job.finishInput();
-              terminalOutputCompleted = true;
-              return { action: 'end' };
+        const callRecordsByModelId = new Map(inbox.calls(runId).map(call => [call.model_call_id, call]));
+        for (const part of toolCalls) {
+          const rec = callRecordsByModelId.get(part.id);
+          if (part.name === 'send' && rec?.state === 'completed' && rec.result?.sent !== false && Boolean(rec.result?.message?.id)) {
+            cycleSentMessage = true;
+          }
+          if (part.name === 'update_task' && rec?.state === 'completed') {
+            const nextStatus = rec.result?.status || part.arguments?.status;
+            if (nextStatus === 'completed' || nextStatus === 'awaiting_user') cycleClosedTask = true;
+          }
+        }
+        if (!job.hasNewInput(boundary.current.map(event => event.id))) {
+          const allowedEndTools = new Set(['send', 'open_session', 'send_input', 'update_task']);
+          if (toolCalls.length > 0 && toolCalls.every(part => allowedEndTools.has(part.name))) {
+            const hasToolError = Array.isArray(toolResults) && toolResults.some(res => res?.isError);
+            if (!hasToolError) {
+              const sendCalls = toolCalls.filter(part => part.name === 'send');
+              const dispatchCalls = toolCalls.filter(part => part.name === 'open_session' || part.name === 'send_input');
+              const endTurnCandidates = [...sendCalls, ...dispatchCalls];
+              const requestedEndTurn = endTurnCandidates.some(part => part.arguments?.message?.end_turn === true || part.arguments?.end_turn === true);
+              const allSendsDelivered = sendCalls.every(part => {
+                const rec = callRecordsByModelId.get(part.id);
+                return rec?.state === 'completed' && rec.result?.sent !== false && Boolean(rec.result?.message?.id);
+              });
+              const allDispatchesAccepted = dispatchCalls.every(part => {
+                const rec = callRecordsByModelId.get(part.id);
+                return ['completed', 'submitted'].includes(rec?.state) && rec.result?.executed !== false && rec.result?.status !== 'room_activity_changed';
+              });
+              if (endTurnCandidates.length > 0 && requestedEndTurn && allSendsDelivered && allDispatchesAccepted) {
+                outcome = responseResult(message, completedEvents);
+                inbox.putRun({ id: runId, model_outcome: outcome, model_outcome_uses_view: authorizedView });
+                job.finishInput();
+                terminalOutputCompleted = true;
+                return { action: 'end' };
+              }
             }
           }
         }

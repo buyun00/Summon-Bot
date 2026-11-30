@@ -1167,9 +1167,326 @@ export class SummonPlatform {
       'Your wait_ref delivers the terminal receipt or an input request to this run automatically. You can end this turn while waiting, continue independent work, or use read for a specific observation or control target.' } : {}) };
   }
 
-  async executeTool(name, args, input) {
-    validateTool(name, args);
+  stripHandlePrefix(value) {
+    if (typeof value !== 'string') return '';
+    return value.trim().replace(/^(?:room|task|session|conv|conversation|msg|event|bot|workspace|ws|file|call|wait):/i, '').trim();
+  }
+
+  resolveHandle(value, kind, context, { roomId = null } = {}) {
+    const raw = typeof value === 'string' ? value : (value && typeof value === 'object' && typeof value.id === 'string' ? value.id : null);
+    if (raw == null || !raw.trim()) return value;
+    const exact = raw.trim();
+    const cleaned = this.stripHandlePrefix(exact);
+    const wrap = resolved => (value && typeof value === 'object' ? { ...value, id: resolved } : resolved);
+    const pickUnique = (items, label) => {
+      if (items.length === 1) return wrap(items[0].id);
+      if (items.length > 1) {
+        reject('ambiguous_id', `Ambiguous ${label} handle "${exact}" matches: ${items.slice(0, 5).map(item => item.id).join(', ')}. Use a longer prefix.`, 409);
+      }
+      return null;
+    };
+
+    switch (kind) {
+      case 'room': {
+        if (this.store.get('rooms', exact)) return wrap(exact);
+        if (cleaned && this.store.get('rooms', cleaned)) return wrap(cleaned);
+        const accessible = this.store.list('rooms').filter(room =>
+          context.actor.kind === 'user' || room.members?.includes(context.actor.id));
+        const byName = pickUnique(accessible.filter(room => room.name === exact || (cleaned && room.name === cleaned)), 'room');
+        if (byName) return byName;
+        if (cleaned.length >= 6) {
+          const byPrefix = pickUnique(accessible.filter(room => room.id.startsWith(cleaned)), 'room');
+          if (byPrefix) return byPrefix;
+        }
+        return wrap(cleaned || exact);
+      }
+      case 'task': {
+        if (this.store.get('room-tasks', exact)) return wrap(exact);
+        if (cleaned && this.store.get('room-tasks', cleaned)) return wrap(cleaned);
+        if (cleaned.length >= 6) {
+          const allTasks = this.store.list('room-tasks');
+          const scoped = roomId ? allTasks.filter(task => task.room_id === roomId) : allTasks;
+          const byScoped = pickUnique(scoped.filter(task => task.id.startsWith(cleaned)), 'task');
+          if (byScoped) return byScoped;
+          if (roomId) {
+            const byAll = pickUnique(allTasks.filter(task => task.id.startsWith(cleaned)), 'task');
+            if (byAll) return byAll;
+          }
+        }
+        return wrap(cleaned || exact);
+      }
+      case 'session': {
+        if (this.store.get(sessionRecords, exact)) return wrap(exact);
+        if (cleaned && this.store.get(sessionRecords, cleaned)) return wrap(cleaned);
+        if (cleaned.length >= 6) {
+          const readable = this.store.list(sessionRecords).filter(session =>
+            session.id.startsWith(cleaned) && this.executions.canRead({ kind: 'session', id: session.id }, session, context));
+          const byPrefix = pickUnique(readable, 'session');
+          if (byPrefix) return byPrefix;
+        }
+        return wrap(cleaned || exact);
+      }
+      case 'conversation': {
+        if (this.store.get(conversationRecords, exact)) return wrap(exact);
+        if (cleaned && this.store.get(conversationRecords, cleaned)) return wrap(cleaned);
+        if (cleaned.length >= 6) {
+          const readable = this.store.list(conversationRecords).filter(conv =>
+            conv.id.startsWith(cleaned) && this.executions.canRead({ kind: 'conversation', id: conv.id }, conv, context));
+          const byPrefix = pickUnique(readable, 'conversation');
+          if (byPrefix) return byPrefix;
+        }
+        return wrap(cleaned || exact);
+      }
+      case 'event': {
+        if (this.store.get('messages', exact) || this.store.get('platform-events', exact)) return wrap(exact);
+        if (cleaned && (this.store.get('messages', cleaned) || this.store.get('platform-events', cleaned))) return wrap(cleaned);
+        const seqMatch = cleaned.match(/^#?(\d+)$/);
+        if (seqMatch && roomId) {
+          const seq = Number(seqMatch[1]);
+          const found = this.store.list('messages').find(msg => msg.roomId === roomId && msg.sequence === seq);
+          if (found) return wrap(found.id);
+        }
+        if (cleaned.length >= 6) {
+          const allMsgs = this.store.list('messages');
+          const scoped = roomId ? allMsgs.filter(msg => msg.roomId === roomId) : allMsgs;
+          const byScoped = pickUnique(scoped.filter(msg => msg.id.startsWith(cleaned)), 'event');
+          if (byScoped) return byScoped;
+          if (roomId) {
+            const byAll = pickUnique(allMsgs.filter(msg => msg.id.startsWith(cleaned)), 'event');
+            if (byAll) return byAll;
+          }
+        }
+        return wrap(cleaned || exact);
+      }
+      case 'bot': {
+        if (exact === 'user' || cleaned === 'user') return wrap('user');
+        if (this.store.get(botRecords, exact)) return wrap(exact);
+        if (cleaned && this.store.get(botRecords, cleaned)) return wrap(cleaned);
+        const bots = this.store.list(botRecords).filter(bot => !bot.archivedAt);
+        const byName = pickUnique(bots.filter(bot => bot.name === exact || (cleaned && bot.name === cleaned)), 'bot');
+        if (byName) return byName;
+        if (cleaned.length >= 6) {
+          const byPrefix = pickUnique(bots.filter(bot => bot.id.startsWith(cleaned) || bot.id.replace(/^bot-/, '').startsWith(cleaned)), 'bot');
+          if (byPrefix) return byPrefix;
+        }
+        return wrap(cleaned || exact);
+      }
+      case 'workspace': {
+        const list = this.workspaceRecords();
+        if (list.some(ws => ws.id === exact)) return wrap(exact);
+        if (cleaned && list.some(ws => ws.id === cleaned)) return wrap(cleaned);
+        const byName = pickUnique(list.filter(ws => ws.name === exact || (cleaned && ws.name === cleaned)), 'workspace');
+        if (byName) return byName;
+        if (cleaned.length >= 6) {
+          const byPrefix = pickUnique(list.filter(ws => ws.id.startsWith(cleaned)), 'workspace');
+          if (byPrefix) return byPrefix;
+        }
+        return wrap(exact);
+      }
+      case 'file': case 'call': case 'wait': case 'wakeup': {
+        const recordKind = { file: 'platform-files', call: 'platform-calls', wait: waitRecords, wakeup: wakeupRecords }[kind];
+        if (this.store.get(recordKind, exact)) return wrap(exact);
+        if (cleaned && this.store.get(recordKind, cleaned)) return wrap(cleaned);
+        if (cleaned.length >= 6) {
+          const byPrefix = pickUnique(this.store.list(recordKind).filter(item => item.id.startsWith(cleaned)), kind);
+          if (byPrefix) return byPrefix;
+        }
+        return wrap(cleaned || exact);
+      }
+      default:
+        return value;
+    }
+  }
+
+  resolveExecutionTarget(rawTarget, actionKind, context, currentRoomId) {
+    if (rawTarget == null || rawTarget === '') {
+      if (context.actor.kind !== 'bot') {
+        reject('invalid_arguments', `Missing target execution for ${actionKind}`);
+      }
+      const owned = this.store.list(sessionRecords).filter(session =>
+        !session.authority_revoked &&
+        (session.execution_actor?.id === context.actor.id || session.owner?.id === context.actor.id) &&
+        (!currentRoomId || session.origin_room?.id === currentRoomId));
+      if (actionKind === 'next') {
+        const resumable = owned
+          .filter(session => !this.isActiveSession(session) && session.engine !== 'exec' && session.can_continue !== false)
+          .sort((a, b) => (Date.parse(b.updated_at || b.created_at || 0) || 0) - (Date.parse(a.updated_at || a.created_at || 0) || 0));
+        if (resumable.length === 1) return { kind: 'session', id: resumable[0].id };
+        if (resumable.length > 1) {
+          const activeTasks = currentRoomId ? this.tasks.listForRoom(currentRoomId).filter(t => t.status === 'active' || t.status === 'awaiting_user') : [];
+          if (activeTasks.length === 1) {
+            const linked = resumable.filter(session => (activeTasks[0].session_ids || []).includes(session.id) || session.task_id === activeTasks[0].id);
+            if (linked.length === 1) return { kind: 'session', id: linked[0].id };
+          }
+          reject('ambiguous_target', `Multiple resumable sessions in this room (${resumable.slice(0, 5).map(s => s.id.slice(0, 8)).join(', ')}); pass target with an 8-char session id.`, 409);
+        }
+        reject('execution_not_found', 'No resumable session found in this room; specify target session id explicitly.', 404);
+      }
+      const active = owned.filter(session => this.isActiveSession(session));
+      if (active.length === 1) return { kind: 'session', id: active[0].id };
+      if (active.length > 1) {
+        reject('ambiguous_target', `Multiple active sessions in this room (${active.slice(0, 5).map(s => s.id.slice(0, 8)).join(', ')}); pass target with an 8-char session id.`, 409);
+      }
+      reject('execution_not_found', 'No active session found in this room; specify target session id explicitly.', 404);
+    }
+    if (typeof rawTarget === 'string') {
+      const asSession = this.resolveHandle(rawTarget, 'session', context);
+      if (typeof asSession === 'string' && this.store.get(sessionRecords, asSession)) {
+        return { kind: 'session', id: asSession };
+      }
+      const asConv = this.resolveHandle(rawTarget, 'conversation', context);
+      if (typeof asConv === 'string' && this.store.get(conversationRecords, asConv)) {
+        return { kind: 'conversation', id: asConv };
+      }
+      return { kind: 'session', id: this.stripHandlePrefix(rawTarget) || rawTarget.trim() };
+    }
+    if (rawTarget && typeof rawTarget === 'object' && typeof rawTarget.id === 'string') {
+      const targetKind = rawTarget.kind === 'conversation' ? 'conversation' : 'session';
+      return { ...rawTarget, id: this.resolveHandle(rawTarget.id, targetKind, context) };
+    }
+    return rawTarget;
+  }
+
+  normalizeToolArgs(name, rawArgs, context) {
+    if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) return rawArgs;
+    const args = { ...rawArgs };
+    const currentRoomId = context.conversation?.space?.kind === 'room'
+      ? context.conversation.space.id
+      : (context.session?.origin_room?.id ?? null);
+
+    switch (name) {
+      case 'send': {
+        if (args.to == null || args.to === '') {
+          if (currentRoomId) args.to = currentRoomId;
+          else reject('invalid_arguments', 'Invalid arguments for send: missing "to" (required outside a Room conversation)');
+        } else {
+          const rawTo = typeof args.to === 'string' ? args.to : args.to?.id;
+          const resolved = this.resolveHandle(args.to, 'room', context);
+          const resolvedId = typeof resolved === 'string' ? resolved : resolved?.id;
+          if (!resolvedId || !this.store.get('rooms', resolvedId)) {
+            reject('room_not_found', `Unknown room ${JSON.stringify(rawTo)}.${currentRoomId ? ` Omit "to" to send to the current room (${currentRoomId}), or pass a valid room id/name.` : ' Pass a valid room id or name.'}`, 404);
+          }
+          args.to = resolved;
+        }
+        const targetRoomId = typeof args.to === 'string' ? args.to : args.to?.id;
+        if (args.reply_to != null) args.reply_to = this.resolveHandle(args.reply_to, 'event', context, { roomId: targetRoomId });
+        if (args.origin_message_id != null) args.origin_message_id = this.resolveHandle(args.origin_message_id, 'event', context, { roomId: targetRoomId });
+        if (args.task_id != null) args.task_id = this.resolveHandle(args.task_id, 'task', context, { roomId: targetRoomId });
+        if (Array.isArray(args.mentions)) {
+          args.mentions = args.mentions.map(item => (typeof item === 'string' ? this.resolveHandle(item, 'bot', context) : item));
+        }
+        if (Array.isArray(args.references)) {
+          args.references = args.references.map(item => (
+            item && typeof item === 'object' && typeof item.id === 'string' && item.kind
+              ? { ...item, id: this.resolveHandle(item.id, item.kind, context, { roomId: targetRoomId }) }
+              : item
+          ));
+        }
+        break;
+      }
+      case 'update_task': {
+        if (args.room == null || args.room === '') {
+          if (currentRoomId) args.room = currentRoomId;
+          else reject('invalid_arguments', 'Invalid arguments for update_task: missing "room" (required outside a Room conversation)');
+        } else {
+          args.room = this.resolveHandle(args.room, 'room', context);
+        }
+        const targetRoomId = typeof args.room === 'string' ? args.room : args.room?.id;
+        if (args.task_id != null) args.task_id = this.resolveHandle(args.task_id, 'task', context, { roomId: targetRoomId });
+        if (typeof args.owner === 'string') args.owner = this.resolveHandle(args.owner, 'bot', context);
+        if (args.origin_message_id != null) args.origin_message_id = this.resolveHandle(args.origin_message_id, 'event', context, { roomId: targetRoomId });
+        break;
+      }
+      case 'open_session': {
+        if (args.task_id != null) args.task_id = this.resolveHandle(args.task_id, 'task', context, { roomId: currentRoomId });
+        if (typeof args.workspace === 'string' && !/^[a-zA-Z]:[\\/]|^\//.test(args.workspace)) {
+          args.workspace = this.resolveHandle(args.workspace, 'workspace', context);
+        }
+        if (args.work_room != null) args.work_room = this.resolveHandle(args.work_room, 'room', context);
+        if (args.work_source != null) {
+          const rawSrc = typeof args.work_source === 'string' ? args.work_source : args.work_source?.id;
+          const strippedSrc = this.stripHandlePrefix(rawSrc || '');
+          const effectiveRoom = (typeof args.work_room === 'string' ? args.work_room : args.work_room?.id) || currentRoomId;
+          if (!args.work_room && currentRoomId && (strippedSrc === currentRoomId || Boolean(this.store.get('rooms', strippedSrc)))) {
+            delete args.work_source;
+          } else {
+            if (!args.work_room && currentRoomId) args.work_room = currentRoomId;
+            args.work_source = this.resolveHandle(args.work_source, 'event', context, { roomId: effectiveRoom });
+          }
+        }
+        if (args.origin_message_id != null) {
+          args.origin_message_id = this.resolveHandle(args.origin_message_id, 'event', context, { roomId: currentRoomId });
+        }
+        break;
+      }
+      case 'send_input':
+      case 'stop_session': {
+        args.target = this.resolveExecutionTarget(args.target, name === 'stop_session' ? 'stop' : args.kind, context, currentRoomId);
+        break;
+      }
+      case 'configure_session': {
+        if (args.target != null) args.target = this.resolveHandle(args.target, 'session', context);
+        break;
+      }
+      case 'configure_room': {
+        if (args.room == null || args.room === '') {
+          if (currentRoomId) args.room = currentRoomId;
+          else reject('invalid_arguments', 'Invalid arguments for configure_room: missing "room"');
+        } else {
+          args.room = this.resolveHandle(args.room, 'room', context);
+        }
+        break;
+      }
+      case 'read': {
+        if (args.ref && typeof args.ref === 'object') {
+          const ref = { ...args.ref };
+          if (ref.kind === 'room' && !ref.id && currentRoomId) ref.id = currentRoomId;
+          if (ref.kind === 'knowledge' && !ref.id) ref.id = 'shared';
+          if (typeof ref.id === 'string' && ref.id.trim()) {
+            ref.id = this.resolveHandle(ref.id, ref.kind, context, { roomId: currentRoomId });
+          }
+          if (ref.kind === 'workspace_file' && typeof ref.workspace_id === 'string') {
+            ref.workspace_id = this.resolveHandle(ref.workspace_id, 'workspace', context);
+          }
+          args.ref = ref;
+        }
+        break;
+      }
+      case 'find': {
+        if (args.scope && typeof args.scope === 'object' && typeof args.scope.id === 'string') {
+          args.scope = { ...args.scope, id: this.resolveHandle(args.scope.id, args.scope.kind, context, { roomId: currentRoomId }) };
+        }
+        break;
+      }
+      case 'save_file': {
+        if (args.space && typeof args.space === 'object' && typeof args.space.id === 'string') {
+          args.space = { ...args.space, id: this.resolveHandle(args.space.id, args.space.kind, context, { roomId: currentRoomId }) };
+        }
+        break;
+      }
+      case 'configure_bot': {
+        if (args.bot != null) args.bot = this.resolveHandle(args.bot, 'bot', context);
+        break;
+      }
+      case 'set_wakeup': {
+        if (args.bot != null) args.bot = this.resolveHandle(args.bot, 'bot', context);
+        if (args.event_or_time && typeof args.event_or_time === 'object' && args.event_or_time.room != null) {
+          args.event_or_time = { ...args.event_or_time, room: this.resolveHandle(args.event_or_time.room, 'room', context) };
+        }
+        break;
+      }
+      case 'manage_update': {
+        if (args.room != null) args.room = this.resolveHandle(args.room, 'room', context);
+        break;
+      }
+    }
+    return args;
+  }
+
+  async executeTool(name, rawArgs, input) {
     const context = this.context(input);
+    const args = this.normalizeToolArgs(name, rawArgs, context);
+    validateTool(name, args);
     if (name === 'send_input' && args.kind === 'reply' && context.actor.kind === 'user') context.allowDraining = true;
     if (context.actor.kind === 'bot') {
       if ((context.origin?.conversation_kind === 'fast_read' || context.conversation?.kind === 'fast_read') && !readTools.has(name)) {
@@ -1423,7 +1740,9 @@ export class SummonPlatform {
       if (actor.kind === 'bot' && (context.session || !context.conversation || context.conversation.kind !== 'room' || context.conversation.session_id)) {
         reject('room_send_forbidden', 'Only the Bot’s main Room conversation can publish messages to a Room', 403);
       }
-      if (!this.canWriteSpace(actor, space, context)) reject('room_forbidden', 'Room is not available for sending', 403);
+      if (!this.canWriteSpace(actor, space, context)) {
+        reject('room_forbidden', `You are not a member of room "${id}" and cannot send there.`, 403);
+      }
       const attachments = args.attachments?.map(ref => normalize(ref, 'file'));
       if (context.session) for (const ref of [...(attachments || []), ...(args.references || [])]) {
         if (!this.canReadReference(ref, context)) reject('share_forbidden', 'A reference is outside this Session’s resource scope', 403);
@@ -1431,8 +1750,16 @@ export class SummonPlatform {
       if (actor.kind === 'bot') this.resources.acquire('message', this.resourceSource(context), { id: call.id }).finish();
       this.calls.bind(call.id, { target: space });
       const sameRoomRun = actor.kind === 'bot' && context.conversation?.kind === 'room' && context.conversation.space?.id === id;
+      let sendTaskId = args.task_id;
+      if (!sendTaskId && actor.kind === 'bot') {
+        const liveTasks = this.tasks.listForRoom(id).filter(t => ['active', 'cooling_down', 'waiting_workspace', 'awaiting_user'].includes(t.status));
+        const ownedLive = liveTasks.filter(t => t.owner_bot_id === actor.id);
+        if (ownedLive.length === 1) sendTaskId = ownedLive[0].id;
+        else if (liveTasks.length === 1) sendTaskId = liveTasks[0].id;
+      }
       const sendResult = this.room.send(id, {
         ...args,
+        ...(sendTaskId ? { task_id: sendTaskId } : {}),
         attachments,
         reply_to: normalize(args.reply_to, 'event'),
         origin_message_id: args.origin_message_id ? normalize(args.origin_message_id, 'event') : undefined,
@@ -1761,9 +2088,17 @@ export class SummonPlatform {
         if (!targetPath) {
           return { ref, kind: 'knowledge', id: 'shared', dir: this.knowledge.dir(), items: this.knowledge.list() };
         }
-        return { ref, ...this.knowledge.read(targetPath) };
+        const doc = this.knowledge.read(targetPath);
+        if (context.actor.kind === 'bot' || args.cursor != null || args.limit != null) {
+          const { content, ...meta } = doc;
+          return this.files.pageText({ ref, ...meta }, content, args.cursor, args.limit);
+        }
+        return { ref, ...doc };
       }
-      case 'room': return this.room.read(args, context.actor.id, { allowCrossRoomGroup: context.actor.kind === 'bot' });
+      case 'room': {
+        const roomReadArgs = context.actor.kind === 'bot' && args.limit === undefined ? { ...args, limit: 15 } : args;
+        return this.room.read(roomReadArgs, context.actor.id, { allowCrossRoomGroup: context.actor.kind === 'bot' });
+      }
       case 'event': {
         const event = this.store.get('platform-events', ref.id);
         return event ?? this.room.read(args, context.actor.id, { allowCrossRoomGroup: context.actor.kind === 'bot' });

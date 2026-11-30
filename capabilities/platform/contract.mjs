@@ -98,8 +98,9 @@ const roomMessageFields = {
   prompt: messagePrompt,
   prompt_response: messagePromptResponse,
 };
-const sendMessage = object({ to: roomOrId, ...roomMessageFields }, ['to']);
+const sendMessage = object({ to: roomOrId, ...roomMessageFields });
 const executionRef = object({ kind: oneOf('session', 'conversation'), id: text }, ['kind', 'id']);
+const executionRefOrId = { anyOf: [executionRef, text] };
 const subscriptionRules = [
   object({
     kind: oneOf('room_base'),
@@ -202,7 +203,7 @@ const updateTaskInput = object({
   steps: array(taskStepInput),
   step_updates: array(taskStepUpdate),
   clear: flag,
-}, ['room']);
+});
 
 const createRoomOpeningMessage = {
   anyOf: [
@@ -224,8 +225,8 @@ const mObj = (properties, required) => ({
   ...(required?.length ? { required } : {}),
 });
 const mRef = mObj({ kind: text, id: text, workspace_id: text, path: text }, ['kind']);
-const mReadRef = mObj({ kind: text, id: text }, ['kind', 'id']);
-const mExecRef = mObj({ kind: oneOf('session', 'conversation'), id: text }, ['kind', 'id']);
+const mReadRef = mObj({ kind: text, id: text }, ['kind']);
+const mExecRef = { type: 'string', description: 'Session/conversation id or 8-char prefix (omit for your sole active session in this room).' };
 const mSecretTarget = mObj({
   kind: oneOf('hub_login', 'hub_register', 'hub_password', 'env', 'model_api_key', 'file_env', 'session_input'),
   label: text,
@@ -272,20 +273,18 @@ const mMessagePrompt = mObj({
   questions: array(mPromptQuestion),
 });
 const mSendMessage = mObj({
-  to: text,
+  to: { type: 'string', description: 'Optional target Room id/name (omit to send to current Room).' },
   text,
   details: text,
   attachments: array(text),
   references: array(mRef),
   mentions: array(text),
-  reply_to: text,
-  for_session_id: text,
-  task_id: text,
-  origin_message_id: text,
+  reply_to: { type: 'string', description: 'Message #seq (e.g. "#8550") or id.' },
+  task_id: { type: 'string', description: 'Optional 8-char task id (auto-bound when room has one active task).' },
   awaiting_reply: flag,
   end_turn: { type: 'boolean', description: 'True to end turn after sending this non-empty message (never send an empty message for end_turn; default false).' },
   prompt: mMessagePrompt,
-}, ['to']);
+});
 const mModel = mObj({
   mode: oneOf('follow_default', 'follow_connection', 'custom'),
   connection_id: text,
@@ -318,13 +317,13 @@ const definitions = [
   ['find', 'Find accessible objects (bot, room, event, file, session, wakeup, conversation, call, wait, workspace, engine, capability, knowledge). Omit scope on kind:"event" for cross-room search.',
     mObj({ kind: oneOf(...kinds), scope: mRef, query: text, cursor: text }, ['kind']),
     object({ kind: oneOf(...kinds), scope: ref, query: text, cursor: text }, ['kind'])],
-  ['read', 'Read an object, history/output, workspace file/dir (put path/directory at top level, not inside ref), knowledge, capability, Bot folder, host profile ({kind:"user",id:"user"}, path:"host-profile.md"), or engine file. For workspace files, limit caps returned lines.',
+  ['read', 'Read an object, history/output (session defaults to latest tail without cursor), workspace file/dir (put path/directory at top level, not inside ref), knowledge, capability, Bot folder, host profile ({kind:"user",id:"user"}, path:"host-profile.md"), or engine file. Supports 8-char short ids and #seq.',
     mObj({ ref: mReadRef, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['ref']),
     object({ ref, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['ref'])],
-  ['send', 'Publish a non-empty Room message (`message:{to,text?,details?,...}`). Concise user text in `text`; technical details in `details` (omit `text` for silent Bot handoffs). Use `prompt` (`kind:"secret"`) for credentials. Set `end_turn:true` on this send when finished with tools this turn (never send an empty message solely for `end_turn`).',
+  ['send', 'Publish a non-empty Room message (`message:{text?,details?,...}`). Omit `to` to send to the current Room. Concise user text in `text`; technical details in `details` (omit `text` for silent Bot handoffs). Use `prompt` (`kind:"secret"`) for credentials. Set `end_turn:true` on this send when finished with tools this turn.',
     mObj({ message: mSendMessage }, ['message']),
-    object({ to: roomOrId, ...roomMessageFields }, ['to']),
-    ({ message }) => message],
+    object({ to: roomOrId, ...roomMessageFields }),
+    args => (args?.message && typeof args.message === 'object' ? args.message : args)],
   ['save_file', 'Save UTF-8 text or copy a File/Workspace source into a Room, Workspace, knowledge ({kind:"knowledge",id:"shared"}), Bot/capability/engine folder, or host profile. Never write secrets.',
     mObj({
       space: mRef,
@@ -394,52 +393,44 @@ const definitions = [
       skip_welcome: flag,
       auto_title: flag,
     }, ['members'])],
-  ['configure_room', 'Update Room title, membership, pins, or project workspace at its current revision.',
-    mObj({ room: text, revision: integer, title: text, workspace: nullableText, add_members: array(text), remove_members: array(text), pin_add: array(mRef), pin_remove: array(mRef) }, ['room', 'revision']),
-    object({ room: refOrId, revision: integer, title: text, workspace: { anyOf: [ref, text, { type: 'null' }] }, add_members: array(principal), remove_members: array(principal), pin_add: array(ref), pin_remove: array(ref) }, ['room', 'revision'])],
-  ['open_session', 'Open an async work Session (work_engines id, "exec", or "pi"). Bind task_id when applicable, pass access:"read" for parallel read-only work, include concise Chinese work_summary, and pass end_turn:true when done dispatching to yield straight to waiting for its receipt.',
+  ['configure_room', 'Update Room title, membership, pins, or project workspace at its current revision (omit room for current Room).',
+    mObj({ room: text, revision: integer, title: text, workspace: nullableText, add_members: array(text), remove_members: array(text), pin_add: array(mRef), pin_remove: array(mRef) }, ['revision']),
+    object({ room: refOrId, revision: integer, title: text, workspace: { anyOf: [ref, text, { type: 'null' }] }, add_members: array(principal), remove_members: array(principal), pin_add: array(ref), pin_remove: array(ref) }, ['revision'])],
+  ['open_session', 'Open an async work Session (work_engines id, "exec", or "pi"). Room and active task bind automatically. Pass access:"read" for parallel read-only work, concise Chinese work_summary, and end_turn:true when done dispatching to yield straight to waiting for its receipt.',
     mObj({
       engine: { type: 'string', description: '"pi", "exec", or work_engines id.' },
-      input: { description: 'For exec: inline command string or {shell:"<cmd>"} (use {script:"scripts/<file>.mjs"} only for Bot script files). For work engines/pi: prompt string or payload object.' },
-      workspace: { type: 'string', description: 'Workspace id or host path.' },
+      input: { description: 'For exec: inline command string or {shell:"<cmd>", timeout_sec?} (default 180s; use {script:"scripts/<file>.mjs"} only for Bot script files). For work engines/pi: prompt string or payload object.' },
+      workspace: { type: 'string', description: 'Workspace id/name or host path.' },
       access: oneOf('read', 'write'),
-      task_id: text,
-      space: mRef,
-      sharing: { description: 'true for room members, or {readers,submitters,controllers}.' },
-      resource_refs: array(mRef),
-      work_room: text,
-      work_source: text,
-      origin_message_id: text,
+      task_id: { type: 'string', description: 'Optional 8-char task id (auto-bound when room has one active task).' },
       work_summary: text,
-      private_work: flag,
       end_turn: { type: 'boolean', description: 'True to end turn immediately and wait for async receipt (default false).' },
     }, ['engine', 'input']),
     publicOpenSessionInput],
   ['configure_session', 'Update work_summary on a Session.',
     mObj({ target: text, work_summary: text }, ['target']),
     configureSessionInput],
-  ['update_task', 'Create or update a Room Task (omit task_id to create). Set intent ("inquiry"|"execute") accurately; mark completed when done.',
+  ['update_task', 'Create or update a Room Task (omit room for current Room; omit task_id+title to update sole active task, or pass title without task_id to create). Set intent ("inquiry"|"execute") accurately; mark completed when done.',
     mObj({
-      room: text,
-      task_id: text,
+      room: { type: 'string', description: 'Optional Room id/name (omit for current Room).' },
+      task_id: { type: 'string', description: 'Optional 8-char task id (omit to update sole active task or create new with title).' },
       title: text,
       intent: oneOf('inquiry', 'execute'),
       done_criteria: text,
       status: oneOf('active', 'cooling_down', 'waiting_workspace', 'awaiting_user', 'completed', 'stopped'),
       owner: text,
-      origin_message_id: text,
       live_summary: text,
       steps: array(mStep),
       step_updates: array(mStep),
       clear: flag,
-    }, ['room']),
+    }),
     updateTaskInput],
-  ['send_input', 'Send reply, steer (hard interrupt unless interrupt:false), or next to a Session or Conversation. Pass end_turn:true when done dispatching to yield straight to waiting for its receipt.',
-    mObj({ target: mExecRef, kind: oneOf('reply', 'steer', 'next'), input: value, request_id: text, interrupt: flag, control_version: integer, end_turn: { type: 'boolean', description: 'True to end turn immediately and wait for async receipt (default false).' } }, ['target', 'kind']),
-    object({ target: executionRef, kind: oneOf('reply', 'steer', 'next'), input: value, request_id: text, interrupt: flag, control_version: integer, end_turn: flag }, ['target', 'kind'])],
-  ['stop_session', 'Interrupt the current in-flight run, turn, or process for the selected scope.',
-    mObj({ target: mExecRef, control_version: integer, scope: oneOf('target', 'target_and_owned_calls') }, ['target']),
-    object({ target: executionRef, control_version: integer, scope: oneOf('target', 'target_and_owned_calls') }, ['target'])],
+  ['send_input', 'Send reply, steer (hard interrupt unless interrupt:false), or next to a Session or Conversation. Omit target to act on your sole active session in this room; pass end_turn:true when done dispatching.',
+    mObj({ target: mExecRef, kind: oneOf('reply', 'steer', 'next'), input: value, request_id: text, interrupt: flag, control_version: integer, end_turn: { type: 'boolean', description: 'True to end turn immediately and wait for async receipt (default false).' } }, ['kind']),
+    object({ target: executionRefOrId, kind: oneOf('reply', 'steer', 'next'), input: value, request_id: text, interrupt: flag, control_version: integer, end_turn: flag }, ['kind'])],
+  ['stop_session', 'Interrupt the current in-flight run, turn, or process for the selected scope (omit target for your sole active session in this room).',
+    mObj({ target: mExecRef, control_version: integer, scope: oneOf('target', 'target_and_owned_calls') }),
+    object({ target: executionRefOrId, control_version: integer, scope: oneOf('target', 'target_and_owned_calls') })],
   ['set_wakeup', 'Create or update an event subscription or time reminder.',
     mObj({ bot: text, subscription: { description: '"new" or {id, revision} to update.' }, event_or_time: mWakeupRule, enabled: flag }, ['bot', 'subscription']),
     object({ bot: refOrId, event_or_time: { anyOf: [...subscriptionRules, object({ kind: oneOf('time'), ...timeFields, interval_ms: interval }, ['kind', 'at'])] }, id: text, revision: integer, enabled: flag }, ['bot']),
@@ -486,21 +477,60 @@ export function idOf(value, kind) {
   reject('invalid_ref', `Expected a ${kind} reference`);
 }
 
-function matches(schema, input) {
-  if (schema.anyOf) return schema.anyOf.some(item => matches(item, input));
-  if (schema.enum) return schema.enum.includes(input);
+function validateAgainst(schema, input, path = '') {
+  const at = path || 'arguments';
+  if (schema.anyOf) {
+    const errs = [];
+    for (const item of schema.anyOf) {
+      const err = validateAgainst(item, input, path);
+      if (!err) return null;
+      errs.push(err);
+    }
+    if (input && typeof input === 'object' && !Array.isArray(input) && typeof input.kind === 'string') {
+      const allowedKinds = schema.anyOf.flatMap(item => item?.properties?.kind?.enum || []);
+      if (allowedKinds.length && !allowedKinds.includes(input.kind)) {
+        return `${path ? `${path}.kind` : 'kind'} expected one of [${[...new Set(allowedKinds)].join(', ')}], got ${JSON.stringify(input.kind)}`;
+      }
+    }
+    return errs[0] || `${at} did not match any allowed format`;
+  }
+  if (schema.enum) {
+    return schema.enum.includes(input) ? null : `${at} expected one of [${schema.enum.join(', ')}], got ${JSON.stringify(input)}`;
+  }
   switch (schema.type) {
     case 'object': {
-      if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
-      return (schema.required || []).every(key => Object.hasOwn(input, key)) && Object.keys(input).every(key =>
-        schema.properties && Object.hasOwn(schema.properties, key) ? matches(schema.properties[key], input[key]) : schema.additionalProperties === true);
+      if (!input || typeof input !== 'object' || Array.isArray(input)) return `${at} must be an object`;
+      for (const key of schema.required || []) {
+        if (!Object.hasOwn(input, key)) return `missing required field "${path ? `${path}.${key}` : key}"`;
+      }
+      for (const key of Object.keys(input)) {
+        const childPath = path ? `${path}.${key}` : key;
+        if (schema.properties && Object.hasOwn(schema.properties, key)) {
+          const err = validateAgainst(schema.properties[key], input[key], childPath);
+          if (err) return err;
+        } else if (schema.additionalProperties !== true) {
+          return `unknown field "${childPath}"`;
+        }
+      }
+      return null;
     }
-    case 'array': return Array.isArray(input) && input.length <= 1000 && input.every(item => matches(schema.items, item));
-    case 'integer': return Number.isSafeInteger(input) && input >= schema.minimum && input <= (schema.maximum ?? Number.MAX_SAFE_INTEGER);
-    case 'string': return typeof input === 'string';
-    case 'boolean': return typeof input === 'boolean';
-    case 'null': return input === null;
-    default: return true;
+    case 'array': {
+      if (!Array.isArray(input)) return `${at} must be an array`;
+      if (input.length > 1000) return `${at} exceeds max length 1000`;
+      for (let i = 0; i < input.length; i++) {
+        const err = validateAgainst(schema.items, input[i], `${path}[${i}]`);
+        if (err) return err;
+      }
+      return null;
+    }
+    case 'integer':
+      return Number.isSafeInteger(input) && input >= schema.minimum && input <= (schema.maximum ?? Number.MAX_SAFE_INTEGER)
+        ? null
+        : `${at} must be an integer >= ${schema.minimum}${schema.maximum != null ? ` and <= ${schema.maximum}` : ''}`;
+    case 'string': return typeof input === 'string' ? null : `${at} must be a string`;
+    case 'boolean': return typeof input === 'boolean' ? null : `${at} must be a boolean`;
+    case 'null': return input === null ? null : `${at} must be null`;
+    default: return null;
   }
 }
 
@@ -508,7 +538,8 @@ export function validateTool(name, args) {
   const tool = byName.get(name);
   if (!tool) reject('tool_not_found', 'Unknown platform tool', 404);
   const schema = runtimeInputs.get(name) ?? tool.inputSchema;
-  if (!matches(schema, args)) reject('invalid_arguments', `Invalid arguments for ${name}`);
+  const err = validateAgainst(schema, args);
+  if (err) reject('invalid_arguments', `Invalid arguments for ${name}: ${err}`);
 }
 
 export function assertRevision(current, supplied, field = 'revision') {

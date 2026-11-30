@@ -109,14 +109,17 @@ export function formatRoomMessage(event, displayName, { includeDetails = false }
       : msg.sender_name
         ? `${msg.sender_name} (${msg.author?.id || 'bot'})`
         : (msg.author?.id || '成员');
-  const header = `${timeStr ? `[${timeStr}] ` : ''}${speaker} [msg:${msg.id}]`;
+  const msgHandle = Number.isSafeInteger(msg.sequence) ? `#${msg.sequence}` : `msg:${String(msg.id || '').slice(0, 8)}`;
+  const header = `${timeStr ? `[${timeStr}] ` : ''}${speaker} [${msgHandle}]`;
   const meta = [];
   if (msg.reply_to) {
     const replyId = typeof msg.reply_to === 'string' ? msg.reply_to : msg.reply_to?.id;
-    if (replyId) meta.push(`回复: msg:${replyId}`);
+    const replySeq = typeof msg.reply_to === 'object' && Number.isSafeInteger(msg.reply_to?.sequence) ? msg.reply_to.sequence : null;
+    if (replySeq != null) meta.push(`回复: #${replySeq}`);
+    else if (replyId) meta.push(`回复: ${String(replyId).slice(0, 8)}`);
   }
   if (msg.task_id) {
-    meta.push(`任务: task:${msg.task_id}`);
+    meta.push(`任务: ${String(msg.task_id).slice(0, 8)}`);
   }
   if (msg.mentions?.length) {
     const targets = msg.mentions.map(item => (typeof item === 'string' ? item : item?.id)).filter(Boolean);

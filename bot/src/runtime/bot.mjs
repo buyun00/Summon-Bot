@@ -1396,7 +1396,14 @@ export class BotRuntime {
       }
       // The event names an immutable receipt position. A newer receipt may already exist on the call.
       const result = event.result ?? observation.result;
-      const content = JSON.stringify(result ?? null);
+      const alreadyReadTerminal = inbox.calls(runId).some(call =>
+        call.tool === 'read' && call.state === 'completed' &&
+        call.result?.output_call_id === event.call_id && call.result?.in_progress === false &&
+        Boolean(call.result?.output || call.result?.error));
+      const effectiveResult = alreadyReadTerminal
+        ? { already_read_in_run: true, status: event.status, note: '本 Run 此前 read(session) 已获取该调用的完整终态输出，不再重复粘贴。' }
+        : result;
+      const content = JSON.stringify(effectiveResult ?? null);
       const isRoomMainReceipt = !conversation.session_id && conversation.kind === 'room' && event.status === 'completed';
       const localCallRecord = inbox.store.getRecord(R.call, event.call_id)
         || (session?.id && session.id !== event.call_id ? inbox.store.getRecord(R.call, session.id) : null);
@@ -1416,7 +1423,7 @@ export class BotRuntime {
         } : {}),
         input_status: result?.input_status, session_status: result?.session_status,
         result_ref: { kind: 'event', id: event.id }, result_position: event.result_position,
-        result: content.length <= 256_000 ? result : { preview: content.slice(0, 256_000), characters: content.length, truncated: true } }));
+        result: content.length <= 256_000 ? effectiveResult : { preview: content.slice(0, 256_000), characters: content.length, truncated: true } }));
     }
     const allBotOwned = this.platform.executions.botWork ? this.platform.executions.botWork(context.actor.id) : this.platform.executions.directWork(conversation.id);
     if (relevantGroups.size || requestIds.size || inbox.calls(runId).some(call => call.tool === 'open_session')) {
@@ -1454,10 +1461,19 @@ export class BotRuntime {
             sessions: [] });
         }
         const descendants = this.platform.executions.descendantSessions(work.id);
-        groups.get(key).sessions.push({ session_id: work.id, engine: work.engine, work_summary: work.work_summary,
+        const isLiveWork = liveSessionStatuses.has(work.status);
+        const isFinishedExec = !isLiveWork && work.engine === 'exec';
+        groups.get(key).sessions.push(isFinishedExec ? {
+          session_id: work.id.slice(0, 8),
+          engine: 'exec',
+          status: work.status,
+          ...(work.work_summary ? { work_summary: work.work_summary } : {}),
+          _finished_exec: true,
+        } : {
+          session_id: work.id, engine: work.engine, work_summary: work.work_summary,
           status: work.status,
           ...(work.live_progress ? { live_progress: work.live_progress } : {}),
-          ...(Array.isArray(work.recent_progress) && work.recent_progress.length ? { recent_progress: work.recent_progress } : {}),
+          ...(isLiveWork && Array.isArray(work.recent_progress) && work.recent_progress.length ? { recent_progress: work.recent_progress } : {}),
           can_steer: Boolean(work.can_steer),
           can_continue: Boolean(work.can_continue),
           control: work.control, latest_call_id: work.latest_call_id,
@@ -1465,9 +1481,17 @@ export class BotRuntime {
             session_id: child.id, engine: child.engine, parent_session_id: child.origin_execution?.id ?? null,
             status: child.status,
           })) } : {}),
-          ...(work.pending_input?.length ? { pending_requests: work.pending_input } : {}) });
+          ...(work.pending_input?.length ? { pending_requests: work.pending_input } : {}),
+        });
       }
-      for (const group of groups.values()) facts.push(textMessage(group));
+      for (const group of groups.values()) {
+        const finishedExecs = group.sessions.filter(s => s._finished_exec);
+        const keepFinished = new Set(finishedExecs.slice(-3));
+        group.sessions = group.sessions
+          .filter(s => !s._finished_exec || keepFinished.has(s))
+          .map(({ _finished_exec, ...rest }) => rest);
+        facts.push(textMessage(group));
+      }
     }
     const storedConv = inbox.conversation(conversation.id);
     const lastInputTokens = storedConv?.last_input_tokens ?? 0;

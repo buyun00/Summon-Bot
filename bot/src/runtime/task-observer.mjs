@@ -11,6 +11,9 @@ const HEARTBEAT_FLUSH_MS = 30_000;
 const FIRST_MUTATION_MIN_MS = 8_000;
 const BATCH_EVENT_THRESHOLD = 6;
 const ALERT_COOLDOWN_MS = 90_000;
+const SILENCE_CHECK_MS = 30_000;
+const SILENCE_WARN_MS = 180_000;
+const SILENCE_CRITICAL_MS = 360_000;
 const MAX_HISTORY_PAIRS = 24;
 
 // Immutable platform-shared system prompt across all active Task Observers for maximum KV-Cache hit.
@@ -102,6 +105,9 @@ export class TaskObserver {
       everEvaluated: false,
       lastAlertAtByKind: new Map(),
       heartbeatTimer: null,
+      silenceTimer: null,
+      lastSignalAtMs: Date.now(),
+      silenceAlertLevelBySession: new Map(),
       controller: null,
       lastSignalSessionId: null,
     };
@@ -120,11 +126,14 @@ export class TaskObserver {
     const track = this.getOrCreateTrack(task);
     track.lastSignalSessionId = sessionId;
     const nowMs = Date.now();
+    track.lastSignalAtMs = nowMs;
+    track.silenceAlertLevelBySession.delete(sessionId);
     const elapsedSec = Math.max(0, Math.round((nowMs - track.createdAtMs) / 1000));
 
     if (signal.type === 'started') {
       track.pendingDelta.push(`[+${elapsedSec}s ${engine}/${shortSid}] 启动：${signal.program || engine}`);
       this.armHeartbeat(track);
+      this.armSilenceWatchdog(track);
       return;
     }
 
@@ -173,6 +182,7 @@ export class TaskObserver {
     } else {
       this.armHeartbeat(track);
     }
+    this.armSilenceWatchdog(track);
   }
 
   onHandoff(taskId, message) {
@@ -206,6 +216,55 @@ export class TaskObserver {
       }
     }, HEARTBEAT_FLUSH_MS);
     track.heartbeatTimer.unref?.();
+  }
+
+  armSilenceWatchdog(track) {
+    if (track.silenceTimer || this.closed) return;
+    track.silenceTimer = setTimeout(() => this.checkTrackSilence(track), SILENCE_CHECK_MS);
+    track.silenceTimer.unref?.();
+  }
+
+  checkTrackSilence(track) {
+    track.silenceTimer = null;
+    if (this.closed || !this.tracks.has(track.taskId)) return;
+    const task = this.platform.tasks?.get?.(track.taskId);
+    if (!task || ['completed', 'stopped'].includes(task.status)) {
+      this.destroyTrack(track.taskId);
+      return;
+    }
+    const liveInfos = [];
+    for (const sid of task.session_ids || []) {
+      const info = this.platform.exec?.liveSilenceInfo?.(sid);
+      if (info) liveInfos.push(info);
+    }
+    if (!liveInfos.length) return;
+
+    const nowMs = Date.now();
+    const elapsedSec = Math.max(0, Math.round((nowMs - track.createdAtMs) / 1000));
+    for (const info of liveInfos) {
+      const prevLevel = track.silenceAlertLevelBySession.get(info.sessionId) || 0;
+      const nextLevel = info.silentMs >= SILENCE_CRITICAL_MS ? 2 : info.silentMs >= SILENCE_WARN_MS ? 1 : 0;
+      if (nextLevel <= prevLevel) continue;
+      track.silenceAlertLevelBySession.set(info.sessionId, nextLevel);
+      const silentSec = Math.round(info.silentMs / 1000);
+      const silentMin = (info.silentMs / 60_000).toFixed(1);
+      const shortSid = String(info.sessionId).slice(0, 8);
+      const severity = nextLevel >= 2 ? 'critical' : 'warn';
+      const lastAct = (info.lastActivity || '未知').slice(0, 80);
+      const summary = `会话 ${info.engine}/${shortSid} 已连续 ${silentSec} 秒（约 ${silentMin} 分钟）无任何输出或工具信号，疑似子命令挂起或静默卡死（最后动作：${lastAct}）。`;
+      track.pendingDelta.push(`[+${elapsedSec}s ${info.engine}/${shortSid}] 静默看门狗(${severity})：${summary}`);
+      if (track.pendingDelta.length > 24) track.pendingDelta.splice(0, track.pendingDelta.length - 24);
+      this.platform.tasks.recordObserverPanel(track.taskId, {
+        live_summary: `疑似静默卡滞（${silentSec}s 无输出）：${lastAct}`,
+      });
+      this.platform.tasks.deliverTaskAlert(track.taskId, {
+        severity,
+        kind: 'stall',
+        summary,
+        suggested_action: nextLevel >= 2 ? 'hard_redirect' : 'inspect',
+      }, { sessionId: info.sessionId });
+    }
+    this.armSilenceWatchdog(track);
   }
 
   scheduleFlush(track, force = false) {
@@ -358,6 +417,7 @@ export class TaskObserver {
     const track = this.tracks.get(taskId);
     if (!track) return;
     clearTimeout(track.heartbeatTimer);
+    clearTimeout(track.silenceTimer);
     try { track.controller?.abort(); } catch {}
     this.tracks.delete(taskId);
   }

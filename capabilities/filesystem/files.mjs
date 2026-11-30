@@ -122,7 +122,10 @@ export class Files {
   }
 
   async listWorkspace({ ref, directory = '.', query, cursor, limit = 50 }, workspace, protectedDirectories, authorize) {
-    const relative = directory === '.' ? '.' : filePath(directory);
+    const rawDir = typeof directory === 'string' ? directory.trim() : '.';
+    const relative = !rawDir || rawDir === '.' || rawDir === '/' || rawDir === './'
+      ? '.'
+      : filePath(rawDir.replace(/^\/+/, ''));
     const check = createPathAccess({ workspace: workspace.root, projectOnly: true, protectedDirectories, accessPolicy: workspace.path_policy });
     const target = await check(relative, { directory: true, operations: ['read'] });
     const names = (await readdir(target, { withFileTypes: true })).filter(entry => entry.isDirectory() || entry.isFile() || entry.isSymbolicLink())

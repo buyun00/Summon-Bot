@@ -279,6 +279,8 @@ export class TaskManager {
         || (reqOriginId ? liveRoomTasks.find(t => t.origin_message_id === reqOriginId) : null)
         || liveRoomTasks.find(t => t.auto_created && liveRoomTasks.length === 1)
         || liveRoomTasks.find(t => (nowMs - (Date.parse(t.created_at || 0) || 0)) < 30_000)
+        || (!args.title && liveRoomTasks.length === 1 ? liveRoomTasks[0] : null)
+        || (!args.title ? liveRoomTasks.find(t => t.owner_bot_id === context.actor.id) : null)
         || null;
     }
 
@@ -376,7 +378,11 @@ export class TaskManager {
       steps,
       live_summary,
       milestones,
-      alert: (status === 'completed' || status === 'stopped') ? null : (existing?.alert ?? null),
+      alert: (status === 'completed' || status === 'stopped')
+        ? null
+        : (existing?.alert && !existing.alert.resolved
+            ? { ...existing.alert, resolved: true, resolved_at: nowIso }
+            : (existing?.alert ?? null)),
       cooldown_until: (status === 'cooling_down') ? (existing?.cooldown_until ?? null) : null,
       waiting_reason: (status === 'waiting_workspace' || status === 'cooling_down') ? (existing?.waiting_reason ?? null) : null,
       continuation_count: substantiveChange ? 0 : (existing?.continuation_count ?? 0),
@@ -639,6 +645,13 @@ export class TaskManager {
       if (status === 'failed' && meta.error) {
         patch.milestones = this.appendMilestone(task, `会话异常结束：${cleanErrorSummary(meta.error, 80)}`, 'alert');
       }
+      if (task.alert && !task.alert.resolved) {
+        const alertMatchesSession = !task.alert.target_session_id || task.alert.target_session_id === sessionId;
+        const anySiblingLive = siblingSessions.some(s => LIVE_SESSION_STATUSES.has(s.status));
+        if (alertMatchesSession || !anySiblingLive) {
+          patch.alert = { ...task.alert, resolved: true, resolved_at: nowIso };
+        }
+      }
     }
 
     this.platform.store.save(taskRecords, patch);
@@ -678,23 +691,6 @@ export class TaskManager {
     const severity = alert?.severity === 'critical' ? 'critical' : 'warn';
     const kind = cleanText(alert?.kind || 'drift', 32) || 'drift';
     const suggestedAction = cleanText(alert?.suggested_action || 'inspect', 32) || 'inspect';
-    const alertRecord = {
-      id: randomUUID().slice(0, 8),
-      severity,
-      kind,
-      summary,
-      suggested_action: suggestedAction,
-      at: nowIso,
-      resolved: false,
-    };
-    const milestones = this.appendMilestone(task, `观察提示：${summary.slice(0, 80)}`, 'alert');
-    this.platform.store.save(taskRecords, {
-      id: task.id,
-      alert: alertRecord,
-      milestones,
-      updated_at: nowIso,
-    });
-
     const liveStatuses = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'waiting_workspace', 'needs_input', 'awaiting_input']);
     const resolveActiveBot = botId => {
       if (!botId || botId === 'user' || !room.members.includes(botId)) return null;
@@ -726,6 +722,23 @@ export class TaskManager {
     if (!ownerBot) {
       ownerBot = this.resolveTargetBot(room, task, null);
     }
+    const alertRecord = {
+      id: randomUUID().slice(0, 8),
+      severity,
+      kind,
+      summary,
+      suggested_action: suggestedAction,
+      ...(resolvedSessionId ? { target_session_id: resolvedSessionId } : {}),
+      at: nowIso,
+      resolved: false,
+    };
+    const milestones = this.appendMilestone(task, `观察提示：${summary.slice(0, 80)}`, 'alert');
+    this.platform.store.save(taskRecords, {
+      id: task.id,
+      alert: alertRecord,
+      milestones,
+      updated_at: nowIso,
+    });
     if (ownerBot) {
       const sessionHint = resolvedSessionId ? `（目标会话 session:${resolvedSessionId}）` : '';
       const event = this.platform.store.save('platform-events', {

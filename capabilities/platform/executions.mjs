@@ -373,7 +373,16 @@ export class Executions {
       throw error;
     }
     const updated = this.record(target);
-    return { ...this.baseView(target, updated, context), status: facts.status, target, call_id: call.id };
+    const isAsyncActive = ['running', 'submitted', 'waiting_workspace', 'cooling_down', 'opening'].includes(facts.status);
+    return {
+      ...this.baseView(target, updated, context),
+      status: facts.status,
+      target,
+      call_id: call.id,
+      ...(isAsyncActive && context.actor.kind === 'bot' ? {
+        next_step: '后台会话已启动，完成会自动唤醒并推回执；若本轮无其他消息或派单动作，勿调 read(session) 轮询，直接结束本轮等待（下次派单可直接带 end_turn:true 省一轮）。',
+      } : {}),
+    };
   }
 
   bindSubmission(callId, session, context) {

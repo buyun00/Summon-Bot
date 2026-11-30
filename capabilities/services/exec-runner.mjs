@@ -26,6 +26,16 @@ const MAX_COOLDOWN_CYCLES = 3;
 const MIN_COOLDOWN_MS = 15_000;
 const DEFAULT_COOLDOWN_MS = 5 * 60_000;
 const MAX_COOLDOWN_MS = 2 * 60 * 60_000;
+const DEFAULT_EXEC_TIMEOUT_MS = 180_000;
+const MIN_EXEC_TIMEOUT_MS = 5_000;
+const MAX_EXEC_TIMEOUT_MS = 1_800_000;
+
+function resolveExecTimeoutMs(data) {
+  if (data?.timeout_sec == null) return DEFAULT_EXEC_TIMEOUT_MS;
+  const num = Number(data.timeout_sec);
+  if (!Number.isFinite(num) || num <= 0) return DEFAULT_EXEC_TIMEOUT_MS;
+  return Math.max(MIN_EXEC_TIMEOUT_MS, Math.min(MAX_EXEC_TIMEOUT_MS, Math.round(num * 1000)));
+}
 
 const QUOTA_ERROR_RE = /\b429\b|resource[_\s-]*exhausted|rate[_\s-]*limit|too many requests|quota.*(?:exhaust|exceed|limit|reset)|capacity.*(?:exhaust|limit)|model_capacity_exhausted/i;
 const READ_ONLY_SHELL_RE = /^\s*(?:git\s+(?:status|log|diff|show|branch|rev-parse|remote|tag)|ls|dir|pwd|whoami|hostname|uname|cat|head|tail|wc|rg|grep|findstr|select-string|get-childitem|get-content|get-item|get-process|get-nettcpconnection|ps|ss|netstat|docker\s+(?:ps|logs|inspect|images)|systemctl\s+(?:status|is-active|list-timers)|journalctl|df|free|uptime|node\s+--check|cargo\s+check)\b/i;
@@ -163,6 +173,48 @@ async function readLogPage(filePath, offset = 0, limit = 65_536) {
     const buf = Buffer.alloc(len);
     const { bytesRead } = await fh.read(buf, 0, len, offset);
     return { text: buf.toString('utf8', 0, bytesRead), next_offset: offset + bytesRead, more: offset + bytesRead < size };
+  } finally {
+    await fh.close();
+  }
+}
+
+async function readLogTail(filePath, maxBytes = 12_288, maxLines = null) {
+  const fh = await open(filePath, 'r').catch(err => (err.code === 'ENOENT' ? null : Promise.reject(err)));
+  if (!fh) return { text: '', start_offset: 0, next_offset: 0, total_bytes: 0, has_earlier: false, more: false };
+  try {
+    const size = (await fh.stat()).size;
+    if (!size) return { text: '', start_offset: 0, next_offset: 0, total_bytes: 0, has_earlier: false, more: false };
+    const start = Math.max(0, size - maxBytes);
+    const len = size - start;
+    const buf = Buffer.alloc(len);
+    const { bytesRead } = await fh.read(buf, 0, len, start);
+    let text = buf.toString('utf8', 0, bytesRead);
+    let alignedStart = start;
+    if (start > 0) {
+      const firstNl = text.indexOf('\n');
+      if (firstNl >= 0 && firstNl + 1 < text.length) {
+        alignedStart = start + Buffer.byteLength(text.slice(0, firstNl + 1), 'utf8');
+        text = text.slice(firstNl + 1);
+      }
+    }
+    if (Number.isSafeInteger(maxLines) && maxLines > 0) {
+      const lines = text.split('\n');
+      const trailingEmpty = lines.length > 1 && lines.at(-1) === '';
+      const contentLines = trailingEmpty ? lines.slice(0, -1) : lines;
+      if (contentLines.length > maxLines) {
+        const dropped = contentLines.slice(0, contentLines.length - maxLines).join('\n') + '\n';
+        alignedStart += Buffer.byteLength(dropped, 'utf8');
+        text = contentLines.slice(-maxLines).join('\n') + (trailingEmpty ? '\n' : '');
+      }
+    }
+    return {
+      text,
+      start_offset: alignedStart,
+      next_offset: start + bytesRead,
+      total_bytes: size,
+      has_earlier: alignedStart > 0,
+      more: false,
+    };
   } finally {
     await fh.close();
   }
@@ -592,6 +644,7 @@ export class ExecRunner {
         initialInput,
         programLabel: `${ownerBotId}/${rel}`,
         resumable: data.resume ?? useJsonl,
+        timeoutMs: (!useJsonl && data.keep_input !== true) ? resolveExecTimeoutMs(data) : 0,
         originExecInput: { script: rel, bot: ownerBotId, args: scriptArgs, protocol: useJsonl ? 'summon-jsonl' : 'stdin', env: data.env },
       };
     }
@@ -612,6 +665,7 @@ export class ExecRunner {
       initialInput: data.stdin,
       programLabel: shellText.replace(/\s+/g, ' ').trim().slice(0, 60),
       resumable: false,
+      timeoutMs: data.keep_input === true ? 0 : resolveExecTimeoutMs(data),
     };
   }
 
@@ -711,14 +765,26 @@ export class ExecRunner {
     const live = {
       opId, sessionId: session.id, child, childJob: null,
       secrets: launch.secrets, protocol: launch.protocol, dir,
-      stopping: false, settled: false, nativeOutcome: null, finalResult: null,
-      stdoutTail: '', stderrTail: '', pending: [], drainTimer: null,
+      stopping: false, settled: false, timedOut: false, timeoutMs: launch.timeoutMs || 0,
+      nativeOutcome: null, finalResult: null,
+      stdoutTail: '', stderrTail: '', pending: [], drainTimer: null, timeoutTimer: null,
       hasReadableProgress: false,
       recentProgress: [],
       startedMs: Date.now(),
+      lastSignalAtMs: Date.now(),
+      lastActivityLabel: launch.programLabel || session.work_summary || '',
       engineId, isWrite, dirKey, cooldownCycles,
       launch, call, input, prior, inputRevision, startedAt,
     };
+    if (live.timeoutMs > 0) {
+      live.timeoutTimer = setTimeout(() => {
+        if (live.settled || live.stopping) return;
+        live.timedOut = true;
+        live.childJob?.kill();
+        void terminateTree(child).catch(() => {});
+      }, live.timeoutMs);
+      live.timeoutTimer.unref?.();
+    }
     this.running.set(session.id, live);
     this.store.save(executionRecords, {
       id: session.id,
@@ -733,7 +799,10 @@ export class ExecRunner {
     const writeLog = (file, text) => { try { appendFileSync(join(dir, file), text); } catch {} };
     const pushStep = text => {
       const cleaned = this.clean(String(text || ''), live.secrets).replace(/\s+/g, ' ').trim().slice(0, 160);
-      if (!cleaned || live.recentProgress.at(-1) === cleaned) return;
+      if (!cleaned) return;
+      live.lastSignalAtMs = Date.now();
+      live.lastActivityLabel = cleaned;
+      if (live.recentProgress.at(-1) === cleaned) return;
       live.recentProgress.push(cleaned);
       if (live.recentProgress.length > 6) live.recentProgress.splice(0, live.recentProgress.length - 6);
       this.store.save(executionRecords, { id: session.id, recent_progress: live.recentProgress, updated_at: new Date().toISOString() });
@@ -744,6 +813,8 @@ export class ExecRunner {
     const emitProgress = text => {
       const cleaned = this.clean(String(text || ''), live.secrets).replace(/\s+/g, ' ').trim().slice(0, 60);
       if (!cleaned) return;
+      live.lastSignalAtMs = Date.now();
+      live.lastActivityLabel = cleaned;
       this.store.save(executionRecords, { id: session.id, live_progress: cleaned, updated_at: new Date().toISOString() });
       this.onProgressChange?.(session.id);
     };
@@ -830,6 +901,7 @@ export class ExecRunner {
 
     let stdoutBuf = '';
     const onStdout = chunk => {
+      live.lastSignalAtMs = Date.now();
       const cleaned = this.clean(chunk, live.secrets);
       writeLog('stdout.log', cleaned);
       live.stdoutTail = (live.stdoutTail + cleaned).slice(-32_000);
@@ -842,6 +914,7 @@ export class ExecRunner {
       }
     };
     const onStderr = chunk => {
+      live.lastSignalAtMs = Date.now();
       const cleaned = this.clean(chunk, live.secrets);
       writeLog('stderr.log', cleaned);
       live.stderrTail = (live.stderrTail + cleaned).slice(-16_000);
@@ -868,14 +941,16 @@ export class ExecRunner {
       if (live.settled) return;
       live.settled = true;
       clearTimeout(live.drainTimer);
+      clearTimeout(live.timeoutTimer);
       if (stdoutBuf.trim()) handleEvent(stdoutBuf);
-      if (live.stopping || live.interruptedByRestart) live.childJob?.kill();
+      if (live.stopping || live.interruptedByRestart || live.timedOut) live.childJob?.kill();
       else live.childJob?.release();
       if (this.running.get(session.id) === live) this.running.delete(session.id);
       if (live.isWrite) this.releaseWorkspaceLock(session.id);
 
       const restarted = Boolean(live.interruptedByRestart);
-      const status = restarted
+      const timedOut = Boolean(live.timedOut);
+      const status = (restarted || timedOut)
         ? 'failed'
         : (live.nativeOutcome?.status
           || (spawnError ? 'failed' : live.stopping ? 'stopped' : exitCode === 0 ? 'completed' : 'failed'));
@@ -885,11 +960,15 @@ export class ExecRunner {
       const restartError = canContinueAfterRestart
         ? '后台服务更新或重启中断了本次执行；已保留会话上下文，可直接用 send_input(kind:"next") 接着完成。'
         : '后台服务更新或重启中断了本次执行；如需结果可重新发起。';
+      const timeoutTail = (live.stderrTail.trim() || live.stdoutTail.trim()).slice(-600);
+      const timeoutError = `命令执行超过 ${Math.round((live.timeoutMs || DEFAULT_EXEC_TIMEOUT_MS) / 1000)} 秒未结束已自动终止（可在 input.timeout_sec 调整上限，或排查交互等待/网络阻塞）。${timeoutTail ? `\n末尾输出：${timeoutTail}` : ''}`;
       const error = restarted
         ? restartError
-        : (live.nativeOutcome?.error
-          || (spawnError ? this.clean(spawnError.message, live.secrets) : null)
-          || (status === 'failed' ? (live.stderrTail.trim() || `Exited with ${exitSignal || `code ${exitCode}`}`) : null));
+        : timedOut
+          ? timeoutError
+          : (live.nativeOutcome?.error
+            || (spawnError ? this.clean(spawnError.message, live.secrets) : null)
+            || (status === 'failed' ? (live.stderrTail.trim() || `Exited with ${exitSignal || `code ${exitCode}`}`) : null));
 
       // Global 429 cooldown interception: park & auto-resume instead of failing noisily
       if (!restarted && !live.stopping && !this.closing && status === 'failed' && live.engineId && live.cooldownCycles < MAX_COOLDOWN_CYCLES) {
@@ -930,11 +1009,12 @@ export class ExecRunner {
         exit_code: Number.isInteger(exitCode) ? exitCode : null,
         exit_signal: exitSignal || null,
         ...(restarted ? { interrupted_by_restart: true } : {}),
+        ...(timedOut ? { timed_out: true } : {}),
         ...(live.recentProgress.length ? { recent_progress: live.recentProgress } : {}),
         error, result,
         finished_at: new Date().toISOString(),
       });
-      void this.publishReceipt(saved, restarted ? 'terminal:interrupted_by_restart' : `terminal:${status}`);
+      void this.publishReceipt(saved, restarted ? 'terminal:interrupted_by_restart' : timedOut ? 'terminal:timeout' : `terminal:${status}`);
       const finishedEngineId = launch.originExecInput?.engine;
       if (finishedEngineId && !restarted && (status === 'completed' || status === 'failed')) {
         this.onEngineHealth?.(finishedEngineId, { ok: status === 'completed', error });
@@ -970,6 +1050,21 @@ export class ExecRunner {
     await this.onEvent(op.session_id, op.id, { ...this.factsFor(op), position: keyOf('exec', op.id, positionKey) });
   }
 
+  liveSilenceInfo(sessionId) {
+    const live = this.running.get(sessionId);
+    if (!live || live.settled) return null;
+    if (live.pending?.length) return null;
+    const nowMs = Date.now();
+    const lastMs = live.lastSignalAtMs || live.startedMs;
+    return {
+      sessionId,
+      engine: live.engineId || 'exec',
+      silentMs: Math.max(0, nowMs - lastMs),
+      elapsedMs: Math.max(0, nowMs - live.startedMs),
+      lastActivity: live.lastActivityLabel || live.recentProgress.at(-1) || live.launch?.programLabel || '',
+    };
+  }
+
   factsFor(op) {
     const live = this.running.get(op.session_id);
     const parked = this.parked.get(op.session_id);
@@ -978,6 +1073,7 @@ export class ExecRunner {
     return this.clean({
       status: op.status,
       ...(op.interrupted_by_restart ? { code: 'interrupted_by_restart' } : {}),
+      ...(op.timed_out ? { code: 'exec_timeout' } : {}),
       ...(op.cooldown_until ? { cooldown_until: op.cooldown_until } : {}),
       ...(op.waiting_reason ? { waiting_reason: op.waiting_reason } : {}),
       input_revision: op.input_revision,
@@ -1001,9 +1097,9 @@ export class ExecRunner {
     const explicitStream = typeof stream === 'string' && stream.length > 0;
     const resolvedStream = explicitStream ? stream : (latest.protocol === 'summon-jsonl' && modelPage ? 'events' : 'stdout');
     const latestDone = settled(latest.status);
-    if (modelPage && !cursor && !explicitStream && limit === undefined) {
+    if (modelPage && !cursor) {
       const facts = this.factsFor(latest);
-      if (facts.output || facts.error || latestDone) {
+      if (!explicitStream && limit === undefined && (facts.output || facts.error || latestDone)) {
         return {
           ...facts,
           in_progress: !latestDone,
@@ -1012,16 +1108,25 @@ export class ExecRunner {
         };
       }
       const file = join(this.dataRoot, 'capabilities', 'exec-logs', latest.id, resolvedStream === 'events' ? 'events.jsonl' : `${resolvedStream}.log`);
-      const out = await readLogPage(file, 0, 2048);
-      const truncated = Boolean(out?.more);
+      const tailMaxLines = Number.isSafeInteger(limit) && limit >= 1 && limit <= 100 ? limit : null;
+      const tailBytes = tailMaxLines ? 16_384 : 12_288;
+      const out = await readLogTail(file, tailBytes, tailMaxLines);
+      const isRunning = !latestDone;
       return {
         ...facts,
-        in_progress: true,
-        output_truncated: truncated,
-        read_warning: '该后台会话仍在运行中，当前仅返回阶段性不完整/截断事件片段；严禁据此抢跑定论或断言某服务、容器或配置“不存在”，请等会话完结拿到完整回执后再下结论，或另行独立核实。',
+        in_progress: isRunning,
+        output_truncated: out.has_earlier,
+        ...(isRunning
+          ? { read_warning: '该后台会话仍在运行中，当前返回最新尾部进展片段；严禁据此抢跑定论或断言某项“不存在”，请等会话完结拿完整回执或用 send_input 纠偏。' }
+          : out.has_earlier
+            ? { read_warning: '当前返回日志末尾最新片段（更早内容可通过 prev_cursor 向前翻阅）。' }
+            : {}),
         output_page: this.clean(out),
         output_call_id: latest.id,
-        next_cursor: truncated ? keyOf(latest.id, out.next_offset, resolvedStream) : null,
+        tail_start_offset: out.start_offset,
+        total_bytes: out.total_bytes,
+        prev_cursor: out.has_earlier ? keyOf(latest.id, Math.max(0, out.start_offset - 12_288), resolvedStream) : null,
+        next_cursor: null,
       };
     }
     let offset = 0, selected = latest, targetStream = resolvedStream;
