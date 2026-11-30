@@ -9,15 +9,15 @@ import { LIVING_ROOM_MEMORY_RULES } from '../context/room-history.mjs';
 
 const SCAN_INTERVAL_MS = 60_000;
 const INITIAL_SCAN_DELAY_MS = 15_000;
-const IDLE_THRESHOLD_MS = 20 * 60_000;
-const IDLE_MIN_MESSAGES = 10;
-const IDLE_MIN_TOKENS = 4_000;
-const BUSY_SOFT_WATERMARK_TOKENS = 24_000;
-const KEEP_LIVE_TAIL_MESSAGES = 6;
-const DREAM_TIMEOUT_MS = 60_000;
-const MAX_DREAM_CHUNK_TOKENS = 40_000;
+const IDLE_THRESHOLD_MS = 120 * 60_000;
+const IDLE_MIN_MESSAGES = 20;
+const IDLE_MIN_TOKENS = 12_000;
+const BUSY_SOFT_WATERMARK_TOKENS = 100_000;
+const KEEP_LIVE_TAIL_MESSAGES = 15;
+const DREAM_TIMEOUT_MS = 90_000;
+const MAX_DREAM_CHUNK_TOKENS = 120_000;
 const MAX_SINGLE_DETAILS_CHARS = 12_000;
-const MAX_ROOM_MEMORY_CHARS = 1_200;
+const MAX_ROOM_MEMORY_CHARS = 2_500;
 const MAX_HOST_PROFILE_APPENDS = 2;
 const MAX_KNOWLEDGE_UPDATES = 2;
 const RETRY_BACKOFF_MS = 5 * 60_000;
@@ -37,7 +37,7 @@ const SECRET_PATTERNS = [
 const DREAM_SYSTEM_PROMPT = [
   '你是 Summon Bot 的后台异步记忆整理器（RoomDreamer）。你只负责把新增群对话提纯为精炼记忆，并按需把已确认的长期规矩或实测环境变更沉淀到共享文档。',
   '',
-  '## 任务一：`room_memory`（四区群活体记忆，硬控 ≤1200 字）',
+  '## 任务一：`room_memory`（四区群活体记忆，硬控 ≤2500 字）',
   LIVING_ROOM_MEMORY_RULES,
   '- 凡 `active_anchors`（当前未结案任务或在途活跃工作会话）列出的事项，必须保留在第 1 区（Open Loops）中，绝不能提前遗忘。',
   '',
@@ -265,7 +265,7 @@ export class RoomDreamer {
 
       const stream = this.runtime.engine.provider.stream(model, { messages }, {
         signal: controller.signal,
-        maxTokens: 2048,
+        maxTokens: 4096,
         timeoutMs: DREAM_TIMEOUT_MS,
         reasoning: modelSelection.thinking_level ?? 'off',
         usageContext: {

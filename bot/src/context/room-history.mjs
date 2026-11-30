@@ -1,10 +1,10 @@
 import { contextTokens, formatRoomMessage, roomChatMessage, roomMessageInput, textMessage } from './projection.mjs';
 import { runtimeFailure } from '../storage/runtime-records.mjs';
 
-export const SYNC_ROOM_HISTORY_CAP_TOKENS = 48_000;
+export const SYNC_ROOM_HISTORY_CAP_TOKENS = 250_000;
 
 export const LIVING_ROOM_MEMORY_RULES = [
-  '按「增量编辑 + 主动遗忘 + 新覆旧」原则维护不超过 1200 字的四区「群活体记忆」：',
+  '按「增量编辑 + 主动遗忘 + 新覆旧」原则维护不超过 2500 字的四区「群活体记忆」：',
   '1. 仍在推进的未完事项（Open Loops）：保留跨天/挂起事项的目标、当前断点、阻塞或待用户拍板的点，以及关键文件/分支/在途会话锚点；凡确认已结案的事项直接删除；',
   '2. 生效规矩、偏好与避坑共识：保留用户拍板的风格/红线、一起踩过的坑与已否决路线（附 1 句原因）；新决定推翻旧决定时直接删旧写新；',
   '3. 关键产出与知识指针：只记核心交付结论及对应文件路径 / knowledge 文档名，绝不抄代码、正文或长 diff；',
@@ -14,7 +14,7 @@ export const LIVING_ROOM_MEMORY_RULES = [
 ].join('\n');
 
 const PUBLIC_SUMMARY_PROMPT = [
-  '请将上一版群活体记忆与以下新增公开对话合并更新为最新版群活体记忆（纯中文文本，硬控 ≤1200 字）。',
+  '请将上一版群活体记忆与以下新增公开对话合并更新为最新版群活体记忆（纯中文文本，硬控 ≤2500 字）。',
   LIVING_ROOM_MEMORY_RULES,
 ].join('\n\n');
 
@@ -142,10 +142,22 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
       return [system, ...prefix, ...suffix, ...privateTurn, ...coveredNotice];
     }
 
+    const suffixTokens = contextTokens(suffix, calibrationRatio);
+    // 0) If overflow is driven by oversized tool outputs in the active transcript while only a tiny live room tail remains,
+    // prune the oversized tool transcript first instead of wiping the fresh room tail.
+    if (currentTranscript.length && (suffix.length <= 15 || suffixTokens <= 12_000) &&
+        contextTokens(currentTranscript, calibrationRatio) > suffixTokens) {
+      const pruned = pruneOversizedTranscript(job, currentTranscript, tail, foldedOnce ? 0 : 4);
+      foldedOnce = true;
+      currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
+      privateTurn = pruned.privateTurn;
+      continue;
+    }
+
     // 1) First compress older public Room history in a large ~50% hysteresis chunk.
     const fixedTokens = contextTokens(fixed, calibrationRatio);
     const keep = Math.min(Math.floor(effectiveBudget * 0.45), Math.max(0, effectiveBudget - fixedTokens - 1024));
-    let remaining = contextTokens(suffix, calibrationRatio);
+    let remaining = suffixTokens;
     const summarySystem = { role: 'system', timestamp: Date.now(), content: PUBLIC_SUMMARY_PROMPT };
     const compressBaseTokens = contextTokens([summarySystem, textMessage({ previous: summary?.summary, history: [] })], calibrationRatio) + 128;
     const compressAvailable = Math.max(512, budget - compressBaseTokens);
