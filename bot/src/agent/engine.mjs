@@ -50,7 +50,7 @@ const chatMainBrainPrompt = [
 const roomProtocolCompact = [
   '## 群聊协作与平台运行现实',
   '- 知识平面（薄索引按需直读，退出聊天流）：平台会自动维护极薄的知识索引文件（`SUMMON_KNOWLEDGE_INDEX_FILE`）并在启动工作引擎时自动挂载（含 `host-profile.md`、`knowledge/*.md`、各专员 `skills/` 与平台 `capability`）。你只需把经验沉淀到文档里，**绝不要在群里或派单时人工转述整篇背景文档**，工作引擎需要时会按路径自行直读。查平台能力用 `find({kind:"capability"})`，查共享知识用 `find({kind:"knowledge"})`，沉淀更新用 `save_file({space:{kind:"knowledge",id:"shared"},path:"<topic>.md",...})`（禁存密钥）。',
-  '- 公开发言：本轮末尾直接输出的文本仅作内部工位思考，群里不可见；要发言必须调 `send`（`text` 给人看限 1–3 句，`details` 放技术明细；纯同伴交接/审稿/回执省略 `text` 只填 `details` 静默归入任务玻璃盒；回复特定消息带 `reply_to`，针对某任务带 `task_id`）；继续工位深挖或选择静默则不调 `send`。',
+  '- 公开发言：本轮末尾直接输出的文本仅作内部工位思考，群里不可见；要发言必须调 `send`（`text` 给人看限 1–3 句，`details` 放技术明细；纯同伴交接/审稿/回执省略 `text` 只填 `details` 静默归入任务玻璃盒；回复特定消息带 `reply_to`，针对某任务带 `task_id`）；`end_turn` 默认 `false`，仅当你确认发出本条消息后本轮已无任何后续工具调用时才传 `end_turn: true` 直接收尾；继续工位深挖或选择静默则不调 `send`。',
   '- 规则优先级：本轮明确纠正 > 本群约定 > 个人指令/记忆 > 角色默认 > 通用默认。',
   '- AI 原生单核协作范式（严禁按人类工种并发拆分写手，也禁写死档位 if/else）：\n' +
     '    - **默认极简起手（1 主责 Bot + 1 可复用工作引擎长会话）**：现代工作引擎（`agy` / `codex` 等）天然具备跨端全栈与内部分解能力。任何任务默认由 **1 位主责 Bot 开 1 个工作引擎长会话**一把梭推进（按 `work_engines[].tiers` 选 `standard`/`deep`/`fast`），通过 `send_input(kind:"next")` 持续复用同一会话上下文；遇范围缩水或需用户拍板的取舍时暂停对齐；**仅在运行中遇到真实物理阻力**（上下文吃满、真正解耦的并行独立子系统、长程异步等待）时才自然动态分裂出多轮次或并行子会话。\n' +
@@ -149,6 +149,7 @@ export class BotEngine {
     let lastReportedInputTokens = inbox.conversation(conversation.id)?.last_input_tokens ?? 0;
     let last, boundary, failure, modelEventIds = [], authorizedView, roomCache, appendAtFetch = [];
     let outcome;
+    let terminalOutputCompleted = false;
     const completedEvents = new Set();
     const inject = () => {
       inbox.store.transaction(() => {
@@ -265,6 +266,7 @@ export class BotEngine {
           : [];
         const unseenActiveRoomIds = unseenActiveRoomEvents.map(event => event.id);
         let roomInputPointer = null;
+        let incomingDetailsMessage = null;
         if (unseenActiveRoomIds.length) {
           const roomRecord = this.platform.store.get('rooms', conversation.space.id);
           const roomMembers = (roomRecord?.members || []).map(memberId => {
@@ -281,6 +283,7 @@ export class BotEngine {
           const memberNameById = new Map(roomMembers.map(member => [member.id, member.name]));
           const resolvedMentions = {};
           const fallbackRequests = {};
+          const incomingDetails = [];
           for (const event of unseenActiveRoomEvents) {
             if (event.mentions?.length) {
               resolvedMentions[event.id] = event.mentions.map(id => ({ id, name: memberNameById.get(id) || id }));
@@ -290,6 +293,18 @@ export class BotEngine {
                 ...(event.fallback_reason ? { reason: event.fallback_reason } : {}),
                 ...(event.fallback_guidance ? { guidance: event.fallback_guidance } : {}),
               };
+            }
+            const rawDetails = typeof event.details === 'string' && event.details.trim()
+              ? event.details
+              : (this.platform.store.get('messages', event.id)?.details || '');
+            if (typeof rawDetails === 'string' && rawDetails.trim()) {
+              incomingDetails.push({
+                message_id: event.id,
+                sender: event.sender_name || memberNameById.get(event.author?.id) || event.author?.id || '成员',
+                ...(event.internal_only ? { internal_only: true } : {}),
+                ...(event.task_id ? { task_id: event.task_id } : {}),
+                details: rawDetails.trim(),
+              });
             }
           }
           const isMaintenanceRoom = conversation.space.id === botMaintenanceRoomId;
@@ -317,6 +332,17 @@ export class BotEngine {
             room_input_pointer: true,
             view_revision: authorizedView,
           };
+          if (incomingDetails.length) {
+            incomingDetailsMessage = {
+              ...textMessage({
+                type: 'incoming_message_details',
+                room: conversation.space.id,
+                items: incomingDetails,
+              }),
+              runtime_fact: true,
+              view_revision: authorizedView,
+            };
+          }
         }
         const callResultIds = new Set();
         for (const msg of boundary.facts) {
@@ -458,6 +484,7 @@ export class BotEngine {
           ...newFacts,
           ...forkPublicTail,
           ...(roomInputPointer ? [roomInputPointer] : []),
+          ...(incomingDetailsMessage ? [incomingDetailsMessage] : []),
           ...fresh,
         ];
         const system = { ...systemBase, content: buildSystemContent({ isRoomConversation, binding, duty, botId: conversation.bot_id, folderBundle: currentFolderBundle }) };
@@ -494,10 +521,33 @@ export class BotEngine {
         check();
       } catch (error) { failure = error; throw error; }
     };
-    agent.finishTurn = async ({ message }) => {
+    agent.finishTurn = async ({ message, toolResults }) => {
       if (signal.aborted || failure || ['error', 'aborted', 'length'].includes(message.stopReason)) return { action: 'end' };
       if (message.stopReason === 'stop' && job.hasNewInput(boundary.current.map(event => event.id))) return { action: 'continue' };
       if (message.stopReason === 'stop') job.finishInput();
+      if (isRoomConversation && message.stopReason === 'toolUse' && !job.hasNewInput(boundary.current.map(event => event.id))) {
+        const toolCalls = (message.content || []).filter(part => part.type === 'toolCall');
+        const allowedEndTools = new Set(['send', 'update_task']);
+        if (toolCalls.length > 0 && toolCalls.every(part => allowedEndTools.has(part.name))) {
+          const hasToolError = Array.isArray(toolResults) && toolResults.some(res => res?.isError);
+          if (!hasToolError) {
+            const callRecordsByModelId = new Map(inbox.calls(runId).map(call => [call.model_call_id, call]));
+            const sendCalls = toolCalls.filter(part => part.name === 'send');
+            const requestedEndTurn = sendCalls.some(part => part.arguments?.message?.end_turn === true || part.arguments?.end_turn === true);
+            const allSendsDelivered = sendCalls.length > 0 && sendCalls.every(part => {
+              const rec = callRecordsByModelId.get(part.id);
+              return rec?.state === 'completed' && rec.result?.sent !== false && Boolean(rec.result?.message?.id);
+            });
+            if (requestedEndTurn && allSendsDelivered) {
+              outcome = responseResult(message, completedEvents);
+              inbox.putRun({ id: runId, model_outcome: outcome, model_outcome_uses_view: authorizedView });
+              job.finishInput();
+              terminalOutputCompleted = true;
+              return { action: 'end' };
+            }
+          }
+        }
+      }
     };
     const abort = () => agent.abort();
     signal.addEventListener('abort', abort, { once: true });
@@ -507,6 +557,7 @@ export class BotEngine {
         job.preemptedForActivity = false;
         failure = null;
         last = null;
+        terminalOutputCompleted = false;
         try {
           await agent.prompt(textMessage({ type: 'execution_boundary', run_id: runId }));
         } catch (promptError) {
@@ -514,13 +565,13 @@ export class BotEngine {
           throw promptError;
         }
         if (signal.aborted) signal.throwIfAborted();
-        if (job.preemptedForActivity && (last?.stopReason !== 'stop' || failure?.code === 'room_activity_preempted')) {
+        if (job.preemptedForActivity && ((last?.stopReason !== 'stop' && !terminalOutputCompleted) || failure?.code === 'room_activity_preempted')) {
           continue;
         }
         break;
       }
       if (failure) throw failure;
-      if (last?.stopReason !== 'stop') {
+      if (last?.stopReason !== 'stop' && !terminalOutputCompleted) {
         if (last?.providerFault?.code) {
           throw runtimeFailure(last.providerFault.code, last.errorMessage || 'Model authentication or quota error',
             last.providerFault.http_status || (last.providerFault.code === 'quota_exhausted' ? 402 : 401),

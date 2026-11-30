@@ -1,0 +1,441 @@
+import { randomUUID } from 'node:crypto';
+import { posix } from 'node:path';
+import { readHostProfile, writeHostProfile } from '../../../capabilities/bot-management/folders.mjs';
+import { validateKnowledgeRelPath } from '../../../capabilities/knowledge/service.mjs';
+import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
+import { bindModel, boundModel } from '../agent/model.mjs';
+import { contextTokens, formatRoomMessage, roomChatMessage, textMessage } from '../context/projection.mjs';
+import { LIVING_ROOM_MEMORY_RULES } from '../context/room-history.mjs';
+
+const SCAN_INTERVAL_MS = 60_000;
+const INITIAL_SCAN_DELAY_MS = 15_000;
+const IDLE_THRESHOLD_MS = 20 * 60_000;
+const IDLE_MIN_MESSAGES = 10;
+const IDLE_MIN_TOKENS = 4_000;
+const BUSY_SOFT_WATERMARK_TOKENS = 24_000;
+const KEEP_LIVE_TAIL_MESSAGES = 6;
+const DREAM_TIMEOUT_MS = 60_000;
+const MAX_DREAM_CHUNK_TOKENS = 40_000;
+const MAX_SINGLE_DETAILS_CHARS = 12_000;
+const MAX_ROOM_MEMORY_CHARS = 1_200;
+const MAX_HOST_PROFILE_APPENDS = 2;
+const MAX_KNOWLEDGE_UPDATES = 2;
+const RETRY_BACKOFF_MS = 5 * 60_000;
+
+const LIVE_SESSION_STATUSES = new Set([
+  'opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'waiting_workspace', 'needs_input', 'awaiting_input',
+]);
+
+const SECRET_PATTERNS = [
+  /\b(?:Bearer|Basic)\s+[^\s,"'\\}]{8,}/i,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
+  /\b(?:sk-|xai-|ghp_|gho_|AIza|AKIA|xox[baprs]-)[A-Za-z0-9_-]{12,}\b/,
+  /-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY-----/i,
+  /(?:["']?(?:access_token|refresh_token|api_key|apiKey|password|passwd|secret|cookie|private_key|authorization)["']?\s*[:=]\s*["']?)(?!\[redacted\]|null|none|false|true|\*+)[^\s,"'\\}]{6,}/i,
+];
+
+const DREAM_SYSTEM_PROMPT = [
+  '你是 Summon Bot 的后台异步记忆整理器（RoomDreamer）。你只负责把新增群对话提纯为精炼记忆，并按需把已确认的长期规矩或实测环境变更沉淀到共享文档。',
+  '',
+  '## 任务一：`room_memory`（四区群活体记忆，硬控 ≤1200 字）',
+  LIVING_ROOM_MEMORY_RULES,
+  '- 凡 `active_anchors`（当前未结案任务或在途活跃工作会话）列出的事项，必须保留在第 1 区（Open Loops）中，绝不能提前遗忘。',
+  '',
+  '## 任务二：`host_profile_append`（长期用户偏好与红线，默认必须为 `[]`）',
+  '- 仅当本段对话中出现**用户明确拍板的跨群长期规矩/偏好**且 `current_host_profile` 尚未记录（或需要替换旧表述）时输出，单次最多 2 条，每条 `rule` ≤120 字；严禁写入密钥、密码、Token 或一次性临时要求。',
+  '',
+  '## 任务三：`knowledge_updates`（共享知识库更新，默认必须为 `[]`）',
+  '- 仅当本段对话中出现**经实测确认的真实环境、服务、端口、机器或架构变更**且值得跨群复查时输出，单次最多 2 篇；`path` 必须是 `knowledge/` 下的合法 `.md` 相对路径（如 `teslamate-setup.md`，禁止 `_index.md`）；若 `current_knowledge_index` 已有对应主题文档请复用其路径；严禁写入任何密钥、Token、密码或私密凭据。',
+  '',
+  '## 严格输出格式（只输出单个合法 JSON 对象，不加 Markdown 代码块或任何额外说明）',
+  '{"room_memory":"...","host_profile_append":[{"section":"偏好/红线类别","rule":"<=120字","replaces":"可选旧表述关键字"}],"knowledge_updates":[{"path":"topic-name.md","mode":"merge","summary":"变更简述","content":"精简 Markdown 要点"}]}',
+].join('\n');
+
+function extractJson(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  try {
+    const parsed = JSON.parse(candidate);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch {}
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    try {
+      const parsed = JSON.parse(candidate.slice(start, end + 1));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch {}
+  }
+  return null;
+}
+
+function clampRoomMemory(text) {
+  const cleaned = String(text || '').replace(/\r\n/g, '\n').trim();
+  if (cleaned.length <= MAX_ROOM_MEMORY_CHARS) return cleaned;
+  const slice = cleaned.slice(0, MAX_ROOM_MEMORY_CHARS);
+  const lastBreak = slice.lastIndexOf('\n');
+  if (lastBreak > MAX_ROOM_MEMORY_CHARS * 0.75) {
+    return slice.slice(0, lastBreak).trim();
+  }
+  return slice.trim();
+}
+
+function formatDateTag(ts = Date.now()) {
+  try {
+    return new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ts));
+  } catch {
+    return new Date(ts).toISOString().slice(0, 10);
+  }
+}
+
+export class RoomDreamer {
+  constructor(runtime) {
+    this.runtime = runtime;
+    this.platform = runtime.platform;
+    this.inFlightRooms = new Set();
+    this.controllers = new Map();
+    this.backoffUntil = new Map();
+    this.initialTimer = null;
+    this.interval = null;
+    this.closed = false;
+  }
+
+  start() {
+    if (this.closed || this.interval) return;
+    this.initialTimer = setTimeout(() => {
+      this.initialTimer = null;
+      this.scan();
+    }, INITIAL_SCAN_DELAY_MS);
+    this.initialTimer.unref?.();
+    this.interval = setInterval(() => this.scan(), SCAN_INTERVAL_MS);
+    this.interval.unref?.();
+  }
+
+  hasSecret(value) {
+    if (typeof value !== 'string' || !value) return false;
+    if (SECRET_PATTERNS.some(re => re.test(value))) return true;
+    try {
+      const redacted = this.runtime.clean(value);
+      if (typeof redacted === 'string' && redacted !== value) return true;
+    } catch {}
+    return false;
+  }
+
+  resolveModel() {
+    const observer = this.platform.models?.resolveTaskObserver?.();
+    if (observer?.connection_id && observer?.id) return observer;
+    try {
+      const catalog = this.platform.models?.catalog?.();
+      const fastSlot = catalog?.roleRouting?.fast_read;
+      if (fastSlot?.connection_id && fastSlot?.id) return fastSlot;
+    } catch {}
+    return null;
+  }
+
+  collectActiveAnchors(roomId) {
+    const activeTasks = (this.platform.tasks?.listForRoom?.(roomId) || [])
+      .filter(task => !['completed', 'stopped'].includes(task.status))
+      .map(task => ({
+        id: task.id,
+        title: task.title,
+        status: task.status,
+        intent: task.intent || 'inquiry',
+        owner_bot_id: task.owner_bot_id || null,
+        ...(task.live_summary ? { live_summary: task.live_summary } : {}),
+      }));
+
+    const activeSessions = [];
+    for (const session of this.platform.store.list('platform-sessions')) {
+      if (session.authority_revoked || session.control?.state !== 'active') continue;
+      if (!LIVE_SESSION_STATUSES.has(session.status)) continue;
+      const inRoom = session.origin_room?.id === roomId
+        || (session.source_space?.kind === 'room' && session.source_space.id === roomId)
+        || (session.space?.kind === 'room' && session.space.id === roomId);
+      if (!inRoom) continue;
+      activeSessions.push({
+        session_id: session.id,
+        engine: session.engine,
+        status: session.status,
+        ...(session.task_id ? { task_id: session.task_id } : {}),
+        ...(session.work_summary ? { work_summary: session.work_summary } : {}),
+      });
+    }
+    return { active_tasks: activeTasks, active_sessions: activeSessions };
+  }
+
+  scan() {
+    if (this.closed || this.runtime.draining || this.platform.draining) return;
+    if (!this.resolveModel()) return;
+
+    const nowMs = Date.now();
+    const userName = userDisplayName(this.platform.dataRoot);
+    const rooms = this.platform.store.list('rooms');
+    for (const room of rooms) {
+      if (!room?.id || room.archivedAt) continue;
+      if (this.inFlightRooms.has(room.id)) continue;
+      if (nowMs < (this.backoffUntil.get(room.id) || 0)) continue;
+
+      const snapshot = this.platform.room.publicHistoryForPlatform(room.id);
+      if (!snapshot || snapshot.messages.length <= KEEP_LIVE_TAIL_MESSAGES) continue;
+
+      const candidates = snapshot.messages.slice(0, snapshot.messages.length - KEEP_LIVE_TAIL_MESSAGES);
+      const lastMsgMs = Date.parse(snapshot.messages.at(-1)?.createdAt || 0) || 0;
+      const idleMs = lastMsgMs > 0 ? Math.max(0, nowMs - lastMsgMs) : 0;
+
+      const prefixTokenCost = contextTokens(
+        candidates.map(msg => roomChatMessage(this.platform.room.messageEventFor(msg), userName)),
+      );
+      const idleTriggered = idleMs >= IDLE_THRESHOLD_MS && (
+        candidates.length >= IDLE_MIN_MESSAGES || prefixTokenCost >= IDLE_MIN_TOKENS
+      );
+      const busyTriggered = prefixTokenCost >= BUSY_SOFT_WATERMARK_TOKENS;
+      if (!idleTriggered && !busyTriggered) continue;
+
+      void this.dreamRoom(room.id, snapshot, candidates, userName, busyTriggered ? 'busy_watermark' : 'idle');
+    }
+  }
+
+  async dreamRoom(roomId, snapshot, candidates, userName, triggerReason) {
+    if (this.closed || this.runtime.draining || this.platform.draining) return;
+    if (this.inFlightRooms.has(roomId)) return;
+
+    const resolved = this.resolveModel();
+    if (!resolved) return;
+
+    let modelSelection, model;
+    try {
+      modelSelection = bindModel(this.runtime.model, resolved, 'task_observer');
+      model = boundModel(this.runtime.model, modelSelection);
+    } catch {
+      return;
+    }
+
+    this.inFlightRooms.add(roomId);
+    const controller = new AbortController();
+    this.controllers.set(roomId, controller);
+
+    try {
+      const maxChunkTokens = Math.min(
+        MAX_DREAM_CHUNK_TOKENS,
+        Math.max(4_000, Math.floor((model.contextWindow || 64_000) * 0.5)),
+      );
+      const formattedChunk = [];
+      let usedTokens = 0;
+      let chunkCount = 0;
+      for (const msg of candidates) {
+        const rawEvent = this.platform.room.messageEventFor(msg);
+        const boundedEvent = typeof rawEvent.details === 'string' && rawEvent.details.length > MAX_SINGLE_DETAILS_CHARS
+          ? { ...rawEvent, details: `${rawEvent.details.slice(0, MAX_SINGLE_DETAILS_CHARS)}…[truncated]` }
+          : rawEvent;
+        const formatted = formatRoomMessage(boundedEvent, userName, { includeDetails: true });
+        const cost = contextTokens([textMessage(formatted)]);
+        if (chunkCount > 0 && usedTokens + cost > maxChunkTokens) break;
+        formattedChunk.push(chunkCount === 0 && cost > maxChunkTokens
+          ? formatted.slice(0, maxChunkTokens * 2)
+          : formatted);
+        usedTokens += cost;
+        chunkCount++;
+      }
+      if (!chunkCount) return;
+
+      const throughMessage = candidates[chunkCount - 1];
+      const hostProfile = readHostProfile(this.platform.dataRoot).content.trim();
+      const knowledgeIndex = (this.platform.knowledge?.list?.() || [])
+        .slice(0, 30)
+        .map(({ path, title, summary }) => ({ path, title, summary }));
+      const activeAnchors = this.collectActiveAnchors(roomId);
+
+      const payload = {
+        room: { id: roomId, name: snapshot.room?.name || roomId },
+        trigger: triggerReason,
+        previous_room_memory: snapshot.summary?.summary || null,
+        active_anchors: activeAnchors,
+        current_host_profile: hostProfile || null,
+        current_knowledge_index: knowledgeIndex,
+        new_messages: formattedChunk,
+      };
+
+      const messages = [
+        { role: 'system', timestamp: Date.now(), content: DREAM_SYSTEM_PROMPT },
+        textMessage(payload),
+      ];
+
+      const stream = this.runtime.engine.provider.stream(model, { messages }, {
+        signal: controller.signal,
+        maxTokens: 2048,
+        timeoutMs: DREAM_TIMEOUT_MS,
+        reasoning: modelSelection.thinking_level ?? 'off',
+        usageContext: {
+          purpose: 'room_dream',
+          botId: 'platform-dreamer',
+          roomId,
+          sessionId: `room-dream:${roomId}`,
+          runId: randomUUID(),
+          chargeAccount: 'host',
+          submittedBy: { kind: 'platform', id: 'platform' },
+        },
+      });
+      const answer = await stream.result();
+      if (this.closed || controller.signal.aborted) return;
+      if (answer?.stopReason !== 'stop') {
+        this.backoffUntil.set(roomId, Date.now() + RETRY_BACKOFF_MS);
+        return;
+      }
+
+      const raw = (answer.content || [])
+        .filter(part => part?.type === 'text' && typeof part.text === 'string')
+        .map(part => part.text)
+        .join('\n');
+      const parsed = extractJson(raw);
+      const rawMemory = typeof parsed?.room_memory === 'string' ? parsed.room_memory.trim() : '';
+      if (!rawMemory) {
+        this.backoffUntil.set(roomId, Date.now() + RETRY_BACKOFF_MS);
+        return;
+      }
+
+      const cleanMemory = clampRoomMemory(this.runtime.clean(rawMemory));
+      if (!cleanMemory) return;
+
+      const latestStored = this.platform.store.get('room-public-history', roomId);
+      if ((latestStored?.through ?? null) !== (snapshot.summary?.through ?? null)) return;
+
+      const updatedHostProfile = this.applyHostProfileAppends(parsed.host_profile_append);
+      const updatedKnowledgePaths = this.applyKnowledgeUpdates(parsed.knowledge_updates);
+
+      const saved = this.platform.room.savePublicSummary(
+        roomId,
+        'platform',
+        snapshot.summary,
+        throughMessage.id,
+        cleanMemory,
+        {
+          lastDreamAt: new Date().toISOString(),
+          dreamCount: (snapshot.summary?.dreamCount || 0) + 1,
+          updatedKnowledgePaths,
+          updatedHostProfile,
+        },
+      );
+
+      this.backoffUntil.delete(roomId);
+      this.runtime.emit('room_dream.completed', {
+        room_id: roomId,
+        trigger: triggerReason,
+        digested_messages: chunkCount,
+        through: saved?.through || throughMessage.id,
+        updated_host_profile: updatedHostProfile,
+        updated_knowledge_paths: updatedKnowledgePaths,
+      });
+    } catch {
+      this.backoffUntil.set(roomId, Date.now() + RETRY_BACKOFF_MS);
+    } finally {
+      this.inFlightRooms.delete(roomId);
+      if (this.controllers.get(roomId) === controller) this.controllers.delete(roomId);
+    }
+  }
+
+  applyHostProfileAppends(items) {
+    if (!Array.isArray(items) || !items.length) return false;
+    const valid = [];
+    for (const item of items) {
+      if (valid.length >= MAX_HOST_PROFILE_APPENDS) break;
+      if (!item || typeof item !== 'object') continue;
+      const rule = typeof item.rule === 'string' ? item.rule.replace(/\s+/g, ' ').trim() : '';
+      const section = typeof item.section === 'string' ? item.section.replace(/\s+/g, ' ').trim().slice(0, 32) : '';
+      const replaces = typeof item.replaces === 'string' ? item.replaces.replace(/\s+/g, ' ').trim() : '';
+      if (!rule || rule.length > 160) continue;
+      if (this.hasSecret(rule) || this.hasSecret(section) || this.hasSecret(replaces)) continue;
+      valid.push({ section, rule: rule.slice(0, 120), replaces });
+    }
+    if (!valid.length) return false;
+
+    try {
+      const currentRaw = readHostProfile(this.platform.dataRoot).content.replace(/\r\n/g, '\n').trim();
+      const lines = currentRaw ? currentRaw.split('\n') : [];
+      let changed = false;
+      for (const { section, rule, replaces } of valid) {
+        const entry = section ? `- ${section}：${rule}` : `- ${rule}`;
+        const lowerRule = rule.toLowerCase();
+        if (lines.some(line => line.toLowerCase().includes(lowerRule))) continue;
+
+        let replacedIdx = -1;
+        if (replaces && replaces.length >= 2) {
+          const needle = replaces.toLowerCase();
+          replacedIdx = lines.findIndex(line => line.toLowerCase().includes(needle));
+        }
+        if (replacedIdx >= 0) {
+          lines[replacedIdx] = entry;
+          changed = true;
+        } else {
+          lines.push(entry);
+          changed = true;
+        }
+      }
+      if (!changed) return false;
+      const nextContent = lines.join('\n').trim();
+      if (nextContent.length > 8000) return false;
+      writeHostProfile(this.platform.dataRoot, nextContent);
+      try { this.platform.knowledge?.rebuildIndex?.(); } catch {}
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  applyKnowledgeUpdates(items) {
+    const updated = [];
+    if (!Array.isArray(items) || !items.length || !this.platform.knowledge) return updated;
+    const dateTag = formatDateTag();
+
+    for (const item of items) {
+      if (updated.length >= MAX_KNOWLEDGE_UPDATES) break;
+      if (!item || typeof item !== 'object') continue;
+      const rawPath = typeof item.path === 'string' ? item.path.trim() : '';
+      const rawContent = typeof item.content === 'string' ? item.content.replace(/\r\n/g, '\n').trim() : '';
+      const summary = typeof item.summary === 'string' ? item.summary.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+      if (!rawPath || !rawContent || rawContent.length > 16_000) continue;
+
+      let relPath;
+      try {
+        relPath = validateKnowledgeRelPath(rawPath);
+      } catch {
+        continue;
+      }
+      if (relPath === '_index.md' || !relPath.toLowerCase().endsWith('.md')) continue;
+      if (this.hasSecret(relPath) || this.hasSecret(summary) || this.hasSecret(rawContent)) continue;
+
+      try {
+        let nextDoc;
+        if (this.platform.knowledge.exists(relPath)) {
+          const existing = this.platform.knowledge.read(relPath).content.replace(/\r\n/g, '\n').trim();
+          if (existing.includes(rawContent)) continue;
+          const heading = summary ? `## 更新（${dateTag} · ${summary}）` : `## 更新（${dateTag}）`;
+          nextDoc = `${existing}\n\n${heading}\n\n${rawContent}\n`;
+        } else {
+          const title = summary || posix.basename(relPath, '.md');
+          nextDoc = rawContent.startsWith('#') ? `${rawContent}\n` : `# ${title}\n\n${rawContent}\n`;
+        }
+        if (nextDoc.length > 500_000) continue;
+        this.platform.knowledge.write(relPath, nextDoc);
+        updated.push(relPath);
+      } catch {
+        // Non-fatal: skip failed knowledge write
+      }
+    }
+    return updated;
+  }
+
+  async close() {
+    this.closed = true;
+    clearTimeout(this.initialTimer);
+    this.initialTimer = null;
+    clearInterval(this.interval);
+    this.interval = null;
+    for (const controller of this.controllers.values()) {
+      try { controller.abort(); } catch {}
+    }
+    this.controllers.clear();
+  }
+}

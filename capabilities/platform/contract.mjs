@@ -94,6 +94,7 @@ const roomMessageFields = {
   task_id: text,
   origin_message_id: eventOrId,
   awaiting_reply: flag,
+  end_turn: flag,
   prompt: messagePrompt,
   prompt_response: messagePromptResponse,
 };
@@ -214,14 +215,122 @@ const createRoomOpeningMessage = {
   ],
 };
 
+// Lean model-facing schema primitives (omit additionalProperties:false and empty required:[]
+// while validateTool() still enforces full strict schemas via runtimeInputs).
+const mObj = (properties, required) => ({
+  type: 'object',
+  properties,
+  ...(required?.length ? { required } : {}),
+});
+const mRef = mObj({ kind: text, id: text, workspace_id: text, path: text }, ['kind']);
+const mExecRef = mObj({ kind: oneOf('session', 'conversation'), id: text }, ['kind', 'id']);
+const mSecretTarget = mObj({
+  kind: oneOf('hub_login', 'hub_register', 'hub_password', 'env', 'model_api_key', 'file_env', 'session_input'),
+  label: text,
+  hub_url: text,
+  connection_id: text,
+  provider: text,
+  base_url: text,
+  model: text,
+  name: text,
+  activate: flag,
+  workspace: text,
+  path: text,
+  session_id: text,
+  request_id: text,
+  control_version: integer,
+}, ['kind']);
+const mPromptOption = mObj({
+  id: text,
+  label: text,
+  description: text,
+  recommended: flag,
+  tone: oneOf('default', 'primary', 'danger'),
+}, ['id', 'label']);
+const mPromptQuestion = mObj({
+  id: text,
+  label: text,
+  mode: oneOf('single', 'multi', 'text', 'secret'),
+  required: flag,
+  allow_custom: flag,
+  custom_placeholder: text,
+  secret: flag,
+  field: text,
+  env_name: text,
+  default_value: text,
+  hint: text,
+  options: array(mPromptOption),
+}, ['id', 'label', 'mode']);
+const mMessagePrompt = mObj({
+  kind: oneOf('question', 'permission', 'confirm', 'secret'),
+  title: text,
+  description: text,
+  submit_label: text,
+  secret_target: mSecretTarget,
+  questions: array(mPromptQuestion),
+});
+const mSendMessage = mObj({
+  to: text,
+  text,
+  details: text,
+  attachments: array(text),
+  references: array(mRef),
+  mentions: array(text),
+  reply_to: text,
+  for_session_id: text,
+  task_id: text,
+  origin_message_id: text,
+  awaiting_reply: flag,
+  end_turn: { type: 'boolean', description: 'True only if no more tool calls follow in this turn (default false).' },
+  prompt: mMessagePrompt,
+}, ['to']);
+const mModel = mObj({
+  mode: oneOf('follow_default', 'follow_connection', 'custom'),
+  connection_id: text,
+  id: text,
+  thinking_level: text,
+  purposes: { type: 'object', description: 'Optional per-purpose overrides: fast_read, task_observer, conversation, pi_session.' },
+});
+const mWakeupRule = mObj({
+  kind: oneOf('room_base', 'event', 'time', 'recurring_time'),
+  room: text,
+  mode: oneOf('all', 'mentions'),
+  message_count: { type: 'integer', minimum: 1 },
+  type: text,
+  author: text,
+  ref: mRef,
+  at: { type: 'string', description: 'Due ISO timestamp with time zone.' },
+  scope: mRef,
+  interval_ms: { type: 'integer', minimum: 1000 },
+}, ['kind']);
+const mStep = mObj({
+  id: text,
+  title: text,
+  owner: text,
+  status: taskStepStatus,
+  note: text,
+});
+
+// [name, description, modelInputSchema, validationSchema, toPlatformArgs?]
 const definitions = [
-  ['find', 'Find accessible objects (bot, room, event, file, session, wakeup, conversation, call, wait, workspace, engine, capability, knowledge). Use kind:"knowledge" to search shared team notes/docs (server baselines, network topology, runbooks across all rooms). Use kind:"capability" to inspect currently registered platform capabilities and boundaries (SKILL.md). Use kind:"event" with query and OMIT scope to search chat messages & execution receipts across ALL group rooms (read-only cross-room search; pass scope:{kind:"room",id} to limit to one room). Use kind:"room" (omit query to list all readable group rooms with joined status), kind:"session" (cross-room group session receipts), kind:"bot" (full team directory).',
+  ['find', 'Find accessible objects (bot, room, event, file, session, wakeup, conversation, call, wait, workspace, engine, capability, knowledge). Omit scope on kind:"event" for cross-room search.',
+    mObj({ kind: oneOf(...kinds), scope: mRef, query: text, cursor: text }, ['kind']),
     object({ kind: oneOf(...kinds), scope: ref, query: text, cursor: text }, ['kind'])],
-  ['read', 'Read an accessible object, its history/output, a workspace directory/file, a shared knowledge note ({kind:"knowledge",id:"<path>"} or {kind:"knowledge",id:"shared"} to list), a platform capability SKILL.md ({kind:"capability",id:"<capability-id>"} with optional path), a file or directory inside a Bot folder ({kind:"bot",id:"<bot-id>"} with optional path/directory such as "instructions.md", "skills", "scripts", ".local/memory", or ".local/memory/<file>"), the shared host profile ({kind:"user",id:"user"}, path:"host-profile.md"), or a work engine directory/file ({kind:"engine",id:"<engine-id>"} with optional path:"engine.json"|"bridge.mjs"|"guide.md").',
+  ['read', 'Read an object, history/output, workspace file/dir, knowledge ({kind:"knowledge",id}), capability ({kind:"capability",id}), Bot folder ({kind:"bot",id}), host profile ({kind:"user",id:"user"}, path:"host-profile.md"), or engine file.',
+    mObj({ ref: mRef, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['ref']),
     object({ ref, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['ref'])],
-  ['send', 'Publish to a Room using message:{to:{kind:"room",id},text?,details?}, with optional attachments, references, mentions, reply_to, for_session_id, origin_message_id, task_id, awaiting_reply, or an interactive prompt card (prompt:{kind:"question"|"permission"|"confirm"|"secret",title?,description?,submit_label?,secret_target?:{...},questions:[...]}). Keep `text` concise (1–3 plain human sentences for the user); put dense technical evidence (line numbers, diff checklists, review rationale, CI asset verification) into `details` (collapsed inline in the bubble, always fully visible to all Bots). For pure Bot-to-Bot internal handoffs/reviews/CI receipts that do not need to interrupt the user, OMIT `text` and fill ONLY `details` (and `mentions`/`task_id`) — it stays silent in the Task Glass-Box with zero chat clutter or push notification while peers read it in full. Whenever asking for passwords, API keys, or tokens, ALWAYS use prompt with kind:"secret" and an appropriate secret_target.',
-    object({ message: sendMessage }, ['message']), ({ message }) => message],
-  ['save_file', 'Save text or a File source into a Room, Workspace directory, shared team knowledge ({kind:"knowledge",id:"shared"}, path:"<topic>.md", text only, no secrets), Bot folder ({kind:"bot",id:"<bot-id>"}), a platform capability folder ({kind:"capability",id:"<capability-id>"}, path:"SKILL.md" or companion file, text only, no secrets), the shared host profile ({kind:"user",id:"user"}, path:"host-profile.md", text only, no secrets), or (for the Summon maintenance lead) a work engine folder ({kind:"engine",id:"<engine-id>"}, path:"bridge.mjs"|"guide.md"|"engine.json").',
+  ['send', 'Publish a Room message (`message:{to,text?,details?,...}`). Concise user text in `text`; technical details in `details` (omit `text` for silent Bot handoffs). Use `prompt` (`kind:"secret"`) for credentials. Pass `end_turn:true` only when finished with tools this turn.',
+    mObj({ message: mSendMessage }, ['message']),
+    object({ to: roomOrId, ...roomMessageFields }, ['to']),
+    ({ message }) => message],
+  ['save_file', 'Save UTF-8 text or copy a File/Workspace source into a Room, Workspace, knowledge ({kind:"knowledge",id:"shared"}), Bot/capability/engine folder, or host profile. Never write secrets.',
+    mObj({
+      space: mRef,
+      path: text,
+      content_or_source: { description: 'UTF-8 string, {text}, or {source:{kind:"file"|"workspace",id},path?}.' },
+      revision: integer,
+      sources: array(mRef),
+    }, ['space', 'path', 'content_or_source']),
     object({
       space: ref,
       path: text,
@@ -234,9 +343,21 @@ const definitions = [
       revision: integer,
       sources: array(ref),
     }, ['space', 'path', 'content_or_source'])],
-  ['create_bot', 'Create a standalone business-role Bot folder (with name, public_duty, instructions, optional model, role_id, env_slots).',
+  ['create_bot', 'Create a standalone Bot folder (name, public_duty, instructions, optional model, role_id, env_slots).',
+    mObj({ name: text, public_duty: text, instructions: text, model: mModel, role_id: oneOf(...roleIds), env_slots: array(text) }, ['name']),
     object({ name: text, public_duty: text, instructions: text, model, role_id: oneOf(...roleIds), env_slots: array(text) }, ['name'])],
-  ['configure_bot', 'Update a Bot configuration at its current revision (name, public_duty, instructions, model, enabled, role_id, env_slots).',
+  ['configure_bot', 'Update a Bot configuration at its current revision.',
+    mObj({
+      bot: text,
+      revision: integer,
+      name: text,
+      public_duty: text,
+      instructions: text,
+      model: mModel,
+      enabled: flag,
+      role_id: oneOf(...roleIds, null),
+      env_slots: array(text),
+    }, ['bot', 'revision']),
     object({
       bot: refOrId,
       revision: integer,
@@ -248,7 +369,18 @@ const definitions = [
       role_id: oneOf(...roleIds, null),
       env_slots: array(text),
     }, ['bot', 'revision'])],
-  ['create_room', 'Create a Room with the specified members. Regular group Rooms always include the host, automatically join the persistent Summon lead Bot (as Summon’s room clone, unless another member is designated via lead_bot) plus EggBot, and never spawn disposable per-room lead Bots. When spinning off a Room from an existing Room, pass title, origin_room, reusable long-term specialist members, and a concise natural opening_message (text + optional mentions/references).',
+  ['create_room', 'Create a Room with members, optional title, workspace, lead_bot, origin_room, and opening_message.',
+    mObj({
+      members: array(text),
+      title: text,
+      mode: oneOf('group', 'direct'),
+      workspace: text,
+      lead_bot: text,
+      origin_room: text,
+      opening_message: { description: 'Opening text string, or {text, mentions?, references?, attachments?}.' },
+      skip_welcome: flag,
+      auto_title: flag,
+    }, ['members']),
     object({
       members: array(principal),
       title: text,
@@ -260,37 +392,71 @@ const definitions = [
       skip_welcome: flag,
       auto_title: flag,
     }, ['members'])],
-  ['configure_room', 'Update the title, membership, pins, or project workspace in one Room revision.',
+  ['configure_room', 'Update Room title, membership, pins, or project workspace at its current revision.',
+    mObj({ room: text, revision: integer, title: text, workspace: nullableText, add_members: array(text), remove_members: array(text), pin_add: array(mRef), pin_remove: array(mRef) }, ['room', 'revision']),
     object({ room: refOrId, revision: integer, title: text, workspace: { anyOf: [ref, text, { type: 'null' }] }, add_members: array(principal), remove_members: array(principal), pin_add: array(ref), pin_remove: array(ref) }, ['room', 'revision'])],
-  ['open_session', 'Open an async background work Session on your private desk. Default minimal start: 1 owner Bot + 1 reusable work_engine session (pass task_id to bind to a Room task, access:"read" for read-only parallel checks or omit/"write" for serialized workspace edits). Work engines automatically receive SUMMON_KNOWLEDGE_INDEX_FILE to read shared docs on demand. Use engine:"exec" only for deterministic one-shot commands/scripts; engine:"pi" only for lightweight text/doc reading (never nest work_engines or sleep loops inside pi). Pass concise Chinese work_summary (6–24 chars).',
-    openSessionInput],
+  ['open_session', 'Open an async work Session (work_engines id, "exec", or "pi"). Bind task_id when applicable, pass access:"read" for parallel read-only work, and include a concise Chinese work_summary.',
+    mObj({
+      engine: { type: 'string', description: '"pi", "exec", or work_engines id.' },
+      input: value,
+      workspace: { type: 'string', description: 'Workspace id or host path.' },
+      access: oneOf('read', 'write'),
+      task_id: text,
+      space: mRef,
+      sharing: { description: 'true for room members, or {readers,submitters,controllers}.' },
+      resource_refs: array(mRef),
+      work_room: text,
+      work_source: text,
+      origin_message_id: text,
+      work_summary: text,
+      private_work: flag,
+    }, ['engine', 'input']),
+    publicOpenSessionInput],
   ['configure_session', 'Update work_summary on a Session.',
+    mObj({ target: text, work_summary: text }, ['target']),
     configureSessionInput],
-  ['update_task', 'Create or update a Room Task (a Room can run multiple independent Tasks in parallel, each rendered as a swipeable card with its own Task Observer progress panel). Omit task_id to create a new Task; pass task_id to update or clear an existing Task. ALWAYS set intent accurately: "inquiry" (default, read-only investigation/discussion) vs "execute" (ONLY when explicitly approved by the user). Never add placeholder steps like "wait for next instruction"; mark status:"completed" when finished, and write a concrete note when setting status:"awaiting_user".',
+  ['update_task', 'Create or update a Room Task (omit task_id to create). Set intent ("inquiry"|"execute") accurately; mark completed when done.',
+    mObj({
+      room: text,
+      task_id: text,
+      title: text,
+      intent: oneOf('inquiry', 'execute'),
+      done_criteria: text,
+      status: oneOf('active', 'cooling_down', 'waiting_workspace', 'awaiting_user', 'completed', 'stopped'),
+      owner: text,
+      origin_message_id: text,
+      live_summary: text,
+      steps: array(mStep),
+      step_updates: array(mStep),
+      clear: flag,
+    }, ['room']),
     updateTaskInput],
-  ['send_input', 'Send reply (with optional request_id), steer (mid-run redirect — immediately interrupts the current drifting turn in place by default; pass interrupt:false only to queue a soft note after the current turn completes), or next (follow-up turn reusing the same session) directly to a Session or Conversation.',
+  ['send_input', 'Send reply, steer (hard interrupt unless interrupt:false), or next to a Session or Conversation.',
+    mObj({ target: mExecRef, kind: oneOf('reply', 'steer', 'next'), input: value, request_id: text, interrupt: flag, control_version: integer }, ['target', 'kind']),
     object({ target: executionRef, kind: oneOf('reply', 'steer', 'next'), input: value, request_id: text, interrupt: flag, control_version: integer }, ['target', 'kind'])],
   ['stop_session', 'Interrupt the current in-flight run, turn, or process for the selected scope.',
+    mObj({ target: mExecRef, control_version: integer, scope: oneOf('target', 'target_and_owned_calls') }, ['target']),
     object({ target: executionRef, control_version: integer, scope: oneOf('target', 'target_and_owned_calls') }, ['target'])],
   ['set_wakeup', 'Create or update an event subscription or time reminder.',
-    object({ bot: { anyOf: [typedRef('bot'), text] }, subscription: wakeupSelection, event_or_time: wakeupRule, enabled: flag }, ['bot', 'subscription']), wakeupPlatformArgs],
+    mObj({ bot: text, subscription: { description: '"new" or {id, revision} to update.' }, event_or_time: mWakeupRule, enabled: flag }, ['bot', 'subscription']),
+    object({ bot: refOrId, event_or_time: { anyOf: [...subscriptionRules, object({ kind: oneOf('time'), ...timeFields, interval_ms: interval }, ['kind', 'at'])] }, id: text, revision: integer, enabled: flag }, ['bot']),
+    wakeupPlatformArgs],
   ['configure_workspace', 'Register, update, or delete a local host workspace directory.',
+    mObj({ id: text, revision: integer, name: text, path: text, write: flag, remove: flag }),
     object({ id: text, revision: integer, name: text, path: text, write: flag, remove: flag })],
-  ['manage_hub', 'Inspect or manage this computer’s connection to the Summon Cloud Relay Hub.',
+  ['manage_hub', 'Inspect or manage this host’s connection to the Summon Cloud Relay Hub.',
+    mObj({ action: oneOf('status', 'login', 'register', 'disconnect', 'rename_node', 'delete_node'), username: text, password: text, invite_code: text, display_name: text, node_name: text, hub_url: text, node_id: text }, ['action']),
     object({ action: oneOf('status', 'login', 'register', 'disconnect', 'rename_node', 'delete_node'), username: text, password: text, invite_code: text, display_name: text, node_name: text, hub_url: text, node_id: text }, ['action'])],
-  ['manage_update', 'Check, download, or schedule an unattended self-update of Summon Bot on this computer (Windows / macOS). Use action:"status" for current version & last update result, "check" (optional expected_commit) to query local releases & GitHub Releases, "download" to fetch the latest installer in background, and "install" to schedule a detached silent update after the current turn drains (restarting automatically and posting the result back to the room). Call "install" directly when the host explicitly asked to update; otherwise ask via send.prompt(kind:"permission") first.',
+  ['manage_update', 'Check, download, or schedule an unattended Summon Bot self-update on this host (status | check | download | install).',
+    mObj({ action: oneOf('status', 'check', 'download', 'install'), source: oneOf('auto', 'local', 'github'), expected_commit: text, room: text, force: flag, drain_timeout_ms: integer }, ['action']),
     object({ action: oneOf('status', 'check', 'download', 'install'), source: oneOf('auto', 'local', 'github'), expected_commit: text, room: roomOrId, force: flag, drain_timeout_ms: integer }, ['action'])],
 ];
 
-export const tools = Object.freeze(definitions.map(([name, description, inputSchema, toPlatformArgs]) =>
+export const tools = Object.freeze(definitions.map(([name, description, inputSchema, _validationSchema, toPlatformArgs]) =>
   Object.freeze({ name, description, inputSchema, toPlatformArgs })));
 export const toolNames = Object.freeze(tools.map(tool => tool.name));
 const byName = new Map(tools.map(tool => [tool.name, tool]));
-const runtimeInputs = new Map([
-  ['send', object({ to: roomOrId, ...roomMessageFields }, ['to'])],
-  ['set_wakeup', object({ bot: refOrId, event_or_time: { anyOf: [...subscriptionRules, object({ kind: oneOf('time'), ...timeFields, interval_ms: interval }, ['kind', 'at'])] }, id: text, revision: integer, enabled: flag }, ['bot'])],
-  ['open_session', publicOpenSessionInput],
-]);
+const runtimeInputs = new Map(definitions.map(([name, _description, _inputSchema, validationSchema]) => [name, validationSchema]));
 export const readTools = new Set(['find', 'read']);
 export const user = Object.freeze({ kind: 'user', id: 'user' });
 

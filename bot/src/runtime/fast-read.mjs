@@ -11,13 +11,6 @@ import { now, recordKey, runtimeFailure, runtimeRecords as R } from '../storage/
 const MAX_BATCH_SIZE = 16;
 const FAST_READ_TIMEOUT_MS = 45000;
 const botRef = id => ({ kind: 'bot', id });
-const TRIVIAL_ACK_RE = /^(好|好的|好呀|好哒|行|行吧|可以|嗯|嗯嗯|收到|明白|知道了|了解|ok|okay|got it|thanks|thank you|谢谢|多谢|感谢|辛苦|辛苦了|赞|不错|牛|没问题|可以的|挺好|可以的谢谢)$/i;
-const EGGBOT_TEAM_SIGNAL_RE = /建群|拉群|新群|加人|建人|建个|专员|分工|缺人|缺口|卡住|无人接手|交接给谁|配人|加个|谁来负责|谁负责|eggbot|团队|成员/i;
-
-function isTrivialAck(text) {
-  const cleaned = String(text || '').trim().replace(/[。！!？?，,、~～.\s]+/gu, '');
-  return cleaned.length > 0 && cleaned.length <= 10 && TRIVIAL_ACK_RE.test(cleaned);
-}
 
 const roomEvent = message => ({
   id: message.id,
@@ -322,13 +315,13 @@ export class FastReadRuntime {
         ? { needsRoomTitle, allowDeferNaming: userMessageIds.size <= 1 }
         : null;
 
-      // Deterministic fast-paths: skip the fast_read LLM call whenever routing is 100% unambiguous.
+      // Deterministic structural fast-paths: rely strictly on structured routing fields
+      // (mentions, reply_to, prompt_response, task_id owner); all other room messages go to fast_read.
       if (!namingContext) {
         const msgById = new Map(snapshot.messages.map(msg => [msg.id, msg]));
         const activeSessions = this.listActiveSessions(bot, roomId);
         const directMainIds = new Set();
         let directFromUser = false;
-        let allRoutinePeerBotMsgs = true;
         let allDirectedToOthers = true;
         const roomTasks = this.platform.tasks?.listForRoom?.(roomId) || [];
         const taskOwnerById = new Map(roomTasks.map(t => [t.id, t.owner_bot_id]));
@@ -343,19 +336,14 @@ export class FastReadRuntime {
           const promptAuthor = promptTargetId ? msgById.get(promptTargetId)?.senderId : null;
           const taskId = ev?.task_id || stored?.taskId || null;
           const taskOwner = taskId ? taskOwnerById.get(taskId) : null;
-          const text = [ev?.text ?? stored?.content ?? '', ev?.details ?? stored?.details ?? ''].filter(Boolean).join('\n');
 
           const mentionedSelf = mentions.includes(bot.id);
           const repliedSelf = repliedAuthor === bot.id || promptAuthor === bot.id;
           const anchoredToSelf = Boolean(taskOwner && taskOwner === bot.id && authorKind === 'user');
           const anchoredToOther = Boolean(taskOwner && taskOwner !== bot.id && !mentionedSelf && !repliedSelf);
-          const leadUnmentionedHost = isGroupLead && authorKind === 'user' && mentions.length === 0 && !anchoredToOther && !isTrivialAck(text);
-          if (mentionedSelf || repliedSelf || anchoredToSelf || leadUnmentionedHost) {
+          if (mentionedSelf || repliedSelf || anchoredToSelf) {
             directMainIds.add(route.event_id);
             if (authorKind === 'user') directFromUser = true;
-          }
-          if (authorKind !== 'bot' || mentionedSelf || repliedSelf || EGGBOT_TEAM_SIGNAL_RE.test(text)) {
-            allRoutinePeerBotMsgs = false;
           }
           const directedElsewhere = (mentions.length > 0 && !mentionedSelf && !repliedSelf) || anchoredToOther;
           if (!directedElsewhere) {
@@ -374,11 +362,6 @@ export class FastReadRuntime {
           return;
         }
         if (allDirectedToOthers && activeSessions.length === 0) {
-          const quietDecisions = new Map(eventIds.map(id => [id, { route: 'quiet', activity: null, fallback: false }]));
-          await this.commitDecisions(inbox, bot, room, batch, quietDecisions, null, check);
-          return;
-        }
-        if (liveBot.built_in_role?.id === eggbotRole && allRoutinePeerBotMsgs && activeSessions.length === 0) {
           const quietDecisions = new Map(eventIds.map(id => [id, { route: 'quiet', activity: null, fallback: false }]));
           await this.commitDecisions(inbox, bot, room, batch, quietDecisions, null, check);
           return;
@@ -452,7 +435,7 @@ export class FastReadRuntime {
       const firstPendingIdx = rawHistoryEvents.findIndex(ev => pendingSet.has(ev.id));
       const sliceStart = firstPendingIdx > 1 ? firstPendingIdx - 1 : 0;
       const publicMessages = rawHistoryEvents.slice(sliceStart).map(ev => ({
-        ...roomChatMessage(compactEventForFastRead(ev), currentUserName),
+        ...roomChatMessage(compactEventForFastRead(ev), currentUserName, { includeDetails: pendingSet.has(ev.id) }),
         public_event_id: ev.id,
       }));
       const activeSessions = this.listActiveSessions(bot, roomId);

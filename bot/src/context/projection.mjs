@@ -98,7 +98,7 @@ export function normalizeRoomMessage(event) {
   };
 }
 
-export function formatRoomMessage(event, displayName) {
+export function formatRoomMessage(event, displayName, { includeDetails = false } = {}) {
   const msg = normalizeRoomMessage(event);
   const timeStr = formatChatTime(msg.time);
   const userName = typeof displayName === 'string' && displayName.trim() ? displayName.trim() : '用户';
@@ -155,17 +155,21 @@ export function formatRoomMessage(event, displayName) {
   if (meta.length) lines.push(`(${meta.join(' | ')})`);
   if (msg.text) lines.push(msg.text);
   if (msg.details) {
-    lines.push(msg.text ? `[技术明细]\n${msg.details}` : `[内部交接明细（仅团队可见，前台不显示给用户）]\n${msg.details}`);
+    if (includeDetails) {
+      lines.push(msg.text ? `[技术明细]\n${msg.details}` : `[内部交接明细（仅团队可见，前台不显示给用户）]\n${msg.details}`);
+    } else {
+      lines.push(msg.text ? `[含技术明细，按需 read(msg:${msg.id})]` : `[内部交接，按需 read(msg:${msg.id})]`);
+    }
   }
   return lines.join('\n');
 }
 
-export function roomChatMessage(event, displayName) {
+export function roomChatMessage(event, displayName, options = {}) {
   const ts = Date.parse(event.time ?? event.createdAt ?? '') || Date.now();
   return {
     role: 'user',
     timestamp: ts,
-    content: [{ type: 'text', text: formatRoomMessage(event, displayName) }],
+    content: [{ type: 'text', text: formatRoomMessage(event, displayName, options) }],
   };
 }
 

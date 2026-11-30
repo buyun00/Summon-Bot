@@ -22,6 +22,7 @@ import { createRedactor } from './config.mjs';
 import { textMessage, transcriptPage } from '../context/projection.mjs';
 import { FastReadRuntime } from './fast-read.mjs';
 import { TaskObserver } from './task-observer.mjs';
+import { RoomDreamer } from './room-dreamer.mjs';
 
 const conversationRef = executionRef;
 const sessionRef = id => ({ kind: 'session', id });
@@ -97,6 +98,27 @@ function shortPathLabel(value) {
   if (!cleaned) return '';
   const parts = cleaned.split(/[\\/]/).filter(Boolean);
   return compactActivityText(parts.at(-1) || cleaned, 22) || '';
+}
+
+function formatDispatchedInput(rawInput, maxLen = 400) {
+  if (rawInput == null) return null;
+  let text = '';
+  if (typeof rawInput === 'string') {
+    text = rawInput;
+  } else if (typeof rawInput === 'object') {
+    if (typeof rawInput.text === 'string' && rawInput.text.trim()) text = rawInput.text;
+    else if (typeof rawInput.prompt === 'string' && rawInput.prompt.trim()) text = rawInput.prompt;
+    else if (typeof rawInput.shell === 'string' && rawInput.shell.trim()) text = `shell: ${rawInput.shell}`;
+    else if (typeof rawInput.script === 'string' && rawInput.script.trim()) text = `script: ${rawInput.script}`;
+    else {
+      try { text = JSON.stringify(rawInput); } catch { text = ''; }
+    }
+  } else {
+    text = String(rawInput);
+  }
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return null;
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
 }
 
 function describeToolActivity(name, args = {}, platform = null) {
@@ -232,6 +254,8 @@ export class BotRuntime {
       } });
     this.fastRead = new FastReadRuntime(this);
     this.taskObserver = new TaskObserver(this);
+    this.roomDreamer = new RoomDreamer(this);
+    this.roomDreamer.start();
     const submissions = this.platform.executions.pendingPiSubmissions();
     if (submissions.length) {
       try { this.ownsGateway = (await inspectServiceLock(this.dataRoot, 'gateway'))?.pid === process.pid; }
@@ -1374,13 +1398,19 @@ export class BotRuntime {
       const result = event.result ?? observation.result;
       const content = JSON.stringify(result ?? null);
       const isRoomMainReceipt = !conversation.session_id && conversation.kind === 'room' && event.status === 'completed';
+      const localCallRecord = inbox.store.getRecord(R.call, event.call_id)
+        || (session?.id && session.id !== event.call_id ? inbox.store.getRecord(R.call, session.id) : null);
+      const dispatchedInput = formatDispatchedInput(localCallRecord?.args?.input);
       facts.push(textMessage({ type: 'call_result', call_id: event.call_id, tool: observation.tool, status: event.status, target,
         ...(session ? {
+          ...(session.engine ? { engine: session.engine } : {}),
+          ...(session.task_id ? { task_id: session.task_id } : {}),
           ...(session.work_summary ? { work_summary: session.work_summary } : {}),
           ...(Array.isArray(session.recent_progress) && session.recent_progress.length ? { steps_taken: session.recent_progress } : {}),
           can_steer: Boolean(session.can_steer),
           can_continue: Boolean(session.can_continue),
         } : {}),
+        ...(dispatchedInput ? { dispatched_input: dispatchedInput } : {}),
         ...(isRoomMainReceipt ? {
           desk_review_gate: '工位审卷（群里不可见）：先对照用户真实诉求、host_profile 与已知家底核查 steps_taken 及未查盲区——若交回的只是源码/文档纸面推演、漏查本机或远端真实运行态与网络连通、或方案撞用户红线，群里保持静默（勿调 send），直接用 send_input/open_session 打回补查；准备调 send 前必对照群内刚发过的消息严格去重，同伴刚说过的结论绝不复读，只发新增硬事实、反驳点、跨岗位 @交接或关键追问。',
         } : {}),
@@ -2274,8 +2304,9 @@ export class BotRuntime {
     for (const job of this.active.values()) job.controller.abort(runtimeFailure('runtime_closed', 'Bot runtime is closing', 503));
     const fastReadClose = this.fastRead?.close();
     const observerClose = this.taskObserver?.close();
+    const dreamerClose = this.roomDreamer?.close();
     this.engine?.stop();
-    await Promise.allSettled([this.pumpTask, fastReadClose, observerClose, ...this.opening.values(), ...this.starting.values()]);
+    await Promise.allSettled([this.pumpTask, fastReadClose, observerClose, dreamerClose, ...this.opening.values(), ...this.starting.values()]);
     for (const inbox of this.inboxes.values()) inbox.store.close();
     this.usage?.close();
   }

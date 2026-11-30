@@ -511,27 +511,19 @@
   }
 
   function isAutoWakeMessage(msg) {
-    if (!msg) return false;
-    if (ob.wakeMessageId && msg.id === ob.wakeMessageId) return true;
-    const sender = msg.senderId || msg.author?.id;
-    const text = String(msg.content || '').trim();
-    return sender === 'user' && /^@[^\s]+\s+请在后台自检/.test(text);
+    return Boolean(msg && ob.wakeMessageId && msg.id === ob.wakeMessageId);
   }
 
   function friendlyProgressText(raw, { hasAck = false, hasSessions = false } = {}) {
     const text = String(raw || '').replace(/\s+/g, ' ').trim();
     const fallback = hasSessions ? '正在整理自检结果…' : hasAck ? '正在检查本机环境与登录状态…' : '正在唤醒 Summon 自检工作引擎…';
-    if (!text) return fallback;
-    if (/正在查看消息|WindowsPowerShell|powershell\.exe|cmd\.exe|[A-Za-z]:\\|\/usr\/|["'`]|正在我会/.test(text)) {
-      return fallback;
-    }
-    return text.length > 32 ? fallback : text;
+    if (!text || text.length > 32) return fallback;
+    return text;
   }
 
   function botStageSnapshot() {
     const botId = ob.botId;
     const wakeMsg = ob.botMessages.find(isAutoWakeMessage) || null;
-    if (wakeMsg && !ob.wakeMessageId) ob.wakeMessageId = wakeMsg.id;
     const wakeIdx = wakeMsg ? ob.botMessages.indexOf(wakeMsg) : -1;
     const relevant = (wakeIdx >= 0 ? ob.botMessages.slice(wakeIdx + 1) : ob.botMessages)
       .filter(m => {
@@ -556,11 +548,11 @@
     const ackAt = wakeMsg?.acks?.find(a => !botId || a.botId === botId)?.at || null;
     const isWorking = Boolean(activeActivity || (liveExec && !pendingExec));
     const isReady = hasBotReply && !isWorking && !pendingExec && !pendingPromptMsg;
-    const lastBotMsg = [...relevant].reverse().find(m => (m.senderId || m.author?.id) === botId && (m.content || '').trim());
-    const lastBotText = String(lastBotMsg?.content || '');
-    const hasFailedExec = botSessions.some(e => ['failed', 'error'].includes(e.status));
-    const replyReportsIssue = /(?:暂不能认定|未就绪|无法就绪|自检失败|未能通过|未安装|未登录|报错|无法启动|退出码为\s*[1-9])/.test(lastBotText);
-    const hasError = isReady && (hasFailedExec || replyReportsIssue);
+    const selectedEngine = ob.engineId ? (ob.engines || []).find(item => item.id === ob.engineId) : null;
+    const hasCompletedExec = botSessions.some(e => e.status === 'completed');
+    const hasFailedExec = botSessions.some(e => ['failed', 'error', 'unknown', 'unsupported'].includes(e.status));
+    const engineUnavailable = Boolean(selectedEngine && (selectedEngine.enabled === false || (selectedEngine.installed === false && !hasCompletedExec)));
+    const hasError = isReady && (hasFailedExec || engineUnavailable);
     const progressText = pendingExec
       ? (pendingExec.pending_requests?.[0]?.question || '等待你的确认或输入')
       : friendlyProgressText(activeActivity?.text, { hasAck, hasSessions: botSessions.length > 0 });

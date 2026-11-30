@@ -482,15 +482,46 @@ export class ChatroomService {
     return { messages, end };
   }
 
-  savePublicSummary(roomId, actor, previous, through, summary) {
+  publicHistoryForPlatform(roomId) {
+    const room = this.store.get('rooms', roomId);
+    if (!room) return null;
+    const latest = this.lastSavedMessage.get(roomId);
+    const end = latest?.sequence ?? 0;
+    const summary = this.store.get('room-public-history', roomId) || null;
+    const userName = this.currentUserName();
+    const messages = end > (summary?.sequence ?? 0)
+      ? this.publicMessages.all(roomId, summary?.sequence ?? 0, end).map(row => rowMessage(row, userName))
+      : [];
+    return { room, summary, messages, end, latest };
+  }
+
+  savePublicSummary(roomId, actor, previous, through, summary, meta = null) {
     return this.store.transaction(() => {
-      this.room(roomId, actor);
+      const isPlatform = actor === 'platform' || actor?.kind === 'platform';
+      if (isPlatform) {
+        if (!this.store.get('rooms', roomId)) fail('会话不存在', 404);
+      } else {
+        this.room(roomId, actor);
+      }
       const current = this.store.get('room-public-history', roomId);
       if ((current?.through ?? null) !== (previous?.through ?? null)) return current;
       const row = this.messageRow.get(through);
       if (!row || rowMessage(row).roomId !== roomId || row.sequence <= (current?.sequence ?? 0))
         fail('群公共摘要的原文位置已经变化', 409);
-      return this.store.save('room-public-history', { id: roomId, through, sequence: row.sequence, summary, time: Date.now() });
+      const next = {
+        id: roomId,
+        through,
+        sequence: row.sequence,
+        summary,
+        time: Date.now(),
+        ...(meta && typeof meta === 'object' ? {
+          ...(meta.lastDreamAt ? { lastDreamAt: meta.lastDreamAt } : {}),
+          ...(Number.isSafeInteger(meta.dreamCount) ? { dreamCount: meta.dreamCount } : {}),
+          ...(Array.isArray(meta.updatedKnowledgePaths) ? { updatedKnowledgePaths: meta.updatedKnowledgePaths } : {}),
+          ...(meta.updatedHostProfile !== undefined ? { updatedHostProfile: Boolean(meta.updatedHostProfile) } : {}),
+        } : {}),
+      };
+      return this.store.save('room-public-history', next);
     });
   }
 
