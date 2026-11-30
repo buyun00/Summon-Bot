@@ -740,7 +740,12 @@ export class TaskManager {
       updated_at: nowIso,
     });
     if (ownerBot) {
+      const flaggedSession = resolvedSessionId ? this.platform.store.get('platform-sessions', resolvedSessionId) : null;
+      const isPiTarget = flaggedSession?.engine === 'pi' || suggestedAction === 'upgrade_engine';
       const sessionHint = resolvedSessionId ? `（目标会话 session:${resolvedSessionId}）` : '';
+      const upgradeHint = isPiTarget && resolvedSessionId
+        ? `；若确凿超出轻量 Pi 能力圈或陷入死胡同/调用风暴，直接 stop_session(target:"${resolvedSessionId.slice(0, 8)}") 停掉 Pi 并把已探明线索整包升级派给首选工作引擎（work_engines）`
+        : '';
       const event = this.platform.store.save('platform-events', {
         id: keyOf('task.alert', task.id, alertRecord.id),
         kind: 'event',
@@ -756,7 +761,7 @@ export class TaskManager {
         ...(resolvedSessionId ? { target_session_id: resolvedSessionId } : {}),
         session_ids: task.session_ids || [],
         alert: alertRecord,
-        guidance: `平台 Task Observer 在监控任务「${task.title}」${sessionHint}时发现异常（${kind} / ${severity}）：${summary}。此警报仅私下投递给你（群聊不可见）。请立即核实该会话进展，自行裁决：1) 误报则直接忽略；2) 轻偏航则用 send_input(kind:"steer", interrupt:false) 补充引导；3) 确凿原地打转或硬跑偏则直接用 send_input(kind:"steer") 原地硬中断改道；4) 若需用户做范围/取舍拍板，用 send（带 task_id:"${task.id}"）询问用户并更新 update_task。`,
+        guidance: `平台 Task Observer 在监控任务「${task.title}」${sessionHint}时发现异常（${kind} / ${severity}）：${summary}。此警报仅私下投递给你（群聊不可见）。请立即核实该会话进展，自行裁决：1) 误报则直接忽略；2) 轻偏航则用 send_input(kind:"steer", interrupt:false) 补充引导；3) 确凿原地打转或硬跑偏则直接用 send_input(kind:"steer") 原地硬中断改道${upgradeHint}；4) 若需用户做范围/取舍拍板，用 send（带 task_id:"${task.id}"）询问用户并更新 update_task。`,
       });
       this.platform.deliveries.enqueue(
         ownerBot.id,

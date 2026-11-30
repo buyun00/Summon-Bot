@@ -1,6 +1,7 @@
 import { botMaintenanceLeadId, eggbotRole, defaultPublicDuty, groupLeadRole } from './roles.mjs';
 import { botRootDir, ensureBotFolder, installBundledBotFiles, listBotFolderFiles, listBundledBots, readBotFolderMeta, readBotInstructions, syncBotMetaFiles } from './folders.mjs';
 import { defaultPaperAvatar, normalizePaperAvatar } from '../shared/avatar-style.mjs';
+import { avatarOf } from '../shared/validation.mjs';
 import { assertRevision, idOf, reject, sameIdentity, user } from '../platform/contract.mjs';
 
 export const botRecords = 'platform-bots';
@@ -349,6 +350,7 @@ export class BotManager {
     if (args.instructions !== undefined) changes.instructions = instructionsOf(args.instructions);
     if (args.public_duty !== undefined) changes.public_duty = publicDuty(args.public_duty);
     if (args.env_slots !== undefined) changes.env_slots = envSlotsOf(args.env_slots);
+    if (args.avatar !== undefined) changes.avatar = avatarOf(args.avatar, before.avatar || defaultPaperAvatar(before.id));
     const role = this.roleOf(args.role_id, context, before);
     if (role !== undefined && role?.id !== before.built_in_role?.id) changes.built_in_role = role;
     if (args.model !== undefined) {

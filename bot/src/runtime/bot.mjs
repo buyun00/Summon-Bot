@@ -931,11 +931,21 @@ export class BotRuntime {
       let settle;
       job.done = new Promise(resolveDone => { settle = resolveDone; });
       this.active.set(conversation.id, job);
+      const piSessionId = conversation.session_id || null;
+      const piStartedAtMs = piSessionId ? Date.now() : 0;
       try {
         job.check();
         inbox.putRun({ id: run.id, state: 'running', binding, retry_at: null, error: null, view_revision: run.view_revision,
           first_started_at: run.first_started_at ?? now(), start_count: (run.start_count ?? 0) + 1 });
         this.emit('engine.started', refs);
+        if (piSessionId) {
+          const piRecord = this.platform.executions.record(sessionRef(piSessionId));
+          this.taskObserver?.onSignal(piSessionId, {
+            type: 'started',
+            engine: 'pi',
+            program: piRecord?.work_summary || 'pi',
+          });
+        }
         await this.recoverCalls(job);
         const storedOutcome = inbox.run(run.id).model_outcome;
         const pendingForRun = () => inbox.pending().filter(route => route.run_id === run.id);
@@ -983,6 +993,15 @@ export class BotRuntime {
         });
         this.flushInputs(inbox);
         this.consumeDeliveries(inbox, [...result.eventIds, ...cancelledProgress]);
+        if (piSessionId && state === 'completed') {
+          this.taskObserver?.onSignal(piSessionId, {
+            type: 'finished',
+            engine: 'pi',
+            status: 'completed',
+            duration_ms: Date.now() - piStartedAtMs,
+            resultPreview: typeof result?.text === 'string' ? result.text.slice(0, 260) : '',
+          });
+        }
         this.emit('engine.finished', { ...refs, state, model: result.model });
       } catch (error) {
         const code = error.code || 'runtime_error';
@@ -1048,6 +1067,15 @@ export class BotRuntime {
             conversation.session_id && this.targetPaused(sessionRef(conversation.session_id))))) {
           this.stageInputs(inbox, conversation, run.id, controlStopped ? 'stopped' : roomRevoked ? 'failed' : 'unknown');
           this.flushInputs(inbox);
+        }
+        if (piSessionId && !retry) {
+          this.taskObserver?.onSignal(piSessionId, {
+            type: 'finished',
+            engine: 'pi',
+            status: finalState === 'stopped' ? 'stopped' : 'failed',
+            duration_ms: Date.now() - piStartedAtMs,
+            error: diagnostic?.message || code,
+          });
         }
         this.emit('engine.interrupted', { ...refs, ...diagnostic });
       } finally {

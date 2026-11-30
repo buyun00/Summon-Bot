@@ -2005,10 +2005,15 @@ export class SummonPlatform {
         const execRoomId = result?.origin_room?.id
           || (context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null)
           || (args.work_room ? (typeof args.work_room === 'string' ? args.work_room : args.work_room.id) : null);
-        if (execRoomId && (name === 'open_session' || name === 'send_input')) {
-          const linkedTask = result?.target?.kind === 'session' ? this.tasks.findBySession(result.target.id) : null;
-          this.tasks.onRoomActivity(execRoomId, 'session', linkedTask?.id || args.task_id || null);
-          if (name === 'send_input' && linkedTask?.alert && !linkedTask.alert.resolved) {
+        if (execRoomId && (name === 'open_session' || name === 'send_input' || name === 'stop_session')) {
+          const targetSessionId = result?.target?.kind === 'session'
+            ? result.target.id
+            : (args.target?.kind === 'session' ? args.target.id : null);
+          const linkedTask = targetSessionId ? this.tasks.findBySession(targetSessionId) : null;
+          if (name === 'open_session' || name === 'send_input') {
+            this.tasks.onRoomActivity(execRoomId, 'session', linkedTask?.id || args.task_id || null);
+          }
+          if ((name === 'send_input' || name === 'stop_session') && linkedTask?.alert && !linkedTask.alert.resolved) {
             this.tasks.resolveAlert(linkedTask.id);
           }
         }
@@ -2153,7 +2158,7 @@ export class SummonPlatform {
         this.calls.finish(record.id, 'completed', value);
         return value;
       });
-      if (name === 'configure_bot' && result.control && Object.keys(args).some(key => !['bot', 'revision', 'role_id'].includes(key))) {
+      if (name === 'configure_bot' && result.control && Object.keys(args).some(key => !['bot', 'revision', 'role_id', 'avatar'].includes(key))) {
         if (result.control.state === 'paused' && result.control.stop_status === 'pending') {
           await this.settleBot(result.id, result.control);
           const settled = this.manager.view(this.getBot(result.id), context.actor);
@@ -2881,6 +2886,72 @@ export class SummonPlatform {
         });
       } catch {}
     }
+  }
+
+  deliverSessionAlert(sessionId, alert) {
+    if (!sessionId || !alert) return null;
+    const session = this.executions.record({ kind: 'session', id: sessionId });
+    if (!session || session.authority_revoked) return null;
+    const linkedTask = this.tasks?.findBySession?.(sessionId);
+    if (linkedTask && !['completed', 'stopped'].includes(linkedTask.status)) {
+      return this.tasks.deliverTaskAlert(linkedTask.id, alert, { sessionId });
+    }
+    const ownerBotId = session.owner?.kind === 'bot'
+      ? session.owner.id
+      : (session.execution_actor?.kind === 'bot' ? session.execution_actor.id : null);
+    const ownerBot = ownerBotId ? this.store.get(botRecords, ownerBotId) : null;
+    if (!ownerBot || ownerBot.enabled === false || ownerBot.archivedAt) return null;
+    const summary = String(alert.summary || '').replace(/\s+/g, ' ').trim().slice(0, 260);
+    if (!summary) return null;
+    const originRoomId = session.origin_room?.id || null;
+    const originRoom = originRoomId ? this.store.get('rooms', originRoomId) : null;
+    const canRouteToRoom = Boolean(originRoom && !originRoom.archivedAt && originRoom.members?.includes(ownerBot.id));
+    const space = canRouteToRoom ? { kind: 'room', id: originRoom.id } : { kind: 'bot', id: ownerBot.id };
+    const nowIso = new Date().toISOString();
+    const alertId = randomUUID().slice(0, 8);
+    const shortSid = String(sessionId).slice(0, 8);
+    const severity = alert.severity === 'critical' ? 'critical' : 'warn';
+    const kind = String(alert.kind || 'stall').trim().slice(0, 32) || 'stall';
+    const suggestedAction = String(alert.suggested_action || 'upgrade_engine').trim().slice(0, 32) || 'upgrade_engine';
+    const recentSteps = Array.isArray(alert.recent_steps)
+      ? alert.recent_steps.slice(-4).map(item => String(item || '').slice(0, 140)).filter(Boolean)
+      : [];
+    const alertRecord = {
+      id: alertId,
+      severity,
+      kind,
+      summary,
+      suggested_action: suggestedAction,
+      ...(Number.isSafeInteger(alert.step_count) ? { step_count: alert.step_count } : {}),
+      ...(recentSteps.length ? { recent_steps: recentSteps } : {}),
+      target_session_id: sessionId,
+      at: nowIso,
+    };
+    const titleHint = session.work_summary ? `（${session.work_summary}）` : '';
+    const event = this.store.save('platform-events', {
+      id: keyOf('session.alert', sessionId, alertId),
+      kind: 'event',
+      type: 'session.alert',
+      author: { kind: 'platform', id: 'platform' },
+      bot_id: ownerBot.id,
+      space,
+      ...(canRouteToRoom ? { roomId: originRoom.id } : {}),
+      time: nowIso,
+      session_id: sessionId,
+      target_session_id: sessionId,
+      engine: session.engine || 'pi',
+      ...(session.work_summary ? { work_summary: session.work_summary } : {}),
+      alert: alertRecord,
+      guidance: `平台哨兵在监控轻量 Pi 会话 session:${shortSid}${titleHint} 时发现异常（${kind} / ${severity}）：${summary}。此预警仅私下投递给你（群聊不可见）。请立即复核进展并自行裁决：1) 属正常试错可静默忽略；2) 方向小偏用 send_input(target:"${shortSid}", kind:"steer") 给 Pi 纠偏；3) 确凿陷入死胡同、调用风暴或超出轻量 Pi 能力圈，立即 stop_session(target:"${shortSid}") 停掉 Pi，把已探明线索整包升级派给首选工作引擎（work_engines），群内保持静默待办妥后一次交付。`,
+    });
+    this.deliveries.enqueue(
+      ownerBot.id,
+      event,
+      [{ id: keyOf('session_sentinel', sessionId), revision: 1, kind: 'session_alert' }],
+      [],
+    );
+    this.emit('execution', { session_id: sessionId, ...(canRouteToRoom ? { room_id: originRoom.id } : {}) });
+    return alertRecord;
   }
 
   deliverResultToHost({ reason, session, callId, status, receipt }) {

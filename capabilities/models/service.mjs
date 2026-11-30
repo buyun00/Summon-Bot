@@ -689,7 +689,7 @@ export class ModelConnections {
               '   - fast_read：高频快读路由，优先速度最快/成本最低的模型，thinking_level 设为 "off"（若支持）。',
               '   - task_observer：任务轻观察轨（可选，默认设为 null 以自动跟随 fast_read；仅当有更合适的高性价比轻量模型时可单独指定）。',
               '   - conversation：群聊主脑，优先平衡对话理解、工具调用与缓存命中率，优先尊重当前 active 连接，thinking_level 建议 "high" 或 "medium"。',
-              '   - pi_session：独立轻量 Pi 阅读会话，选稳定推理档（"high" 或 "max"）。',
+              '   - pi_session：独立轻量 Pi 工作会话（轻量多步小任务、日志/状态/CI 核查、一次性小脚本与资料整理），选稳定推理档（"high" 或 "max"）。',
               '3. 工作引擎分档（engineRouting，按每个已启用引擎的 id 分别配置）：',
               '   - standard（必填，默认档）：用于日常现场摸底、排障、脚本与常规改代码——**绝不要把最慢的 xhigh/max 档设为 standard**，优先选速度与能力兼顾的中高档（例如 AGY 选 gemini-4-hydrogen + effort "high"）。',
               '   - deep（可选）：用于复杂多文件工程、架构设计与疑难根因死磕，选最强思考档（例如 AGY 选 gemini-4-neon + effort "xhigh"，Codex 选 gpt-6.2-astra + effort "xhigh"）。',

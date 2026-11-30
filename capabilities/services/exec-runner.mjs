@@ -41,6 +41,25 @@ const QUOTA_ERROR_RE = /\b429\b|resource[_\s-]*exhausted|rate[_\s-]*limit|too ma
 const READ_ONLY_SHELL_RE = /^\s*(?:git\s+(?:status|log|diff|show|branch|rev-parse|remote|tag)|ls|dir|pwd|whoami|hostname|uname|cat|head|tail|wc|rg|grep|findstr|select-string|get-childitem|get-content|get-item|get-process|get-nettcpconnection|ps|ss|netstat|docker\s+(?:ps|logs|inspect|images)|systemctl\s+(?:status|is-active|list-timers)|journalctl|df|free|uptime|node\s+--check|cargo\s+check)\b/i;
 const SHELL_MUTATION_RE = /(?:^|[^0-9])>>?(?!&)|\|\s*(?:tee|set-content|out-file|add-content)|\b(?:rm|del|remove-item|mv|move-item|cp|copy-item|mkdir|new-item|set-content|out-file|add-content|git\s+(?:commit|push|pull|merge|rebase|reset|checkout|switch|stash|add|clean)|npm\s+(?:install|ci|run\s+release)|docker\s+(?:rm|stop|restart|up|down|compose)|systemctl\s+(?:start|stop|restart|enable|disable)|kill|stop-process|taskkill)\b/i;
 
+const SHELL_INTERPRETER_RE = /^(?:pwsh(?:\.exe)?|powershell(?:\.exe)?|cmd(?:\.exe)?|sh|bash|zsh)$/i;
+const BOT_SCRIPT_REL_RE = /^scripts\/[A-Za-z0-9_./-]+\.mjs$/;
+
+function normalizeExecInput(input) {
+  if (typeof input === 'string') return { shell: input };
+  if (!plain(input)) return input;
+  const data = { ...input };
+  if (data.shell === undefined && data.script === undefined && data.engine === undefined && typeof data.command === 'string') {
+    data.shell = data.command;
+    delete data.command;
+  }
+  if (data.engine === undefined && typeof data.shell === 'string' && typeof data.script === 'string' &&
+      SHELL_INTERPRETER_RE.test(data.shell.trim()) && !BOT_SCRIPT_REL_RE.test(data.script.trim())) {
+    data.shell = data.script;
+    delete data.script;
+  }
+  return data;
+}
+
 function normalizeDirKey(dirPath) {
   const clean = resolve(dirPath).replace(/[\\/]+$/, '');
   return windows ? clean.toLowerCase() : clean;
@@ -277,7 +296,7 @@ export class ExecRunner {
   isWriteLaunch(session, launch, input) {
     if (session?.access === 'read') return false;
     if (session?.access === 'write') return true;
-    const data = typeof input === 'string' ? { shell: input } : input;
+    const data = normalizeExecInput(input);
     if (data?.shell !== undefined) {
       const cmd = String(data.shell || '').trim();
       if (READ_ONLY_SHELL_RE.test(cmd) && !SHELL_MUTATION_RE.test(cmd)) return false;
@@ -535,7 +554,7 @@ export class ExecRunner {
 
   async prepareLaunch(session, call, input, prior) {
     const cwd = await this.resolveCwd(session);
-    const data = typeof input === 'string' ? { shell: input } : input;
+    const data = normalizeExecInput(input);
     if (!plain(data)) reject('invalid_exec_input', 'Exec input must be a shell string or { engine | script | shell } object');
     const hasEngine = data.engine !== undefined;
     const hasScript = data.script !== undefined;

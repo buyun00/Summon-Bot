@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { defaultPaperAvatar } from '../shared/avatar-style.mjs';
 import { avatarOf } from '../shared/validation.mjs';
 import { botRecords } from '../bot-management/service.mjs';
 import { listBotFolderFiles, listBotMemoryItems, readBotFolderFile, readHostProfile, writeBotFolderFile, writeHostProfile } from '../bot-management/folders.mjs';
@@ -56,7 +57,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         const current = platform.getBot(id);
         if (!platform.visibleBot(current, userContext)) reject('bot_not_found', 'Bot not found', 404);
         if (revision !== undefined) assertRevision(current.revision, revision);
-        const bot = platform.store.save(botRecords, { id, avatar: avatarOf(avatar, current.avatar), revision: current.revision + 1 });
+        const bot = platform.store.save(botRecords, { id, avatar: avatarOf(avatar, current.avatar || defaultPaperAvatar(id)), revision: current.revision + 1 });
         emit('bot');
         return platform.manager.view(bot, user);
       });

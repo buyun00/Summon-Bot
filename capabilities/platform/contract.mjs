@@ -157,7 +157,7 @@ const model = { anyOf: [
   { type: 'null' },
 ] };
 
-const sessionEngine = { type: 'string', description: 'Execution engine: "pi" (lightweight text/doc session only), "exec" (deterministic one-shot shell or Bot script), or an enabled work engine id listed in work_engines (e.g. "agy", "codex", "claude-code", "grok-build").' };
+const sessionEngine = { type: 'string', description: 'Execution engine: "pi" (lightweight multi-step task, log/status/CI check, one-off script, or doc synthesis), "exec" (deterministic one-shot shell or Bot script), or an enabled work engine id listed in work_engines (e.g. "agy", "codex", "claude-code", "grok-build").' };
 const sessionWorkspace = { ...text, description: 'A workspace id from find(kind=workspace) or any absolute host directory path (e.g. D:\\Worktrees\\project).' };
 const openSessionInput = object({
   engine: sessionEngine,
@@ -451,7 +451,7 @@ const definitions = [
   ['create_bot', 'Create a standalone Bot folder (name, public_duty, instructions, optional model, role_id, env_slots).',
     mObj({ name: text, public_duty: text, instructions: text, model: mModel, role_id: oneOf(...roleIds), env_slots: array(text) }, ['name']),
     object({ name: text, public_duty: text, instructions: text, model, role_id: oneOf(...roleIds), env_slots: array(text) }, ['name'])],
-  ['configure_bot', 'Update a Bot configuration at its current revision.',
+  ['configure_bot', 'Update a Bot configuration (including paper avatar color/shape) at its current revision.',
     mObj({
       bot: text,
       revision: integer,
@@ -462,6 +462,7 @@ const definitions = [
       enabled: flag,
       role_id: oneOf(...roleIds, null),
       env_slots: array(text),
+      avatar: { description: 'Optional paper avatar color id/hex string (e.g. "violet", "#867399") or {color?, shape?, secondary?, ink?, paper?, image?}.' },
     }, ['bot', 'revision']),
     object({
       bot: refOrId,
@@ -473,6 +474,17 @@ const definitions = [
       enabled: flag,
       role_id: oneOf(...roleIds, null),
       env_slots: array(text),
+      avatar: { anyOf: [
+        text,
+        object({
+          color: text,
+          shape: text,
+          secondary: text,
+          ink: text,
+          paper: text,
+          image: nullableText,
+        }),
+      ] },
     }, ['bot', 'revision'])],
   ['create_room', 'Create a Room with members, optional title, workspace, lead_bot, origin_room, and opening_message.',
     mObj({
@@ -500,7 +512,7 @@ const definitions = [
   ['configure_room', 'Update Room title, membership, pins, or project workspace at its current revision (omit room for current Room).',
     mObj({ room: text, revision: integer, title: text, workspace: nullableText, add_members: array(text), remove_members: array(text), pin_add: array(mRef), pin_remove: array(mRef) }, ['revision']),
     object({ room: refOrId, revision: integer, title: text, workspace: { anyOf: [ref, text, { type: 'null' }] }, add_members: array(principal), remove_members: array(principal), pin_add: array(ref), pin_remove: array(ref) }, ['revision'])],
-  ['open_session', 'Open an async work Session (work_engines id, "exec", or "pi"). Room and active task bind automatically. Pass access:"read" for parallel read-only work, concise Chinese work_summary, and end_turn:true when done dispatching to yield straight to waiting for its receipt.',
+  ['open_session', 'Open an async work Session ("pi" for lightweight multi-step tasks/checks/scripts/docs, "exec" for one-shot shell/script, or a work_engines id for coding/deep debugging). Room and active task bind automatically. Pass access:"read" for parallel read-only work, concise Chinese work_summary, and end_turn:true when done dispatching to yield straight to waiting for its receipt.',
     mObj({
       engine: { type: 'string', description: '"pi", "exec", or work_engines id.' },
       input: { description: 'For exec: inline command string or {shell:"<cmd>", timeout_sec?} (default 180s; use {script:"scripts/<file>.mjs"} only for Bot script files). For work engines/pi: prompt string or payload object.' },
