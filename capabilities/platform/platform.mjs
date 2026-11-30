@@ -1675,7 +1675,27 @@ export class SummonPlatform {
       }
       return item;
     });
-    return page(filtered, cursor);
+    const projected = kind === 'session'
+      ? filtered.map(item => ({
+          kind: 'session',
+          id: item.id,
+          engine: item.engine,
+          status: item.status,
+          owner_bot_id: item.bot_id ?? item.execution_actor?.id ?? null,
+          ...(item.task_id ? { task_id: item.task_id } : {}),
+          ...(item.origin_room ? { origin_room: item.origin_room } : {}),
+          ...(item.origin_room_name ? { origin_room_name: item.origin_room_name } : {}),
+          ...(item.work_summary ? { work_summary: item.work_summary } : {}),
+          ...(item.live_progress ? { live_progress: item.live_progress } : {}),
+          ...(item.last_error ? { last_error: item.last_error } : {}),
+          ...(item.pending_requests?.length ? { pending_requests: item.pending_requests } : {}),
+          can_steer: Boolean(item.can_steer),
+          can_continue: Boolean(item.can_continue),
+          ...(item.created_at ? { created_at: item.created_at } : {}),
+          ...(item.updated_at ? { updated_at: item.updated_at } : {}),
+        }))
+      : filtered;
+    return page(projected, cursor, kind === 'session' ? 15 : 50);
   }
 
   workspaceEntries(args, context) {

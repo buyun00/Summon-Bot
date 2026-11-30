@@ -489,7 +489,7 @@ export class ExecRunner {
     const hasScript = data.script !== undefined;
     const hasShell = data.shell !== undefined;
     if (Number(hasEngine) + Number(hasScript) + Number(hasShell) !== 1) {
-      reject('invalid_exec_input', 'Provide exactly one of engine, script, or shell');
+      reject('invalid_exec_input', 'Provide exactly one of shell (inline command, or pass input as a string), script (relative Bot file scripts/<file>.mjs), or engine');
     }
 
     if (hasEngine) {
@@ -556,8 +556,15 @@ export class ExecRunner {
     if (hasScript) {
       const ownerBotId = data.bot || (session.execution_actor?.kind === 'bot' ? session.execution_actor.id : null);
       if (!ownerBotId) reject('invalid_exec_input', 'Specify bot id when running a Bot script as host user');
-      const rel = validateBotRelPath(data.script);
-      if (!rel.startsWith('scripts/')) reject('invalid_script', 'Bot scripts must live under scripts/', 403);
+      let rel;
+      try {
+        rel = validateBotRelPath(data.script);
+      } catch {
+        reject('invalid_script', 'input.script only accepts a relative Bot file path like "scripts/<file>.mjs". To run inline PowerShell/shell commands, pass input: "<command>" or input: { shell: "<command>" } instead.');
+      }
+      if (!rel.startsWith('scripts/')) {
+        reject('invalid_script', 'input.script must live under "scripts/" (e.g. "scripts/<file>.mjs"). For inline commands, use input: "<command>" or input: { shell: "<command>" }.', 403);
+      }
       const botDir = botRootDir(this.dataRoot, ownerBotId);
       const scriptPath = resolve(botDir, rel);
       if (!scriptPath.startsWith(join(botDir, 'scripts') + sep) || !existsSync(scriptPath)) {

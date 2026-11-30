@@ -667,7 +667,7 @@ export class TaskManager {
     return saved;
   }
 
-  deliverTaskAlert(taskId, alert) {
+  deliverTaskAlert(taskId, alert, { sessionId = null } = {}) {
     const task = this.get(taskId);
     if (!task || task.status === 'completed' || task.status === 'stopped') return null;
     const room = this.platform.store.get('rooms', task.room_id);
@@ -695,8 +695,39 @@ export class TaskManager {
       updated_at: nowIso,
     });
 
-    const ownerBot = this.resolveTargetBot(room, task, null);
+    const liveStatuses = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'waiting_workspace', 'needs_input', 'awaiting_input']);
+    const resolveActiveBot = botId => {
+      if (!botId || botId === 'user' || !room.members.includes(botId)) return null;
+      const bot = this.platform.store.get('platform-bots', botId);
+      return bot && bot.enabled !== false && !bot.archivedAt ? bot : null;
+    };
+    let resolvedSessionId = null;
+    let ownerBot = null;
+    if (sessionId) {
+      const flagged = this.platform.store.get('platform-sessions', sessionId);
+      const actorBot = resolveActiveBot(flagged?.execution_actor?.id || flagged?.owner?.id);
+      if (actorBot) {
+        ownerBot = actorBot;
+        resolvedSessionId = flagged.id;
+      }
+    }
+    if (!ownerBot && Array.isArray(task.session_ids) && task.session_ids.length) {
+      for (const sid of [...task.session_ids].reverse()) {
+        const sess = this.platform.store.get('platform-sessions', sid);
+        if (!sess || sess.authority_revoked || !liveStatuses.has(sess.status)) continue;
+        const actorBot = resolveActiveBot(sess.execution_actor?.id || sess.owner?.id);
+        if (actorBot) {
+          ownerBot = actorBot;
+          resolvedSessionId = sess.id;
+          break;
+        }
+      }
+    }
+    if (!ownerBot) {
+      ownerBot = this.resolveTargetBot(room, task, null);
+    }
     if (ownerBot) {
+      const sessionHint = resolvedSessionId ? `（目标会话 session:${resolvedSessionId}）` : '';
       const event = this.platform.store.save('platform-events', {
         id: keyOf('task.alert', task.id, alertRecord.id),
         kind: 'event',
@@ -709,9 +740,10 @@ export class TaskManager {
         task_id: task.id,
         task_title: task.title,
         task_intent: normalizeIntent(task.intent),
+        ...(resolvedSessionId ? { target_session_id: resolvedSessionId } : {}),
         session_ids: task.session_ids || [],
         alert: alertRecord,
-        guidance: `平台 Task Observer 在监控任务「${task.title}」时发现异常（${kind} / ${severity}）：${summary}。此警报仅私下投递给你（群聊不可见）。请立即核实关联会话进展，自行裁决：1) 误报则直接忽略；2) 轻偏航则用 send_input(kind:"steer") 纠偏；3) 确凿硬跑偏则用 send_input(kind:"steer", interrupt:true) 中断当前轮次原地改道；4) 若需用户做范围/取舍拍板，用 send（带 task_id:"${task.id}"）询问用户并更新 update_task。`,
+        guidance: `平台 Task Observer 在监控任务「${task.title}」${sessionHint}时发现异常（${kind} / ${severity}）：${summary}。此警报仅私下投递给你（群聊不可见）。请立即核实该会话进展，自行裁决：1) 误报则直接忽略；2) 轻偏航则用 send_input(kind:"steer", interrupt:false) 补充引导；3) 确凿原地打转或硬跑偏则直接用 send_input(kind:"steer") 原地硬中断改道；4) 若需用户做范围/取舍拍板，用 send（带 task_id:"${task.id}"）询问用户并更新 update_task。`,
       });
       this.platform.deliveries.enqueue(
         ownerBot.id,

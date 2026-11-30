@@ -103,6 +103,7 @@ export class TaskObserver {
       lastAlertAtByKind: new Map(),
       heartbeatTimer: null,
       controller: null,
+      lastSignalSessionId: null,
     };
     this.tracks.set(task.id, track);
     return track;
@@ -117,6 +118,7 @@ export class TaskObserver {
     const shortSid = String(sessionId).slice(0, 8);
     const engine = session?.engine || signal.engine || 'exec';
     const track = this.getOrCreateTrack(task);
+    track.lastSignalSessionId = sessionId;
     const nowMs = Date.now();
     const elapsedSec = Math.max(0, Math.round((nowMs - track.createdAtMs) / 1000));
 
@@ -338,7 +340,7 @@ export class TaskObserver {
         const lastAlertAt = track.lastAlertAtByKind.get(kind) || 0;
         if (severity === 'critical' || Date.now() - lastAlertAt >= ALERT_COOLDOWN_MS) {
           track.lastAlertAtByKind.set(kind, Date.now());
-          this.platform.tasks.deliverTaskAlert(track.taskId, alert);
+          this.platform.tasks.deliverTaskAlert(track.taskId, alert, { sessionId: track.lastSignalSessionId });
         }
       }
     } catch {

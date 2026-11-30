@@ -170,6 +170,7 @@ const openSessionInput = object({
   origin_message_id: eventOrId,
   work_summary: text,
   private_work: flag,
+  end_turn: flag,
 }, ['engine', 'input']);
 const publicOpenSessionInput = { ...openSessionInput, properties: { ...openSessionInput.properties, workspace: { anyOf: [ref, text] } } };
 const configureSessionInput = object({ target: refOrId, work_summary: text }, ['target']);
@@ -223,6 +224,7 @@ const mObj = (properties, required) => ({
   ...(required?.length ? { required } : {}),
 });
 const mRef = mObj({ kind: text, id: text, workspace_id: text, path: text }, ['kind']);
+const mReadRef = mObj({ kind: text, id: text }, ['kind', 'id']);
 const mExecRef = mObj({ kind: oneOf('session', 'conversation'), id: text }, ['kind', 'id']);
 const mSecretTarget = mObj({
   kind: oneOf('hub_login', 'hub_register', 'hub_password', 'env', 'model_api_key', 'file_env', 'session_input'),
@@ -281,7 +283,7 @@ const mSendMessage = mObj({
   task_id: text,
   origin_message_id: text,
   awaiting_reply: flag,
-  end_turn: { type: 'boolean', description: 'True only if no more tool calls follow in this turn (default false).' },
+  end_turn: { type: 'boolean', description: 'True to end turn after sending this non-empty message (never send an empty message for end_turn; default false).' },
   prompt: mMessagePrompt,
 }, ['to']);
 const mModel = mObj({
@@ -316,10 +318,10 @@ const definitions = [
   ['find', 'Find accessible objects (bot, room, event, file, session, wakeup, conversation, call, wait, workspace, engine, capability, knowledge). Omit scope on kind:"event" for cross-room search.',
     mObj({ kind: oneOf(...kinds), scope: mRef, query: text, cursor: text }, ['kind']),
     object({ kind: oneOf(...kinds), scope: ref, query: text, cursor: text }, ['kind'])],
-  ['read', 'Read an object, history/output, workspace file/dir, knowledge ({kind:"knowledge",id}), capability ({kind:"capability",id}), Bot folder ({kind:"bot",id}), host profile ({kind:"user",id:"user"}, path:"host-profile.md"), or engine file.',
-    mObj({ ref: mRef, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['ref']),
+  ['read', 'Read an object, history/output, workspace file/dir (put path/directory at top level, not inside ref), knowledge, capability, Bot folder, host profile ({kind:"user",id:"user"}, path:"host-profile.md"), or engine file. For workspace files, limit caps returned lines.',
+    mObj({ ref: mReadRef, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['ref']),
     object({ ref, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['ref'])],
-  ['send', 'Publish a Room message (`message:{to,text?,details?,...}`). Concise user text in `text`; technical details in `details` (omit `text` for silent Bot handoffs). Use `prompt` (`kind:"secret"`) for credentials. Pass `end_turn:true` only when finished with tools this turn.',
+  ['send', 'Publish a non-empty Room message (`message:{to,text?,details?,...}`). Concise user text in `text`; technical details in `details` (omit `text` for silent Bot handoffs). Use `prompt` (`kind:"secret"`) for credentials. Set `end_turn:true` on this send when finished with tools this turn (never send an empty message solely for `end_turn`).',
     mObj({ message: mSendMessage }, ['message']),
     object({ to: roomOrId, ...roomMessageFields }, ['to']),
     ({ message }) => message],
@@ -395,10 +397,10 @@ const definitions = [
   ['configure_room', 'Update Room title, membership, pins, or project workspace at its current revision.',
     mObj({ room: text, revision: integer, title: text, workspace: nullableText, add_members: array(text), remove_members: array(text), pin_add: array(mRef), pin_remove: array(mRef) }, ['room', 'revision']),
     object({ room: refOrId, revision: integer, title: text, workspace: { anyOf: [ref, text, { type: 'null' }] }, add_members: array(principal), remove_members: array(principal), pin_add: array(ref), pin_remove: array(ref) }, ['room', 'revision'])],
-  ['open_session', 'Open an async work Session (work_engines id, "exec", or "pi"). Bind task_id when applicable, pass access:"read" for parallel read-only work, and include a concise Chinese work_summary.',
+  ['open_session', 'Open an async work Session (work_engines id, "exec", or "pi"). Bind task_id when applicable, pass access:"read" for parallel read-only work, include concise Chinese work_summary, and pass end_turn:true when done dispatching to yield straight to waiting for its receipt.',
     mObj({
       engine: { type: 'string', description: '"pi", "exec", or work_engines id.' },
-      input: value,
+      input: { description: 'For exec: inline command string or {shell:"<cmd>"} (use {script:"scripts/<file>.mjs"} only for Bot script files). For work engines/pi: prompt string or payload object.' },
       workspace: { type: 'string', description: 'Workspace id or host path.' },
       access: oneOf('read', 'write'),
       task_id: text,
@@ -410,6 +412,7 @@ const definitions = [
       origin_message_id: text,
       work_summary: text,
       private_work: flag,
+      end_turn: { type: 'boolean', description: 'True to end turn immediately and wait for async receipt (default false).' },
     }, ['engine', 'input']),
     publicOpenSessionInput],
   ['configure_session', 'Update work_summary on a Session.',
@@ -431,9 +434,9 @@ const definitions = [
       clear: flag,
     }, ['room']),
     updateTaskInput],
-  ['send_input', 'Send reply, steer (hard interrupt unless interrupt:false), or next to a Session or Conversation.',
-    mObj({ target: mExecRef, kind: oneOf('reply', 'steer', 'next'), input: value, request_id: text, interrupt: flag, control_version: integer }, ['target', 'kind']),
-    object({ target: executionRef, kind: oneOf('reply', 'steer', 'next'), input: value, request_id: text, interrupt: flag, control_version: integer }, ['target', 'kind'])],
+  ['send_input', 'Send reply, steer (hard interrupt unless interrupt:false), or next to a Session or Conversation. Pass end_turn:true when done dispatching to yield straight to waiting for its receipt.',
+    mObj({ target: mExecRef, kind: oneOf('reply', 'steer', 'next'), input: value, request_id: text, interrupt: flag, control_version: integer, end_turn: { type: 'boolean', description: 'True to end turn immediately and wait for async receipt (default false).' } }, ['target', 'kind']),
+    object({ target: executionRef, kind: oneOf('reply', 'steer', 'next'), input: value, request_id: text, interrupt: flag, control_version: integer, end_turn: flag }, ['target', 'kind'])],
   ['stop_session', 'Interrupt the current in-flight run, turn, or process for the selected scope.',
     mObj({ target: mExecRef, control_version: integer, scope: oneOf('target', 'target_and_owned_calls') }, ['target']),
     object({ target: executionRef, control_version: integer, scope: oneOf('target', 'target_and_owned_calls') }, ['target'])],

@@ -308,9 +308,44 @@ export class Files {
     if (typeof content !== 'string') return { ...projection, content_status: 'unavailable', next_cursor: null };
     const start = cursor == null ? 0 : Number(cursor);
     if (!Number.isSafeInteger(start) || start < 0 || start > content.length) reject('cursor_expired', 'Invalid File read offset', 409);
-    const maximum = (limit ?? 50) * 2000;
-    const part = content.slice(start, start + maximum);
-    return { ...projection, content: part, next_cursor: start + part.length < content.length ? String(start + part.length) : null };
+    const totalChars = content.length;
+    const countLines = text => !text.length ? 0 : (text.endsWith('\n') ? text.split('\n').length - 1 : text.split('\n').length);
+    const totalLines = countLines(content);
+    const defaultMaxChars = 16_000;
+    const hardMaxChars = 32_000;
+    let end;
+    if (limit == null) {
+      end = Math.min(totalChars, start + defaultMaxChars);
+      if (end < totalChars) {
+        const lastBreak = content.lastIndexOf('\n', end - 1);
+        if (lastBreak > start + Math.floor(defaultMaxChars / 2)) end = lastBreak + 1;
+      }
+    } else {
+      const maxLines = Math.max(1, Number(limit));
+      const hardEnd = Math.min(totalChars, start + hardMaxChars);
+      let pos = start;
+      let lines = 0;
+      while (pos < hardEnd && lines < maxLines) {
+        const nl = content.indexOf('\n', pos);
+        if (nl === -1 || nl >= hardEnd) {
+          pos = hardEnd;
+          lines += 1;
+          break;
+        }
+        pos = nl + 1;
+        lines += 1;
+      }
+      end = pos;
+    }
+    const part = content.slice(start, end);
+    return {
+      ...projection,
+      content: part,
+      next_cursor: end < totalChars ? String(end) : null,
+      total_chars: totalChars,
+      total_lines: totalLines,
+      returned_lines: countLines(part),
+    };
   }
 
   save(args, context, callId, collected) {
