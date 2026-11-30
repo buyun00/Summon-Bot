@@ -294,7 +294,7 @@ struct RoomWebhooksView: View {
             }
         }
         .task(id: store.protocolReady) { if store.protocolReady { await reload() } }
-        .sheet(isPresented: $showCreate) {
+        .summonSheet(isPresented: $showCreate) {
             NavigationStack {
                 Form {
                     TextField("名称（如 TeslaMate 行程入站）", text: $newName)
@@ -310,6 +310,7 @@ struct RoomWebhooksView: View {
                         TextField("AI 处理说明（可选）", text: $newInstructions, axis: .vertical).lineLimit(2...5)
                     }
                 }
+                .scrollContentBackground(.hidden)
                 .navigationTitle("新建 Webhook")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { showCreate = false } }

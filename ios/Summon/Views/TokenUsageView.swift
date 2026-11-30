@@ -83,6 +83,7 @@ struct TokenUsageView: View {
                     .summonFont(.footnote).foregroundStyle(.secondary)
             }
         }
+        .scrollContentBackground(.hidden)
         .task(id: requestKey) { await load() }
         .refreshable { await load() }
         .onChange(of: endpoint) { _, _ in selectedKind = nil; selectedID = ""; selectedName = ""; offset = 0; overview = .null; detail = .null }

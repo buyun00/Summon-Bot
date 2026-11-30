@@ -51,6 +51,7 @@ struct SummonDisplayContainer<Content: View>: View {
                 }
             }
         }
+        .presentationBackground(SummonTheme.background)
         .preferredColorScheme(appearance.colorScheme)
         .tint(SummonTheme.tint)
     }
@@ -166,6 +167,7 @@ struct SummonDisplaySettingsView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
             .navigationTitle("显示与外观")
             .navigationBarTitleDisplayMode(.inline)
     }

@@ -185,6 +185,7 @@ struct ConnectionSettingsView: View {
                         .summonFont(.footnote).foregroundStyle(.secondary)
                 }
             }
+            .scrollContentBackground(.hidden)
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .onChange(of: store.activeNodeID) { _, _ in

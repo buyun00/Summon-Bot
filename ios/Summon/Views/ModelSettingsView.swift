@@ -301,6 +301,7 @@ struct ModelQuotaDetailsView: View {
             if !login["error"].stringValue.isEmpty { Text(login["error"].stringValue).foregroundStyle(.orange) }
             Section { Text("新建 Bot 使用这里选择的默认模型。").summonFont(.caption).foregroundStyle(.secondary) }
         }
+        .scrollContentBackground(.hidden)
         .task(id: store.protocolReady) { guard store.protocolReady else { return }; do { try await reload() } catch { if !Task.isCancelled { self.error = error.localizedDescription } } }
         .task(id: login["id"].stringValue + login["status"].stringValue) { await pollLogin() }
     }
