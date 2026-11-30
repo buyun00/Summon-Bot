@@ -3163,17 +3163,54 @@ html.dark .settings-card {
   gap: 12px;
   margin: 0;
 }
+.models-embedded .models-purpose-card,
+.models-embedded .models-section-card {
+  margin: 0;
+  background: var(--pill-bg);
+  border: 1px solid var(--pill-border);
+  box-shadow: var(--pill-specular);
+  border-radius: 18px;
+}
+html.dark .models-scope-pill {
+  color: #8fd1b8;
+  background: rgba(124, 198, 170, 0.16);
+}
+html.dark .models-scope-pill.executor {
+  color: #b4bddb;
+  background: rgba(162, 174, 214, 0.16);
+}
+html.dark .models-pillar {
+  background: rgba(255, 255, 255, 0.035);
+}
+html.dark .models-pillar.is-selected {
+  background: rgba(255, 255, 255, 0.065);
+}
+html.dark .models-chat-panel {
+  background: rgba(255, 255, 255, 0.03);
+}
+html.dark .models-conn-pill,
+html.dark .models-preset-chip {
+  background: rgba(255, 255, 255, 0.045);
+}
+html.dark .models-engine-item {
+  background: rgba(255, 255, 255, 0.035);
+}
 .models-embedded .models-configuration {
   grid-template-columns: minmax(210px, 240px) minmax(0, 1fr);
-  gap: 14px;
+  gap: 18px;
   margin: 0;
 }
-.models-embedded .models-purpose-card {
-  margin: 0;
+.models-embedded .models-editor {
+  padding: 0 0 0 18px;
 }
 @media (max-width: 760px) {
   .models-embedded .models-configuration {
     grid-template-columns: 1fr;
+  }
+  .models-embedded .models-editor {
+    padding: 16px 0 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--line);
   }
 }
 .settings-wakeup-item {

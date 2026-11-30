@@ -20,7 +20,7 @@ import { TaskManager } from './tasks.mjs';
 import { WebhookManager } from './webhooks.mjs';
 import { RoomWork } from './room-work.mjs';
 import { workspaceGranted } from './workspace-access.mjs';
-import { userDisplayName } from './user-profile.mjs';
+import { readUserProfile, userDisplayName, writeUserProfile } from './user-profile.mjs';
 import { SelfUpdateService } from '../services/self-update.mjs';
 
 const normalize = (value, kind) => typeof value === 'string' ? { kind, id: value } : value;
@@ -78,8 +78,8 @@ export class SummonPlatform {
     this.workspaces = workspaces;
   }
 
-  attach({ room, runtime, exec }) {
-    Object.assign(this, { room, runtime, exec });
+  attach({ room, runtime, exec, secrets = null }) {
+    Object.assign(this, { room, runtime, exec, ...(secrets ? { secrets } : {}) });
     this.attachments ??= room?.attachments;
     this.files = new Files({ store: this.store, room, attachments: this.attachments,
       canReadSpace: (actor, space, context) => this.canReadSpace(actor, space, context),
@@ -263,6 +263,70 @@ export class SummonPlatform {
     return next;
   }
 
+  readUiPreferences() {
+    const saved = this.store.get('platform-settings', 'ui-preferences');
+    const clampInt = (value, fallback, min, max) => (
+      typeof value === 'number' && Number.isFinite(value)
+        ? Math.min(max, Math.max(min, Math.round(value)))
+        : fallback
+    );
+    const theme = ['system', 'light', 'dark'].includes(saved?.theme) ? saved.theme : 'system';
+    return {
+      theme,
+      desktop: {
+        zoom: clampInt(saved?.desktop?.zoom, 100, 50, 160),
+        font: clampInt(saved?.desktop?.font, 100, 90, 160),
+      },
+      mobile: {
+        zoom: clampInt(saved?.mobile?.zoom, 100, 50, 160),
+        font: clampInt(saved?.mobile?.font, 100, 90, 160),
+      },
+      updatedAt: typeof saved?.updatedAt === 'string' ? saved.updatedAt : null,
+    };
+  }
+
+  writeUiPreferences(input = {}) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      reject('invalid_ui_preferences', '外观与显示偏好格式无效');
+    }
+    const current = this.readUiPreferences();
+    const clampInt = (value, fallback, min, max, label) => {
+      if (value === undefined) return fallback;
+      const num = Number(value);
+      if (!Number.isFinite(num)) reject('invalid_ui_preferences', `${label} 必须是数字`);
+      return Math.min(max, Math.max(min, Math.round(num)));
+    };
+    let theme = current.theme;
+    if (input.theme !== undefined) {
+      if (!['system', 'light', 'dark'].includes(input.theme)) {
+        reject('invalid_ui_preferences', '主题只能设为 system、light 或 dark');
+      }
+      theme = input.theme;
+    }
+    const reset = input.reset_display === true || input.resetDisplay === true;
+    const baseDesktop = reset ? { zoom: 100, font: 100 } : current.desktop;
+    const baseMobile = reset ? { zoom: 100, font: 100 } : current.mobile;
+    const desktop = {
+      zoom: clampInt(input.desktop_zoom ?? input.desktop?.zoom, baseDesktop.zoom, 50, 160, '电脑页面缩放'),
+      font: clampInt(input.desktop_font ?? input.desktop?.font, baseDesktop.font, 90, 160, '电脑文字大小'),
+    };
+    const mobile = {
+      zoom: clampInt(input.mobile_zoom ?? input.mobile?.zoom, baseMobile.zoom, 50, 160, '手机页面缩放'),
+      font: clampInt(input.mobile_font ?? input.mobile?.font, baseMobile.font, 90, 160, '手机文字大小'),
+    };
+    const next = {
+      id: 'ui-preferences',
+      theme,
+      desktop,
+      mobile,
+      updatedAt: new Date().toISOString(),
+    };
+    this.store.save('platform-settings', next);
+    const view = this.readUiPreferences();
+    this.emit('ui_preferences', view);
+    return view;
+  }
+
   currentRoomActivitySeq(roomId) {
     return this.roomActivitySeq.get(roomId) ?? 0;
   }
@@ -409,11 +473,17 @@ export class SummonPlatform {
   listBots() { return this.manager.list(); }
 
   workEngines(options = {}) {
-    return this.engines.available(options).map(engine => {
+    const available = this.engines.available(options);
+    const primaryId = this.models.primaryEngineId?.() ?? available[0]?.id ?? null;
+    const ordered = primaryId
+      ? [...available.filter(e => e.id === primaryId), ...available.filter(e => e.id !== primaryId)]
+      : available;
+    return ordered.map(engine => {
       const tiers = this.models.engineTiers?.(engine.id) || null;
       const cooldown = this.exec?.engineCooldown?.(engine.id) || null;
       return {
         ...engine,
+        primary: engine.id === primaryId,
         ...(tiers && Object.keys(tiers).length ? { tiers } : {}),
         ...(cooldown ? { cooldown } : {}),
       };
@@ -894,7 +964,399 @@ export class SummonPlatform {
       await request('DELETE', `/hub/nodes/${encodeURIComponent(args.node_id)}`);
       return { action: 'delete_node', nodeId: args.node_id, removed: true };
     }
+    if (action === 'list_devices') {
+      const data = await request('GET', '/hub/devices');
+      return { action: 'list_devices', devices: data.devices || [], currentSessionId: data.currentSessionId || null };
+    }
+    if (action === 'revoke_device') {
+      if (!args.device_id) reject('invalid_arguments', '请提供要下线的 device_id');
+      await request('DELETE', `/hub/devices/${encodeURIComponent(args.device_id)}`);
+      return { action: 'revoke_device', deviceId: args.device_id, removed: true };
+    }
     reject('invalid_hub_action', '不支持的中枢操作');
+  }
+
+  async compactModelsSettingsSnapshot() {
+    const snap = await this.models.snapshot();
+    return {
+      active_id: snap.activeId ?? null,
+      primary_engine_id: snap.primaryEngineId ?? null,
+      chat: snap.chat,
+      work: snap.work,
+      connections: (snap.connections || []).map(conn => ({
+        id: conn.id,
+        kind: conn.kind,
+        name: conn.name,
+        provider: conn.provider,
+        api: conn.api,
+        base_url: conn.baseUrl,
+        model: conn.model,
+        thinking_level: conn.thinkingLevel ?? null,
+        allow_no_key: Boolean(conn.allowNoKey),
+        configured: Boolean(conn.configured),
+        active: Boolean(conn.active),
+        auth_mode: conn.authMode || null,
+        identity: conn.identity || null,
+        context_window: conn.contextWindow ?? null,
+        max_tokens: conn.maxTokens ?? null,
+        balance_path: conn.balancePath || '',
+        balance_field: conn.balanceField || '',
+        balance_currency: conn.balanceCurrency || '',
+        usage: conn.usage ?? null,
+        available_models: (conn.availableModels || []).slice(0, 40),
+      })),
+      local_subscriptions: snap.localSubscriptions?.sources || [],
+      role_routing: snap.roleRouting,
+      engine_routing: snap.engineRouting,
+      enabled_engines: (snap.enabledEngines || []).map(eng => ({
+        id: eng.id,
+        name: eng.name,
+        primary: Boolean(eng.primary),
+        installed: Boolean(eng.installed),
+        available: Boolean(eng.available),
+        tiers: eng.tiers,
+        model_source: eng.modelSource,
+        models: (eng.models || []).slice(0, 40),
+      })),
+      auto_config: snap.autoConfig,
+      presets: (snap.presets || []).map(({ id, name, baseUrl, api }) => ({ id, name, base_url: baseUrl, api })),
+    };
+  }
+
+  async compactEnginesSnapshot({ fresh = false } = {}) {
+    const catalog = this.models.catalog();
+    const primaryId = this.models.primaryEngineId(catalog);
+    const list = this.engines.list({ fresh });
+    const ordered = primaryId
+      ? [...list.filter(item => item.id === primaryId), ...list.filter(item => item.id !== primaryId)]
+      : list;
+    return Promise.all(ordered.map(async item => {
+      const tiers = this.models.engineTiersFor(catalog, item.id);
+      const cooldown = this.exec?.engineCooldown?.(item.id) || null;
+      let discovered = { source: 'preset', models: [] };
+      if (item.available || item.installed) {
+        try { discovered = await this.engines.discoverModels(item.id, { fresh: false }); } catch {}
+      }
+      return {
+        id: item.id,
+        name: item.name,
+        summary: item.summary,
+        command: item.command,
+        installed: item.installed,
+        detected_path: item.detected_path,
+        enabled: item.enabled,
+        enabled_override: item.enabled_override,
+        available: item.available,
+        primary: item.id === primaryId,
+        env_slots: item.env_slots,
+        ...(item.runtime_error ? { runtime_error: item.runtime_error } : {}),
+        ...(cooldown ? { cooldown } : {}),
+        tiers,
+        model_source: discovered.source,
+        models: (discovered.models || []).slice(0, 40),
+      };
+    }));
+  }
+
+  async manageSettings(args, context) {
+    const action = args.action;
+    const readOnlyActions = new Set(['get', 'list_env_keys', 'discover_model_choices', 'discover_engine_models', 'check_model_oauth', 'refresh_usage']);
+    if (context.session && !readOnlyActions.has(action)) {
+      reject('configuration_forbidden', 'Work Sessions cannot modify host settings; handle settings changes from the main Room conversation', 403);
+    }
+
+    if (action === 'get') {
+      const section = args.section || 'all';
+      const want = name => section === 'all' || section === name;
+      const out = { action: 'get', section };
+      if (want('general')) {
+        out.general = {
+          user_profile: readUserProfile(this.dataRoot),
+          host_profile: readHostProfile(this.dataRoot),
+          ui_preferences: this.readUiPreferences(),
+          onboarding: this.onboardingState(),
+        };
+      }
+      if (want('models')) {
+        out.models = await this.compactModelsSettingsSnapshot();
+      }
+      if (want('engines')) {
+        out.engines = {
+          primary_engine_id: this.models.primaryEngineId?.() ?? null,
+          items: await this.compactEnginesSnapshot({ fresh: args.fresh === true }),
+        };
+      }
+      if (want('secrets')) {
+        out.secrets = this.secrets ? await this.secrets.listEnvKeys() : { keys: [], path: 'runtime.env' };
+      }
+      if (want('workspaces')) {
+        out.workspaces = this.workspaceRecords().map(({ id, name, path, write, revision }) => ({ id, name, path, write, revision }));
+      }
+      if (want('wakeups')) {
+        out.wakeups = this.deliveries.list(context).filter(item => item.rule?.kind !== 'room_base');
+      }
+      if (want('hub')) {
+        try { out.hub = await this.manageHub({ action: 'status' }); }
+        catch (error) { out.hub = { available: false, error: error.message }; }
+      }
+      if (want('updates')) {
+        try { out.updates = await this.selfUpdate.execute({ action: 'status' }, context); }
+        catch (error) { out.updates = { available: false, error: error.message }; }
+      }
+      return out;
+    }
+
+    if (action === 'update_profile') {
+      if (typeof args.display_name !== 'string') {
+        reject('invalid_display_name', '请提供 1–24 个字的显示名称 display_name');
+      }
+      const displayName = args.display_name.trim();
+      if (displayName.length < 1 || displayName.length > 24) {
+        reject('invalid_display_name', '名字需要 1–24 个字');
+      }
+      const saved = writeUserProfile(this.dataRoot, { displayName });
+      let cloudSynced = false;
+      try {
+        const { baseUrl, accessToken } = await this.localWebBridge();
+        const res = await fetch(new URL('/hub/auth/profile', baseUrl), {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ displayName }),
+          signal: AbortSignal.timeout(8000),
+        });
+        cloudSynced = res.ok;
+      } catch {}
+      this.emit('user_profile');
+      return { action, user_profile: saved, cloud_synced: cloudSynced };
+    }
+
+    if (action === 'update_ui_preferences') {
+      const ui_preferences = this.writeUiPreferences(args);
+      return { action, ui_preferences };
+    }
+
+    if (action === 'import_local_subscription') {
+      if (!['codex', 'grok'].includes(args.kind)) {
+        reject('invalid_arguments', '导入本机订阅时 kind 必须是 "codex" 或 "grok"');
+      }
+      const result = await this.models.importLocal(args.kind, { activate: args.activate === true });
+      this.initializeDefaults();
+      this.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: result?.importedId || null });
+      const imported = result.connections?.find(c => c.id === result.importedId) || null;
+      return {
+        action,
+        imported_id: result.importedId,
+        active_id: result.activeId ?? null,
+        connection: imported ? {
+          id: imported.id, kind: imported.kind, name: imported.name, model: imported.model,
+          identity: imported.identity || null, configured: Boolean(imported.configured), active: Boolean(imported.active),
+        } : null,
+      };
+    }
+
+    if (action === 'save_model_connection') {
+      const catalog = this.models.catalog();
+      const existing = args.connection_id ? catalog.connections.find(c => c.id === args.connection_id) : null;
+      const kind = args.kind || existing?.kind;
+      if (!['api', 'codex', 'grok'].includes(kind)) {
+        reject('invalid_arguments', '请提供 kind ("codex" | "grok" | "api")，或提供已存在的 connection_id');
+      }
+      const payload = {
+        ...(args.connection_id ? { id: args.connection_id } : {}),
+        kind,
+        ...(args.name !== undefined ? { name: args.name } : {}),
+        ...(args.provider !== undefined ? { provider: args.provider } : {}),
+        ...(args.api !== undefined ? { api: args.api } : {}),
+        ...(args.base_url !== undefined ? { baseUrl: args.base_url } : {}),
+        ...(args.model !== undefined ? { model: args.model } : {}),
+        ...(args.thinking_level !== undefined ? { thinkingLevel: args.thinking_level } : {}),
+        ...(args.allow_no_key !== undefined ? { allowNoKey: args.allow_no_key } : {}),
+        ...(args.context_window !== undefined ? { contextWindow: args.context_window } : {}),
+        ...(args.max_tokens !== undefined ? { maxTokens: args.max_tokens } : {}),
+        ...(args.balance_path !== undefined ? { balancePath: args.balance_path } : {}),
+        ...(args.balance_field !== undefined ? { balanceField: args.balance_field } : {}),
+        ...(args.balance_currency !== undefined ? { balanceCurrency: args.balance_currency } : {}),
+        ...(args.activate !== undefined ? { activate: args.activate } : {}),
+      };
+      const result = await this.models.save(payload);
+      if (args.activate === true) this.initializeDefaults();
+      this.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: result?.savedId || args.connection_id || null });
+      const saved = result.connections?.find(c => c.id === result.savedId) || null;
+      const needsApiKey = Boolean(saved && saved.kind === 'api' && !saved.configured && !saved.allowNoKey);
+      const needsOauth = Boolean(saved && saved.kind !== 'api' && !saved.configured);
+      return {
+        action,
+        saved_id: result.savedId,
+        active_id: result.activeId ?? null,
+        connection: saved ? {
+          id: saved.id, kind: saved.kind, name: saved.name, provider: saved.provider,
+          api: saved.api, base_url: saved.baseUrl, model: saved.model,
+          thinking_level: saved.thinkingLevel ?? null, allow_no_key: Boolean(saved.allowNoKey),
+          configured: Boolean(saved.configured), active: Boolean(saved.active),
+        } : null,
+        ...(needsApiKey ? {
+          needs_api_key: true,
+          next_step: '此连接尚未配置 API Key。请通过 send.prompt(kind:"secret", secret_target:{kind:"model_api_key", connection_id:"' + result.savedId + '", name:"' + (saved?.name || '') + '", activate:' + Boolean(args.activate) + '}) 弹出隐私输入窗让用户安全填写 API Key。',
+        } : {}),
+        ...(needsOauth ? {
+          needs_oauth: true,
+          next_step: '此订阅连接尚未授权。可调用 manage_settings({ action: "start_model_oauth", connection_id: "' + result.savedId + '" }) 获取授权链接与设备码，或改用 import_local_subscription 导入本机已有订阅。',
+        } : {}),
+      };
+    }
+
+    if (action === 'set_active_model') {
+      const id = args.connection_id === undefined ? null : args.connection_id;
+      const result = await this.models.select(id);
+      this.initializeDefaults();
+      this.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: id || null });
+      return { action, active_id: result.activeId ?? null, chat: result.chat, role_routing: result.roleRouting };
+    }
+
+    if (action === 'remove_model_connection') {
+      if (!args.connection_id) reject('invalid_arguments', '请提供要删除的 connection_id');
+      const result = await this.models.remove(args.connection_id);
+      await this.revokeSessions({ kind: 'model', id: args.connection_id });
+      return { action, removed_id: args.connection_id, active_id: result.activeId ?? null, remaining_count: result.connections?.length ?? 0 };
+    }
+
+    if (action === 'test_model_connection') {
+      if (!args.connection_id) reject('invalid_arguments', '请提供要测试的 connection_id');
+      const result = await this.models.testConnection(args.connection_id);
+      return { action, ...result };
+    }
+
+    if (action === 'discover_model_choices') {
+      if (!args.connection_id) reject('invalid_arguments', '请提供 connection_id');
+      const result = await this.models.choices(args.connection_id, args.discover !== false);
+      return { action, connection_id: args.connection_id, source: result.source, models: (result.models || []).slice(0, 60) };
+    }
+
+    if (action === 'start_model_oauth') {
+      if (!args.connection_id) reject('invalid_arguments', '请提供 connection_id');
+      this.models.startLogin(args.connection_id);
+      const deadline = Date.now() + 3000;
+      let status = this.models.loginStatus(args.connection_id);
+      while (status.status === 'starting' && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 150));
+        status = this.models.loginStatus(args.connection_id);
+      }
+      return { action, login: status };
+    }
+
+    if (action === 'check_model_oauth') {
+      if (!args.connection_id) reject('invalid_arguments', '请提供 connection_id');
+      return { action, login: this.models.loginStatus(args.connection_id) };
+    }
+
+    if (action === 'cancel_model_oauth') {
+      if (!args.connection_id) reject('invalid_arguments', '请提供 connection_id');
+      this.models.cancelLogin(args.connection_id);
+      return { action, login: this.models.loginStatus(args.connection_id) };
+    }
+
+    if (action === 'refresh_usage') {
+      const summary = await this.models.refreshUsage(args.force !== false);
+      return { action, ...summary };
+    }
+
+    if (action === 'set_model_routing') {
+      if (args.role_routing === undefined && args.engine_routing === undefined && args.primary_engine_id === undefined) {
+        reject('invalid_arguments', '请至少提供 role_routing、engine_routing 或 primary_engine_id 之一');
+      }
+      if (args.primary_engine_id) {
+        const eng = this.engines.get(args.primary_engine_id, { fresh: true });
+        if (!eng.enabled) this.engines.setEnabled(args.primary_engine_id, true);
+      }
+      const result = await this.models.saveRouting({
+        ...(args.role_routing !== undefined ? { roleRouting: args.role_routing } : {}),
+        ...(args.engine_routing !== undefined ? { engineRouting: args.engine_routing } : {}),
+        ...(args.primary_engine_id !== undefined ? { primaryEngineId: args.primary_engine_id } : {}),
+        merge: args.merge !== false,
+      });
+      if (args.primary_engine_id !== undefined) this.emit('engine');
+      this.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: null });
+      return {
+        action,
+        active_id: result.activeId ?? null,
+        primary_engine_id: result.primaryEngineId ?? null,
+        role_routing: result.roleRouting,
+        engine_routing: result.engineRouting,
+      };
+    }
+
+    if (action === 'auto_recommend_models') {
+      const result = await this.models.autoRecommend({ apply: args.apply !== false, reason: 'manual' });
+      this.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: null });
+      return {
+        action,
+        recommendation: result.autoRecommendation,
+        active_id: result.activeId ?? null,
+        role_routing: result.roleRouting,
+        engine_routing: result.engineRouting,
+      };
+    }
+
+    if (action === 'set_engine_enabled') {
+      if (!args.engine_id) reject('invalid_arguments', '请提供工作引擎 engine_id');
+      const updated = this.engines.setEnabled(args.engine_id, args.enabled === undefined ? true : args.enabled);
+      this.emit('engine');
+      this.emit('models.changed');
+      if (updated?.available) this.models.ensureEngineRouting(args.engine_id);
+      if (!this.models.closing) void this.models.refreshUsage(false).catch(() => {});
+      const primaryId = this.models.primaryEngineId?.() ?? null;
+      return {
+        action,
+        engine: { ...updated, primary: updated.id === primaryId, cooldown: this.exec?.engineCooldown?.(updated.id) || null },
+        primary_engine_id: primaryId,
+      };
+    }
+
+    if (action === 'set_primary_engine') {
+      const engineId = args.engine_id === undefined ? null : args.engine_id;
+      if (engineId) {
+        const eng = this.engines.get(engineId, { fresh: true });
+        if (!eng.enabled) this.engines.setEnabled(engineId, true);
+      }
+      const result = await this.models.setPrimaryEngine(engineId);
+      if (engineId) {
+        const current = this.engines.get(engineId, { fresh: true });
+        if (current?.available) this.models.ensureEngineRouting(engineId);
+      }
+      this.emit('engine');
+      return {
+        action,
+        primary_engine_id: result.primaryEngineId ?? null,
+        work: result.work,
+      };
+    }
+
+    if (action === 'discover_engine_models') {
+      if (!args.engine_id) reject('invalid_arguments', '请提供工作引擎 engine_id');
+      const result = await this.engines.discoverModels(args.engine_id, { fresh: args.fresh !== false });
+      return { action, ...result };
+    }
+
+    if (action === 'check_work_engine') {
+      if (!args.engine_id) reject('invalid_arguments', '请提供工作引擎 engine_id');
+      const roomId = context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null;
+      const result = this.checkWorkEngine(args.engine_id, { roomId, wake: args.wake === true });
+      return { action, ...result };
+    }
+
+    if (action === 'list_env_keys') {
+      const list = this.secrets ? await this.secrets.listEnvKeys() : { keys: [], path: 'runtime.env' };
+      return { action, ...list };
+    }
+
+    if (action === 'delete_env_key') {
+      if (!args.env_name) reject('invalid_arguments', '请提供要删除的环境变量名 env_name');
+      if (!this.secrets) reject('secrets_unavailable', '本机凭据服务暂不可用', 503);
+      const res = await this.secrets.deleteEnvSecret(args.env_name);
+      return { action, ...res };
+    }
+
+    reject('invalid_settings_action', `不支持的设置操作：${action}`);
   }
 
   configureAccess(id, input, context) {
@@ -1470,6 +1932,7 @@ export class SummonPlatform {
       }
       case 'set_wakeup': {
         if (args.bot != null) args.bot = this.resolveHandle(args.bot, 'bot', context);
+        if (args.id != null) args.id = this.resolveHandle(args.id, 'wakeup', context);
         if (args.event_or_time && typeof args.event_or_time === 'object' && args.event_or_time.room != null) {
           args.event_or_time = { ...args.event_or_time, room: this.resolveHandle(args.event_or_time.room, 'room', context) };
         }
@@ -1506,6 +1969,12 @@ export class SummonPlatform {
       const guard = this.guardRoomWriteActivity(name, args, context, record);
       if (guard?.conflict) return { result: guard.conflict, call_id: record.id };
       trackedActivity = guard?.activity ?? null;
+      if (name === 'manage_settings') {
+        const result = await this.manageSettings(args, context);
+        this.calls.finish(record.id, 'completed', result);
+        if (trackedActivity) trackedActivity.status = 'completed';
+        return { result, call_id: record.id };
+      }
       if (name === 'manage_hub') {
         const result = await this.manageHub(args);
         this.calls.finish(record.id, 'completed', result);
@@ -1816,6 +2285,10 @@ export class SummonPlatform {
       return result;
     }
     if (name === 'set_wakeup') {
+      if (args.remove === true) {
+        if (!args.id) reject('invalid_wakeup', '请提供要删除的订阅/提醒 ID（subscription）');
+        return this.deliveries.remove(args.id, args.revision, context);
+      }
       const value = this.deliveries.set(args, context, call.id);
       this.emit('wakeup', { id: value.id });
       return value;

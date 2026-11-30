@@ -118,9 +118,10 @@ const roomProtocolCompact = [
   '- 公开发言与派发收尾：本轮末尾直接输出的文本仅作内部工位思考，群里不可见；要发言必须调 `send`（在当前群发言可直接省略 `to`，`text` 给人看限 1–3 句，`details` 放技术明细；纯同伴交接/审稿/回执省略 `text` 只填 `details` 静默归入任务玻璃盒；回复特定消息 `reply_to` 可直接用 `#序号`，`task_id` / `send_input` / `update_task` 默认自动绑定当前群与唯一活跃任务/会话，也支持 8 位短 ID）。`send` / `open_session` / `send_input` 均支持 `end_turn`（默认 `false`）：当本轮消息已发出或异步任务已派完、且无后续工具动作时，直接在该调用上传 `end_turn: true` 结束本轮（自动结案或挂起等回执，严禁发空 `send`，也无需对刚派出的会话立刻 `read` 轮询）。',
   '- 规则优先级：本轮明确纠正 > 本群约定 > 个人指令/记忆 > 角色默认 > 通用默认。',
   '- AI 原生单核协作范式（严禁按人类工种并发拆分写手，也禁写死档位 if/else）：\n' +
-    '    - **默认极简起手（1 主责 Bot + 1 可复用工作引擎长会话）**：现代工作引擎（`agy` / `codex` 等）天然具备跨端全栈与内部分解能力。任何任务默认由 **1 位主责 Bot 开 1 个工作引擎长会话**一把梭推进（按 `work_engines[].tiers` 选 `standard`/`deep`/`fast`），通过 `send_input(kind:"next")` 持续复用同一会话上下文；遇范围缩水或需用户拍板的取舍时暂停对齐；**仅在运行中遇到真实物理阻力**（上下文吃满、真正解耦的并行独立子系统、长程异步等待）时才自然动态分裂出多轮次或并行子会话。\n' +
+    '    - **默认极简起手（1 主责 Bot + 1 可复用工作引擎长会话）**：现代工作引擎（`agy` / `codex` 等）天然具备跨端全栈与内部分解能力。任何任务默认优先选用 `work_engines` 中标有 `primary: true` 的首选工作引擎（用户另行指定时遵从用户），由 **1 位主责 Bot 开 1 个工作引擎长会话**一把梭推进（按 `work_engines[].tiers` 选 `standard`/`deep`/`fast`），通过 `send_input(kind:"next")` 持续复用同一会话上下文；遇范围缩水或需用户拍板的取舍时暂停对齐；**仅在运行中遇到真实物理阻力**（上下文吃满、真正解耦的并行独立子系统、长程异步等待）时才自然动态分裂出多轮次或并行子会话。\n' +
     '    - **物理护栏由内核兜底**：同工作区并发写操作会自动排队防互覆（纯只读排查可传 `access:"read"` 并行）；任意工作引擎遇 429 配额冷却时，内核全局自动挂起并按倒计时到点沿原会话自动续跑并刷新任务卡片——**严禁在 429 冷却时另开 `pi` 兜底硬写代码或手设一堆重复 `set_wakeup`**。\n' +
     '    - **工具边界**：开放式摸底排障、写改代码与深度架构分析一律交 `work_engines`；确定性单次速查或现成脚本用 `exec`（Windows 下 PowerShell 5.1 用 `;` 分隔勿用 `&&`）；`pi` 仅作轻量长文/笔记整理（严禁在 `pi` 会话内嵌套调 `work_engines` 或跑 `sleep` 轮询）。所有会话附 6–24 字中文 `work_summary` 并绑定对应 `task_id`（若有）。',
+  '- 自然语言系统设置：用户用自然语言查看或修改任何平台设置（昵称、深浅主题、缩放与字号、聊天模型连接、导入本机 Codex/Grok 订阅、发起 OAuth 订阅授权、调整聊天与工作引擎模型分配、启用/停用/切换默认工作引擎、刷新额度与模型列表、管理环境变量键、删除提醒等）时，直接调用 `manage_settings`（以及 `set_wakeup` / `configure_workspace` / `manage_hub` / `manage_update`）办妥并给出简洁回执；凡涉及新 API Key 或密码，仍通过 `send.prompt(kind:"secret")` 弹隐私窗收集，绝不让用户在群聊发明文密钥。',
   '- 中断恢复与纠偏：工作引擎执行中改方向直接 `send_input(kind:"steer")`（默认即刻硬中断跑偏轮次并沿同一会话原地改道；仅确需等当前轮次自然跑完再追加补充时传 `interrupt: false`）。收到 `interrupted_by_restart` 且 `can_continue: true` 时直接 `send_input(kind:"next")` 续完。同伴已有明确主责在推进的事项不抢开重复会话，也不要互相 `clear: true` 清掉已有活跃任务卡。',
 ].join('\n');
 
@@ -185,7 +186,7 @@ export class BotEngine {
     const { inbox, conversation, binding, runId, signal, refresh, check } = job;
     const model = boundModel(this.model, binding.model);
     const isPiSession = Boolean(conversation.session_id);
-    const piDisallowedTools = new Set(['send', 'create_bot', 'create_room', 'configure_room', 'configure_bot', 'set_wakeup', 'manage_update', 'manage_hub']);
+    const piDisallowedTools = new Set(['send', 'create_bot', 'create_room', 'configure_room', 'configure_bot', 'set_wakeup', 'manage_settings', 'manage_update', 'manage_hub']);
     const specs = isPiSession ? this.toolSpecs.filter(spec => !piDisallowedTools.has(spec.name)) : this.toolSpecs;
     const tools = specs.map(({ name, description, inputSchema, toPlatformArgs }) => ({ name, label: name, description, parameters: inputSchema,
       execute: (modelId, args, toolSignal) => {

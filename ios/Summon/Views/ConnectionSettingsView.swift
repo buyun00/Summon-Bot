@@ -159,7 +159,7 @@ struct ConnectionSettingsView: View {
                     NavigationLink {
                         ModelSettingsView(embedded: true)
                     } label: {
-                        Label("模型连接", systemImage: "cpu")
+                        Label("模型与引擎", systemImage: "cpu")
                     }
                     .disabled(!store.protocolReady)
                     NavigationLink {

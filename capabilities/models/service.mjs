@@ -252,9 +252,9 @@ export class ModelConnections {
     } catch { return false; }
   }
   resolveWorkEngine(catalog) {
-    const enabled = this.engines?.available?.() || [];
+    const rawEnabled = this.engines?.available?.() || [];
     const shortLabels = { agy: 'AGY', codex: 'Codex', 'claude-code': 'Claude', 'grok-build': 'Grok' };
-    if (!enabled.length) {
+    if (!rawEnabled.length) {
       return {
         id: 'executor:none',
         engineId: null,
@@ -270,13 +270,16 @@ export class ModelConnections {
         enabledEngines: [],
       };
     }
-    const primary = enabled[0];
+    const preferredId = catalog?.primaryEngineId || null;
+    const primary = (preferredId && rawEnabled.find(eng => eng.id === preferredId)) || rawEnabled[0];
+    const enabled = [primary, ...rawEnabled.filter(eng => eng.id !== primary.id)];
     const tiers = this.engineTiersFor(catalog, primary.id);
     const defaultModel = tiers.standard?.model || Object.values(tiers)[0]?.model || '';
     const enabledEngines = enabled.map(eng => ({
       id: eng.id,
       name: eng.name,
       shortLabel: shortLabels[eng.id] || eng.name,
+      primary: eng.id === primary.id,
     }));
     const roleLabel = shortLabels[primary.id] || '工作引擎';
     if (primary.id === 'codex' && existsSync(localCodexAuthPath())) {
@@ -369,6 +372,23 @@ export class ModelConnections {
     this.connModelsCache.set(entry.id, { at: now, models: clean });
     return clean;
   }
+  primaryEngineId(catalog = null) {
+    try {
+      const cat = catalog || this.catalog();
+      return this.resolveWorkEngine(cat)?.engineId ?? cat.primaryEngineId ?? null;
+    } catch { return null; }
+  }
+  async setPrimaryEngine(engineId) {
+    const cleanId = engineId === null || engineId === undefined || engineId === '' ? null : String(engineId).trim();
+    if (cleanId !== null && this.engines?.get) {
+      this.engines.get(cleanId, { fresh: true });
+    }
+    await this.mutate(catalog => {
+      catalog.primaryEngineId = cleanId;
+    });
+    if (!this.closing) void this.refreshUsage(false).catch(() => {});
+    return this.snapshot();
+  }
   async snapshot() {
     const catalog = this.catalog(), activeId = catalog.activeId;
     const connections = await Promise.all(catalog.connections.map(async entry => {
@@ -383,26 +403,36 @@ export class ModelConnections {
       return { ...summary, configured: ok, availableModels };
     }));
     const summary = this.summary();
+    const primaryEngineId = summary.work?.engineId || catalog.primaryEngineId || null;
     const mapChoice = ({ id, name, contextWindow, maxTokens, thinkingLevels }) => ({ id, name, contextWindow, maxTokens, thinkingLevels });
-    const enabledList = this.engines?.available?.() || [];
-    const enabledEngines = await Promise.all(enabledList.map(async eng => {
-      let discovered = { source: 'preset', models: [] };
-      try { discovered = await this.engines.discoverModels(eng.id, { fresh: false }); } catch {}
-      return {
-        id: eng.id,
-        name: eng.name,
-        summary: eng.summary,
-        installed: eng.installed,
-        available: eng.available,
-        tiers: this.engineTiersFor(catalog, eng.id),
-        modelSource: discovered.source,
-        models: discovered.models,
-      };
-    }));
+    const rawEnabled = this.engines?.available?.() || [];
+    const enabledList = primaryEngineId
+      ? [...rawEnabled.filter(eng => eng.id === primaryEngineId), ...rawEnabled.filter(eng => eng.id !== primaryEngineId)]
+      : rawEnabled;
+    const [enabledEngines, localSubscriptions] = await Promise.all([
+      Promise.all(enabledList.map(async eng => {
+        let discovered = { source: 'preset', models: [] };
+        try { discovered = await this.engines.discoverModels(eng.id, { fresh: false }); } catch {}
+        return {
+          id: eng.id,
+          name: eng.name,
+          summary: eng.summary,
+          installed: eng.installed,
+          available: eng.available,
+          primary: eng.id === primaryEngineId,
+          tiers: this.engineTiersFor(catalog, eng.id),
+          modelSource: discovered.source,
+          models: discovered.models,
+        };
+      })),
+      this.localLogins().catch(() => ({ scope: 'host', sources: [] })),
+    ]);
     return {
       ...summary,
       chat: { ...summary.chat, configured: connections.some(entry => entry.active && entry.configured) },
       connections,
+      localSubscriptions,
+      primaryEngineId,
       roleRouting: catalog.roleRouting,
       engineRouting: catalog.engineRouting,
       enabledEngines,
@@ -420,9 +450,15 @@ export class ModelConnections {
   }
   async saveRouting(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) reject('invalid_model_routing', '角色模型配置格式无效');
+    const merge = input.merge === true;
     await this.mutate(catalog => {
       if (input.autoGrantPurposeConnections !== undefined) {
         catalog.autoGrantPurposeConnections = input.autoGrantPurposeConnections !== false;
+      }
+      if (input.primaryEngineId !== undefined) {
+        const cleanPrimary = input.primaryEngineId === null || input.primaryEngineId === '' ? null : String(input.primaryEngineId).trim();
+        if (cleanPrimary !== null && this.engines?.get) this.engines.get(cleanPrimary);
+        catalog.primaryEngineId = cleanPrimary;
       }
       if (input.roleRouting !== undefined) {
         if (!input.roleRouting || typeof input.roleRouting !== 'object' || Array.isArray(input.roleRouting)) {
@@ -432,10 +468,17 @@ export class ModelConnections {
           if (!Object.hasOwn(input.roleRouting, purpose)) continue;
           const slot = input.roleRouting[purpose];
           if (!slot) { catalog.roleRouting[purpose] = null; continue; }
-          const connId = typeof slot.connection_id === 'string' ? slot.connection_id.trim() : '';
+          const existing = catalog.roleRouting?.[purpose];
+          const connId = typeof slot.connection_id === 'string' && slot.connection_id.trim()
+            ? slot.connection_id.trim()
+            : (merge ? existing?.connection_id || catalog.activeId || '' : '');
           const conn = this.requireConnection(catalog, connId);
-          const modelId = typeof slot.model === 'string' ? slot.model.trim() : '';
-          const thinking = slot.thinking_level === '' || slot.thinking_level === undefined ? null : slot.thinking_level;
+          const modelId = typeof slot.model === 'string' && slot.model.trim()
+            ? slot.model.trim()
+            : (merge && existing?.connection_id === conn.id ? existing.model : conn.model || '');
+          const thinking = slot.thinking_level === undefined
+            ? (merge && existing?.connection_id === conn.id ? existing.thinking_level ?? null : null)
+            : (slot.thinking_level === '' ? null : slot.thinking_level);
           if (!validModelId(modelId)) reject('invalid_model_id', `角色 ${purpose} 需填写有效的模型 ID`);
           if (!validThinkingLevel(thinking)) reject('invalid_thinking_level', `角色 ${purpose} 的思考强度无效`);
           validateModelPurpose(conn, modelId, thinking, `roleRouting.${purpose}.thinking_level`);
@@ -451,17 +494,30 @@ export class ModelConnections {
         }
         for (const [engineId, rawTiers] of Object.entries(input.engineRouting)) {
           if (!rawTiers || typeof rawTiers !== 'object' || Array.isArray(rawTiers)) continue;
-          const cleaned = {};
           const defaults = defaultEngineTiers(engineId);
+          const cleaned = merge ? this.engineTiersFor(catalog, engineId) : {};
           for (const tier of engineTiers) {
+            if (!Object.hasOwn(rawTiers, tier)) continue;
             const item = rawTiers[tier];
+            if (item === null) {
+              delete cleaned[tier];
+              continue;
+            }
             if (!item || typeof item !== 'object') continue;
-            const modelId = typeof item.model === 'string' ? item.model.trim() : '';
-            if (!modelId) continue;
+            const prevTier = cleaned[tier];
+            const modelId = item.model === undefined && merge ? (prevTier?.model || '') : (typeof item.model === 'string' ? item.model.trim() : '');
+            if (!modelId) {
+              delete cleaned[tier];
+              continue;
+            }
             if (!validModelId(modelId)) reject('invalid_model_id', `引擎 ${engineId} 的 ${tier} 档模型 ID 无效`);
-            const effort = item.effort === '' || item.effort === undefined || item.effort === null ? null : String(item.effort).trim().toLowerCase();
+            const effort = item.effort === undefined && merge
+              ? (prevTier?.effort ?? null)
+              : (item.effort === '' || item.effort === undefined || item.effort === null ? null : String(item.effort).trim().toLowerCase());
             if (effort !== null && !validThinkingLevel(effort)) reject('invalid_thinking_level', `引擎 ${engineId} 的 ${tier} 档思考深度无效`);
-            const when = typeof item.when === 'string' && item.when.trim() ? item.when.trim().slice(0, 120) : (defaults[tier]?.when || '');
+            const when = typeof item.when === 'string' && item.when.trim()
+              ? item.when.trim().slice(0, 120)
+              : (prevTier?.when || defaults[tier]?.when || '');
             cleaned[tier] = { model: modelId, effort, when };
           }
           if (!cleaned.standard) reject('invalid_model_routing', `引擎 ${engineId} 必须配置「常规默认档」模型`);
@@ -774,18 +830,51 @@ export class ModelConnections {
     const id = input.id || `${input.kind}-${randomUUID()}`;
     if (!/^[A-Za-z0-9_:-]{1,200}$/.test(id)) throw new Error('无效的连接编号');
     if (input.apiKey !== undefined && input.apiKey !== '' && (input.kind !== 'api' || typeof input.apiKey !== 'string' || !input.apiKey.trim() || input.apiKey.length > 16000)) throw new Error('无效的 API Key');
+    let autoDiscoveredModel = '';
+    if (input.kind === 'api' && !String(input.model || '').trim()) {
+      const existing = this.catalog().connections.find(item => item.id === id);
+      if (!existing?.model) {
+        const provider = String(input.provider || existing?.provider || 'openai-compatible');
+        const builtinFirst = modelChoices('api', provider)[0]?.id || '';
+        if (builtinFirst) {
+          autoDiscoveredModel = builtinFirst;
+        } else {
+          const rawUrl = String(input.baseUrl || existing?.baseUrl || '').trim().replace(/\/+$/, '');
+          const apiProto = input.api || existing?.api || 'openai-completions';
+          let key = typeof input.apiKey === 'string' && input.apiKey.trim() ? input.apiKey.trim() : '';
+          if (!key && existing) {
+            try { key = (await this.credentials.read(existing.id))?.key || ''; } catch {}
+          }
+          if (rawUrl && (key || input.allowNoKey === true)) {
+            try {
+              const endpoint = new URL(rawUrl);
+              if (['http:', 'https:'].includes(endpoint.protocol) && !endpoint.username && !endpoint.password) {
+                const modelsUrl = rawUrl + (apiProto === 'anthropic-messages' && !rawUrl.endsWith('/v1') ? '/v1/models' : '/models');
+                const headers = key
+                  ? (apiProto === 'anthropic-messages' ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' } : { Authorization: `Bearer ${key}` })
+                  : {};
+                const res = await this.fetchJson(modelsUrl, headers, AbortSignal.timeout(5000));
+                const list = res?.data || res?.models;
+                const first = Array.isArray(list) ? list.find(item => typeof item?.id === 'string' || typeof item?.slug === 'string') : null;
+                if (first) autoDiscoveredModel = String(first.id || first.slug).trim();
+              }
+            } catch {}
+          }
+        }
+      }
+    }
     await this.mutate(catalog => {
       const previous = catalog.connections.find(item => item.id === id);
       if (previous && previous.kind !== input.kind) throw new Error('请为不同类型建立新的连接');
       const name = String(input.name || previous?.name || (input.kind === 'api' ? 'API' : input.kind === 'codex' ? 'Codex 订阅' : 'Grok 订阅')).trim().slice(0, 80);
-      const entry = { ...previous, id, kind: input.kind, name, model: String(input.model || previous?.model || (input.kind === 'codex' ? 'gpt-6.1-terra' : input.kind === 'grok' ? 'grok-4.7' : '')).trim(),
+      const entry = { ...previous, id, kind: input.kind, name, model: String(input.model || previous?.model || autoDiscoveredModel || (input.kind === 'codex' ? 'gpt-6.1-terra' : input.kind === 'grok' ? 'grok-4.7' : '')).trim(),
         provider: input.kind === 'codex' ? 'openai-codex' : input.kind === 'grok' ? 'xai' : String(input.provider || previous?.provider || 'openai-compatible'),
         baseUrl: input.kind === 'codex' ? 'https://chatgpt.com/backend-api' : input.kind === 'grok' ? 'https://cli-chat-proxy.grok.com/v1' : String(input.baseUrl || previous?.baseUrl || '').trim().replace(/\/+$/, ''),
         api: input.kind === 'codex' ? 'openai-codex-responses' : input.kind === 'grok' ? 'openai-responses' : input.api || previous?.api || 'openai-completions',
         thinkingLevel: Object.hasOwn(input, 'thinkingLevel') ? input.thinkingLevel : previous?.thinkingLevel ?? null,
         allowNoKey: input.kind === 'api' && (input.allowNoKey ?? previous?.allowNoKey) === true,
         ...(input.kind === 'api' ? { balancePath: String(input.balancePath ?? previous?.balancePath ?? '').trim(), balanceField: String(input.balanceField ?? previous?.balanceField ?? '').trim(), balanceCurrency: String(input.balanceCurrency || previous?.balanceCurrency || 'USD').slice(0, 8) } : {}) };
-      if (!validModelId(entry.model)) throw new Error('请填写有效的模型 ID');
+      if (!validModelId(entry.model)) throw new Error(input.kind === 'api' ? '未能自动拉取模型列表，请展开「更多设置」填写一个默认模型 ID' : '请填写有效的模型 ID');
       if (!validThinkingLevel(entry.thinkingLevel)) throw new Error('无效的思考强度');
       const endpoint = new URL(entry.baseUrl);
       if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) throw new Error('请填写不含凭据、查询参数的模型 API 地址');

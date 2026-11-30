@@ -197,14 +197,42 @@ function describeToolActivity(name, args = {}, platform = null) {
     case 'create_room':
       return '正在创建会话';
     case 'set_wakeup':
-      return '正在设置提醒与订阅';
+      return args.remove ? '正在删除提醒与订阅' : '正在设置提醒与订阅';
     case 'configure_workspace':
       return args.remove ? '正在移除工作目录' : args.name ? `正在登记工作目录 ${compactActivityText(args.name, 16)}` : '正在登记工作目录';
+    case 'manage_settings': {
+      switch (args.action) {
+        case 'get': return '正在查看系统设置';
+        case 'update_profile': return '正在更新用户资料';
+        case 'update_ui_preferences': return '正在调整界面外观与显示';
+        case 'import_local_subscription': return `正在导入本机 ${args.kind === 'grok' ? 'Grok' : 'Codex'} 订阅`;
+        case 'save_model_connection': return '正在保存聊天模型连接';
+        case 'set_active_model': return '正在切换默认聊天模型';
+        case 'remove_model_connection': return '正在移除聊天模型连接';
+        case 'test_model_connection': return '正在测试模型连接连通性';
+        case 'discover_model_choices': return '正在拉取模型目录';
+        case 'start_model_oauth': return '正在发起订阅授权';
+        case 'check_model_oauth': return '正在检查订阅授权进度';
+        case 'cancel_model_oauth': return '正在取消订阅授权';
+        case 'refresh_usage': return '正在刷新模型与引擎额度';
+        case 'set_model_routing': return '正在更新模型与引擎分配';
+        case 'auto_recommend_models': return '正在自动推荐模型配置';
+        case 'set_engine_enabled': return args.enabled === false ? `正在停用工作引擎 ${args.engine_id || ''}`.trim() : `正在启用工作引擎 ${args.engine_id || ''}`.trim();
+        case 'set_primary_engine': return `正在切换默认工作引擎${args.engine_id ? ` ${args.engine_id}` : ''}`;
+        case 'discover_engine_models': return `正在刷新工作引擎模型列表`;
+        case 'check_work_engine': return `正在自检工作引擎 ${args.engine_id || ''}`.trim();
+        case 'list_env_keys': return '正在查看本机凭据键名';
+        case 'delete_env_key': return `正在删除凭据 ${args.env_name || ''}`.trim();
+        default: return '正在调整系统设置';
+      }
+    }
     case 'manage_hub': {
       if (args.action === 'status') return '正在检查云端中枢状态';
       if (args.action === 'login' || args.action === 'register') return '正在连接云端中枢';
       if (args.action === 'disconnect') return '正在断开云端中枢';
       if (args.action === 'rename_node') return '正在修改本机名称';
+      if (args.action === 'list_devices') return '正在查看已登录设备';
+      if (args.action === 'revoke_device') return '正在下线指定设备';
       return '正在管理云端中枢';
     }
     case 'manage_update': {
@@ -1292,9 +1320,10 @@ export class BotRuntime {
     if (workEngines.length) {
       facts.push(textMessage({
         type: 'work_engines',
-        engines: workEngines.map(({ id, name, tiers }) => ({
+        engines: workEngines.map(({ id, name, primary, tiers }) => ({
           id,
           name,
+          ...(primary ? { primary: true } : {}),
           ...(tiers && Object.keys(tiers).length ? { tiers } : {}),
         })),
       }));

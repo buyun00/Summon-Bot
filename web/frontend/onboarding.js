@@ -471,7 +471,7 @@
                 <span class="ob-engine-title"><strong>暂不接入工作引擎</strong></span>
                 <span class="ob-engine-tags"><span class="ob-engine-tag">仅使用对话模型</span></span>
               </span>
-              <p class="ob-engine-summary">跳过 CLI 工作引擎自检，直接进入工作台建群；后续随时可在「设置 → 工作引擎」中启用与自检。</p>
+              <p class="ob-engine-summary">跳过 CLI 工作引擎自检，直接进入工作台建群；后续随时可在「设置 → 模型与引擎」中启用与自检。</p>
             </span>
           </button>
         </div>`;

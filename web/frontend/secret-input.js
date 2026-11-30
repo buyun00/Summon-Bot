@@ -609,13 +609,16 @@
     render();
   }
 
-  async function openStandalone({ tab = 'env', hubSub = null } = {}) {
+  async function openStandalone({ tab = 'env', hubSub = null, envNames = null } = {}) {
     wipeAndClose();
+    const prefilledRows = Array.isArray(envNames) && envNames.length
+      ? envNames.filter(n => typeof n === 'string' && n.trim()).map(n => ({ name: n.trim() }))
+      : [];
     state = {
       mode: 'standalone',
       tab,
       hubSub,
-      kvRows: [{ name: '' }],
+      kvRows: prefilledRows.length ? prefilledRows : [{ name: '' }],
       envKeys: [],
       modelConnections: [],
       workspaces: [],

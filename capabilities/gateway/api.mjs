@@ -86,19 +86,29 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         return { ...roomItem, room_files, activities, tasks };
       };
       const allRooms = room.rooms(user.id).map(enrichRoom);
+      const primaryEngineId = models.primaryEngineId?.() ?? null;
       const state = {
         bots: visible.filter(bot => !bot.archivedAt).map(enrichBot),
         archivedBots: visible.filter(bot => Boolean(bot.archivedAt)).map(enrichBot),
-        engines: platform.engines.list().map(item => ({ ...item, cooldown: exec.engineCooldown(item.id) })),
+        engines: platform.engines.list().map(item => ({
+          ...item,
+          primary: item.id === primaryEngineId,
+          cooldown: exec.engineCooldown(item.id),
+        })),
         roles: roleCatalog,
         rooms: allRooms.filter(item => !item.archived_at),
         archivedRooms: allRooms.filter(item => Boolean(item.archived_at)),
         modelSettings: models.summary(),
         onboarding: platform.onboardingState(),
         userProfile: readUserProfile(platform.dataRoot),
+        uiPreferences: platform.readUiPreferences(),
         historyEpoch, protocolVersion,
       };
       return snapshot('state', state, params);
+    }
+    if (path === '/api/ui-preferences') {
+      if (method === 'GET') return platform.readUiPreferences();
+      if (method === 'PUT' || method === 'PATCH') return platform.writeUiPreferences(args);
     }
     if (method === 'GET' && path === '/api/user-profile') {
       return readUserProfile(platform.dataRoot);
@@ -209,7 +219,15 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       if (method === 'POST') return mutation('create_room', args, clientId);
     }
     if (path === '/api/engines' && method === 'GET') {
-      return { items: platform.engines.list({ fresh: true }).map(item => ({ ...item, cooldown: exec.engineCooldown(item.id) })) };
+      const primaryEngineId = models.primaryEngineId?.() ?? null;
+      return {
+        primaryEngineId,
+        items: platform.engines.list({ fresh: true }).map(item => ({
+          ...item,
+          primary: item.id === primaryEngineId,
+          cooldown: exec.engineCooldown(item.id),
+        })),
+      };
     }
     if (path === '/api/capabilities' && method === 'GET') {
       return {
@@ -248,13 +266,26 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     }
     if ((match = path.match(/^\/api\/engines\/([^/]+)$/))) {
       const id = decodeURIComponent(match[1]);
-      if (method === 'GET') return { ...platform.engines.get(id, { fresh: true }), cooldown: exec.engineCooldown(id) };
+      if (method === 'GET') {
+        const primaryEngineId = models.primaryEngineId?.() ?? null;
+        return { ...platform.engines.get(id, { fresh: true }), primary: id === primaryEngineId, cooldown: exec.engineCooldown(id) };
+      }
       if (method === 'PATCH') {
-        const updated = platform.engines.setEnabled(id, args.enabled === undefined ? null : args.enabled);
+        let updated = platform.engines.get(id, { fresh: true });
+        if (Object.hasOwn(args, 'enabled')) {
+          updated = platform.engines.setEnabled(id, args.enabled === undefined ? null : args.enabled);
+        }
+        if (args.primary === true) {
+          if (!updated.enabled) updated = platform.engines.setEnabled(id, true);
+          await models.setPrimaryEngine(id);
+        } else if (args.primary === false && models.primaryEngineId?.() === id) {
+          await models.setPrimaryEngine(null);
+        }
         emit('engine');
         emit('models.changed');
         if (updated?.available) models.ensureEngineRouting(id);
-        return updated;
+        const primaryEngineId = models.primaryEngineId?.() ?? null;
+        return { ...updated, primary: updated.id === primaryEngineId, cooldown: exec.engineCooldown(id) };
       }
     }
     if ((match = path.match(/^\/api\/bots\/([^/]+)\/files$/)) && method === 'GET') {
@@ -516,6 +547,16 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       const result = await models.select(args.id);
       platform.initializeDefaults();
       platform.runtime.resumeRecoveredRuns({ kind: 'model', id: args.id || null });
+      return result;
+    }
+    if (path === preservedModelSettings + '/primary-engine' && method === 'POST') {
+      const engineId = args.engineId ?? args.engine_id ?? null;
+      if (engineId) {
+        const eng = platform.engines.get(engineId, { fresh: true });
+        if (!eng.enabled) platform.engines.setEnabled(engineId, true);
+      }
+      const result = await models.setPrimaryEngine(engineId);
+      emit('engine');
       return result;
     }
     if (path === preservedModelSettings + '/usage' && method === 'POST') return models.refreshUsage(args.force === true);

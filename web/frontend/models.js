@@ -2,16 +2,23 @@
 globalThis.SummonModels = (() => {
   const view = {
     data: null,
+    engines: [],
     summary: null,
+    chatTab: null, // 'codex' | 'grok' | 'api'
     editor: null,
     choices: [],
     connModelsCache: {},
     routingDraft: null,
+    testResult: null,
     error: '',
     busy: false,
     autoRecommending: false,
     refreshingUsage: false,
+    refreshingLocal: false,
+    refreshingEngines: false,
     refreshingEngineId: null,
+    testingId: null,
+    togglingEngineId: null,
     login: null,
     loadedAt: 0,
     quotaId: null,
@@ -29,6 +36,7 @@ globalThis.SummonModels = (() => {
     { key: 'deep', title: '深度', required: false },
     { key: 'fast', title: '轻量', required: false },
   ];
+  const ENGINE_ORDER = ['agy', 'codex', 'claude-code', 'grok-build'];
   const commonThinkingLevels = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
   const effortOptions = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
   const thinkingChoices = (levels, current) => [...new Set(['off', ...(levels ?? commonThinkingLevels), current].filter(Boolean))];
@@ -48,6 +56,27 @@ globalThis.SummonModels = (() => {
   };
   const balances = usage => [...(usage?.balances || []), ...(usage?.balance ? [usage.balance] : [])];
   const percents = usage => (usage?.windows || []).filter(item => typeof item.remainingPercent === 'number' && Number.isFinite(item.remainingPercent));
+
+  function notifyRender(forceSettings = false) {
+    bindings?.render?.(forceSettings);
+  }
+
+  function sortEngineList(items, primaryId = null) {
+    const rankOf = id => {
+      const idx = ENGINE_ORDER.indexOf(id);
+      return idx >= 0 ? idx : ENGINE_ORDER.length;
+    };
+    return [...(items || [])].sort((a, b) => {
+      const aPrimary = Boolean(a.primary || (primaryId && a.id === primaryId));
+      const bPrimary = Boolean(b.primary || (primaryId && b.id === primaryId));
+      if (aPrimary !== bPrimary) return aPrimary ? -1 : 1;
+      if (Boolean(a.available) !== Boolean(b.available)) return a.available ? -1 : 1;
+      if (Boolean(a.installed) !== Boolean(b.installed)) return a.installed ? -1 : 1;
+      const ra = rankOf(a.id), rb = rankOf(b.id);
+      if (ra !== rb) return ra - rb;
+      return String(a.id).localeCompare(String(b.id));
+    });
+  }
 
   function usageBody(usage, esc, compact = false) {
     if (usage?.status === 'not_connected') return `<small class="model-usage-note">${esc(usage.note || '未启用')}</small>`;
@@ -123,9 +152,9 @@ globalThis.SummonModels = (() => {
     const selected = rows.find(item => (item.id || item.role) === view.quotaId);
     const popoverEyebrow = selected?.role === 'executor' ? '工作引擎' : '聊天模型';
     const otherEngines = selected?.role === 'executor' && Array.isArray(selected.enabledEngines) && selected.enabledEngines.length > 1
-      ? `<small class="model-usage-note">已启用：${esc(selected.enabledEngines.map(e => e.shortLabel).join(' · '))}</small>`
+      ? `<small class="model-usage-note">已启用：${esc(selected.enabledEngines.map(e => e.primary ? `${e.shortLabel}（默认）` : e.shortLabel).join(' · '))}</small>`
       : '';
-    const popover = selected ? `<aside class="quota-popover" id="model-quota-popover" role="dialog" aria-label="${esc(selected.name || '模型')}额度"><header><span class="quota-popover-icon">${globalThis.SummonModelIcons.svg(selected, 28)}</span><div><small>${esc(popoverEyebrow)}</small><strong>${esc(selected.name || '正在读取')}</strong></div><button class="icon-button" data-action="models-quota-close" aria-label="关闭">${icon('close', 16)}</button></header>${selected.identity ? `<p class="quota-popover-model">${esc(selected.identity)}</p>` : ''}<div class="quota-popover-usage">${usageBody(selected.usage, esc)}${otherEngines}</div><footer><button data-action="open-settings" data-tab="models">模型设置 ${icon('arrow', 14)}</button></footer></aside>` : '';
+    const popover = selected ? `<aside class="quota-popover" id="model-quota-popover" role="dialog" aria-label="${esc(selected.name || '模型')}额度"><header><span class="quota-popover-icon">${globalThis.SummonModelIcons.svg(selected, 28)}</span><div><small>${esc(popoverEyebrow)}</small><strong>${esc(selected.name || '正在读取')}</strong></div><button class="icon-button" data-action="models-quota-close" aria-label="关闭">${icon('close', 16)}</button></header>${selected.identity ? `<p class="quota-popover-model">${esc(selected.identity)}</p>` : ''}<div class="quota-popover-usage">${usageBody(selected.usage, esc)}${otherEngines}</div><footer><button data-action="open-settings" data-tab="models">模型与引擎设置 ${icon('arrow', 14)}</button></footer></aside>` : '';
     return `<section class="sidebar-models" aria-label="模型与工作引擎额度">${rows.map(item => signal(item, esc)).join('')}${popover}</section>`;
   }
 
@@ -137,18 +166,51 @@ globalThis.SummonModels = (() => {
 
   const defaults = kind => ({
     kind,
-    name: kinds[kind],
+    name: kind === 'api' ? '' : kinds[kind],
     model: kind === 'codex' ? 'gpt-6.1-terra' : kind === 'grok' ? 'grok-4.7' : '',
     provider: kind === 'api' ? 'openai-compatible' : kind === 'grok' ? 'xai' : 'openai-codex',
-    api: kind === 'api' ? 'openai-completions' : 'openai-responses',
+    api: kind === 'api' ? 'openai-completions' : kind === 'grok' ? 'openai-responses' : 'openai-codex-responses',
     baseUrl: '',
     thinkingLevel: null,
     apiKey: '',
+    allowNoKey: false,
   });
 
-  function selectedEditor(data) {
-    const entry = data.connections.find(item => item.id === data.activeId) ?? data.connections[0];
-    return entry ? { ...entry, apiKey: '' } : null;
+  function connectionsOfKind(data, kind) {
+    return (data?.connections || []).filter(item => item.kind === kind);
+  }
+
+  function pickDefaultChatTab(data) {
+    const active = (data?.connections || []).find(item => item.id === data?.activeId);
+    if (active?.kind) return active.kind;
+    if (data?.connections?.[0]?.kind) return data.connections[0].kind;
+    const sources = data?.localSubscriptions?.sources || [];
+    if (sources.some(s => s.kind === 'codex' && s.available)) return 'codex';
+    if (sources.some(s => s.kind === 'grok' && s.available)) return 'grok';
+    return 'api';
+  }
+
+  function selectTabEditor(data, kind) {
+    const list = connectionsOfKind(data, kind);
+    const chosen = list.find(item => item.id === data.activeId) || list[0] || null;
+    if (chosen) return { ...chosen, apiKey: '' };
+    return kind === 'api' ? defaults('api') : null;
+  }
+
+  function reconcileEditor(data) {
+    if (!view.chatTab || !['codex', 'grok', 'api'].includes(view.chatTab)) {
+      view.chatTab = pickDefaultChatTab(data);
+    }
+    if (view.editor?.id) {
+      const updated = (data?.connections || []).find(item => item.id === view.editor.id);
+      if (updated) {
+        view.chatTab = updated.kind;
+        view.editor = { ...updated, apiKey: '' };
+        return;
+      }
+    }
+    if (view.editor && !view.editor.id && view.editor.kind === view.chatTab) return;
+    view.editor = selectTabEditor(data, view.chatTab);
   }
 
   function modelsForConnection(data, connId) {
@@ -242,45 +304,310 @@ globalThis.SummonModels = (() => {
     }
   }
 
-  async function load(api, render, toast, refresh) {
+  async function load(api, render, toast, refresh, { force = false } = {}) {
     start({ api, render, toast, refresh });
-    if (view.data && Date.now() - view.loadedAt < 15000) return;
+    if (!force && view.data && Date.now() - view.loadedAt < 15000) return;
     if (loading) return loading;
-    loading = api('/api/model-settings').then(data => {
-      view.data = data; view.loadedAt = Date.now(); view.summary = data; view.error = '';
+    loading = Promise.all([
+      api('/api/model-settings'),
+      api('/api/engines').catch(() => null),
+    ]).then(([data, engRes]) => {
+      view.data = data;
+      view.loadedAt = Date.now();
+      view.summary = data;
+      view.error = '';
+      if (Array.isArray(engRes?.items)) {
+        view.engines = sortEngineList(engRes.items, engRes.primaryEngineId || data.primaryEngineId);
+      }
       syncRoutingDraft(data);
-      if (!view.editor) view.editor = selectedEditor(data);
+      reconcileEditor(data);
     }).catch(error => { view.error = error.message; }).finally(() => { loading = null; });
     return loading;
   }
 
+  function renderChatPillarTiles(data, esc) {
+    const localSources = new Map((data.localSubscriptions?.sources || []).map(item => [item.kind, item]));
+    const pillars = [
+      { kind: 'codex', title: 'Codex 订阅', fallbackSub: 'ChatGPT 订阅授权', iconItem: { kind: 'codex' } },
+      { kind: 'grok', title: 'Grok 订阅', fallbackSub: 'xAI 订阅授权', iconItem: { kind: 'grok' } },
+      { kind: 'api', title: '通用 API', fallbackSub: '自定义接口与密钥', iconItem: { kind: 'api', provider: connectionsOfKind(data, 'api')[0]?.provider || 'openai-compatible', model: connectionsOfKind(data, 'api')[0]?.model || '' } },
+    ];
+    return `<div class="models-pillars" role="tablist" aria-label="聊天模型来源">${pillars.map(p => {
+      const list = connectionsOfKind(data, p.kind);
+      const configuredList = list.filter(c => c.configured);
+      const hasDefault = list.some(c => c.active);
+      const localAvailable = p.kind !== 'api' && Boolean(localSources.get(p.kind)?.available);
+      const selected = view.chatTab === p.kind;
+      let badge = '';
+      if (hasDefault) badge = '<span class="models-badge is-primary">默认</span>';
+      else if (configuredList.length) badge = `<span class="models-badge is-ok">${p.kind === 'api' && configuredList.length > 1 ? `${configuredList.length} 个` : '已接入'}</span>`;
+      else if (list.length) badge = '<span class="models-badge is-warn">待完成</span>';
+      else if (localAvailable) badge = '<span class="models-badge is-ok">可导入</span>';
+      else badge = '<span class="models-badge">未接入</span>';
+
+      let sub = p.fallbackSub;
+      if (p.kind === 'api') {
+        if (list.length) sub = list.map(c => c.name).slice(0, 2).join(' · ') + (list.length > 2 ? ` 等 ${list.length} 个` : '');
+      } else if (configuredList.length) {
+        const first = list.find(c => c.active) || configuredList[0];
+        sub = first.identity || first.name;
+      } else if (localAvailable) {
+        sub = '本机已登录，点此一键导入';
+      }
+
+      return `<button type="button" role="tab" aria-selected="${selected}" class="models-pillar ${selected ? 'is-selected' : ''} ${hasDefault ? 'is-default' : ''}" data-action="models-chat-tab" data-kind="${p.kind}">
+        <span class="models-pillar-top">
+          <span class="models-pillar-brand">
+            <span class="models-provider-monogram ${p.kind}">${globalThis.SummonModelIcons.svg(p.iconItem, 18)}</span>
+            <strong>${esc(p.title)}</strong>
+          </span>
+          ${badge}
+        </span>
+        <small class="models-pillar-sub">${esc(sub)}</small>
+      </button>`;
+    }).join('')}</div>`;
+  }
+
+  function renderSubscriptionPanel(data, kind, esc, icon) {
+    const label = kind === 'codex' ? 'Codex' : 'Grok';
+    const list = connectionsOfKind(data, kind);
+    const localSource = (data.localSubscriptions?.sources || []).find(s => s.kind === kind);
+    const localAvailable = Boolean(localSource?.available);
+    const hasLocalConn = list.some(c => c.authMode === `${kind}-local`);
+    const editor = view.editor?.kind === kind ? view.editor : selectTabEditor(data, kind);
+    const selected = editor?.id ? list.find(c => c.id === editor.id) : null;
+
+    if (!list.length) {
+      return `<div class="models-chat-panel">
+        <div class="models-sub-empty">
+          <div class="models-sub-empty-copy">
+            <strong>${localAvailable ? `检测到本机已登录 ${label} 订阅` : `接入 ${label} 订阅`}</strong>
+            <small>${localAvailable
+              ? `可直接复用本机 ${label} 登录态作为聊天模型，也可以改用网页授权接入其他账号。`
+              : `暂未检测到本机 ${label} 登录，点击下方按钮通过网页设备码完成授权。`}</small>
+          </div>
+          <div class="models-sub-empty-actions">
+            ${localAvailable ? `<button type="button" class="primary-button small-button" data-action="models-import-${kind}" ${view.busy ? 'disabled' : ''}>一键导入本机 ${label}</button>` : ''}
+            <button type="button" class="${localAvailable ? 'secondary-button' : 'primary-button'} small-button" data-action="models-quick-oauth" data-kind="${kind}" ${view.busy ? 'disabled' : ''}>${localAvailable ? '网页授权其他账号' : `网页授权 ${label} 订阅`}</button>
+            <button type="button" class="text-button" data-action="models-redetect-local" ${view.busy || view.refreshingLocal ? 'disabled' : ''}>${icon('refresh', 13)} ${view.refreshingLocal ? '检测中…' : '重新检测'}</button>
+          </div>
+        </div>
+      </div>`;
+    }
+
+    const activeConn = selected || list[0];
+    const isLocal = activeConn.authMode === `${kind}-local`;
+    const login = view.login?.id === activeConn.id ? view.login : null;
+    const waiting = login && ['starting', 'waiting'].includes(login.status);
+    const choices = modelChoices(data, editor || activeConn);
+    const thinkingHints = editorThinkingChoices(choices, editor || activeConn, activeConn);
+    const testBanner = view.testResult?.id === activeConn.id
+      ? `<p class="models-test-result ${view.testResult.ok ? 'is-ok' : 'is-error'}">${esc(view.testResult.ok ? `连通正常 · ${view.testResult.latencyMs}ms${view.testResult.model ? ` (${view.testResult.model})` : ''}` : view.testResult.message)}</p>`
+      : '';
+
+    const switcherBar = (list.length > 1 || (localAvailable && !hasLocalConn)) ? `<div class="models-pill-strip">
+      ${list.map(item => `<button type="button" class="models-conn-pill ${item.id === activeConn.id ? 'is-active' : ''}" data-action="models-edit" data-id="${esc(item.id)}">${esc(item.name)}${item.active ? '<i class="models-selected-dot" aria-label="默认"></i>' : ''}${item.configured === false ? '<span class="models-pill-warn">待授权</span>' : ''}</button>`).join('')}
+      ${localAvailable && !hasLocalConn ? `<button type="button" class="models-conn-pill is-add" data-action="models-import-${kind}" ${view.busy ? 'disabled' : ''}>${icon('plus', 12)} 导入本机</button>` : ''}
+      <button type="button" class="models-conn-pill is-add" data-action="models-quick-oauth" data-kind="${kind}" ${view.busy ? 'disabled' : ''}>${icon('plus', 12)} 授权新账号</button>
+    </div>` : '';
+
+    const input = (title, name, value, options = {}) => `<label class="models-field"><span>${title}</span><input name="${name}" ${options.type ? `type="${options.type}"` : ''} value="${esc(value ?? '')}" ${options.placeholder ? `placeholder="${esc(options.placeholder)}"` : ''} ${options.list ? `list="${options.list}"` : ''} ${options.type === 'number' ? 'min="128" step="1"' : ''}></label>`;
+
+    return `<div class="models-chat-panel">
+      ${switcherBar}
+      <div class="models-sub-status-row">
+        <div class="models-sub-status-copy">
+          <div class="models-engine-name-row">
+            <strong>${esc(activeConn.name)}</strong>
+            <span class="models-badge-group">
+              ${activeConn.active ? '<span class="models-badge is-primary">默认聊天</span>' : ''}
+              <span class="models-badge ${activeConn.configured ? 'is-ok' : 'is-warn'}">${isLocal ? '本机登录复用' : activeConn.configured ? '已授权' : '待授权'}</span>
+            </span>
+          </div>
+          <small>${esc(activeConn.identity || (isLocal ? `复用本机 ${label} CLI 登录态` : '独立网页订阅授权'))}${activeConn.model ? ` · 兜底模型 ${esc(activeConn.model)}` : ''}</small>
+        </div>
+        <div class="models-sub-status-actions">
+          ${isLocal
+            ? `<button type="button" class="secondary-button small-button" data-action="models-import-${kind}" ${view.busy ? 'disabled' : ''}>重新同步</button>`
+            : `<button type="button" class="${activeConn.configured ? 'secondary-button' : 'primary-button'} small-button" data-action="models-login" data-id="${esc(activeConn.id)}" ${waiting || view.busy ? 'disabled' : ''}>${activeConn.configured ? '重新授权' : '开始授权'}</button>`}
+          ${activeConn.configured ? `<button type="button" class="secondary-button small-button" data-action="models-test" data-id="${esc(activeConn.id)}" ${view.busy || view.testingId === activeConn.id ? 'disabled' : ''}>${view.testingId === activeConn.id ? '检测中…' : '测试连通'}</button>` : ''}
+          <button type="button" class="secondary-button small-button" data-action="${activeConn.active ? 'models-deactivate' : 'models-activate'}" data-id="${esc(activeConn.id)}" ${view.busy ? 'disabled' : ''}>${activeConn.active ? '取消默认' : '设为默认'}</button>
+          ${list.length === 1 && !(localAvailable && !hasLocalConn) ? `<button type="button" class="text-button" data-action="models-quick-oauth" data-kind="${kind}" ${view.busy ? 'disabled' : ''}>${icon('plus', 12)} 授权其他账号</button>` : ''}
+          ${!activeConn.active ? `<button type="button" class="text-button models-remove" data-action="models-remove" data-id="${esc(activeConn.id)}" ${view.busy ? 'disabled' : ''}>移除</button>` : ''}
+        </div>
+      </div>
+      ${waiting ? `<div class="models-device-code"><span>${login.status === 'starting' ? '正在获取授权码…' : '请在打开的页面输入授权码'}</span>${login.userCode ? `<strong>${esc(login.userCode)}</strong>` : ''}<div class="models-device-code-actions">${login.verificationUri ? `<a class="primary-button small-button" href="${esc(login.verificationUri)}" target="_blank" rel="noopener noreferrer">打开授权页 ${icon('link', 14)}</a>` : ''}<button type="button" class="text-button" data-action="models-cancel-login" data-id="${esc(activeConn.id)}">取消</button></div></div>` : ''}
+      ${login?.error ? `<p class="models-inline-error">${esc(login.error)}</p>` : ''}
+      ${testBanner}
+      <details class="models-advanced models-panel-advanced">
+        <summary>更多设置（名称、兜底模型、思考深度与上下文）</summary>
+        <form id="model-connection-form" class="models-compact-form">
+          <input type="hidden" name="kind" value="${esc(kind)}">
+          <div class="models-form-grid">
+            ${input('连接名称', 'name', (editor || activeConn).name)}
+            ${input('默认思考深度', 'thinkingLevel', (editor || activeConn).thinkingLevel, { placeholder: '默认', list: 'models-thinking-levels' })}
+          </div>
+          <div class="models-field-heading"><span>默认兜底模型</span><button type="button" class="text-button" data-action="models-discover" data-id="${esc(activeConn.id)}">拉取目录</button></div>
+          <input class="models-model-input" name="model" list="models-choices" value="${esc((editor || activeConn).model)}" placeholder="模型 ID">
+          <datalist id="models-choices">${choices.map(item => `<option value="${esc(item.id)}">${esc(item.name || item.id)}</option>`).join('')}</datalist>
+          <datalist id="models-thinking-levels">${thinkingHints.map(level => `<option value="${esc(level)}">${level === 'off' ? '关闭' : esc(level)}</option>`).join('')}</datalist>
+          <div class="models-form-grid">
+            ${input('上下文 Token', 'contextWindow', (editor || activeConn).contextWindow, { type: 'number', placeholder: '默认' })}
+            ${input('输出 Token', 'maxTokens', (editor || activeConn).maxTokens, { type: 'number', placeholder: '默认' })}
+          </div>
+          <div class="models-form-actions">
+            <button class="primary-button small-button" type="submit" ${view.busy ? 'disabled' : ''}>${view.busy ? '保存中…' : '保存修改'}</button>
+          </div>
+        </form>
+      </details>
+    </div>`;
+  }
+
+  function renderApiPanel(data, esc, icon) {
+    const list = connectionsOfKind(data, 'api');
+    const editor = view.editor?.kind === 'api' ? view.editor : (list[0] ? { ...list[0], apiKey: '' } : defaults('api'));
+    const selected = editor?.id ? list.find(c => c.id === editor.id) : null;
+    const choices = modelChoices(data, editor);
+    const thinkingHints = editorThinkingChoices(choices, editor, selected);
+    const testBanner = selected && view.testResult?.id === selected.id
+      ? `<p class="models-test-result ${view.testResult.ok ? 'is-ok' : 'is-error'}">${esc(view.testResult.ok ? `连通正常 · ${view.testResult.latencyMs}ms${view.testResult.model ? ` (${view.testResult.model})` : ''}` : view.testResult.message)}</p>`
+      : '';
+
+    const input = (title, name, value, options = {}) => `<label class="models-field"><span>${title}</span><input name="${name}" ${options.type ? `type="${options.type}"` : ''} value="${esc(value ?? '')}" ${options.required ? 'required' : ''} ${options.placeholder ? `placeholder="${esc(options.placeholder)}"` : ''} ${options.list ? `list="${options.list}"` : ''} ${options.type === 'password' ? 'autocomplete="new-password"' : ''} ${options.type === 'number' ? 'min="128" step="1"' : ''}></label>`;
+    const select = (title, name, values, current) => `<label class="models-field"><span>${title}</span><select name="${name}">${values.map(([value, label]) => `<option value="${esc(value)}" ${current === value ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>`;
+
+    const connStrip = list.length ? `<div class="models-pill-strip">
+      ${list.map(item => `<button type="button" class="models-conn-pill ${selected?.id === item.id ? 'is-active' : ''}" data-action="models-edit" data-id="${esc(item.id)}">${esc(item.name)}${item.active ? '<i class="models-selected-dot" aria-label="默认"></i>' : ''}${item.configured === false ? '<span class="models-pill-warn">缺 Key</span>' : ''}</button>`).join('')}
+      <button type="button" class="models-conn-pill is-add ${!selected ? 'is-active' : ''}" data-action="models-new" data-kind="api" ${view.busy ? 'disabled' : ''}>${icon('plus', 12)} 新增 API</button>
+    </div>` : '';
+
+    const presetChips = `<div class="models-preset-bar">
+      <span>快速填入：</span>
+      ${(data.presets || []).map(preset => `<button type="button" class="models-preset-chip ${editor.provider === preset.id && (!selected || editor.baseUrl === preset.baseUrl) ? 'is-active' : ''}" data-action="models-apply-preset" data-preset="${esc(preset.id)}">${esc(preset.id === 'openai-compatible' ? '自定义' : preset.name)}</button>`).join('')}
+    </div>`;
+
+    return `<div class="models-chat-panel">
+      ${connStrip}
+      <form id="model-connection-form" class="models-compact-form">
+        <input type="hidden" name="kind" value="api">
+        ${!selected ? presetChips : ''}
+        <div class="models-form-grid">
+          ${input('名称', 'name', editor.name, { required: true, placeholder: '例如 DeepSeek / 我的中转站' })}
+          ${select('API 格式', 'api', [
+            ['openai-completions', 'OpenAI Chat Completions'],
+            ['openai-responses', 'OpenAI Responses'],
+            ['anthropic-messages', 'Anthropic Messages'],
+          ], editor.api || 'openai-completions')}
+        </div>
+        <div class="models-form-grid">
+          ${input('API 地址', 'baseUrl', editor.baseUrl, { required: true, type: 'url', placeholder: 'https://api.example.com/v1' })}
+          ${input('API Key', 'apiKey', editor.apiKey, { type: 'password', placeholder: selected?.configured ? '已保存，留空不变' : 'sk-...' })}
+        </div>
+        <details class="models-advanced models-panel-advanced">
+          <summary>更多设置（默认模型、思考深度、免 Key、上下文与余额）</summary>
+          ${selected ? presetChips : ''}
+          <div class="models-field-heading"><span>默认模型 ID（留空时保存自动探测）</span>${selected ? `<button type="button" class="text-button" data-action="models-discover" data-id="${esc(selected.id)}">拉取目录</button>` : ''}</div>
+          <input class="models-model-input" name="model" list="models-choices" value="${esc(editor.model)}" placeholder="自动探测或手动填写模型 ID">
+          <datalist id="models-choices">${choices.map(item => `<option value="${esc(item.id)}">${esc(item.name || item.id)}</option>`).join('')}</datalist>
+          <div class="models-form-grid">
+            ${input('默认思考深度', 'thinkingLevel', editor.thinkingLevel, { placeholder: '默认', list: 'models-thinking-levels' })}
+            ${input('服务商 ID', 'provider', editor.provider, { placeholder: 'openai-compatible' })}
+          </div>
+          <datalist id="models-thinking-levels">${thinkingHints.map(level => `<option value="${esc(level)}">${level === 'off' ? '关闭' : esc(level)}</option>`).join('')}</datalist>
+          <label class="models-checkbox"><input name="allowNoKey" type="checkbox" ${editor.allowNoKey ? 'checked' : ''}>无需 API Key（例如本机 Ollama / LM Studio）</label>
+          <div class="models-form-grid">
+            ${input('上下文 Token', 'contextWindow', editor.contextWindow, { type: 'number', placeholder: '默认' })}
+            ${input('输出 Token', 'maxTokens', editor.maxTokens, { type: 'number', placeholder: '默认' })}
+          </div>
+          ${input('余额查询路径', 'balancePath', editor.balancePath, { placeholder: '/account/balance' })}
+          <div class="models-form-grid">
+            ${input('余额字段', 'balanceField', editor.balanceField, { placeholder: 'data.balance' })}
+            ${input('币种', 'balanceCurrency', editor.balanceCurrency || 'USD', { placeholder: 'USD' })}
+          </div>
+        </details>
+        ${testBanner}
+        <div class="models-form-actions">
+          <button class="primary-button small-button" type="submit" ${view.busy ? 'disabled' : ''}>${view.busy ? '保存中…' : selected ? '保存' : '保存 API'}</button>
+          ${selected?.configured ? `<button class="secondary-button small-button" type="button" data-action="models-test" data-id="${esc(selected.id)}" ${view.busy || view.testingId === selected.id ? 'disabled' : ''}>${view.testingId === selected.id ? '检测中…' : '测试连通'}</button>` : ''}
+          ${selected ? `<button class="secondary-button small-button" type="button" data-action="${selected.active ? 'models-deactivate' : 'models-activate'}" data-id="${esc(selected.id)}" ${view.busy ? 'disabled' : ''}>${selected.active ? '取消默认' : '设为默认'}</button>` : ''}
+          ${selected && !selected.active ? `<button class="text-button models-remove" type="button" data-action="models-remove" data-id="${esc(selected.id)}" ${view.busy ? 'disabled' : ''}>移除</button>` : ''}
+        </div>
+      </form>
+    </div>`;
+  }
+
+  function renderWorkEnginesSection(data, esc, icon) {
+    const primaryId = data.primaryEngineId || data.work?.engineId || null;
+    const engines = sortEngineList(view.engines || [], primaryId);
+    const rows = engines.length ? engines.map(eng => {
+      const isPrimary = Boolean(eng.primary || (primaryId && eng.id === primaryId));
+      const isToggling = view.togglingEngineId === eng.id;
+      const badges = [];
+      if (isPrimary && eng.available) badges.push('<span class="models-badge is-primary">默认引擎</span>');
+      if (eng.available) badges.push('<span class="models-badge is-ok">已就绪</span>');
+      else if (!eng.enabled) badges.push('<span class="models-badge">已停用</span>');
+      else if (eng.runtime_error) badges.push('<span class="models-badge is-warn">需重新认证</span>');
+      else badges.push('<span class="models-badge">未检测到 CLI</span>');
+      if (eng.cooldown?.until && Date.parse(eng.cooldown.until) > Date.now()) {
+        badges.push('<span class="models-badge is-warn">配额冷却中</span>');
+      }
+      const metaParts = [];
+      if (eng.summary) metaParts.push(eng.summary);
+      if (eng.command) metaParts.push(`CLI: ${eng.command}${eng.installed ? '（已安装）' : '（未检测到）'}`);
+      if (eng.env_slots?.length) metaParts.push(`可选凭据: ${eng.env_slots.join(', ')}`);
+      const envAttr = eng.env_slots?.length ? `data-env-names="${esc(eng.env_slots.join(','))}"` : '';
+      return `<div class="models-engine-item ${isPrimary && eng.available ? 'is-primary' : ''} ${!eng.enabled ? 'is-disabled' : ''}">
+        <span class="models-provider-monogram executor">${globalThis.SummonModelIcons.svg({ role: 'executor', id: eng.id, kind: eng.id }, 20)}</span>
+        <div class="models-engine-copy">
+          <div class="models-engine-name-row">
+            <strong>${esc(eng.name)}</strong>
+            <span class="models-badge-group">${badges.join('')}</span>
+          </div>
+          <small>${esc(metaParts.join(' · '))}</small>
+          ${eng.runtime_error ? `<p class="models-engine-fault">${esc(eng.runtime_error)}</p>` : ''}
+        </div>
+        <div class="models-engine-actions">
+          ${eng.available && !isPrimary ? `<button type="button" class="secondary-button small-button" data-action="models-engine-primary" data-id="${esc(eng.id)}" ${isToggling || view.busy ? 'disabled' : ''}>设为默认</button>` : ''}
+          <button type="button" class="${eng.enabled ? 'secondary-button' : 'primary-button'} small-button" data-action="models-engine-toggle" data-id="${esc(eng.id)}" data-enabled="${eng.enabled ? '0' : '1'}" ${isToggling || view.busy ? 'disabled' : ''}>${isToggling ? '处理中…' : eng.enabled ? '停用' : '启用'}</button>
+          ${eng.env_slots?.length ? `<button type="button" class="secondary-button small-button" data-action="open-secret-input" data-secret-tab="env" ${envAttr}>配置凭据</button>` : ''}
+          <button type="button" class="secondary-button small-button" data-action="check-work-engine" data-id="${esc(eng.id)}">自检</button>
+          <button type="button" class="secondary-button small-button" data-action="open-engine-files" data-id="${esc(eng.id)}">文件</button>
+        </div>
+      </div>`;
+    }).join('') : '<p class="models-empty-note">暂未检测到工作引擎定义</p>';
+
+    return `<section class="models-section-card is-engines">
+      <div class="models-section-head">
+        <div class="models-section-head-main">
+          <div class="models-section-title-row">
+            <span class="model-source-dot executor"></span>
+            <h2>工作引擎（本机 CLI）</h2>
+            <span class="models-scope-pill executor">用于写代码 · 改文件 · 工程排障</span>
+          </div>
+          <p class="models-section-desc">由本机安装的编码 CLI 驱动，走本机 CLI 登录态或环境变量，与上方聊天模型独立；启用后即可在「模型分配」配置各档位模型。</p>
+        </div>
+        <button type="button" class="secondary-button small-button" data-action="models-refresh-engines" ${view.busy || view.refreshingEngines ? 'disabled' : ''}>${icon('refresh', 13)} ${view.refreshingEngines ? '检测中…' : '重新检测'}</button>
+      </div>
+      <div class="models-engine-list">${rows}</div>
+    </section>`;
+  }
+
   function render({ esc, icon, embedded = false }) {
-    if (!view.data) return `<div class="${embedded ? 'models-embedded' : 'page models-page'}">${embedded ? '' : '<h1>模型</h1>'}<p class="subtle">${esc(view.error || '正在读取…')}</p><button class="secondary-button small-button" data-action="models-reload">重试</button></div>`;
-    const data = view.data, editor = view.editor, active = data.connections.find(item => item.id === data.activeId), summary = view.summary || data;
+    if (!view.data) return `<div class="${embedded ? 'models-embedded' : 'page models-page'}">${embedded ? '' : '<h1>模型与引擎</h1>'}<p class="subtle">${esc(view.error || '正在读取…')}</p><button class="secondary-button small-button" data-action="models-reload">重试</button></div>`;
+    const data = view.data, active = data.connections.find(item => item.id === data.activeId), summary = view.summary || data;
     if (!view.routingDraft) syncRoutingDraft(data);
+    if (!view.chatTab) reconcileEditor(data);
     const configuredConns = (data.connections || []).filter(c => c.configured === true);
     const enabledEngines = data.enabledEngines || [];
 
-    const input = (label, name, value, options = {}) => `<label class="models-field"><span>${label}</span><input name="${name}" ${options.type ? `type="${options.type}"` : ''} value="${esc(value ?? '')}" ${options.required ? 'required' : ''} ${options.placeholder ? `placeholder="${esc(options.placeholder)}"` : ''} ${options.list ? `list="${options.list}"` : ''} ${options.type === 'password' ? 'autocomplete="new-password"' : ''} ${options.type === 'number' ? 'min="128" step="1"' : ''}></label>`;
-    const select = (label, name, values, current) => `<label class="models-field"><span>${label}</span><select name="${name}">${values.map(([value, title]) => `<option value="${esc(value)}" ${current === value ? 'selected' : ''}>${esc(title)}</option>`).join('')}</select></label>`;
-
-    const selected = editor?.id ? data.connections.find(item => item.id === editor.id) : null;
-    const defaultAction = selected ? `<button class="secondary-button" type="button"
-      data-action="${selected.active ? 'models-deactivate' : 'models-activate'}" data-id="${esc(selected.id)}"
-      ${view.busy ? 'disabled' : ''}>${selected.active ? '取消默认' : '设为默认'}</button>` : '';
-    const choices = modelChoices(data, editor);
-    const thinkingHints = editorThinkingChoices(choices, editor, selected);
-    const login = view.login?.id === editor?.id ? view.login : null;
-    const waiting = login && ['starting', 'waiting'].includes(login.status);
-    const localLogin = ['codex-local', 'grok-local'].includes(editor?.authMode), localBrand = editor?.kind === 'codex' ? 'Codex' : 'Grok';
-    const authorization = editor && editor.kind !== 'api' ? `<div class="models-auth-panel"><div><strong>${selected?.configured ? '已连接' : '授权订阅'}</strong>${localLogin ? `<p>本机 ${localBrand} 登录</p>` : ''}</div>${!selected ? `<button type="button" class="secondary-button" data-action="models-import-${esc(editor.kind)}">导入本机 ${localBrand}</button>` : ''}${selected && !localLogin ? `<button type="button" class="secondary-button" data-action="models-login" data-id="${esc(editor.id)}" ${waiting || view.busy ? 'disabled' : ''}>${selected.configured ? '重新授权' : '授权'}</button>` : ''}
-      ${waiting ? `<div class="models-device-code"><span>${login.status === 'starting' ? '获取授权码…' : '输入授权码'}</span>${login.userCode ? `<strong>${esc(login.userCode)}</strong>` : ''}${login.verificationUri ? `<a class="primary-button" href="${esc(login.verificationUri)}" target="_blank" rel="noopener noreferrer">打开授权页 ${icon('link', 14)}</a>` : ''}<button type="button" class="text-button" data-action="models-cancel-login" data-id="${esc(editor.id)}">取消</button></div>` : ''}${login?.error ? `<p class="models-inline-error">${esc(login.error)}</p>` : ''}</div>` : '';
-
-    // Overview cards: ONLY connection/engine name + quota/balance (zero duplicate tiers, zero session counts)
+    // 1. Overview cards (Chat Model + Primary Work Engine quota/balance)
     const work = summary.work;
-    const workCard = work ? `<section class="models-engine-card"><div class="models-engine-title"><span class="model-source-dot executor"></span><h2>工作引擎</h2><span>${esc(work.roleLabel || '')}</span></div><strong>${esc(work.name || '未启用')}</strong>${work.configured === false ? '<small class="model-usage-note">未启用</small>' : usageBody(work.usage, esc)}</section>` : '';
+    const workEnabledSummary = Array.isArray(work?.enabledEngines) && work.enabledEngines.length > 1
+      ? `<small class="model-usage-note">已启用：${esc(work.enabledEngines.map(e => e.primary ? `${e.shortLabel}（默认）` : e.shortLabel).join(' · '))}</small>`
+      : '';
+    const workCard = work ? `<section class="models-engine-card"><div class="models-engine-title"><span class="model-source-dot executor"></span><h2>工作引擎</h2><span>${esc(work.roleLabel || '')}</span></div><strong>${esc(work.name || '未启用')}</strong>${work.configured === false ? '<small class="model-usage-note">未启用 · 可在下方一键开启</small>' : usageBody(work.usage, esc)}${workEnabledSummary}</section>` : '';
 
-    // Chat role rows: real <select> for connection, model, and thinking level
+    // 2. Model Routing (Chat roles + Enabled Work Engines tiers)
     const chatRoleRows = configuredConns.length ? roleMeta.map(({ key, title, optionalFollowFast }) => {
       const draft = view.routingDraft.roles[key] || { connection_id: '', model: '', thinking_level: '' };
       const followingFast = Boolean(optionalFollowFast && !draft.connection_id);
@@ -297,17 +624,16 @@ globalThis.SummonModels = (() => {
           <select data-role-key="${key}" data-role-field="thinking_level" aria-label="${esc(title)}思考深度" ${followingFast ? 'disabled' : ''}>${followingFast ? '<option value="">随快读</option>' : `<option value="" ${!draft.thinking_level ? 'selected' : ''}>默认</option>${thinkingOpts.map(lv => `<option value="${esc(lv)}" ${draft.thinking_level === lv ? 'selected' : ''}>${esc(thinkingLabel(lv))}</option>`).join('')}`}</select>
         </div>
       </div>`;
-    }).join('') : '<p class="models-empty-note">请先在下方接入聊天连接</p>';
+    }).join('') : '<p class="models-empty-note">请先在下方「聊天模型来源」接入订阅或 API</p>';
 
-    // Work engine blocks: ONLY enabled engines, real <select> for model & effort
     const engineBlocks = enabledEngines.length ? enabledEngines.map(eng => {
       const engDraft = view.routingDraft.engines[eng.id] || {};
       const isRefreshing = view.refreshingEngineId === eng.id;
       const baseModels = eng.models || [];
       return `<div class="models-engine-role-block">
         <div class="models-engine-role-head">
-          <span class="models-provider-monogram">${globalThis.SummonModelIcons.svg({ role: 'executor', id: eng.id, kind: eng.id }, 18)}</span>
-          <strong>${esc(eng.name)}</strong>
+          <span class="models-provider-monogram executor">${globalThis.SummonModelIcons.svg({ role: 'executor', id: eng.id, kind: eng.id }, 18)}</span>
+          <strong>${esc(eng.name)}${eng.primary ? ' <span class="models-badge is-primary">默认</span>' : ''}</strong>
           <button type="button" class="text-button" data-action="models-refresh-engine-models" data-id="${esc(eng.id)}" ${isRefreshing || view.busy ? 'disabled' : ''}>${icon('refresh', 13)} ${isRefreshing ? '刷新中…' : '刷新列表'}</button>
         </div>
         ${tierMeta.map(({ key, title, required }) => {
@@ -332,50 +658,65 @@ globalThis.SummonModels = (() => {
           </div>`;
         }).join('')}
       </div>`;
-    }).join('') : '<p class="models-empty-note">暂未启用工作引擎</p>';
+    }).join('') : '<p class="models-empty-note">暂未启用工作引擎，可在下方「工作引擎（本机 CLI）」一键启用</p>';
 
     const routingSection = `<section class="models-purpose-card">
       <div class="models-section-heading">
         <h2>模型分配</h2>
-        <button type="button" class="primary-button" data-action="models-auto-recommend" ${view.busy || view.autoRecommending || (!configuredConns.length && !enabledEngines.length) ? 'disabled' : ''}>${view.autoRecommending ? 'AI 分析中…' : '✨ AI 自动填写'}</button>
+        <button type="button" class="primary-button small-button" data-action="models-auto-recommend" ${view.busy || view.autoRecommending || (!configuredConns.length && !enabledEngines.length) ? 'disabled' : ''}>${view.autoRecommending ? 'AI 分析中…' : '✨ AI 自动填写'}</button>
       </div>
       <form id="model-routing-form">
-        <h3 class="models-subhead">聊天</h3>
+        <div class="models-subhead-row"><h3 class="models-subhead">聊天角色</h3><small>用于群聊对话、快读与独立 Pi</small></div>
         <div class="models-role-list">${chatRoleRows}</div>
-        <h3 class="models-subhead">工作引擎</h3>
+        <div class="models-subhead-row"><h3 class="models-subhead">工作引擎分档</h3><small>用于后台写代码、改文件与工程排障</small></div>
         <div class="models-engine-role-list">${engineBlocks}</div>
-        <div class="models-form-actions"><button class="secondary-button" type="submit" ${view.busy || view.autoRecommending ? 'disabled' : ''}>${view.busy ? '保存中…' : '保存'}</button></div>
+        <div class="models-form-actions"><button class="secondary-button" type="submit" ${view.busy || view.autoRecommending ? 'disabled' : ''}>${view.busy ? '保存中…' : '保存分配'}</button></div>
       </form>
     </section>`;
 
-    const form = editor ? `<section class="models-editor"><div class="models-section-heading"><h2>${editor.id ? esc(editor.name) : '添加连接'}</h2>${selected?.active ? '<span class="model-active-badge">当前默认</span>' : ''}</div>
-      <form id="model-connection-form"><input type="hidden" name="kind" value="${esc(editor.kind)}">${input('名称', 'name', editor.name)}
-      ${editor.kind === 'api' ? `${input('服务商 ID', 'provider', editor.provider)}${select('预设', 'preset', [['', '选择预设'], ...data.presets.map(item => [item.id, item.name])], '')}${select('协议', 'api', [['openai-completions', 'OpenAI Chat Completions'], ['openai-responses', 'OpenAI Responses'], ['anthropic-messages', 'Anthropic Messages']], editor.api)}${input('API 地址', 'baseUrl', editor.baseUrl, { required: true, type: 'url', placeholder: 'https://api.example.com/v1' })}${input('API Key', 'apiKey', editor.apiKey, { type: 'password', placeholder: selected?.configured ? '已保存，留空不变' : '输入 API Key' })}<label class="models-checkbox"><input name="allowNoKey" type="checkbox" ${editor.allowNoKey ? 'checked' : ''}>无需 API Key</label>` : authorization}
-      <div class="models-field-heading"><span>模型</span>${selected ? `<button type="button" class="text-button" data-action="models-discover" data-id="${esc(selected.id)}">拉取目录</button>` : ''}</div>
-      <input class="models-model-input" name="model" list="models-choices" value="${esc(editor.model)}" placeholder="模型 ID" ${editor.kind === 'api' ? 'required' : ''}><datalist id="models-choices">${choices.map(item => `<option value="${esc(item.id)}">${esc(item.name || item.id)}</option>`).join('')}</datalist>
-      ${input('思考深度', 'thinkingLevel', editor.thinkingLevel, { placeholder: '默认', list: 'models-thinking-levels' })}
-      <datalist id="models-thinking-levels">${thinkingHints.map(level => `<option value="${esc(level)}">${level === 'off' ? '关闭' : esc(level)}</option>`).join('')}</datalist>
-      <details class="models-advanced"><summary>上下文与余额接口</summary><div class="models-form-grid">${input('上下文 Token', 'contextWindow', editor.contextWindow, { type: 'number', placeholder: '默认' })}${input('输出 Token', 'maxTokens', editor.maxTokens, { type: 'number', placeholder: '默认' })}</div>${editor.kind === 'api' ? `${input('余额路径', 'balancePath', editor.balancePath, { placeholder: '/account/balance' })}<div class="models-form-grid">${input('余额字段', 'balanceField', editor.balanceField, { placeholder: 'data.balance' })}${input('币种', 'balanceCurrency', editor.balanceCurrency || 'USD', { placeholder: 'USD' })}</div>` : ''}</details>
-      <div class="models-form-actions"><button class="primary-button" type="submit" ${view.busy ? 'disabled' : ''}>${view.busy ? '保存中…' : editor.kind === 'api' || selected?.configured ? '保存' : '保存并授权'}</button>${defaultAction}${selected && !selected.active ? `<button class="text-button models-remove" type="button" data-action="models-remove" data-id="${esc(selected.id)}" ${view.busy ? 'disabled' : ''}>移除</button>` : ''}</div></form></section>` : '';
+    // 3. Chat Model Sources: Clean 3-column pillars (Codex / Grok / API) + single focused compact panel
+    const chatPanelHtml = view.chatTab === 'api'
+      ? renderApiPanel(data, esc, icon)
+      : renderSubscriptionPanel(data, view.chatTab, esc, icon);
 
-    return `<div class="${embedded ? 'models-embedded' : 'page models-page'}">${embedded ? `<div class="settings-inline-toolbar"><span></span><button type="button" class="secondary-button small-button" data-action="models-refresh-usage" ${view.busy || view.refreshingUsage ? 'disabled' : ''}>${icon('refresh', 14)}${view.refreshingUsage ? '刷新中…' : '刷新额度'}</button></div>` : `${globalThis.SummonPageNav?.('models') || ''}<header class="models-header"><h1>模型</h1><button class="secondary-button" data-action="models-refresh-usage" ${view.busy || view.refreshingUsage ? 'disabled' : ''}>${icon('refresh', 15)}${view.refreshingUsage ? '刷新中…' : '刷新额度'}</button></header>`}
+    const chatSourcesSection = `<section class="models-section-card is-chat">
+      <div class="models-section-head">
+        <div class="models-section-head-main">
+          <div class="models-section-title-row">
+            <span class="model-source-dot"></span>
+            <h2>聊天模型来源</h2>
+            <span class="models-scope-pill">仅用于聊天 · 快读 · 独立 Pi</span>
+          </div>
+          <p class="models-section-desc">按需接入 Codex 订阅、Grok 订阅或通用 API，仅用于群聊对话与快读，不影响下方工作引擎。</p>
+        </div>
+      </div>
+      ${renderChatPillarTiles(data, esc)}
+      ${chatPanelHtml}
+    </section>`;
+
+    // 4. Work Engines section
+    const workEnginesSection = renderWorkEnginesSection(data, esc, icon);
+
+    return `<div class="${embedded ? 'models-embedded' : 'page models-page'}">${embedded ? `<div class="settings-inline-toolbar"><div class="models-legend"><span><i class="model-source-dot"></i>聊天模型</span><span><i class="model-source-dot executor"></i>工作引擎</span></div><button type="button" class="secondary-button small-button" data-action="models-refresh-usage" ${view.busy || view.refreshingUsage ? 'disabled' : ''}>${icon('refresh', 14)}${view.refreshingUsage ? '刷新中…' : '刷新额度'}</button></div>` : `${globalThis.SummonPageNav?.('models') || ''}<header class="models-header"><h1>模型与引擎</h1><button class="secondary-button" data-action="models-refresh-usage" ${view.busy || view.refreshingUsage ? 'disabled' : ''}>${icon('refresh', 15)}${view.refreshingUsage ? '刷新中…' : '刷新额度'}</button></header>`}
       ${view.error ? `<p class="models-inline-error" role="alert">${esc(view.error)}</p>` : ''}
       <div class="models-engine-overview"><section class="models-engine-card"><div class="models-engine-title"><span class="model-source-dot"></span><h2>聊天模型</h2><span>${esc(kinds[active?.kind] || '')}</span></div><strong>${esc(active?.name || '未连接')}</strong>${active?.configured === false ? '<small class="model-usage-note">待连接</small>' : usageBody(summary.chat?.usage, esc)}</section>${workCard}</div>
       ${routingSection}
-      <div class="models-configuration"><section class="models-connections"><div class="models-section-heading"><h2>连接</h2><span>${data.connections.length}</span></div><div class="models-add-types">${Object.entries(kinds).map(([kind, label]) => `<button data-action="models-new" data-kind="${kind}" ${view.busy ? 'disabled' : ''}>${icon('plus', 14)}${label}</button>`).join('')}</div><div class="models-connection-list">${data.connections.map(item => `<button class="models-connection ${editor?.id === item.id ? 'selected' : ''}" data-action="models-edit" data-id="${esc(item.id)}"><span class="models-provider-monogram ${item.kind}">${globalThis.SummonModelIcons.svg(item, 22)}</span><span><strong>${esc(item.name)}</strong><small>${esc(kinds[item.kind])}${item.identity ? ` · ${esc(item.identity)}` : ''}</small></span>${item.configured === false ? '<small class="models-unconfigured">待连接</small>' : ''}${item.active ? '<i class="models-selected-dot" role="img" aria-label="默认" title="默认"></i>' : ''}</button>`).join('')}</div></section>${form}</div></div>`;
+      ${chatSourcesSection}
+      ${workEnginesSection}
+    </div>`;
   }
 
   async function updateUsage(force) {
     if (!bindings) return;
-    if (force) { view.refreshingUsage = true; bindings.render(); }
+    if (force) { view.refreshingUsage = true; notifyRender(false); }
     try {
       const summary = await bindings.api('/api/model-settings/usage', 'POST', { force });
       view.summary = summary;
       invalidateSidebar?.();
-      bindings.render();
+      notifyRender(false);
     } catch (error) { if (force) bindings.toast(error.message, true); }
     finally {
-      if (force) { view.refreshingUsage = false; bindings.render(); }
+      if (force) { view.refreshingUsage = false; notifyRender(false); }
     }
   }
 
@@ -394,44 +735,79 @@ globalThis.SummonModels = (() => {
       if (view.login.status === 'completed') {
         view.data = await bindings.api('/api/model-settings'); view.summary = view.data;
         syncRoutingDraft(view.data);
-        if (view.editor?.id === id) view.editor = { ...view.data.connections.find(item => item.id === id), apiKey: '' };
+        const found = view.data.connections.find(item => item.id === id);
+        if (found) {
+          view.chatTab = found.kind;
+          view.editor = { ...found, apiKey: '' };
+        }
         bindings.toast('订阅已连接');
+        await bindings.refresh?.();
       }
-      bindings.render();
-    } catch (error) { view.error = error.message; bindings.render(); }
+      notifyRender(true);
+    } catch (error) { view.error = error.message; notifyRender(true); }
   }
 
   async function beginLogin(id) {
     view.login = await bindings.api(`/api/model-settings/connections/${encodeURIComponent(id)}/login`, 'POST', {});
-    bindings.render(); void pollLogin(id);
+    notifyRender(true); void pollLogin(id);
+  }
+
+  async function quickStartOAuth(kind) {
+    if (view.busy || !['codex', 'grok'].includes(kind)) return;
+    const existingCount = connectionsOfKind(view.data, kind).length;
+    const base = defaults(kind);
+    if (existingCount > 0) base.name = `${kinds[kind]} ${existingCount + 1}`;
+    const previousIds = new Set((view.data?.connections || []).map(item => item.id));
+    view.busy = true; view.error = ''; view.testResult = null; notifyRender(true);
+    try {
+      view.data = await bindings.api('/api/model-settings/connections', 'POST', base);
+      syncRoutingDraft(view.data);
+      const entry = view.data.connections.find(item => !previousIds.has(item.id));
+      view.chatTab = kind;
+      view.editor = entry ? { ...entry, apiKey: '' } : selectTabEditor(view.data, kind);
+      view.summary = view.data;
+      if (entry) await beginLogin(entry.id);
+      await bindings.refresh?.();
+    } catch (error) {
+      view.error = error.message;
+      bindings.toast(error.message, true);
+    } finally {
+      view.busy = false;
+      notifyRender(true);
+    }
   }
 
   async function submit(form) {
     if (view.busy) return;
-    const payload = { ...view.editor, ...Object.fromEntries(new FormData(form)), allowNoKey: form.elements.allowNoKey?.checked === true };
+    const base = view.editor || defaults(form.elements.kind?.value || view.chatTab || 'api');
+    const payload = { ...base, ...Object.fromEntries(new FormData(form)), allowNoKey: form.elements.allowNoKey?.checked === true };
     delete payload.preset;
     delete payload.thinkingLevels;
     delete payload.effectivePurposes;
     delete payload.effectiveBudget;
     delete payload.availableModels;
-    payload.thinkingLevel = payload.thinkingLevel.trim() || null;
+    payload.thinkingLevel = (payload.thinkingLevel || '').trim() || null;
     const previousIds = new Set(view.data.connections.map(item => item.id));
-    view.busy = true; view.error = ''; bindings.render();
+    view.busy = true; view.error = ''; view.testResult = null; notifyRender(true);
     try {
       view.data = await bindings.api('/api/model-settings/connections', 'POST', payload);
       syncRoutingDraft(view.data);
       const entry = view.data.connections.find(item => payload.id ? item.id === payload.id : !previousIds.has(item.id));
-      view.editor = { ...entry, apiKey: '' }; view.summary = view.data;
-      if (entry.kind !== 'api' && !entry.configured) await beginLogin(entry.id);
+      if (entry) {
+        view.chatTab = entry.kind;
+        view.editor = { ...entry, apiKey: '' };
+      }
+      view.summary = view.data;
+      if (entry && entry.kind !== 'api' && !entry.configured) await beginLogin(entry.id);
       else bindings.toast('已保存');
       await bindings.refresh?.();
     } catch (error) { view.error = error.message; bindings.toast(error.message, true); }
-    finally { view.busy = false; bindings.render(); }
+    finally { view.busy = false; notifyRender(true); }
   }
 
   async function submitRouting() {
     if (view.busy || !view.routingDraft) return;
-    view.busy = true; view.error = ''; bindings.render();
+    view.busy = true; view.error = ''; notifyRender(true);
     try {
       const roleRouting = {};
       for (const { key, optionalFollowFast } of roleMeta) {
@@ -469,15 +845,15 @@ globalThis.SummonModels = (() => {
       view.summary = view.data;
       syncRoutingDraft(view.data);
       invalidateSidebar?.();
-      bindings.toast('已保存');
+      bindings.toast('模型分配已保存');
       await bindings.refresh?.();
     } catch (error) { view.error = error.message; bindings.toast(error.message, true); }
-    finally { view.busy = false; bindings.render(); }
+    finally { view.busy = false; notifyRender(true); }
   }
 
   async function runAutoRecommend() {
     if (view.busy || view.autoRecommending) return;
-    view.autoRecommending = true; view.error = ''; bindings.render();
+    view.autoRecommending = true; view.error = ''; notifyRender(true);
     try {
       const result = await bindings.api('/api/model-settings/auto-recommend', 'POST', { apply: true });
       view.data = result;
@@ -487,19 +863,126 @@ globalThis.SummonModels = (() => {
       bindings.toast(result.autoRecommendation?.rationale || 'AI 已自动填写');
       await bindings.refresh?.();
     } catch (error) { view.error = error.message; bindings.toast(error.message, true); }
-    finally { view.autoRecommending = false; bindings.render(); }
+    finally { view.autoRecommending = false; notifyRender(true); }
   }
 
   async function refreshEngineModels(engineId) {
     if (!engineId || view.refreshingEngineId) return;
-    view.refreshingEngineId = engineId; bindings.render();
+    view.refreshingEngineId = engineId; notifyRender(true);
     try {
       const res = await bindings.api(`/api/engines/${encodeURIComponent(engineId)}/models?fresh=1`);
       const target = (view.data?.enabledEngines || []).find(e => e.id === engineId);
       if (target && Array.isArray(res?.models)) target.models = res.models;
       bindings.toast(`已刷新（${res?.models?.length || 0} 个模型）`);
     } catch (error) { bindings.toast(error.message, true); }
-    finally { view.refreshingEngineId = null; bindings.render(); }
+    finally { view.refreshingEngineId = null; notifyRender(true); }
+  }
+
+  async function refreshLocalSources() {
+    if (view.refreshingLocal) return;
+    view.refreshingLocal = true; notifyRender(true);
+    try {
+      const local = await bindings.api('/api/model-settings/local');
+      if (view.data) view.data.localSubscriptions = local;
+      const found = (local?.sources || []).filter(s => s.available).map(s => s.name);
+      bindings.toast(found.length ? `检测到本机订阅：${found.join('、')}` : '暂未检测到本机 Codex / Grok 登录');
+    } catch (error) { bindings.toast(error.message, true); }
+    finally { view.refreshingLocal = false; notifyRender(true); }
+  }
+
+  async function refreshEnginesList() {
+    if (view.refreshingEngines) return;
+    view.refreshingEngines = true; notifyRender(true);
+    try {
+      const [engRes, data] = await Promise.all([
+        bindings.api('/api/engines'),
+        bindings.api('/api/model-settings'),
+      ]);
+      view.data = data;
+      view.summary = data;
+      view.loadedAt = Date.now();
+      if (Array.isArray(engRes?.items)) {
+        view.engines = sortEngineList(engRes.items, engRes.primaryEngineId || data.primaryEngineId);
+      }
+      syncRoutingDraft(data);
+      invalidateSidebar?.();
+      bindings.toast('已重新检测本机工作引擎');
+    } catch (error) { bindings.toast(error.message, true); }
+    finally { view.refreshingEngines = false; notifyRender(true); }
+  }
+
+  async function testConnection(id) {
+    if (!id || view.testingId) return;
+    view.testingId = id;
+    view.testResult = null;
+    notifyRender(true);
+    try {
+      const res = await bindings.api(`/api/model-settings/connections/${encodeURIComponent(id)}/test`, 'POST', {});
+      view.testResult = { id, ok: true, latencyMs: res.latencyMs, model: res.model, preview: res.preview };
+      bindings.toast(`连接正常（${res.latencyMs}ms）`);
+    } catch (error) {
+      view.testResult = { id, ok: false, message: error.message };
+      bindings.toast(error.message, true);
+    } finally {
+      view.testingId = null;
+      notifyRender(true);
+    }
+  }
+
+  async function toggleEngine(engineId, enabled) {
+    if (!engineId || view.togglingEngineId) return;
+    view.togglingEngineId = engineId;
+    notifyRender(true);
+    try {
+      const updated = await bindings.api(`/api/engines/${encodeURIComponent(engineId)}`, 'PATCH', { enabled });
+      const [data, engRes] = await Promise.all([
+        bindings.api('/api/model-settings'),
+        bindings.api('/api/engines'),
+      ]);
+      view.data = data;
+      view.summary = data;
+      view.loadedAt = Date.now();
+      if (Array.isArray(engRes?.items)) {
+        view.engines = sortEngineList(engRes.items, engRes.primaryEngineId || data.primaryEngineId);
+      }
+      syncRoutingDraft(data);
+      invalidateSidebar?.();
+      bindings.toast(updated.enabled ? `已启用工作引擎「${updated.name}」` : `已停用工作引擎「${updated.name}」`);
+      await bindings.refresh?.();
+    } catch (error) {
+      view.error = error.message;
+      bindings.toast(error.message, true);
+    } finally {
+      view.togglingEngineId = null;
+      notifyRender(true);
+    }
+  }
+
+  async function setPrimaryEngine(engineId) {
+    if (!engineId || view.togglingEngineId) return;
+    view.togglingEngineId = engineId;
+    notifyRender(true);
+    try {
+      const data = await bindings.api('/api/model-settings/primary-engine', 'POST', { engineId });
+      const engRes = await bindings.api('/api/engines');
+      view.data = data;
+      view.summary = data;
+      view.loadedAt = Date.now();
+      if (Array.isArray(engRes?.items)) {
+        view.engines = sortEngineList(engRes.items, engRes.primaryEngineId || data.primaryEngineId);
+      }
+      syncRoutingDraft(data);
+      invalidateSidebar?.();
+      const target = view.engines.find(e => e.id === engineId);
+      bindings.toast(`已将「${target?.name || engineId}」设为默认工作引擎`);
+      await bindings.refresh?.();
+    } catch (error) {
+      view.error = error.message;
+      bindings.toast(error.message, true);
+    } finally {
+      view.togglingEngineId = null;
+      notifyRender(true);
+    }
   }
 
   async function act(action, element, provided) {
@@ -509,42 +992,98 @@ globalThis.SummonModels = (() => {
     if (action === 'models-refresh-usage') return updateUsage(true);
     if (action === 'models-auto-recommend') return runAutoRecommend();
     if (action === 'models-refresh-engine-models') return refreshEngineModels(element.dataset.id);
-    if (action === 'models-reload') { view.loadedAt = 0; await load(provided.api, provided.render, provided.toast, provided.refresh); return provided.render(); }
+    if (action === 'models-redetect-local') return refreshLocalSources();
+    if (action === 'models-refresh-engines') return refreshEnginesList();
+    if (action === 'models-test') return testConnection(element.dataset.id);
+    if (action === 'models-engine-toggle') return toggleEngine(element.dataset.id, element.dataset.enabled === '1');
+    if (action === 'models-engine-primary') return setPrimaryEngine(element.dataset.id);
+    if (action === 'models-quick-oauth') return quickStartOAuth(element.dataset.kind);
+    if (action === 'models-reload') { view.loadedAt = 0; await load(provided.api, provided.render, provided.toast, provided.refresh, { force: true }); return notifyRender(true); }
     if (view.busy) return;
     try {
       view.error = '';
       if (!view.data) await load(provided.api, provided.render, provided.toast, provided.refresh);
-      if (action === 'models-new') { view.editor = defaults(element.dataset.kind); view.choices = []; view.login = null; }
-      if (action === 'models-edit') { view.editor = { ...view.data.connections.find(item => item.id === element.dataset.id), apiKey: '' }; view.choices = []; view.login = null; await fetchChoices(element.dataset.id); }
-      if (action === 'models-discover') { view.busy = true; await fetchChoices(element.dataset.id, view.editor.kind === 'api'); }
+      if (action === 'models-chat-tab') {
+        const nextKind = element.dataset.kind;
+        if (['codex', 'grok', 'api'].includes(nextKind)) {
+          view.chatTab = nextKind;
+          view.editor = selectTabEditor(view.data, nextKind);
+          view.choices = [];
+          view.testResult = null;
+        }
+      }
+      if (action === 'models-apply-preset') {
+        const preset = (view.data?.presets || []).find(item => item.id === element.dataset.preset);
+        if (preset) {
+          const target = view.editor?.kind === 'api' ? view.editor : defaults('api');
+          Object.assign(target, {
+            provider: preset.id,
+            baseUrl: preset.baseUrl,
+            api: preset.api,
+            name: preset.id === 'openai-compatible' ? (target.id ? target.name : '') : preset.name,
+            model: preset.models?.[0]?.id || (preset.id === 'openai-compatible' ? '' : target.model),
+          });
+          view.editor = target;
+          view.choices = [];
+        }
+      }
+      if (action === 'models-new') {
+        const kind = element.dataset.kind || 'api';
+        view.chatTab = kind;
+        view.editor = defaults(kind);
+        view.choices = [];
+        view.login = null;
+        view.testResult = null;
+      }
+      if (action === 'models-edit') {
+        const entry = view.data.connections.find(item => item.id === element.dataset.id);
+        if (entry) {
+          view.chatTab = entry.kind;
+          view.editor = { ...entry, apiKey: '' };
+          view.choices = [];
+          view.login = null;
+          view.testResult = null;
+          await fetchChoices(entry.id).catch(() => {});
+        }
+      }
+      if (action === 'models-discover') { view.busy = true; await fetchChoices(element.dataset.id, view.editor?.kind === 'api'); }
       if (['models-import-codex', 'models-import-grok'].includes(action)) {
         const kind = action === 'models-import-codex' ? 'codex' : 'grok';
-        view.busy = true; view.data = await provided.api('/api/model-settings/local/import', 'POST', { kind });
+        view.busy = true; view.testResult = null; notifyRender(true);
+        view.data = await provided.api('/api/model-settings/local/import', 'POST', { kind });
         syncRoutingDraft(view.data);
-        view.editor = { ...view.data.connections.find(item => item.id === view.data.importedId), apiKey: '' }; view.summary = view.data;
-        await fetchChoices(view.editor.id); provided.toast(`已导入本机 ${kind === 'codex' ? 'Codex' : 'Grok'}`);
+        view.chatTab = kind;
+        const imported = view.data.connections.find(item => item.id === view.data.importedId);
+        view.editor = imported ? { ...imported, apiKey: '' } : selectTabEditor(view.data, kind);
+        view.summary = view.data;
+        if (view.editor?.id) await fetchChoices(view.editor.id).catch(() => {});
+        provided.toast(`已导入本机 ${kind === 'codex' ? 'Codex' : 'Grok'} 订阅`);
+        await provided.refresh?.();
       }
       if (action === 'models-activate' || action === 'models-deactivate') {
         const id = action === 'models-deactivate' ? null : element.dataset.id;
-        view.busy = true;
+        view.busy = true; notifyRender(true);
         view.data = await provided.api('/api/model-settings/active', 'POST', { id });
         syncRoutingDraft(view.data);
+        reconcileEditor(view.data);
         view.summary = view.data;
         view.quotaId = null;
-        provided.toast(id === null ? '已取消默认' : '已设为默认');
+        provided.toast(id === null ? '已取消默认' : '已设为默认聊天连接');
         await provided.refresh?.();
       }
       if (action === 'models-remove') {
-        view.busy = true;
+        view.busy = true; view.testResult = null; notifyRender(true);
         view.data = await provided.api(`/api/model-settings/connections/${encodeURIComponent(element.dataset.id)}`, 'DELETE', {});
         syncRoutingDraft(view.data);
-        view.editor = selectedEditor(view.data);
+        view.editor = selectTabEditor(view.data, view.chatTab || 'api');
         view.summary = view.data;
+        provided.toast('已移除连接');
+        await provided.refresh?.();
       }
       if (action === 'models-login') await beginLogin(element.dataset.id);
       if (action === 'models-cancel-login') { clearTimeout(loginTimer); view.login = await provided.api(`/api/model-settings/connections/${encodeURIComponent(element.dataset.id)}/login`, 'DELETE', {}); }
     } catch (error) { view.error = error.message; provided.toast(error.message, true); }
-    finally { view.busy = false; provided.render(); }
+    finally { view.busy = false; notifyRender(true); }
   }
 
   document.addEventListener('click', event => { if (view.quotaId && !event.target.closest('.quota-popover,.quota-signal')) closeQuota(); });
@@ -554,7 +1093,8 @@ globalThis.SummonModels = (() => {
     if (event.target.id === 'model-routing-form') { event.preventDefault(); void submitRouting(); }
   });
   document.addEventListener('input', event => {
-    if (!event.target.closest('#model-connection-form') || !view.editor || !event.target.name || event.target.name === 'preset') return;
+    if (!event.target.closest('#model-connection-form') || !event.target.name) return;
+    if (!view.editor) view.editor = defaults(view.chatTab || 'api');
     view.editor[event.target.name] = event.target.type === 'checkbox' ? event.target.checked : event.target.value;
   });
   document.addEventListener('change', event => {
@@ -569,7 +1109,7 @@ globalThis.SummonModels = (() => {
           if (!slot.connection_id) {
             slot.model = '';
             slot.thinking_level = '';
-            bindings?.render?.();
+            notifyRender(true);
             return;
           }
           const models = modelsForConnection(view.data, slot.connection_id);
@@ -579,13 +1119,13 @@ globalThis.SummonModels = (() => {
           if (!slot.thinking_level || !levels.includes(slot.thinking_level)) {
             slot.thinking_level = (roleKey === 'fast_read' || roleKey === 'task_observer') && levels.includes('off') ? 'off' : (levels.includes('high') ? 'high' : (levels[0] || ''));
           }
-          bindings?.render?.();
+          notifyRender(true);
         } else if (field === 'model') {
           const levels = thinkingForRole(view.data, slot.connection_id, slot.model, '');
           if (slot.thinking_level && !levels.includes(slot.thinking_level)) {
             slot.thinking_level = (roleKey === 'fast_read' || roleKey === 'task_observer') && levels.includes('off') ? 'off' : (levels.includes('high') ? 'high' : (levels[0] || ''));
           }
-          bindings?.render?.();
+          notifyRender(true);
         }
         return;
       }
@@ -609,19 +1149,14 @@ globalThis.SummonModels = (() => {
               }
             }
           }
-          bindings?.render?.();
+          notifyRender(true);
         }
         return;
       }
     }
-    if (!event.target.closest('#model-connection-form') || !view.editor) return;
-    if (event.target.name === 'preset') {
-      const preset = view.data.presets.find(item => item.id === event.target.value);
-      if (!preset) return;
-      Object.assign(view.editor, { provider: preset.id, baseUrl: preset.baseUrl, api: preset.api });
-      view.choices = [];
-      bindings.render();
-    }
+    if (!event.target.closest('#model-connection-form') || !event.target.name) return;
+    if (!view.editor) view.editor = defaults(view.chatTab || 'api');
+    view.editor[event.target.name] = event.target.type === 'checkbox' ? event.target.checked : event.target.value;
     if (event.target.name === 'model' || event.target.name === 'provider') {
       if (event.target.name === 'provider') view.choices = [];
       const choices = modelChoices(view.data, view.editor);
@@ -636,6 +1171,7 @@ globalThis.SummonModels = (() => {
     sidebar,
     start,
     load,
+    reload: (api, render, toast, refresh) => load(api, render, toast, refresh, { force: true }),
     render,
     act,
     thinkingChoices,
@@ -647,6 +1183,12 @@ globalThis.SummonModels = (() => {
       view.summary = summary;
       invalidateSidebar?.();
     },
+    syncEngines: engines => {
+      if (!Array.isArray(engines)) return;
+      const primaryId = view.data?.primaryEngineId || view.summary?.work?.engineId || null;
+      view.engines = sortEngineList(engines, primaryId);
+    },
+    invalidate: () => { view.loadedAt = 0; },
     current: () => view.summary,
     bind: provided => { bindings = provided; },
   };

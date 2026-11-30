@@ -179,11 +179,16 @@ export function normalizeModelCatalog(catalog) {
     rationale: typeof rawAuto.rationale === 'string' ? rawAuto.rationale.slice(0, 600) : '',
   };
 
+  const primaryEngineId = typeof catalog?.primaryEngineId === 'string' && catalog.primaryEngineId.trim()
+    ? catalog.primaryEngineId.trim()
+    : null;
+
   const { fastId, purposeDefaults, connectionPurposes, externalEngines, ...rest } = catalog || {};
   return {
     ...rest,
     schemaVersion: 3,
     activeId,
+    primaryEngineId,
     connections,
     autoGrantPurposeConnections: catalog?.autoGrantPurposeConnections !== false,
     roleRouting,

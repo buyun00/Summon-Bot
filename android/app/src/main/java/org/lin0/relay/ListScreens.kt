@@ -1679,7 +1679,7 @@ fun SettingsScreen(
                     Spacer(Modifier.height(6.dp))
                     Surface(shape = RoundedCornerShape(14.dp), color = palette.surface, border = BorderStroke(0.6.dp, palette.hairline)) {
                         Column {
-                            PreviewMenuItem(Icons.Filled.Memory, "模型连接") { if (store.protocolReady) onOpenModels() }
+                            PreviewMenuItem(Icons.Filled.Memory, "模型与引擎") { if (store.protocolReady) onOpenModels() }
                             HorizontalDivider(color = palette.hairline)
                             PreviewMenuItem(Icons.Filled.Schedule, "订阅与提醒") { if (store.protocolReady) onOpenWakeups() }
                             HorizontalDivider(color = palette.hairline)

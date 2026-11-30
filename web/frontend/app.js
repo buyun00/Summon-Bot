@@ -5,9 +5,57 @@ const $ = (selector, root = document) => {
   return first?.closest('[data-motion-ghost]') ? [...root.querySelectorAll(selector)].find(node => !node.closest('[data-motion-ghost]')) || null : first;
 };
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)].filter(node => !node.closest('[data-motion-ghost]'));
-// Display preferences are local to this browser and independent for each layout.
-const UI_BUILD = '2026.11.24';
+// Display preferences sync between localStorage (instant paint) and host /api/ui-preferences (cross-client & Bot control).
+const UI_BUILD = '2026.11.30';
 const themePreferenceKey = 'summon:theme:v1';
+const uiPrefStampKey = 'summon:ui-prefs-stamp:v1';
+let uiPrefSyncTimer = null;
+let lastAppliedUiPrefStamp = (() => {
+  try { return localStorage.getItem(uiPrefStampKey) || ''; } catch { return ''; }
+})();
+function scheduleUiPreferencesSync() {
+  if (!ui?.protocolReady || typeof api !== 'function') return;
+  clearTimeout(uiPrefSyncTimer);
+  uiPrefSyncTimer = setTimeout(() => {
+    uiPrefSyncTimer = null;
+    void api('/api/ui-preferences', 'PUT', {
+      theme: themePreference,
+      desktop: displayPreferences.desktop,
+      mobile: displayPreferences.mobile,
+    }).then(saved => {
+      if (saved?.updatedAt) {
+        lastAppliedUiPrefStamp = saved.updatedAt;
+        try { localStorage.setItem(uiPrefStampKey, saved.updatedAt); } catch {}
+      }
+    }).catch(() => {});
+  }, 240);
+}
+function applyServerUiPreferences(serverPrefs) {
+  if (!serverPrefs || typeof serverPrefs !== 'object' || !serverPrefs.updatedAt) return;
+  if (serverPrefs.updatedAt === lastAppliedUiPrefStamp) return;
+  if (lastAppliedUiPrefStamp && Date.parse(serverPrefs.updatedAt) <= Date.parse(lastAppliedUiPrefStamp)) return;
+  lastAppliedUiPrefStamp = serverPrefs.updatedAt;
+  try { localStorage.setItem(uiPrefStampKey, serverPrefs.updatedAt); } catch {}
+  let changed = false;
+  if (['system', 'light', 'dark'].includes(serverPrefs.theme) && serverPrefs.theme !== themePreference) {
+    themePreference = serverPrefs.theme;
+    try { localStorage.setItem(themePreferenceKey, themePreference); } catch {}
+    applyTheme();
+    changed = true;
+  }
+  const normalized = normalizeDisplayPreferences({
+    desktop: serverPrefs.desktop || displayPreferences.desktop,
+    mobile: serverPrefs.mobile || displayPreferences.mobile,
+  });
+  if (JSON.stringify(normalized) !== JSON.stringify(displayPreferences)) {
+    displayPreferences = normalized;
+    try { localStorage.setItem(displayPreferenceKey, JSON.stringify(displayPreferences)); displaySaved = true; }
+    catch { displaySaved = false; }
+    applyDisplayPreferences();
+    changed = true;
+  }
+  if (changed) refreshOpenSettingsBody();
+}
 const systemDarkMedia = matchMedia('(prefers-color-scheme: dark)');
 let themePreference = (() => {
   try { const value = localStorage.getItem(themePreferenceKey); return ['system', 'light', 'dark'].includes(value) ? value : 'system'; }
@@ -30,6 +78,7 @@ function setThemePreference(mode) {
   themePreference = mode;
   try { localStorage.setItem(themePreferenceKey, mode); } catch {}
   applyTheme();
+  scheduleUiPreferencesSync();
 }
 systemDarkMedia.addEventListener('change', () => { if (themePreference === 'system') applyTheme(); });
 applyTheme();
@@ -110,6 +159,7 @@ function changeDisplayPreference(key, value) {
   try { localStorage.setItem(displayPreferenceKey, JSON.stringify(displayPreferences)); displaySaved = true; }
   catch { displaySaved = false; }
   applyDisplayPreferences();
+  scheduleUiPreferencesSync();
 }
 function syncDisplaySettingsControls() {
   if (!$('.display-settings')) return;
@@ -131,7 +181,7 @@ function syncDisplaySettingsControls() {
 }
 const SETTINGS_TABS = [
   { id: 'general', title: '通用', icon: 'settings' },
-  { id: 'models', title: '模型', icon: 'spark' },
+  { id: 'models', title: '模型与引擎', icon: 'spark' },
   { id: 'wakeups', title: '订阅', icon: 'clock' },
   { id: 'connection', title: '连接', icon: 'link' },
   { id: 'updates', title: '更新', icon: 'install' },
@@ -280,7 +330,6 @@ function renderSettingsPanelBody(tab) {
     }
     const isDesktop = Boolean(window.SummonDesktop?.openConnectionSettings);
     const localInstance = document.documentElement.dataset.localInstance === 'true' || location.hostname === '127.0.0.1' || location.hostname === 'localhost';
-    const engines = state.engines || [];
     const workspaces = state.workspaces || [];
     const hubSection = window.SummonHub?.renderHubSettingsSection?.() || '';
     return `${renderSettingsNodeSelector()}${hubSection}<div class="settings-section">
@@ -327,35 +376,6 @@ function renderSettingsPanelBody(tab) {
           ${item.revision != null ? `<button type="button" class="secondary-button small-button" data-action="edit-workspace" data-id="${esc(item.id)}">编辑</button>` : ''}
         </div>`).join('') : '<div class="settings-row"><div class="settings-row-copy"><strong>未登记执行目录</strong><small>登记本机项目目录后，群聊和执行引擎才能读写对应代码库</small></div></div>'}
       </div>
-    </div>
-    <div class="settings-section">
-      <div class="settings-group-head">
-        <h3 class="settings-group-label">工作引擎</h3>
-      </div>
-      <div class="settings-card">
-        ${engines.length ? engines.map(item => {
-          const statusPill = item.available
-            ? '<span class="settings-pill">已就绪</span>'
-            : !item.enabled
-              ? '<span class="settings-pill">已停用</span>'
-              : '<span class="settings-pill">未检测到 CLI</span>';
-          const metaParts = [item.summary || item.id];
-          if (item.command) metaParts.push(`CLI: ${item.command}${item.installed ? '（已检测到）' : '（未检测到）'}`);
-          if (item.env_slots?.length) metaParts.push(`可选凭据: ${item.env_slots.join(', ')}`);
-          return `<div class="settings-row">
-            <div class="settings-row-copy">
-              <strong>${esc(item.name)} ${statusPill}</strong>
-              <small>${esc(metaParts.join(' · '))}</small>
-            </div>
-            <div class="settings-row-actions">
-              <button type="button" class="secondary-button small-button" data-action="check-work-engine" data-id="${esc(item.id)}">自检</button>
-              <button type="button" class="secondary-button small-button" data-action="open-engine-files" data-id="${esc(item.id)}">文件</button>
-              <button type="button" class="secondary-button small-button" data-action="toggle-work-engine" data-id="${esc(item.id)}" data-enabled="${item.enabled ? '0' : '1'}">${item.enabled ? '停用' : '启用'}</button>
-            </div>
-          </div>`;
-        }).join('') : '<div class="settings-row"><div class="settings-row-copy"><strong>暂无工作引擎</strong></div></div>'}
-      </div>
-      <p class="settings-footnote">本机已检测到的工作引擎（engines/）对所有群聊 Bot 透明开放，无需拉入业务群；由 Summon 系统群主控统一负责自检与协议自愈。</p>
     </div>`;
   }
   return `<div class="settings-section">
@@ -400,15 +420,19 @@ function renderSettingsModalShell(tab = ui.settingsTab || 'general') {
     </div>
   </div>`;
 }
-function refreshOpenSettingsBody() {
+function renderModelsView(forceSettings = false) {
+  render();
+  if (forceSettings) refreshOpenSettingsBody(true);
+}
+function refreshOpenSettingsBody(force = false) {
   const modal = $('#modal');
   if (!modal?.open || !modal.classList.contains('settings-modal')) return;
   if (ui.settingsTab === 'updates') return; // SummonClients manages #client-release-content itself
   const body = $('.settings-main-body', modal);
   if (!body) return;
-  // Avoid clobbering active text input inside model/settings forms
+  // Avoid clobbering active text input inside model/settings forms on background refreshes
   const active = document.activeElement;
-  if (active && body.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) && active.type !== 'range') return;
+  if (!force && active && body.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) && active.type !== 'range') return;
   const oldTop = body.scrollTop;
   body.innerHTML = renderSettingsPanelBody(ui.settingsTab);
   body.scrollTop = oldTop;
@@ -418,7 +442,7 @@ async function loadSettingsTabData(tab) {
   if (!ui.protocolReady) return;
   if (tab === 'general') {
     try {
-      const [hostRes, userRes] = await Promise.allSettled([api('/api/host-profile'), api('/api/user-profile')]);
+      const [hostRes, userRes, prefRes] = await Promise.allSettled([api('/api/host-profile'), api('/api/user-profile'), api('/api/ui-preferences')]);
       if (hostRes.status === 'fulfilled') {
         const data = hostRes.value;
         state.hostProfile = { content: String(data?.content || ''), updated_at: data?.updated_at || null, loaded: true };
@@ -427,11 +451,14 @@ async function loadSettingsTabData(tab) {
         state.userProfile = userRes.value;
         ui.lastSidebarHtml = null;
       }
+      if (prefRes.status === 'fulfilled' && prefRes.value) {
+        applyServerUiPreferences(prefRes.value);
+      }
       refreshOpenSettingsBody();
     } catch {}
   } else if (tab === 'models') {
-    await globalThis.SummonModels.load(api, render, toast, refresh);
-    refreshOpenSettingsBody();
+    await globalThis.SummonModels.load(api, renderModelsView, toast, refresh);
+    refreshOpenSettingsBody(true);
   } else if (tab === 'wakeups') {
     try {
       const page = await api('/api/wakeups');
@@ -440,9 +467,8 @@ async function loadSettingsTabData(tab) {
     } catch {}
   } else if (tab === 'connection') {
     try {
-      const [enginesRes, workspaces] = await Promise.allSettled([api('/api/engines'), readList('/api/workspaces')]);
-      if (enginesRes.status === 'fulfilled' && Array.isArray(enginesRes.value?.items)) state.engines = enginesRes.value.items;
-      if (workspaces.status === 'fulfilled') state.workspaces = workspaces.value;
+      const workspaces = await readList('/api/workspaces');
+      if (Array.isArray(workspaces)) state.workspaces = workspaces;
       refreshOpenSettingsBody();
     } catch {}
   }
@@ -1275,7 +1301,7 @@ async function handshake() {
       window.SummonOnboarding?.notifyUpdate?.();
     };
     stream.onmessage = onStream;
-    for (const type of ['change', 'state', 'message', 'room', 'delivery', 'execution', 'onboarding', 'workspace', 'engine', 'user_profile']) stream.addEventListener(type, onStream);
+    for (const type of ['change', 'state', 'message', 'room', 'delivery', 'execution', 'onboarding', 'workspace', 'engine', 'user_profile', 'host_profile', 'ui_preferences']) stream.addEventListener(type, onStream);
     stream.onerror = () => { ui.streamConnected = false; scheduleRefresh(); };
   }
   return true;
@@ -1300,6 +1326,7 @@ async function refresh(force = false) {
     const synced = await requestSyncedSnapshot('/api/state', { snapshot:ui.stateSnapshot, cursor:ui.stateCursor });
     if (!synced) return;
     const prevUserProfile = state.userProfile ? JSON.stringify(state.userProfile) : '';
+    const prevModelSig = JSON.stringify({ modelSettings: state.modelSettings, engines: state.engines });
     ui.stateSnapshot = synced.snapshot; ui.stateCursor = synced.cursor;
     Object.assign(state, synced.snapshot);
     const nextUserProfile = state.userProfile ? JSON.stringify(state.userProfile) : '';
@@ -1307,12 +1334,22 @@ async function refresh(force = false) {
       ui.lastSidebarHtml = null;
       ui.lastMainHtml = null;
     }
+    if (state.uiPreferences) applyServerUiPreferences(state.uiPreferences);
     window.SummonHub?.syncActiveSnapshot?.(state);
     if (!Array.isArray(state.workspaces) || !state.workspaces.length) {
       void readList('/api/workspaces').then(list => { if (Array.isArray(list)) state.workspaces = list; }).catch(() => {});
     }
     globalThis.SummonModels.sync(state.modelSettings);
-    globalThis.SummonModels.start({ api,render,toast,refresh });
+    globalThis.SummonModels.syncEngines?.(state.engines);
+    globalThis.SummonModels.start({ api, render: renderModelsView, toast, refresh });
+    const nextModelSig = JSON.stringify({ modelSettings: state.modelSettings, engines: state.engines });
+    if (prevModelSig !== nextModelSig) {
+      globalThis.SummonModels.invalidate?.();
+      const settingsModal = $('#modal');
+      if (settingsModal?.open && settingsModal.classList.contains('settings-modal') && ui.settingsTab === 'models') {
+        void globalThis.SummonModels.reload(api, renderModelsView, toast, refresh).then(() => refreshOpenSettingsBody());
+      }
+    }
     window.SummonOnboarding?.syncState?.(state.onboarding);
     void globalThis.SummonCache?.writeState(synced);
     if (!ui.creatingRoom && (!roomById(ui.roomId) || directRoom(roomById(ui.roomId)))) {
@@ -1550,7 +1587,9 @@ async function restoreCachedState() {
     if (cached) {
       ui.stateSnapshot = cached.snapshot; ui.stateCursor = cached.cursor;
       Object.assign(state, cached.snapshot);
+      if (state.uiPreferences) applyServerUiPreferences(state.uiPreferences);
       globalThis.SummonModels.sync(state.modelSettings);
+      globalThis.SummonModels.syncEngines?.(state.engines);
       if (!ui.creatingRoom && (!roomById(ui.roomId) || directRoom(roomById(ui.roomId)))) {
         ui.roomId = defaultGroupRoom()?.id ?? null;
         if (!ui.roomId) ui.creatingRoom = true;
@@ -1989,17 +2028,6 @@ function editWorkspace(item) {
       name:data.get('name').trim(),path:data.get('path').trim(),write:data.has('write'),...(item ? { revision:item.revision } : {}),
     });
   });
-}
-
-async function toggleWorkEngine(engineId, enabled) {
-  if (!engineId) return;
-  const updated = await api(`/api/engines/${encodeURIComponent(engineId)}`, 'PATCH', { enabled });
-  const list = (state.engines || []).filter(item => item.id !== engineId);
-  list.push(updated);
-  list.sort((a, b) => a.id.localeCompare(b.id));
-  state.engines = list;
-  toast(updated.enabled ? `已启用工作引擎「${updated.name}」` : `已停用工作引擎「${updated.name}」`);
-  refreshOpenSettingsBody();
 }
 
 async function checkWorkEngine(engineId) {
@@ -2461,7 +2489,7 @@ async function act(action, element) {
   const { id, kind, workspaceId, path: refPath } = element.dataset;
   const ref = kind === 'workspace_file' ? { kind, workspace_id: workspaceId, path: refPath } : { kind, id };
   if (action.startsWith('usage-')) return globalThis.SummonUsage.act(action,element,api,render);
-  if (action.startsWith('models-')) return globalThis.SummonModels.act(action,element,{ api,render,toast,refresh });
+  if (action.startsWith('models-')) return globalThis.SummonModels.act(action, element, { api, render: renderModelsView, toast, refresh });
   if (action === 'set-theme') return setThemePreference(element.dataset.theme);
   if (action === 'toggle-folder') return toggleFolderCollapsed(id);
   if (action === 'home-pin') return togglePinEntry(element.dataset.key);
@@ -2688,8 +2716,11 @@ async function act(action, element) {
   }
   if (action === 'add-reference') return addReference();
   if (action === 'open-secret-input') {
+    const rawEnvNames = element.dataset.envNames || '';
+    const envNames = rawEnvNames ? rawEnvNames.split(',').map(v => v.trim()).filter(Boolean) : null;
     return window.SummonSecretInput?.openStandalone?.({
       tab: element.dataset.secretTab || 'env',
+      envNames,
     });
   }
   if (action === 'remove-reference') { ui.draftReferences[ui.roomId] = ui.draftReferences[ui.roomId].filter(item => !sameRef(item,ref)); return render(); }
@@ -2990,7 +3021,6 @@ async function act(action, element) {
     if (navigation === ui.navigationSeq && ui.listPages[kind]?.next_cursor === page.next_cursor) { setListPage(kind,next,true); render(); }
     return;
   }
-  if (action === 'toggle-work-engine') return toggleWorkEngine(id, element.dataset.enabled === '1');
   if (action === 'check-work-engine') return checkWorkEngine(id);
   if (action === 'open-engine-files') return openEngineFilesModal(id);
   if (action === 'open-engine-file') return openEngineFileModal(element.dataset.engineId, element.dataset.path);
