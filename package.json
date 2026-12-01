@@ -21,7 +21,6 @@
     "summon:status": "node scripts/installation/cli.mjs status",
     "summon:stop": "node scripts/installation/cli.mjs stop",
     "summon:history": "node scripts/maintenance/history.mjs",
-    "summon:replay-eggbot": "node scripts/eggbot-replay/cli.mjs",
     "release:version": "node scripts/release/cli.mjs version",
     "release:web": "node scripts/release/cli.mjs web",
     "release:desktop": "node scripts/release/cli.mjs desktop",
