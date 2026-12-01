@@ -1,5 +1,4 @@
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -11,6 +10,8 @@ import { EngineManager } from '../engines/service.mjs';
 import { CapabilityManager } from '../skills/service.mjs';
 import { KnowledgeManager } from '../knowledge/service.mjs';
 import { Files } from '../filesystem/files.mjs';
+import { localWebBridge, manageHub } from './hub-settings.mjs';
+import { compactEnginesSnapshot, compactModelsSettingsSnapshot, modelEngineSettingActions } from './model-engine-settings.mjs';
 import { Calls, isWaitOrigin, waitRecords } from './calls.mjs';
 import { assertRevision, idOf, identity, keyOf, page, readTools, reject, sameIdentity, sameRef, user, validateTool } from './contract.mjs';
 import { Deliveries, wakeupRecords } from './delivery.mjs';
@@ -919,17 +920,7 @@ export class SummonPlatform {
   }
 
   async localWebBridge() {
-    let deployment;
-    try { deployment = JSON.parse(await readFile(join(this.dataRoot, 'config', 'deployment.json'), 'utf8')); }
-    catch { reject('hub_unavailable', 'Local deployment configuration is unavailable', 503); }
-    const accessToken = deployment?.web?.accessToken;
-    if (!accessToken) reject('hub_unavailable', 'Local web access token is unavailable', 503);
-    let baseUrl = `http://${deployment?.web?.host || '127.0.0.1'}:${deployment?.web?.port || 8787}`;
-    try {
-      const run = JSON.parse(await readFile(join(this.dataRoot, 'web', 'run', 'current.json'), 'utf8'));
-      if (run?.url) baseUrl = run.url;
-    } catch {}
-    return { baseUrl, accessToken };
+    return localWebBridge(this.dataRoot);
   }
 
   manageWebhooks(args, context) {
@@ -984,182 +975,15 @@ export class SummonPlatform {
   }
 
   async manageHub(args) {
-    const { baseUrl, accessToken } = await this.localWebBridge();
-    const request = async (method, path, body) => {
-      const res = await fetch(new URL(path, baseUrl), {
-        method,
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          Accept: 'application/json',
-          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-        },
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(15000),
-      }).catch(error => {
-        reject('hub_unreachable', `无法连接本机 Web 中枢服务：${error.message}`, 502);
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) reject(data.code || 'hub_error', data.error || `中枢操作失败（HTTP ${res.status}）`, res.status);
-      return data;
-    };
-    const action = args.action;
-    if (action === 'status') {
-      const [me, nodesResp] = await Promise.all([
-        request('GET', '/hub/auth/me'),
-        request('GET', '/hub/nodes').catch(() => ({ nodes: [] })),
-      ]);
-      return {
-        action: 'status',
-        mode: me.mode || 'local',
-        hubUrl: me.hubUrl || null,
-        authenticated: Boolean(me.authenticated ?? me.user),
-        hubConnected: Boolean(me.hubConnected),
-        hubError: me.hubError || '',
-        localNodeId: me.localNodeId || null,
-        localNodeName: me.localNodeName || '',
-        user: me.user ? { username: me.user.username, displayName: me.user.displayName, role: me.user.role } : null,
-        nodes: (nodesResp.nodes || []).map(n => ({
-          id: n.id, name: n.name, hostname: n.hostname, platform: n.platform, online: Boolean(n.online), isLocal: Boolean(n.isLocal),
-        })),
-      };
-    }
-    if (action === 'login' || action === 'register') {
-      if (!args.username || !args.password) reject('invalid_hub_credentials', '请提供用户名和密码');
-      if (action === 'register' && !args.invite_code) reject('invalid_hub_credentials', '邀请码注册需要提供 invite_code');
-      const payload = {
-        username: args.username,
-        password: args.password,
-        ...(args.invite_code ? { inviteCode: args.invite_code } : {}),
-        ...(args.display_name ? { displayName: args.display_name } : {}),
-        ...(args.node_name ? { nodeName: args.node_name } : {}),
-        ...(args.hub_url ? { hubUrl: args.hub_url } : {}),
-      };
-      const res = await request('POST', action === 'register' ? '/hub/auth/register' : '/hub/auth/login', payload);
-      return {
-        action,
-        authenticated: Boolean(res.authenticated ?? res.user),
-        hubUrl: res.hubUrl || args.hub_url || null,
-        hubConnected: Boolean(res.hubConnected),
-        localNodeId: res.localNodeId || null,
-        localNodeName: res.localNodeName || args.node_name || '',
-        user: res.user ? { username: res.user.username, displayName: res.user.displayName, role: res.user.role } : null,
-      };
-    }
-    if (action === 'disconnect') {
-      await request('POST', '/hub/auth/logout', {});
-      return { action: 'disconnect', authenticated: false, hubConnected: false };
-    }
-    if (action === 'rename_node') {
-      if (!args.node_name?.trim()) reject('invalid_node_name', '请提供新的电脑名称 node_name');
-      let targetId = args.node_id;
-      if (!targetId) {
-        const me = await request('GET', '/hub/auth/me');
-        targetId = me.localNodeId;
-      }
-      if (!targetId) reject('node_not_found', '找不到目标节点 ID', 404);
-      const res = await request('PATCH', `/hub/nodes/${encodeURIComponent(targetId)}`, { name: args.node_name.trim() });
-      return { action: 'rename_node', nodeId: targetId, name: args.node_name.trim(), ok: Boolean(res.ok ?? true) };
-    }
-    if (action === 'delete_node') {
-      if (!args.node_id) reject('node_not_found', '请提供要解绑的 node_id');
-      await request('DELETE', `/hub/nodes/${encodeURIComponent(args.node_id)}`);
-      return { action: 'delete_node', nodeId: args.node_id, removed: true };
-    }
-    if (action === 'list_devices') {
-      const data = await request('GET', '/hub/devices');
-      return { action: 'list_devices', devices: data.devices || [], currentSessionId: data.currentSessionId || null };
-    }
-    if (action === 'revoke_device') {
-      if (!args.device_id) reject('invalid_arguments', '请提供要下线的 device_id');
-      await request('DELETE', `/hub/devices/${encodeURIComponent(args.device_id)}`);
-      return { action: 'revoke_device', deviceId: args.device_id, removed: true };
-    }
-    reject('invalid_hub_action', '不支持的中枢操作');
+    return manageHub(await this.localWebBridge(), args);
   }
 
   async compactModelsSettingsSnapshot() {
-    const snap = await this.models.snapshot();
-    return {
-      active_id: snap.activeId ?? null,
-      primary_engine_id: snap.primaryEngineId ?? null,
-      chat: snap.chat,
-      work: snap.work,
-      connections: (snap.connections || []).map(conn => ({
-        id: conn.id,
-        kind: conn.kind,
-        name: conn.name,
-        provider: conn.provider,
-        api: conn.api,
-        base_url: conn.baseUrl,
-        model: conn.model,
-        thinking_level: conn.thinkingLevel ?? null,
-        allow_no_key: Boolean(conn.allowNoKey),
-        configured: Boolean(conn.configured),
-        active: Boolean(conn.active),
-        auth_mode: conn.authMode || null,
-        identity: conn.identity || null,
-        context_window: conn.contextWindow ?? null,
-        max_tokens: conn.maxTokens ?? null,
-        balance_path: conn.balancePath || '',
-        balance_field: conn.balanceField || '',
-        balance_currency: conn.balanceCurrency || '',
-        usage: conn.usage ?? null,
-        available_models: (conn.availableModels || []).slice(0, 40),
-      })),
-      local_subscriptions: snap.localSubscriptions?.sources || [],
-      role_routing: snap.roleRouting,
-      engine_routing: snap.engineRouting,
-      enabled_engines: (snap.enabledEngines || []).map(eng => ({
-        id: eng.id,
-        name: eng.name,
-        primary: Boolean(eng.primary),
-        installed: Boolean(eng.installed),
-        available: Boolean(eng.available),
-        tiers: eng.tiers,
-        model_source: eng.modelSource,
-        models: (eng.models || []).slice(0, 40),
-      })),
-      auto_config: snap.autoConfig,
-      presets: (snap.presets || []).map(({ id, name, baseUrl, api }) => ({ id, name, base_url: baseUrl, api })),
-    };
+    return compactModelsSettingsSnapshot(this.models);
   }
 
-  async compactEnginesSnapshot({ fresh = false } = {}) {
-    const catalog = this.models.catalog();
-    const primaryId = this.models.primaryEngineId(catalog);
-    const list = this.engines.list({ fresh });
-    const ordered = primaryId
-      ? [...list.filter(item => item.id === primaryId), ...list.filter(item => item.id !== primaryId)]
-      : list;
-    return Promise.all(ordered.map(async item => {
-      const tiers = this.models.engineTiersFor(catalog, item.id);
-      const cooldown = this.exec?.engineCooldown?.(item.id) || null;
-      let discovered = { source: 'preset', models: [] };
-      if (item.available || item.installed) {
-        try { discovered = await this.engines.discoverModels(item.id, { fresh: false }); } catch {}
-      }
-      return {
-        id: item.id,
-        name: item.name,
-        summary: item.summary,
-        protocol: item.protocol,
-        command: item.command,
-        args: item.args,
-        custom: Boolean(item.custom),
-        installed: item.installed,
-        detected_path: item.detected_path,
-        enabled: item.enabled,
-        enabled_override: item.enabled_override,
-        available: item.available,
-        primary: item.id === primaryId,
-        env_slots: item.env_slots,
-        ...(item.runtime_error ? { runtime_error: item.runtime_error } : {}),
-        ...(cooldown ? { cooldown } : {}),
-        tiers,
-        model_source: discovered.source,
-        models: (discovered.models || []).slice(0, 40),
-      };
-    }));
+  async compactEnginesSnapshot(options = {}) {
+    return compactEnginesSnapshot(this, options);
   }
 
   async manageSettings(args, context) {
@@ -1243,244 +1067,9 @@ export class SummonPlatform {
       return { action, ui_preferences };
     }
 
-    if (action === 'import_local_subscription') {
-      if (!['codex', 'grok'].includes(args.kind)) {
-        reject('invalid_arguments', '导入本机订阅时 kind 必须是 "codex" 或 "grok"');
-      }
-      const result = await this.models.importLocal(args.kind, { activate: args.activate === true });
-      this.initializeDefaults();
-      this.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: result?.importedId || null });
-      const imported = result.connections?.find(c => c.id === result.importedId) || null;
-      return {
-        action,
-        imported_id: result.importedId,
-        active_id: result.activeId ?? null,
-        connection: imported ? {
-          id: imported.id, kind: imported.kind, name: imported.name, model: imported.model,
-          identity: imported.identity || null, configured: Boolean(imported.configured), active: Boolean(imported.active),
-        } : null,
-      };
-    }
-
-    if (action === 'save_model_connection') {
-      const catalog = this.models.catalog();
-      const existing = args.connection_id ? catalog.connections.find(c => c.id === args.connection_id) : null;
-      const kind = args.kind || existing?.kind;
-      if (!['api', 'codex', 'grok'].includes(kind)) {
-        reject('invalid_arguments', '请提供 kind ("codex" | "grok" | "api")，或提供已存在的 connection_id');
-      }
-      const payload = {
-        ...(args.connection_id ? { id: args.connection_id } : {}),
-        kind,
-        ...(args.name !== undefined ? { name: args.name } : {}),
-        ...(args.provider !== undefined ? { provider: args.provider } : {}),
-        ...(args.api !== undefined ? { api: args.api } : {}),
-        ...(args.base_url !== undefined ? { baseUrl: args.base_url } : {}),
-        ...(args.model !== undefined ? { model: args.model } : {}),
-        ...(args.thinking_level !== undefined ? { thinkingLevel: args.thinking_level } : {}),
-        ...(args.allow_no_key !== undefined ? { allowNoKey: args.allow_no_key } : {}),
-        ...(args.context_window !== undefined ? { contextWindow: args.context_window } : {}),
-        ...(args.max_tokens !== undefined ? { maxTokens: args.max_tokens } : {}),
-        ...(args.balance_path !== undefined ? { balancePath: args.balance_path } : {}),
-        ...(args.balance_field !== undefined ? { balanceField: args.balance_field } : {}),
-        ...(args.balance_currency !== undefined ? { balanceCurrency: args.balance_currency } : {}),
-        ...(args.activate !== undefined ? { activate: args.activate } : {}),
-      };
-      const result = await this.models.save(payload);
-      if (args.activate === true) this.initializeDefaults();
-      this.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: result?.savedId || args.connection_id || null });
-      const saved = result.connections?.find(c => c.id === result.savedId) || null;
-      const needsApiKey = Boolean(saved && saved.kind === 'api' && !saved.configured && !saved.allowNoKey);
-      const needsOauth = Boolean(saved && saved.kind !== 'api' && !saved.configured);
-      return {
-        action,
-        saved_id: result.savedId,
-        active_id: result.activeId ?? null,
-        connection: saved ? {
-          id: saved.id, kind: saved.kind, name: saved.name, provider: saved.provider,
-          api: saved.api, base_url: saved.baseUrl, model: saved.model,
-          thinking_level: saved.thinkingLevel ?? null, allow_no_key: Boolean(saved.allowNoKey),
-          configured: Boolean(saved.configured), active: Boolean(saved.active),
-        } : null,
-        ...(needsApiKey ? {
-          needs_api_key: true,
-          next_step: '此连接尚未配置 API Key。请通过 send.prompt(kind:"secret", secret_target:{kind:"model_api_key", connection_id:"' + result.savedId + '", name:"' + (saved?.name || '') + '", activate:' + Boolean(args.activate) + '}) 弹出隐私输入窗让用户安全填写 API Key。',
-        } : {}),
-        ...(needsOauth ? {
-          needs_oauth: true,
-          next_step: '此订阅连接尚未授权。可调用 manage_settings({ action: "start_model_oauth", connection_id: "' + result.savedId + '" }) 获取授权链接与设备码，或改用 import_local_subscription 导入本机已有订阅。',
-        } : {}),
-      };
-    }
-
-    if (action === 'set_active_model') {
-      const id = args.connection_id === undefined ? null : args.connection_id;
-      const result = await this.models.select(id);
-      this.initializeDefaults();
-      this.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: id || null });
-      return { action, active_id: result.activeId ?? null, chat: result.chat, role_routing: result.roleRouting };
-    }
-
-    if (action === 'remove_model_connection') {
-      if (!args.connection_id) reject('invalid_arguments', '请提供要删除的 connection_id');
-      const result = await this.models.remove(args.connection_id);
-      await this.revokeSessions({ kind: 'model', id: args.connection_id });
-      return { action, removed_id: args.connection_id, active_id: result.activeId ?? null, remaining_count: result.connections?.length ?? 0 };
-    }
-
-    if (action === 'test_model_connection') {
-      if (!args.connection_id) reject('invalid_arguments', '请提供要测试的 connection_id');
-      const result = await this.models.testConnection(args.connection_id);
-      return { action, ...result };
-    }
-
-    if (action === 'discover_model_choices') {
-      if (!args.connection_id) reject('invalid_arguments', '请提供 connection_id');
-      const result = await this.models.choices(args.connection_id, args.discover !== false);
-      return { action, connection_id: args.connection_id, source: result.source, models: (result.models || []).slice(0, 60) };
-    }
-
-    if (action === 'start_model_oauth') {
-      if (!args.connection_id) reject('invalid_arguments', '请提供 connection_id');
-      this.models.startLogin(args.connection_id);
-      const deadline = Date.now() + 3000;
-      let status = this.models.loginStatus(args.connection_id);
-      while (status.status === 'starting' && Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 150));
-        status = this.models.loginStatus(args.connection_id);
-      }
-      return { action, login: status };
-    }
-
-    if (action === 'check_model_oauth') {
-      if (!args.connection_id) reject('invalid_arguments', '请提供 connection_id');
-      return { action, login: this.models.loginStatus(args.connection_id) };
-    }
-
-    if (action === 'cancel_model_oauth') {
-      if (!args.connection_id) reject('invalid_arguments', '请提供 connection_id');
-      this.models.cancelLogin(args.connection_id);
-      return { action, login: this.models.loginStatus(args.connection_id) };
-    }
-
-    if (action === 'refresh_usage') {
-      const summary = await this.models.refreshUsage(args.force !== false);
-      return { action, ...summary };
-    }
-
-    if (action === 'set_model_routing') {
-      if (args.role_routing === undefined && args.engine_routing === undefined && args.primary_engine_id === undefined) {
-        reject('invalid_arguments', '请至少提供 role_routing、engine_routing 或 primary_engine_id 之一');
-      }
-      if (args.primary_engine_id) {
-        const eng = this.engines.get(args.primary_engine_id, { fresh: true });
-        if (!eng.enabled) this.engines.setEnabled(args.primary_engine_id, true);
-      }
-      const result = await this.models.saveRouting({
-        ...(args.role_routing !== undefined ? { roleRouting: args.role_routing } : {}),
-        ...(args.engine_routing !== undefined ? { engineRouting: args.engine_routing } : {}),
-        ...(args.primary_engine_id !== undefined ? { primaryEngineId: args.primary_engine_id } : {}),
-        merge: args.merge !== false,
-      });
-      if (args.primary_engine_id !== undefined) this.emit('engine');
-      this.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: null });
-      return {
-        action,
-        active_id: result.activeId ?? null,
-        primary_engine_id: result.primaryEngineId ?? null,
-        role_routing: result.roleRouting,
-        engine_routing: result.engineRouting,
-      };
-    }
-
-    if (action === 'auto_recommend_models') {
-      const result = await this.models.autoRecommend({ apply: args.apply !== false, reason: 'manual' });
-      this.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: null });
-      return {
-        action,
-        recommendation: result.autoRecommendation,
-        active_id: result.activeId ?? null,
-        role_routing: result.roleRouting,
-        engine_routing: result.engineRouting,
-      };
-    }
-
-    if (action === 'set_engine_enabled') {
-      if (!args.engine_id) reject('invalid_arguments', '请提供工作引擎 engine_id');
-      const updated = this.engines.setEnabled(args.engine_id, args.enabled === undefined ? true : args.enabled);
-      this.emit('engine');
-      this.emit('models.changed');
-      if (updated?.available) this.models.ensureEngineRouting(args.engine_id);
-      if (!this.models.closing) void this.models.refreshUsage(false).catch(() => {});
-      const primaryId = this.models.primaryEngineId?.() ?? null;
-      return {
-        action,
-        engine: { ...updated, primary: updated.id === primaryId, cooldown: this.exec?.engineCooldown?.(updated.id) || null },
-        primary_engine_id: primaryId,
-      };
-    }
-
-    if (action === 'set_primary_engine') {
-      const engineId = args.engine_id === undefined ? null : args.engine_id;
-      if (engineId) {
-        const eng = this.engines.get(engineId, { fresh: true });
-        if (!eng.enabled) this.engines.setEnabled(engineId, true);
-      }
-      const result = await this.models.setPrimaryEngine(engineId);
-      if (engineId) {
-        const current = this.engines.get(engineId, { fresh: true });
-        if (current?.available) this.models.ensureEngineRouting(engineId);
-      }
-      this.emit('engine');
-      return {
-        action,
-        primary_engine_id: result.primaryEngineId ?? null,
-        work: result.work,
-      };
-    }
-
-    if (action === 'save_acp_engine') {
-      const saved = this.engines.saveAcpEngine({
-        id: args.engine_id || undefined,
-        name: args.name,
-        command: args.command,
-        args: args.args,
-        summary: args.summary,
-        env_slots: args.env_slots,
-        model_provider: args.provider,
-      });
-      this.emit('engine');
-      this.emit('models.changed');
-      if (saved?.available) this.models.ensureEngineRouting(saved.id);
-      const primaryId = this.models.primaryEngineId?.() ?? null;
-      return {
-        action,
-        engine: { ...saved, primary: saved.id === primaryId, cooldown: this.exec?.engineCooldown?.(saved.id) || null },
-        primary_engine_id: primaryId,
-      };
-    }
-
-    if (action === 'remove_engine') {
-      if (!args.engine_id) reject('invalid_arguments', '请提供要移除的工作引擎 engine_id');
-      const result = this.engines.removeEngine(args.engine_id);
-      if (this.models.primaryEngineId?.() === args.engine_id) {
-        await this.models.setPrimaryEngine(null);
-      }
-      this.emit('engine');
-      this.emit('models.changed');
-      return { action, ...result };
-    }
-
-    if (action === 'discover_engine_models') {
-      if (!args.engine_id) reject('invalid_arguments', '请提供工作引擎 engine_id');
-      const result = await this.engines.discoverModels(args.engine_id, { fresh: args.fresh !== false });
-      return { action, ...result };
-    }
-
-    if (action === 'check_work_engine') {
-      if (!args.engine_id) reject('invalid_arguments', '请提供工作引擎 engine_id');
-      const roomId = context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null;
-      const result = this.checkWorkEngine(args.engine_id, { roomId, wake: args.wake === true });
+    const applySetting = modelEngineSettingActions.get(action);
+    if (applySetting) {
+      const result = await applySetting(this, args, context);
       return { action, ...result };
     }
 

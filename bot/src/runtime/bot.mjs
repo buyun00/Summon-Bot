@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { assertInstallationWritable, readInstallationState } from '../../../scripts/installation/installation-state.mjs';
 import { inspectServiceLock } from '../../../scripts/installation/service-lock.mjs';
 import { botStateDbPath, readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
-import { botMaintenanceRoomId, eggbotRole, groupLeadRole } from '../../../capabilities/bot-management/roles.mjs';
+import { groupLeadRole } from '../../../capabilities/bot-management/roles.mjs';
 import { tools } from '../../../capabilities/platform/contract.mjs';
 import { deliveryRecords } from '../../../capabilities/platform/delivery.mjs';
 import { sessionRecords } from '../../../capabilities/platform/executions.mjs';
@@ -20,6 +20,8 @@ import { connectionPath } from '../agent/connections.mjs';
 import { UsageLedger } from '../agent/usage.mjs';
 import { createRedactor } from './config.mjs';
 import { textMessage, transcriptPage } from '../context/projection.mjs';
+import { roomWorkFacts } from '../context/room-work-facts.mjs';
+import { compactActivityText, describeToolActivity, ensureDoingText } from './tool-activity.mjs';
 import { FastReadRuntime } from './fast-read.mjs';
 import { TaskObserver } from './task-observer.mjs';
 import { RoomDreamer } from './room-dreamer.mjs';
@@ -76,30 +78,6 @@ const roomEvent = message => ({
 const liveSessionStatuses = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'waiting_workspace', 'needs_input', 'awaiting_input']);
 const wRoomOf = work => work?.origin_room || (work?.space?.kind === 'room' ? work.space : null);
 
-function compactActivityText(value, maxLen = 44) {
-  if (typeof value !== 'string') return null;
-  const text = value.replace(/\s+/g, ' ').trim().replace(/[。！？!?,，；;…\.]+$/u, '');
-  if (!text) return null;
-  return text.length > maxLen ? `${text.slice(0, maxLen - 1)}…` : text;
-}
-
-function ensureDoingText(value, maxLen = 44) {
-  const cleaned = compactActivityText(value, maxLen);
-  if (!cleaned) return null;
-  if (/^(正在|等待|准备|已)/.test(cleaned)) return cleaned;
-  const sep = /^[A-Za-z0-9]/.test(cleaned) ? ' ' : '';
-  const prefixed = `正在${sep}${cleaned}`;
-  return prefixed.length > maxLen ? `${prefixed.slice(0, maxLen - 1)}…` : prefixed;
-}
-
-function shortPathLabel(value) {
-  if (typeof value !== 'string') return '';
-  const cleaned = value.trim().replace(/[\\/]+$/, '');
-  if (!cleaned) return '';
-  const parts = cleaned.split(/[\\/]/).filter(Boolean);
-  return compactActivityText(parts.at(-1) || cleaned, 22) || '';
-}
-
 function formatDispatchedInput(rawInput, maxLen = 400) {
   if (rawInput == null) return null;
   let text = '';
@@ -119,146 +97,6 @@ function formatDispatchedInput(rawInput, maxLen = 400) {
   const cleaned = text.replace(/\s+/g, ' ').trim();
   if (!cleaned) return null;
   return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
-}
-
-function describeToolActivity(name, args = {}, platform = null) {
-  switch (name) {
-    case 'configure_room': {
-      if (args.workspace !== undefined) {
-        if (args.workspace === null) return '正在解绑工作区';
-        const rawWs = typeof args.workspace === 'string' ? args.workspace : args.workspace?.id;
-        const wsRecord = rawWs && platform?.store?.get('platform-workspaces', rawWs);
-        const label = compactActivityText(wsRecord?.name || shortPathLabel(wsRecord?.path || rawWs || ''), 20);
-        return label ? `正在绑定工作区 ${label}` : '正在绑定工作区';
-      }
-      if (args.add_members?.length || args.remove_members?.length) return '正在调整群成员';
-      if (args.title) return '正在更新群名称';
-      if (args.pin_add?.length || args.pin_remove?.length) return '正在更新群置顶';
-      return '正在更新群配置';
-    }
-    case 'open_session': {
-      if (args.work_summary) return ensureDoingText(args.work_summary, 44);
-      const engine = typeof args.engine === 'string' ? args.engine.trim() : '';
-      if (engine === 'exec') {
-        const label = args.input?.script || 'exec';
-        return `正在执行 ${compactActivityText(label, 22)}`;
-      }
-      if (engine && engine !== 'pi') {
-        return `正在通过 ${compactActivityText(engine, 18)} 执行任务`;
-      }
-      return '正在启动执行任务';
-    }
-    case 'configure_session':
-      return args.work_summary ? ensureDoingText(args.work_summary, 44) : '正在更新任务状态';
-    case 'update_task':
-      return args.title ? `正在更新任务：${compactActivityText(args.title, 26)}` : '正在更新任务状态与步骤';
-    case 'send_input':
-      return args.kind === 'reply' ? '正在回应执行请求' : '正在向执行会话发送指令';
-    case 'stop_session':
-      return '正在停止执行任务';
-    case 'find': {
-      const kind = args.kind;
-      if (kind === 'workspace') return '正在查找工作区';
-      if (kind === 'file') return args.query ? `正在搜索资料 ${compactActivityText(args.query, 18)}` : '正在查找资料';
-      if (kind === 'bot') return '正在查看成员列表';
-      if (kind === 'engine') return '正在查看工作引擎';
-      if (kind === 'capability') return '正在查看平台能力';
-      if (kind === 'knowledge') return args.query ? `正在检索共享笔记 ${compactActivityText(args.query, 18)}` : '正在查看共享知识库';
-      if (kind === 'execution') return '正在查看执行状态';
-      if (kind === 'event') return '正在检索群记录';
-      if (kind === 'wakeup') return '正在查看提醒规则';
-      return '正在检索信息';
-    }
-    case 'read': {
-      const refKind = args.ref?.kind;
-      if (refKind === 'workspace') {
-        if (args.path) return `正在读取 ${shortPathLabel(args.path)}`;
-        if (args.directory) return `正在查看目录 ${shortPathLabel(args.directory)}`;
-        return '正在查看工作区目录';
-      }
-      if (refKind === 'file') return '正在读取资料';
-      if (refKind === 'session' || refKind === 'conversation') return '正在查看执行输出';
-      if (refKind === 'event') return '正在查看消息详情';
-      if (refKind === 'bot') return args.path ? `正在读取 ${shortPathLabel(args.path)}` : '正在查看成员配置';
-      if (refKind === 'engine') return args.path ? `正在读取工作引擎 ${shortPathLabel(args.path)}` : '正在查看工作引擎';
-      if (refKind === 'capability') return args.path ? `正在读取能力文件 ${shortPathLabel(args.path)}` : '正在读取能力说明';
-      if (refKind === 'knowledge') return `正在读取共享笔记 ${shortPathLabel(args.path || args.ref?.id || '')}`;
-      if (refKind === 'room') return '正在读取群信息';
-      return '正在读取内容';
-    }
-    case 'save_file': {
-      const target = shortPathLabel(args.path || args.name || '');
-      return target ? `正在写入 ${target}` : '正在保存资料';
-    }
-    case 'create_bot':
-      return args.name ? `正在创建成员 ${compactActivityText(args.name, 16)}` : '正在创建成员';
-    case 'configure_bot':
-      return args.name ? `正在更新成员名称为 ${compactActivityText(args.name, 16)}` : '正在更新成员配置';
-    case 'create_room':
-      return '正在创建会话';
-    case 'set_wakeup':
-      return args.remove ? '正在删除提醒与订阅' : '正在设置提醒与订阅';
-    case 'configure_workspace':
-      return args.remove ? '正在移除工作目录' : args.name ? `正在登记工作目录 ${compactActivityText(args.name, 16)}` : '正在登记工作目录';
-    case 'manage_settings': {
-      switch (args.action) {
-        case 'get': return '正在查看系统设置';
-        case 'update_profile': return '正在更新用户资料';
-        case 'update_ui_preferences': return '正在调整界面外观与显示';
-        case 'import_local_subscription': return `正在导入本机 ${args.kind === 'grok' ? 'Grok' : 'Codex'} 订阅`;
-        case 'save_model_connection': return '正在保存聊天模型连接';
-        case 'set_active_model': return '正在切换默认聊天模型';
-        case 'remove_model_connection': return '正在移除聊天模型连接';
-        case 'test_model_connection': return '正在测试模型连接连通性';
-        case 'discover_model_choices': return '正在拉取模型目录';
-        case 'start_model_oauth': return '正在发起订阅授权';
-        case 'check_model_oauth': return '正在检查订阅授权进度';
-        case 'cancel_model_oauth': return '正在取消订阅授权';
-        case 'refresh_usage': return '正在刷新模型与引擎额度';
-        case 'set_model_routing': return '正在更新模型与引擎分配';
-        case 'auto_recommend_models': return '正在自动推荐模型配置';
-        case 'set_engine_enabled': return args.enabled === false ? `正在停用工作引擎 ${args.engine_id || ''}`.trim() : `正在启用工作引擎 ${args.engine_id || ''}`.trim();
-        case 'set_primary_engine': return `正在切换默认工作引擎${args.engine_id ? ` ${args.engine_id}` : ''}`;
-        case 'save_acp_engine': return `正在保存 ACP 工作引擎 ${args.name || args.engine_id || args.command || ''}`.trim();
-        case 'remove_engine': return `正在移除工作引擎 ${args.engine_id || ''}`.trim();
-        case 'discover_engine_models': return `正在刷新工作引擎模型列表`;
-        case 'check_work_engine': return `正在自检工作引擎 ${args.engine_id || ''}`.trim();
-        case 'list_env_keys': return '正在查看本机凭据键名';
-        case 'delete_env_key': return `正在删除凭据 ${args.env_name || ''}`.trim();
-        default: return '正在调整系统设置';
-      }
-    }
-    case 'manage_hub': {
-      if (args.action === 'status') return '正在检查云端中枢状态';
-      if (args.action === 'login' || args.action === 'register') return '正在连接云端中枢';
-      if (args.action === 'disconnect') return '正在断开云端中枢';
-      if (args.action === 'rename_node') return '正在修改本机名称';
-      if (args.action === 'list_devices') return '正在查看已登录设备';
-      if (args.action === 'revoke_device') return '正在下线指定设备';
-      return '正在管理云端中枢';
-    }
-    case 'manage_update': {
-      if (args.action === 'status') return '正在查看本机更新状态';
-      if (args.action === 'check') return '正在检查 Summon Bot 新版本';
-      if (args.action === 'download') return '正在后台下载新版安装包';
-      if (args.action === 'install') return '正在安排本机自更新';
-      return '正在处理本机更新';
-    }
-    case 'manage_webhooks': {
-      if (args.action === 'list') return '正在查看本群入站钩子';
-      if (args.action === 'create') return args.name ? `正在创建入站钩子 ${compactActivityText(args.name, 16)}` : '正在创建入站钩子';
-      if (args.action === 'update') return '正在更新入站钩子配置';
-      if (args.action === 'rotate') return '正在轮换入站钩子 Token';
-      if (args.action === 'delete') return '正在删除入站钩子';
-      if (args.action === 'test') return '正在测试入站钩子连通性';
-      if (args.action === 'logs') return '正在查看入站钩子触发记录';
-      return '正在管理入站钩子';
-    }
-    case 'send':
-      return args.prompt ? '正在发送确认卡片' : '正在整理并回复';
-    default:
-      return '正在处理任务';
-  }
 }
 
 export class BotRuntime {
@@ -1420,91 +1258,10 @@ export class BotRuntime {
         clones: selfClones,
       }));
     }
-    if (Array.isArray(roomRecord?.pins) && roomRecord.pins.length) {
-      const readablePins = roomRecord.pins
-        .filter(ref => job.canReadReference(ref))
-        .sort((a, b) => refKey(a).localeCompare(refKey(b)));
-      if (readablePins.length) {
-        facts.push(textMessage({ type: 'room_pins', room: conversation.space, pins: readablePins }));
-      }
-    }
-    const actorBotRecord = context.actor.kind === 'bot' ? this.platform.store.get('platform-bots', context.actor.id) : null;
-    const isEggBotActor = actorBotRecord?.built_in_role?.id === eggbotRole;
-    const taskRoomId = conversation.kind === 'room' && conversation.space?.kind === 'room'
-      ? conversation.space.id
-      : (view.session?.origin_room?.id || null);
-    const activeRoomTasks = (!isEggBotActor && taskRoomId) ? (this.platform.tasks?.listForRoom(taskRoomId) || []) : [];
-    if (activeRoomTasks.length) {
-      facts.push(textMessage({
-        type: 'room_tasks',
-        room: { kind: 'room', id: taskRoomId },
-        tasks: activeRoomTasks.map(task => ({
-          id: String(task.id).slice(0, 8),
-          title: task.title,
-          intent: task.intent || 'inquiry',
-          done_criteria: task.done_criteria || '',
-          status: task.status,
-          ...(task.status_label ? { status_label: task.status_label } : {}),
-          ...(task.runtime_status ? { runtime_status: task.runtime_status } : {}),
-          owner_bot_id: task.owner_bot_id,
-          live_summary: task.live_summary || '',
-          ...(task.milestones?.length ? { recent_milestones: task.milestones.slice(-3).map(m => m.text) } : {}),
-          ...(task.alert && !task.alert.resolved ? { alert: task.alert } : {}),
-          ...(task.cooldown_until ? { cooldown_until: task.cooldown_until } : {}),
-          ...(task.waiting_reason ? { waiting_reason: task.waiting_reason } : {}),
-          stalled: Boolean(task.stalled),
-          revision: task.revision,
-          progress: task.progress,
-          steps: task.steps,
-          sessions: (task.sessions || []).slice(-6).map(s => ({
-            id: String(s.id).slice(0, 8),
-            engine: s.engine,
-            status: s.status,
-            ...(s.work_summary ? { work_summary: s.work_summary } : {}),
-            ...(s.cooldown_until ? { cooldown_until: s.cooldown_until } : {}),
-            ...(s.waiting_reason ? { waiting_reason: s.waiting_reason } : {}),
-            ...(s.updated_at ? { updated_at: s.updated_at } : {}),
-          })),
-          ...(task.user_replied_at ? { user_replied_at: task.user_replied_at } : {}),
-        })),
-        note: '本群支持多任务并行独立管理（使用 8 位短 task_id 即可）。推进某任务时请在 update_task / open_session / send 中携带对应的 task_id；若处于 waiting 等待外部条件且刚到达的新事件已满足等待条件，请在回复同时将对应任务标为 completed。',
-      }));
-    }
-    const workEngines = isEggBotActor ? [] : (this.platform.workEngines?.() || []);
-    if (workEngines.length) {
-      facts.push(textMessage({
-        type: 'work_engines',
-        engines: workEngines.map(({ id, name, protocol, primary, tiers, cooldown }) => ({
-          id,
-          name,
-          ...(protocol === 'acp' ? { protocol: 'acp' } : {}),
-          ...(primary ? { primary: true } : {}),
-          ...(tiers && Object.keys(tiers).length ? { tiers } : {}),
-          ...(cooldown ? { cooldown } : {}),
-        })),
-      }));
-    }
-    if (!conversation.session_id && roomRecord && roomRecord.mode === 'group' && roomRecord.id !== botMaintenanceRoomId) {
-      const leadBot = this.platform.store.get('platform-bots', context.actor.id);
-      const isRoomLead = roomRecord.lead_bot_id === context.actor.id || leadBot?.built_in_role?.id === groupLeadRole;
-      const needsRoomTitle = isRoomLead && roomRecord.auto_title_pending === true;
-      if (needsRoomTitle) {
-        const existingGroupNames = this.platform.store.list('rooms')
-          .filter(item => item.mode === 'group' && item.id !== roomRecord.id && item.name)
-          .map(item => item.name)
-          .slice(0, 40);
-        facts.push(textMessage({
-          type: 'room_naming_required',
-          room: { id: roomRecord.id, name: roomRecord.name, revision: roomRecord.revision },
-          needs_room_title: true,
-          ...(existingGroupNames.length ? { existing_group_names: existingGroupNames } : {}),
-          instruction: [
-            `当前新建群聊尚未完成 AI 总结命名。请在调用 send 回复用户前，结合用户消息的核心目标与主题（严禁机械截取用户原话前几个字），调用 configure_room({ room: "${roomRecord.id}", revision: ${roomRecord.revision}, title: "<2-12字简洁总结群名>" }) 更新群名（避开已有群名）；`,
-            '仅当用户首条消息是完全没有主题的纯寒暄且未绑定明确目录时，可先问清目标待下轮再命名。',
-          ].join(' '),
-        }));
-      }
-    }
+    facts.push(...roomWorkFacts(this.platform, {
+      conversation, actor: context.actor, room: roomRecord, taskRoomId: activeRoomId,
+      canReadReference: ref => job.canReadReference(ref),
+    }));
     let observation;
     const observing = conversation.kind === 'room' && conversation.space.kind === 'room' &&
       this.platform.deliveries.roomObservation(context.actor.id, conversation.space.id);
