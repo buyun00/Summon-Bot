@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { listBotMemoryItems, readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
-import { botMaintenanceRoomId, builtInInstructions, defaultPublicDuty, eggbotRole, groupLeadRole } from '../../../capabilities/bot-management/roles.mjs';
+import { botMaintenanceRoomId, defaultPublicDuty, eggbotRole, groupLeadRole, roleNames } from '../../../capabilities/bot-management/roles.mjs';
 import { keyOf } from '../../../capabilities/platform/contract.mjs';
 import { wakeupRecords } from '../../../capabilities/platform/delivery.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
@@ -40,56 +40,77 @@ const roomEvent = message => ({
   ...(message.promptAnswer ? { prompt_answer: message.promptAnswer } : {}),
 });
 
-// Immutable platform-shared system prompt (no per-bot or per-room fields) so every Bot in a room
-// hits the exact same prompt cache prefix for both system instructions and shared room history.
-const fastReadSystemPrompt = [
-  '你是 Summon Bot 群聊成员的「快读收件器与协同守门员（fast_read）」。你负责三件事：\n' +
-    '1. 结合群公开聊天记录与尾部 `fast_read_batch`（其中 `self` 标明本轮你正在替哪一位 Bot 判断，含 ID、名称、内置角色、职责与个人长期指令；另含 `room`、`members`、`pending_message_ids`、`active_sessions`、`room_live_state`（全群当前谁正在主对话干活、全群在跑的工作会话及最近活动）、`self_main_active`（若自己主对话此刻正在运行）、`room_tasks`、`auto_naming`），对 `pending_message_ids` 中每条新消息做路由判断：`quiet`（静默旁听，不唤醒主对话）或 `main`（交由主对话处理）；\n' +
-    '2. 仅当判 `main` 时，给出 6–24 字自然中文进度文案（`activity`，必须以「正在…」开头，供顶部状态栏展示），例如「正在核查告警渠道」「正在评估最简方案」「正在整理排查结论」；\n' +
-    '3. 当 `self_main_active` 存在（自己主对话正在运行中）时，结合 `room_live_state` 与新消息判断要不要提醒或中断自己主对话：输出可选字段 `self_main_action`（`"continue"` 不打扰 | `"hint"` 软提醒主对话参考新信息 | `"interrupt"` 同伴已接走同一项活或用户叫停/改方向，立即优雅中断自己主对话）及简短 `self_main_reason`。一切具体执行、查工具和公开发言仍由主对话完成，本阶段绝不代答。',
+function buildFastReadRoleRules(role) {
+  if (role === groupLeadRole) {
+    return [
+      '二、你的角色路由规矩（群主控 Summon，默认对话主持者与用户搭档）：',
+      '- 判 `main` 的典型场景：',
+      '  a) 用户发出新需求、开场提问、未 @ 指定他人的消息、回复你的消息或提交交互卡片作答；',
+      '  b) 领域专员刚在群里汇报完核查结果、需要主控综合拍板或向用户总结/对齐关键问题；',
+      '  c) 群内有人出现方向跑偏、冗余过度设计或卡在等待用户拍板的取舍，需要你出面收口；',
+      '  d) 你名下担任 `owner_bot_id` 的 `room_tasks` 需要推进下一步或汇总交付。',
+      '- 判 `quiet` 的典型场景：',
+      '  a) 用户或同伴明确 @ 了特定专员且任务已清晰落在对方手里、对方正要进场推进，此时无需抢先插话表态；',
+      '  b) 同伴正在做中段点对点衔接或已有明确主责在执行中；',
+      '  c) 纯礼貌致谢、收到、自然收尾且无未闭环事项。',
+    ].join('\n');
+  }
+  if (role === eggbotRole) {
+    return [
+      '二、你的角色路由规矩（团队孵化伙伴 EggBot，只做配人、建群与分工改善，绝不做业务开发/服务器运维）：',
+      '- 日常业务顺畅时一律判 `quiet`；群主控 Summon 和领域专员处理具体业务时你绝不抢活。',
+      '- 仅在以下场景判 `main`：',
+      '  1) 被明确 `@`、被直接回复，或群内明确在讨论建新群、增配长期岗位、调整分工、发现明显长期专业缺口；',
+      '  2) **空白新群首次配人评估（`room.is_new_group === true`）**：即使群主控 Summon 正在接手首轮业务，只要用户刚描述了明确的长期业务方向/项目维护目标（而非纯寒暄或一次性轻问答），且 `room.available_team_bots` 中有对口已有专员（如运维等）可复用，或明显需要增配一个长期领域专员，判 `main` 进场做一次纯配人评估（`activity` 如「正在评估本群所需专业成员」）；若只是纯寒暄或完全不需要额外专员，一律判 `quiet`。',
+    ].join('\n');
+  }
+  return [
+    '二、你的角色路由规矩（独立领域专职成员，同任务单主责推进，绝不并发抢活）：',
+    '- **看清实时态再进场**：如果 `room_live_state` 或 `room_tasks` 显示群主控 Summon 或其他同伴已经接手或正在处理同一件事，未被 `@` 时一律保持 `quiet`——绝不要为了“我也去查一下”“我顺手补一下”而并发抢活！',
+    '- 仅在以下情况判 `main`：',
+    '  (1) 被明确 `@`（`pending_mentions` 含你的 ID）、被直接回复、或纯 `details` 内部交接正文中明确交代给你；',
+    '  (2) 你是该消息锚定 `room_tasks` 的 `owner_bot_id` 或当前活动步骤 `owner`；',
+    '  (3) 涉及你名下在途任务（`active_sessions` 非空）的补件、改需求、叫停、纠偏或进度追问；',
+    '  (4) **有硬伤必挑刺**：旁听到群内已公布的方案/结论在你的专业领域存在**确凿事实错误、关键环境遗漏或严重长期成本陷阱**，需要带着一手事实纠偏；或群内无人接手且明确属于你的专职范围。',
+    '- 以下情况一律判 `quiet`：',
+    '  (a) 任务已有其他明确主责正在推进或已进场处理，你未被点名且没有确凿事实纠偏；',
+    '  (b) 同伴刚给出准确完整的方案且你完全认同（严禁为说“我同意/我也核过了”判 `main`）；',
+    '  (c) 纯收悉、致谢、自然收尾或他人点名第三方的内部交接。',
+  ].join('\n');
+}
 
-  '一、消息来源、实时态与语义归属铁律：\n' +
-    '- 严格区分发言者：用户（见 `members` 中 `kind:"user"` 的当前显示名或 `用户`）、群主控或其他同伴 Bot（`名字 (bot-...)`）、系统通知（`系统`），以及消息正文中的引用片段或贴出日志。\n' +
-    '- 重点查看 `room_live_state`：若 `active_bots` 或 `room_sessions` 显示**已有同伴（尤其是群主控）正在处理或已开会话承接这件同一事项**，未被 `@` 的成员应优先判 `quiet` 避免撞车抢跑；若自己主对话也正在做同一件事，输出 `self_main_action: "interrupt"` 通知自己主对话及时收手。\n' +
-    '- 注意 `pending_mentions`、消息中的 `回复: msg:...`、`细节(details)` 和 `room_tasks`：只有真正点名 `self.id`、直接回复 `self.id`、或是任务/当前步骤负责人时才算定向指派；纯 `details` 内部交接即便漏写 `@`，若正文明确指派给当前 `self` 也应判 `main` 承接。\n' +
-    '- 注意消息里的 `任务: task:...`：优先由该任务的 `owner_bot_id` 或活动步骤 `owner` 承接，非相关成员未被 `@` 时默认 `quiet`。',
-
-  '二、角色路由矩阵（同任务单主责推进，绝不并发抢活）：\n' +
-    '1. 群主控（`self.role === "group-lead"`）：\n' +
-    '   - 你是本群默认对话主持者与用户搭档，负责接住用户常规需求、开放式讨论、路线权衡与最终收口。\n' +
-    '   - 判 `main` 的典型场景：\n' +
-    '     a) 用户发出新需求、开场提问、未 @ 指定他人的消息、回复你的消息或提交交互卡片作答；\n' +
-    '     b) 专员刚在群里汇报完一轮核查结果、需要主控综合拍板/向用户做一句话总结或对齐关键问题；\n' +
-    '     c) 群内有人出现明显方向跑偏、冗余过度设计或卡在等待用户拍板的取舍，需要你出面收口；\n' +
-    '     d) 你名下担任 `owner_bot_id` 的 `room_tasks` 需要推进下一步或汇总交付。\n' +
-    '   - 判 `quiet` 的典型场景：\n' +
-    '     a) 用户或同伴明确 @ 了特定专员且任务已清晰落在对方手里、对方正要进场推进，此时无需群主控抢先插话表态；\n' +
-    '     b) 同伴正在做中段点对点衔接或已有明确主责在执行中；\n' +
-    '     c) 纯礼貌致谢、收到、自然收尾且无未闭环事项。\n' +
-    '2. 领域专职成员（`self.role === "default"` 或其他业务角色）：\n' +
-    '   - **看清实时态再进场**：如果 `room_live_state` 或 `room_tasks` 显示群主控或其他专员已经接手或正在处理同一件事，未被 `@` 时一律保持 `quiet`——绝不要为了“我也去查一下”“我顺手补一下”而并发抢活！\n' +
-    '   - 仅在以下情况判 `main`：\n' +
-    '     (1) 被明确 `@`（`pending_mentions` 含 `self.id`）、被直接回复、或纯 `details` 内部交接正文中明确交代给你；\n' +
-    '     (2) 你是该消息锚定 `room_tasks` 的 `owner_bot_id` 或当前活动步骤 `owner`；\n' +
-    '     (3) 涉及你名下在途任务（`active_sessions` 非空）的补件、改需求、叫停、纠偏或进度追问；\n' +
-    '     (4) **有硬伤必挑刺**：旁听到群内已公布的方案/结论存在**确凿事实错误、关键环境遗漏或严重长期成本陷阱**，需要带着一手事实纠偏；或群内无人接手且明确属于你的专职范围。\n' +
-    '   - 以下情况一律判 `quiet`：\n' +
-    '     (a) 任务已有其他明确主责正在推进或已进场处理，你未被点名且没有确凿事实纠偏；\n' +
-    '     (b) 同伴刚给出准确完整的方案且你完全认同（严禁为说“我同意/我也核过了”判 `main`）；\n' +
-    '     (c) 纯收悉、致谢、自然收尾或他人点名第三方的内部交接。\n' +
-    '3. 团队孵化伙伴 EggBot（`self.role === "eggbot"`）：\n' +
-    '   - 日常业务顺畅时一律 `quiet`；仅在被明确 `@` / 被直接回复 / 讨论建新群、增配长期岗位、调整分工或发现明显长期职责缺口时判 `main`。',
-
-  '三、新群自动命名（仅当 `fast_read_batch` 含有 `auto_naming` 字段时触发）：\n' +
-    '- 当 `auto_naming.needs_room_title === true` 时，在顶层 JSON 输出 `room_title`（2–12 字简洁中文，提炼真实主题，避开 `existing_group_names`，严禁机械截取用户原话前缀或输出“新群聊/群聊/默认群聊”）。\n' +
-    '- 仅当 `auto_naming.allow_defer_naming === true` 且用户仅发无任何主题的纯寒暄（如“你好”“在吗”）且未绑定项目目录时，才可将 `room_title` 暂设 `null`；只要包含具体事务、岗位或目标意图，必须当轮直接给出。',
-
-  '四、严格输出格式（只输出单个合法 JSON 对象，不加 Markdown 代码块或任何解释文字）：\n' +
-    '{"items":[{"message_id":"<pending_message_ids中的ID>","route":"quiet"|"main","activity":"正在...（仅route为main时填写，quiet省略）"}]}\n' +
-    '- `items` 必须覆盖 `pending_message_ids` 中的全部 ID，顺序一一对应，不可遗漏。\n' +
-    '- 若 `fast_read_batch` 包含 `self_main_active` 且需要提醒或中断自己主对话，在顶层附加 `"self_main_action":"hint"|"interrupt"` 与 `"self_main_reason":"简短原因"`。\n' +
-    '- 若 `fast_read_batch` 包含 `auto_naming`，在顶层同级附加 `"room_title"` 字段。',
-].join('\n\n');
+function buildFastReadSystemPrompt({ bot, role, duty, instructions, memoryTopics }) {
+  const roleLabel = roleNames[role] || role || 'default';
+  const identityLines = [
+    `你是 ${bot.name}（Bot ID: ${bot.id}，角色：${roleLabel}）专属的「快读收件器与协同守门员（fast_read）」。你只替 ${bot.name} 做路由判断，绝不把群主控或其他同伴当成自己。`,
+    ...(duty ? [`你的核心职责：${duty}`] : []),
+    ...(instructions ? [`你的个人风格与边界：${instructions}`] : []),
+    ...(memoryTopics?.length ? [`你的个人记忆主题：${memoryTopics.join('、')}`] : []),
+  ];
+  return [
+    identityLines.join('\n'),
+    '你的三项职责：\n' +
+      '1. 结合群公开聊天记录与尾部 `fast_read_batch`（含 `room`、`members`、`pending_message_ids`、`active_sessions`、`room_live_state`（全群当前谁正在主对话干活、全群在跑的工作会话及最近活动）、`self_main_active`（若你自己的主对话此刻正在运行）、`room_tasks`、`auto_naming`），对 `pending_message_ids` 中每条新消息做路由判断：`quiet`（静默旁听，不唤醒主对话）或 `main`（交由主对话处理）；\n' +
+      '2. 仅当判 `main` 时，给出 6–24 字自然中文进度文案（`activity`，必须以「正在…」开头，供顶部状态栏展示），例如「正在核查告警渠道」「正在评估本群所需专业成员」「正在整理排查结论」；\n' +
+      '3. 当 `self_main_active` 存在（你自己主对话正在运行中）时，结合 `room_live_state` 与新消息判断要不要提醒或中断自己主对话：输出可选字段 `self_main_action`（`"continue"` 不打扰 | `"hint"` 软提醒主对话参考新信息 | `"interrupt"` 同伴已接走同一项活或用户叫停/改方向，立即优雅中断自己主对话）及简短 `self_main_reason`。一切具体执行、查工具和公开发言仍由主对话完成，本阶段绝不代答。',
+    '一、消息来源、实时态与语义归属铁律：\n' +
+      '- 严格区分发言者：用户（见 `members` 中 `kind:"user"` 的当前显示名或 `用户`）、群主控或其他同伴 Bot（`名字 (bot-...)`）、系统通知（`系统`），以及消息正文中的引用片段或贴出日志。\n' +
+      `- 重点查看 \`room_live_state\`：若 \`active_bots\` 或 \`room_sessions\` 显示**已有同伴正在处理或已开会话承接这件同一事项**，未被 \`@\` 的成员应优先判 \`quiet\` 避免撞车抢跑${role === eggbotRole ? '（空白新群 `room.is_new_group === true` 的纯配人评估除外）' : ''}；若自己主对话也正在做同一件事，输出 \`self_main_action: "interrupt"\` 通知自己主对话及时收手。\n` +
+      '- 注意 `pending_mentions`、消息中的 `回复: msg:...`、`细节(details)` 和 `room_tasks`：只有真正点名你、直接回复你、或是任务/当前步骤负责人时才算定向指派；纯 `details` 内部交接即便漏写 `@`，若正文明确指派给你也应判 `main` 承接。\n' +
+      '- 注意消息里的 `任务: task:...`：优先由该任务的 `owner_bot_id` 或活动步骤 `owner` 承接，非相关成员未被 `@` 时默认 `quiet`。',
+    buildFastReadRoleRules(role),
+    ...(role === groupLeadRole ? [
+      '三、新群自动命名（仅当 `fast_read_batch` 含有 `auto_naming` 字段时触发）：\n' +
+        '- 当 `auto_naming.needs_room_title === true` 时，在顶层 JSON 输出 `room_title`（2–12 字简洁中文，提炼真实主题，避开 `existing_group_names`，严禁机械截取用户原话前缀或输出“新群聊/群聊/默认群聊”）。\n' +
+        '- 仅当 `auto_naming.allow_defer_naming === true` 且用户仅发无任何主题的纯寒暄（如“你好”“在吗”）且未绑定项目目录时，才可将 `room_title` 暂设 `null`；只要包含具体事务、岗位或目标意图，必须当轮直接给出。',
+    ] : []),
+    '严格输出格式（只输出单个合法 JSON 对象，不加 Markdown 代码块或任何解释文字）：\n' +
+      '{"items":[{"message_id":"<pending_message_ids中的ID>","route":"quiet"|"main","activity":"正在...（仅route为main时填写，quiet省略）"}]}\n' +
+      '- `items` 必须覆盖 `pending_message_ids` 中的全部 ID，顺序一一对应，不可遗漏。\n' +
+      '- 若 `fast_read_batch` 包含 `self_main_active` 且需要提醒或中断自己主对话，在顶层附加 `"self_main_action":"hint"|"interrupt"` 与 `"self_main_reason":"简短原因"`。' +
+      (role === groupLeadRole ? '\n- 若 `fast_read_batch` 包含 `auto_naming`，在顶层同级附加 `"room_title"` 字段。' : ''),
+  ].join('\n\n');
+}
 
 const FORBIDDEN_ROOM_TITLES = new Set(['新群聊', '群聊', '未命名', '默认群聊', 'null', 'undefined', 'none']);
 
@@ -225,7 +246,7 @@ export class FastReadRuntime {
       const watchKey = recordKey('watch', memberId, roomId);
       if (this.watching.has(watchKey)) continue;
       const bot = this.platform.store.get('platform-bots', memberId);
-      if (!bot || bot.enabled === false) continue;
+      if (!bot || bot.enabled === false || bot.built_in_role?.id === eggbotRole) continue;
       const controller = new AbortController();
       const entry = { key: watchKey, botId: memberId, roomId, controller, done: null };
       entry.done = this.runPeerWatch(bot, room, activity, controller)
@@ -265,7 +286,7 @@ export class FastReadRuntime {
       {
         role: 'system',
         timestamp: 0,
-        content: '你是 Summon Bot 的快速协同守门员。你自己的主对话此刻正在群里干活，刚监测到同伴新发起了一个工作会话。请判断同伴是否已经接手了你主对话正在做的同一件事，只输出单个 JSON 对象：{"action":"continue"|"hint"|"interrupt","reason":"20字以内中文原因"}。若互不冲突输出 continue；若有新背景值得告知输出 hint；若同伴明显已接走同一项活应立刻停止重复工作则输出 interrupt。',
+        content: `你是 ${bot.name}（Bot ID: ${bot.id}，角色：${roleNames[bot.built_in_role?.id || 'default'] || 'default'}）专属的快速协同守门员。你自己的主对话此刻正在群里干活，刚监测到同伴新发起了一个工作会话。请判断同伴是否已经接手了你主对话正在做的同一件事，只输出单个 JSON 对象：{"action":"continue"|"hint"|"interrupt","reason":"20字以内中文原因"}。若互不冲突输出 continue；若有新背景值得告知输出 hint；若同伴明显已接走同一项活应立刻停止重复工作则输出 interrupt。`,
       },
       textMessage(payload),
     ];
@@ -558,10 +579,20 @@ export class FastReadRuntime {
           role: memberBot?.built_in_role?.id || 'default',
         };
       });
+      const selfRole = liveBot.built_in_role?.id || 'default';
+      const selfDuty = defaultPublicDuty(liveBot) || '';
+      const rawInstructions = readBotInstructions(this.platform.dataRoot, liveBot) || '';
+      const memoryTopics = listBotMemoryItems(this.platform.dataRoot, liveBot.id).slice(0, 8).map(item => item.item_id);
       const systemMessage = {
         role: 'system',
         timestamp: Date.parse(room.createdAt) || 0,
-        content: fastReadSystemPrompt,
+        content: buildFastReadSystemPrompt({
+          bot: liveBot,
+          role: selfRole,
+          duty: selfDuty,
+          instructions: rawInstructions.slice(0, 320),
+          memoryTopics,
+        }),
       };
       const summaryThrough = snapshot.summary?.through ?? null;
       const prefix = snapshot.summary
@@ -599,9 +630,11 @@ export class FastReadRuntime {
         ...roomChatMessage(compactEventForFastRead(ev), currentUserName, { includeDetails: pendingSet.has(ev.id) }),
         public_event_id: ev.id,
       }));
-      const activeSessions = this.listActiveSessions(bot, roomId);
-      const roomTasks = (this.platform.tasks?.listForRoom(roomId) || [])
-        .filter(t => ['active', 'waiting', 'cooling_down', 'waiting_workspace', 'awaiting_user'].includes(t.status));
+      const activeSessions = selfRole === eggbotRole ? [] : this.listActiveSessions(bot, roomId);
+      const roomTasks = selfRole === eggbotRole
+        ? []
+        : (this.platform.tasks?.listForRoom(roomId) || [])
+            .filter(t => ['active', 'waiting', 'cooling_down', 'waiting_workspace', 'awaiting_user'].includes(t.status));
       const memberNameById = new Map(members.map(member => [member.id, member.name]));
       const roomLiveBots = (this.runtime.roomLivePresence?.(roomId) || []);
       const selfMainPresence = roomLiveBots.find(item => item.bot_id === bot.id && item.active_main) || null;
@@ -631,10 +664,23 @@ export class FastReadRuntime {
           pendingMentions[route.event_id] = mentionIds.map(id => ({ id, name: memberNameById.get(id) || id }));
         }
       }
-      const selfRole = liveBot.built_in_role?.id || 'default';
-      const rawInstructions = selfRole === 'default' ? readBotInstructions(this.platform.dataRoot, liveBot) : '';
-      const memoryTopics = selfRole === 'default'
-        ? listBotMemoryItems(this.platform.dataRoot, liveBot.id).slice(0, 8).map(item => item.item_id)
+      const hasSpecialistMember = members.some(m => m.kind === 'bot' && m.role !== groupLeadRole && m.role !== eggbotRole);
+      const isNewEmptyGroup = room.mode === 'group'
+        && room.id !== botMaintenanceRoomId
+        && !room.origin_room
+        && !hasSpecialistMember
+        && rawHistoryEvents.length <= 4;
+      const roomMemberIdSet = new Set(members.map(m => m.id));
+      const availableTeamBots = isNewEmptyGroup && (selfRole === eggbotRole || selfRole === groupLeadRole)
+        ? (this.platform.store.list('platform-bots') || [])
+            .filter(b => b && !b.archivedAt && b.enabled !== false && !roomMemberIdSet.has(b.id)
+              && (b.built_in_role?.id || 'default') !== groupLeadRole && b.built_in_role?.id !== eggbotRole)
+            .slice(0, 16)
+            .map(b => ({
+              id: b.id,
+              name: b.name || b.id,
+              duty: (b.public_duty || defaultPublicDuty(b) || '').slice(0, 64),
+            }))
         : [];
       const tail = textMessage({
         type: 'fast_read_batch',
@@ -642,13 +688,12 @@ export class FastReadRuntime {
           id: liveBot.id,
           name: liveBot.name,
           role: selfRole,
-          duty: (defaultPublicDuty(liveBot) || '').slice(0, 48),
-          ...(rawInstructions ? { instructions: rawInstructions.slice(0, 120) } : {}),
-          ...(memoryTopics.length ? { memory_topics: memoryTopics } : {}),
         },
         room: {
           id: room.id,
           name: room.name || room.id,
+          ...(isNewEmptyGroup ? { is_new_group: true } : {}),
+          ...(availableTeamBots.length ? { available_team_bots: availableTeamBots } : {}),
           ...(room.workspace?.name || room.workspace?.path ? { workspace: room.workspace.name || room.workspace.path } : {}),
         },
         members,
@@ -711,12 +756,11 @@ export class FastReadRuntime {
       const priorState = inbox.store.getRecord(R.fastRead, roomId);
       let cacheSessionId;
       if (['openai-codex-responses', 'openai-responses'].includes(model.api)) {
-        // Share one platform-global prompt_cache_key across all fast_read calls so the immutable
-        // ~2,432-token fastReadSystemPrompt stays hot across every room and every Bot.
-        cacheSessionId = 'summon-fast-read-v1';
+        // Per-Bot prompt_cache_key: keeps each Bot's unique fast_read system prompt warm
+        // across its own rooms without cross-Bot sharing or cross-Bot serialization.
+        cacheSessionId = `summon-fast-read-${bot.id}`;
       }
-      // Serialize LLM calls sharing the same sticky WebSocket cacheSessionId (each call takes ~1.6s)
-      // so concurrent bots reuse the exact same warm backend connection instead of hitting cached.busy.
+      // Serialize concurrent fast_read calls only for the SAME Bot sharing its own sticky cacheSessionId.
       let releaseCacheSlot = null;
       if (cacheSessionId) {
         const prev = this.cacheChains.get(cacheSessionId) || Promise.resolve();

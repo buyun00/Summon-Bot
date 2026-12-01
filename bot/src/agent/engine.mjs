@@ -2,7 +2,7 @@ import { Agent } from '@earendil-works/pi-agent-core';
 import { toToolDeclaration } from '@earendil-works/pi-ai';
 import { randomUUID } from 'node:crypto';
 import { collectBotContextBundle, readHostProfile } from '../../../capabilities/bot-management/folders.mjs';
-import { botMaintenanceLeadId, botMaintenanceRoomId, builtInInstructions, defaultPublicDuty, eggbotRole, groupLeadRole, roleInstructions } from '../../../capabilities/bot-management/roles.mjs';
+import { botMaintenanceLeadId, botMaintenanceRoomId, builtInInstructions, defaultPublicDuty, eggbotRole, groupLeadRole, roleNames } from '../../../capabilities/bot-management/roles.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
 import { boundModel } from './model.mjs';
 import { ModelProvider } from './provider.mjs';
@@ -135,28 +135,64 @@ const workSessionPrompt = [
   '4. 保护宿主机凭据：切勿读取或打印 Summon 自身的 `deployment.json` 或内部令牌。',
 ].join('\n');
 
-// Platform-shared immutable room system prompt (no per-bot or per-room fields) so ALL Bots
-// across ALL rooms share the exact same tools + system radix-cache prefix (~7,500 tokens).
-const sharedRoomSystemPrompt = [
-  hardBoundaries,
-  chatMainBrainPrompt,
-  roomProtocolCompact,
-  [
-    '## 平台内置角色分工（按下方 `bot_identity.role` 对应履职，并彼此配合不越界）',
-    `- 群主控（${groupLeadRole}）：${roleInstructions[groupLeadRole]}`,
-    `- 领域专职成员（default）：${roleInstructions.default}`,
-    `- 团队孵化伙伴（${eggbotRole}）：${roleInstructions[eggbotRole]}`,
-  ].join('\n'),
-].join('\n\n');
+const eggbotRoomProtocol = [
+  '## 群聊协作与发言规矩（EggBot 专属）',
+  '1. 自然简洁：称用户真名（见上下文 `user_profile.displayName`），没名字用“你”，禁称“宿主”；对外回复 1–3 句大白话直接说清楚配了谁、负责什么，不写免责套话或官腔。',
+  '2. 出口与收尾：本轮直接输出的文本仅作内部思考，群里不可见；要发言必须调 `send`（在当前群可直接省略 `to`；纯内部交接可省略 `text` 只填 `details` 并带 `mentions`；办完且无需继续调工具时传 `end_turn: true` 结束本轮）。若评估当前空白新群不需要增配任何专员，直接不调 `send` 保持静默结束本轮。',
+  '3. 工具边界：你只负责查目录（`find` / `read`）、增配或复用长期专员（`create_bot` / `configure_bot` / `configure_room`）、按需衍生新群（`create_room`）、沉淀公共知识或成员技能（`save_file`）和群内交接（`send`）。具体业务排查、写代码、登服务器和开工作引擎全部交给群主控 Summon 与对应领域专员。',
+].join('\n');
+
+function buildBotIdentityHeader({ binding, botId, roleId, isRoomConversation }) {
+  const roleLabel = roleNames[roleId] || roleId || 'default';
+  const publicDuty = binding.public_duty || defaultPublicDuty({ built_in_role: { id: roleId } });
+  const lines = [
+    `你是 ${binding.name}${botId ? `（Bot ID: ${botId}，角色：${roleLabel}）` : `（角色：${roleLabel}）`}。`,
+  ];
+  if (isRoomConversation) {
+    if (roleId === eggbotRole) {
+      lines.push('你的唯一身份是团队孵化伙伴 EggBot——群主控 Summon 与各领域专员都是与你协作的其他同伴，绝不是你本人，切勿把他们的会话或发言当成你的。');
+    } else if (roleId === groupLeadRole) {
+      lines.push('你的唯一身份是本群常驻主控——团队孵化伙伴 EggBot 与各领域专职成员都是与你协作的独立同伴，各自有独特专长与分工。');
+    } else {
+      lines.push('你的唯一身份是本专业领域的独立专职成员——群主控 Summon 与团队孵化伙伴 EggBot 都是与你协作的其他同伴，切勿把他们的会话或发言当成你自己的，也不要模仿主控口吻抢做全群管家。');
+    }
+  }
+  if (publicDuty) lines.push(`核心职责：${publicDuty}`);
+  return `## 你的唯一身份（不可串台）\n${lines.join('\n')}`;
+}
 
 function buildSystemContent({ isRoomConversation, binding, duty, botId, folderBundle }) {
-  if (isRoomConversation) return sharedRoomSystemPrompt;
-  const sections = [`${hardBoundaries}\n\n${workSessionPrompt}`];
+  const roleId = binding.built_in_role?.id || 'default';
+  const identityHeader = buildBotIdentityHeader({ binding, botId, roleId, isRoomConversation });
+
+  if (isRoomConversation && roleId === eggbotRole) {
+    const sections = [identityHeader];
+    if (binding.instructions) sections.push(`## 你的个人风格与专属工作法\n${binding.instructions}`);
+    if (duty) sections.push(`## 团队孵化角色准则\n${duty}`);
+    if (folderBundle?.skills?.length) {
+      sections.push(`## 你的个人技能（skills/）\n${folderBundle.skills.map(s => `### ${s.path}\n${s.content}`).join('\n\n')}`);
+    }
+    sections.push(hardBoundaries, eggbotRoomProtocol);
+    return sections.join('\n\n');
+  }
+
+  if (isRoomConversation) {
+    const sections = [identityHeader];
+    if (binding.instructions) sections.push(`## 你的个人性格、视角与专属指令\n${binding.instructions}`);
+    if (duty) sections.push(`## 你的角色定位与职责边界\n${duty}`);
+    if (folderBundle?.scripts?.length) {
+      sections.push(`## 你的个人脚本（可用 open_session engine:"exec", input:{script:"..."} 运行）\n${folderBundle.scripts.map(s => `- ${s}`).join('\n')}`);
+    }
+    if (folderBundle?.skills?.length) {
+      sections.push(`## 你的个人技能（skills/）\n${folderBundle.skills.map(s => `### ${s.path}\n${s.content}`).join('\n\n')}`);
+    }
+    sections.push(hardBoundaries, chatMainBrainPrompt, roomProtocolCompact);
+    return sections.join('\n\n');
+  }
+
+  const sections = [identityHeader, `${hardBoundaries}\n\n${workSessionPrompt}`];
   if (duty) sections.push(`## 角色默认定位\n${duty}`);
-  const personaLines = [`你是 ${binding.name}${botId ? `（Bot ID: ${botId}）` : ''}。`];
-  if (binding.public_duty) personaLines.push(`职责：${binding.public_duty}`);
-  if (binding.instructions) personaLines.push(`性格与个人指令：\n${binding.instructions}`);
-  sections.push(`## 你的身份与风格\n${personaLines.join('\n')}`);
+  if (binding.instructions) sections.push(`## 你的个人风格与指令\n${binding.instructions}`);
   if (folderBundle?.scripts?.length) {
     sections.push(`## 你的个人脚本（可用 open_session engine:"exec", input:{script:"..."} 运行）\n${folderBundle.scripts.map(s => `- ${s}`).join('\n')}`);
   }
@@ -311,7 +347,6 @@ export class BotEngine {
     Object.assign(this, { model, platform, toolSpecs, emit, clean });
     this.provider = new ModelProvider({ ...model, redact: clean, recordUsage: record => usage?.save(record),
       reportUsageError });
-    this.convCacheChains = new Map();
     this.piSessionWatch = new Map();
   }
 
@@ -440,8 +475,14 @@ export class BotEngine {
       }
     };
 
+    const isEggBot = (binding.built_in_role?.id || 'default') === eggbotRole;
     const piDisallowedTools = new Set(['send', 'create_bot', 'create_room', 'configure_room', 'configure_bot', 'set_wakeup', 'manage_settings', 'manage_update', 'manage_hub', 'manage_webhooks']);
-    const specs = isPiSession ? this.toolSpecs.filter(spec => !piDisallowedTools.has(spec.name)) : this.toolSpecs;
+    const eggbotAllowedTools = new Set(['find', 'read', 'send', 'create_bot', 'configure_bot', 'create_room', 'configure_room', 'save_file']);
+    const specs = isPiSession
+      ? this.toolSpecs.filter(spec => !piDisallowedTools.has(spec.name))
+      : (isRoomConversation && isEggBot)
+        ? this.toolSpecs.filter(spec => eggbotAllowedTools.has(spec.name))
+        : this.toolSpecs;
     const tools = specs.map(({ name, description, inputSchema, toPlatformArgs }) => ({ name, label: name, description, parameters: inputSchema,
       execute: async (modelId, args, toolSignal) => {
         const platformArgs = toPlatformArgs ? toPlatformArgs(args) : args;
@@ -477,11 +518,11 @@ export class BotEngine {
         if (isRoomConversation && name === 'open_session' && !observation?.isError && parsedObs?.executed !== false) {
           if (targetEngine === 'exec') {
             cycleExecCount++;
-            if (cycleExecCount === MAIN_EXEC_SOFT_LIMIT) {
+            if (cycleExecCount >= MAIN_EXEC_SOFT_LIMIT) {
               observation = appendToolNotice(
                 observation,
                 'main_exec_notice',
-                `软提醒：本唤醒周期内主对话已连续执行 ${cycleExecCount} 次 exec（第 ${MAIN_EXEC_HARD_LIMIT} 次将硬截断）。若仅剩收尾步骤请尽快完成；若已进入多步排查、反复试错或写临时脚本，请把当前线索整包转交 pi（轻量多步小任务）或首选工作引擎（读改源码/复杂排障）。`,
+                `软提醒（${cycleExecCount}/${MAIN_EXEC_HARD_LIMIT}）：本唤醒周期内主对话已连续执行 ${cycleExecCount} 次 exec（第 ${MAIN_EXEC_HARD_LIMIT} 次将硬截断）。若仅剩收尾步骤请尽快完成；若已进入多步排查、反复试错或写临时脚本，请把当前线索整包转交 pi（轻量多步小任务）或首选工作引擎（读改源码/复杂排障）。`,
               );
             }
           } else if (targetEngine) {
@@ -720,6 +761,18 @@ export class BotEngine {
             && !roomRecord?.origin_room
             && !hasSpecialistMember
             && publicMessageCount <= 4;
+          const roomMemberIdSet = new Set(roomMembers.map(m => m.id));
+          const availableTeamBots = isNewEmptyGroup
+            ? (this.platform.store.list('platform-bots') || [])
+                .filter(b => b && !b.archivedAt && b.enabled !== false && !roomMemberIdSet.has(b.id)
+                  && (b.built_in_role?.id || 'default') !== groupLeadRole && b.built_in_role?.id !== eggbotRole)
+                .slice(0, 16)
+                .map(b => ({
+                  id: b.id,
+                  name: b.name || b.id,
+                  duty: (b.public_duty || defaultPublicDuty(b) || '').slice(0, 72),
+                }))
+            : [];
           roomInputPointer = {
             ...textMessage({
               type: 'current_room_inputs',
@@ -727,6 +780,7 @@ export class BotEngine {
               ...(roomRecord?.name ? { room_name: roomRecord.name } : {}),
               ...(isMaintenanceRoom ? { is_maintenance_room: true } : {}),
               ...(isNewEmptyGroup ? { is_new_group: true } : {}),
+              ...(availableTeamBots.length ? { available_team_bots: availableTeamBots } : {}),
               message_ids: unseenActiveRoomIds,
               ...(roomMembers.length ? { members: roomMembers } : {}),
               ...(Object.keys(resolvedMentions).length ? { mentions: resolvedMentions } : {}),
@@ -857,6 +911,7 @@ export class BotEngine {
               ...textMessage({
                 type: 'room_peer_activities',
                 room: roomId,
+                note: '以下均为群内其他同伴（非你本人）的近期工具活动，仅供避让协作参考，绝非你本人发起的会话。',
                 latest_activity_seq: latestActivitySeq,
                 activities: peerActivities.slice(-8).map(item => ({
                   seq: item.seq,
@@ -878,25 +933,6 @@ export class BotEngine {
         const roomId = conversation.space?.kind === 'room' ? conversation.space.id : null;
         const duty = builtInInstructions(binding.built_in_role, conversation.bot_id, roomId);
         const currentFolderBundle = collectBotContextBundle(this.platform.dataRoot, conversation.bot_id);
-        const alreadyHasIdentityFact = sameRun.some(message => message.runtime_fact && message.content[0]?.text?.startsWith('{"type":"bot_identity"'));
-        if (isRoomConversation && !alreadyHasIdentityFact) {
-          const roleId = binding.built_in_role?.id || 'default';
-          const maintenanceExtra = conversation.bot_id === botMaintenanceLeadId && roomId === botMaintenanceRoomId ? duty : '';
-          facts.unshift({
-            ...textMessage({
-              type: 'bot_identity',
-              id: conversation.bot_id,
-              name: binding.name,
-              role: roleId,
-              ...(binding.public_duty ? { public_duty: binding.public_duty } : {}),
-              ...(maintenanceExtra ? { maintenance_duty: maintenanceExtra } : {}),
-              ...(binding.instructions ? { instructions: binding.instructions } : {}),
-              ...(currentFolderBundle?.scripts?.length ? { scripts: currentFolderBundle.scripts } : {}),
-              ...(currentFolderBundle?.skills?.length ? { skills: currentFolderBundle.skills } : {}),
-            }),
-            view_revision: authorizedView,
-          });
-        }
         const alreadyHasMemoryFact = sameRun.some(message => message.runtime_fact && message.content[0]?.text?.startsWith('{"type":"bot_memory"'));
         if (!alreadyHasMemoryFact && currentFolderBundle?.privateMemory?.length) {
           facts.push({
@@ -925,7 +961,7 @@ export class BotEngine {
           }
         }
         const alreadyHasVaultFact = sameRun.some(message => message.runtime_fact && message.content[0]?.text?.startsWith('{"type":"vault_index"'));
-        if ((isRoomConversation || isPiSession) && !alreadyHasVaultFact && this.platform.secrets?.listVaultCatalog) {
+        if (!isEggBot && (isRoomConversation || isPiSession) && !alreadyHasVaultFact && this.platform.secrets?.listVaultCatalog) {
           const vaultItems = this.platform.secrets.listVaultCatalog().items || [];
           if (vaultItems.length) {
             facts.push({
@@ -1189,36 +1225,8 @@ export class BotEngine {
     const clearActiveStream = () => {
       if (streamController && job.activeStream?.controller === streamController) job.activeStream = null;
     };
-    let releaseConvSlot = null;
     try {
-      const sharedConvCacheKey = purpose === 'conversation' && job.conversation?.kind === 'room' && !job.conversation?.session_id &&
-        ['openai-codex-responses', 'openai-responses'].includes(model.api)
-        ? 'summon-room-conv-v1'
-        : undefined;
-      // Serialize concurrent conversation requests sharing the same sticky WebSocket cache key
-      // so parallel bots reuse the exact same warm replica instead of opening cold temp sockets.
-      if (sharedConvCacheKey) {
-        const prev = this.convCacheChains.get(sharedConvCacheKey) || Promise.resolve();
-        let doneSlot;
-        const next = new Promise(r => { doneSlot = r; });
-        const tailChain = prev.then(() => next);
-        this.convCacheChains.set(sharedConvCacheKey, tailChain);
-        releaseConvSlot = () => {
-          if (this.convCacheChains.get(sharedConvCacheKey) === tailChain) this.convCacheChains.delete(sharedConvCacheKey);
-          doneSlot();
-        };
-        await Promise.race([
-          prev,
-          new Promise((_, rejectAbort) => {
-            if (streamSignal.aborted) rejectAbort(streamSignal.reason || runtimeFailure('cancelled', 'Cancelled', 409));
-            else streamSignal.addEventListener('abort', () => rejectAbort(streamSignal.reason || runtimeFailure('cancelled', 'Cancelled', 409)), { once: true });
-          }),
-        ]);
-        streamSignal.throwIfAborted();
-        job.check();
-      }
       const result = this.provider.stream(model, context, { ...options, signal: streamSignal, maxTokens,
-        ...(sharedConvCacheKey ? { cacheSessionId: sharedConvCacheKey } : {}),
         reasoning: job.binding.model.thinking_level,
         usageContext: { purpose, botId: origin.bot_id, roomId: usageRoomId,
           sessionId: origin.session_id || origin.conversation_id, runId: origin.run_id, parentCallId: job.conversation.open_call_id,
@@ -1251,11 +1259,10 @@ export class BotEngine {
           message.generationBudget.input + message.generationBudget.output, outcome: message.stopReason });
       },
       () => lease.finish({ outcome: 'unknown' })).finally(() => {
-        releaseConvSlot?.();
         clearActiveStream();
       }).catch(error => this.emit('engine.storage_error', this.clean.error(asError(error))));
       return result;
-    } catch (error) { releaseConvSlot?.(); clearActiveStream(); lease.finish({ outcome: 'failed' }); throw error; }
+    } catch (error) { clearActiveStream(); lease.finish({ outcome: 'failed' }); throw error; }
   }
 
   async invoke(job, name, modelCallId, args, signal, model) {

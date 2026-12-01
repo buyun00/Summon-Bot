@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { assertInstallationWritable, readInstallationState } from '../../../scripts/installation/installation-state.mjs';
 import { inspectServiceLock } from '../../../scripts/installation/service-lock.mjs';
 import { botStateDbPath, readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
-import { botMaintenanceRoomId, groupLeadRole } from '../../../capabilities/bot-management/roles.mjs';
+import { botMaintenanceRoomId, eggbotRole, groupLeadRole } from '../../../capabilities/bot-management/roles.mjs';
 import { tools } from '../../../capabilities/platform/contract.mjs';
 import { deliveryRecords } from '../../../capabilities/platform/delivery.mjs';
 import { sessionRecords } from '../../../capabilities/platform/executions.mjs';
@@ -1395,10 +1395,12 @@ export class BotRuntime {
         facts.push(textMessage({ type: 'room_pins', room: conversation.space, pins: readablePins }));
       }
     }
+    const actorBotRecord = context.actor.kind === 'bot' ? this.platform.store.get('platform-bots', context.actor.id) : null;
+    const isEggBotActor = actorBotRecord?.built_in_role?.id === eggbotRole;
     const taskRoomId = conversation.kind === 'room' && conversation.space?.kind === 'room'
       ? conversation.space.id
       : (view.session?.origin_room?.id || null);
-    const activeRoomTasks = taskRoomId ? (this.platform.tasks?.listForRoom(taskRoomId) || []) : [];
+    const activeRoomTasks = (!isEggBotActor && taskRoomId) ? (this.platform.tasks?.listForRoom(taskRoomId) || []) : [];
     if (activeRoomTasks.length) {
       facts.push(textMessage({
         type: 'room_tasks',
@@ -1435,7 +1437,7 @@ export class BotRuntime {
         note: '本群支持多任务并行独立管理（使用 8 位短 task_id 即可）。推进某任务时请在 update_task / open_session / send 中携带对应的 task_id；若处于 waiting 等待外部条件且刚到达的新事件已满足等待条件，请在回复同时将对应任务标为 completed。',
       }));
     }
-    const workEngines = this.platform.workEngines?.() || [];
+    const workEngines = isEggBotActor ? [] : (this.platform.workEngines?.() || []);
     if (workEngines.length) {
       facts.push(textMessage({
         type: 'work_engines',

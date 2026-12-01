@@ -142,6 +142,8 @@ export class WebhookManager {
     const shortPath = `/h/${encodeURIComponent(shortId)}`;
     const ingestPath = `/api/webhooks/${encodeURIComponent(ensured.id)}/ingest`;
     const hubUrl = hub ? `${hub.hubUrl}${shortPath}` : null;
+    const vaultId = `webhook_${shortId}`;
+    const hasVaultEntry = Boolean(this.platform.secrets?.vaultItems?.some(item => item.id === vaultId));
     return {
       id: ensured.id,
       short_id: shortId,
@@ -156,6 +158,13 @@ export class WebhookManager {
       ingest_path: ingestPath,
       short_path: shortPath,
       hub_url: hubUrl,
+      ...(hasVaultEntry ? {
+        vault_id: vaultId,
+        vault_placeholders: {
+          url: `{{vault:${vaultId}.url}}`,
+          token: `{{vault:${vaultId}.token}}`,
+        },
+      } : {}),
       revision: ensured.revision ?? 1,
       created_at: ensured.created_at,
       updated_at: ensured.updated_at,
@@ -163,6 +172,38 @@ export class WebhookManager {
       last_status: ensured.last_status || null,
       trigger_count: ensured.trigger_count || 0,
     };
+  }
+
+  syncVaultEntry(room, view, token) {
+    if (!this.platform.secrets?.saveVaultItem || !view?.short_id || !token) return null;
+    const vaultId = `webhook_${view.short_id}`;
+    const targetUrl = view.hub_url || `http://127.0.0.1:8787${view.ingest_path}`;
+    return this.platform.secrets.saveVaultItem({
+      id: vaultId,
+      name: `Webhook · ${view.name}`,
+      category: 'api',
+      note: `群「${room.name || room.id}」入站钩子（${view.short_id}），自动由 manage_webhooks 同步`,
+      fields: [
+        { key: 'url', label: '钩子地址', value: targetUrl, secret: false },
+        { key: 'token', label: 'Bearer 令牌', value: token, secret: true },
+      ],
+    }).catch(() => {});
+  }
+
+  syncVaultMetadataIfPresent(room, view) {
+    if (!this.platform.secrets?.saveVaultItem || !view?.short_id) return null;
+    const vaultId = `webhook_${view.short_id}`;
+    const existing = this.platform.secrets.vaultItems?.find(item => item.id === vaultId);
+    const existingToken = existing?.fields?.find(f => f.key === 'token')?.value;
+    if (!existingToken) return null;
+    return this.syncVaultEntry(room, view, existingToken);
+  }
+
+  removeVaultEntry(shortId) {
+    if (!this.platform.secrets?.deleteVaultItem || !shortId) return null;
+    const vaultId = `webhook_${shortId}`;
+    if (!this.platform.secrets.vaultItems?.some(item => item.id === vaultId)) return null;
+    return this.platform.secrets.deleteVaultItem(vaultId).catch(() => {});
   }
 
   resolveRoom(roomId) {
@@ -280,15 +321,29 @@ export class WebhookManager {
     });
     const view = this.sanitize(record);
     const exampleUrl = view.hub_url || `http://127.0.0.1:8787${view.ingest_path}`;
+    const vaultId = `webhook_${view.short_id}`;
+    void this.syncVaultEntry(room, view, token);
     this.platform.emit('room', { id: room.id });
     this.platform.emit('webhooks', { room_id: room.id, action: 'create', id: record.id });
     return {
-      webhook: view,
+      webhook: {
+        ...view,
+        vault_id: vaultId,
+        vault_placeholders: {
+          url: `{{vault:${vaultId}.url}}`,
+          token: `{{vault:${vaultId}.token}}`,
+        },
+      },
       token,
       short_id: view.short_id,
       hub_url: view.hub_url,
       short_path: view.short_path,
       ingest_path: view.ingest_path,
+      vault_id: vaultId,
+      vault_placeholders: {
+        url: `{{vault:${vaultId}.url}}`,
+        token: `{{vault:${vaultId}.token}}`,
+      },
       curl_example: buildCurlExample({ url: exampleUrl, token, mode }),
     };
   }
@@ -327,16 +382,34 @@ export class WebhookManager {
     });
     const view = this.sanitize(saved);
     const exampleUrl = view.hub_url || `http://127.0.0.1:8787${view.ingest_path}`;
+    const vaultId = `webhook_${view.short_id}`;
+    if (rotatedToken) {
+      void this.syncVaultEntry(room, view, rotatedToken);
+    } else {
+      void this.syncVaultMetadataIfPresent(room, view);
+    }
     this.platform.emit('room', { id: room.id });
     this.platform.emit('webhooks', { room_id: room.id, action: 'update', id: existing.id });
     return {
-      webhook: view,
+      webhook: rotatedToken ? {
+        ...view,
+        vault_id: vaultId,
+        vault_placeholders: {
+          url: `{{vault:${vaultId}.url}}`,
+          token: `{{vault:${vaultId}.token}}`,
+        },
+      } : view,
       ...(rotatedToken ? {
         token: rotatedToken,
         short_id: view.short_id,
         hub_url: view.hub_url,
         short_path: view.short_path,
         ingest_path: view.ingest_path,
+        vault_id: vaultId,
+        vault_placeholders: {
+          url: `{{vault:${vaultId}.url}}`,
+          token: `{{vault:${vaultId}.token}}`,
+        },
         curl_example: buildCurlExample({ url: exampleUrl, token: rotatedToken, mode }),
       } : {}),
     };
@@ -352,6 +425,7 @@ export class WebhookManager {
     for (const log of this.platform.store.list(webhookLogRecords)) {
       if (log.webhook_id === existing.id) this.platform.store.remove(webhookLogRecords, log.id);
     }
+    void this.removeVaultEntry(existing.short_id);
     this.platform.emit('room', { id: room.id });
     this.platform.emit('webhooks', { room_id: room.id, action: 'delete', id: existing.id });
     return { id: existing.id, short_id: existing.short_id, deleted: true };
@@ -361,7 +435,10 @@ export class WebhookManager {
     const items = this.allRecords().filter(item => item.room_id === roomId);
     if (!items.length) return;
     const ids = new Set(items.map(item => item.id));
-    for (const item of items) this.platform.store.remove(webhookRecords, item.id);
+    for (const item of items) {
+      this.platform.store.remove(webhookRecords, item.id);
+      void this.removeVaultEntry(item.short_id);
+    }
     for (const dedup of this.platform.store.list(webhookDedupRecords)) {
       if (ids.has(dedup.webhook_id)) this.platform.store.remove(webhookDedupRecords, dedup.id);
     }

@@ -1899,6 +1899,7 @@ export class SummonPlatform {
       }
       const owned = this.store.list(sessionRecords).filter(session =>
         !session.authority_revoked &&
+        (!context.session?.id || session.id !== context.session.id) &&
         (session.execution_actor?.id === context.actor.id || session.owner?.id === context.actor.id) &&
         (!currentRoomId || session.origin_room?.id === currentRoomId));
       if (actionKind === 'next') {
@@ -2056,6 +2057,19 @@ export class SummonPlatform {
         if (args.space && typeof args.space === 'object' && typeof args.space.id === 'string') {
           args.space = { ...args.space, id: this.resolveHandle(args.space.id, args.space.kind, context, { roomId: currentRoomId }) };
         }
+        // Unwrap accidental JSON-stringified `{"text": "..."}` payloads emitted by some models on non-JSON files
+        if (typeof args.content_or_source === 'string' && !/\.json$/i.test(String(args.path || '').trim())) {
+          const trimmed = args.content_or_source.trim();
+          if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+            try {
+              const parsed = JSON.parse(trimmed);
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+                && typeof parsed.text === 'string' && Object.keys(parsed).length === 1) {
+                args.content_or_source = parsed.text;
+              }
+            } catch {}
+          }
+        }
         break;
       }
       case 'configure_bot': {
@@ -2063,10 +2077,26 @@ export class SummonPlatform {
         break;
       }
       case 'set_wakeup': {
-        if (args.bot != null) args.bot = this.resolveHandle(args.bot, 'bot', context);
+        if (args.bot == null && context.actor.kind === 'bot') args.bot = context.actor.id;
+        else if (args.bot != null) args.bot = this.resolveHandle(args.bot, 'bot', context);
         if (args.id != null) args.id = this.resolveHandle(args.id, 'wakeup', context);
-        if (args.event_or_time && typeof args.event_or_time === 'object' && args.event_or_time.room != null) {
-          args.event_or_time = { ...args.event_or_time, room: this.resolveHandle(args.event_or_time.room, 'room', context) };
+        if (args.event_or_time && typeof args.event_or_time === 'object') {
+          const rule = { ...args.event_or_time };
+          if (rule.kind === 'time' || rule.kind === 'recurring_time') {
+            if (rule.room != null) {
+              const resolvedRoom = this.resolveHandle(rule.room, 'room', context);
+              if (!rule.scope) rule.scope = { kind: 'room', id: resolvedRoom };
+              delete rule.room;
+            } else if (!rule.scope && currentRoomId) {
+              rule.scope = { kind: 'room', id: currentRoomId };
+            } else if (typeof rule.scope === 'string') {
+              rule.scope = { kind: 'room', id: this.resolveHandle(rule.scope, 'room', context) };
+            }
+            if ('mode' in rule) delete rule.mode;
+          } else if (rule.room != null) {
+            rule.room = this.resolveHandle(rule.room, 'room', context);
+          }
+          args.event_or_time = rule;
         }
         break;
       }
@@ -2126,6 +2156,7 @@ export class SummonPlatform {
       }
       if (name === 'manage_webhooks') {
         const result = this.manageWebhooks(args, context);
+        if (this.secrets?.writeQueue) await this.secrets.writeQueue.catch(() => {});
         this.calls.finish(record.id, 'completed', result);
         if (trackedActivity) trackedActivity.status = 'completed';
         return { result, call_id: record.id };
@@ -2783,6 +2814,41 @@ export class SummonPlatform {
     }
     if (ref.kind === 'user' && ref.id === 'user' && String(args.path || '').trim() === 'host-profile.md') {
       return { ref, kind: 'host_profile', path: 'host-profile.md', ...readHostProfile(this.dataRoot) };
+    }
+    if (ref.kind === 'file' && !this.canReadReference(ref, context) && this.capabilities) {
+      const candidateRaw = String(args.path || args.directory || ref.id || '').trim().replace(/\\/g, '/');
+      const dataSkillsPrefix = `${resolve(this.dataRoot).replace(/\\/g, '/').replace(/\/+$/, '')}/skills`;
+      let skillRel = null;
+      if (candidateRaw === 'skills' || candidateRaw.startsWith('skills/')) {
+        skillRel = candidateRaw.slice('skills'.length).replace(/^\/+/, '');
+      } else if (candidateRaw.toLowerCase() === dataSkillsPrefix.toLowerCase() || candidateRaw.toLowerCase().startsWith(`${dataSkillsPrefix.toLowerCase()}/`)) {
+        skillRel = candidateRaw.slice(dataSkillsPrefix.length).replace(/^\/+/, '');
+      }
+      if (skillRel !== null) {
+        const lookupBot = id => this.store.get(botRecords, id);
+        if (!skillRel) {
+          return {
+            ref: { kind: 'capability', id: 'skills' },
+            kind: 'capability_list',
+            items: this.capabilities.list({ lookupBot }),
+            hint: '平台技能请使用 find({kind:"capability"}) 或 read({ref:{kind:"capability",id:"<id>"},path:"SKILL.md"}) 读取。',
+          };
+        }
+        const [capId, ...rest] = skillRel.split('/').filter(Boolean);
+        const relPath = rest.join('/');
+        try {
+          if (relPath) {
+            return { ref: { kind: 'capability', id: capId }, ...this.capabilities.readFile(capId, relPath) };
+          }
+          return this.capabilities.get(capId, { lookupBot });
+        } catch (err) {
+          if (err?.status === 404) {
+            const available = this.capabilities.list().map(item => item.id);
+            reject('capability_not_found', `未找到技能「${capId}」（可用技能：${available.join(', ') || '无'}；读取技能请用 read({ref:{kind:"capability",id:"<id>"}})）`, 404, { available_skills: available });
+          }
+          throw err;
+        }
+      }
     }
     if (!this.canReadReference(ref, context)) reject('object_not_found', 'Object is unavailable', 404);
     switch (ref.kind) {
