@@ -1,0 +1,420 @@
+import { basename, resolve } from 'node:path';
+import { listBotMemoryItems, readBotFolderFile, readHostProfile, validateBotRelPath } from '../bot-management/folders.mjs';
+import { botRecords, directoryEntry } from '../bot-management/service.mjs';
+import { waitRecords } from './calls.mjs';
+import { page, reject, sameRef } from './contract.mjs';
+
+export function sessionReceiptPreview(platform, session, context) {
+  if (!session?.latest_call_id) return '';
+  const call = platform.store.get('platform-calls', session.latest_call_id);
+  if (!call) return '';
+  const texts = [];
+  if (call.result_ref?.kind === 'event') {
+    const event = platform.store.get('platform-events', call.result_ref.id);
+    if (event && platform.canReadEvent(event, context)) {
+      const out = event.result?.output;
+      if (typeof out === 'string') texts.push(out);
+      else if (out && typeof out === 'object') {
+        if (typeof out.text === 'string') texts.push(out.text);
+        if (typeof out.stdout === 'string') texts.push(out.stdout);
+        if (typeof out.stderr === 'string') texts.push(out.stderr);
+      }
+      if (typeof event.result?.error === 'string') texts.push(event.result.error);
+    }
+  }
+  const callOut = call.result?.output;
+  if (typeof callOut === 'string') texts.push(callOut);
+  else if (callOut && typeof callOut === 'object') {
+    if (typeof callOut.text === 'string') texts.push(callOut.text);
+    if (typeof callOut.stdout === 'string') texts.push(callOut.stdout);
+  }
+  return texts.join('\n').slice(0, 8000);
+}
+
+export function searchableTexts(platform, kind, item, context) {
+  switch (kind) {
+    case 'event': {
+      const out = item.result?.output;
+      return [
+        item.id, item.roomId, item.room_name, item.senderId, item.senderName,
+        item.content, item.text, item.type, item.call_id, item.work_summary,
+        ...(Array.isArray(item.attachments) ? item.attachments.map(att => att?.name) : []),
+        typeof out === 'string' ? out : null,
+        out?.text, out?.stdout, out?.stderr, item.result?.error,
+      ];
+    }
+    case 'session':
+      return [
+        item.id, item.engine, item.work_summary, item.status,
+        item.origin_room?.id, item.origin_room_name, item.last_error?.message,
+        platform.sessionReceiptPreview(item, context),
+      ];
+    case 'conversation':
+      return [item.id, item.room_name, item.space?.id, item.status];
+    case 'room':
+      return [item.id, item.name, item.lastMessage?.content];
+    case 'call':
+      return [item.id, item.tool, item.status, item.target?.id];
+    case 'capability':
+      return [
+        item.id, item.name, item.description, item.owner_bot, item.owner_name, item.room_id,
+        ...(Array.isArray(item.env_slots) ? item.env_slots : []),
+      ];
+    case 'knowledge':
+      return [item.id, item.path, item.title, item.summary, item._text];
+    case 'vault':
+      return [item.id, item.name, item.category, item.note, ...(item.fields || []).flatMap(f => [f.key, f.label, f.env_name, f.placeholder])];
+    default:
+      return [item.id, item.name, item.path, item.content, item.text, item.public_duty, item.role_id, item.summary, item.work_summary];
+  }
+}
+
+export async function find(platform, { kind, scope, query, cursor }, context) {
+  const { actor } = context;
+  if (scope && !platform.canReadReference(scope, context)) reject('scope_unavailable', 'Search scope is unavailable', 404);
+  let items;
+  switch (kind) {
+    case 'engine': {
+      items = platform.engines.list({ fresh: actor.kind === 'user' });
+      break;
+    }
+    case 'capability': {
+      items = platform.capabilities.list({ lookupBot: id => platform.store.get(botRecords, id) });
+      break;
+    }
+    case 'knowledge': {
+      items = platform.knowledge.list({ includeSnippet: Boolean(query?.trim()) });
+      break;
+    }
+    case 'vault': {
+      items = platform.secrets?.listVaultCatalog?.().items || [];
+      break;
+    }
+    case 'bot': {
+      const team = platform.canFindTeam(context);
+      const members = scope?.kind === 'room' ? new Set(platform.roomMembers(scope.id)) : null;
+      items = platform.manager.list().filter(bot => (!scope || members?.has(bot.id)) &&
+        (team ? !bot.archivedAt : platform.visibleBot(bot, context)))
+        .map(bot => team ? directoryEntry(bot) : platform.manager.view(bot, actor, { details: !context.session }));
+      break;
+    }
+    case 'room': items = platform.room.readableRooms(actor.id, { includeCrossRoomGroups: actor.kind === 'bot' })
+      .map(room => ({ ...room, kind: 'room' })); break;
+    case 'event': {
+      const allowCross = actor.kind === 'bot';
+      const accessibleRooms = platform.room.readableRooms(actor.id, { includeCrossRoomGroups: allowCross })
+        .filter(room => !scope || sameRef(scope, room.ref));
+      const messages = accessibleRooms.flatMap(room =>
+        platform.room.messages(room.id, actor.id, { allowCrossRoomGroup: allowCross }).map(msg => ({
+          ...msg,
+          room_name: room.name,
+          senderName: msg.senderName || platform.actorLabel(msg.senderId),
+        })),
+      );
+      const platformEvents = platform.store.list('platform-events')
+        .filter(event => platform.canReadEvent(event, context) && (!scope || sameRef(event.space || event.target, scope)))
+        .map(event => {
+          const originRoomId = event.origin_room?.id || (event.space?.kind === 'room' ? event.space.id : null);
+          const roomName = originRoomId ? platform.store.get('rooms', originRoomId)?.name : null;
+          const sess = event.target?.kind === 'session' ? platform.executions.record(event.target) : null;
+          return {
+            ...event,
+            ...(roomName ? { room_name: roomName } : {}),
+            ...(sess?.work_summary ? { work_summary: sess.work_summary } : {}),
+          };
+        });
+      items = [...messages, ...platformEvents].sort((left, right) => {
+        const lt = Date.parse(left.createdAt || left.time || 0) || 0;
+        const rt = Date.parse(right.createdAt || right.time || 0) || 0;
+        if (rt !== lt) return rt - lt;
+        return (right.sequence ?? 0) - (left.sequence ?? 0);
+      });
+      break;
+    }
+    case 'file':
+      if (scope?.kind === 'workspace') return platform.workspaceEntries({ ref: scope, query, cursor }, context);
+      items = platform.files.list(context, scope);
+      break;
+    case 'session': case 'conversation':
+      items = platform.executions.list(context, scope).filter(item => item.kind === kind);
+      if (kind === 'session') {
+        items.sort((left, right) =>
+          (Date.parse(right.updated_at || right.created_at || 0) || 0) -
+          (Date.parse(left.updated_at || left.created_at || 0) || 0));
+      }
+      break;
+    case 'workspace': {
+      const origin = platform.projectRoom(context);
+      const room = scope?.kind === 'room' && (actor.kind === 'user' || sameRef(origin, scope)) ? platform.store.get('rooms', scope.id) : null;
+      items = platform.workspaceRecords().filter(item => (!scope || room?.workspace?.id === item.id) &&
+        platform.workspaceAvailable(item.id, actor, room ? { ...context, project_room: scope } : context))
+        .map(({ id, name, path, write, revision }) => ({ id, name, path, write, revision, kind: 'workspace' }));
+      break;
+    }
+    case 'wakeup': items = platform.deliveries.list(context, scope); break;
+    case 'call': items = platform.store.list('platform-calls').filter(call => platform.calls.canRead(actor, call, context) &&
+      (!scope || sameRef(call.target, scope) || scope.kind === 'conversation' && call.origin?.conversation_id === scope.id))
+      .sort((left, right) =>
+        (Date.parse(right.updated_at || right.created_at || 0) || 0) -
+        (Date.parse(left.updated_at || left.created_at || 0) || 0))
+      .map(call => platform.calls.view(call, context)); break;
+    case 'wait': items = platform.store.list(waitRecords).filter(item => (actor.kind === 'user' || actor.id === item.bot_id) &&
+      (!context.session || item.session_id === context.session.id) && (!scope || scope.kind === 'call' && item.call_id === scope.id ||
+        scope.kind === 'conversation' && item.conversation_id === scope.id)).map(wait => ({ ...wait, kind: 'wait' })); break;
+    default: items = [];
+  }
+  if (items?.items) items = items.items;
+  const tokens = (query?.trim().toLowerCase() || '').split(/\s+/).filter(Boolean);
+  const filtered = (tokens.length ? items.filter(item => {
+    const haystack = platform.searchableTexts(kind, item, context)
+      .filter(value => typeof value === 'string' && value.length > 0)
+      .join('\n')
+      .toLowerCase();
+    return tokens.every(token => haystack.includes(token));
+  }) : items).map(item => {
+    if (item && typeof item === 'object' && '_text' in item) {
+      const { _text, ...cleanItem } = item;
+      return cleanItem;
+    }
+    return item;
+  });
+  const compactId = value => (typeof value === 'string' && value.length >= 24 && /^[0-9a-f-]{24,}$/i.test(value) ? value.slice(0, 8) : value);
+  const compactRef = ref => (ref && typeof ref === 'object' && typeof ref.id === 'string'
+    ? { kind: ref.kind, id: compactId(ref.id) }
+    : ref);
+  const clipText = (value, max = 180) => {
+    if (typeof value !== 'string') return '';
+    const clean = value.replace(/\s+/g, ' ').trim();
+    return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+  };
+  const summarizeCallResult = res => {
+    if (!res || typeof res !== 'object') return null;
+    const err = res.error?.message || (typeof res.error === 'string' ? res.error : null) || res.output?.stderr;
+    if (err) return clipText(String(err), 160);
+    const out = res.output?.stdout || (typeof res.output === 'string' ? res.output : null) || res.detail || res.message || res.guidance;
+    if (out) return clipText(String(out), 160);
+    if (res.status) return String(res.status);
+    return null;
+  };
+  let projected = filtered;
+  if (kind === 'session') {
+    projected = filtered.map(item => ({
+      kind: 'session',
+      id: compactId(item.id),
+      engine: item.engine,
+      status: item.status,
+      owner_bot_id: item.bot_id ?? item.execution_actor?.id ?? null,
+      ...(item.task_id ? { task_id: compactId(item.task_id) } : {}),
+      ...(item.origin_room ? { origin_room: item.origin_room } : {}),
+      ...(item.origin_room_name ? { origin_room_name: item.origin_room_name } : {}),
+      ...(item.work_summary ? { work_summary: item.work_summary } : {}),
+      ...(item.live_progress ? { live_progress: clipText(item.live_progress, 120) } : {}),
+      ...(item.cooldown_until ? { cooldown_until: item.cooldown_until } : {}),
+      ...(item.waiting_reason ? { waiting_reason: clipText(item.waiting_reason, 120) } : {}),
+      ...(item.last_error ? { last_error: clipText(item.last_error, 140) } : {}),
+      ...(item.pending_requests?.length ? { pending_requests: item.pending_requests } : {}),
+      can_steer: Boolean(item.can_steer),
+      can_continue: Boolean(item.can_continue),
+      ...(item.created_at ? { created_at: item.created_at } : {}),
+      ...(item.updated_at ? { updated_at: item.updated_at } : {}),
+    }));
+  } else if (kind === 'call') {
+    projected = filtered.map(item => {
+      const summary = summarizeCallResult(item.result);
+      return {
+        kind: 'call',
+        id: compactId(item.id),
+        tool: item.tool,
+        status: item.status,
+        submitted_by: item.submitted_by?.id === 'user' ? 'user' : platform.actorLabel(item.submitted_by?.id),
+        ...(item.target ? { target: compactRef(item.target) } : {}),
+        ...(summary ? { summary } : {}),
+        ...(item.result?.exit_code !== undefined ? { exit_code: item.result.exit_code } : {}),
+        ...(item.result?.executed === false ? { executed: false } : {}),
+        ...(item.result_ref ? { result_ref: compactRef(item.result_ref) } : {}),
+        result_access: item.result_access,
+      };
+    });
+  } else if (kind === 'event') {
+    projected = filtered.map(item => {
+      const isMsg = !item.type || item.type === 'message';
+      const text = clipText(item.content ?? item.text ?? '', 220);
+      const details = clipText(item.details ?? '', 180);
+      return {
+        kind: 'event',
+        id: Number.isSafeInteger(item.sequence) && isMsg ? `#${item.sequence}` : compactId(item.id),
+        ...(Number.isSafeInteger(item.sequence) ? { sequence: item.sequence } : {}),
+        type: item.type || 'message',
+        ...(item.room_name ? { room_name: item.room_name } : {}),
+        ...(item.senderName ? { sender: item.senderName } : item.author?.id ? { sender: platform.actorLabel(item.author.id) } : {}),
+        ...(text ? { text } : {}),
+        ...(details ? { details } : {}),
+        ...(item.work_summary ? { work_summary: item.work_summary } : {}),
+        ...(item.taskId || item.task_id ? { task_id: compactId(item.taskId || item.task_id) } : {}),
+        ...(item.target ? { target: compactRef(item.target) } : {}),
+        ...(item.status ? { status: item.status } : {}),
+        time: item.createdAt || item.time || null,
+      };
+    });
+  } else if (kind === 'wait') {
+    projected = filtered.map(item => ({
+      kind: 'wait',
+      id: compactId(item.id),
+      call_id: compactId(item.call_id),
+      status: item.status,
+      ...(item.target ? { target: compactRef(item.target) } : {}),
+      ...(item.updated_at || item.created_at ? { time: item.updated_at || item.created_at } : {}),
+    }));
+  }
+  const pageLimit = kind === 'session' ? 15 : ['call', 'event', 'wait', 'wakeup'].includes(kind) ? 20 : 50;
+  const paged = page(projected, cursor, pageLimit);
+  // Cap find() response size (~24KB) so no list query can blow up main-chat context.
+  if (['call', 'event', 'session', 'wait', 'wakeup'].includes(kind) && Array.isArray(paged.items) && paged.items.length > 1) {
+    const MAX_FIND_BYTES = 24_000;
+    const kept = [];
+    let usedBytes = 0;
+    const startIndex = cursor ? Math.max(0, Number.parseInt(String(cursor), 10) || 0) : 0;
+    for (const item of paged.items) {
+      const size = JSON.stringify(item).length + 2;
+      if (kept.length > 0 && usedBytes + size > MAX_FIND_BYTES) break;
+      kept.push(item);
+      usedBytes += size;
+    }
+    if (kept.length < paged.items.length) {
+      return {
+        items: kept,
+        next_cursor: String(startIndex + kept.length),
+        hint: '列表已按摘要与体积分页；如需查看单条完整结果，请调 read({ref:{kind,id}}) 读取。',
+      };
+    }
+  }
+  return paged;
+}
+
+export async function read(platform, args, context) {
+  const { ref } = args;
+  if (ref.kind === 'wait') {
+    const wait = platform.store.get(waitRecords, ref.id);
+    if (!wait || context.actor.kind !== 'user' && wait.bot_id !== context.actor.id ||
+        context.session && wait.session_id !== context.session.id) {
+      reject('wait_not_found', 'Wait is unavailable', 404);
+    }
+    return { ...wait, kind: 'wait' };
+  }
+  if (ref.kind === 'user' && ref.id === 'user' && String(args.path || '').trim() === 'host-profile.md') {
+    return { ref, kind: 'host_profile', path: 'host-profile.md', ...readHostProfile(platform.dataRoot) };
+  }
+  if (ref.kind === 'file' && !platform.canReadReference(ref, context) && platform.capabilities) {
+    const candidateRaw = String(args.path || args.directory || ref.id || '').trim().replace(/\\/g, '/');
+    const dataSkillsPrefix = `${resolve(platform.dataRoot).replace(/\\/g, '/').replace(/\/+$/, '')}/skills`;
+    let skillRel = null;
+    if (candidateRaw === 'skills' || candidateRaw.startsWith('skills/')) {
+      skillRel = candidateRaw.slice('skills'.length).replace(/^\/+/, '');
+    } else if (candidateRaw.toLowerCase() === dataSkillsPrefix.toLowerCase() || candidateRaw.toLowerCase().startsWith(`${dataSkillsPrefix.toLowerCase()}/`)) {
+      skillRel = candidateRaw.slice(dataSkillsPrefix.length).replace(/^\/+/, '');
+    }
+    if (skillRel !== null) {
+      const lookupBot = id => platform.store.get(botRecords, id);
+      if (!skillRel) {
+        return {
+          ref: { kind: 'capability', id: 'skills' },
+          kind: 'capability_list',
+          items: platform.capabilities.list({ lookupBot }),
+          hint: '平台技能请使用 find({kind:"capability"}) 或 read({ref:{kind:"capability",id:"<id>"},path:"SKILL.md"}) 读取。',
+        };
+      }
+      const [capId, ...rest] = skillRel.split('/').filter(Boolean);
+      const relPath = rest.join('/');
+      try {
+        if (relPath) {
+          return { ref: { kind: 'capability', id: capId }, ...platform.capabilities.readFile(capId, relPath) };
+        }
+        return platform.capabilities.get(capId, { lookupBot });
+      } catch (err) {
+        if (err?.status === 404) {
+          const available = platform.capabilities.list().map(item => item.id);
+          reject('capability_not_found', `未找到技能「${capId}」（可用技能：${available.join(', ') || '无'}；读取技能请用 read({ref:{kind:"capability",id:"<id>"}})）`, 404, { available_skills: available });
+        }
+        throw err;
+      }
+    }
+  }
+  if (!platform.canReadReference(ref, context)) reject('object_not_found', 'Object is unavailable', 404);
+  switch (ref.kind) {
+    case 'bot': {
+      const bot = platform.getBot(ref.id);
+      const targetPath = args.path ?? args.directory;
+      if (targetPath !== undefined) {
+        const cleanTarget = validateBotRelPath(targetPath);
+        if (!platform.manager.canConfigure(context.actor, bot) && (cleanTarget === '.local' || cleanTarget.startsWith('.local/'))) {
+          reject('file_forbidden', 'Cannot read another Bot’s private local files', 403);
+        }
+        return { ref, ...readBotFolderFile(platform.dataRoot, bot.id, cleanTarget, { allowDirectory: true }) };
+      }
+      if (!platform.visibleBot(bot, context)) return directoryEntry(bot);
+      const view = platform.manager.view(bot, context.actor, { details: !context.session });
+      const memory_items = !context.session ? listBotMemoryItems(platform.dataRoot, bot.id) : undefined;
+      return memory_items !== undefined ? { ...view, memory_items } : view;
+    }
+    case 'engine': {
+      if (args.path !== undefined) {
+        return { ref, ...platform.engines.readFile(ref.id, args.path) };
+      }
+      return platform.engines.get(ref.id, { fresh: context.actor.kind === 'user' });
+    }
+    case 'capability': {
+      if (args.path !== undefined) {
+        return { ref, ...platform.capabilities.readFile(ref.id, args.path) };
+      }
+      return platform.capabilities.get(ref.id, { lookupBot: id => platform.store.get(botRecords, id) });
+    }
+    case 'knowledge': {
+      const targetPath = String(args.path || (ref.id !== 'shared' ? ref.id : '')).trim();
+      if (!targetPath) {
+        return { ref, kind: 'knowledge', id: 'shared', dir: platform.knowledge.dir(), items: platform.knowledge.list() };
+      }
+      const doc = platform.knowledge.read(targetPath);
+      if (context.actor.kind === 'bot' || args.cursor != null || args.limit != null) {
+        const { content, ...meta } = doc;
+        return platform.files.pageText({ ref, ...meta }, content, args.cursor, args.limit);
+      }
+      return { ref, ...doc };
+    }
+    case 'room': {
+      const roomReadArgs = context.actor.kind === 'bot' && args.limit === undefined ? { ...args, limit: 15 } : args;
+      return platform.room.read(roomReadArgs, context.actor.id, { allowCrossRoomGroup: context.actor.kind === 'bot' });
+    }
+    case 'event': {
+      const event = platform.store.get('platform-events', ref.id);
+      return event ?? platform.room.read(args, context.actor.id, { allowCrossRoomGroup: context.actor.kind === 'bot' });
+    }
+    case 'file': return platform.files.readObject(ref.id, context, args.cursor, args.limit, args.revision);
+    case 'workspace_file': return platform.read({ ...args, ref: { kind: 'workspace', id: ref.workspace_id }, path: ref.path }, context);
+    case 'session': case 'conversation': return platform.executions.read(ref, context, args);
+    case 'call': return platform.calls.view(platform.calls.get(ref.id), context);
+    case 'wakeup': return platform.deliveries.list(context).find(item => item.id === ref.id);
+    case 'workspace': {
+      if (args.directory !== undefined) return platform.workspaceEntries(args, context);
+      if (args.path === undefined) {
+        const record = platform.workspaceRecords().find(item => item.id === ref.id);
+        if (record) return record;
+        const ws = platform.workspace(ref, context);
+        return { id: ws.path, kind: 'workspace', name: basename(ws.path) || ws.path, path: ws.path, write: ws.write };
+      }
+      const workspace = platform.projectFileAccess(ref, context);
+      try {
+        return await platform.files.readWorkspace(args, workspace, platform.projectFileDirectories(), () => {});
+      } catch (error) {
+        if (error.status !== 404) throw error;
+        let listing;
+        try { listing = await platform.workspaceEntries({ ref, limit: 12 }, context); }
+        catch (failure) {
+          if (![403, 404].includes(failure.status) && !['ENOENT', 'EACCES', 'EPERM'].includes(failure.code)) throw failure;
+        }
+        error.details = { ...error.details, missing_path: args.path, workspace_entries: listing, room_originals: platform.roomWork.readSources(context) };
+        throw error;
+      }
+    }
+    default: reject('object_not_found', 'Object is unavailable', 404);
+  }
+}

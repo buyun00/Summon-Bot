@@ -1,0 +1,175 @@
+import { now, recordKey, runtimeFailure, runtimeRecords as R, terminalCallStates, sessionRef, cleanError, executionRef as conversationRef } from '../storage/runtime-records.mjs';
+import { bindModel } from '../agent/model.mjs';
+
+const actorFor = call => call.submitted_by || { kind: 'user', id: 'user' };
+
+export function inputWriterFinished(runtime, pid) {
+  // The managed service acquires this lock before opening the database and
+  // releases it only after the previous Gateway's writes have drained.
+  if (runtime.ownsGateway) return true;
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff || pid === process.pid) return false;
+  try { process.kill(pid, 0); return false; }
+  catch (error) { return error.code === 'ESRCH'; }
+}
+
+export function recoverInputs(runtime) {
+  for (const [id, submission] of runtime.recoveringInputs) {
+    let outcome = 'unknown', facts;
+    try {
+      const inbox = runtime.inboxes.get(submission.bot_id);
+      const eventId = recordKey('pi.input', id);
+      const input = inbox?.store.getRecord(R.input, id);
+      const event = inbox?.event(eventId);
+      const route = inbox?.store.getRecord(R.route, recordKey(eventId, 'observation'));
+      if (input && input.event_id === eventId && event?.call_id === id && event.type === 'pi.input' &&
+          route?.run_id === input.run_id && input.conversation_id === submission.conversation_id &&
+          inbox.run(input.run_id)?.conversation_id === input.conversation_id) {
+        outcome = 'submitted';
+        facts = { input_revision: input.input_revision, native: { conversation_id: input.conversation_id, run_id: input.run_id } };
+      } else if (!input && !event && !route && (inbox ? runtime.inputWriterFinished(submission.writer_pid)
+        : runtime.missingRecoveryInboxes.has(submission.bot_id) && submission.writer_finished)) outcome = 'not_submitted';
+    } catch {
+      // An unreadable record is inconclusive and stays eligible for reconciliation.
+    }
+    try {
+      if (runtime.platform.executions.reconcilePiSubmission(submission, outcome, facts)) runtime.recoveringInputs.delete(id);
+    } catch (error) {
+      runtime.emit('engine.receipt_pending', { call_id: id, ...runtime.clean.error(cleanError(error)) });
+    }
+  }
+  if (!runtime.recoveringInputs.size) runtime.missingRecoveryInboxes.clear();
+}
+
+export async function firstRun(runtime, session) {
+  const bot = runtime.platform.getBot(session.execution_actor.id);
+  const inbox = await runtime.inbox(bot.id);
+  const existing = inbox.conversation(session.conversation_id || session.id);
+  if (existing) return { inbox, bot, conversation: existing };
+  const fixed = session.model_binding || session.model;
+  if (!fixed) throw runtimeFailure('connection_unconfigured', 'The Pi Session has no recorded model binding');
+  const model = fixed.model_id ? fixed : bindModel(runtime.model, fixed);
+  const instructions = session.instructions ?? '';
+  const conversation = runtime.register(inbox, inbox.putConversation({ id: session.conversation_id || session.id,
+    kind: 'pi', owner: session.owner, session_id: session.id, open_call_id: session.open_call_id || session.latest_call_id,
+    space: session.space, ...(session.origin_room ? { origin_room: session.origin_room } : {}),
+    binding: { model, instructions, name: bot.name, revision: session.bot_revision,
+      built_in_role: session.built_in_role ?? null }, input_revision: session.input_revision || 0 }));
+  return { inbox, bot, conversation };
+}
+
+export async function startPi(runtime, { session, call, input, beforeSubmit, signal }) {
+  signal?.throwIfAborted();
+  if (runtime.draining || runtime.closed) throw runtimeFailure('updating', 'New Pi session submissions are paused', 503);
+  const details = await runtime.firstRun(session);
+  const status = () => runtime.inspectPi(session);
+  if (details.inbox.store.getRecord(R.input, call.id)) return status();
+  signal?.throwIfAborted();
+  await beforeSubmit();
+  const { run } = runtime.acceptInput(details, call, input, 'next', null);
+  runtime.wake();
+  return { status: 'submitted', input_revision: run.input_revision, native: { conversation_id: details.conversation.id, run_id: run.id }, can_steer: true, can_continue: false };
+}
+
+export async function submitConversation(runtime, options) {
+  return runtime.submitInput(options, false);
+}
+
+export async function submitInput(runtime, { session, conversation: current, call, kind, input, beforeSubmit, signal }, forSession) {
+  if (kind === 'reply') throw runtimeFailure('unsupported', 'Pi has no pending protocol request for this input', 409);
+  signal?.throwIfAborted();
+  const details = forSession ? await runtime.firstRun(session) : runtime.locate(current.id);
+  if (!details) throw runtimeFailure('execution_not_found', 'Pi conversation is unavailable', 404);
+  const { inbox, conversation } = details;
+  const prior = inbox.store.getRecord(R.input, call.id);
+  const inspect = () => runtime.inspectLocal(inbox, conversation, { sessionInput: forSession });
+  if (prior) return inspect();
+  const checkState = () => {
+    const active = runtime.active.get(conversation.id);
+    if (kind === 'steer') {
+      if (!active?.accepting) throw runtimeFailure('input_closed', 'The Pi run is no longer accepting live steer input', 409);
+      return active;
+    }
+    if (active || runtime.starting.has(conversation.id)) {
+      throw runtimeFailure('execution_busy', 'Wait for the current Pi turn to finish or use kind:"steer"', 409);
+    }
+    return null;
+  };
+  checkState();
+  signal?.throwIfAborted();
+  await beforeSubmit();
+  let active;
+  try { signal?.throwIfAborted(); active = checkState(); }
+  catch (error) { error.beforeSubmit = true; throw error; }
+  const last = kind === 'next' ? runtime.inputRun(inbox, conversation) : null;
+  const resumeSuspended = last?.state === 'suspended' && (forSession || conversation.kind === 'room');
+  const continuation = resumeSuspended || forSession && last?.state === 'waiting' ? last : null;
+  const { run } = runtime.acceptInput(details, call, input, kind, active?.runId ?? continuation?.id);
+  runtime.wake();
+  return { status: 'submitted', input_revision: run.input_revision, native: { conversation_id: conversation.id, run_id: run.id }, can_steer: true, can_continue: false };
+}
+
+export function acceptInput({ inbox, conversation }, call, input, kind, runId) {
+  return inbox.store.transaction(() => {
+    const current = inbox.conversation(conversation.id);
+    const id = recordKey('pi.input', call.id);
+    const event = { id, kind: 'event', type: 'pi.input', input, space: conversation.space, author: actorFor(call), time: now(),
+      call_id: call.id, source_event_ids: call.source_event_ids || [], initiating_principal: call.initiating_principal };
+    const next = inbox.putConversation({ id: current.id, input_revision: current.input_revision + 1 });
+    inbox.store.putRecord(R.event, { id, event, received_at: event.time });
+    const route = inbox.route(id, { conversation_id: current.id });
+    const run = runId ? inbox.associate(runId, [route]) : inbox.createRun(next, [route], { submitted_by: actorFor(call) });
+    inbox.store.putRecord(R.input, { id: call.id, run_id: run.id, event_id: id, conversation_id: current.id,
+      kind, status: 'submitted', input_revision: next.input_revision, submitted_by: actorFor(call) });
+    return { run: inbox.putRun({ id: run.id, input_revision: next.input_revision,
+      ...(run.state === 'suspended' ? { state: 'pending', retry_at: null } : {}) }) };
+  });
+}
+
+export function stageInputs(runtime, inbox, conversation, runId, status, result) {
+  const run = inbox.run(runId);
+  const controls = [conversationRef(conversation.id), ...(conversation.session_id ? [sessionRef(conversation.session_id)] : [])];
+  const resumed = status === 'completed' && run.state === 'completed' && controls.some(target => {
+    const control = runtime.platform.executions.record(target)?.control;
+    return control?.state === 'active' && control.stop_id && control.stop_status === 'stopped';
+  });
+  for (const input of inbox.list(R.input, 'run_id', runId)) {
+    if (input.status === status) continue;
+    if (status === 'waiting' && !run.processed_event_ids.includes(input.event_id)) continue;
+    if (terminalCallStates.has(input.status)) {
+      const resolvedUnknown = input.status === 'unknown' && run.state === 'completed' && status === 'completed';
+      if (!(resolvedUnknown || resumed && input.status === 'stopped') || !run.injected_event_ids.includes(input.event_id)) continue;
+      const route = inbox.store.getRecord(R.route, recordKey(input.event_id, 'observation'));
+      if (route?.run_id !== run.id || route.state !== 'processed') continue;
+    }
+    runtime.stageInput(inbox, conversation, input, status, result);
+  }
+}
+
+export function stageInput(inbox, conversation, input, status, result) {
+  const revision = inbox.conversation(conversation.id).input_revision;
+  const canContinue = status === 'completed' || (status === 'waiting' && Boolean(conversation.session_id));
+  const facts = { status, position: recordKey(input.run_id, status), native: { run_id: input.run_id }, output: result?.text,
+    can_steer: false, can_continue: canContinue, input_revision: revision };
+  if (input.receipt_pending === 'pending') {
+    inbox.store.putRecord(R.input, { ...input, status, queued_receipts: [...(input.queued_receipts || []), facts] });
+    return;
+  }
+  inbox.store.putRecord(R.input, { ...input, status, receipt: facts, receipt_pending: 'pending' });
+}
+
+export function flushInputs(runtime, inbox) {
+  for (let input of inbox.list(R.input, 'receipt_pending', 'pending')) {
+    const conversation = inbox.conversation(input.conversation_id);
+    while (input.receipt_pending === 'pending') {
+      try {
+        runtime.platform.recordReceipt(input.id, input.receipt, conversation.session_id);
+        const [next, ...queued] = input.queued_receipts || [];
+        input = inbox.store.putRecord(R.input, { ...input, receipt: next || input.receipt, receipt_pending: next ? 'pending' : 'saved',
+          queued_receipts: queued.length ? queued : undefined });
+      } catch (error) {
+        runtime.emit('engine.receipt_pending', { run_id: input.run_id, call_id: input.id, ...runtime.clean.error(cleanError(error)) });
+        break;
+      }
+    }
+  }
+}

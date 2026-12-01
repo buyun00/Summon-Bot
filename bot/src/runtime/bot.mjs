@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { mkdir, rm, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { assertInstallationWritable, readInstallationState } from '../../../scripts/installation/installation-state.mjs';
@@ -7,97 +6,27 @@ import { botStateDbPath, readBotInstructions } from '../../../capabilities/bot-m
 import { groupLeadRole } from '../../../capabilities/bot-management/roles.mjs';
 import { tools } from '../../../capabilities/platform/contract.mjs';
 import { deliveryRecords } from '../../../capabilities/platform/delivery.mjs';
-import { sessionRecords } from '../../../capabilities/platform/executions.mjs';
 import { waitRecords } from '../../../capabilities/platform/calls.mjs';
-import { workGroup } from '../../../capabilities/platform/session-work.mjs';
-import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
 import { BotStore } from '../storage/store.mjs';
 import { Inbox } from '../storage/inbox.mjs';
-import { eventOrder, executionRef, now, recordKey, refKey, runtimeFailure, runtimeRecords as R, sameRef, terminalCallStates } from '../storage/runtime-records.mjs';
+import { executionRef, now, recordKey, runtimeFailure, runtimeRecords as R, terminalCallStates, botRef, sessionRef, activeRunStates, cleanError } from '../storage/runtime-records.mjs';
 import { BotEngine } from '../agent/engine.mjs';
 import { bindModel } from '../agent/model.mjs';
 import { connectionPath } from '../agent/connections.mjs';
 import { UsageLedger } from '../agent/usage.mjs';
 import { createRedactor } from './config.mjs';
-import { textMessage, transcriptPage } from '../context/projection.mjs';
-import { roomWorkFacts } from '../context/room-work-facts.mjs';
-import { compactActivityText, describeToolActivity, ensureDoingText } from './tool-activity.mjs';
+import { describeToolActivity } from './tool-activity.mjs';
 import { FastReadRuntime } from './fast-read.mjs';
 import { TaskObserver } from './task-observer.mjs';
 import { RoomDreamer } from './room-dreamer.mjs';
+import * as runContext from '../context/run-context.mjs';
+import * as conversationInspection from './conversation-inspection.mjs';
+import * as roomPresence from './room-presence.mjs';
+import * as sessionInput from './session-input.mjs';
+
+import * as deliveryDispatch from './dispatch.mjs';
 
 const conversationRef = executionRef;
-const sessionRef = id => ({ kind: 'session', id });
-const botRef = id => ({ kind: 'bot', id });
-const activeRunStates = new Set(['pending', 'running', 'waiting', 'interrupted', 'retry']);
-const cleanError = error => ({ status: error.status, code: error.code, message: error.message, details: error.details });
-const actorFor = call => call.submitted_by || { kind: 'user', id: 'user' };
-const sortedIds = values => [...new Set(values || [])].sort();
-const scopeGrants = access => [sortedIds(access?.model_ids), sortedIds(access?.workspace_ids)];
-function canRetainAuthorizationView(previous, current) {
-  if (previous === current) return true;
-  // Added rooms or resources keep earlier receipts usable. Removed access still
-  // invalidates context produced under the broader authorization.
-  try {
-    const before = JSON.parse(previous);
-    const after = JSON.parse(current);
-    if (!Array.isArray(before) || !Array.isArray(after) || !sameRef(before[0], after[0])) return false;
-    const earlierDetails = before.slice(4);
-    const currentDetails = after.slice(4);
-    const grants = [[before[1], after[1]], [before[2], after[2]],
-      [before[3][0], after[3][0]], [before[3][1], after[3][1]]];
-    const retained = grants.every(([earlier, authorized]) => {
-      const allowed = new Set(authorized.map(value => recordKey(value)));
-      return earlier.every(value => allowed.has(recordKey(value)));
-    });
-    return retained && recordKey(...earlierDetails) === recordKey(...currentDetails);
-  } catch { return false; }
-}
-const protectedEvents = new Set(['work.tool']);
-const protectedEvent = event => protectedEvents.has(event.type);
-const isTerminalReceipt = (event, wait) => event?.type === 'call.receipt' && event.call_id === wait.call_id && terminalCallStates.has(event.status);
-const callSettled = status => status !== 'unknown' && terminalCallStates.has(status);
-const roomEvent = message => ({
-  id: message.id, kind: 'event', type: 'message', space: { kind: 'room', id: message.roomId },
-  sequence: message.sequence, time: message.createdAt,
-  author: message.author || (message.senderId === 'user' ? { kind: 'user', id: 'user' } :
-    message.senderId === 'system' ? { kind: 'platform', id: 'platform' } : botRef(message.senderId)),
-  ...(message.senderName ? { sender_name: message.senderName } : {}),
-  text: message.content,
-  ...(message.details ? { details: message.details } : {}),
-  ...(message.internalOnly ? { internal_only: true } : {}),
-  attachments: message.attachments, references: message.references, mentions: message.mentions, reply_to: message.replyTo,
-  ...(message.forSessionId ? { for_session_id: message.forSessionId } : {}),
-  ...(message.originMessageId ? { origin_message_id: message.originMessageId } : {}),
-  ...(message.taskId ? { task_id: message.taskId } : {}),
-  ...(message.prompt ? { prompt: message.prompt } : {}),
-  ...(message.promptResponse ? { prompt_response: message.promptResponse } : {}),
-  ...(message.promptAnswer ? { prompt_answer: message.promptAnswer } : {}),
-});
-
-const liveSessionStatuses = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'waiting_workspace', 'needs_input', 'awaiting_input']);
-const wRoomOf = work => work?.origin_room || (work?.space?.kind === 'room' ? work.space : null);
-
-function formatDispatchedInput(rawInput, maxLen = 400) {
-  if (rawInput == null) return null;
-  let text = '';
-  if (typeof rawInput === 'string') {
-    text = rawInput;
-  } else if (typeof rawInput === 'object') {
-    if (typeof rawInput.text === 'string' && rawInput.text.trim()) text = rawInput.text;
-    else if (typeof rawInput.prompt === 'string' && rawInput.prompt.trim()) text = rawInput.prompt;
-    else if (typeof rawInput.shell === 'string' && rawInput.shell.trim()) text = `shell: ${rawInput.shell}`;
-    else if (typeof rawInput.script === 'string' && rawInput.script.trim()) text = `script: ${rawInput.script}`;
-    else {
-      try { text = JSON.stringify(rawInput); } catch { text = ''; }
-    }
-  } else {
-    text = String(rawInput);
-  }
-  const cleaned = text.replace(/\s+/g, ' ').trim();
-  if (!cleaned) return null;
-  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
-}
 
 export class BotRuntime {
   constructor({ dataRoot, model = { connectionStore: connectionPath(dataRoot) }, platform, emit = () => {}, releaseRoot }) {
@@ -235,47 +164,18 @@ export class BotRuntime {
   }
 
   inputWriterFinished(pid) {
-    // The managed service acquires this lock before opening the database and
-    // releases it only after the previous Gateway's writes have drained.
-    if (this.ownsGateway) return true;
-    if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff || pid === process.pid) return false;
-    try { process.kill(pid, 0); return false; }
-    catch (error) { return error.code === 'ESRCH'; }
+    return sessionInput.inputWriterFinished(this, pid);
   }
 
   recoverInputs() {
-    for (const [id, submission] of this.recoveringInputs) {
-      let outcome = 'unknown', facts;
-      try {
-        const inbox = this.inboxes.get(submission.bot_id);
-        const eventId = recordKey('pi.input', id);
-        const input = inbox?.store.getRecord(R.input, id);
-        const event = inbox?.event(eventId);
-        const route = inbox?.store.getRecord(R.route, recordKey(eventId, 'observation'));
-        if (input && input.event_id === eventId && event?.call_id === id && event.type === 'pi.input' &&
-            route?.run_id === input.run_id && input.conversation_id === submission.conversation_id &&
-            inbox.run(input.run_id)?.conversation_id === input.conversation_id) {
-          outcome = 'submitted';
-          facts = { input_revision: input.input_revision, native: { conversation_id: input.conversation_id, run_id: input.run_id } };
-        } else if (!input && !event && !route && (inbox ? this.inputWriterFinished(submission.writer_pid)
-          : this.missingRecoveryInboxes.has(submission.bot_id) && submission.writer_finished)) outcome = 'not_submitted';
-      } catch {
-        // An unreadable record is inconclusive and stays eligible for reconciliation.
-      }
-      try {
-        if (this.platform.executions.reconcilePiSubmission(submission, outcome, facts)) this.recoveringInputs.delete(id);
-      } catch (error) {
-        this.emit('engine.receipt_pending', { call_id: id, ...this.clean.error(cleanError(error)) });
-      }
-    }
-    if (!this.recoveringInputs.size) this.missingRecoveryInboxes.clear();
+    return sessionInput.recoverInputs(this);
   }
 
   async receive(delivery) {
     if (this.closed) return { accepted: false, retryable: true, code: 'runtime_closed' };
     this.platform.getBot(delivery.bot_id);
     const inbox = await this.inbox(delivery.bot_id);
-    if (protectedEvents.has(delivery.event.type) &&
+    if (runContext.protectedEvent(delivery.event) &&
         !this.platform.canReadEvent(delivery.event, { actor: botRef(delivery.bot_id) }))
       return { accepted: false, retryable: false, code: 'access_revoked' };
     const receipt = inbox.receive(delivery);
@@ -374,259 +274,35 @@ export class BotRuntime {
   }
 
   async dispatch(inbox, bot) {
-    const snapshot = inbox.pending();
-    const settled = new Set(snapshot.filter(route =>
-      this.settledProgress(inbox, route) || this.deadWaitRoute(inbox, route) || this.deadPiInputRoute(inbox, route)));
-    if (settled.size) this.discard(inbox, [...settled], 'cancelled');
-    const pending = snapshot.filter(route => !settled.has(route));
-    const unassigned = new Map();
-    const fastReadBatches = new Map();
-    for (const route of pending) {
-      if (route.run_id) continue;
-      if (!route.wait_id && route.event.type === 'message' && route.event.space?.kind === 'room' &&
-          route.event.fallback_reason !== 'host_manual_fallback' &&
-          !route.match_sources?.some(source => source.kind === 'unanswered_fallback')) {
-        const observation = this.platform.deliveries.roomObservation(bot.id, route.event.space.id);
-        if (observation && route.event.sequence <= (observation.through?.sequence ?? 0) &&
-            route.match_sources?.some(source => source.kind === 'room_base')) {
-          if (route.event.sequence > observation.start_sequence) {
-            this.discard(inbox, [route], 'processed');
-            continue;
-          }
-          if (route.match_sources.every(source => source.kind === 'room_base')) {
-            this.discard(inbox, [route], 'cancelled');
-            continue;
-          }
-        }
-      }
-      if (!route.wait_id && route.event.type === 'call.receipt') {
-        const returns = inbox.list(R.route, 'event_id', route.event_id).filter(item => item.wait_id);
-        if (returns.some(item => item.state === 'pending')) continue;
-        if (returns.length) {
-          this.discard(inbox, [route], returns.some(item => item.state === 'processed') ? 'processed' : 'access_revoked');
-          continue;
-        }
-        if (this.targetPaused(route.event.target)) continue;
-      }
-      if (route.wait_id) {
-        if (!this.routeReady(inbox, route)) continue;
-        const wait = inbox.wait(route.wait_id);
-        if (wait && inbox.canReturnToOwner(wait)) {
-          inbox.associate(wait.run_id, [route]);
-          continue;
-        }
-        const targetConversation = route.conversation_id ? inbox.conversation(route.conversation_id) : null;
-        if (!targetConversation) continue;
-        const space = targetConversation.space || route.event.space || botRef(bot.id);
-        const related = { kind: 'conversation', id: targetConversation.id };
-        const target = inbox.wait(route.wait_id)?.target;
-        const session = target?.kind === 'session' && this.platform.executions.record(target);
-        const receiptGroup = session ? workGroup(session) : recordKey(route.event.call_id);
-        const key = recordKey(refKey(space), refKey(related), receiptGroup);
-        if (!unassigned.has(key)) unassigned.set(key, { space, related, receiptGroup, routes: [] });
-        unassigned.get(key).routes.push(route);
-        continue;
-      }
-      if (this.fastRead?.needsFastRead(inbox, bot, route)) {
-        const roomId = route.event.space.id;
-        if (!fastReadBatches.has(roomId)) fastReadBatches.set(roomId, []);
-        fastReadBatches.get(roomId).push(route);
-        continue;
-      }
-      if (!route.wait_id && route.event.type === 'message' && route.event.space?.kind === 'room' &&
-          route.event.fallback_reason !== 'host_manual_fallback') {
-        const existingReply = this.findCompletedRoomReply(bot.id, route.event.space.id, route.event_id);
-        if (existingReply) {
-          const { event: _event, ...stored } = route;
-          inbox.store.putRecord(R.route, { ...stored, state: 'processed', processed_at: now(), public_reply: existingReply });
-          this.consumeDeliveries(inbox, [route.event_id]);
-          continue;
-        }
-      }
-      const space = route.event.space || botRef(bot.id);
-      const related = route.event.ref?.kind === 'conversation' ? route.event.ref : null;
-      const key = recordKey(refKey(space), refKey(related));
-      if (!unassigned.has(key)) unassigned.set(key, { space, related, routes: [] });
-      unassigned.get(key).routes.push(route);
-    }
-    for (const [roomId, routes] of fastReadBatches) {
-      if (this.platform.isRoomArchived?.(roomId)) {
-        this.discard(inbox, routes, 'cancelled');
-        continue;
-      }
-      if (!this.platform.canReadSpace(botRef(bot.id), { kind: 'room', id: roomId }, { actor: botRef(bot.id) })) {
-        this.discard(inbox, routes, 'access_revoked');
-        continue;
-      }
-      this.fastRead.enqueue(inbox, bot, roomId, routes);
-    }
-    for (const { space, routes, related, receiptGroup } of unassigned.values()) {
-      if (space.kind === 'room' && this.platform.isRoomArchived?.(space.id)) {
-        this.discard(inbox, routes, 'cancelled');
-        continue;
-      }
-      if (space.kind === 'room' && !this.platform.canReadSpace(botRef(bot.id), space, { actor: botRef(bot.id) })) {
-        this.discard(inbox, routes, 'access_revoked');
-        continue;
-      }
-      const retained = related?.kind === 'conversation' ? inbox.conversation(related.id) : null;
-      const conversations = inbox.list(R.conversation, 'space.id', space.id).filter(item => item.kind === 'room' && sameRef(item.space, space));
-      const available = conversation => this.conversationActive(conversation);
-      let conversation = retained ? (available(retained) ? retained : null) : conversations.reverse().find(available);
-      if (!conversation && (retained || conversations.length)) continue;
-      if (!conversation) conversation = this.register(inbox, inbox.putConversation({ id: randomUUID(), kind: 'room', space, owner: botRef(bot.id) }));
-      const newRoutes = routes.slice(0, 32);
-      if (receiptGroup) {
-        const acceptance = inbox.runs(conversation.id).find(run => run.receipt_group === receiptGroup && activeRunStates.has(run.state));
-        if (acceptance) inbox.associate(acceptance.id, newRoutes);
-        else inbox.createRun(conversation, newRoutes, { receipt_group: receiptGroup });
-        continue;
-      }
-      const running = this.active.get(conversation.id);
-      const retainedRun = conversation.kind !== 'room' && inbox.runs(conversation.id).find(run => run.state === 'suspended');
-      const handlingWork = running && conversation.kind === 'room' && (inbox.run(running.runId).receipt_group ||
-        inbox.calls(running.runId).some(call => call.tool === 'open_session') ||
-        inbox.run(running.runId).pending_event_ids.some(id => inbox.event(id)?.type === 'call.receipt'));
-      if (!handlingWork && running?.accepting && !running.signal.aborted && inbox.run(running.runId).pending_event_ids.length < 64)
-        inbox.associate(running.runId, newRoutes);
-      else if (!running && !this.starting.has(conversation.id) && !inbox.runs(conversation.id).some(run =>
-        ['pending', 'interrupted', 'retry'].includes(run.state))) {
-        if (retainedRun) {
-          inbox.associate(retainedRun.id, newRoutes);
-          inbox.putRun({ id: retainedRun.id, state: 'pending' });
-        } else {
-          const carried = [];
-          const supersededRuns = [];
-          if (conversation.kind === 'room') {
-            for (const prior of inbox.runs(conversation.id)) {
-              if (prior.state !== 'suspended' || prior.error?.code !== 'model_response_incomplete' || inbox.hasOpenWaits(prior.id)) continue;
-              const priorPending = prior.route_ids
-                .map(id => inbox.store.getRecord(R.route, id))
-                .filter(route => route?.state === 'pending' && !route.wait_id && inbox.event(route.event_id)?.type === 'message');
-              if (priorPending.length) {
-                carried.push(...priorPending);
-                supersededRuns.push(prior);
-              }
-            }
-          }
-          const combined = [...carried, ...newRoutes].filter((route, index, all) =>
-            all.findIndex(other => other.id === route.id) === index);
-          inbox.createRun(conversation, combined);
-          for (const prior of supersededRuns) inbox.putRun({ id: prior.id, state: 'cancelled' });
-        }
-      }
-    }
-
-    for (const conversation of inbox.store.listRecords(R.conversation)) {
-      if (conversation.kind === 'material') continue;
-      if (!this.registered(conversation)) this.register(inbox, conversation);
-      if (this.active.has(conversation.id) || this.starting.has(conversation.id)) continue;
-      if (!this.conversationActive(conversation)) continue;
-      this.resumeAuthorizedRuns(inbox, conversation, bot);
-      let runs = inbox.runs(conversation.id).filter(run => activeRunStates.has(run.state));
-      if (runs.length && conversation.kind === 'room' && conversation.space?.kind === 'room' &&
-          this.platform.isRoomArchived?.(conversation.space.id)) {
-        for (const run of runs) {
-          inbox.putRun({ id: run.id, state: 'stopped', error: { code: 'room_archived', message: 'Room is archived' } });
-          this.discard(inbox, inbox.pending().filter(route => route.run_id === run.id), 'cancelled');
-        }
-        continue;
-      }
-      if (runs.length && conversation.kind === 'room' && conversation.space?.kind === 'room' &&
-          !this.platform.canReadSpace(botRef(bot.id), conversation.space)) {
-        for (const run of runs) {
-          inbox.putRun({ id: run.id, state: 'access_revoked' });
-          this.discard(inbox, inbox.pending().filter(route => route.run_id === run.id), 'access_revoked');
-        }
-        continue;
-      }
-      runs = runs.filter(run => !run.retry_at || Date.parse(run.retry_at) <= Date.now());
-      const eligible = runs.find(run => run.state === 'waiting' && this.waitReady(inbox, run));
-      let run = eligible || runs.find(run => run.state !== 'waiting');
-      if (run && run.state === 'pending' && !run.receipt_group && !inbox.hasOpenWaits(run.id) &&
-          conversation.kind === 'room' && Array.isArray(run.pending_event_ids) && run.pending_event_ids.length) {
-        const pendingRoutes = inbox.pending().filter(route => route.run_id === run.id);
-        const messageOnly = pendingRoutes.length > 0 && pendingRoutes.every(route => !route.wait_id && inbox.event(route.event_id)?.type === 'message');
-        if (messageOnly) {
-          const completedProcessed = new Set(
-            inbox.runs(conversation.id)
-              .filter(other => other.state === 'completed' && other.id !== run.id)
-              .flatMap(other => other.processed_event_ids || [])
-          );
-          if (run.pending_event_ids.every(evId => completedProcessed.has(evId))) {
-            inbox.putRun({ id: run.id, state: 'cancelled' });
-            this.discard(inbox, pendingRoutes, 'processed');
-            continue;
-          }
-        }
-      }
-      if (!run) continue;
-      this.launch(inbox, conversation, inbox.run(run.id), bot);
-    }
+    return deliveryDispatch.dispatch(this, inbox, bot);
   }
 
   waitReady(inbox, run) {
-    const pending = run.route_ids.map(id => inbox.store.getRecord(R.route, id)).filter(route => route?.state === 'pending');
-    if (pending.some(route => route.wait_id && this.routeReady(inbox, route))) return true;
-    const independent = Boolean(inbox.conversation(run.conversation_id)?.session_id);
-    return pending.some(route => !route.wait_id && independent && inbox.event(route.event_id)?.type === 'pi.input') ||
-      !inbox.hasOpenWaits(run.id) && pending.some(route => !route.wait_id);
+    return deliveryDispatch.waitReady(this, inbox, run);
   }
 
   routePaused(inbox, route) {
-    const conversation = route.conversation_id && inbox.conversation(route.conversation_id);
-    if (conversation && !this.conversationActive(conversation)) return true;
-    const wait = route.wait_id && inbox.wait(route.wait_id);
-    if (!wait) return false;
-    const target = wait.target || this.localCallTarget(inbox, wait.call_id);
-    if (!this.targetPaused(target)) return false;
-    const event = inbox.event(route.event_id);
-    return !conversation || !isTerminalReceipt(event, wait) || Boolean(event.target && !sameRef(target, event.target));
+    return deliveryDispatch.routePaused(this, inbox, route);
   }
 
-  routeReady(inbox, route) { return !this.routePaused(inbox, route) && !this.supersededProgress(inbox, route); }
+  routeReady(inbox, route) {
+    return deliveryDispatch.routeReady(this, inbox, route);
+  }
 
   supersededProgress(inbox, route) {
-    const wait = route.wait_id && inbox.wait(route.wait_id);
-    if (!wait) return false;
-    const event = inbox.event(route.event_id);
-    if (event?.type !== 'call.receipt' || event.call_id !== wait.call_id || isTerminalReceipt(event, wait)) return false;
-    return callSettled(wait.status) || (wait.event_ids || []).some(id => {
-      const receipt = inbox.event(id);
-      if (!isTerminalReceipt(receipt, wait) || !callSettled(receipt.status)) return false;
-      const sibling = inbox.store.getRecord(R.route, recordKey(id, wait.id));
-      return sibling?.state === 'processed' || sibling?.state === 'pending' && !this.routePaused(inbox, sibling);
-    });
+    return deliveryDispatch.supersededProgress(this, inbox, route);
   }
 
   settledProgress(inbox, route) {
-    const wait = route.wait_id && inbox.wait(route.wait_id);
-    if (!callSettled(wait?.status)) return false;
-    const conversation = inbox.conversation(wait.conversation_id);
-    return conversation && this.conversationActive(conversation) && this.supersededProgress(inbox, route);
+    return deliveryDispatch.settledProgress(this, inbox, route);
   }
 
   deadWaitRoute(inbox, route) {
-    const wait = route.wait_id && inbox.wait(route.wait_id);
-    if (!wait) return false;
-    const conversation = inbox.conversation(wait.conversation_id);
-    if (!conversation?.session_id) return false;
-    const parentSession = this.platform.executions.record(sessionRef(conversation.session_id));
-    const parentDead = Boolean(parentSession && this.platform.executions.sessionOrAncestorClosed(parentSession));
-    if (!parentDead && this.conversationActive(conversation)) return false;
-    const call = this.platform.store.get('platform-calls', wait.call_id);
-    const events = (wait.event_ids || []).map(id => inbox.event(id)).filter(Boolean);
-    if (!this.conversationActive(conversation) && (call?.status === 'not_submitted' || events.some(event => event.status === 'not_submitted'))) return true;
-    return Boolean(parentDead && (callSettled(call?.status) || events.some(event => callSettled(event.status))));
+    return deliveryDispatch.deadWaitRoute(this, inbox, route);
   }
 
   deadPiInputRoute(inbox, route) {
-    if (route.wait_id || route.event?.type !== 'pi.input') return false;
-    const conversation = route.conversation_id && inbox.conversation(route.conversation_id);
-    const session = conversation?.session_id && this.platform.executions.record(sessionRef(conversation.session_id));
-    if (!session || !this.platform.executions.sessionOrAncestorClosed(session)) return false;
-    const input = route.event.call_id && inbox.store.getRecord(R.input, route.event.call_id);
-    return Boolean(input && terminalCallStates.has(input.status) && input.receipt_pending === 'saved');
+    return deliveryDispatch.deadPiInputRoute(this, inbox, route);
   }
 
   runMatchesRecoveryScope(inbox, conversation, run, bot, scope) {
@@ -710,78 +386,27 @@ export class BotRuntime {
   }
 
   discard(inbox, routes, status) {
-    const eventIds = [...new Set(routes.map(route => route.event_id))];
-    if (status === 'access_revoked') for (const route of routes) {
-      const event = route.event ?? inbox.event(route.event_id);
-      if (event?.type === 'call.receipt') this.platform.executions.retainUndelivered(event, inbox.botId);
-    }
-    inbox.store.transaction(() => {
-      for (const route of routes) {
-        const { event, ...stored } = route;
-        inbox.store.putRecord(R.route, { ...stored, state: status, processed_at: now() });
-        if (status === 'access_revoked') inbox.settleWait(stored, status);
-        else if (status === 'cancelled' && stored.wait_id) {
-          const wait = inbox.wait(stored.wait_id);
-          const resolvedEvent = wait && (event ?? inbox.event(stored.event_id));
-          const call = wait && this.platform.store.get('platform-calls', wait.call_id);
-          if (resolvedEvent && (isTerminalReceipt(resolvedEvent, wait) || callSettled(call?.status))) inbox.settleWait(stored, status);
-        }
-      }
-    });
-    this.consumeDeliveries(inbox, eventIds);
+    return deliveryDispatch.discard(this, inbox, routes, status);
   }
 
   consumeDeliveries(inbox, eventIds) {
-    for (const eventId of new Set(eventIds)) {
-      for (const delivery of inbox.list(R.delivery, 'event_id', eventId)) this.syncDelivery(inbox, inbox.receipt(delivery.id));
-    }
+    return deliveryDispatch.consumeDeliveries(this, inbox, eventIds);
   }
 
   findCompletedRoomReply(botId, roomId, eventId) {
-    const reply = this.platform.room.replyBy(roomId, botId, eventId);
-    const call = reply?.callId && this.platform.store.get('platform-calls', reply.callId);
-    if (!reply || call?.tool !== 'send' || call.status !== 'completed' || call.origin?.bot_id !== botId ||
-        call.result?.message?.id !== reply.id) return null;
-    return { message_id: reply.id, call_id: call.id };
+    return deliveryDispatch.findCompletedRoomReply(this, botId, roomId, eventId);
   }
 
   reconcileRoomReply(inbox, event) {
-    if (event?.type !== 'message' || event.space?.kind !== 'room') return;
-    const route = inbox.store.getRecord(R.route, recordKey(event.id, 'observation'));
-    if (!route || route.state !== 'pending' || !route.run_id) return;
-    const run = inbox.run(route.run_id);
-    if (!run || run.state !== 'suspended' || this.active.get(run.conversation_id)?.runId === run.id) return;
-    const replied = this.findCompletedRoomReply(inbox.botId, event.space.id, event.id);
-    if (replied) {
-      inbox.store.putRecord(R.route, { ...route, state: 'processed', processed_at: now(), public_reply: replied });
-      return;
-    }
-    if (run.error?.code === 'model_response_incomplete' && !inbox.hasOpenWaits(run.id)) {
-      const seq = event.sequence ?? this.platform.room.messageRow?.get(event.id)?.sequence;
-      if (!Number.isSafeInteger(seq)) return;
-      const suspendedAt = Date.parse(run.updated_at || 0);
-      const covering = inbox.runs(run.conversation_id).find(other =>
-        other.id !== run.id && other.state === 'completed' &&
-        Number.isSafeInteger(other.public_prefix_end) && other.public_prefix_end >= seq &&
-        Date.parse(other.updated_at || 0) >= suspendedAt);
-      if (covering) {
-        inbox.store.putRecord(R.route, { ...route, state: 'processed', processed_at: now(), superseded_by_run_id: covering.id });
-      }
-    }
+    return deliveryDispatch.reconcileRoomReply(this, inbox, event);
   }
 
   reconcileDeliveries(inbox, received) {
-    for (const delivery of received.filter(item => item.bot_id === inbox.botId)) {
-      this.reconcileRoomReply(inbox, delivery.event);
-      const receipt = inbox.receipt(delivery.id);
-      if (receipt?.revision === (delivery.revision ?? 1)) this.syncDelivery(inbox, receipt);
-    }
+    return deliveryDispatch.reconcileDeliveries(this, inbox, received);
   }
 
   syncDelivery(inbox, receipt) {
-    if (!receipt?.accepted || (!receipt.processed && !receipt.waits.length)) return;
-    const { delivery_id, revision, processed, waits, result_access } = receipt;
-    this.platform.consumeDelivery(inbox.botId, delivery_id, { revision, processed, waits, result_access });
+    return deliveryDispatch.syncDelivery(this, inbox, receipt);
   }
 
   binding(bot, conversation) {
@@ -805,36 +430,7 @@ export class BotRuntime {
   }
 
   roomLivePresence(roomId) {
-    if (!roomId) return [];
-    const nowMs = Date.now();
-    const byBot = new Map();
-    for (const job of this.active.values()) {
-      if (job.conversation?.kind !== 'room' || job.conversation?.space?.id !== roomId || job.conversation?.session_id || job.signal?.aborted) continue;
-      const live = this.liveActivities.get(recordKey(roomId, job.botId));
-      const convLive = this.conversationActivities.get(job.conversation.id);
-      const botRec = this.platform.store.get('platform-bots', job.botId);
-      byBot.set(job.botId, {
-        bot_id: job.botId,
-        bot_name: botRec?.name || job.botId,
-        phase: live?.phase || convLive?.phase || 'thinking',
-        text: live?.text || convLive?.text || '正在处理中',
-        active_main: true,
-      });
-    }
-    for (const entry of this.liveActivities.values()) {
-      if (entry.room_id !== roomId || entry.phase === 'fast_read') continue;
-      if (entry.phase === 'planned' && nowMs - Date.parse(entry.updated_at || 0) > 30000) continue;
-      if (byBot.has(entry.bot_id)) continue;
-      const botRec = this.platform.store.get('platform-bots', entry.bot_id);
-      byBot.set(entry.bot_id, {
-        bot_id: entry.bot_id,
-        bot_name: botRec?.name || entry.bot_id,
-        phase: entry.phase,
-        text: entry.text,
-        active_main: entry.phase !== 'planned',
-      });
-    }
-    return [...byBot.values()];
+    return roomPresence.roomLivePresence(this, roomId);
   }
 
   applyFastReadDirective(botId, roomId, { action, reason, source = 'fast_read' } = {}) {
@@ -903,7 +499,7 @@ export class BotRuntime {
         const pendingNow = pendingForRun().filter(canProcess);
         const startView = job.view();
         const restored = storedOutcome && pendingNow.every(route => storedOutcome.eventIds.includes(route.event_id)) &&
-          canRetainAuthorizationView(inbox.run(run.id).model_outcome_uses_view, startView.view_revision) ? storedOutcome : null;
+          runContext.canRetainAuthorizationView(inbox.run(run.id).model_outcome_uses_view, startView.view_revision) ? storedOutcome : null;
         const result = restored || await this.engine.execute(job);
         job.check();
         const view = job.view();
@@ -1114,7 +710,7 @@ export class BotRuntime {
       pendingFastReadNotices: [],
       toolCallCount: 0,
       lastToolName: null,
-      canRetainAuthorizationView,
+      canRetainAuthorizationView: runContext.canRetainAuthorizationView,
       onModelStep: ({ toolCount, lastTool, hasReceipt }) => {
         let text;
         if (toolCount === 0) {
@@ -1163,304 +759,19 @@ export class BotRuntime {
   }
 
   authorizationView(context, conversation, inbox, run) {
-    const view = this.platform.executionView(context);
-    const access = this.platform.accessFor(context.actor);
-    const rooms = view.session ? [view.session.space].filter(space => space.kind === 'room') :
-      this.platform.room.rooms(context.actor.id).map(room => room.ref).sort((left, right) => left.id.localeCompare(right.id));
-    const scope = [conversation.space, rooms, view.resources ?? [], scopeGrants(access)];
-    const projectRoom = this.platform.projectRoom(view);
-    const projectWorkspace = projectRoom && this.platform.store.get('rooms', projectRoom.id)?.workspace;
-    if (projectWorkspace) {
-      const grant = this.platform.workspaceRecords().find(item => sameRef(projectWorkspace, { kind: 'workspace', id: item.id }));
-      scope.push({ project_room: projectRoom.id, workspace: projectWorkspace.id, path: grant?.path, write: grant?.write });
-    }
-    const observation = conversation.kind === 'room' && conversation.space.kind === 'room' &&
-      this.platform.deliveries.roomObservation(context.actor.id, conversation.space.id);
-    if (observation) scope.push({ room_observation: observation.generation });
-    if (view.revoked_return_waits?.length) scope.push(view.revoked_return_waits);
-    const canReadPiInput = event => !view.session || this.canReadPiInput(event, view.session);
-    const events = sortedIds([...run.pending_event_ids, ...run.injected_event_ids]).map(id => inbox.event(id)).filter(Boolean);
-    const revokedInputs = events.filter(event => event.type === 'pi.input' && !canReadPiInput(event)).map(event => event.id);
-    if (revokedInputs.length) scope.push({ revoked_inputs: revokedInputs });
-    const revokedEvents = events.filter(event => protectedEvent(event) && !view.canReadEvent(event)).map(event => event.id);
-    if (revokedEvents.length) scope.push({ revoked_events: revokedEvents });
-    return { ...view, canReadPiInput, view_revision: recordKey(...scope) };
+    return runContext.authorizationView(this, context, conversation, inbox, run);
   }
 
   canReadPiInput(event, session) {
-    const author = { actor: event.author, project_room: session.project_room };
-    const target = sessionRef(session.id);
-    if (!this.platform.executions.permission(target, session, author, 'input') ||
-        !this.platform.canUseResources(author.actor, session.resource_refs, author)) return false;
-    if (!event.initiating_principal || sameRef(event.initiating_principal, event.author)) return true;
-    const initiating = { actor: event.initiating_principal, project_room: session.project_room };
-    return this.platform.canUseResources(initiating.actor, session.resource_refs, initiating);
+    return runContext.canReadPiInput(this, event, session);
   }
 
   async contextBoundary(job) {
-    const { inbox, conversation, runId } = job;
-    const view = await job.view();
-    const context = job.context();
-    const run = inbox.run(runId);
-    const current = [];
-    const ordered = run.pending_event_ids.map(id => inbox.event(id)).filter(Boolean).sort(eventOrder);
-    for (const event of ordered) {
-      const { id } = event;
-      if (run.processed_event_ids.includes(id) && !inbox.list(R.route, 'event_id', id).some(route => route.run_id === runId && route.state === 'pending')) continue;
-      const routes = inbox.list(R.route, 'event_id', id).filter(route => route.run_id === runId && route.state === 'pending');
-      if (!routes.some(route => this.routeReady(inbox, route))) continue;
-      const authorized = event.type === 'pi.input' ? view.canReadPiInput(event) : view.canReadEvent(event);
-      if (authorized) current.push(event);
-      else if (routes.some(route => route.wait_id)) current.push({ id: event.id, type: event.type, call_id: event.call_id, status: event.status,
-        result_position: event.result_position, time: event.time, result_access: 'revoked', author: event.author });
-      else if (event.type === 'pi.input') {
-        inbox.store.transaction(() => {
-          for (const route of routes) inbox.store.putRecord(R.route, { ...route, state: 'access_revoked' });
-          const input = inbox.store.getRecord(R.input, event.call_id);
-          if (input && !terminalCallStates.has(input.status)) this.stageInput(inbox, conversation, input, 'failed',
-            { text: 'The submitter no longer has access to the Session resources' });
-        });
-      } else this.discard(inbox, routes, 'access_revoked');
-    }
-    let history = [];
-    let publicRoom;
-    const facts = [];
-    const roomRecord = conversation.kind === 'room' && conversation.space.kind === 'room'
-      ? this.platform.store.get('rooms', conversation.space.id)
-      : null;
-    if (roomRecord?.workspace) {
-      facts.push(textMessage({ type: 'project_workspace', room: conversation.space, workspace: roomRecord.workspace }));
-    }
-    if (roomRecord?.origin_room?.id) {
-      const originRoomRecord = this.platform.store.get('rooms', roomRecord.origin_room.id);
-      facts.push(textMessage({
-        type: 'room_origin',
-        room: conversation.space,
-        origin_room: {
-          kind: 'room',
-          id: roomRecord.origin_room.id,
-          ...(originRoomRecord?.name ? { name: originRoomRecord.name } : {}),
-          readable: this.platform.canReadRoomHistory(context.actor, roomRecord.origin_room),
-        },
-      }));
-    }
-    const activeRoomId = conversation.kind === 'room' && conversation.space?.kind === 'room'
-      ? conversation.space.id
-      : (view.session?.origin_room?.id || null);
-    const originRoomId = roomRecord?.origin_room?.id
-      || (activeRoomId ? this.platform.store.get('rooms', activeRoomId)?.origin_room?.id : null)
-      || null;
-    const selfClones = this.collectSelfClones(inbox, conversation, activeRoomId, originRoomId);
-    if (selfClones.length) {
-      facts.push(textMessage({
-        type: 'self_clones',
-        note: '你（同一 Bot 本体）在其他群的分身状态与近期结论；同体内部数据可直接 read({ref:{kind:"conversation",id}}) 查看完整对话、思考与回执，或用 send_input 内部联动，切勿在群聊里 @自己。',
-        clones: selfClones,
-      }));
-    }
-    facts.push(...roomWorkFacts(this.platform, {
-      conversation, actor: context.actor, room: roomRecord, taskRoomId: activeRoomId,
-      canReadReference: ref => job.canReadReference(ref),
-    }));
-    let observation;
-    const observing = conversation.kind === 'room' && conversation.space.kind === 'room' &&
-      this.platform.deliveries.roomObservation(context.actor.id, conversation.space.id);
-    if (observing) {
-      observation = { from: observing.through, generation: observing.generation };
-    }
-    if (conversation.kind === 'room' && conversation.space.kind === 'room' && !conversation.session_id) {
-      const roomId = conversation.space.id;
-      const locked = run.public_prefix_end !== undefined && run.public_prefix_end !== null;
-      const currentRoomSeqs = current
-        .filter(event => event.type === 'message' && event.space?.id === roomId && Number.isSafeInteger(event.sequence))
-        .map(event => event.sequence);
-      const latestEnd = Math.max(this.platform.room.observationEnd(roomId, context.actor.id), ...currentRoomSeqs);
-      let prefixEnd, prefixSummary, tailMessages = [];
-      if (!locked) {
-        const snapshot = this.platform.room.publicHistory(roomId, context.actor.id, latestEnd);
-        history = snapshot.messages.map(roomEvent);
-        prefixSummary = snapshot.summary;
-        prefixEnd = snapshot.end;
-      } else {
-        prefixEnd = run.public_prefix_end;
-        prefixSummary = run.public_prefix_summary ?? null;
-        history = this.platform.room.publicMessagesRange(roomId, context.actor.id, prefixSummary?.sequence ?? 0, prefixEnd)
-          .messages.map(roomEvent);
-        if (latestEnd > prefixEnd) {
-          tailMessages = this.platform.room.publicMessagesRange(roomId, context.actor.id, prefixEnd, latestEnd).messages
-            .map(message => ({ event: roomEvent(message), callId: message.callId ?? null }));
-        }
-      }
-      publicRoom = {
-        summary: prefixSummary,
-        end: prefixEnd,
-        latestEnd,
-        locked,
-        tailMessages,
-        save: (previous, through, summary) => this.platform.room.savePublicSummary(roomId, context.actor, previous, through, summary),
-      };
-      job.seenRoomSequence = Math.max(job.seenRoomSequence ?? 0, latestEnd);
-      inbox.putRun({ id: runId, history_read_through: tailMessages.at(-1)?.event.id ?? history.at(-1)?.id ?? prefixSummary?.through ?? null });
-    }
-    if (view.session && view.resources?.length) facts.push(textMessage({ type: 'session_resources', references: view.resources,
-      ...(view.session.workspace_ref && { workspace: view.session.workspace_ref, cwd: view.session.workspace.path, project_room: view.session.project_room }) }));
-    if (conversation.session_id) {
-      history = this.sessionHistory(inbox, conversation, runId, view);
-      const sources = this.platform.roomWork.readSources(this.platform.context(context));
-      if (sources.length) facts.push(textMessage({ type: 'room_material_sources', sources }));
-      const openChildren = this.platform.executions.openChildren(conversation.session_id);
-      if (openChildren.length) {
-        facts.push(textMessage({ type: 'open_children', sessions: openChildren.map(child => ({
-          session_id: child.id, engine: child.engine, status: child.status, work_summary: child.work_summary,
-          latest_call_id: child.latest_call_id })) }));
-      }
-    }
-    const otherCalls = conversation.kind === 'room' ? inbox.list(R.conversation, 'space.id', conversation.space.id)
-      .filter(other => other.id !== conversation.id && other.kind === 'room' && sameRef(other.space, conversation.space))
-      .flatMap(other => this.platform.calls.unfinishedFor(other.id, context.actor)) : [];
-    const unfinished = [...view.unfinished_calls, ...otherCalls];
-    if (unfinished.length) facts.push(textMessage({ type: 'prior_call_facts', calls: unfinished }));
-    const relevantGroups = new Set();
-    const requestIds = new Set();
-    for (const event of current) {
-      if (event.type === 'message') {
-        requestIds.add(event.id);
-        if (event.reply_to) requestIds.add(event.reply_to.id ?? event.reply_to);
-        if (event.origin_message_id) requestIds.add(event.origin_message_id);
-      }
-      if (event.type !== 'call.receipt' || !event.call_id || event.result_access === 'revoked') continue;
-      const observation = await this.readFor(job, { kind: 'call', id: event.call_id });
-      if (!observation || observation.result_access === 'revoked') continue;
-      const target = observation.target;
-      const session = target?.kind === 'session' && this.platform.executions.record(target);
-      if (session && (session.owner_conversation_id === conversation.id || session.owner?.id === context.actor.id || session.execution_actor?.id === context.actor.id)) {
-        relevantGroups.add(workGroup(session));
-      }
-      // The event names an immutable receipt position. A newer receipt may already exist on the call.
-      const result = event.result ?? observation.result;
-      const alreadyReadTerminal = inbox.calls(runId).some(call =>
-        call.tool === 'read' && call.state === 'completed' &&
-        call.result?.output_call_id === event.call_id && call.result?.in_progress === false &&
-        Boolean(call.result?.output || call.result?.error));
-      const effectiveResult = alreadyReadTerminal
-        ? { already_read_in_run: true, status: event.status, note: '本 Run 此前 read(session) 已获取该调用的完整终态输出，不再重复粘贴。' }
-        : result;
-      const content = JSON.stringify(effectiveResult ?? null);
-      const isRoomMainReceipt = !conversation.session_id && conversation.kind === 'room' && event.status === 'completed';
-      const localCallRecord = inbox.store.getRecord(R.call, event.call_id)
-        || (session?.id && session.id !== event.call_id ? inbox.store.getRecord(R.call, session.id) : null);
-      const dispatchedInput = formatDispatchedInput(localCallRecord?.args?.input);
-      facts.push(textMessage({ type: 'call_result', call_id: event.call_id, tool: observation.tool, status: event.status, target,
-        ...(session ? {
-          ...(session.engine ? { engine: session.engine } : {}),
-          ...(session.task_id ? { task_id: session.task_id } : {}),
-          ...(session.work_summary ? { work_summary: session.work_summary } : {}),
-          ...(Array.isArray(session.recent_progress) && session.recent_progress.length ? { steps_taken: session.recent_progress } : {}),
-          can_steer: Boolean(session.can_steer),
-          can_continue: Boolean(session.can_continue),
-        } : {}),
-        ...(dispatchedInput ? { dispatched_input: dispatchedInput } : {}),
-        ...(isRoomMainReceipt ? {
-          desk_review_gate: '工位审卷（群里不可见）：先对照用户真实诉求、host_profile 与已知家底核查 steps_taken 及未查盲区——若交回的只是源码/文档纸面推演、漏查本机或远端真实运行态与网络连通、或方案撞用户红线，群里保持静默（勿调 send），直接用 send_input/open_session 打回补查；准备调 send 前必对照群内刚发过的消息严格去重，同伴刚说过的结论绝不复读，只发新增硬事实、反驳点、跨岗位 @交接或关键追问。',
-        } : {}),
-        input_status: result?.input_status, session_status: result?.session_status,
-        result_ref: { kind: 'event', id: event.id }, result_position: event.result_position,
-        result: content.length <= 256_000 ? effectiveResult : { preview: content.slice(0, 256_000), characters: content.length, truncated: true } }));
-    }
-    const allBotOwned = this.platform.executions.botWork ? this.platform.executions.botWork(context.actor.id) : this.platform.executions.directWork(conversation.id);
-    if (relevantGroups.size || requestIds.size || inbox.calls(runId).some(call => call.tool === 'open_session')) {
-      const owned = allBotOwned;
-      if (requestIds.size && conversation.kind === 'room' && !run.receipt_group) {
-        const hasActiveOwned = owned.some(w => sameRef(w.origin_room, conversation.space) && !['completed', 'failed', 'stopped'].includes(w.status));
-        if (hasActiveOwned || publicRoom?.summary) {
-          const recent = new Map();
-          for (const work of owned.slice().reverse()) {
-            if (!sameRef(wRoomOf(work), conversation.space) || !work.origin_message_id || recent.has(work.origin_message_id)) continue;
-            const question = this.platform.store.get('messages', work.origin_message_id);
-            if (question?.roomId === conversation.space.id)
-              recent.set(question.id, { origin_message_id: question.id, original_question: question.content.slice(0, 160) });
-            if (recent.size === 3) break;
-          }
-          if (recent.size) facts.push(textMessage({ type: 'recent_delegated_questions', questions: [...recent.values()] }));
-        }
-      }
-      for (const work of owned) {
-        if (work.owner_run_id === runId || requestIds.has(work.origin_message_id) ||
-            (sameRef(wRoomOf(work), conversation.space) && liveSessionStatuses.has(work.status))) {
-          relevantGroups.add(workGroup(work));
-        }
-      }
-      const groups = new Map();
-      for (const work of owned) {
-        const key = workGroup(work);
-        if (!relevantGroups.has(key)) continue;
-        if (!groups.has(key)) {
-          const question = work.origin_room && work.origin_message_id &&
-            this.platform.canReadReference({ kind: 'event', id: work.origin_message_id }, context) &&
-            this.platform.store.get('messages', work.origin_message_id);
-          groups.set(key, { type: 'origin_work_status', origin_room: work.origin_room,
-            origin_message_id: work.origin_message_id, ...(question && { original_question: question.content.slice(0, 200) }),
-            sessions: [] });
-        }
-        const descendants = this.platform.executions.descendantSessions(work.id);
-        const isLiveWork = liveSessionStatuses.has(work.status);
-        const isFinishedExec = !isLiveWork && work.engine === 'exec';
-        groups.get(key).sessions.push(isFinishedExec ? {
-          session_id: work.id.slice(0, 8),
-          engine: 'exec',
-          status: work.status,
-          ...(work.work_summary ? { work_summary: work.work_summary } : {}),
-          _finished_exec: true,
-        } : {
-          session_id: work.id, engine: work.engine, work_summary: work.work_summary,
-          status: work.status,
-          ...(work.live_progress ? { live_progress: work.live_progress } : {}),
-          ...(isLiveWork && Array.isArray(work.recent_progress) && work.recent_progress.length ? { recent_progress: work.recent_progress } : {}),
-          can_steer: Boolean(work.can_steer),
-          can_continue: Boolean(work.can_continue),
-          control: work.control, latest_call_id: work.latest_call_id,
-          ...(descendants.length ? { descendants: descendants.map(child => ({
-            session_id: child.id, engine: child.engine, parent_session_id: child.origin_execution?.id ?? null,
-            status: child.status,
-          })) } : {}),
-          ...(work.pending_input?.length ? { pending_requests: work.pending_input } : {}),
-        });
-      }
-      for (const group of groups.values()) {
-        const finishedExecs = group.sessions.filter(s => s._finished_exec);
-        const keepFinished = new Set(finishedExecs.slice(-3));
-        group.sessions = group.sessions
-          .filter(s => !s._finished_exec || keepFinished.has(s))
-          .map(({ _finished_exec, ...rest }) => rest);
-        facts.push(textMessage(group));
-      }
-    }
-    const storedConv = inbox.conversation(conversation.id);
-    const lastInputTokens = storedConv?.last_input_tokens ?? 0;
-    const contextWindow = job.binding?.model?.context_window ?? 0;
-    if (lastInputTokens > 0 && contextWindow > 0 && lastInputTokens / contextWindow >= 0.5) {
-      facts.push(textMessage({
-        type: 'context_status',
-        used_tokens: lastInputTokens,
-        context_window: contextWindow,
-        usage_ratio: Number((lastInputTokens / contextWindow).toFixed(3)),
-      }));
-    }
-    return { ...view, current, history, facts, observation, publicRoom };
+    return runContext.contextBoundary(this, job);
   }
 
   sessionHistory(inbox, conversation, runId, view) {
-    const history_ref = sessionRef(conversation.session_id);
-    const history = [];
-    for (const past of inbox.runs(conversation.id)) {
-      if (past.id === runId || !canRetainAuthorizationView(past.view_revision, view.view_revision) || past.state !== 'completed') continue;
-      const inputs = past.processed_event_ids.map(id => inbox.event(id)).filter(event => event?.type === 'pi.input');
-      if (inputs.some(event => !view.canReadPiInput(event))) continue;
-      history.push(...inputs.map(event => ({ ...event, history_ref })));
-      if (past.result?.text) history.push({ id: recordKey(past.id, 'response'), type: 'pi.result', history_ref, run_id: past.id,
-        time: past.updated_at, author: botRef(inbox.botId), text: past.result.text });
-    }
-    return history;
+    return runContext.sessionHistory(inbox, conversation, runId, view);
   }
 
   async readFor(job, ref) {
@@ -1488,385 +799,83 @@ export class BotRuntime {
   }
 
   async firstRun(session) {
-    const bot = this.platform.getBot(session.execution_actor.id);
-    const inbox = await this.inbox(bot.id);
-    const existing = inbox.conversation(session.conversation_id || session.id);
-    if (existing) return { inbox, bot, conversation: existing };
-    const fixed = session.model_binding || session.model;
-    if (!fixed) throw runtimeFailure('connection_unconfigured', 'The Pi Session has no recorded model binding');
-    const model = fixed.model_id ? fixed : bindModel(this.model, fixed);
-    const instructions = session.instructions ?? '';
-    const conversation = this.register(inbox, inbox.putConversation({ id: session.conversation_id || session.id,
-      kind: 'pi', owner: session.owner, session_id: session.id, open_call_id: session.open_call_id || session.latest_call_id,
-      space: session.space, ...(session.origin_room ? { origin_room: session.origin_room } : {}),
-      binding: { model, instructions, name: bot.name, revision: session.bot_revision,
-        built_in_role: session.built_in_role ?? null }, input_revision: session.input_revision || 0 }));
-    return { inbox, bot, conversation };
+    return sessionInput.firstRun(this, session);
   }
 
-  async startPi({ session, call, input, beforeSubmit, signal }) {
-    signal?.throwIfAborted();
-    if (this.draining || this.closed) throw runtimeFailure('updating', 'New Pi session submissions are paused', 503);
-    const details = await this.firstRun(session);
-    const status = () => this.inspectPi(session);
-    if (details.inbox.store.getRecord(R.input, call.id)) return status();
-    signal?.throwIfAborted();
-    await beforeSubmit();
-    const { run } = this.acceptInput(details, call, input, 'next', null);
-    this.wake();
-    return { status: 'submitted', input_revision: run.input_revision, native: { conversation_id: details.conversation.id, run_id: run.id }, can_steer: true, can_continue: false };
+  async startPi(options) {
+    return sessionInput.startPi(this, options);
   }
 
-  async submitConversation(options) { return this.submitInput(options, false); }
-
-  async submitInput({ session, conversation: current, call, kind, input, beforeSubmit, signal }, forSession) {
-    if (kind === 'reply') throw runtimeFailure('unsupported', 'Pi has no pending protocol request for this input', 409);
-    signal?.throwIfAborted();
-    const details = forSession ? await this.firstRun(session) : this.locate(current.id);
-    if (!details) throw runtimeFailure('execution_not_found', 'Pi conversation is unavailable', 404);
-    const { inbox, conversation } = details;
-    const prior = inbox.store.getRecord(R.input, call.id);
-    const inspect = () => this.inspectLocal(inbox, conversation, { sessionInput: forSession });
-    if (prior) return inspect();
-    const checkState = () => {
-      const active = this.active.get(conversation.id);
-      if (kind === 'steer') {
-        if (!active?.accepting) throw runtimeFailure('input_closed', 'The Pi run is no longer accepting live steer input', 409);
-        return active;
-      }
-      if (active || this.starting.has(conversation.id)) {
-        throw runtimeFailure('execution_busy', 'Wait for the current Pi turn to finish or use kind:"steer"', 409);
-      }
-      return null;
-    };
-    checkState();
-    signal?.throwIfAborted();
-    await beforeSubmit();
-    let active;
-    try { signal?.throwIfAborted(); active = checkState(); }
-    catch (error) { error.beforeSubmit = true; throw error; }
-    const last = kind === 'next' ? this.inputRun(inbox, conversation) : null;
-    const resumeSuspended = last?.state === 'suspended' && (forSession || conversation.kind === 'room');
-    const continuation = resumeSuspended || forSession && last?.state === 'waiting' ? last : null;
-    const { run } = this.acceptInput(details, call, input, kind, active?.runId ?? continuation?.id);
-    this.wake();
-    return { status: 'submitted', input_revision: run.input_revision, native: { conversation_id: conversation.id, run_id: run.id }, can_steer: true, can_continue: false };
+  async submitConversation(options) {
+    return sessionInput.submitConversation(this, options);
   }
 
-  acceptInput({ inbox, conversation }, call, input, kind, runId) {
-    return inbox.store.transaction(() => {
-      const current = inbox.conversation(conversation.id);
-      const id = recordKey('pi.input', call.id);
-      const event = { id, kind: 'event', type: 'pi.input', input, space: conversation.space, author: actorFor(call), time: now(),
-        call_id: call.id, source_event_ids: call.source_event_ids || [], initiating_principal: call.initiating_principal };
-      const next = inbox.putConversation({ id: current.id, input_revision: current.input_revision + 1 });
-      inbox.store.putRecord(R.event, { id, event, received_at: event.time });
-      const route = inbox.route(id, { conversation_id: current.id });
-      const run = runId ? inbox.associate(runId, [route]) : inbox.createRun(next, [route], { submitted_by: actorFor(call) });
-      inbox.store.putRecord(R.input, { id: call.id, run_id: run.id, event_id: id, conversation_id: current.id,
-        kind, status: 'submitted', input_revision: next.input_revision, submitted_by: actorFor(call) });
-      return { run: inbox.putRun({ id: run.id, input_revision: next.input_revision,
-        ...(run.state === 'suspended' ? { state: 'pending', retry_at: null } : {}) }) };
-    });
+  async submitInput(options, forSession) {
+    return sessionInput.submitInput(this, options, forSession);
+  }
+
+  acceptInput(destination, call, input, kind, runId) {
+    return sessionInput.acceptInput(destination, call, input, kind, runId);
   }
 
   stageInputs(inbox, conversation, runId, status, result) {
-    const run = inbox.run(runId);
-    const controls = [conversationRef(conversation.id), ...(conversation.session_id ? [sessionRef(conversation.session_id)] : [])];
-    const resumed = status === 'completed' && run.state === 'completed' && controls.some(target => {
-      const control = this.platform.executions.record(target)?.control;
-      return control?.state === 'active' && control.stop_id && control.stop_status === 'stopped';
-    });
-    for (const input of inbox.list(R.input, 'run_id', runId)) {
-      if (input.status === status) continue;
-      if (status === 'waiting' && !run.processed_event_ids.includes(input.event_id)) continue;
-      if (terminalCallStates.has(input.status)) {
-        const resolvedUnknown = input.status === 'unknown' && run.state === 'completed' && status === 'completed';
-        if (!(resolvedUnknown || resumed && input.status === 'stopped') || !run.injected_event_ids.includes(input.event_id)) continue;
-        const route = inbox.store.getRecord(R.route, recordKey(input.event_id, 'observation'));
-        if (route?.run_id !== run.id || route.state !== 'processed') continue;
-      }
-      this.stageInput(inbox, conversation, input, status, result);
-    }
+    return sessionInput.stageInputs(this, inbox, conversation, runId, status, result);
   }
 
   stageInput(inbox, conversation, input, status, result) {
-    const revision = inbox.conversation(conversation.id).input_revision;
-    const canContinue = status === 'completed' || (status === 'waiting' && Boolean(conversation.session_id));
-    const facts = { status, position: recordKey(input.run_id, status), native: { run_id: input.run_id }, output: result?.text,
-      can_steer: false, can_continue: canContinue, input_revision: revision };
-    if (input.receipt_pending === 'pending') {
-      inbox.store.putRecord(R.input, { ...input, status, queued_receipts: [...(input.queued_receipts || []), facts] });
-      return;
-    }
-    inbox.store.putRecord(R.input, { ...input, status, receipt: facts, receipt_pending: 'pending' });
+    return sessionInput.stageInput(inbox, conversation, input, status, result);
   }
 
   flushInputs(inbox) {
-    for (let input of inbox.list(R.input, 'receipt_pending', 'pending')) {
-      const conversation = inbox.conversation(input.conversation_id);
-      while (input.receipt_pending === 'pending') {
-        try {
-          this.platform.recordReceipt(input.id, input.receipt, conversation.session_id);
-          const [next, ...queued] = input.queued_receipts || [];
-          input = inbox.store.putRecord(R.input, { ...input, receipt: next || input.receipt, receipt_pending: next ? 'pending' : 'saved',
-            queued_receipts: queued.length ? queued : undefined });
-        } catch (error) {
-          this.emit('engine.receipt_pending', { run_id: input.run_id, call_id: input.id, ...this.clean.error(cleanError(error)) });
-          break;
-        }
-      }
-    }
+    return sessionInput.flushInputs(this, inbox);
   }
 
   locate(id) {
-    for (const inbox of this.inboxes.values()) {
-      const conversation = inbox.conversation(id);
-      if (conversation) return { inbox, conversation };
-    }
-    return null;
+    return conversationInspection.locate(this, id);
   }
 
   inspectConversation(id, options) {
-    const item = this.locate(id);
-    return item ? this.inspectLocal(item.inbox, item.conversation, options) : { status: 'unknown', can_steer: false, can_continue: false };
+    return conversationInspection.inspectConversation(this, id, options);
   }
 
   conversationSummary(id) {
-    const item = this.locate(id);
-    return item ? this.runSummary(id, this.inputRun(item.inbox, item.conversation)) : null;
+    return conversationInspection.conversationSummary(this, id);
   }
 
   inputRun(inbox, conversation, runs = inbox.runs(conversation.id)) {
-    const latest = this.latestRun(runs, conversation.id);
-    if (conversation.kind !== 'room' || !latest || activeRunStates.has(latest.state) || this.active.has(conversation.id)) return latest;
-    // A newer, completed fork does not remove a suspended fork's original inbox position.
-    const suspended = runs.filter(run => run.state === 'suspended' &&
-      (inbox.hasOpenWaits(run.id) || run.route_ids.some(id => inbox.store.getRecord(R.route, id)?.state === 'pending')));
-    return this.latestRun(suspended, conversation.id) ||
-      (latest.state === 'suspended' ? this.latestRun(runs.filter(run => run.state !== 'suspended'), conversation.id) : latest);
+    return conversationInspection.inputRun(this, inbox, conversation, runs);
   }
 
   latestRun(runs, id) {
-    const active = this.active.get(id);
-    if (active) return runs.find(run => run.id === active.runId);
-    return runs.reduce((latest, run) => !latest || (run.updated_at ?? '') >= (latest.updated_at ?? '') ? run : latest, null);
+    return conversationInspection.latestRun(this, runs, id);
   }
 
   runSummary(id, run) {
-    const active = this.active.get(id);
-    const ended = !run || ['completed', 'cancelled', 'stopped', 'archived', 'access_revoked'].includes(run.state);
-    const status = active ? 'running' : ended ? 'idle' : run.state;
-    const error = !active && run?.error;
-    return { status, ...(error?.message ? { last_error: { code: error.code || 'runtime_error', message: error.message } } : {}) };
+    return conversationInspection.runSummary(this, id, run);
   }
 
   async inspectPi(session, options) {
-    const id = session.conversation_id || session.id;
-    let inbox;
-    try { inbox = await this.inbox(session.execution_actor.id, { create: false }); }
-    catch (error) {
-      if (error.code !== 'bot_inbox_unavailable') throw error;
-      return { status: 'unknown', can_steer: false, can_continue: false, last_error: { code: error.code, message: error.message } };
-    }
-    const conversation = inbox?.conversation(id);
-    return conversation ? this.inspectLocal(inbox, conversation, { ...options, sessionInput: true }) : { status: session.status || 'unknown', can_steer: false, can_continue: false };
+    return conversationInspection.inspectPi(this, session, options);
   }
 
   piAtRest(session) {
-    const id = session.conversation_id || session.id;
-    const inbox = this.inboxes.get(session.execution_actor.id);
-    return inbox?.conversation(id)?.session_id === session.id && !this.active.has(id) && !this.starting.has(id) &&
-      inbox.runs(id).every(run => !activeRunStates.has(run.state));
+    return conversationInspection.piAtRest(this, session);
   }
 
   localInputState(inbox, conversation, sessionInput, last = this.inputRun(inbox, conversation)) {
-    const revision = inbox.conversation(conversation.id).input_revision;
-    const active = this.active.get(conversation.id);
-    const summary = this.runSummary(conversation.id, last);
-    const canContinue = !active && !this.starting.has(conversation.id) &&
-      (summary.status === 'idle' || summary.status === 'suspended' || sessionInput && summary.status === 'waiting');
-    return { ...summary, can_steer: Boolean(active?.accepting), can_continue: canContinue, input_revision: revision };
+    return conversationInspection.localInputState(this, inbox, conversation, sessionInput, last);
   }
 
   collectSelfClones(inbox, currentConversation, activeRoomId = null, originRoomId = null) {
-    const botId = inbox.botId;
-    const allWork = this.platform.executions.botWork ? this.platform.executions.botWork(botId) : [];
-    const candidates = inbox.store.listRecords(R.conversation).filter(c =>
-      c.kind === 'room' && !c.session_id && c.id !== currentConversation.id &&
-      c.space?.kind === 'room' && c.space.id !== activeRoomId);
-    const items = [];
-    for (const clone of candidates) {
-      const rid = clone.space.id;
-      const roomRec = this.platform.store.get('rooms', rid);
-      if (!roomRec) continue;
-      const runs = inbox.runs(clone.id);
-      const lastRun = this.inputRun(inbox, clone, runs);
-      const summaryState = this.runSummary(clone.id, lastRun);
-      const cloneActiveSessions = allWork
-        .filter(s => (s.owner_conversation_id === clone.id || s.origin_room?.id === rid) && liveSessionStatuses.has(s.status))
-        .slice(-3)
-        .map(s => ({
-          session_id: s.id,
-          engine: s.engine,
-          status: s.status,
-          ...(s.work_summary ? { work_summary: s.work_summary } : {}),
-          ...(Array.isArray(s.recent_progress) && s.recent_progress.length ? { recent_progress: s.recent_progress.slice(-2) } : {}),
-        }));
-      let lastHostInput = null;
-      let lastSelfConclusion = null;
-      for (let i = runs.length - 1; i >= 0 && (!lastHostInput || !lastSelfConclusion); i--) {
-        const r = runs[i];
-        if (!lastSelfConclusion) {
-          const sendCalls = inbox.calls(r.id).filter(call => call.tool === 'send' && typeof call.args?.text === 'string' && call.args.text.trim());
-          if (sendCalls.length) {
-            lastSelfConclusion = sendCalls.at(-1).args.text.replace(/\s+/g, ' ').trim().slice(0, 200);
-          } else if (typeof r.result?.text === 'string' && r.result.text.trim()) {
-            lastSelfConclusion = r.result.text.replace(/\s+/g, ' ').trim().slice(0, 180);
-          }
-        }
-        if (!lastHostInput && Array.isArray(r.injected_event_ids)) {
-          for (let j = r.injected_event_ids.length - 1; j >= 0; j--) {
-            const ev = inbox.event(r.injected_event_ids[j]);
-            if (ev?.author?.kind === 'user' && typeof ev.text === 'string' && ev.text.trim()) {
-              lastHostInput = ev.text.replace(/\s+/g, ' ').trim().slice(0, 140);
-              break;
-            }
-          }
-        }
-      }
-      const persistedSummary = this.platform.store.get('room-public-history', rid)?.summary;
-      const isOrigin = Boolean(originRoomId && rid === originRoomId);
-      if (!runs.length && !cloneActiveSessions.length && !persistedSummary && !isOrigin) continue;
-      const updatedMs = Date.parse(lastRun?.updated_at || clone.updated_at || roomRec.updatedAt || 0) || 0;
-      items.push({
-        _sortOrigin: isOrigin ? 1 : 0,
-        _sortActive: (summaryState.status === 'running' || cloneActiveSessions.length > 0) ? 1 : 0,
-        _updatedMs: updatedMs,
-        conversation_id: clone.id,
-        room_id: rid,
-        room_name: roomRec.name || rid,
-        ...(isOrigin ? { is_origin_room: true } : {}),
-        ...(roomRec.archivedAt ? { archived: true } : {}),
-        status: summaryState.status,
-        ...(lastHostInput ? { last_host_input: lastHostInput } : {}),
-        ...(lastSelfConclusion ? { last_self_conclusion: lastSelfConclusion } : {}),
-        ...(persistedSummary ? { room_consensus_summary: String(persistedSummary).replace(/\s+/g, ' ').trim().slice(0, 220) } : {}),
-        ...(cloneActiveSessions.length ? { active_sessions: cloneActiveSessions } : {}),
-      });
-    }
-    return items
-      .sort((a, b) => (b._sortOrigin - a._sortOrigin) || (b._sortActive - a._sortActive) || (b._updatedMs - a._updatedMs))
-      .slice(0, 6)
-      .map(({ _sortOrigin, _sortActive, _updatedMs, ...clean }) => clean);
+    return conversationInspection.collectSelfClones(this, inbox, currentConversation, activeRoomId, originRoomId);
   }
 
-  inspectCloneInternal(inbox, conversation, { cursor, limit } = {}) {
-    if (conversation.session_id || cursor || limit !== undefined) {
-      return this.inspectLocal(inbox, conversation, {
-        cursor,
-        limit,
-        sessionInput: Boolean(conversation.session_id),
-        modelPage: true,
-      });
-    }
-    const runs = inbox.runs(conversation.id);
-    const last = this.inputRun(inbox, conversation, runs);
-    const state = this.localInputState(inbox, conversation, false, last);
-    const rid = conversation.space?.kind === 'room' ? conversation.space.id : null;
-    const roomRec = rid ? this.platform.store.get('rooms', rid) : null;
-    const publicSummary = rid ? this.platform.store.get('room-public-history', rid)?.summary || null : null;
-    let recentRoomMessages = [];
-    if (rid && roomRec) {
-      try {
-        const allMsgs = this.platform.room.roomMessages.all(rid).map(r => JSON.parse(r.data));
-        recentRoomMessages = allMsgs.slice(-16).map(m => ({
-          id: m.id,
-          sender: m.senderId === 'user' ? userDisplayName(this.dataRoot) : (m.senderName || this.platform.actorLabel(m.senderId)),
-          text: String(m.content || '').slice(0, 600),
-          ...(m.promptResponse ? { prompt_response: m.promptResponse } : {}),
-          time: m.createdAt,
-        }));
-      } catch {}
-    }
-    const recentInternalRuns = runs.slice(-5).map(r => {
-      const calls = inbox.calls(r.id).map(c => ({
-        id: c.id,
-        tool: c.tool,
-        state: c.state,
-        ...(c.args?.work_summary ? { work_summary: c.args.work_summary } : {}),
-        ...(c.result?.target ? { target: c.result.target } : {}),
-      }));
-      return {
-        run_id: r.id,
-        state: r.state,
-        updated_at: r.updated_at,
-        ...(calls.length ? { calls } : {}),
-        ...(typeof r.result?.text === 'string' && r.result.text.trim() ? { internal_thought: r.result.text.slice(0, 600) } : {}),
-      };
-    });
-    return {
-      kind: 'conversation',
-      id: conversation.id,
-      self_clone: true,
-      ...(rid ? { room: { id: rid, name: roomRec?.name || rid } } : {}),
-      ...state,
-      ...(publicSummary ? { room_consensus_summary: publicSummary } : {}),
-      recent_room_messages: recentRoomMessages,
-      recent_internal_runs: recentInternalRuns,
-      next_cursor: 'start',
-      note: '以上为你（同一 Bot 本体）在该分身的纯净群对话记录与内部执行脉络；如需逐条翻阅原始 transcript 可传 cursor:"start"。',
-    };
+  inspectCloneInternal(inbox, conversation, options = {}) {
+    return conversationInspection.inspectCloneInternal(this, inbox, conversation, options);
   }
 
-  inspectLocal(inbox, conversation, { cursor, limit, sessionInput = false, modelPage = false } = {}) {
-    const explicitLimit = Number.isSafeInteger(limit) && limit > 0;
-    const effectiveLimit = explicitLimit ? limit : 25;
-    const runs = inbox.runs(conversation.id);
-    const last = this.inputRun(inbox, conversation, runs);
-    const state = this.localInputState(inbox, conversation, sessionInput, last);
-    const output = runs.flatMap(run => {
-      const record = inbox.store.getRecord(R.transcript, run.id);
-      const originals = record?.original_messages || [];
-      const previous = originals.map((message, index) => ({ id: recordKey(run.id, 'original', index), run_id: run.id, message }));
-      const current = (record?.messages || []).map((message, index) => ({ id: recordKey(run.id, index), run_id: run.id, message }));
-      return [...previous, ...current];
-    });
-    // When a parent Bot reads a Pi work Session without a pagination cursor,
-    // return the concise final output (or last few entries while running)
-    // instead of flooding the clean chat context with 64KB of raw tool JSON.
-    if (modelPage && sessionInput && !cursor && !explicitLimit) {
-      const finalText = typeof last?.result?.text === 'string' && last.result.text.trim()
-        ? last.result.text.slice(0, 64_000)
-        : undefined;
-      if (finalText) {
-        return {
-          ...state,
-          output: finalText,
-          transcript_entries: output.length,
-          next_cursor: output.length ? 'start' : null,
-          note: '已返回该子会话的最终总结输出；仅在确需核查中间工具日志时再传 cursor:"start" 分页读取。',
-        };
-      }
-      const recentEntries = output.slice(-3);
-      return {
-        ...state,
-        transcript_page: true,
-        transcript_entries: output.length,
-        ...transcriptPage(recentEntries, null, 3, output.length > 3 ? 'start' : null),
-      };
-    }
-    const normalizedCursor = cursor === 'start' ? null : cursor;
-    if (modelPage || typeof cursor === 'string' && cursor.startsWith('fragment:')) return { ...state, transcript_page: true,
-      output: !cursor && typeof last?.result?.text === 'string' ? last.result.text.slice(0, 128_000) : undefined,
-      ...transcriptPage(output, normalizedCursor, effectiveLimit) };
-    const after = normalizedCursor == null ? 0 : output.findIndex(entry => entry.id === normalizedCursor) + 1;
-    if (normalizedCursor && !after) throw runtimeFailure('cursor_expired', 'The transcript cursor is not available');
-    const slice = output.slice(after, after + effectiveLimit);
-    const rawOutput = last?.result?.text;
-    const text = cursor || typeof rawOutput !== 'string' ? undefined : rawOutput.slice(0, 256_000);
-    return { ...state, messages: slice, output: text,
-      next_cursor: after + slice.length < output.length ? slice.at(-1)?.id : null };
+  inspectLocal(inbox, conversation, options = {}) {
+    return conversationInspection.inspectLocal(this, inbox, conversation, options);
   }
 
   async stopConversation(id) {
@@ -2005,29 +1014,7 @@ export class BotRuntime {
   }
 
   messageActivity(roomId, messageId) {
-    const room = this.platform.store.get('rooms', roomId);
-    if (!room) return { inFlight: false, suspended: false };
-    let inFlight = false;
-    let suspended = false;
-    for (const member of room.members) {
-      if (member === 'user') continue;
-      if (this.fastRead?.isActive?.(member, roomId)) inFlight = true;
-      const inbox = this.inboxes.get(member);
-      if (!inbox) continue;
-      const routes = inbox.list(R.route, 'event_id', messageId);
-      for (const route of routes) {
-        if (route.state === 'pending') {
-          if (route.run_id) {
-            const run = inbox.run(route.run_id);
-            if (run?.state === 'suspended') suspended = true;
-            else if (run && activeRunStates.has(run.state)) inFlight = true;
-          } else {
-            inFlight = true;
-          }
-        }
-      }
-    }
-    return { inFlight, suspended };
+    return roomPresence.messageActivity(this, roomId, messageId);
   }
 
   roomIdForConversation(conversation) {
@@ -2042,227 +1029,32 @@ export class BotRuntime {
     return null;
   }
 
-  setLiveActivity(botId, roomId, { phase = 'thinking', text, execution_ref = null, conversation_id = null } = {}) {
-    const cleaned = ensureDoingText(text, 44);
-    if (!cleaned) return;
-    const timestamp = now();
-    let changed = false;
-    if (conversation_id) {
-      const prevConv = this.conversationActivities.get(conversation_id);
-      if (!prevConv || prevConv.text !== cleaned || prevConv.phase !== phase) {
-        this.conversationActivities.set(conversation_id, { text: cleaned, phase, updated_at: timestamp });
-        changed = true;
-      }
-    }
-    if (roomId && botId) {
-      const key = recordKey(roomId, botId);
-      const prev = this.liveActivities.get(key);
-      if (!prev || prev.text !== cleaned || prev.phase !== phase || prev.execution_ref?.id !== execution_ref?.id) {
-        this.liveActivities.set(key, {
-          bot_id: botId,
-          room_id: roomId,
-          phase,
-          text: cleaned,
-          execution_ref: execution_ref || prev?.execution_ref || null,
-          started_at: prev?.started_at || timestamp,
-          updated_at: timestamp,
-        });
-        changed = true;
-      }
-    }
-    if (changed) this.emit('execution');
+  setLiveActivity(botId, roomId, options = {}) {
+    return roomPresence.setLiveActivity(this, botId, roomId, options);
   }
 
   clearLiveActivity(botId, roomId, phases = null, conversation_id = null) {
-    let changed = false;
-    if (conversation_id && this.conversationActivities.has(conversation_id)) {
-      const entry = this.conversationActivities.get(conversation_id);
-      if (!phases || phases.includes(entry.phase)) {
-        this.conversationActivities.delete(conversation_id);
-        changed = true;
-      }
-    }
-    if (roomId && botId) {
-      const key = recordKey(roomId, botId);
-      const entry = this.liveActivities.get(key);
-      if (entry && (!phases || phases.includes(entry.phase))) {
-        this.liveActivities.delete(key);
-        changed = true;
-      }
-    }
-    if (changed) this.emit('execution');
+    return roomPresence.clearLiveActivity(this, botId, roomId, phases, conversation_id);
   }
 
   conversationLiveProgress(conversationId) {
-    return this.conversationActivities.get(conversationId)?.text || null;
+    return roomPresence.conversationLiveProgress(this, conversationId);
   }
 
   roomActivities(roomId) {
-    if (!roomId) return [];
-    const byBot = new Map();
-    const nowMs = Date.now();
-
-    const activeJobsByBot = new Map();
-    for (const job of this.active.values()) {
-      const jobRoomId = this.roomIdForConversation(job.conversation);
-      if (jobRoomId !== roomId) continue;
-      const botId = job.inbox?.botId || job.conversation?.bot_id;
-      if (!botId) continue;
-      activeJobsByBot.set(botId, job);
-    }
-
-    // 1. Live active sessions in this room (Codex, CLI, MCP, Pi)
-    for (const session of this.platform.store.list(sessionRecords)) {
-      if (session.authority_revoked || session.control?.state !== 'active') continue;
-      if (!liveSessionStatuses.has(session.status)) continue;
-      const matchRoom = session.origin_room?.id === roomId
-        || (session.source_space?.kind === 'room' && session.source_space.id === roomId)
-        || (session.space?.kind === 'room' && session.space.id === roomId);
-      if (!matchRoom) continue;
-      const botId = session.execution_actor?.id || session.bot_id || session.owner?.id;
-      if (!botId) continue;
-      const needsInput = ['needs_input', 'awaiting_input'].includes(session.status);
-      const isCooling = session.status === 'cooling_down';
-      const isWaitingWs = session.status === 'waiting_workspace';
-      const piLive = session.engine === 'pi' ? this.conversationLiveProgress(session.conversation_id || session.id) : null;
-      const text = needsInput
-        ? (session.pending_input?.[0]?.question ? `等待输入：${compactActivityText(session.pending_input[0].question, 30)}` : '等待你的输入')
-        : isCooling
-          ? (compactActivityText(session.live_progress || session.waiting_reason, 44) || '引擎配额冷却中，到点自动续跑')
-          : isWaitingWs
-            ? (compactActivityText(session.live_progress || session.waiting_reason, 44) || '等待工作区写锁')
-            : (piLive || ensureDoingText(session.live_progress || session.work_summary, 44) || '正在执行任务');
-      const existing = byBot.get(botId);
-      const updatedAt = session.updated_at || session.created_at || now();
-      if (!existing || (needsInput && existing.phase !== 'waiting_input') || updatedAt > existing.updated_at) {
-        byBot.set(botId, {
-          bot_id: botId,
-          phase: needsInput ? 'waiting_input' : isCooling ? 'cooling_down' : isWaitingWs ? 'waiting_workspace' : 'session',
-          text,
-          work_summary: session.work_summary || null,
-          execution_ref: sessionRef(session.id),
-          started_at: session.created_at || updatedAt,
-          updated_at: updatedAt,
-        });
-      }
-    }
-
-    // 2. Active conversation runs & fast-read / planned handoffs
-    for (const [botId, job] of activeJobsByBot.entries()) {
-      const live = this.liveActivities.get(recordKey(roomId, botId));
-      const convLive = this.conversationActivities.get(job.conversation.id);
-      const executionRef = job.conversation.session_id ? sessionRef(job.conversation.session_id) : conversationRef(job.conversation.id);
-      const existing = byBot.get(botId);
-      if (existing?.phase === 'waiting_input') continue;
-      byBot.set(botId, {
-        bot_id: botId,
-        phase: live?.phase || convLive?.phase || 'thinking',
-        text: live?.text || convLive?.text || '正在处理中',
-        work_summary: existing?.work_summary || null,
-        execution_ref: live?.execution_ref || executionRef,
-        started_at: live?.started_at || existing?.started_at || job.startedAt,
-        updated_at: live?.updated_at || convLive?.updated_at || job.startedAt,
-      });
-    }
-
-    for (const [key, entry] of this.liveActivities.entries()) {
-      if (entry.room_id !== roomId) continue;
-      if (entry.phase === 'planned') {
-        const ageMs = nowMs - Date.parse(entry.updated_at || 0);
-        if (ageMs > 30000 && !activeJobsByBot.has(entry.bot_id)) {
-          this.liveActivities.delete(key);
-          continue;
-        }
-      }
-      if (byBot.has(entry.bot_id)) continue;
-      byBot.set(entry.bot_id, {
-        bot_id: entry.bot_id,
-        phase: entry.phase,
-        text: entry.text,
-        work_summary: null,
-        execution_ref: entry.execution_ref || null,
-        started_at: entry.started_at || entry.updated_at,
-        updated_at: entry.updated_at,
-      });
-    }
-
-    return [...byBot.values()].sort((a, b) =>
-      String(a.started_at || '').localeCompare(String(b.started_at || '')) || a.bot_id.localeCompare(b.bot_id)
-    );
+    return roomPresence.roomActivities(this, roomId);
   }
 
   roomHasActiveWork(roomId) {
-    if (!roomId) return false;
-    if (this.fastRead?.isActiveRoom?.(roomId)) return true;
-    for (const job of this.active.values()) {
-      if (this.roomIdForConversation(job.conversation) === roomId) return true;
-    }
-    for (const inbox of this.inboxes.values()) {
-      for (const conv of inbox.store.listRecords(R.conversation)) {
-        if (this.roomIdForConversation(conv) !== roomId) continue;
-        if (this.starting.has(conv.id)) return true;
-        for (const run of inbox.runs(conv.id)) {
-          if (['pending', 'running', 'waiting', 'interrupted', 'retry'].includes(run.state)) return true;
-        }
-      }
-    }
-    return false;
+    return roomPresence.roomHasActiveWork(this, roomId);
   }
 
   botActivityState(bot) {
-    if (!bot || bot.enabled === false) return 'paused';
-    const botId = bot.id;
-    for (const job of this.active.values()) {
-      if (job.inbox?.botId === botId) return 'working';
-    }
-    if (this.fastRead?.isActiveBot?.(botId)) return 'working';
-    const sessions = this.platform.store.list(sessionRecords);
-    for (const session of sessions) {
-      if (session.authority_revoked || session.control?.state !== 'active') continue;
-      if ((session.bot_id === botId || session.execution_actor?.id === botId || session.owner?.id === botId) &&
-          this.platform.isActiveSession(session)) {
-        return 'working';
-      }
-    }
-    const inbox = this.inboxes.get(botId);
-    if (inbox) {
-      let hasSuspended = false;
-      for (const conv of inbox.store.listRecords(R.conversation)) {
-        for (const run of inbox.runs(conv.id)) {
-          if (['running', 'waiting', 'retry'].includes(run.state)) return 'working';
-          if (run.state === 'suspended') hasSuspended = true;
-        }
-      }
-      if (hasSuspended) return 'error';
-    }
-    return 'idle';
+    return roomPresence.botActivityState(this, bot);
   }
 
   suspendedRunsForRoom(roomId) {
-    const room = this.platform.store.get('rooms', roomId);
-    if (!room) return [];
-    const results = [];
-    for (const member of room.members) {
-      if (member === 'user') continue;
-      const inbox = this.inboxes.get(member);
-      if (!inbox) continue;
-      const conversations = inbox.store.listRecords(R.conversation).filter(c => c.kind === 'room' && c.space?.id === roomId && !c.session_id);
-      for (const conversation of conversations) {
-        for (const run of inbox.runs(conversation.id)) {
-          if (run.state !== 'suspended') continue;
-          const eventIds = [...new Set([...(run.injected_event_ids || []), ...(run.pending_event_ids || [])])];
-          results.push({
-            run_id: run.id,
-            conversation_id: conversation.id,
-            bot_id: member,
-            event_ids: eventIds,
-            error: run.error || { code: 'runtime_error', message: '运行已挂起' },
-            updated_at: run.updated_at || null,
-          });
-        }
-      }
-    }
-    return results;
+    return roomPresence.suspendedRunsForRoom(this, roomId);
   }
 
   setDraining(value) { this.draining = value; if (!value) this.wake(); }
