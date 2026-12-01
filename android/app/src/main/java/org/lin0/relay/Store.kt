@@ -1396,32 +1396,9 @@ class SummonStore(private val app: Context) {
     private fun restoreSnapshot() {
         val current = snapshotFile() ?: return
         val composerFile = File(current.parentFile, "composer.json")
-        val cached = readLocal(current)
-        if (cached != null) {
-            loadSnapshot(cached)
-            readLocal(composerFile)?.let(::loadComposer)
-            return
-        }
-
-        val candidates = sequenceOf(File(storageDirectory, "workspace.json")) +
-            File(storageDirectory, "workspaces").walkTopDown()
-                .filter { it.isFile && it.name in setOf("snapshot.json", "composer.json") }
-        val records = candidates.mapNotNull { path -> readLocal(path)?.let { path to it } }
-            .sortedBy { it.first.lastModified() }.toList()
-        val snapshots = records.filter { it.first.name != "composer.json" && it.second["rooms"].array != null }
-            .sortedBy { snapshotTime(it.second) ?: it.first.lastModified() }
-        val epoch = snapshots.lastOrNull()?.second?.get("historyEpoch")?.string
-        snapshots.filter { it.second["historyEpoch"].string == epoch }.forEach { loadSnapshot(it.second) }
-        val composerDirectories = records.filter { it.first.name == "composer.json" }.map { it.first.parent }.toSet()
-        records.filter { it.first.name == "composer.json" || it.first.parent !in composerDirectories }
-            .forEach { loadComposer(it.second) }
+        readLocal(current)?.let(::loadSnapshot)
         readLocal(composerFile)?.let(::loadComposer)
-        if (records.isNotEmpty() && persistNow()) records.forEach { (path, _) -> path.delete() }
     }
-
-    private fun snapshotTime(snapshot: SummonJson): Long? =
-        (snapshot["savedAt"] as? SummonJson.Num)?.value?.toLong()
-            ?: parseSummonDate(snapshot["savedAt"].string)?.toEpochMilli()
 
     private fun loadSnapshot(snapshot: SummonJson) {
         historyEpoch = snapshot["historyEpoch"].string
@@ -1431,7 +1408,7 @@ class SummonStore(private val app: Context) {
             list.array.orEmpty().map { SummonMessage.parse(it, stored = true) }
         }
         messageSummaries = messageSummaries + snapshot["summaries"].obj.orEmpty().mapValues { SummonMessageSummary.list(it.value) }
-        lastSyncAt = snapshotTime(snapshot)
+        lastSyncAt = (snapshot["savedAt"] as? SummonJson.Num)?.value?.toLong()
     }
 
     private fun loadComposer(saved: SummonJson) {
@@ -1441,8 +1418,7 @@ class SummonStore(private val app: Context) {
         pendingMessages = (pendingMessages + messages).associateBy { it.roomID to it.clientID }.values.toList()
         drafts = drafts + saved["drafts"].obj.orEmpty().mapValues { it.value.stringValue }
         draftAttachments = draftAttachments + saved["draftAttachments"].obj.orEmpty().mapValues { it.value.array.orEmpty().map(SummonAttachment::parse) }
-        val mentions = saved["draftMentions"].obj?.mapValues { it.value.array.orEmpty().mapNotNull { entry -> entry.string } }
-            ?: saved["draftTargets"].obj.orEmpty().mapValues { listOfNotNull(it.value.string) }
+        val mentions = saved["draftMentions"].obj.orEmpty().mapValues { it.value.array.orEmpty().mapNotNull { entry -> entry.string } }
         draftMentions = draftMentions + mentions
         draftReferences = draftReferences + saved["draftReferences"].obj.orEmpty().mapValues { it.value.array.orEmpty().mapNotNull(SummonReference::parse) }
         draftReplies = draftReplies + saved["draftReplies"].obj.orEmpty().mapValues { it.value.stringValue }
@@ -1475,10 +1451,10 @@ class SummonStore(private val app: Context) {
         }
     }
 
-    private fun persistNow(): Boolean {
+    private fun persistNow() {
         persistenceJob?.cancel(); persistenceJob = null
-        val target = snapshotFile() ?: return false
-        if (!persistComposer()) return false
+        val target = snapshotFile() ?: return
+        if (!persistComposer()) return
         val trimmedHistory = messageHistory.mapValues { it.value.takeLast(100) }
         val keptMessageIDs = trimmedHistory.values.flatten().mapTo(mutableSetOf(), SummonMessage::id)
         val cachedMessages = trimmedHistory.mapValues { SummonJson.Arr(it.value.map(SummonMessage::toJson)) }
@@ -1491,7 +1467,7 @@ class SummonStore(private val app: Context) {
             "summaries" to SummonJson.Obj(cachedSummaries),
             "savedAt" to SummonJson.Num((lastSyncAt ?: System.currentTimeMillis()).toDouble()),
         )
-        return writeLocal(target, snapshot, "无法更新本机聊天缓存")
+        writeLocal(target, snapshot, "无法更新本机聊天缓存")
     }
 
     private fun writeLocal(target: File, value: SummonJson, errorPrefix: String): Boolean {

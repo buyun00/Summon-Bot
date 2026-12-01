@@ -1576,18 +1576,18 @@ html.dark .profile-tabs button.active {
 .shape-choice:hover { background: var(--active) !important; color: var(--ink); }
 .shape-choice.selected { background: var(--active) !important; border-color: var(--composer-focus-border) !important; color: var(--ink); }
 .shape-choice small { font-size: calc(11.5px * var(--ui-font-scale, 1)); }
-.crew-palettes {
+.avatar-palettes {
   display: grid !important; grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
   gap: 8px !important; padding: 8px 0 12px !important;
 }
-.crew-palettes button {
+.avatar-palettes button {
   height: 34px !important; width: 100% !important; border-radius: 11px !important;
   font-size: 0 !important; color: transparent !important;
   border: 2px solid transparent !important;
   box-shadow: inset 0 1px 0 rgba(255,255,255,0.22);
 }
-.crew-palettes button[aria-pressed="true"] { border-color: var(--ink) !important; transform: scale(1.06); }
-.crew-custom { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 6px; color: var(--muted); }
+.avatar-palettes button[aria-pressed="true"] { border-color: var(--ink) !important; transform: scale(1.06); }
+.avatar-custom { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 6px; color: var(--muted); }
 
 /* ==================== MANAGEMENT PAGES (ANTI-CARD CYBERCAB SINGLE CANVAS) ==================== */
 .page, .models-page, .usage-page {
@@ -1619,54 +1619,20 @@ html.dark .profile-tabs button.active {
 .page-nav-tabs button:hover { color: var(--ink); }
 .page-nav-tabs button.active { background: var(--active); color: var(--ink); font-weight: 600; }
 
-.page-header, .models-header, .usage-header {
+.models-header, .usage-header {
   padding-bottom: 18px;
   margin-bottom: 24px;
   border-bottom: 1px solid var(--line);
 }
-.page-header h1, .models-header h1, .usage-header h1 { color: var(--ink); font-weight: 650; letter-spacing: -0.4px; }
-.page-header p, .models-header p, .usage-header p { color: var(--muted); }
-
-/* Hairline Master-Detail Split (NO heavy bordered box cards!) */
-.object-layout {
-  grid-template-columns: 280px minmax(0, 1fr);
-  gap: 28px;
-  align-items: start;
-}
-.object-list, .object-detail {
-  padding: 0; border: 0; border-radius: 0; background: transparent;
-}
-.object-detail {
-  padding-left: 28px;
-  border-left: 1px solid var(--line);
-}
-.object-list .profile-record {
-  border-bottom: 0; border-radius: 13px; padding: 10px 12px; margin-bottom: 3px;
-  border: 1px solid transparent;
-  transition: background 140ms ease, border-color 140ms ease;
-}
-.object-list .record-button:hover { background: var(--hover); }
-.object-list .record-button.selected { background: var(--active); }
-html.dark .object-list .record-button.selected {
-  border-color: rgba(255,255,255,0.08);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.09);
-}
-.execution-output, .execution-log pre {
+.models-header h1, .usage-header h1 { color: var(--ink); font-weight: 650; letter-spacing: -0.4px; }
+.models-header p, .usage-header p { color: var(--muted); }
+.execution-output {
   background: var(--bubble-bot);
   border: 1px solid var(--bubble-bot-border);
   border-radius: 14px;
   padding: 13px 15px;
   color: var(--ink-2);
   font-family: ui-monospace, Consolas, monospace;
-}
-.execution-input-form {
-  background: var(--pill-bg);
-  border: 1px solid color-mix(in srgb, var(--warn) 36%, var(--pill-border));
-  border-radius: 18px;
-  padding: 15px 17px;
-}
-.execution-input-form textarea, .execution-input-form select {
-  background: var(--hover); border-color: var(--line); color: var(--ink); border-radius: 12px;
 }
 
 /* Models Page — Quiet Engine Strip + Hairline Configuration Split */
@@ -2268,8 +2234,8 @@ html.summon-resizing *::after {
   .composer textarea {
     font-size: calc(15px * var(--ui-font-scale, 1)) !important;
   }
-  .object-layout, .models-configuration { grid-template-columns: 1fr; gap: 20px; }
-  .object-detail, .models-editor { padding-left: 0; border-left: 0; border-top: 1px solid var(--line); padding-top: 20px; }
+  .models-configuration { grid-template-columns: 1fr; gap: 20px; }
+  .models-editor { padding-left: 0; border-left: 0; border-top: 1px solid var(--line); padding-top: 20px; }
   .usage-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .usage-metric:nth-child(3n+2), .usage-metric:nth-child(3n) { padding-left: 0; border-left: 0; }
   .usage-metric:nth-child(even) { padding-left: 14px; border-left: 1px solid var(--line); }
@@ -2765,36 +2731,6 @@ html.dark .draft-group-avatar {
 
 .system-folder-section {
   margin-top: 6px;
-}
-
-.member-groups-section {
-  margin: 0 0 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.member-groups-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.member-group-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 11px 5px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--pill-bg);
-  color: var(--ink);
-  font-size: var(--text-caption);
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 150ms ease, border-color 150ms ease;
-}
-.member-group-chip:hover {
-  background: var(--hover);
-  border-color: var(--pill-border);
 }
 
 @media (max-width: 640px) {

@@ -83,18 +83,17 @@ struct BotAvatar:View {
         let inset = groupOutline == nil ? 0 : min(4, size * 0.08)
         let scale = (size - inset * 2)/316*1.5
         var context=input;context.translateBy(x:bounds.width/2,y:bounds.height/2);context.scaleBy(x:scale,y:scale)
-        let arcs=motion == "work" ? PaperLibrary.arcs(time:driver.age) : (frame.effects["arcs"] as? [[String:Any]] ?? []).map { PaperLibrary.Arc(back:CrewLibrary.path($0["back"] as? [[Any]] ?? []),front:CrewLibrary.path($0["front"] as? [[Any]] ?? []),width:$0["width"] as? Double ?? 1,opacity:$0["opacity"] as? Double ?? 1) }
+        let arcs=motion == "work" ? PaperLibrary.arcs(time:driver.age) : (frame.effects["arcs"] as? [[String:Any]] ?? []).map { PaperLibrary.Arc(back:PaperLibrary.path($0["back"] as? [[Any]] ?? []),front:PaperLibrary.path($0["front"] as? [[Any]] ?? []),width:$0["width"] as? Double ?? 1,opacity:$0["opacity"] as? Double ?? 1) }
         func drawDots(_ input:GraphicsContext, color dotColor: Color) {
             for dot in frame.effects["dots"] as? [[String:Any]] ?? [] {
                 var c=input;c.opacity=dot["alpha"] as? Double ?? 1
                 let x=dot["x"] as? Double ?? 0,y=dot["y"] as? Double ?? 0,r=dot["r"] as? Double ?? 0
-                if let commands=dot["path"] as? [[Any]] { c.translateBy(x:x,y:y);c.rotate(by:.degrees(dot["rotation"] as? Double ?? 0));c.fill(CrewLibrary.path(commands),with:.color(dotColor)) }
+                if let commands=dot["path"] as? [[Any]] { c.translateBy(x:x,y:y);c.rotate(by:.degrees(dot["rotation"] as? Double ?? 0));c.fill(PaperLibrary.path(commands),with:.color(dotColor)) }
                 else { c.fill(Path(ellipseIn:CGRect(x:x-r,y:y-r,width:r*2,height:r*2)),with:.color(dotColor)) }
             }
         }
         let isDarkGlass = colorScheme == .dark
-        let pigmentHex = PaperLibrary.paperColor(color, shape: shape)
-        let glass = Self.glassStyle(for: pigmentHex, fallback: paint)
+        let glass = Self.glassStyle(for: color, fallback: paint)
         let decoColor = isDarkGlass ? glass.edge : paint
         for arc in arcs {var c=context;c.opacity=arc.opacity;c.stroke(arc.back,with:.color(decoColor),style:StrokeStyle(lineWidth:arc.width,lineCap:.round))}
         if frame.effects["dotsBehind"] as? Bool == true { drawDots(context, color: decoColor) }

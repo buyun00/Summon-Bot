@@ -76,7 +76,6 @@ The [Client releases workflow](../.github/workflows/client-releases.yml) trigger
 - **Android**: Checks for updates on foreground resume, automatically downloads newer APKs in the background, shows an indicator dot on the avatar with an **Install Update** entry in the avatar menu, and hands installation to the Android package installer.
 - **iOS**: Installed and updated through TestFlight internal testing; see [iOS Auto-Packaging, TestFlight & APNs Guide](IOS_TESTFLIGHT.md).
 
-## 5. Production Boundaries & PWA Retirement
+## 5. Production Boundaries
 
 - The installed Tauri desktop client hosts the Windows runtime at `%LOCALAPPDATA%/Summon Bot/summon-runtime` and uses `D:/Relay-Bot-data` for business data. Source `dist/` is strictly a backend build staging area; `D:/Relay-Bot-data/client-releases` is never wiped by backend cleanup and keeps only the current artifact per target.
-- The Web app no longer registers a PWA or offline cache. Legacy `/sw.js` exists solely to clear old offline page caches and unregister itself while preserving user drafts and connection settings.

@@ -10,7 +10,6 @@ Defined centrally in `capabilities/shared/avatar-style.mjs`:
 
 - **8 geometric shapes**: `cercle` (circle), `galet` (pebble), `squircle`, `capsule`, `triangle`, `hexagone` (hexagon), `nuage` (cloud), `goutte` (drop).
 - **12 paper presets**: `olive`, `sage`, `clay`, `apricot`, `ochre`, `mist`, `violet`, `rose`, `graphite`, `kraft`, `stone`, and `natural`, paired with `#E6DDC8` backing paper, `#414A3C` ink, and `#FFFBF0` paper base (with custom HEX overrides supported).
-- **Legacy mapping**: Older role avatar IDs and legacy default colors are normalized automatically at read/save boundaries by `normalizePaperAvatar` without batch-rewriting historical records.
 
 ## 2. Runtime States & Motion
 
@@ -27,7 +26,7 @@ Runtime status drives only facial expression and motion—never mutating the Bot
 
 ## 3. Source Files & Cross-Platform Export
 
-- `capabilities/shared/avatar-style.mjs`: shared shapes, palettes, legacy mappings, and normalization.
+- `capabilities/shared/avatar-style.mjs`: shared shapes, palettes, and normalization.
 - Standalone Bloub avatar generator project (maintained externally at `D:\Summon-Bloub-Avatars`): wraps the Bloub engine, builds the Web bundle (`web/frontend/avatars.js`), and exports the 20 FPS native vector motion catalog (format v3) via `node export-paper.mjs --target D:/Relay-Bot`.
 - iOS `PaperLibrary.swift` & Android `PaperAvatars.kt`: native Canvas renderers interpolating shared vector geometry and eye transforms directly (no frame bitmaps or WebViews).
 

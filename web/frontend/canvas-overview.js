@@ -728,7 +728,7 @@ globalThis.SummonCanvasOverview = (() => {
         ${item.sources?.length ? `<div class="cv-ins-sources"><small class="subtle">修订来源</small><div class="reference-list">${item.sources.map(r => ctx.renderReference(r)).join('')}</div></div>` : ''}`;
       footer = `<div class="cv-ins-footer">
         ${link ? `<a class="secondary-button small-button" href="${esc(link)}" download>下载</a>` : ''}
-        ${!isHistorical && item.path && typeof item.content === 'string' ? `<button type="button" class="primary-button small-button" data-action="edit-file" data-id="${esc(item.id)}">编辑资料</button>` : ''}
+        ${cv.inspectorData && !isHistorical && item.path && typeof item.content === 'string' ? `<button type="button" class="primary-button small-button" data-cv-edit-file>编辑资料</button>` : ''}
       </div>`;
     } else if (ins.kind === 'bot') {
       const bot = ctx.botById(ins.botId) || (ctx.state.archivedBots || []).find(b => b.id === ins.botId);
@@ -1105,6 +1105,10 @@ globalThis.SummonCanvasOverview = (() => {
     }, { passive: false });
 
     host.addEventListener('click', async event => {
+      if (event.target.closest('[data-cv-edit-file]') && cv.inspectorData) {
+        event.stopPropagation();
+        return ctx.openFileEdit(cv.inspectorData).catch(error => ctx.toast(error.message, true));
+      }
       const enterRoom = event.target.closest('[data-cv-enter-room]');
       if (enterRoom) {
         event.stopPropagation();
@@ -1227,6 +1231,13 @@ globalThis.SummonCanvasOverview = (() => {
     }
   }
 
+  function focusBot(botId) {
+    const inspector = { kind: 'bot', botId };
+    const host = document.querySelector('[data-cv-host]');
+    if (host) void openInspector(inspector, host);
+    else cv.inspector = inspector;
+  }
+
   function focusExecution(ref) {
     if (!ref || !ctx) return;
     const match = (ctx.state.executions || []).find(item => ctx.sameRef(item.execution_ref, ref));
@@ -1291,6 +1302,7 @@ globalThis.SummonCanvasOverview = (() => {
     renderShell,
     mount,
     focusRoom,
+    focusBot,
     focusExecution,
     focusFile,
     closeInspectorIfOpen,

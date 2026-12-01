@@ -2,7 +2,7 @@
 
 # 网页与 App 访问认证
 
-Summon Bot 的用户访问控制由 `web/backend/auth.mjs` 在全部 HTTP 路由之前统一执行，覆盖 API、SSE 流、附件下载、客户端发行接口、静态资源与旧 Service Worker 清理脚本；本机回环访问同样需要有效凭据，不设豁免。
+Summon Bot 的用户访问控制由 `web/backend/auth.mjs` 在全部 HTTP 路由之前统一执行，覆盖 API、SSE 流、附件下载、客户端发行接口和静态资源；本机回环访问同样需要有效凭据，不设豁免。
 
 ## 1. 访问令牌（`web.accessToken`）
 

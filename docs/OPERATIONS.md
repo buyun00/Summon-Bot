@@ -34,8 +34,8 @@ Windows release builds must use a Node 24 LTS build that fixes the libuv Windows
 
 - Installation progress is persisted in `config/installation_state.json` across 6 exclusive phases: `prepared` → `draining` → `converting` → `data_ready` → `runtime_ready` → `done`.
 - During an upgrade window, the installer verifies the running instance supports graceful drain (and verifies matching client releases when protocol version changes), closes autonomous intake, and waits for in-flight calls and writes to finish (default 3-minute timeout, adjustable via `--drain-timeout-ms`).
-- If draining times out or is interrupted with Ctrl+C, re-running the same release command resumes the staged build; progress output and `summon:status` list blocking calls or services. To swap in a fixed candidate build, pass `--replace-pending`.
-- Once the new release starts, superseded release directories and build staging folders are cleaned up automatically; any remaining cleanup errors surface in `cleanupPending` and finish on the next run. `D:/Relay-Bot-data/client-releases` is managed separately by client release scripts and is never cleared by backend cleanup.
+- If draining times out or you interrupt it, check the progress output or `summon:status` for blocking calls or services. Rerun the release command to prepare a new build and retry the update.
+- Once the new runtime starts, the installer cleans up its build staging folders. It reports cleanup failures in `cleanupPending`. `D:/Relay-Bot-data/client-releases` is managed separately by client release scripts and is never cleared by backend cleanup.
 
 ## 3. Data Storage & Clearing Chat History
 

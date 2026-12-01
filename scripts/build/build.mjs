@@ -10,6 +10,8 @@ import { removeInside } from '../release/repository.mjs';
 export const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const directories = ['bot', 'web', 'capabilities', 'bundled-bots', 'bundled-engines', 'bundled-skills', 'scripts/installation'];
 const rootFiles = ['package.json', 'release.json'];
+const sourceInstaller = 'scripts/installation/install.mjs';
+const runtimeCommands = ['start', 'summon:start', 'summon:status', 'summon:stop'];
 const launcherFiles = ['Start.ps1', 'Start-Hidden.vbs', 'Stop.ps1', 'Run.cmd'];
 const include = name => !name.split('/').some(part => ['node_modules', '.git', '.relay', 'test', 'tests', 'coverage', 'dist'].includes(part)
   || /^\.env(?:\.|$)/.test(part) || /(?:\.sqlite(?:-\w+)?|\.log|\.tmp)$/.test(part));
@@ -107,7 +109,10 @@ export async function buildRelease({ sourceRoot = projectRoot, releaseRoot, bund
   await mkdir(dirname(stage), { recursive: true }); await mkdir(stage);
   try {
     await exportSource({ sourceRoot, stage, committedOnly, sourceCommit, includeLaunchers });
-    const pkg = await readJson(join(stage, 'package.json'));
+    const packagePath = join(stage, 'package.json');
+    const pkg = await readJson(packagePath);
+    pkg.scripts = Object.fromEntries(runtimeCommands.map(name => [name, pkg.scripts[name]]));
+    await writeJson(packagePath, pkg);
     const release = await readJson(join(stage, 'release.json'));
     const { protocolVersion } = await import(pathToFileURL(join(stage, 'capabilities/platform/contract.mjs')));
     const { dataFormat } = await import(pathToFileURL(join(stage, 'scripts/installation/installation-state.mjs')));
@@ -150,10 +155,14 @@ export async function exportCommittedPaths(sourceRoot, stage, sourceCommit, path
 async function exportSource({ sourceRoot, stage, committedOnly, sourceCommit, includeLaunchers = true }) {
   const files = [...rootFiles, ...(includeLaunchers ? launcherFiles : [])];
   if (committedOnly) {
-    const excludes = ['*/test', '*/tests', '*/node_modules', '*/coverage', '*/dist', '*/.relay', '*/.env*', '*.sqlite*', '*.log', '*.tmp'];
+    const excludes = [sourceInstaller, '*/test', '*/tests', '*/node_modules', '*/coverage', '*/dist', '*/.relay', '*/.env*', '*.sqlite*', '*.log', '*.tmp'];
     await exportCommittedPaths(sourceRoot, stage, sourceCommit, [...directories, ...files], excludes);
   } else {
-    for (const folder of directories) if (existsSync(join(sourceRoot, folder))) await copyTree(join(sourceRoot, folder), join(stage, folder), include);
+    for (const folder of directories) {
+      if (existsSync(join(sourceRoot, folder))) {
+        await copyTree(join(sourceRoot, folder), join(stage, folder), name => include(name) && folder + '/' + name !== sourceInstaller);
+      }
+    }
     for (const name of files) {
       if (!existsSync(join(sourceRoot, name))) continue;
       await mkdir(dirname(join(stage, name)), { recursive: true });

@@ -34,8 +34,8 @@ Windows 构建必须使用已修复 TCP keepalive 栈越界问题（`nodejs/node
 
 - 安装进度持久化在 `config/installation_state.json`，严格按 6 阶段独占推进：`prepared` → `draining` → `converting` → `data_ready` → `runtime_ready` → `done`。
 - 升级窗口内，安装器先确认现行实例支持有序排空（若涉及协议升级则同时核对同提交客户端发行物已就绪），再关闭自主收件、等待在途调用及其写入落盘，默认排空超时 3 分钟（可用 `--drain-timeout-ms` 调整）。
-- 若排空超时或按 Ctrl+C 中断等待，直接重跑同一发行命令即可续接暂存构建；等待输出与 `summon:status` 会列出阻塞排空的调用或服务。若在此期间修复了候选源码，可附加 `--replace-pending` 替换暂存候选。
-- 新版本启动就绪后，安装器自动清理被替代的程序目录与构建中转目录；若存在残留清理项，结果中的 `cleanupPending` 会给出具体原因，重跑发行命令即可收尾。`D:/Relay-Bot-data/client-releases` 由客户端发布入口独立维护，不会被后端清理。
+- 排空超时或手动中断后，可从进度输出或 `summon:status` 查看仍在运行的调用与服务。重跑发行命令会重新准备构建并重试更新。
+- 新版本启动后，安装器会清理构建中转目录。清理遇到错误时，结果中的 `cleanupPending` 会给出原因。`D:/Relay-Bot-data/client-releases` 由客户端发布入口独立维护，不会被后端清理。
 
 ## 3. 数据存储与清理历史
 

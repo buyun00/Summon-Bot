@@ -8,7 +8,7 @@ import { boundModel } from './model.mjs';
 import { ModelProvider } from './provider.mjs';
 import { contextTokens, eventInput, repairRun, roomChatMessage, textMessage, toolObservation, toolObservationLimitFor } from '../context/projection.mjs';
 import { fitRoomHistory, pruneOversizedTranscript, splitOversizedCompressionRecord } from '../context/room-history.mjs';
-import { now, recordKey, runtimeFailure, runtimeRecords as R } from '../storage/runtime-records.mjs';
+import { now, runtimeFailure, runtimeRecords as R } from '../storage/runtime-records.mjs';
 
 function runtimeFactSignature(text) {
   if (typeof text !== 'string' || !text.startsWith('{')) return { group: null, key: text };
@@ -1402,9 +1402,8 @@ export class BotEngine {
     let currentTranscript = transcript;
     let current = [...currentTranscript, ...tail];
     const baseKey = job.conversation.id;
-    const legacyKey = recordKey(job.conversation.id, boundary.view_revision);
-    const rawStored = job.inbox.store.getRecord(R.checkpoint, baseKey) || job.inbox.store.getRecord(R.checkpoint, legacyKey);
-    const stored = rawStored && (!rawStored.view_revision || job.canRetainAuthorizationView(rawStored.view_revision, boundary.view_revision))
+    const rawStored = job.inbox.store.getRecord(R.checkpoint, baseKey);
+    const stored = rawStored && job.canRetainAuthorizationView(rawStored.view_revision, boundary.view_revision)
       ? rawStored
       : null;
     const prefix = value => value ? [textMessage({ type: 'derived_history', covered_through: value.through, text: value.summary }, value.time)] : [];

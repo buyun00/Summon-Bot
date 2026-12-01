@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const platformNames = { windows: 'Windows', macos: 'macOS', android: 'Android' };
-  const DRAG_SELECTOR = '.floating-header, .chat-header-actions, .sidebar-toolbar, .detail-panel-toolbar, .page-header, .usage-header, .models-header, .page-nav-bar, .ob-window-bar, [data-tauri-drag-region]';
+  const DRAG_SELECTOR = '.floating-header, .chat-header-actions, .sidebar-toolbar, .detail-panel-toolbar, .usage-header, .models-header, .page-nav-bar, .ob-window-bar, [data-tauri-drag-region]';
   const NO_DRAG_SELECTOR = 'button, a, input, textarea, select, summary, [contenteditable], .context-menu, .quota-popover, summon-wordmark, .chat-title-pill, .ob-window-controls, .summon-window-controls, [data-no-drag]';
   let catalog = null, desktop = null, desktopUpdate = null, failure = '', requestId = 0;
   let customDragBound = false, customControlsMounted = false;
@@ -76,23 +76,13 @@
   }
   function syncWindowChrome() {
     const root = document.documentElement;
-    if (!desktop?.windowControlsOverlay) return;
+    const insets = desktop?.windowControlsInsets;
+    if (!insets) return;
     root.classList.add('desktop-overlay');
     root.dataset.desktopPlatform = desktop.platform;
     root.dataset.desktopEngine = desktop.engine || 'tauri';
-    if (desktop.windowControlsInsets) {
-      const left = Number(desktop.windowControlsInsets.left) || 0;
-      const right = Number(desktop.windowControlsInsets.right) || 0;
-      root.style.setProperty('--window-controls-left', `${left}px`);
-      root.style.setProperty('--window-controls-right', `${right}px`);
-    } else {
-      const overlay = navigator.windowControlsOverlay;
-      const area = overlay?.getTitlebarAreaRect();
-      const left = area?.width > 0 ? area.x : desktop.platform === 'darwin' ? 80 : 0;
-      const right = area?.width > 0 ? Math.max(0, innerWidth - area.right) : desktop.platform === 'win32' ? 150 : 0;
-      root.style.setProperty('--window-controls-left', `${overlay && !overlay.visible ? 0 : left}px`);
-      root.style.setProperty('--window-controls-right', `${overlay && !overlay.visible ? 0 : right}px`);
-    }
+    root.style.setProperty('--window-controls-left', (Number(insets.left) || 0) + 'px');
+    root.style.setProperty('--window-controls-right', (Number(insets.right) || 0) + 'px');
     ensureCustomWindowControls();
     ensureCustomDragRegion();
   }
@@ -218,16 +208,8 @@
   });
   if (window.SummonDesktop) {
     window.SummonDesktop.getInfo().then(value => { setDesktopInfo(value); render(); }).catch(err => { console.error('[SummonDesktop] getInfo failed:', err); });
-    window.addEventListener('resize', syncWindowChrome);
-    navigator.windowControlsOverlay?.addEventListener('geometrychange', syncWindowChrome);
     window.SummonDesktop.onUpdate(value => { desktopUpdate = value; emitDesktopUpdate(); render(); });
     window.SummonDesktop.onOpenUpdates(open);
     window.SummonDesktop.onInstallRequested(install);
   }
-  // Remove the former offline shell without deleting chat records or drafts.
-  if ('serviceWorker' in navigator) navigator.serviceWorker.getRegistrations().then(registrations => Promise.all(registrations.map(registration => {
-    const worker = registration.active || registration.waiting || registration.installing;
-    return worker && new URL(worker.scriptURL).pathname === '/sw.js' ? registration.unregister() : undefined;
-  }))).catch(() => {});
-  if ('caches' in window) caches.keys().then(names => Promise.all(names.filter(name => name.startsWith('relay-shell-')).map(name => caches.delete(name)))).catch(() => {});
 })();

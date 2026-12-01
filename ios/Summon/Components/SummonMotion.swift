@@ -53,20 +53,18 @@ struct GreetingAvatar: View {
         Color(.sRGB, red: channels[slot*3], green: channels[slot*3+1], blue: channels[slot*3+2], opacity: 1)
     }
     static func make(shape: String, color: String, secondary: String?, ink: String?, paper: String?) -> PaperLook {
-        let legacy = !PaperLibrary.ids.contains(shape)
         let role = PaperLibrary.role(shape)
-        let pigment = PaperLibrary.paperColor(color, shape: shape)
         func rgb(_ hex: String) -> [Double] {
             let value = UInt32(hex.dropFirst(), radix: 16) ?? 0
             return [Double((value>>16)&255)/255, Double((value>>8)&255)/255, Double(value&255)/255]
         }
-        let paint = rgb(pigment), light = paint[0]*0.2126 + paint[1]*0.7152 + paint[2]*0.0722
+        let paint = rgb(color), light = paint[0]*0.2126 + paint[1]*0.7152 + paint[2]*0.0722
         let commands = PaperLibrary.models[role]?["body"] as? [[Any]] ?? []
-        let body = PaperLibrary.bodies[role] ?? CrewLibrary.path(commands)
+        let body = PaperLibrary.bodies[role] ?? PaperLibrary.path(commands)
         return PaperLook(commands: commands,
-                         channels: paint + rgb(legacy ? "#E6DDC8" : secondary ?? "#E6DDC8")
-                            + rgb(legacy ? "#414A3C" : ink ?? "#414A3C")
-                            + rgb(light > 0.69 ? "#485346" : legacy ? "#FFFBF0" : paper ?? "#FFFBF0"),
+                         channels: paint + rgb(secondary ?? "#E6DDC8")
+                            + rgb(ink ?? "#414A3C")
+                            + rgb(light > 0.69 ? "#485346" : paper ?? "#FFFBF0"),
                          body: body)
     }
     func blended(from: PaperLook, amount: Double) -> PaperLook {
@@ -78,6 +76,6 @@ struct GreetingAvatar: View {
                 return b
             }
         }
-        return PaperLook(commands: path, channels: zip(from.channels, channels).map { pair in pair.0 + (pair.1-pair.0)*amount }, body: CrewLibrary.path(path))
+        return PaperLook(commands: path, channels: zip(from.channels, channels).map { pair in pair.0 + (pair.1-pair.0)*amount }, body: PaperLibrary.path(path))
     }
 }

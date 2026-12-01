@@ -33,6 +33,22 @@ struct PaperFrame {
 }
 
 @MainActor enum PaperLibrary {
+    static func path(_ ops: [[Any]]) -> Path {
+        var path = Path()
+        for op in ops {
+            func n(_ i: Int) -> CGFloat { (op[i] as? NSNumber).map { CGFloat($0.doubleValue) } ?? 0 }
+            switch op.first as? String {
+            case "M": path.move(to: CGPoint(x:n(1), y:n(2)))
+            case "L": path.addLine(to: CGPoint(x:n(1), y:n(2)))
+            case "Q": path.addQuadCurve(to: CGPoint(x:n(3), y:n(4)), control: CGPoint(x:n(1), y:n(2)))
+            case "C": path.addCurve(to: CGPoint(x:n(5), y:n(6)), control1: CGPoint(x:n(1), y:n(2)), control2: CGPoint(x:n(3), y:n(4)))
+            case "Z": path.closeSubpath()
+            default: break
+            }
+        }
+        return path
+    }
+
     static let ids=["cercle","galet","squircle","capsule","triangle","hexagone","nuage","goutte"]
     static let names=["圆形","卵石","圆角方形","胶囊","三角形","六边形","云朵","水滴"]
     static let data:[String:Any] = {
@@ -41,7 +57,7 @@ struct PaperFrame {
     }()
     static let models=data["characters"] as? [String:[String:Any]] ?? [:]
     static let templates=data["templates"] as? [[String:String]] ?? []
-    static let bodies=models.mapValues { CrewLibrary.path($0["body"] as? [[Any]] ?? []) }
+    static let bodies=models.mapValues { PaperLibrary.path($0["body"] as? [[Any]] ?? []) }
     static let fibers=data["fibers"] as? [[Double]] ?? []
     static let fibersPath: Path = {
         var path = Path()
@@ -57,8 +73,7 @@ struct PaperFrame {
             Clip(duration:value["duration"] as? Double ?? 6.4,once:value["once"] as? Bool ?? false,pingpong:value["pingpong"] as? Bool ?? false,rows:(value["rows"] as? [[String:Any]] ?? []).map(PaperFrame.init))
         }
     }
-    static func role(_ shape:String)->String { ids.contains(shape) ? shape : (data["legacyRoles"] as? [String:String])?[shape] ?? "cercle" }
-    static func paperColor(_ color:String,shape:String)->String { let raw=color.uppercased();return ids.contains(shape) ? raw : (data["legacyColors"] as? [String:String])?[raw] ?? raw }
+    static func role(_ shape: String) -> String { ids.contains(shape) ? shape : "cercle" }
     static func frame(role:String,state:String,time:Double)->PaperFrame {
         guard let clip=clips[role]?[state] ?? clips[role]?["idle"],!clip.rows.isEmpty else { return PaperFrame([:]) }
         let position:Double
@@ -71,7 +86,7 @@ struct PaperFrame {
     struct Arc {var back:Path;var front:Path;var width:Double;var opacity:Double}
     static let rings:[[Arc]] = {
         let value=data["rings"] as? [String:Any] ?? [:]
-        return (value["rows"] as? [[[String:Any]]] ?? []).map { row in row.map { Arc(back:CrewLibrary.path($0["back"] as? [[Any]] ?? []),front:CrewLibrary.path($0["front"] as? [[Any]] ?? []),width:$0["width"] as? Double ?? 1,opacity:$0["opacity"] as? Double ?? 1) } }
+        return (value["rows"] as? [[[String:Any]]] ?? []).map { row in row.map { Arc(back:PaperLibrary.path($0["back"] as? [[Any]] ?? []),front:PaperLibrary.path($0["front"] as? [[Any]] ?? []),width:$0["width"] as? Double ?? 1,opacity:$0["opacity"] as? Double ?? 1) } }
     }()
     static func arcs(time:Double)->[Arc] { guard !rings.isEmpty else {return []};return rings[min(Int(time.truncatingRemainder(dividingBy:4.3)*20),rings.count-1)] }
     static func eyeColor(_ color:String,paper:String)->Color {

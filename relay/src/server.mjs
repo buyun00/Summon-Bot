@@ -23,8 +23,7 @@ const staticAssets = new Map([
   ['/icons/owner-paper-frame.png', ['icons/owner-paper-frame.png', 'image/png']],
   ['/icons/ai-brands.svg', ['icons/ai-brands.svg', 'image/svg+xml']],
   ['/icons/ai-brands-LICENSE.txt', ['icons/ai-brands-LICENSE.txt', 'text/plain']],
-  ...['icon-192', 'icon-512', 'apple-touch-icon']
-    .map(name => [`/icons/${name}.png`, [`icons/${name}.png`, 'image/png']]),
+  ['/icons/icon-192.png', ['icons/icon-192.png', 'image/png']],
 ]);
 
 function parseAvatarDataUrl(dataUrl) {
@@ -265,13 +264,6 @@ export async function startRelayServer({
       if (closing) return json(res, 503, { error: '中枢服务正在重启', code: 'restarting' });
       const url = new URL(req.url || '/', 'http://relay.local');
       const pathname = url.pathname;
-
-      if (pathname === '/sw.js' && ['GET', 'HEAD'].includes(req.method)) {
-        const script = `self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',event=>event.waitUntil((async()=>{for(const name of await caches.keys())if(name.startsWith('relay-shell-'))await caches.delete(name);await self.clients.claim();await self.registration.unregister();})()));`;
-        res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store', 'Service-Worker-Allowed': '/' });
-        res.end(req.method === 'HEAD' ? undefined : script);
-        return;
-      }
 
       if (pathname === '/hub/health' && req.method === 'GET') {
         return json(res, 200, {

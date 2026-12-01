@@ -25,7 +25,7 @@ GitHub Actions publishes Windows, Apple Silicon macOS and Android packages from 
 
 | Client | Implementation | Update Mechanism |
 | --- | --- | --- |
-| Web | Standard browser app (PWA retired) | Reload after deployment; legacy `/sw.js` only clears old offline caches and unregisters itself while keeping drafts and settings |
+| Web | Standard browser app | Refresh the page after the runtime update |
 | Desktop (Windows / macOS) | Tauri (`desktop-tauri`) loading formal Web UI | Auto-checks and downloads in background; click "Install Update" in the avatar menu to stop local runtime, apply update (NSIS silent install on Windows / atomic DMG replace on macOS), and relaunch |
 | Android | Native Kotlin / Jetpack Compose | Foreground check, background APK download, and one-click install from the avatar menu |
 | iOS | Native SwiftUI (iOS 26+) | Installed and updated via TestFlight internal testing |

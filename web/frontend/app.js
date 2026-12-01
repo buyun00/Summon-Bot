@@ -581,12 +581,12 @@ const resourceLabels = {
   calls:'当前周期调用数', tokens:'当前周期 Token', active_ms:'累计活跃时间（毫秒）',
 };
 const ui = {
-  view:'chat', lastPanelView:'overview', settingsTab:'general', returnToSettingsTab:null, hostProfileSaving:false, userProfileSaving:false, roomId:null, creatingRoom:false, creatingRoomBusy:false, draftWorkspaceId:'', botId:null, executionRef:null, executionDetail:null, fileId:null, fileDetail:null, fileRevision:null,
+  view:'chat', lastPanelView:'overview', settingsTab:'general', returnToSettingsTab:null, hostProfileSaving:false, userProfileSaving:false, roomId:null, creatingRoom:false, creatingRoomBusy:false, draftWorkspaceId:'',
   messages:[], roomActivities:[], roomTasks:[], selectedTaskIdByRoom:{}, draftTaskByRoom:{}, roomDrawerMode:'plan', optimisticRoomWork:{}, roomWorkEpoch:{}, roomSuspendedRuns:[], activityTickerIndex:0, mobileRoom:false, draftReplies:{}, drafts:{}, draftTargets:{}, draftAttachments:{},
   draftReferences:{}, localMessages:{}, loading:true, refreshing:false, streamConnected:false, connectionNotice:'',
   detailOpen:false, detailTab:'details', profileBotId:null, avatarEditing:false, avatarDraft:null, avatarTab:'bot',
   avatarSelectionRevision:0, searchOpen:false, roomQuery:'', archiveDrawerOpen:false, menu:null, sendingRooms:new Set(), navigationSeq:0,
-  messageCache:new Map(), roomReadSeq:{}, executionInputs:new Map(), loadingExecutions:new Map(),
+  messageCache:new Map(), roomReadSeq:{},
   promptDrafts:new Map(), promptSubmitting:new Set(), execPromptDrafts:new Map(), execPromptBusy:new Set(), execPromptMasked:new Map(),
   collapsedPromptDocks:new Set(), expandedPromptDocks:new Set(), dismissedReplyDocks:new Set(),
   historyEpoch:null, historyGeneration:0, retiredHistoryEpochs:new Set(), desktopUpdate:null,
@@ -886,8 +886,6 @@ async function closeModal(modal = $('#modal'), { suppressReturn = false } = {}) 
   if (returnTab) openSettingsModal(returnTab);
 }
 const renderSignature = html => html
-  .replace(/summon-avatar-clip-\d+/g, 'summon-avatar-clip')
-  .replace(/crew-\d+/g, 'crew-id')
   .replace(/paper-avatar-\d+/g, 'paper-avatar-id')
   .replace(/(data-live-timer[^>]*>)[^<]*/g, '$1')
   .replace(/(data-live-quiet-duration[^>]*>)[^<]*/g, '$1');
@@ -924,7 +922,6 @@ function renderPageNavBar(activeView = ui.view) {
   return `<nav class="page-nav-bar" aria-label="页面导航"><div class="page-nav-left"><button type="button" class="float-pill-btn" data-action="navigate" data-view="chat">${icon('back', 15)}<span>聊天</span></button><div class="page-nav-tabs">${tabs.filter(tab => tab.id !== 'chat').map(tab => `<button type="button" class="${activeView === tab.id ? 'active' : ''}" data-action="navigate" data-view="${tab.id}">${shortTitles[tab.id] || tab.title}</button>`).join('')}</div></div></nav>`;
 }
 window.SummonPageNav = renderPageNavBar;
-function pageHeader(buttons = '') { return `${renderPageNavBar()}<div class="page-header"><div><h1>${esc(tabs.find(tab => tab.id === ui.view)?.title)}</h1></div><div class="page-tools">${buttons}</div></div>`; }
 function toast(message, error = false) {
   if ($$('.toast').some(node => node.textContent === message)) return;
   const node = document.createElement('div'); node.className = `toast${error ? ' error' : ''}`; node.textContent = message; $('#toasts').append(node);
@@ -1163,7 +1160,7 @@ function canvasOverviewContext() {
     state, esc, icon, avatar, groupAvatar, labels, LIVE_EXEC_STATUSES,
     executionLabel, executionError, executionPath, refKey, sameRef,
     roomById, botById, nameOf, formatTime, formatMemoryScope, formatBotModelSummary,
-    renderReference, renderBotControls, api, toast, refresh, selectRoom,
+    renderReference, renderBotControls, openFileEdit, api, toast, refresh, selectRoom,
   };
 }
 function render() {
@@ -1359,7 +1356,6 @@ async function refresh(force = false) {
       if (!ui.roomId) ui.creatingRoom = true;
       await restoreRoomMessages(ui.roomId);
     }
-    if (!botById(ui.botId)) ui.botId = state.bots[0]?.id ?? null;
     if (ui.archiveDrawerOpen && !(state.archivedRooms || []).length) ui.archiveDrawerOpen = false;
     const visibleRooms = new Set([...state.rooms, ...(state.archivedRooms || [])].map(room => room.id));
     for (const id of ui.messageCache.keys()) if (!visibleRooms.has(id)) {
@@ -1513,9 +1509,8 @@ async function requestSyncedSnapshot(path, previous) {
 function clientSessionSnapshot() {
   const attachments = Object.fromEntries(Object.entries(ui.draftAttachments).map(([id, items]) => [id, items.map(({ preview, ...item }) => item)]));
   const localMessages = Object.fromEntries(Object.entries(ui.localMessages).map(([id, entries]) => [id, Object.values(entries)]));
-  const executionInputs = [...ui.executionInputs].filter(([,entry]) => !entry.submitted).map(([key,{ busy, ...entry }]) => [key,entry]);
   return { historyEpoch:ui.historyEpoch, roomId:ui.roomId, mobileRoom:ui.mobileRoom, drafts:ui.drafts, targets:ui.draftTargets,
-    references:ui.draftReferences, attachments, localMessages, executionInputs, replies:ui.draftReplies };
+    references:ui.draftReferences, attachments, localMessages, replies:ui.draftReplies };
 }
 
 function persistClientSession() {
@@ -1541,9 +1536,6 @@ function restoreClientSession(saved) {
   ui.roomId = saved.roomId ?? ui.roomId; ui.mobileRoom = !!saved.mobileRoom;
   ui.drafts = saved.drafts || {}; ui.draftTargets = saved.targets || {}; ui.draftReferences = saved.references || {};
   ui.draftReplies = saved.replies || {};
-  if (saved.reply?.roomId && !ui.draftReplies[saved.reply.roomId]) ui.draftReplies[saved.reply.roomId] = saved.reply;
-  if (Array.isArray(saved.executionInputs)) for (const [key,entry] of saved.executionInputs)
-    if (typeof key === 'string' && typeof entry?.text === 'string') ui.executionInputs.set(key,entry);
   for (const [id, entries] of Object.entries(saved.attachments || {})) {
     ui.draftAttachments[id] = entries.filter(entry => entry.status === 'ready' && attachmentUrl(entry.attachment) || entry.file instanceof File)
       .map(entry => ['ready','staged'].includes(entry.status) ? entry : { ...entry, status:'error', error:'上传尚未确认，可重试' });
@@ -1613,7 +1605,6 @@ async function navigate(view) {
   if (view === 'models') return openSettingsModal('models');
   if (view === 'wakeups') return openSettingsModal('wakeups');
   if (view === 'connections') return openSettingsModal('connection');
-  if (['members', 'executions', 'files'].includes(view)) view = 'overview';
   if (!['chat', 'overview', 'usage'].includes(view)) view = 'chat';
   ui.navigationSeq++; ui.menu = null; ui.view = view; location.hash = view;
   if (view !== 'chat') { ui.creatingRoom = false; ui.lastPanelView = view; }
@@ -1902,7 +1893,6 @@ function deleteBotConfirm(bot) {
   if (!bot) return;
   openModal('彻底删除 Bot', bot.name, '<p>将永久删除该自定义 Bot 的配置与订阅，并清理其未完成任务。历史群消息仍保留发送者名称快照。</p>', async () => {
     await api('/api/bots/' + encodeURIComponent(bot.id), 'DELETE', { revision: bot.revision });
-    if (ui.botId === bot.id) ui.botId = null;
     if (ui.profileBotId === bot.id) ui.profileBotId = null;
   }, '彻底删除');
 }
@@ -2022,25 +2012,6 @@ async function openBotEdit(bot) {
   updateLevels();
 }
 
-function resourceChoices(name, records, ids) {
-  const options = [...records, ...ids.filter(id => id !== '*' && !records.some(item => item.id === id))
-    .map(id => ({ id, name: id + ' · 现有授权' }))];
-  return `<fieldset class="form-field member-options"><legend>${esc(name)}</legend>${options.map(item => `<label class="member-choice">
-    <span>${esc(item.name || item.id)}${item.path ? `<small>${esc(item.path)}</small>` : ''}</span>
-    <input type="checkbox" name="${esc(name)}" value="${esc(item.id)}" ${ids.includes(item.id) ? 'checked' : ''}></label>`).join('')}</fieldset>`;
-}
-
-async function editBotAccess(bot) {
-  const path = '/api/bots/' + encodeURIComponent(bot.id) + '/access';
-  const [access, models, workspaces] = await Promise.all([
-    api(path), api('/api/model-settings').catch(() => ({ connections:[] })), readList('/api/workspaces').catch(() => []),
-  ]);
-  const permissions = resourceChoices('模型连接',models.connections,access.model_ids) + resourceChoices('执行目录',workspaces,access.workspace_ids);
-  openModal(bot.name + ' 的资源权限','',permissions,async data => {
-    await api(path,'PATCH',{ revision:access.revision, model_ids:data.getAll('模型连接'), workspace_ids:data.getAll('执行目录') });
-  });
-}
-
 function editWorkspace(item) {
   const canPick = Boolean(window.SummonDesktop?.pickDirectory);
   const body = field('目录名称','name',item?.name || '',{ required:true }) + field('绝对路径','path',item?.path || '',{ required:true,placeholder:'D:/projects/example' }) +
@@ -2121,35 +2092,27 @@ function renderBotFolderSection(bot) {
     ${rows || '<p class="panel-empty">暂无目录文件</p>'}`;
 }
 
-async function openExecutionForm() {
-  const workspaces = await readList('/api/workspaces');
-  const choices = [{ value:'', label:'默认工作区' }, ...workspaces.map(item => ({ value:item.id, label:item.name + ' · ' + item.path }))];
-  openModal('执行本机命令', '', selectField('执行目录', 'workspace', choices, '') +
-    field('命令（Shell）', 'shell', '', { type:'textarea', rows:4, required:true, placeholder:'输入要在本机执行的命令' }), async data => {
-    const workspace = data.get('workspace');
-    const detail = await api('/api/executions', 'POST', {
-      engine: 'exec',
-      input: { shell: data.get('shell').trim() },
-      ...(workspace ? { workspace: { kind: 'workspace', id: workspace } } : {}),
-    }, { clientId: newClientId() });
-    ui.executionRef = detail.execution_ref; ui.executionDetail = detail;
-  }, '执行');
-}
-
-function openFileEdit(element) {
-  const before = element.dataset.id ? ui.fileDetail : null;
+async function openFileEdit(before, space) {
+  let content = before?.content ?? '';
+  for (let cursor = before?.next_cursor; cursor;) {
+    const query = new URLSearchParams({ cursor, revision: String(before.revision) });
+    const page = await api(filePath(before.id) + '?' + query);
+    if (page.revision !== before.revision || typeof page.content !== 'string') throw new Error('未能读取完整资料，请重新打开后编辑。');
+    content += page.content;
+    cursor = page.next_cursor;
+  }
   const spaces = [...state.rooms.map(room => ({ value:refKey(room.ref), label:room.name })),
     ...state.bots.map(bot => ({ value:refKey({ kind:'bot', id:bot.id }), label:bot.name + ' 的私有资料' }))];
-  const scope = before?.space ?? (element.dataset.space ? { kind:element.dataset.kind, id:element.dataset.space } : ui.roomId ? roomRef(ui.roomId) : null);
+  const scope = before?.space ?? space ?? (ui.roomId ? roomRef(ui.roomId) : null);
   if (!before && !spaces.length) { toast('先创建会话或 Bot。'); return; }
   openModal(before ? '编辑资料' : '新增资料', '', (before ? '' : selectField('资料空间','space',spaces,refKey(scope))) +
     (before ? `<p>${esc(before.path)}</p>` : field('文件路径','path','',{ required:true, placeholder:'例如 notes.md' })) +
-    field('正文','content',before?.content || '',{ type:'textarea',rows:8 }), async data => {
+    field('正文','content',content,{ type:'textarea',rows:8 }), async data => {
     const [kind,id] = before ? [before.space.kind,before.space.id] : JSON.parse(data.get('space'));
     const path = before?.path ?? data.get('path').trim();
     const saved = await api('/api/files','POST',{ space:{ kind,id }, path, content_or_source:data.get('content'),
       ...(before ? { revision:before.revision, sources:before.sources } : {}) });
-    if (ui.view === 'files') { ui.fileId = saved.id; ui.fileRevision = null; await loadFile(saved.id); }
+    if (before && ui.view === 'overview') globalThis.SummonCanvasOverview.focusFile(saved.id);
   });
 }
 
@@ -2496,18 +2459,6 @@ function restoreMessageDraft(entry) {
   $('#message-input')?.focus();
 }
 
-async function controlExecution() {
-  const detail = ui.executionDetail;
-  const base = { target:detail.execution_ref, control_version:detail.control_version };
-  openModal('打断当前运行','中止当前在途工作并立即脱钩，会话保持活跃可直接接下一句话。',selectField('范围','scope',[
-    { value:'target_and_owned_calls',label:'此执行及全部非共享后代子执行（推荐）' },
-    { value:'target',label:'仅打断当前此执行' },
-  ],'target_and_owned_calls'),async data => {
-    const result = await api('/api/executions/stop','POST',{ ...base,scope:data.get('scope') },{ clientId:newClientId() });
-    ui.stopResults = result.targets;
-  },'立即打断');
-}
-
 async function act(action, element) {
   const { id, kind, workspaceId, path: refPath } = element.dataset;
   const ref = kind === 'workspace_file' ? { kind, workspace_id: workspaceId, path: refPath } : { kind, id };
@@ -2761,7 +2712,10 @@ async function act(action, element) {
   if (action === 'delete-group') return deleteGroup();
   if (action === 'older-messages') return loadOlderMessages();
   if (action === 'toggle-details' || action === 'open-bot-details') {
-    if (!ui.roomId && action === 'open-bot-details') { ui.botId = id; return navigate('members'); }
+    if (!ui.roomId && action === 'open-bot-details') {
+      await navigate('overview');
+      return globalThis.SummonCanvasOverview.focusBot(id);
+    }
     ui.detailOpen = action === 'open-bot-details' || !ui.detailOpen;
     ui.profileBotId = action === 'open-bot-details' ? id : null;
     ui.detailTab = ui.profileBotId ? 'details' : 'members'; ui.avatarEditing = false; ui.roomFiles = [];
@@ -2846,7 +2800,6 @@ async function act(action, element) {
   }
   if (action === 'new-bot') return openCreateBot();
   if (action === 'edit-bot') return openBotEdit(botById(id));
-  if (action === 'select-bot') { ui.botId = id; return render(); }
   if (action === 'toggle-bot') {
     const bot = botById(id);
     await api('/api/bots/' + encodeURIComponent(id),'PATCH',{ revision:bot.revision,enabled:!bot.enabled });
@@ -2945,19 +2898,6 @@ async function act(action, element) {
     else if (messages) messages.scrollTo({ top: messages.scrollHeight, behavior: 'smooth' });
     return;
   }
-  if (action === 'new-execution') return openExecutionForm();
-  if (action === 'stop-execution') return controlExecution();
-  if (action === 'more-execution-output') {
-    const detail = ui.executionDetail, selected = detail.execution_ref;
-    const next = await api(executionPath(selected) + '?cursor=' + encodeURIComponent(detail.next_cursor));
-    if (sameRef(ui.executionRef,selected) && ui.executionDetail?.next_cursor === detail.next_cursor
-      && (next.next_cursor !== detail.next_cursor || next.messages?.length || next.output_page?.text)) {
-      const pages = detail.output_pages || (detail.output_page ? [detail.output_page] : []);
-      const nextPage = next.output_page?.text ? [next.output_page] : [];
-      ui.executionDetail = { ...next,messages:[...(detail.messages || []),...(next.messages || [])],output_pages:[...pages,...nextPage] }; render();
-    }
-    return;
-  }
   if (action === 'open-file') return openReference({ kind:'file',id });
   if (action === 'open-attachment') {
     const url = element?.dataset?.url || '';
@@ -2978,15 +2918,7 @@ async function act(action, element) {
     if (url) { window.open(url, '_blank', 'noopener,noreferrer'); return; }
     return;
   }
-  if (action === 'open-file-revision') {
-    const targetRev = Number(element.dataset.revision);
-    const latestRev = ui.fileDetail?.latest_revision ?? ui.fileDetail?.revision;
-    ui.fileRevision = Number.isSafeInteger(targetRev) && targetRev > 0 && targetRev !== latestRev ? targetRev : null;
-    await loadFile(id, null, ui.fileRevision);
-    return render();
-  }
-  if (action === 'edit-file') return openFileEdit(element);
-  if (action === 'more-file') { await loadFile(ui.fileId,ui.fileDetail.next_cursor,ui.fileDetail.revision); return render(); }
+  if (action === 'add-file') return openFileEdit(null, { kind, id:element.dataset.space });
   if (action === 'add-wakeup' || action === 'edit-wakeup') return openWakeupEdit(wakeupById(id),element.dataset.room);
   if (action === 'toggle-wakeup') {
     const item = wakeupById(id);
@@ -3296,14 +3228,6 @@ document.addEventListener('input', event => {
     const submitBtn = card?.querySelector('[data-action="exec-prompt-submit"]');
     if (submitBtn) submitBtn.disabled = !ui.protocolReady || ui.execPromptBusy.has(key) || !event.target.value.trim();
   }
-  const form = event.target.closest('.execution-input-form');
-  if (form && ['input','structured'].includes(event.target.name)) {
-    const entry = ui.executionInputs.get(form.dataset.input) || {};
-    if (event.target.name === 'structured') entry.structured = event.target.checked;
-    else entry.text = event.target.value;
-    ui.executionInputs.set(form.dataset.input, entry);
-    persistClientSession();
-  }
 });
 document.addEventListener('keydown', event => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
@@ -3479,10 +3403,9 @@ document.addEventListener('submit', event => {
       });
     return;
   }
-  if (form.id !== 'message-form' && !form.matches('.execution-input-form')) return;
+  if (form.id !== 'message-form') return;
   event.preventDefault();
-  const action = form.id === 'message-form' ? submitRoomMessage(form) : submitExecutionInput(form);
-  void action.catch(error => toast(error.message,true));
+  void submitRoomMessage(form).catch(error => toast(error.message,true));
 });
 
 async function submitRoomMessage(form) {
@@ -3504,32 +3427,6 @@ async function submitRoomMessage(form) {
   await sendLocalMessage(entry,true);
 }
 
-async function submitExecutionInput(form) {
-  const detail = ui.executionDetail;
-  const option = detail && inputOptions(detail).find(item => item.key === form.dataset.input);
-  if (!option || !ui.protocolReady) return;
-  const text = form.elements.input.value;
-  if (!text.length) return;
-  const entry = ui.executionInputs.get(option.key) || {};
-  if (entry.busy || entry.submitted) return;
-  const structured = form.elements.structured?.checked === true;
-  let input = text;
-  if (structured) {
-    try { input = JSON.parse(text); }
-    catch { throw new Error('JSON 输入格式无效。'); }
-  }
-  if (entry.submittedText !== text || (entry.submittedStructured === true) !== structured) entry.clientId = newClientId();
-  Object.assign(entry,{ text,structured,submittedText:text,submittedStructured:structured,busy:true }); ui.executionInputs.set(option.key,entry);
-  render();
-  try {
-    await persistClientSession();
-    const receipt = await api('/api/executions/input','POST',{ target:detail.execution_ref,kind:option.kind,control_version:detail.control_version,
-      ...(option.request_id ? { request_id: option.request_id } : {}), input },{ clientId:entry.clientId });
-    entry.receipt = { status:receipt.status, call_id:receipt.call_id };
-    entry.submitted = !['unknown','prepared','not_submitted','failed','unsupported'].includes(receipt.status);
-    await refresh();
-  } finally { entry.busy = false; render(); }
-}
 $('#modal').addEventListener('click', event => { if (event.target === $('#modal')) { const box = $('#modal').getBoundingClientRect(); if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) closeModal(); } });
 $('#modal').addEventListener('cancel', event => { event.preventDefault(); closeModal(); });
 window.addEventListener('hashchange', () => { const view = location.hash.slice(1); if (tabs.some(tab => tab.id === view) && ui.view !== view) navigate(view); });
@@ -6128,7 +6025,7 @@ function renderDetailPanel(room, bot) {
   } else if (tab === 'library') {
     const space = roomRef(room.id);
     const filesList = (ui.roomFiles && ui.roomFiles.length) ? ui.roomFiles : (room.room_files || []);
-    body = `<div class="profile-section-heading"><span>本群共享资料与约定</span><button class="icon-button" data-action="edit-file" data-kind="${space.kind}" data-space="${esc(space.id)}" aria-label="新增资料">${icon('plus',20)}</button></div>
+    body = `<div class="profile-section-heading"><span>本群共享资料与约定</span><button class="icon-button" data-action="add-file" data-kind="${space.kind}" data-space="${esc(space.id)}" aria-label="新增资料">${icon('plus',20)}</button></div>
       ${filesList.map(file => {
         const pinned = room.pins.some(ref => sameRef(ref,file.ref));
         return `<div class="pin-row"><button class="profile-record record-button" data-action="open-file" data-id="${esc(file.id)}"><strong>${esc(file.name || file.path)}</strong><small>v${esc(file.revision ?? 1)}</small></button>
@@ -6193,133 +6090,11 @@ function renderDetailPanel(room, bot) {
     <div class="detail-panel-body">${body}</div>${footer}</div></aside>`;
 }
 
-const inputActions = { reply:'回答', steer:'追加输入', next:'继续输入' };
-const stopLabels = { pending:'打断中', unknown:'结果未知', stopped:'已确认停止', unsupported:'不支持取消' };
 const ENGINE_DISPLAY_NAMES = { pi: 'Pi 会话', exec: '本机命令', agy: 'Antigravity (AGY)', codex: 'Codex', opencode: 'OpenCode (ACP)', 'claude-code': 'Claude Code', 'grok-build': 'Grok Build' };
 const executionLabel = item => item.kind === 'conversation'
   ? '内部对话'
   : (ENGINE_DISPLAY_NAMES[item.engine] || (state.engines || []).find(e => e.id === item.engine)?.name || item.engine || '执行会话');
-const executionTitle = item => [executionLabel(item), item.space?.kind === 'room' ? roomById(item.space.id)?.name : null].filter(Boolean).join(' · ');
 const executionError = item => [item.last_error?.exit_code != null ? `退出码 ${item.last_error.exit_code}` : null, item.last_error?.code, item.last_error?.message].filter(Boolean).join(' · ');
-
-function renderExecutionRow(item) {
-  const ref = item.execution_ref;
-  const status = item.status || 'unknown';
-  const error = executionError(item);
-  const progress = item.live_progress || item.work_summary || item.pending_requests?.[0]?.question || '';
-  const selected = sameRef(ui.executionRef, ref);
-  return `<button class="profile-record record-button execution-row ${selected ? 'selected' : ''}" data-action="open-execution" data-kind="${esc(ref.kind)}" data-id="${esc(ref.id)}">
-    <strong>${esc(executionTitle(item))}</strong>
-    <small>${esc([item.bot_id && nameOf(item.bot_id), labels[status] || status, item.control?.state === 'paused' && '控制已暂停'].filter(Boolean).join(' · '))}</small>
-    ${progress ? `<small class="subtle">${esc(progress)}</small>` : ''}
-    ${error ? `<small class="execution-error">${esc(error)}</small>` : ''}</button>`;
-}
-
-async function loadExecution(ref) {
-  const request = {};
-  ui.loadingExecutions.set(refKey(ref), request);
-  try {
-    const detail = await api(executionPath(ref));
-    if (ui.loadingExecutions.get(refKey(ref)) !== request || !sameRef(ui.executionRef, ref)) return;
-    const previous = ui.executionDetail;
-    if (sameRef(previous?.execution_ref,ref)) {
-      const remote = new Set((detail.messages || []).map(entry => entry.id));
-      if (previous.messages?.some(entry => !remote.has(entry.id))) {
-        detail.messages = [...(detail.messages || []),...previous.messages.filter(entry => !remote.has(entry.id))];
-        detail.next_cursor = previous.next_cursor;
-      }
-      if (previous.output_call_id === detail.output_call_id && previous.output_pages?.length > 1) {
-        detail.output_pages = [detail.output_page, ...previous.output_pages.slice(1)].filter(Boolean);
-        detail.next_cursor = previous.next_cursor;
-      }
-    }
-    ui.executionDetail = detail;
-  } catch (error) {
-    if (error.status === 404 && sameRef(ui.executionRef, ref)) ui.executionDetail = null;
-    throw error;
-  } finally {
-    if (ui.loadingExecutions.get(refKey(ref)) === request) ui.loadingExecutions.delete(refKey(ref));
-  }
-}
-
-function inputOptions(detail) {
-  const options = [];
-  for (const req of detail.pending_requests || []) {
-    options.push({
-      kind: 'reply',
-      request_id: req.request_id,
-      question: req.question,
-      choices: req.choices || [],
-      key: JSON.stringify([detail.execution_ref, detail.control_version, 'reply', req.request_id]),
-    });
-  }
-  if (detail.can_steer) {
-    options.push({ kind: 'steer', key: JSON.stringify([detail.execution_ref, detail.control_version, 'steer']) });
-  }
-  if (detail.can_continue) {
-    options.push({ kind: 'next', key: JSON.stringify([detail.execution_ref, detail.control_version, 'next']) });
-  }
-  return options;
-}
-
-function renderInputOption(option, index) {
-  const pending = ui.executionInputs.get(option.key);
-  const id = 'execution-input-' + index;
-  const question = option.question;
-  const choices = option.choices || [];
-  return `<form class="execution-input-form" data-input="${esc(option.key)}"><label for="${id}">${inputActions[option.kind]}</label>
-    ${option.request_id ? `<small>请求 ${esc(option.request_id)}</small>` : ''}
-    ${question ? `<p class="execution-input-question">${esc(question)}</p>` : ''}
-    ${choices.length ? `<select name="input" id="${id}" required><option value="">选择回答</option>${choices.map(choice => `<option value="${esc(choice.id)}" ${pending?.text === choice.id ? 'selected' : ''}>${esc(choice.label || choice.id)}</option>`).join('')}</select>`
-      : `<textarea id="${id}" name="input" rows="2" required>${esc(pending?.text || '')}</textarea>`}
-    ${pending?.receipt?.status ? `<small>回执 · ${esc(labels[pending.receipt.status] || pending.receipt.status)}</small>` : ''}
-    <button class="primary-button" type="submit" ${!ui.protocolReady || pending?.busy || pending?.submitted ? 'disabled' : ''}>${pending?.submitted ? '已提交' : inputActions[option.kind]}</button></form>`;
-}
-
-function renderExecutionDetail(detail) {
-  if (!detail) return '<p class="panel-empty">选择会话查看输入、输出和控制</p>';
-  const error = executionError(detail);
-  const stop = detail.can_stop;
-  const logs = (detail.messages || []).map(entry => {
-    const msg = entry.message || entry;
-    const content = msg.content ?? msg.text ?? msg.output ?? msg;
-    const display = Array.isArray(content) ? content.map(part => part.text ?? JSON.stringify(part)).join('\n')
-      : typeof content === 'string' ? content : JSON.stringify(content, null, 2);
-    return `<article class="execution-log"><small>${esc(msg.role || entry.type || '输出')}</small><pre>${esc(display)}</pre></article>`;
-  }).join('');
-  const output = detail.output == null || detail.output === detail.output_page?.text ? '' :
-    `<pre class="execution-output">${esc(typeof detail.output === 'string' ? detail.output : JSON.stringify(detail.output,null,2))}</pre>`;
-  const streamOutput = (detail.output_pages || (detail.output_page ? [detail.output_page] : [])).map(page =>
-    `<pre class="execution-output">${esc(page.text ?? '')}</pre>`).join('');
-  const native = detail.native ? `<details><summary>连接返回的标识</summary><pre class="execution-output">${esc(JSON.stringify(detail.native,null,2))}</pre></details>` : '';
-  return `<div class="execution-facts"><h2>${esc(executionTitle(detail))}</h2><dl>
-    <dt>执行状态</dt><dd>${statusPill(detail.status || 'unknown')}</dd>
-    ${error ? `<dt>最近运行错误</dt><dd class="execution-error">${esc(error)}</dd>` : ''}
-    <dt>控制</dt><dd>${statusPill(detail.control?.state)} ${esc(stopLabels[detail.control?.stop_status] || '')}</dd>
-    ${detail.execution_actor || detail.bot_id ? `<dt>执行身份</dt><dd>${esc(nameOf(detail.execution_actor?.id || detail.bot_id))}</dd>` : ''}
-    ${detail.submitted_by ? `<dt>提交者</dt><dd>${esc(nameOf(detail.submitted_by.id))}</dd>` : ''}
-    ${detail.model?.id ? `<dt>模型</dt><dd>${esc(detail.model.id)}${detail.model.thinking_level ? ' · ' + esc(detail.model.thinking_level) : ''}</dd>` : ''}
-    ${detail.latest_call_id ? `<dt>调用</dt><dd>${renderReference({ kind:'call',id:detail.latest_call_id })}</dd>` : ''}
-    ${detail.origin_message_id ? `<dt>来源消息</dt><dd>${renderReference({ kind:'event',id:detail.origin_message_id })}</dd>` : ''}
-    </dl>${native}</div>
-    <div class="execution-actions">${stop ? '<button class="secondary-button" data-action="stop-execution">打断当前运行</button>' : ''}
-      ${detail.status === 'suspended' ? `<button class="primary-button" data-action="retry-suspended" data-conversation="${esc(detail.execution_ref?.id || detail.id)}">重试运行</button>` : ''}</div>
-    ${ui.stopResults ? `<ul class="execution-stop-results">${ui.stopResults.map(item => `<li>${esc(refLabel(item.target))} · ${esc(stopLabels[item.status || item.control?.stop_status] || item.status || '')}${item.partial_snapshot?.touched_files?.length ? ` · 已触及 ${item.partial_snapshot.touched_files.length} 个文件` : ''}</li>`).join('')}</ul>` : ''}
-    ${inputOptions(detail).map(renderInputOption).join('')}
-    ${output || logs || streamOutput ? `<h3>输入与输出</h3>${output}${logs}${streamOutput}` : ''}
-    ${detail.next_cursor ? '<button data-action="more-execution-output" class="text-button">读取后续日志</button>' : ''}`;
-}
-
-function trackedList(kind, endpoint, renderRow) {
-  const page = ui.listPages?.[kind];
-  const rows = state[kind].map(renderRow).join('') || '<p class="panel-empty">暂无记录</p>';
-  return rows + (page?.next_cursor ? `<button class="text-button" data-action="more-list" data-kind="${kind}" data-endpoint="${endpoint}">加载更多</button>` : '');
-}
-
-function renderExecutions() {
-  return `<div class="page">${pageHeader('<button class="primary-button" data-action="new-execution">打开会话</button>')}<div class="object-layout"><section class="object-list">${trackedList('executions','/api/executions',renderExecutionRow)}</section>
-    <section class="object-detail">${renderExecutionDetail(ui.executionDetail)}</section></div></div>`;
-}
 
 function renderBotControls(bot) {
   if (bot.archived_at) {
@@ -6329,67 +6104,6 @@ function renderBotControls(bot) {
   return `<button class="secondary-button" data-action="toggle-bot" data-id="${esc(bot.id)}">${bot.enabled ? '暂停 Bot' : '恢复 Bot'}</button>
     ${bot.archivable ? `<button class="text-button" data-action="archive-bot" data-id="${esc(bot.id)}">归档</button>` : ''}
     ${bot.deletable ? `<button class="text-button" data-action="delete-bot" data-id="${esc(bot.id)}">删除</button>` : ''}`;
-}
-
-function renderMembers() {
-  const bot = botById(ui.botId) || (state.archivedBots || []).find(item => item.id === ui.botId);
-  const rows = state.bots.map(item => `<button class="profile-record record-button member-row ${item.id === ui.botId ? 'selected' : ''}" data-action="select-bot" data-id="${esc(item.id)}">
-    ${avatar(item.id,40)}<span><strong>${esc(item.name)}</strong><small>${esc(botActivity(item).text)}</small></span></button>`).join('');
-  const archived = (state.archivedBots || []).length ? `<details class="models-advanced" style="margin-top:12px"><summary>已归档 Bot（${state.archivedBots.length}）</summary>${state.archivedBots.map(item =>
-    `<button class="profile-record record-button member-row ${item.id === ui.botId ? 'selected' : ''}" data-action="select-bot" data-id="${esc(item.id)}">
-      ${avatar(item.id,36)}<span><strong>${esc(item.name)}</strong><small>已归档</small></span></button>`).join('')}</details>` : '';
-  const roleEntry = bot?.role_id && (state.roles || []).find(r => r.id === bot.role_id);
-  const botGroups = bot ? groupRooms().filter(room => room.members.includes(bot.id)) : [];
-  const groupsHtml = botGroups.length
-    ? `<div class="member-groups-section"><span class="subtle" style="font-size:var(--text-caption)">所在群聊</span><div class="member-groups-list">${botGroups.map(room => `<button type="button" class="member-group-chip" data-action="select-room" data-id="${esc(room.id)}">${groupAvatar(room, 22, '')}<span>${esc(room.name)}</span></button>`).join('')}</div></div>`
-    : '';
-  const controls = bot ? `<h2>${esc(bot.name)}${bot.archived_at ? '（已归档）' : ''}</h2>
-    <p class="subtle" style="margin:6px 0 4px;font-size:var(--text-caption)">修订 r${esc(bot.revision ?? 1)} · 角色：${esc(roleEntry ? `${roleEntry.name} (${roleEntry.id})` : (bot.role_id || '未指定'))}</p>
-    <p class="subtle" style="margin:0 0 12px;font-size:var(--text-caption)">${esc(formatBotModelSummary(bot))}</p>
-    ${bot.public_duty ? `<p class="subtle" style="margin:0 0 10px;font-size:var(--text-meta);color:var(--ink-2)">${esc(bot.public_duty)}</p>` : ''}
-    ${groupsHtml}
-    <p class="profile-prompt">${esc(bot.instructions || '')}</p>${renderBotFolderSection(bot)}${renderBotMemorySection(bot)}<div class="execution-actions">
-    ${!bot.archived_at ? `<button class="primary-button" data-action="edit-bot" data-id="${esc(bot.id)}">编辑 Bot</button>` : ''}${renderBotControls(bot)}</div>` : '';
-  return `<div class="page">${pageHeader('<button class="primary-button" data-action="new-bot">创建 Bot</button>')}
-    <div class="object-layout"><section class="object-list">${rows || '<p class="panel-empty">暂无 Bot</p>'}${archived}</section><section class="object-detail">${controls}</section></div></div>`;
-}
-
-async function loadFile(id, cursor, revision) {
-  const qs = new URLSearchParams();
-  if (cursor) qs.set('cursor', cursor);
-  if (Number.isSafeInteger(revision) && revision > 0) qs.set('revision', String(revision));
-  const query = qs.toString();
-  const detail = await api(filePath(id) + (query ? '?' + query : ''));
-  if (ui.fileId === id) ui.fileDetail = cursor ? { ...detail, content:(ui.fileDetail.content || '') + (detail.content || '') } : detail;
-}
-
-function renderFiles() {
-  const item = ui.fileDetail;
-  const rows = trackedList('files','/api/files', file => `<button class="profile-record record-button ${file.id === ui.fileId ? 'selected' : ''}" data-action="open-file" data-id="${esc(file.id)}">
-    <strong>${esc(file.name || file.path)}</strong><small>${file.deleted_room ? '已删群归档 · ' : ''}${esc(file.space ? refLabel(file.space) : '')} · 修订 v${esc(file.revision)}</small></button>`);
-  const baseDownload = item ? filePath(item.id) + '/download' : '';
-  const rawLink = typeof item?.url === 'string' && (item.url === baseDownload || item.url.startsWith(baseDownload + '?revision=')) ? item.url : '';
-  const link = rawLink ? (window.SummonHub?.apiPath?.(rawLink) || rawLink) : attachmentUrl(item);
-  const latestRev = item?.latest_revision ?? item?.revision;
-  const isHistorical = item && latestRev && item.revision !== latestRev;
-  const revHistory = Array.isArray(item?.revisions) && item.revisions.length > 1
-    ? `<div class="reference-list" style="margin:8px 0;align-items:center"><small class="subtle">版本历史：</small>${item.revisions.map(rev =>
-        `<button type="button" class="${rev.revision === item.revision ? 'primary-button' : 'secondary-button'}" style="padding:3px 10px;font-size:12px" data-action="open-file-revision" data-id="${esc(item.id)}" data-revision="${esc(rev.revision)}">v${esc(rev.revision)}${rev.revision === latestRev ? ' (当前正式版)' : ''}</button>`).join('')}</div>`
-    : '';
-  const scopeDesc = item?.space
-    ? (item.space.kind === 'bot' ? `私有记忆/资料（仅 ${nameOf(item.space.id)} 与你可读）` : item.space.kind === 'room' ? `群共享资料（${refLabel(item.space)}）` : refLabel(item.space))
-    : '';
-  const detail = item ? `<h2>${esc(item.path || item.name)}</h2>
-    <p class="subtle">当前查看修订 v${esc(item.revision)}${isHistorical ? `（历史快照 · 最新正式版为 v${esc(latestRev)}）` : '（当前正式版）'}${scopeDesc ? ` · 适用范围：${esc(scopeDesc)}` : ''}</p>
-    ${revHistory}
-    <div class="execution-actions">
-    ${link ? `<a href="${esc(link)}" download>下载</a>` : ''}${!isHistorical && item.path && typeof item.content === 'string' && !item.next_cursor ? `<button class="secondary-button" data-action="edit-file" data-id="${esc(item.id)}">编辑</button>` : ''}</div>
-    ${typeof item.content === 'string' ? `<pre class="execution-output">${esc(item.content)}</pre>` :
-      item.content_status === 'unavailable' ? '<p>文件内容不可用</p>' : ''}
-    ${item.next_cursor ? '<button class="text-button" data-action="more-file">读取后续内容</button>' : ''}
-    ${item.sources?.length ? `<div style="margin-top:10px"><small class="subtle">修订来源凭据：</small><div class="reference-list">${item.sources.map(ref => renderReference(ref)).join('')}</div></div>` : ''}` : '<p class="panel-empty">选择文件查看内容</p>';
-  return `<div class="page">${pageHeader('<button class="primary-button" data-action="edit-file">新增资料</button>')}
-    <div class="object-layout"><section class="object-list">${rows}</section><section class="object-detail">${detail}</section></div></div>`;
 }
 
 function describeWakeup(rule) {
@@ -6436,15 +6150,6 @@ function renderWakeupRow(item) {
     ${item.archived ? '' : `<button class="text-button" data-action="edit-wakeup" data-id="${esc(item.id)}">编辑</button>
     <button class="text-button" data-action="toggle-wakeup" data-id="${esc(item.id)}">${item.enabled ? '停用' : '启用'}</button>`}
     ${item.rule.kind !== 'room_base' ? `<button class="text-button" data-action="delete-wakeup" data-id="${esc(item.id)}">删除</button>` : ''}</div>`;
-}
-
-function renderWakeups() {
-  const custom = state.wakeups.filter(item => item.rule.kind !== 'room_base');
-  const basic = state.wakeups.filter(item => item.rule.kind === 'room_base');
-  return `<div class="page">${pageHeader('<button class="primary-button" data-action="add-wakeup">新增订阅</button>')}
-    <div class="object-layout"><section class="object-list"><h2>基础关注</h2>${basic.map(renderWakeupRow).join('') || '<p class="panel-empty">暂无基础关注</p>'}</section>
-    <section class="object-detail"><h2>自定义订阅与提醒</h2>${custom.map(renderWakeupRow).join('') || '<p class="panel-empty">暂无自定义订阅与提醒</p>'}
-    ${ui.listPages?.wakeups?.next_cursor ? '<button class="text-button" data-action="more-list" data-kind="wakeups" data-endpoint="/api/wakeups">加载更多</button>' : ''}</section></div></div>`;
 }
 
 function handleAvatarAction(action, element) {
@@ -6512,7 +6217,7 @@ function renderAvatarPicker(mode = 'create') {
   const selected = window.SummonAvatars.normalize(ui.avatarDraft || botAvatar(profileBot())), tab = ui.avatarTab || 'bot';
   const save = mode === 'edit' ? avatarSaves.get(profileBot()?.id) : null;
   const saveStatus = save?.error ? `<div class="avatar-save-status error" role="status">头像尚未保存<button type="button" data-action="avatar-save-retry">重试</button><small>${esc(save.error)}</small></div>` : save && (save.running || save.savedVersion !== save.version) ? '<div class="avatar-save-status" role="status">正在保存…</div>' : mode === 'edit' ? '<div class="avatar-save-status" aria-hidden="true"></div>' : ''; 
-  const picker = `<div class="shape-grid">${window.SummonAvatars.shapes.map(shape => `<button type="button" class="shape-choice ${selected.shape === shape.id && !selected.image ? 'selected' : ''}" data-action="avatar-shape" data-shape="${shape.id}" data-mode="${mode}" aria-label="${shape.label}" aria-pressed="${selected.shape === shape.id}">${face({ ...selected, shape: shape.id, image: null }, 52, { static: true })}<small>${shape.label}</small></button>`).join('')}</div><div class="crew-palettes">${window.SummonAvatars.templates.map(p => `<button type="button" data-action="avatar-template" data-template="${p.id}" data-mode="${mode}" title="${p.name}" aria-label="${p.name}" aria-pressed="${selected.color === p.color && selected.secondary === p.secondary}" style="background:linear-gradient(135deg,${p.color} 82%,${p.secondary} 82%)">${p.name}</button>`).join('')}</div><details class="crew-custom" ${ui.avatarCustomOpen ? 'open' : ''}><summary>自定义颜色</summary>${[['color','纸片颜色'],['secondary','衬纸颜色'],['ink','边线颜色'],['paper','眼睛留白']].map(([key,label])=>`<label>${label}<input type="color" data-avatar-custom="${key}" data-mode="${mode}" value="${selected[key]}"></label>`).join('')}</details>`;
+  const picker = `<div class="shape-grid">${window.SummonAvatars.shapes.map(shape => `<button type="button" class="shape-choice ${selected.shape === shape.id && !selected.image ? 'selected' : ''}" data-action="avatar-shape" data-shape="${shape.id}" data-mode="${mode}" aria-label="${shape.label}" aria-pressed="${selected.shape === shape.id}">${face({ ...selected, shape: shape.id, image: null }, 52, { static: true })}<small>${shape.label}</small></button>`).join('')}</div><div class="avatar-palettes">${window.SummonAvatars.templates.map(p => `<button type="button" data-action="avatar-template" data-template="${p.id}" data-mode="${mode}" title="${p.name}" aria-label="${p.name}" aria-pressed="${selected.color === p.color && selected.secondary === p.secondary}" style="background:linear-gradient(135deg,${p.color} 82%,${p.secondary} 82%)">${p.name}</button>`).join('')}</div><details class="avatar-custom" ${ui.avatarCustomOpen ? 'open' : ''}><summary>自定义颜色</summary>${[['color','纸片颜色'],['secondary','衬纸颜色'],['ink','边线颜色'],['paper','眼睛留白']].map(([key,label])=>`<label>${label}<input type="color" data-avatar-custom="${key}" data-mode="${mode}" value="${selected[key]}"></label>`).join('')}</details>`;
 
   return `${saveStatus}<div class="avatar-picker ${mode === 'create' ? 'create-picker' : ''}">${mode === 'edit' ? `<div class="avatar-tabs">${[{ id: 'bot', label: 'Bot' }, { id: 'generate', label: '生成' }, { id: 'upload', label: '上传' }].map(item => `<button type="button" class="${tab === item.id ? 'active' : ''}" data-action="avatar-tab" data-tab="${item.id}">${item.label}</button>`).join('')}<button class="avatar-reset" type="button" data-action="avatar-reset">重置</button></div>` : ''}${mode === 'create' || tab === 'bot' ? picker : tab === 'generate' ? `<div class="avatar-tool"><p>随机组合造型与颜色</p><button class="secondary-button" data-action="avatar-random" type="button">${icon('spark', 18)}生成一个造型</button></div>` : `<div class="avatar-tool"><p>使用自己的图片</p><label class="upload-label" for="avatar-upload">${icon('upload', 23)}选择图片</label><input id="avatar-upload" type="file" accept="image/*" hidden><small>所选图片将缩放为头像</small></div>`}</div>`;
 }
@@ -6528,7 +6233,7 @@ function openCreateBot() {
   $('#modal-form').onsubmit = async event => {
     event.preventDefault(); const form = event.target, button = $('#create-bot-submit', form), name = $('#create-bot-name', form).value.trim(), avatar = { ...ui.avatarDraft }; if (!name) return;
     button.disabled = true; $('.form-error', event.target).textContent = '';
-    try { const bot = await api('/api/bots', 'POST', { name, instructions:'', avatar }); const ownsDialog = modal.open && $('#modal-form') === form; if (ownsDialog) await closeModal(modal); const stillOwns = $('#modal-form') === form; if (ownsDialog && stillOwns) ui.avatarDraft = null; ui.botId = bot.id; await refresh(); toast(`${bot.name} 已创建`); }
+    try { const bot = await api('/api/bots', 'POST', { name, instructions:'', avatar }); const ownsDialog = modal.open && $('#modal-form') === form; if (ownsDialog) await closeModal(modal); const stillOwns = $('#modal-form') === form; if (ownsDialog && stillOwns) ui.avatarDraft = null; await refresh(); toast(`${bot.name} 已创建`); }
     catch (error) { if (form.isConnected) $('.form-error', form).textContent = error.message; else toast(error.message, true); } finally { button.disabled = false; }
   };
   showModal(modal);
@@ -6703,7 +6408,7 @@ document.addEventListener('focusout', () => {
 window.addEventListener('pagehide', () => { persistClientSession(); });
 syncMobileViewport();
 
-document.addEventListener('toggle', event => { if(event.target.matches?.('.crew-custom')) ui.avatarCustomOpen = event.target.open; }, true);
+document.addEventListener('toggle', event => { if(event.target.matches?.('.avatar-custom')) ui.avatarCustomOpen = event.target.open; }, true);
 
 const initialView = location.hash.slice(1);
 if (tabs.some(tab => tab.id === initialView)) ui.view = initialView;

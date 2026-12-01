@@ -45,25 +45,34 @@ private data class PaperLook(val points: FloatArray, val colors: List<Color>) {
             val commands=PaperLibrary.data(context).getJSONObject("characters").getJSONObject(PaperLibrary.role(shape)).getJSONArray("body")
             val values=mutableListOf<Float>()
             for(i in 0 until commands.length()){val row=commands.getJSONArray(i);for(j in 1 until row.length())values.add(row.getDouble(j).toFloat())}
-            val pigment=summonColor(PaperLibrary.paperColor(context,color,shape));val legacy=shape !in PaperLibrary.ids
+            val pigment=summonColor(color)
             val light=pigment.red*.2126f+pigment.green*.7152f+pigment.blue*.0722f
-            return PaperLook(values.toFloatArray(),listOf(pigment,summonColor(if(legacy)"#E6DDC8" else secondary ?: "#E6DDC8"),summonColor(if(legacy)"#414A3C" else ink ?: "#414A3C"),summonColor(if(light>.69f)"#485346" else if(legacy)"#FFFBF0" else paper ?: "#FFFBF0")))
+            return PaperLook(values.toFloatArray(),listOf(pigment,summonColor(secondary ?: "#E6DDC8"),summonColor(ink ?: "#414A3C"),summonColor(if(light>.69f)"#485346" else paper ?: "#FFFBF0")))
         }
     }
 }
 
 object PaperLibrary {
+    private fun path(commands: JSONArray): Path = Path().apply {
+        for (index in 0 until commands.length()) {
+            val command = commands.getJSONArray(index)
+            fun coordinate(at: Int) = command.getDouble(at).toFloat()
+            when (command.getString(0)) {
+                "M" -> moveTo(coordinate(1), coordinate(2))
+                "L" -> lineTo(coordinate(1), coordinate(2))
+                "Q" -> quadTo(coordinate(1), coordinate(2), coordinate(3), coordinate(4))
+                "C" -> cubicTo(coordinate(1), coordinate(2), coordinate(3), coordinate(4), coordinate(5), coordinate(6))
+                "Z" -> close()
+            }
+        }
+    }
+
     val ids=listOf("cercle","galet","squircle","capsule","triangle","hexagone","nuage","goutte")
     val names=listOf("圆形","卵石","圆角方形","胶囊","三角形","六边形","云朵","水滴")
     val defaultColors=listOf("#7D824B","#B2634F","#597C91","#A87932","#B2634F","#4D5C69","#867399","#648468")
     private var loaded:JSONObject?=null
     fun data(context:Context):JSONObject=loaded ?: JSONObject(context.assets.open("paper-avatars.json").bufferedReader().use{it.readText()}).also{loaded=it}
-    fun role(shape:String):String=if(shape in ids)shape else when(shape){
-        "dev","square"->"squircle";"art","knowledge","clover","pentagon"->"galet";"music","research","drop"->"goutte"
-        "plan","ops","star4","hexagon"->"hexagone";"qa","cloud","flower"->"nuage";"write"->"triangle"
-        "data","translate","pill","star6"->"capsule";else->"cercle"
-    }
-    fun paperColor(context:Context,color:String,shape:String):String=if(shape in ids)color else data(context).getJSONObject("legacyColors").optString(color.uppercase(),color)
+    fun role(shape: String) = if (shape in ids) shape else "cercle"
     fun floats(a:JSONArray)=FloatArray(a.length()){a.getDouble(it).toFloat()}
     data class Dot(val x:Float,val y:Float,val radius:Float,val alpha:Float,val path:Path?,val rotation:Float)
     data class Frame(val body:FloatArray,val eyes:List<FloatArray>,val alpha:Float,val outline:FloatArray?=null,val dots:List<Dot> = emptyList(),val dotsBehind:Boolean=false,val arcs:List<Arc> = emptyList(),val notification:FloatArray?=null) {
@@ -77,17 +86,17 @@ object PaperLibrary {
     data class Arc(val back:Path,val front:Path,val width:Float,val alpha:Float)
     private val models=mutableMapOf<String,Model>()
     private var rings:List<List<Arc>>?=null
-    private fun arc(a:JSONObject)=Arc(CrewLibrary.path(a.getJSONArray("back")),CrewLibrary.path(a.getJSONArray("front")),a.getDouble("width").toFloat(),a.getDouble("opacity").toFloat())
+    private fun arc(a:JSONObject)=Arc(path(a.getJSONArray("back")),path(a.getJSONArray("front")),a.getDouble("width").toFloat(),a.getDouble("opacity").toFloat())
     private fun parseFrame(row:JSONObject):Frame {
         val eyes=row.getJSONArray("eyes");val dots=row.optJSONArray("dots");val arcs=row.optJSONArray("arcs")
         return Frame(floats(row.getJSONArray("body")),(0 until eyes.length()).map{floats(eyes.getJSONArray(it))},row.getDouble("alpha").toFloat(),
             row.optJSONArray("outline")?.let{floats(it)},
-            if(dots==null)emptyList() else (0 until dots.length()).map{i->val d=dots.getJSONObject(i);Dot(d.getDouble("x").toFloat(),d.getDouble("y").toFloat(),d.getDouble("r").toFloat(),d.getDouble("alpha").toFloat(),d.optJSONArray("path")?.let{CrewLibrary.path(it)},d.optDouble("rotation",0.0).toFloat())},
+            if(dots==null)emptyList() else (0 until dots.length()).map{i->val d=dots.getJSONObject(i);Dot(d.getDouble("x").toFloat(),d.getDouble("y").toFloat(),d.getDouble("r").toFloat(),d.getDouble("alpha").toFloat(),d.optJSONArray("path")?.let{path(it)},d.optDouble("rotation",0.0).toFloat())},
             row.optBoolean("dotsBehind"),if(arcs==null)emptyList() else (0 until arcs.length()).map{arc(arcs.getJSONObject(it))},row.optJSONArray("notification")?.let{floats(it)})
     }
     fun model(context:Context,role:String):Model=models.getOrPut(role){
         val model=data(context).getJSONObject("characters").getJSONObject(role);val clips=model.getJSONObject("frames");val shared=data(context).getJSONObject("sharedClips")
-        Model(CrewLibrary.path(model.getJSONArray("body")),(clips.keys().asSequence().toList()+shared.keys().asSequence().toList()).associateWith{key->
+        Model(path(model.getJSONArray("body")),(clips.keys().asSequence().toList()+shared.keys().asSequence().toList()).associateWith{key->
             val clip=shared.optJSONObject(key) ?: clips.getJSONObject(key);val rows=clip.getJSONArray("rows")
             Clip(clip.getDouble("duration").toFloat(),clip.getBoolean("once"),clip.getBoolean("pingpong"),(0 until rows.length()).map{i->parseFrame(rows.getJSONObject(i))})
         })
@@ -99,7 +108,7 @@ object PaperLibrary {
         return clip.frames[hi].blend(clip.frames[lo],x-lo)
     }
     fun arcs(context:Context,time:Float):List<Arc>{
-        val clips=rings ?: data(context).getJSONObject("rings").getJSONArray("rows").let{rows->(0 until rows.length()).map{i->val list=rows.getJSONArray(i);(0 until list.length()).map{j->val a=list.getJSONObject(j);Arc(CrewLibrary.path(a.getJSONArray("back")),CrewLibrary.path(a.getJSONArray("front")),a.getDouble("width").toFloat(),a.getDouble("opacity").toFloat())}}}.also{rings=it}
+        val clips=rings ?: data(context).getJSONObject("rings").getJSONArray("rows").let{rows->(0 until rows.length()).map{i->val list=rows.getJSONArray(i);(0 until list.length()).map{j->val a=list.getJSONObject(j);Arc(path(a.getJSONArray("back")),path(a.getJSONArray("front")),a.getDouble("width").toFloat(),a.getDouble("opacity").toFloat())}}}.also{rings=it}
         return clips[min(((time%4.3f)*20).toInt(),clips.lastIndex)]
     }
 }
@@ -150,7 +159,7 @@ fun BotAvatar(shape:String,color:String,image:String?=null,size:Dp=48.dp,modifie
     val outline=displayed.outline?.let{points->Path().apply{moveTo(points[0],points[1]);var i=2;while(i+5<points.size){cubicTo(points[i],points[i+1],points[i+2],points[i+3],points[i+4],points[i+5]);i+=6};close()}} ?: remember(look){look.path()}
     val fibers=remember{val rows=PaperLibrary.data(context).getJSONArray("fibers");(0 until rows.length()).map{PaperLibrary.floats(rows.getJSONArray(it))}}
     val isDarkGlass=LocalSummonIsDark.current
-    val pigmentHex=remember(color,shape){PaperLibrary.paperColor(context,color,shape).trim().uppercase()}
+    val pigmentHex=remember(color){color.trim().uppercase()}
     val glass=remember(pigmentHex,look.colors[0]){glassPaletteFor(pigmentHex,look.colors[0])}
     Canvas(modifier.size(size)){
         drawIntoCanvas{wrapper->

@@ -80,7 +80,7 @@
       const key = keyOf(item), active = running.get(key), style = getComputedStyle(item);
       snapshot.items.set(key, { opacity: style.opacity, transform: style.transform, remaining: active ? Math.max(0, active.until - performance.now()) : 0 });
     }
-    for (const selector of ['.shape-choice.selected', '.color-choice.selected', '.crew-palettes button[aria-pressed="true"]']) {
+    for (const selector of ['.shape-choice.selected', '.color-choice.selected', '.avatar-palettes button[aria-pressed="true"]']) {
       const selected = root.querySelector(selector); if (!selected) continue;
       const key = `${snapshot.rootKey}:${selector}`, active = rings.get(key);
       snapshot.selection.set(selector, { rect: active?.node?.isConnected ? rect(active.node) : rect(selected), radius: getComputedStyle(selected).borderRadius, value: selected.dataset.shape || selected.dataset.color || selected.dataset.template, remaining: active?.node?.isConnected ? Math.max(0, active.until - performance.now()) : 0 });

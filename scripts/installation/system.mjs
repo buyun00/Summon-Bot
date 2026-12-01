@@ -1,11 +1,10 @@
-import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as pause } from 'node:timers/promises';
-import { readJson, writeJson, within } from './files.mjs';
+import { readJson, writeJson } from './files.mjs';
 import { inspectServiceLock } from './service-lock.mjs';
 import { assertInstallationWritable, dataFormat } from './installation-state.mjs';
 import { terminateTree } from '../../bot/src/runtime/process-tools.mjs';
@@ -15,18 +14,8 @@ export const serviceFolders = { web: 'web', gateway: 'capabilities/gateway', clo
 export const serviceRoot = (dataRoot, type) => join(dataRoot, serviceFolders[type]);
 export const serviceRunPath = (dataRoot, type) => join(serviceRoot(dataRoot, type), 'run', 'current.json');
 export const bundledNode = releaseRoot => join(releaseRoot, 'runtime', process.platform === 'win32' ? 'node.exe' : 'node');
-const token = () => randomBytes(32).toString('base64url');
 const transientStartupHandshake = error => error.code === 'SERVICE_IDENTITY_UNAVAILABLE'
   && ['SERVICE_HANDSHAKE_TIMEOUT', 'SERVICE_HANDSHAKE_INCOMPLETE', 'ECONNRESET', 'EPIPE'].includes(error.cause?.code);
-
-export function createDeployment({ dataRoot, releaseRoot, defaultCwd, port = 8787 } = {}) {
-  dataRoot = resolve(dataRoot); releaseRoot = resolve(releaseRoot);
-  if (within(releaseRoot, dataRoot) || within(dataRoot, releaseRoot)) throw new Error('Deployment code and data roots must be disjoint');
-  return { schemaVersion: 4, dataFormat, dataRoot, releaseRoot, defaultCwd: resolve(defaultCwd || join(dataRoot, 'workspace')),
-    runIntent: 'running', gatewayToken: token(), controlToken: token(),
-    environmentFile: join(dataRoot, 'config', 'runtime.env'), web: { host: '127.0.0.1', port: Number(port), accessToken: token() },
-    gateway: { host: '127.0.0.1', port: 0 } };
-}
 
 export async function deploymentEnvironment(config) {
   const values = {};

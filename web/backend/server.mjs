@@ -18,8 +18,7 @@ const assets = new Map([
   ['/icons/owner-paper-frame.png', ['icons/owner-paper-frame.png', 'image/png']],
   ['/icons/ai-brands.svg', ['icons/ai-brands.svg', 'image/svg+xml']],
   ['/icons/ai-brands-LICENSE.txt', ['icons/ai-brands-LICENSE.txt', 'text/plain']],
-  ...['icon-192', 'icon-512', 'apple-touch-icon']
-    .map(name => [`/icons/${name}.png`, [`icons/${name}.png`, 'image/png']]),
+  ['/icons/icon-192.png', ['icons/icon-192.png', 'image/png']],
 ]);
 const hopHeaders = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade']);
 const json = (res, status, value) => {
@@ -162,13 +161,6 @@ export async function startWeb({ host = '127.0.0.1', port = 8787, dataRoot, getR
         const challenge = url.searchParams.get('challenge') || '';
         return /^[A-Za-z0-9_-]{43}$/.test(challenge) ? json(res, 200, { proof: instanceProof(accessToken, challenge) })
           : json(res, 400, { error: '无效的实例探测请求' });
-      }
-      if (url.pathname === '/sw.js' && ['GET', 'HEAD'].includes(req.method)) {
-        // Old workers must be able to retire after their login expires. Host/Origin checks still apply.
-        // This script only removes the offline shell; the next navigation uses the current login/page.
-        const script = `self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',event=>event.waitUntil((async()=>{for(const name of await caches.keys())if(name.startsWith('relay-shell-'))await caches.delete(name);await self.clients.claim();await self.registration.unregister();})()));`;
-        res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store', 'Service-Worker-Allowed': '/' });
-        res.end(req.method === 'HEAD' ? undefined : script); return;
       }
       if (req.method === 'POST' && (/^\/api\/webhooks\/[^/]+\/ingest$/.test(url.pathname) || /^\/h\/[^/]+$/.test(url.pathname))) {
         proxyWebhookToLocalGateway(req, res, `${url.pathname}${url.search}`);

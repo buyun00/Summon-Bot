@@ -2,7 +2,7 @@
 
 # Web & App Access Authentication
 
-User access control is enforced by `web/backend/auth.mjs` ahead of every HTTP route—including APIs, SSE streams, attachment downloads, client release endpoints, static assets, and the legacy Service Worker cleanup script. Localhost access is not exempted.
+User access control is enforced by `web/backend/auth.mjs` ahead of every HTTP route—including APIs, SSE streams, attachment downloads, client release endpoints, and static assets. Localhost access is not exempted.
 
 ## 1. Access Token (`web.accessToken`)
 

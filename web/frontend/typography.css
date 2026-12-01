@@ -19,9 +19,9 @@ body, .page, .usage-page, .profile-detail, .work-detail, .catalog-detail,
   line-height: 1.65;
 }
 
-.page-header h1, .usage-header h1, .profile-top h2, .work-detail h2,
+.usage-header h1, .profile-top h2, .work-detail h2,
 .modal-header h2 { font-size: var(--text-heading); }
-.page-header p, .usage-header p, .modal-header p,
+.usage-header p, .modal-header p,
 .empty-state p, .error-state { font-size: var(--text-meta); }
 .profile-block h3, .consultation h3, .usage-section-heading h2,
 .usage-billing h2, .usage-page > .usage-section-heading h2 { font-size: var(--text-section); }

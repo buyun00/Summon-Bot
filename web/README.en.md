@@ -6,4 +6,4 @@ The web service handles the user-facing HTTP entry point, serves the browser app
 
 Stopping the web service leaves the capabilities service and Bots running. The public entry point excludes internal `/tools`, `/mcp` and administration endpoints. Writes require a same-origin request. Uploads and ordinary JSON requests have separate size limits. SSE responses and artifact downloads are streamed.
 
-`/api/releases` lists published clients. Platform routes under the same prefix supply version metadata and package downloads. Publishing requires a separate private credential. Clients only query and download. The legacy `/sw.js` unregisters the old offline component and does not register a PWA. [Client releases and updates](../docs/CLIENT_RELEASES.md)
+`/api/releases` lists published clients. Platform routes under the same prefix supply version metadata and package downloads. Publishing requires a separate private credential. Clients only query and download. [Client releases and updates](../docs/CLIENT_RELEASES.md)

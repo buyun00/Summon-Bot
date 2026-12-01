@@ -7,7 +7,7 @@ import { copyTree, parseArgs, readJson, writeJson } from '../build/files.mjs';
 import { describeArtifacts, inside, publishRelease, removeInside, validateRelease } from './repository.mjs';
 import { publishGithub } from './github.mjs';
 import { localWindowsRelease } from './availability.mjs';
-import { installationStatePath, readInstallationState } from '../installation/installation-state.mjs';
+import { readInstallationState } from '../installation/installation-state.mjs';
 
 const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const buildRoot = join(sourceRoot, '.relay/client-builds');
@@ -15,7 +15,6 @@ const { options, positional } = parseArgs(process.argv.slice(2));
 const command = positional[0] || 'help';
 const flag = name => options[name] === true || options[name] === 'true';
 const dataRoot = resolve(options['data-root'] || process.env.SUMMON_DATA_ROOT || (process.platform === 'win32' ? 'D:/Relay-Bot-data' : join(sourceRoot, '../Relay-Bot-data')));
-const appRoot = resolve(options['app-root'] || (process.platform === 'win32' ? 'D:/Relay-Bot-app' : join(sourceRoot, '../Relay-Bot-app')));
 const repositoryRoot = join(dataRoot, 'client-releases');
 
 async function run(executable, args, { cwd = sourceRoot, env = process.env } = {}) {
@@ -145,21 +144,16 @@ async function buildIos() {
 }
 async function prepareWeb({ committedOnly = false, reuse = false } = {}) {
   if (process.platform !== 'win32') throw new Error('The existing production installation runs on Windows');
-  const state = await readInstallationState(dataRoot);
-  if (state && state.phase !== 'done' && !flag('replace-pending') && !existsSync(join(state.release_root, 'tauri-boot-helper.mjs'))) {
-    const expected = await readJson(join(state.release_root, 'release-manifest.json'));
-    return { releaseRoot: state.release_root, expected, resuming: true };
-  }
-  const deployment = existsSync(join(dataRoot, 'config', 'deployment.json'))
-    ? await readJson(join(dataRoot, 'config', 'deployment.json')).catch(() => null)
-    : null;
-  const base = (state && (['runtime_ready', 'done'].includes(state.phase) ? state.release_root : state.previous_release)) || deployment?.releaseRoot || null;
-  const previous = base && existsSync(join(base, 'release-manifest.json'))
+  const { readTauriDeployment } = await import('../installation/install.mjs');
+  const { releaseRoot: base } = await readTauriDeployment(dataRoot);
+  const state = reuse ? await readInstallationState(dataRoot) : null;
+  const previous = existsSync(join(base, 'release-manifest.json'))
     ? await readJson(join(base, 'release-manifest.json')).catch(() => null)
     : null;
   if (committedOnly && !buildSourceCommit) throw new Error('Select a Git commit for the web release');
-  if (reuse && state?.phase === 'done' && previous?.sourceMode === 'git-archive' && previous.sourceCommit === buildSourceCommit) {
-    return { releaseRoot: base, expected: previous };
+  if (state?.phase === 'done' && previous?.sourceMode === 'git-archive' && state.target_build === previous.buildId
+      && previous.sourceCommit === buildSourceCommit) {
+    return { alreadyInstalled: true, expected: previous };
   }
   const { buildRelease } = await import('../build/build.mjs');
   const { releaseRoot } = await buildRelease({ sourceRoot, bundleNode: true, committedOnly, commit: committedOnly ? buildSourceCommit : undefined });
@@ -169,7 +163,7 @@ async function prepareWeb({ committedOnly = false, reuse = false } = {}) {
 
 async function deployWeb({ releaseRoot }) {
   const { runInstallation } = await import('../installation/install.mjs');
-  const installed = await runInstallation({ releaseRoot, appRoot, dataRoot, sourceRoot, replacePending: flag('replace-pending'),
+  const installed = await runInstallation({ releaseRoot, dataRoot, sourceRoot,
     drainTimeoutMs: Number(options['drain-timeout-ms']),
     onProgress: result => console.log(JSON.stringify(result)) });
   console.log(JSON.stringify({ deployed: true, buildId: installed.buildId, sourceCommit: installed.sourceCommit, state: installed.runtimeState,
@@ -220,10 +214,8 @@ async function main() {
     if (process.platform === 'win32') {
       const next = await prepareWeb({ committedOnly: true, reuse: true });
       if (next.protocolChanged) { await buildDesktopTauri(next.expected); }
-      await deployWeb(next);
-      if (!next.protocolChanged && (!next.resuming || next.expected?.sourceCommit === buildSourceCommit && next.expected.sourceMode === 'git-archive')) {
-        await buildDesktopTauri(next.expected);
-      }
+      if (!next.alreadyInstalled) await deployWeb(next);
+      if (!next.protocolChanged) await buildDesktopTauri(next.expected);
     }
     else if (process.platform === 'darwin') { await buildDesktopTauri(); }
     else throw new Error('Run platform builds on Windows or Mac');
@@ -242,19 +234,13 @@ if (process.platform === 'win32' && ['web', 'desktop', 'desktop-tauri', 'all'].i
     const runnerRoot = await mkdtemp(join(relayRoot, 'release-runner-'));
     const runner = join(runnerRoot, 'node.exe');
     try {
-      const installation = existsSync(installationStatePath(dataRoot)) ? await readInstallationState(dataRoot).catch(() => null) : null;
       const deployment = existsSync(join(dataRoot, 'config', 'deployment.json'))
         ? await readJson(join(dataRoot, 'config', 'deployment.json')).catch(() => null)
         : null;
-      const currentApp = existsSync(join(appRoot, 'current.json'))
-        ? await readJson(join(appRoot, 'current.json')).catch(() => null)
-        : null;
       const candidates = [
         process.env.SUMMON_RELEASE_NODE,
-        installation?.release_root && join(installation.release_root, 'runtime/node.exe'),
         deployment?.releaseRoot && join(deployment.releaseRoot, 'runtime/node.exe'),
         process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Summon Bot', 'summon-runtime', 'runtime/node.exe'),
-        currentApp?.releaseRoot && join(currentApp.releaseRoot, 'runtime/node.exe'),
       ].filter(Boolean);
       const runtime = candidates.find(candidate => existsSync(candidate));
       if (!runtime) throw new Error('Set SUMMON_RELEASE_NODE to an installed Node runtime with the Windows TCP keepalive fix');

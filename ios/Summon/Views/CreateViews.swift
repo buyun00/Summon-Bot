@@ -16,12 +16,12 @@ struct CreateBotView: View {
     }
 
     private var buttonColor: Color {
-        Color(summonHex: PaperLibrary.paperColor(avatar.color, shape: avatar.shape))
+        Color(summonHex: avatar.color)
     }
 
     private var buttonForeground: Color {
         guard canSubmit else { return Color(uiColor: .secondaryLabel) }
-        let hex = PaperLibrary.paperColor(avatar.color, shape: avatar.shape)
+        let hex = avatar.color
         let rgb = UInt32(hex.dropFirst(), radix: 16) ?? 0
         func linear(_ channel: UInt32) -> Double {
             let value = Double(channel) / 255
@@ -95,7 +95,7 @@ struct AvatarPicker: View {
         VStack(spacing: 20) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 12) {
                 ForEach(AvatarPalette.shapes, id: \.id) { shape in
-                    Button { avatar.color=PaperLibrary.paperColor(avatar.color,shape:avatar.shape);avatar.shape=shape.id;avatar.secondary="#E6DDC8";avatar.ink="#414A3C";avatar.paper="#FFFBF0";avatar.image=nil } label: {
+                    Button { avatar.shape=shape.id;avatar.secondary="#E6DDC8";avatar.ink="#414A3C";avatar.paper="#FFFBF0";avatar.image=nil } label: {
                         VStack(spacing:4) {
                             BotAvatar(shape:shape.id,color:avatar.color,size:43,secondary:avatar.secondary,ink:avatar.ink,paper:avatar.paper,animated:false)
                             Text(shape.label).summonFont(.caption2)
@@ -137,13 +137,12 @@ struct AvatarPicker: View {
     }
     private func binding(_ field:String) -> Binding<Color> {
         Binding(get:{
-            let hex = field == "color" ? PaperLibrary.paperColor(avatar.color,shape:avatar.shape) : field == "secondary" ? avatar.secondary ?? "#E6DDC8" : field == "ink" ? avatar.ink ?? "#414A3C" : avatar.paper ?? "#FFFBF0"
+            let hex = field == "color" ? avatar.color : field == "secondary" ? avatar.secondary ?? "#E6DDC8" : field == "ink" ? avatar.ink ?? "#414A3C" : avatar.paper ?? "#FFFBF0"
             return Color(summonHex:hex)
         },set:{ value in
             var r:CGFloat=0,g:CGFloat=0,b:CGFloat=0,a:CGFloat=0
             UIColor(value).getRed(&r,green:&g,blue:&b,alpha:&a)
             let hex=String(format:"#%02X%02X%02X",Int(r*255),Int(g*255),Int(b*255))
-            avatar.color=PaperLibrary.paperColor(avatar.color,shape:avatar.shape);avatar.shape=PaperLibrary.role(avatar.shape)
             switch field {case "color":avatar.color=hex;case "secondary":avatar.secondary=hex;case "ink":avatar.ink=hex;default:avatar.paper=hex}
             avatar.image=nil
         })
@@ -227,7 +226,7 @@ struct NewGroupDraftView: View {
                 VStack(spacing: 8) {
                     Text("\(eggBot?.name ?? "EggBot") · 团队孵化")
                         .summonFont(.caption, weight: .semibold)
-                        .foregroundStyle(Color(summonHex: PaperLibrary.paperColor(eggAvatar.color, shape: eggAvatar.shape)))
+                        .foregroundStyle(Color(summonHex: eggAvatar.color))
                     Text(busy ? "正在为你建群并安排伙伴…" : "你想要建一个什么群呢？")
                         .summonFont(.title3, weight: .bold)
                         .foregroundStyle(.primary)

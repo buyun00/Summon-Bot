@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="web/frontend/icons/icon-512.png" alt="Summon Bot" width="88" />
+<img src="web/frontend/icons/icon-192.png" alt="Summon Bot" width="88" />
 
 # Summon Bot
 

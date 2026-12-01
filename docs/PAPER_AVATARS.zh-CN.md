@@ -10,7 +10,6 @@
 
 - **8 种几何造型**：`cercle`（圆形）、`galet`（卵石）、`squircle`（圆角方形）、`capsule`（胶囊）、`triangle`（三角形）、`hexagone`（六边形）、`nuage`（云朵）、`goutte`（水滴）。
 - **12 套纸色预设**：`olive`（橄榄绿）、`sage`（鼠尾草）、`clay`（陶土红）、`apricot`（杏褐色）、`ochre`（赭石黄）、`mist`（雾蓝）、`violet`（灰紫）、`rose`（豆沙粉）、`graphite`（石墨蓝）、`kraft`（牛皮棕）、`stone`（暖石灰）、`natural`（原色纸），统一搭配 `#E6DDC8` 衬纸、`#414A3C` 墨线与 `#FFFBF0` 纸底，并支持自定义 HEX 颜色。
-- **历史兼容映射**：早期职业头像 ID 与旧默认色在读取和保存边界由 `normalizePaperAvatar` 自动映射至当前纸片头像，无需批量改写历史数据。
 
 ## 2. 运行状态与表情动画
 
@@ -27,7 +26,7 @@
 
 ## 3. 源码结构与跨端导出
 
-- `capabilities/shared/avatar-style.mjs`：跨端造型、纸色、旧值映射与规范化逻辑。
+- `capabilities/shared/avatar-style.mjs`：跨端造型、纸色与规范化逻辑。
 - 独立 Bloub 头像源工程（已迁至外部目录 `D:\Summon-Bloub-Avatars`）：封装 Bloub 原引擎，在其中运行 `node export-paper.mjs --target D:/Relay-Bot` 可重新生成网页产物与 20 FPS 原生矢量动作目录（版本 3）。
 - iOS `PaperLibrary.swift` / Android `PaperAvatars.kt`：使用原生 Canvas 直接绘制共享矢量动作并插值，不使用逐帧位图或 WebView。
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, readFile, unlink } from 'node:fs/promises';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { mkdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -53,7 +53,7 @@ function wakeWindowsWatchdogTask() {
 
 export function resolveLocalDataRoot(requested, profileRoot = defaultProfile()) {
   if (requested) return resolve(requested);
-  if (process.platform === 'win32' && existsSync(join(formalDataRoot, 'config', 'deployment.json'))) {
+  if (process.platform === 'win32' && statSync(formalDataRoot, { throwIfNoEntry: false })?.isDirectory()) {
     return formalDataRoot;
   }
   return join(resolve(profileRoot), 'data');
@@ -139,16 +139,14 @@ async function probeLocalInstance(origin, accessToken) {
 export async function ensureLocalRunning({ dataRoot = resolveLocalDataRoot(), releaseRoot = packageRoot, onProgress } = {}) {
   onProgress?.({ stage: 'prepare' });
   releaseRoot = cleanPath(releaseRoot);
+  if (!existsSync(releaseRoot)) throw new Error('找不到桌面客户端的运行时，请重新安装 Summon Bot。');
   let config = await ensureLocalDeployment({ dataRoot, releaseRoot });
   const file = join(config.dataRoot, 'config', 'deployment.json');
-  const desiredRelease = existsSync(releaseRoot)
-    ? releaseRoot
-    : (existsSync(cleanPath(config.releaseRoot)) ? cleanPath(config.releaseRoot) : releaseRoot);
-  const desiredBuildId = releaseBuildId(desiredRelease);
+  const desiredBuildId = releaseBuildId(releaseRoot);
   const buildChanged = Boolean(desiredBuildId && config.installedBuildId !== desiredBuildId);
-  const releaseChanged = !config.releaseRoot || !samePath(config.releaseRoot, desiredRelease);
+  const releaseChanged = !config.releaseRoot || !samePath(config.releaseRoot, releaseRoot);
   const installState = await readInstallationState(config.dataRoot).catch(() => null);
-  const stateMismatch = Boolean(installState && installState.phase === 'done' && !samePath(installState.release_root, desiredRelease));
+  const stateMismatch = Boolean(installState && installState.phase === 'done' && !samePath(installState.release_root, releaseRoot));
   const hasVerbatimPrefix = process.platform === 'win32' && Boolean(
     config.releaseRoot?.startsWith('\\\\?\\') || installState?.release_root?.startsWith('\\\\?\\'),
   );
@@ -165,7 +163,7 @@ export async function ensureLocalRunning({ dataRoot = resolveLocalDataRoot(), re
     }
     config = {
       ...config,
-      releaseRoot: desiredRelease,
+      releaseRoot,
       ...(desiredBuildId ? { installedBuildId: desiredBuildId } : {}),
       runIntent: 'running',
     };
@@ -175,7 +173,7 @@ export async function ensureLocalRunning({ dataRoot = resolveLocalDataRoot(), re
       phase: 'done',
       target_build: desiredBuildId || 'desktop-runtime',
       target_format: dataFormat,
-      release_root: desiredRelease,
+      release_root: releaseRoot,
     });
   }
 
@@ -205,21 +203,8 @@ export async function readDesktopConnection(root) {
   let saved;
   try { saved = await readJson(connectionPath(root)); }
   catch (error) {
-    if (error.code !== 'ENOENT') throw new Error('无法读取本机实例设置。', { cause: error });
-    const legacyPath = join(root, 'desktop-workspace.json');
-    let legacy;
-    try { legacy = await readJson(legacyPath); }
-    catch (error) {
-      if (error.code === 'ENOENT') return null;
-      throw new Error('无法读取本机原有连接设置。', { cause: error });
-    }
-    const selection = legacy?.schemaVersion === schemaVersion ? legacy.selection : legacy;
-    const origin = savedOrigin(selection?.mode, selection?.origin);
-    if (!origin && selection !== null) throw new Error('本机原有连接设置无法识别。');
-    const value = origin ? { mode: selection.mode, origin } : null;
-    await saveDesktopConnection(root, value);
-    await unlink(legacyPath).catch(error => { if (error.code !== 'ENOENT') throw error; });
-    return value;
+    if (error.code === 'ENOENT') return null;
+    throw new Error('无法读取本机实例设置。', { cause: error });
   }
   if (saved?.schemaVersion !== schemaVersion) throw new Error('本机实例设置格式无法识别。');
   if (saved.connection === null) return null;

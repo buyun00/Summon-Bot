@@ -273,7 +273,7 @@ fn resolve_local_data_root_sync(profile: &Path) -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         let formal = PathBuf::from("D:/Relay-Bot-data");
-        if formal.join("config").join("deployment.json").exists() {
+        if formal.is_dir() {
             return formal;
         }
     }
@@ -340,23 +340,7 @@ fn resolve_runtime_paths(app: &AppHandle) -> (PathBuf, PathBuf, PathBuf, bool) {
 
     let helper = dev_root.join("desktop-tauri").join("boot-helper.mjs");
 
-    // On Windows dev, prefer the installed Node 24.21.0 runtime from D:/Relay-Bot-app if present
-    let mut node_bin = PathBuf::from(node_name);
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(cur_raw) = std::fs::read_to_string("D:/Relay-Bot-app/current.json") {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&cur_raw) {
-                if let Some(rel_root) = val.get("releaseRoot").and_then(|v| v.as_str()) {
-                    let candidate = PathBuf::from(rel_root).join("runtime").join("node.exe");
-                    if candidate.exists() {
-                        node_bin = candidate;
-                    }
-                }
-            }
-        }
-    }
-
-    (dev_root, node_bin, helper, false)
+    (dev_root, PathBuf::from(node_name), helper, false)
 }
 
 fn load_release_meta(app: &AppHandle) -> (ReleaseMeta, bool) {
@@ -1663,7 +1647,6 @@ fn desktop_info(
         "platform": node_platform(),
         "arch": node_arch(),
         "engine": "tauri",
-        "windowControlsOverlay": true,
         "customWindowControls": is_win,
         "customDragRegion": true,
         "windowControlsInsets": {

@@ -5,8 +5,8 @@
 适用于整个仓库。以下规则按用户 2026-10-21 的明确要求执行；用户后续明确指令优先。
 
 - 产品展示名统一为 `Summon Bot`，GitHub 仓库名为 `Summon-Bot`，根 npm 包使用小写 `summon-bot`，包命名空间为 `@summon/*`，命令前缀为 `summon:*`，代码类型前缀为 `Summon`，环境变量前缀为 `SUMMON_`。按用户 2026-11-03 的要求，现有目录、应用 ID 和签名身份继续沿用。2026-11-05 用户另行指定 iOS 工程改为 Summon，Bundle ID 改为 org.lin0.summon，并接入生产 APNs 推送；其他平台身份不变。
-- 只运行一个正式环境：统一使用 `D:/Relay-Bot-data`，正式入口为 `https://bot.lin0.org`（本机 `http://127.0.0.1:8787`）。按用户 2026-11-27 的要求，本机运行主体统一由独立安装的 Tauri 桌面客户端内嵌运行时（`%LOCALAPPDATA%/Summon Bot/summon-runtime`）直接托管 `D:/Relay-Bot-data`，不再保留独立的 `D:/Relay-Bot-app` 并行副本。不再创建或启动开发、测试、临时预览服务及独立数据根，不把其他端口当作交付入口。
-- 终端形态固定为四类：普通网页、Windows/macOS 的 Tauri 桌面端、SwiftUI 原生 iOS、Kotlin/Compose 原生 Android。桌面端复用正式网页并自带本地运行时；网页不再采用 PWA 形态。现有 PWA 的退出须同时处理已注册的 Service Worker 和离线缓存。
+- 只运行一个正式环境：统一使用 `D:/Relay-Bot-data`，正式入口为 `https://bot.lin0.org`（本机 `http://127.0.0.1:8787`）。按用户 2026-11-27 的要求，本机运行主体统一由独立安装的 Tauri 桌面客户端内嵌运行时（`%LOCALAPPDATA%/Summon Bot/summon-runtime`）直接托管 `D:/Relay-Bot-data`，作为本机唯一运行副本。不再创建或启动开发、测试、临时预览服务及独立数据根，不把其他端口当作交付入口。
+- 终端形态固定为四类：普通网页、Windows/macOS 的 Tauri 桌面端、SwiftUI 原生 iOS、Kotlin/Compose 原生 Android。桌面端复用正式网页并自带本地运行时。
 - 双轨开发与交付流程（2026-11-27 确立）：
   - **外部人工/IDE 直接开发（快轨 + 正式轨）**：固定为“网页先制作和调试效果 → 定稿 → 同步原生手机端及必要的桌面代码 → 升版本提交并推送代码 → GitHub Actions 统一打包发布各端”。制作阶段可在外部通过 `npm run release:web` 将未提交的工作区修改快速同步至本机运行中的 Tauri `summon-runtime` 并平滑重启，供用户在唯一入口实时看效果；不提前发布客户端更新包。定稿并同步原生端后递增版本并推送。
   - **Summon 自研群开发（彻底隔离轨）**：在 Summon 内部开发群进行的修改只操作源码仓库 `D:/Relay-Bot`，**严禁在 Summon 内部会话中调用 `release:web` / `release:all` 或直接启停本机服务**（避免排空死锁与进程树强杀）；改完自检后统一 `npm run release:version`、提交并推送到 GitHub，由 GitHub Actions 自动打包发布，本机独立 Tauri 客户端检测到新版本后由用户一键「安装更新」完成整体升级。两边协同以 Git `main` 为唯一交接面，动源码前先检查 `git status`，发现未提交工作区改动时先向用户确认，绝不互踩。

@@ -1436,7 +1436,6 @@ final class SummonStore {
         var draftMentions: [String: [String]]?
         var draftReplies: [String: String]
         var draftReferences: [String: [SummonReference]]?
-        var draftTargets: [String: String]?
     }
 
     private var snapshotURL: URL? {
@@ -1452,8 +1451,7 @@ final class SummonStore {
     }
 
     private func restoreSnapshot() {
-        guard let url = snapshotURL, let directory = storageDirectory else { return }
-        let files = FileManager.default
+        guard let url = snapshotURL else { return }
         let decoder = JSONDecoder()
         func decode<Value: Decodable>(_ type: Value.Type, _ path: URL) -> Value? {
             guard let data = try? Data(contentsOf: path) else { return nil }
@@ -1462,39 +1460,9 @@ final class SummonStore {
         let composerURL = url.deletingLastPathComponent().appending(path: "composer.json")
         if let snapshot = decode(LocalSnapshot.self, url), snapshot.endpoint == settings.baseURL {
             loadSnapshot(snapshot)
-            if let composer = decode(LocalComposer.self, composerURL), composer.endpoint == settings.baseURL {
-                loadComposer(composer)
-            }
-            return
         }
-
-        let legacy = files.enumerator(at: directory.appending(path: "workspaces"),
-            includingPropertiesForKeys: [.contentModificationDateKey], options: .skipsHiddenFiles)?
-            .compactMap { $0 as? URL }.filter { ["snapshot.json", "composer.json"].contains($0.lastPathComponent) } ?? []
-        let candidates = [directory.appending(path: "workspace.json")] + legacy
-        var converted = Set<URL>()
-        let snapshots = candidates.compactMap { path -> LocalSnapshot? in
-            guard let value = decode(LocalSnapshot.self, path), value.endpoint == settings.baseURL else { return nil }
-            converted.insert(path)
-            return value
-        }.sorted { $0.savedAt < $1.savedAt }
-        if let newest = snapshots.last {
-            for snapshot in snapshots where snapshot.historyEpoch == newest.historyEpoch { loadSnapshot(snapshot) }
-        }
-        let composers = candidates.compactMap { path -> (Date, LocalComposer)? in
-            guard let value = decode(LocalComposer.self, path), value.endpoint == settings.baseURL else { return nil }
-            if path.lastPathComponent == "snapshot.json",
-               decode(LocalComposer.self, path.deletingLastPathComponent().appending(path: "composer.json"))?.endpoint == settings.baseURL {
-                return nil
-            }
-            converted.insert(path)
-            let date = (try? path.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            return (date, value)
-        }.sorted { $0.0 < $1.0 }
-        for (_, composer) in composers { loadComposer(composer) }
-        if let composer = decode(LocalComposer.self, composerURL), composer.endpoint == settings.baseURL { loadComposer(composer) }
-        if !converted.isEmpty, persistNow() {
-            for path in converted { try? files.removeItem(at: path) }
+        if let composer = decode(LocalComposer.self, composerURL), composer.endpoint == settings.baseURL {
+            loadComposer(composer)
         }
     }
 
@@ -1516,7 +1484,7 @@ final class SummonStore {
         }
         drafts.merge(composer.drafts) { _, latest in latest }
         draftAttachments.merge(composer.draftAttachments) { _, latest in latest }
-        draftMentions.merge(composer.draftMentions ?? composer.draftTargets?.mapValues { [$0] } ?? [:]) { _, latest in latest }
+        draftMentions.merge(composer.draftMentions ?? [:]) { _, latest in latest }
         draftReplies.merge(composer.draftReplies) { _, latest in latest }
         draftReferences.merge(composer.draftReferences ?? [:]) { _, latest in latest }
     }
@@ -1526,7 +1494,7 @@ final class SummonStore {
         guard let folder = snapshotURL?.deletingLastPathComponent() else { return false }
         let composer = LocalComposer(endpoint: settings.baseURL,
             pendingMessages: pendingMessages, drafts: drafts, draftAttachments: draftAttachments,
-            draftMentions: draftMentions, draftReplies: draftReplies, draftReferences: draftReferences, draftTargets: nil)
+            draftMentions: draftMentions, draftReplies: draftReplies, draftReferences: draftReferences)
         do {
             try saveLocal(composer, to: folder.appending(path: "composer.json"))
             return true
@@ -1544,11 +1512,10 @@ final class SummonStore {
         }
     }
 
-    @discardableResult
-    private func persistNow() -> Bool {
+    private func persistNow() {
         persistenceTask?.cancel()
         persistenceTask = nil
-        guard let url = snapshotURL, persistComposer() else { return false }
+        guard let url = snapshotURL, persistComposer() else { return }
         let trimmedHistory = messageHistory.mapValues { Array($0.suffix(100)) }
         let keptMessageIDs = Set(trimmedHistory.values.flatMap { $0.map(\.id) })
         let trimmedSummaries = messageSummaries.filter { keptMessageIDs.contains($0.key) }
@@ -1556,10 +1523,8 @@ final class SummonStore {
             messageHistory: trimmedHistory, summaries: trimmedSummaries.isEmpty ? nil : trimmedSummaries, savedAt: lastSyncAt ?? Date())
         do {
             try saveLocal(saved, to: url)
-            return true
         } catch {
             errorMessage = "无法更新本机聊天缓存：\(error.localizedDescription)"
-            return false
         }
     }
 
