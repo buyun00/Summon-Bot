@@ -1,64 +1,19 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream, existsSync } from 'node:fs';
-import { chmod, copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { githubBase, releaseTag, validateRelease } from '../../web/backend/release-meta.mjs';
+import { buildMacUpdateScript, buildWindowsUpdateScript } from './updater-scripts.mjs';
 import { reject } from '../platform/contract.mjs';
+import { currentRelease, readLocalCandidate, readGithubCandidate, findMacAppBundle, readJsonOptional } from './update-releases.mjs';
 
-const DEFAULT_GITHUB_REPO = 'buyun00/Summon-Bot';
 const DEFAULT_DRAIN_TIMEOUT_MS = 30_000;
 const MIN_DRAIN_TIMEOUT_MS = 5_000;
 const MAX_DRAIN_TIMEOUT_MS = 120_000;
 const MIN_SETTLE_MS = 3_000;
-
-function hostTarget() {
-  if (process.platform === 'win32' && process.arch === 'x64') {
-    return { supported: true, platform: 'windows', arch: 'x64-tauri', ext: '.exe' };
-  }
-  if (process.platform === 'darwin' && process.arch === 'arm64') {
-    return { supported: true, platform: 'macos', arch: 'arm64-tauri', ext: '.dmg' };
-  }
-  return {
-    supported: false,
-    platform: process.platform,
-    arch: process.arch,
-    ext: '',
-    reason: `当前平台（${process.platform}/${process.arch}）暂不支持自动安装包自更新`,
-  };
-}
-
-function psSingleQuote(value) {
-  return `'${String(value ?? '').replaceAll("'", "''")}'`;
-}
-
-function shSingleQuote(value) {
-  return `'${String(value ?? '').replaceAll("'", "'\\''")}'`;
-}
-
-function findMacAppBundle(fromPath) {
-  let cursor = resolve(fromPath);
-  while (cursor && cursor !== dirname(cursor)) {
-    if (cursor.toLowerCase().endsWith('.app') && existsSync(cursor)) return cursor;
-    cursor = dirname(cursor);
-  }
-  for (const fallback of ['/Applications/Summon Bot.app', join(process.env.HOME || '', 'Applications', 'Summon Bot.app')]) {
-    if (fallback && existsSync(fallback)) return fallback;
-  }
-  return null;
-}
-
-async function readJsonOptional(filePath) {
-  try {
-    return JSON.parse(await readFile(filePath, 'utf8'));
-  } catch (error) {
-    if (error?.code === 'ENOENT') return null;
-    throw error;
-  }
-}
 
 async function writeJsonAtomic(filePath, value) {
   await mkdir(dirname(filePath), { recursive: true });
@@ -112,90 +67,15 @@ export class SelfUpdateService {
   }
 
   async currentRelease() {
-    const release = await readJsonOptional(join(this.releaseRoot, 'release.json')).catch(() => null);
-    const manifest = await readJsonOptional(join(this.releaseRoot, 'release-manifest.json')).catch(() => null);
-    const target = hostTarget();
-    const installDir = process.platform === 'win32'
-      ? dirname(this.releaseRoot)
-      : findMacAppBundle(this.releaseRoot);
-    return {
-      version: manifest?.version || release?.version || null,
-      buildNumber: Number(manifest?.buildNumber ?? release?.buildNumber ?? 0) || 0,
-      sourceCommit: manifest?.sourceCommit || null,
-      buildId: manifest?.buildId || null,
-      builtAt: manifest?.builtAt || null,
-      githubRepository: release?.githubRepository || DEFAULT_GITHUB_REPO,
-      target,
-      installDir,
-    };
+    return currentRelease(this.releaseRoot);
   }
 
   async readLocalCandidate(target) {
-    const root = join(this.dataRoot, 'client-releases');
-    const currentFile = join(root, target.platform, target.arch, 'current.json');
-    const record = await readJsonOptional(currentFile).catch(() => null);
-    if (!record) return null;
-    if (record.platform !== target.platform || record.arch !== target.arch
-      || typeof record.directory !== 'string'
-      || !/^release-[A-Za-z0-9._-]+$/.test(record.directory)
-      || record.directory.endsWith('.')) {
-      return null;
-    }
-    const metadata = validateRelease(record);
-    const filePath = resolve(root, target.platform, target.arch, record.directory, metadata.mainFile);
-    if (!existsSync(filePath)) return null;
-    const expectedFile = metadata.files.find(file => file.name === metadata.mainFile);
-    return {
-      ...metadata,
-      source: 'local',
-      publishedAt: record.publishedAt || null,
-      localFilePath: filePath,
-      expectedSize: expectedFile?.size || null,
-    };
+    return readLocalCandidate(this.dataRoot, target);
   }
 
   async readGithubCandidate(repository, target) {
-    const base = githubBase(repository, target.platform, target.arch);
-    const tag = releaseTag(target.platform, target.arch);
-    const headers = {
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'Summon-Bot',
-      'Cache-Control': 'no-store',
-    };
-    const releaseRes = await fetch(`https://api.github.com/repos/${repository}/releases/tags/${tag}`, {
-      headers,
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (releaseRes.status === 404) return null;
-    if (!releaseRes.ok) {
-      throw new Error(`GitHub 版本查询失败（HTTP ${releaseRes.status}）`);
-    }
-    const release = await releaseRes.json();
-    if (release.draft || release.tag_name !== tag) return null;
-    const manifestUrl = `${base}latest.json?t=${Date.now()}`;
-    const manifestRes = await fetch(manifestUrl, {
-      headers: { 'User-Agent': 'Summon-Bot', 'Cache-Control': 'no-store' },
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!manifestRes.ok) {
-      throw new Error(`GitHub 清单读取失败（HTTP ${manifestRes.status}）`);
-    }
-    const metadata = validateRelease(await manifestRes.json());
-    if (metadata.platform !== target.platform || metadata.arch !== target.arch) {
-      throw new Error('GitHub 发行包平台不匹配');
-    }
-    const downloadUrl = `${base}${encodeURIComponent(metadata.mainFile)}`;
-    if (!downloadUrl.startsWith(base)) {
-      throw new Error('发行包下载地址校验失败');
-    }
-    const expectedFile = metadata.files.find(file => file.name === metadata.mainFile);
-    return {
-      ...metadata,
-      source: 'github',
-      publishedAt: release.published_at || null,
-      downloadUrl,
-      expectedSize: expectedFile?.size || null,
-    };
+    return readGithubCandidate(repository, target);
   }
 
   async check({ source = 'auto', expected_commit } = {}) {
@@ -607,166 +487,6 @@ export class SelfUpdateService {
     };
   }
 
-  #buildWindowsUpdateScript({ updateId, installerPath, drainReadyFile, drainTimeoutSec, installDir }) {
-    return [
-      '$ErrorActionPreference = "Continue"',
-      `$updateId = ${psSingleQuote(updateId)}`,
-      `$statePath = ${psSingleQuote(this.statePath)}`,
-      `$logPath = ${psSingleQuote(this.logPath)}`,
-      `$installerPath = ${psSingleQuote(installerPath)}`,
-      `$dataRoot = ${psSingleQuote(this.dataRoot)}`,
-      `$releaseRoot = ${psSingleQuote(this.releaseRoot)}`,
-      `$installDir = ${psSingleQuote(installDir || dirname(this.releaseRoot))}`,
-      `$drainReadyFile = ${psSingleQuote(drainReadyFile)}`,
-      `$drainTimeoutSec = ${drainTimeoutSec}`,
-      'function Write-Log([string]$msg) {',
-      '  $line = "[{0}] [{1}] {2}" -f (Get-Date).ToString("o"), $updateId, $msg',
-      '  try { Add-Content -LiteralPath $logPath -Value $line -Encoding UTF8 } catch {}',
-      '}',
-      'Write-Log "Detached self-updater started. Target installer: $installerPath"',
-      'Start-Sleep -Seconds 3',
-      '$deadline = (Get-Date).AddSeconds($drainTimeoutSec)',
-      'while (-not (Test-Path -LiteralPath $drainReadyFile) -and (Get-Date) -lt $deadline) {',
-      '  Start-Sleep -Milliseconds 500',
-      '}',
-      'if (Test-Path -LiteralPath $drainReadyFile) {',
-      '  Write-Log "Drain sentinel detected; proceeding with update."',
-      '  Remove-Item -LiteralPath $drainReadyFile -Force -ErrorAction SilentlyContinue',
-      '} else {',
-      '  Write-Log "Drain wait reached timeout ($drainTimeoutSec s); proceeding with update."',
-      '}',
-      '$stopScript = Join-Path $releaseRoot "Stop.ps1"',
-      'if (Test-Path -LiteralPath $stopScript) {',
-      '  Write-Log "Stopping local runtime via Stop.ps1"',
-      '  try { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File $stopScript -DataRoot $dataRoot | Out-Null } catch { Write-Log "Stop.ps1 warning: $_" }',
-      '}',
-      'Get-Process -Name "summon-bot-tauri" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
-      'Start-Sleep -Milliseconds 1200',
-      '$exitCode = -1',
-      'try {',
-      '  Write-Log "Launching silent NSIS installer: $installerPath /S"',
-      '  $proc = Start-Process -FilePath $installerPath -ArgumentList "/S" -Wait -PassThru',
-      '  $exitCode = $proc.ExitCode',
-      '  Write-Log "NSIS installer exited with code $exitCode"',
-      '} catch {',
-      '  Write-Log "Installer execution failed: $_"',
-      '}',
-      'try {',
-      '  if (Test-Path -LiteralPath $statePath) {',
-      '    $st = Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json',
-      '    if ($st.pending -and $st.pending.id -eq $updateId) {',
-      '      $st.pending | Add-Member -NotePropertyName updaterExitCode -NotePropertyValue $exitCode -Force',
-      '      $st.pending | Add-Member -NotePropertyName updaterFinishedAt -NotePropertyValue ((Get-Date).ToString("o")) -Force',
-      '      $tmp = "$statePath.upd.tmp"',
-      '      ($st | ConvertTo-Json -Depth 12) | Set-Content -LiteralPath $tmp -Encoding UTF8',
-      '      Move-Item -LiteralPath $tmp -Destination $statePath -Force',
-      '    }',
-      '  }',
-      '} catch { Write-Log "Failed to record exit code: $_" }',
-      '# Give NSIS_HOOK_POSTINSTALL a moment to launch the new Tauri app; ensure service comes back up if not.',
-      '$restarted = $false',
-      'for ($i = 0; $i -lt 12; $i++) {',
-      '  Start-Sleep -Seconds 1',
-      '  if (Get-Process -Name "summon-bot-tauri" -ErrorAction SilentlyContinue) { $restarted = $true; break }',
-      '  try {',
-      '    $r = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:8787/api/bootstrap" -TimeoutSec 1 -ErrorAction Stop',
-      '    if ($r.StatusCode -eq 200) { $restarted = $true; break }',
-      '  } catch {}',
-      '}',
-      'if (-not $restarted) {',
-      '  $tauriExe = Join-Path $installDir "summon-bot-tauri.exe"',
-      '  $hiddenVbs = Join-Path $releaseRoot "Start-Hidden.vbs"',
-      '  if (Test-Path -LiteralPath $tauriExe) {',
-      '    Write-Log "Fallback launching $tauriExe"',
-      '    Start-Process -FilePath $tauriExe',
-      '  } elseif (Test-Path -LiteralPath $hiddenVbs) {',
-      '    Write-Log "Fallback launching $hiddenVbs"',
-      '    Start-Process -FilePath "wscript.exe" -ArgumentList @($hiddenVbs, $dataRoot)',
-      '  }',
-      '} else {',
-      '  Write-Log "New Summon instance detected online."',
-      '}',
-      'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
-    ].join('\r\n');
-  }
-
-  #buildMacUpdateScript({ updateId, installerPath, drainReadyFile, drainTimeoutSec, targetApp, scriptPath }) {
-    return [
-      '#!/bin/sh',
-      `UPDATE_ID=${shSingleQuote(updateId)}`,
-      `LOG_PATH=${shSingleQuote(this.logPath)}`,
-      `DMG_PATH=${shSingleQuote(installerPath)}`,
-      `TARGET_APP=${shSingleQuote(targetApp)}`,
-      `RELEASE_ROOT=${shSingleQuote(this.releaseRoot)}`,
-      `DRAIN_READY=${shSingleQuote(drainReadyFile)}`,
-      `DRAIN_TIMEOUT=${drainTimeoutSec}`,
-      `SCRIPT_PATH=${shSingleQuote(scriptPath)}`,
-      'log() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] [$UPDATE_ID] $1" >> "$LOG_PATH" 2>/dev/null || true; }',
-      'log "Detached macOS self-updater started. DMG=$DMG_PATH TARGET=$TARGET_APP"',
-      'sleep 3',
-      'WAITED=0',
-      'while [ ! -f "$DRAIN_READY" ] && [ "$WAITED" -lt $((DRAIN_TIMEOUT * 2)) ]; do',
-      '  sleep 0.5',
-      '  WAITED=$((WAITED + 1))',
-      'done',
-      'rm -f "$DRAIN_READY" 2>/dev/null || true',
-      'if [ -x "$RELEASE_ROOT/runtime/node" ] && [ -f "$RELEASE_ROOT/tauri-boot-helper.mjs" ]; then',
-      '  "$RELEASE_ROOT/runtime/node" "$RELEASE_ROOT/tauri-boot-helper.mjs" --stop-local --runtime "$RELEASE_ROOT" >/dev/null 2>&1 || true',
-      'fi',
-      'osascript -e \'tell application "Summon Bot" to quit\' >/dev/null 2>&1 || true',
-      'sleep 2',
-      'pkill -f "Summon Bot.app/Contents/MacOS/" >/dev/null 2>&1 || true',
-      'sleep 1',
-      'MNT_DIR=$(mktemp -d /tmp/summon-self-update-mnt.XXXXXX)',
-      'cleanup() {',
-      '  if [ -n "$MNT_DIR" ] && [ -d "$MNT_DIR" ]; then',
-      '    hdiutil detach "$MNT_DIR" -quiet 2>/dev/null || hdiutil detach "$MNT_DIR" -force -quiet 2>/dev/null || true',
-      '    rmdir "$MNT_DIR" 2>/dev/null || true',
-      '  fi',
-      '  rm -f "$SCRIPT_PATH" 2>/dev/null || true',
-      '}',
-      'trap cleanup EXIT',
-      'if ! hdiutil attach "$DMG_PATH" -nobrowse -readonly -mountpoint "$MNT_DIR" -quiet; then',
-      '  log "Failed to mount DMG"',
-      '  open -a "$TARGET_APP" >/dev/null 2>&1 || true',
-      '  exit 1',
-      'fi',
-      'SRC_APP="$MNT_DIR/Summon Bot.app"',
-      'if [ ! -d "$SRC_APP" ]; then SRC_APP=$(find "$MNT_DIR" -maxdepth 1 -name "*.app" | head -n 1); fi',
-      'if [ -z "$SRC_APP" ] || [ ! -d "$SRC_APP" ]; then',
-      '  log "No .app found inside DMG"',
-      '  open -a "$TARGET_APP" >/dev/null 2>&1 || true',
-      '  exit 1',
-      'fi',
-      'STAGING="${TARGET_APP}.updating"',
-      'BACKUP="${TARGET_APP}.old"',
-      'rm -rf "$STAGING" "$BACKUP" 2>/dev/null || true',
-      'if ! ditto "$SRC_APP" "$STAGING"; then',
-      '  log "ditto failed"',
-      '  rm -rf "$STAGING" 2>/dev/null || true',
-      '  open -a "$TARGET_APP" >/dev/null 2>&1 || true',
-      '  exit 1',
-      'fi',
-      'if [ -d "$TARGET_APP" ]; then',
-      '  if ! mv "$TARGET_APP" "$BACKUP"; then',
-      '    log "mv target to backup failed"',
-      '    rm -rf "$STAGING" 2>/dev/null || true',
-      '    open -a "$TARGET_APP" >/dev/null 2>&1 || true',
-      '    exit 1',
-      '  fi',
-      'fi',
-      'if ! mv "$STAGING" "$TARGET_APP"; then',
-      '  log "mv staging to target failed; restoring backup"',
-      '  [ -d "$BACKUP" ] && mv "$BACKUP" "$TARGET_APP" 2>/dev/null || true',
-      '  open -a "$TARGET_APP" >/dev/null 2>&1 || true',
-      '  exit 1',
-      'fi',
-      'rm -rf "$BACKUP" 2>/dev/null || true',
-      'log "macOS bundle replaced successfully; relaunching"',
-      'open -a "$TARGET_APP" >/dev/null 2>&1 || true',
-    ].join('\n');
-  }
-
   async spawnDetachedUpdater({ updateId, target, installerPath, installDir, drainReadyFile, drainTimeoutMs }) {
     await mkdir(this.downloadDir, { recursive: true });
     await mkdir(dirname(this.logPath), { recursive: true });
@@ -774,7 +494,10 @@ export class SelfUpdateService {
 
     if (target.platform === 'windows') {
       const scriptPath = join(this.downloadDir, `apply-${updateId}.ps1`);
-      const script = this.#buildWindowsUpdateScript({ updateId, installerPath, drainReadyFile, drainTimeoutSec, installDir });
+      const script = buildWindowsUpdateScript({
+        updateId, installerPath, drainReadyFile, drainTimeoutSec, installDir,
+        statePath: this.statePath, logPath: this.logPath, dataRoot: this.dataRoot, releaseRoot: this.releaseRoot,
+      });
 
       await writeFile(scriptPath, `\uFEFF${script}`, 'utf8');
       const child = spawn('powershell.exe', [
@@ -801,7 +524,10 @@ export class SelfUpdateService {
         throw new Error('未找到本机 Summon Bot.app 安装路径，无法自动替换');
       }
       const scriptPath = join(this.downloadDir, `apply-${updateId}.sh`);
-      const script = this.#buildMacUpdateScript({ updateId, installerPath, drainReadyFile, drainTimeoutSec, targetApp, scriptPath });
+      const script = buildMacUpdateScript({
+        updateId, installerPath, drainReadyFile, drainTimeoutSec, targetApp, scriptPath,
+        logPath: this.logPath, releaseRoot: this.releaseRoot,
+      });
 
       await writeFile(scriptPath, script, 'utf8');
       await chmod(scriptPath, 0o700);

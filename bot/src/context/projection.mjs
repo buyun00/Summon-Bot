@@ -1,3 +1,4 @@
+import { botMaintenanceRoomId, defaultPublicDuty, eggbotRole, groupLeadRole } from '../../../capabilities/bot-management/roles.mjs';
 import { repairTranscript } from './recovery.mjs';
 import { runtimeFailure } from '../storage/runtime-records.mjs';
 
@@ -174,6 +175,98 @@ export function roomChatMessage(event, displayName, options = {}) {
     timestamp: ts,
     content: [{ type: 'text', text: formatRoomMessage(event, displayName, options) }],
   };
+}
+
+function collectRoomInputDetails(events, roomMembers, store) {
+  const memberNameById = new Map(roomMembers.map(member => [member.id, member.name]));
+  const resolvedMentions = {};
+  const fallbackRequests = {};
+  const incomingDetails = [];
+  for (const event of events) {
+    if (event.mentions?.length) {
+      resolvedMentions[event.id] = event.mentions.map(id => ({ id, name: memberNameById.get(id) || id }));
+    }
+    if (event.fallback_reason || event.fallback_guidance) {
+      fallbackRequests[event.id] = {
+        ...(event.fallback_reason ? { reason: event.fallback_reason } : {}),
+        ...(event.fallback_guidance ? { guidance: event.fallback_guidance } : {}),
+      };
+    }
+    const rawDetails = typeof event.details === 'string' && event.details.trim()
+      ? event.details
+      : (store.get('messages', event.id)?.details || '');
+    if (typeof rawDetails === 'string' && rawDetails.trim()) {
+      incomingDetails.push({
+        message_id: event.id,
+        sender: event.sender_name || memberNameById.get(event.author?.id) || event.author?.id || '成员',
+        ...(event.internal_only ? { internal_only: true } : {}),
+        ...(event.task_id ? { task_id: event.task_id } : {}),
+        details: rawDetails.trim(),
+      });
+    }
+  }
+  return { resolvedMentions, fallbackRequests, incomingDetails };
+}
+
+export function projectRoomInputs({ events, roomId, userName, store, boundary, viewRevision }) {
+  const messageIds = events.map(event => event.id);
+  const roomRecord = store.get('rooms', roomId);
+  const roomMembers = (roomRecord?.members || []).map(memberId => {
+    if (memberId === 'user') return { id: 'user', name: userName };
+    const memberBot = store.get('platform-bots', memberId);
+    const publicDuty = defaultPublicDuty(memberBot);
+    return {
+      id: memberId,
+      name: memberBot?.name || memberId,
+      role: memberBot?.built_in_role?.id || 'default',
+      ...(publicDuty ? { duty: publicDuty.slice(0, 28) } : {}),
+    };
+  });
+  const { resolvedMentions, fallbackRequests, incomingDetails } = collectRoomInputDetails(events, roomMembers, store);
+  const isMaintenanceRoom = roomId === botMaintenanceRoomId;
+  const hasSpecialistMember = roomMembers.some(member => member.id !== 'user' && member.role !== groupLeadRole && member.role !== eggbotRole);
+  const publicMessageCount = (boundary.history?.length || 0) + (boundary.publicRoom?.tailMessages?.length || 0);
+  const isNewEmptyGroup = roomRecord?.mode === 'group'
+    && !isMaintenanceRoom
+    && !roomRecord?.origin_room
+    && !hasSpecialistMember
+    && publicMessageCount <= 4;
+  const roomMemberIdSet = new Set(roomMembers.map(m => m.id));
+  const availableTeamBots = isNewEmptyGroup
+    ? (store.list('platform-bots') || [])
+        .filter(b => b && !b.archivedAt && b.enabled !== false && !roomMemberIdSet.has(b.id)
+          && (b.built_in_role?.id || 'default') !== groupLeadRole && b.built_in_role?.id !== eggbotRole)
+        .slice(0, 16)
+        .map(b => ({
+          id: b.id,
+          name: b.name || b.id,
+          duty: (b.public_duty || defaultPublicDuty(b) || '').slice(0, 72),
+        }))
+    : [];
+  const pointer = {
+    ...textMessage({
+      type: 'current_room_inputs',
+      room: roomId,
+      ...(roomRecord?.name ? { room_name: roomRecord.name } : {}),
+      ...(isMaintenanceRoom ? { is_maintenance_room: true } : {}),
+      ...(isNewEmptyGroup ? { is_new_group: true } : {}),
+      ...(availableTeamBots.length ? { available_team_bots: availableTeamBots } : {}),
+      message_ids: messageIds,
+      ...(roomMembers.length ? { members: roomMembers } : {}),
+      ...(Object.keys(resolvedMentions).length ? { mentions: resolvedMentions } : {}),
+      ...(Object.keys(fallbackRequests).length ? { fallback: fallbackRequests } : {}),
+      ...(boundary.observation ? { observation_since: boundary.observation.from } : {}),
+    }),
+    origin_event_ids: messageIds,
+    room_input_pointer: true,
+    view_revision: viewRevision,
+  };
+  if (!incomingDetails.length) return [pointer];
+  return [pointer, {
+    ...textMessage({ type: 'incoming_message_details', room: roomId, items: incomingDetails }),
+    runtime_fact: true,
+    view_revision: viewRevision,
+  }];
 }
 
 export function roomMessageInput(event) {
