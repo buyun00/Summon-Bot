@@ -634,10 +634,7 @@ struct ConversationListView: View {
                 }
                 Button("取消", role: .cancel) { archiveTargetRoom = nil }
             } message: { room in
-                let activeTasks = (room.tasks ?? []).filter { ["active", "waiting"].contains($0.status) }.count
-                Text(activeTasks > 0
-                    ? "「\(room.name)」当前有 \(activeTasks) 个未结束任务，归档会立即中止在途执行并暂停 Bot 自动唤醒。历史记录将保留在归档群助手中。"
-                    : "将「\(room.name)」收进归档群助手并暂停 Bot 自动唤醒？历史记录与资料全部保留，随时可移出归档。")
+                Text(archiveConfirmMessage(for: room))
             }
             }
 
@@ -969,6 +966,16 @@ struct ConversationListView: View {
                 org.setHidden(entry.key, hidden: true)
             }
         }
+    }
+
+    private func archiveConfirmMessage(for room: SummonRoom) -> String {
+        let roomTaskCount = (room.tasks ?? []).filter { ["active", "waiting"].contains($0.status) }.count
+        let storeTaskCount = store.tasksForRoom(room.id).filter { ["active", "waiting"].contains($0.status) }.count
+        let activeTasks = max(roomTaskCount, storeTaskCount)
+        if activeTasks > 0 {
+            return "「\(room.name)」当前有 \(activeTasks) 个未结束任务，归档会立即中止在途执行并暂停 Bot 自动唤醒。历史记录将保留在归档群助手中。"
+        }
+        return "将「\(room.name)」收进归档群助手并暂停 Bot 自动唤醒？历史记录与资料全部保留，随时可移出归档。"
     }
 
     private func openEntry(_ entry: HomeEntry) {

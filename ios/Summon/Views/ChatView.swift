@@ -160,6 +160,7 @@ struct ChatView: View {
     private var unansweredOpenReply: SummonMessage? {
         guard room?.isArchived != true else { return nil }
         let latestUserIdx = visibleMessages.lastIndex(where: \.isOwn) ?? -1
+        guard visibleMessages.count > latestUserIdx + 1 else { return nil }
         for idx in stride(from: visibleMessages.count - 1, through: max(0, latestUserIdx + 1), by: -1) {
             let msg = visibleMessages[idx]
             if !msg.isOwn && msg.senderId != "system" && msg.prompt == nil && msg.awaitingReply == true && !dismissedReplyDockIDs.contains(msg.id) {
@@ -377,36 +378,7 @@ struct ChatView: View {
             }
         }
         .summonSheet(item: $activePromptModalMessage) { msg in
-            NavigationStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Text(msg.content)
-                                .summonFont(.footnote)
-                                .foregroundStyle(.secondary)
-                                .padding(12)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 12))
-                        }
-                        if let prompt = msg.prompt {
-                            MessagePromptCardView(message: msg, roomID: roomID, prompt: prompt)
-                        }
-                    }
-                    .padding(16)
-                }
-                .navigationTitle(msg.prompt?["title"].string ?? "待你确认")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("先放一边") {
-                            dismissedPromptModalIDs.insert(msg.id)
-                            activePromptModalMessage = nil
-                        }
-                    }
-                }
-            }
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+            promptActionSheet(msg)
         }
         .onChange(of: unansweredStructuredPrompts.map(\.id)) { _, ids in
             if let open = activePromptModalMessage, !ids.contains(open.id) {
@@ -1064,13 +1036,47 @@ struct ChatView: View {
         }
     }
 
+    private func promptActionSheet(_ msg: SummonMessage) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(msg.content)
+                            .summonFont(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    if let prompt = msg.prompt {
+                        MessagePromptCardView(message: msg, roomID: roomID, prompt: prompt)
+                    }
+                }
+                .padding(16)
+            }
+            .navigationTitle(msg.prompt?["title"].string ?? "待你确认")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("先放一边") {
+                        dismissedPromptModalIDs.insert(msg.id)
+                        activePromptModalMessage = nil
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
     @ViewBuilder
     private var pendingPromptDock: some View {
         if let msg = unansweredStructuredPrompts.first, let prompt = msg.prompt {
             let kind = prompt["kind"].string ?? "question"
             let isStrong = ["confirm", "permission", "secret"].contains(kind)
             let badgeText = kind == "secret" ? "隐私输入" : kind == "permission" ? "权限确认" : kind == "confirm" ? "待你确认" : "待你选择"
-            let titleText = prompt["title"].string ?? prompt["questions"].array?.first?["label"].string ?? badgeText
+            let firstQuestionLabel: String? = prompt["questions"].array?.first.flatMap { $0["label"].string }
+            let titleText = prompt["title"].string ?? firstQuestionLabel ?? badgeText
             let extra = unansweredStructuredPrompts.count + (unansweredOpenReply != nil ? 1 : 0) - 1
             HStack(spacing: 10) {
                 Circle()
@@ -1184,13 +1190,15 @@ struct ChatView: View {
             .padding(.bottom, 10)
         } else {
         VStack(alignment: .leading, spacing: 8) {
-            if let error = localError { InlineError(message: error).padding(.horizontal, 20) }
-            if let notice = store.protocolNotice {
-                SummonProtocolNotice(notice: notice, needsUpdate: store.needsClientUpdate)
-            }
-            pendingPromptDock
-            if executionsExpanded {
-                executionDrawer
+            Group {
+                if let error = localError { InlineError(message: error).padding(.horizontal, 20) }
+                if let notice = store.protocolNotice {
+                    SummonProtocolNotice(notice: notice, needsUpdate: store.needsClientUpdate)
+                }
+                pendingPromptDock
+                if executionsExpanded {
+                    executionDrawer
+                }
             }
             if !roomTasks.isEmpty {
                 taskSummaryDeck
@@ -1318,54 +1326,56 @@ struct ChatView: View {
                     .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 6)))
                 }
             }
-            if let anchoredTitle = store.draftTaskTitles[roomID] {
-                HStack(spacing: 8) {
-                    Label("针对任务「\(anchoredTitle)」补充/纠偏", systemImage: "scope")
-                        .summonFont(.caption, weight: .medium)
-                        .foregroundStyle(SummonTheme.ok)
-                        .lineLimit(1)
-                    Spacer()
-                    Button("取消关联任务", systemImage: "xmark.circle.fill") { store.setDraftTask(nil, for: roomID) }
-                        .labelStyle(.iconOnly)
+            Group {
+                if let anchoredTitle = store.draftTaskTitles[roomID] {
+                    HStack(spacing: 8) {
+                        Label("针对任务「\(anchoredTitle)」补充/纠偏", systemImage: "scope")
+                            .summonFont(.caption, weight: .medium)
+                            .foregroundStyle(SummonTheme.ok)
+                            .lineLimit(1)
+                        Spacer()
+                        Button("取消关联任务", systemImage: "xmark.circle.fill") { store.setDraftTask(nil, for: roomID) }
+                            .labelStyle(.iconOnly)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 14))
+                    .padding(.horizontal, 14)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 14))
-                .padding(.horizontal, 14)
-            }
-            if let replyID {
-                HStack {
-                    Label(messages.first { $0.id == replyID }?.content ?? "回复消息", systemImage: "arrowshape.turn.up.left")
-                        .summonFont(.caption).lineLimit(2)
-                    Spacer()
-                    Button("取消回复", systemImage: "xmark.circle.fill") { store.setDraftReply(nil, for: roomID) }
-                        .labelStyle(.iconOnly)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 14))
-                .padding(.horizontal, 14)
-            }
-            if !files.isEmpty || !references.isEmpty || !mentions.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
+                if let replyID {
                     HStack {
-                        ForEach(files) { item in
-                            draftToken(item.name, icon: "doc") {
-                                store.setDraftAttachments(files.filter { $0.id != item.id }, for: roomID)
-                                store.discardStagedAttachment(item)
+                        Label(messages.first { $0.id == replyID }?.content ?? "回复消息", systemImage: "arrowshape.turn.up.left")
+                            .summonFont(.caption).lineLimit(2)
+                        Spacer()
+                        Button("取消回复", systemImage: "xmark.circle.fill") { store.setDraftReply(nil, for: roomID) }
+                            .labelStyle(.iconOnly)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 14))
+                    .padding(.horizontal, 14)
+                }
+                if !files.isEmpty || !references.isEmpty || !mentions.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack {
+                            ForEach(files) { item in
+                                draftToken(item.name, icon: "doc") {
+                                    store.setDraftAttachments(files.filter { $0.id != item.id }, for: roomID)
+                                    store.discardStagedAttachment(item)
+                                }
                             }
-                        }
-                        ForEach(references, id: \.self) { ref in
-                            draftToken(store.label(ref), icon: "link") {
-                                store.setDraftReferences(references.filter { $0 != ref }, for: roomID)
+                            ForEach(references, id: \.self) { ref in
+                                draftToken(store.label(ref), icon: "link") {
+                                    store.setDraftReferences(references.filter { $0 != ref }, for: roomID)
+                                }
                             }
-                        }
-                        ForEach(mentions, id: \.self) { id in
-                            draftToken(store.name(for: id), icon: "at") {
-                                store.setDraftMentions(mentions.filter { $0 != id }, for: roomID)
+                            ForEach(mentions, id: \.self) { id in
+                                draftToken(store.name(for: id), icon: "at") {
+                                    store.setDraftMentions(mentions.filter { $0 != id }, for: roomID)
+                                }
                             }
-                        }
-                    }.padding(.horizontal, 18)
+                        }.padding(.horizontal, 18)
+                    }
                 }
             }
             if let room, !room.members.contains("user") {
