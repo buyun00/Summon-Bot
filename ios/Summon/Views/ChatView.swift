@@ -355,8 +355,8 @@ struct ChatView: View {
                 .fill(SummonTheme.tint)
                 .frame(width: 9, height: 9)
                 .frame(width: 18, height: 18)
-        case "awaiting_user":
-            Image(systemName: "questionmark.circle.fill")
+        case "waiting", "awaiting_user":
+            Image(systemName: "clock.badge.questionmark")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(SummonTheme.warn)
                 .frame(width: 18, height: 18)
@@ -380,22 +380,25 @@ struct ChatView: View {
     }
 
     private func taskBadgeInfo(_ task: SummonRoomTask) -> (text: String, color: Color) {
-        switch task.status {
-        case "completed": return ("已完成", SummonTheme.ok)
-        case "stopped": return ("已停止", .secondary)
-        case "cooling_down": return ("冷却中", SummonTheme.warn)
-        case "waiting_workspace": return ("等待写锁", SummonTheme.warn)
-        case "awaiting_user": return ("等待确认", SummonTheme.warn)
-        default: return task.isStalled ? ("已暂停", SummonTheme.warn) : ("进行中", SummonTheme.ok)
+        if task.status == "completed" { return ("已完成", SummonTheme.ok) }
+        if task.status == "stopped" { return ("已停止", .secondary) }
+        if task.isWaiting {
+            let label = task.status_label?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ((label?.isEmpty == false ? label! : "等待中"), SummonTheme.warn)
         }
+        if task.isStalled { return ("已暂停", SummonTheme.warn) }
+        if task.effectiveRuntimeStatus == "cooling_down" { return ("冷却中", SummonTheme.warn) }
+        if task.effectiveRuntimeStatus == "waiting_workspace" { return ("等待写锁", SummonTheme.warn) }
+        let label = task.status_label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (label?.isEmpty == false ? label! : "进行中", SummonTheme.ok)
     }
 
     @ViewBuilder
     private func taskPlanDrawer(_ task: SummonRoomTask, liveExecs: [SummonJSONValue], activeCount: Int, hasExecutions: Bool) -> some View {
         let badge = taskBadgeInfo(task)
-        let canStop = ["active", "cooling_down", "waiting_workspace"].contains(task.status)
-        let canResume = task.isStalled || task.status == "stopped"
-        let canClear = ["completed", "stopped", "awaiting_user"].contains(task.status) || task.isStalled
+        let canStop = ["active", "waiting"].contains(task.status)
+        let canResume = task.isStalled || task.status == "stopped" || task.isWaiting
+        let canClear = ["completed", "stopped", "waiting", "awaiting_user"].contains(task.status) || task.isStalled
         VStack(alignment: .leading, spacing: 8) {
             if roomTasks.count > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -406,7 +409,7 @@ struct ChatView: View {
                             } label: {
                                 HStack(spacing: 4) {
                                     Circle()
-                                        .fill(item.hasUnresolvedAlert || ["awaiting_user", "cooling_down", "waiting_workspace"].contains(item.status) ? SummonTheme.warn : SummonTheme.ok)
+                                        .fill(item.hasUnresolvedAlert || item.isWaiting || item.effectiveRuntimeStatus != nil || item.isStalled ? SummonTheme.warn : SummonTheme.ok)
                                         .frame(width: 6, height: 6)
                                     Text("\(idx + 1). \(item.title)")
                                         .summonFont(.caption2, weight: item.id == task.id ? .semibold : .regular)
@@ -481,8 +484,19 @@ struct ChatView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(SummonTheme.warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
             }
-            if task.status == "cooling_down" || task.status == "waiting_workspace" {
-                Text(task.waiting_reason?.isEmpty == false ? task.waiting_reason! : (task.status == "cooling_down" ? "引擎配额冷却中，到点自动续跑" : "等待同工作区前序写任务完成"))
+            if let rt = task.effectiveRuntimeStatus {
+                Text(task.runtime_reason?.isEmpty == false ? task.runtime_reason! : (rt == "cooling_down" ? "引擎配额冷却中，到点自动续跑" : "等待同工作区前序写任务完成"))
+                    .summonFont(.caption2, weight: .medium)
+                    .foregroundStyle(SummonTheme.warn)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(SummonTheme.warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            }
+            if task.isWaiting {
+                let waitTitle = task.status_label?.isEmpty == false ? task.status_label! : "等待中"
+                let waitDetail = task.waiting_reason?.isEmpty == false ? "\(waitTitle)：\(task.waiting_reason!)" : waitTitle
+                Text(waitDetail)
                     .summonFont(.caption2, weight: .medium)
                     .foregroundStyle(SummonTheme.warn)
                     .padding(.horizontal, 8)
@@ -679,21 +693,27 @@ struct ChatView: View {
         }()
         let ownerBot = ownerBotID.flatMap { store.bot(id: $0) }
         let labelText: String = {
-            switch task.status {
-            case "completed": return "已完成"
-            case "stopped": return "已停止"
-            case "cooling_down": return "冷却中"
-            case "waiting_workspace": return "等待写锁"
-            case "awaiting_user": return "等待确认"
-            default:
-                if task.isStalled { return "已暂停" }
-                return total > 1 ? "\(index + 1)/\(total)" : "第 \(task.currentStepIndex)/\(task.totalCount) 步"
+            if task.status == "completed" { return "已完成" }
+            if task.status == "stopped" { return "已停止" }
+            if task.isWaiting {
+                let custom = task.status_label?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return custom?.isEmpty == false ? custom! : "等待中"
             }
+            if task.effectiveRuntimeStatus == "cooling_down" { return "冷却中" }
+            if task.effectiveRuntimeStatus == "waiting_workspace" { return "等待写锁" }
+            if task.isStalled { return "已暂停" }
+            let custom = task.status_label?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let custom, !custom.isEmpty { return custom }
+            return total > 1 ? "\(index + 1)/\(total)" : "第 \(task.currentStepIndex)/\(task.totalCount) 步"
         }()
         let stepText: String = {
             if task.status == "completed" || task.status == "stopped" { return task.title }
-            if task.status == "cooling_down" { return "\(task.title) · 配额冷却中，到点自动续跑" }
-            if task.status == "waiting_workspace" { return "\(task.title) · \(task.waiting_reason ?? "等待写锁")" }
+            if task.isWaiting {
+                if let reason = task.waiting_reason, !reason.isEmpty { return "\(task.title) · \(reason)" }
+                return task.title
+            }
+            if task.effectiveRuntimeStatus == "cooling_down" { return "\(task.title) · 配额冷却中，到点自动续跑" }
+            if task.effectiveRuntimeStatus == "waiting_workspace" { return "\(task.title) · \(task.runtime_reason ?? "等待写锁")" }
             if let summary = task.live_summary, !summary.isEmpty { return "\(task.title) · \(summary)" }
             let base = active?.title ?? task.title
             if task.isStalled { return "\(base)（点击查看或继续）" }
@@ -704,7 +724,7 @@ struct ChatView: View {
             guard task.totalCount > 0 else { return 0.1 }
             return max(0.08, Double(task.doneCount) / Double(task.totalCount))
         }()
-        let isWarn = task.hasUnresolvedAlert || ["awaiting_user", "cooling_down", "waiting_workspace"].contains(task.status) || task.isStalled
+        let isWarn = task.hasUnresolvedAlert || task.isWaiting || task.effectiveRuntimeStatus != nil || task.isStalled
         Button {
             selectedTaskID = task.id
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {

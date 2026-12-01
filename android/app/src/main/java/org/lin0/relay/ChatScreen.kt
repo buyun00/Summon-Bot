@@ -558,21 +558,25 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                 val totalCount = visibleExecs.size + syntheticLive.size
                 if (selectedTask != null && !drawerShowsExecutions) {
                     val task = selectedTask
-                    val badgeLabel = when (task.status) {
-                        "completed" -> "已完成"
-                        "stopped" -> "已停止"
-                        "awaiting_user" -> "等待确认"
+                    val rtStatus = task.effectiveRuntimeStatus
+                    val badgeLabel = when {
+                        !task.statusLabel.isNullOrBlank() -> task.statusLabel
+                        task.status == "completed" -> "已完成"
+                        task.status == "stopped" -> "已停止"
+                        task.isWaiting -> "等待中"
+                        rtStatus == "cooling_down" -> "冷却中"
+                        rtStatus == "waiting_workspace" -> "等待目录锁"
                         else -> if (task.stalled) "已暂停" else "进行中"
                     }
-                    val badgeColor = when (task.status) {
-                        "completed" -> palette.ok
-                        "stopped" -> palette.textSecondary
-                        "awaiting_user" -> palette.warn
-                        else -> if (task.stalled) palette.warn else palette.ok
+                    val badgeColor = when {
+                        task.status == "completed" -> palette.ok
+                        task.status == "stopped" -> palette.textSecondary
+                        task.isWaiting || rtStatus == "cooling_down" || rtStatus == "waiting_workspace" || task.stalled -> palette.warn
+                        else -> palette.ok
                     }
-                    val canStop = task.status == "active"
-                    val canResume = task.stalled || task.status == "stopped"
-                    val canClear = task.status == "completed" || task.status == "stopped" || task.stalled
+                    val canStop = task.status == "active" || task.isWaiting
+                    val canResume = task.stalled || task.status == "stopped" || task.isWaiting
+                    val canClear = task.status == "completed" || task.status == "stopped" || task.isWaiting || task.stalled
                     val coolingExec = liveExecs.firstOrNull { it["status"].stringValue == "cooling_down" }
                     val lockExec = liveExecs.firstOrNull { it["status"].stringValue == "waiting_workspace" }
                     Surface(
@@ -722,9 +726,11 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                                     )
                                 }
                             }
-                            if (coolingExec != null) {
+                            if (coolingExec != null || rtStatus == "cooling_down") {
                                 Text(
-                                    coolingExec["live_progress"].string?.takeIf { it.isNotBlank() } ?: "引擎额度冷却中，冷却结束后将自动恢复执行。",
+                                    coolingExec?.get("live_progress")?.string?.takeIf { it.isNotBlank() }
+                                        ?: task.runtimeReason?.takeIf { it.isNotBlank() }
+                                        ?: "引擎额度冷却中，冷却结束后将自动恢复执行。",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.warn,
                                     modifier = Modifier
@@ -733,15 +739,28 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                                         .background(palette.warn.copy(alpha = 0.10f))
                                         .padding(horizontal = 8.dp, vertical = 5.dp),
                                 )
-                            } else if (lockExec != null) {
+                            } else if (lockExec != null || rtStatus == "waiting_workspace") {
                                 Text(
-                                    lockExec["lock_reason"].string?.takeIf { it.isNotBlank() } ?: "目录写锁排队中，前序写入完成后自动继续。",
+                                    lockExec?.get("lock_reason")?.string?.takeIf { it.isNotBlank() }
+                                        ?: task.runtimeReason?.takeIf { it.isNotBlank() }
+                                        ?: "目录写锁排队中，前序写入完成后自动继续。",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.textSecondary,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(palette.surface)
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                )
+                            } else if (task.isWaiting && (!task.waitingReason.isNullOrBlank() || !task.statusLabel.isNullOrBlank())) {
+                                Text(
+                                    task.waitingReason?.takeIf { it.isNotBlank() } ?: task.statusLabel.orEmpty(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.warn,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(palette.warn.copy(alpha = 0.10f))
                                         .padding(horizontal = 8.dp, vertical = 5.dp),
                                 )
                             }
@@ -814,11 +833,11 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                                                     Icon(Icons.Filled.Check, null, tint = palette.ok, modifier = Modifier.size(11.dp))
                                                 }
                                                 "in_progress" -> Box(Modifier.size(9.dp).clip(CircleShape).background(palette.ok))
-                                                "awaiting_user", "blocked" -> Box(
+                                                "waiting", "awaiting_user", "blocked" -> Box(
                                                     Modifier.size(16.dp).clip(CircleShape).background(palette.warn.copy(alpha = 0.16f)),
                                                     contentAlignment = Alignment.Center,
                                                 ) {
-                                                    Text(if (step.status == "awaiting_user") "?" else "!", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = palette.warn)
+                                                    Text(if (step.status == "waiting" || step.status == "awaiting_user") "…" else "!", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = palette.warn)
                                                 }
                                                 "skipped" -> Text("—", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
                                                 else -> Box(
@@ -1139,15 +1158,22 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                             val ownerBot = primaryLive?.bot
                                 ?: active?.owner?.takeIf { it != "user" }?.let { store.bot(it) }
                                 ?: task.ownerBotId?.let { store.bot(it) }
-                            val labelText = when (task.status) {
-                                "completed" -> "已完成"
-                                "stopped" -> "已停止"
-                                "awaiting_user" -> "等待确认 · ${task.currentStepIndex}/${task.totalCount}"
+                            val rtStatus = task.effectiveRuntimeStatus
+                            val labelText = when {
+                                !task.statusLabel.isNullOrBlank() -> "${task.statusLabel} · ${task.currentStepIndex}/${task.totalCount}"
+                                task.status == "completed" -> "已完成"
+                                task.status == "stopped" -> "已停止"
+                                task.isWaiting -> "等待中 · ${task.currentStepIndex}/${task.totalCount}"
+                                rtStatus == "cooling_down" -> "冷却中 · ${task.currentStepIndex}/${task.totalCount}"
+                                rtStatus == "waiting_workspace" -> "等待目录锁 · ${task.currentStepIndex}/${task.totalCount}"
                                 else -> if (task.stalled) "已暂停 · ${task.currentStepIndex}/${task.totalCount}" else "第 ${task.currentStepIndex}/${task.totalCount} 步"
                             }
                             val stepText = when {
                                 task.observerAlert != null -> "⚠ ${task.observerAlert.summary}"
                                 task.status == "completed" || task.status == "stopped" -> task.title
+                                rtStatus == "cooling_down" -> "${task.title} · ${task.runtimeReason?.takeIf { it.isNotBlank() } ?: "配额冷却中，到点自动续跑"}"
+                                rtStatus == "waiting_workspace" -> "${task.title} · ${task.runtimeReason?.takeIf { it.isNotBlank() } ?: "等待目录锁释放"}"
+                                task.isWaiting && !task.waitingReason.isNullOrBlank() -> "${task.title} · ${task.waitingReason}"
                                 !task.liveSummary.isNullOrBlank() -> "${task.title} · ${task.liveSummary}"
                                 task.stalled -> "${active?.title ?: task.title}（点击查看或继续）"
                                 else -> {
@@ -1156,10 +1182,8 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                                     if (hint != null) "$base · $hint" else base
                                 }
                             }
-                            val accentColor = when {
-                                task.observerAlert != null || task.status == "awaiting_user" || task.stalled -> palette.warn
-                                else -> palette.ok
-                            }
+                            val isWarnState = task.observerAlert != null || task.isWaiting || rtStatus == "cooling_down" || rtStatus == "waiting_workspace" || task.stalled
+                            val accentColor = if (isWarnState) palette.warn else palette.ok
                             val progress = when {
                                 task.status == "completed" -> 1f
                                 task.totalCount > 0 -> (task.doneCount.toFloat() / task.totalCount.toFloat()).coerceIn(0.08f, 1f)
@@ -1189,13 +1213,13 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         ownerBot?.let {
-                                            MemberAvatar(it, 20.dp, motion = if (task.status == "active" && !task.stalled) "work" else "idle")
+                                            MemberAvatar(it, 20.dp, motion = if (task.status == "active" && !task.stalled && rtStatus == null) "work" else "idle")
                                         }
                                         Text(
                                             labelText,
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = if (task.observerAlert != null || task.status == "awaiting_user" || task.stalled) palette.warn else if (task.status == "completed") palette.ok else MaterialTheme.colorScheme.onSurface,
+                                            color = if (isWarnState) palette.warn else if (task.status == "completed") palette.ok else MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                         )
                                         Text("·", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)

@@ -1087,6 +1087,7 @@ button.bot-execution-item:hover { background: var(--hover); border-color: var(--
   width: 9px; height: 9px; border-radius: 50%; flex: none; margin: 0 4px;
   background: var(--ok);
 }
+.goal-band-dot.is-waiting,
 .goal-band-dot.is-awaiting_user,
 .goal-band-dot.is-cooling_down,
 .goal-band-dot.is-waiting_workspace,

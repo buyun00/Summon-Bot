@@ -348,16 +348,16 @@ function renderSettingsPanelBody(tab) {
     </div>
     <div class="settings-section">
       <div class="settings-group-head">
-        <h3 class="settings-group-label">本机凭据</h3>
+        <h3 class="settings-group-label">凭据保险箱</h3>
       </div>
       <div class="settings-card">
         <div class="settings-row">
           <div class="settings-row-copy">
-            <strong>隐私输入</strong>
-            <small>管理 runtime.env 环境变量、中枢登录与 API Key</small>
+            <strong>凭据保险箱与隐私输入</strong>
+            <small>集中保存账号、密码、链接、Token 与环境变量（本机可看，AI 仅见替代符）</small>
           </div>
           <div class="settings-row-actions">
-            <button type="button" class="secondary-button small-button" data-action="open-secret-input" data-secret-tab="env">${icon('shield', 14)} 打开</button>
+            <button type="button" class="secondary-button small-button" data-action="open-secret-input" data-secret-tab="vault">${icon('shield', 14)} 打开</button>
           </div>
         </div>
       </div>
@@ -831,16 +831,16 @@ async function sendLocalMessage(entry, scrollToEnd = false) {
     const rawTasks = (ui.roomId === entry.roomId && ui.roomTasks.length ? ui.roomTasks : (currentRoom?.tasks || []));
     if (rawTasks.length) {
       const repliedAt = new Date().toISOString();
-      const awaitingOnlyOne = rawTasks.filter(t => t.status === 'awaiting_user' && !t.user_replied_at).length === 1;
+      const promptWaitingOnlyOne = rawTasks.filter(t => t.status === 'waiting' && t.has_prompt && !t.user_replied_at).length === 1;
       const nextTasks = rawTasks.map(task => {
         if (anchoredTaskId && task.id === anchoredTaskId) {
           return {
             ...task,
             ...(task.alert ? { alert: { ...task.alert, resolved: true } } : {}),
-            ...(task.status === 'awaiting_user' ? { user_replied_at: repliedAt } : {}),
+            ...(task.status === 'waiting' && task.has_prompt ? { user_replied_at: repliedAt } : {}),
           };
         }
-        if (!anchoredTaskId && awaitingOnlyOne && task.status === 'awaiting_user') {
+        if (!anchoredTaskId && promptWaitingOnlyOne && task.status === 'waiting' && task.has_prompt) {
           return { ...task, user_replied_at: repliedAt };
         }
         return task;
@@ -2756,7 +2756,7 @@ async function act(action, element) {
     const rawEnvNames = element.dataset.envNames || '';
     const envNames = rawEnvNames ? rawEnvNames.split(',').map(v => v.trim()).filter(Boolean) : null;
     return window.SummonSecretInput?.openStandalone?.({
-      tab: element.dataset.secretTab || 'env',
+      tab: element.dataset.secretTab || (envNames?.length ? 'env' : 'vault'),
       envNames,
     });
   }
@@ -5265,7 +5265,7 @@ function currentRoomTasks(room) {
   const raw = (ui.roomId === room.id && Array.isArray(ui.roomTasks) && ui.roomTasks.length)
     ? ui.roomTasks
     : (Array.isArray(room.tasks) ? room.tasks : []);
-  return raw.filter(task => task && !(task.status === 'awaiting_user' && task.user_replied_at));
+  return raw.filter(task => task && !((task.status === 'waiting' && task.has_prompt && task.user_replied_at) || (task.status === 'awaiting_user' && task.user_replied_at)));
 }
 
 function selectedRoomTask(room) {
@@ -5300,7 +5300,7 @@ function goalStepSnapshot(task) {
   const total = steps.length;
   const done = steps.filter(s => s.status === 'done' || s.status === 'skipped').length;
   const active = steps.find(s => s.status === 'in_progress')
-    || steps.find(s => s.status === 'awaiting_user')
+    || steps.find(s => s.status === 'waiting' || s.status === 'awaiting_user')
     || steps.find(s => s.status === 'blocked')
     || steps.find(s => s.status === 'pending')
     || steps.at(-1)
@@ -5320,7 +5320,7 @@ function goalIntentBadge(task) {
 function renderGoalStepMarker(step, index) {
   if (step.status === 'done') return '<span class="goal-step-marker is-done" aria-label="已完成">✓</span>';
   if (step.status === 'in_progress') return '<span class="goal-step-marker is-progress" aria-label="进行中"><span class="goal-step-pulse"></span></span>';
-  if (step.status === 'awaiting_user') return '<span class="goal-step-marker is-waiting" aria-label="等待确认">?</span>';
+  if (step.status === 'waiting' || step.status === 'awaiting_user') return '<span class="goal-step-marker is-waiting" aria-label="等待中">◷</span>';
   if (step.status === 'blocked') return '<span class="goal-step-marker is-blocked" aria-label="受阻">!</span>';
   if (step.status === 'skipped') return '<span class="goal-step-marker is-skipped" aria-label="已跳过">—</span>';
   return `<span class="goal-step-marker is-pending" aria-label="待执行">${index + 1}</span>`;
@@ -5338,14 +5338,15 @@ function findUnansweredRoomPrompt(room) {
 }
 
 function goalAwaitingContext(room, task, snap) {
-  const promptMsg = findUnansweredRoomPrompt(room);
+  const promptMsg = task?.has_prompt ? findUnansweredRoomPrompt(room) : null;
   const promptText = promptMsg?.prompt?.title || promptMsg?.prompt?.questions?.[0]?.label || '';
+  const waitReason = task?.waiting_reason || '';
   const stepNote = snap?.active?.note || '';
-  const detail = promptText || stepNote;
+  const detail = promptText || waitReason || stepNote;
   return {
     hasExplicitQuestion: Boolean(detail),
     detail,
-    badgeText: detail ? '等待确认' : '待你回复',
+    badgeText: task?.status_label || (promptText ? '待你确认' : '等待中'),
     promptMsg,
   };
 }
@@ -5370,26 +5371,35 @@ function renderRoomExecutionDrawer(room, liveItems) {
   if (task && ui.roomDrawerMode !== 'executions') {
     const snap = goalStepSnapshot(task);
     const intentBadge = goalIntentBadge(task);
-    const awaiting = task.status === 'awaiting_user' ? goalAwaitingContext(room, task, snap) : null;
+    const isWaiting = task.status === 'waiting' || task.status === 'awaiting_user';
+    const runtimeStatus = task.runtime_status || (task.status === 'cooling_down' || task.status === 'waiting_workspace' ? task.status : null);
+    const awaiting = isWaiting ? goalAwaitingContext(room, task, snap) : null;
     const hasAlert = taskHasAlert(task);
-    const statusMap = {
-      active: task.stalled ? { text: '已暂停', cls: 'warn' } : { text: '进行中', cls: 'live' },
-      cooling_down: { text: '配额冷却中', cls: 'warn' },
-      waiting_workspace: { text: '等待写锁', cls: 'warn' },
-      awaiting_user: { text: awaiting?.badgeText || '待你回复', cls: 'warn' },
-      completed: { text: '已完成', cls: 'done' },
-      stopped: { text: '已停止', cls: '' },
-    };
-    const badge = statusMap[task.status] || { text: '进行中', cls: 'live' };
-    const canStop = ['active', 'cooling_down', 'waiting_workspace'].includes(task.status);
-    const canResume = Boolean(task.stalled || task.status === 'stopped');
-    const canClear = Boolean(['completed', 'stopped', 'awaiting_user'].includes(task.status) || task.stalled || activeCount === 0);
+    const badge = task.status === 'completed'
+      ? { text: '已完成', cls: 'done' }
+      : task.status === 'stopped'
+        ? { text: '已停止', cls: '' }
+        : isWaiting
+          ? { text: task.status_label || awaiting?.badgeText || '等待中', cls: 'warn' }
+          : task.stalled
+            ? { text: '已暂停', cls: 'warn' }
+            : runtimeStatus === 'cooling_down'
+              ? { text: '配额冷却中', cls: 'warn' }
+              : runtimeStatus === 'waiting_workspace'
+                ? { text: '等待写锁', cls: 'warn' }
+                : { text: task.status_label || '进行中', cls: 'live' };
+    const runtimePillHtml = isWaiting && runtimeStatus
+      ? `<span class="bot-execution-status warn">${runtimeStatus === 'cooling_down' ? '引擎冷却中' : '等待写锁'}</span>`
+      : '';
+    const canStop = ['active', 'waiting'].includes(task.status);
+    const canResume = Boolean(task.stalled || task.status === 'stopped' || isWaiting);
+    const canClear = Boolean(['completed', 'stopped', 'waiting', 'awaiting_user'].includes(task.status) || task.stalled || activeCount === 0);
     const switcherHtml = tasks.length > 1
       ? `<div class="task-switcher-bar" data-task-swipe-band>
           <button type="button" class="cwb-nav-btn" data-action="prev-room-task" aria-label="上一个任务">‹</button>
           <div class="task-switcher-pills">${tasks.map((t, i) => `
             <button type="button" class="task-switcher-pill ${t.id === task.id ? 'is-active' : ''} ${taskHasAlert(t) ? 'has-alert' : ''}" data-action="select-room-task" data-task-id="${esc(t.id)}" title="${esc(t.title)}">
-              <span class="goal-band-dot is-${esc(t.stalled ? 'warn' : t.status)}"></span>
+              <span class="goal-band-dot is-${esc(t.stalled ? 'warn' : (t.runtime_status || t.status))}"></span>
               <span>${i + 1}. ${esc(t.title)}</span>
             </button>`).join('')}</div>
           <button type="button" class="cwb-nav-btn" data-action="next-room-task" aria-label="下一个任务">›</button>
@@ -5402,16 +5412,16 @@ function renderRoomExecutionDrawer(room, liveItems) {
         </div>`
       : '';
     const cooldownMs = task.cooldown_until ? Date.parse(task.cooldown_until) : NaN;
-    const parkedBannerHtml = task.status === 'cooling_down'
+    const parkedBannerHtml = runtimeStatus === 'cooling_down'
       ? `<div class="goal-stall-banner">引擎配额冷却中${Number.isFinite(cooldownMs) ? `（剩余 <strong data-live-cooldown data-until="${cooldownMs}">${esc(formatCooldownCountdown(cooldownMs))}</strong>）` : ''}，到点后将自动原会话断点续跑。</div>`
-      : task.status === 'waiting_workspace'
-        ? `<div class="goal-stall-banner">${esc(task.waiting_reason || '等待同工作区前序写任务释放写锁，完成后自动启动。')}</div>`
+      : runtimeStatus === 'waiting_workspace'
+        ? `<div class="goal-stall-banner">${esc(task.runtime_reason || '等待同工作区前序写任务释放写锁，完成后自动启动。')}</div>`
         : '';
-    const awaitingBannerHtml = task.status === 'awaiting_user'
+    const awaitingBannerHtml = isWaiting
       ? `<div class="goal-stall-banner">${esc(
-          awaiting?.hasExplicitQuestion
-            ? `当前等待你确认：${awaiting.detail}`
-            : `当前等待你的下一步回复（${snap.active?.title || task.title}）。如已结束或无需继续，可直接点击「清除」关闭此任务。`
+          awaiting?.detail
+            ? `${task.status_label ? `${task.status_label}：` : '等待中：'}${awaiting.detail}`
+            : `${task.status_label || '等待条件满足'}（${snap.active?.title || task.title}）。可点击「继续」手动推进或「清除」关闭。`
         )}</div>`
       : '';
     const milestones = Array.isArray(task.milestones) ? task.milestones.slice(-5).reverse() : [];
@@ -5458,6 +5468,7 @@ function renderRoomExecutionDrawer(room, liveItems) {
         <div class="goal-drawer-heading">
           <span class="goal-intent-pill ${esc(intentBadge.cls)}" title="${esc(intentBadge.title)}">${esc(intentBadge.text)}</span>
           <span class="bot-execution-status ${esc(badge.cls)}">${esc(badge.text)}</span>
+          ${runtimePillHtml}
           <strong class="goal-drawer-title">${esc(task.title)}</strong>
           <span class="goal-drawer-count">${snap.done}/${snap.total} 步</span>
         </div>
@@ -5536,6 +5547,8 @@ function renderUnifiedWorkBand(room, items, work, drawerOpen) {
     const intentBadge = goalIntentBadge(task);
     const active = snap.active;
     const hasAlert = taskHasAlert(task);
+    const isWaiting = task.status === 'waiting' || task.status === 'awaiting_user';
+    const runtimeStatus = task.runtime_status || (task.status === 'cooling_down' || task.status === 'waiting_workspace' ? task.status : null);
     const displayItems = work?.items || items || [];
     const ownerBotId = active?.owner && active.owner !== 'user' && botById(active.owner)
       ? active.owner
@@ -5544,10 +5557,10 @@ function renderUnifiedWorkBand(room, items, work, drawerOpen) {
     const avatarHtml = ownerLive
       ? `<div class="cwb-avatars">${face(botAvatar(ownerLive.botId), 24, { key: `composer-work:${room.id}:${ownerLive.botId}`, identity: `bot:${ownerLive.botId}`, state: 'work' })}</div>`
       : ownerBotId
-        ? `<div class="cwb-avatars">${face(botAvatar(ownerBotId), 24, { key: `composer-task:${room.id}:${ownerBotId}`, identity: `bot:${ownerBotId}`, state: task.status === 'active' ? 'work' : 'idle' })}</div>`
-        : `<span class="goal-band-dot is-${esc(task.stalled ? 'warn' : task.status)}"></span>`;
+        ? `<div class="cwb-avatars">${face(botAvatar(ownerBotId), 24, { key: `composer-task:${room.id}:${ownerBotId}`, identity: `bot:${ownerBotId}`, state: task.status === 'active' && !runtimeStatus ? 'work' : 'idle' })}</div>`
+        : `<span class="goal-band-dot is-${esc(task.stalled ? 'warn' : (runtimeStatus || task.status))}"></span>`;
 
-    const awaiting = task.status === 'awaiting_user' ? goalAwaitingContext(room, task, snap) : null;
+    const awaiting = isWaiting ? goalAwaitingContext(room, task, snap) : null;
     const cooldownMs = task.cooldown_until ? Date.parse(task.cooldown_until) : NaN;
     let labelText = '';
     let stepHtml = '';
@@ -5557,24 +5570,24 @@ function renderUnifiedWorkBand(room, items, work, drawerOpen) {
     } else if (task.status === 'stopped') {
       labelText = '已停止';
       stepHtml = `<span class="cwb-step is-muted">${esc(task.title)}</span>`;
-    } else if (task.status === 'cooling_down') {
+    } else if (isWaiting) {
+      labelText = task.status_label || awaiting?.badgeText || '等待中';
+      const detailText = awaiting?.detail || active?.title || task.title;
+      stepHtml = `<span class="cwb-waiting">${esc(task.title)}${detailText && detailText !== task.title ? ` · ${esc(detailText)}` : ''}</span>`;
+    } else if (runtimeStatus === 'cooling_down') {
       labelText = '冷却中';
       const cd = Number.isFinite(cooldownMs)
         ? `剩余 <span data-live-cooldown data-until="${cooldownMs}">${esc(formatCooldownCountdown(cooldownMs))}</span> 后自动续跑`
         : '配额冷却中，到点自动续跑';
       stepHtml = `<span class="cwb-waiting">${esc(task.title)} · ${cd}</span>`;
-    } else if (task.status === 'waiting_workspace') {
+    } else if (runtimeStatus === 'waiting_workspace') {
       labelText = '等待写锁';
-      stepHtml = `<span class="cwb-waiting">${esc(task.title)} · ${esc(task.waiting_reason || '等待前序写任务完成')}</span>`;
+      stepHtml = `<span class="cwb-waiting">${esc(task.title)} · ${esc(task.runtime_reason || '等待前序写任务完成')}</span>`;
     } else if (task.stalled) {
       labelText = '已暂停';
       stepHtml = `<span class="cwb-quiet">${esc(active?.title || task.title)}（点击查看或继续）</span>`;
-    } else if (task.status === 'awaiting_user') {
-      labelText = awaiting?.badgeText || '待你回复';
-      const detailText = awaiting?.detail || active?.title || task.title;
-      stepHtml = `<span class="cwb-waiting">${esc(task.title)} · ${esc(detailText)}</span>`;
     } else {
-      labelText = tasks.length > 1 ? `${taskIdx + 1}/${tasks.length}` : `第 ${snap.activeIdx}/${snap.total} 步`;
+      labelText = task.status_label || (tasks.length > 1 ? `${taskIdx + 1}/${tasks.length}` : `第 ${snap.activeIdx}/${snap.total} 步`);
       const observerLine = task.live_summary || '';
       const fallbackStep = active?.title || task.title;
       const liveHint = !observerLine && ownerLive?.text && !['正在处理中', '正在查看消息', '正在工作'].includes(ownerLive.text)
@@ -5585,11 +5598,11 @@ function renderUnifiedWorkBand(room, items, work, drawerOpen) {
     }
 
     const startedMs = parseTimestampMs(task.created_at) || work?.startedAt || 0;
-    const showTimer = task.status === 'active' && !task.stalled && startedMs > 0;
+    const showTimer = task.status === 'active' && !runtimeStatus && !task.stalled && startedMs > 0;
     const elapsedLabel = showTimer ? formatElapsedClock(Date.now() - startedMs) : '';
-    const railDeterminate = task.status === 'completed' || task.status === 'stopped' || task.status === 'awaiting_user' || task.status === 'cooling_down' || task.status === 'waiting_workspace' || task.stalled || snap.done > 0;
+    const railDeterminate = task.status === 'completed' || task.status === 'stopped' || isWaiting || Boolean(runtimeStatus) || task.stalled || snap.done > 0;
     const railPct = task.status === 'completed' ? 100 : (snap.total > 0 ? Math.max(snap.done > 0 ? Math.round((snap.done / snap.total) * 100) : 8, 8) : 0);
-    const canQuickClear = ['completed', 'stopped', 'awaiting_user'].includes(task.status) || task.stalled;
+    const canQuickClear = ['completed', 'stopped', 'waiting', 'awaiting_user'].includes(task.status) || task.stalled;
     const multiNavLeft = tasks.length > 1 ? `<button type="button" class="cwb-nav-btn" data-action="prev-room-task" title="上一个任务（支持左右滑动）" aria-label="上一个任务">‹</button>` : '';
     const multiNavRight = tasks.length > 1 ? `<button type="button" class="cwb-nav-btn" data-action="next-room-task" title="下一个任务（支持左右滑动）" aria-label="下一个任务">›</button>` : '';
     const multiDots = tasks.length > 1
@@ -5734,7 +5747,7 @@ function renderChatComposer(room, members, liveWorkItems, liveWork) {
   const workBand = renderUnifiedWorkBand(room, items, work, drawerOpen);
   const hasWorkShell = Boolean(workBand || drawer);
   const task = selectedRoomTask(room);
-  const workStateClass = (work?.hasWaitingInput || (task && ['awaiting_user', 'cooling_down', 'waiting_workspace'].includes(task.status)) || taskHasAlert(task)) ? 'is-waiting'
+  const workStateClass = (work?.hasWaitingInput || (task && (['waiting', 'awaiting_user', 'cooling_down', 'waiting_workspace'].includes(task.status) || Boolean(task.runtime_status))) || taskHasAlert(task)) ? 'is-waiting'
     : (work?.isQuiet || task?.stalled) ? 'is-quiet'
     : (task?.status === 'completed') ? 'is-completed'
     : '';
@@ -5759,7 +5772,7 @@ function renderChatComposer(room, members, liveWorkItems, liveWork) {
         <textarea id="message-input" name="content" rows="1" maxlength="16000" aria-label="消息内容" placeholder="给 ${esc(room.name)} 发消息">${esc(ui.drafts[room.id] || '')}</textarea>
         <div class="composer-tools"><div class="menu-anchor">${members.length ? `<button class="composer-mention ${mentions.length ? 'has-target' : ''}" type="button"
           data-action="toggle-mention-menu" aria-label="@ 成员" aria-expanded="${ui.menu === 'mentions'}">${mentions.length ? esc(mentions.map(id => '@' + nameOf(id)).join(' ')) : '@'}</button>${menu}` : ''}</div>
-          <button class="icon-button composer-secret-btn" type="button" data-action="open-secret-input" title="隐私输入" aria-label="隐私输入">${icon('shield',18)}</button>
+          <button class="icon-button composer-secret-btn" type="button" data-action="open-secret-input" title="凭据保险箱 / 隐私输入" aria-label="凭据保险箱">${icon('shield',18)}</button>
           <button class="icon-button" type="button" data-action="add-reference" title="添加资料引用" aria-label="添加资料引用">${icon('link',18)}</button></div>
         <button type="submit" class="composer-send" ${sendBusy(room.id) ? 'disabled' : ''} aria-label="发送消息">${icon('send',22)}</button>
       </form>
@@ -5854,7 +5867,7 @@ function renderDetailPanel(room, bot) {
 
 const inputActions = { reply:'回答', steer:'追加输入', next:'继续输入' };
 const stopLabels = { pending:'打断中', unknown:'结果未知', stopped:'已确认停止', unsupported:'不支持取消' };
-const ENGINE_DISPLAY_NAMES = { pi: 'Pi 会话', exec: '本机命令', agy: 'Antigravity (AGY)', codex: 'Codex', 'claude-code': 'Claude Code', 'grok-build': 'Grok Build' };
+const ENGINE_DISPLAY_NAMES = { pi: 'Pi 会话', exec: '本机命令', agy: 'Antigravity (AGY)', codex: 'Codex', opencode: 'OpenCode (ACP)', 'claude-code': 'Claude Code', 'grok-build': 'Grok Build' };
 const executionLabel = item => item.kind === 'conversation'
   ? '内部对话'
   : (ENGINE_DISPLAY_NAMES[item.engine] || (state.engines || []).find(e => e.id === item.engine)?.name || item.engine || '执行会话');

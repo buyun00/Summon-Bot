@@ -5,16 +5,14 @@ import { sessionRecords } from './executions.mjs';
 
 export const taskRecords = 'room-tasks';
 
-const TASK_STATUSES = new Set(['active', 'cooling_down', 'waiting_workspace', 'awaiting_user', 'completed', 'stopped']);
+const TASK_STATUSES = new Set(['active', 'waiting', 'completed', 'stopped']);
 const TASK_INTENTS = new Set(['inquiry', 'execute']);
-const STEP_STATUSES = new Set(['pending', 'in_progress', 'awaiting_user', 'done', 'blocked', 'skipped']);
+const STEP_STATUSES = new Set(['pending', 'in_progress', 'waiting', 'awaiting_user', 'done', 'blocked', 'skipped']);
 const LIVE_SESSION_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'waiting_workspace', 'awaiting_input', 'needs_input', 'stopping']);
 const TASK_IDLE_DEBOUNCE_MS = 12_000;
 const DEFAULT_MAX_CONTINUATIONS = 3;
 const COMPLETED_CLEAR_MS = 5 * 60_000;
 const REPLIED_AWAITING_CLEAR_MS = 8_000;
-const AWAITING_PLAIN_CLEAR_MS = 10 * 60_000;
-const AWAITING_PROMPT_CLEAR_MS = 20 * 60_000;
 const STALLED_CLEAR_MS = 15 * 60_000;
 const MAX_MILESTONES = 12;
 
@@ -80,52 +78,138 @@ function normalizeStep(raw, index, roomMembers, nowIso, priorStep = null) {
   };
 }
 
-function deriveStatus(explicitStatus, steps) {
+function normalizeBusinessStatusInput(rawStatus, rawLabel, rawReason, existing = null) {
+  let explicitLabel = rawLabel !== undefined ? cleanText(rawLabel, 24) : undefined;
+  let explicitReason = rawReason !== undefined ? cleanText(rawReason, 260) : undefined;
+  if (rawStatus === undefined || rawStatus === null || String(rawStatus).trim() === '') {
+    // Explicit waiting_reason with no status pushes into waiting; otherwise preserve existing status on metadata-only edits
+    const implicitStatus = explicitReason && (!existing || existing.status !== 'completed' && existing.status !== 'stopped')
+      ? 'waiting'
+      : undefined;
+    return { status: implicitStatus, status_label: explicitLabel, waiting_reason: explicitReason };
+  }
+  const text = String(rawStatus).trim();
+  const lower = text.toLowerCase();
+  if (TASK_STATUSES.has(lower)) {
+    return { status: lower, status_label: explicitLabel, waiting_reason: explicitReason };
+  }
+  if (lower === 'awaiting_user') {
+    return {
+      status: 'waiting',
+      status_label: explicitLabel || '等待确认',
+      waiting_reason: explicitReason,
+    };
+  }
+  // Kernel-only runtime tokens (cooling_down / waiting_workspace) cannot be forged manually:
+  // gracefully park as ordinary business waiting instead of hard-failing or faking engine cooldown.
+  if (lower === 'cooling_down' || lower === 'waiting_workspace') {
+    return {
+      status: 'waiting',
+      status_label: explicitLabel || (explicitReason ? cleanText(explicitReason, 20) : '等待条件满足'),
+      waiting_reason: explicitReason,
+    };
+  }
+  // Any free-form waiting phrase (e.g. "待实车验证", "等发版完成") is welcomed as waiting + status_label!
+  return {
+    status: 'waiting',
+    status_label: explicitLabel || cleanText(text, 24),
+    waiting_reason: explicitReason,
+  };
+}
+
+function deriveStatus(explicitStatus, steps, existingStatus = null, stepsChangedToActive = false) {
   if (explicitStatus === 'stopped') return 'stopped';
-  if (explicitStatus === 'cooling_down' || explicitStatus === 'waiting_workspace') return explicitStatus;
-  const hasActionable = steps.some(s => s.status === 'in_progress' || s.status === 'pending');
-  const hasWaiting = steps.some(s => s.status === 'awaiting_user' || s.status === 'blocked');
-  const allClosed = steps.length > 0 && steps.every(s => s.status === 'done' || s.status === 'skipped');
   if (explicitStatus === 'completed') return 'completed';
+  if (explicitStatus === 'waiting') return 'waiting';
+  const hasActionable = steps.some(s => s.status === 'in_progress' || s.status === 'pending');
+  const hasWaiting = steps.some(s => s.status === 'waiting' || s.status === 'awaiting_user' || s.status === 'blocked');
+  const allClosed = steps.length > 0 && steps.every(s => s.status === 'done' || s.status === 'skipped');
   if (allClosed) return 'completed';
-  if (explicitStatus === 'awaiting_user') return 'awaiting_user';
-  if (hasWaiting && !steps.some(s => s.status === 'in_progress')) return 'awaiting_user';
   if (explicitStatus === 'active') {
-    if (!hasActionable) return hasWaiting ? 'awaiting_user' : 'completed';
+    if (!hasActionable) return hasWaiting ? 'waiting' : 'completed';
     return 'active';
   }
+  if (existingStatus === 'waiting' && !stepsChangedToActive) {
+    return 'waiting';
+  }
+  if (hasWaiting && !steps.some(s => s.status === 'in_progress')) return 'waiting';
   if (hasActionable) return 'active';
-  return hasWaiting ? 'awaiting_user' : 'completed';
+  return hasWaiting ? 'waiting' : 'completed';
 }
 
 function currentActionableStep(steps = []) {
   return steps.find(s => s.status === 'in_progress')
     || steps.find(s => s.status === 'pending')
-    || steps.find(s => s.status === 'awaiting_user')
+    || steps.find(s => s.status === 'waiting' || s.status === 'awaiting_user')
     || steps.find(s => s.status === 'blocked')
     || null;
 }
 
 function taskPriority(task) {
   const hasAlert = Boolean(task.alert && !task.alert.resolved);
-  if ((task.status === 'awaiting_user' && !task.user_replied_at) || task.stalled || hasAlert) return 0;
-  if (task.status === 'active') return 1;
-  if (task.status === 'cooling_down' || task.status === 'waiting_workspace') return 2;
-  if (task.status === 'awaiting_user') return 3;
+  if ((task.status === 'waiting' && task.has_prompt && !task.user_replied_at) || task.stalled || hasAlert) return 0;
+  if (task.status === 'active' && !task.runtime_status) return 1;
+  if (task.status === 'active' && task.runtime_status) return 2;
+  if (task.status === 'waiting') return 3;
   return 4; // completed / stopped
 }
 
 export class TaskManager {
   constructor(platform) {
     this.platform = platform;
+    this.migrated = false;
+  }
+
+  ensureMigrated() {
+    if (this.migrated || !this.platform?.store) return;
+    this.migrated = true;
+    try {
+      const nowIso = new Date().toISOString();
+      for (const task of this.platform.store.list(taskRecords)) {
+        if (task.status === 'awaiting_user') {
+          const steps = (task.steps || []).map(s => (s.status === 'awaiting_user' ? { ...s, status: 'waiting' } : s));
+          this.platform.store.save(taskRecords, {
+            id: task.id,
+            status: 'waiting',
+            status_label: task.status_label || (task.has_prompt ? '待你确认' : '等待回复'),
+            steps,
+            updated_at: task.updated_at || nowIso,
+          });
+        } else if (task.status === 'cooling_down' || task.status === 'waiting_workspace') {
+          const linked = (task.session_ids || [])
+            .map(sid => this.platform.store.get(sessionRecords, sid))
+            .filter(Boolean);
+          const hasRealRuntimeWait = linked.some(s =>
+            !s.authority_revoked && s.control?.state === 'active' &&
+            (s.status === 'cooling_down' || s.status === 'waiting_workspace'));
+          if (hasRealRuntimeWait) {
+            this.platform.store.save(taskRecords, {
+              id: task.id,
+              status: 'active',
+              updated_at: task.updated_at || nowIso,
+            });
+          } else {
+            this.platform.store.save(taskRecords, {
+              id: task.id,
+              status: 'waiting',
+              status_label: task.status_label || cleanText(task.waiting_reason || '', 20) || '等待条件满足',
+              cooldown_until: null,
+              updated_at: task.updated_at || nowIso,
+            });
+          }
+        }
+      }
+    } catch {}
   }
 
   get(taskId) {
+    this.ensureMigrated();
     if (!taskId) return null;
     return this.platform.store.get(taskRecords, taskId) || null;
   }
 
   rawForRoom(roomId) {
+    this.ensureMigrated();
     if (!roomId) return [];
     return this.platform.store.list(taskRecords).filter(task => task.room_id === roomId);
   }
@@ -165,18 +249,27 @@ export class TaskManager {
         bot_id: s.execution_actor?.id || s.bot_id || null,
         updated_at: s.updated_at || s.created_at || null,
       }));
+    const liveCooling = sessions.find(s => s.status === 'cooling_down') || null;
+    const liveLocking = sessions.find(s => s.status === 'waiting_workspace') || null;
+    const runtime_status = liveCooling ? 'cooling_down' : (liveLocking ? 'waiting_workspace' : null);
+    const cooldown_until = liveCooling?.cooldown_until || null;
+    const runtime_reason = liveCooling?.waiting_reason || liveLocking?.waiting_reason || null;
+    const status_label = task.status_label || (task.status === 'waiting' && task.has_prompt ? '待你确认' : null);
     return {
       ...task,
       kind: 'task',
       intent: normalizeIntent(task.intent),
+      status_label,
+      runtime_status,
+      runtime_reason,
       session_ids: sessionIds,
       sessions,
       handoffs: this.listHandoffs(task.id, task.room_id),
       milestones: Array.isArray(task.milestones) ? task.milestones : [],
       live_summary: task.live_summary || '',
       alert: task.alert || null,
-      cooldown_until: task.cooldown_until || sessions.find(s => s.cooldown_until)?.cooldown_until || null,
-      waiting_reason: task.waiting_reason || sessions.find(s => s.waiting_reason)?.waiting_reason || null,
+      cooldown_until,
+      waiting_reason: task.waiting_reason || runtime_reason || null,
       progress: {
         done,
         total,
@@ -264,14 +357,14 @@ export class TaskManager {
         this.remove(roomId, existing.id);
         return { room_id: roomId, task_id: existing.id, cleared: true, task: null };
       }
-      const clearable = this.rawForRoom(roomId).filter(t => (['completed', 'stopped', 'awaiting_user'].includes(t.status) || t.stalled) && !this.taskHasLiveSessions(t));
+      const clearable = this.rawForRoom(roomId).filter(t => (['completed', 'stopped', 'waiting'].includes(t.status) || t.stalled) && !this.taskHasLiveSessions(t));
       for (const item of clearable) this.remove(roomId, item.id);
       return { room_id: roomId, cleared: true, cleared_count: clearable.length, task: null };
     }
 
     // Prevent simultaneous duplicate task cards (or upgrade an auto-created task seamlessly)
     if (!existing && context.actor.kind === 'bot') {
-      const liveStatuses = new Set(['active', 'cooling_down', 'waiting_workspace', 'awaiting_user']);
+      const liveStatuses = new Set(['active', 'waiting']);
       const liveRoomTasks = this.rawForRoom(roomId).filter(t => liveStatuses.has(t.status));
       const reqOriginId = args.origin_message_id ? idOf(args.origin_message_id, 'event') : null;
       const nowMs = Date.now();
@@ -340,16 +433,30 @@ export class TaskManager {
       ? args.intent
       : normalizeIntent(existing?.intent, 'inquiry');
 
-    if (args.status !== undefined && !TASK_STATUSES.has(args.status)) {
-      reject('invalid_task', `Invalid task status: ${args.status}`);
-    }
-
-    const status = deriveStatus(args.status, steps);
+    const normalizedInput = normalizeBusinessStatusInput(args.status, args.status_label, args.waiting_reason, existing);
+    const stepsChangedToActive = Boolean(existing?.steps) && steps.some((step, idx) => {
+      const prev = existing.steps?.[idx];
+      return step.status === 'in_progress' && (!prev || prev.status !== 'in_progress');
+    });
+    const status = deriveStatus(normalizedInput.status, steps, existing?.status ?? null, stepsChangedToActive);
+    const status_label = status === 'waiting'
+      ? (normalizedInput.status_label !== undefined
+          ? (normalizedInput.status_label || null)
+          : (existing?.status_label || null))
+      : (normalizedInput.status_label !== undefined
+          ? (normalizedInput.status_label || null)
+          : (status === 'active' ? (existing?.status === 'active' ? (existing?.status_label || null) : null) : null));
+    const waiting_reason = status === 'waiting'
+      ? (normalizedInput.waiting_reason !== undefined
+          ? (normalizedInput.waiting_reason || null)
+          : (existing?.waiting_reason || null))
+      : null;
     const live_summary = args.live_summary !== undefined
       ? cleanText(args.live_summary, 140)
       : (existing?.live_summary || '');
     const substantiveChange = isCreating
       || existing.status !== status
+      || existing.status_label !== status_label
       || normalizeIntent(existing.intent) !== intent
       || existing.title !== title
       || existing.owner_bot_id !== owner_bot_id
@@ -371,6 +478,7 @@ export class TaskManager {
       intent,
       done_criteria,
       status,
+      status_label,
       auto_created: false,
       owner_bot_id,
       origin_message_id,
@@ -383,8 +491,8 @@ export class TaskManager {
         : (existing?.alert && !existing.alert.resolved
             ? { ...existing.alert, resolved: true, resolved_at: nowIso }
             : (existing?.alert ?? null)),
-      cooldown_until: (status === 'cooling_down') ? (existing?.cooldown_until ?? null) : null,
-      waiting_reason: (status === 'waiting_workspace' || status === 'cooling_down') ? (existing?.waiting_reason ?? null) : null,
+      cooldown_until: null,
+      waiting_reason,
       continuation_count: substantiveChange ? 0 : (existing?.continuation_count ?? 0),
       max_continuations: existing?.max_continuations ?? DEFAULT_MAX_CONTINUATIONS,
       stalled: substantiveChange ? false : (existing?.stalled ?? false),
@@ -392,8 +500,8 @@ export class TaskManager {
       last_progress_at: substantiveChange ? nowIso : (existing?.last_progress_at || nowIso),
       last_continued_at: substantiveChange ? null : (existing?.last_continued_at ?? null),
       user_replied_at: null,
-      has_prompt: status === 'awaiting_user'
-        ? Boolean(!isCreating && existing?.status === 'awaiting_user' && existing?.has_prompt)
+      has_prompt: status === 'waiting'
+        ? Boolean(!isCreating && existing?.status === 'waiting' && existing?.has_prompt)
         : false,
       revision: (existing?.revision ?? 0) + 1,
       created_at: existing?.created_at || nowIso,
@@ -420,7 +528,7 @@ export class TaskManager {
     let task = explicitTaskId ? this.get(explicitTaskId) : null;
     if (task && task.room_id !== roomId) task = null;
 
-    const liveStatuses = new Set(['active', 'cooling_down', 'waiting_workspace', 'awaiting_user']);
+    const liveStatuses = new Set(['active', 'waiting']);
     if (!task) {
       const roomTasks = this.rawForRoom(roomId).filter(t => liveStatuses.has(t.status));
       if (session.origin_message_id) {
@@ -501,7 +609,7 @@ export class TaskManager {
       const direct = this.get(explicitTaskId);
       if (direct && direct.room_id === roomId) return direct.id;
     }
-    const liveStatuses = new Set(['active', 'cooling_down', 'waiting_workspace', 'awaiting_user']);
+    const liveStatuses = new Set(['active', 'waiting']);
     const liveTasks = this.rawForRoom(roomId).filter(t => liveStatuses.has(t.status));
     if (originMessageId) {
       const byOrigin = liveTasks.find(t => t.origin_message_id === originMessageId);
@@ -600,48 +708,28 @@ export class TaskManager {
       updated_at: nowIso,
     };
 
+    // Session runtime transitions NEVER overwrite business task.status (e.g. a read-only exec
+    // reporting 'running' must never resurrect a 'waiting' task back to 'active').
+    // Runtime indicators (cooling_down / waiting_workspace) are derived live in view().
     if (status === 'cooling_down') {
-      patch.status = 'cooling_down';
-      patch.cooldown_until = meta.cooldown_until || null;
-      patch.waiting_reason = meta.waiting_reason || null;
-      patch.live_summary = cleanText(meta.live_progress || '引擎配额冷却中，到点自动续跑', 140);
-      patch.milestones = this.appendMilestone(task, patch.live_summary, 'cooldown');
+      const summary = cleanText(meta.live_progress || '引擎配额冷却中，到点自动续跑', 140);
+      if (task.status === 'active') patch.live_summary = summary;
+      patch.milestones = this.appendMilestone(task, summary, 'cooldown');
     } else if (status === 'waiting_workspace') {
-      patch.status = 'waiting_workspace';
-      patch.cooldown_until = null;
-      patch.waiting_reason = meta.waiting_reason || '等待工作区写锁（前序完成后自动启动）';
-      patch.live_summary = cleanText(meta.live_progress || patch.waiting_reason, 140);
+      const summary = cleanText(meta.live_progress || meta.waiting_reason || '等待工作区写锁（前序完成后自动启动）', 140);
+      if (task.status === 'active') patch.live_summary = summary;
       patch.milestones = this.appendMilestone(task, '等待同工作区前序写任务释放写锁', 'lock');
     } else if (status === 'running') {
-      if (task.status === 'cooling_down' || task.status === 'waiting_workspace') {
-        patch.status = 'active';
-        patch.cooldown_until = null;
-        patch.waiting_reason = null;
-        patch.live_summary = '已恢复执行…';
-        patch.milestones = this.appendMilestone(task, '冷却/排队结束，自动恢复执行', 'progress');
+      if (task.status === 'active') {
+        patch.continuation_count = 0;
+        patch.stalled = false;
+        patch.stall_reason = null;
       }
-      patch.continuation_count = 0;
-      patch.stalled = false;
-      patch.stall_reason = null;
     } else if (status === 'completed' || status === 'failed' || status === 'stopped') {
-      // Only clear cooldown/waiting if no sibling session of this task is still parked
       const siblingSessions = (task.session_ids || [])
         .filter(id => id !== sessionId)
         .map(id => this.platform.store.get(sessionRecords, id))
         .filter(Boolean);
-      const anyCooling = siblingSessions.find(s => s.status === 'cooling_down');
-      const anyWaiting = siblingSessions.find(s => s.status === 'waiting_workspace');
-      if (anyCooling) {
-        patch.status = 'cooling_down';
-        patch.cooldown_until = anyCooling.cooldown_until || null;
-      } else if (anyWaiting) {
-        patch.status = 'waiting_workspace';
-        patch.waiting_reason = anyWaiting.waiting_reason || null;
-      } else if (task.status === 'cooling_down' || task.status === 'waiting_workspace') {
-        patch.status = 'active';
-        patch.cooldown_until = null;
-        patch.waiting_reason = null;
-      }
       if (status === 'failed' && meta.error) {
         patch.milestones = this.appendMilestone(task, `会话异常结束：${cleanErrorSummary(meta.error, 80)}`, 'alert');
       }
@@ -801,7 +889,7 @@ export class TaskManager {
         stalled: false,
         stall_reason: null,
         ...(target.alert ? { alert: { ...target.alert, resolved: true } } : {}),
-        ...(target.status === 'awaiting_user' ? { user_replied_at: nowIso } : {}),
+        ...(target.status === 'waiting' && target.has_prompt ? { user_replied_at: nowIso } : {}),
         last_progress_at: nowIso,
         updated_at: nowIso,
       });
@@ -811,7 +899,7 @@ export class TaskManager {
     }
 
     let changed = false;
-    const awaitingTasks = roomTasks.filter(t => t.status === 'awaiting_user' && !t.user_replied_at);
+    const promptWaitingTasks = roomTasks.filter(t => t.status === 'waiting' && t.has_prompt && !t.user_replied_at);
     for (const task of roomTasks) {
       if (task.status === 'completed' || task.status === 'stopped') {
         const ageMs = Date.now() - (Date.parse(task.updated_at || 0) || 0);
@@ -821,7 +909,7 @@ export class TaskManager {
         }
         continue;
       }
-      if (task.status === 'awaiting_user' && awaitingTasks.length === 1) {
+      if (task.status === 'waiting' && task.has_prompt && promptWaitingTasks.length === 1) {
         this.platform.store.save(taskRecords, {
           id: task.id,
           continuation_count: 0,
@@ -851,7 +939,7 @@ export class TaskManager {
   }
 
   onAwaitingUser(roomId, reason = '', { hasPrompt = false, taskId = null } = {}) {
-    const roomTasks = this.rawForRoom(roomId).filter(t => ['active', 'awaiting_user'].includes(t.status));
+    const roomTasks = this.rawForRoom(roomId).filter(t => ['active', 'waiting'].includes(t.status));
     const task = taskId
       ? roomTasks.find(t => t.id === taskId)
       : (roomTasks.length === 1 ? roomTasks[0] : null);
@@ -860,16 +948,18 @@ export class TaskManager {
     const steps = (task.steps || []).map(s => ({ ...s }));
     const active = steps.find(s => s.status === 'in_progress')
       || steps.find(s => s.status === 'pending')
-      || steps.find(s => s.status === 'awaiting_user');
+      || steps.find(s => s.status === 'waiting' || s.status === 'awaiting_user');
     const note = cleanText(reason, 260);
     if (active) {
-      active.status = 'awaiting_user';
+      active.status = 'waiting';
       if (note) active.note = note;
       active.updated_at = nowIso;
     }
     this.platform.store.save(taskRecords, {
       id: task.id,
-      status: 'awaiting_user',
+      status: 'waiting',
+      status_label: hasPrompt ? '待你确认' : '等待回复',
+      waiting_reason: note || task.waiting_reason || null,
       steps,
       live_summary: note ? `等待确认：${note.slice(0, 120)}` : task.live_summary,
       continuation_count: 0,
@@ -906,7 +996,7 @@ export class TaskManager {
       : this.rawForRoom(roomId);
     const nowIso = new Date().toISOString();
     for (const task of targets) {
-      if (!['active', 'cooling_down', 'waiting_workspace', 'awaiting_user'].includes(task.status)) continue;
+      if (!['active', 'waiting'].includes(task.status)) continue;
       // Stop linked live sessions for this task only when stopping a specific task
       if (taskId) {
         for (const sid of task.session_ids || []) {
@@ -924,6 +1014,7 @@ export class TaskManager {
       this.platform.store.save(taskRecords, {
         id: task.id,
         status: 'stopped',
+        status_label: null,
         cooldown_until: null,
         waiting_reason: null,
         alert: null,
@@ -947,7 +1038,7 @@ export class TaskManager {
     if (!task || task.room_id !== roomId) reject('task_not_found', 'Task not found in this Room', 404);
     const nowIso = new Date().toISOString();
     const steps = (task.steps || []).map(step => (
-      ['awaiting_user', 'blocked'].includes(step.status)
+      ['waiting', 'awaiting_user', 'blocked'].includes(step.status)
         ? { ...step, status: 'in_progress', updated_at: nowIso }
         : step
     ));
@@ -956,6 +1047,7 @@ export class TaskManager {
     const saved = this.platform.store.save(taskRecords, {
       id: task.id,
       status: 'active',
+      status_label: null,
       steps,
       alert: null,
       cooldown_until: null,
@@ -1057,17 +1149,13 @@ export class TaskManager {
 
   tick() {
     if (this.platform.draining || !this.platform.runtime) return;
+    this.ensureMigrated();
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
     for (const task of this.platform.store.list(taskRecords)) {
       const room = this.platform.store.get('rooms', task.room_id);
       if (!room || room.mode !== 'group' || room.archivedAt) continue;
-
-      // Kernel-managed parked states never trigger LLM continuation loops
-      if (task.status === 'cooling_down' || task.status === 'waiting_workspace') {
-        continue;
-      }
 
       if (task.status !== 'active' || task.stalled) {
         if (this.taskHasLiveSessions(task)) continue;
@@ -1079,15 +1167,15 @@ export class TaskManager {
           Date.parse(task.updated_at || 0) || 0,
           this.latestTaskSessionFinishMs(task),
         );
-        const clearAfterMs = (task.status === 'awaiting_user' && task.user_replied_at)
+        // General 'waiting' tasks stay alive until satisfied or closed (never 10-min auto-purged).
+        // Only interactive prompt cards already answered by the user settle cleanly after 8s.
+        const clearAfterMs = (task.status === 'waiting' && task.has_prompt && task.user_replied_at)
           ? REPLIED_AWAITING_CLEAR_MS
           : (task.status === 'completed' || task.status === 'stopped')
             ? COMPLETED_CLEAR_MS
-            : task.status === 'awaiting_user'
-              ? (task.has_prompt ? AWAITING_PROMPT_CLEAR_MS : AWAITING_PLAIN_CLEAR_MS)
-              : task.stalled
-                ? STALLED_CLEAR_MS
-                : null;
+            : task.stalled
+              ? STALLED_CLEAR_MS
+              : null;
         if (clearAfterMs != null && nowMs - lastActivityMs >= clearAfterMs) {
           this.remove(room.id, task.id);
         }
@@ -1095,11 +1183,23 @@ export class TaskManager {
       }
       if (this.platform.deliveries.roomChainState(room.id)?.paused) continue;
 
+      // Skip continuation watchdog when an attached live session is kernel-parked (cooling_down / waiting_workspace)
+      const view = this.view(task);
+      if (view?.runtime_status === 'cooling_down' || view?.runtime_status === 'waiting_workspace') {
+        continue;
+      }
+
       const steps = Array.isArray(task.steps) ? task.steps : [];
       const currentStep = steps.find(s => s.status === 'in_progress') || steps.find(s => s.status === 'pending');
       if (!currentStep) {
-        const nextStatus = steps.some(s => s.status === 'awaiting_user' || s.status === 'blocked') ? 'awaiting_user' : 'completed';
-        this.platform.store.save(taskRecords, { id: task.id, status: nextStatus, updated_at: nowIso });
+        const hasWaitingStep = steps.some(s => ['waiting', 'awaiting_user', 'blocked'].includes(s.status));
+        const nextStatus = hasWaitingStep ? 'waiting' : 'completed';
+        this.platform.store.save(taskRecords, {
+          id: task.id,
+          status: nextStatus,
+          ...(hasWaitingStep && !task.status_label ? { status_label: '等待条件满足' } : {}),
+          updated_at: nowIso,
+        });
         if (nextStatus === 'completed') this.platform.runtime?.taskObserver?.destroyTrack?.(task.id);
         this.platform.emit('room', { id: room.id });
         this.platform.emit('execution', { room_id: room.id, task_id: task.id });
@@ -1169,7 +1269,7 @@ export class TaskManager {
             done_criteria: task.done_criteria || '',
             current_step: currentStep,
             steps,
-            guidance: `任务「${task.title}」（task_id: ${task.id}）在连续自动续推后仍无实际工具进展，已触发防空转熔断。请向用户坦诚复盘当前真实卡点并调用 update_task(task_id:"${task.id}") 标记 awaiting_user / completed / stopped。`,
+            guidance: `任务「${task.title}」（task_id: ${task.id.slice(0, 8)}）在连续自动续推后仍无实际工具进展，已触发防空转熔断。请向用户坦诚复盘当前真实卡点并调用 update_task(task_id:"${task.id.slice(0, 8)}") 标记 waiting（附 status_label）/ completed / stopped。`,
           });
           this.platform.deliveries.enqueue(
             targetBot.id,
@@ -1194,8 +1294,8 @@ export class TaskManager {
       });
 
       const continueGuidance = taskIntent === 'inquiry'
-        ? `任务「${task.title}」（task_id: ${task.id}，调研探讨 inquiry）步骤 [${currentStep.id}]「${currentStep.title}」尚未完结但关联工作会话已空闲（自动续推 ${nextCount}/${maxAttempts}）。严禁改线上或设周期提醒：若需继续只读查证请立刻调工具；若已查清等用户拍板，调 update_task(task_id:"${task.id}", status:"awaiting_user")；若已答复完结，标 completed。`
-        : `任务「${task.title}」（task_id: ${task.id}，施工执行 execute）步骤 [${currentStep.id}]「${currentStep.title}」尚未完结但关联工作会话已空闲（自动续推 ${nextCount}/${maxAttempts}）。请按已授权范围调工具/续跑原会话推进；若发现硬伤或超授权取舍请向用户说明并标 awaiting_user / stopped；若全部完成请标 completed 并向用户交付。`;
+        ? `任务「${task.title}」（task_id: ${task.id.slice(0, 8)}，调研探讨 inquiry）步骤 [${currentStep.id}]「${currentStep.title}」尚未完结但关联工作会话已空闲（自动续推 ${nextCount}/${maxAttempts}）。严禁改线上或设周期提醒：若需继续只读查证请立刻调工具；若已查清需等待用户或外部条件，调 update_task(task_id:"${task.id.slice(0, 8)}", status:"waiting", status_label:"等待确认")；若已答复完结，标 completed。`
+        : `任务「${task.title}」（task_id: ${task.id.slice(0, 8)}，施工执行 execute）步骤 [${currentStep.id}]「${currentStep.title}」尚未完结但关联工作会话已空闲（自动续推 ${nextCount}/${maxAttempts}）。请按已授权范围调工具/续跑原会话推进；若需等待外部条件或用户拍板请标 waiting（附自由 status_label 与 waiting_reason）或 stopped；若全部完成请标 completed 并向用户交付。`;
 
       const event = this.platform.store.save('platform-events', {
         id: keyOf('task.continue', task.id, task.revision, nextCount, nowMs),

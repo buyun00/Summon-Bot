@@ -1,0 +1,11 @@
+{
+  "id": "opencode",
+  "name": "OpenCode (ACP)",
+  "summary": "OpenCode CLI（ACP 标准协议）：支持 OpenCode Go / Zen 及多模型编码开发、工程重构与实机排障",
+  "protocol": "acp",
+  "command": "opencode",
+  "args": ["acp"],
+  "quota_script": "quota.mjs",
+  "model_provider": "opencode-go",
+  "env_slots": ["OPENCODE_API_KEY"]
+}

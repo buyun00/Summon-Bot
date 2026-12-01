@@ -10,6 +10,9 @@ import { xaiProvider } from '@earendil-works/pi-ai/providers/xai';
 import { deepseekProvider } from '@earendil-works/pi-ai/providers/deepseek';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
+import { opencodeGoProvider } from '@earendil-works/pi-ai/providers/opencode-go';
+import { opencodeProvider } from '@earendil-works/pi-ai/providers/opencode';
+import { withOpenCodeSessionHeader } from '@earendil-works/pi-ai/providers/opencode-headers';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy';
 import { openAICodexResponsesApi } from '@earendil-works/pi-ai/api/openai-codex-responses.lazy';
@@ -29,9 +32,27 @@ export function grokProxyHeaders(connection = {}) {
     'x-grok-client-version': version, 'x-grok-client-mode': 'headless', 'x-grok-client-identifier': 'summon-bot',
     ...(connection.model ? { 'x-grok-model-override': connection.model } : {}) };
 }
-const factories = { codex: openaiCodexProvider, grok: xaiProvider, deepseek: deepseekProvider, openai: openaiProvider, anthropic: anthropicProvider, xai: xaiProvider };
+const factories = { codex: openaiCodexProvider, grok: xaiProvider, deepseek: deepseekProvider, openai: openaiProvider, anthropic: anthropicProvider, xai: xaiProvider, 'opencode-go': opencodeGoProvider, opencode: opencodeProvider };
 const apis = { 'openai-completions': openAICompletionsApi, 'openai-responses': openAIResponsesApi,
   'openai-codex-responses': openAICodexResponsesApi, 'anthropic-messages': anthropicMessagesApi };
+export function isOpenCodeBaseUrl(baseUrl) {
+  if (!baseUrl) return false;
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return host === 'opencode.ai' || host.endsWith('.opencode.ai');
+  } catch { return false; }
+}
+export function isOpenCodeConnection(connection, baseUrl = connection?.baseUrl) {
+  if (!connection || connection.kind !== 'api') return false;
+  return connection.provider === 'opencode-go' || connection.provider === 'opencode' || isOpenCodeBaseUrl(baseUrl);
+}
+export function isOpenCodeGoConnection(connection, baseUrl = connection?.baseUrl) {
+  if (!connection || connection.kind !== 'api') return false;
+  if (connection.provider === 'opencode-go') return true;
+  if (!isOpenCodeBaseUrl(baseUrl)) return false;
+  try { return /\/(?:inference|zen)\/go(?:\/|$)/i.test(new URL(baseUrl).pathname); }
+  catch { return false; }
+}
 const openAIExplicitCacheModels = new Set([
   'gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra',
   'gpt-6-astra', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna',
@@ -89,6 +110,11 @@ const DEFAULT_ENGINE_TIERS = Object.freeze({
   'grok-build': {
     standard: { model: 'grok-4', effort: 'high', when: '常规现场摸底、排障与脚本任务（默认）' },
   },
+  opencode: {
+    standard: { model: 'opencode-go/deepseek-v4.1-flash', effort: 'high', when: '常规现场摸底、排障、脚本与中等修改（默认）' },
+    deep: { model: 'opencode-go/deepseek-v4-pro', effort: 'high', when: '复杂多文件开发、深度架构设计与疑难根因攻关' },
+    fast: { model: 'opencode-go/deepseek-v4.1-flash', effort: 'low', when: '极速轻量采样、小脚本或简单文件整理' },
+  },
 });
 
 export function defaultEngineTiers(engineId) {
@@ -102,7 +128,7 @@ function defaultRoleSlot(entry, purpose) {
   try {
     const info = connectionModel(entry);
     const levels = info.thinkingLevels || [];
-    if (purpose === 'fast_read' || purpose === 'task_observer') thinking = levels.includes('off') ? 'off' : null;
+    if (purpose === 'fast_read' || purpose === 'task_observer') thinking = levels.includes('off') ? 'off' : (levels.includes('low') ? 'low' : null);
     else if (purpose === 'conversation') thinking = entry.thinkingLevel ?? (levels.includes('high') ? 'high' : null);
     else if (purpose === 'pi_session') thinking = levels.includes('high') ? 'high' : (levels.includes('max') ? 'max' : (entry.thinkingLevel ?? null));
   } catch {
@@ -253,17 +279,29 @@ export function supportsOpenAIRoomCache(connection, model) {
     (model.compat?.supportsExplicitPromptCacheMode === true || openAIExplicitCacheModels.has(model.id) || /^gpt-[6-9]/.test(model.id || ''));
 }
 export function connectionModel(connection) {
-  const native = factories[connection.kind === 'api' ? connection.provider : connection.kind]?.();
-  const api = connection.kind === 'codex' ? 'openai-codex-responses' : connection.kind === 'grok' ? 'openai-responses' : connection.api || 'openai-completions';
-  const baseUrl = connection.kind === 'grok' ? 'https://cli-chat-proxy.grok.com/v1' : connection.baseUrl || native?.baseUrl;
-  const deepseek = officialDeepSeekCompletions(connection, api, baseUrl);
+  const openCode = isOpenCodeConnection(connection, connection.baseUrl);
+  const openCodeGo = isOpenCodeGoConnection(connection, connection.baseUrl);
+  const nativeProviderId = connection.kind === 'api'
+    ? (factories[connection.provider] ? connection.provider : (openCode ? (openCodeGo ? 'opencode-go' : 'opencode') : connection.provider))
+    : connection.kind;
+  const native = factories[nativeProviderId]?.();
+  const requestedApi = connection.kind === 'codex' ? 'openai-codex-responses' : connection.kind === 'grok' ? 'openai-responses' : connection.api || 'openai-completions';
+  const rawBaseUrl = connection.kind === 'grok' ? 'https://cli-chat-proxy.grok.com/v1' : connection.baseUrl || native?.baseUrl;
+  const deepseek = officialDeepSeekCompletions(connection, requestedApi, rawBaseUrl);
+  const supplemental = connection.kind === 'codex' ? codexSupplementalModels
+    : connection.kind === 'api' && connection.provider === 'openai' && requestedApi === 'openai-responses' ? openAISupplementalModels : [];
+  const nativeModels = native?.getModels() || [];
+  const known = nativeModels.find(model => model.api === requestedApi &&
+    (model.id === connection.model || deepseek && model.id === 'deepseek-flash' && connection.model.startsWith('deepseek-v4-flash'))) ||
+    (openCode ? nativeModels.find(model => model.id === connection.model && Object.hasOwn(apis, model.api)) : null) ||
+    supplemental.find(model => model.api === requestedApi && model.id === connection.model);
+  const api = openCode && known && Object.hasOwn(apis, known.api) ? known.api : requestedApi;
+  const useKnownOpenCodeUrl = openCode && known?.baseUrl && (!connection.baseUrl || isOpenCodeBaseUrl(connection.baseUrl));
+  const baseUrl = connection.kind === 'grok'
+    ? 'https://cli-chat-proxy.grok.com/v1'
+    : useKnownOpenCodeUrl ? known.baseUrl : (connection.baseUrl || known?.baseUrl || native?.baseUrl);
   const directOpenAI = connection.kind === 'api' && connection.provider === 'openai' && api === 'openai-responses' &&
     baseUrl?.replace(/\/+$/, '') === 'https://api.openai.com/v1' && openAILongContextModels.has(connection.model);
-  const supplemental = connection.kind === 'codex' ? codexSupplementalModels
-    : connection.kind === 'api' && connection.provider === 'openai' && api === 'openai-responses' ? openAISupplementalModels : [];
-  const known = native?.getModels().find(model => model.api === api &&
-    (model.id === connection.model || deepseek && model.id === 'deepseek-flash' && connection.model.startsWith('deepseek-v4-flash'))) ||
-    supplemental.find(model => model.api === api && model.id === connection.model);
   // The official Completions schema gives exact powers of two. Pi's bundled
   // DeepSeek catalog uses the rounded marketing figures and sends a limit.
   const nativeWindow = deepseek ? 1048576 : directOpenAI ? openAILongContextBudget.contextWindow : known?.contextWindow;
@@ -361,14 +399,22 @@ export function resolveBotModelSelection(catalog, botModel, purpose = 'conversat
   return base ? { ...base, thinking_level: botModel.thinking_level !== undefined && botModel.thinking_level !== null ? botModel.thinking_level : base.thinking_level, source: 'bot_custom' } : null;
 }
 export function modelChoices(kind, provider) {
-  const models = factories[kind === 'api' ? provider : kind]?.().getModels() || [];
+  const models = (factories[kind === 'api' ? provider : kind]?.().getModels() || []).filter(model => Object.hasOwn(apis, model.api));
   const supplemental = kind === 'codex' ? codexSupplementalModels : kind === 'api' && provider === 'openai' ? openAISupplementalModels : [];
   const catalog = [...models];
   for (const extra of supplemental) {
     if (!catalog.some(model => model.id === extra.id && model.api === extra.api)) catalog.push(extra);
   }
+  if (kind === 'api' && (provider === 'opencode-go' || provider === 'opencode')) {
+    const priority = ['deepseek-v4.1-flash', 'deepseek-v4-pro', 'qwen3.8-flash', 'qwen3.8-max', 'gpt-6-luna', 'kimi-k3', 'glm-5.3-flash', 'glm-5.3', 'claude-haiku-5-5'];
+    catalog.sort((a, b) => {
+      const ia = priority.indexOf(a.id), ib = priority.indexOf(b.id);
+      if (ia !== -1 || ib !== -1) return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+      return a.id.localeCompare(b.id);
+    });
+  }
   return catalog.map(model => {
-    const budget = connectionModel({ kind, provider, model: model.id, api: model.api });
+    const budget = connectionModel({ kind, provider, model: model.id, api: model.api, baseUrl: model.baseUrl });
     return { id: model.id, name: model.name, contextWindow: budget.contextWindow, maxTokens: budget.outputTokenLimit,
       api: model.api, thinkingLevels: budget.thinkingLevels };
   });
@@ -552,12 +598,20 @@ export class ModelCredentialStore {
 export function connectionRuntime(connection, credentials = new ModelCredentialStore(connection.connectionStore, connection), model = connectionModel(connection)) {
   const native = factories[connection.kind]?.();
   const factory = apis[model.api]; if (!factory) throw new Error('不支持此模型协议');
+  const openCode = isOpenCodeConnection(connection, model.baseUrl);
+  const rawApi = factory();
+  const openCodeApi = openCode ? withOpenCodeSessionHeader(rawApi) : null;
+  const apiStreams = openCodeApi ? {
+    ...openCodeApi,
+    stream: (m, ctx, opts) => openCodeApi.stream(m, ctx, { ...opts, sessionId: opts?.sessionId || `summon-${connection.id || 'opencode'}` }),
+    streamSimple: (m, ctx, opts) => openCodeApi.streamSimple(m, ctx, { ...opts, sessionId: opts?.sessionId || `summon-${connection.id || 'opencode'}` }),
+  } : rawApi;
   const provider = createProvider({ id: model.provider, name: connection.name || connection.model, baseUrl: model.baseUrl,
     auth: connection.kind === 'codex' || connection.kind === 'grok' ? { oauth: connection.authMode === 'grok-local' ? { ...native.auth.oauth, refresh: refreshLocalGrok } : native.auth.oauth } : { apiKey: { name: 'API Key', resolve: async ({ credential }) => {
       const key = credential?.key || connection.apiKey || envValue(connection.apiKeyEnv, connection.environmentFile);
       return key || connection.allowNoKey ? { auth: { apiKey: key || 'summon-keyless' }, source: connection.apiKeyEnv || 'API Key' } : undefined;
     } } },
-    models: [model], api: factory() });
+    models: [model], api: apiStreams });
   const models = createModels({ credentials }); models.setProvider(provider);
   return { model, models, provider, credentials };
 }

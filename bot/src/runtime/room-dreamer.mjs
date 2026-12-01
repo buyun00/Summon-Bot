@@ -45,7 +45,7 @@ const DREAM_SYSTEM_PROMPT = [
   '- 仅当本段对话中出现**用户明确拍板的跨群长期规矩/偏好**且 `current_host_profile` 尚未记录（或需要替换旧表述）时输出，单次最多 2 条，每条 `rule` ≤120 字；严禁写入密钥、密码、Token 或一次性临时要求。',
   '',
   '## 任务三：`knowledge_updates`（共享知识库更新，默认必须为 `[]`）',
-  '- 仅当本段对话中出现**经实测确认的真实环境、服务、端口、机器或架构变更**且值得跨群复查时输出，单次最多 2 篇；`path` 必须是 `knowledge/` 下的合法 `.md` 相对路径（如 `teslamate-setup.md`，禁止 `_index.md`）；若 `current_knowledge_index` 已有对应主题文档请复用其路径；严禁写入任何密钥、Token、密码或私密凭据。',
+  '- 仅当本段对话中出现**经实测确认的真实环境、服务、端口、机器或架构变更**且值得跨群复查时输出，单次最多 2 篇；`path` 必须是 `knowledge/` 下的合法 `.md` 相对路径（如 `teslamate-setup.md`，禁止 `_index.md`）；若 `current_knowledge_index` 已有对应主题文档请复用其路径；严禁写入私钥正文、Token、密码等真密文（统一存入保险箱并引用 `{{vault:<id>.<key>}}`），但主机地址、登录用户名、SSH 别名、保险箱占位符引用与服务路径属于连接元数据，应准确保留避免后续盲猜。',
   '',
   '## 严格输出格式（只输出单个合法 JSON 对象，不加 Markdown 代码块或任何额外说明）',
   '{"room_memory":"...","host_profile_append":[{"section":"偏好/红线类别","rule":"<=120字","replaces":"可选旧表述关键字"}],"knowledge_updates":[{"path":"topic-name.md","mode":"merge","summary":"变更简述","content":"精简 Markdown 要点"}]}',

@@ -111,6 +111,9 @@
 .models-badge.is-primary{background:color-mix(in srgb,var(--ok,#5c9b89) 18%,transparent);color:var(--ok,#4b856f);font-weight:600}
 .models-badge.is-ok{background:color-mix(in srgb,var(--ok,#5c9b89) 12%,transparent);color:var(--ok,#4b856f)}
 .models-badge.is-warn{background:color-mix(in srgb,var(--warn,#c88b4b) 16%,transparent);color:var(--warn,#a76b2c)}
+.models-badge.is-acp{background:color-mix(in srgb,#6a78b5 15%,transparent);color:#5a67a0;font-weight:600;letter-spacing:.3px}
+.models-section-head-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex-shrink:0}
+.models-acp-panel{margin-bottom:2px}
 .models-device-code-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .models-test-result{margin:2px 0 0;padding:9px 12px;border-radius:10px;font-size:var(--text-caption);line-height:1.5}
 .models-test-result.is-ok{background:color-mix(in srgb,var(--ok,#5c9b89) 12%,transparent);color:var(--ok,#457a65)}

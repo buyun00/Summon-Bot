@@ -67,6 +67,16 @@ export class Executions {
       .filter(s => !s.authority_revoked && s.control?.state === 'active' && !terminal.has(s.status));
   }
 
+  activeAllRoomSessions(roomId) {
+    if (!roomId) return [];
+    return this.store.db.prepare(`SELECT data FROM records WHERE kind='platform-sessions'
+      AND json_extract(data,'$.origin_room.id')=?
+      AND json_extract(data,'$.origin_execution.kind')='conversation'`)
+      .all(roomId)
+      .map(row => JSON.parse(row.data))
+      .filter(s => !s.authority_revoked && s.control?.state === 'active' && !terminal.has(s.status));
+  }
+
   directWork(conversationId) {
     return this.store.db.prepare(`SELECT data FROM records WHERE kind='platform-sessions'
       AND json_extract(data,'$.owner_conversation_id')=?`).all(conversationId).map(row => JSON.parse(row.data));

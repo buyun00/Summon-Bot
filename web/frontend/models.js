@@ -6,6 +6,7 @@ globalThis.SummonModels = (() => {
     summary: null,
     chatTab: null, // 'codex' | 'grok' | 'api'
     editor: null,
+    acpEditor: null,
     choices: [],
     connModelsCache: {},
     routingDraft: null,
@@ -36,7 +37,13 @@ globalThis.SummonModels = (() => {
     { key: 'deep', title: '深度', required: false },
     { key: 'fast', title: '轻量', required: false },
   ];
-  const ENGINE_ORDER = ['agy', 'codex', 'claude-code', 'grok-build'];
+  const ENGINE_ORDER = ['agy', 'codex', 'opencode', 'claude-code', 'grok-build'];
+  const ACP_PRESETS = [
+    { id: 'gemini', name: 'Gemini CLI (ACP)', command: 'gemini', args: '--acp', env_slots: 'GEMINI_API_KEY', summary: 'Google Gemini CLI（ACP 标准协议）：多文件开发、排障与调研' },
+    { id: 'goose', name: 'Goose (ACP)', command: 'goose', args: 'acp', env_slots: '', summary: 'Block Goose CLI（ACP 标准协议）：通用工程开发与工具执行' },
+    { id: 'kiro', name: 'Kiro (ACP)', command: 'kiro-cli', args: 'acp', env_slots: '', summary: 'Kiro CLI（ACP 标准协议）：工程实现与代码重构' },
+    { id: 'custom', name: '', command: '', args: 'acp', env_slots: '', summary: '' },
+  ];
   const commonThinkingLevels = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
   const effortOptions = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
   const thinkingChoices = (levels, current) => [...new Set(['off', ...(levels ?? commonThinkingLevels), current].filter(Boolean))];
@@ -109,7 +116,7 @@ globalThis.SummonModels = (() => {
     const loading = item.connecting || (!awaiting && !unsupported && (!usage || usage.status === 'loading'));
     const primaryPoolWindows = windows.filter(window => window.limitId === 'primary' || window.limitId === 'codex');
     const primaryWindows = primaryPoolWindows.length ? primaryPoolWindows : windows;
-    const isApi = item.kind === 'api';
+    const isApi = item.kind === 'api' && !windows.length;
     const weekly = primaryWindows.find(window => duration(window) === 10080);
     const fiveHours = primaryWindows.find(window => duration(window) === 300);
     const main = weekly || primaryWindows[0] || null;
@@ -255,11 +262,23 @@ globalThis.SummonModels = (() => {
         continue;
       }
       const conn = configured.find(c => c.id === saved?.connection_id) || defaultConn;
-      roles[key] = conn ? {
-        connection_id: conn.id,
-        model: saved?.connection_id === conn.id && saved?.model ? saved.model : conn.model,
-        thinking_level: saved?.connection_id === conn.id && saved?.thinking_level !== undefined ? (saved.thinking_level ?? '') : ((key === 'fast_read' || key === 'task_observer') ? 'off' : 'high'),
-      } : { connection_id: '', model: '', thinking_level: '' };
+      if (conn) {
+        const modelId = saved?.connection_id === conn.id && saved?.model ? saved.model : conn.model;
+        let thinking = '';
+        if (saved?.connection_id === conn.id && saved?.thinking_level !== undefined) {
+          thinking = saved.thinking_level ?? '';
+        } else {
+          const levels = thinkingForRole(data, conn.id, modelId, '');
+          if (key === 'fast_read' || key === 'task_observer') {
+            thinking = levels.includes('off') ? 'off' : (levels.includes('low') ? 'low' : '');
+          } else {
+            thinking = levels.includes('high') ? 'high' : (levels[0] || '');
+          }
+        }
+        roles[key] = { connection_id: conn.id, model: modelId, thinking_level: thinking };
+      } else {
+        roles[key] = { connection_id: '', model: '', thinking_level: '' };
+      }
     }
     const engines = {};
     for (const eng of (data?.enabledEngines || [])) {
@@ -544,6 +563,7 @@ globalThis.SummonModels = (() => {
       const isToggling = view.togglingEngineId === eng.id;
       const badges = [];
       if (isPrimary && eng.available) badges.push('<span class="models-badge is-primary">默认引擎</span>');
+      if (eng.protocol === 'acp') badges.push('<span class="models-badge is-acp">ACP</span>');
       if (eng.available) badges.push('<span class="models-badge is-ok">已就绪</span>');
       else if (!eng.enabled) badges.push('<span class="models-badge">已停用</span>');
       else if (eng.runtime_error) badges.push('<span class="models-badge is-warn">需重新认证</span>');
@@ -553,7 +573,10 @@ globalThis.SummonModels = (() => {
       }
       const metaParts = [];
       if (eng.summary) metaParts.push(eng.summary);
-      if (eng.command) metaParts.push(`CLI: ${eng.command}${eng.installed ? '（已安装）' : '（未检测到）'}`);
+      if (eng.command) {
+        const cliDisplay = eng.protocol === 'acp' && eng.args?.length ? `${eng.command} ${eng.args.join(' ')}` : eng.command;
+        metaParts.push(`CLI: ${cliDisplay}${eng.installed ? '（已安装）' : '（未检测到）'}`);
+      }
       if (eng.env_slots?.length) metaParts.push(`可选凭据: ${eng.env_slots.join(', ')}`);
       const envAttr = eng.env_slots?.length ? `data-env-names="${esc(eng.env_slots.join(','))}"` : '';
       return `<div class="models-engine-item ${isPrimary && eng.available ? 'is-primary' : ''} ${!eng.enabled ? 'is-disabled' : ''}">
@@ -572,22 +595,53 @@ globalThis.SummonModels = (() => {
           ${eng.env_slots?.length ? `<button type="button" class="secondary-button small-button" data-action="open-secret-input" data-secret-tab="env" ${envAttr}>配置凭据</button>` : ''}
           <button type="button" class="secondary-button small-button" data-action="check-work-engine" data-id="${esc(eng.id)}">自检</button>
           <button type="button" class="secondary-button small-button" data-action="open-engine-files" data-id="${esc(eng.id)}">文件</button>
+          ${eng.custom ? `<button type="button" class="text-button models-remove" data-action="models-engine-remove" data-id="${esc(eng.id)}" ${isToggling || view.busy ? 'disabled' : ''}>移除</button>` : ''}
         </div>
       </div>`;
     }).join('') : '<p class="models-empty-note">暂未检测到工作引擎定义</p>';
+
+    const acp = view.acpEditor;
+    const acpPanel = acp ? `<div class="models-chat-panel models-acp-panel">
+      <div class="models-preset-bar">
+        <span>快速模板：</span>
+        ${ACP_PRESETS.map(p => `<button type="button" class="models-preset-chip ${acp._preset === p.id ? 'is-active' : ''}" data-action="models-acp-preset" data-preset="${esc(p.id)}">${esc(p.id === 'custom' ? '自定义' : p.name.replace(/\s*\(ACP\)$/, ''))}</button>`).join('')}
+      </div>
+      <form id="acp-engine-form" class="models-compact-form">
+        <div class="models-form-grid">
+          <label class="models-field"><span>显示名称</span><input name="name" value="${esc(acp.name)}" required placeholder="例如 Gemini CLI (ACP)"></label>
+          <label class="models-field"><span>引擎 ID（可选，自动生成）</span><input name="id" value="${esc(acp.id)}" placeholder="例如 gemini"></label>
+        </div>
+        <div class="models-form-grid">
+          <label class="models-field"><span>可执行命令</span><input name="command" value="${esc(acp.command)}" required placeholder="例如 gemini / goose / 绝对路径"></label>
+          <label class="models-field"><span>ACP 启动参数（空格分隔）</span><input name="args" value="${esc(acp.args)}" placeholder="例如 acp 或 --acp"></label>
+        </div>
+        <div class="models-form-grid">
+          <label class="models-field"><span>可选凭据环境变量（逗号分隔）</span><input name="env_slots" value="${esc(acp.env_slots)}" placeholder="例如 GEMINI_API_KEY"></label>
+          <label class="models-field"><span>简介（可选）</span><input name="summary" value="${esc(acp.summary)}" placeholder="支持 ACP 标准协议的编码 Agent"></label>
+        </div>
+        <div class="models-form-actions">
+          <button type="submit" class="primary-button small-button" ${view.busy ? 'disabled' : ''}>${view.busy ? '保存中…' : '保存 ACP 引擎'}</button>
+          <button type="button" class="text-button" data-action="models-acp-close" ${view.busy ? 'disabled' : ''}>取消</button>
+        </div>
+      </form>
+    </div>` : '';
 
     return `<section class="models-section-card is-engines">
       <div class="models-section-head">
         <div class="models-section-head-main">
           <div class="models-section-title-row">
             <span class="model-source-dot executor"></span>
-            <h2>工作引擎（本机 CLI）</h2>
+            <h2>工作引擎（本机 CLI / ACP）</h2>
             <span class="models-scope-pill executor">用于写代码 · 改文件 · 工程排障</span>
           </div>
-          <p class="models-section-desc">由本机安装的编码 CLI 驱动，走本机 CLI 登录态或环境变量，与上方聊天模型独立；启用后即可在「模型分配」配置各档位模型。</p>
+          <p class="models-section-desc">支持内置引擎与任意兼容标准 ACP 协议的编码 Agent（如 OpenCode、Gemini CLI、Goose、Kiro），与上方聊天模型完全独立。</p>
         </div>
-        <button type="button" class="secondary-button small-button" data-action="models-refresh-engines" ${view.busy || view.refreshingEngines ? 'disabled' : ''}>${icon('refresh', 13)} ${view.refreshingEngines ? '检测中…' : '重新检测'}</button>
+        <div class="models-section-head-actions">
+          <button type="button" class="secondary-button small-button" data-action="${acp ? 'models-acp-close' : 'models-acp-open'}" ${view.busy ? 'disabled' : ''}>${icon('plus', 13)} 添加 ACP 引擎</button>
+          <button type="button" class="secondary-button small-button" data-action="models-refresh-engines" ${view.busy || view.refreshingEngines ? 'disabled' : ''}>${icon('refresh', 13)} ${view.refreshingEngines ? '检测中…' : '重新检测'}</button>
+        </div>
       </div>
+      ${acpPanel}
       <div class="models-engine-list">${rows}</div>
     </section>`;
   }
@@ -985,6 +1039,75 @@ globalThis.SummonModels = (() => {
     }
   }
 
+  async function saveAcpEngine(form) {
+    if (view.busy) return;
+    const raw = Object.fromEntries(new FormData(form));
+    const payload = {
+      ...(raw.id?.trim() ? { id: raw.id.trim() } : {}),
+      name: (raw.name || '').trim(),
+      command: (raw.command || '').trim(),
+      args: (raw.args || '').trim(),
+      summary: (raw.summary || '').trim(),
+      env_slots: (raw.env_slots || '').trim(),
+    };
+    view.busy = true; view.error = ''; notifyRender(true);
+    try {
+      const saved = await bindings.api('/api/engines', 'POST', payload);
+      const [engRes, data] = await Promise.all([
+        bindings.api('/api/engines'),
+        bindings.api('/api/model-settings'),
+      ]);
+      view.data = data;
+      view.summary = data;
+      view.loadedAt = Date.now();
+      if (Array.isArray(engRes?.items)) {
+        view.engines = sortEngineList(engRes.items, engRes.primaryEngineId || data.primaryEngineId);
+      }
+      view.acpEditor = null;
+      syncRoutingDraft(data);
+      invalidateSidebar?.();
+      bindings.toast(saved.installed ? `已接入 ACP 引擎「${saved.name}」` : `已保存 ACP 引擎「${saved.name}」（暂未检测到本机 CLI）`);
+      await bindings.refresh?.();
+    } catch (error) {
+      view.error = error.message;
+      bindings.toast(error.message, true);
+    } finally {
+      view.busy = false;
+      notifyRender(true);
+    }
+  }
+
+  async function removeEngine(engineId) {
+    if (!engineId || view.togglingEngineId || view.busy) return;
+    const target = view.engines.find(e => e.id === engineId);
+    if (!globalThis.confirm?.(`确定移除自定义工作引擎「${target?.name || engineId}」吗？`)) return;
+    view.togglingEngineId = engineId;
+    notifyRender(true);
+    try {
+      await bindings.api(`/api/engines/${encodeURIComponent(engineId)}`, 'DELETE', {});
+      const [engRes, data] = await Promise.all([
+        bindings.api('/api/engines'),
+        bindings.api('/api/model-settings'),
+      ]);
+      view.data = data;
+      view.summary = data;
+      view.loadedAt = Date.now();
+      if (Array.isArray(engRes?.items)) {
+        view.engines = sortEngineList(engRes.items, engRes.primaryEngineId || data.primaryEngineId);
+      }
+      syncRoutingDraft(data);
+      invalidateSidebar?.();
+      bindings.toast(`已移除工作引擎「${target?.name || engineId}」`);
+      await bindings.refresh?.();
+    } catch (error) {
+      view.error = error.message;
+      bindings.toast(error.message, true);
+    } finally {
+      view.togglingEngineId = null;
+      notifyRender(true);
+    }
+  }
+
   async function act(action, element, provided) {
     bindings = provided;
     if (action === 'models-quota') { view.quotaId = view.quotaId === element.dataset.id ? null : element.dataset.id; return provided.render(); }
@@ -997,6 +1120,14 @@ globalThis.SummonModels = (() => {
     if (action === 'models-test') return testConnection(element.dataset.id);
     if (action === 'models-engine-toggle') return toggleEngine(element.dataset.id, element.dataset.enabled === '1');
     if (action === 'models-engine-primary') return setPrimaryEngine(element.dataset.id);
+    if (action === 'models-engine-remove') return removeEngine(element.dataset.id);
+    if (action === 'models-acp-open') { view.acpEditor = { _preset: 'custom', id: '', name: '', command: '', args: 'acp', env_slots: '', summary: '' }; return notifyRender(true); }
+    if (action === 'models-acp-close') { view.acpEditor = null; return notifyRender(true); }
+    if (action === 'models-acp-preset') {
+      const preset = ACP_PRESETS.find(p => p.id === element.dataset.preset);
+      if (preset) view.acpEditor = { _preset: preset.id, id: preset.id === 'custom' ? '' : preset.id, name: preset.name, command: preset.command, args: preset.args, env_slots: preset.env_slots, summary: preset.summary };
+      return notifyRender(true);
+    }
     if (action === 'models-quick-oauth') return quickStartOAuth(element.dataset.kind);
     if (action === 'models-reload') { view.loadedAt = 0; await load(provided.api, provided.render, provided.toast, provided.refresh, { force: true }); return notifyRender(true); }
     if (view.busy) return;
@@ -1021,7 +1152,7 @@ globalThis.SummonModels = (() => {
             baseUrl: preset.baseUrl,
             api: preset.api,
             name: preset.id === 'openai-compatible' ? (target.id ? target.name : '') : preset.name,
-            model: preset.models?.[0]?.id || (preset.id === 'openai-compatible' ? '' : target.model),
+            model: preset.defaultModel || preset.models?.[0]?.id || (preset.id === 'openai-compatible' ? '' : target.model),
           });
           view.editor = target;
           view.choices = [];
@@ -1091,8 +1222,13 @@ globalThis.SummonModels = (() => {
   document.addEventListener('submit', event => {
     if (event.target.id === 'model-connection-form') { event.preventDefault(); void submit(event.target); }
     if (event.target.id === 'model-routing-form') { event.preventDefault(); void submitRouting(); }
+    if (event.target.id === 'acp-engine-form') { event.preventDefault(); void saveAcpEngine(event.target); }
   });
   document.addEventListener('input', event => {
+    if (event.target.closest('#acp-engine-form') && event.target.name && view.acpEditor) {
+      view.acpEditor[event.target.name] = event.target.value;
+      return;
+    }
     if (!event.target.closest('#model-connection-form') || !event.target.name) return;
     if (!view.editor) view.editor = defaults(view.chatTab || 'api');
     view.editor[event.target.name] = event.target.type === 'checkbox' ? event.target.checked : event.target.value;

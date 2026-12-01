@@ -6,12 +6,25 @@
   const SVG = {
     shield: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>',
     lock: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 1 1 8 0v4"/></svg>',
-    eye: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
-    eyeOff: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 4.2A10.9 10.9 0 0 1 12 4c6.4 0 10 8 10 8a18.5 18.5 0 0 1-2.2 3.2M6.6 6.6A18.3 18.3 0 0 0 2 12s3.6 8 10 8a10.6 10.6 0 0 0 5.4-1.6"/><path d="m2 2 20 20"/></svg>',
+    eye: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
+    eyeOff: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 4.2A10.9 10.9 0 0 1 12 4c6.4 0 10 8 10 8a18.5 18.5 0 0 1-2.2 3.2M6.6 6.6A18.3 18.3 0 0 0 2 12s3.6 8 10 8a10.6 10.6 0 0 0 5.4-1.6"/><path d="m2 2 20 20"/></svg>',
+    copy: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
     close: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>',
   };
 
+  const VAULT_CATEGORIES = [
+    { id: 'server', label: '服务器 / SSH' },
+    { id: 'account', label: '账号密码' },
+    { id: 'token', label: 'Token / API Key' },
+    { id: 'url', label: '链接地址' },
+    { id: 'env', label: '环境变量' },
+    { id: 'general', label: '其他' },
+  ];
+  const VAULT_CAT_LABEL = Object.fromEntries(VAULT_CATEGORIES.map(c => [c.id, c.label]));
+
   const MODEL_PRESETS = [
+    { id: 'opencode-go', name: 'OpenCode Go', provider: 'opencode-go', api: 'openai-completions', baseUrl: 'https://opencode.ai/inference/go/v1', model: 'deepseek-v4.1-flash' },
+    { id: 'opencode', name: 'OpenCode Zen', provider: 'opencode', api: 'openai-completions', baseUrl: 'https://opencode.ai/inference/v1', model: 'deepseek-v4.1-flash' },
     { id: 'deepseek', name: 'DeepSeek', provider: 'deepseek', api: 'openai-completions', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
     { id: 'openai', name: 'OpenAI', provider: 'openai', api: 'openai-responses', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5.4' },
     { id: 'anthropic', name: 'Anthropic', provider: 'anthropic', api: 'anthropic-messages', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-5' },
@@ -37,7 +50,8 @@
       const raw = target.hub_url || window.SummonHub?.state?.hubUrl || '';
       return raw.replace(/^https?:\/\//, '');
     }
-    if (target.kind === 'env') return 'runtime.env';
+    if (target.kind === 'vault') return target.vault_name || target.label || '凭据保险箱';
+    if (target.kind === 'env') return '凭据保险箱 · runtime.env';
     if (target.kind === 'file_env') return target.path || '.env';
     if (target.kind === 'model_api_key') return target.name || '';
     if (target.kind === 'session_input') return target.label || '';
@@ -53,6 +67,15 @@
       root.remove();
     }
     state = null;
+  }
+
+  async function copyText(text, label = '已复制') {
+    try {
+      await navigator.clipboard.writeText(String(text ?? ''));
+      deps.toast?.(label);
+    } catch {
+      deps.toast?.('复制失败，请手动复制', true);
+    }
   }
 
   async function hubPost(path, body) {
@@ -108,8 +131,14 @@
     </div>`;
   }
 
+  function supportsVaultSave(target) {
+    const kind = target?.kind || 'vault';
+    return !['hub_login', 'hub_register', 'hub_password', 'model_api_key'].includes(kind);
+  }
+
   function renderPromptModeBody(s) {
     const prompt = s.prompt;
+    const target = prompt.secret_target || { kind: 'vault' };
     const fieldsHtml = (prompt.questions || []).map((q, idx) => {
       const isSecret = q.mode === 'secret' || q.secret === true;
       const ac = q.field === 'password' || q.field === 'current_password' ? 'current-password'
@@ -128,15 +157,166 @@
         autocomplete: ac,
       });
     }).join('');
+    const showVaultBox = supportsVaultSave(target);
+    const isDirectVault = target.kind === 'vault';
+    const saveChecked = isDirectVault ? true : s.saveToVault !== false;
+    const defaultVaultName = s.vaultName ?? (target.vault_name || target.label || prompt.title || '');
+    const vaultSaveHtml = showVaultBox ? `
+      <div class="vault-save-box">
+        <label class="vault-save-toggle">
+          <input type="checkbox" name="__save_to_vault" ${saveChecked ? 'checked' : ''} ${isDirectVault ? 'disabled' : ''}>
+          <span>保存到凭据保险箱（AI 仅见替代符，客户端可随时查看）</span>
+        </label>
+        <div class="vault-save-name-row" ${saveChecked ? '' : 'hidden'}>
+          <input type="text" class="secret-input" name="__vault_name" value="${esc(defaultVaultName)}"
+            placeholder="保险箱条目名称（如：阿里云服务器 / GitHub Token）" autocomplete="off" spellcheck="false">
+        </div>
+      </div>` : '';
     return `
       <form id="secret-modal-form" class="secret-form" autocomplete="off">
         ${fieldsHtml}
+        ${vaultSaveHtml}
         <div id="secret-modal-error" class="secret-error" hidden></div>
       </form>`;
   }
 
+  function blankVaultDraft() {
+    return {
+      isNew: true,
+      id: '',
+      name: '',
+      category: 'server',
+      note: '',
+      fields: [
+        { key: 'host', label: '地址 / 链接', value: '', secret: false, env_name: '' },
+        { key: 'secret', label: '密码 / Token', value: '', secret: true, env_name: '' },
+      ],
+    };
+  }
+
+  function renderVaultEditor(draft) {
+    const rowsHtml = (draft.fields || []).map((f, idx) => `
+      <div class="vault-editor-field" data-vf-index="${idx}">
+        <div class="vault-editor-row-top">
+          <input type="text" class="secret-input" data-vf-label value="${esc(f.label || '')}" placeholder="字段名（如 密码 / 地址）" autocomplete="off" spellcheck="false" required>
+          <input type="text" class="secret-input vault-mono-input" data-vf-key value="${esc(f.key || '')}" placeholder="英文键（如 password）" autocomplete="off" spellcheck="false">
+          ${draft.fields.length > 1 ? `<button type="button" class="secret-kv-remove" data-vf-remove="${idx}" aria-label="移除字段">&times;</button>` : '<span></span>'}
+        </div>
+        <div class="vault-editor-row-val">
+          <div class="secret-input-wrap">
+            <input id="vault-vf-val-${idx}" type="${f.secret !== false ? 'password' : 'text'}" class="secret-input ${f.secret !== false ? 'is-secret' : ''}"
+              data-vf-value value="${esc(f.value || '')}" placeholder="输入真实值（仅本机可见，AI 仅见替代符）" autocomplete="off" spellcheck="false" required>
+            <button type="button" class="secret-eye-btn" data-secret-toggle="vault-vf-val-${idx}" aria-label="显示或隐藏">${SVG.eye}</button>
+          </div>
+        </div>
+        <div class="vault-editor-row-meta">
+          <label class="vault-inline-check">
+            <input type="checkbox" data-vf-secret ${f.secret !== false ? 'checked' : ''}>
+            <span>保密遮罩</span>
+          </label>
+          <input type="text" class="secret-input vault-env-mini" data-vf-env value="${esc(f.env_name || '')}" placeholder="可选环境变量名（如 GITHUB_TOKEN）" autocomplete="off" spellcheck="false">
+        </div>
+      </div>`).join('');
+
+    return `
+      <div class="vault-editor-head">
+        <button type="button" class="secret-subtab" data-vault-action="cancel-edit">← 返回保险箱</button>
+        <strong>${draft.isNew ? '新建保险箱条目' : `编辑「${esc(draft.name)}」`}</strong>
+      </div>
+      <form id="secret-modal-form" class="secret-form" autocomplete="off">
+        <div class="vault-editor-grid">
+          <div class="secret-field">
+            <label class="secret-field-label" for="vault-name">名称</label>
+            <input id="vault-name" name="name" type="text" class="secret-input" value="${esc(draft.name || '')}" placeholder="如：阿里云服务器 / TeslaMate 钩子" required>
+          </div>
+          <div class="secret-field">
+            <label class="secret-field-label" for="vault-category">分类</label>
+            <select id="vault-category" name="category" class="secret-select">
+              ${VAULT_CATEGORIES.map(c => `<option value="${esc(c.id)}" ${draft.category === c.id ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <div class="vault-editor-grid">
+          <div class="secret-field">
+            <label class="secret-field-label" for="vault-id">短代号 <span class="secret-field-tag">用于 {{vault:代号.字段}}</span></label>
+            <input id="vault-id" name="id" type="text" class="secret-input vault-mono-input" value="${esc(draft.id || '')}"
+              placeholder="留空自动生成（如 aliyun_ecs）" ${draft.isNew ? '' : 'readonly'}>
+          </div>
+          <div class="secret-field">
+            <label class="secret-field-label" for="vault-note">备注 <span class="secret-field-tag">AI 可见用途</span></label>
+            <input id="vault-note" name="note" type="text" class="secret-input" value="${esc(draft.note || '')}" placeholder="简短用途说明（勿写密码）">
+          </div>
+        </div>
+        <div class="vault-fields-list">${rowsHtml}</div>
+        <button type="button" class="secret-add-row-btn" data-vault-action="add-field">+ 添加字段</button>
+        <div id="secret-modal-error" class="secret-error" hidden></div>
+      </form>`;
+  }
+
+  function renderVaultList(s) {
+    const query = String(s.vaultQuery || '').trim().toLowerCase();
+    const allItems = s.vaultItems || [];
+    const items = query
+      ? allItems.filter(item => {
+          const hay = [item.id, item.name, item.category, item.note, ...(item.fields || []).flatMap(f => [f.key, f.label, f.env_name])].join(' ').toLowerCase();
+          return hay.includes(query);
+        })
+      : allItems;
+    const revealed = s.revealedKeys || new Set();
+
+    const cardsHtml = items.length ? items.map(item => {
+      const catLabel = VAULT_CAT_LABEL[item.category] || item.category || '其他';
+      const fieldsHtml = (item.fields || []).map(f => {
+        const revealKey = `${item.id}.${f.key}`;
+        const isMasked = f.secret !== false && !revealed.has(revealKey);
+        const placeholder = f.placeholder || `{{vault:${item.id}.${f.key}}}`;
+        return `<div class="vault-field-row">
+          <div class="vault-field-main">
+            <span class="vault-field-label">${esc(f.label || f.key)}</span>
+            <code class="vault-field-val ${isMasked ? 'is-masked' : ''}">${isMasked ? '••••••••' : esc(f.value || '')}</code>
+          </div>
+          <div class="vault-field-actions">
+            ${f.secret !== false ? `<button type="button" class="vault-mini-btn" data-vault-reveal="${esc(revealKey)}" title="${isMasked ? '查看明文' : '隐藏明文'}" aria-label="${isMasked ? '查看明文' : '隐藏明文'}">${isMasked ? SVG.eye : SVG.eyeOff}</button>` : ''}
+            <button type="button" class="vault-mini-btn" data-vault-copy-val="${esc(revealKey)}" title="复制真实值" aria-label="复制真实值">${SVG.copy}</button>
+            <button type="button" class="vault-placeholder-chip" data-vault-copy-ph="${esc(placeholder)}" title="复制 AI 替代符">${esc(placeholder)}</button>
+          </div>
+        </div>`;
+      }).join('');
+      return `<div class="vault-card">
+        <div class="vault-card-head">
+          <div class="vault-card-title-wrap">
+            <strong class="vault-card-title">${esc(item.name)}</strong>
+            <span class="vault-cat-pill">${esc(catLabel)}</span>
+            <code class="secret-env-chip">${esc(item.id)}</code>
+          </div>
+          <div class="vault-card-ops">
+            <button type="button" class="vault-text-btn" data-vault-edit="${esc(item.id)}">编辑</button>
+            <button type="button" class="vault-text-btn is-danger" data-vault-delete="${esc(item.id)}">删除</button>
+          </div>
+        </div>
+        ${item.note ? `<div class="vault-card-note">${esc(item.note)}</div>` : ''}
+        <div class="vault-card-fields">${fieldsHtml}</div>
+      </div>`;
+    }).join('') : `<div class="vault-empty">
+      <p>${allItems.length ? '未找到匹配的保险箱条目' : '保险箱暂时为空'}</p>
+      <small>可在这里集中保存服务器 SSH、账号密码、API Token、链接地址；你随时可点小眼睛查看明文，AI 仅能看到替代符 <code>{{vault:代号.字段}}</code>。</small>
+    </div>`;
+
+    return `
+      <div class="vault-toolbar">
+        <input type="search" id="vault-search-input" class="secret-input vault-search" value="${esc(s.vaultQuery || '')}" placeholder="搜索名称、代号、字段…">
+        <button type="button" class="secret-submit-btn vault-new-btn" data-vault-action="new">+ 新建条目</button>
+      </div>
+      <div class="vault-list">${cardsHtml}</div>
+      <div id="secret-modal-error" class="secret-error" hidden></div>`;
+  }
+
   function renderStandaloneBody(s) {
-    const tab = s.tab || 'env';
+    const tab = s.tab || 'vault';
+
+    if (tab === 'vault') {
+      return s.vaultDraft ? renderVaultEditor(s.vaultDraft) : renderVaultList(s);
+    }
 
     if (tab === 'env') {
       const existing = s.envKeys || [];
@@ -247,7 +427,9 @@
     }
 
     const isPrompt = state.mode === 'prompt';
-    const title = isPrompt ? (state.prompt.title || '隐私输入') : '隐私输入';
+    const isVaultTab = !isPrompt && (state.tab || 'vault') === 'vault';
+    const isVaultList = isVaultTab && !state.vaultDraft;
+    const title = isPrompt ? (state.prompt.title || '隐私输入') : (isVaultTab ? '凭据保险箱' : '隐私输入');
     const targetHint = isPrompt ? compactTargetHint(state.prompt.secret_target) : '';
     const submitLabel = isPrompt
       ? (state.prompt.submit_label || (state.prompt.secret_target?.kind === 'hub_login' ? '登录' : '确定'))
@@ -255,20 +437,31 @@
 
     const tabsHtml = !isPrompt ? `
       <div class="secret-tabs" role="tablist">
+        <button type="button" class="secret-tab ${isVaultTab ? 'active' : ''}" data-secret-tab="vault">保险箱${state.vaultItems?.length ? ` (${state.vaultItems.length})` : ''}</button>
         <button type="button" class="secret-tab ${state.tab === 'env' ? 'active' : ''}" data-secret-tab="env">环境变量</button>
         <button type="button" class="secret-tab ${state.tab === 'hub' ? 'active' : ''}" data-secret-tab="hub">云端中枢</button>
         <button type="button" class="secret-tab ${state.tab === 'model' ? 'active' : ''}" data-secret-tab="model">模型 Key</button>
         <button type="button" class="secret-tab ${state.tab === 'file_env' ? 'active' : ''}" data-secret-tab="file_env">.env 文件</button>
       </div>` : '';
 
+    const footHtml = isVaultList
+      ? `<div class="secret-foot">
+           <span class="vault-foot-hint">点击 <code>{{vault:...}}</code> 复制替代符；AI 永不见明文</span>
+           <button type="button" class="secondary-button secret-cancel-btn" data-secret-action="close">关闭</button>
+         </div>`
+      : `<div class="secret-foot">
+           <button type="button" class="secondary-button secret-cancel-btn" data-secret-action="${state.vaultDraft ? 'vault-cancel' : 'close'}">取消</button>
+           <button type="submit" form="secret-modal-form" class="secret-submit-btn">${esc(submitLabel)}</button>
+         </div>`;
+
     root.innerHTML = `
-      <div class="secret-window">
+      <div class="secret-window ${isVaultTab ? 'is-wide' : ''}">
         <div class="secret-head">
           <div class="secret-head-copy">
             <div class="secret-head-title-row">
               <span class="secret-shield-dot">${SVG.shield}</span>
               <h2 class="secret-title">${esc(title)}</h2>
-              <span class="secret-zero-ai-pill">隐私输入</span>
+              <span class="secret-zero-ai-pill">${isVaultTab ? '本机加密存储' : '不进 AI 上下文'}</span>
             </div>
             ${targetHint ? `<p class="secret-subtitle">${esc(targetHint)}</p>` : ''}
           </div>
@@ -278,15 +471,14 @@
         <div class="secret-body">
           ${isPrompt ? renderPromptModeBody(state) : renderStandaloneBody(state)}
         </div>
-        <div class="secret-foot">
-          <button type="button" class="secondary-button secret-cancel-btn" data-secret-action="close">取消</button>
-          <button type="submit" form="secret-modal-form" class="secret-submit-btn">${esc(submitLabel)}</button>
-        </div>
+        ${footHtml}
       </div>`;
 
     bindEvents(root);
-    const firstEmpty = [...root.querySelectorAll('.secret-input')].find(el => !el.value) || root.querySelector('.secret-input');
-    if (firstEmpty) setTimeout(() => firstEmpty.focus(), 20);
+    if (!isVaultList) {
+      const firstEmpty = [...root.querySelectorAll('.secret-input')].find(el => !el.value) || root.querySelector('.secret-input');
+      if (firstEmpty) setTimeout(() => firstEmpty.focus(), 20);
+    }
   }
 
   function showError(root, message) {
@@ -298,12 +490,13 @@
 
   function collectPromptSubmission(form) {
     const prompt = state.prompt;
-    const target = prompt.secret_target || { kind: 'env' };
+    const target = prompt.secret_target || { kind: 'vault' };
     const questions = prompt.questions || [];
     const values = {};
     const answers = [];
     const visibleValues = [];
     const envEntries = [];
+    const fieldMeta = [];
 
     for (const q of questions) {
       const input = form.elements.namedItem(q.id);
@@ -317,6 +510,12 @@
       const semanticKey = q.field || q.env_name || q.id;
       values[semanticKey] = isSecret ? val : trimmed;
       if (q.env_name) envEntries.push({ name: q.env_name, value: val });
+      fieldMeta.push({
+        key: semanticKey,
+        label: q.label,
+        secret: isSecret,
+        ...(q.env_name ? { env_name: q.env_name } : {}),
+      });
       answers.push({
         question_id: q.id,
         label: q.label,
@@ -337,10 +536,17 @@
       throw new Error('请输入当前密码和新密码');
     }
 
-    return { prompt, target, values, answers, visibleValues, envEntries };
+    const saveCheckbox = form.elements.namedItem('__save_to_vault');
+    const vaultNameInput = form.elements.namedItem('__vault_name');
+    const saveToVault = target.kind === 'vault'
+      ? true
+      : (supportsVaultSave(target) ? (saveCheckbox ? Boolean(saveCheckbox.checked) : true) : false);
+    const vaultName = typeof vaultNameInput?.value === 'string' ? vaultNameInput.value.trim() : '';
+
+    return { prompt, target, values, answers, visibleValues, envEntries, fieldMeta, saveToVault, vaultName };
   }
 
-  async function executePromptSubmission({ prompt, target, values, answers, visibleValues, envEntries }, callbacks) {
+  async function executePromptSubmission({ prompt, target, values, answers, visibleValues, envEntries, fieldMeta, saveToVault, vaultName }, callbacks) {
     callbacks.onStart?.();
     try {
       let delivery;
@@ -374,20 +580,27 @@
         const res = await callApi('/api/secrets/deliver', 'POST', {
           target,
           fields: values,
+          field_meta: fieldMeta,
+          save_to_vault: saveToVault,
+          ...(vaultName ? { vault_name: vaultName } : {}),
           ...(envEntries.length ? { entries: envEntries } : {}),
         });
         delivery = {
           target_kind: res.target_kind || target.kind,
           configured_keys: Array.isArray(res.configured_keys) ? res.configured_keys : [],
+          ...(res.vault_item ? { vault_item: res.vault_item } : {}),
           detail: res.detail || '已提交',
         };
       }
 
       const label = prompt.title || compactTargetHint(target) || '隐私输入';
+      const placeholderHint = delivery.vault_item?.placeholders?.length
+        ? ` · 保险箱替代符：${delivery.vault_item.placeholders.join('、')}`
+        : '';
       const extra = visibleValues.length
         ? `（${visibleValues.join(' · ')}）`
         : (delivery.configured_keys?.length ? `（${delivery.configured_keys.join('、')}）` : '');
-      const summaryText = `已提交：${label}${extra}`;
+      const summaryText = `已提交：${label}${extra}${placeholderHint}`;
 
       deps.onAfterChange?.(delivery);
       await callbacks.onSubmitted?.({ answers, secret_delivery: delivery, summaryText });
@@ -400,8 +613,38 @@
     }
   }
 
+  function snapshotVaultDraftFromDom(root) {
+    if (!state?.vaultDraft) return null;
+    const fields = [...root.querySelectorAll('.vault-editor-field')].map(el => ({
+      label: el.querySelector('[data-vf-label]')?.value?.trim() || '',
+      key: el.querySelector('[data-vf-key]')?.value?.trim() || '',
+      value: el.querySelector('[data-vf-value]')?.value ?? '',
+      secret: Boolean(el.querySelector('[data-vf-secret]')?.checked),
+      env_name: el.querySelector('[data-vf-env]')?.value?.trim() || '',
+    }));
+    return {
+      ...state.vaultDraft,
+      name: root.querySelector('#vault-name')?.value?.trim() || '',
+      category: root.querySelector('#vault-category')?.value || state.vaultDraft.category || 'general',
+      id: root.querySelector('#vault-id')?.value?.trim() || state.vaultDraft.id || '',
+      note: root.querySelector('#vault-note')?.value?.trim() || '',
+      fields,
+    };
+  }
+
   function collectStandaloneSubmission(root, form) {
-    const tab = state.tab || 'env';
+    const tab = state.tab || 'vault';
+    if (tab === 'vault' && state.vaultDraft) {
+      const snap = snapshotVaultDraftFromDom(root);
+      if (!snap.name) throw new Error('请填写条目名称');
+      const fields = (snap.fields || []).filter(f => f.label || f.key || f.value);
+      if (!fields.length) throw new Error('请填写至少一个字段');
+      for (const f of fields) {
+        if (!f.label && !f.key) throw new Error('请填写字段名');
+        if (!f.value) throw new Error(`请填写「${f.label || f.key}」的值`);
+      }
+      return { tab: 'vault', payload: { id: snap.id || undefined, name: snap.name, category: snap.category, note: snap.note, fields } };
+    }
     if (tab === 'env') {
       const entries = [];
       for (const row of root.querySelectorAll('.secret-kv-row')) {
@@ -432,9 +675,30 @@
     return { tab, workspace, path, name, value };
   }
 
+  async function refreshStandaloneVault() {
+    const [vaultRes, envRes] = await Promise.allSettled([
+      callApi('/api/vault'),
+      callApi('/api/secrets/env'),
+    ]);
+    if (!state || state.mode !== 'standalone') return;
+    if (vaultRes.status === 'fulfilled') state.vaultItems = vaultRes.value?.items || [];
+    if (envRes.status === 'fulfilled') state.envKeys = envRes.value?.keys || [];
+    render();
+  }
+
   async function executeStandaloneSubmission(collected) {
     try {
       let delivery;
+      if (collected.tab === 'vault') {
+        const res = await callApi('/api/vault', 'POST', collected.payload);
+        deps.toast?.(`已保存到保险箱「${res.item?.name || collected.payload.name}」`);
+        deps.onAfterChange?.({ target_kind: 'vault', item: res.item });
+        if (state && state.mode === 'standalone') {
+          state.vaultDraft = null;
+          await refreshStandaloneVault();
+        }
+        return;
+      }
       if (collected.tab === 'env') {
         delivery = await callApi('/api/secrets/deliver', 'POST', { target: { kind: 'env' }, entries: collected.entries });
       } else if (collected.tab === 'hub') {
@@ -485,6 +749,15 @@
     }
   }
 
+  function findVaultFieldByKey(revealKey) {
+    const dot = revealKey.indexOf('.');
+    if (dot <= 0) return null;
+    const itemId = revealKey.slice(0, dot);
+    const fieldKey = revealKey.slice(dot + 1);
+    const item = (state?.vaultItems || []).find(i => i.id === itemId);
+    return item?.fields?.find(f => f.key === fieldKey) || null;
+  }
+
   function bindEvents(root) {
     root.onclick = async event => {
       if (event.target === root) {
@@ -502,10 +775,97 @@
         }
         return;
       }
+      const revealBtn = event.target.closest('[data-vault-reveal]');
+      if (revealBtn && state) {
+        const key = revealBtn.dataset.vaultReveal;
+        if (!state.revealedKeys) state.revealedKeys = new Set();
+        if (state.revealedKeys.has(key)) state.revealedKeys.delete(key);
+        else state.revealedKeys.add(key);
+        render();
+        return;
+      }
+      const copyValBtn = event.target.closest('[data-vault-copy-val]');
+      if (copyValBtn && state) {
+        const field = findVaultFieldByKey(copyValBtn.dataset.vaultCopyVal);
+        if (field) await copyText(field.value, `已复制「${field.label || field.key}」`);
+        return;
+      }
+      const copyPhBtn = event.target.closest('[data-vault-copy-ph]');
+      if (copyPhBtn) {
+        await copyText(copyPhBtn.dataset.vaultCopyPh, '已复制 AI 替代符');
+        return;
+      }
+      const editVaultBtn = event.target.closest('[data-vault-edit]');
+      if (editVaultBtn && state) {
+        const item = (state.vaultItems || []).find(i => i.id === editVaultBtn.dataset.vaultEdit);
+        if (item) {
+          state.vaultDraft = {
+            isNew: false,
+            id: item.id,
+            name: item.name,
+            category: item.category || 'general',
+            note: item.note || '',
+            fields: (item.fields || []).map(f => ({
+              key: f.key,
+              label: f.label || f.key,
+              value: f.value || '',
+              secret: f.secret !== false,
+              env_name: f.env_name || '',
+            })),
+          };
+          render();
+        }
+        return;
+      }
+      const delVaultBtn = event.target.closest('[data-vault-delete]');
+      if (delVaultBtn && state) {
+        const id = delVaultBtn.dataset.vaultDelete;
+        const item = (state.vaultItems || []).find(i => i.id === id);
+        if (!confirm(`确定删除保险箱条目「${item?.name || id}」？`)) return;
+        try {
+          await callApi(`/api/vault/${encodeURIComponent(id)}`, 'DELETE');
+          deps.toast?.(`已删除「${item?.name || id}」`);
+          await refreshStandaloneVault();
+        } catch (err) {
+          showError(root, err.message);
+        }
+        return;
+      }
+      const vaultActBtn = event.target.closest('[data-vault-action]');
+      if (vaultActBtn && state) {
+        const act = vaultActBtn.dataset.vaultAction;
+        if (act === 'new') {
+          state.vaultDraft = blankVaultDraft();
+          render();
+        } else if (act === 'cancel-edit') {
+          state.vaultDraft = null;
+          render();
+        } else if (act === 'add-field' && state.vaultDraft) {
+          const snap = snapshotVaultDraftFromDom(root);
+          snap.fields.push({ key: '', label: '', value: '', secret: true, env_name: '' });
+          state.vaultDraft = snap;
+          render();
+        }
+        return;
+      }
+      const removeVf = event.target.closest('[data-vf-remove]');
+      if (removeVf && state?.vaultDraft) {
+        const idx = Number(removeVf.dataset.vfRemove);
+        const snap = snapshotVaultDraftFromDom(root);
+        snap.fields = snap.fields.filter((_, i) => i !== idx);
+        if (!snap.fields.length) snap.fields = [{ key: '', label: '', value: '', secret: true, env_name: '' }];
+        state.vaultDraft = snap;
+        render();
+        return;
+      }
       const actionBtn = event.target.closest('[data-secret-action]');
       if (actionBtn) {
         const action = actionBtn.dataset.secretAction;
         if (action === 'close') wipeAndClose();
+        if (action === 'vault-cancel' && state) {
+          state.vaultDraft = null;
+          render();
+        }
         if (action === 'add-kv' && state) {
           const currentNames = [...root.querySelectorAll('[data-kv-name]')].map(el => ({ name: el.value }));
           state.kvRows = [...currentNames, { name: '' }];
@@ -525,6 +885,7 @@
       const tabBtn = event.target.closest('[data-secret-tab]');
       if (tabBtn && state) {
         state.tab = tabBtn.dataset.secretTab;
+        state.vaultDraft = null;
         render();
         return;
       }
@@ -540,14 +901,36 @@
         if (!confirm(`删除 ${name}？`)) return;
         try {
           await callApi(`/api/secrets/env/${encodeURIComponent(name)}`, 'DELETE');
-          state.envKeys = (state.envKeys || []).filter(k => k.name !== name);
           deps.toast?.(`已删除 ${name}`);
-          render();
+          await refreshStandaloneVault();
         } catch (err) {
           showError(root, err.message);
         }
       }
     };
+
+    const searchInput = root.querySelector('#vault-search-input');
+    if (searchInput && state) {
+      searchInput.oninput = () => {
+        state.vaultQuery = searchInput.value;
+        const pos = searchInput.selectionStart;
+        render();
+        const next = document.querySelector('#vault-search-input');
+        if (next) {
+          next.focus();
+          if (pos != null) next.setSelectionRange(pos, pos);
+        }
+      };
+    }
+
+    const saveVaultCheck = root.querySelector('input[name="__save_to_vault"]');
+    if (saveVaultCheck && state) {
+      saveVaultCheck.onchange = () => {
+        state.saveToVault = saveVaultCheck.checked;
+        const nameRow = root.querySelector('.vault-save-name-row');
+        if (nameRow) nameRow.hidden = !saveVaultCheck.checked;
+      };
+    }
 
     const modelSelect = root.querySelector('#secret-model-target');
     if (modelSelect && state) {
@@ -573,13 +956,16 @@
               onSubmitted: state.onSubmitted,
               onError: state.onError,
             };
-            // Close & wipe inputs immediately on confirm; execute delivery asynchronously.
             wipeAndClose();
             void executePromptSubmission(collected, callbacks);
           } else {
             const collected = collectStandaloneSubmission(root, form);
-            wipeAndClose();
-            void executeStandaloneSubmission(collected);
+            if (collected.tab === 'vault') {
+              void executeStandaloneSubmission(collected);
+            } else {
+              wipeAndClose();
+              void executeStandaloneSubmission(collected);
+            }
           }
         } catch (error) {
           showError(root, error.message);
@@ -591,7 +977,12 @@
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && state) {
       event.preventDefault();
-      wipeAndClose();
+      if (state.vaultDraft) {
+        state.vaultDraft = null;
+        render();
+      } else {
+        wipeAndClose();
+      }
     }
   });
 
@@ -602,6 +993,7 @@
       mode: 'prompt',
       messageId: message.id,
       prompt: message.prompt,
+      saveToVault: true,
       onStart,
       onSubmitted,
       onError,
@@ -609,27 +1001,33 @@
     render();
   }
 
-  async function openStandalone({ tab = 'env', hubSub = null, envNames = null } = {}) {
+  async function openStandalone({ tab = 'vault', hubSub = null, envNames = null } = {}) {
     wipeAndClose();
     const prefilledRows = Array.isArray(envNames) && envNames.length
       ? envNames.filter(n => typeof n === 'string' && n.trim()).map(n => ({ name: n.trim() }))
       : [];
     state = {
       mode: 'standalone',
-      tab,
+      tab: prefilledRows.length && tab === 'vault' ? 'env' : tab,
       hubSub,
       kvRows: prefilledRows.length ? prefilledRows : [{ name: '' }],
+      vaultItems: [],
+      vaultQuery: '',
+      vaultDraft: null,
+      revealedKeys: new Set(),
       envKeys: [],
       modelConnections: [],
       workspaces: [],
     };
     render();
-    const [envRes, modelRes, wsRes] = await Promise.allSettled([
+    const [vaultRes, envRes, modelRes, wsRes] = await Promise.allSettled([
+      callApi('/api/vault'),
       callApi('/api/secrets/env'),
       callApi('/api/model-settings'),
       callApi('/api/workspaces'),
     ]);
     if (!state || state.mode !== 'standalone') return;
+    if (vaultRes.status === 'fulfilled') state.vaultItems = vaultRes.value?.items || [];
     if (envRes.status === 'fulfilled') state.envKeys = envRes.value?.keys || [];
     if (modelRes.status === 'fulfilled') state.modelConnections = modelRes.value?.connections || [];
     if (wsRes.status === 'fulfilled') state.workspaces = wsRes.value?.items || [];

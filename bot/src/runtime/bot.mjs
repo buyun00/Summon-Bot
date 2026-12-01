@@ -219,6 +219,8 @@ function describeToolActivity(name, args = {}, platform = null) {
         case 'auto_recommend_models': return '正在自动推荐模型配置';
         case 'set_engine_enabled': return args.enabled === false ? `正在停用工作引擎 ${args.engine_id || ''}`.trim() : `正在启用工作引擎 ${args.engine_id || ''}`.trim();
         case 'set_primary_engine': return `正在切换默认工作引擎${args.engine_id ? ` ${args.engine_id}` : ''}`;
+        case 'save_acp_engine': return `正在保存 ACP 工作引擎 ${args.name || args.engine_id || args.command || ''}`.trim();
+        case 'remove_engine': return `正在移除工作引擎 ${args.engine_id || ''}`.trim();
         case 'discover_engine_models': return `正在刷新工作引擎模型列表`;
         case 'check_work_engine': return `正在自检工作引擎 ${args.engine_id || ''}`.trim();
         case 'list_env_keys': return '正在查看本机凭据键名';
@@ -481,7 +483,16 @@ export class BotRuntime {
       await this.checkInstallation();
       this.recoverInputs();
       const received = this.platform.store.list(deliveryRecords).filter(delivery => delivery.status === 'received');
-      for (const inbox of this.inboxes.values()) {
+      // Dispatch group-lead bots before specialists so lead fast_read runs first in the same tick
+      // and updates live room presence before peer fast_read evaluates.
+      const orderedInboxes = [...this.inboxes.values()].sort((a, b) => {
+        const aRole = this.platform.store.get('platform-bots', a.botId)?.built_in_role?.id;
+        const bRole = this.platform.store.get('platform-bots', b.botId)?.built_in_role?.id;
+        const aScore = aRole === groupLeadRole ? 0 : 1;
+        const bScore = bRole === groupLeadRole ? 0 : 1;
+        return aScore - bScore;
+      });
+      for (const inbox of orderedInboxes) {
         try {
           this.flushInputs(inbox);
           this.reconcileDeliveries(inbox, received);
@@ -912,22 +923,80 @@ export class BotRuntime {
       built_in_role: bot.built_in_role ?? null, model: bindModel(this.model, resolved, purpose) };
   }
 
+  activeRoomMainJob(botId, roomId) {
+    if (!botId || !roomId) return null;
+    for (const job of this.active.values()) {
+      if (job.botId === botId && job.conversation?.kind === 'room' && job.conversation?.space?.id === roomId && !job.conversation?.session_id && !job.signal?.aborted) {
+        return job;
+      }
+    }
+    return null;
+  }
+
+  roomLivePresence(roomId) {
+    if (!roomId) return [];
+    const nowMs = Date.now();
+    const byBot = new Map();
+    for (const job of this.active.values()) {
+      if (job.conversation?.kind !== 'room' || job.conversation?.space?.id !== roomId || job.conversation?.session_id || job.signal?.aborted) continue;
+      const live = this.liveActivities.get(recordKey(roomId, job.botId));
+      const convLive = this.conversationActivities.get(job.conversation.id);
+      const botRec = this.platform.store.get('platform-bots', job.botId);
+      byBot.set(job.botId, {
+        bot_id: job.botId,
+        bot_name: botRec?.name || job.botId,
+        phase: live?.phase || convLive?.phase || 'thinking',
+        text: live?.text || convLive?.text || '正在处理中',
+        active_main: true,
+      });
+    }
+    for (const entry of this.liveActivities.values()) {
+      if (entry.room_id !== roomId || entry.phase === 'fast_read') continue;
+      if (entry.phase === 'planned' && nowMs - Date.parse(entry.updated_at || 0) > 30000) continue;
+      if (byBot.has(entry.bot_id)) continue;
+      const botRec = this.platform.store.get('platform-bots', entry.bot_id);
+      byBot.set(entry.bot_id, {
+        bot_id: entry.bot_id,
+        bot_name: botRec?.name || entry.bot_id,
+        phase: entry.phase,
+        text: entry.text,
+        active_main: entry.phase !== 'planned',
+      });
+    }
+    return [...byBot.values()];
+  }
+
+  applyFastReadDirective(botId, roomId, { action, reason, source = 'fast_read' } = {}) {
+    if (!action || action === 'continue') return false;
+    const job = this.activeRoomMainJob(botId, roomId);
+    if (!job) return false;
+    const MAX_INTERRUPTS_PER_RUN = 3;
+    const notice = {
+      action,
+      reason: String(reason || '').trim().slice(0, 240) || (action === 'interrupt' ? '群内已有同伴接手或出现新的方向调整，请立即核对并停止重复工作' : '群内有新动态可供参考'),
+      source,
+      time: now(),
+    };
+    if (!Array.isArray(job.pendingFastReadNotices)) job.pendingFastReadNotices = [];
+    job.pendingFastReadNotices.push(notice);
+    if (job.pendingFastReadNotices.length > 8) job.pendingFastReadNotices.splice(0, job.pendingFastReadNotices.length - 8);
+    if (action === 'interrupt' && (job.preemptCount ?? 0) < MAX_INTERRUPTS_PER_RUN) {
+      job.preemptCount = (job.preemptCount ?? 0) + 1;
+      job.fastReadInterrupted = true;
+      if (job.activeStream && !job.inToolCall && !job.signal?.aborted) {
+        job.activeStream.controller.abort(runtimeFailure('fast_read_interrupted', notice.reason, 409));
+      }
+    }
+    return true;
+  }
+
   notifyRoomActivity(roomId, activity) {
     if (!roomId || !activity || this.closed || this.draining) return;
-    // Only actual room messages (send) preempt peer bots' in-flight thinking streams.
-    // Background sessions (open_session) and room/bot config calls stay visible via
-    // room_peer_activities and guardRoomWriteActivity without aborting peers mid-thought.
-    if (activity.tool !== 'send') return;
-    const MAX_PREEMPTS_PER_RUN = 3;
-    for (const job of this.active.values()) {
-      if (job.conversation?.kind !== 'room' || job.conversation?.space?.id !== roomId || job.conversation?.session_id) continue;
-      if (job.botId === activity.actor_id) continue;
-      if (!job.activeStream || job.inToolCall || job.signal?.aborted) continue;
-      if (activity.seq <= (job.lastPreemptedSeq ?? 0) || (job.preemptCount ?? 0) >= MAX_PREEMPTS_PER_RUN) continue;
-      job.lastPreemptedSeq = activity.seq;
-      job.preemptCount = (job.preemptCount ?? 0) + 1;
-      job.preemptedForActivity = true;
-      job.activeStream.controller.abort(runtimeFailure('room_activity_preempted', 'Peer message arrived in the room', 409));
+    // No blind stream aborts on peer chat messages: fast_read governs live coordination.
+    // When a peer launches a non-exec work session (pi/codex/agy), let active room main bots'
+    // fast_read inspect the live room state and optionally hint/interrupt their own work.
+    if (activity.tool === 'open_session' && activity.engine && activity.engine !== 'exec') {
+      this.fastRead?.watchPeerActivity?.(roomId, activity);
     }
   }
 
@@ -1170,6 +1239,8 @@ export class BotRuntime {
       lastPreemptedSeq: initialActivitySeq ?? 0,
       preemptCount: 0,
       preemptedForActivity: false,
+      fastReadInterrupted: false,
+      pendingFastReadNotices: [],
       toolCallCount: 0,
       lastToolName: null,
       canRetainAuthorizationView,
@@ -1333,11 +1404,13 @@ export class BotRuntime {
         type: 'room_tasks',
         room: { kind: 'room', id: taskRoomId },
         tasks: activeRoomTasks.map(task => ({
-          id: task.id,
+          id: String(task.id).slice(0, 8),
           title: task.title,
           intent: task.intent || 'inquiry',
           done_criteria: task.done_criteria || '',
           status: task.status,
+          ...(task.status_label ? { status_label: task.status_label } : {}),
+          ...(task.runtime_status ? { runtime_status: task.runtime_status } : {}),
           owner_bot_id: task.owner_bot_id,
           live_summary: task.live_summary || '',
           ...(task.milestones?.length ? { recent_milestones: task.milestones.slice(-3).map(m => m.text) } : {}),
@@ -1348,21 +1421,31 @@ export class BotRuntime {
           revision: task.revision,
           progress: task.progress,
           steps: task.steps,
-          session_ids: task.session_ids || [],
+          sessions: (task.sessions || []).slice(-6).map(s => ({
+            id: String(s.id).slice(0, 8),
+            engine: s.engine,
+            status: s.status,
+            ...(s.work_summary ? { work_summary: s.work_summary } : {}),
+            ...(s.cooldown_until ? { cooldown_until: s.cooldown_until } : {}),
+            ...(s.waiting_reason ? { waiting_reason: s.waiting_reason } : {}),
+            ...(s.updated_at ? { updated_at: s.updated_at } : {}),
+          })),
           ...(task.user_replied_at ? { user_replied_at: task.user_replied_at } : {}),
         })),
-        note: '本群支持多任务并行独立管理。推进某任务时请在 update_task / open_session / send 中携带对应的 task_id；若开启全新独立事项则不传 task_id 让 update_task 创建新卡片。若某任务已结束或用户已切题，请及时标记 completed 或 clear:true。',
+        note: '本群支持多任务并行独立管理（使用 8 位短 task_id 即可）。推进某任务时请在 update_task / open_session / send 中携带对应的 task_id；若处于 waiting 等待外部条件且刚到达的新事件已满足等待条件，请在回复同时将对应任务标为 completed。',
       }));
     }
     const workEngines = this.platform.workEngines?.() || [];
     if (workEngines.length) {
       facts.push(textMessage({
         type: 'work_engines',
-        engines: workEngines.map(({ id, name, primary, tiers }) => ({
+        engines: workEngines.map(({ id, name, protocol, primary, tiers, cooldown }) => ({
           id,
           name,
+          ...(protocol === 'acp' ? { protocol: 'acp' } : {}),
           ...(primary ? { primary: true } : {}),
           ...(tiers && Object.keys(tiers).length ? { tiers } : {}),
+          ...(cooldown ? { cooldown } : {}),
         })),
       }));
     }

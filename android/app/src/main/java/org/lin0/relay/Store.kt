@@ -608,7 +608,37 @@ class SummonStore(private val app: Context) {
     fun deliveryFacts(id: String): List<SummonDelivery> = deliveries[id].orEmpty()
     fun summaryFacts(id: String): List<SummonMessageSummary> = messageSummaries[id].orEmpty()
     fun activitiesForRoom(id: String): List<SummonRoomActivity> = roomActivities[id].orEmpty()
-    fun tasksForRoom(id: String): List<SummonRoomTask> = roomTasks[id] ?: room(id)?.tasks.orEmpty()
+    fun tasksForRoom(id: String): List<SummonRoomTask> {
+        val list = roomTasks[id] ?: room(id)?.tasks.orEmpty()
+        return list.filterNot { task ->
+            (task.status == "waiting" && task.hasPrompt && !task.userRepliedAt.isNullOrBlank())
+                || (task.status == "awaiting_user" && !task.userRepliedAt.isNullOrBlank())
+        }
+    }
+    suspend fun fetchVaultItems(): List<SummonVaultItem> {
+        val data = request("/api/vault")
+        return data["items"].array.orEmpty().mapNotNull(SummonVaultItem::parse)
+    }
+    suspend fun saveVaultItem(
+        id: String?,
+        name: String,
+        category: String,
+        note: String,
+        fields: List<SummonVaultField>,
+    ): SummonVaultItem {
+        val body = SummonJson.Obj(buildMap {
+            id?.trim()?.takeIf { it.isNotEmpty() }?.let { put("id", SummonJson.Str(it)) }
+            put("name", SummonJson.Str(name.trim()))
+            put("category", SummonJson.Str(category.ifBlank { "custom" }))
+            put("note", SummonJson.Str(note.trim()))
+            put("fields", SummonJson.Arr(fields.map(SummonVaultField::toJson)))
+        })
+        val data = request("/api/vault", "POST", body)
+        return SummonVaultItem.parse(data["item"]) ?: throw SummonApiException.invalidResponse
+    }
+    suspend fun deleteVaultItem(id: String) {
+        request("/api/vault/${SummonApiClient.component(id)}", "DELETE")
+    }
     suspend fun resumeRoomTask(roomId: String, taskId: String) {
         request(roomPath(roomId) + "/tasks/" + SummonApiClient.component(taskId), "POST", SummonJson.obj("action" to SummonJson.Str("resume")))
         scheduleActiveRoomRefresh(roomId, 80L)

@@ -7,7 +7,7 @@ globalThis.SummonModelIcons = (() => {
     qwen: 'Qwen', kimi: 'Kimi', minimax: 'MiniMax', zai: 'Z.ai / GLM', chatglm: 'ChatGLM', doubao: '豆包',
     hunyuan: '腾讯混元', wenxin: '文心', stepfun: '阶跃星辰', yi: '零一万物', xiaomimimo: 'Xiaomi MiMo',
     mistral: 'Mistral', meta: 'Meta / Llama', perplexity: 'Perplexity', cohere: 'Cohere', groq: 'Groq',
-    openrouter: 'OpenRouter', ollama: 'Ollama', githubcopilot: 'GitHub Copilot', cursor: 'Cursor', nvidia: 'NVIDIA',
+    openrouter: 'OpenRouter', opencode: 'OpenCode', ollama: 'Ollama', githubcopilot: 'GitHub Copilot', cursor: 'Cursor', nvidia: 'NVIDIA',
     huggingface: 'Hugging Face', together: 'Together', fireworks: 'Fireworks', bedrock: 'Amazon Bedrock',
     azure: 'Azure', cloudflare: 'Cloudflare', bytedance: '字节跳动', baidu: '百度', tencent: '腾讯', aws: 'AWS', microsoft: 'Microsoft',
   };
@@ -22,7 +22,7 @@ globalThis.SummonModelIcons = (() => {
     wenxin: 'wenxin', ernie: 'wenxin', baidu: 'baidu', stepfun: 'stepfun', step: 'stepfun', '01-ai': 'yi', yi: 'yi',
     xiaomi: 'xiaomimimo', mimo: 'xiaomimimo', xiaomimimo: 'xiaomimimo', mistral: 'mistral', mistralai: 'mistral',
     meta: 'meta', 'meta-llama': 'meta', llama: 'meta', perplexity: 'perplexity', cohere: 'cohere', groq: 'groq',
-    openrouter: 'openrouter', ollama: 'ollama', 'github-copilot': 'githubcopilot', githubcopilot: 'githubcopilot', copilot: 'githubcopilot',
+    openrouter: 'openrouter', opencode: 'opencode', 'opencode-go': 'opencode', 'opencode-zen': 'opencode', ollama: 'ollama', 'github-copilot': 'githubcopilot', githubcopilot: 'githubcopilot', copilot: 'githubcopilot',
     cursor: 'cursor', nvidia: 'nvidia', nim: 'nvidia', huggingface: 'huggingface', together: 'together', togetherai: 'together',
     fireworks: 'fireworks', 'fireworks-ai': 'fireworks', bedrock: 'bedrock', 'amazon-bedrock': 'bedrock', azure: 'azure',
     'azure-openai': 'azure', cloudflare: 'cloudflare', 'cloudflare-workers-ai': 'cloudflare', aws: 'aws', microsoft: 'microsoft',
@@ -48,7 +48,7 @@ globalThis.SummonModelIcons = (() => {
     ['moonshot.ai', 'kimi'], ['moonshot.cn', 'kimi'], ['kimi.com', 'kimi'], ['minimax.io', 'minimax'], ['minimaxi.com', 'minimax'],
     ['bigmodel.cn', 'zai'], ['z.ai', 'zai'], ['volces.com', 'doubao'], ['stepfun.com', 'stepfun'],
     ['xiaomimimo.com', 'xiaomimimo'], ['mistral.ai', 'mistral'], ['perplexity.ai', 'perplexity'], ['cohere.com', 'cohere'],
-    ['groq.com', 'groq'], ['openrouter.ai', 'openrouter'], ['ollama.com', 'ollama'], ['nvidia.com', 'nvidia'],
+    ['groq.com', 'groq'], ['openrouter.ai', 'openrouter'], ['opencode.ai', 'opencode'], ['ollama.com', 'ollama'], ['nvidia.com', 'nvidia'],
     ['huggingface.co', 'huggingface'], ['together.xyz', 'together'], ['together.ai', 'together'], ['fireworks.ai', 'fireworks'],
     ['openai.azure.com', 'azure'], ['cloudflare.com', 'cloudflare'],
   ];
@@ -56,8 +56,10 @@ globalThis.SummonModelIcons = (() => {
     if (item.role === 'executor') {
       if (/agy|antigravity/i.test(`${item.kind || ''} ${item.id || ''}`)) return 'gemini';
       if (/codex/i.test(`${item.kind || ''} ${item.id || ''}`)) return 'codex';
+      if (/opencode/i.test(`${item.kind || ''} ${item.id || ''}`)) return 'opencode';
       if (/claude/i.test(`${item.kind || ''} ${item.id || ''}`)) return 'claudecode';
       if (/grok/i.test(`${item.kind || ''} ${item.id || ''}`)) return 'grok';
+      if (/gemini/i.test(`${item.kind || ''} ${item.id || ''}`)) return 'gemini';
     }
     const model = String(item.model || '').trim().toLowerCase();
     for (const [pattern, id] of models) if (pattern.test(model)) return id;

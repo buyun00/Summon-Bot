@@ -1,7 +1,7 @@
 import { AssistantMessageEventStream, getCurrentTools, normalizeContext } from '@earendil-works/pi-ai';
 import { randomUUID } from 'node:crypto';
 import { zstdDecompressSync } from 'node:zlib';
-import { modelConnection, connectionRuntime, modelError, officialDeepSeekCompletions, supportsOpenAIRoomCache } from './connections.mjs';
+import { modelConnection, connectionRuntime, modelError, officialDeepSeekCompletions, supportsOpenAIRoomCache, isOpenCodeGoConnection } from './connections.mjs';
 import { reportedUsage, referenceCost } from './usage.mjs';
 
 const connectionWaitMs = 180000;
@@ -208,34 +208,39 @@ export class ModelProvider {
     void (async () => {
       try {
         const connection = modelConnection(this.config, this.config.connectionStore ? model.provider : undefined);
-        failureTag = `${connection.name || connection.id} · ${model.id}${requestedReasoning !== null ? ` · effort=${requestedReasoning}` : ''}`;
+        const unsupportedLevel = requestedReasoning !== null && model.thinkingLevelMap
+          && Object.hasOwn(model.thinkingLevelMap, requestedReasoning)
+          && model.thinkingLevelMap[requestedReasoning] === null;
+        const effectiveRequestedReasoning = unsupportedLevel ? null : requestedReasoning;
+        failureTag = `${connection.name || connection.id} · ${model.id}${effectiveRequestedReasoning !== null ? ` · effort=${effectiveRequestedReasoning}` : ''}`;
         const deepseek = officialDeepSeekCompletions({ ...connection, model: model.id }, model.api, model.baseUrl);
+        const openCodeGo = isOpenCodeGoConnection(connection, model.baseUrl);
         const responses = model.api === 'openai-responses';
         const codex = model.api === 'openai-codex-responses';
         const responsesProtocol = responses || codex;
         const anthropic = model.api === 'anthropic-messages';
         const completions = model.api === 'openai-completions';
-        const thinking = requestedReasoning !== null && requestedReasoning !== 'off';
-        const useThinkingBudget = anthropic && !model.compat?.forceAdaptiveThinking && budgetThinkingLevels.has(requestedReasoning);
-        const effort = model.thinkingLevelMap?.[requestedReasoning] ?? (requestedReasoning === 'off' ? 'none'
-          : anthropic && requestedReasoning === 'minimal' ? 'low' : requestedReasoning);
+        const thinking = effectiveRequestedReasoning !== null && effectiveRequestedReasoning !== 'off';
+        const useThinkingBudget = anthropic && !model.compat?.forceAdaptiveThinking && budgetThinkingLevels.has(effectiveRequestedReasoning);
+        const effort = model.thinkingLevelMap?.[effectiveRequestedReasoning] ?? (effectiveRequestedReasoning === 'off' ? 'none'
+          : anthropic && effectiveRequestedReasoning === 'minimal' ? 'low' : effectiveRequestedReasoning);
         // Pass named efforts through the SDK without rounding new provider levels.
-        const wireModel = { ...model, reasoning: requestedReasoning !== null || model.reasoning,
+        const wireModel = { ...model, reasoning: effectiveRequestedReasoning !== null || model.reasoning,
           compat: { ...model.compat, ...(responses || anthropic ? { supportsMidConvoEffort: false } : {}),
             ...(anthropic && thinking && !useThinkingBudget ? { forceAdaptiveThinking: true } : {}) },
-          thinkingLevelMap: { ...model.thinkingLevelMap, low: effort, ...(requestedReasoning === 'off' ? { off: effort } : {}) } };
+          thinkingLevelMap: { ...model.thinkingLevelMap, low: effort, ...(effectiveRequestedReasoning === 'off' ? { off: effort } : {}) } };
         const runtime = connectionRuntime(connection, undefined, wireModel);
         const cacheRoomHistory = roomCache?.current && streamOptions.cacheRetention !== 'none' && supportsOpenAIRoomCache(connection, model);
         let roomCacheThroughMessageId;
-        const reasoning = thinking ? (useThinkingBudget ? requestedReasoning : 'low') : undefined;
-        const idleWaitMs = requestedReasoning === 'off' ? 180000 : 300000;
-        const explicitEffort = requestedReasoning !== null && !useThinkingBudget;
+        const reasoning = thinking ? (useThinkingBudget ? effectiveRequestedReasoning : 'low') : undefined;
+        const idleWaitMs = effectiveRequestedReasoning === 'off' ? 180000 : 300000;
+        const explicitEffort = effectiveRequestedReasoning !== null && !useThinkingBudget;
         const validateReasoning = payload => {
           const result = serializedReasoning(payload);
-          const disabled = requestedReasoning === 'off' && result.effort === 'disabled';
+          const disabled = effectiveRequestedReasoning === 'off' && result.effort === 'disabled';
           if (explicitEffort && result.effort !== effort && !disabled ||
               useThinkingBudget && (payload?.thinking?.type !== 'enabled' || !Number.isSafeInteger(payload.thinking.budget_tokens)))
-            throw new Error(`Model ${model.id} did not serialize the configured reasoning effort ${requestedReasoning}`);
+            throw new Error(`Model ${model.id} did not serialize the configured reasoning effort ${effectiveRequestedReasoning}`);
           return result;
         };
         const observeUsage = (event, source) => {
@@ -292,7 +297,7 @@ export class ModelProvider {
           // The SDK uses this for its HTTP header wait. Stream lifetime is
           // governed separately by meaningful deltas and the caller's stop.
           timeoutMs: connectionWaitMs + 1000,
-          sessionId: cacheSessionId || usageContext?.sessionId || options.sessionId, maxRetries: 0,
+          sessionId: cacheSessionId || usageContext?.sessionId || options.sessionId || `summon-${connection.id}`, maxRetries: 0,
           ...(connection.kind === 'codex' ? { transport: 'auto' } : {}),
           onProviderStreamEvent: async (event, model) => {
             if (event?.type === 'response.created') waitFor('first-progress', idleWaitMs);
@@ -307,7 +312,7 @@ export class ModelProvider {
             const replacement = await onPayload?.(payload, model);
             const original = replacement ?? payload;
             let withReasoning = original;
-            if (requestedReasoning === null) withReasoning = providerDefaults(original);
+            if (effectiveRequestedReasoning === null) withReasoning = providerDefaults(original);
             else if (responsesProtocol) withReasoning = { ...original, reasoning: { ...original.reasoning, effort } };
             else if (deepseek) {
               const { reasoning_effort, ...body } = original;
@@ -315,7 +320,19 @@ export class ModelProvider {
                 ...(thinking ? { reasoning_effort: effort } : {}) };
             } else if (completions && !hasReasoningDialect(original)) withReasoning = { ...original, reasoning_effort: effort };
             const cached = cacheRoomHistory ? roomCacheRequest(withReasoning, roomCache) : null;
-            const sent = cached?.payload ?? withReasoning;
+            let sent = cached?.payload ?? withReasoning;
+            if (openCodeGo && completions && Array.isArray(sent?.messages)) {
+              let rewritten = false;
+              const messages = sent.messages.map(msg => {
+                if (msg?.role === 'assistant' && typeof msg.reasoning === 'string' && msg.reasoning.length > 0 && !msg.reasoning_content) {
+                  rewritten = true;
+                  const { reasoning: rawReasoning, ...rest } = msg;
+                  return { ...rest, reasoning_content: rawReasoning };
+                }
+                return msg;
+              });
+              if (rewritten) sent = { ...sent, messages };
+            }
             roomCacheThroughMessageId = cached?.throughMessageId;
             if (codex && !beforeFetchDone) {
               await beforeFetch?.();

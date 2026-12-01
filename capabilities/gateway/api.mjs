@@ -220,16 +220,26 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       if (method === 'GET') return list('room', params);
       if (method === 'POST') return mutation('create_room', args, clientId);
     }
-    if (path === '/api/engines' && method === 'GET') {
-      const primaryEngineId = models.primaryEngineId?.() ?? null;
-      return {
-        primaryEngineId,
-        items: platform.engines.list({ fresh: true }).map(item => ({
-          ...item,
-          primary: item.id === primaryEngineId,
-          cooldown: exec.engineCooldown(item.id),
-        })),
-      };
+    if (path === '/api/engines') {
+      if (method === 'GET') {
+        const primaryEngineId = models.primaryEngineId?.() ?? null;
+        return {
+          primaryEngineId,
+          items: platform.engines.list({ fresh: true }).map(item => ({
+            ...item,
+            primary: item.id === primaryEngineId,
+            cooldown: exec.engineCooldown(item.id),
+          })),
+        };
+      }
+      if (method === 'POST') {
+        const saved = platform.engines.saveAcpEngine(args);
+        emit('engine');
+        emit('models.changed');
+        if (saved?.available) models.ensureEngineRouting(saved.id);
+        const primaryEngineId = models.primaryEngineId?.() ?? null;
+        return { ...saved, primary: saved.id === primaryEngineId, cooldown: exec.engineCooldown(saved.id) };
+      }
     }
     if (path === '/api/capabilities' && method === 'GET') {
       return {
@@ -288,6 +298,15 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         if (updated?.available) models.ensureEngineRouting(id);
         const primaryEngineId = models.primaryEngineId?.() ?? null;
         return { ...updated, primary: updated.id === primaryEngineId, cooldown: exec.engineCooldown(id) };
+      }
+      if (method === 'DELETE') {
+        const result = platform.engines.removeEngine(id);
+        if (models.primaryEngineId?.() === id) {
+          await models.setPrimaryEngine(null);
+        }
+        emit('engine');
+        emit('models.changed');
+        return result;
       }
     }
     if ((match = path.match(/^\/api\/bots\/([^/]+)\/files$/)) && method === 'GET') {
@@ -592,6 +611,11 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         emit('host_profile');
         return saved;
       }
+    }
+    if (path === '/api/vault' && method === 'GET') return secrets.listVaultForUser();
+    if (path === '/api/vault' && method === 'POST') return secrets.saveVaultItem(args);
+    if ((match = path.match(/^\/api\/vault\/([^/]+)$/)) && method === 'DELETE') {
+      return secrets.deleteVaultItem(decodeURIComponent(match[1]));
     }
     if (path === '/api/secrets/env' && method === 'GET') return secrets.listEnvKeys();
     if ((match = path.match(/^\/api\/secrets\/env\/([^/]+)$/)) && method === 'DELETE') {

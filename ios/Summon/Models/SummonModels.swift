@@ -271,6 +271,9 @@ struct SummonRoomTask: Codable, Identifiable, Equatable, Sendable {
     var intent: String?
     var done_criteria: String?
     var status: String
+    var status_label: String?
+    var runtime_status: String?
+    var runtime_reason: String?
     var owner_bot_id: String?
     var live_summary: String?
     var milestones: [SummonTaskMilestone]?
@@ -278,6 +281,7 @@ struct SummonRoomTask: Codable, Identifiable, Equatable, Sendable {
     var alert: SummonTaskAlert?
     var cooldown_until: String?
     var waiting_reason: String?
+    var has_prompt: Bool?
     var steps: [SummonTaskStep]
     var stalled: Bool?
     var stall_reason: String?
@@ -287,12 +291,18 @@ struct SummonRoomTask: Codable, Identifiable, Equatable, Sendable {
     var updated_at: String?
 
     var isStalled: Bool { stalled == true }
+    var isWaiting: Bool { status == "waiting" || status == "awaiting_user" }
+    var effectiveRuntimeStatus: String? {
+        if let rt = runtime_status, !rt.isEmpty { return rt }
+        if status == "cooling_down" || status == "waiting_workspace" { return status }
+        return nil
+    }
     var hasUnresolvedAlert: Bool { alert != nil && alert?.resolved != true }
     var doneCount: Int { steps.filter { $0.status == "done" || $0.status == "skipped" }.count }
     var totalCount: Int { steps.count }
     var currentStep: SummonTaskStep? {
         steps.first { $0.status == "in_progress" }
-            ?? steps.first { $0.status == "awaiting_user" }
+            ?? steps.first { $0.status == "waiting" || $0.status == "awaiting_user" }
             ?? steps.first { $0.status == "blocked" }
             ?? steps.first { $0.status == "pending" }
             ?? steps.last
@@ -303,6 +313,32 @@ struct SummonRoomTask: Codable, Identifiable, Equatable, Sendable {
         }
         return idx + 1
     }
+}
+
+struct SummonVaultField: Codable, Identifiable, Equatable, Sendable {
+    var key: String
+    var label: String?
+    var value: String?
+    var secret: Bool?
+    var env_name: String?
+    var placeholder: String?
+
+    var id: String { key }
+    var isSecret: Bool { secret != false }
+    var displayLabel: String {
+        let trimmed = (label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? key : trimmed
+    }
+}
+
+struct SummonVaultItem: Codable, Identifiable, Equatable, Sendable {
+    var id: String
+    var name: String
+    var category: String?
+    var note: String?
+    var fields: [SummonVaultField]
+    var created_at: String?
+    var updated_at: String?
 }
 
 struct SummonRoomWebhook: Codable, Identifiable, Equatable, Sendable {

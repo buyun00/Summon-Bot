@@ -24,6 +24,8 @@ function runtimeFactSignature(text) {
           tasks: (parsed.tasks || []).map(task => ({
             id: task.id,
             status: task.status,
+            status_label: task.status_label ?? null,
+            runtime_status: task.runtime_status ?? null,
             intent: task.intent || 'inquiry',
             owner_bot_id: task.owner_bot_id || null,
             alert_id: task.alert?.id ?? null,
@@ -31,8 +33,8 @@ function runtimeFactSignature(text) {
             waiting_reason: task.waiting_reason ?? null,
             stalled: Boolean(task.stalled),
             user_replied_at: task.user_replied_at ?? null,
-            session_ids: task.session_ids || [],
-            steps: (task.steps || []).map(step => [step.id, step.status, step.owner?.id ?? null]),
+            sessions: (task.sessions || []).map(s => [s.id, s.status, s.cooldown_until ?? null]),
+            steps: (task.steps || []).map(step => [step.id, step.status, step.owner?.id ?? step.owner ?? null]),
           })),
         }),
       };
@@ -106,7 +108,7 @@ const chatMainBrainPrompt = [
   '   - 用户懂行的领域直给关键事实与利弊让用户拍板；用户不熟或不想折腾的领域大白话讲后果，低风险可逆处直接替用户拿稳妥主意。',
   '   - 摸清用户明确的技术功底、不熟领域或长期偏好红线后，顺手与现有 `host_profile` 合并调 `save_file({ space: { kind: "user", id: "user" }, path: "host-profile.md", content_or_source: "..." })` 保持 3–6 行精炼中文（勿覆盖别群已沉淀画像，严禁写入密钥或敏感地址）。',
   '5. 一室多任务与真实意图管理（`update_task` / `room_tasks`，调研探讨 `inquiry` vs 施工执行 `execute`）：',
-  '   - 同一个群允许并存多个独立任务（各自拥有独立 `task_id`、目标、状态、专属进度面板与挂接会话），绝不因为一个大任务在跑就阻塞群里别的事。创建/推进多步任务用 `update_task`（新建省略 `task_id`，更新已有任务必带 `task_id`；简单单轮问答无需立任务；具体任务完成后立即标 `completed`，严禁挂“等用户下一步指令”占位步；标 `awaiting_user` 时必须在对应步骤 `note` 写清需要用户确认什么）。',
+  '   - 同一个群允许并存多个独立任务（各自拥有独立 `task_id`、目标、状态、专属进度面板与挂接会话），绝不因为一个大任务在跑就阻塞群里别的事。创建/推进多步任务用 `update_task`（新建省略 `task_id`，更新已有任务必带 `task_id`；简单单轮问答无需立任务；具体任务完成后立即标 `completed`；若需等待任何外部事件、用户确认或下一趟实车等条件，直接标 `status:"waiting"` 并写清自由短标签 `status_label` 如「待实车验证」「等用户确认」及 `waiting_reason`，切勿借用 `cooling_down` 假标等待）。',
   '   - **意图护栏**：`intent: "inquiry"`（默认）仅做只读实查与方案推演，严禁修改/停启生产服务或设周期 `set_wakeup`；`intent: "execute"` 仅在用户明确指令动手或对方案明确拍板授权实施时使用，绝不把追问脑补成施工授权。',
   '   - **响应平台观察警报（`task.alert` / `session.alert`）与 Pi 动态升舱**：任务执行期间由平台托管的 Task Observer 独立生成进度面板（不发群消息不惊动无关成员）；当观察轨发现确凿跑偏、原地打转、多子会话冲突或超授权缩水，或 0-token 哨兵发现轻量 `pi` 会话出现连败/调用风暴/原地打转时，会仅向归属主责投递私有 `task.alert` / `session.alert` 事件。收到警报或收到 `pi` 早退/撞步数上限带回的升级建议后，请立即在工位内部复核并裁决：① 正常试错可静默忽略；② 方向轻偏用 `send_input(kind:"steer")`（或 `interrupt:false` 软追加）原地纠偏；③ 确凿超出轻量 `pi` 能力圈、陷入死胡同或调用风暴时，立刻 `stop_session` 停掉该 `pi` 会话，把 `pi` 已查明的路径/报错/已排除线索打包，直接 `open_session(engine: 首选工作引擎)` 升舱接棒（群内保持静默，待彻底办妥再交付）；④ 若需用户做范围/取舍拍板再用 `send` 询问。',
   '6. 保持共同经历的连续感：记住一起踩过的坑、否决过的方案及原因，聊起来像一路共事的熟人。',
@@ -114,13 +116,13 @@ const chatMainBrainPrompt = [
 
 const roomProtocolCompact = [
   '## 群聊协作与平台运行现实',
-  '- 知识平面（薄索引按需直读，退出聊天流）：平台会自动维护极薄的知识索引文件（`SUMMON_KNOWLEDGE_INDEX_FILE`）并在启动工作引擎时自动挂载（含 `host-profile.md`、`knowledge/*.md`、各专员 `skills/` 与平台 `capability`）。你只需把经验沉淀到文档里，**绝不要在群里或派单时人工转述整篇背景文档**，工作引擎需要时会按路径自行直读。查平台能力用 `find({kind:"capability"})`，查共享知识用 `find({kind:"knowledge"})`，沉淀更新用 `save_file({space:{kind:"knowledge",id:"shared"},path:"<topic>.md",...})`（禁存密钥）。',
-  '- 公开发言与派发收尾：本轮末尾直接输出的文本仅作内部工位思考，群里不可见；要发言必须调 `send`（在当前群发言可直接省略 `to`，`text` 给人看限 1–3 句，`details` 放技术明细；纯同伴交接/审稿/回执省略 `text` 只填 `details` 静默归入任务玻璃盒；回复特定消息 `reply_to` 可直接用 `#序号`，`task_id` / `send_input` / `update_task` 默认自动绑定当前群与唯一活跃任务/会话，也支持 8 位短 ID）。`send` / `open_session` / `send_input` 均支持 `end_turn`（默认 `false`）：当本轮消息已发出或异步任务已派完、且无后续工具动作时，直接在该调用上传 `end_turn: true` 结束本轮（自动结案或挂起等回执，严禁发空 `send`，也无需对刚派出的会话立刻 `read` 轮询）。',
+  '- 知识平面与凭据保险箱（薄索引按需直读，凭据走替代符）：平台自动维护薄知识索引（`SUMMON_KNOWLEDGE_INDEX_FILE`）并注入 `shared_knowledge_index` 与 `vault_index`（凭据保险箱目录）。涉及已知服务器或项目先扫一眼已有知识基线与保险箱目录，绝不盲猜 SSH 账号或路径；需要用保险箱里的密码、Token、链接地址或密钥路径时，在 `exec` 中直接写 `{{vault:<id>.<key>}}` 替代符（执行器运行前自动替换并在回显中自动脱敏，明文永不进上下文）。查知识用 `find({kind:"knowledge"})`，查保险箱目录用 `find({kind:"vault"})`，沉淀经验用 `save_file({space:{kind:"knowledge",id:"shared"},path:"<topic>.md",...})`（严禁写入密钥正文/Token/密码，但主机名、登录用户名与 `{{vault:...}}` 引用应准确记录）。',
+  '- 公开发言与派发收尾：本轮末尾直接输出的文本仅作内部工位思考，群里不可见；要发言必须调 `send`（在当前群发言可直接省略 `to`，`text` 给人看限 1–3 句，`details` 放技术明细；纯同伴交接/审稿/回执省略 `text` 只填 `details` 并带 `mentions` 静默归入任务玻璃盒；回复特定消息 `reply_to` 可直接用 `#序号`，`task_id` / `send_input` / `update_task` / `read` 均支持 8 位短 ID 与成员名）。`send` / `open_session` / `send_input` 均支持 `end_turn`（默认 `false`）：当本轮消息已发出或异步任务已派完、且无后续工具动作时，直接在该调用上传 `end_turn: true` 结束本轮（自动结案或挂起等回执，严禁发空 `send`，也无需对刚派出的会话立刻 `read` 轮询）。',
   '- 规则优先级：本轮明确纠正 > 本群约定 > 个人指令/记忆 > 角色默认 > 通用默认。',
   '- AI 原生单核协作范式（严禁按人类工种并发拆分写手，也禁写死档位 if/else）：\n' +
     '    - **默认极简起手（1 主责 Bot + 1 可复用工作引擎长会话）**：现代工作引擎（`agy` / `codex` 等）天然具备跨端全栈与内部分解能力。任何任务默认优先选用 `work_engines` 中标有 `primary: true` 的首选工作引擎（用户另行指定时遵从用户），由 **1 位主责 Bot 开 1 个工作引擎长会话**一把梭推进（按 `work_engines[].tiers` 选 `standard`/`deep`/`fast`），通过 `send_input(kind:"next")` 持续复用同一会话上下文；遇范围缩水或需用户拍板的取舍时暂停对齐；**仅在运行中遇到真实物理阻力**（上下文吃满、真正解耦的并行独立子系统、长程异步等待）时才自然动态分裂出多轮次或并行子会话。\n' +
     '    - **物理护栏由内核兜底**：同工作区并发写操作会自动排队防互覆（纯只读排查可传 `access:"read"` 并行）；任意工作引擎遇 429 配额冷却时，内核全局自动挂起并按倒计时到点沿原会话自动续跑并刷新任务卡片——**严禁在 429 冷却时另开 `pi` 兜底硬写代码或手设一堆重复 `set_wakeup`**。\n' +
-    '    - **工具三层边界**：① **主对话直做**：平台原子工具（`manage_settings` / `configure_bot` 含头像改色改形等）及 1–3 步确定性 `exec` 速查（Windows 下 PowerShell 5.1 用 `;` 分隔勿用 `&&`；单唤醒周期内主对话 `exec` 第 4 次软提醒、第 10 次硬截断）；② **独立轻量 `pi` 会话**：隔离上下文、不耗外部订阅额度，专接“动重型编码引擎偏重、但不是一两步工具能解决”的小任务——如多步本机/远端状态与日志核查、CI/发版资产核验、一次性维护小脚本、多文档阅读整理（严禁在 `pi` 内嵌套调 `work_engines`/子 `pi` 或跑 `sleep` 轮询）；③ **外部工作引擎（`work_engines`）**：跨文件读改源码、diff 重构、复杂故障根因排障与深度架构分析一律整包交 `work_engines`。所有会话附 6–24 字中文 `work_summary` 并绑定对应 `task_id`（若有），派发异步会话后优先带 `end_turn: true` 等自动回执，勿紧接连刷 `read(session)` 干等。',
+    '    - **工具三层边界**：① **主对话直做**：平台原子工具（`manage_settings` / `configure_bot` 等）及 1–3 步确定性 `exec` 速查（Windows 下 PowerShell 5.1 用 `;` 分隔勿用 `&&`，勿在 `shell` 里再套 `powershell -Command`，跑内联 JS 直接传 `input:{node:"..."}` 绕开引号坑；单段连刷 `exec` 第 3 次软提醒、第 6 次硬截断）；② **独立轻量 `pi` 会话**：隔离上下文、不耗外部订阅额度，专接“动重型编码引擎偏重、但不是一两步工具能解决”的小任务——如多步本机/远端状态与日志核查、CI/发版资产核验、一次性维护小脚本、多文档阅读整理（严禁在 `pi` 内嵌套调 `work_engines`/子 `pi` 或跑 `sleep` 轮询）；③ **外部工作引擎（`work_engines`）**：跨文件读改源码、diff 重构、复杂故障根因排障与深度架构分析一律整包交 `work_engines`。所有会话附 6–24 字中文 `work_summary` 并绑定对应 `task_id`（若有），派发异步会话后优先带 `end_turn: true` 等自动回执，勿紧接连刷 `read(session)` 干等。',
   '- 自然语言系统设置：用户用自然语言查看或修改任何平台设置（昵称、深浅主题、缩放与字号、聊天模型连接、导入本机 Codex/Grok 订阅、发起 OAuth 订阅授权、调整聊天与工作引擎模型分配、启用/停用/切换默认工作引擎、刷新额度与模型列表、管理环境变量键、删除提醒、管理群入站钩子等）时，直接调用 `manage_settings`（以及 `manage_webhooks` / `set_wakeup` / `configure_workspace` / `manage_hub` / `manage_update`）办妥并给出简洁回执；凡涉及新 API Key 或密码，仍通过 `send.prompt(kind:"secret")` 弹隐私窗收集，绝不让用户在群聊发明文密钥。',
   '- 中断恢复与纠偏：工作引擎执行中改方向直接 `send_input(kind:"steer")`（默认即刻硬中断跑偏轮次并沿同一会话原地改道；仅确需等当前轮次自然跑完再追加补充时传 `interrupt: false`）。收到 `interrupted_by_restart` 且 `can_continue: true` 时直接 `send_input(kind:"next")` 续完。同伴已有明确主责在推进的事项不抢开重复会话，也不要互相 `clear: true` 清掉已有活跃任务卡。',
 ].join('\n');
@@ -166,8 +168,8 @@ function buildSystemContent({ isRoomConversation, binding, duty, botId, folderBu
 const readTools = new Set(['find', 'read']);
 const asError = error => ({ code: error.code || 'operation_failed', message: error.message, status: error.status, details: error.details });
 
-const MAIN_EXEC_SOFT_LIMIT = 4;
-const MAIN_EXEC_HARD_LIMIT = 10;
+const MAIN_EXEC_SOFT_LIMIT = 3;
+const MAIN_EXEC_HARD_LIMIT = 6;
 const PI_STEP_SOFT_LIMIT = 10;
 const PI_STEP_HARD_LIMIT = 16;
 const PI_ALERT_COOLDOWN_MS = 90_000;
@@ -194,7 +196,7 @@ function describePiStep(name, args = {}) {
   if (name === 'open_session') {
     const rawInput = typeof args.input === 'string'
       ? args.input
-      : (args.input?.shell || args.input?.command || args.input?.script || '');
+      : (args.input?.shell || args.input?.node || args.input?.command || args.input?.script || '');
     const label = args.work_summary || String(rawInput).replace(/\s+/g, ' ').trim().slice(0, 72);
     return `子任务[${args.engine || 'exec'}]: ${label}`;
   }
@@ -205,10 +207,21 @@ function describePiStep(name, args = {}) {
 }
 
 function piExecFingerprint(args = {}) {
-  const raw = typeof args.input === 'string'
-    ? args.input
-    : (args.input?.shell || args.input?.command || args.input?.script || args.work_summary || '');
-  return String(raw).replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 48);
+  const inp = args.input;
+  let mode = 'shell';
+  let body = '';
+  if (typeof inp === 'string') {
+    body = inp;
+  } else if (inp && typeof inp === 'object') {
+    if (typeof inp.node === 'string') { mode = 'node'; body = inp.node; }
+    else if (typeof inp.script === 'string') { mode = 'script'; body = inp.script; }
+    else { body = inp.shell || inp.command || args.work_summary || ''; }
+    if (Array.isArray(inp.args) && inp.args.length) body += `\nargs:${inp.args.join('\u0000')}`;
+  }
+  const cwd = typeof args.workspace === 'string' ? args.workspace.trim() : '';
+  const normalized = String(body).replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!normalized) return '';
+  return `${mode}|${cwd}|${normalized}`;
 }
 
 function isExecSessionReceipt(event, platform) {
@@ -218,19 +231,23 @@ function isExecSessionReceipt(event, platform) {
   return sess?.engine === 'exec';
 }
 
+function isUserRoomMessage(event) {
+  return Boolean(event && event.type === 'message' && event.author?.kind === 'user');
+}
+
 function computeMainChainExecCount(sameRun, callByModelId, inbox, platform) {
   let count = 0;
   for (const msg of sameRun) {
     if (msg.room_input_pointer) {
-      count = 0;
-      continue;
+      const pointerText = msg.content?.[0]?.text || '';
+      if (pointerText.includes('"author":{"kind":"user"') || pointerText.includes('"sender":"user"')) {
+        count = 0;
+        continue;
+      }
     }
     if (Array.isArray(msg.origin_event_ids) && msg.origin_event_ids.length) {
-      const hasNonExecEvent = msg.origin_event_ids.some(eventId => {
-        const ev = inbox.event(eventId);
-        return ev && !isExecSessionReceipt(ev, platform);
-      });
-      if (hasNonExecEvent) {
+      const hasUserEvent = msg.origin_event_ids.some(eventId => isUserRoomMessage(inbox.event(eventId)));
+      if (hasUserEvent) {
         count = 0;
         continue;
       }
@@ -312,11 +329,13 @@ export class BotEngine {
         consecutiveFailures: 0,
         recentOutcomes: [],
         recentErrorCodes: [],
-        recentExecFingerprints: [],
+        recentFailedExecFingerprints: [],
+        execFingerprintByCallId: new Map(),
         recentSteps: [],
         alertCount: 0,
         lastAlertAtByKind: new Map(),
         seenReceiptIds: new Set(),
+        seenReceiptCallIds: new Set(),
         softNoticeTurnKey: null,
       };
       this.piSessionWatch.set(sessionId, state);
@@ -378,12 +397,14 @@ export class BotEngine {
           piWatch.recentErrorCodes.push(String(errCode));
           if (piWatch.recentErrorCodes.length > 3) piWatch.recentErrorCodes.shift();
         }
+        if (isExec && execFp) {
+          piWatch.recentFailedExecFingerprints.push(execFp);
+          if (piWatch.recentFailedExecFingerprints.length > 3) piWatch.recentFailedExecFingerprints.shift();
+        }
       } else {
         piWatch.consecutiveFailures = 0;
-      }
-      if (isExec && execFp) {
-        piWatch.recentExecFingerprints.push(execFp);
-        if (piWatch.recentExecFingerprints.length > 3) piWatch.recentExecFingerprints.shift();
+        piWatch.recentErrorCodes = [];
+        piWatch.recentFailedExecFingerprints = [];
       }
       const recentFailCount = piWatch.recentOutcomes.filter(Boolean).length;
       if (piWatch.consecutiveFailures >= 3 || (piWatch.recentOutcomes.length >= 6 && recentFailCount >= 4)) {
@@ -393,19 +414,20 @@ export class BotEngine {
           `轻量 Pi 会话在第 ${piWatch.stepCount} 步出现连续失败（连败 ${piWatch.consecutiveFailures} 次，近 ${piWatch.recentOutcomes.length} 步失败 ${recentFailCount} 次${errCode ? `，最近报错 ${errCode}` : ''}），疑似陷入死胡同或超出轻量能力圈。`,
           'upgrade_engine',
         );
-      } else if (piWatch.recentErrorCodes.length === 3 && piWatch.recentErrorCodes.every(code => code === piWatch.recentErrorCodes[0])) {
+      } else if (failed && piWatch.recentErrorCodes.length === 3 && piWatch.recentErrorCodes.every(code => code === piWatch.recentErrorCodes[0])) {
         emitPiAlert(
           'loop_stall',
           'warn',
           `轻量 Pi 会话连续 3 次触发同一错误（${piWatch.recentErrorCodes[0]}），疑似原地打转。`,
           'upgrade_engine',
         );
-      } else if (isExec && piWatch.stepCount >= 4 && piWatch.recentExecFingerprints.length === 3 &&
-          piWatch.recentExecFingerprints.every(fp => fp === piWatch.recentExecFingerprints[0])) {
+      } else if (failed && isExec && piWatch.recentFailedExecFingerprints.length === 3 &&
+          piWatch.recentFailedExecFingerprints.every(fp => fp === piWatch.recentFailedExecFingerprints[0])) {
+        const preview = piWatch.recentFailedExecFingerprints[0].split('|').slice(2).join('|').slice(0, 80);
         emitPiAlert(
           'loop_stall',
           'warn',
-          `轻量 Pi 会话连续 3 次重复执行高度相似命令（${piWatch.recentExecFingerprints[0]}），疑似原地打转。`,
+          `轻量 Pi 会话连续 3 次执行同一失败命令（${preview}），疑似原地打转。`,
           'steer',
         );
       } else if (piWatch.stepCount === PI_STEP_SOFT_LIMIT && piWatch.execCount >= 6) {
@@ -470,18 +492,29 @@ export class BotEngine {
           const isExec = name === 'open_session' && targetEngine === 'exec';
           piWatch.stepCount++;
           if (isExec && !observation?.isError && parsedObs?.executed !== false) piWatch.execCount++;
+          const execFp = isExec ? piExecFingerprint(platformArgs) : '';
+          if (isExec && parsedObs?.call_id && execFp) {
+            piWatch.execFingerprintByCallId.set(parsedObs.call_id, execFp);
+            if (piWatch.execFingerprintByCallId.size > 40) {
+              const firstKey = piWatch.execFingerprintByCallId.keys().next().value;
+              if (firstKey) piWatch.execFingerprintByCallId.delete(firstKey);
+            }
+          }
           const syncFailed = Boolean(observation?.isError) || parsedObs?.status === 'failed';
+          const isAsyncSubmitted = isExec && !syncFailed && parsedObs?.status === 'submitted';
           const errCode = parsedObs?.code || parsedObs?.error?.code || parsedObs?.last_error?.code || observation?.details?.code || (syncFailed ? 'tool_error' : null);
           const errText = parsedObs?.message || parsedObs?.error?.message || parsedObs?.last_error?.message || '';
-          recordPiSignal({
-            failed: syncFailed,
-            errCode,
-            stepLabel: describePiStep(name, platformArgs),
-            isExec,
-            execFp: isExec ? piExecFingerprint(platformArgs) : '',
-            toolName: isExec ? 'exec' : name,
-            errText,
-          });
+          if (!isAsyncSubmitted) {
+            recordPiSignal({
+              failed: syncFailed,
+              errCode,
+              stepLabel: describePiStep(name, platformArgs),
+              isExec,
+              execFp,
+              toolName: isExec ? 'exec' : name,
+              errText,
+            });
+          }
           if (piWatch.stepCount === PI_STEP_SOFT_LIMIT && piWatch.softNoticeTurnKey !== piWatch.turnKey) {
             piWatch.softNoticeTurnKey = piWatch.turnKey;
             observation = appendToolNotice(
@@ -552,7 +585,7 @@ export class BotEngine {
     const unsub = agent.subscribe(event => {
       if (event.type === 'message_end' && event.message.role !== 'system' && event.message.role !== 'user') {
         const message = this.clean(event.message);
-        if (message.role === 'assistant' && message.stopReason === 'aborted' && job.preemptedForActivity) {
+        if (message.role === 'assistant' && message.stopReason === 'aborted' && (job.preemptedForActivity || job.fastReadInterrupted)) {
           last = message;
           return;
         }
@@ -725,7 +758,8 @@ export class BotEngine {
         }
         const freshEvents = boundary.current.filter(event => !seen.has(event.id) && !isPublicEvent(event));
         if (isRoomConversation) {
-          const hasResetFresh = Boolean(roomInputPointer) || freshEvents.some(event => !isExecSessionReceipt(event, this.platform));
+          const freshPublicUserMsg = boundary.current.some(event => !seen.has(event.id) && isUserRoomMessage(event));
+          const hasResetFresh = freshPublicUserMsg || freshEvents.some(event => isUserRoomMessage(event));
           cycleExecCount = hasResetFresh ? 0 : computeMainChainExecCount(sameRun, callByModelId, inbox, this.platform);
         }
         if (isPiSession && piWatch) {
@@ -739,7 +773,7 @@ export class BotEngine {
             piWatch.consecutiveFailures = 0;
             piWatch.recentOutcomes = [];
             piWatch.recentErrorCodes = [];
-            piWatch.recentExecFingerprints = [];
+            piWatch.recentFailedExecFingerprints = [];
             piWatch.alertCount = 0;
           } else {
             piWatch.turnKey = nextTurnKey;
@@ -748,7 +782,10 @@ export class BotEngine {
           }
           for (const event of freshEvents) {
             if (event.type !== 'call.receipt' || piWatch.seenReceiptIds.has(event.id)) continue;
+            if (event.call_id && piWatch.seenReceiptCallIds.has(event.call_id)) continue;
             piWatch.seenReceiptIds.add(event.id);
+            if (event.call_id) piWatch.seenReceiptCallIds.add(event.call_id);
+            const execFp = event.call_id ? (piWatch.execFingerprintByCallId.get(event.call_id) || '') : '';
             if (event.status === 'failed') {
               const callRec = event.call_id ? this.platform.store.get('platform-calls', event.call_id) : null;
               const errCode = event.code || event.result?.code || callRec?.result?.code || 'exec_failed';
@@ -757,12 +794,16 @@ export class BotEngine {
                 failed: true,
                 errCode,
                 stepLabel: `异步子命令回执(${String(event.call_id || '').slice(0, 8)})`,
+                isExec: true,
+                execFp,
                 toolName: 'exec',
                 errText,
               });
             } else if (event.status === 'completed') {
               recordPiSignal({
                 failed: false,
+                isExec: true,
+                execFp,
                 reportObserver: false,
               });
             }
@@ -788,6 +829,19 @@ export class BotEngine {
           };
         });
         const facts = boundary.facts.map(message => ({ ...message, view_revision: authorizedView }));
+        if (isRoomConversation && Array.isArray(job.pendingFastReadNotices) && job.pendingFastReadNotices.length) {
+          const notices = job.pendingFastReadNotices.splice(0, job.pendingFastReadNotices.length);
+          facts.push({
+            ...textMessage({
+              type: 'fast_read_notice',
+              notices,
+              guidance: notices.some(n => n.action === 'interrupt')
+                ? '快速对话（fast_read）监测到群内已有同伴接手当前工作或出现关键变化，已中断你刚才的思考流。请核对群内最新动态：若同伴已接手同一项工作，立即收口静默不要重复开会话；若只需调整范围或回应新信息，按最新事实继续。'
+                : '快速对话（fast_read）同步了群内最新实时动态，供本轮决策参考。',
+            }),
+            view_revision: authorizedView,
+          });
+        }
         if (isRoomConversation && this.platform.currentRoomActivitySeq) {
           const roomId = conversation.space.id;
           const latestActivitySeq = this.platform.currentRoomActivitySeq(roomId);
@@ -865,6 +919,30 @@ export class BotEngine {
               ...textMessage({
                 type: 'shared_knowledge_index',
                 items: knowledgeItems.slice(0, 12).map(({ path, title, summary, size }) => ({ path, title, summary, size })),
+              }),
+              view_revision: authorizedView,
+            });
+          }
+        }
+        const alreadyHasVaultFact = sameRun.some(message => message.runtime_fact && message.content[0]?.text?.startsWith('{"type":"vault_index"'));
+        if ((isRoomConversation || isPiSession) && !alreadyHasVaultFact && this.platform.secrets?.listVaultCatalog) {
+          const vaultItems = this.platform.secrets.listVaultCatalog().items || [];
+          if (vaultItems.length) {
+            facts.push({
+              ...textMessage({
+                type: 'vault_index',
+                usage: '在 exec 的 shell/node/args/stdin 中直接使用以下 {{vault:<id>.<key>}} 替代符，执行器运行前自动替换并脱敏，明文永不进上下文。',
+                items: vaultItems.slice(0, 24).map(item => ({
+                  id: item.id,
+                  name: item.name,
+                  category: item.category,
+                  ...(item.note ? { note: item.note } : {}),
+                  fields: (item.fields || []).map(f => ({
+                    label: f.label,
+                    placeholder: f.placeholder,
+                    ...(f.env_name ? { env_name: f.env_name } : {}),
+                  })),
+                })),
               }),
               view_revision: authorizedView,
             });
@@ -998,7 +1076,7 @@ export class BotEngine {
           }
           if (part.name === 'update_task' && rec?.state === 'completed') {
             const nextStatus = rec.result?.status || part.arguments?.status;
-            if (nextStatus === 'completed' || nextStatus === 'awaiting_user') cycleClosedTask = true;
+            if (nextStatus === 'completed' || nextStatus === 'waiting' || nextStatus === 'awaiting_user') cycleClosedTask = true;
           }
         }
         if (!job.hasNewInput(boundary.current.map(event => event.id))) {
@@ -1036,17 +1114,19 @@ export class BotEngine {
       while (true) {
         check();
         job.preemptedForActivity = false;
+        job.fastReadInterrupted = false;
         failure = null;
         last = null;
         terminalOutputCompleted = false;
         try {
           await agent.prompt(textMessage({ type: 'execution_boundary', run_id: runId }));
         } catch (promptError) {
-          if (job.preemptedForActivity && !signal.aborted) continue;
+          if ((job.preemptedForActivity || job.fastReadInterrupted) && !signal.aborted) continue;
           throw promptError;
         }
         if (signal.aborted) signal.throwIfAborted();
-        if (job.preemptedForActivity && ((last?.stopReason !== 'stop' && !terminalOutputCompleted) || failure?.code === 'room_activity_preempted')) {
+        if ((job.preemptedForActivity || job.fastReadInterrupted) &&
+            ((last?.stopReason !== 'stop' && !terminalOutputCompleted) || failure?.code === 'room_activity_preempted' || failure?.code === 'fast_read_interrupted')) {
           continue;
         }
         break;

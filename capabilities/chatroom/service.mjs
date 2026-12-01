@@ -42,11 +42,15 @@ function normalizeRoomNameKey(name) {
   return String(name ?? '').trim().toLowerCase();
 }
 
-const SECRET_TARGET_KINDS = new Set(['hub_login', 'hub_register', 'hub_password', 'env', 'model_api_key', 'file_env', 'session_input']);
+const SECRET_TARGET_KINDS = new Set(['hub_login', 'hub_register', 'hub_password', 'env', 'vault', 'model_api_key', 'file_env', 'session_input']);
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 function defaultSecretQuestions(targetKind) {
   switch (targetKind) {
+    case 'vault':
+      return [
+        { id: 'value', label: '凭据内容', mode: 'secret', required: true, secret: true, field: 'value', custom_placeholder: '输入密码、Token 或连接凭据' },
+      ];
     case 'hub_login':
       return [
         { id: 'username', label: '用户名', mode: 'text', required: true, field: 'username', custom_placeholder: '输入云端中枢用户名' },
@@ -96,6 +100,10 @@ function normalizeSecretTarget(raw) {
   copyStr('path', 240);
   copyStr('session_id', 160);
   copyStr('request_id', 160);
+  copyStr('vault_id', 64);
+  copyStr('vault_name', 80);
+  copyStr('vault_category', 32);
+  copyStr('vault_note', 240);
   if (raw.activate === true) out.activate = true;
   if (Number.isSafeInteger(raw.control_version) && raw.control_version >= 0) out.control_version = raw.control_version;
   return out;

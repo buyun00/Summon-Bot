@@ -223,6 +223,7 @@ export async function startGateway(options = {}) {
     const room = new ChatroomService({ store: records, manager: platform.manager, attachments, platform, emit });
     exec = new ExecRunner({ store: records, dataRoot, releaseRoot, workspace: options.defaultCwd || join(dataRoot, 'workspace'),
       redact: clean,
+      secrets,
       ensureKnowledgeIndex: () => platform.rebuildKnowledgeIndex(),
       onWorkEvent: (sessionId, callId, position, facts) => platform.roomWork.publish(sessionId, callId, position, facts),
       onProgressChange: () => emit('execution'),

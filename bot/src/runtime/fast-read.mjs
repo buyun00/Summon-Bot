@@ -43,17 +43,18 @@ const roomEvent = message => ({
 // Immutable platform-shared system prompt (no per-bot or per-room fields) so every Bot in a room
 // hits the exact same prompt cache prefix for both system instructions and shared room history.
 const fastReadSystemPrompt = [
-  '你是 Summon Bot 群聊成员的「快读收件器（fast_read）」。你只做两件事：\n' +
-    '1. 结合群公开聊天记录与尾部 `fast_read_batch`（其中 `self` 标明本轮你正在替哪一位 Bot 判断，含其 ID、名称、内置角色、职责与个人长期指令；另含 `room`、`members`、`pending_message_ids`、`active_sessions`、`room_tasks`、`auto_naming`），对 `pending_message_ids` 中每条新消息做二元路由判断：`quiet`（静默旁听，不唤醒主对话）或 `main`（交由主对话处理）；\n' +
-    '2. 仅当判 `main` 时，给出 6–24 字自然中文进度文案（`activity`，必须以「正在…」开头，供顶部状态栏展示），例如「正在核查告警渠道」「正在评估最简方案」「正在整理排查结论」。一切具体执行、查工具、追问、纠偏和公开发言均由主对话裁决，本阶段绝不代答、不执行任何个人指令。',
+  '你是 Summon Bot 群聊成员的「快读收件器与协同守门员（fast_read）」。你负责三件事：\n' +
+    '1. 结合群公开聊天记录与尾部 `fast_read_batch`（其中 `self` 标明本轮你正在替哪一位 Bot 判断，含 ID、名称、内置角色、职责与个人长期指令；另含 `room`、`members`、`pending_message_ids`、`active_sessions`、`room_live_state`（全群当前谁正在主对话干活、全群在跑的工作会话及最近活动）、`self_main_active`（若自己主对话此刻正在运行）、`room_tasks`、`auto_naming`），对 `pending_message_ids` 中每条新消息做路由判断：`quiet`（静默旁听，不唤醒主对话）或 `main`（交由主对话处理）；\n' +
+    '2. 仅当判 `main` 时，给出 6–24 字自然中文进度文案（`activity`，必须以「正在…」开头，供顶部状态栏展示），例如「正在核查告警渠道」「正在评估最简方案」「正在整理排查结论」；\n' +
+    '3. 当 `self_main_active` 存在（自己主对话正在运行中）时，结合 `room_live_state` 与新消息判断要不要提醒或中断自己主对话：输出可选字段 `self_main_action`（`"continue"` 不打扰 | `"hint"` 软提醒主对话参考新信息 | `"interrupt"` 同伴已接走同一项活或用户叫停/改方向，立即优雅中断自己主对话）及简短 `self_main_reason`。一切具体执行、查工具和公开发言仍由主对话完成，本阶段绝不代答。',
 
-  '一、消息来源与语义归属铁律：\n' +
-    '- 严格区分发言者：用户（见 `members` 中 `kind:"user"` 的当前显示名或 `用户`）、群主控或其他同伴 Bot（`名字 (bot-...)`）、系统通知（`系统`），以及消息正文中的引用片段、历史转述、贴出的日志或报错文本。\n' +
-    '- 历史引用和他人转述只作为上下文背景，绝不能把引述里提到的旧指令或旧人名误判成当前用户的直接点名。\n' +
-    '- 注意 `pending_mentions` 与消息中的 `回复: msg:...`：只有真正点名当前 `self.id` 或直接回复 `self.id` 的消息才算定向指派；他人之间点名（例如 A @ B）对第三方 C 而言不是定向指派。\n' +
-    '- 注意消息里的 `任务: task:...`：如果该消息明确锚定某个已有任务（见 `room_tasks`），优先由该任务的 `owner_bot_id` 承接，非该任务主责的成员若未被 `@` 则默认 `quiet`。',
+  '一、消息来源、实时态与语义归属铁律：\n' +
+    '- 严格区分发言者：用户（见 `members` 中 `kind:"user"` 的当前显示名或 `用户`）、群主控或其他同伴 Bot（`名字 (bot-...)`）、系统通知（`系统`），以及消息正文中的引用片段或贴出日志。\n' +
+    '- 重点查看 `room_live_state`：若 `active_bots` 或 `room_sessions` 显示**已有同伴（尤其是群主控）正在处理或已开会话承接这件同一事项**，未被 `@` 的成员应优先判 `quiet` 避免撞车抢跑；若自己主对话也正在做同一件事，输出 `self_main_action: "interrupt"` 通知自己主对话及时收手。\n' +
+    '- 注意 `pending_mentions`、消息中的 `回复: msg:...`、`细节(details)` 和 `room_tasks`：只有真正点名 `self.id`、直接回复 `self.id`、或是任务/当前步骤负责人时才算定向指派；纯 `details` 内部交接即便漏写 `@`，若正文明确指派给当前 `self` 也应判 `main` 承接。\n' +
+    '- 注意消息里的 `任务: task:...`：优先由该任务的 `owner_bot_id` 或活动步骤 `owner` 承接，非相关成员未被 `@` 时默认 `quiet`。',
 
-  '二、角色路由矩阵（防惊群铁律：同任务单主责推进，绝不并发抢活）：\n' +
+  '二、角色路由矩阵（同任务单主责推进，绝不并发抢活）：\n' +
     '1. 群主控（`self.role === "group-lead"`）：\n' +
     '   - 你是本群默认对话主持者与用户搭档，负责接住用户常规需求、开放式讨论、路线权衡与最终收口。\n' +
     '   - 判 `main` 的典型场景：\n' +
@@ -66,14 +67,14 @@ const fastReadSystemPrompt = [
     '     b) 同伴正在做中段点对点衔接或已有明确主责在执行中；\n' +
     '     c) 纯礼貌致谢、收到、自然收尾且无未闭环事项。\n' +
     '2. 领域专职成员（`self.role === "default"` 或其他业务角色）：\n' +
-    '   - **防惊群铁律**：每个任务默认由 1 位主责 + 1 个工作引擎长会话推进。**如果某个任务已经由主控或其他专员明确承接或正在跑（见 `room_tasks`），未被 `@` 的其他专员一律保持 `quiet`**——绝不要为了“我也去查一下 git status”“我顺手补一行细节”“我来并行改另一端”而唤醒主对话！\n' +
+    '   - **看清实时态再进场**：如果 `room_live_state` 或 `room_tasks` 显示群主控或其他专员已经接手或正在处理同一件事，未被 `@` 时一律保持 `quiet`——绝不要为了“我也去查一下”“我顺手补一下”而并发抢活！\n' +
     '   - 仅在以下情况判 `main`：\n' +
-    '     (1) 被明确 `@`（`pending_mentions` 含 `self.id`）或被直接回复；\n' +
+    '     (1) 被明确 `@`（`pending_mentions` 含 `self.id`）、被直接回复、或纯 `details` 内部交接正文中明确交代给你；\n' +
     '     (2) 你是该消息锚定 `room_tasks` 的 `owner_bot_id` 或当前活动步骤 `owner`；\n' +
     '     (3) 涉及你名下在途任务（`active_sessions` 非空）的补件、改需求、叫停、纠偏或进度追问；\n' +
-    '     (4) **有硬伤必挑刺**：旁听到群内已公布的方案/结论存在**确凿事实错误、关键环境遗漏或严重长期成本陷阱**，需要带着一手事实纠偏（绝不是为了表态赞同或重复核查）。\n' +
+    '     (4) **有硬伤必挑刺**：旁听到群内已公布的方案/结论存在**确凿事实错误、关键环境遗漏或严重长期成本陷阱**，需要带着一手事实纠偏；或群内无人接手且明确属于你的专职范围。\n' +
     '   - 以下情况一律判 `quiet`：\n' +
-    '     (a) 任务已有其他明确主责正在推进，你未被点名且没有确凿事实纠偏；\n' +
+    '     (a) 任务已有其他明确主责正在推进或已进场处理，你未被点名且没有确凿事实纠偏；\n' +
     '     (b) 同伴刚给出准确完整的方案且你完全认同（严禁为说“我同意/我也核过了”判 `main`）；\n' +
     '     (c) 纯收悉、致谢、自然收尾或他人点名第三方的内部交接。\n' +
     '3. 团队孵化伙伴 EggBot（`self.role === "eggbot"`）：\n' +
@@ -86,6 +87,7 @@ const fastReadSystemPrompt = [
   '四、严格输出格式（只输出单个合法 JSON 对象，不加 Markdown 代码块或任何解释文字）：\n' +
     '{"items":[{"message_id":"<pending_message_ids中的ID>","route":"quiet"|"main","activity":"正在...（仅route为main时填写，quiet省略）"}]}\n' +
     '- `items` 必须覆盖 `pending_message_ids` 中的全部 ID，顺序一一对应，不可遗漏。\n' +
+    '- 若 `fast_read_batch` 包含 `self_main_active` 且需要提醒或中断自己主对话，在顶层附加 `"self_main_action":"hint"|"interrupt"` 与 `"self_main_reason":"简短原因"`。\n' +
     '- 若 `fast_read_batch` 包含 `auto_naming`，在顶层同级附加 `"room_title"` 字段。',
 ].join('\n\n');
 
@@ -155,11 +157,20 @@ function parseFastReadResponse(answer, pendingIds, namingContext = null) {
     : null;
   const naming = roomTitle ? { roomTitle } : null;
 
+  const rawMainAction = typeof (parsed.self_main_action ?? parsed.main_action) === 'string'
+    ? String(parsed.self_main_action ?? parsed.main_action).trim().toLowerCase()
+    : '';
+  const mainAction = ['hint', 'interrupt'].includes(rawMainAction) ? rawMainAction : null;
+  const mainReason = mainAction
+    ? String(parsed.self_main_reason ?? parsed.main_reason ?? parsed.reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
+    : '';
+  const mainDirective = mainAction ? { action: mainAction, reason: mainReason } : null;
+
   let rawItems = Array.isArray(parsed.items) ? parsed.items : null;
   if (!rawItems && pendingIds.length === 1 && (typeof parsed.route === 'string' || typeof parsed.activity === 'string')) {
     rawItems = [{ ...parsed, message_id: parsed.message_id || pendingIds[0] }];
   }
-  if (!rawItems) return { ok: false, reason: 'missing_items', decisions: fallbackDecisions(pendingIds), naming };
+  if (!rawItems) return { ok: false, reason: 'missing_items', decisions: fallbackDecisions(pendingIds), naming, mainDirective };
 
   const byId = new Map();
   for (const item of rawItems) {
@@ -183,7 +194,7 @@ function parseFastReadResponse(answer, pendingIds, namingContext = null) {
     }
     decisions.set(id, { route, activity, fallback: false });
   }
-  return { ok: !hadFallback, reason: hadFallback ? 'incomplete_fields' : null, decisions, naming };
+  return { ok: !hadFallback, reason: hadFallback ? 'incomplete_fields' : null, decisions, naming, mainDirective };
 }
 
 function permissionFallback(stage, connectionId) {
@@ -199,7 +210,104 @@ export class FastReadRuntime {
     this.runtime = runtime;
     this.platform = runtime.platform;
     this.active = new Map();
+    this.watching = new Map();
     this.cacheChains = new Map();
+  }
+
+  watchPeerActivity(roomId, activity) {
+    if (!roomId || !activity || this.runtime.closed || this.runtime.draining || this.platform.draining) return;
+    const room = this.platform.store.get('rooms', roomId);
+    if (!room || room.mode !== 'group') return;
+    for (const memberId of (room.members || [])) {
+      if (memberId === 'user' || memberId === activity.actor_id) continue;
+      const mainJob = this.runtime.activeRoomMainJob?.(memberId, roomId);
+      if (!mainJob) continue;
+      const watchKey = recordKey('watch', memberId, roomId);
+      if (this.watching.has(watchKey)) continue;
+      const bot = this.platform.store.get('platform-bots', memberId);
+      if (!bot || bot.enabled === false) continue;
+      const controller = new AbortController();
+      const entry = { key: watchKey, botId: memberId, roomId, controller, done: null };
+      entry.done = this.runPeerWatch(bot, room, activity, controller)
+        .catch(() => {})
+        .finally(() => { this.watching.delete(watchKey); });
+      this.watching.set(watchKey, entry);
+    }
+  }
+
+  async runPeerWatch(bot, room, activity, controller) {
+    const actor = botRef(bot.id);
+    const resolved = this.platform.models.resolveForBot(bot, 'fast_read');
+    if (!resolved || this.platform.modelAccessBlocker(actor, resolved.connection_id)) return;
+    const mainJob = this.runtime.activeRoomMainJob?.(bot.id, room.id);
+    if (!mainJob) return;
+    const modelSelection = bindModel(this.runtime.model, resolved, 'fast_read');
+    const model = boundModel(this.runtime.model, modelSelection);
+    const livePresence = this.runtime.roomLivePresence?.(room.id) || [];
+    const selfPresence = livePresence.find(p => p.bot_id === bot.id) || { phase: 'thinking', text: '正在处理中' };
+    const memberNameById = new Map((room.members || []).map(id => [id, id === 'user' ? userDisplayName(this.platform.dataRoot) : (this.platform.store.get('platform-bots', id)?.name || id)]));
+    const payload = {
+      type: 'fast_read_peer_watch',
+      self: { id: bot.id, name: bot.name, role: bot.built_in_role?.id || 'default', current_work: selfPresence.text },
+      peer_activity: {
+        actor_id: activity.actor_id,
+        actor_name: activity.actor_name,
+        tool: activity.tool,
+        engine: activity.engine || null,
+        summary: activity.summary,
+      },
+      room_sessions: this.listAllRoomSessions(room.id, memberNameById),
+      room_tasks: (this.platform.tasks?.listForRoom(room.id) || [])
+        .filter(t => ['active', 'waiting', 'cooling_down', 'waiting_workspace', 'awaiting_user'].includes(t.status))
+        .map(t => ({ id: String(t.id).slice(0, 8), title: t.title, status: t.status, owner_bot_id: t.owner_bot_id })),
+    };
+    const messages = [
+      {
+        role: 'system',
+        timestamp: 0,
+        content: '你是 Summon Bot 的快速协同守门员。你自己的主对话此刻正在群里干活，刚监测到同伴新发起了一个工作会话。请判断同伴是否已经接手了你主对话正在做的同一件事，只输出单个 JSON 对象：{"action":"continue"|"hint"|"interrupt","reason":"20字以内中文原因"}。若互不冲突输出 continue；若有新背景值得告知输出 hint；若同伴明显已接走同一项活应立刻停止重复工作则输出 interrupt。',
+      },
+      textMessage(payload),
+    ];
+    const runId = randomUUID();
+    const convId = keyOf('fast_read_watch', bot.id, room.id);
+    const lease = this.platform.acquireModel({
+      actor, execution_actor: actor, submitted_by: actor,
+      origin: { bot_id: bot.id, conversation_id: convId, conversation_kind: 'fast_read', run_id: runId, space: { kind: 'room', id: room.id } },
+    }, { reserve_tokens: 1500 });
+    try {
+      const stream = this.runtime.engine.provider.stream(model, { messages }, {
+        signal: controller.signal,
+        maxTokens: 160,
+        timeoutMs: 12000,
+        reasoning: 'off',
+        usageContext: {
+          purpose: 'fast_read',
+          botId: bot.id,
+          roomId: room.id,
+          sessionId: convId,
+          runId,
+          chargeAccount: 'host',
+          hostUsageId: lease.id,
+          submittedBy: actor,
+        },
+      });
+      const answer = await stream.result();
+      lease.finish({ outcome: answer?.stopReason || 'unknown' });
+      if (answer?.stopReason !== 'stop') return;
+      const raw = (answer.content || []).filter(p => p?.type === 'text').map(p => p.text).join('\n');
+      const parsed = extractJsonObject(raw);
+      const action = typeof parsed?.action === 'string' ? parsed.action.trim().toLowerCase() : 'continue';
+      if (action === 'hint' || action === 'interrupt') {
+        this.runtime.applyFastReadDirective?.(bot.id, room.id, {
+          action,
+          reason: parsed?.reason || `${activity.actor_name} 已启动 ${activity.engine || '工作会话'}：${activity.summary}`,
+          source: 'fast_read_peer_watch',
+        });
+      }
+    } catch {
+      lease.finish({ outcome: 'failed' });
+    }
   }
 
   needsFastRead(inbox, bot, route) {
@@ -215,13 +323,40 @@ export class FastReadRuntime {
 
   listActiveSessions(bot, roomId) {
     return this.platform.executions.activeRoomSessions(bot.id, roomId).map(session => ({
-      session_id: session.id,
+      session_id: String(session.id || '').slice(0, 8),
       engine: session.engine,
       status: session.status || 'idle',
       origin_message_id: session.origin_message_id || null,
       work_summary: session.work_summary || null,
       pending_requests: session.pending_input?.length ? session.pending_input : undefined,
     }));
+  }
+
+  listAllRoomSessions(roomId, memberNameById) {
+    const list = this.platform.executions.activeAllRoomSessions?.(roomId) || [];
+    return list.slice(0, 12).map(session => {
+      const ownerId = session.owner?.id || session.bot_id || null;
+      return {
+        session_id: String(session.id || '').slice(0, 8),
+        owner_bot_id: ownerId,
+        owner_name: (ownerId && memberNameById?.get(ownerId)) || ownerId,
+        engine: session.engine,
+        status: session.status || 'idle',
+        ...(session.task_id ? { task_id: String(session.task_id).slice(0, 8) } : {}),
+        ...(session.work_summary ? { work_summary: session.work_summary } : {}),
+      };
+    });
+  }
+
+  leadBotIdForRoom(room) {
+    if (!room || room.mode !== 'group') return null;
+    if (room.lead_bot_id) return room.lead_bot_id;
+    for (const memberId of (room.members || [])) {
+      if (memberId === 'user') continue;
+      const memberBot = this.platform.store.get('platform-bots', memberId);
+      if (memberBot?.built_in_role?.id === groupLeadRole) return memberId;
+    }
+    return null;
   }
 
   enqueue(inbox, bot, roomId, routes) {
@@ -315,8 +450,10 @@ export class FastReadRuntime {
         ? { needsRoomTitle, allowDeferNaming: userMessageIds.size <= 1 }
         : null;
 
-      // Deterministic structural fast-paths: rely strictly on structured routing fields
-      // (mentions, reply_to, prompt_response, task_id owner); all other room messages go to fast_read.
+      // Deterministic structural fast-paths: rely strictly on unambiguous structured routing fields
+      // (direct @mentions, reply_to, prompt_response, task/step owner); never silently swallow
+      // unmentioned pure-details internal handoffs or active-main coordination updates.
+      const selfMainJobEarly = this.runtime.activeRoomMainJob?.(bot.id, roomId) || null;
       if (!namingContext) {
         const msgById = new Map(snapshot.messages.map(msg => [msg.id, msg]));
         const activeSessions = this.listActiveSessions(bot, roomId);
@@ -325,6 +462,10 @@ export class FastReadRuntime {
         let allDirectedToOthers = true;
         const roomTasks = this.platform.tasks?.listForRoom?.(roomId) || [];
         const taskOwnerById = new Map(roomTasks.map(t => [t.id, t.owner_bot_id]));
+        const taskStepOwnersById = new Map(roomTasks.map(t => [
+          t.id,
+          new Set((t.steps || []).filter(s => ['in_progress', 'pending', 'waiting', 'awaiting_user'].includes(s.status) && s.owner).map(s => s.owner)),
+        ]));
         for (const route of batch) {
           const ev = route.event;
           const stored = msgById.get(route.event_id);
@@ -336,11 +477,15 @@ export class FastReadRuntime {
           const promptAuthor = promptTargetId ? msgById.get(promptTargetId)?.senderId : null;
           const taskId = ev?.task_id || stored?.taskId || null;
           const taskOwner = taskId ? taskOwnerById.get(taskId) : null;
+          const stepOwners = taskId ? taskStepOwnersById.get(taskId) : null;
+          const isStepOwner = Boolean(stepOwners?.has(bot.id));
+          const isUnmentionedInternalHandoff = authorKind === 'bot' && mentions.length === 0 &&
+            !(ev?.text || stored?.content || '').trim() && Boolean((ev?.details || stored?.details || '').trim());
 
           const mentionedSelf = mentions.includes(bot.id);
           const repliedSelf = repliedAuthor === bot.id || promptAuthor === bot.id;
-          const anchoredToSelf = Boolean(taskOwner && taskOwner === bot.id && authorKind === 'user');
-          const anchoredToOther = Boolean(taskOwner && taskOwner !== bot.id && !mentionedSelf && !repliedSelf);
+          const anchoredToSelf = Boolean(((taskOwner && taskOwner === bot.id) || isStepOwner) && authorKind === 'user');
+          const anchoredToOther = Boolean(taskOwner && taskOwner !== bot.id && !isStepOwner && !mentionedSelf && !repliedSelf && !isUnmentionedInternalHandoff);
           if (mentionedSelf || repliedSelf || anchoredToSelf) {
             directMainIds.add(route.event_id);
             if (authorKind === 'user') directFromUser = true;
@@ -350,7 +495,7 @@ export class FastReadRuntime {
             allDirectedToOthers = false;
           }
         }
-        if (directMainIds.size > 0) {
+        if (directMainIds.size > 0 && !selfMainJobEarly) {
           const fastDecisions = new Map();
           const activity = directFromUser ? '正在查看你的消息' : '正在承接同伴交接';
           for (const id of eventIds) {
@@ -361,10 +506,26 @@ export class FastReadRuntime {
           await this.commitDecisions(inbox, bot, room, batch, fastDecisions, null, check);
           return;
         }
-        if (allDirectedToOthers && activeSessions.length === 0) {
+        if (allDirectedToOthers && activeSessions.length === 0 && !selfMainJobEarly) {
           const quietDecisions = new Map(eventIds.map(id => [id, { route: 'quiet', activity: null, fallback: false }]));
           await this.commitDecisions(inbox, bot, room, batch, quietDecisions, null, check);
           return;
+        }
+      }
+
+      // Lead-first T+0 stagger: when a specialist evaluates an unmentioned room message while the room's
+      // group-lead fast_read is currently running, wait briefly (<=4s) for the lead to commit so this
+      // specialist sees the updated live room presence instead of racing from an empty snapshot.
+      const leadBotId = this.leadBotIdForRoom(room);
+      if (!isGroupLead && leadBotId && leadBotId !== bot.id) {
+        const directlyAddressed = batch.some(route => (route.event?.mentions || []).includes(bot.id));
+        const leadEntry = !directlyAddressed ? this.active.get(recordKey(leadBotId, roomId)) : null;
+        if (leadEntry?.done) {
+          await Promise.race([
+            leadEntry.done.catch(() => {}),
+            new Promise(resolveWait => setTimeout(resolveWait, 4000)),
+          ]);
+          check();
         }
       }
 
@@ -440,8 +601,29 @@ export class FastReadRuntime {
       }));
       const activeSessions = this.listActiveSessions(bot, roomId);
       const roomTasks = (this.platform.tasks?.listForRoom(roomId) || [])
-        .filter(t => ['active', 'cooling_down', 'waiting_workspace', 'awaiting_user'].includes(t.status));
+        .filter(t => ['active', 'waiting', 'cooling_down', 'waiting_workspace', 'awaiting_user'].includes(t.status));
       const memberNameById = new Map(members.map(member => [member.id, member.name]));
+      const roomLiveBots = (this.runtime.roomLivePresence?.(roomId) || []);
+      const selfMainPresence = roomLiveBots.find(item => item.bot_id === bot.id && item.active_main) || null;
+      const peerLiveBots = roomLiveBots.filter(item => item.bot_id !== bot.id);
+      const allRoomSessions = this.listAllRoomSessions(roomId, memberNameById);
+      const recentRoomActs = (this.platform.recentRoomActivities?.(roomId, 0) || [])
+        .slice(-6)
+        .map(item => ({
+          actor_id: item.actor_id,
+          actor_name: item.actor_name,
+          tool: item.tool,
+          ...(item.engine ? { engine: item.engine } : {}),
+          summary: item.summary,
+          status: item.status,
+        }));
+      const roomLiveState = (peerLiveBots.length || allRoomSessions.length || recentRoomActs.length)
+        ? {
+            ...(peerLiveBots.length ? { active_bots: peerLiveBots } : {}),
+            ...(allRoomSessions.length ? { room_sessions: allRoomSessions } : {}),
+            ...(recentRoomActs.length ? { recent_activities: recentRoomActs } : {}),
+          }
+        : null;
       const pendingMentions = {};
       for (const route of batch) {
         const mentionIds = route.event?.mentions || [];
@@ -473,12 +655,16 @@ export class FastReadRuntime {
         pending_message_ids: eventIds,
         ...(Object.keys(pendingMentions).length ? { pending_mentions: pendingMentions } : {}),
         ...(activeSessions.length ? { active_sessions: activeSessions } : {}),
+        ...(roomLiveState ? { room_live_state: roomLiveState } : {}),
+        ...(selfMainPresence ? { self_main_active: { phase: selfMainPresence.phase, text: selfMainPresence.text } } : {}),
         ...(roomTasks.length ? {
           room_tasks: roomTasks.map(task => ({
-            id: task.id,
+            id: String(task.id).slice(0, 8),
             title: task.title,
             intent: task.intent || 'inquiry',
             status: task.status,
+            ...(task.status_label ? { status_label: task.status_label } : {}),
+            ...(task.runtime_status ? { runtime_status: task.runtime_status } : {}),
             owner_bot_id: task.owner_bot_id,
             progress: task.progress,
             steps: task.steps.map(s => ({ id: s.id, title: s.title, owner: s.owner, status: s.status })),
@@ -622,6 +808,13 @@ export class FastReadRuntime {
       }
 
       const parsed = parseFastReadResponse(answer, eventIds, namingContext);
+      if (parsed.mainDirective && selfMainPresence) {
+        this.runtime.applyFastReadDirective?.(bot.id, roomId, {
+          action: parsed.mainDirective.action,
+          reason: parsed.mainDirective.reason,
+          source: 'fast_read_message',
+        });
+      }
       await this.commitDecisions(inbox, bot, room, batch, parsed.decisions, answer.roomCacheThroughMessageId, check, parsed.reason, null, parsed.naming);
     } catch (error) {
       const code = error.code || 'fast_read_error';
@@ -778,7 +971,7 @@ export class FastReadRuntime {
   }
 
   stopBot(botId) {
-    const entries = [...this.active.values()].filter(entry => entry.botId === botId);
+    const entries = [...this.active.values(), ...this.watching.values()].filter(entry => entry.botId === botId);
     for (const entry of entries) entry.controller.abort(runtimeFailure('bot_paused', 'Bot was explicitly stopped', 409));
     return Promise.allSettled(entries.map(entry => entry.done));
   }
@@ -794,7 +987,7 @@ export class FastReadRuntime {
   }
 
   async close() {
-    const entries = [...this.active.values()];
+    const entries = [...this.active.values(), ...this.watching.values()];
     for (const entry of entries) entry.controller.abort(runtimeFailure('runtime_closed', 'Bot runtime is closing', 503));
     await Promise.allSettled(entries.map(entry => entry.done));
   }

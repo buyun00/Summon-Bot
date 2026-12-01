@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { idOf, reject } from '../platform/contract.mjs';
 import { connectionPath, readConnectionCatalog, saveModelJson, modelConnection, connectionModel, connectionRuntime,
   ModelCredentialStore, localCodexAuthPath, localGrokAuthPath, localGrokLogin, grokProxyHeaders, codexCredential, decodeModelToken, modelChoices, modelError,
-  modelPurposes, engineTiers, defaultEngineTiers, normalizeModelCatalog,
+  modelPurposes, engineTiers, defaultEngineTiers, normalizeModelCatalog, isOpenCodeGoConnection,
   validateModelPurpose, resolveConnectionPurpose, resolveBotModelSelection, resolveTaskObserverSelection } from '../../bot/src/agent/connections.mjs';
 
 const number = value => value !== '' && value !== null && value !== undefined && Number.isFinite(Number(value)) ? Number(value) : null;
@@ -245,6 +245,7 @@ export class ModelConnections {
   supportsQuota(entry) {
     if (!entry) return false;
     if (['codex', 'grok'].includes(entry.kind)) return true;
+    if (isOpenCodeGoConnection(entry, entry.baseUrl)) return true;
     if (entry.balancePath && entry.balanceField) return true;
     try {
       const host = new URL(entry.baseUrl).hostname;
@@ -253,7 +254,7 @@ export class ModelConnections {
   }
   resolveWorkEngine(catalog) {
     const rawEnabled = this.engines?.available?.() || [];
-    const shortLabels = { agy: 'AGY', codex: 'Codex', 'claude-code': 'Claude', 'grok-build': 'Grok' };
+    const shortLabels = { agy: 'AGY', codex: 'Codex', 'claude-code': 'Claude', 'grok-build': 'Grok', opencode: 'OpenCode' };
     if (!rawEnabled.length) {
       return {
         id: 'executor:none',
@@ -439,7 +440,9 @@ export class ModelConnections {
       autoConfig: catalog.autoConfig,
       autoGrantPurposeConnections: catalog.autoGrantPurposeConnections,
       codexModels: modelChoices('codex', 'openai-codex').map(mapChoice),
-      presets: [{ id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', api: 'openai-completions' },
+      presets: [{ id: 'opencode-go', name: 'OpenCode Go', baseUrl: 'https://opencode.ai/inference/go/v1', api: 'openai-completions', defaultModel: 'deepseek-v4.1-flash' },
+        { id: 'opencode', name: 'OpenCode Zen', baseUrl: 'https://opencode.ai/inference/v1', api: 'openai-completions', defaultModel: 'deepseek-v4.1-flash' },
+        { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', api: 'openai-completions' },
         { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', api: 'openai-responses' },
         { id: 'anthropic', name: 'Anthropic', baseUrl: 'https://api.anthropic.com', api: 'anthropic-messages' },
         { id: 'xai', name: 'xAI', baseUrl: 'https://api.x.ai/v1', api: 'openai-responses' },
@@ -550,13 +553,13 @@ export class ModelConnections {
       const modelId = chosen?.id || conn.currentModel || ids[0] || '';
       const levels = chosen?.thinkingLevels || [];
       let thinking = null;
-      if (role === 'fast_read') thinking = levels.includes('off') || !levels.length ? 'off' : null;
+      if (role === 'fast_read') thinking = levels.includes('off') ? 'off' : (levels.includes('low') ? 'low' : null);
       else if (role === 'conversation') thinking = levels.includes('high') ? 'high' : (levels.includes('medium') ? 'medium' : (conn.thinkingLevel ?? null));
       else thinking = levels.includes('high') ? 'high' : (levels.includes('max') ? 'max' : null);
       return { connection_id: conn.id, model: modelId, thinking_level: thinking };
     };
     const activeConn = chatInventory.find(c => c.id === catalog.activeId) || chatInventory[0] || null;
-    const fastConn = chatInventory.find(c => c.provider === 'deepseek' || c.models?.some(m => /flash|mini|haiku/i.test(m.id))) || activeConn;
+    const fastConn = chatInventory.find(c => c.provider === 'deepseek' || c.provider === 'opencode-go' || c.models?.some(m => /flash|mini|haiku/i.test(m.id))) || activeConn;
     const roleRouting = {};
     if (activeConn) {
       roleRouting.fast_read = pickChatModel(fastConn || activeConn, 'fast_read');
@@ -588,6 +591,10 @@ export class ModelConnections {
         std = findRe(/sonnet/i);
         deep = findRe(/opus/i);
         fast = findRe(/haiku/i);
+      } else if (eng.id === 'opencode') {
+        std = findRe(/deepseek-v4\.1-flash/i) || findRe(/flash|sonnet|k3|qwen/i) || models[0];
+        deep = findRe(/deepseek-v4-pro/i) || findRe(/pro|max|opus|k3/i) || std;
+        fast = findRe(/deepseek-v4\.1-flash/i) || findRe(/flash|mini|haiku/i) || std;
       } else {
         std = findRe(/high|medium|sonnet|sol|grok-4/i) || models[0];
         deep = findRe(/xhigh|max|opus|astra|pro/i);
@@ -676,7 +683,9 @@ export class ModelConnections {
           const resolved = await runtime.models.getAuth(runnerConn.id, { signal: controller.signal });
           if (resolved || runnerConn.allowNoKey) {
             const apiKey = resolved?.auth?.apiKey ?? 'no-key';
-            const wireModel = { ...model, headers: { ...model.headers, ...grokProxyHeaders(runnerConn) } };
+            const wireModel = runnerConn.kind === 'grok'
+              ? { ...model, headers: { ...model.headers, ...grokProxyHeaders(runnerConn) } }
+              : model;
             const promptPayload = {
               chat_connections: chatInventory,
               enabled_work_engines: engineInventory,
@@ -706,6 +715,7 @@ export class ModelConnections {
               maxTokens: 1400,
               signal: controller.signal,
               timeoutMs: 24_000,
+              sessionId: `summon-auto-recommend-${runnerConn.id}`,
               maxRetries: 0,
               ...(model.thinkingLevels?.includes('off') ? { reasoning: 'off' } : {}),
               ...(runnerConn.kind === 'codex' ? { transport: 'sse' } : {}),
@@ -985,7 +995,9 @@ export class ModelConnections {
       const resolved = await runtime.models.getAuth(id, { signal: controller.signal });
       if (!resolved && !connection.allowNoKey) throw new Error('尚未完成授权或未填写 API Key');
       const apiKey = resolved?.auth?.apiKey ?? (connection.allowNoKey ? 'no-key' : '');
-      const wireModel = { ...model, headers: { ...model.headers, ...grokProxyHeaders(connection) } };
+      const wireModel = connection.kind === 'grok'
+        ? { ...model, headers: { ...model.headers, ...grokProxyHeaders(connection) } }
+        : model;
       const context = {
         systemPrompt: 'Reply briefly with OK.',
         messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with OK.' }], timestamp: Date.now() }],
@@ -995,6 +1007,7 @@ export class ModelConnections {
         maxTokens: 16,
         signal: controller.signal,
         timeoutMs: 18000,
+        sessionId: `summon-test-${connection.id}`,
         maxRetries: 0,
         ...(connection.kind === 'codex' ? { transport: 'sse' } : {}),
       });
@@ -1056,16 +1069,37 @@ export class ModelConnections {
     if (!resolved) throw new Error('请先配置 API Key');
     const path = connection.baseUrl.replace(/\/+$/, '') + (connection.api === 'anthropic-messages' && !connection.baseUrl.endsWith('/v1') ? '/v1/models' : '/models');
     const headers = connection.api === 'anthropic-messages' ? { 'x-api-key': resolved.auth.apiKey, 'anthropic-version': '2023-06-01' } : { Authorization: `Bearer ${resolved.auth.apiKey}` };
-    const result = await this.fetchJson(path, headers);
+    let result;
+    try {
+      result = await this.fetchJson(path, headers);
+    } catch (err) {
+      if (builtins.length && ['opencode-go', 'opencode'].includes(connection.provider)) {
+        return { models: builtins, source: 'catalog' };
+      }
+      throw err;
+    }
     const entries = result.data || result.models;
-    if (!Array.isArray(entries)) throw new Error('供应商未返回可识别的模型目录，可直接填写模型 ID');
+    if (!Array.isArray(entries)) {
+      if (builtins.length && ['opencode-go', 'opencode'].includes(connection.provider)) {
+        return { models: builtins, source: 'catalog' };
+      }
+      throw new Error('供应商未返回可识别的模型目录，可直接填写模型 ID');
+    }
     const hints = new Map(builtins.map(model => [model.id, model.thinkingLevels]));
-    return { source: 'provider', models: entries.filter(entry => typeof entry?.id === 'string' || typeof entry?.slug === 'string').map(entry => {
+    const discovered = entries.filter(entry => typeof entry?.id === 'string' || typeof entry?.slug === 'string').map(entry => {
       const id = entry.id || entry.slug;
       const levels = entry.thinkingLevels ?? entry.thinking_levels;
       return { id, name: entry.display_name || entry.name || id,
         thinkingLevels: Array.isArray(levels) ? levels.filter(level => typeof level === 'string' && validThinkingLevel(level)) : hints.get(id) };
-    }) };
+    });
+    if (builtins.length && ['opencode-go', 'opencode'].includes(connection.provider)) {
+      const merged = new Map(builtins.map(m => [m.id, m]));
+      for (const item of discovered) {
+        if (!merged.has(item.id)) merged.set(item.id, item);
+      }
+      return { source: 'provider', models: [...merged.values()] };
+    }
+    return { source: 'provider', models: discovered };
   }
   async fetchJson(url, headers, signal) {
     const timeout = AbortSignal.timeout(8000);
@@ -1097,7 +1131,7 @@ export class ModelConnections {
       if (typeof mod.readQuota !== 'function') return { source: engine.name, windows: [], unsupported: true };
       const tiers = this.engineTiers(engineId);
       const model = tiers.standard?.model || Object.values(tiers)[0]?.model || '';
-      return await mod.readQuota({ engine, model, signal });
+      return await mod.readQuota({ engine, model, signal, dataRoot: this.dataRoot });
     }
     const { connection, credentials } = this.resolveUsageConnection(id);
     const runtime = connectionRuntime(connection, credentials);
@@ -1131,6 +1165,30 @@ export class ModelConnections {
         balance: prepaid === null ? null : amount(prepaid / 100, 'USD'), note: used === null ? '供应商未返回已用比例' : null };
     }
     const headers = { Authorization: `Bearer ${key}` };
+    if (isOpenCodeGoConnection(connection, connection.baseUrl)) {
+      let result;
+      try {
+        result = await this.fetchJson('https://opencode.ai/inference/go/v1/usage', headers, signal);
+      } catch {
+        result = await this.fetchJson('https://opencode.ai/zen/go/v1/usage', headers, signal);
+      }
+      const root = result?.usage && typeof result.usage === 'object' ? result.usage : result;
+      const parseWindow = (raw, name, limitId, durationMinutes) => {
+        if (!raw || typeof raw !== 'object') return null;
+        const used = number(raw.percent ?? raw.usagePercent);
+        if (used === null) return null;
+        const resetsAt = raw.resetsAt
+          ? date(raw.resetsAt)
+          : (number(raw.resetInSec) !== null ? new Date(Date.now() + number(raw.resetInSec) * 1000).toISOString() : null);
+        return { name, limitId, durationMinutes, remainingPercent: clamp(100 - used), resetsAt };
+      };
+      const windows = [
+        parseWindow(root?.rolling ?? root?.rolling5h, '每 5 小时', 'primary', 300),
+        parseWindow(root?.weekly, '每周', 'primary', 10080),
+        parseWindow(root?.monthly, '每月', 'monthly', 43200),
+      ].filter(Boolean);
+      return { source: 'OpenCode Go 订阅', windows };
+    }
     if (connection.provider === 'deepseek' && new URL(connection.baseUrl).hostname === 'api.deepseek.com') {
       const result = await this.fetchJson('https://api.deepseek.com/user/balance', headers, signal);
       return { source: 'DeepSeek 余额', windows: [], balances: (result.balance_infos || []).flatMap(item => { const value = amount(item.total_balance, item.currency); return value ? [value] : []; }) };

@@ -9,7 +9,7 @@ const value = {};
 const oneOf = (...values) => ({ enum: values });
 const array = items => ({ type: 'array', items });
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
-const kinds = ['bot', 'room', 'event', 'file', 'session', 'wakeup', 'conversation', 'call', 'wait', 'workspace', 'engine', 'capability', 'knowledge'];
+const kinds = ['bot', 'room', 'event', 'file', 'session', 'wakeup', 'conversation', 'call', 'wait', 'workspace', 'engine', 'capability', 'knowledge', 'vault'];
 const typedRef = (...types) => object({ kind: oneOf(...types), id: text }, ['kind', 'id']);
 const workspaceFileRef = object({ kind: oneOf('workspace_file'), workspace_id: text, path: text }, ['kind', 'workspace_id', 'path']);
 const ref = { anyOf: [typedRef(...kinds, 'user'), workspaceFileRef] };
@@ -19,7 +19,7 @@ const roomOrId = { anyOf: [typedRef('room'), text] };
 const eventOrId = { anyOf: [typedRef('event'), text] };
 const references = array(ref);
 const secretTarget = object({
-  kind: oneOf('hub_login', 'hub_register', 'hub_password', 'env', 'model_api_key', 'file_env', 'session_input'),
+  kind: oneOf('hub_login', 'hub_register', 'hub_password', 'env', 'vault', 'model_api_key', 'file_env', 'session_input'),
   label: text,
   hub_url: text,
   connection_id: text,
@@ -33,6 +33,10 @@ const secretTarget = object({
   session_id: text,
   request_id: text,
   control_version: integer,
+  vault_id: text,
+  vault_name: text,
+  vault_category: text,
+  vault_note: text,
 }, ['kind']);
 const promptOption = object({
   id: text,
@@ -157,7 +161,7 @@ const model = { anyOf: [
   { type: 'null' },
 ] };
 
-const sessionEngine = { type: 'string', description: 'Execution engine: "pi" (lightweight multi-step task, log/status/CI check, one-off script, or doc synthesis), "exec" (deterministic one-shot shell or Bot script), or an enabled work engine id listed in work_engines (e.g. "agy", "codex", "claude-code", "grok-build").' };
+const sessionEngine = { type: 'string', description: 'Execution engine: "pi" (lightweight multi-step task, log/status/CI check, one-off script, or doc synthesis), "exec" (deterministic one-shot shell or Bot script), or an enabled work engine id listed in work_engines (e.g. "agy", "codex", "opencode", "claude-code", "grok-build", or custom ACP engines).' };
 const sessionWorkspace = { ...text, description: 'A workspace id from find(kind=workspace) or any absolute host directory path (e.g. D:\\Worktrees\\project).' };
 const openSessionInput = object({
   engine: sessionEngine,
@@ -177,7 +181,7 @@ const openSessionInput = object({
 }, ['engine', 'input']);
 const publicOpenSessionInput = { ...openSessionInput, properties: { ...openSessionInput.properties, workspace: { anyOf: [ref, text] } } };
 const configureSessionInput = object({ target: refOrId, work_summary: text }, ['target']);
-const taskStepStatus = oneOf('pending', 'in_progress', 'awaiting_user', 'done', 'blocked', 'skipped');
+const taskStepStatus = oneOf('pending', 'in_progress', 'waiting', 'awaiting_user', 'done', 'blocked', 'skipped');
 const taskStepInput = object({
   id: text,
   title: text,
@@ -198,7 +202,9 @@ const updateTaskInput = object({
   title: text,
   intent: oneOf('inquiry', 'execute'),
   done_criteria: text,
-  status: oneOf('active', 'cooling_down', 'waiting_workspace', 'awaiting_user', 'completed', 'stopped'),
+  status: text,
+  status_label: text,
+  waiting_reason: text,
   owner: principal,
   origin_message_id: eventOrId,
   live_summary: text,
@@ -230,7 +236,7 @@ const mRef = mObj({ kind: text, id: text, workspace_id: text, path: text }, ['ki
 const mReadRef = mObj({ kind: text, id: text }, ['kind']);
 const mExecRef = { type: 'string', description: 'Session/conversation id or 8-char prefix (omit for your sole active session in this room).' };
 const mSecretTarget = mObj({
-  kind: oneOf('hub_login', 'hub_register', 'hub_password', 'env', 'model_api_key', 'file_env', 'session_input'),
+  kind: oneOf('hub_login', 'hub_register', 'hub_password', 'env', 'vault', 'model_api_key', 'file_env', 'session_input'),
   label: text,
   hub_url: text,
   connection_id: text,
@@ -244,6 +250,10 @@ const mSecretTarget = mObj({
   session_id: text,
   request_id: text,
   control_version: integer,
+  vault_id: text,
+  vault_name: text,
+  vault_category: text,
+  vault_note: text,
 }, ['kind']);
 const mPromptOption = mObj({
   id: text,
@@ -331,6 +341,8 @@ const settingsActions = [
   'auto_recommend_models',
   'set_engine_enabled',
   'set_primary_engine',
+  'save_acp_engine',
+  'remove_engine',
   'discover_engine_models',
   'check_work_engine',
   'list_env_keys',
@@ -372,6 +384,10 @@ const mSettingsInput = mObj({
   merge: flag,
   apply: flag,
   engine_id: nullableText,
+  command: text,
+  args: { description: 'Optional ACP command arguments (string array or whitespace-separated string, default ["acp"]).' },
+  summary: text,
+  env_slots: array(text),
   enabled: nullableBool,
   fresh: flag,
   wake: flag,
@@ -410,6 +426,10 @@ const settingsInput = object({
   merge: flag,
   apply: flag,
   engine_id: nullableText,
+  command: text,
+  args: { anyOf: [array(text), text] },
+  summary: text,
+  env_slots: { anyOf: [array(text), text] },
   enabled: nullableBool,
   fresh: flag,
   wake: flag,
@@ -515,7 +535,7 @@ const definitions = [
   ['open_session', 'Open an async work Session ("pi" for lightweight multi-step tasks/checks/scripts/docs, "exec" for one-shot shell/script, or a work_engines id for coding/deep debugging). Room and active task bind automatically. Pass access:"read" for parallel read-only work, concise Chinese work_summary, and end_turn:true when done dispatching to yield straight to waiting for its receipt.',
     mObj({
       engine: { type: 'string', description: '"pi", "exec", or work_engines id.' },
-      input: { description: 'For exec: inline command string or {shell:"<cmd>", timeout_sec?} (default 180s; use {script:"scripts/<file>.mjs"} only for Bot script files). For work engines/pi: prompt string or payload object.' },
+      input: { description: 'For exec: inline command string, {shell:"<cmd>", timeout_sec?}, {node:"<utf8 JS source>", args?, stdin?} (preferred for JS snippets to bypass PowerShell quoting), or {script:"scripts/<file>.mjs"} for Bot files. Supports {{vault:<id>.<key>}} placeholders resolved securely at spawn time. For work engines/pi: prompt string or payload object.' },
       workspace: { type: 'string', description: 'Workspace id/name or host path.' },
       access: oneOf('read', 'write'),
       task_id: { type: 'string', description: 'Optional 8-char task id (auto-bound when room has one active task).' },
@@ -526,14 +546,16 @@ const definitions = [
   ['configure_session', 'Update work_summary on a Session.',
     mObj({ target: text, work_summary: text }, ['target']),
     configureSessionInput],
-  ['update_task', 'Create or update a Room Task (omit room for current Room; omit task_id+title to update sole active task, or pass title without task_id to create). Set intent ("inquiry"|"execute") accurately; mark completed when done.',
+  ['update_task', 'Create or update a Room Task (omit room for current Room; omit task_id+title to update sole active task, or pass title without task_id to create). Core statuses are active | waiting | completed | stopped; use status:"waiting" with a free short status_label (e.g. "待实车验证", "等用户确认", "等 CI 发版") and optional waiting_reason whenever waiting for any external event or user reply. Never use cooling_down manually—runtime engine cooldown is derived automatically.',
     mObj({
       room: { type: 'string', description: 'Optional Room id/name (omit for current Room).' },
       task_id: { type: 'string', description: 'Optional 8-char task id (omit to update sole active task or create new with title).' },
       title: text,
       intent: oneOf('inquiry', 'execute'),
       done_criteria: text,
-      status: oneOf('active', 'cooling_down', 'waiting_workspace', 'awaiting_user', 'completed', 'stopped'),
+      status: { type: 'string', description: '"active" | "waiting" | "completed" | "stopped" (or any short custom waiting phrase, which automatically becomes waiting + status_label).' },
+      status_label: { type: 'string', description: 'Optional free short badge label (2–24 chars, e.g. "待实车验证", "等用户拍板").' },
+      waiting_reason: { type: 'string', description: 'Optional human-readable explanation of what condition or reply is being waited on.' },
       owner: text,
       live_summary: text,
       steps: array(mStep),

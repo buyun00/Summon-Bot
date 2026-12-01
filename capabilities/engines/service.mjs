@@ -1,16 +1,20 @@
 import { execFile } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, posix, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { defaultEngineTiers, modelChoices } from '../../bot/src/agent/connections.mjs';
 import { reject } from '../platform/contract.mjs';
+import { probeAcpModels } from './acp-bridge.mjs';
 
 const execFileAsync = promisify(execFile);
 const MODEL_CACHE_TTL_MS = 300_000;
 
 export const engineRecords = 'platform-engines';
+export const acpBridgeScriptPath = fileURLToPath(new URL('./acp-bridge.mjs', import.meta.url));
 const safeId = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
+const reservedEngineIds = new Set(['pi', 'exec']);
 const envNameRe = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const windows = process.platform === 'win32';
 const DETECT_TTL_MS = 10_000;
@@ -21,11 +25,14 @@ export function extraToolDirs() {
     ? [
         join(process.env.APPDATA || join(home, 'AppData', 'Roaming'), 'npm'),
         join(process.env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'agy', 'bin'),
+        join(process.env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'opencode'),
         join(process.env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'Microsoft', 'WinGet', 'Links'),
+        join(home, '.opencode', 'bin'), join(home, 'bin'),
         join(home, '.grok', 'bin'), join(home, '.local', 'bin'),
         join(home, '.cargo', 'bin'), join(home, '.bun', 'bin'), join(home, 'scoop', 'shims'),
       ]
-    : ['/opt/homebrew/bin', '/usr/local/bin', join(home, '.local', 'bin'), join(home, '.npm-global', 'bin'),
+    : ['/opt/homebrew/bin', '/usr/local/bin', join(home, '.opencode', 'bin'), join(home, 'bin'),
+       join(home, '.local', 'bin'), join(home, '.npm-global', 'bin'),
        join(home, '.cargo', 'bin'), join(home, '.bun', 'bin'), join(home, '.grok', 'bin')];
   return dirs.filter(d => existsSync(d));
 }
@@ -114,7 +121,12 @@ function readEngineMeta(dir, fallbackId) {
     const raw = JSON.parse(readFileSync(metaPath, 'utf8'));
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const id = typeof raw.id === 'string' && safeId.test(raw.id.trim()) ? raw.id.trim() : fallbackId;
-    const script = typeof raw.script === 'string' && raw.script.trim() ? validateEngineRelPath(raw.script) : 'bridge.mjs';
+    const protocol = raw.protocol === 'acp' ? 'acp' : 'bridge';
+    const rawScript = typeof raw.script === 'string' && raw.script.trim() ? validateEngineRelPath(raw.script) : null;
+    const script = rawScript ?? (protocol === 'acp' ? null : 'bridge.mjs');
+    const args = Array.isArray(raw.args)
+      ? raw.args.filter(v => typeof v === 'string' && v.length > 0 && !v.includes('\0')).map(v => v.trim()).filter(Boolean)
+      : (protocol === 'acp' ? ['acp'] : []);
     const quotaScript = typeof raw.quota_script === 'string' && raw.quota_script.trim() ? validateEngineRelPath(raw.quota_script) : null;
     const envSlots = Array.isArray(raw.env_slots)
       ? [...new Set(raw.env_slots.filter(v => typeof v === 'string' && envNameRe.test(v)))]
@@ -123,7 +135,9 @@ function readEngineMeta(dir, fallbackId) {
       id,
       name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : id,
       summary: typeof raw.summary === 'string' ? raw.summary.trim() : '',
+      protocol,
       command: typeof raw.command === 'string' && raw.command.trim() ? raw.command.trim() : null,
+      args,
       script,
       quota_script: quotaScript,
       model_provider: typeof raw.model_provider === 'string' && raw.model_provider.trim() ? raw.model_provider.trim() : null,
@@ -189,7 +203,13 @@ export class EngineManager {
     return found;
   }
 
+  isBundled(id) {
+    if (typeof id !== 'string' || !safeId.test(id)) return false;
+    return existsSync(join(bundledEnginesRoot(this.releaseRoot), id, 'engine.json'));
+  }
+
   hasScript(id, relScript) {
+    if (!relScript) return false;
     try {
       const clean = validateEngineRelPath(relScript);
       const root = engineRootDir(this.dataRoot, id);
@@ -210,6 +230,85 @@ export class EngineManager {
     return abs;
   }
 
+  saveAcpEngine(input = {}) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      reject('invalid_engine', '请提供有效的 ACP 引擎配置');
+    }
+    const name = typeof input.name === 'string' ? input.name.trim().slice(0, 80) : '';
+    const command = typeof input.command === 'string' ? input.command.trim().slice(0, 300) : '';
+    if (!command || /[\0\r\n]/.test(command)) {
+      reject('invalid_engine', '请填写可执行命令（例如 opencode、gemini 或可执行文件绝对路径）');
+    }
+    const rawId = typeof input.id === 'string' && input.id.trim()
+      ? input.id.trim()
+      : (name || command.split(/[\\/]/).pop().replace(/\.[a-z0-9]+$/i, '')).toLowerCase().replace(/[^a-z0-9_.-]+/g, '-').replace(/^-+|-+$/g, '');
+    if (!rawId || !safeId.test(rawId) || reservedEngineIds.has(rawId.toLowerCase())) {
+      reject('invalid_engine', '引擎 ID 须以字母或数字开头，仅含字母、数字、点、下划线或连字符，且不能为 pi / exec');
+    }
+    const rawArgs = input.args;
+    const args = Array.isArray(rawArgs)
+      ? rawArgs.map(v => String(v || '').trim()).filter(v => v && !v.includes('\0'))
+      : typeof rawArgs === 'string'
+        ? rawArgs.trim().split(/\s+/).filter(Boolean)
+        : ['acp'];
+    const summary = typeof input.summary === 'string' && input.summary.trim()
+      ? input.summary.trim().slice(0, 240)
+      : `自定义 ACP 工作引擎（${command}${args.length ? ` ${args.join(' ')}` : ''}）`;
+    const rawEnvSlots = Array.isArray(input.env_slots)
+      ? input.env_slots
+      : typeof input.env_slots === 'string'
+        ? input.env_slots.split(/[\s,]+/).filter(Boolean)
+        : [];
+    const envSlots = [...new Set(rawEnvSlots.map(v => String(v || '').trim()).filter(v => envNameRe.test(v)))];
+    const modelProvider = typeof input.model_provider === 'string' && input.model_provider.trim()
+      ? input.model_provider.trim().slice(0, 80)
+      : null;
+
+    const dir = engineRootDir(this.dataRoot, rawId);
+    mkdirSync(dir, { recursive: true });
+    const meta = {
+      id: rawId,
+      name: name || rawId,
+      summary,
+      protocol: 'acp',
+      command,
+      args,
+      ...(modelProvider ? { model_provider: modelProvider } : {}),
+      env_slots: envSlots,
+    };
+    writeFileSync(join(dir, 'engine.json'), JSON.stringify(meta, null, 2) + '\n', 'utf8');
+    const guidePath = join(dir, 'guide.md');
+    if (!existsSync(guidePath)) {
+      writeFileSync(guidePath, [
+        `# ${meta.name} 工作引擎维护指南`,
+        '',
+        `- 接入协议：标准 **ACP（Agent Client Protocol，JSON-RPC 2.0 over stdio）**，由平台内置通用桥接 \`capabilities/engines/acp-bridge.mjs\` 驱动。`,
+        `- 启动命令：\`${command}${args.length ? ` ${args.join(' ')}` : ''}\``,
+        ...(envSlots.length ? [`- 可选环境变量：${envSlots.map(v => `\`${v}\``).join('、')}`] : []),
+        `- 自检方法：先用 \`exec\` 验证 \`${command} --version\`（或帮助输出），再通过 \`open_session({ engine: "${rawId}", workspace: "ws-summon-home", input: { text: "只回复 OK，不修改任何文件。" } })\` 验证端到端连通性。`,
+        '',
+      ].join('\n'), 'utf8');
+    }
+    this.detectCache.delete(command);
+    this.modelCache.delete(rawId);
+    this.runtimeFaults.delete(rawId);
+    return this.get(rawId, { fresh: true });
+  }
+
+  removeEngine(id) {
+    const existing = this.get(id);
+    if (this.isBundled(existing.id)) {
+      reject('engine_bundled', `内置工作引擎「${existing.name}」不可删除，可选择停用`, 400);
+    }
+    const dir = engineRootDir(this.dataRoot, existing.id);
+    rmSync(dir, { recursive: true, force: true });
+    try { this.store.delete(engineRecords, existing.id); } catch {}
+    if (existing.command) this.detectCache.delete(existing.command);
+    this.modelCache.delete(existing.id);
+    this.runtimeFaults.delete(existing.id);
+    return { removed: true, id: existing.id };
+  }
+
   list({ fresh = false } = {}) {
     const root = enginesDataRoot(this.dataRoot);
     if (!existsSync(root)) return [];
@@ -221,7 +320,9 @@ export class EngineManager {
       if (!meta) continue;
       const saved = this.store.get(engineRecords, meta.id);
       const detectedPath = this.detectCommand(meta.command, { fresh });
-      const scriptReady = this.hasScript(meta.id, meta.script);
+      const scriptReady = meta.protocol === 'acp'
+        ? (meta.script ? this.hasScript(meta.id, meta.script) : existsSync(acpBridgeScriptPath))
+        : this.hasScript(meta.id, meta.script);
       const override = typeof saved?.enabled === 'boolean' ? saved.enabled : null;
       const enabled = override !== null ? override : Boolean(detectedPath);
       const fault = this.runtimeFaults.get(meta.id) || null;
@@ -232,11 +333,14 @@ export class EngineManager {
         id: meta.id,
         name: meta.name,
         summary: meta.summary,
+        protocol: meta.protocol,
         command: meta.command,
+        args: meta.args,
         script: meta.script,
         quota_script: meta.quota_script && this.hasScript(meta.id, meta.quota_script) ? meta.quota_script : null,
         model_provider: meta.model_provider,
         env_slots: meta.env_slots,
+        custom: !this.isBundled(meta.id),
         installed: Boolean(detectedPath),
         detected_path: detectedPath,
         script_ready: scriptReady,
@@ -369,6 +473,77 @@ export class EngineManager {
         { id: 'claude-opus-4-1', name: 'Claude Opus 4.1', efforts: ['low', 'medium', 'high'] },
         { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', efforts: ['low', 'medium', 'high'] },
       ]);
+    } else if (engine.protocol === 'acp') {
+      const env = { ...process.env };
+      const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'PATH';
+      const extras = extraToolDirs();
+      if (extras.length) env[pathKey] = [...extras, env[pathKey] || ''].filter(Boolean).join(delimiter);
+
+      if (engine.id === 'opencode' && engine.detected_path) {
+        try {
+          const { stdout } = await execFileAsync(engine.detected_path, ['models'], {
+            timeout: 12_000,
+            maxBuffer: 1_024_000,
+            windowsHide: true,
+            env,
+          });
+          const parsed = [];
+          for (const rawLine of String(stdout || '').split(/\r?\n/)) {
+            const line = rawLine.trim();
+            if (!line || /\s/.test(line) || !line.includes('/')) continue;
+            if (!/^[a-z0-9._-]+\/[a-z0-9._:-]+$/i.test(line)) continue;
+            parsed.push({ id: line, name: line });
+          }
+          if (parsed.length) {
+            parsed.sort((a, b) => {
+              const rank = s => s.startsWith('opencode-go/deepseek-v4.1-flash') ? 0
+                : s.startsWith('opencode-go/deepseek-v4-pro') ? 1
+                : s.startsWith('opencode-go/') ? 2
+                : s.startsWith('opencode/') ? 3 : 4;
+              const diff = rank(a.id) - rank(b.id);
+              return diff !== 0 ? diff : a.id.localeCompare(b.id);
+            });
+            source = 'cli';
+            models = dedupe(parsed);
+          }
+        } catch {}
+      }
+
+      if (!models.length && engine.detected_path) {
+        try {
+          const acpModels = await probeAcpModels({
+            command: engine.detected_path,
+            args: engine.args?.length ? engine.args : ['acp'],
+            cwd: this.dataRoot,
+            env,
+            timeoutMs: 12_000,
+          });
+          if (acpModels.length) {
+            source = 'acp';
+            models = dedupe(acpModels);
+          }
+        } catch {}
+      }
+
+      if (engine.id === 'opencode') {
+        const goCatalog = modelChoices('api', 'opencode-go').map(m => ({
+          id: `opencode-go/${m.id}`,
+          name: `${m.name || m.id} (OpenCode Go)`,
+          efforts: (m.thinkingLevels || ['low', 'high', 'max']).filter(l => l !== 'off'),
+        }));
+        const zenCatalog = modelChoices('api', 'opencode').map(m => ({
+          id: `opencode/${m.id}`,
+          name: `${m.name || m.id} (OpenCode Zen)`,
+          efforts: (m.thinkingLevels || ['low', 'high', 'max']).filter(l => l !== 'off'),
+        }));
+        if (models.length) {
+          const effortMap = new Map([...goCatalog, ...zenCatalog].map(m => [m.id, m.efforts]));
+          models = models.map(m => (!m.efforts?.length && effortMap.has(m.id) ? { ...m, efforts: effortMap.get(m.id) } : m));
+        } else {
+          source = 'catalog';
+          models = dedupe([...goCatalog, ...zenCatalog]);
+        }
+      }
     }
 
     if (!models.length) {

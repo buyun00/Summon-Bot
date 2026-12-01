@@ -77,6 +77,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
@@ -277,6 +278,7 @@ private sealed interface HomeSheet {
 
 private sealed interface HomeSheetSubPage {
     data object Models : HomeSheetSubPage
+    data object Vault : HomeSheetSubPage
     data class Resources(val section: ResourceSection) : HomeSheetSubPage
 }
 
@@ -1049,6 +1051,14 @@ fun ConversationListScreen(
                         embedded = true,
                     )
                 }
+                HomeSheetSubPage.Vault -> {
+                    BackHandler { sheetSubPage = null }
+                    VaultScreen(
+                        store = store,
+                        onBack = { sheetSubPage = null },
+                        embedded = true,
+                    )
+                }
                 is HomeSheetSubPage.Resources -> {
                     BackHandler { sheetSubPage = null }
                     ResourcesScreen(
@@ -1063,6 +1073,7 @@ fun ConversationListScreen(
                         store = store,
                         updater = updater,
                         onOpenModels = { sheetSubPage = HomeSheetSubPage.Models },
+                        onOpenVault = { sheetSubPage = HomeSheetSubPage.Vault },
                         onOpenWakeups = { sheetSubPage = HomeSheetSubPage.Resources(ResourceSection.Wakeups) },
                         onOpenConnections = { sheetSubPage = HomeSheetSubPage.Resources(ResourceSection.Connections) },
                         onBack = { dismissSheet() },
@@ -1517,6 +1528,7 @@ fun SettingsScreen(
     store: SummonStore,
     updater: SummonAppUpdater,
     onOpenModels: () -> Unit,
+    onOpenVault: () -> Unit,
     onOpenWakeups: () -> Unit,
     onOpenConnections: () -> Unit,
     onBack: () -> Unit,
@@ -1680,6 +1692,8 @@ fun SettingsScreen(
                     Surface(shape = RoundedCornerShape(14.dp), color = palette.surface, border = BorderStroke(0.6.dp, palette.hairline)) {
                         Column {
                             PreviewMenuItem(Icons.Filled.Memory, "模型与引擎") { if (store.protocolReady) onOpenModels() }
+                            HorizontalDivider(color = palette.hairline)
+                            PreviewMenuItem(Icons.Filled.Lock, "凭据保险箱") { if (store.protocolReady) onOpenVault() }
                             HorizontalDivider(color = palette.hairline)
                             PreviewMenuItem(Icons.Filled.Schedule, "订阅与提醒") { if (store.protocolReady) onOpenWakeups() }
                             HorizontalDivider(color = palette.hairline)

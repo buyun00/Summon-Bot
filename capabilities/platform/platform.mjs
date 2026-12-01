@@ -110,6 +110,7 @@ export class SummonPlatform {
       return this.knowledge.rebuildIndex({
         bots: this.manager?.list?.() || [],
         capabilities: this.capabilities?.list?.() || [],
+        vaultItems: this.secrets?.listVaultCatalog?.().items || [],
       });
     } catch {
       return null;
@@ -144,8 +145,11 @@ export class SummonPlatform {
       catalog.connections.find(item => item.id === catalog.activeId),
     ));
     if (wake && targetRoom && !targetRoom.archivedAt && leadBot && hasActiveModel) {
+      const bridgeHint = engine.protocol === 'acp'
+        ? `配置 engines/${engine.id}/engine.json 与标准 ACP 协议连通性`
+        : `桥接脚本（协议有变自行调整 engines/${engine.id}/bridge.mjs 并更新 guide.md）`;
       const sent = this.room.send(targetRoom.id, {
-        text: `@${leadBot.name} 请在后台自检工作引擎 ${engine.name}（id: ${engine.id}）：先读取其 guide.md，检查本机 CLI 安装、登录态与桥接脚本（缺凭据用隐私输入窗向我获取，协议有变自行调整 engines/${engine.id}/bridge.mjs 并更新 guide.md）。全部验证正常时只用一两句简洁自然的话告知已就绪，不要提及退出码、脚本路径或内部技术细节；若存在无法自愈的问题再明确报错并说明原因。`,
+        text: `@${leadBot.name} 请在后台自检工作引擎 ${engine.name}（id: ${engine.id}）：先读取其 guide.md，检查本机 CLI 安装、登录态与${bridgeHint}（缺凭据用隐私输入窗向我获取）。全部验证正常时只用一两句简洁自然的话告知已就绪，不要提及退出码、脚本路径或内部技术细节；若存在无法自愈的问题再明确报错并说明原因。`,
         mentions: [{ kind: 'bot', id: leadBot.id }],
       }, 'user');
       wakeMessageId = sent?.message?.id || sent?.id || null;
@@ -205,9 +209,11 @@ export class SummonPlatform {
         ? 'codex'
         : activeConn?.kind === 'grok'
           ? 'grok-build'
-          : activeConn?.provider === 'anthropic'
-            ? 'claude-code'
-            : null;
+          : activeConn?.provider === 'opencode-go' || activeConn?.provider === 'opencode'
+            ? 'opencode'
+            : activeConn?.provider === 'anthropic'
+              ? 'claude-code'
+              : null;
       const next = {
         id: 'onboarding',
         status: 'choosing_engine',
@@ -371,7 +377,7 @@ export class SummonPlatform {
     log.push(saved);
     if (log.length > 32) log.splice(0, log.length - 32);
     this.roomActivityLog.set(roomId, log);
-    if (saved.tool === 'send') {
+    if (saved.tool === 'send' || (saved.tool === 'open_session' && saved.engine && saved.engine !== 'exec')) {
       this.runtime?.notifyRoomActivity?.(roomId, saved);
     }
     return saved;
@@ -426,14 +432,19 @@ export class SummonPlatform {
   guardRoomWriteActivity(name, args, context, record) {
     if (context.actor.kind !== 'bot') return null;
     if (context.conversation?.kind !== 'room' || context.conversation?.space?.kind !== 'room') return null;
-    const guarded = name === 'open_session' || name === 'create_bot' || name === 'create_room' || name === 'configure_room';
-    if (!guarded) return null;
+    const structuralGuard = name === 'create_bot' || name === 'create_room' || name === 'configure_room';
+    const trackActivity = structuralGuard || name === 'open_session';
+    if (!trackActivity) return null;
     const roomId = context.conversation.space.id;
     const expectedSeq = context.origin?.seen_room_activity_seq;
-    if (Number.isSafeInteger(expectedSeq)) {
+    // Only guard irreversible structural room/bot mutations against concurrent duplicate writes.
+    // open_session is NEVER blocked by room_activity_seq — fast_read handles live peer coordination
+    // and workspace write-locks serialize physical file writes.
+    if (structuralGuard && Number.isSafeInteger(expectedSeq)) {
       const latestSeq = this.currentRoomActivitySeq(roomId);
       if (latestSeq > expectedSeq) {
-        const newer = this.recentRoomActivities(roomId, expectedSeq, context.actor.id, context.origin?.own_run_activity_call_ids);
+        const newer = this.recentRoomActivities(roomId, expectedSeq, context.actor.id, context.origin?.own_run_activity_call_ids)
+          .filter(item => item.tool === 'create_bot' || item.tool === 'create_room' || item.tool === 'configure_room' || item.actor_id === 'user');
         if (newer.length) {
           const conflict = {
             executed: false,
@@ -452,7 +463,7 @@ export class SummonPlatform {
               ...(item.target ? { target: item.target } : {}),
               time: item.time,
             })),
-            guidance: 'Other members in this Room started new actions or posted messages while you were preparing this call. Read new_activities carefully: if a peer already started or completed the same action (such as creating the same Bot, registering the same connection, or triggering the same build/session), do NOT repeat it. If your action is distinct and still needed, you may submit it again now.',
+            guidance: 'Another member or the user just modified this Room or created a Bot while you were preparing this structural change. Inspect new_activities and resubmit only if still needed.',
           };
           return { conflict: this.calls.finish(record.id, 'completed', conflict) };
         }
@@ -1092,7 +1103,10 @@ export class SummonPlatform {
         id: item.id,
         name: item.name,
         summary: item.summary,
+        protocol: item.protocol,
         command: item.command,
+        args: item.args,
+        custom: Boolean(item.custom),
         installed: item.installed,
         detected_path: item.detected_path,
         enabled: item.enabled,
@@ -1138,7 +1152,11 @@ export class SummonPlatform {
         };
       }
       if (want('secrets')) {
-        out.secrets = this.secrets ? await this.secrets.listEnvKeys() : { keys: [], path: 'runtime.env' };
+        const envList = this.secrets ? await this.secrets.listEnvKeys() : { keys: [], path: 'runtime.env' };
+        out.secrets = {
+          ...envList,
+          vault_items: this.secrets?.listVaultCatalog?.().items || [],
+        };
       }
       if (want('workspaces')) {
         out.workspaces = this.workspaceRecords().map(({ id, name, path, write, revision }) => ({ id, name, path, write, revision }));
@@ -1380,6 +1398,38 @@ export class SummonPlatform {
         primary_engine_id: result.primaryEngineId ?? null,
         work: result.work,
       };
+    }
+
+    if (action === 'save_acp_engine') {
+      const saved = this.engines.saveAcpEngine({
+        id: args.engine_id || undefined,
+        name: args.name,
+        command: args.command,
+        args: args.args,
+        summary: args.summary,
+        env_slots: args.env_slots,
+        model_provider: args.provider,
+      });
+      this.emit('engine');
+      this.emit('models.changed');
+      if (saved?.available) this.models.ensureEngineRouting(saved.id);
+      const primaryId = this.models.primaryEngineId?.() ?? null;
+      return {
+        action,
+        engine: { ...saved, primary: saved.id === primaryId, cooldown: this.exec?.engineCooldown?.(saved.id) || null },
+        primary_engine_id: primaryId,
+      };
+    }
+
+    if (action === 'remove_engine') {
+      if (!args.engine_id) reject('invalid_arguments', '请提供要移除的工作引擎 engine_id');
+      const result = this.engines.removeEngine(args.engine_id);
+      if (this.models.primaryEngineId?.() === args.engine_id) {
+        await this.models.setPrimaryEngine(null);
+      }
+      this.emit('engine');
+      this.emit('models.changed');
+      return { action, ...result };
     }
 
     if (action === 'discover_engine_models') {
@@ -1756,8 +1806,13 @@ export class SummonPlatform {
         const seqMatch = cleaned.match(/^#?(\d+)$/);
         if (seqMatch && roomId) {
           const seq = Number(seqMatch[1]);
-          const found = this.store.list('messages').find(msg => msg.roomId === roomId && msg.sequence === seq);
-          if (found) return wrap(found.id);
+          const row = this.store.db.prepare("SELECT id, data FROM records WHERE kind='messages' AND rowid=?").get(seq);
+          if (row) {
+            try {
+              const parsed = JSON.parse(row.data);
+              if (parsed?.roomId === roomId) return wrap(row.id);
+            } catch {}
+          }
         }
         if (cleaned.length >= 6) {
           const allMsgs = this.store.list('messages');
@@ -1768,6 +1823,32 @@ export class SummonPlatform {
             const byAll = pickUnique(allMsgs.filter(msg => msg.id.startsWith(cleaned)), 'event');
             if (byAll) return byAll;
           }
+          const readableEvents = this.store.list('platform-events').filter(ev =>
+            ev.id.startsWith(cleaned) && this.canReadEvent(ev, context));
+          const byEventPrefix = pickUnique(readableEvents, 'event');
+          if (byEventPrefix) return byEventPrefix;
+        }
+        return wrap(cleaned || exact);
+      }
+      case 'call': {
+        if (this.store.get('platform-calls', exact)) return wrap(exact);
+        if (cleaned && this.store.get('platform-calls', cleaned)) return wrap(cleaned);
+        if (cleaned.length >= 6) {
+          const readable = this.store.list('platform-calls').filter(call =>
+            call.id.startsWith(cleaned) && this.calls.canRead(context.actor, call, context));
+          const byPrefix = pickUnique(readable, 'call');
+          if (byPrefix) return byPrefix;
+        }
+        return wrap(cleaned || exact);
+      }
+      case 'wait': {
+        if (this.store.get(waitRecords, exact)) return wrap(exact);
+        if (cleaned && this.store.get(waitRecords, cleaned)) return wrap(cleaned);
+        if (cleaned.length >= 6) {
+          const readable = this.store.list(waitRecords).filter(item =>
+            item.id.startsWith(cleaned) && (context.actor.kind === 'user' || context.actor.id === item.bot_id));
+          const byPrefix = pickUnique(readable, 'wait');
+          if (byPrefix) return byPrefix;
         }
         return wrap(cleaned || exact);
       }
@@ -1826,7 +1907,7 @@ export class SummonPlatform {
           .sort((a, b) => (Date.parse(b.updated_at || b.created_at || 0) || 0) - (Date.parse(a.updated_at || a.created_at || 0) || 0));
         if (resumable.length === 1) return { kind: 'session', id: resumable[0].id };
         if (resumable.length > 1) {
-          const activeTasks = currentRoomId ? this.tasks.listForRoom(currentRoomId).filter(t => t.status === 'active' || t.status === 'awaiting_user') : [];
+          const activeTasks = currentRoomId ? this.tasks.listForRoom(currentRoomId).filter(t => t.status === 'active' || t.status === 'waiting') : [];
           if (activeTasks.length === 1) {
             const linked = resumable.filter(session => (activeTasks[0].session_ids || []).includes(session.id) || session.task_id === activeTasks[0].id);
             if (linked.length === 1) return { kind: 'session', id: linked[0].id };
@@ -2288,7 +2369,7 @@ export class SummonPlatform {
       const sameRoomRun = actor.kind === 'bot' && context.conversation?.kind === 'room' && context.conversation.space?.id === id;
       let sendTaskId = args.task_id;
       if (!sendTaskId && actor.kind === 'bot') {
-        const liveTasks = this.tasks.listForRoom(id).filter(t => ['active', 'cooling_down', 'waiting_workspace', 'awaiting_user'].includes(t.status));
+        const liveTasks = this.tasks.listForRoom(id).filter(t => ['active', 'waiting'].includes(t.status));
         const ownedLive = liveTasks.filter(t => t.owner_bot_id === actor.id);
         if (ownedLive.length === 1) sendTaskId = ownedLive[0].id;
         else if (liveTasks.length === 1) sendTaskId = liveTasks[0].id;
@@ -2330,6 +2411,16 @@ export class SummonPlatform {
         else {
           if (sendResult.message.details && msgTaskId) this.tasks.recordHandoffActivity(msgTaskId, sendResult.message);
           this.tasks.onRoomActivity(id, 'bot_message', msgTaskId);
+        }
+        if (actor.kind === 'bot' && sendResult.message.internalOnly && !sendResult.message.mentions?.length && !sendResult.message.replyTo) {
+          const roomObj = this.store.get('rooms', id);
+          const botMemberCount = (roomObj?.members || []).filter(m => m !== 'user').length;
+          if (botMemberCount > 1) {
+            return {
+              ...sendResult,
+              handoff_warning: '你发送了纯 details 内部消息但未填写 mentions；如希望指定同伴接手推进，请带上 mentions（可直接填同伴名字），仅内部留档则无需处理。',
+            };
+          }
         }
       }
       return sendResult;
@@ -2435,6 +2526,8 @@ export class SummonPlatform {
         ];
       case 'knowledge':
         return [item.id, item.path, item.title, item.summary, item._text];
+      case 'vault':
+        return [item.id, item.name, item.category, item.note, ...(item.fields || []).flatMap(f => [f.key, f.label, f.env_name, f.placeholder])];
       default:
         return [item.id, item.name, item.path, item.content, item.text, item.public_duty, item.role_id, item.summary, item.work_summary];
     }
@@ -2455,6 +2548,10 @@ export class SummonPlatform {
       }
       case 'knowledge': {
         items = this.knowledge.list({ includeSnippet: Boolean(query?.trim()) });
+        break;
+      }
+      case 'vault': {
+        items = this.secrets?.listVaultCatalog?.().items || [];
         break;
       }
       case 'bot': {
@@ -2521,6 +2618,9 @@ export class SummonPlatform {
       case 'wakeup': items = this.deliveries.list(context, scope); break;
       case 'call': items = this.store.list('platform-calls').filter(call => this.calls.canRead(actor, call, context) &&
         (!scope || sameRef(call.target, scope) || scope.kind === 'conversation' && call.origin?.conversation_id === scope.id))
+        .sort((left, right) =>
+          (Date.parse(right.updated_at || right.created_at || 0) || 0) -
+          (Date.parse(left.updated_at || left.created_at || 0) || 0))
         .map(call => this.calls.view(call, context)); break;
       case 'wait': items = this.store.list(waitRecords).filter(item => (actor.kind === 'user' || actor.id === item.bot_id) &&
         (!context.session || item.session_id === context.session.id) && (!scope || scope.kind === 'call' && item.call_id === scope.id ||
@@ -2542,27 +2642,117 @@ export class SummonPlatform {
       }
       return item;
     });
-    const projected = kind === 'session'
-      ? filtered.map(item => ({
-          kind: 'session',
-          id: item.id,
-          engine: item.engine,
+    const compactId = value => (typeof value === 'string' && value.length >= 24 && /^[0-9a-f-]{24,}$/i.test(value) ? value.slice(0, 8) : value);
+    const compactRef = ref => (ref && typeof ref === 'object' && typeof ref.id === 'string'
+      ? { kind: ref.kind, id: compactId(ref.id) }
+      : ref);
+    const clipText = (value, max = 180) => {
+      if (typeof value !== 'string') return '';
+      const clean = value.replace(/\s+/g, ' ').trim();
+      return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+    };
+    const summarizeCallResult = res => {
+      if (!res || typeof res !== 'object') return null;
+      const err = res.error?.message || (typeof res.error === 'string' ? res.error : null) || res.output?.stderr;
+      if (err) return clipText(String(err), 160);
+      const out = res.output?.stdout || (typeof res.output === 'string' ? res.output : null) || res.detail || res.message || res.guidance;
+      if (out) return clipText(String(out), 160);
+      if (res.status) return String(res.status);
+      return null;
+    };
+    let projected = filtered;
+    if (kind === 'session') {
+      projected = filtered.map(item => ({
+        kind: 'session',
+        id: compactId(item.id),
+        engine: item.engine,
+        status: item.status,
+        owner_bot_id: item.bot_id ?? item.execution_actor?.id ?? null,
+        ...(item.task_id ? { task_id: compactId(item.task_id) } : {}),
+        ...(item.origin_room ? { origin_room: item.origin_room } : {}),
+        ...(item.origin_room_name ? { origin_room_name: item.origin_room_name } : {}),
+        ...(item.work_summary ? { work_summary: item.work_summary } : {}),
+        ...(item.live_progress ? { live_progress: clipText(item.live_progress, 120) } : {}),
+        ...(item.cooldown_until ? { cooldown_until: item.cooldown_until } : {}),
+        ...(item.waiting_reason ? { waiting_reason: clipText(item.waiting_reason, 120) } : {}),
+        ...(item.last_error ? { last_error: clipText(item.last_error, 140) } : {}),
+        ...(item.pending_requests?.length ? { pending_requests: item.pending_requests } : {}),
+        can_steer: Boolean(item.can_steer),
+        can_continue: Boolean(item.can_continue),
+        ...(item.created_at ? { created_at: item.created_at } : {}),
+        ...(item.updated_at ? { updated_at: item.updated_at } : {}),
+      }));
+    } else if (kind === 'call') {
+      projected = filtered.map(item => {
+        const summary = summarizeCallResult(item.result);
+        return {
+          kind: 'call',
+          id: compactId(item.id),
+          tool: item.tool,
           status: item.status,
-          owner_bot_id: item.bot_id ?? item.execution_actor?.id ?? null,
-          ...(item.task_id ? { task_id: item.task_id } : {}),
-          ...(item.origin_room ? { origin_room: item.origin_room } : {}),
-          ...(item.origin_room_name ? { origin_room_name: item.origin_room_name } : {}),
+          submitted_by: item.submitted_by?.id === 'user' ? 'user' : this.actorLabel(item.submitted_by?.id),
+          ...(item.target ? { target: compactRef(item.target) } : {}),
+          ...(summary ? { summary } : {}),
+          ...(item.result?.exit_code !== undefined ? { exit_code: item.result.exit_code } : {}),
+          ...(item.result?.executed === false ? { executed: false } : {}),
+          ...(item.result_ref ? { result_ref: compactRef(item.result_ref) } : {}),
+          result_access: item.result_access,
+        };
+      });
+    } else if (kind === 'event') {
+      projected = filtered.map(item => {
+        const isMsg = !item.type || item.type === 'message';
+        const text = clipText(item.content ?? item.text ?? '', 220);
+        const details = clipText(item.details ?? '', 180);
+        return {
+          kind: 'event',
+          id: Number.isSafeInteger(item.sequence) && isMsg ? `#${item.sequence}` : compactId(item.id),
+          ...(Number.isSafeInteger(item.sequence) ? { sequence: item.sequence } : {}),
+          type: item.type || 'message',
+          ...(item.room_name ? { room_name: item.room_name } : {}),
+          ...(item.senderName ? { sender: item.senderName } : item.author?.id ? { sender: this.actorLabel(item.author.id) } : {}),
+          ...(text ? { text } : {}),
+          ...(details ? { details } : {}),
           ...(item.work_summary ? { work_summary: item.work_summary } : {}),
-          ...(item.live_progress ? { live_progress: item.live_progress } : {}),
-          ...(item.last_error ? { last_error: item.last_error } : {}),
-          ...(item.pending_requests?.length ? { pending_requests: item.pending_requests } : {}),
-          can_steer: Boolean(item.can_steer),
-          can_continue: Boolean(item.can_continue),
-          ...(item.created_at ? { created_at: item.created_at } : {}),
-          ...(item.updated_at ? { updated_at: item.updated_at } : {}),
-        }))
-      : filtered;
-    return page(projected, cursor, kind === 'session' ? 15 : 50);
+          ...(item.taskId || item.task_id ? { task_id: compactId(item.taskId || item.task_id) } : {}),
+          ...(item.target ? { target: compactRef(item.target) } : {}),
+          ...(item.status ? { status: item.status } : {}),
+          time: item.createdAt || item.time || null,
+        };
+      });
+    } else if (kind === 'wait') {
+      projected = filtered.map(item => ({
+        kind: 'wait',
+        id: compactId(item.id),
+        call_id: compactId(item.call_id),
+        status: item.status,
+        ...(item.target ? { target: compactRef(item.target) } : {}),
+        ...(item.updated_at || item.created_at ? { time: item.updated_at || item.created_at } : {}),
+      }));
+    }
+    const pageLimit = kind === 'session' ? 15 : ['call', 'event', 'wait', 'wakeup'].includes(kind) ? 20 : 50;
+    const paged = page(projected, cursor, pageLimit);
+    // Cap find() response size (~24KB) so no list query can blow up main-chat context.
+    if (['call', 'event', 'session', 'wait', 'wakeup'].includes(kind) && Array.isArray(paged.items) && paged.items.length > 1) {
+      const MAX_FIND_BYTES = 24_000;
+      const kept = [];
+      let usedBytes = 0;
+      const startIndex = cursor ? Math.max(0, Number.parseInt(String(cursor), 10) || 0) : 0;
+      for (const item of paged.items) {
+        const size = JSON.stringify(item).length + 2;
+        if (kept.length > 0 && usedBytes + size > MAX_FIND_BYTES) break;
+        kept.push(item);
+        usedBytes += size;
+      }
+      if (kept.length < paged.items.length) {
+        return {
+          items: kept,
+          next_cursor: String(startIndex + kept.length),
+          hint: '列表已按摘要与体积分页；如需查看单条完整结果，请调 read({ref:{kind,id}}) 读取。',
+        };
+      }
+    }
+    return paged;
   }
 
   workspaceEntries(args, context) {

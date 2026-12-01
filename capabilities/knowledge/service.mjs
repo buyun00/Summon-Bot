@@ -108,7 +108,7 @@ export class KnowledgeManager {
     return knowledgeIndexPath(this.dataRoot);
   }
 
-  rebuildIndex({ bots = [], capabilities = [] } = {}) {
+  rebuildIndex({ bots = [], capabilities = [], vaultItems = [] } = {}) {
     this.ensureRoot();
     const cleanOneLine = text => String(text || '').replace(/\s+/g, ' ').replace(/\|/g, '｜').trim().slice(0, 140);
     const lines = [
@@ -193,6 +193,20 @@ export class KnowledgeManager {
       }
       lines.push(`- \`${skillFile}\` | 平台能力(${cleanOneLine(cap.name || cap.id)}) | ${cleanOneLine(desc || cap.id)}`);
       count++;
+    }
+
+    // 5. Vault catalog (placeholders only — plaintext values NEVER enter _index.md)
+    if (Array.isArray(vaultItems) && vaultItems.length) {
+      lines.push('');
+      lines.push('## 凭据保险箱目录（仅列替代符，执行器运行前自动替换并脱敏，明文不入上下文）');
+      for (const item of vaultItems.slice(0, 60)) {
+        const fieldSummary = (item.fields || [])
+          .map(f => `${f.label || f.key}=\`${f.placeholder || `{{vault:${item.id}.${f.key}}}`}\`${f.env_name ? `(env:${f.env_name})` : ''}`)
+          .join('，');
+        const notePart = item.note ? ` · ${cleanOneLine(item.note)}` : '';
+        lines.push(`- **${cleanOneLine(item.name)}** (\`${item.id}\`, ${cleanOneLine(item.category || 'general')})${notePart}：${fieldSummary}`);
+        count++;
+      }
     }
 
     if (count === 0) {

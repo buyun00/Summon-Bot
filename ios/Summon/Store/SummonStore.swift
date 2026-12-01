@@ -626,7 +626,43 @@ final class SummonStore {
     func activitiesForRoom(_ id: String) -> [SummonRoomActivity] { roomActivities[id] ?? [] }
     func tasksForRoom(_ id: String) -> [SummonRoomTask] {
         let list = roomTasks[id] ?? room(id: id)?.tasks ?? []
-        return list.filter { !($0.status == "awaiting_user" && !($0.user_replied_at ?? "").isEmpty) }
+        return list.filter { task in
+            let answeredPrompt = (task.status == "waiting" && task.has_prompt == true && !(task.user_replied_at ?? "").isEmpty)
+                || (task.status == "awaiting_user" && !(task.user_replied_at ?? "").isEmpty)
+            return !answeredPrompt
+        }
+    }
+    func fetchVaultItems() async throws -> [SummonVaultItem] {
+        struct Response: Decodable, Sendable { let items: [SummonVaultItem] }
+        return try await business(Response.self, "/api/vault", "GET", nil).items
+    }
+    func saveVaultItem(id: String?, name: String, category: String, note: String, fields: [SummonVaultField]) async throws -> SummonVaultItem {
+        struct Response: Decodable, Sendable { let item: SummonVaultItem }
+        let fieldValues: [SummonJSONValue] = fields.map { f in
+            var obj: [String: SummonJSONValue] = [
+                "key": .string(f.key),
+                "label": .string(f.displayLabel),
+                "value": .string(f.value ?? ""),
+                "secret": .bool(f.isSecret),
+            ]
+            if let env = f.env_name, !env.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                obj["env_name"] = .string(env.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            return .object(obj)
+        }
+        var payload: [String: SummonJSONValue] = [
+            "name": .string(name),
+            "category": .string(category),
+            "note": .string(note),
+            "fields": .array(fieldValues),
+        ]
+        if let id, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            payload["id"] = .string(id.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return try await business(Response.self, "/api/vault", "POST", .object(payload)).item
+    }
+    func deleteVaultItem(_ id: String) async throws {
+        _ = try await request(path: "/api/vault/\(SummonAPIClient.component(id))", method: "DELETE", body: nil)
     }
     func resumeRoomTask(_ roomID: String, taskID: String) async throws {
         _ = try await request(path: Self.roomPath(roomID) + "/tasks/\(SummonAPIClient.component(taskID))", method: "POST", body: .object(["action": .string("resume")]))

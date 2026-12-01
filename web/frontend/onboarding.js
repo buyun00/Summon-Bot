@@ -8,6 +8,7 @@
   const PROVIDERS = [
     { id: 'codex', kind: 'codex', name: 'Codex 订阅', subtitle: 'ChatGPT 账号授权', provider: 'openai-codex', api: 'openai-codex-responses', baseUrl: 'https://chatgpt.com/backend-api', defaultModel: 'gpt-6.1-terra' },
     { id: 'grok', kind: 'grok', name: 'Grok 订阅', subtitle: 'Grok 账号授权', provider: 'xai', api: 'openai-responses', baseUrl: 'https://cli-chat-proxy.grok.com/v1', defaultModel: 'grok-4.7' },
+    { id: 'opencode-go', kind: 'api', name: 'OpenCode Go', subtitle: 'OpenCode 订阅套餐', provider: 'opencode-go', api: 'openai-completions', baseUrl: 'https://opencode.ai/inference/go/v1', defaultModel: 'deepseek-v4.1-flash' },
     { id: 'deepseek', kind: 'api', name: 'DeepSeek', subtitle: '只需 API Key', provider: 'deepseek', api: 'openai-completions', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-chat' },
     { id: 'openai', kind: 'api', name: 'OpenAI', subtitle: '只需 API Key', provider: 'openai', api: 'openai-responses', baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-5.4' },
     { id: 'anthropic', kind: 'api', name: 'Anthropic', subtitle: 'Claude API Key', provider: 'anthropic', api: 'anthropic-messages', baseUrl: 'https://api.anthropic.com', defaultModel: 'claude-sonnet-4-5' },
@@ -15,7 +16,7 @@
     { id: 'openai-compatible', kind: 'api', name: '自定义 API', subtitle: 'Token Plan / 本机', provider: 'openai-compatible', api: 'openai-completions', baseUrl: '', defaultModel: '' },
   ];
 
-  const ENGINE_ORDER = ['agy', 'codex', 'claude-code', 'grok-build'];
+  const ENGINE_ORDER = ['agy', 'codex', 'opencode', 'claude-code', 'grok-build'];
 
   const ob = {
     open: false,
@@ -199,6 +200,7 @@
         items = [
           { id: 'agy', name: 'Antigravity (AGY)', summary: 'Google Antigravity CLI（agy）：支持 Gemini 4 Neon (XHigh) / Gemini 4 Hydrogen (High) 多步工程开发与排障', command: 'agy', installed: false },
           { id: 'codex', name: 'Codex', summary: 'OpenAI Codex CLI：多文件编码、工程重构与构建排障', command: 'codex', installed: false },
+          { id: 'opencode', name: 'OpenCode (ACP)', summary: 'OpenCode CLI（ACP 标准协议）：支持 OpenCode Go / Zen 及多模型编码开发与排障', command: 'opencode', installed: false },
           { id: 'claude-code', name: 'Claude Code', summary: 'Anthropic Claude Code CLI：多文件代码实现、架构重构与深度排障', command: 'claude', installed: false },
           { id: 'grok-build', name: 'Grok Build', summary: 'xAI Grok Build CLI：代码开发、工程调研与自动化脚本任务', command: 'grok', installed: false },
         ];
@@ -770,6 +772,7 @@
   function engineDisplayName() {
     if (ob.engineName) return ob.engineName;
     if (ob.engineId === 'agy') return 'Antigravity (AGY)';
+    if (ob.engineId === 'opencode') return 'OpenCode (ACP)';
     if (ob.engineId === 'grok-build') return 'Grok Build';
     if (ob.engineId === 'claude-code') return 'Claude Code';
     return 'Codex';
@@ -1304,7 +1307,9 @@
       });
       const connId = saved.savedId || saved.activeId || saved.connections?.at(-1)?.id;
       if (!connId) throw new Error('未能保存模型配置');
-      const suggestedEngine = def.provider === 'anthropic' ? 'claude-code' : null;
+      const suggestedEngine = (def.provider === 'opencode-go' || def.provider === 'opencode')
+        ? 'opencode'
+        : def.provider === 'anthropic' ? 'claude-code' : null;
       await verifyAndContinue(connId, def.name, { suggestedEngine });
     } catch (error) {
       ob.busy = false;

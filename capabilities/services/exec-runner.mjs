@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createPathAccess, pathWithin } from '../../bot/src/capabilities/file-policy.mjs';
 import { attachWindowsJob, cleanEnvironment, terminateTree } from '../../bot/src/runtime/process-tools.mjs';
 import { botRootDir, hostProfilePath, protectedRuntimeDirs, validateBotRelPath } from '../bot-management/folders.mjs';
-import { engineRootDir, extraToolDirs, validateEngineRelPath } from '../engines/service.mjs';
+import { acpBridgeScriptPath, detectHostCommand, engineRootDir, extraToolDirs, validateEngineRelPath } from '../engines/service.mjs';
 import { capabilitiesDataRoot } from '../skills/service.mjs';
 import { knowledgeDataRoot, knowledgeIndexPath } from '../knowledge/service.mjs';
 import { keyOf, reject } from '../platform/contract.mjs';
@@ -43,16 +43,83 @@ const SHELL_MUTATION_RE = /(?:^|[^0-9])>>?(?!&)|\|\s*(?:tee|set-content|out-file
 
 const SHELL_INTERPRETER_RE = /^(?:pwsh(?:\.exe)?|powershell(?:\.exe)?|cmd(?:\.exe)?|sh|bash|zsh)$/i;
 const BOT_SCRIPT_REL_RE = /^scripts\/[A-Za-z0-9_./-]+\.mjs$/;
+const OUTER_POWERSHELL_RE = /^\s*(?:pwsh|powershell)(?:\.exe)?(?:\s+(?:-NoProfile|-NonInteractive|-NoLogo|-ExecutionPolicy\s+\S+))*\s+(?:-Command|-c)\s+("([\s\S]+)"|'([\s\S]+)')\s*$/i;
 
-function normalizeExecInput(input) {
+function unwrapJsonStringInput(raw) {
+  if (typeof raw !== 'string') return raw;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return raw;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (plain(parsed) && ['shell', 'command', 'node', 'script', 'engine'].some(k => parsed[k] !== undefined)) {
+      return parsed;
+    }
+  } catch {}
+  return raw;
+}
+
+function sanitizeWindowsPowerShell(raw) {
+  if (!windows || typeof raw !== 'string') return raw;
+  let text = raw.trim();
+  // Safely unwrap redundant outer `powershell -NoProfile -Command "..."` wrapper
+  // (exec-runner already launches powershell.exe -NoProfile -NonInteractive -EncodedCommand)
+  const psMatch = text.match(OUTER_POWERSHELL_RE);
+  if (psMatch) {
+    const doubleQuoted = psMatch[2];
+    const singleQuoted = psMatch[3];
+    if (doubleQuoted !== undefined && !/[^\\]"/.test(doubleQuoted)) {
+      text = doubleQuoted.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    } else if (singleQuoted !== undefined && !singleQuoted.includes("'")) {
+      text = singleQuoted;
+    }
+  }
+  // Expand common Windows CMD-style %USERPROFILE% / %LOCALAPPDATA% / %APPDATA% tokens in local paths
+  const hostVars = {
+    USERPROFILE: process.env.USERPROFILE,
+    LOCALAPPDATA: process.env.LOCALAPPDATA,
+    APPDATA: process.env.APPDATA,
+  };
+  text = text.replace(/%(USERPROFILE|LOCALAPPDATA|APPDATA)%/gi, (match, key) => {
+    const val = hostVars[key.toUpperCase()];
+    return val ? val : match;
+  });
+  return text;
+}
+
+function cleanPowerShellCliXml(raw) {
+  if (typeof raw !== 'string' || (!raw.includes('#< CLIXML') && !raw.includes('<Objs '))) return raw;
+  const beforeXml = raw.split('#< CLIXML')[0]?.trim() || '';
+  const decodeXml = s => s
+    .replace(/_x000D__x000A_/g, '\n')
+    .replace(/_x000A_/g, '\n')
+    .replace(/_x000D_/g, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+  const lines = [];
+  for (const m of raw.matchAll(/<S S="(?:Error|Warning)">([\s\S]*?)<\/S>/g)) {
+    const part = decodeXml(m[1]).trim();
+    if (part) lines.push(part);
+  }
+  if (lines.length) {
+    return beforeXml ? `${beforeXml}\n${lines.join('\n')}` : lines.join('\n');
+  }
+  const stripped = raw.replace(/#< CLIXML[\s\S]*?<\/Objs>/g, '').replace(/<Objs[\s\S]*?<\/Objs>/g, '').trim();
+  return stripped || beforeXml;
+}
+
+function normalizeExecInput(rawInput) {
+  const input = unwrapJsonStringInput(rawInput);
   if (typeof input === 'string') return { shell: input };
   if (!plain(input)) return input;
   const data = { ...input };
-  if (data.shell === undefined && data.script === undefined && data.engine === undefined && typeof data.command === 'string') {
+  if (data.shell === undefined && data.node === undefined && data.script === undefined && data.engine === undefined && typeof data.command === 'string') {
     data.shell = data.command;
     delete data.command;
   }
-  if (data.engine === undefined && typeof data.shell === 'string' && typeof data.script === 'string' &&
+  if (data.engine === undefined && data.node === undefined && typeof data.shell === 'string' && typeof data.script === 'string' &&
       SHELL_INTERPRETER_RE.test(data.shell.trim()) && !BOT_SCRIPT_REL_RE.test(data.script.trim())) {
     data.shell = data.script;
     delete data.script;
@@ -124,7 +191,7 @@ function formatCooldownLabel(untilMs) {
 
 function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId = null) {
   const env = cleanEnvironment();
-  for (const key of ['CODEX_HOME', 'GROK_HOME', 'GROK_AUTH_PATH', 'CLAUDE_CONFIG_DIR']) {
+  for (const key of ['CODEX_HOME', 'GROK_HOME', 'GROK_AUTH_PATH', 'CLAUDE_CONFIG_DIR', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) {
     if (process.env[key]) env[key] = process.env[key];
   }
   if (dataRoot) {
@@ -176,6 +243,7 @@ async function hostCredentialPaths(dataRoot) {
     process.env.GROK_AUTH_PATH || resolve(process.env.GROK_HOME || join(home, '.grok'), 'auth.json'),
     resolve(process.env.CLAUDE_CONFIG_DIR || join(home, '.claude'), '.credentials.json'),
     join(home, '.claude.json'),
+    join(home, '.local', 'share', 'opencode', 'auth.json'),
     ...['.ssh', '.aws', '.azure', '.netrc', '.npmrc', '.pypirc', '.git-credentials', '.config/gcloud'].map(n => join(home, n)),
   ];
   const resolved = await Promise.all(paths.map(p => realpath(p).catch(() => null)));
@@ -244,7 +312,7 @@ async function readLogTail(filePath, maxBytes = 12_288, maxLines = null) {
  * Two modes only: Bot `scripts/*.mjs` (via Summon's built-in Node) or native `shell`.
  */
 export class ExecRunner {
-  constructor({ store, dataRoot, releaseRoot = programRoot, workspace, onEvent, onWorkEvent, onProgressChange, onEngineHealth, onObserverSignal, onSessionStateChange, ensureKnowledgeIndex, redact }) {
+  constructor({ store, dataRoot, releaseRoot = programRoot, workspace, onEvent, onWorkEvent, onProgressChange, onEngineHealth, onObserverSignal, onSessionStateChange, ensureKnowledgeIndex, redact, secrets = null }) {
     Object.assign(this, {
       store,
       dataRoot: resolve(dataRoot),
@@ -257,6 +325,7 @@ export class ExecRunner {
       onObserverSignal,
       onSessionStateChange,
       ensureKnowledgeIndex,
+      secrets,
       redact: typeof redact === 'function' ? redact : (v => v),
     });
     this.running = new Map(); // sessionId -> LiveRun
@@ -509,8 +578,27 @@ export class ExecRunner {
     }
   }
 
-  clean(value, runSecrets = []) {
-    const redacted = this.redact(value);
+  resolveVaultText(text, secretsAcc, placeholderMap) {
+    if (typeof text !== 'string' || !text.includes('{{vault:') || !this.secrets?.resolvePlaceholders) return text;
+    const res = this.secrets.resolvePlaceholders(text);
+    for (const s of res.secrets) secretsAcc.push(s);
+    for (const [val, ph] of res.placeholderMap.entries()) placeholderMap.set(val, ph);
+    return res.text;
+  }
+
+  clean(value, runSecrets = [], placeholderMap = null) {
+    const mapEntries = placeholderMap instanceof Map && placeholderMap.size
+      ? [...placeholderMap.entries()].sort((a, b) => b[0].length - a[0].length)
+      : [];
+    const reverseMask = v => {
+      if (!mapEntries.length) return v;
+      if (typeof v === 'string') return mapEntries.reduce((acc, [val, ph]) => acc.split(val).join(ph), v);
+      if (Array.isArray(v)) return v.map(reverseMask);
+      if (plain(v)) return Object.fromEntries(Object.entries(v).map(([k, val]) => [reverseMask(k), reverseMask(val)]));
+      return v;
+    };
+    const preMasked = reverseMask(value);
+    const redacted = this.redact(preMasked);
     if (!runSecrets.length) return redacted;
     const sorted = [...new Set(runSecrets.filter(Boolean))].sort((a, b) => b.length - a.length);
     const strip = s => sorted.reduce((acc, secret) => acc.split(secret).join('[redacted]'), s);
@@ -555,12 +643,13 @@ export class ExecRunner {
   async prepareLaunch(session, call, input, prior) {
     const cwd = await this.resolveCwd(session);
     const data = normalizeExecInput(input);
-    if (!plain(data)) reject('invalid_exec_input', 'Exec input must be a shell string or { engine | script | shell } object');
+    if (!plain(data)) reject('invalid_exec_input', 'Exec input must be a shell string or { engine | script | shell | node } object');
     const hasEngine = data.engine !== undefined;
     const hasScript = data.script !== undefined;
     const hasShell = data.shell !== undefined;
-    if (Number(hasEngine) + Number(hasScript) + Number(hasShell) !== 1) {
-      reject('invalid_exec_input', 'Provide exactly one of shell (inline command, or pass input as a string), script (relative Bot file scripts/<file>.mjs), or engine');
+    const hasNode = data.node !== undefined;
+    if (Number(hasEngine) + Number(hasScript) + Number(hasShell) + Number(hasNode) !== 1) {
+      reject('invalid_exec_input', 'Provide exactly one of shell (inline command, or pass input as a string), node (inline UTF-8 JavaScript source), script (relative Bot file scripts/<file>.mjs), or engine');
     }
 
     if (hasEngine) {
@@ -568,10 +657,22 @@ export class ExecRunner {
       const engineDir = engineRootDir(this.dataRoot, engineId);
       let meta = {};
       try { meta = JSON.parse(readFileSync(join(engineDir, 'engine.json'), 'utf8')); } catch {}
-      const relScript = validateEngineRelPath(typeof meta.script === 'string' && meta.script.trim() ? meta.script : 'bridge.mjs');
-      const scriptPath = resolve(engineDir, relScript);
-      if (!scriptPath.startsWith(engineDir + sep) || !existsSync(scriptPath)) {
-        reject('engine_script_not_found', `Engine script not found: ${engineId}/${relScript}`, 404);
+      const isAcp = meta.protocol === 'acp';
+      const customRelScript = typeof meta.script === 'string' && meta.script.trim() ? validateEngineRelPath(meta.script) : null;
+      const customScriptPath = customRelScript ? resolve(engineDir, customRelScript) : null;
+      const hasCustomScript = Boolean(customScriptPath && customScriptPath.startsWith(engineDir + sep) && existsSync(customScriptPath));
+      let scriptPath;
+      if (isAcp && !hasCustomScript) {
+        if (!existsSync(acpBridgeScriptPath)) {
+          reject('engine_script_not_found', 'Built-in ACP bridge script is unavailable', 404);
+        }
+        scriptPath = acpBridgeScriptPath;
+      } else {
+        const relScript = customRelScript || 'bridge.mjs';
+        scriptPath = resolve(engineDir, relScript);
+        if (!scriptPath.startsWith(engineDir + sep) || !existsSync(scriptPath)) {
+          reject('engine_script_not_found', `Engine script not found: ${engineId}/${relScript}`, 404);
+        }
       }
       const actorBotId = session.execution_actor?.kind === 'bot' ? session.execution_actor.id : null;
       const optionalSlots = Array.isArray(meta.env_slots) ? meta.env_slots : [];
@@ -595,8 +696,16 @@ export class ExecRunner {
           }
         }
       }
+      const resolvedCmd = typeof meta.command === 'string' && meta.command.trim() ? (detectHostCommand(meta.command) || meta.command.trim()) : null;
+      const acpDefaults = isAcp ? {
+        engineId,
+        engineName: typeof meta.name === 'string' && meta.name.trim() ? meta.name.trim() : engineId,
+        ...(resolvedCmd ? { executable: resolvedCmd, command: meta.command } : {}),
+        acpArgs: Array.isArray(meta.args) ? meta.args.map(String) : ['acp'],
+      } : {};
       const initialInput = JSON.stringify({
         summonStart: {
+          ...acpDefaults,
           ...basePayload,
           ...(resumeSessionId ? { sessionId: resumeSessionId } : {}),
           callId: call.id, cwd, engineDir,
@@ -618,9 +727,11 @@ export class ExecRunner {
 
     const actorBotId = session.execution_actor?.kind === 'bot' ? session.execution_actor.id : null;
     const { env, secrets } = buildSafeEnv(data.env, null, this.dataRoot, actorBotId);
+    const placeholderMap = new Map();
+    const resolveVault = value => this.resolveVaultText(value, secrets, placeholderMap);
     const rejectInlineSecrets = values => {
       if (secrets.length && values.some(v => typeof v === 'string' && secrets.some(s => v.includes(s)))) {
-        reject('inline_credential_forbidden', 'Pass secret env var names via env instead of inline values');
+        reject('inline_credential_forbidden', 'Pass secret env var names via env or {{vault:<id>.<key>}} placeholders instead of inline values');
       }
     };
 
@@ -641,10 +752,10 @@ export class ExecRunner {
       if (!scriptPath.startsWith(join(botDir, 'scripts') + sep) || !existsSync(scriptPath)) {
         reject('script_not_found', `Bot script not found: ${rel}`, 404);
       }
-      const scriptArgs = Array.isArray(data.args) ? data.args.map(String) : [];
+      const rawScriptArgs = Array.isArray(data.args) ? data.args.map(String) : [];
       const useJsonl = data.protocol === 'summon-jsonl' || data.payload !== undefined;
       const resumeSessionId = prior?.native_session_id ?? data.payload?.sessionId ?? null;
-      const initialInput = useJsonl
+      const rawInitialInput = useJsonl
         ? JSON.stringify({
             summonStart: {
               ...(plain(data.payload) ? data.payload : typeof data.payload === 'string' ? { text: data.payload } : {}),
@@ -653,24 +764,51 @@ export class ExecRunner {
             },
           }) + '\n'
         : data.stdin;
-      rejectInlineSecrets([...scriptArgs, initialInput]);
+      rejectInlineSecrets([...rawScriptArgs, rawInitialInput]);
+      const scriptArgs = rawScriptArgs.map(resolveVault);
+      const initialInput = typeof rawInitialInput === 'string' ? resolveVault(rawInitialInput) : rawInitialInput;
       return {
         file: process.execPath,
         args: [scriptPath, ...scriptArgs],
-        cwd, env, secrets,
+        cwd, env, secrets, placeholderMap,
         protocol: useJsonl ? 'summon-jsonl' : 'stdin',
         keepInput: data.keep_input ?? useJsonl,
         initialInput,
         programLabel: `${ownerBotId}/${rel}`,
         resumable: data.resume ?? useJsonl,
         timeoutMs: (!useJsonl && data.keep_input !== true) ? resolveExecTimeoutMs(data) : 0,
-        originExecInput: { script: rel, bot: ownerBotId, args: scriptArgs, protocol: useJsonl ? 'summon-jsonl' : 'stdin', env: data.env },
+        originExecInput: { script: rel, bot: ownerBotId, args: rawScriptArgs, protocol: useJsonl ? 'summon-jsonl' : 'stdin', env: data.env },
       };
     }
 
-    const shellText = data.shell;
-    if (!validText(shellText, 65_536)) reject('invalid_exec_input', 'shell must be a non-empty command string');
-    rejectInlineSecrets([shellText, data.stdin]);
+    if (hasNode) {
+      const rawNodeSource = data.node;
+      if (!validText(rawNodeSource, 131_072)) reject('invalid_exec_input', 'node must be a non-empty JavaScript source string');
+      const rawNodeArgs = Array.isArray(data.args) ? data.args.map(String) : [];
+      rejectInlineSecrets([rawNodeSource, ...rawNodeArgs, data.stdin]);
+      const nodeSource = resolveVault(rawNodeSource);
+      const nodeArgs = rawNodeArgs.map(resolveVault);
+      const resolvedStdin = typeof data.stdin === 'string' ? resolveVault(data.stdin) : data.stdin;
+      const looksEsm = /(?:^|\n)\s*(?:import|export)\b|\bimport\s*\(|\bawait\s+/m.test(nodeSource) && !/\brequire\s*\(/.test(nodeSource);
+      const args = looksEsm ? ['--input-type=module', '-e', nodeSource, ...nodeArgs] : ['-e', nodeSource, ...nodeArgs];
+      return {
+        file: process.execPath,
+        args,
+        cwd, env, secrets, placeholderMap,
+        protocol: 'stdin',
+        keepInput: data.keep_input === true,
+        initialInput: resolvedStdin,
+        programLabel: `node: ${rawNodeSource.replace(/\s+/g, ' ').trim().slice(0, 52)}`,
+        resumable: false,
+        timeoutMs: data.keep_input === true ? 0 : resolveExecTimeoutMs(data),
+      };
+    }
+
+    const rawShellText = sanitizeWindowsPowerShell(data.shell);
+    if (!validText(rawShellText, 65_536)) reject('invalid_exec_input', 'shell must be a non-empty command string');
+    rejectInlineSecrets([rawShellText, data.stdin]);
+    const shellText = resolveVault(rawShellText);
+    const resolvedStdin = typeof data.stdin === 'string' ? resolveVault(data.stdin) : data.stdin;
     return {
       file: windows
         ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
@@ -678,11 +816,11 @@ export class ExecRunner {
       args: windows
         ? ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(shellText, 'utf16le').toString('base64')]
         : ['-c', shellText],
-      cwd, env, secrets,
+      cwd, env, secrets, placeholderMap,
       protocol: 'stdin',
       keepInput: data.keep_input === true,
-      initialInput: data.stdin,
-      programLabel: shellText.replace(/\s+/g, ' ').trim().slice(0, 60),
+      initialInput: resolvedStdin,
+      programLabel: rawShellText.replace(/\s+/g, ' ').trim().slice(0, 60),
       resumable: false,
       timeoutMs: data.keep_input === true ? 0 : resolveExecTimeoutMs(data),
     };
@@ -783,7 +921,7 @@ export class ExecRunner {
 
     const live = {
       opId, sessionId: session.id, child, childJob: null,
-      secrets: launch.secrets, protocol: launch.protocol, dir,
+      secrets: launch.secrets, placeholderMap: launch.placeholderMap || new Map(), protocol: launch.protocol, dir,
       stopping: false, settled: false, timedOut: false, timeoutMs: launch.timeoutMs || 0,
       nativeOutcome: null, finalResult: null,
       stdoutTail: '', stderrTail: '', pending: [], drainTimer: null, timeoutTimer: null,
@@ -921,7 +1059,7 @@ export class ExecRunner {
     let stdoutBuf = '';
     const onStdout = chunk => {
       live.lastSignalAtMs = Date.now();
-      const cleaned = this.clean(chunk, live.secrets);
+      const cleaned = this.clean(chunk, live.secrets, live.placeholderMap);
       writeLog('stdout.log', cleaned);
       live.stdoutTail = (live.stdoutTail + cleaned).slice(-32_000);
       if (live.protocol === 'summon-jsonl') {
@@ -934,7 +1072,7 @@ export class ExecRunner {
     };
     const onStderr = chunk => {
       live.lastSignalAtMs = Date.now();
-      const cleaned = this.clean(chunk, live.secrets);
+      const cleaned = this.clean(chunk, live.secrets, live.placeholderMap);
       writeLog('stderr.log', cleaned);
       live.stderrTail = (live.stderrTail + cleaned).slice(-16_000);
     };
@@ -979,7 +1117,8 @@ export class ExecRunner {
       const restartError = canContinueAfterRestart
         ? '后台服务更新或重启中断了本次执行；已保留会话上下文，可直接用 send_input(kind:"next") 接着完成。'
         : '后台服务更新或重启中断了本次执行；如需结果可重新发起。';
-      const timeoutTail = (live.stderrTail.trim() || live.stdoutTail.trim()).slice(-600);
+      const cleanedStderr = cleanPowerShellCliXml(live.stderrTail).trim();
+      const timeoutTail = (cleanedStderr || live.stdoutTail.trim()).slice(-600);
       const timeoutError = `命令执行超过 ${Math.round((live.timeoutMs || DEFAULT_EXEC_TIMEOUT_MS) / 1000)} 秒未结束已自动终止（可在 input.timeout_sec 调整上限，或排查交互等待/网络阻塞）。${timeoutTail ? `\n末尾输出：${timeoutTail}` : ''}`;
       const error = restarted
         ? restartError
@@ -987,11 +1126,11 @@ export class ExecRunner {
           ? timeoutError
           : (live.nativeOutcome?.error
             || (spawnError ? this.clean(spawnError.message, live.secrets) : null)
-            || (status === 'failed' ? (live.stderrTail.trim() || `Exited with ${exitSignal || `code ${exitCode}`}`) : null));
+            || (status === 'failed' ? (cleanedStderr || `Exited with ${exitSignal || `code ${exitCode}`}`) : null));
 
       // Global 429 cooldown interception: park & auto-resume instead of failing noisily
       if (!restarted && !live.stopping && !this.closing && status === 'failed' && live.engineId && live.cooldownCycles < MAX_COOLDOWN_CYCLES) {
-        const quotaHit = detectQuotaCooldown(`${error || ''}\n${live.stderrTail || ''}\n${live.finalResult?.text || ''}`);
+        const quotaHit = detectQuotaCooldown(`${error || ''}\n${cleanedStderr || ''}\n${live.finalResult?.text || ''}`);
         if (quotaHit) {
           const cd = this.enterEngineCooldown(live.engineId, quotaHit);
           const entry = {
@@ -1017,7 +1156,7 @@ export class ExecRunner {
 
       let result = live.finalResult;
       if (!result && live.protocol === 'stdin') {
-        const text = live.stdoutTail.trim(), stderr = live.stderrTail.trim();
+        const text = live.stdoutTail.trim(), stderr = cleanedStderr;
         if (text || stderr) result = { ...(text ? { text } : {}), ...(stderr ? { stderr } : {}) };
       }
 
@@ -1215,17 +1354,18 @@ export class ExecRunner {
     }
 
     await beforeSubmit();
+    const resolvedText = this.resolveVaultText(text, live.secrets, live.placeholderMap);
     const wire = live.protocol === 'summon-jsonl'
       ? JSON.stringify({
           summonInput: {
             type: kind === 'reply' ? 'answer' : 'message',
             id: call.id,
             requestId: targetRequest?.id || null,
-            text,
+            text: resolvedText,
             ...(kind === 'steer' && interrupt === true ? { interrupt: true } : {}),
           },
         }) + '\n'
-      : text + (text.endsWith('\n') ? '' : '\n');
+      : resolvedText + (resolvedText.endsWith('\n') ? '' : '\n');
 
     await new Promise((resolveWrite, rejectWrite) => {
       live.child.stdin.write(wire, err => (err ? rejectWrite(err) : resolveWrite()));

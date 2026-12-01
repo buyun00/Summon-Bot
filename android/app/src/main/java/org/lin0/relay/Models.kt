@@ -356,6 +356,13 @@ data class SummonRoomTask(
     val title: String,
     val doneCriteria: String? = null,
     val status: String = "active",
+    val statusLabel: String? = null,
+    val runtimeStatus: String? = null,
+    val runtimeReason: String? = null,
+    val waitingReason: String? = null,
+    val cooldownUntil: String? = null,
+    val hasPrompt: Boolean = false,
+    val userRepliedAt: String? = null,
     val ownerBotId: String? = null,
     val steps: List<SummonTaskStep> = emptyList(),
     val stalled: Boolean = false,
@@ -368,11 +375,15 @@ data class SummonRoomTask(
     val createdAt: String? = null,
     val updatedAt: String? = null,
 ) {
+    val isWaiting: Boolean get() = status == "waiting" || status == "awaiting_user"
+    val effectiveRuntimeStatus: String?
+        get() = runtimeStatus?.takeIf { it.isNotBlank() }
+            ?: status.takeIf { it == "cooling_down" || it == "waiting_workspace" }
     val doneCount: Int get() = steps.count { it.status == "done" || it.status == "skipped" }
     val totalCount: Int get() = steps.size
     val currentStep: SummonTaskStep?
         get() = steps.firstOrNull { it.status == "in_progress" }
-            ?: steps.firstOrNull { it.status == "awaiting_user" }
+            ?: steps.firstOrNull { it.status == "waiting" || it.status == "awaiting_user" }
             ?: steps.firstOrNull { it.status == "blocked" }
             ?: steps.firstOrNull { it.status == "pending" }
             ?: steps.lastOrNull()
@@ -389,6 +400,13 @@ data class SummonRoomTask(
         "title" to SummonJson.Str(title),
         "done_criteria" to doneCriteria.strOrNull(),
         "status" to SummonJson.Str(status),
+        "status_label" to statusLabel.strOrNull(),
+        "runtime_status" to runtimeStatus.strOrNull(),
+        "runtime_reason" to runtimeReason.strOrNull(),
+        "waiting_reason" to waitingReason.strOrNull(),
+        "cooldown_until" to cooldownUntil.strOrNull(),
+        "has_prompt" to SummonJson.Bool(hasPrompt),
+        "user_replied_at" to userRepliedAt.strOrNull(),
         "owner_bot_id" to ownerBotId.strOrNull(),
         "steps" to SummonJson.Arr(steps.map(SummonTaskStep::toJson)),
         "stalled" to SummonJson.Bool(stalled),
@@ -413,6 +431,13 @@ data class SummonRoomTask(
                 title = title,
                 doneCriteria = json["done_criteria"].string,
                 status = json["status"].string ?: "active",
+                statusLabel = json["status_label"].string,
+                runtimeStatus = json["runtime_status"].string,
+                runtimeReason = json["runtime_reason"].string,
+                waitingReason = json["waiting_reason"].string,
+                cooldownUntil = json["cooldown_until"].string,
+                hasPrompt = json["has_prompt"].bool == true,
+                userRepliedAt = json["user_replied_at"].string,
                 ownerBotId = json["owner_bot_id"].string,
                 steps = json["steps"].array.orEmpty().mapNotNull(SummonTaskStep::parse),
                 stalled = json["stalled"].bool == true,
@@ -423,6 +448,72 @@ data class SummonRoomTask(
                 observerAlert = SummonTaskAlert.parse(json["alert"]) ?: SummonTaskAlert.parse(json["observer_alert"]),
                 revision = json["revision"].int,
                 createdAt = json["created_at"].string,
+                updatedAt = json["updated_at"].string,
+            )
+        }
+    }
+}
+
+data class SummonVaultField(
+    val key: String,
+    val label: String? = null,
+    val value: String? = null,
+    val secret: Boolean = true,
+    val envName: String? = null,
+    val placeholder: String? = null,
+) {
+    val displayLabel: String get() = label?.takeIf { it.isNotBlank() } ?: key
+    fun toJson(): SummonJson = SummonJson.Obj(buildMap {
+        put("key", SummonJson.Str(key))
+        put("label", SummonJson.Str(displayLabel))
+        put("value", SummonJson.Str(value.orEmpty()))
+        put("secret", SummonJson.Bool(secret))
+        envName?.trim()?.takeIf { it.isNotEmpty() }?.let { put("env_name", SummonJson.Str(it)) }
+    })
+
+    companion object {
+        fun parse(json: SummonJson): SummonVaultField? {
+            val key = json["key"].string?.takeIf { it.isNotBlank() } ?: return null
+            return SummonVaultField(
+                key = key,
+                label = json["label"].string,
+                value = json["value"].string,
+                secret = json["secret"].bool != false,
+                envName = json["env_name"].string,
+                placeholder = json["placeholder"].string,
+            )
+        }
+    }
+}
+
+data class SummonVaultItem(
+    val id: String,
+    val name: String,
+    val category: String = "custom",
+    val note: String? = null,
+    val fields: List<SummonVaultField> = emptyList(),
+    val updatedAt: String? = null,
+) {
+    val displayCategory: String
+        get() = when (category) {
+            "account" -> "账号密码"
+            "ssh" -> "SSH / 服务器"
+            "api" -> "API / Token"
+            "url" -> "链接地址"
+            "env" -> "环境变量"
+            else -> "其他凭据"
+        }
+
+    companion object {
+        fun parse(json: SummonJson): SummonVaultItem? {
+            val id = json["id"].string?.takeIf { it.isNotBlank() } ?: return null
+            val name = json["name"].string?.takeIf { it.isNotBlank() } ?: id
+            return SummonVaultItem(
+                id = id,
+                name = name,
+                category = json["category"].string?.takeIf { it.isNotBlank() } ?: "custom",
+                note = json["note"].string,
+                fields = json["fields"].array.orEmpty().mapNotNull(SummonVaultField::parse),
                 updatedAt = json["updated_at"].string,
             )
         }

@@ -179,6 +179,7 @@ private fun SummonApp(model: SummonViewModel = viewModel()) {
                         }
                         composable("usage") { TokenUsageScreen(store = store, onBack = { nav.popBackStack() }) }
                         composable("models") { ModelSettingsScreen(store) { nav.popBackStack() } }
+                        composable("vault") { VaultScreen(store) { nav.popBackStack() } }
                         composable("resources/{section}") { entry ->
                             val section = runCatching { ResourceSection.valueOf(entry.arguments?.getString("section").orEmpty()) }.getOrDefault(ResourceSection.Bots)
                             ResourcesScreen(store, section, onBack = { nav.popBackStack() })

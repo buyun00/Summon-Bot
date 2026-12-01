@@ -157,6 +157,12 @@ struct ConnectionSettingsView: View {
                 }
                 Section("当前电脑的模型与配置") {
                     NavigationLink {
+                        VaultSettingsView()
+                    } label: {
+                        Label("凭据保险箱", systemImage: "lock.shield")
+                    }
+                    .disabled(!store.protocolReady)
+                    NavigationLink {
                         ModelSettingsView(embedded: true)
                     } label: {
                         Label("模型与引擎", systemImage: "cpu")
@@ -379,6 +385,319 @@ struct SummonConnectionGuideView: View {
                 }
             } catch {
                 failure = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct VaultFieldDraft: Identifiable {
+    let id = UUID()
+    var key: String
+    var label: String
+    var value: String
+    var isSecret: Bool
+    var envName: String
+}
+
+struct VaultSettingsView: View {
+    @Environment(SummonStore.self) private var store
+    @State private var items: [SummonVaultItem] = []
+    @State private var query = ""
+    @State private var revealedKeys: Set<String> = []
+    @State private var loading = false
+    @State private var errorMessage: String?
+    @State private var noticeText: String?
+    @State private var editingItem: SummonVaultItem?
+    @State private var showingNewEditor = false
+
+    private var filteredItems: [SummonVaultItem] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return items }
+        return items.filter { item in
+            let hay = ([item.id, item.name, item.category ?? "", item.note ?? ""]
+                + item.fields.flatMap { [$0.key, $0.displayLabel, $0.env_name ?? ""] }).joined(separator: " ").lowercased()
+            return hay.contains(q)
+        }
+    }
+
+    var body: some View {
+        List {
+            if let errorMessage {
+                Section { InlineError(message: errorMessage) }
+            }
+            if let noticeText {
+                Section {
+                    Text(noticeText)
+                        .summonFont(.caption)
+                        .foregroundStyle(SummonTheme.ok)
+                }
+            }
+            if loading && items.isEmpty {
+                Section {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在加载保险箱…").foregroundStyle(.secondary)
+                    }
+                }
+            } else if filteredItems.isEmpty {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(items.isEmpty ? "保险箱暂时为空" : "未找到匹配条目")
+                            .summonFont(.subheadline, weight: .semibold)
+                        Text("集中保存服务器 SSH、账号密码、Token 与链接；自己随时可查看明文，AI 仅见 {{vault:代号.字段}} 替代符。")
+                            .summonFont(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                }
+            } else {
+                ForEach(filteredItems) { item in
+                    Section {
+                        if let note = item.note, !note.isEmpty {
+                            Text(note)
+                                .summonFont(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(item.fields) { field in
+                            let revealKey = "\(item.id).\(field.key)"
+                            let isMasked = field.isSecret && !revealedKeys.contains(revealKey)
+                            let placeholder = field.placeholder ?? "{{vault:\(item.id).\(field.key)}}"
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(field.displayLabel)
+                                        .summonFont(.caption, weight: .semibold)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    if field.isSecret {
+                                        Button {
+                                            if revealedKeys.contains(revealKey) { revealedKeys.remove(revealKey) }
+                                            else { revealedKeys.insert(revealKey) }
+                                        } label: {
+                                            Image(systemName: isMasked ? "eye" : "eye.slash")
+                                                .font(.system(size: 13))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    Button {
+                                        UIPasteboard.general.string = field.value ?? ""
+                                        noticeText = "已复制「\(field.displayLabel)」"
+                                    } label: {
+                                        Image(systemName: "doc.on.doc")
+                                            .font(.system(size: 13))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                Text(isMasked ? "••••••••" : (field.value ?? ""))
+                                    .font(.system(.caption, design: .monospaced))
+                                    .foregroundStyle(isMasked ? .secondary : .primary)
+                                    .textSelection(.enabled)
+                                Button {
+                                    UIPasteboard.general.string = placeholder
+                                    noticeText = "已复制替代符 \(placeholder)"
+                                } label: {
+                                    Text(placeholder)
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .foregroundStyle(SummonTheme.ok)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(SummonTheme.ok.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    } header: {
+                        HStack {
+                            Text("\(item.name) (\(item.id))")
+                            Spacer()
+                            Button("编辑") { editingItem = item }
+                                .font(.caption)
+                            Button("删除", role: .destructive) {
+                                Task { await deleteItem(item) }
+                            }
+                            .font(.caption)
+                        }
+                    }
+                }
+            }
+        }
+        .searchable(text: $query, prompt: "搜索名称、代号、字段")
+        .navigationTitle("凭据保险箱")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    showingNewEditor = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+            }
+        }
+        .refreshable { await reload() }
+        .task { await reload() }
+        .sheet(isPresented: $showingNewEditor) {
+            VaultItemEditorSheet(existing: nil) { await reload() }
+        }
+        .sheet(item: $editingItem) { item in
+            VaultItemEditorSheet(existing: item) { await reload() }
+        }
+    }
+
+    private func reload() async {
+        loading = true
+        errorMessage = nil
+        defer { loading = false }
+        do {
+            items = try await store.fetchVaultItems()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func deleteItem(_ item: SummonVaultItem) async {
+        do {
+            try await store.deleteVaultItem(item.id)
+            noticeText = "已删除「\(item.name)」"
+            await reload()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct VaultItemEditorSheet: View {
+    let existing: SummonVaultItem?
+    let onSaved: () async -> Void
+    @Environment(SummonStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var id: String
+    @State private var name: String
+    @State private var category: String
+    @State private var note: String
+    @State private var fields: [VaultFieldDraft]
+    @State private var saving = false
+    @State private var errorMessage: String?
+
+    init(existing: SummonVaultItem?, onSaved: @escaping () async -> Void) {
+        self.existing = existing
+        self.onSaved = onSaved
+        _id = State(initialValue: existing?.id ?? "")
+        _name = State(initialValue: existing?.name ?? "")
+        _category = State(initialValue: existing?.category ?? "server")
+        _note = State(initialValue: existing?.note ?? "")
+        if let existing, !existing.fields.isEmpty {
+            _fields = State(initialValue: existing.fields.map {
+                VaultFieldDraft(key: $0.key, label: $0.displayLabel, value: $0.value ?? "", isSecret: $0.isSecret, envName: $0.env_name ?? "")
+            })
+        } else {
+            _fields = State(initialValue: [
+                VaultFieldDraft(key: "host", label: "地址 / 链接", value: "", isSecret: false, envName: ""),
+                VaultFieldDraft(key: "secret", label: "密码 / Token", value: "", isSecret: true, envName: ""),
+            ])
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("基本信息") {
+                    TextField("名称（如：阿里云服务器）", text: $name)
+                    TextField("短代号（留空自动生成）", text: $id)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .disabled(existing != nil)
+                    Picker("分类", selection: $category) {
+                        Text("服务器 / SSH").tag("server")
+                        Text("账号密码").tag("account")
+                        Text("Token / API Key").tag("token")
+                        Text("链接地址").tag("url")
+                        Text("环境变量").tag("env")
+                        Text("其他").tag("general")
+                    }
+                    TextField("备注（AI 可见用途，勿写密码）", text: $note)
+                }
+                Section("字段（仅本机可见，AI 仅见替代符）") {
+                    ForEach($fields) { $field in
+                        VStack(alignment: .leading, spacing: 8) {
+                            TextField("字段名（如 密码 / 地址）", text: $field.label)
+                            TextField("英文键（如 password）", text: $field.key)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            TextField("真实值", text: $field.value)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Toggle("保密遮罩", isOn: $field.isSecret)
+                            TextField("可选环境变量名（如 GITHUB_TOKEN）", text: $field.envName)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .onDelete { offsets in
+                        if fields.count > 1 { fields.remove(atOffsets: offsets) }
+                    }
+                    Button {
+                        fields.append(VaultFieldDraft(key: "", label: "", value: "", isSecret: true, envName: ""))
+                    } label: {
+                        Label("添加字段", systemImage: "plus.circle")
+                    }
+                }
+                if let errorMessage {
+                    Section { InlineError(message: errorMessage) }
+                }
+            }
+            .navigationTitle(existing == nil ? "新建条目" : "编辑条目")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(saving ? "保存中…" : "保存") {
+                        save()
+                    }
+                    .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+
+    private func save() {
+        let validFields = fields.compactMap { f -> SummonVaultField? in
+            let lbl = f.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            let k = f.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !f.value.isEmpty, (!lbl.isEmpty || !k.isEmpty) else { return nil }
+            let env = f.envName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return SummonVaultField(
+                key: k.isEmpty ? lbl : k,
+                label: lbl.isEmpty ? k : lbl,
+                value: f.value,
+                secret: f.isSecret,
+                env_name: env.isEmpty ? nil : env,
+                placeholder: nil
+            )
+        }
+        guard !validFields.isEmpty else {
+            errorMessage = "请至少填写一个有效字段"
+            return
+        }
+        saving = true
+        errorMessage = nil
+        Task {
+            defer { saving = false }
+            do {
+                _ = try await store.saveVaultItem(
+                    id: id.isEmpty ? nil : id,
+                    name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                    category: category,
+                    note: note.trimmingCharacters(in: .whitespacesAndNewlines),
+                    fields: validFields
+                )
+                await onSaved()
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
             }
         }
     }
