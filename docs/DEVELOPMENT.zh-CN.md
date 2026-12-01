@@ -54,3 +54,14 @@
 - **不主动扩展验证范围**：除非用户另行明确要求，不自动运行回归、单元、集成、浏览器或真实模型测试，不补写测试或恢复已删除测试入口；不计算或比对文件/目录/数据哈希；不以额外验收报告或回执作为交付前置条件。
 - **环境与凭据**：构建与安装使用 Node.js 24+；模型与签名凭据沿用正式数据根的私有配置，不为看效果向模型发送样例任务或填充已清空的历史对话。
 - **如实处理错误与交付**：遇到真实运行或构建错误时直接修复并继续原任务；只有具体缺失条件确实导致无法继续时才报告阻塞。交付时如实说明已修改、已执行与仍未完成的事项。
+
+## 模块与运行时文档
+
+运行时从固定的 `instructions.md`、`guide.md`、`SKILL.md` 读取中文原文。各文件旁的英文版说明相同的角色与工具。
+
+| 用途 | 文档 |
+| --- | --- |
+| 模块 | [Android](../android/README.md) · [iOS](../ios/README.md) · [Web](../web/README.md) · [Bot 运行时](../bot/README.zh-CN.md) · [能力服务](../capabilities/README.zh-CN.md) · [Relay Hub](../relay/README.md) |
+| 角色 | [EggBot 角色指令](../bundled-bots/eggbot/instructions.md) |
+| 工作引擎 | [AGY](../bundled-engines/agy/guide.md) · [Claude Code](../bundled-engines/claude-code/guide.md) · [Codex](../bundled-engines/codex/guide.md) · [Grok Build](../bundled-engines/grok-build/guide.md) · [OpenCode](../bundled-engines/opencode/guide.md) |
+| 平台技能 | [群消息](../bundled-skills/chatroom/SKILL.md) · [文件与知识](../bundled-skills/host-files/SKILL.md) · [凭据](../bundled-skills/secrets/SKILL.md) · [自更新](../bundled-skills/self-update/SKILL.md) · [工作会话](../bundled-skills/sessions/SKILL.md) · [设置](../bundled-skills/settings/SKILL.md) · [唤醒](../bundled-skills/wakeups/SKILL.md) · [入站钩子](../bundled-skills/webhooks/SKILL.md) |

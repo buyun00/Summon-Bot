@@ -35,7 +35,7 @@ All platforms read `version`, monotonic `buildNumber`, `appUrl`, and `githubRepo
 npm run release:version
 ```
 
-This synchronizes workspace `package.json`, lockfiles, and the Xcode project version (Android reads `release.json` directly). After committing and pushing, run from the repository root:
+This synchronizes workspace `package.json`, lockfiles, and the Xcode project version (Android reads `release.json` directly). After the push, GitHub Actions builds the public release. A Summon development room hands off at that point and the user installs the update from the independent client. An external developer who also needs to update the existing runtime and produce a local Windows package can run the following command from the repository root.
 
 ```powershell
 npm run release:all
@@ -78,5 +78,5 @@ The [Client releases workflow](../.github/workflows/client-releases.yml) trigger
 
 ## 5. Production Boundaries & PWA Retirement
 
-- The backend runs exclusively from `D:/Relay-Bot-app` against `D:/Relay-Bot-data` on the fixed formal ports and URLs. Source `dist/` is strictly a backend build staging area; `D:/Relay-Bot-data/client-releases` is never wiped by backend cleanup and keeps only the current artifact per target.
+- The installed Tauri desktop client hosts the Windows runtime at `%LOCALAPPDATA%/Summon Bot/summon-runtime` and uses `D:/Relay-Bot-data` for business data. Source `dist/` is strictly a backend build staging area; `D:/Relay-Bot-data/client-releases` is never wiped by backend cleanup and keeps only the current artifact per target.
 - The Web app no longer registers a PWA or offline cache. Legacy `/sw.js` exists solely to clear old offline page caches and unregister itself while preserving user drafts and connection settings.

@@ -6,11 +6,13 @@ Summon Bot 仅运行唯一正式环境：业务数据根目录为 `D:/Relay-Bot-
 
 ## 1. 启停、状态与日志
 
-```powershell
-& "$env:LOCALAPPDATA\Summon Bot\summon-runtime\Start.ps1" -DataRoot D:/Relay-Bot-data
-& "$env:LOCALAPPDATA\Summon Bot\summon-runtime\Stop.ps1" -DataRoot D:/Relay-Bot-data
-npm run summon:status -- --data-root D:/Relay-Bot-data
-```
+以下是 Windows 上外部维护者按需选择的三个操作。Summon 自研群通过[开发与发行流程](DEVELOPMENT.zh-CN.md)交付。
+
+| 操作 | PowerShell |
+| --- | --- |
+| 启动 | `& "$env:LOCALAPPDATA\Summon Bot\summon-runtime\Start.ps1" -DataRoot D:/Relay-Bot-data` |
+| 正常停止 | `& "$env:LOCALAPPDATA\Summon Bot\summon-runtime\Stop.ps1" -DataRoot D:/Relay-Bot-data` |
+| 查看状态 | `npm run summon:status -- --data-root D:/Relay-Bot-data` |
 
 - 独立桌面端更新时通过 NSIS（Windows）或公证 DMG（macOS）自动停服、覆盖 `summon-runtime` 并重启新版；关闭桌面窗口不会停止后台服务，`https://bot.lin0.org` 与手机端保持持续在线。
 - 计划任务 StartupHub `Summon Bot` 指向 Tauri 内置 `summon-runtime/Start-Hidden.vbs` 运行看门狗，依据服务身份自动恢复意外退出的 Web 与网关进程；桌面端升级前会自动优雅停止看门狗，升级完成后重新拉起。正常停止会记录运行意图；用户主动暂停的 Bot、对话与执行会话在重启后继续维持暂停状态。
@@ -22,7 +24,7 @@ npm run summon:status -- --data-root D:/Relay-Bot-data
 
 ## 2. 发行与升级
 
-定稿、同步原生端、运行 `npm run release:version` 并提交推送后，执行 `npm run release:all` 即可完成正式网页/后端与 Windows 本机包更新（或单独运行 `npm run release:web -- --committed-only`）。详见 [客户端发行与更新](CLIENT_RELEASES.zh-CN.md)。
+外部开发者可用 `npm run release:web` 同步网页，或按需构建 Windows 本机发行物。自研群交付到 Git，GitHub Actions 构建后，由独立客户端安装更新。[客户端发行与更新](CLIENT_RELEASES.zh-CN.md)
 
 ### Windows Node 运行时要求
 

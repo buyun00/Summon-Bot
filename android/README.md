@@ -1,3 +1,5 @@
+[English](README.en.md) | 简体中文
+
 # Summon Bot Android
 
 原生 Android 客户端使用 Compose，通过协议 3 连接部署机。正式入口为 `https://bot.lin0.org`。

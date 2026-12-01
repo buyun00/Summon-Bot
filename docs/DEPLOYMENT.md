@@ -17,11 +17,10 @@ Keep the repository's single formal environment, install root, and data root, pr
 memories, tool records, and user files. Read existing private configs whenever credentials are needed—
 never write secrets into source code, chat replies, logs, or commits.
 
-Craft and iterate in Web first. Once finalized, sync native mobile clients and any required desktop changes,
-commit and push, then deploy and release via the established pipeline. Workspace builds may update the
-single formal Web entry during crafting; client installers are published only after finalization.
-Windows packages locally to the local release folder; macOS and Android build on GitHub Actions;
-iOS signs and uploads to TestFlight internal testing via GitHub Actions (see docs/IOS_TESTFLIGHT.md).
+Identify where this work is running. An external IDE can sync web changes to an existing Tauri installation.
+A Summon development room hands off through the source repository. Push the release commit, let GitHub Actions build it,
+and use the separately installed desktop client to install the update. Actions publishes the Windows, macOS and Android
+packages and distributes iOS through TestFlight.
 
 Perform only the builds, configuration, and restarts strictly required by this task—never start separate
 dev or preview servers. Respect repository rules against running/writing tests or computing hashes unless
@@ -33,7 +32,7 @@ explicitly requested. Fix real errors directly and report exact modified files, 
 | Purpose | Location |
 | --- | --- |
 | Source repository | `D:/Relay-Bot` |
-| Backend installation | `D:/Relay-Bot-app` |
+| Windows runtime host | The installed Tauri client embeds `%LOCALAPPDATA%/Summon Bot/summon-runtime` |
 | Formal business data | `D:/Relay-Bot-data` |
 | Local Windows releases | `D:/Relay-Bot-data/client-releases` |
 | Remote client releases | GitHub Releases: `buyun00/Summon-Bot` |
@@ -46,47 +45,13 @@ explicitly requested. Fix real errors directly and report exact modified files, 
 
 ## 3. Task Entrypoints
 
-Run the following commands from `D:/Relay-Bot` against the single formal installation.
+For external maintenance of a Windows installation, choose the start, stop or status action in [Operations](OPERATIONS.md). Install and initialize the standalone Tauri client first. The installer takes the in-place sync path when it finds an existing Tauri runtime. [Installer selection](../scripts/installation/install.mjs#L225)
 
-### Start or Stop the Existing Installation
-
-Start:
-
-```powershell
-& D:/Relay-Bot-app/Start.ps1 -DataRoot D:/Relay-Bot-data
-```
-
-Graceful stop:
-
-```powershell
-& D:/Relay-Bot-app/Stop.ps1 -DataRoot D:/Relay-Bot-data
-```
-
-Startup launches the currently selected installed release; source changes take effect only through the build-and-install pipeline.
-
-### Web Crafting Stage
-
-```powershell
-npm run release:web
-```
-
-Installs a protocol-compatible workspace build via the formal installer (including graceful drain, cutover, and restart). Changes take effect immediately on the single formal Web entry and appear in Tauri Desktop on refresh.
-
-### Full Release After Finalization
-
-Sync native mobile clients and desktop code per [Development Conventions](DEVELOPMENT.md), bump version and build number with `npm run release:version` per [Client Releases](CLIENT_RELEASES.md#2-versioning--local-windows-release), and commit and push your changes. If Tauri desktop dependencies need initial setup:
-
-```powershell
-npm ci --prefix desktop-tauri --no-audit --no-fund
-```
-
-Then run:
-
-```powershell
-npm run release:all
-```
-
-This builds the local Windows package, Web UI, and backend from the current Git commit. Same-protocol releases update Web immediately; protocol upgrades wait until same-commit Windows local packages, GitHub Releases, and iOS TestFlight internal builds are available. The pipeline stages new outputs first, updates metadata, and cleans superseded releases while keeping all valid data intact.
+| Where the change originates | Delivery path |
+| --- | --- |
+| External IDE, web iteration | Run `npm run release:web` from the source root to sync the workspace build to the existing Tauri runtime and view it at the production entry point. |
+| External IDE, finalized release | Sync native clients and necessary desktop changes, bump the version and push. GitHub Actions builds the same commit. For a local Windows release, use the [client release commands](CLIENT_RELEASES.md#2-versioning--local-windows-release). |
+| Summon development room | Edit the source repository, bump the release version and push. Actions builds the clients. Install the update from the separately installed desktop app so the dispatching job can finish before the installer drains the runtime. |
 
 ## 4. Further Reading
 

@@ -12,14 +12,14 @@ Repository-wide rules live in [AGENTS.md](../AGENTS.md); explicit follow-up user
 
 ## 2. Standard Development & Release Workflow
 
-1. **Craft & iterate on Web first**: Build and visually debug new features on the Web client through the single formal entry. During crafting, uncommitted workspace edits may be deployed to the formal Web entry with `npm run release:web`; do not finalize commits or publish mobile/desktop installers prematurely.
-2. **Sync native clients & desktop shell**: Once Web behavior, UX, and protocol are finalized, mirror them into native iOS (SwiftUI), native Android (Kotlin/Compose), and any required Tauri desktop code (`desktop-tauri/`). Web edits never auto-generate native mobile UIs.
-3. **Commit & push a unified baseline**: Bump versions via `npm run release:version` when shipping client updates, then commit and push so every platform artifact builds from the same Git commit.
-4. **Publish through platform channels**:
-   - Windows desktop builds locally and publishes only to `D:/Relay-Bot-data/client-releases` (never uploaded from localhost to GitHub);
-   - GitHub Releases for Windows, macOS (Apple Silicon `arm64` only, Developer ID signed & notarized), and Android are built and published by GitHub Actions from that commit;
-   - iOS signs, archives, and uploads to TestFlight internal testing via GitHub Actions.
-5. **Protocol upgrade ordering**: Whenever a change bumps the protocol version, ensure same-commit local Windows packages, GitHub Releases, and TestFlight builds are actually available before switching the formal Web/backend.
+The working tree is shared. Check `git status` before touching source and coordinate outstanding edits. Both development paths hand off through `main`.
+
+| Development path | Iteration and release |
+| --- | --- |
+| External developer or IDE | Iterate on the web UI first. `npm run release:web` can sync workspace changes to an initialized Tauri runtime. Once the web behavior is settled, update iOS, Android and any necessary desktop code, bump the release version, commit and push. |
+| Summon development room | Work on source in the repository. Bump the release version, commit and push. GitHub Actions builds the release, and the user installs it through the independent Tauri client. Local deployment and runtime control belong outside the room so it can finish its own job before shutdown. |
+
+GitHub Actions publishes Windows, Apple Silicon macOS and Android packages from the release commit. iOS is distributed via TestFlight. Local Windows packaging by an external developer writes to `D:/Relay-Bot-data/client-releases`. A protocol change requires the matching client builds to be available before the production runtime switches. [Release workflow](../.github/workflows/client-releases.yml) · [Client releases](CLIENT_RELEASES.md)
 
 ## 3. Four First-Party Clients & Update Channels
 
@@ -37,7 +37,7 @@ Repository-wide rules live in [AGENTS.md](../AGENTS.md); explicit follow-up user
 | Purpose | Path / Source |
 | --- | --- |
 | Source Git repository | `D:/Relay-Bot` |
-| Backend installation | `D:/Relay-Bot-app` |
+| Windows runtime host | Tauri client with embedded `%LOCALAPPDATA%/Summon Bot/summon-runtime` |
 | Formal business data | `D:/Relay-Bot-data` |
 | Local Windows releases | `D:/Relay-Bot-data/client-releases` |
 | Remote platform releases | GitHub Releases: `buyun00/Summon-Bot` |
@@ -51,3 +51,14 @@ Client downloads query `http://127.0.0.1:8787` first and fall back directly to G
 - **No unrequested test/hash overhead**: Unless explicitly requested by the user, do not run regression, unit, integration, browser, or live-model tests; do not write or restore tests; do not compute or compare file/directory/artifact hashes; and never gate delivery on extra verification reports.
 - **Runtime & credentials**: Build and install with Node.js 24+. Reuse host private configs for model and signing credentials—never send test prompts to models or populate cleared user chat history just to inspect UI.
 - **Direct error handling & truthful reporting**: Fix real build/runtime errors as they occur; report a blocker only when a concrete missing prerequisite prevents progress. Report truthfully what was changed, executed, and left pending.
+
+## Module and runtime references
+
+The runtime reads the Chinese originals at `instructions.md`, `guide.md` and `SKILL.md`. The English editions describe the same roles and tools.
+
+| Reference | Documents |
+| --- | --- |
+| Modules | [Android](../android/README.en.md) · [iOS](../ios/README.en.md) · [Web](../web/README.en.md) · [Bot runtime](../bot/README.md) · [Capabilities](../capabilities/README.md) · [Relay Hub](../relay/README.en.md) |
+| Role | [EggBot role instructions](../bundled-bots/eggbot/instructions.en.md) |
+| Work engines | [AGY](../bundled-engines/agy/guide.en.md) · [Claude Code](../bundled-engines/claude-code/guide.en.md) · [Codex](../bundled-engines/codex/guide.en.md) · [Grok Build](../bundled-engines/grok-build/guide.en.md) · [OpenCode](../bundled-engines/opencode/guide.en.md) |
+| Platform skills | [Room messages](../bundled-skills/chatroom/SKILL.en.md) · [Files and knowledge](../bundled-skills/host-files/SKILL.en.md) · [Credentials](../bundled-skills/secrets/SKILL.en.md) · [Self-update](../bundled-skills/self-update/SKILL.en.md) · [Sessions](../bundled-skills/sessions/SKILL.en.md) · [Settings](../bundled-skills/settings/SKILL.en.md) · [Wakeups](../bundled-skills/wakeups/SKILL.en.md) · [Webhooks](../bundled-skills/webhooks/SKILL.en.md) |

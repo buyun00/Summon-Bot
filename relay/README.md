@@ -1,3 +1,5 @@
+[English](README.en.md) | 简体中文
+
 # Summon Relay Hub
 
 轻量级多电脑互联中枢服务：提供邀请码账号管理、PC 节点出站 WSS 多路复用隧道、聚合 SSE 事件流、静态网页托管与统一 APNs 推送代理。

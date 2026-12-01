@@ -1,3 +1,5 @@
+English | [简体中文](README.zh-CN.md)
+
 # Summon Bot runtime
 
 The platform gateway embeds `BotRuntime` from `bot/src/runtime/bot.mjs`. The runtime uses the platform's tool definitions, authorization, persistence and host resource limits. Startup uses the project's managed installation.

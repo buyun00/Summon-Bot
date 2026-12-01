@@ -1,3 +1,5 @@
+[English](README.en.md) | 简体中文
+
 # Summon Bot iOS
 
 主仓库根目录的原生 iOS 客户端，使用 Swift 6、SwiftUI 和 iOS 26 的系统 Liquid Glass 控件。工程不依赖跨平台框架、CocoaPods 或 XcodeGen；iPhone 与 iPad 共用 `SummonBot` target。

@@ -1,44 +1,37 @@
-[English](EGGBOT.md) | [简体中文](EGGBOT.zh-CN.md)
+English | [简体中文](EGGBOT.zh-CN.md)
 
-# EggBot & Built-in Roles
+# EggBot and Built-in Roles
 
-Summon Bot does not require writing complex role matrices before starting a project. The platform ships with **5 core built-in roles** (defined in `roles/index.mjs`), pairing pre-installed **EggBot** and **Tool Onboarding Bot** with a per-group **Group Lead Bot** created automatically for every new group chat.
+“Let's settle on a video production process we can reuse” can call for three different responses. One room needs a long-term owner, another can invite someone already on the team, and a third has a specialist who has already taken the work. EggBot looks for that gap. The room lead and domain specialists handle the work itself. [Role definitions](../capabilities/bot-management/roles.mjs#L8) · [EggBot’s role instructions](../bundled-bots/eggbot/instructions.en.md)
 
-## 1. The Five Built-in Roles
+## Who joins a room
 
-| `role_id` | Display Name | Responsibility & Default Behavior |
+| Built-in role | Held by | Responsibility |
 | --- | --- | --- |
-| `default` | General Member | General-purpose collaborator. Drives assigned work concisely and reports verified conclusions; uses `send.prompt` cards whenever host choices or confirmations are needed. |
-| `group-lead` | Group Lead | Created synchronously for every regular group room (`bot-lead-<roomId>`). Hosts the room conversation by default, handles general requests, untagged messages, and prompt card replies, breaks down tasks, and closes the loop without stepping on specialists already handling a topic. |
-| `eggbot` | EggBot (Team Incubator) | Team formation and workflow improvement partner. Stays quietly in the background by default so Group Lead drives daily chat; intervenes when `@mentioned`, directly asked, or when it spots a clear long-term ownership gap or stalled handoff. |
-| `tool-onboarding` | Interface / Tool Bot | Central interface Bot. Helps look up, reuse, onboard, and coordinate repair for local CLIs, MCP servers, HTTP APIs, SSH endpoints, and external coding agents; supports scheduled usage reviews in `room-default-bot-maintenance`. |
-| `catalog-maintainer` | Connection Maintainer | Dedicated maintainer bound to a specific execution connection. Handles `connection.repair.request` events and probe mismatches, diagnoses versions/help/methods/scripts, repairs and re-verifies in place, and replies to the connection event with `send(..., reply_to)`. |
+| `group-lead` | Summon, the standing lead | Takes requests, distinguishes an inquiry from authorization to act, dispatches work, checks results and delivers them to the originating room. In the maintenance room it also coordinates engine maintenance. |
+| `eggbot` | EggBot, a standing team member | Looks for existing ownership, searches the team directory, invites available specialists and creates lasting roles where needed. It can stay quiet when someone has the work. |
+| `default` | A specialist created for a particular duty | Keeps a specific `public_duty`, individual instructions, materials and skills, and takes responsibility for work in that domain. |
 
-> Note: Domain specialists (such as Level Designer, UI Designer, Ops Specialist, QA Engineer, etc.) are spawned dynamically by EggBot or the user via `create_bot` with clear `public_duty` and private `instructions`—no hardcoded role entries are needed.
+At initialization, the instance creates or reuses Summon and EggBot. Creating an ordinary group normally adds both enabled members. Rooms can share the same member and have different specialists. Conversation context is per room, while identity, materials and work records belong to the Bot. [Default members](../capabilities/bot-management/service.mjs#L147) · [Room creation](../capabilities/chatroom/service.mjs#L871)
 
-## 2. Default Bots & Automatic Group Provisioning
+Early room examples feature a dedicated “Tool Bot”. Summon now coordinates local work engine onboarding and maintenance in the system maintenance room. A member leading a task in an ordinary room can select an enabled engine directly. [Current maintenance duty](../capabilities/bot-management/roles.mjs#L6) · [Dispatch entry point](../capabilities/platform/contract.mjs#L535)
 
-- **Pre-installed global Bots**: On startup, Summon creates or reuses two global built-in Bots:
-  - `bot-default-eggbot-local` (EggBot)
-  - `bot-default-tool-onboarding-local` (Interface / Tool Bot)
-  Existing configurations retain user-customized models, instructions, and enabled states; newly created default Bots use `model: { mode: "follow_default" }`.
-- **Automatic group team setup**: When creating a regular group (`mode: "group"`) via `create_room`, the platform synchronously creates that room's dedicated **Group Lead** (`group-lead`) and automatically adds enabled **EggBot** and **Interface Bot**, optionally binding a writable project workspace. Existing rooms follow their actual member list.
+## Why EggBot has its own identity and tools
 
-## 3. How EggBot Observes, Reuses & Spawns Specialists
+Members originally shared the beginning of their system prompt to allow prompt-cache reuse. When a new room needed a long-term owner, EggBot took itself for the room lead and started investigating the business problem. Appending an identity reminder to the latest message would still leave it with two conflicting descriptions of its job.
 
-1. **Quiet listening & real-time gap detection**:
-   - Like all other room members, EggBot listens to regular room messages (`mode: "all"`) through Fast-Read first. When Group Lead and existing specialists are making smooth progress, EggBot stays `quiet`.
-   - Whenever staffing discussions, ownership gaps, or clear collaboration bottlenecks appear, EggBot decides `main` on the spot without waiting for an `@` mention or fixed message count.
-2. **Search team directory before spawning**:
-   - EggBot calls `find(kind: "bot")` to search existing team members by name or `public_duty` (adding `scope: { kind: "room", id }` lists only current room members).
-   - If a suitable specialist already exists, EggBot invites them into the room via `configure_room` (with the current room `revision`) instead of creating duplicates.
-3. **Spawn & hand off cleanly**:
-   - When a genuine long-term independent ownership gap exists, EggBot calls `create_bot` with a clear name, `public_duty`, private `instructions`, and authorized model, invites the new Bot via `configure_room`, and posts a concise handoff via `send`.
-   - For a dedicated execution connection maintainer, `create_bot` accepts `role_id: "catalog-maintainer"`, `role_connection_id`, and `connection_revision` (from `read`) to bind maintenance and workspace authority atomically.
+The system prompt now opens with the current member's identity and duty. EggBot's room tools cover finding and creating members, organizing rooms, sending messages and saving materials. The member responsible for the business task can invoke a work engine. EggBot first searches with `find`, invites an existing match with `configure_room`, and uses `create_bot` only for a continuing gap, with a concrete first assignment. [Identity assembly](../bot/src/agent/engine.mjs#L146) · [Room tool selection](../bot/src/agent/engine.mjs#L512) · [Role-aware fast-read](../bot/src/runtime/fast-read.mjs#L59)
 
-## 4. Configuring Bot Roles & Instructions
+## One request, three expected outcomes
 
-- `instructions` stores long-term private user instructions, `public_duty` stores the public directory summary (up to 600 chars), and `role_id` selects the built-in role. The runtime layers built-in role instructions and personal instructions cleanly.
-- Update any field individually via `configure_bot` or `PATCH /api/bots/{id}` using the Bot's current `revision`. Setting `role_id: null` clears the built-in role.
-- Private Pi sessions preserve the role, instructions, and model binding captured at launch; shared Pi sessions follow their explicit input and resource grants.
-- See also: [Execution Onboarding Skill](../skills/summon-execution-onboarding/SKILL.md) and [Model Routing & Execution Connections](MODEL_CONNECTIONS.md).
+The video-production replay keeps the same final request and varies who is available and who has taken ownership. These are the expected behaviors specified by the fixtures. [G01 scenario notes](eggbot-replay/README.en.md#start-with-the-promo-video-room) · [Inputs](eggbot-replay/开发集/回放输入.jsonl) · [Expected outcomes](eggbot-replay/开发集/期望反应.jsonl)
+
+| Branch | When the user asks about the video workflow | Observable outcome |
+| --- | --- | --- |
+| G01-A | No video specialist inside or outside the room | Search the directory, create one suitable long-term role, add that member and hand off a concrete first task. |
+| G01-B | A suitable specialist already exists outside the room | Invite that specialist by the same member ID and hand off the task. |
+| G01-D | The specialist in the room has explicitly taken the work | Stay quiet and leave membership as it is. |
+
+In the original incident behind G01-A, fast-read selected `main` but the main conversation ended with zero tool calls. The replay therefore records routing, tool receipts, the identity of the invitee and the resulting membership. Development and holdout data are split by whole room, keeping closely related branches together. [Replay guide](eggbot-replay/README.en.md) · [Result comparison](../scripts/eggbot-replay/compare.mjs#L7)
+
+[System architecture](ARCHITECTURE.md) · [Model routing and execution connections](MODEL_CONNECTIONS.md)

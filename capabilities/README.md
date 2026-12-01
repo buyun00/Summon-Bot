@@ -1,3 +1,5 @@
+English | [简体中文](README.zh-CN.md)
+
 # Summon Capabilities
 
 The host gateway exposes Summon Bot's core microkernel capabilities:

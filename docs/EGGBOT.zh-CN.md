@@ -1,39 +1,37 @@
-[English](EGGBOT.md) | [简体中文](EGGBOT.zh-CN.md)
+[English](EGGBOT.md) | 简体中文
 
 # EggBot 与内置角色
 
-Summon Bot 不要求用户在开局前手写复杂的角色配置表。平台内置 3 种核心角色（定义于 `capabilities/bot-management/roles.mjs`），由全平台常驻主控 **Summon**、团队孵化伙伴 **EggBot** 与按需创建的长期专职成员协同完成日常需求推进、重活委派与团队扩张。
+同一句“把视频制作流程定下来，下次沿用”，在三个群里可能需要三种回应。有的群缺少长期负责人，有的群可以请团队里已有的专员加入，有的群里专员已经在做。EggBot 负责判断这种人员缺口。业务仍由群主控和相应专员推进。[角色定义](../capabilities/bot-management/roles.mjs#L8) · [EggBot 的岗位指令](../bundled-bots/eggbot/instructions.md)
 
-## 1. 三种内置角色
+## 群里的成员从哪里来
 
-| `role_id` | 显示名称 | 职责与默认行为 |
+| 内置角色 | 谁承担 | 在群里的责任 |
 | --- | --- | --- |
-| `group-lead` | 主控（Summon） | 全平台常驻主控，以分身形态入驻所有普通群聊与维护群（ID 为 `bot-lead-room-default-bot-maintenance`），跨群共享内部大脑与记忆。负责承接需求、区分调研（`inquiry`）与执行（`execute`）、把关方案、委派工作引擎与统筹收口；在系统维护群中还兼管工作引擎自检与桥接自愈。 |
-| `eggbot` | EggBot（团队孵化） | 团队孵化与协作改善伙伴（`bot-default-eggbot-local`）。日常顺畅时静默旁听；被 `@`、讨论分工、需要衍生独立业务群或发现长期专业缺口时介入，优先复用老成员，确有长期专业空白时才招新。 |
-| `default` | 专职成员 | 长期负责某专业领域的赛博员工，在各群的分身上下文彼此隔离防串台、内部记忆与工作会话互通；重活优先整包派给工作引擎（如 `agy` / `codex`），工位内审活后再向群内交付。 |
+| `group-lead` | 常驻主控 Summon | 承接请求，分清用户在问方案还是要求执行，委派工作、检查结果并回到原群交付。在系统维护群也负责协调工作引擎的维护。 |
+| `eggbot` | 常驻团队成员 EggBot | 观察谁已经负责，查团队目录，邀请已有专员或建立长期岗位。已有负责人时可以保持安静。 |
+| `default` | 按需要创建的专职成员 | 将具体专业职责写入 `public_duty` 和自己的指令，积累资料与技能，并对接下的工作负责。 |
 
-> 说明：工作引擎（`agy`、`codex`、`claude-code`、`grok-build`）由平台在 `D:/Relay-Bot-data/engines/` 统一提供，无需为其创建独立 Bot 成员。
+实例初始化时创建或复用 Summon 和 EggBot。默认创建普通群时，系统把已启用的两位成员加入群中。不同群可以复用同一个人，也可以各有自己的专员。群对话分别保存，Bot 的身份、资料和工作记录随成员保留。[预置成员](../capabilities/bot-management/service.mjs#L147) · [建群逻辑](../capabilities/chatroom/service.mjs#L871)
 
-## 2. 预置 Bot 与自动入群机制
+早期群聊示例里出现过单独的“总接口 Bot”。现在系统维护群的 Summon 承担本机工作引擎的接入与维护职责，普通群里的工作负责人直接选用已经启用的引擎。[当前维护职责](../capabilities/bot-management/roles.mjs#L6) · [派工入口](../capabilities/platform/contract.mjs#L535)
 
-- **实例启动预置**：Summon 启动时自动创建或复用全局主控 **Summon**（`bot-lead-room-default-bot-maintenance`）与 **EggBot**（`bot-default-eggbot-local`），均默认跟随实例默认模型配置。
-- **建群自动编队**：通过 `create_room` 创建普通群聊（`mode: "group"`）时，默认自动入驻常驻主控 **Summon** 分身与 **EggBot**，可同时绑定项目工作区与指定专职成员。已有群聊仍以实际成员列表为准。
+## EggBot 为什么有自己的身份和工具
 
-## 3. EggBot 的观察、复用与孵化流程
+早期多个成员共用系统提示的开头，以便复用模型前缀缓存。一次新群里需要有人长期跟进业务，EggBot 却把自己当成主控，亲自去调查。仅在本轮消息里提醒它“你是 EggBot”，仍会让它读到互相冲突的职责。
 
-1. **静默旁听与实时补位**：
-   - EggBot 与群内其他成员一样默认正常听群（`mode: "all"`），常规群消息首先进入快读层；当群主控或现有专责成员运转顺畅时，EggBot 直接判 `quiet` 保持安静。
-   - 一旦群内出现分工讨论、职责缺口或明显协作卡点，EggBot 会随时判 `main` 介入，无需等待被 `@` 或攒满固定条数。
-2. **先查全团队再决定复用或新建**：
-   - 调用 `find(kind: "bot")` 按名称或 `public_duty` 搜索全团队已有成员（加 `scope: { kind: "room", id }` 则只列本群成员）。
-   - 若团队中已有合适专员，直接调用 `configure_room`（带当前房间 `revision`）邀请其入群，避免重复造轮子。
-3. **孵化新专责成员并清晰交接**：
-   - 当确需长期独立负责某领域时，调用 `create_bot` 写清名称、`public_duty`（供团队目录检索）、私有 `instructions` 与获准模型，再用 `configure_room` 拉入群中，并通过 `send` 简明交接目标、输入来源与交付位置。
-   - 如需创建某个执行连接的专属维护 Bot，可同时传入 `role_id: "catalog-maintainer"`、`role_connection_id` 与来自 `read` 的 `connection_revision`，原子完成维护权限与工作区绑定。
+现在系统提示先写当前成员的身份和职责。EggBot 的群内工具允许查人、建人、组群、发言和保存资料，工作引擎由负责业务的成员调用。需要补位时，EggBot 先用 `find` 查团队目录，有合适人选就用 `configure_room` 邀入原群，确定存在长期空缺才用 `create_bot` 建立岗位并交接第一项工作。[身份组装](../bot/src/agent/engine.mjs#L146) · [群内工具选择](../bot/src/agent/engine.mjs#L512) · [快读时的岗位判断](../bot/src/runtime/fast-read.mjs#L59)
 
-## 4. Bot 角色与指令配置
+## 同一个需求的三种预期行为
 
-- `instructions` 保存用户自定义长期指令，`public_duty` 保存公开职责摘要（最多 600 字符），`role_id` 指定内置角色。运行时系统提示词会将内置角色说明与个人指令分层组装。
-- 可通过 `configure_bot` 或 `PATCH /api/bots/{id}` 携带当前 `revision` 单独修改任一字段；将 `role_id` 设为 `null` 可清除内置角色。
-- 私有 Pi Session 保留开启时的角色、指令与模型绑定；共享 Pi Session 使用自身显式声明的输入与资源授权。
-- 关于工具接入与维护协议细节，参见 [执行连接接入手册](../skills/summon-execution-onboarding/SKILL.md) 与 [模型路由与执行连接](MODEL_CONNECTIONS.zh-CN.md)。
+仓库中的宣传片群回放保留了同一句末尾请求，只改变可用人员和谁已接手。下表是样本定义的预期行为。[G01 场景说明](eggbot-replay/README.md#先看宣传片群) · [输入](eggbot-replay/开发集/回放输入.jsonl) · [预期反应](eggbot-replay/开发集/期望反应.jsonl)
+
+| 分支 | 用户再次提到视频制作流程时 | 应当观察到什么 |
+| --- | --- | --- |
+| G01-A | 群内外都没有视频负责人 | 查目录，建立一个合适的长期岗位，加入群并交接第一项具体工作。 |
+| G01-B | 团队目录里已有一位群外视频专员 | 邀请那位专员，保留同一个成员 ID，把工作交给他。 |
+| G01-D | 群内的视频专员已经明确接手 | 保持安静，成员名单维持原状。 |
+
+G01-A 的原始现场里，快读已经选了 `main`，主对话却以零次工具调用结束。因此回放分别记录有没有介入、邀请的是谁、工具有没有成功，以及群的成员实际怎样变化。开发集和留出集按整群划分，同一组相似分支留在同一侧。[回放说明](eggbot-replay/README.md) · [结果比较器](../scripts/eggbot-replay/compare.mjs#L7)
+
+[系统总体架构](ARCHITECTURE.zh-CN.md) · [模型路由与执行连接](MODEL_CONNECTIONS.zh-CN.md)

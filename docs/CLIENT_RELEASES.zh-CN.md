@@ -35,7 +35,7 @@ GitHub Release 固定使用 3 个滚动标签：
 npm run release:version
 ```
 
-该命令同步更新根包、工作区包、锁文件与 Xcode 工程版本，Android 构建直接读取同一 `release.json`。提交并推送本次改动后，在仓库根目录执行：
+该命令同步更新根包、工作区包、锁文件与 Xcode 工程版本，Android 构建直接读取同一 `release.json`。提交并推送后，GitHub Actions 构建公开发行包。自研群在推送处完成交接，用户通过独立客户端安装更新。外部开发者如需同时更新已有运行时并制作 Windows 本机发行物，可在源码根目录运行以下命令。
 
 ```powershell
 npm run release:all

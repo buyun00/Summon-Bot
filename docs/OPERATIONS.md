@@ -2,15 +2,17 @@
 
 # Operations & Maintenance
 
-Summon Bot operates a single formal production environment: business data lives in `D:/Relay-Bot-data` and backend binaries live in `D:/Relay-Bot-app`. Public HTTPS (`https://bot.lin0.org`) and local loopback (`http://127.0.0.1:8787`) serve the same running instance and data.
+The installed Tauri desktop client hosts the Windows runtime at `%LOCALAPPDATA%/Summon Bot/summon-runtime`. Business data lives in `D:/Relay-Bot-data`. The public URL (`https://bot.lin0.org`) and the local URL (`http://127.0.0.1:8787`) reach the same instance.
 
 ## 1. Start, Stop, Status & Logs
 
-```powershell
-& D:/Relay-Bot-app/Start.ps1 -DataRoot D:/Relay-Bot-data
-& D:/Relay-Bot-app/Stop.ps1 -DataRoot D:/Relay-Bot-data
-npm run summon:status -- --data-root D:/Relay-Bot-data
-```
+Choose the required action from an external Windows maintenance session. Summon development rooms use the [source and release workflow](DEVELOPMENT.md).
+
+| Action | PowerShell |
+| --- | --- |
+| Start | `& "$env:LOCALAPPDATA\Summon Bot\summon-runtime\Start.ps1" -DataRoot D:/Relay-Bot-data` |
+| Stop gracefully | `& "$env:LOCALAPPDATA\Summon Bot\summon-runtime\Stop.ps1" -DataRoot D:/Relay-Bot-data` |
+| Inspect status | `npm run summon:status -- --data-root D:/Relay-Bot-data` |
 
 - Windows launchers run the bundled Node executable from the active release. Double-clicking `Start-Hidden.vbs` or `Run.cmd` launches without a visible terminal window.
 - The StartupHub `Summon Bot` scheduled task runs the watchdog through the same entrypoint, automatically recovering exited Web or gateway processes by service identity. Graceful stops persist desired state; user-paused Bots, conversations, and execution sessions remain paused across restarts.
@@ -22,7 +24,7 @@ npm run summon:status -- --data-root D:/Relay-Bot-data
 
 ## 2. Releases & Upgrades
 
-After finalizing changes, syncing native clients, bumping `release.json`, and pushing, run `npm run release:all` to update the formal Web/backend and local Windows package (or `npm run release:web -- --committed-only` for backend/Web only). See [Client Releases & Auto-Update](CLIENT_RELEASES.md).
+An external developer can sync web changes with `npm run release:web` or build a local Windows release. A Summon development room hands off through Git. The independently installed client updates from the release built by GitHub Actions. [Client releases](CLIENT_RELEASES.md)
 
 ### Windows Node Runtime Requirement
 

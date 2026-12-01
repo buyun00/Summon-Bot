@@ -17,10 +17,9 @@ docs/OPERATIONS.zh-CN.md 和 docs/CLIENT_RELEASES.zh-CN.md，再检查当前代�
 记忆、工具记录与用户文件。需要凭据时读取已有私有配置，
 不要把凭据写进代码、聊天、日志或提交。
 
-先在网页制作效果。网页定稿后同步原生手机端与必要的桌面代码，
-提交并推送，再按现有流程部署和发布。制作阶段可以更新正式网页，
-客户端安装包在定稿后发布；Windows 默认本地打包，macOS 和 Android 默认由 GitHub Actions 构建，
-iOS 使用 GitHub Actions 签名上传并通过 TestFlight 内部测试分发，操作见 docs/IOS_TESTFLIGHT.zh-CN.md。
+识别发起方。外部 IDE 可以将网页改动同步到已运行的 Tauri 实例。
+Summon 自研群交付到源码仓库，提交并推送后由 GitHub Actions 构建，用户在独立客户端安装更新。
+Windows、macOS 和 Android 的公开包均由 Actions 发布，iOS 经 TestFlight 分发。
 
 只完成当前任务必要的构建、配置和启停，不另起开发或预览服务。
 遵守仓库关于不自动运行或补写测试、不计算或比对哈希的约定，
@@ -33,7 +32,7 @@ iOS 使用 GitHub Actions 签名上传并通过 TestFlight 内部测试分发，
 | 用途 | 位置 |
 | --- | --- |
 | 源码仓库 | `D:/Relay-Bot` |
-| 后端程序安装 | `D:/Relay-Bot-app` |
+| Windows 运行主体 | 独立 Tauri 客户端内嵌的 `%LOCALAPPDATA%/Summon Bot/summon-runtime` |
 | 正式业务数据 | `D:/Relay-Bot-data` |
 | Windows 本机发行物 | `D:/Relay-Bot-data/client-releases` |
 | 各平台远程发行物 | GitHub Releases：`buyun00/Summon-Bot` |
@@ -46,47 +45,13 @@ iOS 使用 GitHub Actions 签名上传并通过 TestFlight 内部测试分发，
 
 ## 3. 按任务选择操作入口
 
-以下命令均在 `D:/Relay-Bot` 下针对唯一正式安装执行。
+从外部维护 Windows 安装时，可按[运行维护](OPERATIONS.zh-CN.md)选择启动、停止或查看状态。先用独立 Tauri 客户端完成首次安装和初始化。安装器识别到已有 Tauri 运行时后，才会走原位同步分支。[安装器](../scripts/installation/install.mjs#L225)
 
-### 仅启动或停止已有安装
-
-启动：
-
-```powershell
-& D:/Relay-Bot-app/Start.ps1 -DataRoot D:/Relay-Bot-data
-```
-
-正常停止：
-
-```powershell
-& D:/Relay-Bot-app/Stop.ps1 -DataRoot D:/Relay-Bot-data
-```
-
-启动直接沿用已安装并选定的当前发行版本；源码修改需通过构建安装流程生效。
-
-### 网页制作阶段
-
-```powershell
-npm run release:web
-```
-
-安装与现行协议兼容的工作区构建，由安装器自动完成有序排空、切换与启动。制作阶段的界面或逻辑改动在唯一正式网页生效，Tauri 桌面端刷新后同步呈现。
-
-### 定稿后的完整发布
-
-先按 [开发方式](DEVELOPMENT.zh-CN.md) 同步原生移动端与必要的桌面代码，按 [客户端发行与更新](CLIENT_RELEASES.zh-CN.md#2-版本递增与-windows-本地发布) 运行 `npm run release:version` 递增版本与构建号，提交并推送本次负责的文件。首次准备 Tauri 桌面依赖时运行：
-
-```powershell
-npm ci --prefix desktop-tauri --no-audit --no-fund
-```
-
-随后执行：
-
-```powershell
-npm run release:all
-```
-
-该入口从当前 Git 提交构建 Windows 本机包、正式网页与后端。同协议发布可直接更新 Web；若涉及协议升级，需等待同提交的 Windows 本机包、GitHub Releases 与 iOS TestFlight 内部版本就绪后再切换。发布流程先就位新产物，再更新最新版元数据并清理被替代产物，有效业务数据原样保留。
+| 发起位置 | 交付路径 |
+| --- | --- |
+| 外部 IDE，调试网页 | 在源码根目录运行 `npm run release:web`，把工作区构建同步到已有 Tauri 运行时，在正式入口看效果。 |
+| 外部 IDE，定稿发行 | 同步原生端和必要的桌面改动，递增版本并推送。GitHub Actions 从同一提交构建。需要 Windows 本机发行包时，使用[客户端发行命令](CLIENT_RELEASES.zh-CN.md#2-版本递增与-windows-本地发布)。 |
+| Summon 自研群 | 在源码仓库完成修改、递增发行版本并推送，由 Actions 构建，使用独立客户端的“安装更新”完成升级。这样发起任务的进程可以先退出，安装器排空时不会等它部署自己。 |
 
 ## 4. 延伸参考
 

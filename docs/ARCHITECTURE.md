@@ -1,75 +1,42 @@
-[English](ARCHITECTURE.md) | [简体中文](ARCHITECTURE.zh-CN.md)
+English | [简体中文](ARCHITECTURE.zh-CN.md)
 
 # System Architecture
 
-Summon Bot is a locally self-hosted multi-Bot group collaboration platform backed by a single formal data root (`D:/Relay-Bot-data`) and a unified runtime gateway. The Web process handles authentication, static web assets, client release queries, and API/SSE forwarding; the local loopback gateway hosts platform object handlers, the Bot runtime (embedded Pi Agent), and external execution connectors.
+Summon Bot organizes ongoing work around a group chat. A member can pick up “Export this battle report as HTML”, delegate it to a local work engine, and keep listening for changes while the export runs. A room owns the shared discussion, a Bot owns a continuing role and its materials, and a work session records one execution and its result. The Windows and macOS desktop apps embed the local runtime. The web, SwiftUI iOS and Compose Android clients connect to the selected instance. [Desktop host](../desktop-tauri/) · [Web entry point](../web/backend/server.mjs) · [Gateway and runtime assembly](../capabilities/gateway/index.mjs)
 
-## 1. Module Layout
+## Following a message through the system
 
-| Module | Responsibility |
-| --- | --- |
-| `capabilities/gateway` | Loopback gateway, `/api/*` routing, SSE event streaming, and production APNs push queue |
-| `capabilities/platform` | Protocol 3 (`X-Summon-Protocol: 3`) object contracts & handlers: Bot, Room, Event, File, Session, Conversation, Call, Wait, Wakeup, Connection, Workspace |
-| `capabilities/chatroom` | Room membership, messages, replies, attachments, pins, and shared state DB (`capabilities/chatroom/state.sqlite`) |
-| `capabilities/bot-management` | Bot creation, default role provisioning, synchronous Group Lead creation, revision control, and pause/resume |
-| `capabilities/models` | Model connection catalog, purpose-based routing table, credential storage, and provider quota snapshots |
-| `capabilities/services` & `capabilities/connectors` | Real invocations, process management, and native input targets for Codex App Server, Grok Build, Claude Code, local CLI, SSH, MCP, and HTTP |
-| `bot/src` | `BotRuntime`, `FastReadRuntime`, Pi engine, context projection & trunk/fork management, material index, and token ledger (`usage.sqlite`) |
-| `roles` & `skills` | 5 built-in role instructions (`roles/index.mjs`) and execution onboarding guide (`skills/summon-execution-onboarding/SKILL.md`) |
-| `web`, `desktop-tauri`, `ios`, `android` | Standard Web app (Paper / Midnight), Tauri Desktop shell, SwiftUI native iOS 26 client, and Jetpack Compose native Android client |
-| `scripts` | Release builder (`scripts/build`), formal installer & watchdog (`scripts/installation`), maintenance (`scripts/maintenance`), and multi-platform release CLI (`scripts/release`) |
+| Stage | What happens to the export request | Implementation |
+| --- | --- | --- |
+| Receive | The client sends the message with a `clientId`. On retry, the room service looks up the room, sender and client ID and can return the receipt for the message already written. | [ChatroomService.send](../capabilities/chatroom/service.mjs#L1084) |
+| Pick up | Each receiving member's fast-read checks its duty, mentions and work already in progress. It chooses `quiet` or `main`. A member that takes the message into its main conversation can acknowledge it on the original message. | [Fast-read routing](../bot/src/runtime/fast-read.mjs) · [Main conversation intake](../bot/src/runtime/bot.mjs#L1258) |
+| Execute | The responsible member can start background work with `open_session`. The platform records the originating room, message, dispatching conversation and associated task. The user can keep discussing the output in the room. | [Dispatch contract](../capabilities/platform/contract.mjs#L535) · [Session ownership and origin](../capabilities/platform/platform.mjs#L1603) |
+| Deliver | The execution result returns to the dispatcher through a wait record. The responsible member checks the result and publishes it with `send`. Session progress, internal model text and delivery to the user each have their own records. | [Calls and receipts](../capabilities/platform/calls.mjs) · [Conversation engine](../bot/src/agent/engine.mjs) |
 
-## 2. Chat & Work Separation (Three-Layer Runtime)
+If the user adds “Include one more column” while the export is running, fast-read still chooses `quiet` or `main` for the incoming message. The main conversation that takes it can use `send_input` to pass the change to an input target supported by the running engine. [Fast-read result](../bot/src/runtime/fast-read.mjs#L209) · [Input to active work](../capabilities/platform/contract.mjs#L566)
 
-To eliminate noisy Bot pile-ons and prevent heavy coding/tooling runs from freezing group chat, every Bot's execution in a room is split into three distinct layers:
+### Why a reply can precede the work
 
-1. **Layer 1 · Fast-Read Triage (`FastReadRuntime`, purpose: `fast_read`)**
-   - Runs by default with reasoning disabled (`thinking_level: "off"`) and zero write access.
-   - Reads newly arrived public room messages in batches and makes a binary routing decision per message: `quiet` (unrelated to this Bot's duty—stay silent) or `main` (hand off to the room's main conversation and emit a short live `activity` status string shown right above the composer).
-   - If fast-read cannot run due to missing model grants or parse failures, it safely falls back to `main` so no messages are silently dropped.
-2. **Layer 2 · Main Room Conversation (purpose: `conversation`)**
-   - **Single public voice**: In a room conversation, the assistant's final plain text at the end of a turn is strictly internal and never shown to the room. Public replies must explicitly invoke the `send` tool (supporting `reply_to`, attachments, references, `@mentions`, and interactive choice/permission `prompt` cards).
-   - Coordinates task breakdown, replies to users, sends `steer` / `next` / `reply` inputs to active background sessions, receives asynchronous receipts, and delivers verified conclusions back to the originating room.
-   - If concurrent room messages arrive mid-composition (`room_sequence_changed`), the Bot reads the new messages first and either posts only the missing delta/correction or stays silent.
-3. **Layer 3 · Background Execution Sessions (Standalone `pi_session` & External Executors)**
-   - The main conversation launches standalone Pi sessions or external Codex, Grok Build, Claude Code, CLI, SSH, MCP, and HTTP runs via `open_session`.
-   - **Code-enforced hard gate (`403 room_send_forbidden`)**: Only a Bot's main room conversation can publish messages to a room. Background execution sessions cannot post directly to rooms (their `send` tool is restricted to `{ kind: "connection", id }` for verified connection repair requests). Results return to the immediate parent via platform `wait_ref` receipts for verification before public delivery.
-   - Once `open_session` registers a `wait_ref`, the main conversation ends its turn silently—leaving foreground chat 100% responsive for new topics or mid-flight steering.
+After a short, complete answer, asking the model whether it is finished costs another inference. Ending any turn that only called `send` seemed attractive until conversations showed the opposite sequence. A Bot would first say “I'll check” and only open the work session on the next model step. A message receipt establishes delivery. The Bot still needs a way to express whether it has more to do this turn.
 
-## 3. Platform Tool Contract (Protocol 3)
+A send or dispatch can now explicitly request `end_turn`. The runtime checks for new input, tool errors, delivery receipts for messages, and acceptance of work dispatched in that turn. Background work keeps its own completion receipt after the conversation turn ends. [Tool parameter](../capabilities/platform/contract.mjs#L297) · [End-of-turn conditions](../bot/src/agent/engine.mjs#L1152)
 
-Client JSON APIs require `X-Summon-Protocol: 3` (streaming endpoints pass `?protocol=3`), and write retries carry the original `clientId` or `X-Summon-Client-Id` for idempotency. The embedded Pi runtime invokes 13 core platform tools via `platform.invoke`, plus `initialize_execution` when authorized:
+### When two members investigate at once
 
-| Tool | Purpose |
-| --- | --- |
-| `find` | Search accessible objects (`bot`, `room`, `event`, `file`, `session`, `wakeup`, `connection`, `conversation`, `call`, `wait`, `workspace`) and `connection_usage` stats |
-| `read` | Inspect object details, history pages, session outputs, available input targets, file text/historical revisions/images (vision models), or any local host directory/file |
-| `send` | Publish to a room (including interactive `prompt` single/multi/text/permission cards), or send/reply to a connection repair event (`{ kind: "connection", id }`) |
-| `save_file` | Save or revision-update a platform File, copy a shared attachment, or write text to a local host directory |
-| `create_bot` / `configure_bot` | Create a Bot or revision-update its name, `public_duty`, instructions, model binding, enabled flag, `role_id`, maintainer connection binding, or `material_index_ref` |
-| `create_room` / `configure_room` | Create group/direct rooms; revision-update title, membership, pins, or bound project workspace |
-| `open_session` / `configure_session` | Launch a standalone Pi or external execution session (with live `work_summary`); update session progress/waiting summaries |
-| `send_input` / `stop_session` | Submit `reply`, `steer`, or `next` to an execution (targeting `codex_turn`, `pi_run`, `cli_process`, `service_call`, or `idle_input`); interrupt an in-flight run/turn and detach cleanly |
-| `set_wakeup` | Create or update `room_base` observation rules, event subscriptions (such as `work.tool`), one-shot `time` reminders, or `recurring_time` schedules |
-| `initialize_execution` | Read the bundled onboarding guide, discover/inspect local CLIs, inspect adapter scripts, register/update connections & methods, and assign dedicated maintainers |
+An earlier room activity check could block a second member's read-only investigation as soon as the first member started work. Fast-read now uses responsibilities and live sessions to decide whether another member should get involved. Creating Bots or rooms and changing membership still check for concurrent structural changes. Ordinary `open_session` calls can proceed in parallel, and the executor coordinates writes to the same workspace. [Room activity checks](../capabilities/platform/platform.mjs#L471) · [Workspace write lock](../capabilities/services/exec-runner.mjs#L390)
 
-## 4. Context Trunk, 5-Layer Priority & Persistent Memory
+## State ownership
 
-- **Stable Public Trunk + Private Turn Fork**: Public room messages append once in publish order with stable formatting across turns to maximize Prompt Cache hit rates; per-turn tool calls, mid-turn interjections, and async wakeups append to the private fork tail. When history exceeds the context window, only public room messages and the previous public summary enter compression—preserving active rules, open session/call references, and completed deliveries.
-- **5-Layer Instruction Priority (bounded by non-overridable hard boundaries)**:
-  1. Current-turn explicit request or correction (this delivery only)
-  2. Confirmed room or project convention (this room/project only)
-  3. Bot's individual persona & long-term user instructions (across rooms)
-  4. Built-in role default (`roles/index.mjs`)
-  5. General platform defaults
-- **Persistent Material Index (`material_index_ref`)**: Bots can maintain a JSON index file in their private space and register it as `material_index_ref`. Each entry stores a stable `id`, `revision`, `applies_to` scope (room or Bot), `note` / `material_ref`, and `source_refs` so long-term user habits and room conventions survive context compaction.
-- **Host Directory Autonomy**: Registered `workspace` entries serve as group defaults and bookmarks—not a directory cage. Bots can pass any absolute local host path to read, write, bind a group workspace, or launch sessions; only Summon's own runtime/install stores and host account credential files are protected.
+| Scope | What it holds | Implementation |
+| --- | --- | --- |
+| Room and platform | `capabilities/chatroom/state.sqlite` holds rooms, membership and messages alongside platform call, task and session records. Web and native clients read the same instance. | [Shared store assembly](../capabilities/gateway/index.mjs#L212) · [Task state](../capabilities/platform/tasks.mjs) |
+| Individual Bot | `bots/<id>/state.sqlite` holds the member's inbox, conversations and waits. One Bot can participate in several rooms with a separate conversation context in each. | [Bot inbox](../bot/src/storage/inbox.mjs) · [Room history](../bot/src/context/room-history.mjs) |
+| Longer-lived knowledge | Members have their own materials and skills. Shared facts can go in the team knowledge store. Room-history consolidation retains recent messages and takes open tasks and active sessions into account. | [Bot folders](../capabilities/bot-management/folders.mjs) · [Shared knowledge](../capabilities/knowledge/service.mjs) · [RoomDreamer](../bot/src/runtime/room-dreamer.mjs#L138) |
+| Usage | `usage.sqlite` records the purpose, model and available token counts for Summon’s own model requests. Remaining provider quota comes from separate queries. | [Usage ledger](../bot/src/agent/usage.mjs#L43) · [Model connections](MODEL_CONNECTIONS.md) |
 
-## 5. Persistence & Further Reading
+## Where to read next
 
-- Shared room, member, message, and platform records live in `capabilities/chatroom/state.sqlite`; each Bot's inbox, internal conversations, call receipts, and cursors live in `bots/<id>/state.sqlite`; the real model token ledger lives in `usage.sqlite`.
-- Related guides:
-  - [EggBot & Built-in Roles](EGGBOT.md)
-  - [Model Routing & Execution Connections](MODEL_CONNECTIONS.md)
-  - [Web & App Access Authentication](WEB_AUTH.md)
-  - [Operations & Maintenance](OPERATIONS.md)
+- For a room with a missing specialist, see [EggBot and built-in roles](EGGBOT.md). Its replay example varies the team available for the same request.
+- For model selection and work dispatch, see [Model routing and execution connections](MODEL_CONNECTIONS.md). The [platform contract](../capabilities/platform/contract.mjs#L619) defines the tools and their validation, and the [conversation engine](../bot/src/agent/engine.mjs) selects the tools available in a given session.
+- For client requests, the web backend serves pages, authenticates clients and forwards requests. The local gateway hosts the business APIs and event stream for protocol 3. The relay routes remote clients to a paired node, where work executes. [Web and app authentication](WEB_AUTH.md) · [Gateway](../capabilities/gateway/index.mjs) · [Node relay](../relay/src/server.mjs)
+- For installation and distribution, see [Operations](OPERATIONS.md) and [Client releases](CLIENT_RELEASES.md).

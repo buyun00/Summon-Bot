@@ -1,3 +1,5 @@
+[English](README.en.md) | 简体中文
+
 # Summon Bot Web
 
 Web 只负责用户 HTTP 入口、普通网页与客户端发行包分发。`startWeb({ gatewayUrl, gatewayToken, ... })`
