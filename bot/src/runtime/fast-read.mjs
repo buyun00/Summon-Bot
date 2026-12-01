@@ -1020,6 +1020,12 @@ export class FastReadRuntime {
     return Promise.allSettled(entries.map(entry => entry.done));
   }
 
+  stopRoom(roomId) {
+    const entries = [...this.active.values(), ...this.watching.values()].filter(entry => entry.roomId === roomId);
+    for (const entry of entries) entry.controller.abort(runtimeFailure('execution_interrupted', 'Room was archived or stopped', 409));
+    return Promise.allSettled(entries.map(entry => entry.done));
+  }
+
   drainActive() {
     return [...this.active.values()].map(entry => ({
       id: entry.key,

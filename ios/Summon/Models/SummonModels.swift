@@ -157,6 +157,7 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
     var clientId: String?
     var createdAt: String?
     var sequence: Int?
+    var awaitingReply: Bool?
     var prompt: SummonJSONValue?
     var promptResponse: SummonJSONValue?
     var promptAnswer: SummonJSONValue?
@@ -200,7 +201,7 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
     }
 
     // The previous on-device snapshot stored a single target. Import it as a mention.
-    private enum StoredFields: String, CodingKey { case toBotId, internal_only }
+    private enum StoredFields: String, CodingKey { case toBotId, internal_only, awaiting_reply }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -223,6 +224,8 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
         clientId = try c.decodeIfPresent(String.self, forKey: .clientId)
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
         sequence = try c.decodeIfPresent(Int.self, forKey: .sequence)
+        awaitingReply = try c.decodeIfPresent(Bool.self, forKey: .awaitingReply)
+            ?? stored.decodeIfPresent(Bool.self, forKey: .awaiting_reply)
         prompt = try c.decodeIfPresent(SummonJSONValue.self, forKey: .prompt)
         promptResponse = try c.decodeIfPresent(SummonJSONValue.self, forKey: .promptResponse)
         promptAnswer = try c.decodeIfPresent(SummonJSONValue.self, forKey: .promptAnswer)
@@ -381,6 +384,19 @@ struct SummonWebhookLog: Codable, Identifiable, Equatable, Sendable {
     var preview: String?
 }
 
+struct SummonPendingPrompt: Codable, Equatable, Sendable {
+    var kind: String
+    var message_id: String
+    var sequence: Int?
+    var sender_id: String?
+    var sender_name: String?
+    var title: String?
+    var preview: String?
+    var count: Int?
+
+    var isStrongConfirm: Bool { ["confirm", "permission", "secret"].contains(kind) }
+}
+
 struct SummonRoom: Codable, Identifiable, Equatable, Sendable {
     var deletable: Bool?
     var archivable: Bool?
@@ -391,6 +407,7 @@ struct SummonRoom: Codable, Identifiable, Equatable, Sendable {
     var members: [String]
     var lead_bot_id: String?
     var auto_title_pending: Bool? = nil
+    var pending_prompt: SummonPendingPrompt? = nil
     var pins: [SummonReference]?
     var revision: Int?
     var lastMessage: SummonMessage?

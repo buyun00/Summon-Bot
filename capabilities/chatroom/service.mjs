@@ -357,6 +357,11 @@ export class ChatroomService {
         AND ${visibleToUserMessage}
       ORDER BY created_at DESC,rowid DESC LIMIT 1
     `);
+    this.recentVisibleMessages = store.db.prepare(`
+      SELECT rowid AS sequence,data FROM records
+      WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND ${visibleToUserMessage}
+      ORDER BY created_at DESC,rowid DESC LIMIT 25
+    `);
     this.messageRow = store.db.prepare("SELECT rowid AS sequence,created_at,data FROM records WHERE kind='messages' AND id=?");
     this.sentReply = store.db.prepare(`SELECT rowid AS sequence,data FROM records WHERE kind='messages'
       AND json_extract(data,'$.roomId')=? AND json_extract(data,'$.senderId')=? AND json_extract(data,'$.replyTo')=?
@@ -401,8 +406,71 @@ export class ChatroomService {
     return userDisplayName(this.platform?.dataRoot);
   }
 
+  pendingPromptForRoom(room, userName = this.currentUserName()) {
+    if (!room?.id || room.archivedAt) return null;
+    const rows = this.recentVisibleMessages.all(room.id);
+    if (!rows.length) return null;
+    const messages = rows.map(r => rowMessage(r, userName)).filter(Boolean);
+    const answeredIds = new Set();
+    let latestUserSeq = 0;
+    for (const msg of messages) {
+      if (msg.senderId === 'user') {
+        if ((msg.sequence || 0) > latestUserSeq) latestUserSeq = msg.sequence || 0;
+        const pid = msg.promptResponse?.prompt_message_id;
+        if (pid) answeredIds.add(pid);
+      }
+    }
+    const unansweredPrompts = [];
+    let openReply = null;
+    for (const msg of messages) {
+      if (msg.senderId === 'user' || msg.senderId === 'system') continue;
+      if (msg.prompt?.questions?.length) {
+        if (!msg.promptAnswer && !answeredIds.has(msg.id)) {
+          unansweredPrompts.push(msg);
+        }
+      } else if (msg.awaitingReply && (msg.sequence || 0) > latestUserSeq && !openReply) {
+        openReply = msg;
+      }
+    }
+    if (unansweredPrompts.length) {
+      const rank = kind => (kind === 'secret' || kind === 'permission' || kind === 'confirm' ? 0 : 1);
+      unansweredPrompts.sort((a, b) => rank(a.prompt?.kind) - rank(b.prompt?.kind));
+      const top = unansweredPrompts[0];
+      const kind = top.prompt?.kind || 'question';
+      const title = String(top.prompt?.title || top.prompt?.questions?.[0]?.label || '').trim().slice(0, 80);
+      const preview = String(top.prompt?.description || top.content || title).replace(/\s+/g, ' ').trim().slice(0, 140);
+      const senderName = top.senderName || this.store.get('platform-bots', top.senderId)?.name || top.senderId;
+      return {
+        kind,
+        message_id: top.id,
+        sequence: top.sequence || null,
+        sender_id: top.senderId,
+        sender_name: senderName,
+        title: title || (kind === 'confirm' ? '待你确认' : kind === 'permission' ? '权限确认' : kind === 'secret' ? '隐私输入' : '待你选择'),
+        preview,
+        count: unansweredPrompts.length + (openReply ? 1 : 0),
+      };
+    }
+    if (openReply) {
+      const senderName = openReply.senderName || this.store.get('platform-bots', openReply.senderId)?.name || openReply.senderId;
+      const preview = String(openReply.content || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+      return {
+        kind: 'reply',
+        message_id: openReply.id,
+        sequence: openReply.sequence || null,
+        sender_id: openReply.senderId,
+        sender_name: senderName,
+        title: `${senderName} 等你回复`,
+        preview,
+        count: 1,
+      };
+    }
+    return null;
+  }
+
   projectRoom(room, userName = this.currentUserName()) {
     const { id, name, members, mode, pins, revision, createdAt, updatedAt, lead_bot_id, archivedAt, auto_title_pending, origin_room } = room;
+    const pendingPrompt = this.pendingPromptForRoom(room, userName);
     return { id, ref: { kind: 'room', id }, name, members, mode, pins,
       deletable: mode === 'group' && id !== botMaintenanceRoomId,
       archivable: mode === 'group' && id !== botMaintenanceRoomId,
@@ -410,6 +478,7 @@ export class ChatroomService {
       ...(lead_bot_id ? { lead_bot_id } : {}),
       ...(origin_room ? { origin_room } : {}),
       ...(auto_title_pending ? { auto_title_pending: true } : {}),
+      ...(pendingPrompt ? { pending_prompt: pendingPrompt } : {}),
       workspace: room.workspace ?? null, revision, createdAt, updatedAt,
       lastMessage: rowMessage(this.latestMessage.get(id), userName) };
   }

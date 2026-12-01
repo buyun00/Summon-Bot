@@ -233,7 +233,8 @@ export class ModelProvider {
         const cacheRoomHistory = roomCache?.current && streamOptions.cacheRetention !== 'none' && supportsOpenAIRoomCache(connection, model);
         let roomCacheThroughMessageId;
         const reasoning = thinking ? (useThinkingBudget ? effectiveRequestedReasoning : 'low') : undefined;
-        const idleWaitMs = effectiveRequestedReasoning === 'off' ? 180000 : 300000;
+        const firstProgressWaitMs = effectiveRequestedReasoning === 'off' ? 180000 : 300000;
+        const streamIdleWaitMs = 120000;
         const explicitEffort = effectiveRequestedReasoning !== null && !useThinkingBudget;
         const validateReasoning = payload => {
           const result = serializedReasoning(payload);
@@ -360,7 +361,7 @@ export class ModelProvider {
               throw error;
             }
             record.httpStatus = response.status;
-            waitFor('first-progress', idleWaitMs);
+            waitFor('first-progress', firstProgressWaitMs);
             if (codex || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) return response;
             let tail = ''; const decoder = new TextDecoder();
             // Observe billing fields while forwarding bytes; missing usage stays unknown.
@@ -383,7 +384,7 @@ export class ModelProvider {
           if (event.type.endsWith('_delta') && event.delta?.length) {
             record.lastProgressAt = new Date().toISOString();
             record.firstProgressAt ||= record.lastProgressAt;
-            waitFor('stream-idle', idleWaitMs);
+            waitFor('stream-idle', streamIdleWaitMs);
           }
           if (event.type === 'done' || event.type === 'error') {
             received = event.type === 'done' ? event.message : event.error;

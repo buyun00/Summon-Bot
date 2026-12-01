@@ -434,10 +434,13 @@ export class TaskManager {
       : normalizeIntent(existing?.intent, 'inquiry');
 
     const normalizedInput = normalizeBusinessStatusInput(args.status, args.status_label, args.waiting_reason, existing);
-    const stepsChangedToActive = Boolean(existing?.steps) && steps.some((step, idx) => {
-      const prev = existing.steps?.[idx];
-      return step.status === 'in_progress' && (!prev || prev.status !== 'in_progress');
-    });
+    const priorByIdMap = new Map((existing?.steps || []).map(s => [s.id, s]));
+    const stepsChangedToActive = Boolean(existing?.steps) && (
+      steps.some(step => {
+        const prev = priorByIdMap.get(step.id);
+        return step.status === 'in_progress' && (!prev || prev.status !== 'in_progress');
+      }) || (existing?.status === 'waiting' && normalizedInput.status === undefined && this.taskHasLiveSessions(existing) && steps.some(s => s.status === 'in_progress'))
+    );
     const status = deriveStatus(normalizedInput.status, steps, existing?.status ?? null, stepsChangedToActive);
     const status_label = status === 'waiting'
       ? (normalizedInput.status_label !== undefined
@@ -949,7 +952,25 @@ export class TaskManager {
     const active = steps.find(s => s.status === 'in_progress')
       || steps.find(s => s.status === 'pending')
       || steps.find(s => s.status === 'waiting' || s.status === 'awaiting_user');
+    const hasLiveWork = this.taskHasLiveSessions(task) || steps.filter(s => s.status === 'in_progress').length > 1;
     const note = cleanText(reason, 260);
+    if (hasLiveWork) {
+      // Non-blocking prompt: keep active work moving while surfacing the user prompt!
+      this.platform.store.save(taskRecords, {
+        id: task.id,
+        waiting_reason: note || task.waiting_reason || null,
+        continuation_count: 0,
+        stalled: false,
+        stall_reason: null,
+        user_replied_at: null,
+        has_prompt: Boolean(hasPrompt),
+        last_progress_at: nowIso,
+        updated_at: nowIso,
+      });
+      this.platform.emit('room', { id: roomId });
+      this.platform.emit('execution', { room_id: roomId, task_id: task.id });
+      return;
+    }
     if (active) {
       active.status = 'waiting';
       if (note) active.note = note;

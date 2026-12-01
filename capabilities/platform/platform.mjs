@@ -350,6 +350,45 @@ export class SummonPlatform {
     });
   }
 
+  isRoomArchived(roomId) {
+    if (!roomId) return false;
+    return Boolean(this.store.get('rooms', roomId)?.archivedAt);
+  }
+
+  roomSharedResults(roomId, { excludeBotId = null, limit = 10 } = {}) {
+    if (!roomId) return { files: [], sessions: [] };
+    const files = this.store.list('platform-files')
+      .filter(file => (file.space?.kind === 'room' && file.space.id === roomId) || file.shared_rooms?.includes(roomId))
+      .sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')))
+      .slice(0, limit)
+      .map(file => ({
+        id: file.id,
+        path: file.path || file.name || file.id,
+        size: file.size ?? null,
+        revision: file.revision ?? 1,
+        updated_by: this.actorLabel(file.updated_by?.id || file.created_by?.id || file.owner?.id),
+        updated_at: file.updated_at || file.created_at || null,
+        read_ref: { kind: 'file', id: file.id },
+      }));
+    const sessions = this.store.list(sessionRecords)
+      .filter(s => s && !s.private_work && s.status === 'completed'
+        && (s.origin_room?.id === roomId || s.project_room?.id === roomId)
+        && (!excludeBotId || s.bot_id !== excludeBotId)
+        && (s.work_summary || s.live_progress))
+      .sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')))
+      .slice(0, Math.min(limit, 8))
+      .map(s => ({
+        id: String(s.id).slice(0, 8),
+        bot: this.actorLabel(s.bot_id),
+        engine: s.engine || 'exec',
+        summary: String(s.work_summary || '').slice(0, 90),
+        ...(s.live_progress ? { finding: String(s.live_progress).slice(0, 140) } : {}),
+        updated_at: s.updated_at || s.created_at || null,
+        read_ref: { kind: 'session', id: String(s.id).slice(0, 8) },
+      }));
+    return { files, sessions };
+  }
+
   actorLabel(actorId) {
     if (!actorId || actorId === 'user') return userDisplayName(this.dataRoot);
     return this.store.get(botRecords, actorId)?.name || actorId;
@@ -2033,6 +2072,9 @@ export class SummonPlatform {
         break;
       }
       case 'read': {
+        if (args.limit != null && Number.isFinite(Number(args.limit))) {
+          args.limit = Math.max(1, Math.min(100, Math.round(Number(args.limit))));
+        }
         if (args.ref && typeof args.ref === 'object') {
           const ref = { ...args.ref };
           if (ref.kind === 'room' && !ref.id && currentRoomId) ref.id = currentRoomId;
@@ -2162,6 +2204,13 @@ export class SummonPlatform {
         return { result, call_id: record.id };
       }
       if (name === 'open_session' || name === 'send_input' || name === 'stop_session') {
+        if (name === 'open_session') {
+          const checkRoomId = (context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null)
+            || (args.work_room ? (typeof args.work_room === 'string' ? args.work_room : args.work_room.id) : null);
+          if (checkRoomId && this.isRoomArchived(checkRoomId)) {
+            reject('room_archived', '该群聊已归档，无法发起新的执行会话', 409);
+          }
+        }
         const result = name === 'open_session' ? await this.executions.open(args, context, record)
           : name === 'send_input' ? await this.executions.submit(args, context, record) : await this.executions.stop(args, context, record);
         if (trackedActivity) {
@@ -3016,6 +3065,7 @@ export class SummonPlatform {
     const result = this.room.archiveRoom(roomId, revision, actor);
     this.deliveries.purgeArchivedRoomDeliveries(result.id);
     await this.stopRoom(result.id, actor);
+    await this.runtime?.purgeArchivedRoom?.(result.id, result.members || []);
     this.emit('room', result);
     this.emit('webhooks', { room_id: result.id, action: 'room_archived' });
     return result;

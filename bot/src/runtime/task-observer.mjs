@@ -22,7 +22,7 @@ const observerSystemPrompt = [
   '你的唯一职责：基于不可变任务锚点（原始目标、意图、宿主红线）和纯追加的增量执行轨迹，同时产出两项结构化判断：',
   '1. `panel_update`（纯 UI 进展面板，给用户看，彻底告别黑盒）：',
   '   - `worth_showing`: boolean — 本段增量是否代表用户能看懂的实质进展（读文件/切目录等碎片琐事判 false，修改关键模块、定位根因、完成构建、进入新阶段判 true）。',
-  '   - `live_summary`: string | null — 一句 8–42 字自然中文人话概括「现在正在干什么/推进到哪了」（无原始命令堆砌、无底层日志噪声）。',
+  '   - `live_summary`: string | null — 一句 8–42 字自然中文人话概括「现在正在干什么/推进到哪了」（无原始命令堆砌、无底层日志噪声）。注意对照增量里的「当前活跃步骤」：当主步骤（如编码/部署/改造）正在推进时，绝不要因为同事顺手跑了一个旁路只读小查证就把 `live_summary` 倒退回早期盘点阶段（旁路小查证若未推动主线请判 `worth_showing: false` 或保持主线表述）。',
   '   - `milestone`: string | null — 仅当本段确有阶段性里程碑（如「已定位根因」「已完成后端接口改造」「构建校验通过」）时输出 8–48 字精简节点，否则必须为 null。',
   '2. `alert`（私有吹哨警报，仅投递给本任务主责 Bot，默认必须为 null）：',
   '   - **极度克制，宁缺毋滥**：正常试错、单次命令报错随即自修、合理重构均不得触发 alert。',
@@ -123,6 +123,8 @@ export class TaskObserver {
     const session = this.platform.store.get('platform-sessions', sessionId);
     const shortSid = String(sessionId).slice(0, 8);
     const engine = session?.engine || signal.engine || 'exec';
+    const actorName = session?.bot_id ? this.platform.actorLabel?.(session.bot_id) : '';
+    const sessionTag = `${actorName ? `${actorName}:` : ''}${engine}/${shortSid}${session?.work_summary ? `(${String(session.work_summary).slice(0, 24)})` : ''}`;
     const track = this.getOrCreateTrack(task);
     track.lastSignalSessionId = sessionId;
     const nowMs = Date.now();
@@ -131,18 +133,18 @@ export class TaskObserver {
     const elapsedSec = Math.max(0, Math.round((nowMs - track.createdAtMs) / 1000));
 
     if (signal.type === 'started') {
-      track.pendingDelta.push(`[+${elapsedSec}s ${engine}/${shortSid}] 启动：${signal.program || engine}`);
+      track.pendingDelta.push(`[+${elapsedSec}s ${sessionTag}] 启动：${signal.program || engine}`);
       this.armHeartbeat(track);
       this.armSilenceWatchdog(track);
       return;
     }
 
     if (signal.type === 'progress' && signal.text) {
-      track.pendingDelta.push(`[+${elapsedSec}s ${engine}/${shortSid}] 进展：${signal.text.slice(0, 260)}`);
+      track.pendingDelta.push(`[+${elapsedSec}s ${sessionTag}] 进展：${signal.text.slice(0, 260)}`);
     } else if (signal.type === 'tool') {
       const failed = signal.status === 'failed';
       const detail = failed ? (signal.text || signal.command || '') : (signal.command || '');
-      track.pendingDelta.push(`[+${elapsedSec}s ${engine}/${shortSid}] ${failed ? '报错' : '工具'}[${signal.tool}/${signal.phase}]: ${String(detail).slice(0, 220)}`);
+      track.pendingDelta.push(`[+${elapsedSec}s ${sessionTag}] ${failed ? '报错' : '工具'}[${signal.tool}/${signal.phase}]: ${String(detail).slice(0, 220)}`);
       if (failed) track.errorCountInBatch++;
       if (!track.sawFirstMutation && isMutationTool(signal.tool, signal.command)) {
         track.sawFirstMutation = true;
@@ -162,7 +164,7 @@ export class TaskObserver {
         return;
       }
       const preview = signal.error ? `失败：${signal.error.slice(0, 240)}` : (signal.resultPreview ? `完成摘要：${signal.resultPreview.slice(0, 260)}` : `结束(${signal.status})`);
-      track.pendingDelta.push(`[+${elapsedSec}s ${engine}/${shortSid}] ${preview}`);
+      track.pendingDelta.push(`[+${elapsedSec}s ${sessionTag}] ${preview}`);
       this.scheduleFlush(track, true);
       return;
     }
@@ -318,10 +320,15 @@ export class TaskObserver {
           : [];
       }
 
+      const activeStepsText = (task.steps || [])
+        .filter(s => s.status === 'in_progress')
+        .map(s => `${s.id}:${s.title}`)
+        .join('；');
+      const deltaPrefix = activeStepsText ? `[当前活跃步骤：${activeStepsText}]\n` : '';
       const deltaMsg = {
         role: 'user',
         timestamp: Date.now(),
-        content: [{ type: 'text', text: lines.join('\n') }],
+        content: [{ type: 'text', text: deltaPrefix + lines.join('\n') }],
       };
 
       const systemMsg = {

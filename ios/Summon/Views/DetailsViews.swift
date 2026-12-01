@@ -724,21 +724,20 @@ struct RoomDetailsView: View {
 
                     if let error { InlineError(message: error) }
 
-                    if room.archivable == true {
+                    if room.archivable == true && room.isArchived {
                         Button {
                             guard !leaving else { return }
                             leaving = true
                             Task {
                                 defer { leaving = false }
                                 do {
-                                    if room.isArchived { try await store.restoreRoom(room) }
-                                    else { try await store.archiveRoom(room) }
+                                    try await store.restoreRoom(room)
                                     dismiss()
                                 }
                                 catch { self.error = error.localizedDescription }
                             }
                         } label: {
-                            Text(room.isArchived ? "移出归档" : "归档群聊")
+                            Text("移出归档")
                                 .summonFont(.subheadline, weight: .medium)
                                 .foregroundStyle(.primary)
                                 .frame(maxWidth: .infinity)

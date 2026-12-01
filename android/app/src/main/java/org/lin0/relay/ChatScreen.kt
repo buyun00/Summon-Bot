@@ -92,6 +92,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -137,6 +138,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -280,6 +283,53 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
     val listState = rememberLazyListState()
     val dragging by listState.interactionSource.collectIsDraggedAsState()
     var sentRevision by remember(roomID) { mutableIntStateOf(0) }
+    var confirmStopRoom by remember(roomID) { mutableStateOf(false) }
+    var confirmStopTask by remember(roomID) { mutableStateOf<SummonRoomTask?>(null) }
+    var activePromptModalMessage by remember(roomID) { mutableStateOf<SummonMessage?>(null) }
+    var dismissedPromptModalIds by remember(roomID) { mutableStateOf(setOf<String>()) }
+    var dismissedReplyDockIds by remember(roomID) { mutableStateOf(setOf<String>()) }
+
+    val unansweredStructuredPrompts = remember(messages, visibleMessages, room?.isArchived) {
+        if (room?.isArchived == true) emptyList()
+        else {
+            val answeredIds = buildSet {
+                for (m in messages) {
+                    if (m.promptAnswer != null) add(m.id)
+                    m.promptResponse?.get("prompt_message_id")?.string?.takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+            visibleMessages.asReversed().filter { m ->
+                !m.isOwn && m.senderId != "system" &&
+                    m.prompt?.get("questions")?.array?.isNotEmpty() == true &&
+                    m.id !in answeredIds
+            }.sortedBy { m ->
+                val kind = m.prompt?.get("kind")?.string ?: "question"
+                if (kind in setOf("confirm", "permission", "secret")) 0 else 1
+            }
+        }
+    }
+    val unansweredOpenReply = remember(visibleMessages, room?.isArchived, dismissedReplyDockIds) {
+        if (room?.isArchived == true) null
+        else {
+            val latestUserIdx = visibleMessages.indexOfLast { it.isOwn }
+            visibleMessages.drop(latestUserIdx + 1).lastOrNull { m ->
+                !m.isOwn && m.senderId != "system" && m.prompt == null && m.awaitingReply && m.id !in dismissedReplyDockIds
+            }
+        }
+    }
+    LaunchedEffect(unansweredStructuredPrompts.map { it.id }, room?.isArchived, dismissedPromptModalIds) {
+        val currentOpen = activePromptModalMessage
+        if (currentOpen != null && unansweredStructuredPrompts.none { it.id == currentOpen.id }) {
+            activePromptModalMessage = null
+        }
+        if (activePromptModalMessage == null && room?.isArchived != true) {
+            val nextConfirm = unansweredStructuredPrompts.firstOrNull { m ->
+                val kind = m.prompt?.get("kind")?.string ?: ""
+                kind in setOf("confirm", "permission") && m.id !in dismissedPromptModalIds
+            }
+            if (nextConfirm != null) activePromptModalMessage = nextConfirm
+        }
+    }
 
     fun stage(uris: List<Uri>) {
         if (staging || uris.isEmpty()) return
@@ -970,17 +1020,12 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                                 }
                                 if (canStop) {
                                     Text(
-                                        "停止此任务",
+                                        "停止任务…",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = palette.warn,
                                         modifier = Modifier
                                             .clip(CircleShape)
-                                            .clickable {
-                                                scope.launch {
-                                                    runCatching { store.stopRoomTask(roomID, task.id) }
-                                                        .onFailure { localError = it.localizedMessage }
-                                                }
-                                            }
+                                            .clickable { confirmStopTask = task }
                                             .padding(horizontal = 6.dp, vertical = 2.dp),
                                     )
                                 }
@@ -1104,6 +1149,19 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                             }
                             if (totalCount == 0) {
                                 Text("当前暂无执行记录", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                            } else {
+                                HorizontalDivider(color = palette.hairline, modifier = Modifier.padding(top = 6.dp, bottom = 4.dp))
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    Text(
+                                        "停止本群全部在途工作…",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.warn,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable { confirmStopRoom = true }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1323,20 +1381,6 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                                 color = palette.textSecondary,
                             )
                         }
-                        Text(
-                            "停止",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.textSecondary,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable {
-                                    scope.launch {
-                                        runCatching { store.stopRoom(roomID) }
-                                            .onFailure { localError = it.localizedMessage }
-                                    }
-                                }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
                         Icon(
                             if (executionsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                             if (executionsExpanded) "收起执行过程" else "展开执行过程",
@@ -1389,6 +1433,134 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                                         }
                                     }) { Text("重试") }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+            if (unansweredStructuredPrompts.isNotEmpty() || unansweredOpenReply != null) {
+                val topStructured = unansweredStructuredPrompts.firstOrNull()
+                if (topStructured != null && topStructured.prompt != null) {
+                    val kind = topStructured.prompt["kind"].string ?: "question"
+                    val isStrong = kind in setOf("confirm", "permission", "secret")
+                    val badgeText = when (kind) {
+                        "secret" -> "隐私输入"
+                        "permission" -> "权限确认"
+                        "confirm" -> "待你确认"
+                        else -> "待你选择"
+                    }
+                    val titleText = topStructured.prompt["title"].string
+                        ?: topStructured.prompt["questions"].array?.firstOrNull()?.get("label")?.string
+                        ?: badgeText
+                    val descText = topStructured.prompt["description"].string
+                    val extra = unansweredStructuredPrompts.size + (if (unansweredOpenReply != null) 1 else 0) - 1
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0x1FEA580C),
+                        border = BorderStroke(1.2.dp, Color(0x73EA580C)),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFEA580C)))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Surface(shape = CircleShape, color = Color(0xFFEA580C)) {
+                                        Text(
+                                            badgeText,
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                    Text(
+                                        titleText,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (extra > 0) {
+                                        Text("+$extra", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = Color(0xFFEA580C))
+                                    }
+                                }
+                                if (!descText.isNullOrBlank()) {
+                                    Text(descText, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFFEA580C),
+                                modifier = Modifier.clip(CircleShape).clickable { activePromptModalMessage = topStructured },
+                            ) {
+                                Text(
+                                    if (isStrong) "去确认" else "去选择",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                } else if (unansweredOpenReply != null) {
+                    val senderName = store.name(unansweredOpenReply.senderId)
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0x1CD97706),
+                        border = BorderStroke(1.1.dp, Color(0x66D97706)),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFD97706)))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Surface(shape = CircleShape, color = Color(0xFFD97706)) {
+                                        Text(
+                                            "等你回复",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                    Text(
+                                        "$senderName 正在等你回一句",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    unansweredOpenReply.content.trim(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFFD97706),
+                                modifier = Modifier.clip(CircleShape).clickable { store.setDraftReply(unansweredOpenReply.id, roomID) },
+                            ) {
+                                Text(
+                                    "回复",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { dismissedReplyDockIds = dismissedReplyDockIds + unansweredOpenReply.id },
+                                modifier = Modifier.size(26.dp),
+                            ) {
+                                Icon(Icons.Filled.Close, "先隐藏", tint = palette.textSecondary, modifier = Modifier.size(15.dp))
                             }
                         }
                     }
@@ -1616,6 +1788,97 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
         if (ref !in references) store.setDraftReferences(references + ref, roomID)
         showReferences = false
     }, onDismiss = { showReferences = false })
+
+    activePromptModalMessage?.let { modalMsg ->
+        val modalPrompt = modalMsg.prompt
+        if (modalPrompt != null) {
+            Dialog(
+                onDismissRequest = {
+                    dismissedPromptModalIds = dismissedPromptModalIds + modalMsg.id
+                    activePromptModalMessage = null
+                },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = palette.surfaceElevated,
+                    border = BorderStroke(0.8.dp, palette.bubbleStroke),
+                    shadowElevation = 12.dp,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).heightIn(max = 600.dp),
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                modalPrompt["title"].string ?: "待你确认",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            TextButton(onClick = {
+                                dismissedPromptModalIds = dismissedPromptModalIds + modalMsg.id
+                                activePromptModalMessage = null
+                            }) { Text("先放一边") }
+                        }
+                        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (modalMsg.content.isNotBlank()) {
+                                Surface(shape = RoundedCornerShape(12.dp), color = palette.surface) {
+                                    Text(
+                                        modalMsg.content.trim(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.textSecondary,
+                                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                    )
+                                }
+                            }
+                            MessagePromptCard(store, roomID, modalMsg, modalPrompt)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (confirmStopRoom) {
+        AlertDialog(
+            onDismissRequest = { confirmStopRoom = false },
+            title = { Text("确认停止本群工作") },
+            text = { Text("将立即打断本群所有在途 Bot 对话、运行中的工作会话，并将当前活跃任务标记为已停止。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmStopRoom = false
+                    scope.launch {
+                        runCatching { store.stopRoom(roomID) }
+                            .onFailure { localError = it.localizedMessage }
+                    }
+                }) { Text("确认停止", color = Color(0xFFE53935)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmStopRoom = false }) { Text("取消") }
+            },
+        )
+    }
+
+    confirmStopTask?.let { taskToStop ->
+        AlertDialog(
+            onDismissRequest = { confirmStopTask = null },
+            title = { Text("确认停止任务") },
+            text = { Text("将停止「${taskToStop.title}」及其关联的运行中工作会话，停止后可随时点击「继续推进」恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = taskToStop
+                    confirmStopTask = null
+                    scope.launch {
+                        runCatching { store.stopRoomTask(roomID, target.id) }
+                            .onFailure { localError = it.localizedMessage }
+                    }
+                }) { Text("确认停止", color = Color(0xFFE53935)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmStopTask = null }) { Text("取消") }
+            },
+        )
+    }
 }
 
 @Composable

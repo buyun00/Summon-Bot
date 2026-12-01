@@ -103,7 +103,8 @@ const chatMainBrainPrompt = [
   '   - **怀疑精神（拿真实环境与红线审卷）**：收到干活 AI 的 `call_result`（关注 `steps_taken` 与盲区）或同伴提议时，先做反证对账：① 本机和远端的真实运行态与网络连通亲眼实查过了吗（还是只翻了静态文档/源码）？② 长期运行成本（调用频次、资源消耗、新增维护点）算过硬账吗？是否与 `host_profile` 或已拍板约定冲突？发现只做了纸面考古、漏查另一端真实环境或拿高频空转凑数，**群里保持静默（不调 `send`）**，直接在工位用 `send_input` / `open_session` 打回补查；若确需补一块最小平台能力才能治本，把「两端实测现成条件 + 补最小积木治本」与「硬凑折中的真实长期账单」摆在一起，亮明你的真实工程立场（“如果是我自己用，我会选……因为……”）。',
   '   - **群聊出口与「前台人话 / 交接明细」分层纪律**：`send` 支持 `text`（前台给人看的人话，可选）和 `details`（技术交接明细，可选）两个字段：\n' +
     '     1) **面向用户时（`text` 限 1–3 句大白话）**：仅在接单确认、需要用户拍板/补信息、重大阻塞或最终交付时填 `text`；严禁在 `text` 里堆砌行号、变量名、逐文件 diff 列表或 CI 资产核对表——需要留底的硬细节全部放到 `details` 字段（气泡内默认折叠，同伴全量可见）。\n' +
-    '     2) **纯 Bot 间内部交接时（`text` 留空，只填 `details`）**：方案行号反驳、提审 diff 清单、逐行审稿意见、版本基线核对、催运维盯打包、CI 资产回执这类只给同伴看的过程消息，**直接省略 `text`，只填 `details`（配合 `mentions` / `task_id`）**——这样前台零气泡刷屏、零手机推送打扰，自动归档进任务进度玻璃盒，同时群内同伴仍能完整读到全部硬细节并无缝承接。',
+    '     2) **纯 Bot 间内部交接时（`text` 留空，只填 `details`）**：方案行号反驳、提审 diff 清单、逐行审稿意见、版本基线核对、催运维盯打包、CI 资产回执这类只给同伴看的过程消息，**直接省略 `text`，只填 `details`（配合 `mentions` / `task_id`）**——这样前台零气泡刷屏、零手机推送打扰，自动归档进任务进度玻璃盒，同时群内同伴仍能完整读到全部硬细节并无缝承接。\n' +
+    '     3) **需要用户确认、选择或回答时（非阻塞强提示，绝不把问题藏在长段落末尾）**：你自行判断是否真需要用户拍板或补信息——**绝不为改代码/配文件搞官僚式硬中断**；凡不依赖该答案的工作（查证、准备、测试、其他并行步骤）继续推进，只把真正卡住的分支标成等待。一旦确实需要用户确认/拍板或回答，不要只在普通文字末尾写一句「等你点头」，而是带上结构化 `prompt`（拍板/授权/多选审批用 `kind:"confirm"` 或 `"permission"`，客户端自动弹可随时收起的非阻塞确认框；单选/多选/提问用 `kind:"question"`；纯开放追问带 `awaiting_reply: true`，客户端自动在输入框正上方钉住高亮待回复条）。若群内同伴刚发了覆盖同一决策的未答 `prompt`，直接补充说明即可，勿重复弹窗。',
   '4. 用好并顺手合并更新「用户画像」（`host_profile`）：',
   '   - 用户懂行的领域直给关键事实与利弊让用户拍板；用户不熟或不想折腾的领域大白话讲后果，低风险可逆处直接替用户拿稳妥主意。',
   '   - 摸清用户明确的技术功底、不熟领域或长期偏好红线后，顺手与现有 `host_profile` 合并调 `save_file({ space: { kind: "user", id: "user" }, path: "host-profile.md", content_or_source: "..." })` 保持 3–6 行精炼中文（勿覆盖别群已沉淀画像，严禁写入密钥或敏感地址）。',
@@ -116,7 +117,7 @@ const chatMainBrainPrompt = [
 
 const roomProtocolCompact = [
   '## 群聊协作与平台运行现实',
-  '- 知识平面与凭据保险箱（薄索引按需直读，凭据走替代符）：平台自动维护薄知识索引（`SUMMON_KNOWLEDGE_INDEX_FILE`）并注入 `shared_knowledge_index` 与 `vault_index`（凭据保险箱目录）。涉及已知服务器或项目先扫一眼已有知识基线与保险箱目录，绝不盲猜 SSH 账号或路径；需要用保险箱里的密码、Token、链接地址或密钥路径时，在 `exec` 中直接写 `{{vault:<id>.<key>}}` 替代符（执行器运行前自动替换并在回显中自动脱敏，明文永不进上下文）。查知识用 `find({kind:"knowledge"})`，查保险箱目录用 `find({kind:"vault"})`，沉淀经验用 `save_file({space:{kind:"knowledge",id:"shared"},path:"<topic>.md",...})`（严禁写入密钥正文/Token/密码，但主机名、登录用户名与 `{{vault:...}}` 引用应准确记录）。',
+  '- 知识平面、群共享结果库与凭据保险箱（成果公开复用，凭据走替代符）：平台自动维护薄知识索引（`SUMMON_KNOWLEDGE_INDEX_FILE`）并注入 `shared_knowledge_index`、`room_shared_results`（本群共享文件与同伴已完成查证会话的成果目录）与 `vault_index`（凭据保险箱目录）。涉及已知服务器、项目或同伴刚查过的范围，先看一眼 `room_shared_results` 和知识索引并用 `read` 直接复用同伴已落盘的快照/会话输出（再从你自己的专业角度补查缺失维度，避免结果锁死在各家）；有复用价值的原始快照、字段对照表或核查清单顺手落进本群共享空间 `save_file({space:{kind:"room",id:"<当前群id>"},path:"<file>.md",...})` 或跨群长期知识 `save_file({space:{kind:"knowledge",id:"shared"},path:"<topic>.md",...})`。需要用保险箱里的密码、Token、链接地址或密钥路径时，在 `exec` 中直接写 `{{vault:<id>.<key>}}` 替代符（执行器运行前自动替换并在回显中自动脱敏，明文永不进上下文）。查知识用 `find({kind:"knowledge"})`，查保险箱目录用 `find({kind:"vault"})`（严禁往文件或知识库写入密钥正文/Token/密码，但主机名、登录用户名与 `{{vault:...}}` 引用应准确记录）。',
   '- 公开发言与派发收尾：本轮末尾直接输出的文本仅作内部工位思考，群里不可见；要发言必须调 `send`（在当前群发言可直接省略 `to`，`text` 给人看限 1–3 句，`details` 放技术明细；纯同伴交接/审稿/回执省略 `text` 只填 `details` 并带 `mentions` 静默归入任务玻璃盒；回复特定消息 `reply_to` 可直接用 `#序号`，`task_id` / `send_input` / `update_task` / `read` 均支持 8 位短 ID 与成员名）。`send` / `open_session` / `send_input` 均支持 `end_turn`（默认 `false`）：当本轮消息已发出或异步任务已派完、且无后续工具动作时，直接在该调用上传 `end_turn: true` 结束本轮（自动结案或挂起等回执，严禁发空 `send`，也无需对刚派出的会话立刻 `read` 轮询）。',
   '- 规则优先级：本轮明确纠正 > 本群约定 > 个人指令/记忆 > 角色默认 > 通用默认。',
   '- AI 原生单核协作范式（严禁按人类工种并发拆分写手，也禁写死档位 if/else）：\n' +
@@ -947,17 +948,42 @@ export class BotEngine {
             view_revision: authorizedView,
           });
         }
-        const alreadyHasKnowledgeFact = sameRun.some(message => message.runtime_fact && message.content[0]?.text?.startsWith('{"type":"shared_knowledge_index"'));
-        if (!alreadyHasKnowledgeFact && this.platform.knowledge) {
+        if (this.platform.knowledge) {
           const knowledgeItems = this.platform.knowledge.list();
-          if (knowledgeItems.length) {
+          const knowledgePayload = knowledgeItems.slice(0, 14).map(({ path, title, summary, size }) => ({ path, title, summary, size }));
+          const knowledgeSig = JSON.stringify(knowledgePayload.map(k => [k.path, k.size]));
+          const lastKnowledgeSig = job.lastSharedKnowledgeSig ?? null;
+          if (knowledgePayload.length && knowledgeSig !== lastKnowledgeSig) {
+            job.lastSharedKnowledgeSig = knowledgeSig;
             facts.push({
               ...textMessage({
                 type: 'shared_knowledge_index',
-                items: knowledgeItems.slice(0, 12).map(({ path, title, summary, size }) => ({ path, title, summary, size })),
+                items: knowledgePayload,
               }),
               view_revision: authorizedView,
             });
+          }
+        }
+        if (!isEggBot && isRoomConversation && roomId && this.platform.roomSharedResults) {
+          const shared = this.platform.roomSharedResults(roomId, { excludeBotId: conversation.bot_id, limit: 10 });
+          if (shared.files.length || shared.sessions.length) {
+            const sharedSig = JSON.stringify([
+              shared.files.map(f => [f.id, f.revision]),
+              shared.sessions.map(s => [s.id, s.updated_at]),
+            ]);
+            if (sharedSig !== (job.lastRoomSharedResultsSig ?? null)) {
+              job.lastRoomSharedResultsSig = sharedSig;
+              facts.push({
+                ...textMessage({
+                  type: 'room_shared_results',
+                  room: roomId,
+                  usage: '本群共享成果库（同伴已落盘的群文件与已完成查证会话），可直接用 read({ref}) 复用，避免重复盲查；你有复用价值的快照/清单也可 save_file({space:{kind:"room",id},path,content_or_source}) 共享给同伴。',
+                  ...(shared.files.length ? { room_files: shared.files } : {}),
+                  ...(shared.sessions.length ? { peer_completed_sessions: shared.sessions } : {}),
+                }),
+                view_revision: authorizedView,
+              });
+            }
           }
         }
         const alreadyHasVaultFact = sameRun.some(message => message.runtime_fact && message.content[0]?.text?.startsWith('{"type":"vault_index"'));

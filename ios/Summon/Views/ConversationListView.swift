@@ -168,6 +168,7 @@ struct ConversationListView: View {
     @State private var pendingMoveKey: String?
     @State private var renamingFolder: HomeFolder?
     @State private var renameFolderText = ""
+    @State private var archiveTargetRoom: SummonRoom?
     @State private var openingPush = false
     @FocusState private var searchFocused: Bool
 
@@ -618,6 +619,26 @@ struct ConversationListView: View {
                     }
                 }
             }
+            .alert(
+                "确认归档群聊",
+                isPresented: Binding(
+                    get: { archiveTargetRoom != nil },
+                    set: { if !$0 { archiveTargetRoom = nil } }
+                ),
+                presenting: archiveTargetRoom
+            ) { room in
+                Button("确认归档", role: .destructive) {
+                    let target = room
+                    archiveTargetRoom = nil
+                    Task { try? await store.archiveRoom(target) }
+                }
+                Button("取消", role: .cancel) { archiveTargetRoom = nil }
+            } message: { room in
+                let activeTasks = (room.tasks ?? []).filter { ["active", "waiting"].contains($0.status) }.count
+                Text(activeTasks > 0
+                    ? "「\(room.name)」当前有 \(activeTasks) 个未结束任务，归档会立即中止在途执行并暂停 Bot 自动唤醒。历史记录将保留在归档群助手中。"
+                    : "将「\(room.name)」收进归档群助手并暂停 Bot 自动唤醒？历史记录与资料全部保留，随时可移出归档。")
+            }
             }
 
             if showProfileMenu {
@@ -798,6 +819,17 @@ struct ConversationListView: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
+                        if let pending = entry.room.pending_prompt, !entry.room.isArchived {
+                            Text(pending.isStrongConfirm ? "待确认" : "等你回复")
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(
+                                    pending.isStrongConfirm ? Color.orange : Color.orange.opacity(0.22),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(pending.isStrongConfirm ? Color.white : Color.orange)
+                                .lineLimit(1)
+                        }
                         Spacer(minLength: 8)
                         if !entry.timestamp.isEmpty {
                             Text(entry.timestamp)
@@ -924,6 +956,12 @@ struct ConversationListView: View {
         }
         Button("群聊详情", systemImage: "info.circle") {
             activeSheet = .roomDetails(entry.roomID)
+        }
+        if entry.room.archivable == true && !entry.room.isArchived {
+            Divider()
+            Button("归档到群助手", systemImage: "archivebox") {
+                archiveTargetRoom = entry.room
+            }
         }
         Divider()
         Button("隐藏", systemImage: "eye.slash", role: .destructive) {

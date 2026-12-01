@@ -4036,3 +4036,244 @@ html.dark .cv-node.is-selected {
   color: var(--ink-2);
   word-break: break-word;
 }
+
+/* Destructive confirmation note & separated drawer footer (away from close X) */
+.modal-danger-note {
+  padding: 10px 12px;
+  border-radius: 12px;
+  margin: 0 0 10px;
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  line-height: 1.5;
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--red) 24%, transparent);
+}
+.bot-execution-drawer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+
+/* Non-blocking confirmation modal for confirm/permission/question prompts */
+dialog.prompt-confirm-modal {
+  max-width: 560px;
+  width: min(560px, calc(100vw - 28px));
+}
+.prompt-modal-header {
+  align-items: flex-start;
+}
+.prompt-modal-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.prompt-modal-sender {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  color: var(--muted);
+}
+.prompt-modal-sender-name {
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.prompt-modal-queue {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--surface-2, var(--surface));
+  color: var(--muted);
+}
+.prompt-modal-body {
+  padding-top: 6px;
+}
+.prompt-card.is-in-modal {
+  margin: 0;
+  border: none;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.prompt-modal-context {
+  padding: 9px 12px;
+  border-radius: 11px;
+  margin-bottom: 10px;
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  line-height: 1.5;
+  color: var(--ink-2);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.prompt-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.prompt-modal-foot-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* High-contrast pinned dock above composer when user confirmation or reply is pending */
+.pending-prompt-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  border: 1.5px solid color-mix(in srgb, #e88a1a 46%, transparent);
+  background: color-mix(in srgb, #e88a1a 10%, var(--panel, var(--surface)));
+  box-shadow: 0 4px 16px color-mix(in srgb, #e88a1a 12%, transparent);
+}
+.pending-prompt-dock.is-confirm {
+  border-color: color-mix(in srgb, #dc6803 58%, transparent);
+  background: color-mix(in srgb, #dc6803 12%, var(--panel, var(--surface)));
+}
+html.dark .pending-prompt-dock {
+  background: color-mix(in srgb, #f59e0b 14%, var(--panel, var(--surface)));
+}
+.pending-dock-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.pending-dock-pulse {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #ea580c;
+  box-shadow: 0 0 0 4px color-mix(in srgb, #ea580c 22%, transparent);
+}
+.pending-prompt-dock.is-question .pending-dock-pulse,
+.pending-prompt-dock.is-reply .pending-dock-pulse {
+  background: #d97706;
+  box-shadow: 0 0 0 4px color-mix(in srgb, #d97706 22%, transparent);
+}
+.pending-dock-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.pending-dock-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.pending-dock-head strong {
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pending-dock-badge {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  background: #ea580c;
+}
+.pending-prompt-dock.is-question .pending-dock-badge,
+.pending-prompt-dock.is-reply .pending-dock-badge {
+  background: #d97706;
+}
+.pending-dock-count {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #b45309;
+  background: color-mix(in srgb, #f59e0b 24%, transparent);
+}
+html.dark .pending-dock-count {
+  color: #fcd34d;
+}
+.pending-dock-desc {
+  margin-top: 2px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pending-dock-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.pending-dock-choices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-left: 17px;
+}
+.pending-dock-chip {
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--panel, var(--surface));
+  border: 1px solid var(--line);
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.pending-dock-chip.is-selected {
+  border-color: #d97706;
+  background: color-mix(in srgb, #f59e0b 18%, var(--panel, var(--surface)));
+  font-weight: 600;
+}
+.composer-shell.has-pending-prompt {
+  border-color: color-mix(in srgb, #d97706 48%, transparent);
+}
+
+/* Sidebar room badges for pending confirmation / reply */
+.contact-pending-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.contact-pending-tag.is-confirm {
+  color: #fff;
+  background: #ea580c;
+}
+.contact-pending-tag.is-reply {
+  color: #92400e;
+  background: color-mix(in srgb, #f59e0b 26%, transparent);
+}
+html.dark .contact-pending-tag.is-reply {
+  color: #fcd34d;
+  background: color-mix(in srgb, #f59e0b 28%, transparent);
+}
+
+/* Flash highlight when locating a prompt message */
+.is-flash-highlight {
+  animation: summonPromptFlash 1.35s ease;
+}
+@keyframes summonPromptFlash {
+  0%, 100% { box-shadow: none; }
+  25%, 55% { box-shadow: 0 0 0 3px color-mix(in srgb, #ea580c 45%, transparent); border-radius: 16px; }
+}

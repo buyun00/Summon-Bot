@@ -1,6 +1,6 @@
 {
   "name": "summon-desktop-tauri",
-  "version": "0.7.20",
+  "version": "0.7.21",
   "private": true,
   "description": "Summon Bot Tauri desktop client",
   "author": "Summon Bot",

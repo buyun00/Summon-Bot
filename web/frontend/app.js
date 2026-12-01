@@ -588,6 +588,7 @@ const ui = {
   avatarSelectionRevision:0, searchOpen:false, roomQuery:'', archiveDrawerOpen:false, menu:null, sendingRooms:new Set(), navigationSeq:0,
   messageCache:new Map(), roomReadSeq:{}, executionInputs:new Map(), loadingExecutions:new Map(),
   promptDrafts:new Map(), promptSubmitting:new Set(), execPromptDrafts:new Map(), execPromptBusy:new Set(), execPromptMasked:new Map(),
+  dismissedPromptModals:new Set(), dismissedReplyDocks:new Set(), activePromptModalMsgId:null,
   historyEpoch:null, historyGeneration:0, retiredHistoryEpochs:new Set(), desktopUpdate:null,
 };
 document.addEventListener('summon-desktop-update', event => {
@@ -879,12 +880,26 @@ ui.avatarSelectionRevision = 0;
 function captureMotion(root) { return window.SummonMotion?.capture(root) || (window.SummonAvatars?.capture?.(root), null); }
 function hydrateMotion(root, before) { if (window.SummonMotion) window.SummonMotion.hydrate(root, before || undefined); else window.SummonAvatars?.hydrate?.(root); }
 function showModal(modal) { if (window.SummonMotion) window.SummonMotion.openDialog(modal); else { if (!modal.open) modal.showModal(); window.SummonAvatars?.hydrate?.(modal); } }
-async function closeModal(modal = $('#modal'), { suppressReturn = false } = {}) {
+async function closeModal(modal = $('#modal'), { suppressReturn = false, dismissPrompt = true } = {}) {
+  if (dismissPrompt && modal?.id === 'modal' && ui.activePromptModalMsgId) {
+    ui.dismissedPromptModals.add(ui.activePromptModalMsgId);
+    ui.activePromptModalMsgId = null;
+  } else if (modal?.id === 'modal') {
+    ui.activePromptModalMsgId = null;
+  }
   const returnTab = !suppressReturn && !modal.classList.contains('settings-modal') ? ui.returnToSettingsTab : null;
   if (returnTab) ui.returnToSettingsTab = null;
+  modal.classList.remove('prompt-confirm-modal');
   if (window.SummonMotion) await window.SummonMotion.closeDialog(modal); else modal.close();
   if (returnTab) openSettingsModal(returnTab);
 }
+$('#modal')?.addEventListener('close', () => {
+  if (ui.activePromptModalMsgId) {
+    ui.dismissedPromptModals.add(ui.activePromptModalMsgId);
+    ui.activePromptModalMsgId = null;
+  }
+  $('#modal')?.classList.remove('prompt-confirm-modal');
+});
 const renderSignature = html => html
   .replace(/summon-avatar-clip-\d+/g, 'summon-avatar-clip')
   .replace(/crew-\d+/g, 'crew-id')
@@ -1207,6 +1222,10 @@ function render() {
   restoreFocus(saved); restoreConversation(); markCurrentRoomRead();
   syncBotActivityDock();
   refreshOpenSettingsBody();
+  syncDocumentTitle();
+  if (ui.view === 'chat' && !ui.creatingRoom && ui.roomId) {
+    maybeAutoOpenConfirmModal(roomById(ui.roomId));
+  }
   window.SummonMotion?.finishNavigation(navigation);
 }
 function restoreFocus(saved) { if (!saved.focusId) return; const target = document.getElementById(saved.focusId); if (target) { target.focus({ preventScroll: true }); if (saved.start != null && target.setSelectionRange && !['number','email','file'].includes(target.type)) target.setSelectionRange(saved.start, saved.end); } }
@@ -1824,25 +1843,40 @@ async function openRoomEdit() {
   });
 }
 
-async function archiveRoom(roomId) {
+function archiveRoom(roomId) {
   const room = roomById(roomId || ui.roomId);
   if (!room?.archivable || isArchivedRoom(room)) return;
-  await api(roomPath(room.id) + '/archive', 'POST', { revision: room.revision });
-  const key = `room:${room.id}`;
-  if (homeOrg.pinnedKeys.includes(key)) {
-    homeOrg.pinnedKeys = homeOrg.pinnedKeys.filter(k => k !== key);
-    saveHomeOrg();
-  }
-  const wasSelected = ui.roomId === room.id;
-  await refresh();
-  if (wasSelected && !ui.archiveDrawerOpen) {
-    const next = defaultGroupRoom();
-    ui.detailOpen = false;
-    ui.profileBotId = null;
-    if (next) await selectRoom(next.id);
-    else { ui.roomId = null; ui.creatingRoom = true; render(); }
-  }
-  toast(`已将「${room.name}」收进归档群助手`);
+  const activeTasks = (room.tasks || []).filter(t => ['active', 'waiting'].includes(t.status)).length;
+  const liveSessions = room.id === ui.roomId
+    ? (ui.roomExecutions || []).filter(e => LIVE_EXEC_STATUSES.has(e.status)).length
+    : 0;
+  const warnHtml = (activeTasks || liveSessions)
+    ? `<p class="modal-danger-note">注意：当前群内仍有${activeTasks ? ` ${activeTasks} 个未结束任务` : ''}${activeTasks && liveSessions ? '、' : ''}${liveSessions ? ` ${liveSessions} 个运行中会话` : ''}，归档将立即中止这些执行并暂停所有 Bot 自动唤醒。</p>`
+    : '';
+  openModal(
+    '确认归档群聊',
+    room.name,
+    `${warnHtml}<p>归档后群聊会收进「归档群助手」，Bot 自动唤醒立即暂停；历史消息与资料全部保留，随时可移出归档继续聊天。</p>`,
+    async () => {
+      await api(roomPath(room.id) + '/archive', 'POST', { revision: room.revision });
+      const key = `room:${room.id}`;
+      if (homeOrg.pinnedKeys.includes(key)) {
+        homeOrg.pinnedKeys = homeOrg.pinnedKeys.filter(k => k !== key);
+        saveHomeOrg();
+      }
+      const wasSelected = ui.roomId === room.id;
+      await refresh();
+      if (wasSelected && !ui.archiveDrawerOpen) {
+        const next = defaultGroupRoom();
+        ui.detailOpen = false;
+        ui.profileBotId = null;
+        if (next) await selectRoom(next.id);
+        else { ui.roomId = null; ui.creatingRoom = true; render(); }
+      }
+      toast(`已将「${room.name}」收进归档群助手`);
+    },
+    '确认归档',
+  );
 }
 
 async function restoreRoom(roomId) {
@@ -1855,16 +1889,23 @@ async function restoreRoom(roomId) {
   render();
 }
 
-async function stopCurrentRoom() {
+function stopCurrentRoom() {
   const room = roomById(ui.roomId);
   if (!room) return;
-  delete ui.optimisticRoomWork[room.id];
-  const result = await api(roomPath(room.id) + '/stop', 'POST', {});
-  const convCount = result.conversations?.length || 0;
-  const sessCount = result.sessions?.length || 0;
-  const detachedCount = result.detached?.length || 0;
-  toast(`已打断本群在途工作：对话 ${convCount}、子执行 ${sessCount}${detachedCount ? `（后台脱钩 ${detachedCount}）` : ''}`);
-  await refresh();
+  openModal(
+    '确认停止本群工作',
+    room.name,
+    '<p class="modal-danger-note">将立即打断本群所有在途 Bot 对话、运行中的编码/命令会话，并把当前活跃任务标记为已停止。</p><p>历史记录和已写盘文件不会丢失，随时可以重新发消息继续。</p>',
+    async () => {
+      delete ui.optimisticRoomWork[room.id];
+      const result = await api(roomPath(room.id) + '/stop', 'POST', {});
+      const convCount = result.conversations?.length || 0;
+      const sessCount = result.sessions?.length || 0;
+      const detachedCount = result.detached?.length || 0;
+      toast(`已打断本群在途工作：对话 ${convCount}、子执行 ${sessCount}${detachedCount ? `（后台脱钩 ${detachedCount}）` : ''}`);
+    },
+    '确认停止',
+  );
 }
 
 function archiveBotConfirm(bot) {
@@ -2892,11 +2933,21 @@ async function act(action, element) {
   }
   if (action === 'stop-room-task') {
     if (!ui.roomId) return;
-    const taskId = element.dataset.taskId || selectedRoomTask(roomById(ui.roomId))?.id;
+    const room = roomById(ui.roomId);
+    const taskId = element.dataset.taskId || selectedRoomTask(room)?.id;
     if (!taskId) return;
-    await api(roomPath(ui.roomId) + '/tasks/' + encodeURIComponent(taskId), 'POST', { action: 'stop' });
-    toast('已停止此任务');
-    return refresh();
+    const targetTask = currentRoomTasks(room).find(t => t.id === taskId);
+    const targetRoomId = ui.roomId;
+    return openModal(
+      '确认停止任务',
+      targetTask?.title || '当前任务',
+      '<p class="modal-danger-note">将立即停止该任务及其关联的运行中工作会话（如 Codex / Pi / 命令执行）。</p><p>停止后可随时点击「继续」恢复推进。</p>',
+      async () => {
+        await api(roomPath(targetRoomId) + '/tasks/' + encodeURIComponent(taskId), 'POST', { action: 'stop' });
+        toast('已停止此任务');
+      },
+      '确认停止',
+    );
   }
   if (action === 'dismiss-task-alert') {
     if (!ui.roomId) return;
@@ -3004,7 +3055,9 @@ async function act(action, element) {
     qDraft.selected = allSelected ? [] : allIds;
     draft[qid] = qDraft;
     ui.activePromptMsgId = msgId;
-    return render();
+    render();
+    if (ui.activePromptModalMsgId === msgId) refreshOpenPromptModal();
+    return;
   }
   if (action === 'prompt-toggle') {
     const msgId = element.dataset.msgId, qid = element.dataset.qid, optId = element.dataset.optId, mode = element.dataset.mode;
@@ -3021,6 +3074,44 @@ async function act(action, element) {
     }
     draft[qid] = qDraft;
     ui.activePromptMsgId = msgId;
+    render();
+    if (ui.activePromptModalMsgId === msgId) refreshOpenPromptModal();
+    return;
+  }
+  if (action === 'prompt-modal-open') {
+    return openPromptActionModal(element.dataset.msgId);
+  }
+  if (action === 'prompt-modal-dismiss') {
+    const msgId = element.dataset.msgId || ui.activePromptModalMsgId;
+    if (msgId) ui.dismissedPromptModals.add(msgId);
+    return closeModal($('#modal'), { dismissPrompt: true });
+  }
+  if (action === 'jump-to-prompt-msg') {
+    const msgId = element.dataset.msgId;
+    if (!msgId) return;
+    const anchor = $('.messages [data-message-id="' + CSS.escape(msgId) + '"]');
+    if (anchor) {
+      anchor.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      anchor.classList.add('is-flash-highlight');
+      setTimeout(() => anchor.classList.remove('is-flash-highlight'), 1400);
+    }
+    return;
+  }
+  if (action === 'reply-pending-msg') {
+    const msgId = element.dataset.msgId;
+    const room = roomById(ui.roomId);
+    if (!room || !msgId) return;
+    const msg = mergedRoomMessages(room.id, ui.messages).find(item => item.id === msgId);
+    if (msg) {
+      ui.draftReplies[room.id] = msg;
+      render();
+      $('#message-input')?.focus();
+    }
+    return;
+  }
+  if (action === 'dismiss-reply-dock') {
+    const msgId = element.dataset.msgId;
+    if (msgId) ui.dismissedReplyDocks.add(msgId);
     return render();
   }
   if (action === 'prompt-secret-open') {
@@ -4152,9 +4243,15 @@ function renderHomePinnedTile(entry) {
 }
 function renderHomeEntryRow(entry, { showArchivedBadge = false } = {}) {
   const showNodeTag = Boolean(entry.nodeName && window.SummonHub?.onlineNodes?.().length > 1);
-  return `<button class="contact-row ${entry.selected ? 'selected' : ''} ${entry.archived ? 'is-archived' : ''}" data-action="select-room" data-id="${esc(entry.id)}" data-node-id="${esc(entry.nodeId || '')}" data-home-key="${esc(entry.key)}" ${entry.selected ? 'aria-current="page"' : ''} title="${esc(entry.title)}${entry.nodeName ? ' · ' + esc(entry.nodeName) : ''}">
+  const pp = !entry.archived ? entry.room?.pending_prompt : null;
+  const pendingTag = pp
+    ? (['confirm', 'permission', 'secret'].includes(pp.kind)
+        ? '<span class="contact-pending-tag is-confirm">待确认</span>'
+        : '<span class="contact-pending-tag is-reply">等你回复</span>')
+    : '';
+  return `<button class="contact-row ${entry.selected ? 'selected' : ''} ${entry.archived ? 'is-archived' : ''} ${pp ? 'has-pending-action' : ''}" data-action="select-room" data-id="${esc(entry.id)}" data-node-id="${esc(entry.nodeId || '')}" data-home-key="${esc(entry.key)}" ${entry.selected ? 'aria-current="page"' : ''} title="${esc(entry.title)}${entry.nodeName ? ' · ' + esc(entry.nodeName) : ''}">
     <span class="contact-avatar-wrap">${groupAvatar(entry.room, 44, `sidebar:group:${entry.nodeId || ''}:${entry.id}`)}${entry.running ? '<i class="presence-dot running" aria-hidden="true"></i>' : ''}</span>
-    <span class="contact-copy"><span class="contact-heading"><strong>${esc(entry.title)}</strong>${showNodeTag ? `<span class="contact-node-tag">${esc(entry.nodeName)}</span>` : ''}${showArchivedBadge ? '<span class="contact-archive-tag">已归档</span>' : renderContactTime(entry.room)}</span><span class="contact-preview ${entry.running ? 'is-working' : ''}">${esc(entry.preview)}</span></span>
+    <span class="contact-copy"><span class="contact-heading"><strong>${esc(entry.title)}</strong>${showNodeTag ? `<span class="contact-node-tag">${esc(entry.nodeName)}</span>` : ''}${pendingTag}${showArchivedBadge ? '<span class="contact-archive-tag">已归档</span>' : renderContactTime(entry.room)}</span><span class="contact-preview ${entry.running ? 'is-working' : ''}">${esc(entry.preview)}</span></span>
     ${entry.archived ? '' : unreadRoomBadge(entry.room)}
   </button>`;
 }
@@ -4629,7 +4726,11 @@ async function submitPromptCard(msgId) {
     const entry = queueLocalMessage(room.id, payload, []);
     await sendLocalMessage(entry, true);
     ui.promptDrafts.delete(msgId);
+    ui.dismissedPromptModals.delete(msgId);
     if (ui.activePromptMsgId === msgId) ui.activePromptMsgId = null;
+    if (ui.activePromptModalMsgId === msgId && $('#modal')?.open) {
+      await closeModal($('#modal'), { dismissPrompt: false });
+    }
   } finally {
     ui.promptSubmitting.delete(msgId);
     render();
@@ -4658,11 +4759,244 @@ async function skipPromptCard(msgId) {
     const entry = queueLocalMessage(room.id, payload, []);
     await sendLocalMessage(entry, true);
     ui.promptDrafts.delete(msgId);
+    ui.dismissedPromptModals.delete(msgId);
     if (ui.activePromptMsgId === msgId) ui.activePromptMsgId = null;
+    if (ui.activePromptModalMsgId === msgId && $('#modal')?.open) {
+      await closeModal($('#modal'), { dismissPrompt: false });
+    }
   } finally {
     ui.promptSubmitting.delete(msgId);
     render();
   }
+}
+
+function collectRoomPendingActions(room) {
+  if (!room?.id || isArchivedRoom(room) || ui.messagesRoomId !== room.id) return [];
+  const timeline = mergedRoomMessages(room.id, ui.messages);
+  let latestUserIdx = -1;
+  for (let i = timeline.length - 1; i >= 0; i--) {
+    if (timeline[i]?.senderId === 'user') { latestUserIdx = i; break; }
+  }
+  const structured = [];
+  let openReply = null;
+  for (let i = timeline.length - 1; i >= 0; i--) {
+    const msg = timeline[i];
+    if (!msg || msg.senderId === 'user' || msg.senderId === 'system') continue;
+    if (msg.prompt?.questions?.length) {
+      if (!findPromptAnswer(msg, timeline)) {
+        structured.push({ type: 'prompt', kind: msg.prompt.kind || 'question', message: msg });
+      }
+    } else if (i > latestUserIdx && (msg.awaitingReply || msg.awaiting_reply) && !ui.dismissedReplyDocks.has(msg.id) && !openReply) {
+      openReply = { type: 'reply', kind: 'reply', message: msg };
+    }
+  }
+  const rank = item => (['secret', 'permission', 'confirm'].includes(item.kind) ? 0 : item.kind === 'question' ? 1 : 2);
+  structured.sort((a, b) => rank(a) - rank(b));
+  return openReply ? [...structured, openReply] : structured;
+}
+
+function renderPromptModalInner(message, queueIndex = 0, queueTotal = 1) {
+  const prompt = message?.prompt;
+  if (!prompt?.questions?.length) return '';
+  const kind = prompt.kind || 'question';
+  const kindLabel = kind === 'permission' ? '权限确认' : kind === 'confirm' ? '待你确认' : '待你选择';
+  const senderName = message.senderName || nameOf(message.senderId) || '伙伴';
+  const draft = ui.promptDrafts.get(message.id) || {};
+  const busy = ui.promptSubmitting.has(message.id);
+  const ready = isPromptReady(prompt, draft);
+  const submitLabel = prompt.submit_label || (kind === 'permission' ? '确认授权' : kind === 'confirm' ? '确认提交' : '提交选择');
+  const descHtml = prompt.description ? `<p class="prompt-description">${esc(prompt.description)}</p>` : '';
+  const contextPreview = message.content?.trim()
+    ? `<div class="prompt-modal-context">${esc(message.content.trim().slice(0, 260))}${message.content.trim().length > 260 ? '…' : ''}</div>`
+    : '';
+  const questionsHtml = prompt.questions.map((q, qIndex) => {
+    const qDraft = draft[q.id] || { selected: [], custom: '' };
+    const modeTag = q.mode === 'multi' ? '多选' : q.mode === 'text' ? '填写' : '单选';
+    const optionsHtml = q.mode !== 'text' ? `<div class="prompt-options">${(q.options || []).map(opt => {
+      const selected = qDraft.selected.includes(opt.id);
+      const toneClass = opt.tone === 'primary' ? 'tone-primary' : opt.tone === 'danger' ? 'tone-danger' : '';
+      return `<button type="button" class="prompt-option ${selected ? 'selected' : ''} ${toneClass}"
+        data-action="prompt-toggle" data-msg-id="${esc(message.id)}" data-qid="${esc(q.id)}" data-opt-id="${esc(opt.id)}" data-mode="${esc(q.mode)}"
+        aria-pressed="${selected}" ${busy ? 'disabled' : ''}>
+        <span class="prompt-option-indicator ${q.mode === 'multi' ? 'is-checkbox' : 'is-radio'}" aria-hidden="true">${selected ? icon('check', 12) : ''}</span>
+        <span class="prompt-option-copy">
+          <span class="prompt-option-label">${esc(opt.label)}${opt.recommended ? '<em class="prompt-rec-badge">推荐</em>' : ''}</span>
+          ${opt.description ? `<small class="prompt-option-desc">${esc(opt.description)}</small>` : ''}
+        </span>
+      </button>`;
+    }).join('')}</div>` : '';
+    const placeholder = q.custom_placeholder || (q.mode === 'text' ? '请输入回答，按 Enter 提交…' : '补充说明或自填其他想法（选填）…');
+    const customHtml = (q.mode === 'text' || q.allow_custom)
+      ? `<div class="prompt-custom-wrap"><input type="text" class="prompt-custom-input"
+          data-msg-id="${esc(message.id)}" data-qid="${esc(q.id)}" data-mode="${esc(q.mode)}"
+          value="${esc(qDraft.custom || '')}" placeholder="${esc(placeholder)}" ${busy ? 'disabled' : ''}></div>`
+      : '';
+    const allSelected = q.mode === 'multi' && (q.options || []).length > 0 && (q.options || []).every(opt => qDraft.selected.includes(opt.id));
+    const selectAllBtn = q.mode === 'multi' && (q.options || []).length > 1
+      ? `<button type="button" class="text-button" style="font-size:12px;padding:0 4px" data-action="prompt-select-all" data-msg-id="${esc(message.id)}" data-qid="${esc(q.id)}" ${busy ? 'disabled' : ''}>${allSelected ? '取消全选' : '全选'}</button>`
+      : '';
+    return `<div class="prompt-question" data-qid="${esc(q.id)}">
+      <div class="prompt-question-head">
+        <span class="prompt-question-label">${prompt.questions.length > 1 ? `${qIndex + 1}. ` : ''}${esc(q.label)}</span>
+        <span class="prompt-question-meta">${selectAllBtn}${esc(modeTag)}${q.required === false ? ' · 选填' : ''}</span>
+      </div>
+      ${optionsHtml}${customHtml}
+    </div>`;
+  }).join('');
+  return `<div class="modal-header prompt-modal-header">
+      <div class="prompt-modal-title-wrap">
+        <div class="prompt-modal-sender">
+          ${avatar(message.senderId, 24, '')}
+          <span class="prompt-kind-badge is-modal-${esc(kind)}">${esc(kindLabel)}</span>
+          <span class="prompt-modal-sender-name">${esc(senderName)}</span>
+          ${queueTotal > 1 ? `<span class="prompt-modal-queue">${queueIndex + 1}/${queueTotal}</span>` : ''}
+        </div>
+        <h2>${esc(prompt.title || kindLabel)}</h2>
+      </div>
+      <button type="button" class="icon-button" data-action="prompt-modal-dismiss" data-msg-id="${esc(message.id)}" aria-label="先放一边">${icon('close', 17)}</button>
+    </div>
+    <div class="modal-form prompt-modal-body">
+      <div class="prompt-card is-${esc(kind)} is-in-modal" data-prompt-msg="${esc(message.id)}">
+        ${descHtml}${contextPreview}
+        <div class="prompt-questions">${questionsHtml}</div>
+        <div class="prompt-modal-foot">
+          <button type="button" class="text-button" data-action="prompt-modal-dismiss" data-msg-id="${esc(message.id)}">先放一边</button>
+          <div class="prompt-modal-foot-right">
+            <button type="button" class="secondary-button prompt-skip-btn" data-action="prompt-skip" data-msg-id="${esc(message.id)}" ${!ui.protocolReady || busy ? 'disabled' : ''}>跳过</button>
+            <button type="button" class="primary-button prompt-submit-btn" data-action="prompt-submit" data-msg-id="${esc(message.id)}" ${!ui.protocolReady || busy || !ready ? 'disabled' : ''}>${busy ? '提交中…' : esc(submitLabel)}</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function openPromptActionModal(msgId) {
+  const room = roomById(ui.roomId);
+  if (!room || !msgId || isArchivedRoom(room)) return;
+  const timeline = mergedRoomMessages(room.id, ui.messages);
+  const message = timeline.find(item => item.id === msgId);
+  if (!message?.prompt?.questions?.length || findPromptAnswer(message, timeline)) return;
+  if (message.prompt.kind === 'secret') return openSecretPromptModal(msgId);
+  const pending = collectRoomPendingActions(room).filter(it => it.type === 'prompt' && it.kind !== 'secret');
+  const queueIndex = Math.max(0, pending.findIndex(it => it.message.id === msgId));
+  const modal = $('#modal');
+  if (!modal) return;
+  ui.dismissedPromptModals.delete(msgId);
+  ui.activePromptModalMsgId = msgId;
+  ui.menu = null;
+  modal.classList.remove('create-bot-modal', 'settings-modal');
+  modal.classList.add('prompt-confirm-modal');
+  $('#modal-content').innerHTML = renderPromptModalInner(message, queueIndex, pending.length || 1);
+  hydrateMotion($('#modal-content'));
+  showModal(modal);
+}
+
+function refreshOpenPromptModal() {
+  const modal = $('#modal');
+  const msgId = ui.activePromptModalMsgId;
+  if (!modal?.open || !msgId || !modal.classList.contains('prompt-confirm-modal')) return;
+  const room = roomById(ui.roomId);
+  if (!room || ui.messagesRoomId !== room.id) return;
+  const timeline = mergedRoomMessages(room.id, ui.messages);
+  const message = timeline.find(item => item.id === msgId);
+  if (!message?.prompt?.questions?.length || findPromptAnswer(message, timeline)) {
+    void closeModal(modal, { dismissPrompt: false });
+    return;
+  }
+  const pending = collectRoomPendingActions(room).filter(it => it.type === 'prompt' && it.kind !== 'secret');
+  const queueIndex = Math.max(0, pending.findIndex(it => it.message.id === msgId));
+  $('#modal-content').innerHTML = renderPromptModalInner(message, queueIndex, pending.length || 1);
+  hydrateMotion($('#modal-content'));
+}
+
+function maybeAutoOpenConfirmModal(room) {
+  if (!room?.id || ui.view !== 'chat' || ui.creatingRoom || isArchivedRoom(room) || ui.messagesRoomId !== room.id) return;
+  if ($('#modal')?.open || window.SummonSecretInput?.isOpen?.()) return;
+  const pending = collectRoomPendingActions(room);
+  const nextConfirm = pending.find(it =>
+    it.type === 'prompt' && (it.kind === 'confirm' || it.kind === 'permission') && !ui.dismissedPromptModals.has(it.message.id)
+  );
+  if (nextConfirm) openPromptActionModal(nextConfirm.message.id);
+}
+
+function renderPendingPromptDock(room) {
+  const pending = collectRoomPendingActions(room);
+  if (!pending.length) return '';
+  const top = pending[0];
+  const msg = top.message;
+  const senderName = msg.senderName || nameOf(msg.senderId) || '伙伴';
+  const extraCount = pending.length > 1 ? `<span class="pending-dock-count">+${pending.length - 1}</span>` : '';
+  if (top.type === 'prompt') {
+    const prompt = msg.prompt;
+    const kind = top.kind;
+    const isStrong = kind === 'confirm' || kind === 'permission' || kind === 'secret';
+    const badgeText = kind === 'secret' ? '隐私输入' : kind === 'permission' ? '权限确认' : kind === 'confirm' ? '待你确认' : '待你选择';
+    const title = prompt.title || prompt.questions?.[0]?.label || badgeText;
+    const openAction = kind === 'secret' ? 'prompt-secret-open' : 'prompt-modal-open';
+    const openLabel = kind === 'secret' ? '去填写' : isStrong ? '展开确认' : '展开填写';
+    const singleChoiceQ = kind === 'question' && prompt.questions?.length === 1 && prompt.questions[0].mode === 'single' && (prompt.questions[0].options?.length || 0) > 0 && prompt.questions[0].options.length <= 4
+      ? prompt.questions[0]
+      : null;
+    const draft = ui.promptDrafts.get(msg.id) || {};
+    const qDraft = singleChoiceQ ? (draft[singleChoiceQ.id] || { selected: [], custom: '' }) : null;
+    const ready = singleChoiceQ ? isPromptReady(prompt, draft) : false;
+    const busy = ui.promptSubmitting.has(msg.id);
+    const quickChoicesHtml = singleChoiceQ
+      ? `<div class="pending-dock-choices">${singleChoiceQ.options.map(opt => {
+          const sel = qDraft.selected.includes(opt.id);
+          return `<button type="button" class="pending-dock-chip ${sel ? 'is-selected' : ''}" data-action="prompt-toggle" data-msg-id="${esc(msg.id)}" data-qid="${esc(singleChoiceQ.id)}" data-opt-id="${esc(opt.id)}" data-mode="single" ${busy ? 'disabled' : ''}>${esc(opt.label)}${opt.recommended ? ' · 推荐' : ''}</button>`;
+        }).join('')}${ready ? `<button type="button" class="primary-button small-button" data-action="prompt-submit" data-msg-id="${esc(msg.id)}" ${busy ? 'disabled' : ''}>提交</button>` : ''}</div>`
+      : '';
+    return `<div class="pending-prompt-dock ${isStrong ? 'is-confirm' : 'is-question'}" role="region" aria-label="${esc(badgeText)}">
+      <div class="pending-dock-main">
+        <span class="pending-dock-pulse" aria-hidden="true"></span>
+        ${avatar(msg.senderId, 24, '')}
+        <div class="pending-dock-copy">
+          <div class="pending-dock-head">
+            <span class="pending-dock-badge">${esc(badgeText)}</span>
+            <strong>${esc(title)}</strong>
+            ${extraCount}
+          </div>
+          ${prompt.description ? `<div class="pending-dock-desc">${esc(prompt.description.slice(0, 120))}</div>` : ''}
+        </div>
+        <div class="pending-dock-actions">
+          <button type="button" class="primary-button small-button" data-action="${openAction}" data-msg-id="${esc(msg.id)}">${esc(openLabel)}</button>
+          <button type="button" class="text-button" data-action="jump-to-prompt-msg" data-msg-id="${esc(msg.id)}">定位</button>
+          <button type="button" class="text-button" data-action="prompt-skip" data-msg-id="${esc(msg.id)}" ${busy ? 'disabled' : ''}>跳过</button>
+        </div>
+      </div>
+      ${quickChoicesHtml}
+    </div>`;
+  }
+  const snippet = String(msg.content || '').replace(/\s+/g, ' ').trim();
+  const shortSnippet = snippet.length > 120 ? snippet.slice(0, 120) + '…' : snippet;
+  return `<div class="pending-prompt-dock is-reply" role="region" aria-label="等你回复">
+    <div class="pending-dock-main">
+      <span class="pending-dock-pulse" aria-hidden="true"></span>
+      ${avatar(msg.senderId, 24, '')}
+      <div class="pending-dock-copy">
+        <div class="pending-dock-head">
+          <span class="pending-dock-badge">等你回复</span>
+          <strong>${esc(senderName)} 正在等你回一句</strong>
+          ${extraCount}
+        </div>
+        ${shortSnippet ? `<div class="pending-dock-desc">${esc(shortSnippet)}</div>` : ''}
+      </div>
+      <div class="pending-dock-actions">
+        <button type="button" class="primary-button small-button" data-action="reply-pending-msg" data-msg-id="${esc(msg.id)}">回复此条</button>
+        <button type="button" class="text-button" data-action="jump-to-prompt-msg" data-msg-id="${esc(msg.id)}">定位</button>
+        <button type="button" class="icon-button" data-action="dismiss-reply-dock" data-msg-id="${esc(msg.id)}" aria-label="先隐藏">${icon('close', 14)}</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function syncDocumentTitle() {
+  const allRooms = [...(state.rooms || [])];
+  const hasConfirm = allRooms.some(r => !isArchivedRoom(r) && ['confirm', 'permission', 'secret'].includes(r.pending_prompt?.kind));
+  const hasReply = !hasConfirm && allRooms.some(r => !isArchivedRoom(r) && Boolean(r.pending_prompt));
+  const next = hasConfirm ? '[待你确认] Summon Bot' : hasReply ? '[等你回复] Summon Bot' : 'Summon Bot';
+  if (document.title !== next) document.title = next;
 }
 
 function activeRoomPendingRequests() {
@@ -5475,7 +5809,6 @@ function renderRoomExecutionDrawer(room, liveItems) {
         <div class="bot-execution-drawer-actions">
           <button type="button" class="drawer-reply-btn" data-action="anchor-task-reply" data-task-id="${esc(task.id)}" title="在输入框中针对此任务补充说明或纠偏">补充/纠偏</button>
           ${canResume ? `<button type="button" class="drawer-resume-btn" data-action="resume-room-task" data-task-id="${esc(task.id)}">继续</button>` : ''}
-          ${canStop ? `<button type="button" class="drawer-stop-btn" data-action="stop-room-task" data-task-id="${esc(task.id)}" title="停止此任务及其工作会话">停止</button>` : ''}
           ${canClear ? `<button type="button" class="text-button" data-action="clear-room-task" data-task-id="${esc(task.id)}">清除</button>` : ''}
           ${executions.length || activeCount ? `<button type="button" class="text-button" data-action="toggle-drawer-mode">执行明细${activeCount ? ` (${activeCount})` : ''}</button>` : ''}
           <button type="button" class="icon-button" data-action="close-room-executions" aria-label="收起任务卡片">${icon('close', 15)}</button>
@@ -5488,6 +5821,7 @@ function renderRoomExecutionDrawer(room, liveItems) {
       ${observerHtml}
       <div class="goal-plan-list">${stepRows}</div>
       ${Array.isArray(task.handoffs) && task.handoffs.length ? `<details class="task-handoffs-box"><summary>团队交接记录（${task.handoffs.length} 条）</summary>${renderTaskHandoffList(task.handoffs)}</details>` : ''}
+      ${canStop ? `<div class="bot-execution-drawer-foot"><button type="button" class="drawer-stop-btn" data-action="stop-room-task" data-task-id="${esc(task.id)}" title="停止此任务及其工作会话">停止此任务…</button></div>` : ''}
     </section>`;
   }
 
@@ -5528,12 +5862,12 @@ function renderRoomExecutionDrawer(room, liveItems) {
       <strong>${activeCount ? `执行明细 · 进行中（${activeCount}）` : '最近执行明细'}</strong>
       <div class="bot-execution-drawer-actions">
         ${task ? '<button type="button" class="text-button" data-action="toggle-drawer-mode">返回任务卡片</button>' : ''}
-        ${activeCount ? '<button type="button" class="drawer-stop-btn" data-action="stop-room" title="停止本群全部在途工作">停止全部</button>' : ''}
         <button type="button" class="text-button" data-action="open-panel-room" data-room="${esc(room.id)}">全部记录</button>
         <button type="button" class="icon-button" data-action="close-room-executions" aria-label="收起执行过程">${icon('close', 15)}</button>
       </div>
     </div>
     <div class="bot-execution-list">${syntheticLiveRows}${execRows || '<p class="bot-execution-empty">当前暂无执行记录</p>'}</div>
+    ${activeCount ? '<div class="bot-execution-drawer-foot"><button type="button" class="drawer-stop-btn" data-action="stop-room" title="停止本群全部在途工作">停止本群全部在途工作…</button></div>' : ''}
   </section>`;
 }
 
@@ -5762,14 +6096,20 @@ function renderChatComposer(room, members, liveWorkItems, liveWork) {
   const anchoredTask = ui.draftTaskByRoom[room.id];
   const taskAnchor = anchoredTask ? `<div class="reply-preview task-anchor-preview"><span class="task-anchor-badge">任务</span><span>针对「${esc(anchoredTask.title)}」补充/纠偏</span><button type="button" class="icon-button" data-action="cancel-task-anchor" aria-label="取消任务关联">${icon('close',16)}</button></div>` : '';
   const suspendedBanner = renderRoomSuspendedBanner();
-  return `<div class="composer-wrap">${suspendedBanner}${taskAnchor}${reply}${renderAttachmentDrafts()}
+  const pendingPromptDock = renderPendingPromptDock(room);
+  const pendingItems = collectRoomPendingActions(room);
+  const topPendingReply = pendingItems.find(it => it.type === 'reply');
+  const composerPlaceholder = topPendingReply
+    ? `回复 ${topPendingReply.message.senderName || nameOf(topPendingReply.message.senderId)}…`
+    : `给 ${room.name} 发消息`;
+  return `<div class="composer-wrap">${suspendedBanner}${pendingPromptDock}${taskAnchor}${reply}${renderAttachmentDrafts()}
     ${references.length ? `<div class="reference-list draft-references">${references.map(ref => `<span>${renderReference(ref)}
       <button type="button" class="icon-button" aria-label="移除引用" data-action="remove-reference" data-kind="${esc(ref.kind)}" ${ref.kind === 'workspace_file' ? `data-workspace-id="${esc(ref.workspace_id)}" data-path="${esc(ref.path)}"` : `data-id="${esc(ref.id)}"`}>${icon('close',14)}</button></span>`).join('')}</div>` : ''}
-    <div class="composer-shell ${hasWorkShell ? 'has-work' : ''} ${drawerOpen ? 'drawer-open' : ''} ${workStateClass}" data-composer-shell aria-live="polite">
+    <div class="composer-shell ${hasWorkShell ? 'has-work' : ''} ${drawerOpen ? 'drawer-open' : ''} ${workStateClass} ${pendingItems.length ? 'has-pending-prompt' : ''}" data-composer-shell aria-live="polite">
       ${drawer}${workBand}
       <form id="message-form" class="composer" data-room-id="${esc(room.id)}">
         <button class="composer-plus" type="button" data-action="attach-file" aria-label="添加附件" ${ui.sendingRooms.has(room.id) ? 'disabled' : ''}>${icon('plus',22)}</button>
-        <textarea id="message-input" name="content" rows="1" maxlength="16000" aria-label="消息内容" placeholder="给 ${esc(room.name)} 发消息">${esc(ui.drafts[room.id] || '')}</textarea>
+        <textarea id="message-input" name="content" rows="1" maxlength="16000" aria-label="消息内容" placeholder="${esc(composerPlaceholder)}">${esc(ui.drafts[room.id] || '')}</textarea>
         <div class="composer-tools"><div class="menu-anchor">${members.length ? `<button class="composer-mention ${mentions.length ? 'has-target' : ''}" type="button"
           data-action="toggle-mention-menu" aria-label="@ 成员" aria-expanded="${ui.menu === 'mentions'}">${mentions.length ? esc(mentions.map(id => '@' + nameOf(id)).join(' ')) : '@'}</button>${menu}` : ''}</div>
           <button class="icon-button composer-secret-btn" type="button" data-action="open-secret-input" title="凭据保险箱 / 隐私输入" aria-label="凭据保险箱">${icon('shield',18)}</button>
@@ -5857,7 +6197,7 @@ function renderDetailPanel(room, bot) {
     ? `<div class="detail-panel-footer"><button type="button" class="secondary-button" data-action="edit-bot" data-id="${esc(bot.id)}">编辑 Bot</button>${renderBotControls(bot)}</div>`
     : archived
       ? `<div class="detail-panel-footer"><button type="button" class="primary-button" data-action="restore-room" data-id="${esc(room.id)}">移出归档</button><button type="button" class="secondary-button" data-action="copy-conversation">复制文字</button>${room.deletable ? '<button type="button" class="text-button" data-action="delete-group">删除群聊</button>' : ''}</div>`
-      : `<div class="detail-panel-footer"><button type="button" class="secondary-button" data-action="edit-room">编辑会话</button><button type="button" class="secondary-button" data-action="copy-conversation">复制文字</button>${room.archivable ? `<button type="button" class="secondary-button" data-action="archive-room" data-id="${esc(room.id)}">归档</button>` : ''}${room.deletable ? '<button type="button" class="text-button" data-action="delete-group">删除群聊</button>' : ''}</div>`;
+      : `<div class="detail-panel-footer"><button type="button" class="secondary-button" data-action="edit-room">编辑会话</button><button type="button" class="secondary-button" data-action="copy-conversation">复制文字</button>${room.deletable ? '<button type="button" class="text-button" data-action="delete-group">删除群聊</button>' : ''}</div>`;
   return `<aside class="detail-panel" data-section="${esc(tab + ':' + (bot?.id || room.id))}"><div class="detail-panel-inner">
     <div class="detail-panel-toolbar">${toolbarLeft}<button class="round-button" data-action="close-details" aria-label="关闭详情">${icon('close',20)}</button></div>
     <div class="profile-identity">${bot ? `<button class="profile-avatar" data-action="edit-avatar" aria-label="编辑头像" title="点击实时编辑头像">${face(ui.avatarEditing ? ui.avatarDraft : botAvatar(bot),104,{ key:'slot:profile',preview:true,followPointer:true })}</button>` : groupAvatar(room,92)}

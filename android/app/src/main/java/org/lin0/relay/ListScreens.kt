@@ -327,6 +327,7 @@ fun ConversationListScreen(
     var showArchived by remember { mutableStateOf(false) }
     var detailsTarget by remember { mutableStateOf<HomeDetailsTarget?>(null) }
     var actionEntry by remember { mutableStateOf<HomeEntry?>(null) }
+    var archiveTargetRoom by remember { mutableStateOf<SummonRoom?>(null) }
     var swipedRowKey by remember { mutableStateOf<String?>(null) }
     var newFolderTargetKey by remember { mutableStateOf<String?>(null) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
@@ -961,9 +962,41 @@ fun ConversationListScreen(
                 actionEntry = null
                 detailsTarget = HomeDetailsTarget.Room(entry.roomId)
             },
+            onArchive = if (entry.room.archivable && !entry.room.isArchived) {
+                {
+                    actionEntry = null
+                    archiveTargetRoom = entry.room
+                }
+            } else null,
             onHide = {
                 updateOrg(org.setHidden(entry.key, true))
                 actionEntry = null
+            },
+        )
+    }
+
+    archiveTargetRoom?.let { targetRoom ->
+        val activeTasks = targetRoom.tasks.count { it.status in setOf("active", "waiting") }
+        AlertDialog(
+            onDismissRequest = { archiveTargetRoom = null },
+            title = { Text("确认归档群聊") },
+            text = {
+                Text(
+                    if (activeTasks > 0)
+                        "「${targetRoom.name}」当前有 $activeTasks 个未结束任务，归档会立即中止在途执行并暂停 Bot 自动唤醒。历史记录将保留在归档群助手中。"
+                    else
+                        "将「${targetRoom.name}」收进归档群助手并暂停 Bot 自动唤醒？历史记录与资料全部保留，随时可移出归档。"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val roomToArchive = targetRoom
+                    archiveTargetRoom = null
+                    scope.launch { runCatching { store.archiveRoom(roomToArchive) } }
+                }) { Text("确认归档", color = Color(0xFFE53935)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { archiveTargetRoom = null }) { Text("取消") }
             },
         )
     }
@@ -1270,6 +1303,21 @@ private fun HomeConversationRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    entry.room.pendingPrompt?.takeIf { !entry.room.isArchived }?.let { pending ->
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = if (pending.isStrongConfirm) Color(0xFFEA580C) else Color(0x33F59E0B),
+                        ) {
+                            Text(
+                                if (pending.isStrongConfirm) "待确认" else "等你回复",
+                                color = if (pending.isStrongConfirm) Color.White else Color(0xFFD97706),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                maxLines = 1,
+                            )
+                        }
+                    }
                     if (entry.timestamp.isNotEmpty()) {
                         Spacer(Modifier.width(8.dp))
                         Text(entry.timestamp, color = palette.textTertiary, style = MaterialTheme.typography.labelSmall)
@@ -1297,6 +1345,7 @@ private fun ConversationPreviewActionDialog(
     onMoveToFolder: (String?) -> Unit,
     onCreateFolderForEntry: () -> Unit,
     onOpenDetails: () -> Unit,
+    onArchive: (() -> Unit)? = null,
     onHide: () -> Unit,
 ) {
     val palette = LocalSummonPalette.current
@@ -1428,6 +1477,14 @@ private fun ConversationPreviewActionDialog(
                             label = "群聊详情",
                             onClick = onOpenDetails,
                         )
+                        if (onArchive != null) {
+                            HorizontalDivider(color = palette.hairline, modifier = Modifier.padding(vertical = 4.dp))
+                            PreviewMenuItem(
+                                icon = Icons.Filled.Archive,
+                                label = "归档到群助手",
+                                onClick = onArchive,
+                            )
+                        }
                         HorizontalDivider(color = palette.hairline, modifier = Modifier.padding(vertical = 4.dp))
                         PreviewMenuItem(
                             icon = Icons.Filled.VisibilityOff,

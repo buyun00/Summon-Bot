@@ -476,7 +476,7 @@ fun RoomDetailsScreen(store: SummonStore, roomID: String, onBack: () -> Unit) {
 
                 error?.let { SummonError(it) }
 
-                if (room.archivable) {
+                if (room.archivable && room.isArchived) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = palette.surfaceElevated,
@@ -486,7 +486,7 @@ fun RoomDetailsScreen(store: SummonStore, roomID: String, onBack: () -> Unit) {
                                 leaving = true
                                 scope.launch {
                                     try {
-                                        if (room.isArchived) store.restoreRoom(room) else store.archiveRoom(room)
+                                        store.restoreRoom(room)
                                         onBack()
                                     } catch (failure: Exception) {
                                         error = failure.localizedMessage
@@ -497,7 +497,7 @@ fun RoomDetailsScreen(store: SummonStore, roomID: String, onBack: () -> Unit) {
                             },
                     ) {
                         Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
-                            Text(if (room.isArchived) "移出归档" else "归档群聊", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
+                            Text("移出归档", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
                         }
                     }
                 }

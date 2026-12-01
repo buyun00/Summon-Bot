@@ -612,6 +612,10 @@ export class BotRuntime {
       unassigned.get(key).routes.push(route);
     }
     for (const [roomId, routes] of fastReadBatches) {
+      if (this.platform.isRoomArchived?.(roomId)) {
+        this.discard(inbox, routes, 'cancelled');
+        continue;
+      }
       if (!this.platform.canReadSpace(botRef(bot.id), { kind: 'room', id: roomId }, { actor: botRef(bot.id) })) {
         this.discard(inbox, routes, 'access_revoked');
         continue;
@@ -619,6 +623,10 @@ export class BotRuntime {
       this.fastRead.enqueue(inbox, bot, roomId, routes);
     }
     for (const { space, routes, related, receiptGroup } of unassigned.values()) {
+      if (space.kind === 'room' && this.platform.isRoomArchived?.(space.id)) {
+        this.discard(inbox, routes, 'cancelled');
+        continue;
+      }
       if (space.kind === 'room' && !this.platform.canReadSpace(botRef(bot.id), space, { actor: botRef(bot.id) })) {
         this.discard(inbox, routes, 'access_revoked');
         continue;
@@ -679,6 +687,14 @@ export class BotRuntime {
       this.resumeAuthorizedRuns(inbox, conversation, bot);
       let runs = inbox.runs(conversation.id).filter(run => activeRunStates.has(run.state));
       if (runs.length && conversation.kind === 'room' && conversation.space?.kind === 'room' &&
+          this.platform.isRoomArchived?.(conversation.space.id)) {
+        for (const run of runs) {
+          inbox.putRun({ id: run.id, state: 'stopped', error: { code: 'room_archived', message: 'Room is archived' } });
+          this.discard(inbox, inbox.pending().filter(route => route.run_id === run.id), 'cancelled');
+        }
+        continue;
+      }
+      if (runs.length && conversation.kind === 'room' && conversation.space?.kind === 'room' &&
           !this.platform.canReadSpace(botRef(bot.id), conversation.space)) {
         for (const run of runs) {
           inbox.putRun({ id: run.id, state: 'access_revoked' });
@@ -688,7 +704,24 @@ export class BotRuntime {
       }
       runs = runs.filter(run => !run.retry_at || Date.parse(run.retry_at) <= Date.now());
       const eligible = runs.find(run => run.state === 'waiting' && this.waitReady(inbox, run));
-      const run = eligible || runs.find(run => run.state !== 'waiting');
+      let run = eligible || runs.find(run => run.state !== 'waiting');
+      if (run && run.state === 'pending' && !run.receipt_group && !inbox.hasOpenWaits(run.id) &&
+          conversation.kind === 'room' && Array.isArray(run.pending_event_ids) && run.pending_event_ids.length) {
+        const pendingRoutes = inbox.pending().filter(route => route.run_id === run.id);
+        const messageOnly = pendingRoutes.length > 0 && pendingRoutes.every(route => !route.wait_id && inbox.event(route.event_id)?.type === 'message');
+        if (messageOnly) {
+          const completedProcessed = new Set(
+            inbox.runs(conversation.id)
+              .filter(other => other.state === 'completed' && other.id !== run.id)
+              .flatMap(other => other.processed_event_ids || [])
+          );
+          if (run.pending_event_ids.every(evId => completedProcessed.has(evId))) {
+            inbox.putRun({ id: run.id, state: 'cancelled' });
+            this.discard(inbox, pendingRoutes, 'processed');
+            continue;
+          }
+        }
+      }
       if (!run) continue;
       this.launch(inbox, conversation, inbox.run(run.id), bot);
     }
@@ -2108,6 +2141,40 @@ export class BotRuntime {
     }
     if (job) await Promise.race([job.done, new Promise(done => setTimeout(done, 1500))]).catch(() => {});
     return { status: 'stopped' };
+  }
+
+  async purgeArchivedRoom(roomId, memberIds = []) {
+    if (!roomId) return;
+    await this.fastRead?.stopRoom?.(roomId);
+    const botIds = new Set([...this.inboxes.keys(), ...memberIds.filter(id => id && id !== 'user')]);
+    for (const botId of botIds) {
+      const inbox = await this.inbox(botId, { create: false }).catch(() => null);
+      if (!inbox) continue;
+      const roomConvIds = new Set(
+        inbox.list(R.conversation, 'space.id', roomId)
+          .filter(conv => conv.kind === 'room' && conv.space?.id === roomId)
+          .map(conv => conv.id)
+      );
+      const cancelledEventIds = [];
+      inbox.store.transaction(() => {
+        for (const convId of roomConvIds) {
+          for (const run of inbox.runs(convId).filter(r => activeRunStates.has(r.state))) {
+            inbox.putRun({ id: run.id, state: 'stopped', error: { code: 'room_archived', message: 'Room is archived' } });
+          }
+        }
+        for (const route of inbox.pending()) {
+          const event = inbox.event(route.event_id);
+          const inRoom = (route.conversation_id && roomConvIds.has(route.conversation_id))
+            || (event?.space?.kind === 'room' && event.space.id === roomId)
+            || event?.roomId === roomId;
+          if (!inRoom) continue;
+          const { event: _e, ...stored } = route;
+          inbox.store.putRecord(R.route, { ...stored, state: 'cancelled', processed_at: now() });
+          cancelledEventIds.push(route.event_id);
+        }
+      });
+      if (cancelledEventIds.length) this.consumeDeliveries(inbox, cancelledEventIds);
+    }
   }
 
   stopBot(id) {

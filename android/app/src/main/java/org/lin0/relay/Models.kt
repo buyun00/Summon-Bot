@@ -190,6 +190,7 @@ data class SummonMessage(
     val taskId: String? = null,
     val details: String? = null,
     val internalOnly: Boolean = false,
+    val awaitingReply: Boolean = false,
 ) {
     val isOwn: Boolean get() = senderId == "user"
     val stableListID: String get() = if (isOwn) (clientId ?: id) else id
@@ -215,6 +216,7 @@ data class SummonMessage(
         "taskId" to taskId.strOrNull(),
         "details" to details.strOrNull(),
         "internalOnly" to SummonJson.Bool(isInternalOnly),
+        "awaitingReply" to SummonJson.Bool(awaitingReply),
     )
 
     companion object {
@@ -237,6 +239,7 @@ data class SummonMessage(
             taskId = json["taskId"].string ?: json["task_id"].string,
             details = json["details"].string?.trim()?.takeIf { it.isNotEmpty() },
             internalOnly = json["internalOnly"].bool == true || json["internal_only"].bool == true,
+            awaitingReply = json["awaitingReply"].bool == true || json["awaiting_reply"].bool == true,
         )
     }
 }
@@ -609,6 +612,48 @@ data class SummonWebhookSecret(
     val title: String = "Webhook 已创建",
 )
 
+data class SummonPendingPrompt(
+    val kind: String,
+    val messageId: String,
+    val sequence: Int? = null,
+    val senderId: String? = null,
+    val senderName: String? = null,
+    val title: String? = null,
+    val preview: String? = null,
+    val count: Int = 1,
+) {
+    val isStrongConfirm: Boolean get() = kind in setOf("confirm", "permission", "secret")
+
+    fun toJson(): SummonJson = SummonJson.obj(
+        "kind" to SummonJson.Str(kind),
+        "message_id" to SummonJson.Str(messageId),
+        "sequence" to sequence.numOrNull(),
+        "sender_id" to senderId.strOrNull(),
+        "sender_name" to senderName.strOrNull(),
+        "title" to title.strOrNull(),
+        "preview" to preview.strOrNull(),
+        "count" to SummonJson.Num(count.toDouble()),
+    )
+
+    companion object {
+        fun parse(json: SummonJson): SummonPendingPrompt? {
+            if (json.obj == null) return null
+            val kind = json["kind"].string ?: return null
+            val msgId = json["message_id"].string ?: return null
+            return SummonPendingPrompt(
+                kind = kind,
+                messageId = msgId,
+                sequence = json["sequence"].int,
+                senderId = json["sender_id"].string,
+                senderName = json["sender_name"].string,
+                title = json["title"].string,
+                preview = json["preview"].string,
+                count = json["count"].int ?: 1,
+            )
+        }
+    }
+}
+
 data class SummonRoom(
     val id: String,
     val name: String,
@@ -623,6 +668,7 @@ data class SummonRoom(
     val archivedAt: String? = null,
     val leadBotId: String? = null,
     val autoTitlePending: Boolean = false,
+    val pendingPrompt: SummonPendingPrompt? = null,
     val mode: String? = null,
     val tasks: List<SummonRoomTask> = emptyList(),
 ) {
@@ -637,6 +683,7 @@ data class SummonRoom(
         "archived_at" to archivedAt.strOrNull(),
         "lead_bot_id" to leadBotId.strOrNull(),
         "auto_title_pending" to SummonJson.Bool(autoTitlePending),
+        "pending_prompt" to (pendingPrompt?.toJson() ?: SummonJson.Null),
         "pins" to SummonJson.Arr(pins.map(SummonReference::toJson)), "revision" to revision.numOrNull(),
         "lastMessage" to (lastMessage?.toJson() ?: SummonJson.Null),
         "tasks" to SummonJson.Arr(tasks.map(SummonRoomTask::toJson)),
@@ -658,6 +705,7 @@ data class SummonRoom(
             updatedAt = json["updatedAt"].string,
             leadBotId = json["lead_bot_id"].string,
             autoTitlePending = json["auto_title_pending"].bool == true,
+            pendingPrompt = SummonPendingPrompt.parse(json["pending_prompt"]),
             mode = json["mode"].string,
             tasks = json["tasks"].array.orEmpty().mapNotNull(SummonRoomTask::parse),
         )
