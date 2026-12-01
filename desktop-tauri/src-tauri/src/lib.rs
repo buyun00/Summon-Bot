@@ -472,48 +472,6 @@ fn broadcast_boot_state(app: &AppHandle, state: &AppState, next: BootState) {
     }
 }
 
-fn broadcast_update_state(app: &AppHandle, state: &AppState, next: UpdateState) {
-    {
-        let mut guard = state.update_state.lock().unwrap();
-        *guard = next.clone();
-    }
-    for label in ["main", "intro"] {
-        if let Some(win) = app.get_webview_window(label) {
-            let _ = win.emit("summon:update-state", next.clone());
-        }
-    }
-}
-
-fn update_feeds(release: &ReleaseMeta) -> (String, String) {
-    let local = format!("http://127.0.0.1:8787{}", release.update_path);
-    let parts: Vec<&str> = release
-        .update_path
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .collect();
-    let (platform, arch) = if parts.len() >= 2 {
-        (parts[parts.len() - 2], parts[parts.len() - 1])
-    } else {
-        (
-            if cfg!(target_os = "macos") {
-                "macos"
-            } else {
-                "windows"
-            },
-            if cfg!(target_os = "macos") {
-                "arm64-tauri"
-            } else {
-                "x64-tauri"
-            },
-        )
-    };
-    let remote = format!(
-        "https://github.com/{}/releases/download/client-{}-{}/",
-        release.github_repository, platform, arch
-    );
-    (local, remote)
-}
-
 fn monitor_work_area(monitor: &Monitor) -> RectPx {
     let area = monitor.work_area();
     RectPx {
@@ -1204,6 +1162,48 @@ impl ArcFlag {
     fn is_set(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
+}
+
+fn broadcast_update_state(app: &AppHandle, state: &AppState, next: UpdateState) {
+    {
+        let mut guard = state.update_state.lock().unwrap();
+        *guard = next.clone();
+    }
+    for label in ["main", "intro"] {
+        if let Some(win) = app.get_webview_window(label) {
+            let _ = win.emit("summon:update-state", next.clone());
+        }
+    }
+}
+
+fn update_feeds(release: &ReleaseMeta) -> (String, String) {
+    let local = format!("http://127.0.0.1:8787{}", release.update_path);
+    let parts: Vec<&str> = release
+        .update_path
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    let (platform, arch) = if parts.len() >= 2 {
+        (parts[parts.len() - 2], parts[parts.len() - 1])
+    } else {
+        (
+            if cfg!(target_os = "macos") {
+                "macos"
+            } else {
+                "windows"
+            },
+            if cfg!(target_os = "macos") {
+                "arm64-tauri"
+            } else {
+                "x64-tauri"
+            },
+        )
+    };
+    let remote = format!(
+        "https://github.com/{}/releases/download/client-{}-{}/",
+        release.github_repository, platform, arch
+    );
+    (local, remote)
 }
 
 async fn perform_check_update(app: &AppHandle, force: bool) -> UpdateState {

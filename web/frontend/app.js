@@ -875,7 +875,6 @@ async function sendLocalMessage(entry, scrollToEnd = false) {
 
 let refreshTimer, syncRetryAt = 0, syncRetryDelay = 0;
 const avatarSaves = new Map();
-let avatarSaveEpoch = 0;
 ui.avatarSelectionRevision = 0;
 function captureMotion(root) { return window.SummonMotion?.capture(root) || (window.SummonAvatars?.capture?.(root), null); }
 function hydrateMotion(root, before) { if (window.SummonMotion) window.SummonMotion.hydrate(root, before || undefined); else window.SummonAvatars?.hydrate?.(root); }
@@ -2888,26 +2887,7 @@ async function act(action, element) {
     toast('已重新排队重试');
     return refresh();
   }
-  if (action === 'avatar-greet') return window.SummonAvatars?.greet(element);
-  if (action === 'edit-avatar') {
-    ui.avatarSelectionRevision++; ui.avatarEditing = !ui.avatarEditing; ui.avatarDraft = { ...botAvatar(profileBot()) }; ui.avatarTab = 'bot'; return render();
-  }
-  if (action === 'avatar-tab') { ui.avatarTab = element.dataset.tab; return render(); }
-  if (action === 'avatar-save-retry') return persistAvatar();
-  if (['avatar-shape','avatar-template','avatar-random','avatar-reset'].includes(action)) {
-    ui.avatarSelectionRevision++;
-    if (action === 'avatar-shape') ui.avatarDraft = { ...ui.avatarDraft,shape:element.dataset.shape,image:null };
-    if (action === 'avatar-template') {
-      const template = window.SummonAvatars.templates.find(item => item.id === element.dataset.template);
-      if (template) { const { id,name,...palette } = template; ui.avatarDraft = { ...ui.avatarDraft,...palette,image:null }; }
-    }
-    if (action === 'avatar-random') {
-      const { shapes,colors } = window.SummonAvatars;
-      ui.avatarDraft = { ...ui.avatarDraft,shape:shapes[Math.floor(Math.random() * shapes.length)].id,color:colors[Math.floor(Math.random() * colors.length)],image:null };
-    }
-    if (action === 'avatar-reset') ui.avatarDraft = window.SummonAvatars.defaults(profileBot()?.id,0);
-    return updateAvatarPicker(element.dataset.mode || 'edit');
-  }
+  if (action === 'edit-avatar' || action.startsWith('avatar-')) return handleAvatarAction(action, element);
   if (action === 'open-execution') return openReference(ref);
   if (action === 'toggle-room-executions') {
     if (!ui.roomId) return;
@@ -6459,6 +6439,67 @@ function renderWakeups() {
     ${ui.listPages?.wakeups?.next_cursor ? '<button class="text-button" data-action="more-list" data-kind="wakeups" data-endpoint="/api/wakeups">加载更多</button>' : ''}</section></div></div>`;
 }
 
+function handleAvatarAction(action, element) {
+  if (action === 'avatar-greet') return window.SummonAvatars?.greet(element);
+  if (action === 'edit-avatar') {
+    ui.avatarSelectionRevision++;
+    ui.avatarEditing = !ui.avatarEditing;
+    ui.avatarDraft = { ...botAvatar(profileBot()) };
+    ui.avatarTab = 'bot';
+    return render();
+  }
+  if (action === 'avatar-tab') {
+    ui.avatarTab = element.dataset.tab;
+    return render();
+  }
+  if (action === 'avatar-save-retry') return persistAvatar();
+  if (['avatar-shape','avatar-template','avatar-random','avatar-reset'].includes(action)) {
+    ui.avatarSelectionRevision++;
+    if (action === 'avatar-shape') ui.avatarDraft = { ...ui.avatarDraft,shape:element.dataset.shape,image:null };
+    if (action === 'avatar-template') {
+      const template = window.SummonAvatars.templates.find(item => item.id === element.dataset.template);
+      if (template) { const { id,name,...palette } = template; ui.avatarDraft = { ...ui.avatarDraft,...palette,image:null }; }
+    }
+    if (action === 'avatar-random') {
+      const { shapes,colors } = window.SummonAvatars;
+      ui.avatarDraft = { ...ui.avatarDraft,shape:shapes[Math.floor(Math.random() * shapes.length)].id,color:colors[Math.floor(Math.random() * colors.length)],image:null };
+    }
+    if (action === 'avatar-reset') ui.avatarDraft = window.SummonAvatars.defaults(profileBot()?.id,0);
+    return updateAvatarPicker(element.dataset.mode || 'edit');
+  }
+}
+
+async function changeAvatarInput(input) {
+  const key = input.dataset.avatarCustom;
+  if (key) {
+    if (!['color', 'secondary', 'ink', 'paper'].includes(key)) return;
+    ui.avatarSelectionRevision++;
+    ui.avatarDraft = { ...ui.avatarDraft, [key]: input.value, image: null };
+    if (input.dataset.mode === 'create') {
+      const root = $('#create-avatar-preview');
+      root.innerHTML = face(ui.avatarDraft, 144, { key: 'slot:create-preview', preview: true });
+      hydrateMotion(root);
+    } else {
+      await persistAvatar();
+    }
+    return;
+  }
+  const file = input.files?.[0], botId = profileBot()?.id;
+  if (!file || !botId) return;
+  const revision = ++ui.avatarSelectionRevision;
+  try {
+    const source = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = () => reject(new Error('无法读取图片。')); reader.readAsDataURL(file); });
+    const img = await new Promise((resolve, reject) => { const image = new Image(); image.onload = () => resolve(image); image.onerror = () => reject(new Error('无法打开这张图片。')); image.src = source; });
+    const canvas = document.createElement('canvas'), ratio = Math.min(1, 256 / Math.max(img.width, img.height));
+    canvas.width = Math.max(1, Math.round(img.width * ratio)); canvas.height = Math.max(1, Math.round(img.height * ratio));
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    const image = canvas.toDataURL('image/png');
+    if (image.length > 400000) throw new Error('这张图片缩放后仍然过大，请选择较小的图片。');
+    if (profileBot()?.id !== botId || !ui.avatarEditing || revision !== ui.avatarSelectionRevision) return;
+    ui.avatarDraft = { ...ui.avatarDraft, image }; if (await persistAvatar()) toast('头像已更新');
+  } catch (error) { if (revision === ui.avatarSelectionRevision) toast(error.message, true); }
+}
+
 function renderAvatarPicker(mode = 'create') {
   const selected = window.SummonAvatars.normalize(ui.avatarDraft || botAvatar(profileBot())), tab = ui.avatarTab || 'bot';
   const save = mode === 'edit' ? avatarSaves.get(profileBot()?.id) : null;
@@ -6510,7 +6551,7 @@ async function persistAvatar() {
       }
     }
     entry.running = false;
-    if (!entry.error && entry.savedVersion === entry.version) { entry.confirmedEpoch = ++avatarSaveEpoch; scheduleRefresh(); }
+    if (!entry.error && entry.savedVersion === entry.version) scheduleRefresh();
     render();
     return !entry.error;
   })();
@@ -6585,22 +6626,7 @@ document.addEventListener('change', async event => {
     if (nextId && window.SummonHub) await window.SummonHub.switchNode(nextId);
     return;
   }
-  if (event.target.dataset.avatarCustom) { const key = event.target.dataset.avatarCustom; if (!['color','secondary','ink','paper'].includes(key)) return; ui.avatarSelectionRevision++; ui.avatarDraft = { ...ui.avatarDraft, [key]: event.target.value, image: null }; if(event.target.dataset.mode === 'create') { const root = $('#create-avatar-preview'); root.innerHTML = face(ui.avatarDraft,144,{key:'slot:create-preview',preview:true}); hydrateMotion(root); } else await persistAvatar(); return; }
-  if (event.target.id !== 'avatar-upload') return;
-  const file = event.target.files?.[0], botId = profileBot()?.id;
-  if (!file || !botId) return;
-  const revision = ++ui.avatarSelectionRevision;
-  try {
-    const source = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = () => reject(new Error('无法读取图片。')); reader.readAsDataURL(file); });
-    const img = await new Promise((resolve, reject) => { const image = new Image(); image.onload = () => resolve(image); image.onerror = () => reject(new Error('无法打开这张图片。')); image.src = source; });
-    const canvas = document.createElement('canvas'), ratio = Math.min(1, 256 / Math.max(img.width, img.height));
-    canvas.width = Math.max(1, Math.round(img.width * ratio)); canvas.height = Math.max(1, Math.round(img.height * ratio));
-    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-    const image = canvas.toDataURL('image/png');
-    if (image.length > 400000) throw new Error('这张图片缩放后仍然过大，请选择较小的图片。');
-    if (profileBot()?.id !== botId || !ui.avatarEditing || revision !== ui.avatarSelectionRevision) return;
-    ui.avatarDraft = { ...ui.avatarDraft, image }; if (await persistAvatar()) toast('头像已更新');
-  } catch (error) { if (revision === ui.avatarSelectionRevision) toast(error.message, true); }
+  if (event.target.dataset.avatarCustom || event.target.id === 'avatar-upload') return changeAvatarInput(event.target);
 });
 
 // Use the visible phone viewport without replacing controls or interrupting IME input.

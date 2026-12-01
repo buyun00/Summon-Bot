@@ -226,6 +226,47 @@ function permissionFallback(stage, connectionId) {
       `发送快读请求前，模型连接 ${connectionId} 的权限检查未通过（平台 403）。消息已转交群主对话。` };
 }
 
+function classifyBatchTargets(batch, botId, msgById, roomTasks) {
+  const directMainIds = new Set();
+  let directFromUser = false;
+  let allDirectedToOthers = true;
+  const taskOwnerById = new Map(roomTasks.map(t => [t.id, t.owner_bot_id]));
+  const taskStepOwnersById = new Map(roomTasks.map(t => [
+    t.id,
+    new Set((t.steps || []).filter(s => ['in_progress', 'pending', 'waiting', 'awaiting_user'].includes(s.status) && s.owner).map(s => s.owner)),
+  ]));
+  for (const route of batch) {
+    const ev = route.event;
+    const stored = msgById.get(route.event_id);
+    const authorKind = ev?.author?.kind || (stored?.senderId === 'user' ? 'user' : stored?.senderId === 'system' ? 'platform' : 'bot');
+    const mentions = ev?.mentions || stored?.mentions || [];
+    const replyToId = typeof ev?.reply_to === 'string' ? ev.reply_to : (ev?.reply_to?.id || stored?.replyTo || null);
+    const repliedAuthor = replyToId ? msgById.get(replyToId)?.senderId : null;
+    const promptTargetId = ev?.prompt_response?.prompt_message_id || stored?.promptResponse?.prompt_message_id || null;
+    const promptAuthor = promptTargetId ? msgById.get(promptTargetId)?.senderId : null;
+    const taskId = ev?.task_id || stored?.taskId || null;
+    const taskOwner = taskId ? taskOwnerById.get(taskId) : null;
+    const stepOwners = taskId ? taskStepOwnersById.get(taskId) : null;
+    const isStepOwner = Boolean(stepOwners?.has(botId));
+    const isUnmentionedInternalHandoff = authorKind === 'bot' && mentions.length === 0 &&
+      !(ev?.text || stored?.content || '').trim() && Boolean((ev?.details || stored?.details || '').trim());
+
+    const mentionedSelf = mentions.includes(botId);
+    const repliedSelf = repliedAuthor === botId || promptAuthor === botId;
+    const anchoredToSelf = Boolean(((taskOwner && taskOwner === botId) || isStepOwner) && authorKind === 'user');
+    const anchoredToOther = Boolean(taskOwner && taskOwner !== botId && !isStepOwner && !mentionedSelf && !repliedSelf && !isUnmentionedInternalHandoff);
+    if (mentionedSelf || repliedSelf || anchoredToSelf) {
+      directMainIds.add(route.event_id);
+      if (authorKind === 'user') directFromUser = true;
+    }
+    const directedElsewhere = (mentions.length > 0 && !mentionedSelf && !repliedSelf) || anchoredToOther;
+    if (!directedElsewhere) {
+      allDirectedToOthers = false;
+    }
+  }
+  return { directMainIds, directFromUser, allDirectedToOthers };
+}
+
 export class FastReadRuntime {
   constructor(runtime) {
     this.runtime = runtime;
@@ -478,44 +519,8 @@ export class FastReadRuntime {
       if (!namingContext) {
         const msgById = new Map(snapshot.messages.map(msg => [msg.id, msg]));
         const activeSessions = this.listActiveSessions(bot, roomId);
-        const directMainIds = new Set();
-        let directFromUser = false;
-        let allDirectedToOthers = true;
         const roomTasks = this.platform.tasks?.listForRoom?.(roomId) || [];
-        const taskOwnerById = new Map(roomTasks.map(t => [t.id, t.owner_bot_id]));
-        const taskStepOwnersById = new Map(roomTasks.map(t => [
-          t.id,
-          new Set((t.steps || []).filter(s => ['in_progress', 'pending', 'waiting', 'awaiting_user'].includes(s.status) && s.owner).map(s => s.owner)),
-        ]));
-        for (const route of batch) {
-          const ev = route.event;
-          const stored = msgById.get(route.event_id);
-          const authorKind = ev?.author?.kind || (stored?.senderId === 'user' ? 'user' : stored?.senderId === 'system' ? 'platform' : 'bot');
-          const mentions = ev?.mentions || stored?.mentions || [];
-          const replyToId = typeof ev?.reply_to === 'string' ? ev.reply_to : (ev?.reply_to?.id || stored?.replyTo || null);
-          const repliedAuthor = replyToId ? msgById.get(replyToId)?.senderId : null;
-          const promptTargetId = ev?.prompt_response?.prompt_message_id || stored?.promptResponse?.prompt_message_id || null;
-          const promptAuthor = promptTargetId ? msgById.get(promptTargetId)?.senderId : null;
-          const taskId = ev?.task_id || stored?.taskId || null;
-          const taskOwner = taskId ? taskOwnerById.get(taskId) : null;
-          const stepOwners = taskId ? taskStepOwnersById.get(taskId) : null;
-          const isStepOwner = Boolean(stepOwners?.has(bot.id));
-          const isUnmentionedInternalHandoff = authorKind === 'bot' && mentions.length === 0 &&
-            !(ev?.text || stored?.content || '').trim() && Boolean((ev?.details || stored?.details || '').trim());
-
-          const mentionedSelf = mentions.includes(bot.id);
-          const repliedSelf = repliedAuthor === bot.id || promptAuthor === bot.id;
-          const anchoredToSelf = Boolean(((taskOwner && taskOwner === bot.id) || isStepOwner) && authorKind === 'user');
-          const anchoredToOther = Boolean(taskOwner && taskOwner !== bot.id && !isStepOwner && !mentionedSelf && !repliedSelf && !isUnmentionedInternalHandoff);
-          if (mentionedSelf || repliedSelf || anchoredToSelf) {
-            directMainIds.add(route.event_id);
-            if (authorKind === 'user') directFromUser = true;
-          }
-          const directedElsewhere = (mentions.length > 0 && !mentionedSelf && !repliedSelf) || anchoredToOther;
-          if (!directedElsewhere) {
-            allDirectedToOthers = false;
-          }
-        }
+        const { directMainIds, directFromUser, allDirectedToOthers } = classifyBatchTargets(batch, bot.id, msgById, roomTasks);
         if (directMainIds.size > 0 && !selfMainJobEarly) {
           const fastDecisions = new Map();
           const activity = directFromUser ? '正在查看你的消息' : '正在承接同伴交接';

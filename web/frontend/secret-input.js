@@ -960,12 +960,8 @@
             void executePromptSubmission(collected, callbacks);
           } else {
             const collected = collectStandaloneSubmission(root, form);
-            if (collected.tab === 'vault') {
-              void executeStandaloneSubmission(collected);
-            } else {
-              wipeAndClose();
-              void executeStandaloneSubmission(collected);
-            }
+            if (collected.tab !== 'vault') wipeAndClose();
+            void executeStandaloneSubmission(collected);
           }
         } catch (error) {
           showError(root, error.message);
