@@ -82,6 +82,7 @@ export async function startWeb({ host = '127.0.0.1', port = 8787, dataRoot, getR
 
   function proxyToLocalGateway(req, res, apiPathAndSearch) {
     if (!['GET', 'HEAD', 'POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method)) return json(res, 405, { error: '不支持此方法' });
+    if (apiPathAndSearch.startsWith('/api/internal/')) return json(res, 404, { error: 'Route not found', code: 'not_found' });
     const writes = !['GET', 'HEAD'].includes(req.method);
     const target = new URL(apiPathAndSearch, upstream);
     const headers = { Authorization: `Bearer ${gatewayToken}`, Accept: req.headers.accept || '*/*' };
@@ -169,7 +170,7 @@ export async function startWeb({ host = '127.0.0.1', port = 8787, dataRoot, getR
         res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store', 'Service-Worker-Allowed': '/' });
         res.end(req.method === 'HEAD' ? undefined : script); return;
       }
-      if (req.method === 'POST' && /^\/api\/webhooks\/[^/]+\/ingest$/.test(url.pathname)) {
+      if (req.method === 'POST' && (/^\/api\/webhooks\/[^/]+\/ingest$/.test(url.pathname) || /^\/h\/[^/]+$/.test(url.pathname))) {
         proxyWebhookToLocalGateway(req, res, `${url.pathname}${url.search}`);
         return;
       }

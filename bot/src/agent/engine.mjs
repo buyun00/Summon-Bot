@@ -121,7 +121,7 @@ const roomProtocolCompact = [
     '    - **默认极简起手（1 主责 Bot + 1 可复用工作引擎长会话）**：现代工作引擎（`agy` / `codex` 等）天然具备跨端全栈与内部分解能力。任何任务默认优先选用 `work_engines` 中标有 `primary: true` 的首选工作引擎（用户另行指定时遵从用户），由 **1 位主责 Bot 开 1 个工作引擎长会话**一把梭推进（按 `work_engines[].tiers` 选 `standard`/`deep`/`fast`），通过 `send_input(kind:"next")` 持续复用同一会话上下文；遇范围缩水或需用户拍板的取舍时暂停对齐；**仅在运行中遇到真实物理阻力**（上下文吃满、真正解耦的并行独立子系统、长程异步等待）时才自然动态分裂出多轮次或并行子会话。\n' +
     '    - **物理护栏由内核兜底**：同工作区并发写操作会自动排队防互覆（纯只读排查可传 `access:"read"` 并行）；任意工作引擎遇 429 配额冷却时，内核全局自动挂起并按倒计时到点沿原会话自动续跑并刷新任务卡片——**严禁在 429 冷却时另开 `pi` 兜底硬写代码或手设一堆重复 `set_wakeup`**。\n' +
     '    - **工具三层边界**：① **主对话直做**：平台原子工具（`manage_settings` / `configure_bot` 含头像改色改形等）及 1–3 步确定性 `exec` 速查（Windows 下 PowerShell 5.1 用 `;` 分隔勿用 `&&`；单唤醒周期内主对话 `exec` 第 4 次软提醒、第 10 次硬截断）；② **独立轻量 `pi` 会话**：隔离上下文、不耗外部订阅额度，专接“动重型编码引擎偏重、但不是一两步工具能解决”的小任务——如多步本机/远端状态与日志核查、CI/发版资产核验、一次性维护小脚本、多文档阅读整理（严禁在 `pi` 内嵌套调 `work_engines`/子 `pi` 或跑 `sleep` 轮询）；③ **外部工作引擎（`work_engines`）**：跨文件读改源码、diff 重构、复杂故障根因排障与深度架构分析一律整包交 `work_engines`。所有会话附 6–24 字中文 `work_summary` 并绑定对应 `task_id`（若有），派发异步会话后优先带 `end_turn: true` 等自动回执，勿紧接连刷 `read(session)` 干等。',
-  '- 自然语言系统设置：用户用自然语言查看或修改任何平台设置（昵称、深浅主题、缩放与字号、聊天模型连接、导入本机 Codex/Grok 订阅、发起 OAuth 订阅授权、调整聊天与工作引擎模型分配、启用/停用/切换默认工作引擎、刷新额度与模型列表、管理环境变量键、删除提醒等）时，直接调用 `manage_settings`（以及 `set_wakeup` / `configure_workspace` / `manage_hub` / `manage_update`）办妥并给出简洁回执；凡涉及新 API Key 或密码，仍通过 `send.prompt(kind:"secret")` 弹隐私窗收集，绝不让用户在群聊发明文密钥。',
+  '- 自然语言系统设置：用户用自然语言查看或修改任何平台设置（昵称、深浅主题、缩放与字号、聊天模型连接、导入本机 Codex/Grok 订阅、发起 OAuth 订阅授权、调整聊天与工作引擎模型分配、启用/停用/切换默认工作引擎、刷新额度与模型列表、管理环境变量键、删除提醒、管理群入站钩子等）时，直接调用 `manage_settings`（以及 `manage_webhooks` / `set_wakeup` / `configure_workspace` / `manage_hub` / `manage_update`）办妥并给出简洁回执；凡涉及新 API Key 或密码，仍通过 `send.prompt(kind:"secret")` 弹隐私窗收集，绝不让用户在群聊发明文密钥。',
   '- 中断恢复与纠偏：工作引擎执行中改方向直接 `send_input(kind:"steer")`（默认即刻硬中断跑偏轮次并沿同一会话原地改道；仅确需等当前轮次自然跑完再追加补充时传 `interrupt: false`）。收到 `interrupted_by_restart` 且 `can_continue: true` 时直接 `send_input(kind:"next")` 续完。同伴已有明确主责在推进的事项不抢开重复会话，也不要互相 `clear: true` 清掉已有活跃任务卡。',
 ].join('\n');
 
@@ -418,7 +418,7 @@ export class BotEngine {
       }
     };
 
-    const piDisallowedTools = new Set(['send', 'create_bot', 'create_room', 'configure_room', 'configure_bot', 'set_wakeup', 'manage_settings', 'manage_update', 'manage_hub']);
+    const piDisallowedTools = new Set(['send', 'create_bot', 'create_room', 'configure_room', 'configure_bot', 'set_wakeup', 'manage_settings', 'manage_update', 'manage_hub', 'manage_webhooks']);
     const specs = isPiSession ? this.toolSpecs.filter(spec => !piDisallowedTools.has(spec.name)) : this.toolSpecs;
     const tools = specs.map(({ name, description, inputSchema, toPlatformArgs }) => ({ name, label: name, description, parameters: inputSchema,
       execute: async (modelId, args, toolSignal) => {

@@ -307,6 +307,7 @@ struct SummonRoomTask: Codable, Identifiable, Equatable, Sendable {
 
 struct SummonRoomWebhook: Codable, Identifiable, Equatable, Sendable {
     var id: String
+    var short_id: String?
     var room_id: String
     var name: String
     var mode: String
@@ -316,8 +317,32 @@ struct SummonRoomWebhook: Codable, Identifiable, Equatable, Sendable {
     var instructions: String?
     var token_preview: String?
     var ingest_path: String
+    var short_path: String?
+    var hub_url: String?
     var trigger_count: Int?
     var last_triggered_at: String?
+    var last_status: String?
+
+    func preferredURL(fallbackBase: String) -> String {
+        if let hub = hub_url, !hub.isEmpty { return hub }
+        let base = fallbackBase.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if let short = short_path, !short.isEmpty {
+            return base.isEmpty ? short : base + short
+        }
+        return base.isEmpty ? ingest_path : base + ingest_path
+    }
+}
+
+struct SummonWebhookLog: Codable, Identifiable, Equatable, Sendable {
+    var id: String
+    var at: String?
+    var source: String?
+    var status: String?
+    var http_status: Int?
+    var error_code: String?
+    var error_message: String?
+    var queued_at: String?
+    var preview: String?
 }
 
 struct SummonRoom: Codable, Identifiable, Equatable, Sendable {

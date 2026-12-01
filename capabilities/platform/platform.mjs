@@ -882,6 +882,57 @@ export class SummonPlatform {
     return { baseUrl, accessToken };
   }
 
+  manageWebhooks(args, context) {
+    if (context.session) reject('webhook_forbidden', '执行会话无权直接修改入站 Webhook', 403);
+    const defaultRoomId = context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null;
+    const roomId = args.room !== undefined ? idOf(args.room, 'room') : defaultRoomId;
+    if (!roomId) reject('invalid_arguments', '请指定目标群聊 room（在群内对话时可省略）');
+    const room = this.store.get('rooms', roomId);
+    if (!room) reject('room_not_found', '会话不存在', 404);
+    if (context.actor.kind !== 'user' && !room.members.includes(context.actor.id)) {
+      reject('webhook_forbidden', '仅当前群聊成员可管理该群的入站 Webhook', 403);
+    }
+    const action = args.action;
+    if (action === 'list') {
+      return { action: 'list', room_id: room.id, items: this.webhooks.listForRoom(room.id) };
+    }
+    if (action === 'create') {
+      return {
+        action: 'create',
+        ...this.webhooks.create(room.id, {
+          name: args.name,
+          mode: args.mode,
+          bot_id: args.bot_id === null || args.bot_id === undefined ? args.bot_id : idOf(args.bot_id, 'bot'),
+          push_apns: args.push_apns,
+          enabled: args.enabled,
+          instructions: args.instructions,
+        }),
+      };
+    }
+    if (!args.webhook_id) reject('invalid_arguments', `action "${action}" 需要提供 webhook_id（支持 ID、短 ID 或唯一前缀）`);
+    if (action === 'update' || action === 'rotate') {
+      const patch = {};
+      if (args.name !== undefined) patch.name = args.name;
+      if (args.mode !== undefined) patch.mode = args.mode;
+      if (args.bot_id !== undefined) patch.bot_id = args.bot_id === null ? null : idOf(args.bot_id, 'bot');
+      if (args.push_apns !== undefined) patch.push_apns = args.push_apns;
+      if (args.enabled !== undefined) patch.enabled = args.enabled;
+      if (args.instructions !== undefined) patch.instructions = args.instructions;
+      if (action === 'rotate') patch.rotate = true;
+      return { action, ...this.webhooks.update(room.id, args.webhook_id, patch) };
+    }
+    if (action === 'delete') {
+      return { action: 'delete', ...this.webhooks.remove(room.id, args.webhook_id) };
+    }
+    if (action === 'test') {
+      return { action: 'test', ...this.webhooks.test(room.id, args.webhook_id, args.payload) };
+    }
+    if (action === 'logs') {
+      return { action: 'logs', ...this.webhooks.listLogs(room.id, args.webhook_id, { limit: args.limit }) };
+    }
+    reject('invalid_arguments', `不支持的 manage_webhooks action: ${action}`);
+  }
+
   async manageHub(args) {
     const { baseUrl, accessToken } = await this.localWebBridge();
     const request = async (method, path, body) => {
@@ -1942,6 +1993,11 @@ export class SummonPlatform {
         if (args.room != null) args.room = this.resolveHandle(args.room, 'room', context);
         break;
       }
+      case 'manage_webhooks': {
+        if (args.room != null) args.room = this.resolveHandle(args.room, 'room', context);
+        if (args.bot_id != null && args.bot_id !== '') args.bot_id = this.resolveHandle(args.bot_id, 'bot', context);
+        break;
+      }
     }
     return args;
   }
@@ -1983,6 +2039,12 @@ export class SummonPlatform {
       }
       if (name === 'manage_update') {
         const result = await this.selfUpdate.execute(args, context);
+        this.calls.finish(record.id, 'completed', result);
+        if (trackedActivity) trackedActivity.status = 'completed';
+        return { result, call_id: record.id };
+      }
+      if (name === 'manage_webhooks') {
+        const result = this.manageWebhooks(args, context);
         this.calls.finish(record.id, 'completed', result);
         if (trackedActivity) trackedActivity.status = 'completed';
         return { result, call_id: record.id };
@@ -2699,12 +2761,14 @@ export class SummonPlatform {
     this.deliveries.purgeArchivedRoomDeliveries(result.id);
     await this.stopRoom(result.id, actor);
     this.emit('room', result);
+    this.emit('webhooks', { room_id: result.id, action: 'room_archived' });
     return result;
   }
 
   async restoreRoom(roomId, revision, actor = user) {
     const result = this.room.restoreRoom(roomId, revision, actor);
     this.emit('room', result);
+    this.emit('webhooks', { room_id: result.id, action: 'room_restored' });
     return result;
   }
 

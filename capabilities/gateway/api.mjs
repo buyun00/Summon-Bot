@@ -67,6 +67,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     const { clientId: bodyClientId, ...args } = body;
     const clientId = idempotency(clientHeader, bodyClientId);
     if (method === 'GET' && path === '/api/health') return { ok: true, service: 'summon-platform' };
+    if (method === 'GET' && path === '/api/internal/webhooks-sync') return platform.webhooks.exportSyncList();
     if (method === 'POST' && (match = path.match(/^\/api\/platform\/([a-z_]+)$/))) {
       if (Object.keys(args).some(key => key !== 'arguments')) reject('invalid_arguments', 'The platform request contains unsupported fields');
       return platform.executeTool(match[1], args.arguments ?? {}, { ...userContext, clientId });
@@ -390,13 +391,19 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       }
       return mutation('update_task', { ...args, room: { kind: 'room', id }, ...(taskId ? { task_id: taskId } : {}) }, clientId);
     }
-    if ((match = path.match(/^\/api\/rooms\/([^/]+)\/webhooks(?:\/([^/]+))?$/))) {
+    if ((match = path.match(/^\/api\/rooms\/([^/]+)\/webhooks(?:\/([^/]+)(?:\/(test|logs))?)?$/))) {
       const roomId = decodeURIComponent(match[1]);
       const webhookId = match[2] ? decodeURIComponent(match[2]) : null;
+      const subAction = match[3] || null;
       if (!webhookId && method === 'GET') return { items: platform.webhooks.listForRoom(roomId) };
       if (!webhookId && method === 'POST') return platform.webhooks.create(roomId, args);
-      if (webhookId && method === 'PATCH') return platform.webhooks.update(roomId, webhookId, args);
-      if (webhookId && method === 'DELETE') return platform.webhooks.remove(roomId, webhookId);
+      if (webhookId && !subAction && method === 'PATCH') return platform.webhooks.update(roomId, webhookId, args);
+      if (webhookId && !subAction && method === 'DELETE') return platform.webhooks.remove(roomId, webhookId);
+      if (webhookId && subAction === 'test' && method === 'POST') return platform.webhooks.test(roomId, webhookId, args.payload);
+      if (webhookId && subAction === 'logs' && method === 'GET') {
+        const limit = params.has('limit') ? Number(params.get('limit')) : 20;
+        return platform.webhooks.listLogs(roomId, webhookId, { limit });
+      }
     }
     if ((match = path.match(/^\/api\/rooms\/([^/]+)(?:\/(messages)(\/receipt)?)?$/))) {
       const ref = routeRef('room', match[1]);

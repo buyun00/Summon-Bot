@@ -1093,7 +1093,7 @@ export class ChatroomService {
         ...(forSessionId ? { forSessionId } : {}),
         ...(originMessageId ? { originMessageId } : {}),
         ...(taskId ? { taskId } : {}),
-        ...(options.webhookNotify ? { webhookNotify: true } : {}),
+        ...(options.webhookNotify !== undefined ? { webhookNotify: Boolean(options.webhookNotify) } : {}),
         ...(options.webhookName ? { webhookName: options.webhookName } : {}),
         ...(awaitingReply ? { awaitingReply: true } : {}),
         ...(prompt ? { prompt } : {}),

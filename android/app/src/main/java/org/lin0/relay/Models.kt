@@ -431,6 +431,7 @@ data class SummonRoomTask(
 
 data class SummonRoomWebhook(
     val id: String,
+    val shortId: String? = null,
     val roomId: String,
     val name: String,
     val mode: String = "notify",
@@ -438,30 +439,84 @@ data class SummonRoomWebhook(
     val instructions: String? = null,
     val pushApns: Boolean = true,
     val enabled: Boolean = true,
+    val tokenPreview: String? = null,
     val ingestPath: String? = null,
+    val shortPath: String? = null,
+    val hubUrl: String? = null,
     val lastReceivedAt: String? = null,
+    val lastStatus: String? = null,
     val receiveCount: Int = 0,
 ) {
+    fun preferredUrl(fallbackBase: String): String {
+        if (!hubUrl.isNullOrBlank()) return hubUrl
+        val base = fallbackBase.trimEnd('/')
+        val path = shortPath ?: ingestPath ?: "/api/webhooks/$id/ingest"
+        return if (base.isNotEmpty()) base + path else path
+    }
+
     companion object {
         fun parse(json: SummonJson): SummonRoomWebhook? {
             if (json.obj == null) return null
             val id = json["id"].string ?: return null
             return SummonRoomWebhook(
                 id = id,
+                shortId = json["short_id"].string,
                 roomId = json["room_id"].string.orEmpty(),
                 name = json["name"].string ?: "Webhook",
                 mode = json["mode"].string ?: "notify",
-                targetBotId = json["target_bot_id"].string,
+                targetBotId = json["bot_id"].string ?: json["target_bot_id"].string,
                 instructions = json["instructions"].string,
                 pushApns = json["push_apns"].bool != false,
                 enabled = json["enabled"].bool != false,
+                tokenPreview = json["token_preview"].string,
                 ingestPath = json["ingest_path"].string ?: "/api/webhooks/$id/ingest",
-                lastReceivedAt = json["last_received_at"].string,
-                receiveCount = json["receive_count"].int ?: 0,
+                shortPath = json["short_path"].string,
+                hubUrl = json["hub_url"].string,
+                lastReceivedAt = json["last_triggered_at"].string ?: json["last_received_at"].string,
+                lastStatus = json["last_status"].string,
+                receiveCount = json["trigger_count"].int ?: json["receive_count"].int ?: 0,
             )
         }
     }
 }
+
+data class SummonWebhookLog(
+    val id: String,
+    val at: String? = null,
+    val source: String? = null,
+    val status: String? = null,
+    val httpStatus: Int? = null,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+    val queuedAt: String? = null,
+    val preview: String? = null,
+) {
+    companion object {
+        fun parse(json: SummonJson): SummonWebhookLog? {
+            if (json.obj == null) return null
+            val id = json["id"].string ?: return null
+            return SummonWebhookLog(
+                id = id,
+                at = json["at"].string,
+                source = json["source"].string,
+                status = json["status"].string,
+                httpStatus = json["http_status"].int,
+                errorCode = json["error_code"].string,
+                errorMessage = json["error_message"].string,
+                queuedAt = json["queued_at"].string,
+                preview = json["preview"].string,
+            )
+        }
+    }
+}
+
+data class SummonWebhookSecret(
+    val webhook: SummonRoomWebhook,
+    val token: String? = null,
+    val hubUrl: String? = null,
+    val curlExample: String? = null,
+    val title: String = "Webhook 已创建",
+)
 
 data class SummonRoom(
     val id: String,

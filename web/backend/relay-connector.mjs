@@ -68,6 +68,7 @@ export class RelayConnector {
     this.gatewayStreamTimer = null;
     this.hubEventsAbort = null;
     this.hubEventsTimer = null;
+    this.hookSyncTimer = null;
     this.remoteNodesCache = [];
   }
 
@@ -176,6 +177,7 @@ export class RelayConnector {
         this.scheduleGatewayReconnect();
         return;
       }
+      if (this.hubConnected) this.scheduleHookSync(50);
       let buffer = '';
       res.setEncoding('utf8');
       res.on('data', chunk => {
@@ -206,6 +208,9 @@ export class RelayConnector {
               continue;
             }
             if (event.type === 'connected') continue;
+            if (event.type === 'webhooks') {
+              this.scheduleHookSync(50);
+            }
             this.broadcastLocalSse({ type: 'node.event', nodeId: this.activeLocalNodeId(), event });
             this.sendTunnelJson({ type: 'node.event', event });
           }
@@ -332,6 +337,80 @@ export class RelayConnector {
     this.tunnelStreams.clear();
   }
 
+  scheduleHookSync(delayMs = 80) {
+    if (this.closed || !this.hubConnected) return;
+    clearTimeout(this.hookSyncTimer);
+    this.hookSyncTimer = setTimeout(() => {
+      this.hookSyncTimer = null;
+      void this.syncHooksToHub().catch(() => {});
+    }, Math.max(0, delayMs));
+    this.hookSyncTimer.unref();
+  }
+
+  async syncHooksToHub() {
+    if (this.closed || !this.hubConnected || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const data = await this.localGatewayJson('GET', '/api/internal/webhooks-sync');
+    if (!data || !Array.isArray(data.hooks)) return;
+    this.sendTunnelJson({ type: 'hooks.sync', hooks: data.hooks });
+  }
+
+  async handleHookDeliver(msg) {
+    const deliveryId = msg?.deliveryId;
+    if (!deliveryId) return;
+    const targetId = msg.webhookId || msg.shortId;
+    if (!targetId) {
+      this.sendTunnelJson({
+        type: 'hook.deliver.ack',
+        deliveryId,
+        status: 400,
+        ok: false,
+        body: { error: '无效的钩子目标', code: 'invalid_hook' },
+      });
+      return;
+    }
+    const target = new URL(`/api/webhooks/${encodeURIComponent(targetId)}/ingest`, this.gatewayUrl);
+    const headers = {
+      Authorization: `Bearer ${this.gatewayToken}`,
+      'X-Summon-Hub-Verified': '1',
+      'X-Summon-Hook-Source': msg.source === 'hub_replay' ? 'hub_replay' : 'hub',
+      'Content-Type': msg.contentType || 'application/json',
+      Accept: 'application/json',
+    };
+    if (typeof msg.idempotencyKey === 'string' && msg.idempotencyKey) {
+      headers['X-Idempotency-Key'] = msg.idempotencyKey;
+    }
+    if (typeof msg.queuedAt === 'string' && msg.queuedAt) {
+      headers['X-Summon-Queued-At'] = msg.queuedAt;
+    }
+    try {
+      const payloadBuf = typeof msg.bodyBase64 === 'string' && msg.bodyBase64.length
+        ? Buffer.from(msg.bodyBase64, 'base64')
+        : Buffer.alloc(0);
+      const res = await fetch(target, {
+        method: 'POST',
+        headers,
+        body: payloadBuf,
+        signal: AbortSignal.timeout(25_000),
+      });
+      const body = await res.json().catch(() => ({}));
+      this.sendTunnelJson({
+        type: 'hook.deliver.ack',
+        deliveryId,
+        status: res.status,
+        ok: res.ok,
+        body,
+      });
+    } catch {
+      this.sendTunnelJson({
+        type: 'hook.deliver.ack',
+        deliveryId,
+        status: 502,
+        ok: false,
+        body: { error: '本机网关暂不可达', code: 'gateway_unreachable' },
+      });
+    }
+  }
+
   handleTunnelText(msg) {
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'hello.ack') {
@@ -343,6 +422,12 @@ export class RelayConnector {
         void this.saveConfig().catch(() => {});
       }
       this.broadcastLocalSse({ type: 'node.status', nodeId: this.activeLocalNodeId(), online: true, node: this.localNodeDescriptor() });
+      this.scheduleHookSync(0);
+      return;
+    }
+
+    if (msg.type === 'hook.deliver') {
+      void this.handleHookDeliver(msg);
       return;
     }
 
@@ -382,7 +467,7 @@ export class RelayConnector {
 
   handleTunneledHttpStart(msg) {
     const streamId = msg.streamId;
-    const path = typeof msg.path === 'string' && msg.path.startsWith('/api/') ? msg.path : null;
+    const path = typeof msg.path === 'string' && msg.path.startsWith('/api/') && !msg.path.startsWith('/api/internal/') ? msg.path : null;
     if (!path) {
       this.sendTunnelJson({ type: 'http.res.error', streamId, status: 400, error: '无效的节点路径', code: 'invalid_path' });
       return;
@@ -889,6 +974,7 @@ export class RelayConnector {
     clearInterval(this.heartbeat);
     clearTimeout(this.wsReconnectTimer);
     clearTimeout(this.gatewayStreamTimer);
+    clearTimeout(this.hookSyncTimer);
     this.stopHubEventsBridge();
     this.abortAllTunnelStreams();
     if (this.gatewayStreamReq) { try { this.gatewayStreamReq.destroy(); } catch {} }

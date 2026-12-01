@@ -45,6 +45,40 @@ async function requestBody(req, limit) {
   return body;
 }
 
+async function webhookRequestBody(req, limit) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) reject('request_too_large', 'Request exceeds the allowed size', 413);
+    chunks.push(chunk);
+  }
+  const raw = size ? Buffer.concat(chunks).toString('utf8') : '';
+  const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  if (!raw.trim()) return {};
+  if (contentType === 'application/json') {
+    let parsed;
+    try { parsed = JSON.parse(raw); }
+    catch { reject('invalid_json', 'Invalid request JSON'); }
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    return { value: parsed };
+  }
+  if (contentType === 'application/x-www-form-urlencoded') {
+    const out = {};
+    for (const [k, v] of new URLSearchParams(raw)) out[k] = v;
+    return out;
+  }
+  if (contentType.startsWith('text/')) {
+    return { text: raw };
+  }
+  // Fallback when Content-Type is omitted or generic: accept JSON object if valid, otherwise treat as plain text.
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch {}
+  return { text: raw };
+}
+
 function json(res, status, result) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store, no-transform', 'X-Content-Type-Options': 'nosniff' });
   res.end(JSON.stringify(result));
@@ -229,7 +263,10 @@ export async function startGateway(options = {}) {
         try {
           const request = new URL(req.url, 'http://localhost');
           const path = request.pathname, params = request.searchParams;
-          const webhookMatch = req.method === 'POST' && path.match(/^\/api\/webhooks\/([^/]+)\/ingest$/);
+          const webhookMatch = req.method === 'POST' && (
+            path.match(/^\/api\/webhooks\/([^/]+)\/ingest$/) ||
+            path.match(/^\/h\/([^/]+)$/)
+          );
           if (webhookMatch) {
             if (closing) reject('updating', 'Summon Bot is stopping', 503);
             const currentInstall = await readInstallationState(dataRoot);
@@ -237,10 +274,25 @@ export async function startGateway(options = {}) {
             if (installation?.intake_closed || currentInstall && ['converting', 'data_ready'].includes(currentInstall.phase)) {
               reject('updating', 'Summon Bot is being updated', 503);
             }
-            const rawAuth = req.headers['x-webhook-token'] || (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7).trim() : '');
+            const hubVerified = same(req.headers.authorization, `Bearer ${token}`) && req.headers['x-summon-hub-verified'] === '1';
+            const bearerRaw = !hubVerified && req.headers.authorization?.startsWith('Bearer ')
+              ? req.headers.authorization.slice(7).trim()
+              : '';
+            const rawAuth = req.headers['x-webhook-token'] || bearerRaw || params.get('token') || '';
             const idempotencyKey = typeof req.headers['x-idempotency-key'] === 'string' ? req.headers['x-idempotency-key'] : null;
-            const body = await requestBody(req, 1024 * 1024);
-            const result = platform.webhooks.ingest(decodeURIComponent(webhookMatch[1]), rawAuth, body, { idempotencyKey });
+            const source = hubVerified
+              ? (req.headers['x-summon-hook-source'] === 'hub_replay' ? 'hub_replay' : 'hub')
+              : 'local';
+            const queuedAt = hubVerified && typeof req.headers['x-summon-queued-at'] === 'string'
+              ? req.headers['x-summon-queued-at']
+              : null;
+            const body = await webhookRequestBody(req, 1024 * 1024);
+            const result = platform.webhooks.ingest(decodeURIComponent(webhookMatch[1]), rawAuth, body, {
+              idempotencyKey,
+              hubVerified,
+              source,
+              queuedAt,
+            });
             return json(res, 200, result);
           }
           const authorization = req.headers.authorization;

@@ -78,6 +78,17 @@ async function readJsonBody(req, limit = 65536) {
   }
 }
 
+async function readRawBody(req, limit = 1024 * 1024) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > limit) throw Object.assign(new Error('请求体过大'), { status: 413, code: 'request_too_large' });
+    chunks.push(chunk);
+  }
+  return total ? Buffer.concat(chunks) : Buffer.alloc(0);
+}
+
 function isHttpsRequest(req, trustProxy) {
   if (req.socket?.encrypted) return true;
   if (trustProxy) {
@@ -219,6 +230,7 @@ export async function startRelayServer({
   });
 
   const authRateLimit = createRateLimiter({ maxPerKey: 25, maxGlobal: 300, windowMs: 60_000 });
+  const hookRateLimit = createRateLimiter({ maxPerKey: 120, maxGlobal: 1200, windowMs: 60_000 });
   const getReleases = createGithubReleaseCatalog();
   let modelIconSprite;
   const loadModelIconSprite = () => modelIconSprite ??= readFile(join(frontendRoot, 'icons/ai-brands.svg'), 'utf8')
@@ -325,6 +337,40 @@ export async function startRelayServer({
           maxUploadMb,
           protocolVersion: PROTOCOL_VERSION,
         }, headers);
+      }
+
+      // Public short-link inbound webhook route: POST /h/:shortId (token verified by Hub, live-forwarded or queued for offline replay)
+      const hookMatch = pathname.match(/^\/h\/([^/]+)$/);
+      if (hookMatch) {
+        if (req.method !== 'POST') {
+          return json(res, 405, { error: '请使用 POST 调用入站钩子', code: 'method_not_allowed' }, { Allow: 'POST' });
+        }
+        if (!hookRateLimit(clientIp(req, trustProxy))) {
+          return json(res, 429, { error: '请求过于频繁，请稍后重试', code: 'rate_limited' }, { 'Retry-After': '60' });
+        }
+        const shortId = decodeURIComponent(hookMatch[1]);
+        const authHeader = req.headers.authorization || '';
+        const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        const rawToken = typeof req.headers['x-webhook-token'] === 'string' && req.headers['x-webhook-token'].trim()
+          ? req.headers['x-webhook-token'].trim()
+          : (bearerToken || url.searchParams.get('token') || '');
+        const bodyBuffer = await readRawBody(req, 1024 * 1024);
+        const contentType = String(req.headers['content-type'] || 'application/json').split(';')[0].trim().toLowerCase() || 'application/json';
+        let idempotencyKey = typeof req.headers['x-idempotency-key'] === 'string' ? req.headers['x-idempotency-key'].trim() : '';
+        if (!idempotencyKey && contentType === 'application/json' && bodyBuffer.length) {
+          try {
+            const parsed = JSON.parse(bodyBuffer.toString('utf8'));
+            if (typeof parsed?.idempotency_key === 'string') idempotencyKey = parsed.idempotency_key.trim();
+          } catch {}
+        }
+        const result = await tunnels.ingestHook({
+          shortId,
+          rawToken,
+          contentType,
+          bodyBuffer,
+          idempotencyKey: idempotencyKey || null,
+        });
+        return json(res, result.status, result.body);
       }
 
       // Serve static frontend assets (no user business data)

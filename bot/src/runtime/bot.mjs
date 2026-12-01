@@ -242,6 +242,16 @@ function describeToolActivity(name, args = {}, platform = null) {
       if (args.action === 'install') return '正在安排本机自更新';
       return '正在处理本机更新';
     }
+    case 'manage_webhooks': {
+      if (args.action === 'list') return '正在查看本群入站钩子';
+      if (args.action === 'create') return args.name ? `正在创建入站钩子 ${compactActivityText(args.name, 16)}` : '正在创建入站钩子';
+      if (args.action === 'update') return '正在更新入站钩子配置';
+      if (args.action === 'rotate') return '正在轮换入站钩子 Token';
+      if (args.action === 'delete') return '正在删除入站钩子';
+      if (args.action === 'test') return '正在测试入站钩子连通性';
+      if (args.action === 'logs') return '正在查看入站钩子触发记录';
+      return '正在管理入站钩子';
+    }
     case 'send':
       return args.prompt ? '正在发送确认卡片' : '正在整理并回复';
     default:

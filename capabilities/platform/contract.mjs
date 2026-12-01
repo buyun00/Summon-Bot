@@ -563,6 +563,33 @@ const definitions = [
   ['manage_update', 'Check, download, or schedule an unattended Summon Bot self-update on this host (status | check | download | install).',
     mObj({ action: oneOf('status', 'check', 'download', 'install'), source: oneOf('auto', 'local', 'github'), expected_commit: text, room: text, force: flag, drain_timeout_ms: integer }, ['action']),
     object({ action: oneOf('status', 'check', 'download', 'install'), source: oneOf('auto', 'local', 'github'), expected_commit: text, room: roomOrId, force: flag, drain_timeout_ms: integer }, ['action'])],
+  ['manage_webhooks', 'Manage Room inbound webhooks reachable via Cloud Relay Hub (/h/<short_id>, with offline queue & auto-replay) and local gateway (list | create | update | rotate | delete | test | logs). Omit room for current Room.',
+    mObj({
+      action: oneOf('list', 'create', 'update', 'rotate', 'delete', 'test', 'logs'),
+      room: { type: 'string', description: 'Optional Room id/name (omit for current Room).' },
+      webhook_id: { type: 'string', description: 'Webhook id, short_id, or unique prefix (required for update/rotate/delete/test/logs).' },
+      name: text,
+      mode: oneOf('notify', 'event'),
+      bot_id: nullableText,
+      push_apns: flag,
+      enabled: flag,
+      instructions: text,
+      payload: { description: 'Optional custom JSON object or text payload for action:"test".' },
+      limit: { type: 'integer', minimum: 1, maximum: 50 },
+    }, ['action']),
+    object({
+      action: oneOf('list', 'create', 'update', 'rotate', 'delete', 'test', 'logs'),
+      room: roomOrId,
+      webhook_id: text,
+      name: text,
+      mode: oneOf('notify', 'event'),
+      bot_id: { anyOf: [refOrId, { type: 'null' }] },
+      push_apns: flag,
+      enabled: flag,
+      instructions: text,
+      payload: value,
+      limit: { type: 'integer', minimum: 1, maximum: 50 },
+    }, ['action'])],
 ];
 
 export const tools = Object.freeze(definitions.map(([name, description, inputSchema, _validationSchema, toPlatformArgs]) =>

@@ -1249,6 +1249,38 @@ button.bot-execution-item:hover { background: var(--hover); border-color: var(--
 .profile-zoom-row input[type="range"] { flex: 1; accent-color: var(--ok, #5c7556); }
 .profile-avatar-btns { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .webhook-created-box { display: flex; flex-direction: column; gap: 10px; }
+.webhook-card { flex-direction: column; align-items: stretch; gap: 8px; }
+.webhook-card-url {
+  display: block; margin-top: 4px; padding: 4px 8px; border-radius: 7px;
+  font-size: 11.5px; color: var(--ink-2);
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  word-break: break-all; user-select: all;
+}
+.webhook-card-actions { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.webhook-edit-meta {
+  display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px;
+  padding: 10px 12px; border-radius: 10px;
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+.webhook-url-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; }
+.webhook-url-line span { color: var(--muted); flex: none; }
+.webhook-url-line code { font-size: 11.5px; color: var(--ink); word-break: break-all; text-align: right; }
+.webhook-logs-list { display: flex; flex-direction: column; gap: 8px; max-height: 56vh; overflow-y: auto; }
+.webhook-log-item {
+  display: flex; flex-direction: column; gap: 4px; padding: 9px 11px; border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+}
+.webhook-log-item.is-error { border-color: color-mix(in srgb, var(--danger, #c44) 36%, transparent); }
+.webhook-log-head { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.webhook-log-status { font-size: 12px; color: var(--ink); }
+.webhook-log-time { margin-left: auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.webhook-log-sub { font-size: 11.5px; color: var(--muted); }
+.webhook-log-err { font-size: 11.5px; color: var(--danger, #c44); }
+.webhook-log-preview {
+  display: block; font-size: 11px; color: var(--ink-2);
+  white-space: pre-wrap; word-break: break-all; opacity: 0.9;
+}
 
 .goal-drawer-heading {
   display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto;

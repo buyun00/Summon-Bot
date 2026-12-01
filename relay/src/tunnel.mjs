@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 
 const CHUNK_REQ = 1;
@@ -20,11 +21,12 @@ function encodeBinaryChunk(kind, streamId, payload) {
 }
 
 class NodeTunnel {
-  constructor({ ws, node, onEvent, onPush, onClose, maxUploadMb }) {
+  constructor({ ws, node, onEvent, onPush, onHooksSync, onClose, maxUploadMb }) {
     this.ws = ws;
     this.node = { ...node };
     this.onEvent = onEvent;
     this.onPush = onPush;
+    this.onHooksSync = onHooksSync;
     this.onClose = onClose;
     this.maxUploadMb = maxUploadMb;
     this.connectedAt = new Date().toISOString();
@@ -32,6 +34,7 @@ class NodeTunnel {
     this.nodeVersion = null;
     this.nextStreamId = 1;
     this.streams = new Map();
+    this.pendingHooks = new Map();
     this.highQueue = [];
     this.lowQueue = [];
     this.draining = false;
@@ -142,6 +145,26 @@ class NodeTunnel {
         notificationId: msg.notificationId,
         createdAt: msg.createdAt,
       });
+      return;
+    }
+
+    if (msg.type === 'hooks.sync') {
+      this.onHooksSync?.(Array.isArray(msg.hooks) ? msg.hooks : []);
+      return;
+    }
+
+    if (msg.type === 'hook.deliver.ack') {
+      const pending = this.pendingHooks.get(msg.deliveryId);
+      if (pending) {
+        this.pendingHooks.delete(msg.deliveryId);
+        clearTimeout(pending.timer);
+        pending.resolve({
+          status: Number(msg.status) || 502,
+          ok: Boolean(msg.ok),
+          transportError: false,
+          body: msg.body && typeof msg.body === 'object' ? msg.body : {},
+        });
+      }
       return;
     }
 
@@ -258,6 +281,42 @@ class NodeTunnel {
     });
   }
 
+  deliverHook({ webhookId, shortId, contentType = 'application/json', bodyBase64 = '', idempotencyKey = null, queuedAt = null, source = 'hub', timeoutMs = 25_000 }) {
+    if (this.closed || this.ws.readyState !== WebSocket.OPEN) {
+      return Promise.resolve({
+        status: 503,
+        ok: false,
+        transportError: true,
+        body: { error: '节点当前离线', code: 'node_offline' },
+      });
+    }
+    const deliveryId = randomUUID();
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        if (!this.pendingHooks.delete(deliveryId)) return;
+        resolve({
+          status: 504,
+          ok: false,
+          transportError: true,
+          body: { error: '节点处理钩子超时', code: 'node_timeout' },
+        });
+      }, timeoutMs);
+      timer.unref();
+      this.pendingHooks.set(deliveryId, { resolve, timer });
+      this.enqueueHigh(JSON.stringify({
+        type: 'hook.deliver',
+        deliveryId,
+        webhookId,
+        shortId,
+        contentType,
+        bodyBase64,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+        ...(queuedAt ? { queuedAt } : {}),
+        source,
+      }));
+    });
+  }
+
   finishStream(streamId, aborted = false) {
     const entry = this.streams.get(streamId);
     if (!entry || entry.done) return;
@@ -298,6 +357,16 @@ class NodeTunnel {
     for (const [streamId] of [...this.streams]) {
       this.failStream(streamId, 503, '节点连接已断开', 'node_disconnected');
     }
+    for (const [deliveryId, pending] of [...this.pendingHooks]) {
+      this.pendingHooks.delete(deliveryId);
+      clearTimeout(pending.timer);
+      pending.resolve({
+        status: 503,
+        ok: false,
+        transportError: true,
+        body: { error: '节点连接已断开', code: 'node_disconnected' },
+      });
+    }
     this.highQueue.length = 0;
     this.lowQueue.length = 0;
     this.onClose?.(this);
@@ -314,6 +383,13 @@ export class TunnelManager {
     this.maxConcurrentLarge = maxConcurrentLarge;
     this.tunnels = new Map(); // nodeId -> NodeTunnel
     this.largeInflightByUser = new Map(); // userId -> number
+    this.drainingHooks = new Set(); // nodeId
+    this.hookRetryTimer = setInterval(() => {
+      for (const nodeId of this.store.listNodesWithDueHooks(Date.now())) {
+        if (this.isOnline(nodeId)) void this.drainHookQueue(nodeId);
+      }
+    }, 10_000);
+    this.hookRetryTimer.unref();
   }
 
   attachNode(ws, node) {
@@ -333,6 +409,12 @@ export class TunnelManager {
         }
       },
       onPush: payload => this.push?.notify(payload),
+      onHooksSync: hooks => {
+        try {
+          this.store.replaceNodeHooks(node.id, hooks);
+        } catch {}
+        void this.drainHookQueue(node.id);
+      },
       onClose: closedTunnel => {
         if (this.tunnels.get(node.id) === closedTunnel) {
           this.tunnels.delete(node.id);
@@ -344,7 +426,111 @@ export class TunnelManager {
     this.tunnels.set(node.id, tunnel);
     this.store.touchNode(node.id);
     this.onNodeStatus?.(node.userId, this.describeNode(node.userId, node.id));
+    setTimeout(() => {
+      if (this.isOnline(node.id)) void this.drainHookQueue(node.id);
+    }, 1500).unref();
     return tunnel;
+  }
+
+  async ingestHook({ shortId, rawToken, contentType = 'application/json', bodyBuffer = Buffer.alloc(0), idempotencyKey = null }) {
+    const auth = this.store.verifyHookToken(shortId, rawToken);
+    if (!auth.ok) {
+      return { status: auth.status, body: { error: auth.error, code: auth.code } };
+    }
+    const { hook } = auth;
+    const bodyBase64 = bodyBuffer.length ? bodyBuffer.toString('base64') : '';
+    const effectiveIdem = typeof idempotencyKey === 'string' && idempotencyKey.trim()
+      ? idempotencyKey.trim().slice(0, 160)
+      : `hub-live-${randomUUID()}`;
+
+    const tunnel = this.tunnels.get(hook.nodeId);
+    if (tunnel && this.isOnline(hook.nodeId)) {
+      const res = await tunnel.deliverHook({
+        webhookId: hook.webhookId,
+        shortId: hook.shortId,
+        contentType,
+        bodyBase64,
+        idempotencyKey: effectiveIdem,
+        source: 'hub',
+      });
+      if (!res.transportError && res.status < 500) {
+        return { status: res.status, body: res.body };
+      }
+    }
+
+    try {
+      const queued = this.store.enqueueHook({
+        nodeId: hook.nodeId,
+        shortId: hook.shortId,
+        webhookId: hook.webhookId,
+        contentType,
+        bodyBase64,
+        idempotencyKey: effectiveIdem,
+      });
+      return {
+        status: 202,
+        body: {
+          ok: true,
+          queued: true,
+          deduplicated: queued.deduplicated,
+          queue_id: queued.queueId,
+          short_id: hook.shortId,
+          queued_at: queued.queuedAt,
+          message: '目标电脑当前离线或正在更新，已由中枢暂存，上线后自动补推',
+        },
+      };
+    } catch (error) {
+      return {
+        status: error.status || 500,
+        body: { error: error.message || '中枢入队失败', code: error.code || 'hook_queue_error' },
+      };
+    }
+  }
+
+  async drainHookQueue(nodeId) {
+    if (!nodeId || this.drainingHooks.has(nodeId) || !this.isOnline(nodeId)) return;
+    this.drainingHooks.add(nodeId);
+    try {
+      while (this.isOnline(nodeId)) {
+        const due = this.store.listDueHookQueueForNode(nodeId, Date.now(), 20);
+        if (!due.length) break;
+        let stoppedEarly = false;
+        for (const item of due) {
+          const tunnel = this.tunnels.get(nodeId);
+          if (!tunnel || !this.isOnline(nodeId)) {
+            stoppedEarly = true;
+            break;
+          }
+          const res = await tunnel.deliverHook({
+            webhookId: item.webhook_id,
+            shortId: item.short_id,
+            contentType: item.content_type,
+            bodyBase64: item.body_base64,
+            idempotencyKey: item.idempotency_key,
+            queuedAt: item.queued_at,
+            source: 'hub_replay',
+          });
+          if (!res.transportError && res.status < 500) {
+            this.store.removeHookQueueItem(item.id);
+            continue;
+          }
+          const backoffMs = Math.min(300_000, 5_000 * (2 ** Math.min(item.attempts || 0, 6)));
+          this.store.deferHookQueueItem(
+            item.id,
+            (item.attempts || 0) + 1,
+            Date.now() + backoffMs,
+            res.body?.code || `http_${res.status}`,
+          );
+          if (res.transportError || res.status === 503) {
+            stoppedEarly = true;
+            break;
+          }
+        }
+        if (stoppedEarly) break;
+      }
+    } finally {
+      this.drainingHooks.delete(nodeId);
+    }
   }
 
   disconnectNode(nodeId, reason = 'unpaired') {
@@ -447,6 +633,7 @@ export class TunnelManager {
   }
 
   closeAll() {
+    clearInterval(this.hookRetryTimer);
     for (const tunnel of [...this.tunnels.values()]) {
       tunnel.close(1001, 'server_shutdown');
     }

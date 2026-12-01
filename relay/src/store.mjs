@@ -112,6 +112,34 @@ export class RelayStore {
         attempts INTEGER NOT NULL DEFAULT 0,
         next_at INTEGER NOT NULL DEFAULT 0
       );
+
+      CREATE TABLE IF NOT EXISTS node_hooks (
+        short_id TEXT PRIMARY KEY,
+        node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+        webhook_id TEXT NOT NULL,
+        room_id TEXT NOT NULL DEFAULT '',
+        token_hash TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_node_hooks_node ON node_hooks(node_id);
+
+      CREATE TABLE IF NOT EXISTS hook_queue (
+        id TEXT PRIMARY KEY,
+        node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+        short_id TEXT NOT NULL,
+        webhook_id TEXT NOT NULL,
+        content_type TEXT NOT NULL DEFAULT 'application/json',
+        body_base64 TEXT NOT NULL DEFAULT '',
+        idempotency_key TEXT NOT NULL,
+        queued_at TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_at INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_hook_queue_node_due ON hook_queue(node_id, next_at, queued_at);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_hook_queue_dedup ON hook_queue(short_id, idempotency_key);
     `);
     const pushCols = new Set(this.db.prepare('PRAGMA table_info(push_queue)').all().map(col => col.name));
     if (!pushCols.has('room_name')) this.db.exec("ALTER TABLE push_queue ADD COLUMN room_name TEXT NOT NULL DEFAULT ''");
@@ -477,5 +505,152 @@ export class RelayStore {
 
   deferPushJob(id, attempts, nextAt) {
     this.db.prepare('UPDATE push_queue SET attempts = ?, next_at = ? WHERE id = ?').run(attempts, nextAt, id);
+  }
+
+  replaceNodeHooks(nodeId, hooks = []) {
+    if (typeof nodeId !== 'string' || !nodeId) return 0;
+    const valid = [];
+    const seenShort = new Set();
+    for (const item of Array.isArray(hooks) ? hooks : []) {
+      const shortId = typeof item?.shortId === 'string' ? item.shortId.trim().toLowerCase() : '';
+      const webhookId = typeof item?.webhookId === 'string' ? item.webhookId.trim() : '';
+      const tokenHash = typeof item?.tokenHash === 'string' ? item.tokenHash.trim().toLowerCase() : '';
+      const roomId = typeof item?.roomId === 'string' ? item.roomId.trim() : '';
+      if (!/^[a-z0-9]{6,24}$/.test(shortId) || !webhookId || !/^[a-f0-9]{64}$/.test(tokenHash)) continue;
+      if (seenShort.has(shortId)) continue;
+      seenShort.add(shortId);
+      valid.push({ shortId, webhookId, roomId, tokenHash, enabled: item.enabled !== false ? 1 : 0 });
+    }
+    const nowIso = new Date().toISOString();
+    const webhookIds = new Set(valid.map(item => item.webhookId));
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existingRows = this.db.prepare('SELECT short_id FROM node_hooks WHERE node_id = ?').all(nodeId);
+      for (const row of existingRows) {
+        if (!seenShort.has(row.short_id)) {
+          this.db.prepare('DELETE FROM node_hooks WHERE short_id = ? AND node_id = ?').run(row.short_id, nodeId);
+        }
+      }
+      for (const item of valid) {
+        const owner = this.db.prepare('SELECT node_id FROM node_hooks WHERE short_id = ?').get(item.shortId);
+        if (owner && owner.node_id !== nodeId) continue;
+        this.db.prepare(`
+          INSERT INTO node_hooks (short_id, node_id, webhook_id, room_id, token_hash, enabled, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(short_id) DO UPDATE SET
+            webhook_id = excluded.webhook_id,
+            room_id = excluded.room_id,
+            token_hash = excluded.token_hash,
+            enabled = excluded.enabled,
+            updated_at = excluded.updated_at
+          WHERE node_hooks.node_id = excluded.node_id
+        `).run(item.shortId, nodeId, item.webhookId, item.roomId, item.tokenHash, item.enabled, nowIso);
+      }
+      const queuedRows = this.db.prepare('SELECT id, webhook_id FROM hook_queue WHERE node_id = ?').all(nodeId);
+      for (const row of queuedRows) {
+        if (!webhookIds.has(row.webhook_id)) {
+          this.db.prepare('DELETE FROM hook_queue WHERE id = ?').run(row.id);
+        }
+      }
+      this.db.exec('COMMIT');
+      return valid.length;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  resolveHookByShortId(shortId) {
+    const clean = typeof shortId === 'string' ? shortId.trim().toLowerCase() : '';
+    if (!/^[a-z0-9]{6,24}$/.test(clean)) return null;
+    const row = this.db.prepare(`
+      SELECT h.short_id, h.node_id, h.webhook_id, h.room_id, h.token_hash, h.enabled,
+             u.disabled AS user_disabled
+      FROM node_hooks h
+      JOIN nodes n ON n.id = h.node_id
+      JOIN users u ON u.id = n.user_id
+      WHERE h.short_id = ?
+    `).get(clean);
+    if (!row) return null;
+    return {
+      shortId: row.short_id,
+      nodeId: row.node_id,
+      webhookId: row.webhook_id,
+      roomId: row.room_id,
+      tokenHash: row.token_hash,
+      enabled: Boolean(row.enabled),
+      userDisabled: Boolean(row.user_disabled),
+    };
+  }
+
+  verifyHookToken(shortId, rawToken) {
+    const hook = this.resolveHookByShortId(shortId);
+    if (!hook || hook.userDisabled) {
+      return { ok: false, status: 404, code: 'webhook_not_found', error: 'Webhook 不存在' };
+    }
+    if (typeof rawToken !== 'string' || !rawToken.trim()) {
+      return { ok: false, status: 401, code: 'unauthorized', error: 'Webhook Token 无效' };
+    }
+    const expected = Buffer.from(hook.tokenHash, 'hex');
+    const actual = Buffer.from(sha256(rawToken.trim()), 'hex');
+    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+      return { ok: false, status: 401, code: 'unauthorized', error: 'Webhook Token 无效' };
+    }
+    if (!hook.enabled) {
+      return { ok: false, status: 403, code: 'webhook_disabled', error: '该 Webhook 已停用' };
+    }
+    return { ok: true, hook };
+  }
+
+  enqueueHook({ nodeId, shortId, webhookId, contentType = 'application/json', bodyBase64 = '', idempotencyKey = null, ttlMs = 7 * 86400_000 }) {
+    const now = Date.now();
+    this.db.prepare('DELETE FROM hook_queue WHERE expires_at <= ?').run(now);
+    const id = randomUUID();
+    const cleanIdem = typeof idempotencyKey === 'string' && idempotencyKey.trim()
+      ? idempotencyKey.trim().slice(0, 160)
+      : `hub-q-${id}`;
+    const existing = this.db.prepare('SELECT id, queued_at FROM hook_queue WHERE short_id = ? AND idempotency_key = ?').get(shortId, cleanIdem);
+    if (existing) {
+      return { queueId: existing.id, deduplicated: true, queuedAt: existing.queued_at, idempotencyKey: cleanIdem };
+    }
+    const hookCount = this.db.prepare('SELECT COUNT(*) AS n FROM hook_queue WHERE short_id = ?').get(shortId)?.n || 0;
+    if (hookCount >= 100) {
+      throw Object.assign(new Error('该 Webhook 离线补推队列已满，请等本机上线消化后重试'), { status: 429, code: 'hook_queue_full' });
+    }
+    const nodeCount = this.db.prepare('SELECT COUNT(*) AS n FROM hook_queue WHERE node_id = ?').get(nodeId)?.n || 0;
+    if (nodeCount >= 1000) {
+      throw Object.assign(new Error('目标节点离线补推队列已满，请等本机上线消化后重试'), { status: 429, code: 'hook_queue_full' });
+    }
+    const queuedAt = new Date(now).toISOString();
+    const expiresAt = now + ttlMs;
+    this.db.prepare(`
+      INSERT INTO hook_queue (id, node_id, short_id, webhook_id, content_type, body_base64, idempotency_key, queued_at, expires_at, attempts, next_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)
+    `).run(id, nodeId, shortId, webhookId, String(contentType || 'application/json').slice(0, 120), bodyBase64, cleanIdem, queuedAt, expiresAt);
+    return { queueId: id, deduplicated: false, queuedAt, idempotencyKey: cleanIdem };
+  }
+
+  listDueHookQueueForNode(nodeId, now = Date.now(), limit = 20) {
+    this.db.prepare('DELETE FROM hook_queue WHERE node_id = ? AND expires_at <= ?').run(nodeId, now);
+    return this.db.prepare(`
+      SELECT * FROM hook_queue
+      WHERE node_id = ? AND next_at <= ?
+      ORDER BY queued_at ASC
+      LIMIT ?
+    `).all(nodeId, now, limit);
+  }
+
+  listNodesWithDueHooks(now = Date.now()) {
+    this.db.prepare('DELETE FROM hook_queue WHERE expires_at <= ?').run(now);
+    return this.db.prepare('SELECT DISTINCT node_id FROM hook_queue WHERE next_at <= ?').all(now).map(row => row.node_id);
+  }
+
+  removeHookQueueItem(id) {
+    this.db.prepare('DELETE FROM hook_queue WHERE id = ?').run(id);
+  }
+
+  deferHookQueueItem(id, attempts, nextAt, lastError = null) {
+    this.db.prepare('UPDATE hook_queue SET attempts = ?, next_at = ?, last_error = ? WHERE id = ?')
+      .run(attempts, nextAt, lastError ? String(lastError).slice(0, 200) : null, id);
   }
 }

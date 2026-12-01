@@ -655,8 +655,13 @@ private fun RoomWebhooksScreen(store: SummonStore, roomID: String, onBack: () ->
     var loading by remember(roomID) { mutableStateOf(true) }
     var busy by remember(roomID) { mutableStateOf(false) }
     var error by remember(roomID) { mutableStateOf<String?>(null) }
+    var notice by remember(roomID) { mutableStateOf<String?>(null) }
     var showCreate by remember(roomID) { mutableStateOf(false) }
-    var createdSecret by remember(roomID) { mutableStateOf<Pair<SummonRoomWebhook, String>?>(null) }
+    var editingHook by remember(roomID) { mutableStateOf<SummonRoomWebhook?>(null) }
+    var logsHook by remember(roomID) { mutableStateOf<SummonRoomWebhook?>(null) }
+    var logs by remember(roomID) { mutableStateOf<List<SummonWebhookLog>>(emptyList()) }
+    var logsLoading by remember(roomID) { mutableStateOf(false) }
+    var createdSecret by remember(roomID) { mutableStateOf<SummonWebhookSecret?>(null) }
 
     suspend fun reload() {
         loading = true
@@ -678,7 +683,7 @@ private fun RoomWebhooksScreen(store: SummonStore, roomID: String, onBack: () ->
 
     SummonDetailsPage("入站 Webhook", onBack) {
         Text(
-            "外部服务可通过独立 Token 向本群推送通知（notify，零模型消耗）或触发指定 Bot 加工后播报（event）。",
+            "外部服务可通过公网中枢短链 + 独立 Token 推送通知（notify，零模型消耗）或触发 Bot 加工播报（event）；电脑离线时由中枢自动暂存并在上线后补推。",
             style = MaterialTheme.typography.bodySmall,
             color = palette.textSecondary,
         )
@@ -686,13 +691,14 @@ private fun RoomWebhooksScreen(store: SummonStore, roomID: String, onBack: () ->
             Text("+ 新建 Webhook")
         }
         error?.let { SummonError(it) }
+        notice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary) }
         if (loading && webhooks.isEmpty()) {
             CircularProgressIndicator()
         } else if (webhooks.isEmpty()) {
             Text("本群尚未配置入站 Webhook。", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
         } else {
             webhooks.forEach { hook ->
-                val ingestUrl = (store.settings.baseURL.trimEnd('/') + (hook.ingestPath ?: "/api/webhooks/${hook.id}/ingest"))
+                val ingestUrl = hook.preferredUrl(store.settings.baseURL)
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = palette.surfaceElevated,
@@ -704,11 +710,11 @@ private fun RoomWebhooksScreen(store: SummonStore, roomID: String, onBack: () ->
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(hook.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 val modeText = if (hook.mode == "event") {
-                                    "事件模式 · ${hook.targetBotId?.let { store.name(it) } ?: "默认 Bot"}"
+                                    "AI 事件 · ${hook.targetBotId?.let { store.name(it) } ?: "默认 Bot"}"
                                 } else {
                                     "静默通知" + if (hook.pushApns) " · 推送" else ""
                                 }
-                                Text("$modeText · 已接收 ${hook.receiveCount} 次", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                                Text("$modeText · 触发 ${hook.receiveCount} 次", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
                             }
                             Switch(
                                 checked = hook.enabled,
@@ -728,14 +734,48 @@ private fun RoomWebhooksScreen(store: SummonStore, roomID: String, onBack: () ->
                                 },
                             )
                         }
+                        Text(ingestUrl, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (!hook.instructions.isNullOrBlank()) {
                             Text(hook.instructions, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { clipboard.setText(AnnotatedString(ingestUrl)) }) {
-                                Icon(Icons.Filled.ContentCopy, null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("复制 URL")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = {
+                                    clipboard.setText(AnnotatedString(ingestUrl))
+                                    notice = "已复制钩子地址"
+                                }) {
+                                    Icon(Icons.Filled.ContentCopy, null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (!hook.hubUrl.isNullOrBlank()) "复制短链" else "复制地址")
+                                }
+                                TextButton(enabled = !busy, onClick = {
+                                    busy = true
+                                    scope.launch {
+                                        try {
+                                            val res = store.testRoomWebhook(roomID, hook.id)
+                                            notice = if (res["mode"].string == "event") "已发送测试事件，等待 Bot 处理" else "已发送测试通知到本群"
+                                            reload()
+                                        } catch (failure: Exception) {
+                                            error = failure.localizedMessage
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                }) { Text("测试") }
+                                TextButton(onClick = {
+                                    logsHook = hook
+                                    logs = emptyList()
+                                    logsLoading = true
+                                    scope.launch {
+                                        try {
+                                            logs = store.listRoomWebhookLogs(roomID, hook.id)
+                                        } catch (failure: Exception) {
+                                            error = failure.localizedMessage
+                                        } finally {
+                                            logsLoading = false
+                                        }
+                                    }
+                                }) { Text("记录") }
                             }
                             IconButton(
                                 enabled = !busy,
@@ -755,6 +795,23 @@ private fun RoomWebhooksScreen(store: SummonStore, roomID: String, onBack: () ->
                             ) {
                                 Icon(Icons.Filled.Delete, "删除", tint = palette.warn)
                             }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(enabled = !busy, onClick = { editingHook = hook }) { Text("编辑") }
+                            TextButton(enabled = !busy, onClick = {
+                                busy = true
+                                scope.launch {
+                                    try {
+                                        val rotated = store.editRoomWebhook(roomID, hook.id, rotate = true)
+                                        if (!rotated.token.isNullOrBlank()) createdSecret = rotated
+                                        reload()
+                                    } catch (failure: Exception) {
+                                        error = failure.localizedMessage
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            }) { Text("换 Token") }
                         }
                     }
                 }
@@ -805,7 +862,7 @@ private fun RoomWebhooksScreen(store: SummonStore, roomID: String, onBack: () ->
                         busy = true
                         scope.launch {
                             try {
-                                val (hook, token) = store.createRoomWebhook(
+                                val secret = store.createRoomWebhook(
                                     roomId = roomID,
                                     name = name,
                                     mode = mode,
@@ -814,7 +871,7 @@ private fun RoomWebhooksScreen(store: SummonStore, roomID: String, onBack: () ->
                                     pushApns = pushApns,
                                 )
                                 showCreate = false
-                                if (!token.isNullOrBlank()) createdSecret = hook to token
+                                if (!secret.token.isNullOrBlank()) createdSecret = secret
                                 reload()
                             } catch (failure: Exception) {
                                 error = failure.localizedMessage
@@ -831,26 +888,154 @@ private fun RoomWebhooksScreen(store: SummonStore, roomID: String, onBack: () ->
         )
     }
 
-    createdSecret?.let { (hook, token) ->
-        val ingestUrl = (store.settings.baseURL.trimEnd('/') + (hook.ingestPath ?: "/api/webhooks/${hook.id}/ingest"))
+    editingHook?.let { hook ->
+        var name by remember(hook.id) { mutableStateOf(hook.name) }
+        var mode by remember(hook.id) { mutableStateOf(hook.mode) }
+        var targetBotId by remember(hook.id) { mutableStateOf(hook.targetBotId ?: room?.leadBotId ?: roomBots.firstOrNull()?.id.orEmpty()) }
+        var instructions by remember(hook.id) { mutableStateOf(hook.instructions.orEmpty()) }
+        var pushApns by remember(hook.id) { mutableStateOf(hook.pushApns) }
+        AlertDialog(
+            onDismissRequest = { if (!busy) editingHook = null },
+            title = { Text("编辑入站 Webhook") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SummonTextField("名称", name, { name = it })
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = mode == "notify", onClick = { mode = "notify" })
+                        Text("通知（零消耗）", modifier = Modifier.clickable { mode = "notify" })
+                        Spacer(Modifier.width(8.dp))
+                        RadioButton(selected = mode == "event", onClick = { mode = "event" })
+                        Text("事件（Bot 加工）", modifier = Modifier.clickable { mode = "event" })
+                    }
+                    if (mode == "notify") {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = pushApns, onCheckedChange = { pushApns = it })
+                            Text("触发手机推送通知")
+                        }
+                    } else {
+                        if (roomBots.isNotEmpty()) {
+                            SummonChoice(
+                                "指定处理 Bot",
+                                targetBotId,
+                                roomBots.map { it.id to it.name },
+                            ) { targetBotId = it }
+                        }
+                        SummonTextField("加工说明（可选）", instructions, { instructions = it }, multiline = true)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy && name.isNotBlank() && (mode == "notify" || targetBotId.isNotBlank()),
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            try {
+                                store.editRoomWebhook(
+                                    roomId = roomID,
+                                    webhookId = hook.id,
+                                    name = name,
+                                    mode = mode,
+                                    targetBotId = if (mode == "event") targetBotId else null,
+                                    includeBotId = true,
+                                    instructions = instructions,
+                                    pushApns = pushApns,
+                                )
+                                editingHook = null
+                                notice = "已保存 Webhook 配置"
+                                reload()
+                            } catch (failure: Exception) {
+                                error = failure.localizedMessage
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { editingHook = null }) { Text("取消") }
+            },
+        )
+    }
+
+    logsHook?.let { hook ->
+        AlertDialog(
+            onDismissRequest = { logsHook = null },
+            title = { Text("触发记录 · ${hook.name}") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (logsLoading && logs.isEmpty()) {
+                        CircularProgressIndicator()
+                    } else if (logs.isEmpty()) {
+                        Text("暂无触发记录", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                    } else {
+                        logs.forEach { log ->
+                            val sourceText = when (log.source) {
+                                "hub" -> "中枢直达"
+                                "hub_replay" -> "中枢补推"
+                                "test" -> "测试"
+                                else -> "本机直连"
+                            }
+                            val statusText = when (log.status) {
+                                "ok" -> "成功"
+                                "deduplicated" -> "已去重"
+                                else -> "失败（${log.errorCode ?: log.httpStatus ?: 0}）"
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("$sourceText · $statusText", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                if (!log.at.isNullOrBlank()) {
+                                    Text(log.at, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                                }
+                                if (!log.queuedAt.isNullOrBlank()) {
+                                    Text("离线暂存于 ${log.queuedAt}", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                                }
+                                if (!log.errorMessage.isNullOrBlank()) {
+                                    Text(log.errorMessage, style = MaterialTheme.typography.labelSmall, color = palette.warn)
+                                }
+                                if (!log.preview.isNullOrBlank()) {
+                                    Text(log.preview, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                }
+                                HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { logsHook = null }) { Text("关闭") }
+            },
+        )
+    }
+
+    createdSecret?.let { secret ->
+        val ingestUrl = secret.hubUrl ?: secret.webhook.preferredUrl(store.settings.baseURL)
+        val token = secret.token.orEmpty()
         AlertDialog(
             onDismissRequest = { createdSecret = null },
-            title = { Text("Webhook 已创建") },
+            title = { Text(secret.title) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Token 仅展示一次，请立即保存：", style = MaterialTheme.typography.bodySmall, color = palette.warn)
-                    Text("URL：$ingestUrl", style = MaterialTheme.typography.bodySmall)
+                    Text("短链：$ingestUrl", style = MaterialTheme.typography.bodySmall)
                     Text("X-Webhook-Token：$token", style = MaterialTheme.typography.bodySmall)
+                    if (!secret.curlExample.isNullOrBlank()) {
+                        Text(secret.curlExample, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     clipboard.setText(AnnotatedString(token))
+                    notice = "已复制 Token"
                     createdSecret = null
                 }) { Text("复制 Token 并关闭") }
             },
             dismissButton = {
-                TextButton(onClick = { clipboard.setText(AnnotatedString(ingestUrl)) }) { Text("复制 URL") }
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(ingestUrl))
+                    notice = "已复制短链地址"
+                }) { Text("复制短链") }
             },
         )
     }
