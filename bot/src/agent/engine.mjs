@@ -343,6 +343,37 @@ const NON_ROOM_SUMMARY_PROMPT = [
   '4) Pending questions or blockers.',
 ].join(' ');
 
+function projectRoomInputs(events, roomMembers, store) {
+  const memberNameById = new Map(roomMembers.map(member => [member.id, member.name]));
+  const resolvedMentions = {};
+  const fallbackRequests = {};
+  const incomingDetails = [];
+  for (const event of events) {
+    if (event.mentions?.length) {
+      resolvedMentions[event.id] = event.mentions.map(id => ({ id, name: memberNameById.get(id) || id }));
+    }
+    if (event.fallback_reason || event.fallback_guidance) {
+      fallbackRequests[event.id] = {
+        ...(event.fallback_reason ? { reason: event.fallback_reason } : {}),
+        ...(event.fallback_guidance ? { guidance: event.fallback_guidance } : {}),
+      };
+    }
+    const rawDetails = typeof event.details === 'string' && event.details.trim()
+      ? event.details
+      : (store.get('messages', event.id)?.details || '');
+    if (typeof rawDetails === 'string' && rawDetails.trim()) {
+      incomingDetails.push({
+        message_id: event.id,
+        sender: event.sender_name || memberNameById.get(event.author?.id) || event.author?.id || '成员',
+        ...(event.internal_only ? { internal_only: true } : {}),
+        ...(event.task_id ? { task_id: event.task_id } : {}),
+        details: rawDetails.trim(),
+      });
+    }
+  }
+  return { resolvedMentions, fallbackRequests, incomingDetails };
+}
+
 export class BotEngine {
   constructor({ model, platform, usage, toolSpecs, emit, clean, reportUsageError }) {
     Object.assign(this, { model, platform, toolSpecs, emit, clean });
@@ -727,33 +758,9 @@ export class BotEngine {
               ...(publicDuty ? { duty: publicDuty.slice(0, 28) } : {}),
             };
           });
-          const memberNameById = new Map(roomMembers.map(member => [member.id, member.name]));
-          const resolvedMentions = {};
-          const fallbackRequests = {};
-          const incomingDetails = [];
-          for (const event of unseenActiveRoomEvents) {
-            if (event.mentions?.length) {
-              resolvedMentions[event.id] = event.mentions.map(id => ({ id, name: memberNameById.get(id) || id }));
-            }
-            if (event.fallback_reason || event.fallback_guidance) {
-              fallbackRequests[event.id] = {
-                ...(event.fallback_reason ? { reason: event.fallback_reason } : {}),
-                ...(event.fallback_guidance ? { guidance: event.fallback_guidance } : {}),
-              };
-            }
-            const rawDetails = typeof event.details === 'string' && event.details.trim()
-              ? event.details
-              : (this.platform.store.get('messages', event.id)?.details || '');
-            if (typeof rawDetails === 'string' && rawDetails.trim()) {
-              incomingDetails.push({
-                message_id: event.id,
-                sender: event.sender_name || memberNameById.get(event.author?.id) || event.author?.id || '成员',
-                ...(event.internal_only ? { internal_only: true } : {}),
-                ...(event.task_id ? { task_id: event.task_id } : {}),
-                details: rawDetails.trim(),
-              });
-            }
-          }
+          const { resolvedMentions, fallbackRequests, incomingDetails } = projectRoomInputs(
+            unseenActiveRoomEvents, roomMembers, this.platform.store,
+          );
           const isMaintenanceRoom = conversation.space.id === botMaintenanceRoomId;
           const hasSpecialistMember = roomMembers.some(member => member.id !== 'user' && member.role !== groupLeadRole && member.role !== eggbotRole);
           const publicMessageCount = (boundary.history?.length || 0) + (boundary.publicRoom?.tailMessages?.length || 0);

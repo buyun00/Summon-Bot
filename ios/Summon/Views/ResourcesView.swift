@@ -667,6 +667,35 @@ private struct SummonNativeInput: View {
 }
 
 
+private struct SummonExecutionEditor: View {
+    @Environment(SummonStore.self) private var store
+    @State private var directories: [SummonJSONValue] = []
+    @State private var directory = ""
+    @State private var input = ""
+    @State private var clientID = SummonStore.newID()
+
+    var body: some View {
+        SummonEditorForm(title: "打开本机执行会话", canSave: !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, load: {
+            directories = (try? await store.list("/api/workspaces")) ?? []
+        }, save: {
+            var body: [String: SummonJSONValue] = [
+                "engine": .string("exec"),
+                "input": .object(["shell": .string(input)])
+            ]
+            if !directory.isEmpty { body["workspace"] = SummonReference(kind: "workspace", id: directory).json }
+            _ = try await store.request(path: "/api/executions", method: "POST", body: .object(body), clientID: clientID)
+        }) {
+            Picker("执行目录", selection: $directory) {
+                Text("默认目录").tag("")
+                ForEach(directories, id: \.prettyPrinted) { item in Text(item["name"].stringValue).tag(item["id"].stringValue) }
+            }
+            TextField("Shell 命令", text: $input, axis: .vertical).lineLimit(4...12).autocorrectionDisabled().textInputAutocapitalization(.never)
+        }
+        .onChange(of: directory) { _, _ in clientID = SummonStore.newID() }
+        .onChange(of: input) { _, _ in clientID = SummonStore.newID() }
+    }
+}
+
 private struct SummonEditorForm<Fields: View>: View {
     @Environment(SummonStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -705,35 +734,6 @@ private struct SummonEditorForm<Fields: View>: View {
                 }
             }
         }
-    }
-}
-
-private struct SummonExecutionEditor: View {
-    @Environment(SummonStore.self) private var store
-    @State private var directories: [SummonJSONValue] = []
-    @State private var directory = ""
-    @State private var input = ""
-    @State private var clientID = SummonStore.newID()
-
-    var body: some View {
-        SummonEditorForm(title: "打开本机执行会话", canSave: !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, load: {
-            directories = (try? await store.list("/api/workspaces")) ?? []
-        }, save: {
-            var body: [String: SummonJSONValue] = [
-                "engine": .string("exec"),
-                "input": .object(["shell": .string(input)])
-            ]
-            if !directory.isEmpty { body["workspace"] = SummonReference(kind: "workspace", id: directory).json }
-            _ = try await store.request(path: "/api/executions", method: "POST", body: .object(body), clientID: clientID)
-        }) {
-            Picker("执行目录", selection: $directory) {
-                Text("默认目录").tag("")
-                ForEach(directories, id: \.prettyPrinted) { item in Text(item["name"].stringValue).tag(item["id"].stringValue) }
-            }
-            TextField("Shell 命令", text: $input, axis: .vertical).lineLimit(4...12).autocorrectionDisabled().textInputAutocapitalization(.never)
-        }
-        .onChange(of: directory) { _, _ in clientID = SummonStore.newID() }
-        .onChange(of: input) { _, _ in clientID = SummonStore.newID() }
     }
 }
 

@@ -227,10 +227,8 @@ html.dark .summon-bot-face > g:nth-child(7) path {
 
 /* ==================== SIDEBAR (COLLAPSIBLE + SPRING SLIDER) ==================== */
 .contact-sidebar {
-  width: clamp(266px, 21vw, 312px);
   background: var(--sidebar);
   border-right: 1px solid var(--line);
-  transition: width 320ms var(--spring), opacity 220ms ease, border-color 220ms ease, background 280ms ease;
 }
 html.dark .contact-sidebar {
   background: var(--sidebar);
@@ -458,9 +456,6 @@ html.dark .quota-signal-value { color: var(--ink-2); }
 .header-details { display: none !important; }
 
 /* ==================== CHAT MESSAGE STREAM (CYBERCAB SERENE FLOW) ==================== */
-.messages {
-  padding: calc(var(--chat-header-height) + 18px) max(28px, calc((100% - var(--chat-lane)) / 2)) 22px;
-}
 .room-pins {
   background: var(--bubble-bot);
   border: 1px solid var(--bubble-bot-border);
@@ -761,7 +756,6 @@ html.dark .outgoing .bot-mention {
 
 /* ==================== ROCK-STEADY PILL COMPOSER + LIVE BOT ACTIVITY DOCK ==================== */
 .composer-wrap {
-  padding: 6px max(24px, calc((100% - var(--chat-lane)) / 2)) 22px;
   background: transparent;
 }
 .composer-wrap::before {

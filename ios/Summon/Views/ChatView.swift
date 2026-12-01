@@ -210,6 +210,56 @@ struct ChatView: View {
         return map
     }
 
+    private func timelineRow(_ message: SummonMessage, previous: SummonMessage?, isFirst: Bool,
+                             handoffMap: [String: [SummonTaskHandoff]], lastBotByTask: [String: String]) -> some View {
+        let gapSeconds: TimeInterval?
+        if let date = SummonDate.parse(message.createdAt), let prior = SummonDate.parse(previous?.createdAt) {
+            gapSeconds = date.timeIntervalSince(prior)
+        } else {
+            gapSeconds = nil
+        }
+        let showTimeDivider = isFirst || (gapSeconds.map { $0 >= 300 } ?? false)
+        let grouped = !showTimeDivider && previous?.senderId == message.senderId
+            && (gapSeconds.map { (0...120).contains($0) } ?? true)
+        let attachedHandoffs: [SummonTaskHandoff]
+        if let tid = message.taskId, !tid.isEmpty, lastBotByTask[tid] == message.id {
+            attachedHandoffs = handoffMap[tid] ?? []
+        } else {
+            attachedHandoffs = []
+        }
+        return VStack(spacing: 0) {
+            if showTimeDivider {
+                let label = SummonFormat.dividerTime(message.createdAt)
+                if !label.isEmpty {
+                    Text(label)
+                        .summonFont(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, isFirst ? 4 : 18)
+                        .padding(.bottom, 12)
+                }
+            }
+            MessageRow(message: message, roomID: roomID, previousID: previous?.id, grouped: grouped, attachedHandoffs: attachedHandoffs) {
+                store.setDraftReply(message.id, for: roomID)
+                composing = true
+            }
+            .padding(.top, showTimeDivider ? 0 : (grouped ? 6 : 16))
+        }
+        .id(message.stableListID)
+    }
+
+    private var timelineRows: some View {
+        let displayed = visibleMessages
+        let handoffMap = handoffsByTask
+        let lastBotByTask = lastBotMsgIdByTask
+        let indexed = Array(displayed.enumerated())
+        return ForEach(indexed, id: \.element.stableListID) { item in
+            let previous: SummonMessage? = item.offset > 0 ? displayed[item.offset - 1] : nil
+            return timelineRow(item.element, previous: previous, isFirst: item.offset == 0,
+                               handoffMap: handoffMap, lastBotByTask: lastBotByTask)
+        }
+    }
+
     private var chatScrollTimeline: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -223,40 +273,7 @@ struct ChatView: View {
                             .buttonStyle(.bordered).disabled(!store.protocolReady)
                             .padding(.bottom, 12)
                     }
-                    let displayed = visibleMessages
-                    let handoffMap = handoffsByTask
-                    let lastBotByTask = lastBotMsgIdByTask
-                    ForEach(Array(displayed.enumerated()), id: \.element.stableListID) { index, message in
-                        let previous = index > 0 ? displayed[index - 1] : nil
-                        let currentDate = SummonDate.parse(message.createdAt)
-                        let prevDate = SummonDate.parse(previous?.createdAt)
-                        let gapSeconds = (currentDate != nil && prevDate != nil) ? currentDate!.timeIntervalSince(prevDate!) : nil
-                        let showTimeDivider = index == 0 || (gapSeconds != nil && gapSeconds! >= 300)
-                        let grouped = !showTimeDivider && previous?.senderId == message.senderId && (gapSeconds == nil || (gapSeconds! >= 0 && gapSeconds! <= 120))
-                        let attachedHandoffs: [SummonTaskHandoff] = {
-                            guard let tid = message.taskId, !tid.isEmpty, lastBotByTask[tid] == message.id else { return [] }
-                            return handoffMap[tid] ?? []
-                        }()
-                        VStack(spacing: 0) {
-                            if showTimeDivider {
-                                let label = SummonFormat.dividerTime(message.createdAt)
-                                if !label.isEmpty {
-                                    Text(label)
-                                        .summonFont(.caption2)
-                                        .foregroundStyle(.tertiary)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.top, index == 0 ? 4 : 18)
-                                        .padding(.bottom, 12)
-                                }
-                            }
-                            MessageRow(message: message, roomID: roomID, previousID: previous?.id, grouped: grouped, attachedHandoffs: attachedHandoffs) {
-                                store.setDraftReply(message.id, for: roomID)
-                                composing = true
-                            }
-                            .padding(.top, showTimeDivider ? 0 : (grouped ? 6 : 16))
-                        }
-                        .id(message.stableListID)
-                    }
+                    timelineRows
                     Color.clear.frame(height: 18).id("conversation-bottom")
                 }
                 .padding(.horizontal, 18).padding(.top, 18).padding(.bottom, 8)

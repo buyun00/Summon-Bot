@@ -1448,6 +1448,20 @@ class SummonStore(private val app: Context) {
         draftReplies = draftReplies + saved["draftReplies"].obj.orEmpty().mapValues { it.value.stringValue }
     }
 
+    private fun persistComposer(): Boolean {
+        val target = snapshotFile() ?: return false
+        val composer = SummonJson.obj(
+            "endpoint" to SummonJson.Str(settings.baseURL),
+            "pendingMessages" to SummonJson.Arr(pendingMessages.map(SummonPendingMessage::toJson)),
+            "drafts" to SummonJson.Obj(drafts.mapValues { SummonJson.Str(it.value) }),
+            "draftAttachments" to SummonJson.Obj(draftAttachments.mapValues { SummonJson.Arr(it.value.map(SummonAttachment::toJson)) }),
+            "draftMentions" to SummonJson.Obj(draftMentions.mapValues { it.value.toJsonStrings() }),
+            "draftReplies" to SummonJson.Obj(draftReplies.mapValues { SummonJson.Str(it.value) }),
+            "draftReferences" to SummonJson.Obj(draftReferences.mapValues { SummonJson.Arr(it.value.map(SummonReference::toJson)) }),
+        )
+        return writeLocal(File(target.parentFile, "composer.json"), composer, "无法保存本机草稿和发送记录")
+    }
+
     private fun readLocal(source: File): SummonJson? =
         runCatching { SummonJson.parse(AtomicFile(source).readFully().toString(Charsets.UTF_8)) }.getOrNull()
             ?.takeIf { it["endpoint"].string == settings.baseURL }
@@ -1478,20 +1492,6 @@ class SummonStore(private val app: Context) {
             "savedAt" to SummonJson.Num((lastSyncAt ?: System.currentTimeMillis()).toDouble()),
         )
         return writeLocal(target, snapshot, "无法更新本机聊天缓存")
-    }
-
-    private fun persistComposer(): Boolean {
-        val target = snapshotFile() ?: return false
-        val composer = SummonJson.obj(
-            "endpoint" to SummonJson.Str(settings.baseURL),
-            "pendingMessages" to SummonJson.Arr(pendingMessages.map(SummonPendingMessage::toJson)),
-            "drafts" to SummonJson.Obj(drafts.mapValues { SummonJson.Str(it.value) }),
-            "draftAttachments" to SummonJson.Obj(draftAttachments.mapValues { SummonJson.Arr(it.value.map(SummonAttachment::toJson)) }),
-            "draftMentions" to SummonJson.Obj(draftMentions.mapValues { it.value.toJsonStrings() }),
-            "draftReplies" to SummonJson.Obj(draftReplies.mapValues { SummonJson.Str(it.value) }),
-            "draftReferences" to SummonJson.Obj(draftReferences.mapValues { SummonJson.Arr(it.value.map(SummonReference::toJson)) }),
-        )
-        return writeLocal(File(target.parentFile, "composer.json"), composer, "无法保存本机草稿和发送记录")
     }
 
     private fun writeLocal(target: File, value: SummonJson, errorPrefix: String): Boolean {

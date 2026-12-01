@@ -644,6 +644,67 @@ internal fun SummonError(error: String) {
     Text(error, color = LocalSummonPalette.current.warn, style = MaterialTheme.typography.bodySmall)
 }
 
+private class RoomWebhookDraft(hook: SummonRoomWebhook?, defaultBotId: String) {
+    var name by mutableStateOf(hook?.name.orEmpty())
+    var mode by mutableStateOf(hook?.mode ?: "notify")
+    var targetBotId by mutableStateOf(hook?.targetBotId ?: defaultBotId)
+    var instructions by mutableStateOf(hook?.instructions.orEmpty())
+    var pushApns by mutableStateOf(hook?.pushApns ?: true)
+    val eventBotId: String? get() = targetBotId.takeIf { mode == "event" }
+}
+
+@Composable
+private fun RoomWebhookDialog(
+    hook: SummonRoomWebhook?,
+    defaultBotId: String,
+    roomBots: List<SummonBot>,
+    busy: Boolean,
+    onCancel: () -> Unit,
+    onSubmit: (RoomWebhookDraft) -> Unit,
+) {
+    val draft = remember(hook?.id) { RoomWebhookDraft(hook, defaultBotId) }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onCancel() },
+        title = { Text(if (hook == null) "新建入站 Webhook" else "编辑入站 Webhook") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SummonTextField("名称", draft.name, { draft.name = it })
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = draft.mode == "notify", onClick = { draft.mode = "notify" })
+                    Text("通知（零消耗）", modifier = Modifier.clickable { draft.mode = "notify" })
+                    Spacer(Modifier.width(8.dp))
+                    RadioButton(selected = draft.mode == "event", onClick = { draft.mode = "event" })
+                    Text("事件（Bot 加工）", modifier = Modifier.clickable { draft.mode = "event" })
+                }
+                if (draft.mode == "notify") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = draft.pushApns, onCheckedChange = { draft.pushApns = it })
+                        Text("触发手机推送通知")
+                    }
+                } else {
+                    if (roomBots.isNotEmpty()) {
+                        SummonChoice(
+                            "指定处理 Bot",
+                            draft.targetBotId,
+                            roomBots.map { it.id to it.name },
+                        ) { draft.targetBotId = it }
+                    }
+                    SummonTextField("加工说明（可选）", draft.instructions, { draft.instructions = it }, multiline = true)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy && draft.name.isNotBlank() && (draft.mode == "notify" || draft.targetBotId.isNotBlank()),
+                onClick = { onSubmit(draft) },
+            ) { Text(if (hook == null) "创建" else "保存") }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = onCancel) { Text("取消") }
+        },
+    )
+}
+
 @Composable
 private fun RoomWebhooksScreen(store: SummonStore, roomID: String, onBack: () -> Unit) {
     val palette = LocalSummonPalette.current
@@ -820,143 +881,67 @@ private fun RoomWebhooksScreen(store: SummonStore, roomID: String, onBack: () ->
     }
 
     if (showCreate) {
-        var name by remember { mutableStateOf("") }
-        var mode by remember { mutableStateOf("notify") }
-        var targetBotId by remember { mutableStateOf(room?.leadBotId ?: roomBots.firstOrNull()?.id.orEmpty()) }
-        var instructions by remember { mutableStateOf("") }
-        var pushApns by remember { mutableStateOf(true) }
-        AlertDialog(
-            onDismissRequest = { if (!busy) showCreate = false },
-            title = { Text("新建入站 Webhook") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SummonTextField("名称", name, { name = it })
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = mode == "notify", onClick = { mode = "notify" })
-                        Text("通知（零消耗）", modifier = Modifier.clickable { mode = "notify" })
-                        Spacer(Modifier.width(8.dp))
-                        RadioButton(selected = mode == "event", onClick = { mode = "event" })
-                        Text("事件（Bot 加工）", modifier = Modifier.clickable { mode = "event" })
-                    }
-                    if (mode == "notify") {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = pushApns, onCheckedChange = { pushApns = it })
-                            Text("触发手机推送通知")
-                        }
-                    } else {
-                        if (roomBots.isNotEmpty()) {
-                            SummonChoice(
-                                "指定处理 Bot",
-                                targetBotId,
-                                roomBots.map { it.id to it.name },
-                            ) { targetBotId = it }
-                        }
-                        SummonTextField("加工说明（可选）", instructions, { instructions = it }, multiline = true)
-                    }
+        RoomWebhookDialog(
+            hook = null,
+            defaultBotId = room?.leadBotId ?: roomBots.firstOrNull()?.id.orEmpty(),
+            roomBots = roomBots,
+            busy = busy,
+            onCancel = { showCreate = false },
+        ) { draft ->
+            busy = true
+            scope.launch {
+                try {
+                    val secret = store.createRoomWebhook(
+                        roomId = roomID,
+                        name = draft.name,
+                        mode = draft.mode,
+                        targetBotId = draft.eventBotId,
+                        instructions = if (draft.mode == "event") draft.instructions else null,
+                        pushApns = draft.pushApns,
+                    )
+                    showCreate = false
+                    if (!secret.token.isNullOrBlank()) createdSecret = secret
+                    reload()
+                } catch (failure: Exception) {
+                    error = failure.localizedMessage
+                } finally {
+                    busy = false
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy && name.isNotBlank() && (mode == "notify" || targetBotId.isNotBlank()),
-                    onClick = {
-                        busy = true
-                        scope.launch {
-                            try {
-                                val secret = store.createRoomWebhook(
-                                    roomId = roomID,
-                                    name = name,
-                                    mode = mode,
-                                    targetBotId = if (mode == "event") targetBotId else null,
-                                    instructions = if (mode == "event") instructions else null,
-                                    pushApns = pushApns,
-                                )
-                                showCreate = false
-                                if (!secret.token.isNullOrBlank()) createdSecret = secret
-                                reload()
-                            } catch (failure: Exception) {
-                                error = failure.localizedMessage
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text("创建") }
-            },
-            dismissButton = {
-                TextButton(enabled = !busy, onClick = { showCreate = false }) { Text("取消") }
-            },
-        )
+            }
+        }
     }
 
     editingHook?.let { hook ->
-        var name by remember(hook.id) { mutableStateOf(hook.name) }
-        var mode by remember(hook.id) { mutableStateOf(hook.mode) }
-        var targetBotId by remember(hook.id) { mutableStateOf(hook.targetBotId ?: room?.leadBotId ?: roomBots.firstOrNull()?.id.orEmpty()) }
-        var instructions by remember(hook.id) { mutableStateOf(hook.instructions.orEmpty()) }
-        var pushApns by remember(hook.id) { mutableStateOf(hook.pushApns) }
-        AlertDialog(
-            onDismissRequest = { if (!busy) editingHook = null },
-            title = { Text("编辑入站 Webhook") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SummonTextField("名称", name, { name = it })
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = mode == "notify", onClick = { mode = "notify" })
-                        Text("通知（零消耗）", modifier = Modifier.clickable { mode = "notify" })
-                        Spacer(Modifier.width(8.dp))
-                        RadioButton(selected = mode == "event", onClick = { mode = "event" })
-                        Text("事件（Bot 加工）", modifier = Modifier.clickable { mode = "event" })
-                    }
-                    if (mode == "notify") {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = pushApns, onCheckedChange = { pushApns = it })
-                            Text("触发手机推送通知")
-                        }
-                    } else {
-                        if (roomBots.isNotEmpty()) {
-                            SummonChoice(
-                                "指定处理 Bot",
-                                targetBotId,
-                                roomBots.map { it.id to it.name },
-                            ) { targetBotId = it }
-                        }
-                        SummonTextField("加工说明（可选）", instructions, { instructions = it }, multiline = true)
-                    }
+        RoomWebhookDialog(
+            hook = hook,
+            defaultBotId = room?.leadBotId ?: roomBots.firstOrNull()?.id.orEmpty(),
+            roomBots = roomBots,
+            busy = busy,
+            onCancel = { editingHook = null },
+        ) { draft ->
+            busy = true
+            scope.launch {
+                try {
+                    store.editRoomWebhook(
+                        roomId = roomID,
+                        webhookId = hook.id,
+                        name = draft.name,
+                        mode = draft.mode,
+                        targetBotId = draft.eventBotId,
+                        includeBotId = true,
+                        instructions = draft.instructions,
+                        pushApns = draft.pushApns,
+                    )
+                    editingHook = null
+                    notice = "已保存 Webhook 配置"
+                    reload()
+                } catch (failure: Exception) {
+                    error = failure.localizedMessage
+                } finally {
+                    busy = false
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy && name.isNotBlank() && (mode == "notify" || targetBotId.isNotBlank()),
-                    onClick = {
-                        busy = true
-                        scope.launch {
-                            try {
-                                store.editRoomWebhook(
-                                    roomId = roomID,
-                                    webhookId = hook.id,
-                                    name = name,
-                                    mode = mode,
-                                    targetBotId = if (mode == "event") targetBotId else null,
-                                    includeBotId = true,
-                                    instructions = instructions,
-                                    pushApns = pushApns,
-                                )
-                                editingHook = null
-                                notice = "已保存 Webhook 配置"
-                                reload()
-                            } catch (failure: Exception) {
-                                error = failure.localizedMessage
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                ) { Text("保存") }
-            },
-            dismissButton = {
-                TextButton(enabled = !busy, onClick = { editingHook = null }) { Text("取消") }
-            },
-        )
+            }
+        }
     }
 
     logsHook?.let { hook ->

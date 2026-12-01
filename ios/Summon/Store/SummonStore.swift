@@ -1521,14 +1521,6 @@ final class SummonStore {
         draftReferences.merge(composer.draftReferences ?? [:]) { _, latest in latest }
     }
 
-    private func schedulePersistence() {
-        persistenceTask?.cancel()
-        persistenceTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
-            self?.persistNow()
-        }
-    }
-
     @discardableResult
     private func persistComposer() -> Bool {
         guard let folder = snapshotURL?.deletingLastPathComponent() else { return false }
@@ -1541,6 +1533,14 @@ final class SummonStore {
         } catch {
             errorMessage = "无法保存本机草稿和发送记录：\(error.localizedDescription)"
             return false
+        }
+    }
+
+    private func schedulePersistence() {
+        persistenceTask?.cancel()
+        persistenceTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+            self?.persistNow()
         }
     }
 
