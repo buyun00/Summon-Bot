@@ -286,14 +286,14 @@ const mMessagePrompt = mObj({
 });
 const mSendMessage = mObj({
   to: { type: 'string', description: 'Optional target Room id/name (omit to send to current Room).' },
-  text,
-  details: text,
+  text: { type: 'string', description: 'Concise user-facing plain text (1–3 sentences). Always include 1–2 sentences of context here when attaching prompt or awaiting_reply.' },
+  details: { type: 'string', description: 'Technical details / peer handoff (COLLAPSED by default in UI; NEVER put questions or decision lists awaiting the user inside details). Omit text for silent peer-only handoffs.' },
   attachments: array(text),
   references: array(mRef),
   mentions: array(text),
   reply_to: { type: 'string', description: 'Message #seq (e.g. "#8550") or id.' },
   task_id: { type: 'string', description: 'Optional 8-char task id (auto-bound when room has one active task).' },
-  awaiting_reply: flag,
+  awaiting_reply: { type: 'boolean', description: 'Set true on open-ended user questions when expecting a text reply (pins a non-blocking prompt bar above the composer).' },
   end_turn: { type: 'boolean', description: 'True to end turn after sending this non-empty message (never send an empty message for end_turn; default false).' },
   prompt: mMessagePrompt,
 });
@@ -444,7 +444,7 @@ const definitions = [
   ['read', 'Read an object, history/output (session defaults to latest tail without cursor), workspace file/dir (put path/directory at top level, not inside ref), knowledge, capability, Bot folder, host profile ({kind:"user",id:"user"}, path:"host-profile.md"), or engine file. Supports 8-char short ids and #seq.',
     mObj({ ref: mReadRef, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['ref']),
     object({ ref, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['ref'])],
-  ['send', 'Publish a non-empty Room message (`message:{text?,details?,...}`). Omit `to` to send to the current Room. Concise user text in `text`; technical details in `details` (omit `text` for silent Bot handoffs). Use `prompt` (`kind:"secret"`) for credentials. Set `end_turn:true` on this send when finished with tools this turn.',
+  ['send', 'Publish a non-empty Room message (`message:{text?,details?,...}`). Omit `to` to send to current Room. Put concise user text in `text` (1–3 sentences); `details` is COLLAPSED by default for technical/peer handoffs (omit `text` for silent peer handoffs; NEVER hide user decisions/questions inside `details`). When asking user to confirm/choose/approve, attach `prompt` (`confirm`/`permission`/`question`/`secret`) WITH 1–2 sentences of `text`; for open text questions set `awaiting_reply:true`. Set `end_turn:true` when done with tools this turn.',
     mObj({ message: mSendMessage }, ['message']),
     object({ to: roomOrId, ...roomMessageFields }),
     args => (args?.message && typeof args.message === 'object' ? args.message : args)],

@@ -1255,7 +1255,7 @@ export class BotRuntime {
     const isRoomConv = conversation.kind === 'room' && conversation.space?.kind === 'room' && !conversation.session_id;
     if (isRoomConv && roomId && Array.isArray(run.injected_event_ids)) {
       for (const eventId of run.injected_event_ids) {
-        this.platform.room?.ackMentionedMessage?.(roomId, eventId, bot.id, '收到');
+        this.platform.room?.ackMessage?.(roomId, eventId, bot.id, '收到');
       }
     }
     const initialActivitySeq = isRoomConv && this.platform.currentRoomActivitySeq

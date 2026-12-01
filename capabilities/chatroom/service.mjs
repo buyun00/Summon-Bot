@@ -406,10 +406,17 @@ export class ChatroomService {
     return userDisplayName(this.platform?.dataRoot);
   }
 
-  pendingPromptForRoom(room, userName = this.currentUserName()) {
+  hasUnansweredMessagePrompt(roomId, userName = this.currentUserName()) {
+    if (!roomId) return false;
+    const room = this.store.get('rooms', roomId);
+    if (!room || room.archivedAt) return false;
+    const pending = this.pendingPromptForRoom(room, userName, { includeTaskFallback: false });
+    return Boolean(pending);
+  }
+
+  pendingPromptForRoom(room, userName = this.currentUserName(), { includeTaskFallback = true } = {}) {
     if (!room?.id || room.archivedAt) return null;
     const rows = this.recentVisibleMessages.all(room.id);
-    if (!rows.length) return null;
     const messages = rows.map(r => rowMessage(r, userName)).filter(Boolean);
     const answeredIds = new Set();
     let latestUserSeq = 0;
@@ -464,6 +471,30 @@ export class ChatroomService {
         preview,
         count: 1,
       };
+    }
+    if (includeTaskFallback && this.platform?.tasks?.rawForRoom) {
+      const waitingTasks = this.platform.tasks.rawForRoom(room.id).filter(t => {
+        if (!t || t.status !== 'waiting' || t.user_replied_at) return false;
+        const hasAwaitingStep = Array.isArray(t.steps) && t.steps.some(s => s.status === 'awaiting_user');
+        const text = `${t.status_label || ''} ${t.waiting_reason || ''}`;
+        return Boolean(t.has_prompt || hasAwaitingStep || /(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|决定|意见)/i.test(text));
+      });
+      if (waitingTasks.length) {
+        const top = waitingTasks[0];
+        const senderId = top.owner_bot_id || room.lead_bot_id || null;
+        const senderName = senderId ? (this.store.get('platform-bots', senderId)?.name || senderId) : null;
+        return {
+          kind: 'task_waiting',
+          message_id: top.origin_message_id || top.id,
+          task_id: top.id,
+          sequence: null,
+          sender_id: senderId,
+          sender_name: senderName,
+          title: String(top.status_label || top.title || '待你确认').trim().slice(0, 80),
+          preview: String(top.waiting_reason || top.live_summary || top.title || '').replace(/\s+/g, ' ').trim().slice(0, 140),
+          count: waitingTasks.length,
+        };
+      }
     }
     return null;
   }
@@ -1202,7 +1233,7 @@ export class ChatroomService {
     return result;
   }
 
-  ackMentionedMessage(roomId, messageId, botId, label = '收到') {
+  ackMessage(roomId, messageId, botId, label = '收到') {
     if (!roomId || !messageId || !botId) return null;
     let updated = null;
     this.store.transaction(() => {
@@ -1211,7 +1242,9 @@ export class ChatroomService {
       const msg = JSON.parse(row.data);
       if (msg.roomId !== roomId || msg.senderId === botId) return;
       const mentions = Array.isArray(msg.mentions) ? msg.mentions : [];
-      if (!mentions.includes(botId)) return;
+      // User messages are acknowledged by any Bot whose fast-read routes them into its main run;
+      // Bot-to-bot messages stay quiet unless explicitly @mentioned to avoid noisy receipt spam.
+      if (msg.senderId !== 'user' && !mentions.includes(botId)) return;
       const current = Array.isArray(msg.acks) ? msg.acks : [];
       if (current.some(item => item && item.botId === botId)) return;
       const nextAcks = [...current, { botId, label: String(label || '收到').slice(0, 16), at: new Date().toISOString() }];

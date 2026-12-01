@@ -421,7 +421,15 @@ export class TaskManager {
       const byId = new Map(steps.map((s, idx) => [s.id, idx]));
       for (const patch of args.step_updates) {
         const idx = byId.get(patch.id);
-        if (idx === undefined) reject('invalid_task', `Step not found: ${patch.id}`, 404);
+        if (idx === undefined) {
+          if (patch.title && steps.length < 10) {
+            const added = normalizeStep(patch, steps.length, room.members, nowIso, null);
+            byId.set(added.id, steps.length);
+            steps.push(added);
+            continue;
+          }
+          reject('invalid_task', `Step not found: ${patch.id}`, 404);
+        }
         steps[idx] = normalizeStep(patch, idx, room.members, nowIso, steps[idx]);
       }
     }
@@ -883,16 +891,23 @@ export class TaskManager {
     const nowIso = new Date().toISOString();
     const roomTasks = this.rawForRoom(roomId);
     if (!roomTasks.length) return;
+    const isUserWaitingTask = task => {
+      if (!task || task.status !== 'waiting' || task.user_replied_at) return false;
+      if (task.has_prompt) return true;
+      if (Array.isArray(task.steps) && task.steps.some(s => s.status === 'awaiting_user')) return true;
+      return /(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|意见|决定)/i.test(`${task.status_label || ''} ${task.waiting_reason || ''}`);
+    };
     if (taskId) {
       const target = roomTasks.find(t => t.id === taskId);
       if (!target) return;
+      const markReplied = target.status === 'waiting';
       this.platform.store.save(taskRecords, {
         id: target.id,
         continuation_count: 0,
         stalled: false,
         stall_reason: null,
         ...(target.alert ? { alert: { ...target.alert, resolved: true } } : {}),
-        ...(target.status === 'waiting' && target.has_prompt ? { user_replied_at: nowIso } : {}),
+        ...(markReplied ? { user_replied_at: nowIso, status_label: '已收到回复' } : {}),
         last_progress_at: nowIso,
         updated_at: nowIso,
       });
@@ -902,7 +917,7 @@ export class TaskManager {
     }
 
     let changed = false;
-    const promptWaitingTasks = roomTasks.filter(t => t.status === 'waiting' && t.has_prompt && !t.user_replied_at);
+    const waitingUserTasks = roomTasks.filter(isUserWaitingTask);
     for (const task of roomTasks) {
       if (task.status === 'completed' || task.status === 'stopped') {
         const ageMs = Date.now() - (Date.parse(task.updated_at || 0) || 0);
@@ -912,13 +927,14 @@ export class TaskManager {
         }
         continue;
       }
-      if (task.status === 'waiting' && task.has_prompt && promptWaitingTasks.length === 1) {
+      if (isUserWaitingTask(task) && waitingUserTasks.length === 1) {
         this.platform.store.save(taskRecords, {
           id: task.id,
           continuation_count: 0,
           stalled: false,
           stall_reason: null,
           user_replied_at: nowIso,
+          status_label: '已收到回复',
           last_progress_at: nowIso,
           updated_at: nowIso,
         });

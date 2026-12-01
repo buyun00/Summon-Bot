@@ -169,6 +169,7 @@ struct ConversationListView: View {
     @State private var renamingFolder: HomeFolder?
     @State private var renameFolderText = ""
     @State private var archiveTargetRoom: SummonRoom?
+    @State private var showArchiveConfirm = false
     @State private var openingPush = false
     @FocusState private var searchFocused: Bool
 
@@ -619,23 +620,6 @@ struct ConversationListView: View {
                     }
                 }
             }
-            .alert(
-                "确认归档群聊",
-                isPresented: Binding(
-                    get: { archiveTargetRoom != nil },
-                    set: { if !$0 { archiveTargetRoom = nil } }
-                ),
-                presenting: archiveTargetRoom
-            ) { room in
-                Button("确认归档", role: .destructive) {
-                    let target = room
-                    archiveTargetRoom = nil
-                    Task { try? await store.archiveRoom(target) }
-                }
-                Button("取消", role: .cancel) { archiveTargetRoom = nil }
-            } message: { room in
-                Text(archiveConfirmMessage(for: room))
-            }
             }
 
             if showProfileMenu {
@@ -661,6 +645,20 @@ struct ConversationListView: View {
                     .padding(.leading, 16)
                     .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .topLeading)))
                     .zIndex(11)
+            }
+        }
+        .alert("确认归档群聊", isPresented: $showArchiveConfirm) {
+            Button("确认归档", role: .destructive) {
+                let target = archiveTargetRoom
+                archiveTargetRoom = nil
+                if let target {
+                    Task { try? await store.archiveRoom(target) }
+                }
+            }
+            Button("取消", role: .cancel) { archiveTargetRoom = nil }
+        } message: {
+            if let room = archiveTargetRoom {
+                Text(archiveConfirmMessage(for: room))
             }
         }
     }
@@ -958,6 +956,7 @@ struct ConversationListView: View {
             Divider()
             Button("归档到群助手", systemImage: "archivebox") {
                 archiveTargetRoom = entry.room
+                showArchiveConfirm = true
             }
         }
         Divider()

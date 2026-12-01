@@ -776,6 +776,9 @@ html.dark .outgoing .bot-mention {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
   margin-top: 8px;
 }
+.chat-message.outgoing .message-acks {
+  justify-content: flex-end;
+}
 .message-ack-pill {
   display: inline-flex; align-items: center; gap: 6px;
   max-width: 100%;
@@ -4057,75 +4060,7 @@ html.dark .cv-node.is-selected {
   border-top: 1px dashed var(--line);
 }
 
-/* Non-blocking confirmation modal for confirm/permission/question prompts */
-dialog.prompt-confirm-modal {
-  max-width: 560px;
-  width: min(560px, calc(100vw - 28px));
-}
-.prompt-modal-header {
-  align-items: flex-start;
-}
-.prompt-modal-title-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-.prompt-modal-sender {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: calc(12.5px * var(--ui-font-scale, 1));
-  color: var(--muted);
-}
-.prompt-modal-sender-name {
-  font-weight: 600;
-  color: var(--ink-2);
-}
-.prompt-modal-queue {
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  background: var(--surface-2, var(--surface));
-  color: var(--muted);
-}
-.prompt-modal-body {
-  padding-top: 6px;
-}
-.prompt-card.is-in-modal {
-  margin: 0;
-  border: none;
-  padding: 0;
-  background: transparent;
-  box-shadow: none;
-}
-.prompt-modal-context {
-  padding: 9px 12px;
-  border-radius: 11px;
-  margin-bottom: 10px;
-  font-size: calc(13px * var(--ui-font-scale, 1));
-  line-height: 1.5;
-  color: var(--ink-2);
-  background: var(--surface);
-  border: 1px solid var(--line);
-}
-.prompt-modal-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-}
-.prompt-modal-foot-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-/* High-contrast pinned dock above composer when user confirmation or reply is pending */
+/* High-contrast in-chat interactive prompt dock above composer (no full-screen modal interrupt) */
 .pending-prompt-dock {
   display: flex;
   flex-direction: column;
@@ -4137,6 +4072,11 @@ dialog.prompt-confirm-modal {
   background: color-mix(in srgb, #e88a1a 10%, var(--panel, var(--surface)));
   box-shadow: 0 4px 16px color-mix(in srgb, #e88a1a 12%, transparent);
 }
+.pending-prompt-dock.is-collapsed {
+  padding: 7px 12px;
+  border-radius: 13px;
+  gap: 0;
+}
 .pending-prompt-dock.is-confirm {
   border-color: color-mix(in srgb, #dc6803 58%, transparent);
   background: color-mix(in srgb, #dc6803 12%, var(--panel, var(--surface)));
@@ -4144,19 +4084,42 @@ dialog.prompt-confirm-modal {
 html.dark .pending-prompt-dock {
   background: color-mix(in srgb, #f59e0b 14%, var(--panel, var(--surface)));
 }
+.pending-dock-inline-form {
+  max-height: 42vh;
+  overflow-y: auto;
+  padding: 8px 4px 2px 17px;
+  border-top: 1px solid color-mix(in srgb, #d97706 24%, transparent);
+}
+.pending-dock-inline-form .prompt-card {
+  margin: 0;
+  border: none;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.pending-dock-inline-form .prompt-header {
+  display: none;
+}
 .pending-dock-main {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 9px;
   min-width: 0;
+}
+.pending-prompt-dock.is-collapsed .pending-dock-main {
+  align-items: center;
 }
 .pending-dock-pulse {
   flex: none;
   width: 8px;
   height: 8px;
+  margin-top: 7px;
   border-radius: 999px;
   background: #ea580c;
   box-shadow: 0 0 0 4px color-mix(in srgb, #ea580c 22%, transparent);
+}
+.pending-prompt-dock.is-collapsed .pending-dock-pulse {
+  margin-top: 0;
 }
 .pending-prompt-dock.is-question .pending-dock-pulse,
 .pending-prompt-dock.is-reply .pending-dock-pulse {
@@ -4207,12 +4170,14 @@ html.dark .pending-dock-count {
   color: #fcd34d;
 }
 .pending-dock-desc {
-  margin-top: 2px;
+  margin-top: 3px;
   font-size: calc(12px * var(--ui-font-scale, 1));
+  line-height: 1.45;
   color: var(--ink-2);
-  white-space: nowrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 .pending-dock-actions {
   flex: none;

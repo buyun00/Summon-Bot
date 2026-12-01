@@ -25,8 +25,8 @@ struct ChatView: View {
     @State private var sentRevision = 0
     @State private var confirmStopRoom = false
     @State private var confirmStopTask: SummonRoomTask?
-    @State private var activePromptModalMessage: SummonMessage?
-    @State private var dismissedPromptModalIDs: Set<String> = []
+    @State private var showStopTaskConfirm = false
+    @State private var collapsedPromptDockKeys: Set<String> = []
     @State private var dismissedReplyDockIDs: Set<String> = []
     @FocusState private var composing: Bool
 
@@ -169,13 +169,18 @@ struct ChatView: View {
         }
         return nil
     }
-    private func checkAutoConfirmSheet() {
-        guard room?.isArchived != true, activePromptModalMessage == nil else { return }
-        if let next = unansweredStructuredPrompts.first(where: { msg in
-            let kind = msg.prompt?["kind"].string ?? ""
-            return (kind == "confirm" || kind == "permission") && !dismissedPromptModalIDs.contains(msg.id)
-        }) {
-            activePromptModalMessage = next
+    private var waitingUserTask: SummonRoomTask? {
+        guard room?.isArchived != true else { return nil }
+        return roomTasks.first { task in
+            guard task.status == "waiting", (task.user_replied_at ?? "").isEmpty else { return false }
+            guard !dismissedReplyDockIDs.contains("task:\(task.id)") else { return false }
+            if task.has_prompt == true { return true }
+            if task.steps.contains(where: { $0.status == "awaiting_user" }) { return true }
+            let combined = "\(task.status_label ?? "") \(task.waiting_reason ?? "")"
+            for keyword in ["用户", "拍板", "确认", "回复", "回答", "选择", "授权", "审批", "点头", "等你", "待你", "决定", "意见"] {
+                if combined.contains(keyword) { return true }
+            }
+            return false
         }
     }
     private var handoffsByTask: [String: [SummonTaskHandoff]] {
@@ -205,7 +210,7 @@ struct ChatView: View {
         return map
     }
 
-    var body: some View {
+    private var chatScrollTimeline: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -317,6 +322,21 @@ struct ChatView: View {
                 }
             }
         }
+        .alert("确认停止本群工作", isPresented: $confirmStopRoom) {
+            Button("确认停止", role: .destructive) {
+                Task {
+                    do { try await store.stopRoom(roomID); localError = nil }
+                    catch { localError = error.localizedDescription }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将立即打断本群所有在途 Bot 对话、运行中的工作会话，并将当前活跃任务标记为已停止。")
+        }
+    }
+
+    var body: some View {
+        chatScrollTimeline
         .background(SummonTheme.background)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
@@ -377,46 +397,22 @@ struct ChatView: View {
                 if !references.contains(ref) { store.setDraftReferences(references + [ref], for: roomID) }
             }
         }
-        .summonSheet(item: $activePromptModalMessage) { msg in
-            promptActionSheet(msg)
-        }
-        .onChange(of: unansweredStructuredPrompts.map(\.id)) { _, ids in
-            if let open = activePromptModalMessage, !ids.contains(open.id) {
-                activePromptModalMessage = nil
-            }
-            checkAutoConfirmSheet()
-        }
-        .onAppear { checkAutoConfirmSheet() }
-        .alert("确认停止本群工作", isPresented: $confirmStopRoom) {
+        .alert("确认停止任务", isPresented: $showStopTaskConfirm) {
             Button("确认停止", role: .destructive) {
-                Task {
-                    do { try await store.stopRoom(roomID); localError = nil }
-                    catch { localError = error.localizedDescription }
-                }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("将立即打断本群所有在途 Bot 对话、运行中的工作会话，并将当前活跃任务标记为已停止。")
-        }
-        .alert(
-            "确认停止任务",
-            isPresented: Binding(
-                get: { confirmStopTask != nil },
-                set: { if !$0 { confirmStopTask = nil } }
-            ),
-            presenting: confirmStopTask
-        ) { task in
-            Button("确认停止", role: .destructive) {
-                let target = task
+                let target = confirmStopTask
                 confirmStopTask = nil
-                Task {
-                    do { try await store.stopRoomTask(roomID, taskID: target.id); localError = nil }
-                    catch { localError = error.localizedDescription }
+                if let target {
+                    Task {
+                        do { try await store.stopRoomTask(roomID, taskID: target.id); localError = nil }
+                        catch { localError = error.localizedDescription }
+                    }
                 }
             }
             Button("取消", role: .cancel) { confirmStopTask = nil }
-        } message: { task in
-            Text("将停止「\(task.title)」及其关联的运行中工作会话，停止后可随时点击「继续」恢复。")
+        } message: {
+            if let task = confirmStopTask {
+                Text("将停止「\(task.title)」及其关联的运行中工作会话，停止后可随时点击「继续」恢复。")
+            }
         }
     }
 
@@ -752,6 +748,7 @@ struct ChatView: View {
                 if canStop {
                     Button("停止任务…") {
                         confirmStopTask = task
+                        showStopTaskConfirm = true
                     }
                     .summonFont(.caption, weight: .medium)
                     .foregroundStyle(SummonTheme.warn)
@@ -1036,83 +1033,48 @@ struct ChatView: View {
         }
     }
 
-    private func promptActionSheet(_ msg: SummonMessage) -> some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text(msg.content)
-                            .summonFont(.footnote)
-                            .foregroundStyle(.secondary)
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 12))
-                    }
-                    if let prompt = msg.prompt {
-                        MessagePromptCardView(message: msg, roomID: roomID, prompt: prompt)
-                    }
-                }
-                .padding(16)
-            }
-            .navigationTitle(msg.prompt?["title"].string ?? "待你确认")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("先放一边") {
-                        dismissedPromptModalIDs.insert(msg.id)
-                        activePromptModalMessage = nil
-                    }
-                }
-            }
-        }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-    }
-
     @ViewBuilder
     private var pendingPromptDock: some View {
         if let msg = unansweredStructuredPrompts.first, let prompt = msg.prompt {
             let kind = prompt["kind"].string ?? "question"
-            let isStrong = ["confirm", "permission", "secret"].contains(kind)
+            let dockKey = msg.id
+            let collapsed = collapsedPromptDockKeys.contains(dockKey)
             let badgeText = kind == "secret" ? "隐私输入" : kind == "permission" ? "权限确认" : kind == "confirm" ? "待你确认" : "待你选择"
             let firstQuestionLabel: String? = prompt["questions"].array?.first.flatMap { $0["label"].string }
             let titleText = prompt["title"].string ?? firstQuestionLabel ?? badgeText
             let extra = unansweredStructuredPrompts.count + (unansweredOpenReply != nil ? 1 : 0) - 1
-            HStack(spacing: 10) {
-                Circle()
-                    .fill(isStrong ? Color.orange : Color.orange.opacity(0.85))
-                    .frame(width: 8, height: 8)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(badgeText)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Circle().fill(Color.orange).frame(width: 8, height: 8)
+                    Text(badgeText)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.orange, in: Capsule())
+                    Text(titleText)
+                        .summonFont(.footnote, weight: .semibold)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if extra > 0 {
+                        Text("+\(extra)")
                             .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.orange, in: Capsule())
-                        Text(titleText)
-                            .summonFont(.footnote, weight: .semibold)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        if extra > 0 {
-                            Text("+\(extra)")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(.orange)
-                        }
+                            .foregroundStyle(.orange)
                     }
-                    if let desc = prompt["description"].string, !desc.isEmpty {
-                        Text(desc)
-                            .summonFont(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button(collapsed ? "展开" : "收起") {
+                        if collapsed { collapsedPromptDockKeys.remove(dockKey) }
+                        else { collapsedPromptDockKeys.insert(dockKey) }
                     }
+                    .summonFont(.caption, weight: .semibold)
+                    .foregroundStyle(Color.orange)
+                    .buttonStyle(.plain)
                 }
-                Spacer(minLength: 6)
-                Button(isStrong ? "去确认" : "去选择") {
-                    activePromptModalMessage = msg
+                if !collapsed {
+                    ScrollView {
+                        MessagePromptCardView(message: msg, roomID: roomID, prompt: prompt)
+                    }
+                    .frame(maxHeight: 240)
                 }
-                .summonFont(.caption, weight: .semibold)
-                .buttonStyle(.borderedProminent)
-                .tint(.orange)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
@@ -1138,7 +1100,7 @@ struct ChatView: View {
                     Text(msg.content.trimmingCharacters(in: .whitespacesAndNewlines))
                         .summonFont(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                 }
                 Spacer(minLength: 6)
                 Button("回复") {
@@ -1150,6 +1112,53 @@ struct ChatView: View {
                 .tint(.orange)
                 Button {
                     dismissedReplyDockIDs.insert(msg.id)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(Color.orange.opacity(0.11), in: RoundedRectangle(cornerRadius: 15))
+            .overlay { RoundedRectangle(cornerRadius: 15).stroke(Color.orange.opacity(0.4), lineWidth: 1.1) }
+            .padding(.horizontal, 14)
+        } else if let task = waitingUserTask {
+            let dockKey = "task:\(task.id)"
+            let titleText = (task.status_label?.isEmpty == false ? task.status_label : nil) ?? task.title
+            let descText = (task.waiting_reason?.isEmpty == false ? task.waiting_reason : nil) ?? (task.live_summary ?? "")
+            HStack(spacing: 10) {
+                Circle().fill(Color.orange).frame(width: 8, height: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("待你拍板")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.orange, in: Capsule())
+                        Text(titleText)
+                            .summonFont(.footnote, weight: .semibold)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                    if !descText.isEmpty {
+                        Text(descText)
+                            .summonFont(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer(minLength: 6)
+                Button("回复") {
+                    store.setDraftTask(task, for: roomID)
+                    composing = true
+                }
+                .summonFont(.caption, weight: .semibold)
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                Button {
+                    dismissedReplyDockIDs.insert(dockKey)
                 } label: {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.semibold))
@@ -1697,17 +1706,43 @@ private struct MessageRow: View {
                 if !message.isOwn, let prompt = message.prompt, !(prompt["questions"].array ?? []).isEmpty {
                     MessagePromptCardView(message: message, roomID: roomID, prompt: prompt)
                 }
-                ForEach(message.attachments) { attachment in AttachmentRow(attachment: attachment) }
-                ForEach(message.references, id: \.self) { ref in
-                    Button { reference = ref } label: {
-                        Label(store.label(ref), systemImage: "link")
-                            .summonFont(.caption)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(SummonTheme.surface, in: Capsule())
-                            .overlay { Capsule().stroke(SummonTheme.bubbleStroke, lineWidth: 0.6) }
+                Group {
+                    ForEach(message.attachments) { attachment in AttachmentRow(attachment: attachment) }
+                    ForEach(message.references, id: \.self) { ref in
+                        Button { reference = ref } label: {
+                            Label(store.label(ref), systemImage: "link")
+                                .summonFont(.caption)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(SummonTheme.surface, in: Capsule())
+                                .overlay { Capsule().stroke(SummonTheme.bubbleStroke, lineWidth: 0.6) }
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                    if let acks = message.acks, !acks.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(acks) { ack in
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundStyle(SummonTheme.ok)
+                                        Text(ack.label ?? "收到")
+                                            .summonFont(.caption2, weight: .semibold)
+                                            .foregroundStyle(SummonTheme.ok)
+                                        Text(store.name(for: ack.botId))
+                                            .summonFont(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(SummonTheme.surface.opacity(0.85), in: Capsule())
+                                    .overlay { Capsule().stroke(SummonTheme.bubbleStroke, lineWidth: 0.6) }
+                                }
+                            }
+                        }
+                    }
                 }
                 if let pending, pending.status != "sent" {
                     if pending.status == "sending" || pending.status == "queued" {

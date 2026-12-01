@@ -142,6 +142,13 @@ struct SummonAttachment: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+struct SummonMessageAck: Codable, Equatable, Sendable, Identifiable {
+    var botId: String
+    var label: String?
+    var at: String?
+    var id: String { botId }
+}
+
 struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
     var id: String
     var roomId: String
@@ -158,6 +165,7 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
     var createdAt: String?
     var sequence: Int?
     var awaitingReply: Bool?
+    var acks: [SummonMessageAck]?
     var prompt: SummonJSONValue?
     var promptResponse: SummonJSONValue?
     var promptAnswer: SummonJSONValue?
@@ -226,6 +234,7 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
         sequence = try c.decodeIfPresent(Int.self, forKey: .sequence)
         awaitingReply = try c.decodeIfPresent(Bool.self, forKey: .awaitingReply)
             ?? stored.decodeIfPresent(Bool.self, forKey: .awaiting_reply)
+        acks = try c.decodeIfPresent([SummonMessageAck].self, forKey: .acks)
         prompt = try c.decodeIfPresent(SummonJSONValue.self, forKey: .prompt)
         promptResponse = try c.decodeIfPresent(SummonJSONValue.self, forKey: .promptResponse)
         promptAnswer = try c.decodeIfPresent(SummonJSONValue.self, forKey: .promptAnswer)

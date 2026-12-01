@@ -853,6 +853,11 @@ export class FastReadRuntime {
 
       const parsed = parseFastReadResponse(answer, eventIds, namingContext);
       if (parsed.mainDirective && selfMainPresence) {
+        for (const route of batch) {
+          if (route.event?.author?.id === 'user' || route.event?.senderId === 'user') {
+            this.platform.room?.ackMessage?.(roomId, route.event_id, bot.id, '收到');
+          }
+        }
         this.runtime.applyFastReadDirective?.(bot.id, roomId, {
           action: parsed.mainDirective.action,
           reason: parsed.mainDirective.reason,
@@ -956,7 +961,7 @@ export class FastReadRuntime {
 
     if (mainEventIds.length) {
       for (const eventId of mainEventIds) {
-        this.platform.room?.ackMentionedMessage?.(roomId, eventId, bot.id, '收到');
+        this.platform.room?.ackMessage?.(roomId, eventId, bot.id, '收到');
       }
       this.runtime.setLiveActivity?.(bot.id, roomId, {
         phase: 'planned',

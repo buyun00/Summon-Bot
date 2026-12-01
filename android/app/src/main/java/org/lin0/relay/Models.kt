@@ -172,6 +172,29 @@ data class SummonAttachment(
     }
 }
 
+data class SummonMessageAck(
+    val botId: String,
+    val label: String = "收到",
+    val at: String? = null,
+) {
+    fun toJson(): SummonJson = SummonJson.obj(
+        "botId" to SummonJson.Str(botId),
+        "label" to SummonJson.Str(label),
+        "at" to at.strOrNull(),
+    )
+
+    companion object {
+        fun parse(json: SummonJson): SummonMessageAck? {
+            val botId = json["botId"].string?.takeIf { it.isNotBlank() } ?: return null
+            return SummonMessageAck(
+                botId = botId,
+                label = json["label"].string?.takeIf { it.isNotBlank() } ?: "收到",
+                at = json["at"].string,
+            )
+        }
+    }
+}
+
 data class SummonMessage(
     val id: String,
     val roomId: String,
@@ -191,6 +214,7 @@ data class SummonMessage(
     val details: String? = null,
     val internalOnly: Boolean = false,
     val awaitingReply: Boolean = false,
+    val acks: List<SummonMessageAck> = emptyList(),
 ) {
     val isOwn: Boolean get() = senderId == "user"
     val stableListID: String get() = if (isOwn) (clientId ?: id) else id
@@ -217,6 +241,7 @@ data class SummonMessage(
         "details" to details.strOrNull(),
         "internalOnly" to SummonJson.Bool(isInternalOnly),
         "awaitingReply" to SummonJson.Bool(awaitingReply),
+        "acks" to SummonJson.Arr(acks.map(SummonMessageAck::toJson)),
     )
 
     companion object {
@@ -240,6 +265,7 @@ data class SummonMessage(
             details = json["details"].string?.trim()?.takeIf { it.isNotEmpty() },
             internalOnly = json["internalOnly"].bool == true || json["internal_only"].bool == true,
             awaitingReply = json["awaitingReply"].bool == true || json["awaiting_reply"].bool == true,
+            acks = json["acks"].array.orEmpty().mapNotNull(SummonMessageAck::parse),
         )
     }
 }

@@ -285,8 +285,7 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
     var sentRevision by remember(roomID) { mutableIntStateOf(0) }
     var confirmStopRoom by remember(roomID) { mutableStateOf(false) }
     var confirmStopTask by remember(roomID) { mutableStateOf<SummonRoomTask?>(null) }
-    var activePromptModalMessage by remember(roomID) { mutableStateOf<SummonMessage?>(null) }
-    var dismissedPromptModalIds by remember(roomID) { mutableStateOf(setOf<String>()) }
+    var collapsedPromptDockKeys by remember(roomID) { mutableStateOf(setOf<String>()) }
     var dismissedReplyDockIds by remember(roomID) { mutableStateOf(setOf<String>()) }
 
     val unansweredStructuredPrompts = remember(messages, visibleMessages, room?.isArchived) {
@@ -317,17 +316,16 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
             }
         }
     }
-    LaunchedEffect(unansweredStructuredPrompts.map { it.id }, room?.isArchived, dismissedPromptModalIds) {
-        val currentOpen = activePromptModalMessage
-        if (currentOpen != null && unansweredStructuredPrompts.none { it.id == currentOpen.id }) {
-            activePromptModalMessage = null
-        }
-        if (activePromptModalMessage == null && room?.isArchived != true) {
-            val nextConfirm = unansweredStructuredPrompts.firstOrNull { m ->
-                val kind = m.prompt?.get("kind")?.string ?: ""
-                kind in setOf("confirm", "permission") && m.id !in dismissedPromptModalIds
-            }
-            if (nextConfirm != null) activePromptModalMessage = nextConfirm
+    val waitingUserTask = remember(roomTasks, room?.isArchived, dismissedReplyDockIds) {
+        if (room?.isArchived == true) null
+        else roomTasks.firstOrNull { t ->
+            t.status == "waiting" && t.userRepliedAt.isNullOrBlank() &&
+                "task:${t.id}" !in dismissedReplyDockIds && (
+                t.hasPrompt ||
+                    t.steps.any { it.status == "awaiting_user" } ||
+                    Regex("(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|决定|意见)")
+                        .containsMatchIn("${t.statusLabel.orEmpty()} ${t.waitingReason.orEmpty()}")
+                )
         }
     }
 
@@ -1442,7 +1440,8 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                 val topStructured = unansweredStructuredPrompts.firstOrNull()
                 if (topStructured != null && topStructured.prompt != null) {
                     val kind = topStructured.prompt["kind"].string ?: "question"
-                    val isStrong = kind in setOf("confirm", "permission", "secret")
+                    val dockKey = topStructured.id
+                    val collapsed = dockKey in collapsedPromptDockKeys
                     val badgeText = when (kind) {
                         "secret" -> "隐私输入"
                         "permission" -> "权限确认"
@@ -1452,7 +1451,6 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                     val titleText = topStructured.prompt["title"].string
                         ?: topStructured.prompt["questions"].array?.firstOrNull()?.get("label")?.string
                         ?: badgeText
-                    val descText = topStructured.prompt["description"].string
                     val extra = unansweredStructuredPrompts.size + (if (unansweredOpenReply != null) 1 else 0) - 1
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -1460,48 +1458,53 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                         border = BorderStroke(1.2.dp, Color(0x73EA580C)),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
                     ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFEA580C)))
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Surface(shape = CircleShape, color = Color(0xFFEA580C)) {
-                                        Text(
-                                            badgeText,
-                                            color = Color.White,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                        )
-                                    }
-                                    Text(
-                                        titleText,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    if (extra > 0) {
-                                        Text("+$extra", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = Color(0xFFEA580C))
-                                    }
-                                }
-                                if (!descText.isNullOrBlank()) {
-                                    Text(descText, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xFFEA580C),
-                                modifier = Modifier.clip(CircleShape).clickable { activePromptModalMessage = topStructured },
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFEA580C)))
+                                Surface(shape = CircleShape, color = Color(0xFFEA580C)) {
+                                    Text(
+                                        badgeText,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    )
+                                }
                                 Text(
-                                    if (isStrong) "去确认" else "去选择",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    titleText,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
                                 )
+                                if (extra > 0) {
+                                    Text("+$extra", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = Color(0xFFEA580C))
+                                }
+                                Text(
+                                    if (collapsed) "展开" else "收起",
+                                    color = Color(0xFFEA580C),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            collapsedPromptDockKeys = if (collapsed) collapsedPromptDockKeys - dockKey else collapsedPromptDockKeys + dockKey
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                            if (!collapsed) {
+                                Column(
+                                    Modifier.fillMaxWidth().heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    MessagePromptCard(store, roomID, topStructured, topStructured.prompt)
+                                }
                             }
                         }
                     }
@@ -1540,7 +1543,7 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                                     unansweredOpenReply.content.trim(),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.textSecondary,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -1558,6 +1561,69 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                             }
                             IconButton(
                                 onClick = { dismissedReplyDockIds = dismissedReplyDockIds + unansweredOpenReply.id },
+                                modifier = Modifier.size(26.dp),
+                            ) {
+                                Icon(Icons.Filled.Close, "先隐藏", tint = palette.textSecondary, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    }
+                } else if (waitingUserTask != null) {
+                    val dockKey = "task:${waitingUserTask.id}"
+                    val title = waitingUserTask.statusLabel?.takeIf { it.isNotBlank() } ?: waitingUserTask.title
+                    val desc = waitingUserTask.waitingReason?.takeIf { it.isNotBlank() } ?: waitingUserTask.liveSummary.orEmpty()
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0x1CD97706),
+                        border = BorderStroke(1.1.dp, Color(0x66D97706)),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFD97706)))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Surface(shape = CircleShape, color = Color(0xFFD97706)) {
+                                        Text(
+                                            "待你拍板",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                    Text(
+                                        title,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (desc.isNotBlank()) {
+                                    Text(
+                                        desc,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFFD97706),
+                                modifier = Modifier.clip(CircleShape).clickable { store.setDraftTask(waitingUserTask.id, waitingUserTask.title, roomID) },
+                            ) {
+                                Text(
+                                    "回复",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { dismissedReplyDockIds = dismissedReplyDockIds + dockKey },
                                 modifier = Modifier.size(26.dp),
                             ) {
                                 Icon(Icons.Filled.Close, "先隐藏", tint = palette.textSecondary, modifier = Modifier.size(15.dp))
@@ -1788,56 +1854,6 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
         if (ref !in references) store.setDraftReferences(references + ref, roomID)
         showReferences = false
     }, onDismiss = { showReferences = false })
-
-    activePromptModalMessage?.let { modalMsg ->
-        val modalPrompt = modalMsg.prompt
-        if (modalPrompt != null) {
-            Dialog(
-                onDismissRequest = {
-                    dismissedPromptModalIds = dismissedPromptModalIds + modalMsg.id
-                    activePromptModalMessage = null
-                },
-                properties = DialogProperties(usePlatformDefaultWidth = false),
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = palette.surfaceElevated,
-                    border = BorderStroke(0.8.dp, palette.bubbleStroke),
-                    shadowElevation = 12.dp,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).heightIn(max = 600.dp),
-                ) {
-                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                modalPrompt["title"].string ?: "待你确认",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                modifier = Modifier.weight(1f),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            TextButton(onClick = {
-                                dismissedPromptModalIds = dismissedPromptModalIds + modalMsg.id
-                                activePromptModalMessage = null
-                            }) { Text("先放一边") }
-                        }
-                        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (modalMsg.content.isNotBlank()) {
-                                Surface(shape = RoundedCornerShape(12.dp), color = palette.surface) {
-                                    Text(
-                                        modalMsg.content.trim(),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = palette.textSecondary,
-                                        modifier = Modifier.fillMaxWidth().padding(10.dp),
-                                    )
-                                }
-                            }
-                            MessagePromptCard(store, roomID, modalMsg, modalPrompt)
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     if (confirmStopRoom) {
         AlertDialog(
@@ -2254,6 +2270,40 @@ private fun MessageRow(
                         Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Icon(Icons.Filled.Link, null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
                             Text(store.label(item), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+                if (message.acks.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        message.acks.forEach { ack ->
+                            Surface(
+                                shape = CircleShape,
+                                color = palette.surface.copy(alpha = 0.85f),
+                                border = BorderStroke(0.7.dp, palette.bubbleStroke),
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Filled.Check, null, tint = palette.ok, modifier = Modifier.size(11.dp))
+                                    Text(
+                                        ack.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.ok,
+                                    )
+                                    Text(
+                                        store.name(ack.botId),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
