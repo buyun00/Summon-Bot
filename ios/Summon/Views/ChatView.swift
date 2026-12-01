@@ -243,7 +243,19 @@ struct ChatView: View {
         .id(message.stableListID)
     }
 
-    var body: some View {
+    private var timelineRows: some View {
+        let displayed = visibleMessages
+        let handoffMap = handoffsByTask
+        let lastBotByTask = lastBotMsgIdByTask
+        let indexed = Array(displayed.enumerated())
+        return ForEach(indexed, id: \.element.stableListID) { item in
+            let previous: SummonMessage? = item.offset > 0 ? displayed[item.offset - 1] : nil
+            return timelineRow(item.element, previous: previous, isFirst: item.offset == 0,
+                               handoffMap: handoffMap, lastBotByTask: lastBotByTask)
+        }
+    }
+
+    private var messageTimeline: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -256,13 +268,7 @@ struct ChatView: View {
                             .buttonStyle(.bordered).disabled(!store.protocolReady)
                             .padding(.bottom, 12)
                     }
-                    let displayed = visibleMessages
-                    let handoffMap = handoffsByTask
-                    let lastBotByTask = lastBotMsgIdByTask
-                    ForEach(Array(displayed.enumerated()), id: \.element.stableListID) { index, message in
-                        timelineRow(message, previous: index > 0 ? displayed[index - 1] : nil, isFirst: index == 0,
-                                    handoffMap: handoffMap, lastBotByTask: lastBotByTask)
-                    }
+                    timelineRows
                     Color.clear.frame(height: 18).id("conversation-bottom")
                 }
                 .padding(.horizontal, 18).padding(.top, 18).padding(.bottom, 8)
@@ -328,6 +334,10 @@ struct ChatView: View {
                 }
             }
         }
+    }
+
+    var body: some View {
+        messageTimeline
         .background(SummonTheme.background)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
