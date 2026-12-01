@@ -24,7 +24,7 @@ The system prompt now opens with the current member's identity and duty. EggBot'
 
 ## One request, three expected outcomes
 
-The video-production replay keeps the same final request and varies who is available and who has taken ownership. These are the expected behaviors specified by the fixtures. [G01 scenario notes](eggbot-replay/README.en.md#start-with-the-promo-video-room) · [Inputs](eggbot-replay/开发集/回放输入.jsonl) · [Expected outcomes](eggbot-replay/开发集/期望反应.jsonl)
+The same final request about settling on a video-production workflow calls for three different behaviors depending on who is available and who has already taken ownership:
 
 | Branch | When the user asks about the video workflow | Observable outcome |
 | --- | --- | --- |
@@ -32,6 +32,6 @@ The video-production replay keeps the same final request and varies who is avail
 | G01-B | A suitable specialist already exists outside the room | Invite that specialist by the same member ID and hand off the task. |
 | G01-D | The specialist in the room has explicitly taken the work | Stay quiet and leave membership as it is. |
 
-In the original incident behind G01-A, fast-read selected `main` but the main conversation ended with zero tool calls. The replay therefore records routing, tool receipts, the identity of the invitee and the resulting membership. Development and holdout data are split by whole room, keeping closely related branches together. [Replay guide](eggbot-replay/README.en.md) · [Result comparison](../scripts/eggbot-replay/compare.mjs#L7)
+In the original incident behind G01-A, fast-read selected `main` but the main conversation ended with zero tool calls. Verification therefore focuses on routing, tool receipts, the identity of the invitee and the resulting membership.
 
 [System architecture](ARCHITECTURE.md) · [Model routing and execution connections](MODEL_CONNECTIONS.md)
