@@ -1,0 +1,12 @@
+id: recovery-retry
+extends: report-lookup
+steps:
+  - { send: lookup }
+  - { waiting: lookup }
+  - { retry: lookup }
+  - { release: lookup }
+  - { restart_at_receipt: lookup }
+  - { retry: lookup }
+  - { delivered: lookup }
+  - { reconnect: true }
+  - { retry: lookup }
