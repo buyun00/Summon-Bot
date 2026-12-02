@@ -1,7 +1,7 @@
 {
-  "version": "0.8.1",
-  "buildNumber": 233,
+  "version": "0.8.2",
+  "buildNumber": 234,
   "appUrl": "https://8.163.53.156",
   "githubRepository": "buyun00/Summon-Bot",
-  "testflightUrl": ""
+  "testflightUrl": "https://testflight.apple.com/join/quWXakuV"
 }

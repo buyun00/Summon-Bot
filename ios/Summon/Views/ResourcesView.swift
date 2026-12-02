@@ -36,7 +36,7 @@ struct SummonProtocolNotice: View {
             InlineError(message: notice)
             HStack {
                 Button("重新连接") { Task { await store.refresh() } }
-                if needsUpdate, let url = URL(string: "https://testflight.apple.com/") {
+                if needsUpdate, let url = URL(string: "https://testflight.apple.com/join/quWXakuV") {
                     Link("打开 TestFlight", destination: url)
                 }
             }.summonFont(.caption)
