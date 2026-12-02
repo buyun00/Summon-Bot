@@ -6,6 +6,7 @@ COPY relay/package.json ./relay/package.json
 RUN cd /app/relay && npm install --omit=dev --no-audit --no-fund
 
 COPY relay/src ./relay/src
+COPY web/backend/release-meta.mjs ./web/backend/release-meta.mjs
 COPY web/frontend ./web/frontend
 
 ENV NODE_ENV=production

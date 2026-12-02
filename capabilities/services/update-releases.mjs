@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { githubBase, releaseTag, validateRelease } from '../../web/backend/release-meta.mjs';
+import { readGithubRelease, validateRelease } from '../../web/backend/release-meta.mjs';
 
 const DEFAULT_GITHUB_REPO = 'buyun00/Summon-Bot';
 
@@ -86,45 +86,7 @@ export async function readLocalCandidate(dataRoot, target) {
 }
 
 export async function readGithubCandidate(repository, target) {
-  const base = githubBase(repository, target.platform, target.arch);
-  const tag = releaseTag(target.platform, target.arch);
-  const headers = {
-    Accept: 'application/vnd.github+json',
-    'User-Agent': 'Summon-Bot',
-    'Cache-Control': 'no-store',
-  };
-  const releaseRes = await fetch(`https://api.github.com/repos/${repository}/releases/tags/${tag}`, {
-    headers,
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (releaseRes.status === 404) return null;
-  if (!releaseRes.ok) {
-    throw new Error(`GitHub 版本查询失败（HTTP ${releaseRes.status}）`);
-  }
-  const release = await releaseRes.json();
-  if (release.draft || release.tag_name !== tag) return null;
-  const manifestUrl = `${base}latest.json?t=${Date.now()}`;
-  const manifestRes = await fetch(manifestUrl, {
-    headers: { 'User-Agent': 'Summon-Bot', 'Cache-Control': 'no-store' },
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!manifestRes.ok) {
-    throw new Error(`GitHub 清单读取失败（HTTP ${manifestRes.status}）`);
-  }
-  const metadata = validateRelease(await manifestRes.json());
-  if (metadata.platform !== target.platform || metadata.arch !== target.arch) {
-    throw new Error('GitHub 发行包平台不匹配');
-  }
-  const downloadUrl = `${base}${encodeURIComponent(metadata.mainFile)}`;
-  if (!downloadUrl.startsWith(base)) {
-    throw new Error('发行包下载地址校验失败');
-  }
-  const expectedFile = metadata.files.find(file => file.name === metadata.mainFile);
-  return {
-    ...metadata,
-    source: 'github',
-    publishedAt: release.published_at || null,
-    downloadUrl,
-    expectedSize: expectedFile?.size || null,
-  };
+  const record = await readGithubRelease(repository, target.platform, target.arch);
+  if (!record) return null;
+  return { ...record, expectedSize: record.files.find(file => file.name === record.mainFile).size };
 }

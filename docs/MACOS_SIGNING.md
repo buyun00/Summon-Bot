@@ -35,7 +35,7 @@ Trigger a standalone macOS build and release (or let a `release.json` push build
 gh workflow run client-releases.yml --repo buyun00/Summon-Bot --ref main -f platform=macos-tauri
 ```
 
-The GitHub macOS runner imports the signing certificate, builds the Apple Silicon `arm64` Tauri app, submits it for Apple notarization, staples the ticket, and publishes the DMG to the `client-macos-arm64-tauri` release tag.
+The GitHub macOS runner imports the signing certificate, builds the Apple Silicon `arm64` Tauri app, submits it for Apple notarization, and staples the ticket. The DMG is published alongside the Windows and Android installers in one GitHub release.
 
 ## 3. Installation Behavior
 

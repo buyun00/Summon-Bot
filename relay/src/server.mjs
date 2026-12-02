@@ -9,6 +9,7 @@ import { HubPushService } from './push.mjs';
 import { TunnelManager } from './tunnel.mjs';
 import { createHubAccounts } from './hub-accounts.mjs';
 import { json, readJsonBody, readRawBody, clientIp, createRateLimiter } from './http.mjs';
+import { readGithubRelease, releaseTargets } from '../../web/backend/release-meta.mjs';
 
 const defaultFrontend = fileURLToPath(new URL('../../web/frontend/', import.meta.url));
 const HUB_VERSION = '0.5.5';
@@ -30,49 +31,12 @@ const staticAssets = new Map([
 
 function createGithubReleaseCatalog(repo = GITHUB_REPO) {
   let cache = { at: 0, value: null };
-  const tags = [
-    ['windows', 'x64', 'client-windows-x64'],
-    ['windows', 'x64-tauri', 'client-windows-x64-tauri'],
-    ['macos', 'arm64', 'client-macos-arm64'],
-    ['macos', 'arm64-tauri', 'client-macos-arm64-tauri'],
-    ['android', 'universal', 'client-android-universal'],
-  ];
   return async () => {
     if (cache.value && Date.now() - cache.at < 300_000) return cache.value;
-    const releases = [];
-    let githubError = '';
-    await Promise.all(tags.map(async ([platform, arch, tag]) => {
-      try {
-        const res = await fetch(`https://api.github.com/repos/${repo}/releases/tags/${tag}`, {
-          headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'summon-relay' },
-          signal: AbortSignal.timeout(8000),
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        const manifestAsset = (data.assets || []).find(a => a.name === 'latest.json');
-        const mainAsset = (data.assets || []).find(a => /\.(exe|dmg|apk)$/i.test(a.name));
-        let version = String(data.name || '').replace(/^.*?(\d+\.\d+\.\d+).*$/, '$1') || '';
-        if (manifestAsset?.browser_download_url) {
-          const mRes = await fetch(manifestAsset.browser_download_url, { signal: AbortSignal.timeout(6000) }).catch(() => null);
-          if (mRes?.ok) {
-            const mJson = await mRes.json().catch(() => null);
-            if (mJson?.version) version = mJson.version;
-          }
-        }
-        if (mainAsset) {
-          releases.push({
-            platform,
-            arch,
-            version: version || HUB_VERSION,
-            downloadUrl: mainAsset.browser_download_url,
-            files: (data.assets || []).map(a => ({ name: a.name, size: a.size, url: a.browser_download_url })),
-          });
-        }
-      } catch {
-        githubError = '暂无法从 GitHub 读取部分发行包';
-      }
-    }));
-    const value = { githubRepository: repo, releases, ...(githubError ? { githubError } : {}) };
+    const results = await Promise.allSettled(releaseTargets.map(([platform, arch]) => readGithubRelease(repo, platform, arch)));
+    const releases = results.filter(item => item.status === 'fulfilled' && item.value).map(item => item.value);
+    const value = { githubRepository: repo, releases };
+    if (results.some(item => item.status === 'rejected')) value.githubError = '暂无法从 GitHub 读取部分发行包';
     cache = { at: Date.now(), value };
     return value;
   };

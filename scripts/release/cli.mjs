@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { copyTree, parseArgs, readJson, writeJson } from '../build/files.mjs';
 import { describeArtifacts, inside, publishRelease, removeInside, validateRelease } from './repository.mjs';
-import { publishGithub } from './github.mjs';
+import { finalizeGithubRelease, prepareGithubRelease, stageGithubPackage } from './github.mjs';
 import { localWindowsRelease } from './availability.mjs';
 import { readInstallationState } from '../installation/installation-state.mjs';
 
@@ -47,7 +47,7 @@ async function publish(input, release) {
   if (artifact.candidate || !artifact.sourceCommit) throw new Error('Build the release from its selected commit before publishing');
   const metadata = validateRelease(artifact);
   if (flag('github')) {
-    await publishGithub(input, (release || await readJson(join(sourceRoot, 'release.json'))).githubRepository);
+    await stageGithubPackage(input, (release || await readJson(join(sourceRoot, 'release.json'))).githubRepository);
   } else {
     if (metadata.platform !== 'windows' || process.platform !== 'win32') throw new Error('Local publishing is for Windows packages only; GitHub releases build in GitHub Actions');
     const record = await publishRelease(repositoryRoot, input, metadata);
@@ -202,8 +202,15 @@ async function setVersion() {
   console.log(JSON.stringify(release));
 }
 async function main() {
-  if (command === 'help') { console.log('Summon Bot release: version | web | desktop | desktop-tauri | android | ios | publish --input DIR | all; Windows desktop builds publish locally; --publish (Windows local only) | --github (GitHub Actions only)'); return; }
+  if (command === 'help') { console.log('Summon Bot release: version | web | desktop | desktop-tauri | android | ios | publish --input DIR | all | prepare-github | finalize-github; Windows desktop builds publish locally; --publish (Windows local only) | --github (GitHub Actions only)'); return; }
   if (flag('github') && process.env.GITHUB_ACTIONS !== 'true') throw new Error('GitHub packages must build and publish in GitHub Actions; local Windows builds stay in the local release directory');
+  if (command === 'prepare-github' || command === 'finalize-github') {
+    if (!flag('github') || !process.env.GITHUB_SHA) throw new Error('Manage the shared release in GitHub Actions with --github');
+    const release = await readJson(join(sourceRoot, 'release.json'));
+    const expected = { ...release, sourceCommit: process.env.GITHUB_SHA };
+    if (command === 'prepare-github') return prepareGithubRelease(release.githubRepository, expected);
+    return finalizeGithubRelease(release.githubRepository, expected, flag('allow-partial'));
+  }
   if (command === 'version') return setVersion();
   if (command === 'web') return deployWeb(await prepareWeb({ committedOnly: flag('committed-only') }));
   if (command === 'desktop' || command === 'desktop-tauri') return buildDesktopTauri();

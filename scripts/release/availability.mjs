@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { setTimeout as pause } from 'node:timers/promises';
 import { readJson } from '../build/files.mjs';
 import { sameRelease, validateRelease } from './repository.mjs';
-import { githubBase, releaseTargets } from './targets.mjs';
+import { githubBase, manifestName, releaseTargets } from './targets.mjs';
 import { findTestFlightBuild, testFlightCredentials } from './testflight.mjs';
 
 const run = promisify(execFile);
@@ -31,11 +31,10 @@ export async function localWindowsRelease(root, expected) {
 }
 
 async function githubPackage(repository, platform, arch, expected) {
-  const base = githubBase(repository, platform, arch);
-  const request = async (file, options) => {
+  const request = async (url, options) => {
     for (let attempt = 0; ; attempt++) {
       try {
-        const response = await fetch(base + file, { ...options, signal: AbortSignal.timeout(20000), cache: 'no-store' });
+        const response = await fetch(url, { ...options, signal: AbortSignal.timeout(20000), cache: 'no-store' });
         if (attempt || response.status !== 429 && response.status < 500) return response;
         await response.body?.cancel();
       } catch (error) {
@@ -44,13 +43,13 @@ async function githubPackage(repository, platform, arch, expected) {
       await pause(1000);
     }
   };
-  const response = await request('latest.json');
+  const response = await request(githubBase(repository) + manifestName(platform, arch));
   if (!response.ok) throw new Error(`GitHub ${platform}/${arch} release metadata returned HTTP ${response.status}`);
   const release = validateRelease(await response.json());
   if (release.platform !== platform || release.arch !== arch || !sameRelease(release, expected)) {
     throw new Error(`GitHub ${platform}/${arch} is serving build ${release.buildNumber}; expected ${expected.buildNumber} from the selected commit`);
   }
-  const file = encodeURIComponent(release.mainFile);
+  const file = githubBase(repository, release.version) + encodeURIComponent(release.mainFile);
   let download = await request(file, { method: 'HEAD' });
   if (!download.ok) download = await request(file, { headers: { Range: 'bytes=0-0' } });
   await download.body?.cancel().catch(() => {});
@@ -105,7 +104,7 @@ export async function assertClientAvailability({ dataRoot, release, expected }) 
       release.buildNumber !== expected.buildNumber) {
     throw new Error('Build the protocol update from the same committed release as the clients');
   }
-  githubBase(release.githubRepository, 'windows', 'x64-tauri');
+  githubBase(release.githubRepository);
   const outcomes = await Promise.allSettled([
     localWindowsRelease(join(dataRoot, 'client-releases'), expected).then(current => {
       if (!current) throw new Error(`The local Windows release needs build ${expected.buildNumber} from the selected commit`);

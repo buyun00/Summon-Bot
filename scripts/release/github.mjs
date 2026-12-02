@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { readFile, writeFile } from 'node:fs/promises';
-import { githubBase, releaseTag } from './targets.mjs';
+import { githubRecord, manifestName, releaseTag, releaseTargets } from './targets.mjs';
 import { assertNewerRelease, sameRelease, validateRelease } from './repository.mjs';
 
 async function gh(args, input) {
@@ -21,104 +21,104 @@ async function api(method, path, value) {
     value === undefined ? undefined : JSON.stringify(value));
   return output.trim() ? JSON.parse(output) : null;
 }
-async function find(path) {
-  try { return await api('GET', path); }
-  catch (error) { if (/\b404\b/.test(error.message)) return null; throw error; }
+async function listClientReleases(repository) {
+  const endpoint = `repos/${repository}/releases?per_page=100`;
+  const pages = JSON.parse(await gh(['api', '--paginate', '--slurp', endpoint]));
+  return pages.flat().filter(release => /^client-v\d+\.\d+\.\d+$/.test(release.tag_name));
 }
 
-async function releaseMetadata(release, endpoint) {
-  const asset = release.assets.find(item => item.name === 'latest.json');
-  if (!asset) return null;
-  const body = await gh(['api', `${endpoint}/releases/assets/${asset.id}`, '-H', 'Accept: application/octet-stream'])
-    .catch(error => { if (/\b404\b/.test(error.message)) return null; throw error; });
-  try { return body ? validateRelease(JSON.parse(body)) : null; }
-  catch { return null; }
+function selectedRelease(releases, expected) {
+  const release = releases.find(item => item.tag_name === releaseTag(expected.version));
+  if (release && release.target_commitish !== expected.sourceCommit) {
+    throw new Error(`${release.tag_name} is already assigned to another commit. Increase the release version.`);
+  }
+  return release;
 }
 
-async function recordedRelease(ref, endpoint) {
-  if (!ref?.object?.sha) return null;
-  const sha = ref.object.sha;
-  const file = await find(`${endpoint}/contents/release.json?ref=${encodeURIComponent(sha)}`);
-  try {
-    return { ...JSON.parse(Buffer.from(file?.content || '', 'base64').toString('utf8')), sourceCommit: sha };
-  } catch { return null; }
+async function supersededReleases(repository, releases, expected) {
+  const older = [];
+  for (const release of releases.filter(item => item.tag_name !== releaseTag(expected.version))) {
+    const ref = release.draft ? release.target_commitish : release.tag_name;
+    const file = await api('GET', `repos/${repository}/contents/release.json?ref=${encodeURIComponent(ref)}`);
+    const previous = JSON.parse(Buffer.from(file.content, 'base64').toString('utf8'));
+    if (release.draft && previous.buildNumber >= expected.buildNumber) continue;
+    assertNewerRelease({ ...expected, platform: 'windows' }, previous);
+    older.push(release);
+  }
+  return older;
 }
 
-export function releaseDescription(metadata, repository) {
-  const platform = { windows: 'Windows', macos: 'macOS', android: 'Android' }[metadata.platform];
-  const baseArch = String(metadata.arch || '').replace(/-tauri$/, '');
-  const architecture = metadata.platform === 'macos' ? 'Tauri · Apple Silicon（M 系列芯片），不支持 Intel'
-    : metadata.arch === 'universal' ? '通用版' : `Tauri · ${baseArch}`;
-  const url = `${githubBase(repository, metadata.platform, metadata.arch)}${encodeURIComponent(metadata.mainFile)}`;
-  const instructions = {
-    windows: '下载安装程序并运行，按提示完成安装。已安装的用户可通过应用内自动更新一键升级。',
-    macos: '打开 DMG，将 Summon Bot 拖入 Applications（应用程序）文件夹。已安装的用户可通过应用内自动更新一键升级。',
-    android: '在 Android 手机上下载并打开 APK，按系统提示允许此次安装；已安装的用户可在应用内自动下载并一键覆盖更新。',
-  }[metadata.platform];
+export async function prepareGithubRelease(repository, expected) {
+  const releases = await listClientReleases(repository);
+  await supersededReleases(repository, releases, expected);
+  if (selectedRelease(releases, expected)) return;
+  await api('POST', `repos/${repository}/releases`, {
+    tag_name: releaseTag(expected.version), target_commitish: expected.sourceCommit,
+    name: `Summon Bot ${expected.version}`, draft: true,
+  });
+}
+
+export async function stageGithubPackage(input, repository) {
+  const metadata = validateRelease(JSON.parse(await readFile(join(input, 'artifact.json'), 'utf8')));
+  const release = selectedRelease(await listClientReleases(repository), metadata);
+  if (!release) throw new Error('Prepare the GitHub release draft before uploading packages');
+  if (!release.draft) return;
+  const name = manifestName(metadata.platform, metadata.arch);
+  const record = githubRecord(repository, { ...metadata, publishedAt: new Date().toISOString() });
+  await writeFile(join(input, name), JSON.stringify(record, null, 2) + '\n');
+  const upload = files => gh(['release', 'upload', release.tag_name, '--repo', repository, '--clobber',
+    ...files.map(file => join(input, file))]);
+  await upload(metadata.files.map(file => file.name));
+  await upload([name]);
+  console.log(`Staged ${metadata.mainFile} for ${release.name}`);
+}
+
+function releaseDescription(records) {
+  const platforms = {
+    windows: ['Windows x64', '下载 EXE', '运行安装程序'],
+    macos: ['macOS · Apple Silicon（M 系列）', '下载 DMG', '打开后将 Summon Bot 拖入「应用程序」'],
+    android: ['Android', '下载 APK', '在手机上打开安装包'],
+  };
+  const rows = records.map(record => {
+    const [platform, label, instructions] = platforms[record.platform];
+    return `| ${platform} | [${label}](${record.downloadUrl}) | ${instructions} |`;
+  });
+  const notes = [...new Set(records.map(record => record.notes.trim()).filter(Boolean))];
   return [
-    `**${platform} · ${architecture}**　|　版本 **${metadata.version}**`, '',
-    `## [下载 Summon Bot](${url})`, '', instructions, '',
-    ...(metadata.notes?.trim() ? ['### 更新内容', '', metadata.notes.trim(), ''] : []),
-    '---', '',
-    '其他平台：[Windows Tauri](https://github.com/' + repository + '/releases/tag/client-windows-x64-tauri) · [macOS Tauri](https://github.com/' + repository + '/releases/tag/client-macos-arm64-tauri) · [Android](https://github.com/' + repository + '/releases/tag/client-android-universal)', '',
-    'iPhone / iPad 请通过 TestFlight 邀请安装。', '',
-    '下方 Assets 中的 JSON 文件用于自动更新，无需手动下载。', '',
+    '| 平台 | 安装包 | 安装方式 |', '| --- | --- | --- |', ...rows, '',
+    'iPhone 和 iPad 通过 TestFlight 安装。', '',
+    ...(notes.length ? ['### 更新内容', '', ...notes, ''] : []),
   ].join('\n');
 }
 
-export async function refreshGithubDescriptions(repository) {
-  const endpoint = `repos/${repository}`;
-  const releases = await api('GET', `${endpoint}/releases?per_page=100`);
-  for (const release of releases.filter(item => !item.draft && item.tag_name.startsWith('client-'))) {
-    const metadata = await releaseMetadata(release, endpoint);
-    if (!metadata) continue;
-    await api('PATCH', `${endpoint}/releases/${release.id}`, { body: releaseDescription(metadata, repository) });
-    console.log(`Updated ${release.html_url}`);
+export async function finalizeGithubRelease(repository, expected, allowPartial) {
+  const releases = await listClientReleases(repository);
+  const release = selectedRelease(releases, expected);
+  if (!release) throw new Error('GitHub release draft is missing');
+  const older = await supersededReleases(repository, releases, expected);
+  const assets = new Map(release.assets.filter(asset => asset.state === 'uploaded').map(asset => [asset.name, asset]));
+  const missing = releaseTargets.map(([platform, arch]) => manifestName(platform, arch)).filter(name => !assets.has(name));
+  if (missing.length) {
+    const message = `Waiting for ${missing.join(', ')} in ${release.name}`;
+    if (allowPartial && release.draft) { console.log(message); return; }
+    throw new Error(message);
   }
-}
 
-export async function publishGithub(input, repository) {
-  const metadata = validateRelease(JSON.parse(await readFile(join(input, 'artifact.json'), 'utf8')));
-  const base = githubBase(repository, metadata.platform, metadata.arch);
-  const tag = releaseTag(metadata.platform, metadata.arch);
-  const endpoint = `repos/${repository}`;
-  let release = await find(`${endpoint}/releases/tags/${tag}`);
-  const publicCatalog = release && !release.draft ? await releaseMetadata(release, endpoint) : null;
-  const ref = await find(`${endpoint}/git/ref/tags/${tag}`);
-  const previous = release && !release.draft ? publicCatalog || await recordedRelease(ref, endpoint) : null;
-  if (!previous || !sameRelease(metadata, previous)) assertNewerRelease(metadata, previous);
-  if (!ref) await api('POST', `${endpoint}/git/refs`, { ref: `refs/tags/${tag}`, sha: metadata.sourceCommit });
-  if (!release) release = await api('POST', `${endpoint}/releases`, { tag_name: tag, name: tag, draft: true, make_latest: 'false' });
+  const endpoint = `repos/${repository}/releases`;
+  const records = await Promise.all(releaseTargets.map(async ([platform, arch]) => {
+    const manifest = assets.get(manifestName(platform, arch));
+    const raw = await gh(['api', `${endpoint}/assets/${manifest.id}`, '-H', 'Accept: application/octet-stream']);
+    const record = githubRecord(repository, JSON.parse(raw));
+    if (record.platform !== platform || record.arch !== arch || !sameRelease(record, expected) ||
+        record.files.some(file => assets.get(file.name)?.size !== file.size)) {
+      throw new Error(`Incomplete or mismatched ${platform}/${arch} package in ${release.name}`);
+    }
+    return record;
+  }));
 
-  const committed = publicCatalog && publicCatalog.platform === metadata.platform && publicCatalog.arch === metadata.arch
-    && sameRelease(metadata, publicCatalog) && ref?.object.sha === metadata.sourceCommit
-    && publicCatalog.files.every(file => release.assets.some(asset => asset.name === file.name && asset.state === 'uploaded'));
-  const value = committed ? publicCatalog : { ...metadata, source: 'github', publishedAt: new Date().toISOString(),
-    downloadUrl: `${base}${encodeURIComponent(metadata.mainFile)}`,
-    files: metadata.files.map(file => ({ ...file, url: `${base}${encodeURIComponent(file.name)}` })) };
-  if (!committed) {
-    await writeFile(join(input, 'latest.json'), JSON.stringify(value, null, 2) + '\n');
-    const upload = async files => {
-      if (files.length) await gh(['release', 'upload', tag, ...files.map(name => join(input, name)), '--repo', repository, '--clobber']);
-    };
-    const files = metadata.files.map(file => file.name);
-    await upload(files.filter(name => !name.endsWith('.yml')));
-    await upload(files.filter(name => name.endsWith('.yml')));
-    if (release.draft) await upload(['latest.json']);
-    await api('PATCH', `${endpoint}/git/refs/tags/${tag}`, { sha: metadata.sourceCommit, force: true });
-    await api('PATCH', `${endpoint}/releases/${release.id}`, {
-      name: `Summon Bot ${metadata.version} · ${metadata.platform} ${metadata.arch}`,
-      body: releaseDescription(value, repository), draft: false, make_latest: 'false',
-    });
-    if (!release.draft) await upload(['latest.json']);
-  }
-  let cleanupPending;
-  try {
-    const current = await api('GET', `${endpoint}/releases/${release.id}`);
-    const retained = new Set([...value.files.map(file => file.name), 'latest.json']);
-    for (const asset of current.assets) if (!retained.has(asset.name)) await api('DELETE', `${endpoint}/releases/assets/${asset.id}`);
-  } catch (error) { cleanupPending = error.message; }
-  console.log(JSON.stringify({ published: true, source: 'github', platform: metadata.platform, arch: metadata.arch,
-    version: metadata.version, url: release.html_url, ...(cleanupPending ? { cleanupPending } : {}) }));
-  return metadata;
+  await api('PATCH', `${endpoint}/${release.id}`, {
+    name: `Summon Bot ${expected.version}`, body: releaseDescription(records), draft: false, make_latest: 'true',
+  });
+  for (const previous of older) await api('DELETE', `${endpoint}/${previous.id}`);
+  console.log(`Published ${release.name} for Windows, macOS and Android`);
 }

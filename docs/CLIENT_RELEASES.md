@@ -20,12 +20,9 @@ Every client checks and downloads updates in strict fallback order:
 
 The Web "Client Downloads & Updates" panel uses the same lookup order. Remote `GET /api/releases` returns only the GitHub catalog and direct links; the local endpoint reads local artifacts (`?local=1` checks localhost only without contacting GitHub). When browser policies block localhost access, it falls back seamlessly to GitHub.
 
-GitHub Releases maintain 3 rolling tags:
-- `client-windows-x64-tauri`
-- `client-macos-arm64-tauri`
-- `client-android-universal`
+Windows, macOS, and Android share the [latest GitHub release](https://github.com/buyun00/Summon-Bot/releases/latest). The page lists direct EXE, DMG, and APK downloads by platform with one set of release notes.
 
-Each tag retains only the latest installer and `latest.json` update metadata. Publishing uploads the new binary first, updates metadata next, and deletes superseded assets last.
+Each client reads its `latest-<platform>-<arch>.json` manifest from the latest release and downloads the installer from the version-specific link in that manifest. The local API serves `latest.json` in each platform directory.
 
 ## 2. Versioning & Local Windows Release
 
@@ -60,8 +57,10 @@ npm run release:web -- --committed-only
 
 The [Client releases workflow](../.github/workflows/client-releases.yml) triggers automatically on `main` when `release.json` changes, or manually for `cloud`, `windows-tauri`, `macos-tauri`, or `android`. It installs dependencies, builds, and publishes without running tests or spawning preview servers.
 
-- **Windows (x64 Tauri)**: Built on a GitHub Windows runner with Rust + Tauri NSIS and published to `client-windows-x64-tauri`.
-- **macOS (Apple Silicon `arm64` Tauri)**: Built on a GitHub macOS runner as an `arm64` DMG signed with Developer ID Application + Hardened Runtime, notarized by Apple, stapled, and published to `client-macos-arm64-tauri`. See [macOS Signing & Notarization](MACOS_SIGNING.md).
+Production builds upload their installers and platform manifests to one `client-v<version>` draft. Once all three installers from the same commit are ready, the workflow promotes the draft to Latest and removes the previous client release. A single-platform run can fill in a missing package in the same draft.
+
+- **Windows (x64 Tauri)** builds an EXE on a GitHub Windows runner with Rust and Tauri NSIS.
+- **macOS (Apple Silicon `arm64` Tauri)** builds an `arm64` DMG on a GitHub Mac runner, signs it with Developer ID Application and Hardened Runtime, submits it for Apple notarization, and staples the ticket. [macOS Signing & Notarization](MACOS_SIGNING.md)
 - **Android**: Built on a Linux runner with Java 17 and the repository Gradle wrapper using the existing signing identity supplied via GitHub Actions Secrets (original keystore stays only in host private config):
   - `SUMMON_ANDROID_KEYSTORE_BASE64`
   - `SUMMON_ANDROID_KEY_ALIAS`

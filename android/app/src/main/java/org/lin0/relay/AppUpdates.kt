@@ -52,8 +52,8 @@ class SummonAppUpdater(private val app: Context, private val scope: CoroutineSco
     private val http = OkHttpClient.Builder().connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS).callTimeout(20, TimeUnit.MINUTES).build()
     private val localEndpoint = URI("http://localhost:8787/api/releases/android/universal/latest.json")
-    private val githubBase = "https://github.com/${BuildConfig.SUMMON_GITHUB_REPOSITORY}/releases/download/client-android-universal/"
-    private val githubEndpoint = URI("${githubBase}latest.json")
+    private val githubBase = "https://github.com/${BuildConfig.SUMMON_GITHUB_REPOSITORY}/releases/"
+    private val githubEndpoint = URI("${githubBase}latest/download/latest-android-universal.json")
     private val localHttp = http.newBuilder().connectTimeout(1200, TimeUnit.MILLISECONDS)
         .readTimeout(1200, TimeUnit.MILLISECONDS).callTimeout(1200, TimeUnit.MILLISECONDS).build()
     private var lastCheck = 0L
@@ -67,14 +67,15 @@ class SummonAppUpdater(private val app: Context, private val scope: CoroutineSco
             if (!response.isSuccessful) error("暂时无法检查更新，请稍后重试。")
             val value = JSONObject(response.body?.string() ?: error("无法读取版本信息。"))
             require(value.getString("platform") == "android" && value.getString("arch") == "universal") { "版本信息无效。" }
+            val version = value.getString("version")
             val path = value.getString("downloadUrl")
             val url = endpoint.resolve(path)
             require(if (local) url.scheme == endpoint.scheme && url.authority == endpoint.authority && url.path.startsWith("/api/releases/android/universal/")
-                else url.toString().startsWith(githubBase)) { "下载地址无效。" }
+                else url.toString().startsWith("${githubBase}download/client-v$version/")) { "下载地址无效。" }
             val files = value.getJSONArray("files")
             var size = 0L
             for (index in 0 until files.length()) if (files.getJSONObject(index).getString("url") == path) size = files.getJSONObject(index).getLong("size")
-            SummonClientRelease(value.getString("version"), value.getInt("buildNumber"), url.toString(), size, local)
+            SummonClientRelease(version, value.getInt("buildNumber"), url.toString(), size, local)
         }
     }
 

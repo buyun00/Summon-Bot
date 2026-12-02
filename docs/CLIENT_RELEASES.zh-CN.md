@@ -20,12 +20,9 @@ Windows x64 提供 Tauri NSIS EXE 安装包，Apple Silicon macOS 提供签名�
 
 网页“客户端下载与更新”遵循相同来源顺序。远程 `GET /api/releases` 仅返回 GitHub 版本目录与直链；本机入口可读取本机发行物，`?local=1` 仅查本机且不访问 GitHub。浏览器禁止访问本机回环网络时自动回退 GitHub。
 
-GitHub Release 固定使用 3 个滚动标签：
-- `client-windows-x64-tauri`
-- `client-macos-arm64-tauri`
-- `client-android-universal`
+Windows、macOS 和 Android 共用一条 [GitHub 最新发布](https://github.com/buyun00/Summon-Bot/releases/latest)。发布页按平台列出 EXE、DMG 和 APK 的下载链接，更新说明只写一次。
 
-每个标签仅保留当前最新版安装包与 `latest.json` 更新元数据。发布时先上传新安装包，再切换元数据，最后删除被替代资产。
+客户端从最新发布读取各自的 `latest-<platform>-<arch>.json`，再按清单中的版本链接下载安装包。本机 API 仍在各平台目录提供 `latest.json`。
 
 ## 2. 版本递增与 Windows 本地发布
 
@@ -60,8 +57,10 @@ npm run release:web -- --committed-only
 
 [Client releases 工作流](../.github/workflows/client-releases.yml) 在主分支 `release.json` 变更时自动触发，也支持手动选择 `cloud`、`windows-tauri`、`macos-tauri` 或 `android` 运行。工作流仅安装依赖、构建与发布，不运行测试，不启动额外预览服务。
 
-- **Windows（x64 Tauri）**：在 GitHub Windows runner 上通过 Rust 与 Tauri NSIS 构建，发布至 `client-windows-x64-tauri`。
-- **macOS（Apple Silicon arm64 Tauri）**：在 GitHub Mac runner 上构建 arm64 DMG，使用 Developer ID Application 签名与 Hardened Runtime，完成 Apple 公证并附加票据，发布至 `client-macos-arm64-tauri`。配置方式见 [macOS 签名与公证](MACOS_SIGNING.zh-CN.md)。
+正式构建将安装包和各平台清单上传到同一个 `client-v<版本号>` 草稿。同一提交的三个安装包齐备后，工作流将它设为最新发布，再删除上一条客户端发布。单独补建某个平台也使用该版本的草稿。
+
+- **Windows（x64 Tauri）** 在 GitHub Windows runner 上通过 Rust 与 Tauri NSIS 构建 EXE。
+- **macOS（Apple Silicon arm64 Tauri）** 在 GitHub Mac runner 上构建 arm64 DMG，使用 Developer ID Application 签名与 Hardened Runtime，完成 Apple 公证并附加票据。[macOS 签名与公证](MACOS_SIGNING.zh-CN.md)
 - **Android**：使用 Linux runner、Java 17 与仓库 Gradle Wrapper 构建正式 APK。正式签名沿用既有身份，通过以下 GitHub Actions Secrets 注入（原件仅保留在正式主机私有签名配置中）：
   - `SUMMON_ANDROID_KEYSTORE_BASE64`
   - `SUMMON_ANDROID_KEY_ALIAS`

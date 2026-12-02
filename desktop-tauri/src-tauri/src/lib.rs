@@ -183,6 +183,8 @@ struct HelperEvent {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LatestReleaseManifest {
+    platform: String,
+    arch: String,
     version: String,
     build_number: u64,
     download_url: Option<String>,
@@ -1162,31 +1164,7 @@ fn broadcast_update_state(app: &AppHandle, state: &AppState, next: UpdateState) 
 
 fn update_feeds(release: &ReleaseMeta) -> (String, String) {
     let local = format!("http://127.0.0.1:8787{}", release.update_path);
-    let parts: Vec<&str> = release
-        .update_path
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .collect();
-    let (platform, arch) = if parts.len() >= 2 {
-        (parts[parts.len() - 2], parts[parts.len() - 1])
-    } else {
-        (
-            if cfg!(target_os = "macos") {
-                "macos"
-            } else {
-                "windows"
-            },
-            if cfg!(target_os = "macos") {
-                "arm64-tauri"
-            } else {
-                "x64-tauri"
-            },
-        )
-    };
-    let remote = format!(
-        "https://github.com/{}/releases/download/client-{}-{}/",
-        release.github_repository, platform, arch
-    );
+    let remote = format!("https://github.com/{}/releases/", release.github_repository);
     (local, remote)
 }
 
@@ -1220,6 +1198,13 @@ async fn perform_check_update(app: &AppHandle, force: bool) -> UpdateState {
     );
 
     let (local_feed, remote_feed) = update_feeds(&state.release);
+    let (platform, arch) = if cfg!(target_os = "macos") {
+        ("macos", "arm64-tauri")
+    } else {
+        ("windows", "x64-tauri")
+    };
+    let local_manifest = format!("{local_feed}latest.json");
+    let remote_manifest = format!("{remote_feed}latest/download/latest-{platform}-{arch}.json");
     let client = reqwest::Client::builder()
         .user_agent("Summon-Bot-Tauri")
         .build()
@@ -1229,15 +1214,14 @@ async fn perform_check_update(app: &AppHandle, force: bool) -> UpdateState {
     let mut unpublished = false;
     let mut last_err = String::new();
 
-    for (idx, feed) in [&local_feed, &remote_feed].iter().enumerate() {
+    for (idx, manifest_url) in [local_manifest, remote_manifest].iter().enumerate() {
         let timeout = if idx == 0 {
             Duration::from_millis(1200)
         } else {
             Duration::from_secs(15)
         };
-        let manifest_url = format!("{feed}latest.json");
         match client
-            .get(&manifest_url)
+            .get(manifest_url)
             .header("Cache-Control", "no-store")
             .timeout(timeout)
             .send()
@@ -1254,9 +1238,18 @@ async fn perform_check_update(app: &AppHandle, force: bool) -> UpdateState {
                 }
                 match resp.json::<LatestReleaseManifest>().await {
                     Ok(manifest) => {
+                        if manifest.platform != platform || manifest.arch != arch {
+                            last_err = "Update package is for another platform".into();
+                            continue;
+                        }
                         let is_newer = manifest.build_number > state.release.build_number;
                         if is_newer || found.is_none() {
-                            found = Some(((*feed).clone(), manifest));
+                            let base = if idx == 0 {
+                                local_feed.clone()
+                            } else {
+                                format!("{remote_feed}download/client-v{}/", manifest.version)
+                            };
+                            found = Some((base, manifest));
                         }
                         if is_newer {
                             break;
@@ -1442,7 +1435,8 @@ fn open_manual_update_download(app: &AppHandle, state: &AppState) -> bool {
         return false;
     };
     let (local_feed, remote_feed) = update_feeds(&state.release);
-    if !dl.starts_with(&local_feed) && !dl.starts_with(&remote_feed) {
+    let remote_package = format!("{remote_feed}download/client-v{}/", cur.version.as_deref().unwrap_or_default());
+    if !dl.starts_with(&local_feed) && !dl.starts_with(&remote_package) {
         return false;
     }
     app.opener().open_url(&dl, None::<&str>).is_ok()

@@ -35,7 +35,7 @@ Apple 公证环节直接复用仓库已有的 App Store Connect API 凭据（`SU
 gh workflow run client-releases.yml --repo buyun00/Summon-Bot --ref main -f platform=macos-tauri
 ```
 
-GitHub Mac runner 会导入签名证书，构建 Apple Silicon `arm64` Tauri 应用并提交 Apple 公证，公证通过并附加票据后生成并发布 DMG 至 `client-macos-arm64-tauri` 标签。
+GitHub Mac runner 会导入签名证书，构建 Apple Silicon `arm64` Tauri 应用并提交 Apple 公证。公证通过并附加票据后，DMG 与 Windows、Android 安装包在同一条 GitHub Release 中发布。
 
 ## 3. 安装效果说明
 

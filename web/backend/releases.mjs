@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { githubBase, releaseTag, releaseTargets, validateRelease, validTarget } from './release-meta.mjs';
+import { readGithubRelease, releaseTargets, validateRelease, validTarget } from './release-meta.mjs';
 import { openPublishedFile } from './game-exports.mjs';
 
 const prefix = '/api/releases';
@@ -30,31 +30,15 @@ const publicRelease = record => {
 };
 
 const githubCache = new Map();
-const githubOptions = () => ({
-  headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Summon-Bot' }, signal: AbortSignal.timeout(15000),
-});
 async function githubRelease(repository, platform, arch) {
-  const base = githubBase(repository, platform, arch), tag = releaseTag(platform, arch);
-  const cached = githubCache.get(base);
+  const key = `${repository}/${platform}/${arch}`;
+  const cached = githubCache.get(key);
   if (cached && cached.expires > Date.now()) return cached.promise;
-  const promise = (async () => {
-    const response = await fetch(`https://api.github.com/repos/${repository}/releases/tags/${tag}`, githubOptions());
-    if (response.status === 404) return null;
-    if (!response.ok) throw new Error(`GitHub 版本信息暂时不可用（HTTP ${response.status}）`);
-    const release = await response.json();
-    if (release.draft || release.tag_name !== tag) return null;
-    const manifest = await fetch(`${base}latest.json`, { signal: AbortSignal.timeout(15000) });
-    if (!manifest.ok) throw new Error(`GitHub 版本信息暂时不可用（HTTP ${manifest.status}）`);
-    const metadata = validateRelease(await manifest.json());
-    if (metadata.platform !== platform || metadata.arch !== arch) throw new Error('GitHub client release target mismatch');
-    return { ...metadata, source: 'github', publishedAt: release.published_at,
-      downloadUrl: `${base}${encodeURIComponent(metadata.mainFile)}`,
-      files: metadata.files.map(file => ({ ...file, url: `${base}${encodeURIComponent(file.name)}` })) };
-  })();
-  githubCache.set(base, { promise, expires: Date.now() + 120000 });
+  const promise = readGithubRelease(repository, platform, arch);
+  githubCache.set(key, { promise, expires: Date.now() + 120000 });
   try { return await promise; }
   catch (error) {
-    if (githubCache.get(base)?.promise === promise) githubCache.delete(base);
+    if (githubCache.get(key)?.promise === promise) githubCache.delete(key);
     throw error;
   }
 }

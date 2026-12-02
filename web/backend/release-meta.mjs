@@ -6,11 +6,20 @@ export const releaseTargets = [
 
 export const validTarget = (platform, arch) => releaseTargets.some(target => target[0] === platform && target[1] === arch);
 
-export const releaseTag = (platform, arch) => `client-${platform}-${arch}`;
+export function releaseTag(version) {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid client release version');
+  return `client-v${version}`;
+}
 
-export function githubBase(repository, platform, arch) {
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) || !validTarget(platform, arch)) throw new Error('Invalid GitHub release target');
-  return `https://github.com/${repository}/releases/download/${releaseTag(platform, arch)}/`;
+export function manifestName(platform, arch) {
+  if (!validTarget(platform, arch)) throw new Error('Invalid GitHub release target');
+  return `latest-${platform}-${arch}.json`;
+}
+
+export function githubBase(repository, version) {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw new Error('Invalid GitHub repository');
+  const path = version === undefined ? 'latest/download' : `download/${releaseTag(version)}`;
+  return `https://github.com/${repository}/releases/${path}/`;
 }
 
 export function validateRelease(value) {
@@ -34,4 +43,23 @@ export function validateRelease(value) {
     mainFile: value.mainFile,
     files: value.files.map(file => ({ name: file.name, size: file.size })),
   };
+}
+
+export function githubRecord(repository, value) {
+  const metadata = validateRelease(value);
+  const base = githubBase(repository, metadata.version);
+  return { ...metadata, source: 'github', publishedAt: value.publishedAt,
+    downloadUrl: base + encodeURIComponent(metadata.mainFile),
+    files: metadata.files.map(file => ({ ...file, url: base + encodeURIComponent(file.name) })) };
+}
+
+export async function readGithubRelease(repository, platform, arch) {
+  const url = githubBase(repository) + manifestName(platform, arch);
+  const response = await fetch(url, { headers: { 'User-Agent': 'Summon-Bot', 'Cache-Control': 'no-cache' },
+    signal: AbortSignal.timeout(15000) });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`GitHub 版本信息暂时不可用（HTTP ${response.status}）`);
+  const record = githubRecord(repository, await response.json());
+  if (record.platform !== platform || record.arch !== arch) throw new Error('GitHub client release target mismatch');
+  return record;
 }
