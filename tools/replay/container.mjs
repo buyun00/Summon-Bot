@@ -14,8 +14,17 @@ async function send(run, j, retry) {
   const posting = run.api.post('/rooms/' + encodeURIComponent(run.rooms[j.room].id) + '/messages',
     { text: j.send.text, clientId: j.send.client_id }).then(result => {
       requireThat(result.message?.id && result.call_id, 'runtime', 'User message/call id missing');
-      if (retry) requireThat(result.message.id === j.messageId && result.call_id === j.userCall, 'behavior', 'Retry changed ids for ' + j.alias);
-      else {
+      if (retry) {
+        requireThat(result.message.id === j.messageId && result.call_id === j.userCall, 'behavior', 'Retry changed ids for ' + j.alias);
+        const room = run.rooms[j.room].id;
+        const receipt = await run.api.http('GET', '/rooms/' + encodeURIComponent(room) + '/messages/receipt?clientId=' + encodeURIComponent(j.send.client_id));
+        const message = receipt.body?.message;
+        run.note('user.receipt', { alias: j.alias, room, client_id: j.send.client_id, status: receipt.status,
+          message: message?.id, call: message?.callId, expected_message: j.messageId, expected_call: j.userCall });
+        requireThat(receipt.status === 200 && message?.id === j.messageId && message.callId === j.userCall &&
+          message.clientId === j.send.client_id && message.roomId === room && message.senderId === 'user',
+          'behavior', 'Original message receipt differs after retry: ' + j.alias);
+      } else {
         requireThat(!j.messageId, 'scenario', 'Use retry for an existing request');
         j.messageId = result.message.id;
         j.userCall = result.call_id;
