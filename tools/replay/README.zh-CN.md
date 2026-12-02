@@ -52,6 +52,8 @@ npm run summon:replay -- --case report-lookup --mode live-bot --bot lead --purpo
 
 产品 SDK 使用所选连接，通过独立的 TCP 转发进程与指定供应商建立 TLS 连接。其他用途及全局任务观察器仍走脚本连接。每次供应商 HTTP 请求发送前，驱动器核对用量账本里的 Bot、用途、连接和剩余预算。报告列出 API 可见的请求状态、用量、工具调用及公开发言。指定用途缺少成功的供应商应答时，结果为未完成。token 按已报告用量计数，已发出的并发请求可能稍后计入。金额硬上限由供应商侧独立配额控制。恢复案例在真实主控模式下暂扣供应商连接，待平台已保存终态且下一次真实请求进入账本后再重启。
 
+后台评估用 `--bot global --purposes task_observer` 或 `--bot global --purposes room_dream`，每次选择一个用途。两者共用产品的观察器配置。被评估的用途保留产品选定的连接，隔离进程按实际用量主体和用途将另一个后台调用切到独立脚本连接。放行前还要匹配同一运行、会话、群和账本记录。报告通过 platform-observer 或 platform-dreamer 标明实际执行者。
+
 ## 按改动选择目标
 
 `npm run summon:replay -- --plan --targets 06.03,08.03 --neighbors 08.02` 输出只读计划。目标编号来自 `selection-index.json`。相邻编号必须属于直接目标所在领域的一级条件，调用方根据实际改动选择；报告列出选择理由。可用 `--platform android`、`--variant <名称>` 限定变体。用 `--plan --changed` 查看暂存、工作区和未跟踪路径，PR 用 `--base <基准> --head <候选>`，发版用 `--from-release <旧版> --head <候选>`。改名的旧新路径都会参与。路径仅提供候选，普通说明文档可只做轻检。
