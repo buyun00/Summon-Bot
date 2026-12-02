@@ -1,0 +1,5 @@
+id: message-identity-pages
+kind: procedure
+procedure: message-identity-pages
+rooms:
+  desk: { title: 分页归档, workspace: archives, write: false }

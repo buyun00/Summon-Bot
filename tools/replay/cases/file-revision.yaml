@@ -1,0 +1,5 @@
+id: file-revision
+kind: procedure
+procedure: file-revision
+rooms:
+  desk: { title: 文件编目, workspace: archives, write: false }

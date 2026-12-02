@@ -1,0 +1,6 @@
+id: webhook-intake
+kind: procedure
+procedure: webhook-intake
+rooms:
+  desk: { title: 修订入站, workspace: archive, write: false }
+  south: { title: 南侧入站, workspace: archivesouth, write: false }
