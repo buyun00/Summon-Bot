@@ -14,7 +14,7 @@
 
   <rect x="8" y="8" width="1024" height="142" rx="20" fill="url(#cliDark-en)" filter="url(#cliShadow-en)"/>
   <text x="38" y="46" class="font" font-size="15.5" font-weight="800" fill="#F3F4F8">📱 4 First-Party Clients (Protocol 3) · Vector Paper Avatars (Bloub) · Purpose Ledger</text>
-  <text x="38" y="73" class="font" font-size="12.6" fill="#A4ADBC">All chats, SQLite state, tool receipts &amp; credentials stay on your own machine—check progress or steer from your phone anytime:</text>
+  <text x="38" y="73" class="font" font-size="12.6" fill="#A4ADBC">Primary data, tool receipts and the workspace stay on your selected computer. Follow progress or send updates from your phone.</text>
   
       <rect x="38" y="96" width="232" height="34" rx="10" fill="#252C3D" stroke="#343E54"/>
       <text x="154" y="118" text-anchor="middle" class="font" font-size="11.4" font-weight="700" fill="#E8EEF5">🌐 Web (Paper / Midnight)</text>

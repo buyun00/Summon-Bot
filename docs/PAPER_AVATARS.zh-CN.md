@@ -37,5 +37,5 @@
 
 ## 4. 性能与许可
 
-- 网页端可见头像限帧 30 FPS，滚出视口或切到后台时自动暂停；原生移动端同步响应应用前后台生命周期与系统“减少动态效果”设置。
+- 网页头像通过 `requestAnimationFrame` 调度，两次绘制的最小间隔约为 29.4 毫秒（`1000 / 34`）。实际帧率取决于显示器刷新率，头像滚出视口或网页切到后台时暂停绘制。原生移动端响应应用前后台切换和系统「减少动态效果」设置。
 - Bloub MIT 许可保留在 `ios/Summon/Resources/Bloub-LICENSE.txt` 与 `android/app/src/main/assets/Bloub-LICENSE.txt`。

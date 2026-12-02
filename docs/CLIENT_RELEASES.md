@@ -7,26 +7,28 @@ Summon Bot ships four first-party clients: standard Web, Windows / macOS (Apple 
 Once Web changes are finalized, synced to native clients, committed, and pushed:
 - **Windows**: Packaged locally on Windows and published only to the local release directory (never uploaded from the local machine to GitHub).
 - **GitHub Releases (Windows / macOS / Android)**: Built and published exclusively by GitHub Actions from the same commit.
-- **iOS**: Signed, archived, uploaded, and distributed to TestFlight internal (`Personal`) and external (`Alpha Test`) groups by GitHub Actions; see [iOS Auto-Packaging, TestFlight & APNs Guide](IOS_TESTFLIGHT.md).
+- **iOS** ships through TestFlight. The default internal group is `Personal`, and `Alpha Test` is the optional external group. [iOS release and APNs guide](IOS_TESTFLIGHT.md)
 
 ## 1. Download & Update Source Order
 
 Windows x64 ships a Tauri NSIS EXE installer, Apple Silicon macOS ships a signed/notarized Tauri `arm64` DMG, and Android ships a universal APK. Native iOS and Android sign in with a Relay Hub account on first launch and select an online paired host node.
 
-Every client selects the newest available release across local and remote feeds:
+Windows, macOS and Android compare the available builds by `buildNumber`, then by version. The device's local package wins a tie. Remote installers download directly from [GitHub Releases](https://github.com/buyun00/Summon-Bot/releases). On the author's Windows host, the local feed serves `D:/Relay-Bot-data/client-releases/<platform>/<arch>` at `http://127.0.0.1:8787`.
 
-1. **Compare local vs. GitHub, pick the newer build**: Queries both localhost `http://127.0.0.1:8787` (`D:/Relay-Bot-data/client-releases/<platform>/<arch>`) and the public [buyun00/Summon-Bot Releases](https://github.com/buyun00/Summon-Bot/releases), comparing `buildNumber` and semantic version. When the local artifact is at least as new as GitHub, it downloads from localhost; when localhost is stale, missing, unavailable, or a local download fails, it falls back directly to GitHub Releases—never proxied through the formal host and never reading the source tree.
-2. **iOS TestFlight jump link**: Setting `testflightUrl` in root `release.json` (recommended: Apple's official external testing Public Link `https://testflight.apple.com/join/<code>`) automatically adds a direct join button to both the in-app **Settings → Updates** iOS row and the GitHub Release table.
+- **Tauri desktop** requests the local and GitHub manifests in parallel. The local request has a 1.2-second timeout. If the selected local download fails, Tauri can retry the GitHub package when it too is newer than the installed version.
+- **Android** checks localhost first, then GitHub, even when it finds a local APK. If the selected local download fails, it can retry with a newer-than-installed APK from GitHub.
+- **Web** checks localhost and merges the result with the release catalog. If the browser blocks localhost, the panel can still list GitHub packages. Each download button links to the chosen file. If that link fails, refresh the catalog before trying again.
+- **iOS** installs and updates through TestFlight. The `testflightUrl` in root `release.json` supplies the link in **Settings → Updates** and the GitHub Release table. For public testing, use Apple's `https://testflight.apple.com/join/<code>` link.
 
-The Web "Client Downloads & Updates" panel uses the same lookup rule. Remote `GET /api/releases` returns only the GitHub catalog and direct links; the local endpoint compares local artifacts against GitHub and returns the newer build (`?local=1` checks localhost only without contacting GitHub; `?refresh=1` bypasses the short GitHub cache). When browser policies block localhost access, it falls back seamlessly to GitHub.
+A signed-in remote request to `GET /api/releases` returns the GitHub catalog and direct links. A local request compares the local and GitHub entries for each target. On localhost `?local=1` reads only local releases, and `?refresh=1` refreshes the GitHub catalog when requested.
 
 Windows, macOS, and Android share the [latest GitHub release](https://github.com/buyun00/Summon-Bot/releases/latest). The page lists direct EXE, DMG, and APK downloads by platform with one set of release notes.
 
-Each client reads its `latest-<platform>-<arch>.json` manifest from the latest release and downloads the installer from the version-specific link in that manifest. The local API serves `latest.json` in each platform directory.
+Tauri and Android read the `latest-<platform>-<arch>.json` manifest for their target from the latest GitHub release. They download the installer from the version-specific link in that manifest. The local API serves `latest.json` in each platform directory.
 
 ## 2. Versioning & Local Windows Release
 
-All platforms read `version`, monotonic `buildNumber`, `appUrl`, and `githubRepository` from root `release.json`. Bump the version before each release:
+Root `release.json` supplies the release `version`, monotonic `buildNumber` and `githubRepository` for packaging and distribution. Its `appUrl` records the public Relay Hub address. The Web client, host connector and native mobile clients also define their own default pairing URL. Bump the version before each release.
 
 ```powershell
 npm run release:version
@@ -40,7 +42,7 @@ npm run release:all
 
 This builds the local Windows package plus the formal Web and backend from the current Git commit:
 - **Same-protocol releases**: Update Web/backend immediately while clients roll out via their respective channels.
-- **Protocol-changing releases**: Stage the local Windows package first, then verify that same-commit GitHub Releases and TestFlight builds are actually available before switching the formal server (querying App Store Connect directly when configured, or reading the same-commit Actions result).
+- **Protocol change.** Make the same commit's client builds available on GitHub Releases and TestFlight before switching the production runtime. On Windows, `release:all` stages the local Windows package first. If the installer cannot confirm client availability, the standard command can warn and continue, so schedule the switch after the remote builds are ready.
 - For initial Tauri desktop dependency installation, run `npm ci --prefix desktop-tauri --no-audit --no-fund`.
 
 You can also invoke individual release commands:
@@ -50,12 +52,12 @@ npm run release:desktop:tauri
 npm run release:web -- --committed-only
 ```
 
-- During active Web crafting, `npm run release:web` installs a protocol-compatible workspace build to the single formal Web entry so changes can be inspected live.
+- Use `npm run release:web` during external Web development when the workspace changes are compatible with the deployed client protocol. It installs those changes at the single production Web entry point.
 - On Windows, `release:desktop:tauri` publishes only to the local release directory by default (`--publish` is also local-only; `--github` is reserved for GitHub Actions).
 
 ## 3. GitHub Actions Workflows
 
-The [Client releases workflow](../.github/workflows/client-releases.yml) triggers automatically on `main` when `release.json` changes, or manually for `cloud`, `windows-tauri`, `macos-tauri`, or `android`. It installs dependencies, builds, and publishes without running tests or spawning preview servers.
+The client releases workflow runs when `release.json` changes on `main`. Manual runs can target `cloud`, `windows-tauri`, `macos-tauri` or `android`. Selecting `candidate` uploads artifacts to that Actions run and skips GitHub Release publication. The workflow builds clients without running a test suite or starting a preview server. [Client releases workflow](../.github/workflows/client-releases.yml)
 
 Production builds upload their installers and platform manifests to one `client-v<version>` draft. Once all three installers from the same commit are ready, the workflow marks the release as Latest. Starting with 0.8.5, each published version keeps its release page, installers and update manifests at their original version-specific URLs. A single-platform run can fill in a missing package in the same draft.
 
@@ -66,14 +68,14 @@ Production builds upload their installers and platform manifests to one `client-
   - `SUMMON_ANDROID_KEY_ALIAS`
   - `SUMMON_ANDROID_STORE_PASSWORD`
   - `SUMMON_ANDROID_KEY_PASSWORD`
-- **iOS**: Signed, archived, and uploaded to TestFlight via [ios-testflight.yml](../.github/workflows/ios-testflight.yml) on `release.json` changes or manual dispatch.
+- **iOS.** When `SUMMON_IOS_RELEASE_ENABLED` is `true`, the workflow signs, archives and uploads the app on `release.json` changes to `main` or manual release dispatch. TestFlight distributes to the default internal group `Personal` and, when enabled and available, the external group `Alpha Test`. [TestFlight workflow](../.github/workflows/ios-testflight.yml)
 
 ## 4. Per-Platform Update Experience
 
-- **Windows Tauri Desktop**: Installs per-user via NSIS EXE. Automatically checks for updates on startup and periodically (1.2 s local probe before falling back to GitHub Releases) and downloads in the background; once ready, an indicator dot appears on the bottom-left avatar and clicking **Install Update** in the avatar popup menu stops any self-managed local runtime, silently installs, and restarts automatically.
-- **macOS Tauri Desktop**: Automatically checks and downloads the notarized `arm64` DMG in the background; clicking **Install Update** in the avatar popup menu stops any self-managed local runtime, silently mounts the DMG, atomically replaces the `.app`, and relaunches (falling back to opening the downloaded DMG if the install directory is read-only).
+- **Windows Tauri Desktop**: Installs per-user via NSIS EXE. Automatically checks for updates on startup and periodically and downloads in the background; once ready, an indicator dot appears on the bottom-left avatar and clicking **Install Update** in the avatar popup menu stops any self-managed local runtime, silently installs, and restarts automatically.
+- **macOS Tauri Desktop**: Automatically checks and downloads the notarized `arm64` DMG in the background; clicking **Install Update** in the avatar popup menu stops any self-managed local runtime, silently mounts the DMG, replaces the installed `.app` with the copy from the DMG, and relaunches (falling back to opening the downloaded DMG if the install directory is read-only).
 - **Android**: Checks for updates on foreground resume, automatically downloads newer APKs in the background, shows an indicator dot on the avatar with an **Install Update** entry in the avatar menu, and hands installation to the Android package installer.
-- **iOS**: Installed and updated through TestFlight (`Personal` internal group or public `Alpha Test` external group); see [iOS Auto-Packaging, TestFlight & APNs Guide](IOS_TESTFLIGHT.md).
+- **iOS** installs and updates through TestFlight's `Personal` internal group or the optional `Alpha Test` external group. [iOS release guide](IOS_TESTFLIGHT.md)
 
 ## 5. Production Boundaries
 

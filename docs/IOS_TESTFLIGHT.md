@@ -2,7 +2,7 @@
 
 # Summon Bot: iOS Auto-Packaging, TestFlight & APNs Push Guide
 
-Windows prepares the source tree and repository configuration; GitHub Actions macOS runners handle Xcode compilation, signing, archiving, upload, and distribution; iPhone and iPad devices install and update via TestFlight internal (`Personal`) and external (`Alpha Test`, optional Public Link) testing groups. No simulator, UI, or automated test gates block publishing.
+Windows prepares the source and repository configuration. GitHub Actions macOS runners build, sign, archive and upload the app. iPhone and iPad users install through the `Personal` internal TestFlight group, or through the `Alpha Test` external group when enabled. The external group can offer a public link. Publishing does not require simulator, UI or automated tests.
 
 ## 1. Fixed Application Identifiers
 
@@ -33,7 +33,7 @@ Windows prepares the source tree and repository configuration; GitHub Actions ma
 | App Store Provisioning Profile | Create specifically for `org.lin0.summon` with Push Notifications and the distribution cert above |
 | App Store Connect App Record | Create a dedicated `Summon Bot` app record |
 | App Store Connect API Key | Reuse existing team upload API Key with access to `Summon Bot` |
-| APNs Key (`.p8`) | Separate from ASC API Key; must allow Production; deployed only on the formal backend |
+| APNs key (`.p8`) | Production push signing key for the Relay Hub where the iPhone registers. App Store Connect uses a separate key. |
 | Internal Testing Group | Create `Personal` inside the `Summon Bot` app record |
 
 Token-based APNs authentication (`.p8`) is used exclusively—no APNs SSL certificate, no iPhone UDID registration, and no Developer Mode requirement for TestFlight installs.
@@ -77,9 +77,11 @@ Whenever app capabilities change, regenerate the profile and update the GitHub S
 2. Enable **Apple Push Notifications service (APNs)** and click Configure (if shown); ensure **Production** is permitted (TestFlight uses Production APNs, not Sandbox).
 3. Register and download the `.p8` key (downloadable once), save it to `C:\Users\win11\.codex\private\summon-ios-signing\apns.p8`, and save the Key ID alone in `apns-key-id.txt` in the same folder.
 
-> **Never mix keys**: Do not use an App Store Connect AuthKey `.p8` as the APNs key. The APNs private key stays strictly on the formal backend and is never uploaded to GitHub or bundled in the app.
+> Keep the APNs signing key on the server that sends push notifications. App Store Connect uses its own `.p8` for uploads. The iOS build and GitHub Actions do not need the APNs key.
 
-Install the key into the formal data root (`config/apns.json` and `config/apns.p8`), then deploy/restart the formal gateway:
+An iPhone paired through Relay Hub registers at `/hub/push/register`. On that Hub, place the production key in `config/apns.p8` and its settings in `config/apns.json` under the Hub data directory (`SUMMON_RELAY_DATA_DIR`, default `/data`). Set `teamId`, `keyId` and `bundleId` for this app (`org.lin0.summon`). Restart the Hub to load both files. The iPhone shows push as enabled when the Hub reports `configured: true`.
+
+For a **Windows host gateway** that sends its own push notifications, `scripts/ios/configure-apns.mjs` installs the key under `D:/Relay-Bot-data/config`. Restart that gateway after configuring it. A separately deployed Relay Hub reads its own data directory.
 
 ```powershell
 $apnsKeyId = (Get-Content "$env:USERPROFILE/.codex/private/summon-ios-signing/apns-key-id.txt" -Raw).Trim()
@@ -142,6 +144,6 @@ gh workflow run ios-testflight.yml --repo buyun00/Summon-Bot --ref main -f actio
 | ASC API 401 / 403 | Check Key ID, Issuer ID, permissions, and ensure the APNs `.p8` wasn't used |
 | Build not visible in TestFlight | Verify `Personal` group inside `Summon Bot`, tester invite acceptance, and full build number |
 | iPhone reports incompatible OS | Minimum deployment target is iOS / iPadOS 26 |
-| Server push unconfigured / APNs 403 | Run `configure-apns.mjs`, restart the formal gateway, and verify Production env, Team ID, topic scope, and host clock |
+| iPhone reports push unconfigured / APNs 403 | Check the APNs files in the paired Hub's data directory and restart that Hub after changes. For a 403, check the production environment, Team ID, key's topic scope and Hub clock. |
 
-The server persists the APNs push queue, retries transient failures automatically, purges invalid device tokens, and retains pending notifications for up to 24 hours.
+The Hub persists the APNs push queue, retries transient failures automatically, purges invalid device tokens, and retains pending notifications for up to 24 hours.

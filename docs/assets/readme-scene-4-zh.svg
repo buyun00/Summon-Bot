@@ -38,7 +38,7 @@
           
           <rect x="-71" y="90" width="578" height="26" rx="13" fill="#E8F4EC" stroke="#C9E2D0"/>
           <circle cx="-55" cy="103" r="3.5" fill="#2E8548"/>
-          <text x="-45" y="107"  class="font" font-size="11.8" fill="#2C4A35"><tspan font-weight="700" fill="#235E34">主对话 steer · 日程助理：</tspan> 周四改 11 点高铁并预留 15:00 会面（已注入在途排程任务，无需重排）</text>
+          <text x="-45" y="107"  class="font" font-size="11.8" fill="#2C4A35"><tspan font-weight="700" fill="#235E34">主对话 steer · 日程助理：</tspan> 已向同一排程会话补充周四 11 点高铁和 15:00 会面</text>
         
         </g>
       

@@ -2,7 +2,7 @@
 
 # Development Conventions & Workflow
 
-Repository-wide rules live in [AGENTS.md](../AGENTS.md); explicit follow-up user instructions always take precedence.
+The repository-wide rules apply to both workflows. Explicit follow-up instructions from the user take precedence. [Repository conventions in English](../AGENTS.en.md)
 
 ## 1. Naming & Identity Boundaries
 
@@ -12,23 +12,23 @@ Repository-wide rules live in [AGENTS.md](../AGENTS.md); explicit follow-up user
 
 ## 2. Standard Development & Release Workflow
 
-The working tree is shared. Check `git status` before touching source and coordinate outstanding edits. Both development paths hand off through `main`.
+Both workflows hand off through Git `main`. Check `git status` before editing source. If the working tree contains uncommitted changes, confirm with the user before proceeding.
 
 | Development path | Iteration and release |
 | --- | --- |
-| External developer or IDE | Iterate on the web UI first. `npm run release:web` can sync workspace changes to an initialized Tauri runtime. Once the web behavior is settled, update iOS, Android and any necessary desktop code, bump the release version, commit and push. |
-| Summon development room | Work on source in the repository. Bump the release version, commit and push. GitHub Actions builds the release, and the user installs it through the independent Tauri client. Local deployment and runtime control belong outside the room so it can finish its own job before shutdown. |
+| External developer or IDE | Refine the Web UI first. `npm run release:web` can sync protocol-compatible workspace changes to the initialized Tauri runtime. After finalizing Web behavior, update iOS, Android and any necessary desktop code, run `npm run release:version`, commit and push to `main`. |
+| Summon development room | Edit only the source checkout at `D:/Relay-Bot`. Internal sessions must never run `release:web` or `release:all`, or start or stop local services. After checking the changes, run `npm run release:version`, commit and push. Actions builds the release and the user installs it through the independent Tauri client. |
 
-GitHub Actions publishes Windows, Apple Silicon macOS and Android packages from the release commit. iOS is distributed via TestFlight. Local Windows packaging by an external developer writes to `D:/Relay-Bot-data/client-releases`. A protocol change requires the matching client builds to be available before the production runtime switches. [Release workflow](../.github/workflows/client-releases.yml) · [Client releases](CLIENT_RELEASES.md)
+GitHub Actions publishes Windows, Apple Silicon macOS and Android packages from the release commit. iOS is distributed via TestFlight. Local Windows packaging by an external developer writes to `D:/Relay-Bot-data/client-releases`. For a protocol change, the release owner confirms that the same commit's builds are available on GitHub Releases and TestFlight before switching the production runtime. [Release workflow](../.github/workflows/client-releases.yml) · [Client releases](CLIENT_RELEASES.md)
 
 ## 3. Four First-Party Clients & Update Channels
 
 | Client | Implementation | Update Mechanism |
 | --- | --- | --- |
 | Web | Standard browser app | Refresh the page after the runtime update |
-| Desktop (Windows / macOS) | Tauri (`desktop-tauri`) loading formal Web UI | Auto-checks and downloads in background; click "Install Update" in the avatar menu to stop local runtime, apply update (NSIS silent install on Windows / atomic DMG replace on macOS), and relaunch |
+| Desktop (Windows / macOS) | Tauri (`desktop-tauri`) loads the production Web UI | Checks and downloads in the background. **Install Update** in the avatar menu stops the local runtime, installs the update and relaunches. Windows uses the silent NSIS installer. macOS replaces the application bundle from the downloaded DMG. |
 | Android | Native Kotlin / Jetpack Compose | Foreground check, background APK download, and one-click install from the avatar menu |
-| iOS | Native SwiftUI (iOS 26+) | Installed and updated via TestFlight (`Personal` internal group or public `Alpha Test` external group) |
+| iOS | Native SwiftUI (iOS 26+) | Installed and updated via TestFlight (default internal group `Personal`, optional external group `Alpha Test`) |
 
 > Because Tauri Desktop loads the formal Web UI, Web changes deployed during crafting on the host machine also appear in Desktop on refresh.
 
@@ -42,7 +42,7 @@ GitHub Actions publishes Windows, Apple Silicon macOS and Android packages from 
 | Local Windows releases | `D:/Relay-Bot-data/client-releases` |
 | Remote platform releases | GitHub Releases: `buyun00/Summon-Bot` |
 
-Client downloads query `http://127.0.0.1:8787` first and fall back directly to GitHub Releases without proxying binaries through the formal server. The local release directory keeps the latest package for each target. GitHub Releases retains published installers by version starting with 0.8.5. Installers are never committed to Git or left in source `dist/`. See [Client Releases & Auto-Update](CLIENT_RELEASES.md).
+Tauri queries the local and GitHub manifests in parallel. Android queries localhost first, then GitHub. Both select the newer available build and prefer local on a tie. The Web panel compares catalogs and links directly to the selected package. Remote downloads come from GitHub, and iOS updates through TestFlight. The local release directory keeps the latest package for each target. GitHub Releases retains published installers by version starting with 0.8.5. Installers are never committed to Git or left in source `dist/`. See [Client Releases & Auto-Update](CLIENT_RELEASES.md).
 
 ## 5. Pure-Development Constraints & Delivery Discipline
 

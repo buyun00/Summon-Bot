@@ -37,5 +37,5 @@ Committed cross-platform outputs in this repository:
 
 ## 4. Performance & Licensing
 
-- Visible Web avatars cap rendering at 30 FPS and pause automatically when off-screen or backgrounded; native mobile clients respect app lifecycle transitions and the system Reduce Motion accessibility setting.
+- Web avatars use `requestAnimationFrame` with a minimum draw interval of about 29.4 ms (`1000 / 34`). The display refresh rate affects the actual frame rate. Drawing pauses off-screen or in the background. Native mobile clients respect app lifecycle transitions and the system Reduce Motion setting.
 - Bloub MIT license terms are preserved in `ios/Summon/Resources/Bloub-LICENSE.txt` and `android/app/src/main/assets/Bloub-LICENSE.txt`.

@@ -170,7 +170,7 @@
       <g transform="translate(0, 70)" filter="url(#cardShadow)">
         <rect width="578" height="374" rx="18" fill="#FFFDF8" stroke="#E0DACB" stroke-width="1.3"/>
         <text x="22" y="38" class="font" font-size="22" fill="#413D35">• <tspan x="42" font-weight="700" fill="#1F1E1B">无关消息当场 quiet 静默</tspan>：每条群消息先经过</text>
-        <text x="42" y="72" class="font" font-size="22" fill="#413D35">默认关闭思考的 ① <tspan font-weight="700" fill="#2E633D">快读层</tspan>，静默记录留在本机收件箱。</text>
+        <text x="42" y="72" class="font" font-size="22" fill="#413D35">默认关闭思考的 ① <tspan font-weight="700" fill="#2E633D">快读层</tspan>，静默记录留在收件箱。</text>
         <text x="42" y="106" class="font" font-size="22" fill="#413D35">10:00 调勋章不改代码，主控与 EggBot 保持静默，</text>
         <text x="42" y="140" class="font" font-size="22" fill="#413D35">既不刷屏，又避免无效唤醒主模型。</text>
         <text x="22" y="188" class="font" font-size="22" fill="#413D35">• <tspan x="42" font-weight="700" fill="#B2634F">队友走弯路时免 @ 救场</tspan>：10:02 没人点名</text>
@@ -221,10 +221,10 @@
       <text x="62" y="50" class="font" font-size="24" font-weight="700" fill="#1F1E1B">随口补话进后台 Codex，引擎异常群外自修</text>
       <g transform="translate(0, 70)" filter="url(#cardShadow)">
         <rect width="578" height="374" rx="18" fill="#FFFDF8" stroke="#E0DACB" stroke-width="1.3"/>
-        <text x="22" y="38" class="font" font-size="22" fill="#413D35">• <tspan x="42" font-weight="700" fill="#235E34">主对话原生改道 (send_input)</tspan>：10:05 你想起</text>
+        <text x="22" y="38" class="font" font-size="22" fill="#413D35">• <tspan x="42" font-weight="700" fill="#235E34">在同一会话补充要求</tspan> · 10:05 你想起</text>
         <text x="42" y="72" class="font" font-size="22" fill="#413D35">要补 0 字节 blank.png 和两列对比。快读唤醒主控，</text>
-        <text x="42" y="106" class="font" font-size="22" fill="#413D35">主对话无需重跑，调用 <tspan class="mono" font-weight="700" fill="#235E34">send_input(steer)</tspan></text>
-        <text x="42" y="140" class="font" font-size="22" fill="#413D35">把新要求送进正在运行的 Codex 线程。</text>
+        <text x="42" y="106" class="font" font-size="22" fill="#413D35">主对话用 <tspan class="mono" font-weight="700" fill="#235E34">send_input</tspan></text>
+        <text x="42" y="140" class="font" font-size="22" fill="#413D35">把新要求补充到同一 Codex 会话。</text>
         <text x="22" y="188" class="font" font-size="22" fill="#413D35">• <tspan x="42" font-weight="700" fill="#5E4B73">引擎换版群外自修</tspan>：工作引擎 CLI 变动报错时，</text>
         <text x="42" y="222" class="font" font-size="22" fill="#413D35">系统维护群的 <tspan font-weight="700" fill="#1F1E1B">Summon 主控</tspan> 可修复桥接并热更。</text>
         <text x="42" y="256" class="font" font-size="22" fill="#413D35">报错堆栈留在群外，长任务照常推进。</text>

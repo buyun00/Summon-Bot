@@ -166,11 +166,11 @@
         <rect width="578" height="472" rx="18" fill="#FFFDF8" stroke="#E0DACB" stroke-width="1.3"/>
         <text x="22" y="38" class="font" font-size="20.5" fill="#413D35">Summon Bots are not <tspan font-weight="700" fill="#1F1E1B">cyber cosplay</tspan>—slapping job</text><text x="22" y="69" class="font" font-size="20.5" fill="#413D35">titles onto throwaway prompts. Each Bot owns a real</text><text x="22" y="100" class="font" font-size="20.5" fill="#413D35">domain over time: <tspan font-weight="700" fill="#325672">catching mistakes early</tspan>, joining</text><text x="22" y="131" class="font" font-size="20.5" fill="#413D35">proactively, compounding memory, and maintaining</text><text x="22" y="162" class="font" font-size="20.5" fill="#413D35">living domain docs just like a real teammate.</text><text x="22" y="207" class="font" font-size="20.5" fill="#413D35">Three decoupled layers keep real roles calm &amp; fast:</text>
         <rect x="22" y="226" width="534" height="64" rx="12" fill="#EBF4EE" stroke="none"/>
-        <text x="38" y="251" class="font" font-size="17.5" font-weight="700" fill="#2E633D">① Fast-Read (thinking: off · read-only)</text>
+        <text x="38" y="251" class="font" font-size="17.5" font-weight="700" fill="#2E633D">① Fast-Read (read-only, thinking off in this example)</text>
         <text x="38" y="277" class="font" font-size="15.8" fill="#4A453D">Routes each turn quickly to stay quiet or wake Main Chat</text>
       
         <rect x="22" y="300" width="534" height="64" rx="12" fill="#EEF3F7" stroke="none"/>
-        <text x="38" y="325" class="font" font-size="17.5" font-weight="700" fill="#325672">② Main Room Chat (thinking: high · peers)</text>
+        <text x="38" y="325" class="font" font-size="17.5" font-weight="700" fill="#325672">② Main Room Chat (peers, high effort in this example)</text>
         <text x="38" y="351" class="font" font-size="15.8" fill="#4A453D">Brainstorms goals, splits tasks, verifies work &amp; saves rules</text>
       
         <rect x="22" y="374" width="534" height="64" rx="12" fill="#F6F2E8" stroke="none"/>
@@ -189,7 +189,7 @@
         <rect width="578" height="415" rx="18" fill="#FFFDF8" stroke="#E0DACB" stroke-width="1.3"/>
         <text x="22" y="38" class="font" font-size="20.5" fill="#413D35">Real projects never start with a rigid upfront PRD.</text><text x="22" y="69" class="font" font-size="20.5" fill="#413D35">You began with “a weekend game,” and <tspan font-weight="700" fill="#1F1E1B">Lead Bot</tspan></text><text x="22" y="100" class="font" font-size="20.5" fill="#413D35">brainstormed across three turns to shape the maritime</text><text x="22" y="131" class="font" font-size="20.5" fill="#413D35">loop, supply rules, and <tspan font-style="italic">Mistport Expedition</tspan>.</text><text x="22" y="176" class="font" font-size="20.5" fill="#413D35">By message #6, quietly observing <tspan font-weight="700" fill="#785620">EggBot</tspan> spotted a</text><text x="22" y="207" class="font" font-size="20.5" fill="#413D35">long-term ownership gap in chapter balance tables.</text><text x="22" y="238" class="font" font-size="20.5" fill="#413D35">Without being asked, it called <tspan class="mono" font-weight="700" fill="#785620">create_bot</tspan> to spawn</text><text x="22" y="269" class="font" font-size="20.5" fill="#413D35"><tspan font-weight="700" fill="#2E633D">@LevelDesigner</tspan>, invite her in, and hand off context—</text><text x="22" y="300" class="font" font-size="20.5" fill="#413D35">her very first message already simulates both routes.</text>
       <rect x="22" y="325" width="534" height="68" rx="11" fill="#F6F2E8"/>
-      <text x="36" y="351" class="mono" font-size="14.8" font-weight="600" fill="#785620">EggBot observes room checkpoints → spots role gaps,</text><text x="36" y="376" class="mono" font-size="14.8" font-weight="600" fill="#785620">spawns specialists &amp; hands off full context</text>
+      <text x="36" y="351" class="mono" font-size="14.8" font-weight="600" fill="#785620">EggBot reads room messages for lasting role gaps,</text><text x="36" y="376" class="mono" font-size="14.8" font-weight="600" fill="#785620">then brings in a specialist and hands over context</text>
     
       </g>
     </g>

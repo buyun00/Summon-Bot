@@ -20,7 +20,7 @@ Early room examples feature a dedicated “Tool Bot”. Summon now coordinates l
 
 Members originally shared the beginning of their system prompt to allow prompt-cache reuse. When a new room needed a long-term owner, EggBot took itself for the room lead and started investigating the business problem. Appending an identity reminder to the latest message would still leave it with two conflicting descriptions of its job.
 
-The system prompt now opens with the current member's identity and duty. EggBot's room tools cover finding and creating members, organizing rooms, sending messages and saving materials. The member responsible for the business task can invoke a work engine. EggBot first searches with `find`, invites an existing match with `configure_room`, and uses `create_bot` only for a continuing gap, with a concrete first assignment. [Identity assembly](../bot/src/agent/engine.mjs#L146) · [Room tool selection](../bot/src/agent/engine.mjs#L512) · [Role-aware fast-read](../bot/src/runtime/fast-read.mjs#L59)
+The system prompt now opens with the current member's identity and duty. EggBot's room tools cover finding and creating members, organizing rooms, sending messages and saving materials. The member responsible for the business task can invoke a work engine. EggBot first searches with `find`, invites an existing match with `configure_room`, and uses `create_bot` only for a continuing gap, with a concrete first assignment. [Identity assembly](../bot/src/agent/system-prompt.mjs#L88-L95) · [Room tool selection](../bot/src/agent/turn-tools.mjs#L252-L257) · [Role-aware fast-read](../bot/src/runtime/fast-read-decision.mjs#L18-L25)
 
 ## One request, three expected outcomes
 

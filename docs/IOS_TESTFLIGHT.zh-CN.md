@@ -2,7 +2,7 @@
 
 # Summon Bot：iOS 自动打包、TestFlight 与消息推送操作教程
 
-Windows 负责准备源码与配置，GitHub Actions 的 macOS runner 负责 Xcode 编译、签名归档、上传与分发，iPhone / iPad 通过 TestFlight 内部测试组（`Personal`）及外部测试组（`Alpha Test`，支持公开链接）安装与更新。不设模拟器、UI 或核心自动测试发布门槛。
+Windows 负责准备源码与仓库配置，GitHub Actions 的 macOS runner 负责编译、签名归档和上传。iPhone 和 iPad 用户通过 TestFlight 内部组 `Personal` 安装和更新，启用外部分发时也可通过 `Alpha Test` 组加入。外部组可提供公开链接。发布无需运行模拟器、UI 或其他自动测试。
 
 ## 1. 本应用固定标识
 
@@ -33,7 +33,7 @@ Windows 负责准备源码与配置，GitHub Actions 的 macOS runner 负责 Xco
 | App Store 描述文件 | 为 `org.lin0.summon` 单独生成，包含推送能力并绑定上述分发证书 |
 | App Store Connect 应用记录 | 独立创建 `Summon Bot` 应用记录 |
 | App Store Connect API Key | 复用已有团队上传 API Key，确保具备访问 `Summon Bot` 的权限 |
-| APNs 推送密钥（`.p8`） | 与 ASC API Key 独立，须允许 Production 环境，仅部署在正式后端 |
+| APNs 推送密钥（`.p8`） | iPhone 登记设备的中转 Hub 使用此密钥签发生产推送。App Store Connect 使用独立密钥。 |
 | 内部测试组 | 在 `Summon Bot` 应用内独立创建 `Personal` 组 |
 
 仅使用 APNs Token（`.p8`）认证，无需创建 APNs SSL 证书，无需登记设备 UDID，TestFlight 安装也不要求开启开发者模式。
@@ -77,9 +77,11 @@ Windows 负责准备源码与配置，GitHub Actions 的 macOS runner 负责 Xco
 2. 勾选 **Apple Push Notifications service (APNs)** 并点击 Configure（如显示），环境必须允许 **Production**（TestFlight 使用生产 APNs，而非 Sandbox）。
 3. 注册并下载 `.p8` 私钥（通常仅可下载一次），保存为 `C:\Users\win11\.codex\private\summon-ios-signing\apns.p8`，并将页面上的 Key ID 单独写入同目录 `apns-key-id.txt`。
 
-> **切勿混用**：不要把 App Store Connect 上传用的 AuthKey `.p8` 当作 APNs 私钥。APNs 私钥仅留在正式后端，绝不上传 GitHub 或打入手机包。
+> 将 APNs 签名私钥保存在实际发送推送的服务端。App Store Connect 上传另用自己的 `.p8`。iOS 安装包和 GitHub Actions 均无需 APNs 私钥。
 
-材料就位后运行配置脚本写入正式数据根 `config/apns.json` 与 `config/apns.p8`（随后通过正式安装部署并重启网关生效）：
+通过中转 Hub 配对的 iPhone 向 `/hub/push/register` 登记设备。在该 Hub 的数据目录（`SUMMON_RELAY_DATA_DIR`，默认 `/data`）中，将生产私钥放入 `config/apns.p8`，并在 `config/apns.json` 中设置 `teamId`、`keyId` 和本应用的 `bundleId`（`org.lin0.summon`）。重启 Hub 后会加载两份文件。Hub 返回 `configured: true` 时，iPhone 显示「已启用新消息推送」。
+
+如需配置**自行发送推送的 Windows 主机网关**，`scripts/ios/configure-apns.mjs` 将密钥写入 `D:/Relay-Bot-data/config`，配置后重启该网关。独立部署的中转 Hub 读取自己的数据目录。
 
 ```powershell
 $apnsKeyId = (Get-Content "$env:USERPROFILE/.codex/private/summon-ios-signing/apns-key-id.txt" -Raw).Trim()
@@ -142,6 +144,6 @@ gh workflow run ios-testflight.yml --repo buyun00/Summon-Bot --ref main -f actio
 | ASC API 返回 401 / 403 | 核对 Key ID、Issuer ID、权限与是否误用了 APNs `.p8` |
 | TestFlight 看不到新版本 | 核对 `Summon Bot` 下的 `Personal` 组、测试员邀请与完整构建号关联 |
 | iPhone 提示系统不兼容 | 本工程最低要求 iOS / iPadOS 26 |
-| 服务端显示推送待配置 / APNs 403 | 确认已执行 `configure-apns.mjs` 并重启正式网关，核对 Production 环境、Team ID、topic 授权与主机时钟 |
+| iPhone 显示推送待配置 / APNs 403 | 检查已配对 Hub 数据目录中的 APNs 配置与私钥，变更后重启该 Hub。遇到 403 时核对生产环境、Team ID、密钥的 topic 授权和 Hub 主机时钟。 |
 
-服务端 APNs 推送队列持久化并对临时故障自动重试，失效设备令牌会自动清理，单条通知最长保留 24 小时。
+Hub 的 APNs 推送队列持久化并对临时故障自动重试，失效设备令牌会自动清理，单条通知最长保留 24 小时。

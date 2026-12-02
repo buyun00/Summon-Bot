@@ -13,8 +13,8 @@
   </defs>
 
   <rect x="8" y="8" width="1024" height="142" rx="20" fill="url(#cliDark-zh)" filter="url(#cliShadow-zh)"/>
-  <text x="38" y="46" class="font" font-size="16.5" font-weight="800" fill="#F3F4F8">📱 全自研原生四端实时同步（Protocol 3） · 纸片几何头像（Bloub） · 按用途精细记账</text>
-  <text x="38" y="73" class="font" font-size="13" fill="#A4ADBC">所有对话、SQLite 状态库、工具回执与凭据均保存在你自己的电脑上，出门拿手机随时查看进度、拍板或改行程：</text>
+  <text x="38" y="46" class="font" font-size="16.5" font-weight="800" fill="#F3F4F8">📱 四个第一方客户端实时同步（Protocol 3） · 纸片几何头像（Bloub） · 按用途精细记账</text>
+  <text x="38" y="73" class="font" font-size="13" fill="#A4ADBC">主要业务数据、工具回执与工作区保存在所选电脑上。出门时可用手机查看进度、拍板或补充要求。</text>
   
       <rect x="38" y="96" width="232" height="34" rx="10" fill="#252C3D" stroke="#343E54"/>
       <text x="154" y="118" text-anchor="middle" class="font" font-size="12.2" font-weight="700" fill="#E8EEF5">🌐 普通网页 (Paper / Midnight)</text>

@@ -8,7 +8,7 @@ macOS 端通过 GitHub Releases 分发，Tauri 应用 ID 为 `org.lin0.relay.des
 
 ## 1. 申请 Developer ID Application 证书
 
-CSR（证书签名请求）与私钥在本机私有目录管理，仅上传 CSR 文件，私钥始终留在本机：
+原始 `.key` 文件保存在主机的私有签名目录。若尚无证书签名请求（CSR），在仓库根目录运行 `python scripts/macos/signing.py prepare`。脚本会复用现有私钥，首次使用时创建私钥，并将 CSR 写入下列路径。
 `C:\Users\win11\.codex\private\summon-macos-signing\Summon-Developer-ID.certSigningRequest`
 
 1. 使用账户持有人身份登录 [Apple Developer](https://developer.apple.com/account/)，切换至团队 `6Y29E7PSVF`。
@@ -20,7 +20,7 @@ CSR（证书签名请求）与私钥在本机私有目录管理，仅上传 CSR 
 
 ## 2. 写入 GitHub Secrets 与触发发布
 
-配置脚本 `scripts/macos/signing.py configure <cer文件>` 会自动核对证书类型、团队 ID、有效期及与本机私钥的匹配关系，封装带随机密码的 PKCS#12，并通过标准输入写入本仓库 GitHub Secrets：
+运行 `python scripts/macos/signing.py configure <cer文件>`。脚本核对证书类型、团队、有效期及与私钥的匹配关系，将私钥和证书一同封装为密码加密的 PKCS#12，再通过标准输入把签名包和随机密码分别写入下列 GitHub Actions Secrets，供 CI 签名。
 
 - `SUMMON_MACOS_P12_BASE64`
 - `SUMMON_MACOS_P12_PASSWORD`
