@@ -53,10 +53,41 @@ export function githubRecord(repository, value) {
     files: metadata.files.map(file => ({ ...file, url: base + encodeURIComponent(file.name) })) };
 }
 
+export function compareRelease(left, right) {
+  const leftBuild = Number(left?.buildNumber) || 0;
+  const rightBuild = Number(right?.buildNumber) || 0;
+  if (leftBuild !== rightBuild) return leftBuild - rightBuild;
+  const leftParts = String(left?.version || '').split('.').map(Number);
+  const rightParts = String(right?.version || '').split('.').map(Number);
+  for (let index = 0; index < Math.max(leftParts.length, rightParts.length); index++) {
+    const diff = (leftParts[index] || 0) - (rightParts[index] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+export function pickNewerRelease(local, remote) {
+  if (!local) return remote || null;
+  if (!remote) return local;
+  return compareRelease(local, remote) >= 0 ? local : remote;
+}
+
+export function normalizeTestFlightUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' ? parsed.href : '';
+  } catch {
+    return '';
+  }
+}
+
 export async function readGithubRelease(repository, platform, arch) {
   const url = githubBase(repository) + manifestName(platform, arch);
   const response = await fetch(url, { headers: { 'User-Agent': 'Summon-Bot', 'Cache-Control': 'no-cache' },
-    signal: AbortSignal.timeout(15000) });
+    cache: 'no-store', signal: AbortSignal.timeout(15000) });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`GitHub 版本信息暂时不可用（HTTP ${response.status}）`);
   const record = githubRecord(repository, await response.json());

@@ -13,12 +13,12 @@ Once Web changes are finalized, synced to native clients, committed, and pushed:
 
 Windows x64 ships a Tauri NSIS EXE installer, Apple Silicon macOS ships a signed/notarized Tauri `arm64` DMG, and Android ships a universal APK. Native iOS and Android prompt for the instance URL and access token on first launch.
 
-Every client checks and downloads updates in strict fallback order:
+Every client selects the newest available release across local and remote feeds:
 
-1. **Local device first**: Queries `http://127.0.0.1:8787`. Local artifacts live under `D:/Relay-Bot-data/client-releases/<platform>/<arch>`. When a valid artifact matching or exceeding the current formal build number exists locally, it is preferred without hitting remote GitHub endpoints for that target.
-2. **Direct GitHub Releases fallback**: When localhost is unavailable, lacks a valid artifact, or a local Windows/Android download fails, the client fetches directly from the public [buyun00/Summon-Bot Releases](https://github.com/buyun00/Summon-Bot/releases)—never proxied through the formal host and never reading the source tree.
+1. **Compare local vs. GitHub, pick the newer build**: Queries both localhost `http://127.0.0.1:8787` (`D:/Relay-Bot-data/client-releases/<platform>/<arch>`) and the public [buyun00/Summon-Bot Releases](https://github.com/buyun00/Summon-Bot/releases), comparing `buildNumber` and semantic version. When the local artifact is at least as new as GitHub, it downloads from localhost; when localhost is stale, missing, unavailable, or a local download fails, it falls back directly to GitHub Releases—never proxied through the formal host and never reading the source tree.
+2. **iOS TestFlight jump link**: Setting `testflightUrl` in root `release.json` (recommended: Apple's official external testing Public Link `https://testflight.apple.com/join/<code>`) automatically adds a direct join button to both the in-app **Settings → Updates** iOS row and the GitHub Release table.
 
-The Web "Client Downloads & Updates" panel uses the same lookup order. Remote `GET /api/releases` returns only the GitHub catalog and direct links; the local endpoint reads local artifacts (`?local=1` checks localhost only without contacting GitHub). When browser policies block localhost access, it falls back seamlessly to GitHub.
+The Web "Client Downloads & Updates" panel uses the same lookup rule. Remote `GET /api/releases` returns only the GitHub catalog and direct links; the local endpoint compares local artifacts against GitHub and returns the newer build (`?local=1` checks localhost only without contacting GitHub; `?refresh=1` bypasses the short GitHub cache). When browser policies block localhost access, it falls back seamlessly to GitHub.
 
 Windows, macOS, and Android share the [latest GitHub release](https://github.com/buyun00/Summon-Bot/releases/latest). The page lists direct EXE, DMG, and APK downloads by platform with one set of release notes.
 

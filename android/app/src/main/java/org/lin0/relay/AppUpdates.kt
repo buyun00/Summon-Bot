@@ -79,6 +79,21 @@ class SummonAppUpdater(private val app: Context, private val scope: CoroutineSco
         }
     }
 
+    private fun compareVersion(left: String, right: String): Int {
+        val leftParts = left.split('.').map { it.toIntOrNull() ?: 0 }
+        val rightParts = right.split('.').map { it.toIntOrNull() ?: 0 }
+        for (index in 0 until maxOf(leftParts.size, rightParts.size)) {
+            val diff = (leftParts.getOrNull(index) ?: 0) - (rightParts.getOrNull(index) ?: 0)
+            if (diff != 0) return diff
+        }
+        return 0
+    }
+
+    private fun compareRelease(left: SummonClientRelease, right: SummonClientRelease): Int {
+        if (left.buildNumber != right.buildNumber) return left.buildNumber.compareTo(right.buildNumber)
+        return compareVersion(left.version, right.version)
+    }
+
     fun check(manual: Boolean = false) {
         if (state.checking || state.downloading || (!manual && System.currentTimeMillis() - lastCheck < 4 * 60 * 60 * 1000L)) return
         lastCheck = System.currentTimeMillis()
@@ -87,7 +102,14 @@ class SummonAppUpdater(private val app: Context, private val scope: CoroutineSco
             try {
                 val latest = withContext(Dispatchers.IO) {
                     val local = try { readRelease(local = true) } catch (error: Exception) { if (error is CancellationException) throw error; null }
-                    local ?: readRelease(local = false)
+                    val remote = try { readRelease(local = false) } catch (error: Exception) {
+                        if (error is CancellationException || local == null) throw error
+                        null
+                    }
+                    when {
+                        local != null && remote != null -> if (compareRelease(local, remote) >= 0) local else remote
+                        else -> local ?: remote
+                    }
                 }
                 val available = latest?.takeIf { it.buildNumber > BuildConfig.VERSION_CODE }
                 val cached = available?.let { release -> apkFile(release).takeIf { it.isFile && it.length() == release.size } }

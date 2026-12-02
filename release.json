@@ -1,6 +1,7 @@
 {
-  "version": "0.8.0",
-  "buildNumber": 232,
+  "version": "0.8.1",
+  "buildNumber": 233,
   "appUrl": "https://8.163.53.156",
-  "githubRepository": "buyun00/Summon-Bot"
+  "githubRepository": "buyun00/Summon-Bot",
+  "testflightUrl": ""
 }

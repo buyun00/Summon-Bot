@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { readFile, writeFile } from 'node:fs/promises';
-import { githubRecord, manifestName, releaseTag, releaseTargets } from './targets.mjs';
+import { githubRecord, manifestName, normalizeTestFlightUrl, releaseTag, releaseTargets } from './targets.mjs';
 import { assertNewerRelease, sameRelease, validateRelease } from './repository.mjs';
 
 async function gh(args, input) {
@@ -73,7 +73,7 @@ export async function stageGithubPackage(input, repository) {
   console.log(`Staged ${metadata.mainFile} for ${release.name}`);
 }
 
-function releaseDescription(records) {
+function releaseDescription(records, testflightUrl) {
   const platforms = {
     windows: ['Windows x64', '下载 EXE', '运行安装程序'],
     macos: ['macOS · Apple Silicon（M 系列）', '下载 DMG', '打开后将 Summon Bot 拖入「应用程序」'],
@@ -83,10 +83,17 @@ function releaseDescription(records) {
     const [platform, label, instructions] = platforms[record.platform];
     return `| ${platform} | [${label}](${record.downloadUrl}) | ${instructions} |`;
   });
+  const tfUrl = normalizeTestFlightUrl(testflightUrl);
+  if (tfUrl) {
+    const official = new URL(tfUrl).hostname === 'testflight.apple.com';
+    rows.push(official
+      ? `| iOS / iPadOS | [加入 TestFlight](${tfUrl}) | 在 iPhone / iPad 上打开链接，通过 TestFlight 安装 |`
+      : `| iOS / iPadOS | [申请 TestFlight 测试](${tfUrl}) | 打开链接申请后通过 TestFlight 安装 |`);
+  }
   const notes = [...new Set(records.map(record => record.notes.trim()).filter(Boolean))];
   return [
     '| 平台 | 安装包 | 安装方式 |', '| --- | --- | --- |', ...rows, '',
-    'iPhone 和 iPad 通过 TestFlight 安装。', '',
+    ...(tfUrl ? [] : ['iPhone 和 iPad 通过 TestFlight 安装。', '']),
     ...(notes.length ? ['### 更新内容', '', ...notes, ''] : []),
   ].join('\n');
 }
@@ -117,7 +124,7 @@ export async function finalizeGithubRelease(repository, expected, allowPartial) 
   }));
 
   await api('PATCH', `${endpoint}/${release.id}`, {
-    name: `Summon Bot ${expected.version}`, body: releaseDescription(records), draft: false, make_latest: 'true',
+    name: `Summon Bot ${expected.version}`, body: releaseDescription(records, expected.testflightUrl), draft: false, make_latest: 'true',
   });
   for (const previous of older) await api('DELETE', `${endpoint}/${previous.id}`);
   console.log(`Published ${release.name} for Windows, macOS and Android`);

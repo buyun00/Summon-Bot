@@ -13,12 +13,12 @@ Summon Bot 提供四类终端：普通网页、Windows / macOS（Apple Silicon�
 
 Windows x64 提供 Tauri NSIS EXE 安装包，Apple Silicon macOS 提供签名公证后的 Tauri arm64 DMG，Android 提供通用 APK。iOS 与 Android 首次连接时填写实例地址与访问令牌。
 
-各端查询与下载严格按以下顺序回退：
+各端查询与下载按以下规则选取最新版本：
 
-1. **设备本机优先**：先查询本机 `http://127.0.0.1:8787`。本机发行物位于 `D:/Relay-Bot-data/client-releases/<platform>/<arch>`；存在且构建号不低于当前正式版本时优先使用，不再请求该目标的远端版本。
-2. **GitHub Releases 直接获取**：本机不可用、无对应有效发行物，或 Windows / Android 本机包下载失败时，直接从公开仓库 [buyun00/Summon-Bot Releases](https://github.com/buyun00/Summon-Bot/releases) 下载，不经过正式主机转发，也不依赖源码目录。
+1. **本机与 GitHub 对比取新**：同时探测本机 `http://127.0.0.1:8787`（`D:/Relay-Bot-data/client-releases/<platform>/<arch>`）与公开仓库 [buyun00/Summon-Bot Releases](https://github.com/buyun00/Summon-Bot/releases)，按 `buildNumber` 与版本号比较取较新的一方；本机版本不低于 GitHub 时优先从本机下载，本机过期、缺失或下载失败时直接回退 GitHub 下载，不经过正式主机转发，也不依赖源码目录。
+2. **iOS TestFlight 入口**：在根目录 `release.json` 配置 `testflightUrl`（推荐使用苹果官方外部测试公开链接 `https://testflight.apple.com/join/<邀请码>`）后，软件内「设置 → 更新」的 iOS 栏与 GitHub Release 发布页表格会自动显示跳转按钮。
 
-网页“客户端下载与更新”遵循相同来源顺序。远程 `GET /api/releases` 仅返回 GitHub 版本目录与直链；本机入口可读取本机发行物，`?local=1` 仅查本机且不访问 GitHub。浏览器禁止访问本机回环网络时自动回退 GitHub。
+网页“客户端下载与更新”遵循相同来源顺序。远程 `GET /api/releases` 仅返回 GitHub 版本目录与直链；本机入口会对比本机发行物与 GitHub 取较新版本（`?local=1` 仅查本机且不访问 GitHub，`?refresh=1` 跳过缓存即时拉取 GitHub）。浏览器禁止访问本机回环网络时自动回退 GitHub。
 
 Windows、macOS 和 Android 共用一条 [GitHub 最新发布](https://github.com/buyun00/Summon-Bot/releases/latest)。发布页按平台列出 EXE、DMG 和 APK 的下载链接，更新说明只写一次。
 

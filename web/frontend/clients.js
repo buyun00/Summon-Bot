@@ -115,11 +115,42 @@
     if (platform === 'android') return '';
     return platform === 'macos' ? 'Apple Silicon' : String(arch || '').replace(/-tauri$/, '');
   }
+  function compareRelease(left, right) {
+    const leftBuild = Number(left?.buildNumber) || 0, rightBuild = Number(right?.buildNumber) || 0;
+    if (leftBuild !== rightBuild) return leftBuild - rightBuild;
+    const leftParts = String(left?.version || '').split('.').map(Number);
+    const rightParts = String(right?.version || '').split('.').map(Number);
+    for (let i = 0; i < Math.max(leftParts.length, rightParts.length); i++) {
+      const diff = (leftParts[i] || 0) - (rightParts[i] || 0);
+      if (diff !== 0) return diff;
+    }
+    return 0;
+  }
+  function mergeReleases(localList, remoteList) {
+    const byTarget = new Map();
+    for (const item of remoteList || []) byTarget.set(`${item.platform}/${item.arch}`, item);
+    for (const item of localList || []) {
+      const key = `${item.platform}/${item.arch}`;
+      const existing = byTarget.get(key);
+      if (!existing || compareRelease(item, existing) >= 0) byTarget.set(key, item);
+    }
+    return [...byTarget.values()];
+  }
+  function testflightLink() {
+    const raw = catalog?.testflightUrl || catalog?.web?.testflightUrl || '';
+    if (!raw) return '';
+    try {
+      const parsed = new URL(raw);
+      return parsed.protocol === 'https:' ? parsed.href : '';
+    } catch { return ''; }
+  }
   function render() {
     const content = document.querySelector('#client-release-content');
     if (!content) return;
     const releases = catalog?.releases || [];
     const installable = ['downloaded', 'manual'].includes(desktopUpdate?.status);
+    const tfUrl = testflightLink();
+    const tfOfficial = tfUrl ? new URL(tfUrl).hostname === 'testflight.apple.com' : false;
     content.innerHTML = `${desktop ? `<section class="client-update-card"><div><strong>当前桌面客户端 ${escape(desktop.version)}</strong><p role="status">${escape(statusText())}</p></div><div class="client-update-actions"><button type="button" class="primary-button small-button" data-client-action="${installable ? 'install' : 'check'}" ${['checking', 'downloading'].includes(desktopUpdate?.status) ? 'disabled' : ''}>${desktopUpdate?.status === 'manual' ? '下载更新' : desktopUpdate?.status === 'downloaded' ? '重启并更新' : '检查更新'}</button>${installable ? '<button type="button" class="secondary-button small-button" data-client-action="check">重新检查</button>' : ''}</div></section>` : ''}
       ${failure ? `<div class="client-release-error"><p class="form-error" role="alert">${escape(failure)}</p><button type="button" class="secondary-button small-button" data-client-action="reload">重新获取</button></div>` : ''}
       ${!catalog && !failure ? '<p class="client-release-loading" role="status">正在获取客户端版本…</p>' : ''}
@@ -131,7 +162,9 @@
           const tag = archLabel(platform, item.arch);
           return `<div><span>${escape(item.version)}${tag ? ` · ${escape(tag)}` : ''}${main ? ` · ${size(main.size)}` : ''}</span>${url ? `<a class="secondary-button small-button" href="${escape(url)}" download>下载${platform === 'android' ? ' APK' : ''}</a>` : ''}</div>`;
         }).join('') : '<span class="subtle">尚未发布</span>'}</div></section>`;
-      }).join('')}<section class="client-release-row"><div class="client-release-heading"><strong>iOS</strong><small>SwiftUI 原生 · org.lin0.summon</small></div><span class="subtle">TestFlight 内部测试</span></section></div>`;
+      }).join('')}<section class="client-release-row"><div class="client-release-heading"><strong>iOS</strong><small>SwiftUI 原生 · org.lin0.summon</small></div><div class="client-release-actions">${tfUrl
+        ? `<div><span>${tfOfficial ? 'TestFlight 公开测试' : 'TestFlight 测试申请'}</span><a class="secondary-button small-button" href="${escape(tfUrl)}" target="_blank" rel="noopener noreferrer">${tfOfficial ? '加入 TestFlight' : '申请测试'}</a></div>`
+        : '<span class="subtle">TestFlight 内部测试</span>'}</div></section></div>`;
   }
   function downloadUrl(item) {
     try {
@@ -151,18 +184,19 @@
     } catch { return []; }
   }
   let releaseEndpoint = '/api/releases';
-  async function load() {
+  async function load(refresh = false) {
     const id = ++requestId;
     failure = ''; render();
     const local = await localReleases();
     try {
       const endpoint = new URL(releaseEndpoint, location.origin);
       if (endpoint.origin !== location.origin || endpoint.pathname !== '/api/releases') throw new Error('发行目录地址无效');
+      if (refresh) endpoint.searchParams.set('refresh', '1');
       const response = await fetch(endpoint, { cache: 'no-store' });
       if (!response.ok) throw new Error('下载信息暂时不可用，请稍后重试。');
       const value = await response.json();
       if (id !== requestId) return;
-      catalog = { ...value, releases: [...local, ...value.releases.filter(item => !local.some(record => record.platform === item.platform && record.arch === item.arch))] };
+      catalog = { ...value, releases: mergeReleases(local, value.releases) };
       failure = [value.localError, value.githubError].filter(Boolean).join(' · ');
     } catch (error) {
       if (id === requestId) { catalog = { releases: local }; failure = error.message; }
@@ -170,10 +204,12 @@
     if (id === requestId) render();
   }
   async function check() {
+    const catalogReload = load(true);
     try { desktopUpdate = await window.SummonDesktop.checkForUpdates(); }
     catch { desktopUpdate = { status: 'error' }; }
     emitDesktopUpdate();
     render();
+    await catalogReload;
   }
   async function install() {
     await persistClientSession();
@@ -183,10 +219,21 @@
   async function mount(releasesUrl = '/api/releases') {
     releaseEndpoint = releasesUrl;
     render();
-    load();
     if (window.SummonDesktop) {
-      try { setDesktopInfo(await window.SummonDesktop.getInfo()); render(); await check(); }
-      catch { failure = '无法读取桌面更新状态，请重新打开客户端。'; render(); }
+      const catalogReload = load(true);
+      try {
+        setDesktopInfo(await window.SummonDesktop.getInfo());
+        render();
+        desktopUpdate = await window.SummonDesktop.checkForUpdates();
+      } catch {
+        if (!desktop) failure = '无法读取桌面更新状态，请重新打开客户端。';
+        else desktopUpdate = { status: 'error' };
+      }
+      emitDesktopUpdate();
+      render();
+      await catalogReload;
+    } else {
+      await load(true);
     }
   }
   async function open(releasesUrl = '/api/releases') {
@@ -202,7 +249,7 @@
   });
   document.addEventListener('click', event => {
     const action = event.target.closest('[data-client-action]')?.dataset.clientAction;
-    if (action === 'reload') load();
+    if (action === 'reload') load(true);
     if (action === 'check') check();
     if (action === 'install') install();
   });

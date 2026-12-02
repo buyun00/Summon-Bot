@@ -1168,6 +1168,96 @@ fn update_feeds(release: &ReleaseMeta) -> (String, String) {
     (local, remote)
 }
 
+fn parse_semver(version: &str) -> Vec<u64> {
+    version
+        .split('.')
+        .map(|part| part.parse::<u64>().unwrap_or(0))
+        .collect()
+}
+
+fn compare_release_version(
+    build_a: u64,
+    ver_a: &str,
+    build_b: u64,
+    ver_b: &str,
+) -> std::cmp::Ordering {
+    match build_a.cmp(&build_b) {
+        std::cmp::Ordering::Equal => {
+            let a = parse_semver(ver_a);
+            let b = parse_semver(ver_b);
+            let len = a.len().max(b.len());
+            for i in 0..len {
+                let ord = a
+                    .get(i)
+                    .copied()
+                    .unwrap_or(0)
+                    .cmp(&b.get(i).copied().unwrap_or(0));
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            std::cmp::Ordering::Equal
+        }
+        other => other,
+    }
+}
+
+enum ManifestFetchError {
+    NotFound,
+    Other(String),
+}
+
+async fn fetch_release_manifest(
+    client: &reqwest::Client,
+    url: &str,
+    timeout: Duration,
+    platform: &str,
+    arch: &str,
+) -> Result<LatestReleaseManifest, ManifestFetchError> {
+    let resp = client
+        .get(url)
+        .header("Cache-Control", "no-cache, no-store")
+        .header("Pragma", "no-cache")
+        .timeout(timeout)
+        .send()
+        .await
+        .map_err(|e| ManifestFetchError::Other(e.to_string()))?;
+    if resp.status().as_u16() == 404 {
+        return Err(ManifestFetchError::NotFound);
+    }
+    if !resp.status().is_success() {
+        return Err(ManifestFetchError::Other(format!(
+            "Update unavailable (HTTP {})",
+            resp.status().as_u16()
+        )));
+    }
+    let manifest = resp
+        .json::<LatestReleaseManifest>()
+        .await
+        .map_err(|e| ManifestFetchError::Other(e.to_string()))?;
+    if manifest.platform != platform || manifest.arch != arch {
+        return Err(ManifestFetchError::Other(
+            "Update package is for another platform".into(),
+        ));
+    }
+    Ok(manifest)
+}
+
+fn resolve_manifest_download_url(feed: &str, manifest: &LatestReleaseManifest) -> Option<String> {
+    let base_url = Url::parse(feed).ok()?;
+    let raw_dl = manifest
+        .download_url
+        .as_deref()
+        .or(manifest.main_file.as_deref())
+        .unwrap_or_default();
+    let resolved = base_url.join(raw_dl).ok()?.to_string();
+    if resolved.starts_with(feed) {
+        Some(resolved)
+    } else {
+        None
+    }
+}
+
 async fn perform_check_update(app: &AppHandle, force: bool) -> UpdateState {
     let state = app.state::<AppState>();
     {
@@ -1210,64 +1300,68 @@ async fn perform_check_update(app: &AppHandle, force: bool) -> UpdateState {
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
-    let mut found: Option<(String, LatestReleaseManifest)> = None;
+    let (local_res, remote_res) = tokio::join!(
+        fetch_release_manifest(
+            &client,
+            &local_manifest,
+            Duration::from_millis(1200),
+            platform,
+            arch,
+        ),
+        fetch_release_manifest(
+            &client,
+            &remote_manifest,
+            Duration::from_secs(15),
+            platform,
+            arch,
+        ),
+    );
+
+    let local_candidate = local_res.ok().map(|m| (local_feed.clone(), m, true));
     let mut unpublished = false;
     let mut last_err = String::new();
+    let remote_candidate = match remote_res {
+        Ok(m) => {
+            let base = format!("{remote_feed}download/client-v{}/", m.version);
+            Some((base, m, false))
+        }
+        Err(ManifestFetchError::NotFound) => {
+            unpublished = true;
+            None
+        }
+        Err(ManifestFetchError::Other(e)) => {
+            last_err = e;
+            None
+        }
+    };
 
-    for (idx, manifest_url) in [local_manifest, remote_manifest].iter().enumerate() {
-        let timeout = if idx == 0 {
-            Duration::from_millis(1200)
-        } else {
-            Duration::from_secs(15)
-        };
-        match client
-            .get(manifest_url)
-            .header("Cache-Control", "no-store")
-            .timeout(timeout)
-            .send()
-            .await
-        {
-            Ok(resp) => {
-                if resp.status().as_u16() == 404 && idx == 1 {
-                    unpublished = true;
-                    break;
-                }
-                if !resp.status().is_success() {
-                    last_err = format!("Update unavailable (HTTP {})", resp.status().as_u16());
-                    continue;
-                }
-                match resp.json::<LatestReleaseManifest>().await {
-                    Ok(manifest) => {
-                        if manifest.platform != platform || manifest.arch != arch {
-                            last_err = "Update package is for another platform".into();
-                            continue;
-                        }
-                        let is_newer = manifest.build_number > state.release.build_number;
-                        if is_newer || found.is_none() {
-                            let base = if idx == 0 {
-                                local_feed.clone()
-                            } else {
-                                format!("{remote_feed}download/client-v{}/", manifest.version)
-                            };
-                            found = Some((base, manifest));
-                        }
-                        if is_newer {
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        last_err = e.to_string();
-                    }
-                }
-            }
-            Err(e) => {
-                last_err = e.to_string();
+    let (primary, fallback) = match (local_candidate, remote_candidate) {
+        (Some(l), Some(r)) => {
+            if compare_release_version(
+                l.1.build_number,
+                &l.1.version,
+                r.1.build_number,
+                &r.1.version,
+            ) != std::cmp::Ordering::Less
+            {
+                (Some(l), Some(r))
+            } else {
+                (Some(r), None)
             }
         }
-    }
+        (Some(l), None) => (Some(l), None),
+        (None, Some(r)) => (Some(r), None),
+        (None, None) => (None, None),
+    };
 
-    let final_state = if let Some((feed, manifest)) = found {
-        if manifest.build_number <= state.release.build_number {
+    let final_state = if let Some((feed, manifest, is_local)) = primary {
+        let is_newer = compare_release_version(
+            manifest.build_number,
+            &manifest.version,
+            state.release.build_number,
+            &state.release.version,
+        ) == std::cmp::Ordering::Greater;
+        if !is_newer {
             UpdateState {
                 status: "current".into(),
                 current_version: current_version.clone(),
@@ -1277,17 +1371,8 @@ async fn perform_check_update(app: &AppHandle, force: bool) -> UpdateState {
                 download_url: None,
             }
         } else {
-            let base_url = Url::parse(&feed).ok();
-            let raw_dl = manifest
-                .download_url
-                .or(manifest.main_file)
-                .unwrap_or_default();
-            let resolved_dl = base_url
-                .and_then(|b| b.join(&raw_dl).ok())
-                .map(|u| u.to_string())
-                .unwrap_or_default();
-
-            if !resolved_dl.starts_with(&feed) {
+            let resolved_dl = resolve_manifest_download_url(&feed, &manifest);
+            if resolved_dl.is_none() {
                 UpdateState {
                     status: "error".into(),
                     current_version: current_version.clone(),
@@ -1303,10 +1388,11 @@ async fn perform_check_update(app: &AppHandle, force: bool) -> UpdateState {
                     version: Some(manifest.version),
                     percent: None,
                     message: None,
-                    download_url: Some(resolved_dl),
+                    download_url: resolved_dl,
                 }
             } else {
-                // Automatic Windows NSIS update download
+                let resolved_dl = resolved_dl.unwrap();
+                // Automatic desktop update download
                 broadcast_update_state(
                     app,
                     &state,
@@ -1332,14 +1418,70 @@ async fn perform_check_update(app: &AppHandle, force: bool) -> UpdateState {
                             download_url: Some(resolved_dl),
                         }
                     }
-                    Err(e) => UpdateState {
-                        status: "error".into(),
-                        current_version: current_version.clone(),
-                        version: None,
-                        percent: None,
-                        message: Some(e),
-                        download_url: None,
-                    },
+                    Err(first_err) => {
+                        let remote_retry = if is_local {
+                            fallback.and_then(|(fb_feed, fb_manifest, _)| {
+                                let fb_newer = compare_release_version(
+                                    fb_manifest.build_number,
+                                    &fb_manifest.version,
+                                    state.release.build_number,
+                                    &state.release.version,
+                                ) == std::cmp::Ordering::Greater;
+                                if !fb_newer {
+                                    return None;
+                                }
+                                resolve_manifest_download_url(&fb_feed, &fb_manifest)
+                                    .map(|dl| (fb_manifest.version, dl))
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some((fb_version, fb_dl)) = remote_retry {
+                            broadcast_update_state(
+                                app,
+                                &state,
+                                UpdateState {
+                                    status: "downloading".into(),
+                                    current_version: current_version.clone(),
+                                    version: Some(fb_version.clone()),
+                                    percent: Some(0),
+                                    message: None,
+                                    download_url: Some(fb_dl.clone()),
+                                },
+                            );
+                            match download_update_installer(app, &client, &fb_dl, &fb_version).await
+                            {
+                                Ok(path) => {
+                                    *state.downloaded_installer.lock().unwrap() = Some(path);
+                                    UpdateState {
+                                        status: "downloaded".into(),
+                                        current_version: current_version.clone(),
+                                        version: Some(fb_version),
+                                        percent: Some(100),
+                                        message: None,
+                                        download_url: Some(fb_dl),
+                                    }
+                                }
+                                Err(e) => UpdateState {
+                                    status: "error".into(),
+                                    current_version: current_version.clone(),
+                                    version: None,
+                                    percent: None,
+                                    message: Some(e),
+                                    download_url: None,
+                                },
+                            }
+                        } else {
+                            UpdateState {
+                                status: "error".into(),
+                                current_version: current_version.clone(),
+                                version: None,
+                                percent: None,
+                                message: Some(first_err),
+                                download_url: None,
+                            }
+                        }
+                    }
                 }
             }
         }

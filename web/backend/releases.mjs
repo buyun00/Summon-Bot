@@ -1,7 +1,15 @@
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { readGithubRelease, releaseTargets, validateRelease, validTarget } from './release-meta.mjs';
+import {
+  compareRelease,
+  normalizeTestFlightUrl,
+  pickNewerRelease,
+  readGithubRelease,
+  releaseTargets,
+  validateRelease,
+  validTarget,
+} from './release-meta.mjs';
 import { openPublishedFile } from './game-exports.mjs';
 
 const prefix = '/api/releases';
@@ -30,8 +38,9 @@ const publicRelease = record => {
 };
 
 const githubCache = new Map();
-async function githubRelease(repository, platform, arch) {
+async function githubRelease(repository, platform, arch, { force = false } = {}) {
   const key = `${repository}/${platform}/${arch}`;
+  if (force) githubCache.delete(key);
   const cached = githubCache.get(key);
   if (cached && cached.expires > Date.now()) return cached.promise;
   const promise = readGithubRelease(repository, platform, arch);
@@ -54,25 +63,29 @@ export async function serveClientReleases(req, res, url, root, webRelease, { loc
   }
   if (!['GET', 'HEAD'].includes(req.method)) { sendJson(res, 405, { error: '只支持查询和下载' }); return true; }
   const localOnly = url.searchParams.get('local') === '1';
+  const refresh = url.searchParams.get('refresh') === '1';
   if (localOnly && !local) { sendJson(res, 404, { error: '仅本机可查询本机发行物' }); return true; }
   if ([prefix, `${prefix}/`].includes(url.pathname)) {
     const targets = await Promise.all(releaseTargets.map(async ([platform, arch]) => {
       const result = { target: `${platform}/${arch}` };
-      if (local) {
-        try {
-          const record = await readCurrentRelease(root, platform, arch);
-          if (record) return { ...result, record: publicRelease(record) };
-        } catch { result.localError = '本机发行元数据无法读取'; }
-      }
-      if (!localOnly) {
-        try { result.record = await githubRelease(webRelease.githubRepository, platform, arch); }
-        catch (error) { result.githubError = error.message; }
-      }
+      const [localRecord, remoteRecord] = await Promise.all([
+        local
+          ? readCurrentRelease(root, platform, arch)
+            .then(record => (record ? publicRelease(record) : null))
+            .catch(() => { result.localError = '本机发行元数据无法读取'; return null; })
+          : null,
+        !localOnly
+          ? githubRelease(webRelease.githubRepository, platform, arch, { force: refresh })
+            .catch(error => { result.githubError = error.message; return null; })
+          : null,
+      ]);
+      result.record = pickNewerRelease(localRecord, remoteRecord);
       return result;
     }));
     const githubError = targets.filter(item => item.githubError).map(item => `${item.target} ${item.githubError}`).join(' · ');
     const localError = targets.filter(item => item.localError).map(item => `${item.target} ${item.localError}`).join(' · ');
-    sendJson(res, 200, { web: webRelease, githubRepository: webRelease.githubRepository, githubError,
+    sendJson(res, 200, { web: webRelease, githubRepository: webRelease.githubRepository,
+      testflightUrl: normalizeTestFlightUrl(webRelease?.testflightUrl), githubError,
       localError, releases: targets.flatMap(item => item.record ? [item.record] : []) }); return true;
   }
   const match = url.pathname.match(/^\/api\/releases\/([a-z]+)\/([a-z0-9-]+)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/);
@@ -80,7 +93,7 @@ export async function serveClientReleases(req, res, url, root, webRelease, { loc
   const [, platform, arch, name] = match;
   if (!local) {
     try {
-      const record = await githubRelease(webRelease.githubRepository, platform, arch);
+      const record = await githubRelease(webRelease.githubRepository, platform, arch, { force: refresh });
       if (!record) { sendJson(res, 404, { error: '此平台尚未发布' }); return true; }
       if (name === 'latest.json') { sendJson(res, 200, record); return true; }
       const file = record.files.find(file => file.name === name);
@@ -92,7 +105,15 @@ export async function serveClientReleases(req, res, url, root, webRelease, { loc
   try { record = await readCurrentRelease(root, platform, arch); }
   catch { sendJson(res, 502, { error: '本机发行元数据无法读取' }); return true; }
   if (!record) { sendJson(res, 404, { error: '此平台尚未发布' }); return true; }
-  if (name === 'latest.json') { sendJson(res, 200, publicRelease(record)); return true; }
+  if (name === 'latest.json') {
+    if (!localOnly) {
+      const remote = await githubRelease(webRelease.githubRepository, platform, arch, { force: refresh }).catch(() => null);
+      if (remote && compareRelease(remote, record) > 0) {
+        sendJson(res, 404, { error: '本机发行包低于远端最新版本' }); return true;
+      }
+    }
+    sendJson(res, 200, publicRelease(record)); return true;
+  }
   if (!record.files.some(file => file.name === name)) { sendJson(res, 404, { error: '发行文件不存在，请重新检查更新' }); return true; }
   const asset = await openPublishedFile(resolve(root, platform, arch, record.directory, name));
   if (!asset) {

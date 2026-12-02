@@ -42,7 +42,7 @@ if cert.public_bytes(Encoding.DER) not in profile.get('DeveloperCertificates', [
     raise SystemExit('Profile does not include the selected distribution certificate')
 export = dict(method='app-store-connect', destination='export', signingStyle='manual', teamID=team,
     signingCertificate='Apple Distribution', provisioningProfiles={'org.lin0.summon': profile['UUID']},
-    manageAppVersionAndBuildNumber=False, uploadSymbols=True, testFlightInternalTestingOnly=True)
+    manageAppVersionAndBuildNumber=False, uploadSymbols=True)
 with (root / 'ExportOptions.plist').open('wb') as file:
     plistlib.dump(export, file)
 (root / 'profile-id').write_text(profile['UUID'])
