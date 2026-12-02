@@ -338,7 +338,6 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
     }
     val isAwaitingReply = unansweredStructuredPrompts.isEmpty() && pendingInputExec == null &&
         (unansweredOpenReply != null || waitingUserTask != null)
-    val selectedTask = roomTasks.firstOrNull { it.id == selectedTaskId } ?: roomTasks.firstOrNull()
     val hasWaitingTaskDismiss = selectedTask != null && selectedTask.isWaiting &&
         selectedTask.userRepliedAt.isNullOrBlank() && selectedTask.effectiveRuntimeStatus == null && !selectedTask.hasPrompt
 
@@ -2865,12 +2864,15 @@ private fun Modifier.awaitingReplyGlowBorder(active: Boolean, cornerRadius: Dp, 
         val radiusPx = cornerRadius.toPx()
         val strokePx = 2.dp.toPx()
         val auraPx = 5.dp.toPx()
-        val shader = android.graphics.SweepGradient(size.width / 2f, size.height / 2f, colorInts, null).apply {
-            val matrix = android.graphics.Matrix()
-            matrix.setRotate(angle, size.width / 2f, size.height / 2f)
-            setLocalMatrix(matrix)
+        val brush = object : androidx.compose.ui.graphics.ShaderBrush() {
+            override fun createShader(size: androidx.compose.ui.geometry.Size): android.graphics.Shader {
+                return android.graphics.SweepGradient(size.width / 2f, size.height / 2f, colorInts, null).apply {
+                    val matrix = android.graphics.Matrix()
+                    matrix.setRotate(angle, size.width / 2f, size.height / 2f)
+                    setLocalMatrix(matrix)
+                }
+            }
         }
-        val brush = androidx.compose.ui.graphics.ShaderBrush(shader)
         drawRoundRect(
             brush = brush,
             cornerRadius = CornerRadius(radiusPx, radiusPx),
