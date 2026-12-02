@@ -613,7 +613,10 @@ class SummonStore(private val app: Context) {
 
     fun room(id: String): SummonRoom? = rooms.firstOrNull { it.id == id } ?: archivedRooms.firstOrNull { it.id == id }
     fun bot(id: String): SummonBot? = bots.firstOrNull { it.id == id }
-    fun name(message: SummonMessage): String = message.senderName?.takeIf { !message.isOwn && it.isNotBlank() } ?: name(message.senderId)
+    fun name(message: SummonMessage): String {
+        if (message.isOwn) return userDisplayName
+        return message.senderName?.takeIf { it.isNotBlank() } ?: anyBot(message.senderId)?.name ?: name(message.senderId)
+    }
     fun name(id: String): String = when (id) {
         "user" -> userDisplayName
         "system", "platform" -> "Summon 平台"
@@ -1156,14 +1159,18 @@ class SummonStore(private val app: Context) {
             val metadata = mutableListOf<SummonJson>()
             val entries = mutableListOf<SummonJson>()
             val answers = mutableListOf<SummonJson>()
+            val visibleValues = mutableListOf<String>()
             for (q in prompt["questions"].array.orEmpty()) {
                 val id = q["id"].stringValue
                 val chosen = selections[id].orEmpty()
                 val raw = values[id]?.takeIf { it.isNotEmpty() } ?: chosen.joinToString(",")
-                if (raw.isBlank()) continue
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty()) continue
                 val secret = q["mode"].string == "secret" || q["secret"].bool == true
                 val key = q["field"].string ?: q["env_name"].string ?: id
-                fields[key] = if (secret) raw else raw.trim()
+                fields[key] = if (secret) raw else trimmed
+                val inviteCode = kind == "hub_register" && (key == "invite_code" || key == "inviteCode")
+                if (!secret && !inviteCode) visibleValues += trimmed
                 metadata += SummonJson.Obj(buildMap {
                     put("key", SummonJson.Str(key)); put("label", q["label"]); put("secret", SummonJson.Bool(secret))
                     q["env_name"].string?.let {
@@ -1201,7 +1208,9 @@ class SummonStore(private val app: Context) {
                             if (vaultName.isNotEmpty()) put("vault_name", SummonJson.Str(vaultName))
                         })
                         val result = origin.requestJson("/api/secrets/deliver", "POST", body, newID())
-                        for (key in listOf("target_label", "configured_keys", "detail")) result.obj?.get(key)?.let { receipt[key] = it }
+                        for (key in listOf("target_kind", "target_label", "configured_keys", "detail", "vault_item")) {
+                            result.obj?.get(key)?.let { receipt[key] = it }
+                        }
                         null
                     }
                 }
@@ -1212,8 +1221,13 @@ class SummonStore(private val app: Context) {
                 refresh(includeRemote = false)
                 if (connection != connectionGeneration) return@async
             }
-            sendPromptResponse(message.roomId, message, answers, "已提交：" + (prompt["title"].string ?: "隐私输入"),
-                secretDelivery = SummonJson.Obj(receipt), originNodeID = owner)
+            val keys = receipt["configured_keys"]?.array.orEmpty().mapNotNull { it.string }
+            val extra = if (visibleValues.isEmpty()) keys.joinToString("、") else visibleValues.joinToString(" · ")
+            val placeholders = receipt["vault_item"]?.get("placeholders")?.array.orEmpty().mapNotNull { it.string }
+            var summary = "已提交：" + (prompt["title"].string ?: receipt["target_label"]?.string ?: "隐私输入")
+            if (extra.isNotEmpty()) summary += "（$extra）"
+            if (placeholders.isNotEmpty()) summary += " · 保险箱替代符：" + placeholders.joinToString("、")
+            sendPromptResponse(message.roomId, message, answers, summary, secretDelivery = SummonJson.Obj(receipt), originNodeID = owner)
             if (auth != null && auth.mode != "local" && connection == connectionGeneration) finishHubAuth(origin.baseURL, auth)
         } finally {
             if (connection == connectionGeneration) submittingSecrets = submittingSecrets - key

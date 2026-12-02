@@ -1644,7 +1644,7 @@ private struct MessageRow: View {
                             Capsule()
                                 .fill(SummonTheme.ok)
                                 .frame(width: 2.5)
-                            Text("\(store.name(for: quoted))：\(quoted.content)")
+                            Text("\(store.name(for: quoted))：\(quoted.previewText)")
                                 .summonFont(.caption)
                                 .lineLimit(3)
                                 .foregroundStyle(.secondary)
@@ -2107,10 +2107,19 @@ private struct MessagePromptCardView: View {
 
     @State private var deliveryError: String?
     @State private var saveToVault = true
-    @State private var vaultName = ""
+    @State private var vaultName: String
     @State private var selectedByQuestion: [String: [String]] = [:]
     @State private var customByQuestion: [String: String] = [:]
     @State private var localSubmitting = false
+
+    init(message: SummonMessage, roomID: String, prompt: SummonJSONValue) {
+        self.message = message
+        self.roomID = roomID
+        self.prompt = prompt
+        let target = prompt["secret_target"]
+        _vaultName = State(initialValue: target["vault_name"].string ?? target["label"].string ?? prompt["title"].string ?? "")
+    }
+
     private var submitting: Bool { localSubmitting || store.submittingSecrets.contains([store.activeNodeID, message.id]) }
 
     private var kind: String { prompt["kind"].string ?? "question" }
@@ -2155,7 +2164,13 @@ private struct MessagePromptCardView: View {
                             .padding(.horizontal, 8).padding(.vertical, 3)
                             .background(Color.secondary.opacity(0.14), in: Capsule())
                     } else {
-                        Label(kind == "permission" ? "已确认权限" : kind == "confirm" ? "已确认" : "已提交选择", systemImage: "checkmark.circle.fill")
+                        let label = switch kind {
+                        case "secret": "已安全提交"
+                        case "permission": "已确认权限"
+                        case "confirm": "已确认"
+                        default: "已提交选择"
+                        }
+                        Label(label, systemImage: "checkmark.circle.fill")
                             .summonFont(.caption2, weight: .semibold)
                             .foregroundStyle(SummonTheme.ok)
                     }
@@ -2312,6 +2327,7 @@ private struct MessagePromptCardView: View {
         .onAppear {
             if kind == "secret", answeredItems == nil {
                 for q in questions where customByQuestion[q["id"].stringValue] == nil {
+                    guard q["mode"].string != "secret", q["secret"].bool != true else { continue }
                     customByQuestion[q["id"].stringValue] = q["default_value"].string
                 }
             }
@@ -2395,7 +2411,7 @@ private extension SummonJSONValue {
     var executionPromptIdentity: [String] {
         [self["execution_ref"]["kind"].stringValue, self["execution_ref"]["id"].stringValue, String(self["control_version"].int ?? 0)]
     }
-    var pendingRequestID: String { self["request_id"].stringValue }
+    var pendingRequestID: String { self["request_id"].string ?? self["id"].stringValue }
 }
 
 private struct ExecutionPendingPromptCard: View {

@@ -1542,7 +1542,7 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                         val pendingRequests = pendingInputExec["pending_requests"].array.orEmpty()
                         if (pendingRequests.isNotEmpty()) {
                             pendingRequests.forEach { request ->
-                                androidx.compose.runtime.key(pendingRef, pendingInputExec["control_version"].int, request["request_id"].string) {
+                                androidx.compose.runtime.key(pendingRef, pendingInputExec["control_version"].int, request["request_id"].string ?: request["id"].string) {
                                     ExecutionPendingPromptCard(store, pendingInputExec, request) { localError = it }
                                 }
                             }
@@ -2092,7 +2092,7 @@ private fun MessageRow(
                         ) {
                             Box(Modifier.width(2.5.dp).fillMaxHeight().clip(CircleShape).background(palette.ok))
                             Text(
-                                store.name(quoted) + "：" + quoted.content,
+                                store.name(quoted) + "：" + messageSummary(quoted),
                                 color = palette.textSecondary,
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 3,
@@ -2454,11 +2454,15 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
     }
     var deliveryError by remember(message.id) { mutableStateOf<String?>(null) }
     var saveToVault by remember(message.id) { mutableStateOf(true) }
-    var vaultName by remember(message.id) { mutableStateOf("") }
-    val targetKind = prompt["secret_target"]["kind"].string ?: "vault"
+    val target = prompt["secret_target"]
+    var vaultName by remember(message.id) {
+        mutableStateOf(target["vault_name"].string ?: target["label"].string ?: prompt["title"].string.orEmpty())
+    }
+    val targetKind = target["kind"].string ?: "vault"
     var selectedByQ by remember(message.id) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     var customByQ by remember(message.id) {
         mutableStateOf(if (kind == "secret") questions.mapNotNull { q ->
+            if (q["mode"].string == "secret" || q["secret"].bool == true) return@mapNotNull null
             q["default_value"].string?.let { q["id"].stringValue to it }
         }.toMap() else emptyMap())
     }
@@ -2560,7 +2564,12 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
                 }
                 val badgeText = when {
                     isSkipped -> "已跳过"
-                    answeredItems != null -> if (kind == "permission") "已确认权限" else if (kind == "confirm") "已确认" else "已提交选择"
+                    answeredItems != null -> when (kind) {
+                        "secret" -> "已安全提交"
+                        "permission" -> "已确认权限"
+                        "confirm" -> "已确认"
+                        else -> "已提交选择"
+                    }
                     kind == "secret" -> "隐私输入"
                     kind == "permission" -> "权限确认"
                     kind == "confirm" -> "操作确认"
@@ -2732,9 +2741,10 @@ private fun ExecutionPendingPromptCard(store: SummonStore, exec: SummonJson, req
     val scope = rememberCoroutineScope()
     val isApproval = request["kind"].string == "approval"
     val choices = request["choices"].array.orEmpty()
-    var selectedChoice by remember(request["request_id"].string) { mutableStateOf("") }
-    var freeText by remember(request["request_id"].string) { mutableStateOf("") }
-    var busy by remember(request["request_id"].string) { mutableStateOf(false) }
+    val requestId = request["request_id"].string ?: request["id"].string
+    var selectedChoice by remember(requestId) { mutableStateOf("") }
+    var freeText by remember(requestId) { mutableStateOf("") }
+    var busy by remember(requestId) { mutableStateOf(false) }
     val currentVal = if (choices.isEmpty()) freeText.trim() else selectedChoice
 
     Surface(
@@ -2806,7 +2816,7 @@ private fun ExecutionPendingPromptCard(store: SummonStore, exec: SummonJson, req
                                     store.submitPendingExecutionInput(
                                         target = exec["execution_ref"],
                                         controlVersion = exec["control_version"].int ?: 1,
-                                        requestId = request["request_id"].string ?: request["id"].string,
+                                        requestId = requestId,
                                         input = currentVal,
                                     )
                                     selectedChoice = ""; freeText = ""
@@ -2831,7 +2841,7 @@ private fun ExecutionPendingPromptCard(store: SummonStore, exec: SummonJson, req
                                     store.submitPendingExecutionInput(
                                         target = exec["execution_ref"],
                                         controlVersion = exec["control_version"].int ?: 1,
-                                        requestId = request["request_id"].string ?: request["id"].string,
+                                        requestId = requestId,
                                         input = skipChoiceId,
                                     )
                                     selectedChoice = ""; freeText = ""
@@ -2851,7 +2861,7 @@ private fun ExecutionPendingPromptCard(store: SummonStore, exec: SummonJson, req
                                 store.submitPendingExecutionInput(
                                     target = exec["execution_ref"],
                                     controlVersion = exec["control_version"].int ?: 1,
-                                    requestId = request["request_id"].string ?: request["id"].string,
+                                    requestId = requestId,
                                     input = currentVal,
                                 )
                                 selectedChoice = ""; freeText = ""

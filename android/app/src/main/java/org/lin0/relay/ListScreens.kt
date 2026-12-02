@@ -373,7 +373,7 @@ fun ConversationListScreen(
                 val activeBot = if (sameNode) exclusiveWorkingBot(room) else null
                 val summary = when {
                     activeBot != null -> "${activeBot.name} · 正在处理…"
-                    last != null -> "${store.anyBot(last.senderId)?.name ?: store.name(last.senderId)}：${messageSummary(last)}"
+                    last != null -> "${store.name(last)}：${messageSummary(last)}"
                     else -> "开始聊天"
                 }
                 val full = if (last != null) {

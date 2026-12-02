@@ -632,8 +632,9 @@ final class SummonStore {
     func bot(id: String) -> SummonBot? { bots.first { $0.id == id } }
     func room(id: String) -> SummonRoom? { rooms.first { $0.id == id } ?? archivedRooms.first { $0.id == id } }
     func name(for message: SummonMessage) -> String {
-        if !message.isOwn, let name = message.senderName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { return name }
-        return name(for: message.senderId)
+        if message.isOwn { return userDisplayName }
+        if let name = message.senderName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { return name }
+        return anyBot(id: message.senderId)?.name ?? name(for: message.senderId)
     }
     func name(for id: String) -> String {
         switch id {
@@ -1168,14 +1169,18 @@ final class SummonStore {
         let kind = target["kind"].string ?? "vault"
         var fields: [String: String] = [:], metadata: [SummonJSONValue] = [], entries: [SummonJSONValue] = []
         var answers: [SummonJSONValue] = []
+        var visibleValues: [String] = []
         for q in prompt["questions"].array ?? [] {
             let id = q["id"].stringValue
             let chosen = selections[id] ?? []
             let raw = values[id].flatMap { $0.isEmpty ? nil : $0 } ?? chosen.joined(separator: ",")
-            guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
             let secret = q["mode"].string == "secret" || q["secret"].bool == true
             let key = q["field"].string ?? q["env_name"].string ?? id
-            fields[key] = secret ? raw : raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            fields[key] = secret ? raw : trimmed
+            let inviteCode = kind == "hub_register" && ["invite_code", "inviteCode"].contains(key)
+            if !secret, !inviteCode { visibleValues.append(trimmed) }
             var field: [String: SummonJSONValue] = ["key": .string(key), "label": q["label"], "secret": .bool(secret)]
             if let env = q["env_name"].string {
                 field["env_name"] = .string(env)
@@ -1210,7 +1215,9 @@ final class SummonStore {
             if !vaultName.isEmpty { body["vault_name"] = .string(vaultName) }
             let result = try await origin.request(SummonJSONValue.self, path: "/api/secrets/deliver", method: "POST",
                                                   body: .object(body), clientID: Self.newID())
-            for key in ["target_label", "configured_keys", "detail"] { receipt[key] = result.object?[key] }
+            for key in ["target_kind", "target_label", "configured_keys", "detail", "vault_item"] {
+                if let value = result.object?[key] { receipt[key] = value }
+            }
         }
         guard connection == connectionGeneration else { return }
         let owner = originIsLocal ? (auth?.localNodeId ?? origin.nodeID) : origin.nodeID
@@ -1218,8 +1225,14 @@ final class SummonStore {
             await refresh(includeRemote: false)
             guard connection == connectionGeneration else { return }
         }
-        await sendPromptResponse(roomID: message.roomId, message: message, answers: answers,
-            summaryText: "已提交：" + (prompt["title"].string ?? "隐私输入"), secretDelivery: .object(receipt), originNodeID: owner)
+        let keys = receipt["configured_keys"]?.array?.compactMap(\.string) ?? []
+        let extra = visibleValues.isEmpty ? keys.joined(separator: "、") : visibleValues.joined(separator: " · ")
+        let placeholders = receipt["vault_item"]?["placeholders"].array?.compactMap(\.string) ?? []
+        var summary = "已提交：" + (prompt["title"].string ?? receipt["target_label"]?.string ?? "隐私输入")
+        if !extra.isEmpty { summary += "（\(extra)）" }
+        if !placeholders.isEmpty { summary += " · 保险箱替代符：" + placeholders.joined(separator: "、") }
+        await sendPromptResponse(roomID: message.roomId, message: message, answers: answers, summaryText: summary,
+                                 secretDelivery: .object(receipt), originNodeID: owner)
         if let auth, auth.mode != "local", connection == connectionGeneration { try await finishHubAuth(url: origin.baseURL, result: auth) }
     }
 

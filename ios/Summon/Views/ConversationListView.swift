@@ -205,7 +205,7 @@ struct ConversationListView: View {
                 fullText = raw.isEmpty ? singleLine : raw
             } else if let last {
                 let body = last.previewText
-                let sender = store.anyBot(id: last.senderId)?.name ?? store.name(for: last.senderId)
+                let sender = store.name(for: last)
                 singleLine = "\(sender)：\(body)"
                 let raw = last.content.trimmingCharacters(in: .whitespacesAndNewlines)
                 fullText = raw.isEmpty ? singleLine : raw
