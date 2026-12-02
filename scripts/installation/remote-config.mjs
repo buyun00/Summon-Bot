@@ -94,10 +94,6 @@ export async function inspectRemoteOrigin(config, origin, { signal, timeoutMs = 
   }
 }
 
-export async function probeRemoteOrigin(config, origin) {
-  return (await inspectRemoteOrigin(config, origin)).reachable;
-}
-
 export async function registerCustomRemote(config, input, { signal } = {}) {
   await assertInstallationWritable(config.dataRoot, config.releaseRoot);
   signal?.throwIfAborted();

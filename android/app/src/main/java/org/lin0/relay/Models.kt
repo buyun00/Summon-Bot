@@ -142,7 +142,6 @@ data class SummonAttachment(
     val unavailable: Boolean = false,
     val staged: Boolean = false,
 ) {
-    val isImage: Boolean get() = previewUrl != null
     val downloadPath: String
         get() {
             val part = SummonApiClient.component(id)

@@ -2057,7 +2057,7 @@ html.dark .display-theme-bar button.active { background: rgba(255,255,255,0.14);
 /* Client Downloads Modal */
 .client-update-card { background: var(--hover); border: 1px solid var(--line); border-radius: 16px; }
 .client-release-row { border-top-color: var(--line); }
-.client-web-version, .client-release-heading small, .client-release-actions span, .client-update-card p { color: var(--muted); }
+.client-release-heading small, .client-release-actions span, .client-update-card p { color: var(--muted); }
 
 /* Image Lightbox Preview */
 .lightbox {

@@ -68,7 +68,6 @@ final class SummonStore {
     @ObservationIgnored private let settingsKey = "SummonNative.connection.v1"
     @ObservationIgnored private var storageDirectory: URL?
 
-    var isConfigured: Bool { client != nil }
     var savedToken: String { SummonKeychain.token(for: settings.storageKey) }
     var userDisplayName: String {
         if let profile = userProfile {
@@ -94,7 +93,6 @@ final class SummonStore {
     }
     var onlineNodes: [SummonHubNode] { hubNodes.filter(\.online) }
     var offlineNodes: [SummonHubNode] { hubNodes.filter { !$0.online } }
-    var activeNode: SummonHubNode? { hubNodes.first { $0.id == activeNodeID } }
     var mixedGroupRooms: [(nodeID: String, nodeName: String, room: SummonRoom)] {
         var result: [(String, String, SummonRoom)] = []
         for node in onlineNodes {
@@ -278,37 +276,6 @@ final class SummonStore {
         protocolReady = false
         protocolNotice = nil
         await refresh()
-    }
-
-    func saveConnection(baseURL: String, token: String) async throws {
-        let url = try SummonAPIClient.normalizedURL(baseURL)
-        let endpoint = url.absoluteString
-        let newToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        let changed = endpoint != settings.baseURL
-        let newClient = SummonAPIClient(baseURL: url, token: newToken)
-        let startup: SummonBootstrap?
-        do { startup = try await newClient.bootstrap(probe: true) }
-        catch let error as URLError where [.timedOut, .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost,
-                                          .networkConnectionLost, .dnsLookupFailed].contains(error.code) { startup = nil }
-        catch SummonAPIError.http(503, _, "updating") { startup = nil }
-        catch { throw startupError(error) }
-        let previousToken = savedToken
-        let next = SummonConnectionSettings(baseURL: endpoint, userName: settings.userName,
-            localStorageID: changed ? nil : settings.localStorageID)
-        try SummonKeychain.save(token: newToken, for: next.storageKey)
-        if changed || newToken != previousToken { SummonPush.shared.changeServer() }
-        disconnect()
-        if changed { clearServerState() }
-        settings = next
-        if let data = try? JSONEncoder().encode(settings) { defaults.set(data, forKey: settingsKey) }
-        client = newClient
-        if changed { restoreSnapshot() }
-        if let startup { acceptStartup(startup) }
-        else { protocolNotice = "连接已保存，等待服务响应。" }
-        errorMessage = nil
-        persistNow()
-        if startup != nil { await start() }
-        else { Task { await start() } }
     }
 
     func openPushRoom(_ id: String, nodeID: String? = nil) async throws {
@@ -617,8 +584,6 @@ final class SummonStore {
         }
     }
 
-    func deliveryFacts(_ id: String) -> [SummonDelivery] { deliveries[id] ?? [] }
-    func summaryFacts(_ id: String) -> [SummonMessageSummary] { messageSummaries[id] ?? [] }
     func activitiesForRoom(_ id: String) -> [SummonRoomActivity] { roomActivities[id] ?? [] }
     func tasksForRoom(_ id: String) -> [SummonRoomTask] {
         let list = roomTasks[id] ?? room(id: id)?.tasks ?? []
@@ -956,12 +921,6 @@ final class SummonStore {
                                         .object(["avatar": try Self.json(avatar)]), clientID: Self.newID())
         upsertBot(result)
         return result
-    }
-
-    func createGroup(name: String, members: [String], workspaceID: String? = nil, skipWelcome: Bool = false) async throws -> SummonRoom {
-        let room = try await createRoom(name: name, members: members, mode: "group", workspaceID: workspaceID, skipWelcome: skipWelcome)
-        await refresh()
-        return room
     }
 
     func createConversationalGroup(text rawText: String, workspaceID: String? = nil) async throws -> SummonRoom {

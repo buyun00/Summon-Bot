@@ -118,7 +118,6 @@ class SummonStore(private val app: Context) {
     private val prefs = app.getSharedPreferences(SETTINGS_KEY, Context.MODE_PRIVATE)
     private val storageDirectory = File(app.filesDir, "RelayNative")
 
-    val isConfigured: Boolean get() = client != null
     val savedToken: String get() = SummonKeystore.token(app, settings.storageKey)
     val userDisplayName: String
         get() {
@@ -285,32 +284,6 @@ class SummonStore(private val app: Context) {
         protocolReady = false
         protocolNotice = null
         refresh()
-    }
-
-    suspend fun saveConnection(baseURL: String, token: String) {
-        val url = SummonApiClient.normalized(baseURL)
-        val endpoint = url.toString()
-        val changed = endpoint != settings.baseURL
-        val newClient = SummonApiClient(url, token.trim())
-        val startup = try { withContext(Dispatchers.IO) { newClient.bootstrap() } }
-        catch (error: SummonApiException) {
-            if (error.status == 503 && error.code == "updating") null else throw SummonApiException(startupError(error))
-        }
-        catch (_: java.net.UnknownHostException) { null }
-        catch (_: java.io.InterruptedIOException) { null }
-        catch (_: java.net.SocketException) { null }
-        val next = SummonConnectionSettings(endpoint, settings.userName, localStorageID = settings.localStorageID.takeUnless { changed })
-        SummonKeystore.save(app, token.trim(), next.storageKey)
-        disconnect()
-        if (changed) clearServerState()
-        settings = next
-        prefs.edit().putString(SETTINGS_KEY, settings.toJson().encode().toString()).apply()
-        client = newClient
-        if (changed) restoreSnapshot()
-        if (startup != null) acceptStartup(startup) else protocolNotice = "连接已保存，等待服务响应。"
-        errorMessage = null
-        persistNow()
-        if (startup != null) start() else scope.launch { start() }
     }
 
     private fun applyUserProfile(profile: SummonUserProfile) {
@@ -600,8 +573,6 @@ class SummonStore(private val app: Context) {
         else -> ref.id
     }
 
-    fun deliveryFacts(id: String): List<SummonDelivery> = deliveries[id].orEmpty()
-    fun summaryFacts(id: String): List<SummonMessageSummary> = messageSummaries[id].orEmpty()
     fun activitiesForRoom(id: String): List<SummonRoomActivity> = roomActivities[id].orEmpty()
     fun tasksForRoom(id: String): List<SummonRoomTask> {
         val list = roomTasks[id] ?: room(id)?.tasks.orEmpty()
@@ -938,12 +909,6 @@ class SummonStore(private val app: Context) {
     suspend fun setAvatar(avatar: SummonAvatar, botID: String): SummonBot {
         val result = request("/api/bots/" + SummonApiClient.component(botID), "PATCH", SummonJson.obj("avatar" to avatar.toJson()), newID())
         return SummonBot.parse(result).also(::upsertBot)
-    }
-
-    suspend fun createGroup(name: String, members: List<String>, workspaceID: String? = null, skipWelcome: Boolean = false): SummonRoom {
-        val room = createRoom(name, members, mode = "group", workspaceID = workspaceID, skipWelcome = skipWelcome)
-        refresh()
-        return room
     }
 
     suspend fun createConversationalGroup(rawText: String, workspaceID: String? = null): SummonRoom {

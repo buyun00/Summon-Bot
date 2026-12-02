@@ -51,7 +51,6 @@ private struct HomeOrganization: Codable, Equatable, Sendable {
     }
 
     func isPinned(_ itemKey: String) -> Bool { pinnedKeys.contains(itemKey) }
-    func isHidden(_ itemKey: String) -> Bool { hiddenKeys.contains(itemKey) }
 
     mutating func togglePin(_ itemKey: String) {
         if let idx = pinnedKeys.firstIndex(of: itemKey) { pinnedKeys.remove(at: idx) }

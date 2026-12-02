@@ -44,18 +44,6 @@ struct SummonProtocolNotice: View {
     }
 }
 
-struct ResourcesView: View {
-    @Environment(\.dismiss) private var dismiss
-    let section: ResourceSection
-
-    var body: some View {
-        NavigationStack {
-            SummonObjectList(section: section)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } } }
-        }
-    }
-}
-
 struct SummonObjectList: View {
     @Environment(SummonStore.self) private var store
     let section: ResourceSection

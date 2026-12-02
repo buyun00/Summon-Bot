@@ -68,7 +68,6 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
       memoryTopics,
     }),
   };
-  const summaryThrough = snapshot.summary?.through ?? null;
   const prefix = snapshot.summary
     ? [textMessage({
         type: 'derived_history',

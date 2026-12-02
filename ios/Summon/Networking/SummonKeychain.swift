@@ -4,39 +4,6 @@ import Security
 enum SummonKeychain {
     private static let service = "app.summon.native.connection"
 
-    static func migrateStorage() throws {
-        let previous: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "app.relay.native.connection"
-        ]
-        let query = previous.merging([
-            kSecReturnAttributes as String: true,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitAll
-        ]) { _, new in new }
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound { return }
-        guard status == errSecSuccess else { throw KeychainError(status: status) }
-        guard let items = result as? [[String: Any]] else { throw KeychainError(status: errSecDecode) }
-        for item in items {
-            guard let endpoint = item[kSecAttrAccount as String] as? String,
-                  let data = item[kSecValueData as String] as? Data else { throw KeychainError(status: errSecDecode) }
-            let insert: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: endpoint,
-                kSecValueData as String: data,
-                kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            ]
-            let added = SecItemAdd(insert as CFDictionary, nil)
-            guard added == errSecSuccess || added == errSecDuplicateItem else { throw KeychainError(status: added) }
-            let remove = previous.merging([kSecAttrAccount as String: endpoint]) { _, new in new }
-            let deleted = SecItemDelete(remove as CFDictionary)
-            guard deleted == errSecSuccess || deleted == errSecItemNotFound else { throw KeychainError(status: deleted) }
-        }
-    }
-
     static func token(for endpoint: String) -> String {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

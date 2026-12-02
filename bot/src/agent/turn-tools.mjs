@@ -54,13 +54,6 @@ function piExecFingerprint(args = {}) {
   return `${mode}|${cwd}|${normalized}`;
 }
 
-function isExecSessionReceipt(event, platform) {
-  if (!event || event.type !== 'call.receipt') return false;
-  if (event.target?.kind !== 'session') return false;
-  const sess = platform?.executions?.record?.(event.target);
-  return sess?.engine === 'exec';
-}
-
 function isUserRoomMessage(event) {
   return Boolean(event && event.type === 'message' && event.author?.kind === 'user');
 }

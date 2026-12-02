@@ -89,11 +89,6 @@ struct PaperFrame {
         return (value["rows"] as? [[[String:Any]]] ?? []).map { row in row.map { Arc(back:PaperLibrary.path($0["back"] as? [[Any]] ?? []),front:PaperLibrary.path($0["front"] as? [[Any]] ?? []),width:$0["width"] as? Double ?? 1,opacity:$0["opacity"] as? Double ?? 1) } }
     }()
     static func arcs(time:Double)->[Arc] { guard !rings.isEmpty else {return []};return rings[min(Int(time.truncatingRemainder(dividingBy:4.3)*20),rings.count-1)] }
-    static func eyeColor(_ color:String,paper:String)->Color {
-        let value=UInt32(color.dropFirst(),radix:16) ?? 0
-        let light=(Double((value>>16)&255)*0.2126+Double((value>>8)&255)*0.7152+Double(value&255)*0.0722)/255
-        return Color(summonHex:light>0.69 ? "#485346" : paper)
-    }
 }
 
 @MainActor final class PaperMotion:ObservableObject {

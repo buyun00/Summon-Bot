@@ -1,6 +1,6 @@
-import { mkdir, readFile, copyFile, writeFile, rename, unlink } from 'node:fs/promises';
+import { mkdir, copyFile, writeFile, rename, unlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { resolve, join, dirname, relative, isAbsolute } from 'node:path';
+import { resolve, join, dirname, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';

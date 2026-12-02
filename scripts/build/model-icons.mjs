@@ -1,5 +1,5 @@
 import { readFile, writeFile, mkdir, copyFile } from 'node:fs/promises';
-import { resolve, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { Resvg } from '@resvg/resvg-js';

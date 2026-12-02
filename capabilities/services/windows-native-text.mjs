@@ -27,11 +27,6 @@ function isUtf8Prefix(bytes) {
 const maxBufferedBytes = 256 * 1024;
 const preserveBom = { stripBOM: false };
 
-export function validNativeEncoding(encoding) {
-  return typeof encoding === 'string' && /^[\w-]{1,40}$/.test(encoding) &&
-    (encoding === 'auto' || iconv.encodingExists(encoding));
-}
-
 // Decode whole lines before redacting or recording text. Node pipe chunks can
 // split UTF-8 and multibyte OEM characters. Keep a streaming decoder for long lines.
 export function pipeNativeText(stream, write, requested = 'auto') {

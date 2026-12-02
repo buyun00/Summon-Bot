@@ -197,7 +197,6 @@ function renderSettingsPanelBody(tab) {
   if (tab === 'general') {
     const hostLabel = location.host || location.origin;
     const identity = ownerIdentity();
-    const serverProfile = serverUserProfile();
     return `<div class="settings-section">
       <h3 class="settings-group-label">账户</h3>
       <div class="settings-card">
@@ -576,10 +575,6 @@ const NEW_GROUP_SUGGESTIONS = [
   },
 ];
 const state = { bots: [], archivedBots: [], engines: [], roles: [], rooms: [], archivedRooms: [], executions: [], files: [], wakeups: [], workspaces: [], hostProfile: { content: '', updated_at: null, loaded: false }, userProfile: null };
-const resourceLabels = {
-  running_models:'运行中模型请求', running_external:'运行中外部执行',
-  calls:'当前周期调用数', tokens:'当前周期 Token', active_ms:'累计活跃时间（毫秒）',
-};
 const ui = {
   view:'chat', lastPanelView:'overview', settingsTab:'general', returnToSettingsTab:null, hostProfileSaving:false, userProfileSaving:false, roomId:null, creatingRoom:false, creatingRoomBusy:false, draftWorkspaceId:'',
   messages:[], roomActivities:[], roomTasks:[], selectedTaskIdByRoom:{}, draftTaskByRoom:{}, roomDrawerMode:'plan', optimisticRoomWork:{}, roomWorkEpoch:{}, roomSuspendedRuns:[], activityTickerIndex:0, mobileRoom:false, draftReplies:{}, drafts:{}, draftTargets:{}, draftAttachments:{},
@@ -5740,7 +5735,6 @@ function renderRoomExecutionDrawer(room, liveItems) {
 function renderUnifiedWorkBand(room, items, work, drawerOpen) {
   const tasks = currentRoomTasks(room);
   const task = selectedRoomTask(room);
-  const isRunning = Boolean(work && items.length);
   if (task) {
     const taskIdx = Math.max(0, tasks.findIndex(t => t.id === task.id));
     const snap = goalStepSnapshot(task);
