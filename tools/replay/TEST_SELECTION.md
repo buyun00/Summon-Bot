@@ -4,6 +4,16 @@
 
 What would a user or downstream caller observe if this change were wrong? Find the target for that behavior in the selection index. Read its `evidence` in the coverage map and choose a case whose assertions can observe the difference. Ordinary program changes use scripted connections with zero live inference calls. [Selection index](selection-index.json) · [Business coverage](coverage.json)
 
+## First-time setup
+
+If this worktree's dependencies are not installed yet, use Node.js 24 and install the locked npm dependencies from the repository root.
+
+```sh
+npm ci --ignore-scripts
+```
+
+You can now generate read-only selection plans on your own machine. To execute the selected replays, use a disposable Linux runner with Docker.
+
 ## Find the relevant cases
 
 1. **Identify the change.** From the repository root, use `npm run summon:replay -- --plan --changed` to see candidate IDs for staged, unstaged and new files. For a committed feature branch use `--plan --base origin/main --head HEAD`. For a release use `--plan --from-release <previous-release-tag> --head HEAD`. These commands are read-only. For a path marked `needs-classification`, select an ID from the behavior and its actual callers.

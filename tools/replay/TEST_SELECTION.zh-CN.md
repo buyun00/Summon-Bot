@@ -4,6 +4,16 @@
 
 如果这次功能改错了，用户或下游调用方会看到什么差异？用这个差异在选测索引中找目标编号，再读覆盖账里该编号的 `evidence`，选择能实际观察到差异的案例。普通程序改动默认使用脚本连接，真实推理为 0。[选测索引](selection-index.json) · [业务覆盖账](coverage.json)
 
+## 首次使用
+
+如果当前工作树尚未安装依赖，先在仓库根目录使用 Node.js 24 安装锁定的 npm 依赖。
+
+```sh
+npm ci --ignore-scripts
+```
+
+安装后可在本机生成只读选测计划。实际执行所选回放时，使用配备 Docker 的一次性 Linux 运行机。
+
 ## 从改动找到案例
 
 1. **确定改动范围。** 在仓库根目录用 `npm run summon:replay -- --plan --changed` 查看暂存、未暂存和新增文件的候选编号。已提交的功能分支用 `--plan --base origin/main --head HEAD`，发版用 `--plan --from-release <上次发布标签> --head HEAD`。这些命令只读。文件提示为 `needs-classification` 时，根据实际调用方和行为手动选编号。
