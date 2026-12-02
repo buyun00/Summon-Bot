@@ -1,5 +1,17 @@
 import { actor, peerHttp, registerNode } from './relay-http.mjs';
 import { roomHistory } from './room-inputs.mjs';
+import { facts } from '../protocol.mjs';
+
+export async function scriptModel(run, { bot, purpose, request }) {
+  if (bot !== 'lead' || purpose !== 'conversation') return;
+  const current = facts(request.messages).findLast(f => f.type === 'current_room_inputs');
+  if (current?.room !== run.rooms.desk.id || !current.message_ids?.length) return;
+  const sources = await Promise.all(current.message_ids.map(id => run.api.get('/events/' + encodeURIComponent(id))));
+  run.note('relay.lead.inputs', { room: current.room, messages: sources.map(m => ({ id: m.id, client: m.clientId })) });
+  if (sources.every(m => m.roomId === current.room && m.senderId === 'user' &&
+    ['shared-key', 'tunnel-send'].includes(m.clientId) && /^(库房登记|已核对库房) [01]$/u.test(m.content)))
+    return { text: '库房回执已阅。' };
+}
 
 async function postWhileSubscribed(hub, token, send) {
   const stream = await fetch(new URL('/hub/events', hub.url), {
