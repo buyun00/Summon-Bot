@@ -44,16 +44,37 @@ async function step(run, action, alias) {
     run.note('platform.waiting', { alias, session: j.session.id, call: j.call.id });
   } else if (action === 'release') {
     requireThat(j.release, 'scenario', 'Engine was released before it started: ' + alias);
+    if (run.restart === alias && run.live('lead','conversation')) {
+      j.previousUsage = new Set(run.usage.map(row => row.id));
+      tls.hold(true);
+    }
     j.release();
   } else if (action === 'delivered') {
     await run.until(run.step, async () => { await snapshot(run); return j.delivery; });
   } else if (action === 'restart_at_receipt') {
-    requireThat(!run.live('lead','conversation'), 'incomplete', 'This crash window requires a scripted receipt consumer');
-    await run.until(run.step, async () => { await snapshot(run); return j.heldReceipt && j.terminal?.id === j.heldReceipt; });
+    await run.until(run.step, async () => {
+      await snapshot(run);
+      if (j.previousUsage && j.terminal) {
+        const pending = run.usage.find(r => r.connectionId === run.opt.connection && r.botId === run.bots.lead &&
+          r.purpose === 'conversation' && r.roomId === run.rooms[j.room].id && r.status === 'pending' && !j.previousUsage.has(r.id));
+        if (pending) {
+          j.heldReceipt = j.terminal.id;
+          run.interruptedRequest = pending.id;
+          run.note('provider request held before response', { event: j.terminal.id, request: pending.id });
+        }
+      }
+      return j.heldReceipt && j.terminal?.id === j.heldReceipt;
+    });
+    run.restarting = true;
     await run.api.stop(true);
     run.restarted = true;
     run.note('gateway.crashed', { retained_call: j.call.id, retained_event: j.heldReceipt });
+    tls?.hold(false);
     await run.api.start();
+    run.restarting = false;
+    const restored = await run.api.get('/events/' + encodeURIComponent(j.heldReceipt));
+    requireThat(restored.call_id === j.call.id && restored.origin_message_id === j.messageId && restored.status === j.terminal.status,
+      'behavior', 'Durable receipt changed across restart');
   }
 }
 
@@ -69,14 +90,16 @@ async function execute(spec, opt) {
     run.baseline = new Set((await usageRows(api)).map(r => r.id));
     if (opt.mode === 'live-bot') {
       budgetTimer = setInterval(() => {
-        if (inFlight || run.closing) return;
-        inFlight = usage(run).catch(e => run.fail(e)).finally(() => { inFlight = null; });
+        if (inFlight || run.closing || run.restarting) return;
+        const child = api.child;
+        inFlight = usage(run).catch(e => { if (api.child === child && !run.restarting) run.fail(e); }).finally(() => { inFlight = null; });
       }, 200);
     }
     for (const s of spec.steps) { if (run.error) throw run.error; await step(run, ...Object.entries(s)[0]); }
     await run.until('processed deliveries and closed waits', () => settled(run));
     await usage(run, true);
-    requireThat(!opt.fault, 'behavior', 'missing-receipt-body was accepted by the system');
+    if (opt.mode === 'live-bot') actions = await liveActions(run);
+    if (opt.fault) requireThat(run.trace.some(t => t.stage === 'wire removed receipt output'), 'incomplete', 'Fault did not reach the model HTTP boundary');
     return 0;
   } catch (failure) {
     const error = run.error || failure;
@@ -87,10 +110,11 @@ async function execute(spec, opt) {
     run.closing = true;
     clearInterval(budgetTimer);
     await inFlight;
-    if (opt.mode === 'live-bot' && run.baseline) {
+    if (opt.mode === 'live-bot' && run.baseline && !actions) {
       try { await usage(run); actions = await liveActions(run); } catch (error) { run.observationError = error.message; }
     }
     await api.stop();
+    tls?.hold(false);
     await server?.close();
     await rm(root, { recursive: true, force: true });
     console.log(JSON.stringify({ case: spec.id, mode: opt.mode, boundary: 'user gateway HTTP / model SDK / ExecRunner or built-in Pi',

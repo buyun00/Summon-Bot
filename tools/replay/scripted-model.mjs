@@ -1,5 +1,5 @@
 import { capture, content, facts, tool } from './protocol.mjs';
-import { requireThat, ReplayError } from './scenarios.mjs';
+import { requireThat } from './scenarios.mjs';
 
 function one(candidates, label) {
   requireThat(candidates.length === 1, 'scenario', (candidates.length ? 'Ambiguous' : 'Unmatched') + ' ' + label);

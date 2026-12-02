@@ -43,7 +43,8 @@ export async function prepare(run, root, server) {
   }
   requireThat(new Set(connections.map(c => c.id)).size === connections.length, 'scenario', 'Live connection id collides with script connection');
   await ownedFile(join(config, 'model-connections.json'), JSON.stringify({ schemaVersion: 3, activeId: 'global-conversation',
-    roleRouting: routing, primaryEngineId: 'codex', autoConfig: { customized: true }, connections }));
+    roleRouting: routing, engineRouting: { codex: { standard: { model: 'script-engine' } } },
+    primaryEngineId: 'codex', autoConfig: { customized: true }, connections }));
   const engine = join(data, 'engines', 'codex');
   await mkdir(engine, { recursive: true });
   const original = JSON.parse(await readFile('/opt/summon/bundled-engines/codex/engine.json', 'utf8'));

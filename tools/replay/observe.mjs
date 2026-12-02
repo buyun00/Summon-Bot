@@ -23,7 +23,7 @@ export async function usage(run, final = false) {
   for (const r of target) requireThat(r.botId === run.bots[run.opt.bot] && run.opt.purposes.includes(r.purpose), 'runtime', 'Non-target live invocation ' + r.id + ' ' + r.botId + '/' + r.purpose);
   const tokens = target.reduce((sum, r) => sum + (r.totalTokens || 0), 0);
   requireThat(target.length <= run.opt.maxCalls && tokens <= run.opt.maxTokens, 'incomplete', 'Live budget exhausted; calls=' + target.length + ' known tokens=' + tokens);
-  requireThat(!target.some(r => ['failed','unknown'].includes(r.status)), 'runtime', 'Live provider did not complete a request');
+  requireThat(!target.some(r => r.id !== run.interruptedRequest && ['failed','unknown'].includes(r.status)), 'runtime', 'Live provider did not complete a request');
   if (final) for (const p of run.opt.purposes) requireThat(target.some(r => r.purpose === p && r.status === 'succeeded' && r.sentModel),
     'incomplete', 'No successful live provider response for ' + p);
 }
