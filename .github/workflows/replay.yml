@@ -1,6 +1,21 @@
 name: End-to-end replay
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'bot/**'
+      - 'capabilities/**'
+      - 'web/**'
+      - 'relay/**'
+      - 'bundled-bots/**'
+      - 'bundled-engines/**'
+      - 'bundled-skills/**'
+      - 'tools/replay/**'
+      - '.github/workflows/replay.yml'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'release.json'
   workflow_dispatch:
     inputs:
       selection:
@@ -32,7 +47,7 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Run the selected replay
         env:
-          SELECTION: ${{ inputs.selection }}
+          SELECTION: ${{ inputs.selection || 'release' }}
         run: |
           if [[ "$SELECTION" == release ]]; then
             npm run summon:replay -- --suite release --mode scripted
@@ -40,7 +55,7 @@ jobs:
             npm run summon:replay -- --case "$SELECTION" --mode scripted
           fi
       - name: Prove a missing terminal body fails the oracle
-        if: ${{ !cancelled() && (inputs.selection == 'release' || inputs.selection == 'report-lookup') }}
+        if: ${{ !cancelled() && ((inputs.selection || 'release') == 'release' || inputs.selection == 'report-lookup') }}
         shell: bash
         run: |
           log="$RUNNER_TEMP/replay-negative.jsonl"

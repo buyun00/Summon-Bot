@@ -13,6 +13,9 @@
 ![Split Layer](https://img.shields.io/badge/Chat_%26_Work-Never_Freezes-597C91?style=flat-square)
 ![Clients](https://img.shields.io/badge/Clients-Web_%7C_Desktop_%7C_iOS_26_%7C_Android-2C4C66?style=flat-square)
 
+[![Source and docs checks](https://github.com/buyun00/Summon-Bot/actions/workflows/source-checks.yml/badge.svg?branch=main)](https://github.com/buyun00/Summon-Bot/actions/workflows/source-checks.yml)
+[![End-to-end replay](https://github.com/buyun00/Summon-Bot/actions/workflows/replay.yml/badge.svg?branch=main)](https://github.com/buyun00/Summon-Bot/actions/workflows/replay.yml)
+
 </div>
 
 ---
@@ -196,6 +199,7 @@
 - [系统总体架构](docs/ARCHITECTURE.zh-CN.md)
 - [EggBot 与内置角色](docs/EGGBOT.zh-CN.md)
 - [模型路由与执行连接](docs/MODEL_CONNECTIONS.zh-CN.md)
+- [Agent 接入支持名单](docs/AGENT_CONNECTION_SUPPORT.zh-CN.md)
 - [Bloub 纸片几何头像](docs/PAPER_AVATARS.zh-CN.md)
 - [网页与 App 访问认证](docs/WEB_AUTH.zh-CN.md)
 ### 部署、开发与发行
@@ -203,6 +207,7 @@
 - [交给 AI 部署](docs/DEPLOYMENT.zh-CN.md)
 - [运行维护](docs/OPERATIONS.zh-CN.md)
 - [开发方式与约定](docs/DEVELOPMENT.zh-CN.md)
+- [端到端业务回放框架](tools/replay/README.zh-CN.md)
 - [四端发行与自动更新](docs/CLIENT_RELEASES.zh-CN.md)
 - [iOS TestFlight 与推送](docs/IOS_TESTFLIGHT.zh-CN.md)
 - [macOS 签名与公证](docs/MACOS_SIGNING.zh-CN.md)
@@ -388,6 +393,7 @@ All detailed guides are maintained in both English and Simplified Chinese:
 - [System Architecture](docs/ARCHITECTURE.md)
 - [EggBot & Built-in Roles](docs/EGGBOT.md)
 - [Model Routing & Connections](docs/MODEL_CONNECTIONS.md)
+- [Agent Connection Support](docs/AGENT_CONNECTION_SUPPORT.md)
 - [Bloub Vector Paper Avatars](docs/PAPER_AVATARS.md)
 - [Web & App Auth](docs/WEB_AUTH.md)
 ### Deployment, Dev & Releases
@@ -395,6 +401,7 @@ All detailed guides are maintained in both English and Simplified Chinese:
 - [AI-Assisted Deployment](docs/DEPLOYMENT.md)
 - [Operations & Maintenance](docs/OPERATIONS.md)
 - [Development Conventions](docs/DEVELOPMENT.md)
+- [End-to-End Business Replay](tools/replay/README.md)
 - [Client Releases & Auto-Update](docs/CLIENT_RELEASES.md)
 - [iOS TestFlight & APNs](docs/IOS_TESTFLIGHT.md)
 - [macOS Signing & Notarization](docs/MACOS_SIGNING.md)

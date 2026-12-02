@@ -101,4 +101,4 @@ npm run summon:replay -- --case report-lookup --mode live-bot --bot lead --purpo
 
 退出 0 表示选中至少一例且必经阶段全部通过。退出 1 表示业务失败。退出 2 表示结论不完整、剧本错误、用途未覆盖或运行环境故障。批量出现 1 和 2 时返回 1。每例输出一行 JSON，含首个失败条件、末次观测、相对时间和真实对象 ID。单独重跑案例即可沿用户消息、供应商工具调用、引擎调用、会话、回执和群交付定位。
 
-GitHub Actions 的 **End-to-end replay** 支持手动选择，也支持通过 `workflow_call` 在调用方同一提交上复用。`selection: release` 执行确定性集合和正文丢失对照。日常推送和 PR 继续运行轻量检查。首版工作流进入默认分支后即可从 Actions 手动派发。
+GitHub Actions 的 **End-to-end replay** 在 `main` 收到运行时代码、内置资源、回放工具或 `release.json` 变更时，自动执行 `selection: release`（确定性集合加正文丢失对照，真实模型调用为 0）；同时也支持手动 `workflow_dispatch` 选例以及通过 `workflow_call` 在调用方同一提交上复用。所有分支推送和 PR 继续运行轻量源码与文档检查。
