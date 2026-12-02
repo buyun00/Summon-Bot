@@ -401,20 +401,22 @@
       "instructions": "真实 SDK 接收文本和工具参数分帧，两个独立 save_file 的 ID 和参数索引交错。对照 ordered 使用相同文本、ID 形式、参数形状和文件。",
       "evidence": "两份真实 SDK 工具回执分别按原调用 ID 读回文件路径，用户收取一次归档结果，两个文件各写一版。",
       "readiness": "script-written",
-      "variant": "interleaved"
+      "variant": "interleaved",
+      "scope": "本变体在每个工具首帧给出完整名称和 ID，按索引传续帧；流式文本和工具参数跨帧。"
     },
     {
       "case": "stream-ordered",
       "variant": "ordered",
       "readiness": "script-written",
-      "evidence": "同一组工具分帧依次完成，各自一次写入及对应回执。作为交错变体的顺序对照。"
+      "evidence": "同一组工具分帧依次完成，各自一次写入及对应回执。作为交错变体的顺序对照。",
+      "scope": "本变体在每个工具首帧给出完整名称和 ID，按索引传续帧；流式文本和工具参数跨帧。"
     }
   ],
   "05.05": [
     {
       "case": "stream-cutoff",
       "instructions": "同一群的 save_file 只收到部分参数便断流；原轮收敛后查文件，再由用户从正常入口主动重试。",
-      "evidence": "首轮零文件，重试后实际 SDK 从完整调用的回执取文件名，用户可见交付关联重试消息且文件恰为第一版。",
+      "evidence": "原消息、原运行与模型工具 ID 下，执行记录、工具回执和文件均为零；重试的真实 SDK 回执、平台写调用和公开发言关联重试消息，唯一文件为第一版。",
       "readiness": "script-written",
       "variant": "interrupted"
     }
@@ -1947,11 +1949,11 @@
       "platform": "web",
       "mode": "component",
       "prerequisites": [
-        "真实 Web 到隔离宿主；知道当前协议号，且能控制该案例的维护排空阶段。"
+        "真实 Web 已能在本例启动；维护变体还需能通过隔离宿主可控地进入、观察和退出排空阶段。"
       ],
       "instructions": "分别用当前和旧协议提交同一合成意图，在维护前/中/后提交不同 clientId；从用户消息回执检查是否受理。",
       "evidence": "协议错误带支持版本，维护答复明确阶段，未受理项无群消息，放行后同一意图只出现一次。",
-      "readiness": "dedicated-environment"
+      "readiness": "infrastructure-pending"
     }
   ],
   "16.05": [
@@ -2103,11 +2105,11 @@
       "platform": "relay",
       "mode": "component",
       "prerequisites": [
-        "真实 Hub 推送登记、两个合成设备/账号和可记录提交的受控推送边界。"
+        "真实 Relay 与两套合成账号可用；登记与撤销的下游提交需要隔离的推送对端以记录实际接收设备。真机抵达另有专项。"
       ],
       "instructions": "记录 A/B，产生仅属于 A 的可推事件，撤销 A 并重复触发；通过正常设备列表查看状态。",
       "evidence": "提交行为只针对正确设备，撤销后停止；列表不含设备私密令牌。真机通知接收另见 18.07。",
-      "readiness": "dedicated-environment"
+      "readiness": "infrastructure-pending"
     }
   ],
   "18.01": [

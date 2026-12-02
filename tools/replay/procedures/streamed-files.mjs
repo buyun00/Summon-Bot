@@ -37,6 +37,22 @@ function observedCalls(request, calls) {
   });
 }
 
+async function recordedWrites(api, conversation, runId, modelCall) {
+  const entries = await pages(api, '/executions/conversation/' + conversation + '?limit=100', 'messages');
+  const results = entries.filter(e => e.run_id === runId && e.message.role === 'toolResult' &&
+    (e.message.toolCallId === modelCall || e.message.toolName === 'save_file'))
+    .map(e => ({ id: e.message.toolCallId, tool: e.message.toolName, error: e.message.isError === true }));
+  const calls = [];
+  let cursor;
+  do {
+    const query = { kind: 'call', scope: { kind: 'conversation', id: conversation }, ...(cursor && { cursor }) };
+    const { result } = await api.post('/platform/find', { arguments: query });
+    calls.push(...result.items.filter(c => c.tool === 'save_file').map(({ id, status }) => ({ id, status })));
+    cursor = result.next_cursor;
+  } while (cursor);
+  return { results, calls };
+}
+
 export async function scriptModel(run, { bot, purpose, request }) {
   if (bot !== 'lead') return;
   if (purpose === 'fast_read') return routeInputs(run, request, msg => msg.senderId === 'user' && [initialText, retryText].includes(msg.content));
@@ -81,14 +97,20 @@ export async function execute(run, { expect, until }) {
     return runs.find(r => ['completed', 'failed', 'interrupted', 'stopped', 'unknown'].includes(r.state));
   }
   let source = await post('catalogue-original', initialText);
+  let conversation;
   if (cutoff) {
     await until('SDK has finished the truncated response', async () => run.breakCall && (await usageRows(run.api))
       .some(r => r.botId === run.bots.lead && r.purpose === 'conversation' && r.roomId === room &&
         !run.baseline.has(r.id) && r.status !== 'pending'));
     const original = await until('the original lead turn settles before admitting a new user retry', () => terminalLead(source.message.id));
+    conversation = (await pages(run.api, '/executions?room=' + room)).find(c => c.kind === 'conversation' && c.bot_id === run.bots.lead)?.id;
+    expect('05.05 the interrupted input has a real lead conversation and run', Boolean(conversation && original.run_id),
+      { room, conversation, run: original.run_id, message: source.message.id });
+    const attempts = await recordedWrites(run.api, conversation, original.run_id, run.breakCall);
     const initial = await files();
-    expect('05.05 interrupted tool arguments do not create any room file before the user retries',
-      initial.length === 0, { cutCall: run.breakCall, run: original, paths: initial.map(f => f.path) });
+    expect('05.05 interrupted tool never executes or returns a tool receipt before the user retries',
+      attempts.results.length === 0 && attempts.calls.length === 0 && initial.length === 0,
+      { cutCall: run.breakCall, run: original, ...attempts, paths: initial.map(f => f.path) });
     source = await post('catalogue-retry', retryText);
   }
   const wanted = cutoff ? editions.slice(0, 1) : editions;
@@ -114,6 +136,16 @@ export async function execute(run, { expect, until }) {
   const sent = await until('user sees the names taken from the real tool results', async () =>
     (await roomHistory(run.api, room)).find(m => m.senderId === run.bots.lead && m.content === text));
   const send = await run.api.get('/calls/' + sent.callId);
+  if (cutoff) {
+    const completed = await until('retried lead turn settles', () => terminalLead(source.message.id));
+    const after = await recordedWrites(run.api, conversation, completed.run_id, run.writes[0].callId);
+    const save = await run.api.get('/calls/' + report.feedback[0].file);
+    expect('05.05 the retry yields one actual tool receipt and one completed platform write sourced by the retry',
+      after.results.length === 1 && after.results[0].id === run.writes[0].callId && !after.results[0].error &&
+      after.calls.length === 1 && after.calls[0].status === 'completed' &&
+      save.tool === 'save_file' && save.source_event_ids?.includes(source.message.id) && save.origin?.run_id === completed.run_id,
+      { run: completed.run_id, message: source.message.id, ...after, write: save.id });
+  }
   expect('Published outcome links to the completed request', send.source_event_ids.includes(source.message.id) &&
     (!cutoff || run.breakCall !== run.writes[0].callId), { message: sent.id, origin: source.message.id, call: sent.callId });
 }

@@ -68,6 +68,22 @@ Scenario authors register variants in `coverage.json`, keyed by target ID. An ex
 
 Single-case execution checks the requested platform and registered variant. Naming a negative variant also requires its registered fault argument. The original `--case report-lookup --fault missing-receipt-body` form remains available. Results include the selection under `requested`, with observed `components`, `platform`, `variant` and `applied_fault` fields.
 
+### Business coverage and independent runs
+
+The 157 target IDs cover 101 program behaviors, 22 model judgments, 31 component targets and three third-party evaluations. Each variant lists its actions and observable criteria. Runnable entries include a case name. Select the IDs affected by a change, then run the commands from that plan on the disposable runner. [Business coverage](coverage.json)
+
+| `readiness` | Next step |
+| --- | --- |
+| `script-written` | Execute `case` and compare its observations with `evidence`. |
+| `recipe-defined` | The setup and criteria are specified. The steps still need an executable fixture. |
+| `infrastructure-pending` | Consult `prerequisites` for the missing driver or observation. |
+| `evaluation-designed` | The contrasting inputs, Bot, purpose and scoring criteria are specified. A live evaluation requires its own connection and budget. |
+| `dedicated-environment` | Run the listed steps on the specified client, device, release environment or provider. |
+
+`lastRun` records the commit, outcome and independent run. A `behavior-failed` entry retains the failed business assertion. For example, target 03.05 received HTTP 200 when an option from a location card was submitted to a time-slot card. The pending count fell from two to one. The report preserves the original expectation and observed count. [Independent card replay](https://github.com/buyun00/Summon-Bot/actions/runs/46805247771)
+
+Run `--case observer-routing --mode scripted` or `--case dreamer-routing --mode scripted` to check the background routes. Targets 15.05 and 15.06 record these runs under `routingCheck.lastRun`. Real task progress and room history activate their respective scripted connections. The quality of the model's judgments requires a separate live evaluation. [Independent background runs](https://github.com/buyun00/Summon-Bot/actions/runs/46807638694)
+
 ## Results and CI
 
 Exit 0 requires a nonempty selection completing every required stage. Exit 1 indicates a business failure. Exit 2 indicates an incomplete result, invalid scenario, missing coverage or infrastructure failure. When a batch has both failures and incomplete cases it returns 1. Each case emits a JSON line with its first failed condition, last observed state, relative timeline and actual object IDs. Rerun a single case to follow its user message, provider tool call, engine call, session, receipt and public delivery.

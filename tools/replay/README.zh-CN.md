@@ -68,6 +68,22 @@ npm run summon:replay -- --case report-lookup --mode live-bot --bot lead --purpo
 
 单例执行也会核对平台和已登记变体。若单独选择负变体，命令还须带上该变体登记的故障参数；原有 `--case report-lookup --fault missing-receipt-body` 可直接使用。结果中的 `requested` 记录选择，`components`、`platform`、`variant` 和 `applied_fault` 列出实际启动与生效情况。
 
+### 业务覆盖账与独立实跑
+
+157 个编号包括 101 项程序行为、22 项真实判断、31 项组件和 3 项第三方专项。每个变体写明操作与可观察的通过依据，有脚本时另列案例名。先根据改动选编号，再在一次性运行机上执行计划返回的命令。[业务覆盖账](coverage.json)
+
+| `readiness` | 从哪里继续 |
+| --- | --- |
+| `script-written` | 用 `case` 执行，按 `evidence` 对照产物。 |
+| `recipe-defined` | 已列出现场和判据，仍需将动作接入剧本。 |
+| `infrastructure-pending` | `prerequisites` 列出该变体所缺的驱动或观察条件。 |
+| `evaluation-designed` | 正反现场、所选 Bot、用途与评判依据已登记。真实评估另需该用途的连接及预算。 |
+| `dedicated-environment` | 按指定客户端、设备、发行环境或供应商的前提执行专项步骤。 |
+
+`lastRun` 记录独立验收使用的提交、结论和实跑链接。`behavior-failed` 保留首个业务断言的实际失败。例如，03.05 在地点卡与时段卡同时待答时返回了 200，待答数从两张降成一张。框架按原判据报错，验收记录保留了复现条件。[03.05 独立实跑](https://github.com/buyun00/Summon-Bot/actions/runs/46805247771)
+
+核对后台用途路由时，单独执行 `--case observer-routing --mode scripted` 或 `--case dreamer-routing --mode scripted`。这两个案例的实跑记录在 15.05 和 15.06 的 `routingCheck.lastRun`。真实任务进展与真实群历史分别触发各自的脚本连接，角色判断质量仍需单独实评。[两种后台用途的实跑](https://github.com/buyun00/Summon-Bot/actions/runs/46807638694)
+
 ## 退出码和 CI
 
 退出 0 表示选中至少一例且必经阶段全部通过。退出 1 表示业务失败。退出 2 表示结论不完整、剧本错误、用途未覆盖或运行环境故障。批量出现 1 和 2 时返回 1。每例输出一行 JSON，含首个失败条件、末次观测、相对时间和真实对象 ID。单独重跑案例即可沿用户消息、供应商工具调用、引擎调用、会话、回执和群交付定位。
