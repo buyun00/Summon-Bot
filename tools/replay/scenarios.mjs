@@ -8,6 +8,22 @@ const read = name => parse(readFileSync(new URL(name + '.yaml', directory), 'utf
 export const names = readdirSync(directory).filter(name => name.endsWith('.yaml') && name !== 'suites.yaml').map(name => name.slice(0, -5));
 export const suites = read('suites');
 
+// Planning also runs on working trees with newly added, renamed or deleted fixtures.
+export function caseSources(name) {
+  const paths = [], visited = new Set();
+  let procedure;
+  for (let id = name; typeof id === 'string' && slug.test(id) && !visited.has(id);) {
+    visited.add(id);
+    paths.push('tools/replay/cases/' + id + '.yaml');
+    if (!names.includes(id)) break;
+    const raw = read(id);
+    procedure ??= raw?.procedure;
+    id = raw?.extends;
+  }
+  if (typeof procedure === 'string' && slug.test(procedure)) paths.push('tools/replay/procedures/' + procedure + '.mjs');
+  return paths;
+}
+
 export class ReplayError extends Error {
   constructor(kind, message) { super(message); this.kind = kind; }
 }
@@ -37,11 +53,12 @@ export function scenario(name, ancestors = []) {
   }
   for (const [alias, room] of Object.entries(spec.rooms)) {
     schema(slug.test(alias) && slug.test(room.workspace) && room.title && typeof room.write === 'boolean', 'Invalid room: ' + alias);
-    for (const file of Object.keys(room.files || {})) schema(/^[\w.-]+$/.test(file) && !['.', '..'].includes(file), 'Invalid fixture filename');
+    for (const file of Object.keys(room.files || {})) schema(file.split('/').every(part => /^[\w.-]+$/.test(part) && !['.', '..'].includes(part)), 'Invalid fixture filename');
     if (room.members) schema(Array.isArray(room.members) && room.members.includes('lead') && room.members.every(alias => botAliases.includes(alias)) &&
       new Set(room.members).size === room.members.length, 'Invalid room members: ' + alias);
   }
   if (spec.kind === 'procedure') {
+    if (spec.components) schema(Array.isArray(spec.components) && spec.components.length && spec.components.every(c => ['web','hub'].includes(c)), 'Invalid procedure components');
     schema(slug.test(spec.procedure) && existsSync(procedureUrl(spec.procedure)), 'Missing procedure for ' + name + ': ' + spec.procedure);
     schema(!spec.jobs && !spec.steps, 'Procedure declares job steps: ' + name);
     return spec;
@@ -81,6 +98,7 @@ export function selected(args) {
   return ids.map(id => {
     const spec = scenario(id);
     if (args.mode) requireThat(!spec.modes || spec.modes.includes(args.mode), 'incomplete', id + ' cannot be scored in ' + args.mode);
+    if (spec.components?.length && args.mode === 'live-bot') throw new ReplayError('incomplete', 'Component procedures use scripted model connections');
     if (args.mode === 'live-bot')
       schema(['global','lead','egg',...Object.keys(spec.bots || {})].includes(args.bot), 'Unknown live subject for ' + id + ': ' + args.bot);
     return spec;
