@@ -1,0 +1,5 @@
+id: room-revision-archive
+kind: procedure
+procedure: room-revision-archive
+rooms:
+  desk: { title: 编目组, workspace: archives, write: false }

@@ -1,0 +1,8 @@
+id: reverse-refusal
+extends: report-reverse
+jobs:
+  southern:
+    emit:
+      - { type: outcome, status: failed, error: '南区档案已封存，原因 ARC-492' }
+    on_receipt: { status: failed, capture: '原因 (ARC-[0-9]+)', reply: '南区未能查询，原因 {{capture}}' }
+    expect: { contains: ARC-492, engine_starts: 1, session_status: failed, forbidden: SR-829 }

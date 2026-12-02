@@ -1,0 +1,5 @@
+id: attachment-boundaries
+kind: procedure
+procedure: attachment-boundaries
+rooms:
+  desk: { title: 附件台, workspace: archive, write: false }

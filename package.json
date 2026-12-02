@@ -13,6 +13,7 @@
     "node": ">=24.0.0"
   },
   "scripts": {
+    "summon:replay": "node tools/replay/run.mjs",
     "check": "node scripts/check/run.mjs",
     "check:docs": "node scripts/check/run.mjs docs",
     "check:docs:external": "node scripts/check/run.mjs external",
@@ -34,6 +35,7 @@
     "release:all": "node scripts/release/cli.mjs all"
   },
   "devDependencies": {
-    "@resvg/resvg-js": "2.6.2"
+    "@resvg/resvg-js": "2.6.2",
+    "yaml": "2.9.1"
   }
 }

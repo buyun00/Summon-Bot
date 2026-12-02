@@ -1,0 +1,6 @@
+id: stream-ordered
+kind: procedure
+procedure: streamed-files
+modes: [scripted]
+rooms:
+  desk: { title: 书目归档, workspace: catalogue, write: false }

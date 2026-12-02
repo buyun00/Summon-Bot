@@ -1,0 +1,5 @@
+id: paired-cards
+kind: procedure
+procedure: paired-cards
+rooms:
+  desk: { title: 派送选项, workspace: archive, write: false }

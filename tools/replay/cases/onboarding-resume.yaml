@@ -1,0 +1,5 @@
+id: onboarding-resume
+kind: procedure
+procedure: onboarding-resume
+rooms:
+  desk: { title: 引导身份, workspace: archives, write: false }

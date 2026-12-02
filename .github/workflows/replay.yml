@@ -1,0 +1,51 @@
+name: End-to-end replay
+
+on:
+  workflow_dispatch:
+    inputs:
+      selection:
+        description: Case id or release for the deterministic suite
+        required: true
+        default: release
+        type: string
+  workflow_call:
+    inputs:
+      selection:
+        required: false
+        default: release
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Run the selected replay
+        env:
+          SELECTION: ${{ inputs.selection }}
+        run: |
+          if [[ "$SELECTION" == release ]]; then
+            npm run summon:replay -- --suite release --mode scripted
+          else
+            npm run summon:replay -- --case "$SELECTION" --mode scripted
+          fi
+      - name: Prove a missing terminal body fails the oracle
+        if: ${{ !cancelled() && (inputs.selection == 'release' || inputs.selection == 'report-lookup') }}
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/replay-negative.jsonl"
+          status=0
+          node tools/replay/run.mjs --case report-lookup --fault missing-receipt-body >"$log" || status=$?
+          cat "$log"
+          test "$status" = 1
+          node tools/replay/check-negative.mjs "$log"

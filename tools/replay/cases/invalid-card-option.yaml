@@ -1,0 +1,5 @@
+id: invalid-card-option
+kind: procedure
+procedure: paired-cards
+rooms:
+  desk: { title: 无效选项, workspace: archive, write: false }

@@ -1,0 +1,18 @@
+id: web-game
+kind: procedure
+procedure: web-game
+components: [web]
+modes: [scripted]
+rooms:
+  desk:
+    title: 编目游戏
+    workspace: exhibits
+    write: false
+    files:
+      spring/manifest.json: '{"entry":"play.html","files":{"play.html":"text/html","old.txt":"text/plain"}}'
+      spring/play.html: '<title>春季展览</title>'
+      spring/old.txt: 'SPRING-43'
+      winter/manifest.json: '{"entry":"play.html","files":{"play.html":"text/html","clue.txt":"text/plain"}}'
+      winter/play.html: '<title>冬季展览</title>'
+      winter/clue.txt: 'WINTER-68'
+      winter/notes.txt: '未发布校样'

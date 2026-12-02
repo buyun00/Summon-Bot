@@ -1,0 +1,5 @@
+id: task-duet
+kind: procedure
+procedure: task-duet
+rooms:
+  desk: { title: 编校任务台, workspace: archive, write: false }

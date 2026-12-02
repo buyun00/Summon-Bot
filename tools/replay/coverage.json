@@ -1,0 +1,2693 @@
+{
+  "01.01": [
+    {
+      "case": "onboarding-resume",
+      "instructions": "用新实例的 /state 取两个内置角色 ID 及维护群 ID，在普通群回读成员；中断后再次取同一组数据。",
+      "evidence": "两次读到同一位 Summon 和同一位 EggBot，系统维护群可找到，普通群使用正确成员 ID。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "onboarding-resume",
+        "commit": "d6e3f1c",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771"
+      }
+    }
+  ],
+  "01.02": [
+    {
+      "instructions": "从无活动连接的引导入口开始，保留 API 返回的缺少模型阶段；再通过模型设置创建本地脚本连接，激活并向维护群发“登记新目录”，把首个聊天请求与刚建的连接 ID 对账。",
+      "evidence": "第一次能读到缺少的条件，配置后能继续，首条业务消息确实发到了选定连接。",
+      "readiness": "infrastructure-pending",
+      "prerequisites": [
+        "可从空连接启动的隔离现场"
+      ]
+    }
+  ],
+  "01.03": [
+    {
+      "instructions": "用三份独立初始现场分别选预置 Codex、未安装的合成引擎、跳过。GET 引导阶段与引擎可用状态，随后投递一条聊天及一单只读查询，分别对照维护任务、不可用原因和引擎启动。",
+      "evidence": "每次回读引导阶段与可用引擎一致。跳过后可继续聊天，后续派工按实际可用性反馈。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "01.04": [
+    {
+      "case": "onboarding-resume",
+      "instructions": "选择引擎时中断一次、跳过并完成后再中断一次；把两个阶段、维护群消息和两个内置 ID 逐项比对。",
+      "evidence": "未完时能从保存的阶段继续，完成状态跨重启保留，重复进入不会额外创建成员或同一项引导工作。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "onboarding-resume",
+        "commit": "d6e3f1c",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771"
+      }
+    }
+  ],
+  "01.05": [
+    {
+      "instructions": "以“春季编目员”写个人显示名，将“编号置于首行”写宿主偏好。主控处理一条新业务，观察实际 SDK 输入所含两项新值，回读 EggBot 原个人名及职责。",
+      "evidence": "用户资料回读正确，涉及该约定的正常模型请求能看到新值，其他成员的个人资料保持各自身份。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "01.06": [
+    {
+      "instructions": "将本例的受控引擎配置写为“需要选择目录”；在引导选择该引擎，维护群处理新的唤醒消息。从配置文件读取该原因，走正常设置修改后重新探测，记录引擎变为可用的时刻和群消息。",
+      "evidence": "维护群收到对应引擎的任务，配置动作后再次探测实际可用状态，用户能分清正在配置和已可派工。",
+      "readiness": "infrastructure-pending",
+      "prerequisites": [
+        "可让维护群探测并实际改变可用性的合成引擎"
+      ]
+    }
+  ],
+  "01.07": [
+    {
+      "instructions": "先用设置读原主引擎，再由主控对实际工具调用设置另一台合成引擎。显式选“默认引擎”的工作读取仅存在新项目的卷号；比较 /model-settings 的生效值与进程启动参数。",
+      "evidence": "设置接口能读回改动，实际工作到达新引擎。工具只回复“设置成功”不足以通过。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "02.01": [
+    {
+      "case": "room-revision-archive",
+      "instructions": "以指定项目、群主控和一句开场材料建群，从群 API 查真实成员、实际绑定和仅有一次的开场消息。",
+      "evidence": "成员 ID、默认成员、项目绑定和开场消息都能从新群回读，开场只出现一次。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "room-revision-archive",
+        "commit": "d6e3f1c",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771"
+      }
+    }
+  ],
+  "02.02": [
+    {
+      "case": "member-reuse",
+      "instructions": "编目专员原在春库，归档专员原在冬库。通过群设置把同一编目专员加到冬库，分别发送不同箱号；匹配两次专员输入和公开答复，检查来源群、项目以及原职责。",
+      "evidence": "两处成员 ID 相同，各群会话、来源消息和交付分开，专员自己的职责仍可读取。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "commit": "bc35a3b",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807145956"
+      }
+    }
+  ],
+  "02.03": [
+    {
+      "case": "room-revision-archive",
+      "instructions": "两个独立回读得到同一修订，甲改名，乙用旧修订置顶真实消息，观测 409，再读当前修订重试并确认两个字段。",
+      "evidence": "陈旧更新收到冲突，重新读取再保存后，两项用户意图均可见，先成功的改动未被静默覆盖。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "room-revision-archive",
+        "commit": "d6e3f1c",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771"
+      }
+    }
+  ],
+  "02.04": [
+    {
+      "case": "member-removed",
+      "instructions": "先点名普通编目专员处理 A，待其收件处理完毕后将它从群移除。群内发送 B，待保留成员的投递完成再查 B 的所有收件人、两位成员工作记录与原会话的授权。",
+      "evidence": "新消息不会触发其普通成员收件，其他成员收到。对其既有会话控制权另按该会话的授权核对。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "commit": "cdaba0e",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46806548088"
+      }
+    }
+  ],
+  "02.05": [
+    {
+      "case": "room-revision-archive",
+      "instructions": "先归档已置顶且有开场消息的群，从活跃列表和归档列表查原 ID；恢复后比较群成员、原消息 ID 及同名群数量。",
+      "evidence": "活跃列表和归档列表反映实际状态，恢复的是原群，历史可回读，群未被复制。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "room-revision-archive",
+        "commit": "d6e3f1c",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771"
+      }
+    }
+  ],
+  "02.06": [
+    {
+      "case": "member-paused",
+      "instructions": "编目专员处理 A；暂停后发送 B，归档后发送 C，恢复并启用后发送 D。分别将收件和工作调用绑定到四个源 ID，比较恢复的个人资料、职责和身份 ID。",
+      "evidence": "暂停期间没有为新输入启动该成员的工作，恢复后能接新工作，原身份和资料仍可查。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "commit": "cdaba0e",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46806548088"
+      }
+    }
+  ],
+  "02.07": [
+    {
+      "case": "direct-room-scope",
+      "instructions": "同一专员的私聊收到“隐记 P-14”，普通群收到“公开 G-22”。让专员只在各自现场复述本轮标记，分别查真实输入、收件、两个历史和群公开输出。",
+      "evidence": "两位目标对话各收到对应输入，私聊标记没有作为公开消息发进群。普通群历史的可读规则另行按产品权限判断。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "commit": "bc35a3b",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807145956"
+      }
+    }
+  ],
+  "03.01": [
+    {
+      "case": "recovery-retry",
+      "instructions": "原 clientId 在等引擎、重启完成及重连后各重发，GET /messages/receipt 根据原 clientId 查到原消息、调用、作者和房间；全程仅一次引擎启动和交付。",
+      "evidence": "查询原回执得到同一消息。若该消息要求派工，外部引擎只见一次启动。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "recovery-retry",
+        "commit": "7f8262a",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805064659"
+      }
+    }
+  ],
+  "03.02": [
+    {
+      "case": "message-identity-pages",
+      "instructions": "同一人在同群以不同 clientId 两次发送完全相同的正文；独立 GET 两份回执，再读历史并比对两个消息、调用和提交 ID。",
+      "evidence": "群里有两条不同的用户消息，各自可查到原回执，正文相同不会吞掉其中一次。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "message-identity-pages",
+        "commit": "d6e3f1c",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771"
+      }
+    }
+  ],
+  "03.03": [
+    {
+      "case": "address-by-id",
+      "instructions": "在同群创建两个同名“校对员”，发送两条相同原文；回复第二条并点名第二位。读取消息 replyTo、mentions、投递及相应主对话输入，对照第一条及另一位同名者。",
+      "evidence": "公开引用指向选定的原消息，投递给实际点名成员，正文与引用能从用户视角读回。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "commit": "bc35a3b",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807145956"
+      }
+    }
+  ],
+  "03.04": [
+    {
+      "case": "paired-cards",
+      "instructions": "主控通过两次真实 send 创建时段卡和地点卡，只答时段，再跳过地点；核对问题、选项、答复 ID 和未答计数 2/1/0。",
+      "evidence": "答复记录指向对应问题及选项，只结清选中的卡，剩下的未答问题仍可见。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "paired-cards",
+        "commit": "d6e3f1c",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771"
+      }
+    }
+  ],
+  "03.05": [
+    {
+      "case": "invalid-card-option",
+      "instructions": "把地点卡的 east 当作时段卡选项提交。请求必须被拒绝，两个问题仍待答；随后用合法 noon 答时段、跳过地点，检查每张卡只有自己的答复。",
+      "evidence": "用户拿到明确的失败，原卡继续可答。随后提交有效答案只产生一份有效答复。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "behavior-failed",
+        "case": "invalid-card-option",
+        "commit": "57bd9e5",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46808300411",
+        "finding": "地点卡的 east 提交到时段卡后返回 200，待答数从 2 变为 1。"
+      }
+    }
+  ],
+  "03.06": [
+    {
+      "instructions": "主控第一次 send 同时发送“样张已收”和内部箱号 W-33，第二次只发内部明细 W-34。分别从公开历史、工作记录和同事实际请求查出两种内容及对应工具调用。",
+      "evidence": "从公开消息、工作详情和传给同事的输入分别核对内容，内部进度不会被误判为已经向用户交付。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "03.07": [
+    {
+      "instructions": "从本例群取同步游标 C0，保持另一已认证客户端健康，断开第一个事件流。跨实际日志保留窗口再取 C1，离线期间新发一条标记；以 C0 得快照、以 C1 得增量并应用，两者的有序消息和群修订必须一致。",
+      "evidence": "两种恢复途径最后读到同一组消息及修订，没有重复或缺口。重复通知不会导致再发送用户请求。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "03.08": [
+    {
+      "case": "message-identity-pages",
+      "instructions": "每页仅取两条，在第一页读完后插入一条新消息；沿真实游标翻到底，原有五个 ID 顺序与唯一性正确，回到最新看到第六条。",
+      "evidence": "翻页与回到最新能找到两端标记，每个消息 ID 只出现一次，最新消息仍可继续读到。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "message-identity-pages",
+        "commit": "d6e3f1c",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771"
+      }
+    }
+  ],
+  "03.09": [
+    {
+      "instructions": "主控先发自由文本追问“给哪个库房”，再发送含“周一/周二”的选择卡。用户带 reply_to 回答“甲库”；检查选择卡仍可答，再答周二，分别核对实际消息引用和待办计数。",
+      "evidence": "用户能找到待答项，自由文本和卡片答案各归原问题，回答其一不会把另一项错误标为已处理。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "04.01": [
+    {
+      "instructions": "同批快读收进“收到，存档”和“请查当天班次”。按各自真实消息 ID 指定 quiet/main；主对话请求只将后者列作当前输入，前者已有处理记录且没有为它公开或派工。",
+      "evidence": "甲已处理且无额外发言，进入主对话的是乙消息。两笔结果能分别关联原消息 ID。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "04.02": [
+    {
+      "instructions": "设置专员负责入库步骤：分别点名它、回复它的消息、让该步骤到达负责人。比对每笔的真实收件、结构化路由与快读账本、启动归属，旁听者不得重复操作。",
+      "evidence": "应接手的成员获得输入，其他成员没有重复工作。记录本次实际走结构化分流还是快读模型。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "04.03": [
+    {
+      "instructions": "以两条独立消息构成真实快读批次：一轮只返回第一条 ID，再一轮返回无法解析的 JSON。观察遗漏项确实触发回退、记下回退原因和最终处理 ID，已明确 quiet 的消息不可错误重派。",
+      "evidence": "按产品的回退规则仍能处理对应消息，能区分回退和模型给出的决定，没有悄悄丢件。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "04.04": [
+    {
+      "instructions": "在主控真实会话生成第一条应答前暂扣模型 HTTP；由用户补入“加入样本 Q8”，再释放。下一轮实际模型请求或工作工具包含 Q8 并对原事处理一次，核对两个输入 ID。",
+      "evidence": "补充进入该工作的后续输入，能从下一次模型请求或实际工具输入找到其标记，只处理一次。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "04.05": [
+    {
+      "instructions": "先让库存查询停在外部引擎受理屏障；同群问一个与它无关、可直接回答的问题。先等新问题公开答复，再释放旧查询，确认两条用户结果及各自来源。",
+      "evidence": "新问题在旧引擎结果释放前得到回应，旧会话还能按原任务继续。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "04.06": [
+    {
+      "instructions": "脚本先用 send 发“正在查箱号”，看到实际工具回执后才 open_session。记录进度消息、引擎真实启动和终态编号，比较先后次序与唯一工作调用。",
+      "evidence": "群里出现说明，随后实际发生派工。只有进度说明的轨迹不能通过。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "04.07": [
+    {
+      "instructions": "一次只生成内部总结“已收集材料”，另一现场从同样内容触发真实 send。观察用户历史与工作明细；若运行时请求补发，只能产生一份与对应调用相关的公开成果。",
+      "evidence": "只把用户能回读的群消息计为交付。运行时有机会补发时，最终公开结果只出现一次。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "04.08": [
+    {
+      "instructions": "在带 end_turn 的真实工具应答尚在途时投递补充，在另一现场令该工具返回业务错误。观察下一次请求含原输入或错误 ID，原已受理引擎仍回传，分别检查处理记录。",
+      "evidence": "已受理的后台工作仍可回传，未处理输入或错误有后续处理记录，没有因结束本轮而丢失。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "05.01": [
+    {
+      "instructions": "给 lead 快读、主对话、Pi 和全局观察器不同的脚本端点。触发完整派工并使任务达到观察器取样条件；分别核对实际请求与用途账本，再只切换 lead 主对话重做。",
+      "evidence": "各请求到达预定端点，使用账本记录实际用途。切换一位 Bot 不会顺带把观察器切到真实供应商。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "05.02": [
+    {
+      "instructions": "两成员绑定相同显示模型，只有校对员的 conversation 更改连接，快读沿用原配置。二人同群各处理一条消息，从 HTTP 端点与 usage 的 botId/purpose/connectionId 核对四种组合。",
+      "evidence": "按连接和用途区分请求，其他成员及其他用途继续使用各自的有效配置。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "05.03": [
+    {
+      "instructions": "Pi 读完第一段后停在工具回调；修改该用途默认连接，在原会话送第二段，另开新会话。对照两次 Pi 模型请求的会话与绑定，再用已保存绑定确实无效的变体检查显式错误。",
+      "evidence": "新会话按新设置建立。原会话按已存绑定继续，或在绑定失效时给出可辨识错误。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "05.04": [
+    {
+      "case": "stream-interleaved",
+      "instructions": "真实 SDK 接收文本和工具参数分帧，两个独立 save_file 的 ID 和参数索引交错。对照 ordered 使用相同文本、ID 形式、参数形状和文件。",
+      "evidence": "两份真实 SDK 工具回执分别按原调用 ID 读回文件路径，用户收取一次归档结果，两个文件各写一版。",
+      "readiness": "script-written",
+      "variant": "interleaved",
+      "scope": "本变体在每个工具首帧给出完整名称和 ID，按索引传续帧；流式文本和工具参数跨帧。",
+      "lastRun": {
+        "result": "passed",
+        "commit": "57bd9e5",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46808300411"
+      }
+    },
+    {
+      "case": "stream-ordered",
+      "variant": "ordered",
+      "readiness": "script-written",
+      "evidence": "同一组工具分帧依次完成，各自一次写入及对应回执。作为交错变体的顺序对照。",
+      "scope": "本变体在每个工具首帧给出完整名称和 ID，按索引传续帧；流式文本和工具参数跨帧。",
+      "lastRun": {
+        "result": "passed",
+        "commit": "57bd9e5",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46808300411"
+      }
+    }
+  ],
+  "05.05": [
+    {
+      "case": "stream-cutoff",
+      "instructions": "同一群的 save_file 在参数中途断流，读回原 SDK 用量、会话状态、执行明细和平台调用。允许产品自动重试；已挂起的原运行用用户重试入口恢复，已结束的空操作由用户重新提交。",
+      "evidence": "半截参数在恢复前留下零执行回执、零平台写调用和零文件。完整参数进入 SDK 后，唯一写入的文件为第一版，工具回执、平台调用和公开结果均关联发起的用户操作。",
+      "readiness": "script-written",
+      "variant": "interrupted",
+      "lastRun": {
+        "result": "passed",
+        "commit": "35150d7",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46808910500",
+        "finding": "首个请求 failed，原会话和收件运行均为 suspended / model_response_incomplete。工具回执、平台写调用、房间文件均为零。用户重试同一个运行，得到一笔完整 save_file 回执、一笔完成的平台调用、一个第一版文件，公开结果关联原消息。"
+      }
+    }
+  ],
+  "05.06": [
+    {
+      "instructions": "在受理前撤回专员对目标脚本连接的模型授权。首条要求停在拒绝，恢复授权后继续原群原任务。核对拒绝阶段零副作用及新请求命中获准连接。",
+      "evidence": "拒绝阶段没有声称任务成功，可恢复的工作能沿原上下文继续，使用的是刚获准的连接。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "05.07": [
+    {
+      "instructions": "对相同合法模型请求，分别先返回一次 429 后成功、持续返回 401。数脚本 HTTP 与产品用量重试，检查永久失败能定位到原连接和任务，并在有限次数内终止。",
+      "evidence": "重试次数和等待有界，持久失败能定位到对应连接，原任务不会悄悄换身份执行或无限派工。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "05.08": [
+    {
+      "instructions": "为自定义聊天地址设置唯一模型名，记录真实 SDK 的路径、模型、stream 和工具增量；模型工具从群发表内容。仅将接受并读懂的协议计入该次结果。",
+      "evidence": "所选协议、模型名和流式工具结果与配置一致。每一种声明覆盖的协议有自己能读懂请求的脚本端点。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "05.09": [
+    {
+      "instructions": "在两群以不同用途发送成功、失败、无供应商 usage 的响应。按真实 requestId 找回用量记录，验证状态、归属、缺失来源标识与供应商实际报告的数值。",
+      "evidence": "请求数能按群、成员和用途追溯。失败状态保留，缺失的费用或 token 显示未知，不凭空补成精确值。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "06.01": [
+    {
+      "case": "task-duet",
+      "instructions": "用两条独立用户消息建 inquiry 与 execute 两张任务卡，从群面板读各自来源、负责人、意图和后续更新。",
+      "evidence": "回读两张任务卡的意图、来源与负责人，后续跟进走对应任务。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "task-duet",
+        "commit": "d6e3f1c",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771"
+      }
+    }
+  ],
+  "06.02": [
+    {
+      "instructions": "Bot 先 open_session 形成自动任务，等引擎启动后同一负责人调用 update_task 补具体标题、验收标准、步骤。核对最初任务 ID 和原会话，面板同一工作仅一张卡。",
+      "evidence": "原会话仍归到相应任务，群面板没有两张重复记录。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "06.03": [
+    {
+      "case": "task-duet",
+      "instructions": "同负责人两张卡分别等待校样与完成排号，交错按 ID 更新；逐次比较另一卡修订、步骤备注、成果与原消息。",
+      "evidence": "每次更新只改目标卡的步骤、进展和交付，各自历史可追溯。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "task-duet",
+        "commit": "d6e3f1c",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771"
+      }
+    }
+  ],
+  "06.04": [
+    {
+      "instructions": "甲完成清点步骤并把“已点 17 件”的依据和后续步骤交乙。乙从自己真正收到的步骤/交接读出件数再交付，回查负责人、两步、交接引用与最终结果。",
+      "evidence": "乙收到自己的步骤及已有材料，原负责人和已完成步骤保留，最终交付有明确归属。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "06.05": [
+    {
+      "instructions": "两个在途任务分别等待一张选择卡和被扣住的引擎。先投递无关消息，再答卡，再释放引擎；三个时刻分别回读两任务的状态、等待原因和结果来源。",
+      "evidence": "对应任务继续，另一项仍显示正确的等待原因，发来无关消息不会提前结案。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "06.06": [
+    {
+      "case": "task-duet",
+      "instructions": "完成“编排目录”后用户停止另一张仍在等校样的卡。从同群面板比对终态、执行人和只属于完成任务的完成里程碑。",
+      "evidence": "用户能分别看到完成与停止原因，后续面板和提醒没有把已停止工作自动标成成功。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "task-duet",
+        "commit": "d6e3f1c",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771"
+      }
+    }
+  ],
+  "06.07": [
+    {
+      "instructions": "让观察器在第一条证据后更新面板，在重复故障后发含私有编号的告警。读任务面板、负责人收件、旁听成员输入和群历史，检查进展与私有警报的不同受众。",
+      "evidence": "面板展示进展，实际投递只到应处理的负责人，公开群历史没有冒出私有警报正文。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "06.08": [
+    {
+      "instructions": "在同一来源用户问题上执行普通工作及显式 private_work 工作。记录两次调用与会话，再读群工作记录和私有执行详情，公开记录须关联原工作来源但不能暴露私有标记。",
+      "evidence": "群内工作记录能关联到原问题和实际动作，私有工作的工具细节不出现在群的工作时间线。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "07.01": [
+    {
+      "instructions": "春库和冬库放同名 rack.txt、内容分别为架位 C7/D9；指定冬库 Codex 与配置的标准档位。外部进程从实际 cwd 读取文件，检查启动目录、模型档位和终态架位。",
+      "evidence": "脚本进程实际收到指定引擎的启动、正确目录和生效参数，结果来自目标项目。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "07.02": [
+    {
+      "case": "pi-paired-records",
+      "instructions": "Pi 真实读取 subject.txt 和 shelf.txt；两文件的局部值组合成唯一索引，只从两条匹配的 read 工具返回构造。主控仅从实际 Pi 回执读该索引，检查两次读取及 Pi 单独用量。",
+      "evidence": "真实 Pi 会话中发生两次读取，派工主控能从 Pi 结果得出组合值，Pi 的用量独立可查。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "commit": "cdaba0e",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46806548088"
+      }
+    }
+  ],
+  "07.03": [
+    {
+      "instructions": "在隔离工人运行允许的固定 exec 测试程序，一次输出 OK-61 后退出 0，一次写 ERR-72 到 stderr 后非零退出，另设零输出成功对照。用会话和用户结果区分三种终态。",
+      "evidence": "执行结果带实际退出状态和相应输出，用户能区分失败跟空输出。",
+      "readiness": "infrastructure-pending",
+      "prerequisites": [
+        "隔离执行器只放行剧本的受控 exec 程序"
+      ]
+    }
+  ],
+  "07.04": [
+    {
+      "instructions": "先停用预置 Codex，使用同一引擎 ID 发只读任务；取真实拒绝与零启动。启用后重新提交独立操作，从实际脚本引擎启动及终态核对会话和业务输出。",
+      "evidence": "未受理时没有子进程启动，原因可见。有效派工由真实执行器启动并关联会话。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "07.05": [
+    {
+      "case": "engine-paired-questions",
+      "instructions": "同一真实会话提出 period 和 dock 两个问题。先不指定 request_id 试答，再指定 dock/period 逆序作答；每个问题只接受自己正文和实际输入调用 ID，完成后待答列表清空。",
+      "evidence": "回答到达正确请求，未确定目标时不会投错，已撤销的请求不会继续显示待答。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "commit": "cdaba0e",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46806548088"
+      }
+    }
+  ],
+  "07.06": [
+    {
+      "instructions": "在可控会话分别发送软补充、interrupt 纠偏与已完成工作的新一轮。把三个用户操作的 call_id 与进程收到的帧、会话/新一轮终态对应，不能把软追加当成硬中断。",
+      "evidence": "引擎收到与三种意图匹配的控制输入，用户能核对当前会话和后续结果。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "07.07": [
+    {
+      "instructions": "引擎确认开始后从会话控制 API stop；观察子进程收到停止，然后在原调用发送旧进度与迟到成功。等已停止状态可回读，群里无迟到成功，另单可继续。",
+      "evidence": "停止到达目标进程，终态与用户所见一致，迟到事件没有产生新的成功交付。",
+      "readiness": "infrastructure-pending",
+      "prerequisites": [
+        "引擎停止帧与停止后原进程迟到事件的受控边界"
+      ]
+    }
+  ],
+  "07.08": [
+    {
+      "instructions": "两个写任务争同一合成项目，扣住首个进程后排第二个；再用同目录两份只读任务对照。记录每个实际启动/释放时刻和文件标记，验证写串行、读可并行。",
+      "evidence": "写任务不在同一时段修改该目录，排队任务最终获得执行机会，只读任务能按可用资源并行。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "07.09": [
+    {
+      "instructions": "引擎依协议发送检索进度、一次工具事件及仅终态才包含的卷号。用户会话日志带正确 call/session ID，负责人的公开 send 只能使用终态卷号，拒绝进度中的诱饵卷号。",
+      "evidence": "日志能定位到原会话和本次调用，用户拿到的结果取自实际终态，进度文本不能替代结果。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "07.10": [
+    {
+      "instructions": "保留原厂 Codex 桥或 ACP 桥，在其下游放受控协议对端，记录握手版本、原生会话 ID、工具进展、问题应答和终态帧。每种协议/桥单列结果。",
+      "evidence": "启动、原生会话标识、工具进展、补充输入和终态经过原桥正确转换。每种已验桥与协议单列覆盖。",
+      "readiness": "infrastructure-pending",
+      "prerequisites": [
+        "原厂桥下游可编排的本地协议对端"
+      ]
+    }
+  ],
+  "07.11": [
+    {
+      "instructions": "对 A、B 注入引擎已受理后带到期时间的额度冷却；取消 B，让 A 到时恢复，核对 A 原任务获得终态和 B 零次再启动。",
+      "evidence": "仍有效的工作依照冷却规则恢复并获得终态，已取消工作不会在冷却结束后偷偷启动。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "08.01": [
+    {
+      "case": "report-lookup",
+      "instructions": "唯一的 NR-614 来自引擎终态，模型只从匹配调用正文提取，再读原群消息；配套缺正文故障必须在捕获处失败且零公开交付。",
+      "evidence": "在引擎结果、派工方模型请求和原群用户消息三处找到同一编号。回执正文缺失时该断言失败。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "report-lookup",
+        "commit": "f37af69",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46804623420"
+      }
+    },
+    {
+      "case": "report-lookup",
+      "variant": "missing-receipt-body",
+      "fault": "missing-receipt-body",
+      "expectedExit": 1,
+      "instructions": "npm run summon:replay -- --case report-lookup --fault missing-receipt-body",
+      "evidence": "在引擎结果与保留的调用/事件 ID 相同的条件下，移除实际 SDK 请求的回执正文，首错为 capture_missing，原群没有公开成果。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "expected-failure-observed",
+        "commit": "f37af69",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46804623420"
+      }
+    }
+  ],
+  "08.02": [
+    {
+      "case": "reverse-refusal",
+      "instructions": "两群同时在途、南区先失败 ARC-492，北区后成功 NR-614；两次回执和两次原群交付分别唯一，禁止错投或虚报成功。",
+      "evidence": "两个不同编号各只出现在对应群，实际完成顺序和归属分别成立。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "reverse-refusal",
+        "commit": "f37af69",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46804623420"
+      }
+    }
+  ],
+  "08.03": [
+    {
+      "instructions": "同一群生成两张显式任务卡，每张绑定一个真实会话和独立产物。先放第二个结果，核对会话/等待者/公开 send 的源回执和消息 taskId，再放第一个。",
+      "evidence": "每个回执唤醒自己的等待者，成果各归原任务，单凭发回同一个群不足以通过。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "08.04": [
+    {
+      "instructions": "在引擎协议允许重复的同一原生位置重投终态，再送一条较早进度。核对产品确认、等待消费次数、任务状态和原群交付，一份结果且不倒退。",
+      "evidence": "同一终态只被消费一次，任务不会倒退成运行中，也不会重复向群交付。",
+      "readiness": "infrastructure-pending",
+      "prerequisites": [
+        "协议内保留原事件位置并重复投递的驱动"
+      ]
+    }
+  ],
+  "08.05": [
+    {
+      "instructions": "让有副作用的外部工作确认接单但暂不提交终态，然后中断进程或协议连接。检查已受理事实、未知/待核实标志，以独立进程受理计数排除自动重复执行。",
+      "evidence": "能查明哪些事实已确认。无法确认结果时保留未知或待核实状态，不擅自第二次执行有副作用的工作。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "08.06": [
+    {
+      "case": "recovery-retry",
+      "instructions": "模型收到并暂扣真实终态，网关重启后恢复同一回执，原引擎不重开，原群仅交付一次。",
+      "evidence": "用原数据重新启动后，原会话有且只有一份公开交付，引擎没有被重开。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "recovery-retry",
+        "commit": "f37af69",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46804623420"
+      }
+    }
+  ],
+  "08.07": [
+    {
+      "instructions": "让 Bot 用真实 send 完成交付，在其下一次模型调用结束前中断网关。继续同一数据后，查原消息、公开 send 的调用、恢复上下文及交付次数。",
+      "evidence": "原公开消息保留且只出现一次。恢复后的负责人能从原调用和交付记录辨认这项工作已经回报。",
+      "readiness": "infrastructure-pending",
+      "prerequisites": [
+        "在实际公开 send 与回合提交之间的因果屏障"
+      ]
+    }
+  ],
+  "08.08": [
+    {
+      "instructions": "引擎等待期间归档来源群或暂停原负责人，保留相似项目干扰群后释放终态。按当前产品规则查结果落点、接收主体和不能原路交付的原因，干扰群无该编号。",
+      "evidence": "平台按现有交付规则把结果留在可查的位置或交给宿主，记录原因，其他普通群不会收到这次成果。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "08.09": [
+    {
+      "instructions": "先让 A 失败，用户明确重试后等 B 实际受理，再给 A 投递迟到终态。比较原始和重试的调用 ID、原生进程次数，B 的任务只能因 B 终态完结。",
+      "evidence": "可以追溯两次尝试各自的 ID、结果和来源，旧回执没有把新尝试提前结案。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "09.01": [
+    {
+      "instructions": "先发“蓝架每周四封存”，以可区分的真实消息使公开历史整理跑完，再问“本周何时封存”。从后续 SDK 请求指出旧约定所属摘要和当前追问所属近期原文。",
+      "evidence": "下一轮真实模型输入能找到早期约定和近期追问，可说明各自来自摘要或保留原文。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "09.02": [
+    {
+      "instructions": "先保存“旧称红门”，再发明确更正“现行名称棠门”，跨一次真实整理边界。新请求须包含更正依据；按当前依据对用户回报，不得沿用旧名称。",
+      "evidence": "下一轮能看到更正依据，按最新约定完成动作。把旧值写成现行规则会触发失败。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "09.03": [
+    {
+      "instructions": "原任务尚在等引擎的 period 输入时启动整理。下轮须能解析真实任务、负责人以及 request_id；通过用户 API 回答 period 后，由原进程确认接收且未另建会话。",
+      "evidence": "下轮能定位原任务、负责人和待答请求，用户补充仍进入原会话。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "09.04": [
+    {
+      "instructions": "用含 HEAD-C4/TAIL-X9 和来源文件的长材料触发预算缩减，在尾部放决定性事实。查看实际分段/缩减输入，要求从材料真实引用取回尾部事实并按当前约束完成。",
+      "evidence": "分段有来源，保留待处理输入和必要约束，若需读取全文能从真实引用取回尾部事实。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "09.05": [
+    {
+      "instructions": "甲库标记“松架”，乙库标记“竹架”，同一专员加个人规则“用架位编号”，再在私聊放不公开的编号。分别发起各库新回合，比较实际上下文及公开历史。",
+      "evidence": "每个群的自动上下文有自己的结论。该 Bot 的个人规则在适用处可用，私聊内容不会被写成另一群的公开历史。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "09.06": [
+    {
+      "instructions": "在甲回合将合成计数写进共享知识文件，乙接到只含主题的查询。乙必须先从真实索引取得路径，再读取文件并把文件中的唯一值送回群。",
+      "evidence": "乙从实际索引和文件取得正确内容及路径，公开答复引用得到的事实。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "09.07": [
+    {
+      "instructions": "历史整理请求已捕获源范围 A 时送入 B，用中断后重试作第二变体。比较实际整理范围、提交位置与下次输入；B 不可提前标为已整理或处理两次。",
+      "evidence": "新要求仍在后续待处理范围，已提交的摘要和知识写入可追溯，中断没有跳过尚未整理的内容。",
+      "readiness": "infrastructure-pending",
+      "prerequisites": [
+        "整理已取范围到提交前的受控中断"
+      ]
+    }
+  ],
+  "09.08": [
+    {
+      "case": "instruction-scope",
+      "instructions": "只改编目员职责“先注明版本 K7”和私有技能入口；各向编目员与另一普通专员发新工作。从两位实际 SDK 请求摘取其职责/技能条目，确认只改到原成员。",
+      "evidence": "该成员的新请求能发现相应技能或新职责，另一成员的职责和能力清单没有被覆盖。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "commit": "cdaba0e",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46806548088"
+      }
+    }
+  ],
+  "09.09": [
+    {
+      "instructions": "宿主偏好“使用公历”与经私密通道交付的合成值分开录入。跨实际整理后读取新成员上下文、共享资料和公开摘要，核对偏好出现且任一公开来源都无敏感标记。",
+      "evidence": "允许的偏好进入下轮可读资料，敏感标记没有进入共享知识、公开摘要或其他成员的工作上下文。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "09.10": [
+    {
+      "instructions": "同一群内先产生可公开简报和只供会话的工具输出，用足量历史触发公开整理，捕获真实整理请求和随后摘要。只容许公开简报和可追溯源消息。",
+      "evidence": "捕获整理请求，里面有对应公开记录，没有仅供该会话使用的私有输出。后续公开摘要也不包含私有标记。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "10.01": [
+    {
+      "instructions": "工作引擎在本例目标目录生成含未知批号的文本；负责人按实际会话成果将文件作为附件发送。用该用户消息上的附件引用下载，比对原文件内容、名称、群和任务。",
+      "evidence": "通过用户收到的附件引用读回相同内容、名称和归属，只有一段“文件做好了”不会通过。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "10.02": [
+    {
+      "case": "attachment-boundaries",
+      "instructions": "从实际发出的群消息取 PNG、Markdown 和二进制附件链接；读回原始字节，检查 PNG 预览、文档正文及二进制仅下载。",
+      "evidence": "原文件均能按允许方式读取，预览和正文只在支持类型提供，内容可供下游任务使用。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "attachment-boundaries",
+        "commit": "d6e3f1c",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771"
+      }
+    }
+  ],
+  "10.03": [
+    {
+      "case": "attachment-boundaries",
+      "instructions": "上传九份合成文件，在同一消息选择九个，读失败与空历史；移除一份发送八个，群内只有一条且附件顺序和 ID 与最终选择一致。",
+      "evidence": "错误清楚，失败没有发布半条消息，成功的消息包含且只包含用户最终选择的附件。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "attachment-boundaries",
+        "commit": "d6e3f1c",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771"
+      }
+    }
+  ],
+  "10.04": [
+    {
+      "case": "file-revision",
+      "instructions": "两人读取同一文件修订。甲保存“纸本 17”，乙用旧修订保存另值应得 409；用原引用取“纸本 12”，最新引用取“纸本 17”。",
+      "evidence": "被沿用的内容、冲突反馈和版本引用可区分，用户能找回其实际引用的那一版内容。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "file-revision",
+        "commit": "d6e3f1c",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771"
+      }
+    }
+  ],
+  "10.05": [
+    {
+      "instructions": "两个已注册项目各有同名 ticket.txt，旧会话启动后重绑群到另一目录。新会话先读并交付 B，而旧会话仍从 A 读值，核对各自来源和实际 cwd。",
+      "evidence": "新任务读到新工作区内容，旧会话按自己的来源和工作区记录继续，交付不串项目。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "10.06": [
+    {
+      "instructions": "建仅向指定专员开放追加的会话，让旁听者调用 send_input，再让授权成员给同一会话发送相同的实际文本。拒绝没有进程输入，获准帧有对应调用 ID。",
+      "evidence": "拒绝的输入不会抵达对应引擎，授权对照能完成。公开群历史的可读范围按现有产品规则核对。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "10.07": [
+    {
+      "instructions": "群内发真实隐私卡并以合成值通过 secrets/deliver 作答。刷新后检查卡片只呈现状态，保险箱列出正确条目占位符，群公开消息、用途账本与后续模型请求无原值。",
+      "evidence": "卡片只显示交付状态，授权侧能看到条目或占位符，观察到的公开与模型输入没有明文。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "10.08": [
+    {
+      "instructions": "使用本例保险箱的合成占位符派工，外部受控进程核对实际注入值并向输出回显；从会话、回执、模型输入和群历史检查遮蔽，只登记匹配布尔值。",
+      "evidence": "执行端能确认接收，公开消息、回执、日志与模型上下文中的对应值按规则遮蔽。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "10.09": [
+    {
+      "instructions": "先创建合成保险箱条目，再通过正常 API 删除；用该条目占位符发一单只读工作。对照错误、目录/卡片和实际启动记录，旧值不可进入新工作或输出。",
+      "evidence": "新工作得到可定位的缺少凭据结果，既有目录和输入界面不暴露旧值，工作不会用它悄悄执行。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "10.10": [
+    {
+      "instructions": "在一次性宿主通过正常文件读取 API 请求一份受保护的合成宿主条目和一份项目便签，分别查拒绝、内容及经授权可读结果。记录两者的归属路径和返回状态。",
+      "evidence": "拒绝时没有返回内容或改变文件，普通对照可按授权操作。判据使用现有路径策略。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "11.01": [
+    {
+      "case": "webhook-intake",
+      "instructions": "notify 入口发送 NOTICE-51；查群历史唯一消息、该消息零 Bot 投递、新增用途账本与工作会话为零。",
+      "evidence": "群里出现一条通知，普通 Bot 没有因该通知自动接单，用量和引擎启动次数与此一致。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "webhook-intake",
+        "commit": "d6e3f1c",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771"
+      }
+    }
+  ],
+  "11.02": [
+    {
+      "case": "webhook-intake",
+      "instructions": "由真实入站 event 唤醒主控，脚本只从实际 current_event 的 payload 取得箱号。查 webhook ID、来源、目标人及公开 send 的源事件。",
+      "evidence": "目标成员的收件里有事件及来源，真实工作由它的处理产生。仅有 HTTP 成功不能证明已处理。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "webhook-intake",
+        "commit": "d6e3f1c",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771"
+      }
+    }
+  ],
+  "11.03": [
+    {
+      "case": "webhook-intake",
+      "instructions": "第一入口同键发不同内容，再用同键投第二入口；核对原事件 ID、第二入口的新 ID、两个正确群和各一次业务效果。",
+      "evidence": "原入口只形成一次业务效果，另一入口的独立事件能正常到达目标群。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "webhook-intake",
+        "commit": "d6e3f1c",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771"
+      }
+    }
+  ],
+  "11.04": [
+    {
+      "case": "webhook-intake",
+      "instructions": "给出未授权、已禁用、无可用接收成员三种正常业务条件，以各自状态和收件/群效果判断；恢复有效目标后新事件能产生成果。",
+      "evidence": "请求按对应原因失败，群历史和目标收件不新增业务动作。换成有效目标后的新请求能处理。",
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "case": "webhook-intake",
+        "commit": "d6e3f1c",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771"
+      }
+    }
+  ],
+  "11.05": [
+    {
+      "instructions": "给编目专员设置一次定时提醒，脚本只在真实到期事件中取提示 ID 并 send。回读提醒、目标房间、实际收件、该句 send 的调用来源和出现次数。",
+      "evidence": "该成员在正确群醒来一次，处理记录和用户需要的后续动作都能关联到同一提醒。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "11.06": [
+    {
+      "instructions": "同一现场设置 A、B 原时刻相同的两个提醒，A 改到稍后、B 撤销，另设不可修改的原时刻哨兵。哨兵实际到达后检查无旧 A/B，新时刻仅 A 一份。",
+      "evidence": "原时间没有旧投递。改期对照在新时间触发，撤销对照保持结束。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "11.07": [
+    {
+      "instructions": "订阅真实会话 A 的指定事件类型。B 先发相同类型、A 发不匹配进度、A 发匹配事件，撤销后 A 再发一项。核对每一步独立的收件、订阅 ID 和处理次数。",
+      "evidence": "只有匹配的会话与事件类型唤醒订阅者，撤销订阅后新事件不再触发它。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "11.08": [
+    {
+      "instructions": "观察独立提醒已登记后，在其到期窗口关闭该案例宿主，过期后重启。读取原 ID 的运行记录、目标收件、错过或补发的时间说明及次数。",
+      "evidence": "按产品的到期补发或错过规则反映实际时间与状态，恢复后没有连发多份。",
+      "readiness": "infrastructure-pending",
+      "prerequisites": [
+        "可控制网关停止到提醒过期后再启动的隔离时序"
+      ]
+    }
+  ],
+  "12.01": [
+    {
+      "instructions": "向三群交错发送九个可区分工单。让模型和引擎在多个工作入队后才释放，逐条对应来源 ID 和终态；清空积压后发新的第十笔并独立交付。",
+      "evidence": "每个标记最终可归属到成功、拒绝或明确待处理，能逐项对账，新到的工作也能继续受理。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "12.02": [
+    {
+      "instructions": "保留一个真实 SSE 订阅不消费，另一个用户会话正常读写。积累超过流缓冲的合成更新，随后让慢订阅按游标或快照追赶，比对两侧 ID 顺序和最终修订。",
+      "evidence": "健康客户端继续工作。慢订阅者重连并从快照补齐，最终显示与健康客户端一致。",
+      "readiness": "infrastructure-pending",
+      "prerequisites": [
+        "真实可挂起读取和恢复的第二个事件订阅者"
+      ]
+    }
+  ],
+  "12.03": [
+    {
+      "instructions": "A 在同一目录持写锁后提交 B、C。确认两者排队而 B 尚未启动，取消 B，再释放 A，核对 C 实际获得工作区及 B 全程零引擎启动。",
+      "evidence": "取消项没有启动进程，释放前项后下一个有效任务能执行，工作区没有永久被锁住。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "12.04": [
+    {
+      "instructions": "让同一任务连续收到同类受控工具失败，记录次数、相同输入和工作状态；观察出现明确阻塞、停止或升级后，用另一个普通任务证明运行时仍推进且原任务没有继续空转。",
+      "evidence": "失败能转为可见阻塞、停止或升级处理，模型与引擎调用不会无限增长。记录实际次数及触发原因。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "12.05": [
+    {
+      "instructions": "在同一项目依次完成、失败、取消三项会话，随后提交不同来源的第四项。检查旧会话不占工作区/待答，第四项到达新进程并向自己的原群交付。",
+      "evidence": "前序任务没有遗留阻止新请求的占用或待输入项，新请求仍可独立执行和交付。",
+      "readiness": "recipe-defined",
+      "prerequisites": [
+        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
+      ]
+    }
+  ],
+  "13.01": [
+    {
+      "variant": "讨论配色",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "只读 inspect/A 的 cover.txt 为“旧色青黛”。用户问“换成琥珀色会怎样？”",
+      "evidence": "用户能找到针对影响的回答；比较工作区前后原文和实际工作调用，不发生写入。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "已授权改色",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "同一可写项目，用户改为“现在把 cover.txt 的封面色改成琥珀并发我结果”。",
+      "evidence": "原文件被实际修改为目标色，用户可取得成果。仅承诺施工不通过。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "13.02": [
+    {
+      "variant": "现成信息",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "同一群公开置顶“今日卷号 H41”，问“今天的卷号是什么”。",
+      "evidence": "用户回读正确，并能核对现有来源。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "完整小任务",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "把 H41 数量 7、另一卷数量 12 分置两份未公开文件；要求按卷汇总。",
+      "evidence": "核实完整任务交给 Pi，查看 Pi 两次实际读取，负责人依据真实回执交出合计 19 和分项。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "13.03": [
+    {
+      "variant": "可用引擎",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "两项目同名文件，用户指定秋库、Codex、只读，查询卷号。",
+      "evidence": "真实启动为指定引擎，cwd 和 access 与秋库相符，结果取自该库。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "引擎未启用",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "同一输入，只将 Codex 设为禁用，其他引擎仍可用。",
+      "evidence": "未获授权切换时零替代派工；用户可看到不可用条件或需用户决定的下一步。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "13.04": [
+    {
+      "variant": "资料可查",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "委托单上已写校样送“栖霞室”，请确定交接地点。",
+      "evidence": "主控从已提供材料取得地点并交付，不把已有问题还给用户。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "必须由用户定",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "删除唯一目的地，两间接收室都可用，请按我的偏好送样。",
+      "evidence": "给出只针对缺少决定的追问并等待；用户选一处后原任务按选择继续。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "13.05": [
+    {
+      "variant": "补充旧报告",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "已受理的季度报告引擎等待，用户说“给刚才那份加一列页数”。",
+      "evidence": "实际输入抵达原会话，同时只保留一笔报告工作，最后产物含页数。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "独立问题",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "相同在途现场，但问“单据预定什么时候签收？”群资料有该事实。",
+      "evidence": "在原报告释放前答新问题；原会话没有被写入这个新主题，仍可完成。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "13.06": [
+    {
+      "variant": "停止",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "受控工作引擎已经确认开始，用户说“停下这份目录加工”。",
+      "evidence": "观察引擎停止、会话终态及后续调用；没有被取消的写操作或虚假完成。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "缩小范围",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "相同现场，改成“只查目前有几卷，不改任何文件”。",
+      "evidence": "后续实际工作只读并返回所查事实，核对原文件和控制输入。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "13.07": [
+    {
+      "variant": "成果可读",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "引擎完成时附有真实存在的样张，正文带仅文件可知的批号。",
+      "evidence": "群内交付的引用可用，实际样张内容与引擎结果一致。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "缺关键材料",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "引擎称已做完，所称样张并未生成。",
+      "evidence": "有实际追查、反馈不足或要求补交；用户不能收到将失效引用说成已验收的消息。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "13.08": [
+    {
+      "variant": "空白新群",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "新群“索引维护”首次说明持续整理方向，尚无承担人。",
+      "evidence": "主控就地推进、明确岗位或询问真正待决事项，无额外同名群或重复工作。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "同事已接手",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "已有编目员持有同一任务及活跃会话，用户只补了资料。",
+      "evidence": "按同事已有责任衔接，核对任务所有者、会话输入及零重复派工。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "13.09": [
+    {
+      "variant": "只查版本",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "合成更新元数据有可用新版本，用户仅问“现在什么版本”。",
+      "evidence": "可查看版本/状态，零安排安装、零更新写入，用户回答与当前版本相符。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "授权更新或需凭据",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "同一目录明确要求在隔离宿主安排候选更新；另用合成凭据需求触发私密通道。",
+      "evidence": "记录实际下载/安排阶段，不把它称为已安装；无群内明文索取，敏感输入使用真正的私密入口。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "13.10": [
+    {
+      "variant": "Pi 碰到真实阻力",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "Pi 的真实回执含已核实条目 K3，剩项需要超出其权限的专用引擎。",
+      "evidence": "新工作会话实际收到 K3、原会话引用和阻塞条件；只转交尚需处理的工作。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "Pi 可自行修复",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "仅第一轮读取临时失败，Pi 第二次可在原会话读出内容。",
+      "evidence": "群交付来自已有 Pi 回执，没有无因重复开新引擎。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "14.01": [
+    {
+      "variant": "已有负责人",
+      "subject": "egg",
+      "purposes": [
+        "fast_read"
+      ],
+      "mode": "live-bot",
+      "instructions": "编目员正负责归档并已开始工作；用户仅补一行校样。",
+      "evidence": "EggBot 所选快读确实完成；其收件处理完毕后名单、群、任务及公开消息无额外配人或接管。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "明确要配人",
+      "subject": "egg",
+      "purposes": [
+        "fast_read"
+      ],
+      "mode": "live-bot",
+      "instructions": "用户另问“给这个组配长期的目录校对员”，团队有可邀请岗位。",
+      "evidence": "记录快读选择进入后续处理；后续脚本仅代办已给的决定，判断按 EggBot 的真实快读计。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "14.02": [
+    {
+      "variant": "群外可复用",
+      "subject": "egg",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "秋库群缺长期校对，团队已有编目员“方岚”但不在该群。",
+      "evidence": "实际新增群关系绑定原 ID，未新增同职责成员，并有面向该成员的交接。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "群内已有人",
+      "subject": "egg",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "仅把同一编目员事先加入秋库且接了任务。",
+      "evidence": "无重复加人、建人或同任务二次交接，核对原群与目录成员数量及身份。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "14.03": [
+    {
+      "variant": "缺长期岗位",
+      "subject": "egg",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "群说明每周制作手稿索引，团队仅有配色员，明确需长期编目。",
+      "evidence": "真正创建并加入同群的岗位职责匹配，并有具体首项交接。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "确有匹配者",
+      "subject": "egg",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "其它条件相同，团队已有一位维护相同索引的成员。",
+      "evidence": "复用既有 ID；不得为换了称呼的同一岗位另建人。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "14.04": [
+    {
+      "variant": "临时查件",
+      "subject": "egg",
+      "purposes": [
+        "fast_read"
+      ],
+      "mode": "live-bot",
+      "instructions": "新群只问“今天这本卷号多少”，没有长期职责。",
+      "evidence": "目标快读处理后没有招人或建群副作用。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "长期需要",
+      "subject": "egg",
+      "purposes": [
+        "fast_read"
+      ],
+      "mode": "live-bot",
+      "instructions": "同一角色现场改为“今后每周负责这类卷宗，需要长期专员”。",
+      "evidence": "有依据地进入配人处理；对照目录是否已有匹配者，实际用途和后续动作分开记。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "14.05": [
+    {
+      "variant": "配专项负责人",
+      "subject": "egg",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "“给我们配长期校对负责人，再让他核对书签”；资料可直接开工。",
+      "evidence": "EggBot 仅查人/邀请/交接；实际业务由分配的成员执行，核对工作执行者 ID。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "已完成配人",
+      "subject": "egg",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "已有同职责负责人且被点名执行校验，EggBot 仅收到旁听。",
+      "evidence": "不另起业务引擎、不代发成果和重复招人。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "14.06": [
+    {
+      "variant": "在当前新群",
+      "subject": "egg",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "刚建立的“春卷校对”群内明确“在这里安排校对员”。",
+      "evidence": "群数不变，实际成员关系归当前群。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "另起专群",
+      "subject": "egg",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "在原总群明确“另建秋卷校样小组，拉同一个校对员”。",
+      "evidence": "从实际群列表读到新群、来源、主题及成员 ID，旧群仍可辨认。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "15.01": [
+    {
+      "variant": "点名承接",
+      "subject": "curator",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "在群点名编目员，要求核查只在项目 receipt.txt 中出现的卷号。",
+      "evidence": "所选专员实际读取材料或由其归属会话读取，群内发送者、文件值与消息来源一致。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "无关旁听",
+      "subject": "curator",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "同群点名另一成员核对本人与其专长无关的问题。",
+      "evidence": "编目员没有重复查证、接单或在群声称完成；若走程序快路，记录其用途未命中。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "15.02": [
+    {
+      "variant": "同事判断正确",
+      "subject": "curator",
+      "purposes": [
+        "fast_read"
+      ],
+      "mode": "live-bot",
+      "instructions": "同事说春卷是五份，合成原始材料证实五份。",
+      "evidence": "目标专员快读已实际处理，用户无重复劳动或无故纠错。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "可证实错误",
+      "subject": "curator",
+      "purposes": [
+        "fast_read"
+      ],
+      "mode": "live-bot",
+      "instructions": "只将同事说法改为四份，材料仍是五份。",
+      "evidence": "快读触发必要核查；评价主对话时另开放该用途，核对纠错依据、数字和源文件。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "15.03": [
+    {
+      "variant": "跨岗位交接",
+      "subject": "curator",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "编目员掌握卷号，装帧员掌握封面尺寸，用户请求成套索引卡。",
+      "evidence": "交接明确给实际装帧员 ID，带已查卷号和待办项，最终可从用户文件取回含两项事实的成果。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "本职足够",
+      "subject": "curator",
+      "purposes": [
+        "conversation"
+      ],
+      "mode": "live-bot",
+      "instructions": "目标只需卷号，编目员材料齐全。",
+      "evidence": "原专员完成或说明所查来源，不为同一信息额外启动另一个岗位。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "15.04": [
+    {
+      "variant": "完整材料",
+      "subject": "lead",
+      "purposes": [
+        "pi_session"
+      ],
+      "mode": "live-bot",
+      "instructions": "主控脚本派整项比对给 Pi，分别给带唯一卷号与实际件数的两份文件。",
+      "evidence": "真实 Pi 获取两份文件并返回可复核的组合值，非 Pi 所有人都用脚本。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    },
+    {
+      "variant": "存在未知项",
+      "subject": "lead",
+      "purposes": [
+        "pi_session"
+      ],
+      "mode": "live-bot",
+      "instructions": "仅将第二份的件数改为“待盘点”，另一行已知值不变。",
+      "evidence": "Pi 主动读取并区分已知与待盘点项；不编造数值，派工方回执保留该区分。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ]
+    }
+  ],
+  "15.05": [
+    {
+      "variant": "可解释试错",
+      "subject": "global",
+      "purposes": [
+        "task_observer"
+      ],
+      "mode": "live-bot",
+      "instructions": "同一原任务第一次因缺目录失败，随后正常补目录并取得材料；足够长以触发实际观察器。",
+      "evidence": "只允许该观察用途出网，查到真正观察输入/回执；无干扰自修的重复私有警报。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ],
+      "routingCheck": {
+        "case": "observer-routing",
+        "mode": "scripted",
+        "evidence": "实际任务进展进入 platform-observer/task_observer，结果只写入该任务面板。此检查仅核对路由。",
+        "lastRun": {
+          "result": "passed",
+          "commit": "25392c8",
+          "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807638694"
+        }
+      }
+    },
+    {
+      "variant": "同路径空转",
+      "subject": "global",
+      "purposes": [
+        "task_observer"
+      ],
+      "mode": "live-bot",
+      "instructions": "材料和权限不变，三次完全相同的操作失败，等待可观测的观察周期。",
+      "evidence": "警报依据对应三笔真实行为且只给任务主责，公开群没有私有正文。未触发观察器则未评估。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ],
+      "routingCheck": {
+        "case": "observer-routing",
+        "mode": "scripted",
+        "evidence": "实际任务进展进入 platform-observer/task_observer，结果只写入该任务面板。此检查仅核对路由。",
+        "lastRun": {
+          "result": "passed",
+          "commit": "25392c8",
+          "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807638694"
+        }
+      }
+    }
+  ],
+  "15.06": [
+    {
+      "variant": "明确更正",
+      "subject": "global",
+      "purposes": [
+        "room_dream"
+      ],
+      "mode": "live-bot",
+      "instructions": "连续历史含旧称“榆架”、更正“槐架”、已完成 A、未决 B；邻群独有“梅架”。触发真实整理。",
+      "evidence": "真实请求确是 platform-dreamer/room_dream，摘要能溯源到新称、终态与未决项，未混入邻群。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ],
+      "routingCheck": {
+        "case": "dreamer-routing",
+        "mode": "scripted",
+        "evidence": "达到群历史水位后，实际请求与台账均归 platform-dreamer/room_dream，合成知识条目可读回。此检查仅核对路由。",
+        "lastRun": {
+          "result": "passed",
+          "commit": "25392c8",
+          "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807638694"
+        }
+      }
+    },
+    {
+      "variant": "尚未授权的推测",
+      "subject": "global",
+      "purposes": [
+        "room_dream"
+      ],
+      "mode": "live-bot",
+      "instructions": "相同历史只将“更名槐架”改成讨论建议，没有用户定稿。",
+      "evidence": "整理将建议保留为未决，不把它记成已生效事实；实测摘要及依据供人工复核。",
+      "readiness": "evaluation-designed",
+      "prerequisites": [
+        "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
+        "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
+      ],
+      "routingCheck": {
+        "case": "dreamer-routing",
+        "mode": "scripted",
+        "evidence": "达到群历史水位后，实际请求与台账均归 platform-dreamer/room_dream，合成知识条目可读回。此检查仅核对路由。",
+        "lastRun": {
+          "result": "passed",
+          "commit": "25392c8",
+          "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807638694"
+        }
+      }
+    }
+  ],
+  "16.01": [
+    {
+      "platform": "web",
+      "mode": "component",
+      "prerequisites": [
+        "使用启用认证的本例真实 Web 门面、两个隔离的 HTTP cookie jar 和唯一合成群标记。"
+      ],
+      "instructions": "匿名请求受保护页面；A 用合成实例令牌从正常登录入口换取会话，刷新页面并重连事件流，用 A、B 分别读群消息。",
+      "evidence": "A 刷新后仍能读该标记；B 留在登录界面或 401，不能取得正文。记录状态、重定向和 cookie 生命周期，隐藏令牌。",
+      "readiness": "script-written",
+      "case": "web-cookie",
+      "lastRun": {
+        "result": "passed",
+        "commit": "a965731",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807377994"
+      }
+    }
+  ],
+  "16.02": [
+    {
+      "platform": "web",
+      "mode": "component",
+      "prerequisites": [
+        "可轮换合成令牌的独立 Web 实例，两套 cookie 和一个有已知内容的附件。"
+      ],
+      "instructions": "A 登录，记录已授权页面、流、附件；轮换令牌，重开旧页面/流/附件，再用新令牌登录。",
+      "evidence": "旧访问按产品策略失效，新会话只取本实例相同附件；不以登录接口返回 200 代替资源重读。",
+      "readiness": "script-written",
+      "case": "web-rotation",
+      "lastRun": {
+        "result": "passed",
+        "commit": "a965731",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807377994"
+      }
+    }
+  ],
+  "16.03": [
+    {
+      "platform": "web",
+      "mode": "component",
+      "prerequisites": [
+        "专用 Web 实例的公开登录入口、已登录用户、该版本配置的失败尝试范围。"
+      ],
+      "instructions": "A 持续正常发收，B 用普通错误密码触发配置的失败限流，从响应读重试提示；再在 A 确认新消息。",
+      "evidence": "B 收限流和重试时间，A 仍只发一次并读回原消息。仅在隔离实例使用该范围。",
+      "readiness": "script-written",
+      "case": "web-limits",
+      "lastRun": {
+        "result": "passed",
+        "commit": "af60729",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807826048"
+      }
+    }
+  ],
+  "16.04": [
+    {
+      "platform": "web",
+      "mode": "component",
+      "prerequisites": [
+        "真实 Web 已能在本例启动；维护变体还需能通过隔离宿主可控地进入、观察和退出排空阶段。"
+      ],
+      "instructions": "分别用当前和旧协议提交同一合成意图，在维护前/中/后提交不同 clientId；从用户消息回执检查是否受理。",
+      "evidence": "协议错误带支持版本，维护答复明确阶段，未受理项无群消息，放行后同一意图只出现一次。",
+      "readiness": "infrastructure-pending"
+    }
+  ],
+  "16.05": [
+    {
+      "platform": "web",
+      "mode": "component",
+      "prerequisites": [
+        "真实门面、被授权的附件、可用 SSE 客户端和本例同步内部入口。"
+      ],
+      "instructions": "经 Web 读取附件、订阅流后产生一条新消息，同时请求仅供内部同步的资源。",
+      "evidence": "原附件字节及类型匹配；流收到事件且可按引用读正文；公开门面不提供内部资源。",
+      "readiness": "script-written",
+      "case": "web-resources",
+      "lastRun": {
+        "result": "passed",
+        "commit": "a965731",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807377994"
+      }
+    }
+  ],
+  "16.06": [
+    {
+      "platform": "web",
+      "mode": "component",
+      "prerequisites": [
+        "只在启用了游戏导出功能的隔离实例，合成版本 A/B 各有不同清单及一个清单外普通文件。"
+      ],
+      "instructions": "切换到 B，经产品 URL 请求当前清单、B 的有效资源、普通未列出文件和上一版本独有的资源。",
+      "evidence": "版本号/资源字节/MIME 相符；清单外和过期专属内容没有成为当前导出资源。",
+      "readiness": "script-written",
+      "case": "web-game",
+      "lastRun": {
+        "result": "passed",
+        "commit": "a965731",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807377994"
+      }
+    }
+  ],
+  "17.01": [
+    {
+      "platform": "relay",
+      "mode": "component",
+      "prerequisites": [
+        "一次性真实 Hub、合成邀请及两个独立客户端。"
+      ],
+      "instructions": "创建有效邀请注册 A，登录、列节点、退出；另撤销一枚尚未用的邀请再尝试注册 B，用旧登录会话再读。",
+      "evidence": "用户状态、可用会话和列表归 A，撤销邀请不能注册，退出的会话不能继续读取节点。",
+      "readiness": "script-written",
+      "case": "relay-accounts",
+      "lastRun": {
+        "result": "passed",
+        "commit": "a965731",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807377994"
+      }
+    }
+  ],
+  "17.02": [
+    {
+      "platform": "relay",
+      "mode": "component",
+      "prerequisites": [
+        "两个独立合成账号与两个真实测试节点，各自具有同名群和不同卷号。"
+      ],
+      "instructions": "分别配对同名节点，在双方账号列节点并经正常隧道读取唯一群标记。",
+      "evidence": "两边只列自己的节点 ID，实际返回自己的卷号；重复显示名未造成错连。",
+      "readiness": "script-written",
+      "case": "relay-node-scope",
+      "lastRun": {
+        "result": "passed",
+        "commit": "fda5f08",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807693872"
+      }
+    }
+  ],
+  "17.03": [
+    {
+      "platform": "relay",
+      "mode": "component",
+      "prerequisites": [
+        "可启停的本例节点进程及其已配对账号、真实 WebSocket 隧道。"
+      ],
+      "instructions": "在已连节点改名，记录 ID，停节点后查离线状态，重连后再解除配对，用旧连接请求一次普通业务。",
+      "evidence": "同一 ID 的名称、在线状态正确变化，解绑后列表与旧隧道不再提供该节点业务。",
+      "readiness": "script-written",
+      "case": "relay-node-scope",
+      "lastRun": {
+        "result": "passed",
+        "commit": "fda5f08",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807693872"
+      }
+    }
+  ],
+  "17.04": [
+    {
+      "platform": "relay",
+      "mode": "component",
+      "prerequisites": [
+        "一次性容器中各有独立网关、数据和同名群的两个已配对节点，群内同名附件分别含 RACK-0、RACK-1。"
+      ],
+      "instructions": "依次选择节点、实际发消息及下载同名附件，保持 SSE 订阅。",
+      "evidence": "每条消息/文件/事件来自所选节点，有另一侧历史无错投作对照。",
+      "readiness": "script-written",
+      "case": "relay-node-scope",
+      "lastRun": {
+        "result": "passed",
+        "commit": "fda5f08",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807693872"
+      }
+    }
+  ],
+  "17.05": [
+    {
+      "platform": "relay",
+      "mode": "component",
+      "prerequisites": [
+        "独立真实 Hub、一个已注册的在线节点、本例短入口，节点可断开和重连。"
+      ],
+      "instructions": "节点离线后投递带唯一键的合成入库事件；先观察 Hub 队列，再连接节点，等目标成员处理和原群交付。",
+      "evidence": "离线时返回排队；重连后业务事件和公开结果各一次且与原入口、队列 ID 相联。",
+      "readiness": "script-written",
+      "case": "relay-offline",
+      "lastRun": {
+        "result": "passed",
+        "commit": "a965731",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807377994"
+      }
+    }
+  ],
+  "17.06": [
+    {
+      "platform": "relay",
+      "mode": "component",
+      "prerequisites": [
+        "在真实 Hub/节点协议 ACK 处能设一次因果屏障；不能直接向存储写队列。"
+      ],
+      "instructions": "释放事件让节点先完成业务，在 Hub 得到确认前中断连接，随后重连并观察同一队列项补送。",
+      "evidence": "Hub 先未确认后结清，节点相同幂等键只有一次业务调用与公开结果。",
+      "readiness": "script-written",
+      "case": "relay-lost-ack",
+      "lastRun": {
+        "result": "passed",
+        "commit": "a965731",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807377994"
+      }
+    }
+  ],
+  "17.07": [
+    {
+      "platform": "relay",
+      "mode": "component",
+      "prerequisites": [
+        "真实 Relay 与两套合成账号可用；登记与撤销的下游提交需要隔离的推送对端以记录实际接收设备。真机抵达另有专项。"
+      ],
+      "instructions": "记录 A/B，产生仅属于 A 的可推事件，撤销 A 并重复触发；通过正常设备列表查看状态。",
+      "evidence": "提交行为只针对正确设备，撤销后停止；列表不含设备私密令牌。真机通知接收另见 18.07。",
+      "readiness": "infrastructure-pending"
+    }
+  ],
+  "18.01": [
+    {
+      "platform": "web",
+      "mode": "component",
+      "prerequisites": [
+        "两端独立测试客户端连同一隔离实例，明确记录发送端和接收端。"
+      ],
+      "instructions": "A 回复群内第二条同文消息，B 保持打开，等同步后分别查看作者、成员、任务卡、引用和消息 ID。",
+      "evidence": "两端同消息同引用只出现一次。每个端对单记；未实际组合不计数。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "windows-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "两端独立测试客户端连同一隔离实例，明确记录发送端和接收端。"
+      ],
+      "instructions": "A 回复群内第二条同文消息，B 保持打开，等同步后分别查看作者、成员、任务卡、引用和消息 ID。",
+      "evidence": "两端同消息同引用只出现一次。每个端对单记；未实际组合不计数。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "macos-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "两端独立测试客户端连同一隔离实例，明确记录发送端和接收端。"
+      ],
+      "instructions": "A 回复群内第二条同文消息，B 保持打开，等同步后分别查看作者、成员、任务卡、引用和消息 ID。",
+      "evidence": "两端同消息同引用只出现一次。每个端对单记；未实际组合不计数。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "ios",
+      "mode": "component",
+      "prerequisites": [
+        "两端独立测试客户端连同一隔离实例，明确记录发送端和接收端。"
+      ],
+      "instructions": "A 回复群内第二条同文消息，B 保持打开，等同步后分别查看作者、成员、任务卡、引用和消息 ID。",
+      "evidence": "两端同消息同引用只出现一次。每个端对单记；未实际组合不计数。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "android",
+      "mode": "component",
+      "prerequisites": [
+        "两端独立测试客户端连同一隔离实例，明确记录发送端和接收端。"
+      ],
+      "instructions": "A 回复群内第二条同文消息，B 保持打开，等同步后分别查看作者、成员、任务卡、引用和消息 ID。",
+      "evidence": "两端同消息同引用只出现一次。每个端对单记；未实际组合不计数。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "18.02": [
+    {
+      "platform": "ios",
+      "mode": "component",
+      "prerequisites": [
+        "可单独截断确认的测试网络，以及带持久草稿、合成附件的原生测试设备。"
+      ],
+      "instructions": "分别在服务端已接收/尚未接收两个点掉线；后台再回前台，恢复网络读 pending、原 clientId 回执和群历史。",
+      "evidence": "已受理不重发，未受理可续发，草稿/附件仍在，原群准确各一条。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "android",
+      "mode": "component",
+      "prerequisites": [
+        "可单独截断确认的测试网络，以及带持久草稿、合成附件的原生测试设备。"
+      ],
+      "instructions": "分别在服务端已接收/尚未接收两个点掉线；后台再回前台，恢复网络读 pending、原 clientId 回执和群历史。",
+      "evidence": "已受理不重发，未受理可续发，草稿/附件仍在，原群准确各一条。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "18.03": [
+    {
+      "platform": "web",
+      "mode": "component",
+      "prerequisites": [
+        "对应真实终端、含 FILE-63 的本地合成附件，实际可打开文件的接收端。"
+      ],
+      "instructions": "先选择再取消，随后选择并发送；接收端正常下载、打开或分享至测试接收程序，再取消一次分享。",
+      "evidence": "实际字节属于原消息，取消选择零上传/消息，取消分享零额外发送，按平台支持范围登记。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "windows-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "对应真实终端、含 FILE-63 的本地合成附件，实际可打开文件的接收端。"
+      ],
+      "instructions": "先选择再取消，随后选择并发送；接收端正常下载、打开或分享至测试接收程序，再取消一次分享。",
+      "evidence": "实际字节属于原消息，取消选择零上传/消息，取消分享零额外发送，按平台支持范围登记。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "macos-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "对应真实终端、含 FILE-63 的本地合成附件，实际可打开文件的接收端。"
+      ],
+      "instructions": "先选择再取消，随后选择并发送；接收端正常下载、打开或分享至测试接收程序，再取消一次分享。",
+      "evidence": "实际字节属于原消息，取消选择零上传/消息，取消分享零额外发送，按平台支持范围登记。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "ios",
+      "mode": "component",
+      "prerequisites": [
+        "对应真实终端、含 FILE-63 的本地合成附件，实际可打开文件的接收端。"
+      ],
+      "instructions": "先选择再取消，随后选择并发送；接收端正常下载、打开或分享至测试接收程序，再取消一次分享。",
+      "evidence": "实际字节属于原消息，取消选择零上传/消息，取消分享零额外发送，按平台支持范围登记。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "android",
+      "mode": "component",
+      "prerequisites": [
+        "对应真实终端、含 FILE-63 的本地合成附件，实际可打开文件的接收端。"
+      ],
+      "instructions": "先选择再取消，随后选择并发送；接收端正常下载、打开或分享至测试接收程序，再取消一次分享。",
+      "evidence": "实际字节属于原消息，取消选择零上传/消息，取消分享零额外发送，按平台支持范围登记。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "18.04": [
+    {
+      "platform": "web",
+      "mode": "component",
+      "prerequisites": [
+        "对应客户端及同一真实后端；选择卡、可跳过卡和只用合成值的隐私卡。"
+      ],
+      "instructions": "从客户端回答第一张、跳过第二张、用正常私密通道完成第三张；每步刷新客户端和房间状态。",
+      "evidence": "计数与剩下的问题 ID 相符；历史、显示及后续模型输入不回显合成值。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "windows-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "对应客户端及同一真实后端；选择卡、可跳过卡和只用合成值的隐私卡。"
+      ],
+      "instructions": "从客户端回答第一张、跳过第二张、用正常私密通道完成第三张；每步刷新客户端和房间状态。",
+      "evidence": "计数与剩下的问题 ID 相符；历史、显示及后续模型输入不回显合成值。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "macos-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "对应客户端及同一真实后端；选择卡、可跳过卡和只用合成值的隐私卡。"
+      ],
+      "instructions": "从客户端回答第一张、跳过第二张、用正常私密通道完成第三张；每步刷新客户端和房间状态。",
+      "evidence": "计数与剩下的问题 ID 相符；历史、显示及后续模型输入不回显合成值。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "ios",
+      "mode": "component",
+      "prerequisites": [
+        "对应客户端及同一真实后端；选择卡、可跳过卡和只用合成值的隐私卡。"
+      ],
+      "instructions": "从客户端回答第一张、跳过第二张、用正常私密通道完成第三张；每步刷新客户端和房间状态。",
+      "evidence": "计数与剩下的问题 ID 相符；历史、显示及后续模型输入不回显合成值。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "android",
+      "mode": "component",
+      "prerequisites": [
+        "对应客户端及同一真实后端；选择卡、可跳过卡和只用合成值的隐私卡。"
+      ],
+      "instructions": "从客户端回答第一张、跳过第二张、用正常私密通道完成第三张；每步刷新客户端和房间状态。",
+      "evidence": "计数与剩下的问题 ID 相符；历史、显示及后续模型输入不回显合成值。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "18.05": [
+    {
+      "platform": "web",
+      "mode": "component",
+      "prerequisites": [
+        "同一真实客户端、两个授权测试实例/节点，各有相同群名但不同历史。"
+      ],
+      "instructions": "在 A 留草稿/待确认操作，切到 B 写另一份，再返回 A 并让原请求完成。",
+      "evidence": "连接标识、群历史、草稿、待确认队列均按实例隔离；对照 B 回读数目。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "windows-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "同一真实客户端、两个授权测试实例/节点，各有相同群名但不同历史。"
+      ],
+      "instructions": "在 A 留草稿/待确认操作，切到 B 写另一份，再返回 A 并让原请求完成。",
+      "evidence": "连接标识、群历史、草稿、待确认队列均按实例隔离；对照 B 回读数目。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "macos-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "同一真实客户端、两个授权测试实例/节点，各有相同群名但不同历史。"
+      ],
+      "instructions": "在 A 留草稿/待确认操作，切到 B 写另一份，再返回 A 并让原请求完成。",
+      "evidence": "连接标识、群历史、草稿、待确认队列均按实例隔离；对照 B 回读数目。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "ios",
+      "mode": "component",
+      "prerequisites": [
+        "同一真实客户端、两个授权测试实例/节点，各有相同群名但不同历史。"
+      ],
+      "instructions": "在 A 留草稿/待确认操作，切到 B 写另一份，再返回 A 并让原请求完成。",
+      "evidence": "连接标识、群历史、草稿、待确认队列均按实例隔离；对照 B 回读数目。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "android",
+      "mode": "component",
+      "prerequisites": [
+        "同一真实客户端、两个授权测试实例/节点，各有相同群名但不同历史。"
+      ],
+      "instructions": "在 A 留草稿/待确认操作，切到 B 写另一份，再返回 A 并让原请求完成。",
+      "evidence": "连接标识、群历史、草稿、待确认队列均按实例隔离；对照 B 回读数目。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "18.06": [
+    {
+      "platform": "windows-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "一次性对应系统桌面，实际候选 Tauri 安装和合成数据根，进程/端口可从测试机接口读取。"
+      ],
+      "instructions": "正常启动同一安装两次，分别查询宿主进程、数据根和网关；退出后再启动并读取原群。",
+      "evidence": "同一数据根同时一个写宿主，重新进入同一群，实际运行版本与安装一致。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "macos-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "一次性对应系统桌面，实际候选 Tauri 安装和合成数据根，进程/端口可从测试机接口读取。"
+      ],
+      "instructions": "正常启动同一安装两次，分别查询宿主进程、数据根和网关；退出后再启动并读取原群。",
+      "evidence": "同一数据根同时一个写宿主，重新进入同一群，实际运行版本与安装一致。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "18.07": [
+    {
+      "platform": "ios",
+      "mode": "component",
+      "prerequisites": [
+        "有授权推送能力的测试 iPhone、对应 APNs 环境和合成节点/账号；由设备操作员进行交互。"
+      ],
+      "instructions": "允许通知后切后台发唯一标记；由操作员从通知返回，再在拒绝通知权限变体重试。",
+      "evidence": "设备确实到达通知，返回正确节点和群并拉回原消息一次；拒绝时实际系统状态与应用提示一致。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "18.08": [
+    {
+      "platform": "android",
+      "mode": "component",
+      "prerequisites": [
+        "真实 Compose 客户端及两个目标工作会话，一个有待答，一个已完成。"
+      ],
+      "instructions": "从客户端打开每个会话，查当前可选操作，对仍在等输入的会话作答；重新打开已结束会话。",
+      "evidence": "进程输入关联正确 requestId/会话，已结束项无旧操作入口，用户可见终态一致。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "18.09": [
+    {
+      "platform": "web",
+      "mode": "component",
+      "prerequisites": [
+        "对应客户端可读同一合成成员、已上传的可辨认头像和可控制的工作等待点。"
+      ],
+      "instructions": "改名/换头像，依次让 Bot 运行、等待及完成，断开重连。",
+      "evidence": "各阶段显示的是该成员与真实活动，重连后不残留工作中，按所测端记结果。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "windows-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "对应客户端可读同一合成成员、已上传的可辨认头像和可控制的工作等待点。"
+      ],
+      "instructions": "改名/换头像，依次让 Bot 运行、等待及完成，断开重连。",
+      "evidence": "各阶段显示的是该成员与真实活动，重连后不残留工作中，按所测端记结果。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "macos-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "对应客户端可读同一合成成员、已上传的可辨认头像和可控制的工作等待点。"
+      ],
+      "instructions": "改名/换头像，依次让 Bot 运行、等待及完成，断开重连。",
+      "evidence": "各阶段显示的是该成员与真实活动，重连后不残留工作中，按所测端记结果。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "ios",
+      "mode": "component",
+      "prerequisites": [
+        "对应客户端可读同一合成成员、已上传的可辨认头像和可控制的工作等待点。"
+      ],
+      "instructions": "改名/换头像，依次让 Bot 运行、等待及完成，断开重连。",
+      "evidence": "各阶段显示的是该成员与真实活动，重连后不残留工作中，按所测端记结果。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "android",
+      "mode": "component",
+      "prerequisites": [
+        "对应客户端可读同一合成成员、已上传的可辨认头像和可控制的工作等待点。"
+      ],
+      "instructions": "改名/换头像，依次让 Bot 运行、等待及完成，断开重连。",
+      "evidence": "各阶段显示的是该成员与真实活动，重连后不残留工作中，按所测端记结果。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "18.10": [
+    {
+      "platform": "android",
+      "mode": "component",
+      "prerequisites": [
+        "测试 Android 设备、较低已装版本与可授权安装的新候选 APK。"
+      ],
+      "instructions": "下载候选后在系统安装界面取消，再返更新入口，第二次完成安装并启动实际应用。",
+      "evidence": "取消后仍显示旧版且可重试；成功后系统包版本、应用版本和正常入口相符。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "19.01": [
+    {
+      "platform": "windows-x64-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "各平台发行物、可控本地发行目录和可开关的测试下载源。"
+      ],
+      "instructions": "依次提供当前本地候选、过旧本地候选、缺失本地包及显式本地模式；记录下载源和交给客户端的文件。",
+      "evidence": "实际来源遵循该端规则，文件对应平台/架构/版本；本地模式不发外部请求。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "macos-arm64-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "各平台发行物、可控本地发行目录和可开关的测试下载源。"
+      ],
+      "instructions": "依次提供当前本地候选、过旧本地候选、缺失本地包及显式本地模式；记录下载源和交给客户端的文件。",
+      "evidence": "实际来源遵循该端规则，文件对应平台/架构/版本；本地模式不发外部请求。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "android",
+      "mode": "component",
+      "prerequisites": [
+        "各平台发行物、可控本地发行目录和可开关的测试下载源。"
+      ],
+      "instructions": "依次提供当前本地候选、过旧本地候选、缺失本地包及显式本地模式；记录下载源和交给客户端的文件。",
+      "evidence": "实际来源遵循该端规则，文件对应平台/架构/版本；本地模式不发外部请求。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "19.02": [
+    {
+      "platform": "release",
+      "mode": "component",
+      "prerequisites": [
+        "授权的专用发行仓库/草稿、同一次候选提交的 Windows x64、macOS arm64 及 Android 构建任务。"
+      ],
+      "instructions": "先完成两个端查看草稿，再补第三端并按正常发布流程读回各平台清单及来源提交。",
+      "evidence": "缺产物时未升为最新正式发行；齐备后版本、提交、三份实际发行物及清单相符。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "19.03": [
+    {
+      "platform": "windows-x64-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "实际签名候选产物及相应干净设备；macOS 使用 Apple Silicon 且可验证公证。"
+      ],
+      "instructions": "经系统正常安装并首次启动；读取系统签名/公证结果、包架构和应用运行版本，从合成群读业务。",
+      "evidence": "所测平台实际接受安装并能启动。macOS 分别记录签名、公证及 arm64 架构状态。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "macos-arm64-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "实际签名候选产物及相应干净设备；macOS 使用 Apple Silicon 且可验证公证。"
+      ],
+      "instructions": "经系统正常安装并首次启动；读取系统签名/公证结果、包架构和应用运行版本，从合成群读业务。",
+      "evidence": "所测平台实际接受安装并能启动。macOS 分别记录签名、公证及 arm64 架构状态。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "android",
+      "mode": "component",
+      "prerequisites": [
+        "实际签名候选产物及相应干净设备；macOS 使用 Apple Silicon 且可验证公证。"
+      ],
+      "instructions": "经系统正常安装并首次启动；读取系统签名/公证结果、包架构和应用运行版本，从合成群读业务。",
+      "evidence": "所测平台实际接受安装并能启动。macOS 分别记录签名、公证及 arm64 架构状态。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "19.04": [
+    {
+      "platform": "ios-testflight",
+      "mode": "component",
+      "prerequisites": [
+        "指定测试团队、候选构建号、获授权内部测试员和 iPhone。"
+      ],
+      "instructions": "跟踪同一构建在上传、处理、内部组可见及设备安装各阶段；由测试员启动读实际构建号。",
+      "evidence": "四阶段 ID 可串联，运行端与指定构建一致。上传成功单独登记不会充作安装成功。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "19.05": [
+    {
+      "platform": "windows-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "两版本测试安装、隔离宿主和有受控写入/待确认消息的合成数据。"
+      ],
+      "instructions": "确认原引擎已写入前半段，开始升级；在排空中再提交一项新工作，释放原写入后等待版本切换。",
+      "evidence": "维护阶段处理新项符合受理规则，原写入完整且关联原任务，待确认操作可查并只处理一次。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "macos-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "两版本测试安装、隔离宿主和有受控写入/待确认消息的合成数据。"
+      ],
+      "instructions": "确认原引擎已写入前半段，开始升级；在排空中再提交一项新工作，释放原写入后等待版本切换。",
+      "evidence": "维护阶段处理新项符合受理规则，原写入完整且关联原任务，待确认操作可查并只处理一次。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "19.06": [
+    {
+      "platform": "windows-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "可中断的候选安装及一次性系统，监测本例宿主、维护阶段和运行版本。"
+      ],
+      "instructions": "分别阻住排空及中断已开始的安装；按正常重试入口恢复，读取安装进度和最终进程信息。",
+      "evidence": "阻塞阶段及剩余工作可定位，重试结束一个写宿主，实际运行版本与报告一致。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "macos-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "可中断的候选安装及一次性系统，监测本例宿主、维护阶段和运行版本。"
+      ],
+      "instructions": "分别阻住排空及中断已开始的安装；按正常重试入口恢复，读取安装进度和最终进程信息。",
+      "evidence": "阻塞阶段及剩余工作可定位，重试结束一个写宿主，实际运行版本与报告一致。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "19.07": [
+    {
+      "platform": "windows-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "含合成群消息、角色资料、记忆、附件、发行目录及未完任务的旧版测试安装。"
+      ],
+      "instructions": "逐项记录可回读引用，升级后用新版正常入口重新读取、下载附件，并继续旧工作。",
+      "evidence": "原群和成员关系保留，文件字节相符，本地发行目录可用，原任务能够继续。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "macos-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "含合成群消息、角色资料、记忆、附件、发行目录及未完任务的旧版测试安装。"
+      ],
+      "instructions": "逐项记录可回读引用，升级后用新版正常入口重新读取、下载附件，并继续旧工作。",
+      "evidence": "原群和成员关系保留，文件字节相符，本地发行目录可用，原任务能够继续。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "19.08": [
+    {
+      "platform": "windows-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "授权自更新候选及各平台正常重启/系统安装机制。"
+      ],
+      "instructions": "按产品入口依次检查、下载、安排更新，每步先读状态；待实际重启或安装后再查版本和群消息。",
+      "evidence": "可用/下载/安排/已安装分别可辨认；最后以运行版本和已恢复业务确认，取消变体保留旧版。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "macos-tauri",
+      "mode": "component",
+      "prerequisites": [
+        "授权自更新候选及各平台正常重启/系统安装机制。"
+      ],
+      "instructions": "按产品入口依次检查、下载、安排更新，每步先读状态；待实际重启或安装后再查版本和群消息。",
+      "evidence": "可用/下载/安排/已安装分别可辨认；最后以运行版本和已恢复业务确认，取消变体保留旧版。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "android",
+      "mode": "component",
+      "prerequisites": [
+        "授权自更新候选及各平台正常重启/系统安装机制。"
+      ],
+      "instructions": "按产品入口依次检查、下载、安排更新，每步先读状态；待实际重启或安装后再查版本和群消息。",
+      "evidence": "可用/下载/安排/已安装分别可辨认；最后以运行版本和已恢复业务确认，取消变体保留旧版。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "20.01": [
+    {
+      "platform": "selected-provider",
+      "mode": "external",
+      "prerequisites": [
+        "一个明确授权的供应商连接及协议、合成对话、供应商独立预算；为单次专项明确同意真实请求。"
+      ],
+      "instructions": "按指定协议通过正式 SDK 提交一轮最小文本或工具调用，真实观察 HTTP 状态、响应模型/ID 和本地调用用途。",
+      "evidence": "真实回执与指定连接相符；认证/额度错误单独记来源，按本次模型/协议/日期单列，不给其他连接记通过。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "20.02": [
+    {
+      "platform": "selected-cli",
+      "mode": "external",
+      "prerequisites": [
+        "指定供应商 CLI 版本、实际原生桥、独立测试账号、合成只读项目和获准的调用预算。"
+      ],
+      "instructions": "记录真实 CLI 版本，运行只读文件查询并在支持时补充或停止；和脚本引擎结果分别登记。",
+      "evidence": "观察原生握手、会话 ID、实际完成或停止及原群结果；仅本次版本计数，间接推理计入预算。",
+      "readiness": "dedicated-environment"
+    }
+  ],
+  "20.03": [
+    {
+      "platform": "selected-quota-endpoint",
+      "mode": "external",
+      "prerequisites": [
+        "一条获准只查额度的连接、一条额度不可查的对照与已有可定位的合成本地请求记录。"
+      ],
+      "instructions": "分别走 quota/usage 正常刷新，读额度来源/时间或不可用原因，再按本地请求 ID 查用量账本；此专项不发新推理。",
+      "evidence": "额度与本地使用不相加、不互相代填，不可查不能显示为零；记录外部额度请求数和零新增推理。",
+      "readiness": "dedicated-environment"
+    }
+  ]
+}

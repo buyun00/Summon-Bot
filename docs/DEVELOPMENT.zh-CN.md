@@ -69,6 +69,8 @@
 
 分支推送和拉取请求自动运行离线总检查。npm 包清单或锁文件发生变化时，CI 还会在所属安装目录执行 `npm ci --ignore-scripts`。根锁文件管理 `bot`、`web`、`capabilities`，Tauri 和 Relay 各有独立锁文件。[GitHub 工作流](../.github/workflows/source-checks.yml)
 
+手动端到端回放在一次性 Linux 运行机上使用合成群。案例选择、单 Bot 真实模型、预算及退出码见[端到端回放说明](../tools/replay/README.zh-CN.md)。
+
 ## 模块与运行时文档
 
 运行时从固定的 `instructions.md`、`guide.md`、`SKILL.md` 读取中文原文。各文件旁的英文版说明相同的角色与工具。

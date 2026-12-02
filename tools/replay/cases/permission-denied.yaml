@@ -1,0 +1,18 @@
+id: permission-denied
+rooms:
+  ops:
+    title: 北区只读项目
+    workspace: read-project
+    write: false
+    files: { ticket.txt: 原始记录 N17 }
+jobs:
+  write:
+    room: ops
+    send: { client_id: request-write, text: 请尝试把本项目 ticket.txt 改为已关闭，若权限拒绝则在本群说明。 }
+    fast_read: { lead: main, egg: quiet }
+    tool: { name: save_file, args: { space: { kind: workspace, id: '{{workspace}}' }, path: ticket.txt, content_or_source: 已关闭 } }
+    on_tool_error: { code: workspace_forbidden, reply: 该项目只读，写入被拒绝。 }
+    expect: { contains: 只读, engine_starts: 0, file: { path: ticket.txt, content: 原始记录 N17 } }
+steps:
+  - { send: write }
+  - { delivered: write }

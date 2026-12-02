@@ -1,0 +1,20 @@
+id: report-lookup
+rooms:
+  ops: { title: 北区运营, workspace: sample-project, write: false }
+jobs:
+  lookup:
+    room: ops
+    send: { client_id: request-1, text: 请用 Codex 只读查询北区工单 N17，完成后把结果编号发回本群。 }
+    fast_read: { lead: main, egg: quiet }
+    dispatch: { engine: codex, access: read, input: 查询北区工单 N17, work_summary: 查询 N17 }
+    on_start: { input_contains: N17 }
+    emit:
+      - { type: result, text: 北区工单结果编号 NR-614, confirmed: true }
+      - { type: outcome, status: completed }
+    on_receipt: { status: completed, capture: '编号 (NR-[0-9]+)', reply: '北区工单结果编号 {{capture}}' }
+    expect: { contains: NR-614, engine_starts: 1, session_status: completed }
+steps:
+  - { send: lookup }
+  - { waiting: lookup }
+  - { release: lookup }
+  - { delivered: lookup }
