@@ -7,6 +7,8 @@ import { ReplayError, requireThat } from './scenarios.mjs';
 export class Gateway {
   constructor(run, dir) { this.run = run; this.dir = dir; this.token = randomUUID(); }
   async start() {
+    const handshake = Promise.withResolvers();
+    this.ready = handshake.promise;
     const child = fork('/opt/summon/gateway.mjs', [], {
       cwd: this.dir, uid: 1000, gid: 1000, stdio: ['ignore','ignore','pipe','ipc'],
       env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: join(this.dir, 'home'), TMPDIR: join(this.dir, 'tmp'), LANG: 'C.UTF-8', NODE_NO_WARNINGS: '1' },
@@ -30,7 +32,7 @@ export class Gateway {
       requireThat(this.protocol, 'runtime', 'Missing protocol version');
       await this.connect();
       this.run.note('gateway.ready');
-    } finally { clearTimeout(timer); }
+    } finally { clearTimeout(timer); handshake.resolve(); }
   }
   headers() { return { authorization: 'Bearer ' + this.token, 'x-summon-protocol': String(this.protocol || ''), 'content-type': 'application/json' }; }
   async request(path, method = 'GET', payload) {

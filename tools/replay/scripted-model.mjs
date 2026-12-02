@@ -1,5 +1,6 @@
 import { capture, content, facts, tool } from './protocol.mjs';
 import { requireThat } from './scenarios.mjs';
+import { pages } from './gateway-client.mjs';
 
 function one(candidates, label) {
   requireThat(candidates.length === 1, 'scenario', (candidates.length ? 'Ambiguous' : 'Unmatched') + ' ' + label);
@@ -40,9 +41,9 @@ async function fastRead(run, bot, batch) {
 
 async function pi(run, request, fs) {
   const resources = fs.findLast(f => f.type === 'session_resources');
-  const job = one(run.jobs.filter(j => j.pi_read && run.rooms[j.room].workspaceId === resources?.workspace_ref?.id), 'Pi workspace input');
+  const job = one(run.jobs.filter(j => j.pi_read && run.rooms[j.room].workspaceId === resources?.workspace?.id), 'Pi workspace input');
   if (!job.piTool) {
-    const out = tool('read', { ref: resources.workspace_ref, path: job.pi_read.path }, request);
+    const out = tool('read', { ref: resources.workspace, path: job.pi_read.path }, request);
     job.piTool = out.callId;
     run.hit(job, 'pi.read', { provider_tool: out.callId });
     return out;
@@ -58,14 +59,17 @@ export async function scripted(run, bot, purpose, request, signal) {
     return { text: JSON.stringify({ panel_update: { worth_showing: false, live_summary: null, milestone: null }, alert: null }) };
   // User POSTs can race model intake. Bind the actual POST response before matching its id.
   await Promise.all(run.jobs.map(j => j.posting).filter(Boolean));
+  await run.api.ready;
   if (purpose === 'fast_read') return fastRead(run, bot, fs.findLast(f => f.type === 'fast_read_batch'));
   if (purpose === 'pi_session') return pi(run, request, fs);
   requireThat(bot === 'lead' && purpose === 'conversation', 'scenario', 'Unexpected script connection ' + bot + '/' + purpose);
 
   const receipts = fs.filter(f => f.type === 'call_result' && ['completed','failed','stopped'].includes(f.status) && f.target?.kind === 'session');
   const matches = [];
+  const sessions = receipts.length ? await pages(run.api, '/executions') : [];
   for (const receipt of receipts) {
-    const session = await run.api.get('/executions/session/' + encodeURIComponent(receipt.target.id));
+    const session = sessions.find(s => s.kind === 'session' && s.id === receipt.target.id);
+    if (!session) continue;
     const job = run.jobs.find(j => j.dispatch && j.messageId === session.origin_message_id && run.rooms[j.room].id === session.origin_room?.id);
     if (!job) continue;
     if (receipt.call_id !== session.latest_call_id || (job.dispatch.engine !== 'pi' && !job.starts.some(s => s.callId === receipt.call_id))) continue;
@@ -86,15 +90,31 @@ export async function scripted(run, bot, purpose, request, signal) {
     const resultText = receipt.status === 'failed' ? receipt.result?.error : typeof output === 'string' ? output : output?.text;
     const reply = capture(resultText, job.on_receipt, job.alias + ' call=' + receipt.call_id + ' receipt=' + receipt.result_ref?.id);
     run.hit(job, 'receipt.send', { call: receipt.call_id, event: receipt.result_ref?.id });
+    job.replyText = reply;
     return say(reply, request);
   }
   const trigger = fs.findLast(f => f.type === 'current_room_inputs');
+  if (!trigger && !receipts.length && !fs.some(f => f.type === 'current_event')) {
+    // A room observation can run after the lead's own posted result. It may only acknowledge
+    // the already-visible, correlated delivery. A new user input or receipt goes through its rule.
+    const roomId = fs.findLast(f => f.type === 'project_workspace')?.room?.id;
+    const visible = request.messages.filter(m => m.role === 'user').flatMap(content);
+    const finished = run.jobs.filter(j => run.rooms[j.room].id === roomId && j.replyText && visible.some(text =>
+      text.includes('(' + run.bots.lead + ')') && text.includes(j.replyText)));
+    if (finished.length) {
+      const j = one(finished, 'posted delivery observation');
+      run.hit(j, 'delivery.observed');
+      return { text: '本群已收到交付。' };
+    }
+  }
   const job = one(run.jobs.filter(j => trigger?.room === run.rooms[j.room].id && trigger.message_ids?.includes(j.messageId)),
-    'lead conversation; facts=' + fs.map(f => f.type).join(',') + '; terminal_calls=' + receipts.map(f => f.call_id).join(','));
+    'lead conversation; facts=' + fs.map(f => f.type).join(',') + '; terminal_calls=' + receipts.map(f => f.call_id).join(',') +
+    '; input_tail=' + request.messages.filter(m => m.role === 'user').flatMap(content).filter(t => !t.startsWith('{')).slice(-3).map(t => t.slice(0,140)).join(' | '));
   if (job.tool && job.providerTool) {
     const result = associatedTool(request, job.tool.name, job.providerTool);
     requireThat(result?.includes(job.on_tool_error.code), 'behavior', 'Missing correlated tool rejection ' + job.on_tool_error.code + '; observed ' + String(result).slice(0, 250));
     run.hit(job, 'tool.rejected', { provider_tool: job.providerTool, code: job.on_tool_error.code });
+    job.replyText = job.on_tool_error.reply;
     return say(job.on_tool_error.reply, request);
   }
   let answer;

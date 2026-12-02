@@ -32,7 +32,8 @@ export async function snapshot(run) {
   const { api } = run;
   const rooms = await Promise.all(Object.values(run.rooms).map(async r => {
     const path = '/rooms/' + apiId(r.id) + '/messages?limit=100';
-    const [messages, executions] = await Promise.all([pages(api, path, 'messages', 'cursor'), pages(api, '/executions?room=' + apiId(r.id))]);
+    const messages = await pages(api, path, 'messages', 'cursor');
+    const executions = await pages(api, '/executions?room=' + apiId(r.id));
     return { id: r.id, messages, executions };
   }));
   const messages = [...new Map(rooms.flatMap(r => r.messages).map(m => [m.id, m])).values()];
@@ -50,6 +51,7 @@ export async function snapshot(run) {
     check(matches.length <= 1, 'Duplicate sessions for ' + j.alias);
     const session = matches[0];
     if (session) {
+      j.sessionState = session.status;
       j.session = await api.get('/executions/session/' + apiId(session.id));
       j.call = await api.get('/calls/' + apiId(session.latest_call_id));
       if (j.starts.length) check(j.starts[0].callId === j.call.id && j.call.target?.id === session.id, 'Engine call/session mismatch for ' + j.alias);
@@ -90,7 +92,8 @@ export async function settled(run) {
     check(j.starts.length === j.expect.engine_starts, 'Wrong engine start count for ' + j.alias);
     if (j.dispatch) {
       if (!j.terminal || !j.call.wait_refs?.length || j.call.wait_refs.some(w => !['processed','inline'].includes(w.status))) return false;
-      check(j.call.status === j.expect.session_status && j.session.origin_message_id === j.messageId, 'Unfinished session ' + j.alias);
+      check(j.call.status === j.expect.session_status && j.sessionState === j.expect.session_status &&
+        j.session.origin_message_id === j.messageId, 'Unfinished session ' + j.alias);
     }
     if (j.expect.file) {
       const file = await run.api.get('/workspaces/' + apiId(run.rooms[j.room].workspaceId) + '?path=' + apiId(j.expect.file.path));
