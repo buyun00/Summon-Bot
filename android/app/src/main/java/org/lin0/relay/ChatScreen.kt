@@ -7,8 +7,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -122,11 +128,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -136,6 +144,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -286,7 +295,6 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
     var confirmStopRoom by remember(roomID) { mutableStateOf(false) }
     var confirmStopTask by remember(roomID) { mutableStateOf<SummonRoomTask?>(null) }
     var collapsedPromptDockKeys by remember(roomID) { mutableStateOf(setOf<String>()) }
-    var dismissedReplyDockIds by remember(roomID) { mutableStateOf(setOf<String>()) }
 
     val unansweredStructuredPrompts = remember(messages, visibleMessages, room?.isArchived) {
         if (room?.isArchived == true) emptyList()
@@ -307,27 +315,32 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
             }
         }
     }
-    val unansweredOpenReply = remember(visibleMessages, room?.isArchived, dismissedReplyDockIds) {
+    val unansweredOpenReply = remember(visibleMessages, room?.isArchived) {
         if (room?.isArchived == true) null
         else {
             val latestUserIdx = visibleMessages.indexOfLast { it.isOwn }
             visibleMessages.drop(latestUserIdx + 1).lastOrNull { m ->
-                !m.isOwn && m.senderId != "system" && m.prompt == null && m.awaitingReply && m.id !in dismissedReplyDockIds
+                !m.isOwn && m.senderId != "system" && m.prompt == null && m.awaitingReply
             }
         }
     }
-    val waitingUserTask = remember(roomTasks, room?.isArchived, dismissedReplyDockIds) {
+    val waitingUserTask = remember(roomTasks, room?.isArchived) {
         if (room?.isArchived == true) null
         else roomTasks.firstOrNull { t ->
-            t.status == "waiting" && t.userRepliedAt.isNullOrBlank() &&
-                "task:${t.id}" !in dismissedReplyDockIds && (
-                t.hasPrompt ||
+            t.isWaiting && t.userRepliedAt.isNullOrBlank() && t.effectiveRuntimeStatus == null && (
+                t.status == "awaiting_user" ||
+                    t.hasPrompt ||
                     t.steps.any { it.status == "awaiting_user" } ||
                     Regex("(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|决定|意见)")
                         .containsMatchIn("${t.statusLabel.orEmpty()} ${t.waitingReason.orEmpty()}")
                 )
         }
     }
+    val isAwaitingReply = unansweredStructuredPrompts.isEmpty() && pendingInputExec == null &&
+        (unansweredOpenReply != null || waitingUserTask != null)
+    val selectedTask = roomTasks.firstOrNull { it.id == selectedTaskId } ?: roomTasks.firstOrNull()
+    val hasWaitingTaskDismiss = selectedTask != null && selectedTask.isWaiting &&
+        selectedTask.userRepliedAt.isNullOrBlank() && selectedTask.effectiveRuntimeStatus == null && !selectedTask.hasPrompt
 
     fun stage(uris: List<Uri>) {
         if (staging || uris.isEmpty()) return
@@ -1245,13 +1258,16 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                                 task.totalCount > 0 -> (task.doneCount.toFloat() / task.totalCount.toFloat()).coerceIn(0.08f, 1f)
                                 else -> 0f
                             }
+                            val canDismissWaiting = task.isWaiting && task.userRepliedAt.isNullOrBlank() && rtStatus == null && !task.hasPrompt
+                            val showTaskGlow = isAwaitingReply && canDismissWaiting
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = palette.glassPill,
-                                border = BorderStroke(0.7.dp, if (task.observerAlert != null) palette.warn.copy(alpha = 0.55f) else palette.bubbleStroke),
+                                border = if (showTaskGlow) null else BorderStroke(0.7.dp, if (task.observerAlert != null) palette.warn.copy(alpha = 0.55f) else palette.bubbleStroke),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 14.dp)
+                                    .awaitingReplyGlowBorder(active = showTaskGlow, cornerRadius = 14.dp, isDark = palette.isDark)
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable {
                                         selectedTaskId = task.id
@@ -1306,6 +1322,21 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                                             tint = palette.textSecondary,
                                             modifier = Modifier.size(16.dp),
                                         )
+                                        if (canDismissWaiting) {
+                                            IconButton(
+                                                onClick = {
+                                                    scope.launch {
+                                                        runCatching {
+                                                            store.dismissAwaitingReply(roomID, taskId = task.id)
+                                                            if (roomTasks.size <= 1) executionsExpanded = false
+                                                        }.onFailure { localError = it.localizedMessage }
+                                                    }
+                                                },
+                                                modifier = Modifier.size(22.dp),
+                                            ) {
+                                                Icon(Icons.Filled.Close, "关闭等待回复", tint = palette.textSecondary, modifier = Modifier.size(14.dp))
+                                            }
+                                        }
                                     }
                                     LinearProgressIndicator(
                                         progress = { progress },
@@ -1508,128 +1539,6 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                             }
                         }
                     }
-                } else if (unansweredOpenReply != null) {
-                    val senderName = store.name(unansweredOpenReply.senderId)
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0x1CD97706),
-                        border = BorderStroke(1.1.dp, Color(0x66D97706)),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFD97706)))
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Surface(shape = CircleShape, color = Color(0xFFD97706)) {
-                                        Text(
-                                            "等你回复",
-                                            color = Color.White,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                        )
-                                    }
-                                    Text(
-                                        "$senderName 正在等你回一句",
-                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Text(
-                                    unansweredOpenReply.content.trim(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textSecondary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xFFD97706),
-                                modifier = Modifier.clip(CircleShape).clickable { store.setDraftReply(unansweredOpenReply.id, roomID) },
-                            ) {
-                                Text(
-                                    "回复",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                                )
-                            }
-                            IconButton(
-                                onClick = { dismissedReplyDockIds = dismissedReplyDockIds + unansweredOpenReply.id },
-                                modifier = Modifier.size(26.dp),
-                            ) {
-                                Icon(Icons.Filled.Close, "先隐藏", tint = palette.textSecondary, modifier = Modifier.size(15.dp))
-                            }
-                        }
-                    }
-                } else if (waitingUserTask != null) {
-                    val dockKey = "task:${waitingUserTask.id}"
-                    val title = waitingUserTask.statusLabel?.takeIf { it.isNotBlank() } ?: waitingUserTask.title
-                    val desc = waitingUserTask.waitingReason?.takeIf { it.isNotBlank() } ?: waitingUserTask.liveSummary.orEmpty()
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0x1CD97706),
-                        border = BorderStroke(1.1.dp, Color(0x66D97706)),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFD97706)))
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Surface(shape = CircleShape, color = Color(0xFFD97706)) {
-                                        Text(
-                                            "待你拍板",
-                                            color = Color.White,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                        )
-                                    }
-                                    Text(
-                                        title,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (desc.isNotBlank()) {
-                                    Text(
-                                        desc,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.textSecondary,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xFFD97706),
-                                modifier = Modifier.clip(CircleShape).clickable { store.setDraftTask(waitingUserTask.id, waitingUserTask.title, roomID) },
-                            ) {
-                                Text(
-                                    "回复",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                                )
-                            }
-                            IconButton(
-                                onClick = { dismissedReplyDockIds = dismissedReplyDockIds + dockKey },
-                                modifier = Modifier.size(26.dp),
-                            ) {
-                                Icon(Icons.Filled.Close, "先隐藏", tint = palette.textSecondary, modifier = Modifier.size(15.dp))
-                            }
-                        }
-                    }
                 }
             }
             if (pendingInputExec != null) {
@@ -1658,53 +1567,6 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                             Icon(Icons.AutoMirrored.Filled.HelpOutline, null, tint = palette.warn, modifier = Modifier.size(18.dp))
                             Text("有待处理的确认或输入请求", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                             Text("去回复", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = palette.warn)
-                        }
-                    }
-                }
-            }
-            if (draftTaskId != null) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = palette.ok.copy(alpha = 0.10f),
-                    border = BorderStroke(0.6.dp, palette.ok.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                ) {
-                    Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.Flag, null, tint = palette.ok, modifier = Modifier.size(15.dp))
-                        Text(
-                            "针对任务：${draftTaskTitle?.takeIf { it.isNotBlank() } ?: draftTaskId}",
-                            color = palette.ok,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        IconButton(onClick = { store.setDraftTask(null, null, roomID) }) {
-                            Icon(Icons.Filled.Close, "取消任务关联", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
-            }
-            replyID?.let { id ->
-                val quoted = messages.firstOrNull { it.id == id }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = palette.surface,
-                    border = BorderStroke(0.6.dp, palette.bubbleStroke),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                ) {
-                    Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.AutoMirrored.Filled.Reply, null, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
-                        Text(
-                            quoted?.content?.take(90) ?: "回复消息",
-                            color = palette.textSecondary,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                            maxLines = 2,
-                        )
-                        IconButton(onClick = { store.setDraftReply(null, roomID) }) {
-                            Icon(Icons.Filled.Close, "取消回复", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -1754,7 +1616,17 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                     Spacer(Modifier.width(8.dp))
                     Text("正在查看 Bot 之间的对话", color = palette.textSecondary)
                 }
-                else -> Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                else -> {
+                    val quotedReply = replyID?.let { id -> messages.firstOrNull { it.id == id } }
+                    val hasInlineContext = draftTaskId != null || replyID != null
+                    val composerRadius = if (hasInlineContext) 22.dp else 25.dp
+                    val composerPlaceholder = when {
+                        quotedReply != null -> "回复 ${store.name(quotedReply.senderId)}…"
+                        unansweredOpenReply != null -> "回复 ${store.name(unansweredOpenReply.senderId)}…"
+                        waitingUserTask != null -> "输入回复以继续任务…"
+                        else -> "给 $title 发消息"
+                    }
+                    Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box {
                         Surface(
                             shape = CircleShape,
@@ -1774,42 +1646,140 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                         }
                     }
                     Surface(
-                        shape = RoundedCornerShape(25.dp),
+                        shape = RoundedCornerShape(composerRadius),
                         color = palette.glassPill,
-                        border = BorderStroke(0.8.dp, palette.bubbleStroke),
-                        modifier = Modifier.weight(1f),
+                        border = if (isAwaitingReply) null else BorderStroke(0.8.dp, palette.bubbleStroke),
+                        modifier = Modifier
+                            .weight(1f)
+                            .awaitingReplyGlowBorder(active = isAwaitingReply, cornerRadius = composerRadius, isDark = palette.isDark),
                     ) {
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            TextField(
-                                value = text,
-                                onValueChange = { store.setDraft(it, roomID) },
-                                modifier = Modifier.weight(1f),
-                                placeholder = { Text("给 $title 发消息", color = palette.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                maxLines = 6,
-                                colors = TextFieldDefaults.colors(
-                                    focusedContainerColor = Color.Transparent,
-                                    unfocusedContainerColor = Color.Transparent,
-                                    disabledContainerColor = Color.Transparent,
-                                    focusedIndicatorColor = Color.Transparent,
-                                    unfocusedIndicatorColor = Color.Transparent,
-                                    disabledIndicatorColor = Color.Transparent,
-                                ),
-                            )
-                            if (room != null) {
-                                Box {
-                                    IconButton(onClick = { targetMenu = true }) {
-                                        Icon(
-                                            Icons.Filled.AlternateEmail,
-                                            "@ 成员",
-                                            tint = if (mentions.isEmpty()) palette.textSecondary else MaterialTheme.colorScheme.onSurface,
-                                        )
+                        Column(Modifier.fillMaxWidth()) {
+                            if (hasInlineContext) {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    if (draftTaskId != null) {
+                                        Surface(
+                                            shape = RoundedCornerShape(11.dp),
+                                            color = palette.surface.copy(alpha = 0.65f),
+                                            border = BorderStroke(0.7.dp, palette.bubbleStroke),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Row(
+                                                Modifier.padding(start = 9.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Surface(shape = CircleShape, color = palette.ok.copy(alpha = 0.14f)) {
+                                                    Text(
+                                                        "任务",
+                                                        color = palette.ok,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                    )
+                                                }
+                                                Text(
+                                                    "针对「${draftTaskTitle?.takeIf { it.isNotBlank() } ?: draftTaskId}」补充/纠偏",
+                                                    color = palette.textSecondary,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    modifier = Modifier.weight(1f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                IconButton(onClick = { store.setDraftTask(null, null, roomID) }, modifier = Modifier.size(24.dp)) {
+                                                    Icon(Icons.Filled.Close, "取消任务关联", tint = palette.textSecondary, modifier = Modifier.size(14.dp))
+                                                }
+                                            }
+                                        }
                                     }
-                                    DropdownMenu(targetMenu, { targetMenu = false }) {
-                                        room.members.mapNotNull(store::bot).forEach { bot ->
-                                            DropdownMenuItem(text = { Text(if (bot.id in mentions) "✓  " + bot.name else bot.name) }, onClick = {
-                                                val next = if (bot.id in mentions) mentions.filterNot { it == bot.id } else mentions + bot.id
-                                                store.setDraftMentions(next, roomID)
-                                            })
+                                    if (replyID != null) {
+                                        Surface(
+                                            shape = RoundedCornerShape(11.dp),
+                                            color = palette.surface.copy(alpha = 0.65f),
+                                            border = BorderStroke(0.7.dp, palette.bubbleStroke),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Row(
+                                                Modifier.padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    if (quotedReply != null) "${store.name(quotedReply.senderId)}：${quotedReply.content.trim()}" else "回复消息",
+                                                    color = palette.textSecondary,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    modifier = Modifier.weight(1f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                IconButton(onClick = { store.setDraftReply(null, roomID) }, modifier = Modifier.size(24.dp)) {
+                                                    Icon(Icons.Filled.Close, "取消回复", tint = palette.textSecondary, modifier = Modifier.size(14.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.Bottom) {
+                                TextField(
+                                    value = text,
+                                    onValueChange = { store.setDraft(it, roomID) },
+                                    modifier = Modifier.weight(1f),
+                                    placeholder = { Text(composerPlaceholder, color = palette.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    maxLines = 6,
+                                    colors = TextFieldDefaults.colors(
+                                        focusedContainerColor = Color.Transparent,
+                                        unfocusedContainerColor = Color.Transparent,
+                                        disabledContainerColor = Color.Transparent,
+                                        focusedIndicatorColor = Color.Transparent,
+                                        unfocusedIndicatorColor = Color.Transparent,
+                                        disabledIndicatorColor = Color.Transparent,
+                                    ),
+                                )
+                                if (isAwaitingReply && !hasWaitingTaskDismiss) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = palette.surface.copy(alpha = 0.78f),
+                                        border = BorderStroke(0.7.dp, palette.bubbleStroke),
+                                        modifier = Modifier
+                                            .padding(bottom = 10.dp, end = 2.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                scope.launch {
+                                                    runCatching {
+                                                        store.dismissAwaitingReply(roomID, messageId = unansweredOpenReply?.id)
+                                                        localError = null
+                                                    }.onFailure { localError = it.localizedMessage }
+                                                }
+                                            },
+                                    ) {
+                                        Row(
+                                            Modifier.padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Text("不回复", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                                            Icon(Icons.Filled.Close, "关闭等待回复", tint = palette.textSecondary, modifier = Modifier.size(12.dp))
+                                        }
+                                    }
+                                }
+                                if (room != null) {
+                                    Box {
+                                        IconButton(onClick = { targetMenu = true }) {
+                                            Icon(
+                                                Icons.Filled.AlternateEmail,
+                                                "@ 成员",
+                                                tint = if (mentions.isEmpty()) palette.textSecondary else MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                        DropdownMenu(targetMenu, { targetMenu = false }) {
+                                            room.members.mapNotNull(store::bot).forEach { bot ->
+                                                DropdownMenuItem(text = { Text(if (bot.id in mentions) "✓  " + bot.name else bot.name) }, onClick = {
+                                                    val next = if (bot.id in mentions) mentions.filterNot { it == bot.id } else mentions + bot.id
+                                                    store.setDraftMentions(next, roomID)
+                                                })
+                                            }
                                         }
                                     }
                                 }
@@ -1836,6 +1806,7 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                             )
                         }
                     }
+                }
                 }
             }
             }
@@ -2142,7 +2113,8 @@ private fun MessageRow(
                         }
                     }
                 }
-                if (message.content.isNotEmpty() || message.trimmedDetails != null) {
+                val hasBubbleContent = message.content.isNotEmpty() || message.trimmedDetails != null
+                if (hasBubbleContent) {
                     val bubbleShape = RoundedCornerShape(
                         topStart = 20.dp,
                         topEnd = 20.dp,
@@ -2160,7 +2132,7 @@ private fun MessageRow(
                             onLongClick = { if (saved) menu = true },
                         ),
                     ) {
-                        Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 segments.forEach { segment ->
                                     when (segment) {
                                         is AndroidMessageSegment.Plain -> LinkedPlainText(
@@ -2207,6 +2179,40 @@ private fun MessageRow(
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = palette.textSecondary,
                                             )
+                                        }
+                                    }
+                                }
+                                if (message.acks.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        message.acks.forEach { ack ->
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = palette.surface.copy(alpha = 0.85f),
+                                                border = BorderStroke(0.7.dp, palette.bubbleStroke),
+                                            ) {
+                                                Row(
+                                                    Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    Icon(Icons.Filled.Check, null, tint = palette.ok, modifier = Modifier.size(11.dp))
+                                                    Text(
+                                                        ack.label,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = palette.ok,
+                                                    )
+                                                    Text(
+                                                        store.name(ack.botId),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = palette.textSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2273,7 +2279,7 @@ private fun MessageRow(
                         }
                     }
                 }
-                if (message.acks.isNotEmpty()) {
+                if (!hasBubbleContent && message.acks.isNotEmpty()) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -2817,5 +2823,64 @@ private fun ExecutionPendingPromptCard(store: SummonStore, exec: SummonJson, req
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun Modifier.awaitingReplyGlowBorder(active: Boolean, cornerRadius: Dp, isDark: Boolean): Modifier {
+    if (!active) return this
+    val transition = rememberInfiniteTransition(label = "awaitingReplyGlow")
+    val angle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 7500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "awaitingReplyAngle",
+    )
+    val colorInts = remember(isDark) {
+        if (isDark) {
+            intArrayOf(
+                0xFFCFA065.toInt(),
+                0xFFC97B68.toInt(),
+                0xFFA288BF.toInt(),
+                0xFF6E9FC0.toInt(),
+                0xFF6FA17D.toInt(),
+                0xFFCFA065.toInt(),
+            )
+        } else {
+            intArrayOf(
+                0xFFC48B52.toInt(),
+                0xFFBD7160.toInt(),
+                0xFFA87D91.toInt(),
+                0xFF658AA0.toInt(),
+                0xFF6E9170.toInt(),
+                0xFFC48B52.toInt(),
+            )
+        }
+    }
+    return this.drawWithContent {
+        drawContent()
+        val radiusPx = cornerRadius.toPx()
+        val strokePx = 2.dp.toPx()
+        val auraPx = 5.dp.toPx()
+        val shader = android.graphics.SweepGradient(size.width / 2f, size.height / 2f, colorInts, null).apply {
+            val matrix = android.graphics.Matrix()
+            matrix.setRotate(angle, size.width / 2f, size.height / 2f)
+            setLocalMatrix(matrix)
+        }
+        val brush = androidx.compose.ui.graphics.ShaderBrush(shader)
+        drawRoundRect(
+            brush = brush,
+            cornerRadius = CornerRadius(radiusPx, radiusPx),
+            style = Stroke(width = auraPx),
+            alpha = if (isDark) 0.24f else 0.18f,
+        )
+        drawRoundRect(
+            brush = brush,
+            cornerRadius = CornerRadius(radiusPx, radiusPx),
+            style = Stroke(width = strokePx),
+        )
     }
 }

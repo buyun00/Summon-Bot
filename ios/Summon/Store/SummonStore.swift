@@ -675,11 +675,53 @@ final class SummonStore {
         scheduleActiveRoomRefresh(roomID, delayMs: 80)
         scheduleRefresh()
     }
+    func dismissAwaitingReply(_ roomID: String, taskID: String? = nil, messageID: String? = nil) async throws {
+        var payload: [String: SummonJSONValue] = [:]
+        if let taskID, !taskID.isEmpty { payload["task_id"] = .string(taskID) }
+        if let messageID, !messageID.isEmpty { payload["message_id"] = .string(messageID) }
+        if var history = messageHistory[roomID] {
+            for idx in history.indices where !history[idx].isOwn && history[idx].prompt == nil && history[idx].awaitingReply == true {
+                history[idx].awaitingReply = false
+            }
+            messageHistory[roomID] = history
+        }
+        let remainingTasks = (roomTasks[roomID] ?? []).filter { task in
+            if let taskID, task.id == taskID && task.isWaiting { return false }
+            if task.isWaiting && (task.user_replied_at ?? "").isEmpty && task.effectiveRuntimeStatus == nil { return false }
+            return true
+        }
+        roomTasks[roomID] = remainingTasks
+        if let taskID, draftTaskIDs[roomID] == taskID {
+            draftTaskIDs.removeValue(forKey: roomID)
+            draftTaskTitles.removeValue(forKey: roomID)
+        }
+        if let index = rooms.firstIndex(where: { $0.id == roomID }) {
+            rooms[index].tasks = remainingTasks
+            if let kind = rooms[index].pending_prompt?.kind, kind == "reply" || kind == "task_waiting" {
+                rooms[index].pending_prompt = nil
+            }
+        }
+        _ = try await request(path: Self.roomPath(roomID) + "/dismiss-awaiting-reply", method: "POST", body: .object(payload))
+        scheduleActiveRoomRefresh(roomID, delayMs: 80)
+        scheduleRefresh()
+    }
     func clearRoomTask(_ roomID: String, taskID: String) async throws {
+        let wasWaiting = (roomTasks[roomID] ?? []).first(where: { $0.id == taskID })?.isWaiting == true
         _ = try await request(path: Self.roomPath(roomID) + "/tasks/\(SummonAPIClient.component(taskID))", method: "POST", body: .object(["action": .string("clear")]))
         roomTasks[roomID] = (roomTasks[roomID] ?? []).filter { $0.id != taskID }
         if draftTaskIDs[roomID] == taskID { draftTaskIDs.removeValue(forKey: roomID); draftTaskTitles.removeValue(forKey: roomID) }
-        if let index = rooms.firstIndex(where: { $0.id == roomID }) { rooms[index].tasks = roomTasks[roomID] }
+        if wasWaiting, var history = messageHistory[roomID] {
+            for idx in history.indices where !history[idx].isOwn && history[idx].prompt == nil && history[idx].awaitingReply == true {
+                history[idx].awaitingReply = false
+            }
+            messageHistory[roomID] = history
+        }
+        if let index = rooms.firstIndex(where: { $0.id == roomID }) {
+            rooms[index].tasks = roomTasks[roomID]
+            if wasWaiting, let kind = rooms[index].pending_prompt?.kind, kind == "reply" || kind == "task_waiting" {
+                rooms[index].pending_prompt = nil
+            }
+        }
         scheduleActiveRoomRefresh(roomID, delayMs: 80)
         scheduleRefresh()
     }

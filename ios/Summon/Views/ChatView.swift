@@ -6,6 +6,7 @@ import QuickLook
 struct ChatView: View {
     @Environment(SummonStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     let roomID: String
     @State private var attachments: [SummonAttachment] = []
     @State private var showFiles = false
@@ -27,7 +28,6 @@ struct ChatView: View {
     @State private var confirmStopTask: SummonRoomTask?
     @State private var showStopTaskConfirm = false
     @State private var collapsedPromptDockKeys: Set<String> = []
-    @State private var dismissedReplyDockIDs: Set<String> = []
     @FocusState private var composing: Bool
 
     private struct ActiveBotItem: Identifiable, Equatable {
@@ -163,7 +163,7 @@ struct ChatView: View {
         guard visibleMessages.count > latestUserIdx + 1 else { return nil }
         for idx in stride(from: visibleMessages.count - 1, through: max(0, latestUserIdx + 1), by: -1) {
             let msg = visibleMessages[idx]
-            if !msg.isOwn && msg.senderId != "system" && msg.prompt == nil && msg.awaitingReply == true && !dismissedReplyDockIDs.contains(msg.id) {
+            if !msg.isOwn && msg.senderId != "system" && msg.prompt == nil && msg.awaitingReply == true {
                 return msg
             }
         }
@@ -172,9 +172,8 @@ struct ChatView: View {
     private var waitingUserTask: SummonRoomTask? {
         guard room?.isArchived != true else { return nil }
         return roomTasks.first { task in
-            guard task.status == "waiting", (task.user_replied_at ?? "").isEmpty else { return false }
-            guard !dismissedReplyDockIDs.contains("task:\(task.id)") else { return false }
-            if task.has_prompt == true { return true }
+            guard task.isWaiting, (task.user_replied_at ?? "").isEmpty, task.effectiveRuntimeStatus == nil else { return false }
+            if task.status == "awaiting_user" || task.has_prompt == true { return true }
             if task.steps.contains(where: { $0.status == "awaiting_user" }) { return true }
             let combined = "\(task.status_label ?? "") \(task.waiting_reason ?? "")"
             for keyword in ["用户", "拍板", "确认", "回复", "回答", "选择", "授权", "审批", "点头", "等你", "待你", "决定", "意见"] {
@@ -182,6 +181,13 @@ struct ChatView: View {
             }
             return false
         }
+    }
+    private var isAwaitingReply: Bool {
+        unansweredStructuredPrompts.isEmpty && pendingInputExecution == nil && (unansweredOpenReply != nil || waitingUserTask != nil)
+    }
+    private var hasWaitingTaskDismiss: Bool {
+        guard let task = activeTask else { return false }
+        return task.isWaiting && (task.user_replied_at ?? "").isEmpty && task.effectiveRuntimeStatus == nil && task.has_prompt != true
     }
     private var handoffsByTask: [String: [SummonTaskHandoff]] {
         var map: [String: [SummonTaskHandoff]] = [:]
@@ -825,60 +831,89 @@ struct ChatView: View {
             return max(0.08, Double(task.doneCount) / Double(task.totalCount))
         }()
         let isWarn = task.hasUnresolvedAlert || task.isWaiting || task.effectiveRuntimeStatus != nil || task.isStalled
-        Button {
-            selectedTaskID = task.id
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                if !executionsExpanded { drawerShowsExecutions = false }
-                executionsExpanded.toggle()
+        let canDismissWaiting = task.isWaiting && (task.user_replied_at ?? "").isEmpty && task.effectiveRuntimeStatus == nil && task.has_prompt != true
+        let showGlow = isAwaitingReply && canDismissWaiting
+        HStack(spacing: 4) {
+            Button {
+                selectedTaskID = task.id
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                    if !executionsExpanded { drawerShowsExecutions = false }
+                    executionsExpanded.toggle()
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        if let ownerBot {
+                            MemberAvatar(bot: ownerBot, size: 20, motion: (task.status == "active" && !task.isStalled) ? "work" : "idle")
+                        }
+                        if task.hasUnresolvedAlert {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(SummonTheme.warn)
+                        }
+                        Text(labelText)
+                            .summonFont(.caption, weight: .semibold)
+                            .foregroundStyle(isWarn ? SummonTheme.warn : (task.status == "completed" ? SummonTheme.ok : .primary))
+                            .lineLimit(1)
+                        Text("·")
+                            .summonFont(.caption)
+                            .foregroundStyle(.tertiary)
+                        Text(stepText)
+                            .summonFont(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text("\(task.doneCount)/\(task.totalCount) 步")
+                            .summonFont(.caption2, weight: .medium)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Image(systemName: executionsExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(SummonTheme.bubbleStroke)
+                            Capsule()
+                                .fill(isWarn ? SummonTheme.warn : SummonTheme.ok)
+                                .frame(width: max(8, geo.size.width * progressRatio))
+                        }
+                    }
+                    .frame(height: 2.5)
+                }
+                .contentShape(Rectangle())
             }
-        } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    if let ownerBot {
-                        MemberAvatar(bot: ownerBot, size: 20, motion: (task.status == "active" && !task.isStalled) ? "work" : "idle")
+            .buttonStyle(.plain)
+            if canDismissWaiting {
+                Button {
+                    Task {
+                        do {
+                            try await store.dismissAwaitingReply(roomID, taskID: task.id)
+                            if roomTasks.count <= 1 { executionsExpanded = false }
+                            localError = nil
+                        } catch { localError = error.localizedDescription }
                     }
-                    if task.hasUnresolvedAlert {
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(SummonTheme.warn)
-                    }
-                    Text(labelText)
-                        .summonFont(.caption, weight: .semibold)
-                        .foregroundStyle(isWarn ? SummonTheme.warn : (task.status == "completed" ? SummonTheme.ok : .primary))
-                        .lineLimit(1)
-                    Text("·")
-                        .summonFont(.caption)
-                        .foregroundStyle(.tertiary)
-                    Text(stepText)
-                        .summonFont(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text("\(task.doneCount)/\(task.totalCount) 步")
-                        .summonFont(.caption2, weight: .medium)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                    Image(systemName: executionsExpanded ? "chevron.up" : "chevron.down")
+                } label: {
+                    Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
                 }
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(SummonTheme.bubbleStroke)
-                        Capsule()
-                            .fill(isWarn ? SummonTheme.warn : SummonTheme.ok)
-                            .frame(width: max(8, geo.size.width * progressRatio))
-                    }
-                }
-                .frame(height: 2.5)
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭等待回复")
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 14))
-            .overlay { RoundedRectangle(cornerRadius: 14).stroke(isWarn ? SummonTheme.warn.opacity(0.45) : SummonTheme.bubbleStroke, lineWidth: 0.7) }
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 14))
+        .overlay {
+            if showGlow {
+                AwaitingReplyGlowOverlay(cornerRadius: 14, isDark: colorScheme == .dark, reduceMotion: reduceMotion)
+            } else {
+                RoundedRectangle(cornerRadius: 14).stroke(isWarn ? SummonTheme.warn.opacity(0.45) : SummonTheme.bubbleStroke, lineWidth: 0.7)
+            }
+        }
         .padding(.horizontal, 14)
     }
 
@@ -1098,96 +1133,6 @@ struct ChatView: View {
             .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 15))
             .overlay { RoundedRectangle(cornerRadius: 15).stroke(Color.orange.opacity(0.45), lineWidth: 1.2) }
             .padding(.horizontal, 14)
-        } else if let msg = unansweredOpenReply {
-            let senderName = store.name(for: msg.senderId)
-            HStack(spacing: 10) {
-                Circle().fill(Color.orange).frame(width: 8, height: 8)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text("等你回复")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.orange, in: Capsule())
-                        Text("\(senderName) 正在等你回一句")
-                            .summonFont(.footnote, weight: .semibold)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                    }
-                    Text(msg.content.trimmingCharacters(in: .whitespacesAndNewlines))
-                        .summonFont(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-                Spacer(minLength: 6)
-                Button("回复") {
-                    store.setDraftReply(msg.id, for: roomID)
-                    composing = true
-                }
-                .summonFont(.caption, weight: .semibold)
-                .buttonStyle(.borderedProminent)
-                .tint(.orange)
-                Button {
-                    dismissedReplyDockIDs.insert(msg.id)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(Color.orange.opacity(0.11), in: RoundedRectangle(cornerRadius: 15))
-            .overlay { RoundedRectangle(cornerRadius: 15).stroke(Color.orange.opacity(0.4), lineWidth: 1.1) }
-            .padding(.horizontal, 14)
-        } else if let task = waitingUserTask {
-            let dockKey = "task:\(task.id)"
-            let titleText = (task.status_label?.isEmpty == false ? task.status_label : nil) ?? task.title
-            let descText = (task.waiting_reason?.isEmpty == false ? task.waiting_reason : nil) ?? (task.live_summary ?? "")
-            HStack(spacing: 10) {
-                Circle().fill(Color.orange).frame(width: 8, height: 8)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text("待你拍板")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.orange, in: Capsule())
-                        Text(titleText)
-                            .summonFont(.footnote, weight: .semibold)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                    }
-                    if !descText.isEmpty {
-                        Text(descText)
-                            .summonFont(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
-                }
-                Spacer(minLength: 6)
-                Button("回复") {
-                    store.setDraftTask(task, for: roomID)
-                    composing = true
-                }
-                .summonFont(.caption, weight: .semibold)
-                .buttonStyle(.borderedProminent)
-                .tint(.orange)
-                Button {
-                    dismissedReplyDockIDs.insert(dockKey)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(Color.orange.opacity(0.11), in: RoundedRectangle(cornerRadius: 15))
-            .overlay { RoundedRectangle(cornerRadius: 15).stroke(Color.orange.opacity(0.4), lineWidth: 1.1) }
-            .padding(.horizontal, 14)
         }
     }
 
@@ -1353,34 +1298,6 @@ struct ChatView: View {
                 }
             }
             Group {
-                if let anchoredTitle = store.draftTaskTitles[roomID] {
-                    HStack(spacing: 8) {
-                        Label("针对任务「\(anchoredTitle)」补充/纠偏", systemImage: "scope")
-                            .summonFont(.caption, weight: .medium)
-                            .foregroundStyle(SummonTheme.ok)
-                            .lineLimit(1)
-                        Spacer()
-                        Button("取消关联任务", systemImage: "xmark.circle.fill") { store.setDraftTask(nil, for: roomID) }
-                            .labelStyle(.iconOnly)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 14))
-                    .padding(.horizontal, 14)
-                }
-                if let replyID {
-                    HStack {
-                        Label(messages.first { $0.id == replyID }?.content ?? "回复消息", systemImage: "arrowshape.turn.up.left")
-                            .summonFont(.caption).lineLimit(2)
-                        Spacer()
-                        Button("取消回复", systemImage: "xmark.circle.fill") { store.setDraftReply(nil, for: roomID) }
-                            .labelStyle(.iconOnly)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 14))
-                    .padding(.horizontal, 14)
-                }
                 if !files.isEmpty || !references.isEmpty || !mentions.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack {
@@ -1407,6 +1324,16 @@ struct ChatView: View {
             if let room, !room.members.contains("user") {
                 Label("正在查看 Bot 对话", systemImage: "eye").summonFont(.footnote).padding()
             } else {
+                let anchoredTitle = store.draftTaskTitles[roomID]
+                let quotedReply = replyID.flatMap { id in messages.first { $0.id == id } }
+                let hasInlineContext = anchoredTitle != nil || replyID != nil
+                let composerRadius: CGFloat = hasInlineContext ? 22 : 25
+                let composerPlaceholder: String = {
+                    if let quotedReply { return "回复 \(store.name(for: quotedReply.senderId))…" }
+                    if let pendingReply = unansweredOpenReply { return "回复 \(store.name(for: pendingReply.senderId))…" }
+                    if waitingUserTask != nil { return "输入回复以继续任务…" }
+                    return "发消息"
+                }()
                 GlassEffectContainer(spacing: 12) {
                     HStack(alignment: .bottom, spacing: 10) {
                         Menu {
@@ -1422,27 +1349,118 @@ struct ChatView: View {
                         .buttonStyle(.glass).buttonBorderShape(.circle)
                         .accessibilityLabel("添加附件或引用")
 
-                        HStack(alignment: .bottom, spacing: 8) {
-                            TextField("发消息", text: draftText, axis: .vertical)
-                                .lineLimit(1...6).focused($composing).padding(.vertical, 8)
-                            if let room {
-                                Menu {
-                                    ForEach(room.members.compactMap { store.bot(id: $0) }) { bot in
-                                        Button {
-                                            let next = mentions.contains(bot.id) ? mentions.filter { $0 != bot.id } : mentions + [bot.id]
-                                            store.setDraftMentions(next, for: roomID)
-                                        } label: {
-                                            Label(bot.name, systemImage: mentions.contains(bot.id) ? "checkmark" : "at")
-                                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            if let anchoredTitle {
+                                HStack(spacing: 6) {
+                                    Text("任务")
+                                        .summonFont(.caption2, weight: .semibold)
+                                        .foregroundStyle(SummonTheme.ok)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(SummonTheme.ok.opacity(0.14), in: Capsule())
+                                    Text("针对「\(anchoredTitle)」补充/纠偏")
+                                        .summonFont(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    Button {
+                                        store.setDraftTask(nil, for: roomID)
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(.secondary)
                                     }
-                                } label: {
-                                    Image(systemName: "at").foregroundStyle(mentions.isEmpty ? Color.secondary : Color.primary)
-                                        .padding(.vertical, 10)
-                                }.accessibilityLabel("@ 成员")
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("取消关联任务")
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(SummonTheme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 11))
+                                .overlay { RoundedRectangle(cornerRadius: 11).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
+                            }
+                            if replyID != nil {
+                                HStack(spacing: 6) {
+                                    if let quotedReply {
+                                        Text("\(store.name(for: quotedReply.senderId))：\(quotedReply.content.trimmingCharacters(in: .whitespacesAndNewlines))")
+                                            .summonFont(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    } else {
+                                        Text("回复消息")
+                                            .summonFont(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
+                                    Button {
+                                        store.setDraftReply(nil, for: roomID)
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("取消回复")
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(SummonTheme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 11))
+                                .overlay { RoundedRectangle(cornerRadius: 11).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
+                            }
+                            HStack(alignment: .bottom, spacing: 8) {
+                                TextField(composerPlaceholder, text: draftText, axis: .vertical)
+                                    .lineLimit(1...6).focused($composing).padding(.vertical, 8)
+                                if isAwaitingReply && !hasWaitingTaskDismiss {
+                                    Button {
+                                        Task {
+                                            do {
+                                                try await store.dismissAwaitingReply(roomID, messageID: unansweredOpenReply?.id)
+                                                localError = nil
+                                            } catch { localError = error.localizedDescription }
+                                        }
+                                    } label: {
+                                        HStack(spacing: 3) {
+                                            Text("不回复")
+                                                .summonFont(.caption2, weight: .medium)
+                                            Image(systemName: "xmark")
+                                                .font(.system(size: 10, weight: .semibold))
+                                        }
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                        .background(SummonTheme.surface.opacity(0.72), in: Capsule())
+                                        .overlay { Capsule().stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(.vertical, 5)
+                                    .accessibilityLabel("关闭等待回复")
+                                }
+                                if let room {
+                                    Menu {
+                                        ForEach(room.members.compactMap { store.bot(id: $0) }) { bot in
+                                            Button {
+                                                let next = mentions.contains(bot.id) ? mentions.filter { $0 != bot.id } : mentions + [bot.id]
+                                                store.setDraftMentions(next, for: roomID)
+                                            } label: {
+                                                Label(bot.name, systemImage: mentions.contains(bot.id) ? "checkmark" : "at")
+                                            }
+                                        }
+                                    } label: {
+                                        Image(systemName: "at").foregroundStyle(mentions.isEmpty ? Color.secondary : Color.primary)
+                                            .padding(.vertical, 10)
+                                    }.accessibilityLabel("@ 成员")
+                                }
                             }
                         }
-                        .padding(.horizontal, 16).padding(.vertical, 3)
-                        .glassEffect(.regular, in: .rect(cornerRadius: 25))
+                        .padding(.horizontal, hasInlineContext ? 12 : 16)
+                        .padding(.top, hasInlineContext ? 8 : 3)
+                        .padding(.bottom, 3)
+                        .glassEffect(.regular, in: .rect(cornerRadius: composerRadius))
+                        .overlay {
+                            if isAwaitingReply {
+                                AwaitingReplyGlowOverlay(cornerRadius: composerRadius, isDark: colorScheme == .dark, reduceMotion: reduceMotion)
+                            }
+                        }
 
                         Button { send() } label: {
                             Image(systemName: "arrow.up").summonFont(.title3, weight: .semibold)
@@ -1642,7 +1660,8 @@ private struct MessageRow: View {
                         }
                     }
                 }
-                if !message.content.isEmpty || message.trimmedDetails != nil {
+                let hasBubbleContent = !message.content.isEmpty || message.trimmedDetails != nil
+                if hasBubbleContent {
                     let bubbleShape = UnevenRoundedRectangle(
                         topLeadingRadius: 20,
                         bottomLeadingRadius: message.isOwn ? 20 : 6,
@@ -1672,6 +1691,30 @@ private struct MessageRow: View {
                                 MessageContentView(text: detailText, isOwn: false)
                                     .equatable()
                                     .opacity(0.88)
+                            }
+                        }
+                        if let acks = message.acks, !acks.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(acks) { ack in
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 9, weight: .bold))
+                                                .foregroundStyle(SummonTheme.ok)
+                                            Text(ack.label ?? "收到")
+                                                .summonFont(.caption2, weight: .semibold)
+                                                .foregroundStyle(SummonTheme.ok)
+                                            Text(store.name(for: ack.botId))
+                                                .summonFont(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(SummonTheme.surface.opacity(0.85), in: Capsule())
+                                        .overlay { Capsule().stroke(SummonTheme.bubbleStroke, lineWidth: 0.6) }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1736,7 +1779,7 @@ private struct MessageRow: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    if let acks = message.acks, !acks.isEmpty {
+                    if !hasBubbleContent, let acks = message.acks, !acks.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
                                 ForEach(acks) { ack in
@@ -2397,6 +2440,56 @@ private struct ExecutionPendingPromptCard: View {
             freeText = ""
         } catch {
             onError(error.localizedDescription)
+        }
+    }
+}
+
+private struct AwaitingReplyGlowOverlay: View {
+    let cornerRadius: CGFloat
+    let isDark: Bool
+    let reduceMotion: Bool
+
+    private var colors: [Color] {
+        if isDark {
+            return [
+                Color(summonHex: "#CFA065"),
+                Color(summonHex: "#C97B68"),
+                Color(summonHex: "#A288BF"),
+                Color(summonHex: "#6E9FC0"),
+                Color(summonHex: "#6FA17D"),
+                Color(summonHex: "#CFA065"),
+            ]
+        } else {
+            return [
+                Color(summonHex: "#C48B52"),
+                Color(summonHex: "#BD7160"),
+                Color(summonHex: "#A87D91"),
+                Color(summonHex: "#658AA0"),
+                Color(summonHex: "#6E9170"),
+                Color(summonHex: "#C48B52"),
+            ]
+        }
+    }
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { context in
+            let progress = reduceMotion
+                ? 0.375
+                : (context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 7.5) / 7.5)
+            let gradient = AngularGradient(
+                gradient: Gradient(colors: colors),
+                center: .center,
+                angle: .degrees(progress * 360.0)
+            )
+            ZStack {
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .stroke(gradient, lineWidth: 3)
+                    .blur(radius: 6)
+                    .opacity(isDark ? 0.34 : 0.26)
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .stroke(gradient, lineWidth: 1.8)
+            }
+            .allowsHitTesting(false)
         }
     }
 }

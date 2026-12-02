@@ -644,11 +644,53 @@ class SummonStore(private val app: Context) {
         scheduleActiveRoomRefresh(roomId, 80L)
         scheduleRefresh()
     }
+    suspend fun dismissAwaitingReply(roomId: String, taskId: String? = null, messageId: String? = null) {
+        val pairs = mutableListOf<Pair<String, SummonJson>>()
+        if (!taskId.isNullOrBlank()) pairs += "task_id" to SummonJson.Str(taskId)
+        if (!messageId.isNullOrBlank()) pairs += "message_id" to SummonJson.Str(messageId)
+        messageHistory[roomId]?.let { history ->
+            val updated = history.map { msg ->
+                if (!msg.isOwn && msg.prompt == null && msg.awaitingReply) msg.copy(awaitingReply = false) else msg
+            }
+            messageHistory = messageHistory + (roomId to updated)
+        }
+        val remaining = tasksForRoom(roomId).filterNot { task ->
+            (taskId != null && task.id == taskId && task.isWaiting) ||
+                (task.isWaiting && task.userRepliedAt.isNullOrBlank() && task.effectiveRuntimeStatus == null)
+        }
+        roomTasks = if (remaining.isEmpty()) roomTasks - roomId else roomTasks + (roomId to remaining)
+        if (taskId != null && draftTaskIds[roomId] == taskId) setDraftTask(null, null, roomId)
+        rooms = rooms.map { room ->
+            if (room.id != roomId) room
+            else room.copy(
+                tasks = remaining,
+                pendingPrompt = if (room.pendingPrompt?.kind in setOf("reply", "task_waiting")) null else room.pendingPrompt,
+            )
+        }
+        request(roomPath(roomId) + "/dismiss-awaiting-reply", "POST", SummonJson.obj(*pairs.toTypedArray()))
+        scheduleActiveRoomRefresh(roomId, 80L)
+        scheduleRefresh()
+    }
     suspend fun clearRoomTask(roomId: String, taskId: String) {
+        val wasWaiting = tasksForRoom(roomId).firstOrNull { it.id == taskId }?.isWaiting == true
         request(roomPath(roomId) + "/tasks/" + SummonApiClient.component(taskId), "POST", SummonJson.obj("action" to SummonJson.Str("clear")))
         val remaining = tasksForRoom(roomId).filterNot { it.id == taskId }
         roomTasks = if (remaining.isEmpty()) roomTasks - roomId else roomTasks + (roomId to remaining)
-        rooms = rooms.map { if (it.id == roomId) it.copy(tasks = remaining) else it }
+        if (wasWaiting) {
+            messageHistory[roomId]?.let { history ->
+                val updated = history.map { msg ->
+                    if (!msg.isOwn && msg.prompt == null && msg.awaitingReply) msg.copy(awaitingReply = false) else msg
+                }
+                messageHistory = messageHistory + (roomId to updated)
+            }
+        }
+        rooms = rooms.map { room ->
+            if (room.id != roomId) room
+            else room.copy(
+                tasks = remaining,
+                pendingPrompt = if (wasWaiting && room.pendingPrompt?.kind in setOf("reply", "task_waiting")) null else room.pendingPrompt,
+            )
+        }
         if (draftTaskIds[roomId] == taskId) setDraftTask(null, null, roomId)
         scheduleActiveRoomRefresh(roomId, 80L)
         scheduleRefresh()
