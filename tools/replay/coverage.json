@@ -397,22 +397,26 @@
   ],
   "05.04": [
     {
-      "instructions": "脚本 SDK 交错分片两个独立工具调用：各自有 ID、不同文件名和内容。逐个检查真实工具记录、完整参数、写入结果和下一请求中的 tool_call_id，两个副作用各一次。",
-      "evidence": "只执行完整参数，对应结果回到各自调用 ID，外部副作用次数正确。",
-      "readiness": "recipe-defined",
-      "prerequisites": [
-        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
-      ]
+      "case": "stream-interleaved",
+      "instructions": "真实 SDK 接收文本和工具参数分帧，两个独立 save_file 的 ID 和参数索引交错。对照 ordered 使用相同文本、ID 形式、参数形状和文件。",
+      "evidence": "两份真实 SDK 工具回执分别按原调用 ID 读回文件路径，用户收取一次归档结果，两个文件各写一版。",
+      "readiness": "script-written",
+      "variant": "interleaved"
+    },
+    {
+      "case": "stream-ordered",
+      "variant": "ordered",
+      "readiness": "script-written",
+      "evidence": "同一组工具分帧依次完成，各自一次写入及对应回执。作为交错变体的顺序对照。"
     }
   ],
   "05.05": [
     {
-      "instructions": "让真实 SDK 收到仅含半个路径的参数后断流；同一逻辑操作的后续合法完整响应才允许写目标。核对文件历史/调用次数、断流或恢复的用户可见状态。",
-      "evidence": "半截指令没有被执行，用户能看到该轮中断或后续完成，完整指令只产生预期的副作用。",
-      "readiness": "recipe-defined",
-      "prerequisites": [
-        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
-      ]
+      "case": "stream-cutoff",
+      "instructions": "同一群的 save_file 只收到部分参数便断流；原轮收敛后查文件，再由用户从正常入口主动重试。",
+      "evidence": "首轮零文件，重试后实际 SDK 从完整调用的回执取文件名，用户可见交付关联重试消息且文件恰为第一版。",
+      "readiness": "script-written",
+      "variant": "interrupted"
     }
   ],
   "05.06": [
@@ -1798,7 +1802,12 @@
       "routingCheck": {
         "case": "observer-routing",
         "mode": "scripted",
-        "evidence": "实际任务进展进入 platform-observer/task_observer，结果只写入该任务面板。此检查仅核对路由。"
+        "evidence": "实际任务进展进入 platform-observer/task_observer，结果只写入该任务面板。此检查仅核对路由。",
+        "lastRun": {
+          "result": "passed",
+          "commit": "25392c8",
+          "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807638694"
+        }
       }
     },
     {
@@ -1818,7 +1827,12 @@
       "routingCheck": {
         "case": "observer-routing",
         "mode": "scripted",
-        "evidence": "实际任务进展进入 platform-observer/task_observer，结果只写入该任务面板。此检查仅核对路由。"
+        "evidence": "实际任务进展进入 platform-observer/task_observer，结果只写入该任务面板。此检查仅核对路由。",
+        "lastRun": {
+          "result": "passed",
+          "commit": "25392c8",
+          "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807638694"
+        }
       }
     }
   ],
@@ -1840,7 +1854,12 @@
       "routingCheck": {
         "case": "dreamer-routing",
         "mode": "scripted",
-        "evidence": "达到群历史水位后，实际请求与台账均归 platform-dreamer/room_dream，合成知识条目可读回。此检查仅核对路由。"
+        "evidence": "达到群历史水位后，实际请求与台账均归 platform-dreamer/room_dream，合成知识条目可读回。此检查仅核对路由。",
+        "lastRun": {
+          "result": "passed",
+          "commit": "25392c8",
+          "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807638694"
+        }
       }
     },
     {
@@ -1860,7 +1879,12 @@
       "routingCheck": {
         "case": "dreamer-routing",
         "mode": "scripted",
-        "evidence": "达到群历史水位后，实际请求与台账均归 platform-dreamer/room_dream，合成知识条目可读回。此检查仅核对路由。"
+        "evidence": "达到群历史水位后，实际请求与台账均归 platform-dreamer/room_dream，合成知识条目可读回。此检查仅核对路由。",
+        "lastRun": {
+          "result": "passed",
+          "commit": "25392c8",
+          "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807638694"
+        }
       }
     }
   ],
@@ -1912,10 +1936,9 @@
       "readiness": "script-written",
       "case": "web-limits",
       "lastRun": {
-        "result": "partial",
-        "commit": "a965731",
-        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807377994",
-        "finding": "限流及已登录 Web POST 已独立观察，修订前的读取取自网关。需用同一 Web 会话读回原消息。"
+        "result": "passed",
+        "commit": "af60729",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807826048"
       }
     }
   ],
@@ -1995,7 +2018,12 @@
       "instructions": "分别配对同名节点，在双方账号列节点并经正常隧道读取唯一群标记。",
       "evidence": "两边只列自己的节点 ID，实际返回自己的卷号；重复显示名未造成错连。",
       "readiness": "script-written",
-      "case": "relay-node-scope"
+      "case": "relay-node-scope",
+      "lastRun": {
+        "result": "passed",
+        "commit": "fda5f08",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807693872"
+      }
     }
   ],
   "17.03": [
@@ -2008,7 +2036,12 @@
       "instructions": "在已连节点改名，记录 ID，停节点后查离线状态，重连后再解除配对，用旧连接请求一次普通业务。",
       "evidence": "同一 ID 的名称、在线状态正确变化，解绑后列表与旧隧道不再提供该节点业务。",
       "readiness": "script-written",
-      "case": "relay-node-scope"
+      "case": "relay-node-scope",
+      "lastRun": {
+        "result": "passed",
+        "commit": "fda5f08",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807693872"
+      }
     }
   ],
   "17.04": [
@@ -2021,7 +2054,12 @@
       "instructions": "依次选择节点、实际发消息及下载同名附件，保持 SSE 订阅。",
       "evidence": "每条消息/文件/事件来自所选节点，有另一侧历史无错投作对照。",
       "readiness": "script-written",
-      "case": "relay-node-scope"
+      "case": "relay-node-scope",
+      "lastRun": {
+        "result": "passed",
+        "commit": "fda5f08",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807693872"
+      }
     }
   ],
   "17.05": [
