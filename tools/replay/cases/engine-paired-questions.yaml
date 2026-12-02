@@ -1,0 +1,5 @@
+id: engine-paired-questions
+kind: procedure
+procedure: engine-paired-questions
+rooms:
+  desk: { title: 装载申请台, workspace: transit, write: false }

@@ -1,0 +1,9 @@
+id: pi-paired-records
+kind: procedure
+procedure: pi-paired-records
+rooms:
+  desk:
+    title: 手稿编目台
+    workspace: register
+    write: false
+    files: { subject.txt: '卷号 MS-731', shelf.txt: '架位 T-29' }
