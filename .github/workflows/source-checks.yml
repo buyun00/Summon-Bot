@@ -1,0 +1,45 @@
+name: Source and docs checks
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: npm run check
+    if: github.event.deleted != true
+    runs-on: ubuntu-latest
+    outputs:
+      directories: ${{ steps.packages.outputs.directories }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm run check
+      - name: Find affected npm install directories
+        id: packages
+        run: node scripts/check/ci-packages.mjs
+
+  dependencies:
+    name: npm ci (${{ matrix.directory }})
+    needs: check
+    if: needs.check.outputs.directories != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        directory: ${{ fromJSON(needs.check.outputs.directories) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: ${{ matrix.directory }}

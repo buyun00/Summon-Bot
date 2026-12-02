@@ -45,7 +45,7 @@ explicitly requested. Fix real errors directly and report exact modified files, 
 
 ## 3. Task Entrypoints
 
-For external maintenance of a Windows installation, choose the start, stop or status action in [Operations](OPERATIONS.md). Install and initialize the standalone Tauri client first. The installer takes the in-place sync path when it finds an existing Tauri runtime. [Installer selection](../scripts/installation/install.mjs#L225)
+For external maintenance of a Windows installation, choose the start, stop or status action in [Operations](OPERATIONS.md). Install and initialize the standalone Tauri client first. The installer reads that deployment record and syncs the release into the embedded runtime. [In-place installation](../scripts/installation/install.mjs#L198-L201)
 
 | Where the change originates | Delivery path |
 | --- | --- |

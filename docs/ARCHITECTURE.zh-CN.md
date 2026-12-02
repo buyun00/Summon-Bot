@@ -9,21 +9,21 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 | 环节 | 以导出战报为例 | 实现入口 |
 | --- | --- | --- |
 | 收到请求 | 客户端用 `clientId` 发送消息。断线重试时，群服务按房间、发送者和这个 ID 查找已写入的消息，可以返回原回执。 | [ChatroomService.send](../capabilities/chatroom/service.mjs#L1084) |
-| 决定谁接 | 收到消息的成员各自快读，结合职责、点名和群内在途工作选择 `quiet` 或 `main`。转入主对话的成员可以给原消息标记“收到”。 | [快读路由](../bot/src/runtime/fast-read.mjs) · [主对话接手](../bot/src/runtime/bot.mjs#L1258) |
-| 开工 | 接手的成员可通过 `open_session` 启动后台工作。平台保存来源群、原消息、派工对话以及关联任务，用户在群里可以继续补充导出要求。 | [派工契约](../capabilities/platform/contract.mjs#L535) · [会话与来源记录](../capabilities/platform/platform.mjs#L1603) |
+| 决定谁接 | 收到消息的成员各自快读，结合职责、点名和群内在途工作选择 `quiet` 或 `main`。转入主对话的成员可以给原消息标记“收到”。 | [快读路由](../bot/src/runtime/fast-read.mjs) · [主对话接手](../bot/src/runtime/bot.mjs#L689-L694) |
+| 开工 | 接手的成员可通过 `open_session` 启动后台工作。平台保存来源群、原消息、派工对话以及关联任务，用户在群里可以继续补充导出要求。 | [派工契约](../capabilities/platform/contract.mjs#L535) · [会话与来源记录](../capabilities/platform/platform.mjs#L573-L589) |
 | 交付 | 执行结果沿等待记录回到派工方。负责成员核对结果，通过 `send` 向群里交付。后台进度、模型写下的总结和用户实际收到的消息各有各的记录。 | [调用与回执](../capabilities/platform/calls.mjs) · [主对话引擎](../bot/src/agent/engine.mjs) |
 
-如果用户在制作中补一句“导出时再加一列”，现行快读仍对消息作 `quiet` 或 `main` 判断。需要改变在途工作时，接手的主对话用 `send_input` 向引擎支持的输入目标追加要求。[快读结果](../bot/src/runtime/fast-read.mjs#L209) · [运行中输入](../capabilities/platform/contract.mjs#L566)
+如果用户在制作中补一句“导出时再加一列”，现行快读仍对消息作 `quiet` 或 `main` 判断。需要改变在途工作时，接手的主对话用 `send_input` 向引擎支持的输入目标追加要求。[快读结果](../bot/src/runtime/fast-read-decision.mjs#L165-L177) · [运行中输入](../capabilities/platform/contract.mjs#L566)
 
 ### 为什么“我来查”之后还要继续运行
 
 短答发完后再让模型判断是否结束，会多用一轮推理。曾考虑在一轮只调用 `send` 时自动收尾，但真实对话里出现过先说“我来查”、下一轮才打开工作会话的顺序。发送成功能证明用户收到一句话，接下来是否还有工具要用，得由这一轮的负责人表达。
 
-现在发言或派工时可以显式请求 `end_turn`。运行时还会检查有没有新输入、工具是否报错、发出的消息是否有送达回执，以及本轮派工是否受理。结束当前回合后，后台工作仍有自己的完成回执。[参数定义](../capabilities/platform/contract.mjs#L297) · [收尾条件](../bot/src/agent/engine.mjs#L1152)
+现在发言或派工时可以显式请求 `end_turn`。运行时还会检查有没有新输入、工具是否报错、发出的消息是否有送达回执，以及本轮派工是否受理。结束当前回合后，后台工作仍有自己的完成回执。[参数定义](../capabilities/platform/contract.mjs#L297) · [收尾条件](../bot/src/agent/engine.mjs#L311-L333)
 
 ### 两个成员能否同时调查
 
-群活动序号曾把并行开工也视为冲突，先启动的工作可能挡住另一个成员的只读调查。现在快读根据职责和在途会话判断是否重复介入。建 Bot、建群和修改成员仍检查并发结构变化。普通 `open_session` 可以并行启动，同一工作区的写操作由执行器协调。[群活动检查](../capabilities/platform/platform.mjs#L471) · [工作区写锁](../capabilities/services/exec-runner.mjs#L390)
+群活动序号曾把并行开工也视为冲突，先启动的工作可能挡住另一个成员的只读调查。现在快读根据职责和在途会话判断是否重复介入。建 Bot、建群和修改成员仍检查并发结构变化。普通 `open_session` 可以并行启动，同一工作区的写操作由执行器协调。[群活动检查](../capabilities/platform/room-activity.mjs#L128-L143) · [工作区写锁](../capabilities/services/exec-runner.mjs#L390)
 
 ## 状态由谁保存
 

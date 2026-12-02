@@ -45,7 +45,7 @@ Windows、macOS 和 Android 的公开包均由 Actions 发布，iOS 经 TestFlig
 
 ## 3. 按任务选择操作入口
 
-从外部维护 Windows 安装时，可按[运行维护](OPERATIONS.zh-CN.md)选择启动、停止或查看状态。先用独立 Tauri 客户端完成首次安装和初始化。安装器识别到已有 Tauri 运行时后，才会走原位同步分支。[安装器](../scripts/installation/install.mjs#L225)
+从外部维护 Windows 安装时，可按[运行维护](OPERATIONS.zh-CN.md)选择启动、停止或查看状态。先用独立 Tauri 客户端完成首次安装和初始化。安装器读取该部署记录，将发行内容原位同步到内嵌运行时。[安装器原位同步](../scripts/installation/install.mjs#L198-L201)
 
 | 发起位置 | 交付路径 |
 | --- | --- |

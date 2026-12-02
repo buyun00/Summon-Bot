@@ -52,6 +52,20 @@ Client downloads query `http://127.0.0.1:8787` first and fall back directly to G
 - **Runtime & credentials**: Build and install with Node.js 24+. Reuse host private configs for model and signing credentials—never send test prompts to models or populate cleared user chat history just to inspect UI.
 - **Direct error handling & truthful reporting**: Fix real build/runtime errors as they occur; report a blocker only when a concrete missing prerequisite prevents progress. Report truthfully what was changed, executed, and left pending.
 
+## Source and documentation checks
+
+Run these commands from the repository root with Node.js 24+, npm and Git. The two offline checks work in a fresh checkout.
+
+| Command | Scope |
+| --- | --- |
+| `npm run check` | Checks tracked JS/MJS/CJS syntax, parses the JSON files, checks literal npm script entry paths relative to their package, and runs the documentation checks. |
+| `npm run check:docs` | Checks Markdown links, images and HTML `href`/`src`, exact Git path spelling, heading and custom anchors, and source line ranges. Every Markdown document under `docs/` must be reachable by following links from either root README. Bundled skills, engine guides and Bot instructions use their runtime entry paths. |
+| `npm run check:docs:external` | Manually checks HTTP(S) links. A confirmed 404 or 410 fails the command. Access restrictions, rate limits, timeouts and other inconclusive replies are reported separately. |
+
+When publishing current release metadata, give each field its own line labelled `Current Summon Bot version` or `Current Summon Bot build number`. The checker compares those numbers with this checkout’s [release.json](../release.json). Dependency versions, examples and release history use their own values.
+
+Pushes and pull requests run the offline check. Changes to npm manifests or lockfiles also run `npm ci --ignore-scripts` at the owning install root. The root lock covers `bot`, `web` and `capabilities`. Tauri and Relay have independent locks. [GitHub workflow](../.github/workflows/source-checks.yml)
+
 ## Module and runtime references
 
 The runtime reads the Chinese originals at `instructions.md`, `guide.md` and `SKILL.md`. The English editions describe the same roles and tools.

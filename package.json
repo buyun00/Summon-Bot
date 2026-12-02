@@ -13,6 +13,9 @@
     "node": ">=24.0.0"
   },
   "scripts": {
+    "check": "node scripts/check/run.mjs",
+    "check:docs": "node scripts/check/run.mjs docs",
+    "check:docs:external": "node scripts/check/run.mjs external",
     "start": "node scripts/installation/cli.mjs start",
     "summon:build": "node scripts/build/build.mjs",
     "summon:pack": "node scripts/build/build.mjs --bundle-node",
