@@ -42,6 +42,12 @@ YAML 中每个任务分别定义用户动作、各成员快读决策、工具或
 
 YAML 可通过 `bots: {curator: {name, public_duty, instructions}}` 建立专员，再以 `rooms.<别名>.members: [lead, egg, curator]` 指定成员。脚本从 `run.bots.curator` 读取实际 ID，可用 `--bot curator` 选择该专员。省略 members 时群包含 lead 与 egg。用 `modes: [live-bot]` 约束只能实评的剧本。前提不足时调用 `controls.incomplete(reason)`，退出码为 2。
 
+### 真实 Web、Hub 和节点
+
+在 procedure YAML 声明 `components: [web, hub]`，仅需 Web 时写 `[web]`。这些组件以独立低权限进程在一次性容器内启动，使用回环 URL 和合成凭据。每个声明的组件必须实际启动。用 `await controls.startHub()` 取得 `{url, invite}`，用 `await controls.startWeb()` 取得 `{url, accessToken, api, rooms, bots}`，在 Web 自身的公开 HTTP API 上登录或配对。返回的 api 是该节点的网关客户端，可用于读回原始业务效果。
+
+`stopWeb()` 和后续 `startWeb()` 保持同一端口和节点身份，停机后可传 `{rotateToken:true}` 轮换合成 Web 令牌。`startWeb({node:'peer'})` 创建独立网关、工作区、数据库和 Web 连接，`stopWeb('peer')` 令该节点从 Hub 掉线。调用 `dropNextHookAck('peer')` 后，节点下一次成功消费事件时，它准备发回的确认会在 WebSocket 发送前丢失并断线。日志记录真实 deliveryId，尚未命中时案例为未完成。`startWeb({gameExports:[{id,room,title}]})` 可发布该房间合成工作区的有效游戏目录；支持在 YAML 中声明嵌套素材路径。
+
 ## 单 Bot 真实模型
 
 用 `SUMMON_REPLAY_CONNECTIONS` 指向私有 JSON 配置文件，每个顶层键代表可选的连接 ID。例如 `evaluation` 可配置为 `{"baseUrl":"https://provider.example/v1","model":"chosen-model","apiKeyEnv":"REPLAY_EVAL_KEY"}`，密钥在启动器环境中提供。选择支持 OpenAI Chat Completions 的 HTTPS 地址，显式指定调用次数、token 和时间预算。

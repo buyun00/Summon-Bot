@@ -48,12 +48,21 @@ export async function executeProcedure(run) {
     async restart() {
       run.restarting = true;
       try {
+        const web = Boolean(run.components?.nodes.get('primary')?.worker);
+        if (web) await run.components.stopWeb();
         await run.api.stop(true);
         run.note('gateway.crashed');
         await run.api.start();
+        if (web) await run.components.startWeb();
       } finally { run.restarting = false; }
     },
   };
+  for (const name of ['startHub','stopHub','startWeb','stopWeb','dropNextHookAck']) {
+    controls[name] = (...args) => {
+      requireThat(run.components, 'incomplete', 'Declare components in the procedure YAML to use ' + name);
+      return run.components[name](...args);
+    };
+  }
   const interrupted = Promise.withResolvers();
   const checkError = () => { if (run.error) interrupted.reject(run.error); };
   run.clock.on('change', checkError);

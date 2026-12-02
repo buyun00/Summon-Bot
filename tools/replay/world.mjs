@@ -59,7 +59,11 @@ export async function prepare(run, root, server) {
   for (const [alias, room] of Object.entries(run.spec.rooms)) {
     const path = join(root, 'projects', room.workspace);
     await directory(path);
-    for (const [name, text] of Object.entries(room.files || {})) await ownedFile(join(path, name), text);
+    for (const [name, text] of Object.entries(room.files || {})) {
+      let parent = path;
+      for (const part of name.split('/').slice(0, -1)) { parent = join(parent, part); await directory(parent); }
+      await ownedFile(join(path, name), text);
+    }
     run.rooms[alias] = { ...room, path };
   }
 }

@@ -10,6 +10,13 @@
 !web/package.json
 !web/backend
 !web/backend/**
+!web/frontend
+!web/frontend/**
+!relay
+!relay/package.json
+!relay/package-lock.json
+!relay/src
+!relay/src/**
 !capabilities
 !capabilities/**
 !scripts

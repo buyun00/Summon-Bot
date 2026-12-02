@@ -35,7 +35,7 @@ const hints = [
   [/^desktop-tauri\//, ['18.05','18.06','19.08']],
   [/^\.github\/workflows\/(?:client-releases|ios-testflight)|^scripts\/.*(?:release|install|update)/, ['19.01','19.03','19.04','19.08']],
 ];
-export function changedFiles(opt) {
+export function changedFiles(opt, caseTargets) {
   requireThat(!(opt.base && opt['from-release']) && (!opt.head || opt.base || opt['from-release']), 'scenario', 'Choose --base or --from-release with an optional --head');
   let files = [], source = 'explicit';
   if (opt.base || opt['from-release']) {
@@ -50,7 +50,9 @@ export function changedFiles(opt) {
   }
   if (opt.files) files.push(...opt.files.split(',').map(s => s.trim()).filter(Boolean));
   return { source, files: [...new Set(files)].sort().map(path => {
-    const norm = path.replaceAll('\\','/');
+    const norm = path.replaceAll('\\','/').replace(/^\.\//, '');
+    const ids = caseTargets.get(norm);
+    if (ids?.size) return { path, status: 'candidates', targets: [...ids].sort(), source: 'coverage' };
     if (!/^(bundled-bots|bundled-skills)\//.test(norm) && /(?:\.md$|^(docs\/|LICENSE(?:\.|$)))/i.test(norm))
       return { path, status: 'light-check' };
     const matches = hints.filter(([pattern]) => pattern.test(norm)).flatMap(([, ids]) => ids);

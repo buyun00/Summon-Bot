@@ -42,6 +42,12 @@ Optionally export `scriptModel(run, {bot, purpose, request, signal})` to handle 
 
 Declare a specialist with `bots: {curator: {name, public_duty, instructions}}` and set `rooms.<alias>.members: [lead, egg, curator]` on the relevant rooms. Read the generated ID from `run.bots.curator`; select that role with `--bot curator`. Omitting members creates a room with lead and egg. A live-only case can declare `modes: [live-bot]`.
 
+### Real Web, Hub and nodes
+
+Declare `components: [web, hub]` or `[web]` in a procedure. Each declared component must start. Real product services run in low-privilege processes on the disposable container's loopback interfaces with synthetic credentials. `await controls.startHub()` returns `{url, invite}`. `await controls.startWeb()` returns `{url, accessToken, api, rooms, bots}`. Log in or pair over the normal Web HTTP APIs. The returned api accesses that node's gateway for business readback.
+
+`stopWeb()` followed by `startWeb()` retains its port and node identity. Pass `{rotateToken:true}` after stopping to rotate the synthetic Web token. `startWeb({node:'peer'})` provisions a separate gateway, workspace, database and Web connector. `stopWeb('peer')` takes that node offline at the Hub. `dropNextHookAck('peer')` drops the next successful delivery acknowledgement at the outgoing WebSocket and disconnects it. The trace records the actual deliveryId and an unconsumed fault is incomplete. `startWeb({gameExports:[{id,room,title}]})` serves valid game exports from the named synthetic workspace. Nested fixture paths are supported.
+
 ## One live Bot
 
 Provide a private JSON manifest through `SUMMON_REPLAY_CONNECTIONS`. Its top-level keys are selectable connection IDs. For example, a key named `evaluation` can contain `{"baseUrl":"https://provider.example/v1","model":"chosen-model","apiKeyEnv":"REPLAY_EVAL_KEY"}`. Supply that variable privately in the launcher environment. Use an OpenAI chat-completions compatible HTTPS endpoint and an explicit call, token and time budget.
