@@ -118,7 +118,12 @@
       "case": "member-removed",
       "instructions": "先点名普通编目专员处理 A，待其收件处理完毕后将它从群移除。群内发送 B，待保留成员的投递完成再查 B 的所有收件人、两位成员工作记录与原会话的授权。",
       "evidence": "新消息不会触发其普通成员收件，其他成员收到。对其既有会话控制权另按该会话的授权核对。",
-      "readiness": "script-written"
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "commit": "cdaba0e",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46806548088"
+      }
     }
   ],
   "02.05": [
@@ -140,7 +145,12 @@
       "case": "member-paused",
       "instructions": "编目专员处理 A；暂停后发送 B，归档后发送 C，恢复并启用后发送 D。分别将收件和工作调用绑定到四个源 ID，比较恢复的个人资料、职责和身份 ID。",
       "evidence": "暂停期间没有为新输入启动该成员的工作，恢复后能接新工作，原身份和资料仍可查。",
-      "readiness": "script-written"
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "commit": "cdaba0e",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46806548088"
+      }
     }
   ],
   "02.07": [
@@ -184,7 +194,12 @@
       "case": "address-by-id",
       "instructions": "在同群创建两个同名“校对员”，发送两条相同原文；回复第二条并点名第二位。读取消息 replyTo、mentions、投递及相应主对话输入，对照第一条及另一位同名者。",
       "evidence": "公开引用指向选定的原消息，投递给实际点名成员，正文与引用能从用户视角读回。",
-      "readiness": "script-written"
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "commit": "cdaba0e",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46806548088"
+      }
     }
   ],
   "03.04": [
@@ -537,7 +552,12 @@
       "case": "pi-paired-records",
       "instructions": "Pi 真实读取 subject.txt 和 shelf.txt；两文件的局部值组合成唯一索引，只从两条匹配的 read 工具返回构造。主控仅从实际 Pi 回执读该索引，检查两次读取及 Pi 单独用量。",
       "evidence": "真实 Pi 会话中发生两次读取，派工主控能从 Pi 结果得出组合值，Pi 的用量独立可查。",
-      "readiness": "script-written"
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "commit": "cdaba0e",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46806548088"
+      }
     }
   ],
   "07.03": [
@@ -567,10 +587,9 @@
       "evidence": "回答到达正确请求，未确定目标时不会投错，已撤销的请求不会继续显示待答。",
       "readiness": "script-written",
       "lastRun": {
-        "result": "partial",
-        "commit": "9c50513",
-        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46806120299",
-        "finding": "两问反序和 409 已实测。独立 withdrawn 与迟答拒绝在新候选复测。"
+        "result": "passed",
+        "commit": "cdaba0e",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46806548088"
       }
     }
   ],
@@ -825,7 +844,12 @@
       "case": "instruction-scope",
       "instructions": "只改编目员职责“先注明版本 K7”和私有技能入口；各向编目员与另一普通专员发新工作。从两位实际 SDK 请求摘取其职责/技能条目，确认只改到原成员。",
       "evidence": "该成员的新请求能发现相应技能或新职责，另一成员的职责和能力清单没有被覆盖。",
-      "readiness": "script-written"
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "commit": "cdaba0e",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46806548088"
+      }
     }
   ],
   "09.09": [

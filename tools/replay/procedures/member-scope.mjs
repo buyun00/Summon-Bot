@@ -1,6 +1,6 @@
-import { content, facts } from '../protocol.mjs';
+import { content, facts, tool } from '../protocol.mjs';
 import { pages } from '../gateway-client.mjs';
-import { roomHistory, routeInputs, say } from './room-inputs.mjs';
+import { roomHistory, routeInputs, say, toolResult } from './room-inputs.mjs';
 
 export async function scriptModel(run, { bot, purpose, request }) {
   if (purpose === 'fast_read') return routeInputs(run, request, msg => bot === 'curator' &&
@@ -8,15 +8,26 @@ export async function scriptModel(run, { bot, purpose, request }) {
   if (purpose !== 'conversation') return;
   const trigger = facts(request.messages).findLast(f => f.type === 'current_room_inputs');
   if (!trigger || !['curator', 'editor'].includes(bot)) return { text: '已阅本群资料。' };
-  const raw = request.messages.filter(m => m.role === 'user').flatMap(content);
-  const found = raw.flatMap(s => [...s.matchAll(/请登记样本\s+([A-Z]+-\d+)/gu)].map(m => m[1])).at(-1);
-  if (!found) return { text: '已阅。' };
-  const key = bot + '/' + trigger.message_ids.join(',');
+  const addressed = trigger.message_ids.filter(id => trigger.mentions?.[id]?.some(target => target.id === run.bots[bot]));
+  run.note('member.current', { bot, room: trigger.room, ids: trigger.message_ids, addressed });
+  if (!addressed.length) return { text: '已阅。' };
+  const sourceId = addressed.at(-1);
+  const key = [bot, trigger.room, sourceId].join('/');
   run.memberInputs ??= new Map();
-  if (run.memberInputs.has(key)) return { text: '样本已登记。' };
-  const system = request.messages.filter(m => m.role === 'system').flatMap(content).join('\n');
-  run.memberInputs.set(key, { bot, ids: trigger.message_ids, room: trigger.room, code: found, system });
-  return say(request, '登记编号 ' + found);
+  let input = run.memberInputs.get(key);
+  if (!input) {
+    const read = tool('read', { ref: { kind: 'event', id: sourceId } }, request);
+    const system = request.messages.filter(m => m.role === 'system').flatMap(content).join('\n');
+    input = { bot, ids: trigger.message_ids, room: trigger.room, sourceId, read: read.callId, system };
+    run.memberInputs.set(key, input);
+    return read;
+  }
+  if (input.code) return { text: '样本已登记。' };
+  const result = toolResult(request, input.read, 'read');
+  input.code = result.match(/请登记样本\s+([A-Z]+-\d+)/u)?.[1];
+  run.note('member.read', { bot, room: input.room, source: sourceId, call: input.read, code: input.code ?? null });
+  if (!input.code) return { text: '本条登记消息缺少编号。' };
+  return say(request, '登记编号 ' + input.code);
 }
 export async function execute(run, { expect, until }) {
   const { api, rooms, bots } = run, { north, south } = rooms;
@@ -32,12 +43,18 @@ export async function execute(run, { expect, until }) {
   const post = (r, fields) => api.post(path(r) + '/messages', fields);
   async function record(r, code, bot = 'curator', extra = {}) {
     const source = await post(r, { clientId: code, text: '请登记样本 ' + code, mentions: [bots[bot]], ...extra });
-    const delivery = await until('correctly addressed specialist records ' + code, async () =>
-      (await roomHistory(api, r.id)).find(m => m.senderId === bots[bot] && m.content === '登记编号 ' + code));
+    const inbox = await until('specialist receives addressed user message ' + code, async () =>
+      (await list(source.message.id)).find(row => row.bot_id === bots[bot]));
+    run.note('member.delivery', { bot, room: r.id, message: source.message.id, inbox: inbox.id });
+    const delivery = await until('specialist publishes a registration for ' + source.message.id, async () =>
+      (await roomHistory(api, r.id)).find(m => m.senderId === bots[bot] && m.content?.startsWith('登记编号 ') &&
+        m.sequence > source.message.sequence));
     const event = await api.get('/calls/' + delivery.callId);
     const input = [...run.memberInputs.values()].find(i => i.bot === bot && i.ids.includes(source.message.id) && i.room === r.id);
     expect('Specialist send is linked to its own current input, room and source lookup', Boolean(input) &&
-      event.source_event_ids?.includes(source.message.id), { specialist: bots[bot], origin: source.message.id, posted: delivery.id });
+      input.sourceId === source.message.id && input.code === code && delivery.content === '登记编号 ' + code &&
+      event.source_event_ids?.includes(source.message.id), { specialist: bots[bot], origin: source.message.id, room: r.id,
+        read: input?.read, extracted: input?.code, publicText: delivery.content, posted: delivery.id });
     return { source: source.message, delivery, input };
   }
   const list = async id => (await api.get('/events/' + encodeURIComponent(id) + '/deliveries')).deliveries;
