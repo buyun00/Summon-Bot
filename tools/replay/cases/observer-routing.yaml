@@ -1,0 +1,6 @@
+id: observer-routing
+kind: procedure
+procedure: background-routing
+modes: [scripted]
+rooms:
+  desk: { title: 校样核对, workspace: proofs, write: false }

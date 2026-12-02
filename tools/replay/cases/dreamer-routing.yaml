@@ -1,0 +1,7 @@
+id: dreamer-routing
+kind: procedure
+procedure: background-routing
+modes: [scripted]
+rooms:
+  desk: { title: 藏品整理, workspace: register, write: false }
+  other: { title: 邻室, workspace: annex, write: false }

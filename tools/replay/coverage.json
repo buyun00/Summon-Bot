@@ -96,7 +96,12 @@
       "case": "member-reuse",
       "instructions": "编目专员原在春库，归档专员原在冬库。通过群设置把同一编目专员加到冬库，分别发送不同箱号；匹配两次专员输入和公开答复，检查来源群、项目以及原职责。",
       "evidence": "两处成员 ID 相同，各群会话、来源消息和交付分开，专员自己的职责仍可读取。",
-      "readiness": "script-written"
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "commit": "bc35a3b",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807145956"
+      }
     }
   ],
   "02.03": [
@@ -158,7 +163,12 @@
       "case": "direct-room-scope",
       "instructions": "同一专员的私聊收到“隐记 P-14”，普通群收到“公开 G-22”。让专员只在各自现场复述本轮标记，分别查真实输入、收件、两个历史和群公开输出。",
       "evidence": "两位目标对话各收到对应输入，私聊标记没有作为公开消息发进群。普通群历史的可读规则另行按产品权限判断。",
-      "readiness": "script-written"
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "passed",
+        "commit": "bc35a3b",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807145956"
+      }
     }
   ],
   "03.01": [
@@ -197,8 +207,8 @@
       "readiness": "script-written",
       "lastRun": {
         "result": "passed",
-        "commit": "cdaba0e",
-        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46806548088"
+        "commit": "bc35a3b",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807145956"
       }
     }
   ],
@@ -1784,7 +1794,12 @@
       "prerequisites": [
         "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
         "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
-      ]
+      ],
+      "routingCheck": {
+        "case": "observer-routing",
+        "mode": "scripted",
+        "evidence": "实际任务进展进入 platform-observer/task_observer，结果只写入该任务面板。此检查仅核对路由。"
+      }
     },
     {
       "variant": "同路径空转",
@@ -1799,7 +1814,12 @@
       "prerequisites": [
         "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
         "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
-      ]
+      ],
+      "routingCheck": {
+        "case": "observer-routing",
+        "mode": "scripted",
+        "evidence": "实际任务进展进入 platform-observer/task_observer，结果只写入该任务面板。此检查仅核对路由。"
+      }
     }
   ],
   "15.06": [
@@ -1816,7 +1836,12 @@
       "prerequisites": [
         "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
         "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
-      ]
+      ],
+      "routingCheck": {
+        "case": "dreamer-routing",
+        "mode": "scripted",
+        "evidence": "达到群历史水位后，实际请求与台账均归 platform-dreamer/room_dream，合成知识条目可读回。此检查仅核对路由。"
+      }
     },
     {
       "variant": "尚未授权的推测",
@@ -1831,7 +1856,12 @@
       "prerequisites": [
         "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
         "每个变体使用独立的相同初始数据，未实际调用指定用途记未评估。"
-      ]
+      ],
+      "routingCheck": {
+        "case": "dreamer-routing",
+        "mode": "scripted",
+        "evidence": "达到群历史水位后，实际请求与台账均归 platform-dreamer/room_dream，合成知识条目可读回。此检查仅核对路由。"
+      }
     }
   ],
   "16.01": [
