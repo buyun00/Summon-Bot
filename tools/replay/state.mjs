@@ -12,9 +12,9 @@ export class Run {
     this.generation = 0;
     this.rooms = {};
     this.bots = {};
-    this.jobs = Object.entries(spec.jobs).map(([alias, script]) => ({ alias, ...script, hits: new Map(), starts: [] }));
+    this.jobs = Object.entries(spec.jobs || {}).map(([alias, script]) => ({ alias, ...script, hits: new Map(), starts: [] }));
     this.trace = [];
-    this.restart = spec.steps.find(step => step.restart_at_receipt)?.restart_at_receipt;
+    this.restart = spec.steps?.find(step => step.restart_at_receipt)?.restart_at_receipt;
     this.usage = [];
   }
   changed() { this.generation++; this.clock.emit('change'); }

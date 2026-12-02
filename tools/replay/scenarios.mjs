@@ -1,8 +1,9 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 
 const directory = new URL('./cases/', import.meta.url);
 const slug = /^[a-z][a-z0-9-]*$/;
+export const procedureUrl = slug => new URL('./procedures/' + slug + '.mjs', import.meta.url);
 const read = name => parse(readFileSync(new URL(name + '.yaml', directory), 'utf8'));
 export const names = readdirSync(directory).filter(name => name.endsWith('.yaml') && name !== 'suites.yaml').map(name => name.slice(0, -5));
 export const suites = read('suites');
@@ -27,13 +28,28 @@ export function scenario(name, ancestors = []) {
   const raw = read(name);
   schema(raw.id === name, 'Case id must equal its filename: ' + name);
   const spec = raw.extends ? merge(scenario(raw.extends, [...ancestors, name]), raw) : raw;
-  const jobs = Object.entries(spec.jobs || {});
-  schema(jobs.length && Object.keys(spec.rooms || {}).length && spec.steps?.length, 'Empty case: ' + name);
-  const ids = new Set();
+  schema(spec.rooms && typeof spec.rooms === 'object' && !Array.isArray(spec.rooms), 'Missing rooms: ' + name);
+  if (spec.modes) schema(Array.isArray(spec.modes) && spec.modes.length && spec.modes.every(mode => ['scripted','live-bot'].includes(mode)), 'Invalid modes: ' + name);
+  const botAliases = ['lead', 'egg', ...Object.keys(spec.bots || {})];
+  for (const [alias, bot] of Object.entries(spec.bots || {})) {
+    schema(!['lead', 'egg', 'global', 'constructor', 'prototype'].includes(alias) && slug.test(alias) &&
+      [bot?.name, bot?.public_duty, bot?.instructions].every(v => typeof v === 'string' && v.trim()), 'Invalid specialist: ' + alias);
+  }
   for (const [alias, room] of Object.entries(spec.rooms)) {
     schema(slug.test(alias) && slug.test(room.workspace) && room.title && typeof room.write === 'boolean', 'Invalid room: ' + alias);
     for (const file of Object.keys(room.files || {})) schema(/^[\w.-]+$/.test(file) && !['.', '..'].includes(file), 'Invalid fixture filename');
+    if (room.members) schema(Array.isArray(room.members) && room.members.includes('lead') && room.members.every(alias => botAliases.includes(alias)) &&
+      new Set(room.members).size === room.members.length, 'Invalid room members: ' + alias);
   }
+  if (spec.kind === 'procedure') {
+    schema(slug.test(spec.procedure) && existsSync(procedureUrl(spec.procedure)), 'Missing procedure for ' + name + ': ' + spec.procedure);
+    schema(!spec.jobs && !spec.steps, 'Procedure declares job steps: ' + name);
+    return spec;
+  }
+  schema(!spec.kind || spec.kind === 'jobs', 'Unknown case kind: ' + spec.kind);
+  const jobs = Object.entries(spec.jobs || {});
+  schema(jobs.length && Object.keys(spec.rooms).length && spec.steps?.length, 'Empty case: ' + name);
+  const ids = new Set();
   for (const [key, job] of jobs) {
     schema(slug.test(key) && Object.hasOwn(spec.rooms, job.room) && job.send?.text && job.send.client_id && !ids.has(job.send.client_id), 'Invalid request: ' + key);
     ids.add(job.send.client_id);
@@ -62,5 +78,11 @@ export function selected(args) {
   schema(Boolean(args.case) !== Boolean(args.suite), 'Select exactly one --case or --suite');
   const ids = args.case ? [args.case] : suites[args.suite];
   schema(Array.isArray(ids) && ids.length, 'Unknown or empty selection');
-  return ids.map(id => scenario(id));
+  return ids.map(id => {
+    const spec = scenario(id);
+    if (args.mode) requireThat(!spec.modes || spec.modes.includes(args.mode), 'incomplete', id + ' cannot be scored in ' + args.mode);
+    if (args.mode === 'live-bot')
+      schema(['global','lead','egg',...Object.keys(spec.bots || {})].includes(args.bot), 'Unknown live subject for ' + id + ': ' + args.bot);
+    return spec;
+  });
 }

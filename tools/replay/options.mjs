@@ -16,7 +16,7 @@ export function options(argv) {
   requireThat(['scripted','live-bot'].includes(mode), 'scenario', 'Unknown mode: ' + mode);
   const live = mode === 'live-bot';
   if (live) {
-    requireThat(values.case && ['lead','egg'].includes(values.bot) && /^[a-zA-Z0-9_-]+$/.test(values.connection || ''), 'scenario', 'Live mode needs --case, --bot and --connection');
+    requireThat(values.case && /^[a-z][a-z0-9-]*$/.test(values.bot || '') && /^[a-zA-Z0-9_-]+$/.test(values.connection || ''), 'scenario', 'Live mode needs --case, --bot and --connection');
     requireThat(!values.fault, 'scenario', 'Fault injection requires scripted mode');
   } else {
     for (const key of ['bot','purposes','connection','max-calls','max-tokens'])

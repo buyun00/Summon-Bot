@@ -9,6 +9,7 @@ import { boundary } from './server.mjs';
 import { prepare, setup } from './world.mjs';
 import { liveActions, permitLive, settled, snapshot, usage, usageRows } from './observe.mjs';
 import { tunnel } from './egress.mjs';
+import { executeProcedure, loadProcedure } from './procedure.mjs';
 
 async function send(run, j, retry) {
   const posting = run.api.post('/rooms/' + encodeURIComponent(run.rooms[j.room].id) + '/messages',
@@ -103,6 +104,7 @@ async function execute(spec, opt) {
   run.permit = () => permitLive(run);
   let server, budgetTimer, inFlight, actions;
   try {
+    if (spec.kind === 'procedure') run.procedure = await loadProcedure(spec);
     server = await boundary(run);
     await prepare(run, root, server);
     await api.start();
@@ -115,8 +117,11 @@ async function execute(spec, opt) {
         inFlight = usage(run).catch(e => { if (api.child === child && !run.restarting) run.fail(e); }).finally(() => { inFlight = null; });
       }, 200);
     }
-    for (const s of spec.steps) { if (run.error) throw run.error; await step(run, ...Object.entries(s)[0]); }
-    await run.until('processed deliveries and closed waits', () => settled(run));
+    if (run.procedure) await executeProcedure(run);
+    else {
+      for (const s of spec.steps) { if (run.error) throw run.error; await step(run, ...Object.entries(s)[0]); }
+      await run.until('processed deliveries and closed waits', () => settled(run));
+    }
     await usage(run, true);
     if (opt.mode === 'live-bot') actions = await liveActions(run);
     if (opt.fault) requireThat(run.trace.some(t => t.stage === 'wire removed receipt output'), 'incomplete', 'Fault did not reach the model HTTP boundary');

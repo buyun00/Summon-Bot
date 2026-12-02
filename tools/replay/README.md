@@ -32,6 +32,16 @@ The disposable gateway permits the declared Codex bridge in a case workspace. It
 
 Each YAML job defines a user action, per-member fast-read decisions, a tool or dispatch, external responses and a separate public expectation. Case inheritance merges keyed maps and replaces arrays. Steps release engines by observed state. The judge searches every case room for wrong or repeated deliveries, checks the session's author, access, originating message and call, then waits for processed deliveries and closed waits. The missing-body control removes only the matched output on the HTTP hop before the scripted provider sees it. Its expected standalone result is exit 1 and `capture_missing`.
 
+## Procedure cases
+
+Declare `kind: procedure`, `procedure: <slug>` and `rooms` in a case YAML for workflows such as member revisions, messages or interactive cards. The isolated driver loads a fresh instance of `tools/replay/procedures/<slug>.mjs` per case. Export `async execute(run, controls)`. Use the actual `run.rooms[alias].id/workspaceId/path` and `run.bots.lead/egg`. Successful JSON calls use `run.api.get(path)`, `post(path, body)` or `request(path, method, body)`. To observe an expected failure, use `controls.http(method, path, body?)` which returns status, body and a headers object. Omit the leading `/api` from paths.
+
+Call `controls.expect(label, condition, evidence?)` at least once to record an observed business assertion. Use `controls.until(label, asyncProbe)` for event-driven readback, `controls.reconnect()` to reconnect the user stream, and `controls.restart()` to restart the gateway with its database. Use `controls.incomplete(reason)` if an external prerequisite is missing. The driver applies the same usage and process limits to each case.
+
+Optionally export `scriptModel(run, {bot, purpose, request, signal})` to handle the actual SDK request. Return `{text}`, `tool(name, args, request)` from protocol.mjs, `{httpStatus, body}`, or `{frames: [{delta, finish_reason?, usage?}], end: 'done' | 'eof' | 'disconnect'}`. Returning undefined uses quiet per-message fast reads and scripted background replies. An unhandled conversation fails. Export `scriptEngine(run, {start, input, startCall, signal})` to return an array of engine events in response to actual protocol input.
+
+Declare a specialist with `bots: {curator: {name, public_duty, instructions}}` and set `rooms.<alias>.members: [lead, egg, curator]` on the relevant rooms. Read the generated ID from `run.bots.curator`; select that role with `--bot curator`. Omitting members creates a room with lead and egg. A live-only case can declare `modes: [live-bot]`.
+
 ## One live Bot
 
 Provide a private JSON manifest through `SUMMON_REPLAY_CONNECTIONS`. Its top-level keys are selectable connection IDs. For example, a key named `evaluation` can contain `{"baseUrl":"https://provider.example/v1","model":"chosen-model","apiKeyEnv":"REPLAY_EVAL_KEY"}`. Supply that variable privately in the launcher environment. Use an OpenAI chat-completions compatible HTTPS endpoint and an explicit call, token and time budget.

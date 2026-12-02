@@ -6,6 +6,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { completion, dropReceiptBody } from './protocol.mjs';
 import { scripted } from './scripted-model.mjs';
+import { procedureModel } from './procedure.mjs';
 import { requireThat } from './scenarios.mjs';
 
 async function body(req) {
@@ -31,6 +32,15 @@ export async function boundary(run) {
       if (path === '/' + nonce + '/engine') {
         requireThat(req.headers.authorization === 'Bearer ' + token, 'scenario', 'Engine control credential mismatch');
         const { summonStart: start, summonInput: input, startCall } = await body(req);
+        if (run.procedure) {
+          requireThat(typeof run.procedure.scriptEngine === 'function' && (start?.callId || input?.id) && startCall,
+            'behavior', 'Procedure received an undeclared engine frame');
+          run.note(start ? 'summonStart' : 'summonInput', { call: startCall, input_call: input?.id, cwd: start?.cwd });
+          const events = await run.procedure.scriptEngine(run, { start, input, startCall, signal: cancel.signal });
+          if (cancel.signal.aborted) return;
+          requireThat(Array.isArray(events) && events.every(event => event && typeof event.type === 'string'), 'scenario', 'scriptEngine must return protocol events');
+          return json(res, 200, { events });
+        }
         if (input) {
           const j = run.jobs.find(j => j.starts.some(s => s.callId === startCall));
           requireThat(j?.on_input && input.type === 'answer' && input.id && input.requestId === j.on_input.request_id &&
@@ -76,8 +86,14 @@ export async function boundary(run) {
       requireThat(payload.model === 'script-model' && payload.stream === true, 'scenario', 'Unexpected scripted SDK model or streaming mode');
       const id = 'chatcmpl-' + randomUUID();
       run.note('model.request', { bot, purpose, provider_request: id });
-      const answer = await scripted(run, bot, purpose, payload, cancel.signal);
-      if (!answer || cancel.signal.aborted) return;
+      const answer = run.procedure ? await procedureModel(run, { bot, purpose, request: payload, signal: cancel.signal })
+        : await scripted(run, bot, purpose, payload, cancel.signal);
+      if (cancel.signal.aborted) return;
+      requireThat(answer && typeof answer === 'object', 'scenario', 'Missing model response');
+      if (answer.httpStatus !== undefined) {
+        requireThat(Number.isInteger(answer.httpStatus) && answer.httpStatus >= 400 && answer.httpStatus <= 599, 'scenario', 'Expected an HTTP failure status');
+        return json(res, answer.httpStatus, answer.body ?? { error: { message: 'Scripted provider fault' } });
+      }
       await completion(res, payload.model, id, answer);
     } catch (error) {
       if (!cancel.signal.aborted && !run.closing) {
