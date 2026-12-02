@@ -80,9 +80,20 @@ The 157 target IDs cover 101 program behaviors, 22 model judgments, 31 component
 | `evaluation-designed` | The contrasting inputs, Bot, purpose and scoring criteria are specified. A live evaluation requires its own connection and budget. |
 | `dedicated-environment` | Run the listed steps on the specified client, device, release environment or provider. |
 
+Through script commit `35150d7`, independent acceptance ran in batches. Of 44 targets with executable assertions, 43 met their criteria and 03.05 retained a product failure. Each variant's `lastRun` identifies the commit actually exercised.
+
+| Target type | Executable assertions | Designed, awaiting script | Driver needed | Live judgment needed | Dedicated environment needed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Program behavior (101) | 33 | 58 | 10 | 0 | 0 |
+| Role or background judgment (22) | 0 | 0 | 0 | 22 | 0 |
+| Real component (31) | 11 | 0 | 2 | 0 | 18 |
+| Third party (3) | 0 | 0 | 0 | 0 | 3 |
+
 `lastRun` records the commit, outcome and independent run. A `behavior-failed` entry retains the failed business assertion. For example, target 03.05 received HTTP 200 when an option from a location card was submitted to a time-slot card. The pending count fell from two to one. The report preserves the original expectation and observed count. [Independent card replay](https://github.com/buyun00/Summon-Bot/actions/runs/46805247771)
 
 Run `--case observer-routing --mode scripted` or `--case dreamer-routing --mode scripted` to check the background routes. Targets 15.05 and 15.06 record these runs under `routingCheck.lastRun`. Real task progress and room history activate their respective scripted connections. The quality of the model's judgments requires a separate live evaluation. [Independent background runs](https://github.com/buyun00/Summon-Bot/actions/runs/46807638694)
+
+The ordered and interleaved controls for 05.04 send each tool's full name and call ID in its opening frame, with arguments arriving in later frames. In 05.05, disconnection during the arguments suspended the original run with zero tool receipts, platform writes or files. Retrying that run from the user API produced a single completed write and a file at revision one. [Ordered and interleaved controls](https://github.com/buyun00/Summon-Bot/actions/runs/46808300411) · [Disconnection and retry](https://github.com/buyun00/Summon-Bot/actions/runs/46808910500)
 
 ## Results and CI
 

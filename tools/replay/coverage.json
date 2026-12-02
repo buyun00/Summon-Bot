@@ -428,7 +428,13 @@
       "instructions": "同一群的 save_file 在参数中途断流，读回原 SDK 用量、会话状态、执行明细和平台调用。允许产品自动重试；已挂起的原运行用用户重试入口恢复，已结束的空操作由用户重新提交。",
       "evidence": "半截参数在恢复前留下零执行回执、零平台写调用和零文件。完整参数进入 SDK 后，唯一写入的文件为第一版，工具回执、平台调用和公开结果均关联发起的用户操作。",
       "readiness": "script-written",
-      "variant": "interrupted"
+      "variant": "interrupted",
+      "lastRun": {
+        "result": "passed",
+        "commit": "35150d7",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46808910500",
+        "finding": "首个请求 failed，原会话和收件运行均为 suspended / model_response_incomplete。工具回执、平台写调用、房间文件均为零。用户重试同一个运行，得到一笔完整 save_file 回执、一笔完成的平台调用、一个第一版文件，公开结果关联原消息。"
+      }
     }
   ],
   "05.06": [

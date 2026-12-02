@@ -80,9 +80,20 @@ npm run summon:replay -- --case report-lookup --mode live-bot --bot lead --purpo
 | `evaluation-designed` | 正反现场、所选 Bot、用途与评判依据已登记。真实评估另需该用途的连接及预算。 |
 | `dedicated-environment` | 按指定客户端、设备、发行环境或供应商的前提执行专项步骤。 |
 
+截至脚本提交 `35150d7`，独立验收按批运行。44 个有直接可执行断言的编号中，43 项达到判据，03.05 保留产品失败。各变体的 `lastRun` 指向实际送验的提交。
+
+| 目标类型 | 有可执行断言 | 已设计，待接入脚本 | 需补驱动 | 需实评判断 | 需专项环境 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 程序行为（101） | 33 | 58 | 10 | 0 | 0 |
+| 角色或后台判断（22） | 0 | 0 | 0 | 22 | 0 |
+| 真实组件（31） | 11 | 0 | 2 | 0 | 18 |
+| 第三方（3） | 0 | 0 | 0 | 0 | 3 |
+
 `lastRun` 记录独立验收使用的提交、结论和实跑链接。`behavior-failed` 保留首个业务断言的实际失败。例如，03.05 在地点卡与时段卡同时待答时返回了 200，待答数从两张降成一张。框架按原判据报错，验收记录保留了复现条件。[03.05 独立实跑](https://github.com/buyun00/Summon-Bot/actions/runs/46805247771)
 
 核对后台用途路由时，单独执行 `--case observer-routing --mode scripted` 或 `--case dreamer-routing --mode scripted`。这两个案例的实跑记录在 15.05 和 15.06 的 `routingCheck.lastRun`。真实任务进展与真实群历史分别触发各自的脚本连接，角色判断质量仍需单独实评。[两种后台用途的实跑](https://github.com/buyun00/Summon-Bot/actions/runs/46807638694)
+
+05.04 的顺序与交错对照在各工具的首帧给出完整名称及调用 ID，续帧传递参数。05.05 的断流发生在参数尚未完整时，原运行实际挂起，回执、写调用与文件数均为零。通过用户重试入口恢复原运行后，只留下一个完整写调用和一个第一版文件。[顺序与交错对照](https://github.com/buyun00/Summon-Bot/actions/runs/46808300411) · [断流与重试](https://github.com/buyun00/Summon-Bot/actions/runs/46808910500)
 
 ## 退出码和 CI
 
