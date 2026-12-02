@@ -57,7 +57,7 @@ npm run release:web -- --committed-only
 
 [Client releases 工作流](../.github/workflows/client-releases.yml) 在主分支 `release.json` 变更时自动触发，也支持手动选择 `cloud`、`windows-tauri`、`macos-tauri` 或 `android` 运行。工作流仅安装依赖、构建与发布，不运行测试，不启动额外预览服务。
 
-正式构建将安装包和各平台清单上传到同一个 `client-v<版本号>` 草稿。同一提交的三个安装包齐备后，工作流将它设为最新发布，再删除上一条客户端发布。单独补建某个平台也使用该版本的草稿。
+正式构建将安装包和各平台清单上传到同一个 `client-v<版本号>` 草稿。同一提交的三个安装包齐备后，工作流将它标记为 Latest。自 0.8.5 起，每个正式版都保留独立的发布卡片、安装包和更新清单，原版本的下载链接持续可用。单独补建某个平台也使用该版本的草稿。
 
 - **Windows（x64 Tauri）** 在 GitHub Windows runner 上通过 Rust 与 Tauri NSIS 构建 EXE。
 - **macOS（Apple Silicon arm64 Tauri）** 在 GitHub Mac runner 上构建 arm64 DMG，使用 Developer ID Application 签名与 Hardened Runtime，完成 Apple 公证并附加票据。[macOS 签名与公证](MACOS_SIGNING.zh-CN.md)

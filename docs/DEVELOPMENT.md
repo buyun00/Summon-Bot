@@ -42,12 +42,12 @@ GitHub Actions publishes Windows, Apple Silicon macOS and Android packages from 
 | Local Windows releases | `D:/Relay-Bot-data/client-releases` |
 | Remote platform releases | GitHub Releases: `buyun00/Summon-Bot` |
 
-Client downloads query `http://127.0.0.1:8787` first and fall back directly to GitHub Releases without proxying binaries through the formal server. Each target keeps only the current latest release; installers are never committed to Git or left in source `dist/`. See [Client Releases & Auto-Update](CLIENT_RELEASES.md).
+Client downloads query `http://127.0.0.1:8787` first and fall back directly to GitHub Releases without proxying binaries through the formal server. The local release directory keeps the latest package for each target. GitHub Releases retains published installers by version starting with 0.8.5. Installers are never committed to Git or left in source `dist/`. See [Client Releases & Auto-Update](CLIENT_RELEASES.md).
 
 ## 5. Pure-Development Constraints & Delivery Discipline
 
 - **Single formal environment**: Only `https://bot.lin0.org` (local `http://127.0.0.1:8787`) runs. Never spin up dev, test, or temporary preview servers or alternate data roots. Deliver source changes through the formal install pipeline in [Operations & Maintenance](OPERATIONS.md).
-- **Latest-only hygiene**: Update all live references and clean superseded builds, configs, obsolete docs, and intermediate directories on delivery—no fallback copies or legacy compatibility branches. Data schema shifts migrate valid chats, memories, tool records, and user files once, then remove the migration code.
+- **Local runtime and builds** use the latest version. On delivery, update live references and remove superseded local builds, configurations, obsolete docs, intermediate directories, rollback copies, and legacy compatibility branches. Data schema shifts migrate valid chats, memories, tool records, and user files once, then remove the migration code.
 - **No unrequested test/hash overhead**: Unless explicitly requested by the user, do not run regression, unit, integration, browser, or live-model tests; do not write or restore tests; do not compute or compare file/directory/artifact hashes; and never gate delivery on extra verification reports.
 - **Runtime & credentials**: Build and install with Node.js 24+. Reuse host private configs for model and signing credentials—never send test prompts to models or populate cleared user chat history just to inspect UI.
 - **Direct error handling & truthful reporting**: Fix real build/runtime errors as they occur; report a blocker only when a concrete missing prerequisite prevents progress. Report truthfully what was changed, executed, and left pending.

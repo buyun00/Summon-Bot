@@ -35,22 +35,26 @@ function selectedRelease(releases, expected) {
   return release;
 }
 
-async function supersededReleases(repository, releases, expected) {
-  const older = [];
-  for (const release of releases.filter(item => item.tag_name !== releaseTag(expected.version))) {
+async function supersededDrafts(repository, releases, expected) {
+  const tag = releaseTag(expected.version);
+  const newestPublished = releases.filter(item => !item.draft)
+    .sort((a, b) => b.tag_name.localeCompare(a.tag_name, 'en', { numeric: true }))[0];
+  const drafts = [];
+  for (const release of releases) {
+    if (release.tag_name === tag || (!release.draft && release.id !== newestPublished?.id)) continue;
     const ref = release.draft ? release.target_commitish : release.tag_name;
     const file = await api('GET', `repos/${repository}/contents/release.json?ref=${encodeURIComponent(ref)}`);
     const previous = JSON.parse(Buffer.from(file.content, 'base64').toString('utf8'));
     if (release.draft && previous.buildNumber >= expected.buildNumber) continue;
     assertNewerRelease({ ...expected, platform: 'windows' }, previous);
-    older.push(release);
+    if (release.draft) drafts.push(release);
   }
-  return older;
+  return drafts;
 }
 
 export async function prepareGithubRelease(repository, expected) {
   const releases = await listClientReleases(repository);
-  await supersededReleases(repository, releases, expected);
+  await supersededDrafts(repository, releases, expected);
   if (selectedRelease(releases, expected)) return;
   await api('POST', `repos/${repository}/releases`, {
     tag_name: releaseTag(expected.version), target_commitish: expected.sourceCommit,
@@ -102,7 +106,7 @@ export async function finalizeGithubRelease(repository, expected, allowPartial) 
   const releases = await listClientReleases(repository);
   const release = selectedRelease(releases, expected);
   if (!release) throw new Error('GitHub release draft is missing');
-  const older = await supersededReleases(repository, releases, expected);
+  const olderDrafts = await supersededDrafts(repository, releases, expected);
   const assets = new Map(release.assets.filter(asset => asset.state === 'uploaded').map(asset => [asset.name, asset]));
   const missing = releaseTargets.map(([platform, arch]) => manifestName(platform, arch)).filter(name => !assets.has(name));
   if (missing.length) {
@@ -123,9 +127,14 @@ export async function finalizeGithubRelease(repository, expected, allowPartial) 
     return record;
   }));
 
-  await api('PATCH', `${endpoint}/${release.id}`, {
-    name: `Summon Bot ${expected.version}`, body: releaseDescription(records, expected.testflightUrl), draft: false, make_latest: 'true',
-  });
-  for (const previous of older) await api('DELETE', `${endpoint}/${previous.id}`);
+  if (release.draft) {
+    await api('PATCH', `${endpoint}/${release.id}`, {
+      name: `Summon Bot ${expected.version}`, body: releaseDescription(records, expected.testflightUrl), draft: false, make_latest: 'true',
+    });
+  }
+  for (const draft of olderDrafts) {
+    const path = `${endpoint}/${draft.id}`;
+    if ((await api('GET', path)).draft) await api('DELETE', path);
+  }
   console.log(`Published ${release.name} for Windows, macOS and Android`);
 }

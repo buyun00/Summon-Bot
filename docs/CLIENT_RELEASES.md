@@ -57,7 +57,7 @@ npm run release:web -- --committed-only
 
 The [Client releases workflow](../.github/workflows/client-releases.yml) triggers automatically on `main` when `release.json` changes, or manually for `cloud`, `windows-tauri`, `macos-tauri`, or `android`. It installs dependencies, builds, and publishes without running tests or spawning preview servers.
 
-Production builds upload their installers and platform manifests to one `client-v<version>` draft. Once all three installers from the same commit are ready, the workflow promotes the draft to Latest and removes the previous client release. A single-platform run can fill in a missing package in the same draft.
+Production builds upload their installers and platform manifests to one `client-v<version>` draft. Once all three installers from the same commit are ready, the workflow marks the release as Latest. Starting with 0.8.5, each published version keeps its release page, installers and update manifests at their original version-specific URLs. A single-platform run can fill in a missing package in the same draft.
 
 - **Windows (x64 Tauri)** builds an EXE on a GitHub Windows runner with Rust and Tauri NSIS.
 - **macOS (Apple Silicon `arm64` Tauri)** builds an `arm64` DMG on a GitHub Mac runner, signs it with Developer ID Application and Hardened Runtime, submits it for Apple notarization, and staples the ticket. [macOS Signing & Notarization](MACOS_SIGNING.md)
