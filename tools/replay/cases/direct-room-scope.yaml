@@ -1,0 +1,10 @@
+id: direct-room-scope
+kind: procedure
+procedure: member-scope
+modes: [scripted]
+bots:
+  curator: { name: 方岚, public_duty: 手稿编目, instructions: 按卷登记样本。 }
+  editor: { name: 林夏, public_duty: 版式校对, instructions: 记录版面编号。 }
+rooms:
+  north: { title: 春卷, members: [lead, egg, curator, editor], workspace: spring, write: false }
+  south: { title: 冬卷, members: [lead, egg, editor], workspace: winter, write: false }

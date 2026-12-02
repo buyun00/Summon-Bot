@@ -65,8 +65,16 @@ export async function execute(run, { expect, until }) {
   const rows = await usageRows(api);
   const delivery = messages.filter(m => m.senderId === bots.lead && m.content === '档案索引 MS-731/T-29');
   const call = await api.get('/calls/' + delivery[0].callId);
-  expect('07.02 combined value reaches origin through Pi, a correlated receipt and the lead send', detail.engine === 'pi' &&
-    detail.origin_message_id === post.message.id && detail.status === 'completed' && delivery.length === 1 &&
-    call.source_event_ids?.includes(run.postedReceipt.result_ref.id) &&
-    rows.some(r => r.botId === bots.lead && r.roomId === room && r.purpose === 'pi_session' && r.status === 'succeeded'));
+  const listed = (await pages(api, '/executions?room=' + room)).find(e => e.kind === 'session' && e.id === session);
+  expect('07.02 Pi session reached terminal state in the original room for the original user message',
+    listed?.engine === 'pi' && listed.origin_message_id === post.message.id && listed.origin_room?.id === room &&
+    listed.status === 'completed' && detail.id === session, { session, engine: listed?.engine, status: listed?.status,
+      origin: listed?.origin_message_id, expectedOrigin: post.message.id, room: listed?.origin_room, detailId: detail.id });
+  expect('07.02 public send links to the same terminal event seen by the lead', delivery.length === 1 &&
+    call.source_event_ids?.includes(run.postedReceipt.result_ref.id), { send: call.id, sourceEvents: call.source_event_ids,
+      receipt: run.postedReceipt.result_ref.id, publicMessages: delivery.map(m => m.id) });
+  const piUsage = rows.filter(r => r.purpose === 'pi_session');
+  expect('07.02 usage ledger records successful Pi inference for this lead and room',
+    piUsage.some(r => r.botId === bots.lead && r.roomId === room && r.status === 'succeeded'), { expectedBot: bots.lead,
+      expectedRoom: room, requests: piUsage.map(({ id, botId, roomId, status }) => ({ id, botId, roomId, status })) });
 }

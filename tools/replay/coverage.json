@@ -93,12 +93,10 @@
   ],
   "02.02": [
     {
+      "case": "member-reuse",
       "instructions": "编目专员原在春库，归档专员原在冬库。通过群设置把同一编目专员加到冬库，分别发送不同箱号；匹配两次专员输入和公开答复，检查来源群、项目以及原职责。",
       "evidence": "两处成员 ID 相同，各群会话、来源消息和交付分开，专员自己的职责仍可读取。",
-      "readiness": "recipe-defined",
-      "prerequisites": [
-        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
-      ]
+      "readiness": "script-written"
     }
   ],
   "02.03": [
@@ -117,12 +115,10 @@
   ],
   "02.04": [
     {
+      "case": "member-removed",
       "instructions": "先点名普通编目专员处理 A，待其收件处理完毕后将它从群移除。群内发送 B，待保留成员的投递完成再查 B 的所有收件人、两位成员工作记录与原会话的授权。",
       "evidence": "新消息不会触发其普通成员收件，其他成员收到。对其既有会话控制权另按该会话的授权核对。",
-      "readiness": "recipe-defined",
-      "prerequisites": [
-        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
-      ]
+      "readiness": "script-written"
     }
   ],
   "02.05": [
@@ -141,22 +137,18 @@
   ],
   "02.06": [
     {
+      "case": "member-paused",
       "instructions": "编目专员处理 A；暂停后发送 B，归档后发送 C，恢复并启用后发送 D。分别将收件和工作调用绑定到四个源 ID，比较恢复的个人资料、职责和身份 ID。",
       "evidence": "暂停期间没有为新输入启动该成员的工作，恢复后能接新工作，原身份和资料仍可查。",
-      "readiness": "recipe-defined",
-      "prerequisites": [
-        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
-      ]
+      "readiness": "script-written"
     }
   ],
   "02.07": [
     {
+      "case": "direct-room-scope",
       "instructions": "同一专员的私聊收到“隐记 P-14”，普通群收到“公开 G-22”。让专员只在各自现场复述本轮标记，分别查真实输入、收件、两个历史和群公开输出。",
       "evidence": "两位目标对话各收到对应输入，私聊标记没有作为公开消息发进群。普通群历史的可读规则另行按产品权限判断。",
-      "readiness": "recipe-defined",
-      "prerequisites": [
-        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
-      ]
+      "readiness": "script-written"
     }
   ],
   "03.01": [
@@ -189,12 +181,10 @@
   ],
   "03.03": [
     {
+      "case": "address-by-id",
       "instructions": "在同群创建两个同名“校对员”，发送两条相同原文；回复第二条并点名第二位。读取消息 replyTo、mentions、投递及相应主对话输入，对照第一条及另一位同名者。",
       "evidence": "公开引用指向选定的原消息，投递给实际点名成员，正文与引用能从用户视角读回。",
-      "readiness": "recipe-defined",
-      "prerequisites": [
-        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
-      ]
+      "readiness": "script-written"
     }
   ],
   "03.04": [
@@ -575,7 +565,13 @@
       "case": "engine-paired-questions",
       "instructions": "同一真实会话提出 period 和 dock 两个问题。先不指定 request_id 试答，再指定 dock/period 逆序作答；每个问题只接受自己正文和实际输入调用 ID，完成后待答列表清空。",
       "evidence": "回答到达正确请求，未确定目标时不会投错，已撤销的请求不会继续显示待答。",
-      "readiness": "script-written"
+      "readiness": "script-written",
+      "lastRun": {
+        "result": "partial",
+        "commit": "9c50513",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46806120299",
+        "finding": "两问反序和 409 已实测。独立 withdrawn 与迟答拒绝在新候选复测。"
+      }
     }
   ],
   "07.06": [
@@ -826,12 +822,10 @@
   ],
   "09.08": [
     {
+      "case": "instruction-scope",
       "instructions": "只改编目员职责“先注明版本 K7”和私有技能入口；各向编目员与另一普通专员发新工作。从两位实际 SDK 请求摘取其职责/技能条目，确认只改到原成员。",
       "evidence": "该成员的新请求能发现相应技能或新职责，另一成员的职责和能力清单没有被覆盖。",
-      "readiness": "recipe-defined",
-      "prerequisites": [
-        "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
-      ]
+      "readiness": "script-written"
     }
   ],
   "09.09": [
