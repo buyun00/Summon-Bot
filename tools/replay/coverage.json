@@ -1843,7 +1843,8 @@
       ],
       "instructions": "匿名请求受保护页面；A 用合成实例令牌从正常登录入口换取会话，刷新页面并重连事件流，用 A、B 分别读群消息。",
       "evidence": "A 刷新后仍能读该标记；B 留在登录界面或 401，不能取得正文。记录状态、重定向和 cookie 生命周期，隐藏令牌。",
-      "readiness": "dedicated-environment"
+      "readiness": "script-written",
+      "case": "web-cookie"
     }
   ],
   "16.02": [
@@ -1855,7 +1856,8 @@
       ],
       "instructions": "A 登录，记录已授权页面、流、附件；轮换令牌，重开旧页面/流/附件，再用新令牌登录。",
       "evidence": "旧访问按产品策略失效，新会话只取本实例相同附件；不以登录接口返回 200 代替资源重读。",
-      "readiness": "dedicated-environment"
+      "readiness": "script-written",
+      "case": "web-rotation"
     }
   ],
   "16.03": [
@@ -1867,7 +1869,8 @@
       ],
       "instructions": "A 持续正常发收，B 用普通错误密码触发配置的失败限流，从响应读重试提示；再在 A 确认新消息。",
       "evidence": "B 收限流和重试时间，A 仍只发一次并读回原消息。仅在隔离实例使用该范围。",
-      "readiness": "dedicated-environment"
+      "readiness": "script-written",
+      "case": "web-limits"
     }
   ],
   "16.04": [
@@ -1891,7 +1894,8 @@
       ],
       "instructions": "经 Web 读取附件、订阅流后产生一条新消息，同时请求仅供内部同步的资源。",
       "evidence": "原附件字节及类型匹配；流收到事件且可按引用读正文；公开门面不提供内部资源。",
-      "readiness": "dedicated-environment"
+      "readiness": "script-written",
+      "case": "web-resources"
     }
   ],
   "16.06": [
@@ -1903,7 +1907,8 @@
       ],
       "instructions": "切换到 B，经产品 URL 请求当前清单、B 的有效资源、普通未列出文件和上一版本独有的资源。",
       "evidence": "版本号/资源字节/MIME 相符；清单外和过期专属内容没有成为当前导出资源。",
-      "readiness": "dedicated-environment"
+      "readiness": "script-written",
+      "case": "web-game"
     }
   ],
   "17.01": [
@@ -1915,7 +1920,8 @@
       ],
       "instructions": "创建有效邀请注册 A，登录、列节点、退出；另撤销一枚尚未用的邀请再尝试注册 B，用旧登录会话再读。",
       "evidence": "用户状态、可用会话和列表归 A，撤销邀请不能注册，退出的会话不能继续读取节点。",
-      "readiness": "dedicated-environment"
+      "readiness": "script-written",
+      "case": "relay-accounts"
     }
   ],
   "17.02": [
@@ -1927,7 +1933,8 @@
       ],
       "instructions": "分别配对同名节点，在双方账号列节点并经正常隧道读取唯一群标记。",
       "evidence": "两边只列自己的节点 ID，实际返回自己的卷号；重复显示名未造成错连。",
-      "readiness": "dedicated-environment"
+      "readiness": "script-written",
+      "case": "relay-node-scope"
     }
   ],
   "17.03": [
@@ -1939,7 +1946,8 @@
       ],
       "instructions": "在已连节点改名，记录 ID，停节点后查离线状态，重连后再解除配对，用旧连接请求一次普通业务。",
       "evidence": "同一 ID 的名称、在线状态正确变化，解绑后列表与旧隧道不再提供该节点业务。",
-      "readiness": "dedicated-environment"
+      "readiness": "script-written",
+      "case": "relay-node-scope"
     }
   ],
   "17.04": [
@@ -1947,11 +1955,12 @@
       "platform": "relay",
       "mode": "component",
       "prerequisites": [
-        "两个已配对真实节点，各有相同群名和文件名，文件内容分别为 MAP-A、MAP-B。"
+        "一次性容器中各有独立网关、数据和同名群的两个已配对节点，群内同名附件分别含 RACK-0、RACK-1。"
       ],
       "instructions": "依次选择节点、实际发消息及下载同名附件，保持 SSE 订阅。",
       "evidence": "每条消息/文件/事件来自所选节点，有另一侧历史无错投作对照。",
-      "readiness": "dedicated-environment"
+      "readiness": "script-written",
+      "case": "relay-node-scope"
     }
   ],
   "17.05": [
@@ -1963,7 +1972,8 @@
       ],
       "instructions": "节点离线后投递带唯一键的合成入库事件；先观察 Hub 队列，再连接节点，等目标成员处理和原群交付。",
       "evidence": "离线时返回排队；重连后业务事件和公开结果各一次且与原入口、队列 ID 相联。",
-      "readiness": "dedicated-environment"
+      "readiness": "script-written",
+      "case": "relay-offline"
     }
   ],
   "17.06": [
@@ -1975,7 +1985,8 @@
       ],
       "instructions": "释放事件让节点先完成业务，在 Hub 得到确认前中断连接，随后重连并观察同一队列项补送。",
       "evidence": "Hub 先未确认后结清，节点相同幂等键只有一次业务调用与公开结果。",
-      "readiness": "dedicated-environment"
+      "readiness": "script-written",
+      "case": "relay-lost-ack"
     }
   ],
   "17.07": [

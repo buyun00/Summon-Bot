@@ -1,0 +1,7 @@
+id: relay-accounts
+kind: procedure
+procedure: relay-accounts
+components: [hub]
+modes: [scripted]
+rooms:
+  desk: { title: 货运编目, workspace: register, write: false }

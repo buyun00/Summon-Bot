@@ -1,0 +1,7 @@
+id: relay-node-scope
+kind: procedure
+procedure: relay-node-scope
+components: [web, hub]
+modes: [scripted]
+rooms:
+  desk: { title: 货运编目, workspace: register, write: false }

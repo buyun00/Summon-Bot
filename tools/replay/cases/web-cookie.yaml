@@ -1,0 +1,7 @@
+id: web-cookie
+kind: procedure
+procedure: web-login
+components: [web]
+modes: [scripted]
+rooms:
+  desk: { title: 网页校样, workspace: webcase, write: false }

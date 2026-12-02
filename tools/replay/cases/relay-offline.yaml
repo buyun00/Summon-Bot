@@ -1,0 +1,7 @@
+id: relay-offline
+kind: procedure
+procedure: relay-delivery
+components: [web, hub]
+modes: [scripted]
+rooms:
+  desk: { title: 货运编目, workspace: register, write: false }
