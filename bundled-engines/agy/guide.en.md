@@ -4,23 +4,19 @@ English | [简体中文](guide.md)
 
 The executable is `agy`. Typical locations are `%LOCALAPPDATA%\agy\bin\agy.exe` and `%LOCALAPPDATA%\Microsoft\WinGet\Links\agy.exe` on Windows, and `~/.local/bin/agy` or `/usr/local/bin/agy` on macOS and Linux.
 
-`bridge.mjs` runs `agy --input-format stream-json --output-format stream-json --dangerously-skip-permissions --disable-slash-commands` over bidirectional NDJSON. It reads the `standard` tier from Settings → Models, combines the model name and reasoning level into the CLI model ID, and falls back to `gemini-4-hydrogen-high`. It streams tool progress, queues `steer` input and resumes with `--conversation`.
+`bridge.mjs` drives `agy --input-format stream-json --output-format stream-json --dangerously-skip-permissions --disable-slash-commands` over bidirectional NDJSON, streams tool progress and resumes with `--conversation`. During a run, `steer` interrupts the current turn by default and continues with the new instructions. Pass `interrupt:false` to queue the input.
 
-`quota.mjs` reads the `cli-status-snapshot.json` snapshot maintained by the local `antigravity-usage-monitor` plugin. It reports each pool's remaining five-hour and weekly allowance and reset times. **AI autofill** in Settings can refresh these tiers from `agy models`.
+Use the AGY entry's current `tiers` in `work_engines` to choose `standard` (default), `deep` or `fast`. The bridge builds CLI arguments from the dispatched model and reasoning level. If no model was supplied, it uses `SUMMON_AGY_DEFAULT_MODEL`, then `gemini-4-hydrogen-high` if that variable is unset. Tiers can be changed in Settings → Models. `agy models` lists the locally visible catalog. A catalog marked `source:"preset"` contains presets.
 
-| Tier | Model and reasoning | Usual work |
-| --- | --- | --- |
-| `standard` (default) | `gemini-4-hydrogen`, `high` | Investigation, diagnosis, scripts and medium-sized changes |
-| `deep` | `gemini-4-neon`, `xhigh` | Multi-file engineering, architecture and difficult root causes |
-| `fast` | `gemini-3.8-flash`, `low` | Quick lookups and simple editing |
+`quota.mjs` reads `cli-status-snapshot.json` from the local `antigravity-usage-monitor` plugin. Report the five-hour and weekly balances and reset times from the last snapshot, checking `checkedAt` and `stale` when present. Without official snapshot data there is no quota to report.
 
-For read-only investigations, group related checks on the same host into a few scripts. Report the observations and remaining gaps without spending the whole session opening files individually.
+For read-only diagnosis, group related checks on the same host into a few scripts. Report what you observed and what still needs checking.
 
 ## Installation and diagnosis
 
-1. Use `open_session({ engine: "exec", input: { shell: "agy --version; agy models" } })` to check the local installation and its options.
-2. Check the bridge end to end with `open_session({ engine: "agy", workspace: "ws-summon-home", work_summary: "Check the Antigravity (AGY) bridge", input: { text: "Reply only OK. Do not modify any files.", tier: "fast" } })`.
-3. For `authentication required`, ask the user to run `agy` interactively in a terminal once to sign in.
-4. When upstream flags or the `stream-json` protocol change, use `read` and `save_file` with `{ kind: "engine", id: "agy" }` to update `bridge.mjs` and its guide.
+1. Use `open_session({ engine: "exec", access: "read", work_summary: "检查 AGY 版本和模型目录", input: { shell: "agy --version; agy models" } })` to inspect the local CLI version and the models it can list.
+2. Use `open_session({ engine: "agy", workspace: "ws-summon-home", access: "read", work_summary: "验证 AGY 桥接连通性", input: { text: "只回复 OK，不修改任何文件。", tier: "fast" } })` to check the bridge. An actual `OK` response confirms this run can perform inference.
+3. For `authentication required`, ask the user to run `agy` interactively in a terminal and sign in.
+4. If upstream flags or the `stream-json` protocol change, use `read` to inspect `bridge.mjs` for engine `agy`. A room specialist reports the engine ID and the failing command or protocol symptom to the platform maintenance lead or the user for bridge and guide maintenance.
 
 [Antigravity headless CLI](https://antigravity.google/docs/cli/headless)

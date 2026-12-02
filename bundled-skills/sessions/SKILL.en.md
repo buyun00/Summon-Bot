@@ -1,6 +1,6 @@
 ---
 name: sessions
-description: Asynchronous tasks using enabled work engines, local commands or scripts, and lightweight Pi investigation
+description: Asynchronous sessions, exec commands, multi-step Pi checks, external work engines and session control
 owner_bot: null
 env_slots: []
 ---
@@ -9,12 +9,16 @@ English | [简体中文](SKILL.md)
 
 # Background sessions and work engines
 
-A Summon Bot opens an asynchronous session with `open_session`. Use `send_input` with `reply`, `steer` or `next` to follow up or redirect it. Use `stop_session` to interrupt.
+Use `open_session` to dispatch background work.
 
-- Inspect `work_engines` for enabled external engines such as `agy`, `codex`, `claude-code` and `grok-build`, and their `standard`, `deep` and `fast` tiers. Delegate a complete investigation, diagnosis, coding task or architecture review when an external engine is appropriate.
-- `engine: "exec"` runs a deterministic local command or one of the Bot's own `scripts/*.mjs` files. On Windows it uses PowerShell 5.1. Separate top-level commands with `;`, not `&&`.
-- `engine: "pi"` handles lightweight reading and provides a fallback when no external engine is available.
+- Use `engine:"exec"` for one to three deterministic local checks or to run the Bot's own `scripts/*.mjs`. On Windows it uses PowerShell 5.1. Separate top-level commands with `;`.
+- Use `engine:"pi"` for lightweight multi-step tasks such as checking logs or CI, writing a one-off script or organizing several documents.
+- Delegate multi-file engineering, complex root-cause investigations and architecture analysis as a complete task to the `work_engines` entry marked `primary: true` unless the user specifies an engine. Choose `standard`, `deep` or `fast` from its `tiers`, for example `input:{text:"分析模块依赖",tier:"deep"}`. The Claude Code and Grok Build bridges do not pass the dispatched `model` or `effort` to their CLIs. During a quota cooldown, wait for the original session to resume.
 
-A work engine starts in its authorized workspace. Its process receives `SUMMON_CAPABILITIES_DIR`, `SUMMON_KNOWLEDGE_DIR`, `SUMMON_HOST_PROFILE_FILE`, `SUMMON_BOT_DIR` and any environment variables the caller explicitly requests through `env`.
+## Answer, redirect or continue
 
-If a background update or restart yields `interrupted_by_restart`, the initiating Bot uses `can_continue` and the task's idempotence to decide whether to resume, rerun or report to the user.
+- Answer a pending request with `send_input` and `kind:"reply"`. If several are pending, select one with `request_id`.
+- Use `kind:"steer"` on an active session only when the engine supports it and the session reports `can_steer:true`. Claude Code and Grok Build do not support `steer` during a run. To redirect them, call `stop_session` first. Once stopped, check the session's `can_continue`.
+- After a turn ends, use `kind:"next"` to submit new instructions to the same session if `can_continue:true`. Otherwise, open a new session if work remains. On `interrupted_by_restart`, the initiating Bot uses `can_continue` and the risk of repeating effects to decide whether to resume, rerun or report back to the user.
+
+Sessions start in the authorized workspace. The process receives `SUMMON_CAPABILITIES_DIR`, `SUMMON_KNOWLEDGE_DIR` and `SUMMON_HOST_PROFILE_FILE`, plus `SUMMON_BOT_DIR` when a Bot starts it. For `engine:"exec"`, pass an array of variable names in `input.env`, for example `["VAR_NAME"]`. External engines receive configured host values through their declared `env_slots`.

@@ -1,48 +1,34 @@
 ---
 name: settings
-description: 通过自然语言查看与修改全套系统设置（通用资料/外观主题与缩放字号、聊天模型连接/导入本机订阅/OAuth 授权、模型分配与 AI 推荐、工作引擎启停/主引擎/分档、环境变量键名、提醒、工作区、云端中枢与自更新）
+description: 资料与外观、聊天模型连接与 OAuth、模型路由、工作引擎、凭据键名、提醒、工作区、中枢和更新
 owner_bot: null
 env_slots: []
 ---
 
 # 自然语言系统设置（settings）
 
-## 怎么用
-用户在任意群聊或私聊里用自然语言提出查看或调整系统设置时，主对话 Bot 直接调用对应工具完成并简洁反馈结果（不要推给用户自己去点设置页面）：
+主对话 Bot 直接处理群聊或私聊里的设置请求。查主题、字号用 `manage_settings({action:"get",section:"general"})`，其他单项选对应区段，全览才用 `section:"all"`。
 
-1. **查看当前设置快照**：
-   - `manage_settings({ action: "get", section?: "all" | "general" | "models" | "engines" | "secrets" | "wakeups" | "workspaces" | "hub" | "updates" })`
-   - 一次拿到当前账号昵称、外观主题与缩放字号、聊天模型连接与额度、本机可导入订阅、模型角色分配、工作引擎状态与模型目录、已保存凭据键名等全部信息。
+## 资料与显示
 
-2. **通用设置（资料 / 外观与显示 / 画像）**：
-   - 改显示名称：`manage_settings({ action: "update_profile", display_name: "..." })`
-   - 改主题与显示：`manage_settings({ action: "update_ui_preferences", theme?: "system"|"light"|"dark", desktop_zoom?: 50..160, desktop_font?: 90..160, mobile_zoom?: 50..160, mobile_font?: 90..160, reset_display?: true })`（实时生效并同步至所有在线前端）
-   - 改用户画像：`save_file({ space: { kind: "user", id: "user" }, path: "host-profile.md", content_or_source: "..." })`
+`manage_settings` 的 `update_profile` 用 `display_name` 改昵称，`update_ui_preferences` 调整主题、桌面及手机的缩放和字号，实时同步在线前端。用户画像用 `save_file({space:{kind:"user",id:"user"},path:"host-profile.md",content_or_source:content})` 更新。
 
-3. **聊天模型连接与已有订阅导入**（仅用于群聊对话、快读与独立 Pi）：
-   - 一键导入本机已登录订阅：`manage_settings({ action: "import_local_subscription", kind: "codex" | "grok", activate?: true })`
-   - 新建/修改连接（非密钥字段）：`manage_settings({ action: "save_model_connection", connection_id?, kind: "codex"|"grok"|"api", name?, provider?, api?, base_url?, model?, thinking_level?, allow_no_key?, context_window?, max_tokens?, balance_path?, balance_field?, balance_currency?, activate? })`
-   - 独立订阅 OAuth 设备码登录：`start_model_oauth`（返回授权链接和设备码，直接发给用户点开登录）→ `check_model_oauth` / `cancel_model_oauth`
-   - 切换默认聊天连接：`set_active_model({ connection_id })`
-   - 测试连通性 / 拉取模型目录 / 刷新额度 / 移除连接：`test_model_connection`、`discover_model_choices`、`refresh_usage`、`remove_model_connection`
+## 聊天模型连接与 OAuth
 
-4. **模型分配（聊天角色 + 工作引擎分档）**：
-   - 局部或整体修改：`manage_settings({ action: "set_model_routing", role_routing?: { fast_read?, task_observer?, conversation?, pi_session? }, engine_routing?: { <engineId>: { standard?, deep?, fast? } }, primary_engine_id?, merge?: true })`
-   - 一键 AI 自动分配：`manage_settings({ action: "auto_recommend_models", apply?: true })`
+群聊、快读和独立 Pi 的模型连接都通过 `manage_settings` 的 `action` 管理。
 
-5. **工作引擎（本机 CLI，用于后台写代码、改文件、排障与工程任务）**：
-   - 启用 / 停用 / 恢复自动检测：`manage_settings({ action: "set_engine_enabled", engine_id: "agy"|"codex"|"claude-code"|"grok-build", enabled: true|false|null })`
-   - 设为默认主工作引擎：`manage_settings({ action: "set_primary_engine", engine_id })`
-   - 刷新引擎可用模型列表：`manage_settings({ action: "discover_engine_models", engine_id, fresh: true })`
-   - 触发引擎自检：`manage_settings({ action: "check_work_engine", engine_id, wake?: true })`
+- `import_local_subscription` 的 `kind` 取 `codex` 或 `grok`，导入本机已登录的订阅，可用 `activate:true` 启用。`manage_settings({action:"save_model_connection",kind:"codex",name:"Codex"})` 新建订阅连接并返回 `saved_id`。API 连接的 `kind` 为 `api`。更新已有连接时传 `connection_id` 和要改的非敏感字段。
+- 用 `manage_settings({action:"start_model_oauth",connection_id:id})` 启动设备码登录。若 `login.status` 为 `starting`，用同一 `connection_id` 调 `check_model_oauth`。取得 `login.verificationUri` 和 `login.userCode` 后发给用户授权，再查登录结果。取消时用同一 ID 调 `cancel_model_oauth`。
+- 对指定 `connection_id`，`set_active_model` 切换默认连接，`test_model_connection` 测连通性，`discover_model_choices` 查模型目录，`remove_model_connection` 移除连接。`refresh_usage` 全局刷新额度。
 
-6. **本机凭据 / 提醒 / 工作区 / 云端中枢 / 更新**：
-   - 查已存环境变量键名（不含值）：`manage_settings({ action: "list_env_keys" })`；删除键：`manage_settings({ action: "delete_env_key", env_name })`
-   - 定时提醒与订阅增删改：`set_wakeup`（删除传 `remove: true` 与 `subscription: "<id>"`）
-   - 执行目录增删改：`configure_workspace`
-   - 云端中枢与登录设备：`manage_hub`（含 `list_devices` / `revoke_device`）
-   - 客户端与本机更新：`manage_update`
+## 模型路由与工作引擎
 
-## 安全边界
-- **绝不要求用户在群聊发送明文 API Key、密码或 Token**：当新增/更换 API Key、新增环境变量凭据或登录云端中枢密码时，必须先保存非敏感配置或直接调用 `send` 附带 `prompt: { kind: "secret", secret_target: { kind: "model_api_key" | "env" | "hub_login", ... }, questions: [...] }` 弹隐私输入窗直达宿主机安全存储。
-- 未经用户要求，不擅自删除已有模型连接、停用正在使用的主引擎或撤销凭据。
+- `manage_settings` 的 `set_model_routing` 默认合并指定项。`role_routing` 配聊天角色，`engine_routing` 配各引擎的 `standard`、`deep`、`fast` 档位。只问建议用 `manage_settings({action:"auto_recommend_models",apply:false})`，说明推荐理由，返回的路由是当前快照。要求自动分配时传 `apply:true`（省略也会应用），按 `recommendation.applied` 报告结果。Claude Code 与 Grok Build 可以保存档位配置，两者的桥接均不会把 `model` 或 `effort` 传给 CLI。
+- `find({kind:"engine"})` 列出引擎 ID，含 OpenCode 和已登记的自定义 ACP。用目录中的 ID 调 `manage_settings({action:"set_engine_enabled",engine_id:id,enabled:true})` 启用，`enabled:false` 停用，`enabled:null` 恢复自动检测。同一工具的 `set_primary_engine` 选主引擎，`discover_engine_models` 加 `fresh:true` 刷新模型目录，两者均传 `engine_id`。`save_acp_engine` 登记自定义 ACP 引擎，`remove_engine` 移除自定义项。
+- `check_work_engine` 默认只刷新检测。派发自检用 `manage_settings({action:"check_work_engine",engine_id:id,wake:true})`。非空 `wake_message_id` 表示已派发，自检结论看任务实际响应。
+
+## 凭据与其他设置
+
+- `manage_settings` 的 `list_env_keys` 列出变量名，`delete_env_key` 按 `env_name` 删除。只通过 `send` 的 `message.prompt` 隐私窗收集密码、API Key 和令牌（`kind:"secret"`），敏感字段用 `mode:"secret"`。先保存模型连接的非敏感配置，再用 `secret_target:{kind:"model_api_key",connection_id:id}` 把 Key 存入宿主的对应连接。`env` 按问题字段的 `env_name` 写本机环境变量。`hub_login` 将凭据提交给中枢登录。
+- `set_wakeup` 管理提醒和订阅，删除传 `remove:true` 和 `subscription:id`。`configure_workspace` 管理执行目录。`manage_hub` 管理中枢和登录设备（`list_devices`、`revoke_device`）。`manage_update` 管理客户端和本机更新。
+- 仅在用户要求时移除已有模型连接、停用当前主引擎或撤销凭据。
