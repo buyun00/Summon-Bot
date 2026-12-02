@@ -21,6 +21,7 @@ struct ChatView: View {
     @State private var selectedTaskID: String?
     @State private var activityTickerIndex = 0
     @State private var localError: String?
+    @State private var quoteScrollID: String?
     @State private var nearBottom = true
     @State private var userScrolling = false
     @State private var sentRevision = 0
@@ -123,8 +124,8 @@ struct ChatView: View {
         }
         return result
     }
-    private var pendingInputExecution: SummonJSONValue? {
-        roomExecutions.first { ["needs_input", "awaiting_input"].contains($0["status"].stringValue) }
+    private var pendingInputExecutions: [SummonJSONValue] {
+        roomExecutions.filter { ["needs_input", "awaiting_input"].contains($0["status"].stringValue) }
     }
     private var composerAccent: Color {
         let bot = directBot ?? roomBots.first
@@ -137,7 +138,7 @@ struct ChatView: View {
     private var visibleMessages: [SummonMessage] { messages.filter { !$0.isInternalOnly } }
     private var answeredPromptIDs: Set<String> {
         var ids = Set<String>()
-        for msg in messages {
+        for msg in store.messagesForRoom(roomID, includePending: false) {
             if msg.promptAnswer != nil { ids.insert(msg.id) }
             if let pid = msg.promptResponse?["prompt_message_id"].string, !pid.isEmpty { ids.insert(pid) }
         }
@@ -157,17 +158,9 @@ struct ChatView: View {
             return lStrong && !rStrong
         }
     }
-    private var unansweredOpenReply: SummonMessage? {
-        guard room?.isArchived != true else { return nil }
-        let latestUserIdx = visibleMessages.lastIndex(where: \.isOwn) ?? -1
-        guard visibleMessages.count > latestUserIdx + 1 else { return nil }
-        for idx in stride(from: visibleMessages.count - 1, through: max(0, latestUserIdx + 1), by: -1) {
-            let msg = visibleMessages[idx]
-            if !msg.isOwn && msg.senderId != "system" && msg.prompt == nil && msg.awaitingReply == true {
-                return msg
-            }
-        }
-        return nil
+    private var unansweredOpenReply: SummonPendingPrompt? {
+        guard room?.isArchived != true, let pending = room?.pending_prompt, pending.kind == "reply" else { return nil }
+        return pending
     }
     private var waitingUserTask: SummonRoomTask? {
         guard room?.isArchived != true else { return nil }
@@ -183,7 +176,7 @@ struct ChatView: View {
         }
     }
     private var isAwaitingReply: Bool {
-        unansweredStructuredPrompts.isEmpty && pendingInputExecution == nil && (unansweredOpenReply != nil || waitingUserTask != nil)
+        unansweredStructuredPrompts.isEmpty && pendingInputExecutions.isEmpty && (unansweredOpenReply != nil || waitingUserTask != nil)
     }
     private var hasWaitingTaskDismiss: Bool {
         guard let task = activeTask else { return false }
@@ -297,6 +290,12 @@ struct ChatView: View {
                 geometry.contentSize.height - geometry.visibleRect.maxY < 80
             } action: { _, atBottom in
                 if userScrolling || atBottom { nearBottom = atBottom }
+            }
+            .onChange(of: quoteScrollID) { _, id in
+                guard let id else { return }
+                nearBottom = false
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
+                quoteScrollID = nil
             }
             .onChange(of: sentRevision) { _, _ in
                 Task { @MainActor in
@@ -889,7 +888,6 @@ struct ChatView: View {
                     Task {
                         do {
                             try await store.dismissAwaitingReply(roomID, taskID: task.id)
-                            if roomTasks.count <= 1 { executionsExpanded = false }
                             localError = nil
                         } catch { localError = error.localizedDescription }
                     }
@@ -901,6 +899,7 @@ struct ChatView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(store.dismissingRoomIDs.contains(roomID))
                 .accessibilityLabel("关闭等待回复")
             }
         }
@@ -1123,7 +1122,7 @@ struct ChatView: View {
                 }
                 if !collapsed {
                     ScrollView {
-                        MessagePromptCardView(message: msg, roomID: roomID, prompt: prompt)
+                        MessagePromptCardView(message: msg, roomID: roomID, prompt: prompt).id(msg.id)
                     }
                     .frame(maxHeight: 240)
                 }
@@ -1267,35 +1266,43 @@ struct ChatView: View {
                 }
                 .padding(.horizontal, 14)
             }
-            if let pendingExec = pendingInputExecution, let ref = SummonReference(pendingExec["execution_ref"]) {
-                let pendingRequests = pendingExec["pending_requests"].array ?? []
-                if let firstReq = pendingRequests.first {
-                    ExecutionPendingPromptCard(exec: pendingExec, request: firstReq) { error in
-                        localError = error
-                    }
-                    .padding(.horizontal, 14)
-                    .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 6)))
-                } else {
-                    Button { activeExecutionRef = ref } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "questionmark.circle.fill")
-                                .foregroundStyle(SummonTheme.warn)
-                            Text("有待处理的确认或输入请求")
-                                .summonFont(.caption, weight: .medium)
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            Text("去回复")
-                                .summonFont(.caption, weight: .semibold)
-                                .foregroundStyle(SummonTheme.warn)
+            if !pendingInputExecutions.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(pendingInputExecutions, id: \.executionPromptIdentity) { pendingExec in
+                            let pendingRequests = pendingExec["pending_requests"].array ?? []
+                            if !pendingRequests.isEmpty {
+                                ForEach(pendingRequests, id: \.pendingRequestID) { request in
+                                    ExecutionPendingPromptCard(exec: pendingExec, request: request) { localError = $0 }
+                                        .padding(.horizontal, 14)
+                                        .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 6)))
+                                }
+                            } else if let ref = SummonReference(pendingExec["execution_ref"]) {
+                                Button { activeExecutionRef = ref } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "questionmark.circle.fill")
+                                            .foregroundStyle(SummonTheme.warn)
+                                        Text("有待处理的确认或输入请求")
+                                            .summonFont(.caption, weight: .medium)
+                                            .foregroundStyle(.primary)
+                                        Spacer()
+                                        Text("去回复")
+                                            .summonFont(.caption, weight: .semibold)
+                                            .foregroundStyle(SummonTheme.warn)
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 9)
+                                    .glassEffect(.regular, in: .rect(cornerRadius: 16))
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.horizontal, 14)
+                                .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 6)))
+                            }
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .glassEffect(.regular, in: .rect(cornerRadius: 16))
                     }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 14)
-                    .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 6)))
                 }
+                .frame(maxHeight: 240)
+                .scrollBounceBehavior(.basedOnSize)
             }
             Group {
                 if !files.isEmpty || !references.isEmpty || !mentions.isEmpty {
@@ -1329,8 +1336,8 @@ struct ChatView: View {
                 let hasInlineContext = anchoredTitle != nil || replyID != nil
                 let composerRadius: CGFloat = hasInlineContext ? 22 : 25
                 let composerPlaceholder: String = {
-                    if let quotedReply { return "回复 \(store.name(for: quotedReply.senderId))…" }
-                    if let pendingReply = unansweredOpenReply { return "回复 \(store.name(for: pendingReply.senderId))…" }
+                    if let quotedReply { return "回复 \(store.name(for: quotedReply))…" }
+                    if let pendingReply = unansweredOpenReply { return "回复 \(pendingReply.sender_name ?? store.name(for: pendingReply.sender_id ?? ""))…" }
                     if waitingUserTask != nil { return "输入回复以继续任务…" }
                     return "发消息"
                 }()
@@ -1381,10 +1388,11 @@ struct ChatView: View {
                             if replyID != nil {
                                 HStack(spacing: 6) {
                                     if let quotedReply {
-                                        Text("\(store.name(for: quotedReply.senderId))：\(quotedReply.content.trimmingCharacters(in: .whitespacesAndNewlines))")
-                                            .summonFont(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
+                                        Button { quoteScrollID = quotedReply.stableListID } label: {
+                                            Text("\(store.name(for: quotedReply))：\(quotedReply.previewText)")
+                                                .summonFont(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        }
+                                        .buttonStyle(.plain)
                                     } else {
                                         Text("回复消息")
                                             .summonFont(.caption)
@@ -1414,7 +1422,7 @@ struct ChatView: View {
                                     Button {
                                         Task {
                                             do {
-                                                try await store.dismissAwaitingReply(roomID, messageID: unansweredOpenReply?.id)
+                                                try await store.dismissAwaitingReply(roomID, messageID: unansweredOpenReply?.message_id)
                                                 localError = nil
                                             } catch { localError = error.localizedDescription }
                                         }
@@ -1433,6 +1441,7 @@ struct ChatView: View {
                                     }
                                     .buttonStyle(.plain)
                                     .padding(.vertical, 5)
+                                    .disabled(store.dismissingRoomIDs.contains(roomID))
                                     .accessibilityLabel("关闭等待回复")
                                 }
                                 if let room {
@@ -1516,7 +1525,7 @@ struct ChatView: View {
             guard files.count < 8 else { localError = "每条消息最多添加 8 个附件。"; break }
             do {
                 let file = try await store.stageAttachment(fileURL: url)
-                if Task.isCancelled || settings != store.settings { store.discardStagedAttachment(file); return }
+                if Task.isCancelled || settings.baseURL != store.settings.baseURL || settings.activeNodeID != store.activeNodeID { store.discardStagedAttachment(file); return }
                 store.setDraftAttachments(files + [file], for: roomID)
             } catch { localError = error.localizedDescription; break }
         }
@@ -1529,7 +1538,7 @@ struct ChatView: View {
         defer { staging = false; photo = nil }
         do {
             guard let data = try await item.loadTransferable(type: Data.self) else { throw CocoaError(.fileReadCorruptFile) }
-            guard !Task.isCancelled, settings == store.settings else { return }
+            guard !Task.isCancelled, settings.baseURL == store.settings.baseURL, settings.activeNodeID == store.activeNodeID else { return }
             let type = item.supportedContentTypes.first ?? .image
             let file = try store.stageAttachment(data: data, name: "照片.\(type.preferredFilenameExtension ?? "jpg")",
                                                   mimeType: type.preferredMIMEType ?? "application/octet-stream")
@@ -1625,7 +1634,7 @@ private struct MessageRow: View {
             }
             VStack(alignment: message.isOwn ? .trailing : .leading, spacing: 6) {
                 if !message.isOwn && !grouped {
-                    Text(store.name(for: message.senderId))
+                    Text(store.name(for: message))
                         .summonFont(.caption, weight: .medium)
                         .foregroundStyle(.secondary)
                 }
@@ -1635,7 +1644,7 @@ private struct MessageRow: View {
                             Capsule()
                                 .fill(SummonTheme.ok)
                                 .frame(width: 2.5)
-                            Text("\(store.name(for: quoted.senderId))：\(quoted.content)")
+                            Text("\(store.name(for: quoted))：\(quoted.content)")
                                 .summonFont(.caption)
                                 .lineLimit(3)
                                 .foregroundStyle(.secondary)
@@ -1827,9 +1836,9 @@ private struct MessageRow: View {
             if !message.isOwn { Spacer(minLength: 20) }
         }
         .contextMenu {
-            if pending == nil || pending?.status == "sent" {
+            if let room = store.room(id: roomID), !room.isArchived, pending == nil || pending?.status == "sent" {
                 Button("回复", systemImage: "arrowshape.turn.up.left", action: onReply)
-                if let room = store.room(id: roomID), store.protocolReady {
+                if store.protocolReady {
                     let ref = SummonReference(kind: "event", id: message.id)
                     let pinned = room.pins?.contains(ref) == true
                     Button(pinned ? "取消置顶" : "置顶", systemImage: "pin") {
@@ -2096,23 +2105,27 @@ private struct MessagePromptCardView: View {
     let roomID: String
     let prompt: SummonJSONValue
 
+    @State private var deliveryError: String?
+    @State private var saveToVault = true
+    @State private var vaultName = ""
     @State private var selectedByQuestion: [String: [String]] = [:]
     @State private var customByQuestion: [String: String] = [:]
-    @State private var submitting = false
+    @State private var localSubmitting = false
+    private var submitting: Bool { localSubmitting || store.submittingSecrets.contains([store.activeNodeID, message.id]) }
 
     private var kind: String { prompt["kind"].string ?? "question" }
     private var questions: [SummonJSONValue] { prompt["questions"].array ?? [] }
 
     private var isSkipped: Bool {
         if message.promptAnswer?["skipped"].bool == true { return true }
-        return store.messagesForRoom(roomID).first(where: { $0.promptResponse?["prompt_message_id"].string == message.id })?
+        return store.messagesForRoom(roomID, includePending: false).first(where: { $0.promptResponse?["prompt_message_id"].string == message.id })?
             .promptResponse?["skipped"].bool == true
     }
 
     private var answeredItems: [SummonJSONValue]? {
         if isSkipped { return [] }
         if let items = message.promptAnswer?["answers"].array, !items.isEmpty { return items }
-        if let reply = store.messagesForRoom(roomID).first(where: { $0.promptResponse?["prompt_message_id"].string == message.id }),
+        if let reply = store.messagesForRoom(roomID, includePending: false).first(where: { $0.promptResponse?["prompt_message_id"].string == message.id }),
            let items = reply.promptResponse?["answers"].array, !items.isEmpty {
             return items
         }
@@ -2147,7 +2160,7 @@ private struct MessagePromptCardView: View {
                             .foregroundStyle(SummonTheme.ok)
                     }
                 } else {
-                    Text(kind == "permission" ? "权限确认" : kind == "confirm" ? "操作确认" : "待你选择")
+                    Text(kind == "secret" ? "隐私输入" : kind == "permission" ? "权限确认" : kind == "confirm" ? "操作确认" : "待你选择")
                         .summonFont(.caption2, weight: .semibold)
                         .foregroundStyle(kind == "permission" ? SummonTheme.warn : .secondary)
                         .padding(.horizontal, 8).padding(.vertical, 3)
@@ -2170,7 +2183,7 @@ private struct MessagePromptCardView: View {
                             HStack(alignment: .top, spacing: 6) {
                                 Text(ans["label"].string ?? ans["question_id"].stringValue)
                                     .summonFont(.caption).foregroundStyle(.secondary)
-                                Text(summary.isEmpty ? "—" : summary)
+                                Text(ans["redacted"].bool == true ? "已提交" : (summary.isEmpty ? "—" : summary))
                                     .summonFont(.caption, weight: .medium).foregroundStyle(.primary)
                             }
                         }
@@ -2187,7 +2200,7 @@ private struct MessagePromptCardView: View {
                             Text((questions.count > 1 ? "\(idx + 1). " : "") + q["label"].stringValue)
                                 .summonFont(.footnote, weight: .semibold).foregroundStyle(.primary)
                             Spacer(minLength: 4)
-                            Text((mode == "multi" ? "多选" : mode == "text" ? "填写" : "单选") + (q["required"].bool == false ? " · 选填" : ""))
+                            Text((mode == "secret" ? "隐私输入" : mode == "multi" ? "多选" : mode == "text" ? "填写" : "单选") + (q["required"].bool == false ? " · 选填" : ""))
                                 .summonFont(.caption2).foregroundStyle(.tertiary)
                         }
                         if mode != "text" {
@@ -2235,7 +2248,12 @@ private struct MessagePromptCardView: View {
                                 .disabled(submitting)
                             }
                         }
-                        if mode == "text" || allowCustom {
+                        if mode == "secret" || q["secret"].bool == true {
+                            SecureField(q["custom_placeholder"].string ?? q["label"].stringValue, text: Binding(
+                                get: { customByQuestion[qid] ?? "" }, set: { customByQuestion[qid] = $0 }))
+                                .textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .disabled(submitting).privacySensitive()
+                        } else if mode == "text" || allowCustom {
                             let placeholder = q["custom_placeholder"].string
                                 ?? (mode == "text" ? "请输入回答…" : mode == "multi" ? "补充说明或自填其他选项（选填）" : "或自定义填写其他想法…")
                             TextField(placeholder, text: Binding(
@@ -2256,6 +2274,14 @@ private struct MessagePromptCardView: View {
                             .disabled(submitting)
                         }
                     }
+                }
+                if kind == "secret" {
+                    let target = prompt["secret_target"]["kind"].string ?? "vault"
+                    if !["hub_login", "hub_register", "hub_password", "model_api_key"].contains(target) {
+                        Toggle("保存到凭据保险箱", isOn: $saveToVault).disabled(target == "vault" || submitting)
+                        if saveToVault { TextField("保险箱条目名称", text: $vaultName).textFieldStyle(.roundedBorder) }
+                    }
+                    if let deliveryError { InlineError(message: deliveryError) }
                 }
                 HStack(spacing: 8) {
                     Spacer()
@@ -2283,6 +2309,17 @@ private struct MessagePromptCardView: View {
             RoundedRectangle(cornerRadius: 16)
                 .stroke(answeredItems != nil ? SummonTheme.ok.opacity(0.28) : (kind == "permission" ? SummonTheme.warn.opacity(0.42) : SummonTheme.bubbleStroke), lineWidth: 0.9)
         }
+        .onAppear {
+            if kind == "secret", answeredItems == nil {
+                for q in questions where customByQuestion[q["id"].stringValue] == nil {
+                    customByQuestion[q["id"].stringValue] = q["default_value"].string
+                }
+            }
+        }
+        .onChange(of: answeredItems != nil) { _, answered in
+            if answered, kind == "secret" { customByQuestion.removeAll() }
+        }
+        .onDisappear { if kind == "secret" { customByQuestion.removeAll() } }
     }
 
     private func toggleOption(qid: String, oid: String, mode: String) {
@@ -2299,8 +2336,19 @@ private struct MessagePromptCardView: View {
 
     private func submit() async {
         guard isReady, !submitting else { return }
-        submitting = true
-        defer { submitting = false }
+        localSubmitting = true
+        defer { localSubmitting = false }
+        if kind == "secret" {
+            let values = customByQuestion
+            customByQuestion.removeAll()
+            let target = prompt["secret_target"]["kind"].string ?? "vault"
+            do {
+                try await store.submitSecretPrompt(message, values: values, selections: selectedByQuestion,
+                    saveToVault: saveToVault && target != "model_api_key", vaultName: vaultName)
+                deliveryError = nil
+            } catch { deliveryError = error.localizedDescription }
+            return
+        }
         var answers: [SummonJSONValue] = []
         var lines: [String] = []
         for q in questions {
@@ -2318,6 +2366,11 @@ private struct MessagePromptCardView: View {
                 "selected_ids": .array(selectedIds.map(SummonJSONValue.string)),
                 "selected_labels": .array(selectedLabels.map(SummonJSONValue.string))
             ]
+            if q["mode"].string == "secret" || q["secret"].bool == true {
+                item["redacted"] = .bool(true)
+                answers.append(.object(item)); lines.append(label + "：已填写")
+                continue
+            }
             if !customText.isEmpty { item["custom_text"] = .string(customText) }
             answers.append(.object(item))
             var parts = selectedLabels
@@ -2330,11 +2383,19 @@ private struct MessagePromptCardView: View {
 
     private func skip() async {
         guard !submitting else { return }
-        submitting = true
-        defer { submitting = false }
+        localSubmitting = true
+        defer { localSubmitting = false }
+        customByQuestion.removeAll()
         let text = kind == "permission" ? "已跳过权限确认" : "已跳过选择，由你自行处理"
         await store.sendPromptResponse(roomID: roomID, message: message, answers: [], summaryText: text, skipped: true)
     }
+}
+
+private extension SummonJSONValue {
+    var executionPromptIdentity: [String] {
+        [self["execution_ref"]["kind"].stringValue, self["execution_ref"]["id"].stringValue, String(self["control_version"].int ?? 0)]
+    }
+    var pendingRequestID: String { self["request_id"].stringValue }
 }
 
 private struct ExecutionPendingPromptCard: View {

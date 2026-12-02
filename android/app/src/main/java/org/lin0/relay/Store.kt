@@ -76,6 +76,10 @@ class SummonStore(private val app: Context) {
         private set
     var sendingRoomIDs by mutableStateOf<Set<String>>(emptySet())
         private set
+    var submittingSecrets by mutableStateOf<Set<Pair<String?, String>>>(emptySet())
+        private set
+    var dismissingRoomIDs by mutableStateOf<Set<String>>(emptySet())
+        private set
     var lastSyncAt by mutableStateOf<Long?>(null)
         private set
     var modelSummary by mutableStateOf<SummonJson>(SummonJson.Null)
@@ -110,9 +114,14 @@ class SummonStore(private val app: Context) {
     private val roomReads = mutableSetOf<String>()
     private val latestReadsWaiting = mutableSetOf<String>()
     private val olderReadsWaiting = mutableSetOf<String>()
+    private var nodeGeneration = 0
+    private var otherComposers = mutableMapOf<String, SummonJson>()
     private var connectionGeneration = 0
     private var historyEpoch: String? = null
     private var activeRoomID: String? = null
+    private var includeRemoteOnRefresh = false
+    private var remoteRefreshJob: Job? = null
+    private val remotePending = mutableSetOf<String>()
     private var refreshAgain = false
     private var foreground = false
     private val prefs = app.getSharedPreferences(SETTINGS_KEY, Context.MODE_PRIVATE)
@@ -197,6 +206,9 @@ class SummonStore(private val app: Context) {
         refreshJob?.cancel(); refreshJob = null
         activeRoomRefreshJob?.cancel(); activeRoomRefreshJob = null
         recoveryJob?.cancel(); recoveryJob = null
+        remoteRefreshJob?.cancel(); remoteRefreshJob = null
+        remotePending.clear(); includeRemoteOnRefresh = false
+        submittingSecrets = emptySet()
         avatarFetchInFlight.values.forEach { it.cancel() }
         avatarFetchInFlight.clear()
         roomReads.clear()
@@ -206,6 +218,7 @@ class SummonStore(private val app: Context) {
         isConnected = false; protocolReady = false; isLoading = false; isRefreshing = false; refreshAgain = false
         pendingMessages = pendingMessages.map { if (it.status == "sending") it.copy(status = "failed", error = "保存状态待确认。") else it }
         sendingRoomIDs = emptySet()
+        dismissingRoomIDs = emptySet()
         persistNow()
     }
 
@@ -226,16 +239,25 @@ class SummonStore(private val app: Context) {
     }
 
     private suspend fun finishHubAuth(url: java.net.URI, result: SummonHubAuthResult) {
+        val token = result.token ?: throw SummonApiException.invalidResponse
         val endpoint = url.toString()
+        if (endpoint == settings.baseURL && result.username == settings.hubUsername) {
+            SummonKeystore.save(app, token, settings.storageKey)
+            disconnect()
+            client = SummonApiClient(url, token, activeNodeID)
+            start()
+            return
+        }
         val next = SummonConnectionSettings(
             baseURL = endpoint,
             userName = result.displayName.ifBlank { result.username },
             hubUsername = result.username,
             localStorageID = settings.localStorageID.takeIf { endpoint == settings.baseURL },
         )
-        SummonKeystore.save(app, result.token, next.storageKey)
+        SummonKeystore.save(app, token, next.storageKey)
         disconnect()
         clearServerState()
+        otherComposers.clear()
         hubNodes = emptyList()
         remoteNodeRooms = emptyMap()
         remoteNodeBots = emptyMap()
@@ -243,7 +265,7 @@ class SummonStore(private val app: Context) {
         filterNodeID = null
         settings = next
         prefs.edit().putString(SETTINGS_KEY, settings.toJson().encode().toString()).apply()
-        client = SummonApiClient(url, result.token, null)
+        client = SummonApiClient(url, token, null)
         errorMessage = null
         protocolNotice = null
         persistNow()
@@ -255,6 +277,7 @@ class SummonStore(private val app: Context) {
         if (api != null) withContext(Dispatchers.IO) { api.hubLogout() }
         disconnect()
         clearServerState()
+        otherComposers.clear()
         hubNodes = emptyList()
         remoteNodeRooms = emptyMap()
         remoteNodeBots = emptyMap()
@@ -270,21 +293,32 @@ class SummonStore(private val app: Context) {
         val api = client ?: return
         if (nodeID == activeNodeID) return
         if (hubNodes.none { it.id == nodeID && it.online }) return
-        activeNodeID = nodeID
-        settings = settings.copy(activeNodeID = nodeID)
-        prefs.edit().putString(SETTINGS_KEY, settings.toJson().encode().toString()).apply()
-        client = api.forNode(nodeID)
-        historyEpoch = null
-        userProfile = null
-        avatarFetchInFlight.values.forEach { it.cancel() }
-        avatarFetchInFlight.clear()
-        messageHistory = emptyMap(); deliveries = emptyMap(); messageSummaries = emptyMap()
-        roomActivities = emptyMap(); roomTasks = emptyMap(); optimisticRoomWork = emptyMap(); cursors = emptyMap(); roomSuspendedRuns = emptyMap(); roomMessageStates = emptyMap()
-        remoteNodeRooms[nodeID]?.let { rooms = it }
-        remoteNodeBots[nodeID]?.let { bots = it }
+        activateNode(nodeID, api)
+        isRefreshing = false
+        refresh()
+    }
+
+    private fun activateNode(id: String?, api: SummonApiClient) {
+        if (id == activeNodeID) return
+        activeNodeID?.let { otherComposers[it] = currentComposer() }
+        nodeGeneration++
+        activeRoomRefreshJob?.cancel(); activeRoomRefreshJob = null
+        roomReads.clear(); latestReadsWaiting.clear(); olderReadsWaiting.clear()
+        sendingRoomIDs = emptySet()
+        dismissingRoomIDs = emptySet()
+        clearServerState()
+        activeNodeID = id
+        settings = settings.copy(activeNodeID = id)
+        client = api.forNode(id)
+        if (id != null) {
+            rooms = remoteNodeRooms[id].orEmpty()
+            bots = remoteNodeBots[id].orEmpty()
+            otherComposers.remove(id)?.let(::loadComposer)
+        }
         protocolReady = false
         protocolNotice = null
-        refresh()
+        prefs.edit().putString(SETTINGS_KEY, settings.toJson().encode().toString()).apply()
+        persistNow()
     }
 
     suspend fun saveConnection(baseURL: String, token: String) {
@@ -299,13 +333,19 @@ class SummonStore(private val app: Context) {
         catch (_: java.net.UnknownHostException) { null }
         catch (_: java.io.InterruptedIOException) { null }
         catch (_: java.net.SocketException) { null }
-        val next = SummonConnectionSettings(endpoint, settings.userName, localStorageID = settings.localStorageID.takeUnless { changed })
+        val next = SummonConnectionSettings(endpoint, settings.userName, activeNodeID = activeNodeID.takeUnless { changed },
+            localStorageID = settings.localStorageID.takeUnless { changed })
         SummonKeystore.save(app, token.trim(), next.storageKey)
         disconnect()
-        if (changed) clearServerState()
+        if (changed) {
+            clearServerState()
+            otherComposers.clear()
+            hubNodes = emptyList(); remoteNodeRooms = emptyMap(); remoteNodeBots = emptyMap()
+            activeNodeID = null; filterNodeID = null
+        }
         settings = next
         prefs.edit().putString(SETTINGS_KEY, settings.toJson().encode().toString()).apply()
-        client = newClient
+        client = newClient.forNode(activeNodeID)
         if (changed) restoreSnapshot()
         if (startup != null) acceptStartup(startup) else protocolNotice = "连接已保存，等待服务响应。"
         errorMessage = null
@@ -446,20 +486,26 @@ class SummonStore(private val app: Context) {
         return bitmap
     }
 
-    suspend fun refresh() {
+    suspend fun refresh(includeRemote: Boolean = true) {
         val api = client ?: return
         if (!foreground) return
-        if (isRefreshing) { refreshAgain = true; return }
+        if (isRefreshing) {
+            refreshAgain = true
+            includeRemoteOnRefresh = includeRemoteOnRefresh || includeRemote
+            return
+        }
         val connection = connectionGeneration
+        var node = nodeGeneration
         isRefreshing = true
         isLoading = bots.isEmpty() && rooms.isEmpty()
         try {
             val nodes = withContext(Dispatchers.IO) { api.hubNodes() }
-            if (connection != connectionGeneration) return
+            if (connection != connectionGeneration || node != nodeGeneration) return
             hubNodes = nodes
             val online = nodes.filter { it.online }
             if (online.isEmpty()) {
-                activeNodeID = null
+                activateNode(null, api)
+                node = nodeGeneration
                 rooms = emptyList(); archivedRooms = emptyList(); bots = emptyList()
                 remoteNodeRooms = emptyMap(); remoteNodeBots = emptyMap()
                 protocolReady = false
@@ -468,20 +514,19 @@ class SummonStore(private val app: Context) {
                 return
             }
             if (activeNodeID == null || online.none { it.id == activeNodeID }) {
-                activeNodeID = online.first().id
-                settings = settings.copy(activeNodeID = activeNodeID)
-                prefs.edit().putString(SETTINGS_KEY, settings.toJson().encode().toString()).apply()
+                activateNode(online.first().id, api)
+                node = nodeGeneration
             }
             val activeApi = api.forNode(activeNodeID)
             client = activeApi
             if (!protocolReady || protocolNotice != null) {
                 val startup = withContext(Dispatchers.IO) { activeApi.bootstrap() }
-                if (connection != connectionGeneration) return
+                if (connection != connectionGeneration || node != nodeGeneration) return
                 acceptStartup(startup)
                 if (!startup.ready) return
             }
             val state = withContext(Dispatchers.IO) { activeApi.requestJson("/api/state") }
-            if (connection != connectionGeneration) return
+            if (connection != connectionGeneration || node != nodeGeneration) return
             val epoch = state["historyEpoch"].string
             if (historyEpoch != epoch) { messageHistory = emptyMap(); deliveries = emptyMap(); messageSummaries = emptyMap(); roomActivities = emptyMap(); cursors = emptyMap(); roomSuspendedRuns = emptyMap(); roomMessageStates = emptyMap() }
             historyEpoch = epoch
@@ -497,37 +542,22 @@ class SummonStore(private val app: Context) {
                 val fetched = runCatching {
                     SummonUserProfile.parse(withContext(Dispatchers.IO) { activeApi.requestJson("/api/user-profile") })
                 }.getOrNull()
-                if (connection != connectionGeneration) return
+                if (connection != connectionGeneration || node != nodeGeneration) return
                 if (fetched != null) applyUserProfile(fetched)
             }
-            val nextRemoteRooms = remoteNodeRooms.toMutableMap()
-            val nextRemoteBots = remoteNodeBots.toMutableMap()
-            activeNodeID?.let { aid -> nextRemoteRooms[aid] = rooms; nextRemoteBots[aid] = bots }
-            remoteNodeRooms = nextRemoteRooms
-            remoteNodeBots = nextRemoteBots
+            activeNodeID?.let { id ->
+                remoteNodeRooms = remoteNodeRooms + (id to rooms)
+                remoteNodeBots = remoteNodeBots + (id to bots)
+            }
             errorMessage = null
             lastSyncAt = System.currentTimeMillis()
             activeRoomID?.takeIf { room(it) != null }?.let { loadRoom(it) }
-            if (connection != connectionGeneration) return
-            var updatedRemotes = false
-            for (other in online) {
-                if (other.id == activeNodeID) continue
-                runCatching {
-                    val otherState = withContext(Dispatchers.IO) { activeApi.forNode(other.id).requestJson("/api/state") }
-                    if (connection != connectionGeneration) return
-                    nextRemoteRooms[other.id] = otherState["rooms"].array.orEmpty().map { SummonRoom.parse(it) }
-                    nextRemoteBots[other.id] = otherState["bots"].array.orEmpty().map(SummonBot::parse)
-                    updatedRemotes = true
-                }
-            }
-            if (updatedRemotes && connection == connectionGeneration) {
-                remoteNodeRooms = nextRemoteRooms.toMap()
-                remoteNodeBots = nextRemoteBots.toMap()
-            }
-            if (connection == connectionGeneration) schedulePersistence()
+            if (connection != connectionGeneration || node != nodeGeneration) return
+            if (includeRemote) online.filter { it.id != activeNodeID }.forEach { scheduleRemoteRefresh(it.id) }
+            if (connection == connectionGeneration && node == nodeGeneration) schedulePersistence()
         } catch (error: CancellationException) { throw error }
         catch (error: Exception) {
-            if (connection != connectionGeneration) return
+            if (connection != connectionGeneration || node != nodeGeneration) return
             if ((error as? SummonApiException)?.status == 401) {
                 logoutHub()
                 errorMessage = "请使用 Summon Bot 账号登录。"
@@ -535,9 +565,9 @@ class SummonStore(private val app: Context) {
             }
             if (!protocolReady) protocolNotice = startupError(error) else handle(error)
         } finally {
-            if (connection == connectionGeneration) {
+            if (connection == connectionGeneration && node == nodeGeneration) {
                 isRefreshing = false; isLoading = false
-                if (refreshAgain) { refreshAgain = false; scheduleRefresh() }
+                if (refreshAgain) { refreshAgain = false; scheduleRefresh(includeRemote = false) }
             }
         }
     }
@@ -575,14 +605,15 @@ class SummonStore(private val app: Context) {
     fun ensureRoomActive(id: String) { activeRoomID = id }
     fun deactivateRoom(id: String) { if (activeRoomID == id) activeRoomID = null }
 
-    fun messagesForRoom(id: String): List<SummonMessage> {
+    fun messagesForRoom(id: String, includePending: Boolean = true): List<SummonMessage> {
         val remote = messageHistory[id].orEmpty()
         val confirmed = remote.filter(SummonMessage::isOwn).mapNotNull(SummonMessage::clientId).toSet()
-        return remote + pendingMessages.filter { it.roomID == id && it.clientID !in confirmed }.map(SummonPendingMessage::message)
+        return remote + pendingMessages.filter { it.roomID == id && (includePending || it.status == "sent") && it.clientID !in confirmed }.map(SummonPendingMessage::message)
     }
 
     fun room(id: String): SummonRoom? = rooms.firstOrNull { it.id == id } ?: archivedRooms.firstOrNull { it.id == id }
     fun bot(id: String): SummonBot? = bots.firstOrNull { it.id == id }
+    fun name(message: SummonMessage): String = message.senderName?.takeIf { !message.isOwn && it.isNotBlank() } ?: name(message.senderId)
     fun name(id: String): String = when (id) {
         "user" -> userDisplayName
         "system", "platform" -> "Summon 平台"
@@ -645,31 +676,22 @@ class SummonStore(private val app: Context) {
         scheduleRefresh()
     }
     suspend fun dismissAwaitingReply(roomId: String, taskId: String? = null, messageId: String? = null) {
+        if (roomId in dismissingRoomIDs) return
+        dismissingRoomIDs = dismissingRoomIDs + roomId
+        val connection = connectionGeneration
+        val node = nodeGeneration
         val pairs = mutableListOf<Pair<String, SummonJson>>()
         if (!taskId.isNullOrBlank()) pairs += "task_id" to SummonJson.Str(taskId)
         if (!messageId.isNullOrBlank()) pairs += "message_id" to SummonJson.Str(messageId)
-        messageHistory[roomId]?.let { history ->
-            val updated = history.map { msg ->
-                if (!msg.isOwn && msg.prompt == null && msg.awaitingReply) msg.copy(awaitingReply = false) else msg
+        try {
+            request(roomPath(roomId) + "/dismiss-awaiting-reply", "POST", SummonJson.obj(*pairs.toTypedArray()))
+        } finally {
+            if (connection == connectionGeneration && node == nodeGeneration) {
+                dismissingRoomIDs = dismissingRoomIDs - roomId
+                scheduleActiveRoomRefresh(roomId, 80L)
+                scheduleRefresh(includeRemote = false)
             }
-            messageHistory = messageHistory + (roomId to updated)
         }
-        val remaining = tasksForRoom(roomId).filterNot { task ->
-            (taskId != null && task.id == taskId && task.isWaiting) ||
-                (task.isWaiting && task.userRepliedAt.isNullOrBlank() && task.effectiveRuntimeStatus == null)
-        }
-        roomTasks = if (remaining.isEmpty()) roomTasks - roomId else roomTasks + (roomId to remaining)
-        if (taskId != null && draftTaskIds[roomId] == taskId) setDraftTask(null, null, roomId)
-        rooms = rooms.map { room ->
-            if (room.id != roomId) room
-            else room.copy(
-                tasks = remaining,
-                pendingPrompt = if (room.pendingPrompt?.kind in setOf("reply", "task_waiting")) null else room.pendingPrompt,
-            )
-        }
-        request(roomPath(roomId) + "/dismiss-awaiting-reply", "POST", SummonJson.obj(*pairs.toTypedArray()))
-        scheduleActiveRoomRefresh(roomId, 80L)
-        scheduleRefresh()
     }
     suspend fun clearRoomTask(roomId: String, taskId: String) {
         val wasWaiting = tasksForRoom(roomId).firstOrNull { it.id == taskId }?.isWaiting == true
@@ -818,6 +840,7 @@ class SummonStore(private val app: Context) {
             return
         }
         val connection = connectionGeneration
+        val node = nodeGeneration
         try {
             val cursor = if (older) cursors[id] ?: return else null
             val suffix = cursor?.let { "?cursor=" + SummonApiClient.component(it) }.orEmpty()
@@ -826,7 +849,7 @@ class SummonStore(private val app: Context) {
                 val execJob = if (!older) async { runCatching { list("/api/executions?room=" + SummonApiClient.component(id)) }.getOrNull() } else null
                 snapJob.await() to execJob?.await()
             }
-            if (connection != connectionGeneration) return
+            if (connection != connectionGeneration || node != nodeGeneration) return
             if (snapshot["historyEpoch"].string != historyEpoch) { scheduleRefresh(); return }
             upsertRoom(SummonRoom.parse(snapshot["room"]))
             val page = snapshot["messages"].array.orEmpty().map { SummonMessage.parse(it) }
@@ -865,14 +888,14 @@ class SummonStore(private val app: Context) {
             schedulePersistence()
             lastSyncAt = System.currentTimeMillis()
         } catch (error: CancellationException) { throw error }
-        catch (error: Exception) { if (connection == connectionGeneration && id == activeRoomID) handle(error) }
+        catch (error: Exception) { if (connection == connectionGeneration && node == nodeGeneration && id == activeRoomID) handle(error) }
         finally {
-            if (connection == connectionGeneration) {
+            if (connection == connectionGeneration && node == nodeGeneration) {
                 roomReads.remove(id)
                 if (latestReadsWaiting.remove(id) && activeRoomID == id) scope.launch {
-                    if (connection == connectionGeneration && activeRoomID == id) loadRoom(id, older = false)
+                    if (connection == connectionGeneration && node == nodeGeneration && activeRoomID == id) loadRoom(id, older = false)
                 } else if (olderReadsWaiting.remove(id) && activeRoomID == id) scope.launch {
-                    if (connection == connectionGeneration && activeRoomID == id) loadRoom(id, older = true)
+                    if (connection == connectionGeneration && node == nodeGeneration && activeRoomID == id) loadRoom(id, older = true)
                 }
             }
         }
@@ -1081,9 +1104,11 @@ class SummonStore(private val app: Context) {
         deliver(id, queryFirst = false)
     }
 
-    suspend fun sendPromptResponse(roomID: String, message: SummonMessage, answers: List<SummonJson>, summaryText: String, skipped: Boolean = false) {
-        if (!protocolReady || roomID in sendingRoomIDs || (!skipped && answers.isEmpty())) return
-        val room = room(roomID)
+    suspend fun sendPromptResponse(roomID: String, message: SummonMessage, answers: List<SummonJson>, summaryText: String,
+                                   skipped: Boolean = false, secretDelivery: SummonJson? = null, originNodeID: String? = null) {
+        if (secretDelivery == null && (!protocolReady || roomID in sendingRoomIDs) || (!skipped && answers.isEmpty())) return
+        val owner = originNodeID ?: activeNodeID
+        val room = if (owner == activeNodeID) room(roomID) else remoteNodeRooms[owner].orEmpty().firstOrNull { it.id == roomID }
         val mentions = if (message.senderId != "user" && message.senderId != "system" && room?.members?.contains(message.senderId) == true) {
             listOf(message.senderId)
         } else emptyList()
@@ -1091,6 +1116,7 @@ class SummonStore(private val app: Context) {
             put("prompt_message_id", SummonJson.Str(message.id))
             put("answers", SummonJson.Arr(answers))
             if (skipped) put("skipped", SummonJson.Bool(true))
+            secretDelivery?.let { put("secret_delivery", it) }
         })
         val id = newID()
         val outgoing = SummonMessage(
@@ -1098,9 +1124,101 @@ class SummonStore(private val app: Context) {
             mentions = mentions, replyTo = message.id, clientId = id,
             createdAt = Instant.now().toString(), promptResponse = promptResponse,
         )
-        pendingMessages = pendingMessages + SummonPendingMessage(id, outgoing, "queued", null)
+        val canSend = owner == activeNodeID && protocolReady && roomID !in sendingRoomIDs
+        val item = if (canSend) SummonPendingMessage(id, outgoing, "queued", null)
+            else SummonPendingMessage(id, outgoing, "failed", "回执待发送，可重试。")
+        if (owner != null && owner != activeNodeID) {
+            val saved = otherComposers[owner] ?: SummonJson.obj("endpoint" to SummonJson.Str(settings.storageKey),
+                "nodeId" to SummonJson.Str(owner))
+            val queue = saved["pendingMessages"].array.orEmpty() + item.toJson()
+            otherComposers[owner] = SummonJson.Obj(saved.obj.orEmpty() + ("pendingMessages" to SummonJson.Arr(queue)))
+            persistComposer()
+            return
+        }
+        pendingMessages = pendingMessages + item
+        persistComposer()
         deliver(id, queryFirst = false)
     }
+
+    suspend fun submitSecretPrompt(message: SummonMessage, values: Map<String, String>, selections: Map<String, List<String>>,
+                                   saveToVault: Boolean, vaultName: String) = scope.async<Unit> {
+        val origin = apiClient()
+        val connection = connectionGeneration
+        val prompt = message.prompt ?: return@async
+        val originIsLocal = hubNodes.any { it.id == origin.nodeID && it.isLocal }
+        val key = origin.nodeID to message.id
+        if (key in submittingSecrets) return@async
+        submittingSecrets = submittingSecrets + key
+        try {
+            val target = prompt["secret_target"]
+            val kind = target["kind"].string ?: "vault"
+            val fields = mutableMapOf<String, String>()
+            val metadata = mutableListOf<SummonJson>()
+            val entries = mutableListOf<SummonJson>()
+            val answers = mutableListOf<SummonJson>()
+            for (q in prompt["questions"].array.orEmpty()) {
+                val id = q["id"].stringValue
+                val chosen = selections[id].orEmpty()
+                val raw = values[id]?.takeIf { it.isNotEmpty() } ?: chosen.joinToString(",")
+                if (raw.isBlank()) continue
+                val secret = q["mode"].string == "secret" || q["secret"].bool == true
+                val key = q["field"].string ?: q["env_name"].string ?: id
+                fields[key] = if (secret) raw else raw.trim()
+                metadata += SummonJson.Obj(buildMap {
+                    put("key", SummonJson.Str(key)); put("label", q["label"]); put("secret", SummonJson.Bool(secret))
+                    q["env_name"].string?.let {
+                        put("env_name", SummonJson.Str(it))
+                        entries += SummonJson.obj("name" to SummonJson.Str(it), "value" to SummonJson.Str(raw))
+                    }
+                })
+                answers += SummonJson.Obj(buildMap {
+                    put("question_id", SummonJson.Str(id)); put("label", q["label"])
+                    when {
+                        secret -> put("redacted", SummonJson.Bool(true))
+                        chosen.isNotEmpty() -> put("selected_ids", chosen.toJsonStrings())
+                        else -> put("custom_text", SummonJson.Str("已提交"))
+                    }
+                })
+            }
+            val receipt = mutableMapOf<String, SummonJson>("target_kind" to SummonJson.Str(kind))
+            val auth = withContext(Dispatchers.IO) {
+                val hubURL = fields["hub_url"] ?: target["hub_url"].string
+                when (kind) {
+                    "hub_login" -> origin.hubLogin(fields["username"].orEmpty(), fields["password"].orEmpty(), hubURL)
+                    "hub_register" -> origin.hubRegister(fields["invite_code"] ?: fields["inviteCode"].orEmpty(),
+                        fields["username"].orEmpty(), fields["password"].orEmpty(), fields["display_name"] ?: fields["displayName"], hubURL)
+                    "hub_password" -> {
+                        origin.requestJson("/hub/auth/password", "POST", SummonJson.obj(
+                            "currentPassword" to SummonJson.Str(fields["current_password"] ?: fields["currentPassword"].orEmpty()),
+                            "newPassword" to SummonJson.Str(fields["new_password"] ?: fields["newPassword"].orEmpty())))
+                        null
+                    }
+                    else -> {
+                        val body = SummonJson.Obj(buildMap {
+                            put("target", target); put("fields", SummonJson.Obj(fields.mapValues { SummonJson.Str(it.value) }))
+                            put("field_meta", SummonJson.Arr(metadata)); put("save_to_vault", SummonJson.Bool(saveToVault))
+                            if (entries.isNotEmpty()) put("entries", SummonJson.Arr(entries))
+                            if (vaultName.isNotEmpty()) put("vault_name", SummonJson.Str(vaultName))
+                        })
+                        val result = origin.requestJson("/api/secrets/deliver", "POST", body, newID())
+                        for (key in listOf("target_label", "configured_keys", "detail")) result.obj?.get(key)?.let { receipt[key] = it }
+                        null
+                    }
+                }
+            }
+            if (connection != connectionGeneration) return@async
+            val owner = if (originIsLocal) auth?.localNodeId ?: origin.nodeID else origin.nodeID
+            if (owner != origin.nodeID) {
+                refresh(includeRemote = false)
+                if (connection != connectionGeneration) return@async
+            }
+            sendPromptResponse(message.roomId, message, answers, "已提交：" + (prompt["title"].string ?: "隐私输入"),
+                secretDelivery = SummonJson.Obj(receipt), originNodeID = owner)
+            if (auth != null && auth.mode != "local" && connection == connectionGeneration) finishHubAuth(origin.baseURL, auth)
+        } finally {
+            if (connection == connectionGeneration) submittingSecrets = submittingSecrets - key
+        }
+    }.await()
 
     suspend fun submitPendingExecutionInput(target: SummonJson, controlVersion: Int, requestId: String?, input: String) {
         if (!protocolReady) throw SummonApiException.invalidResponse
@@ -1141,6 +1259,7 @@ class SummonStore(private val app: Context) {
         val item = pendingMessages.firstOrNull { it.clientID == id } ?: return
         if (!protocolReady || item.status in listOf("sent", "rejected") || item.roomID in sendingRoomIDs) return
         val connection = connectionGeneration
+        val node = nodeGeneration
         sendingRoomIDs = sendingRoomIDs + item.roomID
         updatePending(id) { it.copy(status = "sending", error = null) }
         var submittingMessage = false
@@ -1158,11 +1277,11 @@ class SummonStore(private val app: Context) {
                 val message = item.message
                 val uploaded = mutableListOf<SummonJson>()
                 for (file in message.attachments) {
-                    if (connection != connectionGeneration || !protocolReady) return
+                    if (connection != connectionGeneration || node != nodeGeneration || !protocolReady) return
                     val prepared = withContext(Dispatchers.IO) { preparedAttachment(file, api) }
                     uploaded += SummonReference("file", prepared.id).toJson()
                 }
-                if (connection != connectionGeneration || !protocolReady) return
+                if (connection != connectionGeneration || node != nodeGeneration || !protocolReady) return
                 val body = SummonJson.Obj(buildMap {
                     put("text", SummonJson.Str(message.content)); put("clientId", SummonJson.Str(id))
                     put("attachments", SummonJson.Arr(uploaded)); put("references", SummonJson.Arr(message.references.map(SummonReference::toJson)))
@@ -1174,7 +1293,7 @@ class SummonStore(private val app: Context) {
                 submittingMessage = true
                 receipt = SummonReceipt.parse(withContext(Dispatchers.IO) { api.requestJson(path, "POST", body, id) })
             }
-            if (connection != connectionGeneration) return
+            if (connection != connectionGeneration || node != nodeGeneration) return
             val confirmed = receipt ?: throw SummonApiException.invalidReceipt
             val message = confirmed.message
             if (message.clientId != id || message.roomId != item.roomID || !message.isOwn || message.id.isEmpty()) throw SummonApiException.invalidReceipt
@@ -1192,25 +1311,25 @@ class SummonStore(private val app: Context) {
             scheduleActiveRoomRefresh(item.roomID, 120L)
             scope.launch {
                 delay(1600)
-                if (foreground && connection == connectionGeneration && optimisticRoomWork[item.roomID]?.sentMessageId == message.id) {
+                if (foreground && connection == connectionGeneration && node == nodeGeneration && optimisticRoomWork[item.roomID]?.sentMessageId == message.id) {
                     loadRoom(item.roomID)
                 }
                 delay(1800)
-                if (foreground && connection == connectionGeneration && optimisticRoomWork[item.roomID]?.sentMessageId == message.id) {
+                if (foreground && connection == connectionGeneration && node == nodeGeneration && optimisticRoomWork[item.roomID]?.sentMessageId == message.id) {
                     loadRoom(item.roomID)
                 }
             }
             scheduleRefresh()
         } catch (error: CancellationException) { throw error }
         catch (error: Exception) {
-            if (connection == connectionGeneration) {
+            if (connection == connectionGeneration && node == nodeGeneration) {
                 val rejected = submittingMessage && (error as? SummonApiException)?.status in listOf(400, 413, 415, 422)
                 updatePending(id) { it.copy(status = if (rejected) "rejected" else "failed", error = error.localizedMessage) }
                 persistComposer()
                 if ((error as? SummonApiException)?.interruptsProtocol == true) handle(error)
             }
         } finally {
-            if (connection == connectionGeneration) {
+            if (connection == connectionGeneration && node == nodeGeneration) {
                 sendingRoomIDs = sendingRoomIDs - item.roomID
                 if (pendingMessages.any { it.clientID == id && it.status == "sending" }) {
                     updatePending(id) { it.copy(status = "failed", error = protocolNotice ?: "保存状态待确认。") }
@@ -1287,13 +1406,14 @@ class SummonStore(private val app: Context) {
 
     suspend fun request(path: String, method: String = "GET", body: SummonJson? = null, clientID: String? = null): SummonJson {
         val connection = connectionGeneration
+        val node = nodeGeneration
         val api = apiClient()
         try {
             val result = withContext(Dispatchers.IO) { api.requestJson(path, method, body, clientID) }
-            if (connection != connectionGeneration) throw CancellationException()
+            if (connection != connectionGeneration || node != nodeGeneration) throw CancellationException()
             return result
         } catch (error: SummonApiException) {
-            if (connection == connectionGeneration && error.interruptsProtocol) handle(error)
+            if (connection == connectionGeneration && node == nodeGeneration && error.interruptsProtocol) handle(error)
             throw error
         }
     }
@@ -1339,11 +1459,11 @@ class SummonStore(private val app: Context) {
                             withContext(Dispatchers.Main.immediate) {
                                 if (connection == connectionGeneration && foreground) {
                                     isConnected = true
-                                    if (event !is SummonStreamEvent.KeepAlive) {
-                                        if (event is SummonStreamEvent.Change && protocolReady) {
-                                            activeRoomID?.let { scheduleActiveRoomRefresh(it, 120L) }
-                                        }
-                                        scheduleRefresh()
+                                    when (event) {
+                                        is SummonStreamEvent.NodeChanged -> if (event.nodeID == activeNodeID) scheduleRefresh(includeRemote = false)
+                                            else scheduleRemoteRefresh(event.nodeID)
+                                        SummonStreamEvent.Change, SummonStreamEvent.Connected -> scheduleRefresh()
+                                        SummonStreamEvent.KeepAlive -> Unit
                                     }
                                 }
                             }
@@ -1380,19 +1500,50 @@ class SummonStore(private val app: Context) {
         if (!foreground || !protocolReady) return
         activeRoomRefreshJob?.cancel()
         val connection = connectionGeneration
+        val node = nodeGeneration
         activeRoomRefreshJob = scope.launch {
             if (delayMs > 0) delay(delayMs)
             activeRoomRefreshJob = null
-            if (foreground && connection == connectionGeneration) loadRoom(roomId)
+            if (foreground && connection == connectionGeneration && node == nodeGeneration) loadRoom(roomId)
         }
     }
 
-    private fun scheduleRefresh() {
+    private fun scheduleRemoteRefresh(id: String) {
+        val api = client ?: return
+        if (!foreground || id == activeNodeID) return
+        remotePending.add(id)
+        if (remoteRefreshJob != null) return
+        val connection = connectionGeneration
+        remoteRefreshJob = scope.launch {
+            try {
+                while (isActive && connection == connectionGeneration && remotePending.isNotEmpty()) {
+                    delay(180)
+                    val pending = remotePending.toList()
+                    remotePending.clear()
+                    for (node in pending) {
+                        if (node == activeNodeID || onlineNodes.none { it.id == node }) continue
+                        val snapshot = try { withContext(Dispatchers.IO) { api.forNode(node).requestJson("/api/state") } }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { continue }
+                        if (connection != connectionGeneration) return@launch
+                        if (node == activeNodeID || onlineNodes.none { it.id == node }) continue
+                        remoteNodeRooms = remoteNodeRooms + (node to snapshot["rooms"].array.orEmpty().map { SummonRoom.parse(it) })
+                        remoteNodeBots = remoteNodeBots + (node to snapshot["bots"].array.orEmpty().map(SummonBot::parse))
+                    }
+                }
+            } finally { if (connection == connectionGeneration) remoteRefreshJob = null }
+        }
+    }
+
+    private fun scheduleRefresh(includeRemote: Boolean = true) {
+        includeRemoteOnRefresh = includeRemoteOnRefresh || includeRemote
         if (!foreground || refreshJob != null) return
         refreshJob = scope.launch {
             delay(180)
             refreshJob = null
-            refresh()
+            val remote = includeRemoteOnRefresh
+            includeRemoteOnRefresh = false
+            refresh(includeRemote = remote)
         }
     }
 
@@ -1433,8 +1584,16 @@ class SummonStore(private val app: Context) {
     private fun restoreSnapshot() {
         val current = snapshotFile() ?: return
         val composerFile = File(current.parentFile, "composer.json")
-        readLocal(current)?.let(::loadSnapshot)
-        readLocal(composerFile)?.let(::loadComposer)
+        readLocal(current)?.takeIf { it["nodeId"].string == null || it["nodeId"].string == activeNodeID }?.let(::loadSnapshot)
+        readLocal(composerFile)?.let { saved ->
+            otherComposers = saved["nodes"].obj.orEmpty().toMutableMap()
+            val owner = saved["nodeId"].string ?: activeNodeID
+            if (owner == activeNodeID) loadComposer(saved)
+            else if (owner != null) {
+                otherComposers[owner] = SummonJson.Obj(saved.obj.orEmpty() - "nodes")
+                activeNodeID?.let { otherComposers.remove(it) }?.let(::loadComposer)
+            }
+        }
     }
 
     private fun loadSnapshot(snapshot: SummonJson) {
@@ -1453,6 +1612,8 @@ class SummonStore(private val app: Context) {
             if (it.status in listOf("sending", "queued")) it.copy(status = "failed", error = "上次发送的保存状态待确认。") else it
         }
         pendingMessages = (pendingMessages + messages).associateBy { it.roomID to it.clientID }.values.toList()
+        draftTaskIds = saved["taskIds"].obj.orEmpty().mapValues { it.value.stringValue }
+        draftTaskTitles = saved["taskTitles"].obj.orEmpty().mapValues { it.value.stringValue }
         drafts = drafts + saved["drafts"].obj.orEmpty().mapValues { it.value.stringValue }
         draftAttachments = draftAttachments + saved["draftAttachments"].obj.orEmpty().mapValues { it.value.array.orEmpty().map(SummonAttachment::parse) }
         val mentions = saved["draftMentions"].obj.orEmpty().mapValues { it.value.array.orEmpty().mapNotNull { entry -> entry.string } }
@@ -1461,17 +1622,22 @@ class SummonStore(private val app: Context) {
         draftReplies = draftReplies + saved["draftReplies"].obj.orEmpty().mapValues { it.value.stringValue }
     }
 
+    private fun currentComposer() = SummonJson.obj(
+        "nodeId" to activeNodeID.strOrNull(),
+        "taskIds" to SummonJson.Obj(draftTaskIds.mapValues { SummonJson.Str(it.value) }),
+        "taskTitles" to SummonJson.Obj(draftTaskTitles.mapValues { SummonJson.Str(it.value) }),
+        "endpoint" to SummonJson.Str(settings.storageKey),
+        "pendingMessages" to SummonJson.Arr(pendingMessages.map(SummonPendingMessage::toJson)),
+        "drafts" to SummonJson.Obj(drafts.mapValues { SummonJson.Str(it.value) }),
+        "draftAttachments" to SummonJson.Obj(draftAttachments.mapValues { SummonJson.Arr(it.value.map(SummonAttachment::toJson)) }),
+        "draftMentions" to SummonJson.Obj(draftMentions.mapValues { it.value.toJsonStrings() }),
+        "draftReplies" to SummonJson.Obj(draftReplies.mapValues { SummonJson.Str(it.value) }),
+        "draftReferences" to SummonJson.Obj(draftReferences.mapValues { SummonJson.Arr(it.value.map(SummonReference::toJson)) }),
+    )
+
     private fun persistComposer(): Boolean {
         val target = snapshotFile() ?: return false
-        val composer = SummonJson.obj(
-            "endpoint" to SummonJson.Str(settings.storageKey),
-            "pendingMessages" to SummonJson.Arr(pendingMessages.map(SummonPendingMessage::toJson)),
-            "drafts" to SummonJson.Obj(drafts.mapValues { SummonJson.Str(it.value) }),
-            "draftAttachments" to SummonJson.Obj(draftAttachments.mapValues { SummonJson.Arr(it.value.map(SummonAttachment::toJson)) }),
-            "draftMentions" to SummonJson.Obj(draftMentions.mapValues { it.value.toJsonStrings() }),
-            "draftReplies" to SummonJson.Obj(draftReplies.mapValues { SummonJson.Str(it.value) }),
-            "draftReferences" to SummonJson.Obj(draftReferences.mapValues { SummonJson.Arr(it.value.map(SummonReference::toJson)) }),
-        )
+        val composer = SummonJson.Obj(currentComposer().obj.orEmpty() + ("nodes" to SummonJson.Obj(otherComposers.toMap())))
         return writeLocal(File(target.parentFile, "composer.json"), composer, "无法保存本机草稿和发送记录")
     }
 
@@ -1498,7 +1664,7 @@ class SummonStore(private val app: Context) {
         val cachedSummaries = messageSummaries.filterKeys { it in keptMessageIDs }
             .mapValues { SummonJson.Arr(it.value.map(SummonMessageSummary::toJson)) }
         val snapshot = SummonJson.obj(
-            "endpoint" to SummonJson.Str(settings.storageKey), "historyEpoch" to historyEpoch.strOrNull(),
+            "endpoint" to SummonJson.Str(settings.storageKey), "nodeId" to activeNodeID.strOrNull(), "historyEpoch" to historyEpoch.strOrNull(),
             "bots" to SummonJson.Arr(bots.map(SummonBot::toJson)), "rooms" to SummonJson.Arr(rooms.map(SummonRoom::toJson)),
             "messageHistory" to SummonJson.Obj(cachedMessages),
             "summaries" to SummonJson.Obj(cachedSummaries),

@@ -55,9 +55,8 @@
     if (typeof path !== 'string') return path;
     if (!path.startsWith('/api/')) return path;
     if (path === '/api/releases' || path.startsWith('/api/releases/')) return path;
-    const target = nodeId || hub.activeNodeId;
-    if (!target) return path;
-    return `/nodes/${encodeURIComponent(target)}${path}`;
+    if (!nodeId) return path;
+    return `/nodes/${encodeURIComponent(nodeId)}${path}`;
   }
 
   function pickDefaultActiveNode() {
@@ -96,6 +95,7 @@
       });
       if (!res.ok) return;
       const data = await res.json();
+      if (nodeId === hub.activeNodeId || !nodeById(nodeId)?.online) return;
       const snap = data.snapshot || data;
       hub.nodeSnapshots.set(nodeId, {
         rooms: Array.isArray(snap.rooms) ? snap.rooms : [],
@@ -127,12 +127,7 @@
     });
   }
 
-  async function loadAllOnlineSnapshots() {
-    const targets = onlineNodes().filter(n => n.id !== hub.activeNodeId);
-    await Promise.allSettled(targets.map(n => fetchRemoteNodeSnapshot(n.id)));
-  }
-
-  function applyNodes(list) {
+  function applyNodes(list, refreshOnline = false) {
     if (!Array.isArray(list)) return;
     const prevOnline = new Set(onlineNodes().map(n => n.id));
     hub.nodes = list;
@@ -151,9 +146,10 @@
     const prevActive = hub.activeNodeId;
     const nextActive = pickDefaultActiveNode();
     hub.activeNodeId = nextActive;
+    const requests = [];
     for (const id of nextOnline) {
-      if (!prevOnline.has(id) && id !== hub.activeNodeId) {
-        void fetchRemoteNodeSnapshot(id);
+      if ((refreshOnline || !prevOnline.has(id)) && id !== hub.activeNodeId) {
+        requests.push(fetchRemoteNodeSnapshot(id));
       }
     }
     if (prevActive !== nextActive) {
@@ -161,6 +157,7 @@
     } else {
       hub.callbacks?.onNodesUpdated?.();
     }
+    return Promise.allSettled(requests);
   }
 
   function upsertNode(node) {
@@ -180,6 +177,7 @@
     if (hub.mode === 'hub' && !hub.authenticated) return;
     const sse = new EventSource('/hub/events');
     hub.sse = sse;
+    let receivedInitialList = false;
     sse.onopen = () => {
       hub.sseConnected = true;
       hub.callbacks?.onStreamState?.(true);
@@ -188,7 +186,10 @@
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg.type === 'connected' || msg.type === 'nodes.sync') {
-        if (Array.isArray(msg.nodes)) applyNodes(msg.nodes);
+        if (Array.isArray(msg.nodes)) {
+          applyNodes(msg.nodes, receivedInitialList || msg.type === 'nodes.sync');
+          receivedInitialList = true;
+        }
         return;
       }
       if (msg.type === 'node.status' && msg.node) {
@@ -221,8 +222,7 @@
   async function refreshNodes() {
     try {
       const data = await hubRequest('/hub/nodes');
-      applyNodes(data.nodes || []);
-      await loadAllOnlineSnapshots();
+      await applyNodes(data.nodes || [], true);
     } catch {}
   }
 

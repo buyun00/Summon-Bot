@@ -10,8 +10,8 @@
     room: ['messages'],
   };
   const valuePaths = {
-    state: ['historyEpoch', 'modelSettings', 'limits', 'protocolVersion', 'onboarding', 'roles'],
-    room: ['historyEpoch', 'room', 'cursor', 'activities', 'suspendedRuns', 'goal'],
+    state: ['historyEpoch', 'modelSettings', 'limits', 'protocolVersion', 'onboarding', 'roles', 'engines', 'userProfile', 'uiPreferences'],
+    room: ['historyEpoch', 'room', 'cursor', 'activities', 'suspendedRuns', 'goal', 'tasks'],
   };
   const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -41,7 +41,7 @@
       if (value === undefined) return true;
       if (path === 'historyEpoch' || path === 'cursor') return value === null || validId(value);
       if (path === 'protocolVersion') return value === 3;
-      if (path === 'activities' || path === 'suspendedRuns' || path === 'roles') return Array.isArray(value);
+      if (path === 'activities' || path === 'suspendedRuns' || path === 'roles' || path === 'engines' || path === 'tasks') return Array.isArray(value);
       if (path === 'onboarding' || path === 'goal') return value === null || object(value);
       return object(value);
     }) && collectionPaths[kind].every(path => {
@@ -311,13 +311,14 @@
 
   const snapshotRecord = value => ({ schema: 1, savedAt: Date.now(), snapshot: value?.snapshot, cursor: value?.cursor ?? null });
   const sessionValid = record => object(record) && record.schema === 1 && Number.isFinite(record.savedAt) && object(record.value);
+  const nodeKey = id => JSON.stringify([window.SummonHub?.state?.activeNodeId ?? null, id]);
   window.SummonCache = Object.freeze({
-    ready, applySync, resetHistory, removeRoom,
+    ready, applySync, resetHistory, removeRoom: id => removeRoom(nodeKey(id)),
     get status() { return { ...storageStatus }; },
-    readState: () => read('state', 'current', record => recordValid(record, stateScope)),
-    writeState: value => write('state', 'current', snapshotRecord(value), record => recordValid(record, stateScope)),
-    readRoom: roomId => validId(roomId) ? read('rooms', roomId, record => recordValid(record, roomScope(roomId))) : Promise.resolve(null),
-    writeRoom: (roomId, value) => validId(roomId) ? write('rooms', roomId, snapshotRecord(value), record => recordValid(record, roomScope(roomId))) : Promise.resolve(false),
+    readState: () => read('state', nodeKey('state'), record => recordValid(record, stateScope)),
+    writeState: value => write('state', nodeKey('state'), snapshotRecord(value), record => recordValid(record, stateScope)),
+    readRoom: roomId => validId(roomId) ? read('rooms', nodeKey(roomId), record => recordValid(record, roomScope(roomId))) : Promise.resolve(null),
+    writeRoom: (roomId, value) => validId(roomId) ? write('rooms', nodeKey(roomId), snapshotRecord(value), record => recordValid(record, roomScope(roomId))) : Promise.resolve(false),
     readSession: async () => (await read('session', 'current', sessionValid))?.value || null,
     writeSession: value => write('session', 'current', { schema: 1, savedAt: Date.now(), value }, sessionValid),
   });

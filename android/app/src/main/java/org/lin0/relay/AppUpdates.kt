@@ -51,7 +51,7 @@ class SummonAppUpdater(private val app: Context, private val scope: CoroutineSco
         private set
     private val http = OkHttpClient.Builder().connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS).callTimeout(20, TimeUnit.MINUTES).build()
-    private val localEndpoint = URI("http://localhost:8787/api/releases/android/universal/latest.json")
+    private val localEndpoint = URI("http://localhost:8787/api/releases/android/universal/latest.json?local=1")
     private val githubBase = "https://github.com/${BuildConfig.SUMMON_GITHUB_REPOSITORY}/releases/"
     private val githubEndpoint = URI("${githubBase}latest/download/latest-android-universal.json")
     private val localHttp = http.newBuilder().connectTimeout(1200, TimeUnit.MILLISECONDS)

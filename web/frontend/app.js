@@ -587,19 +587,21 @@ const ui = {
   detailOpen:false, detailTab:'details', profileBotId:null, avatarEditing:false, avatarDraft:null, avatarTab:'bot',
   avatarSelectionRevision:0, searchOpen:false, roomQuery:'', archiveDrawerOpen:false, menu:null, sendingRooms:new Set(), navigationSeq:0,
   messageCache:new Map(), roomReadSeq:{},
-  promptDrafts:new Map(), promptSubmitting:new Set(), execPromptDrafts:new Map(), execPromptBusy:new Set(), execPromptMasked:new Map(),
+  dismissingRooms:new Set(), promptDrafts:new Map(), promptSubmitting:new Set(), execPromptDrafts:new Map(), execPromptBusy:new Set(), execPromptMasked:new Map(),
   collapsedPromptDocks:new Set(), expandedPromptDocks:new Set(),
-  historyEpoch:null, historyGeneration:0, retiredHistoryEpochs:new Set(), desktopUpdate:null,
+  nodeGeneration:0, historyEpoch:null, historyGeneration:0, retiredHistoryEpochs:new Set(), desktopUpdate:null,
 };
 document.addEventListener('summon-desktop-update', event => {
   ui.desktopUpdate = event.detail || null;
   ui.lastSidebarHtml = null;
   renderTopbar();
 });
+const activeNodeId = () => window.SummonHub?.state?.activeNodeId ?? null;
+const composerKey = (roomId, nodeId = activeNodeId()) => JSON.stringify([nodeId, roomId]);
 const attachmentLimit = 8, attachmentMaxBytes = 20 * 1024 * 1024;
-const attachmentDrafts = (roomId = ui.roomId) => ui.draftAttachments[roomId] || [];
+const attachmentDrafts = (roomId = ui.roomId) => ui.draftAttachments[composerKey(roomId)] || [];
 const attachmentBusy = (roomId = ui.roomId) => attachmentDrafts(roomId).some(item => item.status !== 'ready');
-const sendBusy = (roomId = ui.roomId) => !ui.protocolReady || ui.sendingRooms.has(roomId) || attachmentBusy(roomId);
+const sendBusy = (roomId = ui.roomId) => !ui.protocolReady || ui.sendingRooms.has(composerKey(roomId)) || attachmentBusy(roomId);
 function attachmentSize(bytes) { return bytes < 1024 * 1024 ? `${Math.max(1, Math.ceil(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`; }
 function attachmentUrl(item, preview = false) {
   const path = preview ? item?.previewUrl : item?.url;
@@ -652,17 +654,17 @@ function renderAttachmentDrafts() {
       ${canUpload ? `<button type="button" class="icon-button" data-action="retry-attachment" data-id="${esc(item.key)}"
         aria-label="上传 ${esc(item.name)}" ${ui.protocolReady ? '' : 'disabled'}>${icon('upload', 18)}</button>` : ''}
       <button type="button" class="icon-button" data-action="remove-attachment" data-id="${esc(item.key)}"
-        aria-label="移除附件 ${esc(item.name)}" ${ui.sendingRooms.has(ui.roomId) ? 'disabled' : ''}>${icon('close', 18)}</button></div>`;
+        aria-label="移除附件 ${esc(item.name)}" ${ui.sendingRooms.has(composerKey(ui.roomId)) ? 'disabled' : ''}>${icon('close', 18)}</button></div>`;
   }).join('')}</div>`;
 }
 function chooseAttachments() {
-  const roomId = ui.roomId;
-  if (!roomById(roomId) || ui.sendingRooms.has(roomId)) return;
+  const roomId = ui.roomId, nodeId = activeNodeId();
+  if (!roomById(roomId) || ui.sendingRooms.has(composerKey(roomId))) return;
   const input = document.createElement('input');
   input.type = 'file'; input.hidden = true; input.multiple = true;
   // The system picker owns the photo/camera/file choices; avoid a second menu.
   document.body.append(input);
-  input.addEventListener('change', () => { const files = [...(input.files || [])]; input.remove(); void addAttachments(roomId, files); }, { once: true });
+  input.addEventListener('change', () => { const files = [...(input.files || [])]; input.remove(); if (nodeId === activeNodeId()) void addAttachments(roomId, files); }, { once: true });
   input.addEventListener('cancel', () => input.remove(), { once: true });
   input.click(); // Keep the native picker inside the user's click gesture (including iOS).
   ui.menu = null; render();
@@ -688,10 +690,12 @@ function matchAuthorizedWorkspaceFile(localPath) {
 }
 async function addAttachments(roomId, files) {
   if (!roomById(roomId)) return;
-  const items = ui.draftAttachments[roomId] ||= [], added = [];
+  const nodeId = activeNodeId();
+  const items = ui.draftAttachments[composerKey(roomId)] ||= [], added = [];
   const localPaths = files.map(file => window.SummonDesktop?.getPathForFile?.(file) || '');
   if (localPaths.some(Boolean) && (!Array.isArray(state.workspaces) || !state.workspaces.length)) {
-    try { state.workspaces = await readList('/api/workspaces'); } catch {}
+    try { const workspaces = await readList('/api/workspaces'); if (nodeId === activeNodeId()) state.workspaces = workspaces; } catch {}
+    if (nodeId !== activeNodeId()) return;
   }
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
@@ -713,13 +717,14 @@ async function addAttachments(roomId, files) {
   for (const item of added) if (ui.protocolReady && attachmentDrafts(roomId).includes(item)) await uploadAttachment(roomId, item);
 }
 async function uploadAttachment(roomId, item) {
+  const nodeId = activeNodeId();
   item.status = 'uploading'; item.error = ''; render();
   try {
     const data = await new Promise((resolve, reject) => {
       const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]);
       reader.onerror = () => reject(new Error('文件读取失败，请重新选择。')); reader.readAsDataURL(item.file);
     });
-    const attachment = await api('/api/attachments', 'POST', { name: item.name, mimeType: item.file.type || 'application/octet-stream', data }, { clientId:item.key });
+    const attachment = await api('/api/attachments', 'POST', { name: item.name, mimeType: item.file.type || 'application/octet-stream', data }, { clientId:item.key, nodeId });
     if (!attachmentUrl(attachment)) throw new Error('附件上传未完成，请重试。');
     item.attachment = attachment; item.status = 'ready'; delete item.file;
   } catch (error) { item.status = 'error'; item.error = error.message; }
@@ -727,17 +732,17 @@ async function uploadAttachment(roomId, item) {
   if (ui.roomId === roomId) render();
 }
 function removeAttachment(key) {
-  if (ui.sendingRooms.has(ui.roomId)) return;
+  if (ui.sendingRooms.has(composerKey(ui.roomId))) return;
   const items = attachmentDrafts(), item = items.find(item => item.key === key);
   if (item?.preview) URL.revokeObjectURL(item.preview);
-  ui.draftAttachments[ui.roomId] = items.filter(item => item.key !== key); render();
+  ui.draftAttachments[composerKey(ui.roomId)] = items.filter(item => item.key !== key); render();
 }
 const updateDraftKey = 'summon:update-drafts';
 
-function localRoomMessages(roomId) { return Object.values(ui.localMessages[roomId] || {}); }
+function localRoomMessages(roomId) { return Object.values(ui.localMessages[composerKey(roomId)] || {}); }
 function reconcileRoomMessages(roomId, remote) {
   const confirmed = new Set(remote.filter(item => item.senderId === 'user' && item.clientId).map(item => item.clientId));
-  for (const entry of localRoomMessages(roomId)) if (confirmed.has(entry.clientId)) delete ui.localMessages[roomId][entry.clientId];
+  for (const entry of localRoomMessages(roomId)) if (confirmed.has(entry.clientId)) delete ui.localMessages[composerKey(roomId)][entry.clientId];
 }
 function mergedRoomMessages(roomId, remote = []) {
   const known = new Set(remote.map(item => item.id));
@@ -753,7 +758,7 @@ function renderSendStatus(message) {
   const rejected = message._delivery === 'rejected';
   return `<div class="message-delivery failed" role="status"><span>${esc(message._sendError || '尚未确认消息是否保存')}</span>
     <button class="text-button" data-action="${rejected ? 'restore-message-draft' : 'retry-message'}" data-id="${esc(message._retryId)}"
-      ${!rejected && (!ui.protocolReady || ui.sendingRooms.has(message.roomId)) ? 'disabled' : ''}>${rejected ? '转回草稿' : '查询并重试'}</button></div>`;
+      ${!rejected && (!ui.protocolReady || ui.sendingRooms.has(composerKey(message.roomId))) ? 'disabled' : ''}>${rejected ? '转回草稿' : '查询并重试'}</button></div>`;
 }
 function isBotPaused(bot) {
   return !bot || bot.enabled === false || bot.control?.state === 'paused' || bot.activity === 'paused';
@@ -796,29 +801,38 @@ function reconcileOptimisticRoomWork(roomId, messages = [], activities = [], sus
   }
   if (Date.now() - work.startedAt >= 3000) delete ui.optimisticRoomWork[roomId];
 }
-function queueLocalMessage(roomId, payload, attachments) {
-  const clientId = newClientId(), entries = ui.localMessages[roomId] ||= {};
+function queueLocalMessage(roomId, payload, attachments, nodeId = activeNodeId()) {
+  const clientId = newClientId(), entries = ui.localMessages[composerKey(roomId, nodeId)] ||= {};
   const message = { content: payload.text, references: payload.references, mentions: payload.mentions, replyTo: payload.reply_to?.id,
     ...(payload.prompt_response ? { promptResponse: payload.prompt_response } : {}),
     attachments: attachments.map(item => item.attachment), id: 'local-' + clientId, clientId, roomId, senderId: 'user', createdAt: new Date().toISOString() };
-  return entries[clientId] = { roomId, clientId, payload, message, status: 'queued' };
+  return entries[clientId] = { roomId, nodeId, clientId, payload, message, status: 'queued' };
 }
 async function sendLocalMessage(entry, scrollToEnd = false) {
-  if (!entry || entry.status === 'saved' || !ui.protocolReady || ui.sendingRooms.has(entry.roomId)) return;
+  if (!entry || entry.status === 'saved') return;
+  const key = composerKey(entry.roomId, entry.nodeId);
+  if ((entry.nodeId === activeNodeId() && !ui.protocolReady) || ui.sendingRooms.has(key)) {
+    if (entry.status === 'queued') {
+      entry.status = 'unconfirmed';
+      await persistClientSession();
+      render();
+    }
+    return;
+  }
   const retry = entry.status !== 'queued';
-  ui.sendingRooms.add(entry.roomId); entry.status = 'sending'; entry.error = '';
+  ui.sendingRooms.add(key); entry.status = 'sending'; entry.error = '';
   render();
-  if (scrollToEnd && ui.roomId === entry.roomId) $('.messages')?._summonChatScroll?.toBottom(true);
+  if (scrollToEnd && activeNodeId() === entry.nodeId && ui.roomId === entry.roomId) $('.messages')?._summonChatScroll?.toBottom(true);
   try {
     await persistClientSession();
     const path = roomPath(entry.roomId) + '/messages';
     let receipt;
     if (retry) {
-      try { receipt = await api(path + '/receipt?clientId=' + encodeURIComponent(entry.clientId)); }
+      try { receipt = await api(path + '/receipt?clientId=' + encodeURIComponent(entry.clientId), 'GET', undefined, { nodeId:entry.nodeId }); }
       catch (error) { if (error.status !== 404) throw error; }
     }
     if (!receipt) {
-      try { receipt = await api(path, 'POST', { ...entry.payload, clientId: entry.clientId }); }
+      try { receipt = await api(path, 'POST', { ...entry.payload, clientId: entry.clientId }, { nodeId:entry.nodeId }); }
       catch (error) {
         error.messageRejected = [400,413,415,422].includes(error.status);
         throw error;
@@ -827,6 +841,7 @@ async function sendLocalMessage(entry, scrollToEnd = false) {
     const message = receipt.message;
     if (!message?.id || message.clientId !== entry.clientId || message.roomId !== entry.roomId || message.senderId !== 'user') throw new Error('服务器回执不完整');
     entry.message = message; entry.status = 'saved';
+    if (activeNodeId() !== entry.nodeId) return;
     const currentRoom = roomById(entry.roomId);
     const anchoredTaskId = entry.payload?.task_id || null;
     const rawTasks = (ui.roomId === entry.roomId && ui.roomTasks.length ? ui.roomTasks : (currentRoom?.tasks || []));
@@ -848,8 +863,6 @@ async function sendLocalMessage(entry, scrollToEnd = false) {
       });
       if (ui.roomId === entry.roomId) ui.roomTasks = nextTasks;
       if (currentRoom) currentRoom.tasks = nextTasks;
-      const cached = ui.messageCache.get(entry.roomId);
-      if (cached?.snapshot) cached.snapshot.tasks = nextTasks;
     }
     const targetBotId = preferredWorkingBotId(entry.roomId, receipt.deliveries, message.mentions);
     if (targetBotId) {
@@ -863,12 +876,13 @@ async function sendLocalMessage(entry, scrollToEnd = false) {
       }
     }
   } catch (error) {
-    if (ui.localMessages[entry.roomId]?.[entry.clientId] === entry) {
+    if (ui.localMessages[composerKey(entry.roomId, entry.nodeId)]?.[entry.clientId] === entry) {
       entry.status = error.messageRejected ? 'rejected' : 'unconfirmed';
       entry.error = entry.status === 'rejected' ? '服务器未受理。' + error.message : error.message;
     }
   } finally {
-    ui.sendingRooms.delete(entry.roomId);
+    ui.sendingRooms.delete(key);
+    void persistClientSession();
     render(); scheduleRefresh();
   }
 }
@@ -968,9 +982,11 @@ async function readSyncBody(response, progress) {
     return data;
   } finally { reader.releaseLock(); }
 }
-async function api(path, method = 'GET', body, { sync = false, clientId } = {}) {
+async function api(path, method = 'GET', body, { sync = false, clientId, nodeId = activeNodeId() } = {}) {
   const bootstrap = path === '/api/bootstrap';
-  if (!bootstrap && !ui.protocolReady) throw new Error(ui.protocolNotice || '正在连接 Summon');
+  const nodeGeneration = ui.nodeGeneration;
+  const currentNode = () => nodeGeneration === ui.nodeGeneration && nodeId === activeNodeId();
+  if (!bootstrap && currentNode() && !ui.protocolReady) throw new Error(ui.protocolNotice || '正在连接 Summon');
   for (let attempt = 0; ; attempt++) {
     let response, data;
     const controller = new AbortController();
@@ -984,9 +1000,9 @@ async function api(path, method = 'GET', body, { sync = false, clientId } = {}) 
       const headers = bootstrap ? {} : { 'X-Summon-Protocol': String(protocolVersion) };
       if (clientId) headers['X-Summon-Client-Id'] = clientId;
       if (body !== undefined) headers['Content-Type'] = 'application/json';
-      const targetUrl = window.SummonHub?.apiPath?.(path) || path;
+      const targetUrl = window.SummonHub?.apiPath?.(path, nodeId) || path;
       response = await fetch(targetUrl, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: controller.signal });
-      if (response.status === 401) {
+      if (response.status === 401 && currentNode()) {
         if (window.SummonHub?.state?.mode === 'hub') {
           window.SummonHub.openAuthOverlay({ mode: 'login', dismissible: false });
           throw new Error('请重新登录 Summon Bot 账号');
@@ -1008,8 +1024,8 @@ async function api(path, method = 'GET', body, { sync = false, clientId } = {}) 
     } finally { clearTimeout(timer); }
     if (!response.ok) {
       const code = data.code ?? data.error?.code;
-      if (response.status === 426) setProtocol(false, protocolMessage(code, data));
-      if (code === 'updating') showConnection(ui.protocolNotice = protocolMessage(code, data));
+      if (currentNode() && response.status === 426) setProtocol(false, protocolMessage(code, data));
+      if (currentNode() && code === 'updating') showConnection(ui.protocolNotice = protocolMessage(code, data));
       throw Object.assign(new Error(data.error?.message || data.error || `请求失败（${response.status}）`), { code, status: response.status, details: data.details });
     }
     return data;
@@ -1213,7 +1229,7 @@ function updateComposerButton(input) {
   if (!button) return;
   const targetRoomId = input.form.dataset.roomId;
   const isDraft = targetRoomId === DRAFT_ROOM_ID;
-  const hasContent = Boolean(input.value.trim() || (!isDraft && (attachmentDrafts(targetRoomId).length || ui.draftReferences[targetRoomId]?.length)));
+  const hasContent = Boolean(input.value.trim() || (!isDraft && (attachmentDrafts(targetRoomId).length || ui.draftReferences[composerKey(targetRoomId)]?.length)));
   const label = isDraft ? '创建并发送' : '发送消息';
   button.innerHTML = icon('send', 22);
   button.title = label;
@@ -1249,6 +1265,7 @@ function setProtocol(ready, notice = '') {
 let loadedWebStamp = null;
 
 async function handshake() {
+  const generation = ui.nodeGeneration;
   const hub = window.SummonHub;
   if (hub?.state?.initialized) {
     if (hub.state.mode === 'hub' && !hub.state.authenticated) return false;
@@ -1262,10 +1279,12 @@ async function handshake() {
   let startup;
   try { startup = await api('/api/bootstrap'); }
   catch (error) {
+    if (generation !== ui.nodeGeneration) return false;
     if (error.status !== 404) throw error;
     setProtocol(false, protocolMessage('protocol_mismatch', {}));
     return false;
   }
+  if (generation !== ui.nodeGeneration) return false;
   ui.releasesUrl = startup.releasesUrl;
   if (startup.protocolVersion !== protocolVersion) {
     setProtocol(false, protocolMessage('protocol_mismatch', startup));
@@ -1313,8 +1332,10 @@ function scheduleRefresh() {
 async function refresh(force = false) {
   if (ui.refreshing) { ui.refreshAgain = true; return; }
   ui.refreshing = true;
+  const generation = ui.nodeGeneration;
   try {
     if (!await handshake()) {
+      if (generation !== ui.nodeGeneration) return;
       ui.loading = false;
       syncRetryAt = Date.now() + 3000;
       render();
@@ -1322,7 +1343,7 @@ async function refresh(force = false) {
     }
     if (force) ui.stateCursor = null;
     const synced = await requestSyncedSnapshot('/api/state', { snapshot:ui.stateSnapshot, cursor:ui.stateCursor });
-    if (!synced) return;
+    if (!synced || generation !== ui.nodeGeneration) return;
     const prevUserProfile = state.userProfile ? JSON.stringify(state.userProfile) : '';
     const prevModelSig = JSON.stringify({ modelSettings: state.modelSettings, engines: state.engines });
     ui.stateSnapshot = synced.snapshot; ui.stateCursor = synced.cursor;
@@ -1335,7 +1356,7 @@ async function refresh(force = false) {
     if (state.uiPreferences) applyServerUiPreferences(state.uiPreferences);
     window.SummonHub?.syncActiveSnapshot?.(state);
     if (!Array.isArray(state.workspaces) || !state.workspaces.length) {
-      void readList('/api/workspaces').then(list => { if (Array.isArray(list)) state.workspaces = list; }).catch(() => {});
+      void readList('/api/workspaces').then(list => { if (generation === ui.nodeGeneration && Array.isArray(list)) state.workspaces = list; }).catch(() => {});
     }
     globalThis.SummonModels.sync(state.modelSettings);
     globalThis.SummonModels.syncEngines?.(state.engines);
@@ -1355,6 +1376,7 @@ async function refresh(force = false) {
       ui.roomId = nextGroup?.id ?? null;
       if (!ui.roomId) ui.creatingRoom = true;
       await restoreRoomMessages(ui.roomId);
+      if (generation !== ui.nodeGeneration) return;
     }
     if (ui.archiveDrawerOpen && !(state.archivedRooms || []).length) ui.archiveDrawerOpen = false;
     const visibleRooms = new Set([...state.rooms, ...(state.archivedRooms || [])].map(room => room.id));
@@ -1365,10 +1387,12 @@ async function refresh(force = false) {
     ui.loading = false;
     render();
     await loadCurrent();
+    if (generation !== ui.nodeGeneration) return;
     syncRetryAt = syncRetryDelay = 0;
     showConnection(ui.protocolNotice || (ui.streamConnected ? '' : '正在同步会话'));
     render();
   } catch (error) {
+    if (generation !== ui.nodeGeneration) return;
     syncRetryDelay = Math.min(30000, syncRetryDelay ? syncRetryDelay * 2 : 2000);
     syncRetryAt = Date.now() + syncRetryDelay;
     ui.loading = false;
@@ -1403,8 +1427,11 @@ async function loadCurrent() {
   const synced = await requestSyncedSnapshot(roomPath(id) + '/messages', baseline);
   if (!synced || request !== ui.roomReadSeq[id] || !roomById(id)) return;
   const { messages, activities = [], suspendedRuns = [], tasks = [], room, cursor } = synced.snapshot;
-  const earlier = (baseline?.earlier || []).filter(item => !messages.some(message => message.id === item.id));
-  const cached = { ...synced, earlier, historyCursor: baseline?.earlier ? baseline.historyCursor : cursor, messages: [...earlier, ...messages] };
+  const previous = ui.messageCache.get(id) || baseline;
+  const boundary = messages.length ? previous?.messages?.findIndex(item => item.id === messages[0].id) : -1;
+  const earlier = boundary > 0 ? previous.messages.slice(0, boundary) : [];
+  const historyCursor = earlier.length ? previous.historyCursor : cursor;
+  const cached = { ...synced, earlier, historyCursor, messages: [...earlier, ...messages] };
   ui.messageCache.set(id, cached);
   void globalThis.SummonCache?.writeRoom(id, synced);
   reconcileRoomMessages(id, messages);
@@ -1449,15 +1476,17 @@ async function loadCurrent() {
 }
 
 async function loadOlderMessages() {
-  const id = ui.roomId, baseline = ui.messageCache.get(id);
-  if (!baseline?.historyCursor) return;
-  const response = await api(roomPath(id) + '/messages?cursor=' + encodeURIComponent(baseline.historyCursor));
+  const id = ui.roomId, baseline = ui.messageCache.get(id), generation = ui.historyGeneration;
+  const before = baseline?.historyCursor;
+  if (!before) return;
+  const response = await api(roomPath(id) + '/messages?cursor=' + encodeURIComponent(before));
+  if (generation !== ui.historyGeneration) return;
   if (response.historyEpoch !== ui.historyEpoch || response.historyEpoch !== baseline.snapshot.historyEpoch) {
     scheduleRefresh();
     return;
   }
   const current = ui.messageCache.get(id);
-  if (!current || !roomById(id) || current.historyCursor !== baseline.historyCursor) return;
+  if (!current || !roomById(id) || current.historyCursor !== before) return;
   const seen = new Set(current.messages.map(message => message.id));
   const older = response.messages.filter(message => !seen.has(message.id));
   current.earlier = [...older, ...(current.earlier || [])]; current.messages = [...older, ...current.messages];
@@ -1487,8 +1516,10 @@ async function restoreRoomMessages(id) {
 async function acceptHistoryEpoch(response, generation) {
   if (!Object.hasOwn(response || {}, 'historyEpoch') && !Object.hasOwn(response?.snapshot || {}, 'historyEpoch')) return true;
   const epoch = response.historyEpoch ?? response.snapshot?.historyEpoch ?? null;
+  if (generation !== ui.historyGeneration) return false;
+  if (ui.historyEpoch === undefined) { ui.historyEpoch = epoch; return true; }
   if (epoch === ui.historyEpoch) return true;
-  if (generation !== ui.historyGeneration || ui.retiredHistoryEpochs.has(epoch)) { scheduleRefresh(); return false; }
+  if (ui.retiredHistoryEpochs.has(epoch)) { scheduleRefresh(); return false; }
   ui.retiredHistoryEpochs.add(ui.historyEpoch); ui.historyEpoch = epoch; ui.historyGeneration++;
   ui.messages = []; ui.roomActivities = []; ui.roomTasks = []; ui.roomSuspendedRuns = []; ui.messagesRoomId = null;
   ui.messageCache.clear(); ui.stateSnapshot = null; ui.stateCursor = null;
@@ -1498,9 +1529,9 @@ async function acceptHistoryEpoch(response, generation) {
 
 async function requestSyncedSnapshot(path, previous) {
   const cache = globalThis.SummonCache, cursor = previous?.cursor;
-  const generation = ui.historyGeneration;
+  const generation = ui.historyGeneration, nodeGeneration = ui.nodeGeneration;
   const response = await api(cache ? path + '?sync=1&pages=1' + (cursor ? '&since=' + encodeURIComponent(cursor) : '') : path, 'GET', undefined, { sync:true });
-  if (!await acceptHistoryEpoch(response, generation)) return null;
+  if (nodeGeneration !== ui.nodeGeneration || !await acceptHistoryEpoch(response, generation) || nodeGeneration !== ui.nodeGeneration) return null;
   if (!response.sync) return { snapshot:response, cursor:null };
   try { return { snapshot:cache.applySync(previous?.snapshot, response), cursor:response.sync.cursor }; }
   catch (error) { if (!cursor) throw error; return requestSyncedSnapshot(path, null); }
@@ -1509,7 +1540,7 @@ async function requestSyncedSnapshot(path, previous) {
 function clientSessionSnapshot() {
   const attachments = Object.fromEntries(Object.entries(ui.draftAttachments).map(([id, items]) => [id, items.map(({ preview, ...item }) => item)]));
   const localMessages = Object.fromEntries(Object.entries(ui.localMessages).map(([id, entries]) => [id, Object.values(entries)]));
-  return { historyEpoch:ui.historyEpoch, roomId:ui.roomId, mobileRoom:ui.mobileRoom, drafts:ui.drafts, targets:ui.draftTargets,
+  return { nodeId:activeNodeId(), tasks:ui.draftTaskByRoom, historyEpoch:ui.historyEpoch, roomId:ui.roomId, mobileRoom:ui.mobileRoom, drafts:ui.drafts, targets:ui.draftTargets,
     references:ui.draftReferences, attachments, localMessages, replies:ui.draftReplies };
 }
 
@@ -1533,14 +1564,22 @@ function persistClientSession() {
 
 function restoreClientSession(saved) {
   if (!saved) return;
-  ui.roomId = saved.roomId ?? ui.roomId; ui.mobileRoom = !!saved.mobileRoom;
-  ui.drafts = saved.drafts || {}; ui.draftTargets = saved.targets || {}; ui.draftReferences = saved.references || {};
-  ui.draftReplies = saved.replies || {};
-  for (const [id, entries] of Object.entries(saved.attachments || {})) {
-    ui.draftAttachments[id] = entries.filter(entry => entry.status === 'ready' && attachmentUrl(entry.attachment) || entry.file instanceof File)
+  let owner = saved.nodeId;
+  if (owner === undefined) {
+    owner = activeNodeId();
+    try { owner = localStorage.getItem('summon:hub:active-node:v1') ?? owner; } catch {}
+  }
+  if (owner === activeNodeId()) { ui.roomId = saved.roomId ?? ui.roomId; ui.mobileRoom = !!saved.mobileRoom; }
+  const scoped = values => Object.fromEntries(Object.entries(values || {}).map(([key, value]) =>
+    [key.startsWith('[') ? key : composerKey(key, owner), value]));
+  ui.drafts = scoped(saved.drafts); ui.draftTargets = scoped(saved.targets); ui.draftReferences = scoped(saved.references);
+  ui.draftReplies = scoped(saved.replies); ui.draftTaskByRoom = scoped(saved.tasks);
+  for (const [key, entries] of Object.entries(scoped(saved.attachments))) {
+    ui.draftAttachments[key] = entries.filter(entry => entry.status === 'ready' && attachmentUrl(entry.attachment) || entry.file instanceof File)
       .map(entry => ['ready','staged'].includes(entry.status) ? entry : { ...entry, status:'error', error:'上传尚未确认，可重试' });
   }
-  for (const [roomId, entries] of Object.entries(saved.localMessages || {})) for (const entry of entries) {
+  for (const [key, entries] of Object.entries(scoped(saved.localMessages))) for (const entry of entries) {
+    const [nodeId, roomId] = JSON.parse(key);
     if (typeof entry?.clientId !== 'string' || !entry.payload || !entry.message) continue;
     let payload = entry.payload;
     if (typeof payload.content === 'string') {
@@ -1548,36 +1587,36 @@ function restoreClientSession(saved) {
       payload = { text:content, mentions:toBotId ? [toBotId] : [], reply_to:replyTo ? { kind:'event', id:replyTo } : undefined,
         attachments:attachments.map(item => ({ kind:'file', id:item.id })) };
     }
-    (ui.localMessages[roomId] ||= {})[entry.clientId] = { ...entry, roomId,payload,
+    (ui.localMessages[key] ||= {})[entry.clientId] = { ...entry, nodeId,roomId,payload,
       status:['rejected','saved'].includes(entry.status) ? entry.status : 'unconfirmed',
       error:entry.status === 'saved' ? '' : entry.error || '尚未确认消息是否保存' };
   }
   for (const [roomId,previous] of Object.entries(saved.outbound || {})) {
-    if (typeof previous?.id !== 'string' || ui.localMessages[roomId]?.[previous.id]) continue;
+    if (typeof previous?.id !== 'string' || ui.localMessages[composerKey(roomId, owner)]?.[previous.id]) continue;
     let original;
     try { original = JSON.parse(previous.signature); } catch { continue; }
     if (typeof original?.content !== 'string') continue;
-    const drafts = attachmentDrafts(roomId).map(item => item.attachment).filter(Boolean);
+    const drafts = (ui.draftAttachments[composerKey(roomId, owner)] || []).map(item => item.attachment).filter(Boolean);
     const attachments = (original.attachments || []).map(item => drafts.find(file => file.id === item.id) || item);
     const payload = { text:original.content, mentions:original.toBotId ? [original.toBotId] : [],
       attachments:attachments.map(item => ({ kind:'file',id:item.id })), ...(original.replyTo ? { reply_to:messageRef(original.replyTo) } : {}) };
     const message = { id:'local-' + previous.id, clientId:previous.id, roomId, content:payload.text, mentions:payload.mentions, attachments,
       replyTo:payload.reply_to?.id, senderId:'user', createdAt:new Date(saved.savedAt || Date.now()).toISOString() };
-    (ui.localMessages[roomId] ||= {})[previous.id] = { roomId,clientId:previous.id,payload,message,status:'unconfirmed',error:'尚未确认消息是否保存' };
+    (ui.localMessages[composerKey(roomId, owner)] ||= {})[previous.id] = { roomId,nodeId:owner,clientId:previous.id,payload,message,status:'unconfirmed',error:'尚未确认消息是否保存' };
   }
 }
 
 async function restoreCachedState() {
-  const cache = globalThis.SummonCache;
+  const cache = globalThis.SummonCache, generation = ui.nodeGeneration;
   try {
     await cache?.ready();
     const [cached, session] = await Promise.all([cache?.readState(), cache?.readSession()]);
     let savedUpdateSession;
     try { savedUpdateSession = JSON.parse(sessionStorage.getItem(updateDraftKey) || localStorage.getItem(updateDraftKey) || 'null'); } catch {}
-    ui.historyEpoch = cached?.snapshot.historyEpoch ?? session?.historyEpoch ?? savedUpdateSession?.historyEpoch ?? null;
+    if (generation === ui.nodeGeneration && cached) ui.historyEpoch = cached.snapshot.historyEpoch ?? null;
     restoreClientSession(session);
     if (savedUpdateSession) restoreClientSession({ ...session, ...savedUpdateSession, attachments: { ...session?.attachments, ...savedUpdateSession.attachments } });
-    if (cached) {
+    if (generation === ui.nodeGeneration && cached) {
       ui.stateSnapshot = cached.snapshot; ui.stateCursor = cached.cursor;
       Object.assign(state, cached.snapshot);
       if (state.uiPreferences) applyServerUiPreferences(state.uiPreferences);
@@ -1637,13 +1676,15 @@ function setListPage(kind, page, append = false) {
 }
 
 async function readList(endpoint, firstPage) {
+  const nodeId = activeNodeId(), generation = ui.nodeGeneration;
   let cursor;
   const items = [], visited = new Set();
   do {
     if (visited.has(cursor)) { console.warn('服务返回了重复的分页游标', endpoint.split('?')[0]); break; }
     visited.add(cursor);
     const query = cursor ? (endpoint.includes('?') ? '&cursor=' : '?cursor=') + encodeURIComponent(cursor) : '';
-    const page = firstPage ?? await api(endpoint + query);
+    const page = firstPage ?? await api(endpoint + query, 'GET', undefined, { nodeId });
+    if (generation !== ui.nodeGeneration) throw new DOMException('已切换电脑', 'AbortError');
     firstPage = undefined;
     items.push(...page.items);
     cursor = page.next_cursor;
@@ -1694,6 +1735,7 @@ async function submitDraftGroupMessage(rawText) {
   if (!text || !ui.protocolReady || ui.creatingRoomBusy) return;
   ui.creatingRoomBusy = true;
   render();
+  const generation = ui.nodeGeneration;
   const workspace = ui.draftWorkspaceId || '';
   try {
     const room = await api('/api/rooms', 'POST', {
@@ -1703,13 +1745,15 @@ async function submitDraftGroupMessage(rawText) {
       skip_welcome: true,
       ...(workspace ? { workspace } : {}),
     });
+    if (generation !== ui.nodeGeneration) return;
     const latestBots = await readList('/api/bots').catch(() => null);
+    if (generation !== ui.nodeGeneration) return;
     if (latestBots) state.bots = latestBots;
     if (!state.rooms.some(item => item.id === room.id)) state.rooms.push(room);
     ui.creatingRoom = false;
     ui.creatingRoomBusy = false;
     ui.draftWorkspaceId = '';
-    ui.drafts[DRAFT_ROOM_ID] = '';
+    ui.drafts[composerKey(DRAFT_ROOM_ID)] = '';
     ui.navigationSeq++;
     ui.roomId = room.id;
     ui.view = 'chat';
@@ -1738,11 +1782,30 @@ async function submitDraftGroupMessage(rawText) {
     await loadCurrent();
     render();
   } catch (error) {
+    if (generation !== ui.nodeGeneration) return;
     ui.creatingRoomBusy = false;
-    ui.drafts[DRAFT_ROOM_ID] = text;
+    ui.drafts[composerKey(DRAFT_ROOM_ID)] = text;
     render();
     throw error;
   }
+}
+
+function resetNodeView(nodeId) {
+  ui.nodeGeneration++; ui.historyGeneration++; ui.navigationSeq++;
+  ui.historyEpoch = undefined; ui.retiredHistoryEpochs.clear();
+  ui.stateSnapshot = null; ui.stateCursor = null; ui.messageCache.clear(); ui.roomReadSeq = {};
+  ui.messagesRoomId = null; ui.messages = []; ui.historyCursor = null; ui.listPages = {};
+  ui.roomTasks = []; ui.roomActivities = []; ui.roomSuspendedRuns = []; ui.roomExecutions = [];
+  ui.roomWakeups = []; ui.roomWebhooks = []; ui.roomFiles = [];
+  ui.optimisticRoomWork = {}; ui.roomWorkEpoch = {}; ui.protocolReady = false; ui.draftWorkspaceId = '';
+  ui.creatingRoomBusy = false;
+  window.SummonSecretInput?.close();
+  const snap = window.SummonHub?.state.nodeSnapshots.get(nodeId);
+  state.rooms = snap?.rooms || []; state.archivedRooms = snap?.archivedRooms || []; state.bots = snap?.bots || [];
+  state.workspaces = []; state.executions = []; state.files = []; state.wakeups = []; state.archivedBots = [];
+  state.engines = []; state.roles = []; state.connections = []; state.userProfile = null; state.modelSettings = null;
+  state.hostProfile = { content: '', updated_at: null, loaded: false };
+  globalThis.SummonUsage?.changeNode();
 }
 
 async function selectRoom(id, nodeId = null) {
@@ -1750,27 +1813,15 @@ async function selectRoom(id, nodeId = null) {
   const hub = window.SummonHub;
   if (nodeId && hub && nodeId !== hub.state.activeNodeId) {
     const switched = await hub.switchNode(nodeId, { refresh: false });
-    if (switched) {
-      ui.stateSnapshot = null;
-      ui.stateCursor = null;
-      ui.messagesRoomId = null;
-      ui.messages = [];
-      ui.historyCursor = null;
-      ui.draftWorkspaceId = '';
-      const snap = hub.state.nodeSnapshots.get(nodeId);
-      if (snap) {
-        state.rooms = snap.rooms || [];
-        state.archivedRooms = snap.archivedRooms || [];
-        state.bots = snap.bots || [];
-      }
-      ui.navigationSeq++; ui.creatingRoom = false; ui.roomId = id; ui.view = 'chat'; ui.mobileRoom = true;
-      ui.menu = null; ui.detailOpen = false; ui.profileBotId = null; ui.avatarEditing = false;
-      ui.roomSuspendedRuns = []; ui.roomActivities = []; ui.roomTasks = []; ui.roomDrawerMode = 'plan'; ui.openRoomExecution = null; ui.activityTickerIndex = 0;
-      location.hash = 'chat';
-      render();
-      await refresh(true);
-      return;
-    }
+    if (!switched || nodeId !== hub.state.activeNodeId) return;
+    resetNodeView(nodeId);
+    ui.navigationSeq++; ui.creatingRoom = false; ui.roomId = id; ui.view = 'chat'; ui.mobileRoom = true;
+    ui.menu = null; ui.detailOpen = false; ui.profileBotId = null; ui.avatarEditing = false;
+    ui.roomSuspendedRuns = []; ui.roomActivities = []; ui.roomTasks = []; ui.roomDrawerMode = 'plan'; ui.openRoomExecution = null; ui.activityTickerIndex = 0;
+    location.hash = 'chat';
+    render();
+    await refresh(true);
+    return;
   }
   ui.navigationSeq++; ui.creatingRoom = false; ui.roomId = id; ui.view = 'chat'; ui.mobileRoom = true;
   ui.menu = null; ui.detailOpen = false; ui.profileBotId = null; ui.avatarEditing = false;
@@ -2344,7 +2395,7 @@ async function addReference() {
 }
 
 function addDraftReference(roomId, ref) {
-  const selected = ui.draftReferences[roomId] ||= [];
+  const selected = ui.draftReferences[composerKey(roomId)] ||= [];
   if (!selected.some(item => sameRef(item,ref))) selected.push(ref);
   render();
 }
@@ -2443,18 +2494,18 @@ function configurePin(ref, remove) {
 function restoreMessageDraft(entry) {
   if (entry?.status !== 'rejected') return;
   const { roomId,clientId,payload,message } = entry;
-  if (ui.drafts[roomId] || attachmentDrafts(roomId).length || ui.draftReferences[roomId]?.length
-    || ui.draftTargets[roomId]?.length || ui.draftReplies[roomId])
+  if (ui.drafts[composerKey(roomId)] || attachmentDrafts(roomId).length || ui.draftReferences[composerKey(roomId)]?.length
+    || ui.draftTargets[composerKey(roomId)]?.length || ui.draftReplies[composerKey(roomId)])
     throw new Error('请先保存或清空输入框里的草稿，再恢复这条消息。');
-  ui.drafts[roomId] = payload.text;
-  ui.draftTargets[roomId] = payload.mentions || [];
-  ui.draftReferences[roomId] = payload.references || [];
-  ui.draftAttachments[roomId] = (message.attachments || []).map(attachment => ({
+  ui.drafts[composerKey(roomId)] = payload.text;
+  ui.draftTargets[composerKey(roomId)] = payload.mentions || [];
+  ui.draftReferences[composerKey(roomId)] = payload.references || [];
+  ui.draftAttachments[composerKey(roomId)] = (message.attachments || []).map(attachment => ({
     key:newClientId(),status:'ready',name:attachment.name,size:attachment.size,attachment,
   }));
-  if (payload.reply_to?.id) ui.draftReplies[roomId] = ui.messages.find(item => item.id === payload.reply_to.id) ??
+  if (payload.reply_to?.id) ui.draftReplies[composerKey(roomId)] = ui.messages.find(item => item.id === payload.reply_to.id) ??
     { id:payload.reply_to.id,roomId,content:'原消息' };
-  delete ui.localMessages[roomId][clientId];
+  delete ui.localMessages[composerKey(roomId)][clientId];
   render();
   $('#message-input')?.focus();
 }
@@ -2725,7 +2776,7 @@ async function act(action, element) {
   if (action === 'detail-tab') { ui.detailTab = element.dataset.tab; ui.avatarEditing = false; render(); await loadCurrent(); return render(); }
   if (action === 'toggle-mention') {
     const room = roomById(ui.roomId), chosen = selectedMentions(room);
-    ui.draftTargets[room.id] = chosen.includes(id) ? chosen.filter(value => value !== id) : [...chosen,id];
+    ui.draftTargets[composerKey(room.id)] = chosen.includes(id) ? chosen.filter(value => value !== id) : [...chosen,id];
     ui.menu = null; render(); $('#message-input')?.focus(); return;
   }
   if (action === 'add-reference') return addReference();
@@ -2737,25 +2788,25 @@ async function act(action, element) {
       envNames,
     });
   }
-  if (action === 'remove-reference') { ui.draftReferences[ui.roomId] = ui.draftReferences[ui.roomId].filter(item => !sameRef(item,ref)); return render(); }
+  if (action === 'remove-reference') { ui.draftReferences[composerKey(ui.roomId)] = ui.draftReferences[composerKey(ui.roomId)].filter(item => !sameRef(item,ref)); return render(); }
   if (action === 'open-reference') return openReference(ref);
   if (action === 'reply-message') {
     const roomId = element.dataset.room || element.closest('.chat-layout')?.dataset.roomId || ui.roomId;
     if (!roomId || roomId !== ui.roomId || !id || id.startsWith('local-')) return;
     const message = mergedRoomMessages(roomId,ui.messages).find(item => item.id === id && !item._delivery);
-    ui.draftReplies[roomId] = message ?? { id,roomId,content:'原消息' };
+    ui.draftReplies[composerKey(roomId)] = message ?? { id,roomId,content:'原消息' };
     persistClientSession();
     render(); $('#message-input')?.focus(); return;
   }
-  if (action === 'cancel-reply') { delete ui.draftReplies[ui.roomId]; persistClientSession(); return render(); }
-  if (action === 'cancel-task-anchor') { delete ui.draftTaskByRoom[ui.roomId]; return render(); }
+  if (action === 'cancel-reply') { delete ui.draftReplies[composerKey(ui.roomId)]; persistClientSession(); return render(); }
+  if (action === 'cancel-task-anchor') { delete ui.draftTaskByRoom[composerKey(ui.roomId)]; return render(); }
   if (action === 'anchor-task-reply') {
     if (!ui.roomId) return;
     const taskId = element.dataset.taskId;
     const task = currentRoomTasks(roomById(ui.roomId)).find(t => t.id === taskId);
     if (!task) return;
-    ui.draftTaskByRoom[ui.roomId] = { id: task.id, title: task.title };
-    ui.selectedTaskIdByRoom[ui.roomId] = task.id;
+    ui.draftTaskByRoom[composerKey(ui.roomId)] = { id: task.id, title: task.title };
+    ui.selectedTaskIdByRoom[composerKey(ui.roomId)] = task.id;
     ui.openRoomExecution = null;
     render();
     setTimeout(() => { $('#message-input')?.focus(); }, 30);
@@ -2764,7 +2815,7 @@ async function act(action, element) {
   if (action === 'select-room-task') {
     if (!ui.roomId) return;
     const taskId = element.dataset.taskId;
-    if (taskId) ui.selectedTaskIdByRoom[ui.roomId] = taskId;
+    if (taskId) ui.selectedTaskIdByRoom[composerKey(ui.roomId)] = taskId;
     return render();
   }
   if (action === 'prev-room-task' || action === 'next-room-task') {
@@ -2776,11 +2827,11 @@ async function act(action, element) {
     const nextIdx = action === 'next-room-task'
       ? (curIdx + 1) % tasks.length
       : (curIdx - 1 + tasks.length) % tasks.length;
-    ui.selectedTaskIdByRoom[ui.roomId] = tasks[nextIdx].id;
+    ui.selectedTaskIdByRoom[composerKey(ui.roomId)] = tasks[nextIdx].id;
     return render();
   }
-  if (action === 'retry-message') return sendLocalMessage(ui.localMessages[ui.roomId]?.[id]);
-  if (action === 'restore-message-draft') return restoreMessageDraft(ui.localMessages[ui.roomId]?.[id]);
+  if (action === 'retry-message') return sendLocalMessage(ui.localMessages[composerKey(ui.roomId)]?.[id]);
+  if (action === 'restore-message-draft') return restoreMessageDraft(ui.localMessages[composerKey(ui.roomId)]?.[id]);
   if (action === 'attach-file') return chooseAttachments();
   if (action === 'remove-attachment') return removeAttachment(id);
   if (action === 'retry-attachment') {
@@ -2874,79 +2925,32 @@ async function act(action, element) {
   }
   if (action === 'dismiss-awaiting-reply') {
     if (!ui.roomId) return;
-    const roomId = ui.roomId;
+    const roomId = ui.roomId, key = composerKey(roomId);
+    if (ui.dismissingRooms.has(key)) return;
+    ui.dismissingRooms.add(key);
     const taskId = element.dataset.taskId || null;
     const msgId = element.dataset.msgId || null;
-    const room = roomById(roomId);
-    for (const msg of ui.messages) {
-      if (msg && msg.senderId !== 'user' && !msg.prompt?.questions?.length && (msg.awaitingReply || msg.awaiting_reply)) {
-        msg.awaitingReply = false;
-        msg.awaiting_reply = false;
-      }
-    }
-    const isWaitingTask = t => t && ['waiting', 'awaiting_user'].includes(t.status) && !t.user_replied_at && !t.runtime_status;
-    ui.roomTasks = ui.roomTasks.filter(t => !((taskId && t.id === taskId && ['waiting', 'awaiting_user'].includes(t.status)) || isWaitingTask(t)));
-    if (taskId && ui.selectedTaskIdByRoom[roomId] === taskId) delete ui.selectedTaskIdByRoom[roomId];
-    if (taskId && ui.draftTaskByRoom[roomId]?.id === taskId) delete ui.draftTaskByRoom[roomId];
-    if (room) {
-      room.tasks = ui.roomTasks;
-      if (room.pending_prompt && ['reply', 'task_waiting'].includes(room.pending_prompt.kind)) {
-        delete room.pending_prompt;
-      }
-    }
-    const cached = ui.messageCache.get(roomId);
-    if (cached?.snapshot) {
-      cached.snapshot.tasks = ui.roomTasks;
-      for (const msg of cached.snapshot.messages || []) {
-        if (msg && msg.senderId !== 'user' && !msg.prompt?.questions?.length && (msg.awaitingReply || msg.awaiting_reply)) {
-          msg.awaitingReply = false;
-          msg.awaiting_reply = false;
-        }
-      }
-    }
-    if (!ui.roomTasks.length) ui.openRoomExecution = null;
     render();
-    await api(`${roomPath(roomId)}/dismiss-awaiting-reply`, 'POST', {
-      ...(taskId ? { task_id: taskId } : {}),
-      ...(msgId ? { message_id: msgId } : {}),
-    });
-    return refresh();
+    try {
+      await api(roomPath(roomId) + '/dismiss-awaiting-reply', 'POST', {
+        ...(taskId ? { task_id: taskId } : {}), ...(msgId ? { message_id: msgId } : {}),
+      });
+    } finally {
+      if (key === composerKey(roomId)) await refresh();
+      ui.dismissingRooms.delete(key);
+      render();
+    }
+    return;
   }
   if (action === 'clear-room-task') {
-    if (!ui.roomId) return;
-    const taskId = element.dataset.taskId || selectedRoomTask(roomById(ui.roomId))?.id;
-    const targetTask = taskId ? ui.roomTasks.find(t => t.id === taskId) : null;
-    const clearingWaiting = targetTask
-      ? ['waiting', 'awaiting_user'].includes(targetTask.status) && !targetTask.runtime_status
-      : ui.roomTasks.some(t => ['waiting', 'awaiting_user'].includes(t.status) && !t.runtime_status);
-    const url = taskId ? `${roomPath(ui.roomId)}/tasks/${encodeURIComponent(taskId)}` : `${roomPath(ui.roomId)}/tasks`;
+    const roomId = ui.roomId;
+    if (!roomId) return;
+    const key = composerKey(roomId);
+    const taskId = element.dataset.taskId || selectedRoomTask(roomById(roomId))?.id;
+    const url = taskId ? roomPath(roomId) + '/tasks/' + encodeURIComponent(taskId) : roomPath(roomId) + '/tasks';
     await api(url, 'POST', { action: 'clear' });
-    if (taskId) {
-      ui.roomTasks = ui.roomTasks.filter(t => t.id !== taskId);
-      if (ui.selectedTaskIdByRoom[ui.roomId] === taskId) delete ui.selectedTaskIdByRoom[ui.roomId];
-      if (ui.draftTaskByRoom[ui.roomId]?.id === taskId) delete ui.draftTaskByRoom[ui.roomId];
-    } else {
-      ui.roomTasks = [];
-    }
-    if (clearingWaiting) {
-      for (const msg of ui.messages) {
-        if (msg && msg.senderId !== 'user' && !msg.prompt?.questions?.length && (msg.awaitingReply || msg.awaiting_reply)) {
-          msg.awaitingReply = false;
-          msg.awaiting_reply = false;
-        }
-      }
-    }
-    const room = roomById(ui.roomId);
-    if (room) {
-      room.tasks = ui.roomTasks;
-      if (clearingWaiting && room.pending_prompt && ['reply', 'task_waiting'].includes(room.pending_prompt.kind)) {
-        delete room.pending_prompt;
-      }
-    }
-    const cached = ui.messageCache.get(ui.roomId);
-    if (cached?.snapshot) cached.snapshot.tasks = ui.roomTasks;
-    if (!ui.roomTasks.length) ui.openRoomExecution = null;
-    render();
+    if (taskId && ui.selectedTaskIdByRoom[key] === taskId) delete ui.selectedTaskIdByRoom[key];
+    if (taskId && ui.draftTaskByRoom[key]?.id === taskId) delete ui.draftTaskByRoom[key];
     return refresh();
   }
   if (action === 'scroll-to-work') {
@@ -3254,7 +3258,7 @@ document.addEventListener('input', event => {
   if (event.target.id === 'display-zoom') return changeDisplayPreference('zoom', Number(event.target.value));
   if (event.target.id === 'display-font') return changeDisplayPreference('font', Number(event.target.value));
   if (event.target.id === 'create-bot-name') $('#create-bot-submit').disabled = !event.target.value.trim();
-  if (event.target.id === 'message-input') { ui.drafts[event.target.form.dataset.roomId] = event.target.value; resizeComposer(event.target); persistClientSession(); }
+  if (event.target.id === 'message-input') { ui.drafts[composerKey(event.target.form.dataset.roomId)] = event.target.value; resizeComposer(event.target); persistClientSession(); }
   if (event.target.id === 'room-search') { ui.roomQuery = event.target.value; renderTopbar(); }
   if (event.target.matches('.prompt-custom-input')) {
     const msgId = event.target.dataset.msgId, qid = event.target.dataset.qid, mode = event.target.dataset.mode;
@@ -3333,7 +3337,7 @@ document.addEventListener('keydown', event => {
 });
 document.addEventListener('compositionstart', event => { if (event.target.id === 'message-input' || event.target.matches?.('.prompt-custom-input, .exec-prompt-input')) ui.composing = true; });
 document.addEventListener('compositionend', event => {
-  if (event.target.id === 'message-input') { ui.composing = false; ui.drafts[event.target.form.dataset.roomId] = event.target.value; persistClientSession(); if (ui.renderDeferred) render(); return; }
+  if (event.target.id === 'message-input') { ui.composing = false; ui.drafts[composerKey(event.target.form.dataset.roomId)] = event.target.value; persistClientSession(); if (ui.renderDeferred) render(); return; }
   if (event.target.matches?.('.prompt-custom-input, .exec-prompt-input')) { ui.composing = false; if (ui.renderDeferred) render(); }
 });
 document.addEventListener('paste', event => {
@@ -3360,7 +3364,8 @@ document.addEventListener('drop', event => {
   void addAttachments(ui.roomId, files);
 });
 window.SummonDesktop?.onNativeFileDrop?.(async payload => {
-  if (!ui.roomId || ui.creatingRoom || ui.view !== 'chat') return;
+  const roomId = ui.roomId, generation = ui.nodeGeneration;
+  if (!roomId || ui.creatingRoom || ui.view !== 'chat') return;
   const items = Array.isArray(payload?.files) ? payload.files : [];
   if (!items.length) return;
   const target = typeof payload?.x === 'number' && typeof payload?.y === 'number'
@@ -3369,13 +3374,14 @@ window.SummonDesktop?.onNativeFileDrop?.(async payload => {
   if (target && !target.closest?.('.conversation') && document.querySelector('.conversation')) return;
   if (!Array.isArray(state.workspaces) || !state.workspaces.length) {
     try { state.workspaces = await readList('/api/workspaces'); } catch {}
+    if (generation !== ui.nodeGeneration) return;
   }
   const filesToUpload = [];
   let linkedAny = false;
   for (const meta of items) {
     const wsRef = meta?.path ? matchAuthorizedWorkspaceFile(meta.path) : null;
     if (wsRef) {
-      addDraftReference(ui.roomId, wsRef);
+      addDraftReference(roomId, wsRef);
       toast(`已关联工作区活文件：${wsRef.path}`);
       linkedAny = true;
       continue;
@@ -3386,6 +3392,7 @@ window.SummonDesktop?.onNativeFileDrop?.(async payload => {
     }
     try {
       const bytes = await window.SummonDesktop.readDroppedFile(meta.dropId);
+      if (generation !== ui.nodeGeneration) return;
       const file = new File([new Uint8Array(bytes)], meta.name || 'file', { type: meta.mime || 'application/octet-stream' });
       window.SummonDesktop.registerFilePath?.(file, meta.path || '');
       filesToUpload.push(file);
@@ -3398,7 +3405,7 @@ window.SummonDesktop?.onNativeFileDrop?.(async payload => {
     void persistClientSession();
   }
   if (filesToUpload.length) {
-    void addAttachments(ui.roomId, filesToUpload);
+    void addAttachments(roomId, filesToUpload);
   }
 });
 document.addEventListener('submit', event => {
@@ -3466,16 +3473,16 @@ async function submitRoomMessage(form) {
   }
   const room = roomById(form.dataset.roomId);
   if (!room || sendBusy(room.id)) return;
-  const text = form.elements.content.value, attachments = attachmentDrafts(room.id), references = ui.draftReferences[room.id] || [];
+  const text = form.elements.content.value, attachments = attachmentDrafts(room.id), references = ui.draftReferences[composerKey(room.id)] || [];
   if (!text.trim() && !attachments.length && !references.length) return;
   const payload = { text, mentions:selectedMentions(room), references, attachments:attachments.map(item => ({ kind:'file',id:item.attachment.id })),
-    ...(ui.draftReplies[room.id] ? { reply_to:messageRef(ui.draftReplies[room.id].id) } : {}),
-    ...(ui.draftTaskByRoom[room.id]?.id ? { task_id:ui.draftTaskByRoom[room.id].id } : {}) };
+    ...(ui.draftReplies[composerKey(room.id)] ? { reply_to:messageRef(ui.draftReplies[composerKey(room.id)].id) } : {}),
+    ...(ui.draftTaskByRoom[composerKey(room.id)]?.id ? { task_id:ui.draftTaskByRoom[composerKey(room.id)].id } : {}) };
   const entry = queueLocalMessage(room.id,payload,attachments);
   for (const item of attachments) if (item.preview) URL.revokeObjectURL(item.preview);
-  ui.drafts[room.id] = ''; ui.draftTargets[room.id] = []; ui.draftAttachments[room.id] = []; ui.draftReferences[room.id] = [];
-  delete ui.draftReplies[room.id];
-  delete ui.draftTaskByRoom[room.id];
+  ui.drafts[composerKey(room.id)] = ''; ui.draftTargets[composerKey(room.id)] = []; ui.draftAttachments[composerKey(room.id)] = []; ui.draftReferences[composerKey(room.id)] = [];
+  delete ui.draftReplies[composerKey(room.id)];
+  delete ui.draftTaskByRoom[composerKey(room.id)];
   await sendLocalMessage(entry,true);
 }
 
@@ -4468,7 +4475,7 @@ function syncPromptSubmitButton(msgId, cardEl) {
 
 function findPromptAnswer(message, timeline) {
   if (message.promptAnswer && (message.promptAnswer.skipped || message.promptAnswer.answers?.length)) return message.promptAnswer;
-  const reply = (timeline || []).find(item => item.promptResponse?.prompt_message_id === message.id);
+  const reply = (timeline || []).find(item => !item._delivery && item.promptResponse?.prompt_message_id === message.id);
   if (reply?.promptResponse && (reply.promptResponse.skipped || reply.promptResponse.answers?.length)) {
     return { by: reply.senderId, messageId: reply.id, answeredAt: reply.createdAt,
       ...(reply.promptResponse.skipped ? { skipped: true } : {}),
@@ -4575,6 +4582,8 @@ function renderMessagePrompt(message, timeline) {
 }
 
 function openSecretPromptModal(msgId) {
+  const nodeId = activeNodeId(), hubState = window.SummonHub?.state;
+  const localPrompt = nodeId && hubState?.mode === 'local' && nodeId === hubState.localNodeId;
   const room = roomById(ui.roomId);
   if (!room || !msgId || ui.promptSubmitting.has(msgId) || !ui.protocolReady) return;
   const timeline = mergedRoomMessages(room.id, ui.messages);
@@ -4604,7 +4613,8 @@ function openSecretPromptModal(msgId) {
         },
       };
       try {
-        const entry = queueLocalMessage(room.id, payload, []);
+        const paired = localPrompt && ['hub_login', 'hub_register'].includes(secret_delivery?.target_kind);
+        const entry = queueLocalMessage(room.id, payload, [], paired ? hubState.localNodeId : nodeId);
         await sendLocalMessage(entry, true);
       } finally {
         ui.promptSubmitting.delete(msgId);
@@ -4702,14 +4712,13 @@ async function skipPromptCard(msgId) {
 }
 
 function collectRoomPendingActions(room) {
-  if (!room?.id || isArchivedRoom(room) || ui.messagesRoomId !== room.id) return [];
-  const timeline = mergedRoomMessages(room.id, ui.messages);
-  let latestUserIdx = -1;
-  for (let i = timeline.length - 1; i >= 0; i--) {
-    if (timeline[i]?.senderId === 'user') { latestUserIdx = i; break; }
-  }
+  if (!room?.id || isArchivedRoom(room)) return [];
+  const timeline = ui.messagesRoomId === room.id ? mergedRoomMessages(room.id, ui.messages) : [];
   const structured = [];
-  let openReply = null;
+  const pending = room.pending_prompt;
+  const openReply = pending?.kind === 'reply' ? { type: 'reply', kind: 'reply', message: {
+    id: pending.message_id, senderId: pending.sender_id, senderName: pending.sender_name,
+  } } : null;
   for (let i = timeline.length - 1; i >= 0; i--) {
     const msg = timeline[i];
     if (!msg || msg.senderId === 'user' || msg.senderId === 'system') continue;
@@ -4717,8 +4726,6 @@ function collectRoomPendingActions(room) {
       if (!findPromptAnswer(msg, timeline)) {
         structured.push({ type: 'prompt', kind: msg.prompt.kind || 'question', message: msg });
       }
-    } else if (i > latestUserIdx && (msg.awaitingReply || msg.awaiting_reply) && !openReply) {
-      openReply = { type: 'reply', kind: 'reply', message: msg };
     }
   }
   const rank = item => (['secret', 'permission', 'confirm'].includes(item.kind) ? 0 : item.kind === 'question' ? 1 : 2);
@@ -5153,7 +5160,7 @@ function renderNewGroupDraft() {
         ${selectedWs ? `<button type="button" class="draft-ws-clear" data-action="clear-draft-workspace" aria-label="取消绑定目录" title="取消绑定目录">${icon('close', 14)}</button>` : ''}` : ''}
       </div>`
     : '';
-  const draftText = ui.drafts[DRAFT_ROOM_ID] || '';
+  const draftText = ui.drafts[composerKey(DRAFT_ROOM_ID)] || '';
   const header = `<div class="floating-header"><div class="header-left"><button class="mobile-back icon-button" data-action="room-back" aria-label="返回群聊列表">${icon('chevronBack',23)}</button>
     <button type="button" class="sidebar-toggle-btn" data-action="toggle-sidebar" title="收起 / 展开侧栏" aria-label="收起 / 展开侧栏">${icon('panel',18)}</button></div>
     <div class="chat-header-actions"></div></div>`;
@@ -5270,7 +5277,7 @@ function renderChat() {
 }
 
 function selectedMentions(room) {
-  const value = ui.draftTargets[room.id];
+  const value = ui.draftTargets[composerKey(room.id)];
   return (Array.isArray(value) ? value : value ? [value] : []).filter(id => room.members.includes(id));
 }
 
@@ -5471,7 +5478,7 @@ function currentRoomTasks(room) {
 function selectedRoomTask(room) {
   const tasks = currentRoomTasks(room);
   if (!tasks.length) return null;
-  const preferredId = ui.selectedTaskIdByRoom[room.id];
+  const preferredId = ui.selectedTaskIdByRoom[composerKey(room.id)];
   if (preferredId) {
     const found = tasks.find(t => t.id === preferredId);
     if (found) return found;
@@ -5829,7 +5836,7 @@ function renderUnifiedWorkBand(room, items, work, drawerOpen) {
       </button>
       ${multiNavRight}
       ${isWaiting && !task.has_prompt
-        ? `<button type="button" class="cwb-dismiss" data-action="dismiss-awaiting-reply" data-task-id="${esc(task.id)}" title="关闭等待回复（告诉 Bot 不用等）" aria-label="关闭等待回复">${icon('close', 14)}</button>`
+        ? `<button type="button" class="cwb-dismiss" data-action="dismiss-awaiting-reply" ${ui.dismissingRooms.has(composerKey(ui.roomId)) ? 'disabled' : ''} data-task-id="${esc(task.id)}" title="关闭等待回复（告诉 Bot 不用等）" aria-label="关闭等待回复">${icon('close', 14)}</button>`
         : canQuickClear
           ? `<button type="button" class="cwb-dismiss" data-action="clear-room-task" data-task-id="${esc(task.id)}" title="清除此任务" aria-label="清除此任务">${icon('close', 14)}</button>`
           : ''}
@@ -5933,7 +5940,7 @@ document.addEventListener('touchend', event => {
   const cur = selectedRoomTask(roomById(ui.roomId));
   const curIdx = Math.max(0, tasks.findIndex(t => t.id === cur?.id));
   const nextIdx = dx < 0 ? (curIdx + 1) % tasks.length : (curIdx - 1 + tasks.length) % tasks.length;
-  ui.selectedTaskIdByRoom[ui.roomId] = tasks[nextIdx].id;
+  ui.selectedTaskIdByRoom[composerKey(ui.roomId)] = tasks[nextIdx].id;
   render();
 }, { passive: true });
 
@@ -5956,12 +5963,12 @@ function renderChatComposer(room, members, liveWorkItems, liveWork) {
     : (task?.status === 'completed') ? 'is-completed'
     : '';
 
-  const mentions = selectedMentions(room), references = ui.draftReferences[room.id] || [];
+  const mentions = selectedMentions(room), references = ui.draftReferences[composerKey(room.id)] || [];
   const menu = ui.menu === 'mentions' ? `<div class="mention-menu context-menu" aria-label="@ 成员">${members.map(member => `<button type="button"
       class="mention-choice" data-action="toggle-mention" data-id="${esc(member.id)}" aria-pressed="${mentions.includes(member.id)}">
       ${avatar(member.id,32,'')}<span>${esc(member.name)}</span>${mentions.includes(member.id) ? icon('check',16) : ''}</button>`).join('')}</div>` : '';
-  const selectedReply = ui.draftReplies[room.id];
-  const anchoredTask = ui.draftTaskByRoom[room.id];
+  const selectedReply = ui.draftReplies[composerKey(room.id)];
+  const anchoredTask = ui.draftTaskByRoom[composerKey(room.id)];
   const inlineQuoteItems = [];
   if (anchoredTask) {
     inlineQuoteItems.push(`<div class="composer-inline-quote is-task">
@@ -6004,7 +6011,7 @@ function renderChatComposer(room, members, liveWorkItems, liveWork) {
     task && ['waiting', 'awaiting_user'].includes(task.status) && !task.user_replied_at && !task.runtime_status && !task.has_prompt
   );
   const dismissWaitingBtn = awaitingReplyGlow && !hasWaitingTaskDismissBtn && Boolean(topPendingReply || hasTaskWaitingUser)
-    ? `<button type="button" class="composer-dismiss-wait" data-action="dismiss-awaiting-reply" ${topPendingReply ? `data-msg-id="${esc(topPendingReply.message.id)}"` : ''} title="关闭等待回复（告诉 Bot 不用等）" aria-label="关闭等待回复"><span>不回复</span>${icon('close', 13)}</button>`
+    ? `<button type="button" class="composer-dismiss-wait" data-action="dismiss-awaiting-reply" ${ui.dismissingRooms.has(composerKey(ui.roomId)) ? 'disabled' : ''} ${topPendingReply ? `data-msg-id="${esc(topPendingReply.message.id)}"` : ''} title="关闭等待回复（告诉 Bot 不用等）" aria-label="关闭等待回复"><span>不回复</span>${icon('close', 13)}</button>`
     : '';
   const composerPlaceholder = selectedReply
     ? `回复 ${nameOf(selectedReply.senderId)}…`
@@ -6020,8 +6027,8 @@ function renderChatComposer(room, members, liveWorkItems, liveWork) {
       <div class="composer-shell ${hasWorkShell ? 'has-work' : ''} ${hasInlineContext ? 'has-context' : ''} ${drawerOpen ? 'drawer-open' : ''} ${workStateClass} ${hasStructuredPrompt ? 'has-pending-prompt' : ''} ${awaitingReplyGlow ? 'is-awaiting-reply' : ''}" data-composer-shell aria-live="polite">
         ${drawer}${workBand}${inlineContext}
         <form id="message-form" class="composer" data-room-id="${esc(room.id)}">
-          <button class="composer-plus" type="button" data-action="attach-file" aria-label="添加附件" ${ui.sendingRooms.has(room.id) ? 'disabled' : ''}>${icon('plus',22)}</button>
-          <textarea id="message-input" name="content" rows="1" maxlength="16000" aria-label="消息内容" placeholder="${esc(composerPlaceholder)}">${esc(ui.drafts[room.id] || '')}</textarea>
+          <button class="composer-plus" type="button" data-action="attach-file" aria-label="添加附件" ${ui.sendingRooms.has(composerKey(room.id)) ? 'disabled' : ''}>${icon('plus',22)}</button>
+          <textarea id="message-input" name="content" rows="1" maxlength="16000" aria-label="消息内容" placeholder="${esc(composerPlaceholder)}">${esc(ui.drafts[composerKey(room.id)] || '')}</textarea>
           <div class="composer-tools">${dismissWaitingBtn}<div class="menu-anchor">${members.length ? `<button class="composer-mention ${mentions.length ? 'has-target' : ''}" type="button"
             data-action="toggle-mention-menu" aria-label="@ 成员" aria-expanded="${ui.menu === 'mentions'}">${mentions.length ? esc(mentions.map(id => '@' + nameOf(id)).join(' ')) : '@'}</button>${menu}` : ''}</div>
             <button class="icon-button composer-secret-btn" type="button" data-action="open-secret-input" title="凭据保险箱 / 隐私输入" aria-label="凭据保险箱">${icon('shield',18)}</button>
@@ -6454,23 +6461,9 @@ renderTopbar();
         if (!window.SummonHub.onlineNodes().length) render();
       },
       onActiveNodeChanged: nextNodeId => {
-        ui.stateSnapshot = null;
-        ui.stateCursor = null;
-        ui.messagesRoomId = null;
-        ui.messages = [];
-        ui.historyCursor = null;
-        ui.draftWorkspaceId = '';
-        if (nextNodeId) {
-          const snap = window.SummonHub.state.nodeSnapshots.get(nextNodeId);
-          if (snap) {
-            state.rooms = snap.rooms || [];
-            state.archivedRooms = snap.archivedRooms || [];
-            state.bots = snap.bots || [];
-          }
-          void refresh(true);
-        } else {
-          render();
-        }
+        resetNodeView(nextNodeId);
+        render();
+        if (nextNodeId && ui.cacheReady) void refresh(true);
       },
       onActiveNodeEvent: () => scheduleRefresh(),
       onUserProfileUpdated: () => {

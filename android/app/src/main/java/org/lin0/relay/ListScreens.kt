@@ -1573,11 +1573,13 @@ private fun HiddenConversationsSheet(
     }
 }
 
-private fun messageSummary(message: SummonMessage): String {
+internal fun messageSummary(message: SummonMessage): String {
     val cleaned = message.content.replace('\n', ' ').trim()
     if (cleaned.isNotEmpty()) return cleaned
+    message.prompt?.get("title")?.string?.takeIf { it.isNotBlank() }?.let { return it }
+    message.prompt?.get("questions")?.array?.firstOrNull()?.get("label")?.string?.let { return it }
     if (message.attachments.isNotEmpty()) return "[附件] " + message.attachments.joinToString("、") { it.name }
-    return "共享了引用"
+    return if (message.references.isEmpty()) "消息" else "共享了引用"
 }
 
 @Composable
