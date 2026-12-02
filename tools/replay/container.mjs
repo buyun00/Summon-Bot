@@ -142,7 +142,7 @@ async function execute(spec, opt) {
     tls?.hold(false);
     await server?.close();
     await rm(root, { recursive: true, force: true });
-    console.log(JSON.stringify({ case: spec.id, mode: opt.mode, boundary: 'user gateway HTTP / model SDK / ExecRunner or built-in Pi',
+    console.log(JSON.stringify({ case: spec.id, mode: opt.mode, record: 'replay.case', boundary: 'user gateway HTTP / model SDK / ExecRunner or built-in Pi',
       result: run.failure?.category || 'passed', ...run.failure, elapsed_ms: Math.round(performance.now() - run.started),
       trace: run.trace, usage: run.usage, provider_http_attempts: run.liveAttempts,
       ...(actions ? { target_actions: actions } : {}), ...(run.observationError ? { observation_error: run.observationError } : {}) },
