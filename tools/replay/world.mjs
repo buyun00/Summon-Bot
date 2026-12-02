@@ -1,4 +1,4 @@
-import { chmod, chown, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, chown, cp, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { requireThat } from './scenarios.mjs';
 
@@ -46,13 +46,12 @@ export async function prepare(run, root, server) {
     roleRouting: routing, engineRouting: { codex: { standard: { model: 'script-engine' } } },
     primaryEngineId: 'codex', autoConfig: { customized: true }, connections }));
   const engine = join(data, 'engines', 'codex');
-  await mkdir(engine, { recursive: true });
-  const original = JSON.parse(await readFile('/opt/summon/bundled-engines/codex/engine.json', 'utf8'));
+  await cp('/opt/summon/bundled-engines/codex', engine, { recursive: true });
+  const original = JSON.parse(await readFile(join(engine, 'engine.json'), 'utf8'));
   await writeFile(join(engine, 'engine.json'), JSON.stringify({ ...original, script: 'replay-engine.mjs', command: null }));
   await copyFile(new URL('./engine.mjs', import.meta.url), join(engine, 'replay-engine.mjs'));
   await ownedFile(join(config, 'replay-engine-control.json'), JSON.stringify(server.control));
   await chown(join(data, 'engines'), uid, uid);
-  await chown(engine, uid, uid);
   for (const [alias, room] of Object.entries(run.spec.rooms)) {
     const path = join(root, 'projects', room.workspace);
     await directory(path);

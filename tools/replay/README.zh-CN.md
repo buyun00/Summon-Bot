@@ -17,6 +17,8 @@ npm run summon:replay -- --case report-lookup --fault missing-receipt-body
 
 ## 案例与判定
 
+隔离网关允许声明的 Codex 桥在本例工作区中启动。其他子进程请求会在启动前被记录并拒绝。两种模式都从产品 API 核对模型应答、公开发言的调用、Pi 文件读取和权限错误。
+
 | 案例 | 实际观察 |
 | --- | --- |
 | report-lookup | 主控与 EggBot 收到用户消息。Codex 接到一次只读派工。主控从模型请求里与该调用关联的终态回执提取编号，在原群交付一次。 |

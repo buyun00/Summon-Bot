@@ -16,6 +16,10 @@ export class Gateway {
     const startup = Promise.withResolvers();
     child.once('error', startup.reject);
     child.on('message', async message => {
+      if (message?.deniedProgram) {
+        this.run.note('process.denied', { program: message.deniedProgram });
+        this.run.fail(new ReplayError('behavior', 'Requested an undeclared external program: ' + message.deniedProgram));
+      }
       if (message?.url || message?.error) startup.resolve(message);
       if (!message?.authorize) return;
       let ok = false;
@@ -32,7 +36,8 @@ export class Gateway {
     let timer;
     try {
       const baseUrl = this.run.opt.mode === 'live-bot' ? JSON.parse(process.env.SUMMON_REPLAY_PROVIDER).baseUrl : undefined;
-      child.send({ dataRoot: join(this.dir, 'data'), token: this.token, baseUrl });
+      child.send({ dataRoot: join(this.dir, 'data'), token: this.token, baseUrl,
+        workspaces: Object.values(this.run.rooms).map(room => room.path) });
       const result = await Promise.race([startup.promise, this.dead.then(() => ({ error: 'Gateway exited before bootstrap. ' + last })),
         new Promise(resolve => { timer = setTimeout(() => resolve({ error: 'Gateway startup timed out' }), 20000); })]);
       requireThat(result.url, 'runtime', result.error || 'Gateway did not start');

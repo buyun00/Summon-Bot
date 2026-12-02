@@ -17,6 +17,8 @@ List and check work on a developer machine without starting services. For execut
 
 ## Cases and assertions
 
+The disposable gateway permits the declared Codex bridge in a case workspace. It records and refuses other child programs before launch. The driver verifies provider responses, public send calls, the Pi file read and the permission error against the product APIs in both modes.
+
 | Case | Observation |
 | --- | --- |
 | report-lookup | Lead and EggBot receive the user message. One real read-only Codex dispatch produces a receipt. The lead extracts the code from that call's terminal model input and sends it once in its source room. |

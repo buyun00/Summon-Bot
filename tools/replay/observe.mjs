@@ -127,7 +127,40 @@ export async function settled(run) {
   }
   if (conversations.some(c => !['idle','completed'].includes(c.status))) return false;
   if (run.usage.some(r => r.status === 'pending')) return false;
+  for (const j of run.jobs) await verifyEvidence(run, j, conversations);
   return true;
+}
+
+async function verifyEvidence(run, job, conversations) {
+  const room = run.rooms[job.room];
+  const required = [['lead','fast_read'], ['egg','fast_read'], ['lead','conversation']];
+  if (job.pi_read) required.push(['lead','pi_session']);
+  for (const [bot, purpose] of required) {
+    const connection = run.bindings[bot][purpose].connection_id;
+    requireThat(run.usage.some(r => r.roomId === room.id && r.botId === run.bots[bot] && r.purpose === purpose &&
+      r.connectionId === connection && r.status === 'succeeded' && r.httpStatus >= 200 && r.httpStatus < 300),
+    'incomplete', 'No successful SDK response for ' + [job.alias, bot, purpose, connection].join('/'));
+  }
+  const sendCall = await run.api.get('/calls/' + apiId(job.delivery.callId));
+  check(sendCall.tool === 'send' && sendCall.status === 'completed' && sendCall.result?.message?.id === job.delivery.id,
+    'Published delivery lacks a completed send call for ' + job.alias);
+  if (job.terminal && !run.live('lead','conversation')) {
+    check(sendCall.source_event_ids?.includes(job.terminal.id), 'Public send did not originate from the matched terminal receipt for ' + job.alias);
+  }
+  if (!job.pi_read && !job.on_tool_error) return;
+  const owner = job.pi_read ? job.session : conversations.find(c => c.space?.id === room.id && c.bot_id === run.bots.lead);
+  check(owner, 'Missing tool owner for ' + job.alias);
+  const entries = await pages(run.api, '/executions/' + owner.kind + '/' + apiId(owner.id) + '?limit=100', 'messages');
+  const name = job.pi_read ? 'read' : job.tool.name;
+  const path = job.pi_read?.path || job.expect.file.path;
+  const calls = entries.filter(e => e.message.role === 'assistant').flatMap(e => e.message.content)
+    .filter(p => p.type === 'toolCall' && p.name === name && p.arguments?.path === path);
+  const results = entries.map(e => e.message).filter(m => m.role === 'toolResult' && calls.some(c => c.id === m.toolCallId));
+  const observed = results.find(m => job.pi_read
+    ? !m.isError && m.details?.content === room.files[path]
+    : m.isError && m.details?.code === job.on_tool_error.code);
+  check(observed, 'No correlated ' + name + ' result for ' + path + ' in ' + owner.kind + ' ' + owner.id);
+  run.note('tool.result verified', { alias: job.alias, tool: name, provider_tool: observed.toolCallId, path, rejected: Boolean(observed.isError) });
 }
 
 export async function liveActions(run) {
