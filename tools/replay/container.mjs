@@ -12,7 +12,7 @@ import { tunnel } from './egress.mjs';
 
 async function send(run, j, retry) {
   const posting = run.api.post('/rooms/' + encodeURIComponent(run.rooms[j.room].id) + '/messages',
-    { text: j.send.text, clientId: j.send.client_id }).then(result => {
+    { text: j.send.text, clientId: j.send.client_id }).then(async result => {
       requireThat(result.message?.id && result.call_id, 'runtime', 'User message/call id missing');
       if (retry) {
         requireThat(result.message.id === j.messageId && result.call_id === j.userCall, 'behavior', 'Retry changed ids for ' + j.alias);
