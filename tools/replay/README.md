@@ -66,6 +66,8 @@ Use `npm run summon:replay -- --plan --targets 06.03,08.03 --neighbors 08.02` fo
 
 Scenario authors register variants in `coverage.json`, keyed by target ID. An executable entry includes `case` and observable `evidence`. Optional fields are `mode`, `variant`, `platform`, `subject` and `purposes`. Register manual and external prerequisites with `prerequisites` and `instructions`. The plan lists deduplicated `commands[].argv`, missing coverage and prerequisites. Producing live evaluation arguments requires an explicit mode, subject, purposes, connection and budget. Planning makes zero provider calls. A gap in a requested selection returns 2 and still lists other available entries. The launcher checks that every executed case emitted a report. A container crash before reporting returns 2.
 
+Single-case execution checks the requested platform and registered variant. Naming a negative variant also requires its registered fault argument. The original `--case report-lookup --fault missing-receipt-body` form remains available. Results include the selection under `requested`, with observed `components`, `platform`, `variant` and `applied_fault` fields.
+
 ## Results and CI
 
 Exit 0 requires a nonempty selection completing every required stage. Exit 1 indicates a business failure. Exit 2 indicates an incomplete result, invalid scenario, missing coverage or infrastructure failure. When a batch has both failures and incomplete cases it returns 1. Each case emits a JSON line with its first failed condition, last observed state, relative timeline and actual object IDs. Rerun a single case to follow its user message, provider tool call, engine call, session, receipt and public delivery.

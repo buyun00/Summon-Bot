@@ -7,6 +7,14 @@ export const procedureUrl = slug => new URL('./procedures/' + slug + '.mjs', imp
 const read = name => parse(readFileSync(new URL(name + '.yaml', directory), 'utf8'));
 export const names = readdirSync(directory).filter(name => name.endsWith('.yaml') && name !== 'suites.yaml').map(name => name.slice(0, -5));
 export const suites = read('suites');
+const mapping = new URL('./coverage.json', import.meta.url);
+export const readCoverage = () => existsSync(mapping) ? JSON.parse(readFileSync(mapping, 'utf8').replace(/^\uFEFF/, '')) : {};
+
+export function supportsComponent(spec, platform) {
+  if (!platform) return Boolean(spec.components?.length);
+  const needed = { web: 'web', relay: 'hub' }[String(platform).toLowerCase()];
+  return Boolean(needed && spec.components?.includes(needed));
+}
 
 // Planning also runs on working trees with newly added, renamed or deleted fixtures.
 export function caseSources(name) {
@@ -91,16 +99,44 @@ export function scenario(name, ancestors = []) {
   }
   return spec;
 }
+function executionScope(spec, args, entries) {
+  const rows = Object.values(entries).flat().filter(r => r.case === spec.id &&
+    (!r.mode || r.mode === args.mode || (r.mode === 'component' && args.mode === 'scripted')) &&
+    (!r.subject || r.subject === args.bot) &&
+    (args.mode !== 'live-bot' || !r.purposes || (r.purposes.length === args.purposes?.length && r.purposes.every(p => args.purposes.includes(p)))));
+  const platform = args.platform?.trim().toLowerCase();
+  const filterPlatform = row => !platform || String(row.platform || '').toLowerCase() === platform;
+  if (platform) schema(supportsComponent(spec, platform) && (!rows.length || rows.some(filterPlatform)),
+    spec.id + ' does not support --platform ' + platform);
+  const candidates = rows.filter(filterPlatform);
+  let variant = args.variant;
+  if (variant) schema(candidates.some(r => r.variant === variant && (r.fault || null) === (args.fault || null)),
+    'Unregistered variant or missing/mismatched --fault for ' + spec.id + ': ' + variant);
+  else if (args.fault) variant = candidates.find(r => r.fault === args.fault)?.variant || args.fault;
+  else if (candidates.length && candidates.every(r => r.variant)) {
+    const variants = [...new Set(candidates.filter(r => !r.fault).map(r => r.variant))];
+    schema(variants.length === 1, 'Select an explicit --variant for ' + spec.id);
+    variant = variants[0];
+  }
+  const platforms = [...new Set(candidates.filter(r => !variant || r.variant === variant).map(r => r.platform?.toLowerCase()).filter(Boolean))];
+  if (!platform && platforms.length > 1) schema(false, 'Select an explicit --platform for ' + spec.id);
+  const inferred = spec.components?.includes('hub') ? 'relay' : spec.components?.includes('web') ? 'web' : undefined;
+  const resolved = platform || platforms[0] || inferred;
+  if (resolved) schema(supportsComponent(spec, resolved), 'Case lacks an actual component for platform ' + resolved);
+  return { variant: variant || null, platform: resolved || null, fault: args.fault || null };
+}
 export function selected(args) {
   schema(Boolean(args.case) !== Boolean(args.suite), 'Select exactly one --case or --suite');
+  schema(args.case || !(args.platform || args.variant || args.fault), 'Select one case when requesting a platform, variant or fault');
   const ids = args.case ? [args.case] : suites[args.suite];
   schema(Array.isArray(ids) && ids.length, 'Unknown or empty selection');
+  const entries = args.mode ? readCoverage() : {};
   return ids.map(id => {
     const spec = scenario(id);
     if (args.mode) requireThat(!spec.modes || spec.modes.includes(args.mode), 'incomplete', id + ' cannot be scored in ' + args.mode);
     if (spec.components?.length && args.mode === 'live-bot') throw new ReplayError('incomplete', 'Component procedures use scripted model connections');
     if (args.mode === 'live-bot')
       schema(['global','lead','egg',...Object.keys(spec.bots || {})].includes(args.bot), 'Unknown live subject for ' + id + ': ' + args.bot);
-    return spec;
+    return args.mode ? { ...spec, selection: executionScope(spec, args, entries) } : spec;
   });
 }

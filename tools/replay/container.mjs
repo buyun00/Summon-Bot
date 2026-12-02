@@ -99,6 +99,7 @@ async function step(run, action, alias) {
 }
 
 async function execute(spec, opt) {
+  opt = { ...opt, variant: spec.selection.variant, platform: spec.selection.platform };
   const run = new Run(spec, opt), root = await mkdtemp('/tmp/summon-replay-');
   const api = run.api = new Gateway(run, root);
   run.liveAttempts = 0;
@@ -150,7 +151,13 @@ async function execute(spec, opt) {
     tls?.hold(false);
     await server?.close();
     await rm(root, { recursive: true, force: true });
-    console.log(JSON.stringify({ case: spec.id, mode: opt.mode, record: 'replay.case', boundary: 'user gateway HTTP / model SDK / ExecRunner or built-in Pi',
+    const components = [...new Set(run.trace.filter(e => ['web.ready','hub.ready'].includes(e.stage)).map(e => e.stage.split('.')[0]))];
+    const appliedFault = opt.fault && run.trace.some(e => e.stage === 'wire removed receipt output') ? opt.fault : null;
+    const platformAvailable = opt.platform === 'web' ? components.includes('web') : opt.platform === 'relay' && components.includes('hub');
+    const boundary = components.length ? ['user gateway HTTP', ...components.map(c => c === 'web' ? 'product Web HTTP' : 'product Relay Hub')].join(' / ')
+      : 'user gateway HTTP / model SDK / ExecRunner or built-in Pi';
+    console.log(JSON.stringify({ case: spec.id, mode: opt.mode, record: 'replay.case', boundary, requested: spec.selection, components,
+      platform: platformAvailable ? opt.platform : null, variant: !opt.fault || appliedFault ? opt.variant : null, applied_fault: appliedFault,
       result: run.failure?.category || 'passed', ...run.failure, elapsed_ms: Math.round(performance.now() - run.started),
       trace: run.trace, usage: run.usage, provider_http_attempts: run.liveAttempts,
       ...(actions ? { target_actions: actions } : {}), ...(run.observationError ? { observation_error: run.observationError } : {}) },
