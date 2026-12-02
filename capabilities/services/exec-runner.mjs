@@ -34,6 +34,19 @@ function rejectUnsubmitted(code, message) {
   throw Object.assign(new Error(message), { code, status: 409, beforeSubmit: true });
 }
 
+async function waitForFirstCodexTurn(turn, signal) {
+  if (!signal) return turn;
+  signal.throwIfAborted();
+  const aborted = Promise.withResolvers();
+  const onAbort = () => aborted.reject(signal.reason);
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await Promise.race([turn, aborted.promise]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
 function resolveExecTimeoutMs(data) {
   if (data?.timeout_sec == null) return DEFAULT_EXEC_TIMEOUT_MS;
   const num = Number(data.timeout_sec);
@@ -1394,7 +1407,7 @@ export class ExecRunner {
     }
 
     if (kind === 'steer' && live.firstCodexTurn) {
-      const ready = await live.firstCodexTurn.promise;
+      const ready = await waitForFirstCodexTurn(live.firstCodexTurn.promise, signal);
       signal?.throwIfAborted();
       if (!ready || live.settled || live.stopping || this.closing) reject('input_closed', 'The Codex turn is no longer accepting input', 409);
     }

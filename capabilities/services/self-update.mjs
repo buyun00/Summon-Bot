@@ -583,7 +583,7 @@ export class SelfUpdateService {
     const pendingModels = (this.platform?.resources?.recordCurrentUsage?.()?.pending || [])
       .filter(item => item.resource === 'models').length;
 
-    if (activeRuns === 0 && !flushing && pendingModels === 0 && this.platform.exec.drainStatus().ready) {
+    if (activeRuns === 0 && !flushing && pendingModels === 0 && this.platform?.exec?.drainStatus?.().ready !== false) {
       scheduled.signaled = true;
       void writeFile(scheduled.drainReadyFile, new Date().toISOString(), 'utf8').catch(() => {});
     }
