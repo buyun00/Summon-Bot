@@ -18,6 +18,7 @@ Windows 负责准备源码与配置，GitHub Actions 的 macOS runner 负责 Xco
 | 描述文件名称 | `Summon App Store` |
 | 描述文件类型 | App Store Connect（部分界面显示 App Store） |
 | 内部测试组 | 在 **Summon Bot 应用内**创建 `Personal` |
+| 外部测试组 | 在 **Summon Bot 应用内**创建 `Alpha Test`（可选开启公开链接） |
 | 工程 / Scheme | `ios/Summon.xcodeproj` / `SummonBot` |
 | 最低系统要求 | iOS / iPadOS 26 |
 
@@ -111,11 +112,12 @@ gh workflow run ios-testflight.yml --repo buyun00/Summon-Bot --ref main -f actio
 | Secrets `SUMMON_ASC_KEY_ID`、`SUMMON_ASC_ISSUER_ID`、`SUMMON_ASC_PRIVATE_KEY` | App Store Connect 上传与分发凭据 |
 | Variable `SUMMON_APPLE_TEAM_ID` | `6Y29E7PSVF` |
 | Variable `SUMMON_TESTFLIGHT_GROUP` | `Personal` |
+| Variable `SUMMON_TESTFLIGHT_EXTERNAL_GROUP` | 可选，默认为 `Alpha Test`（填 `none` 可关闭外部组自动分发） |
 | Variable `SUMMON_IOS_RELEASE_ENABLED` | 材料齐全后设为 `true` |
 
 - `SUMMON_IOS_RELEASE_ENABLED=true` 后，推送 `main` 上的 `release.json` 变更会自动触发发布；也可手动运行 `action=compile` 仅做无签名编译验证。
 - CI 构建号格式为 `<buildNumber>.<GITHUB_RUN_NUMBER>.<GITHUB_RUN_ATTEMPT>`（例如 `172.12.1`），始终以 Actions 汇总中的实际版本与完整构建号为准。
-- 工作流依次执行：配置校验 → Xcode 归档 → 签名导出 → API 上传 → 等待 Apple 处理 → 核对准确版本/构建号 → 关联内部组 → 回读 `IN_BETA_TESTING` 状态。
+- 工作流依次执行：配置校验 → Xcode 归档 → 签名导出 → API 上传 → 等待 Apple 处理 → 核对准确版本/构建号 → 关联内部组并回读 `IN_BETA_TESTING` → 自动写入测试说明、关联外部组 `Alpha Test` 并在需要时提交 Beta App 审核。
 - 若超过 30 分钟 Apple 仍在处理，可用汇总记录的版本与完整构建号续接分发：
 
 ```powershell

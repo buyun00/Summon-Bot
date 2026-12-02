@@ -18,6 +18,7 @@ Windows prepares the source tree and repository configuration; GitHub Actions ma
 | Provisioning Profile Name | `Summon App Store` |
 | Profile Type | App Store Connect (App Store) |
 | Internal Testing Group | `Personal` inside the **Summon Bot** app record |
+| External Testing Group | `Alpha Test` inside the **Summon Bot** app record (optional Public Link) |
 | Project / Scheme | `ios/Summon.xcodeproj` / `SummonBot` |
 | Minimum OS | iOS / iPadOS 26 |
 
@@ -111,11 +112,12 @@ gh workflow run ios-testflight.yml --repo buyun00/Summon-Bot --ref main -f actio
 | Secrets `SUMMON_ASC_KEY_ID`, `SUMMON_ASC_ISSUER_ID`, `SUMMON_ASC_PRIVATE_KEY` | App Store Connect upload & distribution credentials |
 | Variable `SUMMON_APPLE_TEAM_ID` | `6Y29E7PSVF` |
 | Variable `SUMMON_TESTFLIGHT_GROUP` | `Personal` |
+| Variable `SUMMON_TESTFLIGHT_EXTERNAL_GROUP` | Optional, defaults to `Alpha Test` (set to `none` to disable external auto-distribution) |
 | Variable `SUMMON_IOS_RELEASE_ENABLED` | Set to `true` once all assets are verified |
 
 - With `SUMMON_IOS_RELEASE_ENABLED=true`, changes to `release.json` on `main` automatically trigger TestFlight release; pass `action=compile` for an unsigned compilation check.
 - CI build numbers follow `<buildNumber>.<GITHUB_RUN_NUMBER>.<GITHUB_RUN_ATTEMPT>` (for example, `172.12.1`). Always check the Actions summary for the exact TestFlight version and full build number.
-- Pipeline steps: config validation → Xcode archive → signed export → API upload → Apple processing → exact version/build verification → internal group assignment → `IN_BETA_TESTING` readback.
+- Pipeline steps: config validation → Xcode archive → signed export → API upload → Apple processing → exact version/build verification → internal group assignment & `IN_BETA_TESTING` readback → automatic "What to Test" localization, external `Alpha Test` group assignment, and Beta App Review submission when required.
 - If Apple processing exceeds 30 minutes, resume distribution with the uploaded version and full build number from the summary:
 
 ```powershell

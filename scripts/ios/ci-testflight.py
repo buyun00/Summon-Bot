@@ -1,4 +1,4 @@
-"""Resume processing and internal TestFlight delivery for one uploaded build."""
+"""Resume processing and internal/external TestFlight delivery for one uploaded build."""
 import argparse
 import json
 import os
@@ -11,7 +11,7 @@ import urllib.request
 
 
 class AppleAPI:
-    def __call__(self, path, body=None, *, allow_missing=False):
+    def __call__(self, path, body=None, *, method=None, allow_missing=False):
         import jwt
         now = int(time.time())
         token = jwt.encode(dict(iss=os.environ['ASC_ISSUER_ID'], iat=now, exp=now + 600,
@@ -21,7 +21,8 @@ class AppleAPI:
         if urllib.parse.urlsplit(url).netloc != 'api.appstoreconnect.apple.com' or not url.startswith('https://'):
             raise RuntimeError('Unexpected App Store Connect pagination URL')
         request = urllib.request.Request(url,
-            data=json.dumps(body).encode() if body else None,
+            data=json.dumps(body).encode() if body is not None else None,
+            method=method or ('POST' if body is not None else 'GET'),
             headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
@@ -32,8 +33,14 @@ class AppleAPI:
                 return {}
             if error.code == 429 or error.code >= 500:
                 raise ConnectionError(f'Apple temporarily unavailable (HTTP {error.code})') from None
-            raise RuntimeError(f'Apple API HTTP {error.code} for {path.split("?")[0]}; '
-                               'check API key permissions and the internal group configuration') from None
+            detail = ''
+            try:
+                payload = json.loads(error.read() or b'{}')
+                first = (payload.get('errors') or [{}])[0]
+                detail = ' — ' + ': '.join(x for x in (first.get('code'), first.get('detail')) if x) if first else ''
+            except Exception:
+                detail = ''
+            raise RuntimeError(f'Apple API HTTP {error.code} for {path.split("?")[0]}{detail}') from None
         except urllib.error.URLError:
             raise ConnectionError('Apple API connection failed') from None
 
@@ -107,6 +114,63 @@ def check_build(api, app_id, group, version, build_number):
     return 'Available in internal TestFlight', build['id']
 
 
+def ensure_whats_new(api, build_id, version, build_number):
+    whats_new = (os.environ.get('TESTFLIGHT_WHATS_NEW') or '').strip() or (
+        f'Summon Bot {version} ({build_number}) 测试版本更新。'
+    )
+    quoted = urllib.parse.quote(build_id, safe='')
+    existing = list(records(api, '/v1/builds/' + quoted + '/betaBuildLocalizations?limit=50'))
+    target = next((loc for loc in existing if (loc.get('attributes') or {}).get('locale') == 'zh-Hans'), None)
+    if target is None and existing:
+        target = existing[0]
+    if target is not None:
+        if not ((target.get('attributes') or {}).get('whatsNew') or '').strip():
+            api('/v1/betaBuildLocalizations/' + urllib.parse.quote(target['id'], safe=''), {
+                'data': {
+                    'type': 'betaBuildLocalizations',
+                    'id': target['id'],
+                    'attributes': {'whatsNew': whats_new},
+                }
+            }, method='PATCH')
+        return
+    api('/v1/betaBuildLocalizations', {
+        'data': {
+            'type': 'betaBuildLocalizations',
+            'attributes': {'locale': 'zh-Hans', 'whatsNew': whats_new},
+            'relationships': {'build': {'data': {'type': 'builds', 'id': build_id}}},
+        }
+    })
+
+
+def distribute_external(api, build_id, group, version, build_number):
+    group_name = group['attributes']['name']
+    group_id = group['id']
+    quoted_build = urllib.parse.quote(build_id, safe='')
+    ensure_whats_new(api, build_id, version, build_number)
+    members = records(api, '/v1/betaGroups/' + urllib.parse.quote(group_id, safe='') + '/relationships/builds?limit=200')
+    if not any(item['id'] == build_id for item in members):
+        api('/v1/betaGroups/' + urllib.parse.quote(group_id, safe='') + '/relationships/builds',
+            {'data': [{'type': 'builds', 'id': build_id}]})
+
+    detail = api('/v1/builds/' + quoted_build + '/buildBetaDetail', allow_missing=True).get('data') or {}
+    ext_state = (detail.get('attributes') or {}).get('externalBuildState') or 'UNKNOWN'
+    if ext_state == 'READY_FOR_BETA_SUBMISSION':
+        try:
+            api('/v1/betaAppReviewSubmissions', {
+                'data': {
+                    'type': 'betaAppReviewSubmissions',
+                    'relationships': {'build': {'data': {'type': 'builds', 'id': build_id}}},
+                }
+            })
+        except RuntimeError as error:
+            if 'HTTP 409' not in str(error):
+                raise
+        detail = api('/v1/builds/' + quoted_build + '/buildBetaDetail', allow_missing=True).get('data') or {}
+        ext_state = (detail.get('attributes') or {}).get('externalBuildState') or ext_state
+
+    return f'External TestFlight group {group_name}: {ext_state}.'
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--version')
@@ -128,11 +192,22 @@ def main():
     if len(apps) != 1:
         raise RuntimeError('Expected exactly one App Store Connect app')
     app_id = apps[0]['id']
-    groups = records(api, '/v1/apps/' + app_id + '/betaGroups?limit=200')
-    name = os.environ.get('TESTFLIGHT_GROUP') or 'Personal'
-    groups = [g for g in groups if g['attributes']['name'] == name and g['attributes']['isInternalGroup']]
+    all_groups = list(records(api, '/v1/apps/' + app_id + '/betaGroups?limit=200'))
+    name = (os.environ.get('TESTFLIGHT_GROUP') or 'Personal').strip()
+    groups = [g for g in all_groups if g['attributes']['name'] == name and g['attributes']['isInternalGroup']]
     if len(groups) != 1:
         raise RuntimeError('Expected one existing internal group named ' + name)
+
+    raw_ext = (os.environ.get('TESTFLIGHT_EXTERNAL_GROUP') or '').strip()
+    ext_name = '' if raw_ext.lower() in ('none', 'off', 'false', '-') else (raw_ext or 'Alpha Test')
+    ext_group = None
+    if ext_name:
+        ext_matches = [g for g in all_groups if g['attributes']['name'] == ext_name and not g['attributes']['isInternalGroup']]
+        if len(ext_matches) == 1:
+            ext_group = ext_matches[0]
+        else:
+            print(f'::warning::External TestFlight group "{ext_name}" not found uniquely; skipping external distribution.')
+
     deadline = time.monotonic() + 1800
     previous = None
     while time.monotonic() < deadline:
@@ -144,10 +219,20 @@ def main():
             print(f'{version} ({build_number}): {status}', flush=True)
             previous = status
         if build_id:
-            summary = f'Summon Bot {version} ({build_number}) is available in internal TestFlight group {name}.\n'
+            lines = [f'Summon Bot {version} ({build_number}) is available in internal TestFlight group {name}.']
+            if ext_group is not None:
+                try:
+                    ext_note = distribute_external(api, build_id, ext_group, version, build_number)
+                    lines.append(ext_note)
+                except (RuntimeError, ConnectionError) as error:
+                    warn = f'External TestFlight distribution for {ext_name} did not complete: {error}'
+                    print('::warning::' + warn)
+                    lines.append(warn)
+            summary = '\n'.join(lines) + '\n'
             print(summary)
             print('TestFlight availability ' + json.dumps(dict(
-                available=True, version=version, build=build_number, group=name)))
+                available=True, version=version, build=build_number, group=name,
+                externalGroup=ext_group['attributes']['name'] if ext_group else None)))
             if os.environ.get('GITHUB_STEP_SUMMARY'):
                 with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as file:
                     file.write(summary)

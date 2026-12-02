@@ -63,7 +63,7 @@ jobs:
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/summon-derived" \
             CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/summon-build.log" 2>&1 || { tail -n 150 "$RUNNER_TEMP/summon-build.log"; exit 1; }
           echo 'iPhone compilation completed. No signed archive was uploaded.' >> "$GITHUB_STEP_SUMMARY"
-      - name: Process internal TestFlight distribution
+      - name: Process TestFlight distribution
         if: env.ACTION != 'compile'
         timeout-minutes: 35
         env:
@@ -71,6 +71,7 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.SUMMON_ASC_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.SUMMON_ASC_PRIVATE_KEY }}
           TESTFLIGHT_GROUP: ${{ vars.SUMMON_TESTFLIGHT_GROUP }}
+          TESTFLIGHT_EXTERNAL_GROUP: ${{ vars.SUMMON_TESTFLIGHT_EXTERNAL_GROUP }}
           BUILD_VERSION: ${{ inputs.version }}
           BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
