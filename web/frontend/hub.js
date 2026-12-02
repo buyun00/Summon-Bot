@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const DEFAULT_HUB_URL = 'https://8.163.53.156';
+  const DEFAULT_HUB_URL = 'https://summon.jiayan.ink';
   const PROTOCOL_VERSION = 3;
   const LAST_NODE_KEY = 'summon:hub:active-node:v1';
 

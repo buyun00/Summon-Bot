@@ -37,7 +37,8 @@ Windows、macOS 和 Android 的公开包均由 Actions 发布，iOS 经 TestFlig
 | Windows 本机发行物 | `D:/Relay-Bot-data/client-releases` |
 | 各平台远程发行物 | GitHub Releases：`buyun00/Summon-Bot` |
 | 正式公网入口（作者自管实例） | `https://bot.lin0.org` |
-| 默认远端中转 Hub（`release.json`） | `https://8.163.53.156` |
+| 默认远端中转 Hub（`release.json`） | `https://summon.jiayan.ink` |
+| 中转 Hub 的 HTTPS 证书 | 阿里云主机上的 Caddy 向 Let's Encrypt 为 `summon.jiayan.ink` 申请证书，并自动续期 |
 | 同一环境的本机入口 | `http://127.0.0.1:8787` |
 
 - 外部用户直接安装桌面发行包时，新机器默认将数据存放在 `%APPDATA%\Relay\data`（Windows）或 `~/Library/Application Support/Relay/data`（macOS）；上表 `D:/Relay-Bot-data` 与 `https://bot.lin0.org` 仅指作者本机正式实例的既有约定。

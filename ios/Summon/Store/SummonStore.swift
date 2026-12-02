@@ -69,7 +69,7 @@ final class SummonStore {
     @ObservationIgnored private var storageDirectory: URL?
 
     var isConfigured: Bool { client != nil }
-    var savedToken: String { SummonKeychain.token(for: settings.baseURL) }
+    var savedToken: String { SummonKeychain.token(for: settings.storageKey) }
     var userDisplayName: String {
         if let profile = userProfile {
             return profile.trimmedDisplayName ?? "用户"
@@ -122,15 +122,11 @@ final class SummonStore {
         if let data = defaults.data(forKey: settingsKey),
            var saved = try? JSONDecoder().decode(SummonConnectionSettings.self, from: data) {
             var shouldPersist = false
-            if saved.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                .lowercased() == "https://bot.lin0.org" {
-                let oldEndpoint = saved.baseURL
-                let oldToken = SummonKeychain.token(for: oldEndpoint)
-                if !oldToken.isEmpty {
-                    try? SummonKeychain.save(token: oldToken, for: SummonAPIClient.defaultHubURL)
-                    try? SummonKeychain.save(token: "", for: oldEndpoint)
-                }
+            if let previous = try? SummonAPIClient.normalizedURL(saved.baseURL),
+               previous.scheme?.lowercased() == "https", previous.path.isEmpty,
+               previous.port == nil || previous.port == 443,
+               ["8.163.53.156", "bot.lin0.org"].contains(previous.host?.lowercased() ?? "") {
+                saved.localStorageID = saved.storageKey
                 saved.baseURL = SummonAPIClient.defaultHubURL
                 shouldPersist = true
             }
@@ -215,7 +211,11 @@ final class SummonStore {
 
     private func finishHubAuth(url: URL, result: SummonHubAuthResponse) async throws {
         let endpoint = url.absoluteString
-        try SummonKeychain.save(token: result.token, for: endpoint)
+        let next = SummonConnectionSettings(baseURL: endpoint,
+            userName: result.user.displayName?.nilIfEmpty ?? result.user.username,
+            hubUsername: result.user.username,
+            localStorageID: endpoint == settings.baseURL ? settings.localStorageID : nil)
+        try SummonKeychain.save(token: result.token, for: next.storageKey)
         SummonPush.shared.changeServer()
         disconnect()
         clearServerState()
@@ -224,12 +224,7 @@ final class SummonStore {
         remoteNodeBots = [:]
         activeNodeID = nil
         filterNodeID = nil
-        settings = SummonConnectionSettings(
-            baseURL: endpoint,
-            userName: result.user.displayName?.nilIfEmpty ?? result.user.username,
-            hubUsername: result.user.username,
-            activeNodeID: nil
-        )
+        settings = next
         if let data = try? JSONEncoder().encode(settings) { defaults.set(data, forKey: settingsKey) }
         client = SummonAPIClient(baseURL: url, token: result.token, nodeID: nil)
         errorMessage = nil
@@ -251,7 +246,7 @@ final class SummonStore {
         activeNodeID = nil
         filterNodeID = nil
         if !settings.baseURL.isEmpty {
-            try? SummonKeychain.save(token: "", for: settings.baseURL)
+            try? SummonKeychain.save(token: "", for: settings.storageKey)
         }
         settings = SummonConnectionSettings(baseURL: "", userName: settings.userName, hubUsername: nil, activeNodeID: nil)
         if let data = try? JSONEncoder().encode(settings) { defaults.set(data, forKey: settingsKey) }
@@ -298,12 +293,13 @@ final class SummonStore {
         catch SummonAPIError.http(503, _, "updating") { startup = nil }
         catch { throw startupError(error) }
         let previousToken = savedToken
-        try SummonKeychain.save(token: newToken, for: endpoint)
+        let next = SummonConnectionSettings(baseURL: endpoint, userName: settings.userName,
+            localStorageID: changed ? nil : settings.localStorageID)
+        try SummonKeychain.save(token: newToken, for: next.storageKey)
         if changed || newToken != previousToken { SummonPush.shared.changeServer() }
         disconnect()
         if changed { clearServerState() }
-        settings = SummonConnectionSettings(baseURL: endpoint,
-            userName: settings.userName)
+        settings = next
         if let data = try? JSONEncoder().encode(settings) { defaults.set(data, forKey: settingsKey) }
         client = newClient
         if changed { restoreSnapshot() }
@@ -1440,7 +1436,7 @@ final class SummonStore {
 
     private var snapshotURL: URL? {
         guard let directory = storageDirectory, !settings.baseURL.isEmpty else { return nil }
-        let encoded = Data(settings.baseURL.utf8).base64EncodedString()
+        let encoded = Data(settings.storageKey.utf8).base64EncodedString()
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "+", with: "-")
         let pieces = stride(from: 0, to: encoded.count, by: 120).map { offset in
             let start = encoded.index(encoded.startIndex, offsetBy: offset)
@@ -1458,10 +1454,10 @@ final class SummonStore {
             return try? decoder.decode(type, from: data)
         }
         let composerURL = url.deletingLastPathComponent().appending(path: "composer.json")
-        if let snapshot = decode(LocalSnapshot.self, url), snapshot.endpoint == settings.baseURL {
+        if let snapshot = decode(LocalSnapshot.self, url), snapshot.endpoint == settings.storageKey {
             loadSnapshot(snapshot)
         }
-        if let composer = decode(LocalComposer.self, composerURL), composer.endpoint == settings.baseURL {
+        if let composer = decode(LocalComposer.self, composerURL), composer.endpoint == settings.storageKey {
             loadComposer(composer)
         }
     }
@@ -1492,7 +1488,7 @@ final class SummonStore {
     @discardableResult
     private func persistComposer() -> Bool {
         guard let folder = snapshotURL?.deletingLastPathComponent() else { return false }
-        let composer = LocalComposer(endpoint: settings.baseURL,
+        let composer = LocalComposer(endpoint: settings.storageKey,
             pendingMessages: pendingMessages, drafts: drafts, draftAttachments: draftAttachments,
             draftMentions: draftMentions, draftReplies: draftReplies, draftReferences: draftReferences)
         do {
@@ -1519,7 +1515,7 @@ final class SummonStore {
         let trimmedHistory = messageHistory.mapValues { Array($0.suffix(100)) }
         let keptMessageIDs = Set(trimmedHistory.values.flatMap { $0.map(\.id) })
         let trimmedSummaries = messageSummaries.filter { keptMessageIDs.contains($0.key) }
-        let saved = LocalSnapshot(endpoint: settings.baseURL, historyEpoch: historyEpoch, bots: bots, rooms: rooms,
+        let saved = LocalSnapshot(endpoint: settings.storageKey, historyEpoch: historyEpoch, bots: bots, rooms: rooms,
             messageHistory: trimmedHistory, summaries: trimmedSummaries.isEmpty ? nil : trimmedSummaries, savedAt: lastSyncAt ?? Date())
         do {
             try saveLocal(saved, to: url)

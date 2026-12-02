@@ -119,7 +119,7 @@ class SummonStore(private val app: Context) {
     private val storageDirectory = File(app.filesDir, "RelayNative")
 
     val isConfigured: Boolean get() = client != null
-    val savedToken: String get() = SummonKeystore.token(app, settings.baseURL)
+    val savedToken: String get() = SummonKeystore.token(app, settings.storageKey)
     val userDisplayName: String
         get() {
             userProfile?.let { return it.trimmedDisplayName ?: "用户" }
@@ -158,16 +158,9 @@ class SummonStore(private val app: Context) {
             val previous = SummonJson.parse(saved)
             var parsed = SummonConnectionSettings.parse(previous)
             var shouldPersist = previous.obj?.containsKey("workspaceID") == true
-            if (parsed.baseURL.trim().trimEnd('/').equals("https://bot.lin0.org", ignoreCase = true)) {
-                val oldEndpoint = parsed.baseURL
-                val oldToken = SummonKeystore.token(app, oldEndpoint)
-                if (oldToken.isNotEmpty()) {
-                    runCatching {
-                        SummonKeystore.save(app, oldToken, SummonApiClient.DEFAULT_HUB_URL)
-                        SummonKeystore.save(app, "", oldEndpoint)
-                    }
-                }
-                parsed = parsed.copy(baseURL = SummonApiClient.DEFAULT_HUB_URL)
+            val savedOrigin = parsed.baseURL.trim().trimEnd('/').lowercase().removeSuffix(":443")
+            if (savedOrigin in setOf("https://8.163.53.156", "https://bot.lin0.org")) {
+                parsed = parsed.copy(baseURL = SummonApiClient.DEFAULT_HUB_URL, localStorageID = parsed.storageKey)
                 shouldPersist = true
             }
             settings = parsed
@@ -234,7 +227,13 @@ class SummonStore(private val app: Context) {
 
     private suspend fun finishHubAuth(url: java.net.URI, result: SummonHubAuthResult) {
         val endpoint = url.toString()
-        SummonKeystore.save(app, result.token, endpoint)
+        val next = SummonConnectionSettings(
+            baseURL = endpoint,
+            userName = result.displayName.ifBlank { result.username },
+            hubUsername = result.username,
+            localStorageID = settings.localStorageID.takeIf { endpoint == settings.baseURL },
+        )
+        SummonKeystore.save(app, result.token, next.storageKey)
         disconnect()
         clearServerState()
         hubNodes = emptyList()
@@ -242,12 +241,7 @@ class SummonStore(private val app: Context) {
         remoteNodeBots = emptyMap()
         activeNodeID = null
         filterNodeID = null
-        settings = SummonConnectionSettings(
-            baseURL = endpoint,
-            userName = result.displayName.ifBlank { result.username },
-            hubUsername = result.username,
-            activeNodeID = null,
-        )
+        settings = next
         prefs.edit().putString(SETTINGS_KEY, settings.toJson().encode().toString()).apply()
         client = SummonApiClient(url, result.token, null)
         errorMessage = null
@@ -266,7 +260,7 @@ class SummonStore(private val app: Context) {
         remoteNodeBots = emptyMap()
         activeNodeID = null
         filterNodeID = null
-        if (settings.baseURL.isNotEmpty()) SummonKeystore.save(app, "", settings.baseURL)
+        if (settings.baseURL.isNotEmpty()) SummonKeystore.save(app, "", settings.storageKey)
         settings = SummonConnectionSettings("", settings.userName, null, null)
         prefs.edit().putString(SETTINGS_KEY, settings.toJson().encode().toString()).apply()
         client = null
@@ -305,10 +299,11 @@ class SummonStore(private val app: Context) {
         catch (_: java.net.UnknownHostException) { null }
         catch (_: java.io.InterruptedIOException) { null }
         catch (_: java.net.SocketException) { null }
-        SummonKeystore.save(app, token.trim(), endpoint)
+        val next = SummonConnectionSettings(endpoint, settings.userName, localStorageID = settings.localStorageID.takeUnless { changed })
+        SummonKeystore.save(app, token.trim(), next.storageKey)
         disconnect()
         if (changed) clearServerState()
-        settings = SummonConnectionSettings(endpoint, settings.userName)
+        settings = next
         prefs.edit().putString(SETTINGS_KEY, settings.toJson().encode().toString()).apply()
         client = newClient
         if (changed) restoreSnapshot()
@@ -1388,7 +1383,7 @@ class SummonStore(private val app: Context) {
 
     private fun snapshotFile(): File? {
         if (settings.baseURL.isEmpty()) return null
-        val key = android.util.Base64.encodeToString(settings.baseURL.toByteArray(), android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE)
+        val key = android.util.Base64.encodeToString(settings.storageKey.toByteArray(), android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE)
         val directory = key.chunked(120).fold(File(storageDirectory, "instances")) { root, part -> File(root, part) }
         return File(directory, "snapshot.json")
     }
@@ -1427,7 +1422,7 @@ class SummonStore(private val app: Context) {
     private fun persistComposer(): Boolean {
         val target = snapshotFile() ?: return false
         val composer = SummonJson.obj(
-            "endpoint" to SummonJson.Str(settings.baseURL),
+            "endpoint" to SummonJson.Str(settings.storageKey),
             "pendingMessages" to SummonJson.Arr(pendingMessages.map(SummonPendingMessage::toJson)),
             "drafts" to SummonJson.Obj(drafts.mapValues { SummonJson.Str(it.value) }),
             "draftAttachments" to SummonJson.Obj(draftAttachments.mapValues { SummonJson.Arr(it.value.map(SummonAttachment::toJson)) }),
@@ -1440,7 +1435,7 @@ class SummonStore(private val app: Context) {
 
     private fun readLocal(source: File): SummonJson? =
         runCatching { SummonJson.parse(AtomicFile(source).readFully().toString(Charsets.UTF_8)) }.getOrNull()
-            ?.takeIf { it["endpoint"].string == settings.baseURL }
+            ?.takeIf { it["endpoint"].string == settings.storageKey }
 
     private fun schedulePersistence() {
         persistenceJob?.cancel()
@@ -1461,7 +1456,7 @@ class SummonStore(private val app: Context) {
         val cachedSummaries = messageSummaries.filterKeys { it in keptMessageIDs }
             .mapValues { SummonJson.Arr(it.value.map(SummonMessageSummary::toJson)) }
         val snapshot = SummonJson.obj(
-            "endpoint" to SummonJson.Str(settings.baseURL), "historyEpoch" to historyEpoch.strOrNull(),
+            "endpoint" to SummonJson.Str(settings.storageKey), "historyEpoch" to historyEpoch.strOrNull(),
             "bots" to SummonJson.Arr(bots.map(SummonBot::toJson)), "rooms" to SummonJson.Arr(rooms.map(SummonRoom::toJson)),
             "messageHistory" to SummonJson.Obj(cachedMessages),
             "summaries" to SummonJson.Obj(cachedSummaries),

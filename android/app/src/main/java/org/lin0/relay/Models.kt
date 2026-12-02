@@ -924,12 +924,17 @@ data class SummonConnectionSettings(
     val userName: String = "本地账户",
     val hubUsername: String? = null,
     val activeNodeID: String? = null,
+    // Keystore and offline data keep their local identifier when the Hub moves.
+    val localStorageID: String? = null,
 ) {
+    val storageKey: String get() = localStorageID ?: baseURL
+
     fun toJson(): SummonJson = SummonJson.obj(
         "baseURL" to SummonJson.Str(baseURL),
         "userName" to SummonJson.Str(userName),
         "hubUsername" to (hubUsername?.let { SummonJson.Str(it) } ?: SummonJson.Null),
         "activeNodeID" to (activeNodeID?.let { SummonJson.Str(it) } ?: SummonJson.Null),
+        "localStorageID" to (localStorageID?.let { SummonJson.Str(it) } ?: SummonJson.Null),
     )
 
     companion object {
@@ -938,6 +943,7 @@ data class SummonConnectionSettings(
             userName = json["userName"].string?.ifBlank { "本地账户" } ?: "本地账户",
             hubUsername = json["hubUsername"].string,
             activeNodeID = json["activeNodeID"].string,
+            localStorageID = json["localStorageID"].string,
         )
     }
 }

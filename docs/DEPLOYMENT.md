@@ -37,7 +37,8 @@ explicitly requested. Fix real errors directly and report exact modified files, 
 | Local Windows releases | `D:/Relay-Bot-data/client-releases` |
 | Remote client releases | GitHub Releases: `buyun00/Summon-Bot` |
 | Public instance URL (author's host) | `https://bot.lin0.org` |
-| Default remote Relay Hub (`release.json`) | `https://8.163.53.156` |
+| Default remote Relay Hub (`release.json`) | `https://summon.jiayan.ink` |
+| Relay Hub HTTPS certificate | Caddy on the Alibaba Cloud host obtains and renews the Let's Encrypt certificate for `summon.jiayan.ink` |
 | Local loopback URL | `http://127.0.0.1:8787` |
 
 - Fresh external installs from GitHub Releases default to `%APPDATA%\Relay\data` on Windows and `~/Library/Application Support/Relay/data` on macOS; `D:/Relay-Bot-data` and `https://bot.lin0.org` in the table above apply only to the author's existing production host.

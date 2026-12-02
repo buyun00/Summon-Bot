@@ -598,6 +598,9 @@ struct SummonConnectionSettings: Codable, Equatable, Sendable {
     var userName: String = "本地账户"
     var hubUsername: String? = nil
     var activeNodeID: String? = nil
+    // The keychain and offline data keep their local identifier when the Hub moves.
+    var localStorageID: String? = nil
+    var storageKey: String { localStorageID ?? baseURL }
 }
 
 enum SummonJSONValue: Codable, Equatable, Sendable {
