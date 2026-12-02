@@ -2,6 +2,8 @@
 
 # Summon Bot end-to-end replay
 
+After a feature or fix, use the selection guide to find the relevant targets, platforms and cases. [Choosing replays for a change](TEST_SELECTION.md)
+
 Use Node 24, the locked npm dependencies and Docker on a dedicated disposable Linux runner. The driver negotiates the gateway protocol, subscribes as the synthetic user and sends through the room HTTP API. It reads messages, deliveries, calls, executions and usage back through the gateway. The product model SDK streams OpenAI chat completions and its ExecRunner launches the scripted Codex bridge. The Pi case uses the built-in Pi runtime.
 
 ```sh

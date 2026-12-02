@@ -2,6 +2,8 @@
 
 # Summon Bot 端到端回放
 
+完成功能或修复后，从选测指南查找对应的目标、平台和案例。[按改动选择回放](TEST_SELECTION.zh-CN.md)
+
 在专用的一次性 Linux 运行机上使用 Node 24、锁定的 npm 依赖和 Docker。驱动器用合成用户凭据协商网关协议，订阅事件流，通过群消息 HTTP API 发言，再从群消息、投递、调用、会话和用量 API 读回结果。产品模型 SDK 实际发送 OpenAI Chat Completions 流式请求，ExecRunner 启动脚本 Codex 引擎。Pi 案例使用产品内置的 Pi 运行时。
 
 ```sh

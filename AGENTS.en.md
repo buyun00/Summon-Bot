@@ -16,6 +16,7 @@ These conventions apply throughout the repository. The user established them on 
 - Do not maintain compatibility layers, old entry points or configuration fallbacks. When existing data needs to change, convert it once to the current format, then remove the conversion code and obsolete configuration. Preserve valid conversations, memories, tool records and user files.
 - Make the changes needed for the current request and deliver them directly. Continue with authorized execution, startup or deployment.
 - Run regression, unit, integration, browser, real-model or other tests only when the user explicitly requests them. Do not add tests or restore deleted tests or test entry points.
+- After implementing a feature or fix, select replay targets for the behavior that changed. Planning is read-only. Run the selected cases when the user has explicitly requested verification. [Choosing replays for a change](tools/replay/TEST_SELECTION.md)
 - Do not compute or compare hashes of files, directories, artifacts or data. Do not add integrity scans or provenance checks.
 - Do not repeat acceptance checks or make tests, hashes, extra receipts, evidence files or process reports prerequisites for delivery.
 - When execution is necessary, perform the required build, configuration and startup. Fix actual errors without broadening the verification scope.
