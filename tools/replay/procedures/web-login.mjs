@@ -69,10 +69,15 @@ export async function execute(run, { expect, startWeb, stopWeb }) {
     const active = await open(web.url, messagePath, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
       body: JSON.stringify({ text: '限流窗口仍可归档', clientId: 'during-rate-limit' }) });
     const accepted = await active.json();
+    const readback = await open(web.url, messagePath, { headers });
+    const webMessages = (await readback.json()).messages || [];
     expect('16.03 ordinary failed logins reach the configured limit and provide a positive retry window',
       bad.some(r => r.status === 401) && bad.at(-1).status === 429 && bad.at(-1).retryAfter > 0);
     expect('16.03 an already authenticated user posts and reads one new message during the limit',
-      active.ok && (await roomHistory(api, id)).filter(m => m.id === accepted.message?.id && m.clientId === 'during-rate-limit').length === 1);
+      active.ok && readback.ok && webMessages.filter(m => m.id === accepted.message?.id &&
+        m.clientId === 'during-rate-limit' && m.content === '限流窗口仍可归档').length === 1 &&
+      (await roomHistory(api, id)).filter(m => m.id === accepted.message?.id).length === 1,
+      { webPost: active.status, webGet: readback.status, message: accepted.message?.id });
   } else {
     const fileResult = await open(web.url, resource, { headers });
     const internal = await open(web.url, '/api/internal/webhooks-sync', { headers });

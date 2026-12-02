@@ -1912,9 +1912,10 @@
       "readiness": "script-written",
       "case": "web-limits",
       "lastRun": {
-        "result": "passed",
+        "result": "partial",
         "commit": "a965731",
-        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807377994"
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807377994",
+        "finding": "限流及已登录 Web POST 已独立观察，修订前的读取取自网关。需用同一 Web 会话读回原消息。"
       }
     }
   ],
