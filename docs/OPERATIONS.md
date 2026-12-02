@@ -2,7 +2,9 @@
 
 # Operations & Maintenance
 
-The installed Tauri desktop client hosts the Windows runtime at `%LOCALAPPDATA%/Summon Bot/summon-runtime`. Business data lives in `D:/Relay-Bot-data`. The public URL (`https://bot.lin0.org`) and the local URL (`http://127.0.0.1:8787`) reach the same instance.
+This guide documents maintenance for the author's single formal Windows host: the installed Tauri desktop client hosts the runtime at `%LOCALAPPDATA%/Summon Bot/summon-runtime` with business data in `D:/Relay-Bot-data`. That host's self-managed public URL (`https://bot.lin0.org`) and local URL (`http://127.0.0.1:8787`) reach the same instance, whereas `appUrl` in `release.json` (`https://8.163.53.156`) is the default remote Relay Hub address used by desktop and mobile pairing.
+
+> **Fresh installs on other machines**: External users installing the Tauri desktop package from GitHub Releases do not need `D:/Relay-Bot-data`. The desktop app reuses `D:/Relay-Bot-data` only if it already exists on Windows; otherwise it defaults to `%APPDATA%\Relay\data` on Windows and `~/Library/Application Support/Relay/data` on macOS. [Data root resolution](../scripts/installation/desktop.mjs#L54-L60) · [Default Hub URL](../web/backend/relay-connector.mjs#L8)
 
 ## 1. Start, Stop, Status & Logs
 

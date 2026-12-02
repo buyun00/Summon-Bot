@@ -38,7 +38,7 @@
           
           <rect x="12" y="90" width="652" height="26" rx="13" fill="#E8F4EC" stroke="#C9E2D0"/>
           <circle cx="28" cy="103" r="3.5" fill="#2E8548"/>
-          <text x="38" y="107"  class="font" font-size="11.8" fill="#2C4A35"><tspan font-weight="700" fill="#235E34">Fast-Read Steer · Schedule Bot:</tspan> Updated Thu to 11 AM train + 3 PM meeting in live job (no restart)</text>
+          <text x="38" y="107"  class="font" font-size="11.8" fill="#2C4A35"><tspan font-weight="700" fill="#235E34">Main Chat Steer · Schedule Bot:</tspan> Updated Thu to 11 AM train + 3 PM meeting in live job (no restart)</text>
         
         </g>
       

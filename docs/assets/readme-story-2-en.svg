@@ -99,11 +99,11 @@
   
     <g transform="translate(18, 762)">
       <use href="#en2-av-tool" transform="translate(22.00 50.00) scale(0.20886)"/>
-      <text x="58" y="20" class="font" font-size="16.5" font-weight="700" fill="#4B4840">Tool Bot <tspan font-weight="400" fill="#A6A093" font-size="14.5">10:02</tspan></text>
+      <text x="58" y="20" class="font" font-size="16.5" font-weight="700" fill="#4B4840">Infra Bot <tspan font-weight="400" fill="#A6A093" font-size="14.5">10:02</tspan></text>
       <path d="M 64 28 H 562 Q 582 28 582 48 V 146 Q 582 166 562 166 H 76 Q 56 166 56 146 V 36 Q 56 28 64 28 Z" fill="#EFECE4" stroke="#E4DFD2" stroke-width="1.1"/>
-      <text x="76" y="63" class="font" font-size="21" fill="#1F1E1B">No need! FFmpeg 8.1.2 is already installed</text><text x="76" y="94" class="font" font-size="21" fill="#1F1E1B">on this host—use this registered connection:</text>
+      <text x="76" y="63" class="font" font-size="21" fill="#1F1E1B">No need! FFmpeg 8.1.2 is already installed</text><text x="76" y="94" class="font" font-size="21" fill="#1F1E1B">on this host—reuse it via shared skills:</text>
         <rect x="76" y="112" width="242" height="34" rx="17" fill="#E4E0D5" stroke="#D3CCB9"/>
-        <text x="197" y="134.5" text-anchor="middle" class="font" font-size="15.5" font-weight="600" fill="#3F3C35">🔗 Connection cli-ffmpeg</text>
+        <text x="197" y="134.5" text-anchor="middle" class="font" font-size="15.5" font-weight="600" fill="#3F3C35">📄 skills/ffmpeg</text>
       
     </g>
   
@@ -111,7 +111,7 @@
       <use href="#en2-av-plan" transform="translate(22.00 50.00) scale(0.20886)"/>
       <text x="58" y="20" class="font" font-size="16.5" font-weight="700" fill="#4B4840">LevelDesigner <tspan font-weight="400" fill="#A6A093" font-size="14.5">10:02</tspan></text>
       <path d="M 64 28 H 544 Q 564 28 564 48 V 100 Q 564 120 544 120 H 76 Q 56 120 56 100 V 36 Q 56 28 64 28 Z" fill="#EFECE4" stroke="#E4DFD2" stroke-width="1.1"/>
-      <text x="76" y="63" class="font" font-size="21" fill="#1F1E1B">Awesome, saved a redundant install!</text><text x="76" y="94" class="font" font-size="21" fill="#1F1E1B">Converted all Coast audio via cli-ffmpeg.</text>
+      <text x="76" y="63" class="font" font-size="21" fill="#1F1E1B">Awesome, saved a redundant install!</text><text x="76" y="94" class="font" font-size="21" fill="#1F1E1B">Converted all Coast audio with local ffmpeg.</text>
     </g>
   
     <g transform="translate(63, 1092)">
@@ -149,7 +149,7 @@
       <text x="512" y="94" text-anchor="end" class="font" font-size="14" fill="#728577">10:05</text>
       
       <rect x="131" y="110" width="397" height="32" rx="16" fill="#E8F4EC" stroke="#C9E2D0"/>
-      <text x="329.5" y="131.5" text-anchor="middle" class="font" font-size="15.2" fill="#2C4A35"><tspan font-weight="700" fill="#235E34">Fast-Read Steer · Lead Bot:</tspan> 0-byte &amp; 2 cols</text>
+      <text x="329.5" y="131.5" text-anchor="middle" class="font" font-size="15.2" fill="#2C4A35"><tspan font-weight="700" fill="#235E34">Main Chat Steer · Lead Bot:</tspan> 0-byte &amp; 2 cols</text>
     
     </g>
   
@@ -173,10 +173,10 @@
         <text x="22" y="38" class="font" font-size="20.5" fill="#413D35">• <tspan x="42" font-weight="700" fill="#1F1E1B">Silent when unrelated (quiet)</tspan>: Every message runs</text>
         <text x="42" y="69" class="font" font-size="20.5" fill="#413D35">zero-thinking ① <tspan font-weight="700" fill="#2E633D">Fast-Read</tspan>, logging a 1-line summary.</text>
         <text x="42" y="100" class="font" font-size="20.5" fill="#413D35">At 10:00 Lead Bot &amp; EggBot stay quiet, avoiding</text>
-        <text x="42" y="131" class="font" font-size="20.5" fill="#413D35">chatter spam and saving 90% of idle tokens.</text>
+        <text x="42" y="131" class="font" font-size="20.5" fill="#413D35">chatter spam and unnecessary main-model runs.</text>
         <text x="22" y="176" class="font" font-size="20.5" fill="#413D35">• <tspan x="42" font-weight="700" fill="#B2634F">Proactive rescue without @mention</tspan>: Nobody tagged</text>
-        <text x="42" y="207" class="font" font-size="20.5" fill="#413D35"><tspan font-weight="700" fill="#1F1E1B">Tool Bot</tspan> at 10:02, yet it caught a redundant FFmpeg</text>
-        <text x="42" y="238" class="font" font-size="20.5" fill="#413D35">download and handed over <tspan class="mono" font-weight="700">cli-ffmpeg</tspan> immediately!</text>
+        <text x="42" y="207" class="font" font-size="20.5" fill="#413D35"><tspan font-weight="700" fill="#1F1E1B">Infra Bot</tspan> at 10:02, yet it caught a redundant FFmpeg</text>
+        <text x="42" y="238" class="font" font-size="20.5" fill="#413D35">download and shared the host ffmpeg skill right away!</text>
       <rect x="22" y="263" width="534" height="68" rx="11" fill="#EBF4EE"/>
       <text x="36" y="289" class="mono" font-size="14.8" font-weight="600" fill="#2E633D">Summaries sync via room-message-summaries channel</text><text x="36" y="314" class="mono" font-size="14.8" font-weight="600" fill="#2E633D">with zero prompt pollution to main models</text>
     
@@ -216,18 +216,18 @@
     <g transform="translate(682, 1835)">
       <circle cx="28" cy="30" r="22" fill="#2E8548"/>
       <text x="28" y="36.5" text-anchor="middle" class="mono" font-size="16" font-weight="800" fill="#FFF">04</text>
-      <text x="62" y="21" class="font" font-size="15" font-weight="700" fill="#235E34">① DIRECT FORWARD &amp; TOOL SELF-REPAIR</text>
-      <text x="62" y="50" class="font" font-size="24" font-weight="800" fill="#1F1E1B">Mid-flight chat steers</text><text x="62" y="81" class="font" font-size="24" font-weight="800" fill="#1F1E1B">Codex; tools self-heal</text>
+      <text x="62" y="21" class="font" font-size="15" font-weight="700" fill="#235E34">② LIVE STEER &amp; ENGINE SELF-REPAIR</text>
+      <text x="62" y="50" class="font" font-size="24" font-weight="800" fill="#1F1E1B">Mid-flight chat steers</text><text x="62" y="81" class="font" font-size="24" font-weight="800" fill="#1F1E1B">Codex; bridges self-heal</text>
       <g transform="translate(0, 102)" filter="url(#cardShadow)">
         <rect width="578" height="322" rx="18" fill="#FFFDF8" stroke="#E0DACB" stroke-width="1.3"/>
-        <text x="22" y="38" class="font" font-size="20.5" fill="#413D35">• <tspan x="42" font-weight="700" fill="#235E34">Zero-latency steer (route: forward)</tspan>: Lead Bot</text>
-        <text x="42" y="69" class="font" font-size="20.5" fill="#413D35">① Fast-Read matches 10:05 to live Session #2 and</text>
-        <text x="42" y="100" class="font" font-size="20.5" fill="#413D35">injects it via native <tspan class="mono" font-weight="700" fill="#235E34">steer</tspan>—no abort or restart.</text>
-        <text x="22" y="145" class="font" font-size="20.5" fill="#413D35">• <tspan x="42" font-weight="700" fill="#5E4B73">Out-of-band CLI self-healing</tspan>: When a local CLI</text>
-        <text x="42" y="176" class="font" font-size="20.5" fill="#413D35">update breaks parsing, an out-of-room <tspan font-weight="700" fill="#1F1E1B">Maintainer</tspan></text>
-        <text x="42" y="207" class="font" font-size="20.5" fill="#413D35">patches the adapter silently without spamming chat.</text>
+        <text x="22" y="38" class="font" font-size="20.5" fill="#413D35">• <tspan x="42" font-weight="700" fill="#235E34">Mid-flight steer (send_input)</tspan>: Fast-Read wakes</text>
+        <text x="42" y="69" class="font" font-size="20.5" fill="#413D35">Lead Bot for 10:05; Main Chat redirects Session #2</text>
+        <text x="42" y="100" class="font" font-size="20.5" fill="#413D35">via <tspan class="mono" font-weight="700" fill="#235E34">send_input(steer)</tspan>—no full restart needed.</text>
+        <text x="22" y="145" class="font" font-size="20.5" fill="#413D35">• <tspan x="42" font-weight="700" fill="#5E4B73">Out-of-band engine self-repair</tspan>: When a local CLI</text>
+        <text x="42" y="176" class="font" font-size="20.5" fill="#413D35">update breaks parsing, the <tspan font-weight="700" fill="#1F1E1B">Maintenance Lead</tspan></text>
+        <text x="42" y="207" class="font" font-size="20.5" fill="#413D35">patches the engine bridge out-of-band without spam.</text>
       <rect x="22" y="232" width="534" height="68" rx="11" fill="#E8F4EC"/>
-      <text x="36" y="258" class="mono" font-size="14.8" font-weight="600" fill="#235E34">Built-in Bot Maintenance Room reviews daily</text><text x="36" y="283" class="mono" font-size="14.8" font-weight="600" fill="#235E34">connection_usage standups to harden tool scripts</text>
+      <text x="36" y="258" class="mono" font-size="14.8" font-weight="600" fill="#235E34">The built-in Maintenance Room checks engine bridges,</text><text x="36" y="283" class="mono" font-size="14.8" font-weight="600" fill="#235E34">fixes CLI drift, and saves shared runbooks</text>
     
       </g>
     </g>

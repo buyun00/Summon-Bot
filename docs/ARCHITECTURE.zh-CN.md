@@ -8,7 +8,7 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 
 | 环节 | 以导出战报为例 | 实现入口 |
 | --- | --- | --- |
-| 收到请求 | 客户端用 `clientId` 发送消息。断线重试时，群服务按房间、发送者和这个 ID 查找已写入的消息，可以返回原回执。 | [ChatroomService.send](../capabilities/chatroom/service.mjs#L1084) |
+| 收到请求 | 客户端用 `clientId` 发送消息。断线重试时，群服务按房间、发送者和这个 ID 查找已写入的消息，可以返回原回执。 | [ChatroomService.send](../capabilities/chatroom/service.mjs#L1112) |
 | 决定谁接 | 收到消息的成员各自快读，结合职责、点名和群内在途工作选择 `quiet` 或 `main`。转入主对话的成员可以给原消息标记“收到”。 | [快读路由](../bot/src/runtime/fast-read.mjs) · [主对话接手](../bot/src/runtime/bot.mjs#L689-L694) |
 | 开工 | 接手的成员可通过 `open_session` 启动后台工作。平台保存来源群、原消息、派工对话以及关联任务，用户在群里可以继续补充导出要求。 | [派工契约](../capabilities/platform/contract.mjs#L535) · [会话与来源记录](../capabilities/platform/platform.mjs#L573-L589) |
 | 交付 | 执行结果沿等待记录回到派工方。负责成员核对结果，通过 `send` 向群里交付。后台进度、模型写下的总结和用户实际收到的消息各有各的记录。 | [调用与回执](../capabilities/platform/calls.mjs) · [主对话引擎](../bot/src/agent/engine.mjs) |

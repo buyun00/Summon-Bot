@@ -36,8 +36,11 @@ explicitly requested. Fix real errors directly and report exact modified files, 
 | Formal business data | `D:/Relay-Bot-data` |
 | Local Windows releases | `D:/Relay-Bot-data/client-releases` |
 | Remote client releases | GitHub Releases: `buyun00/Summon-Bot` |
-| Public production URL | `https://bot.lin0.org` |
+| Public instance URL (author's host) | `https://bot.lin0.org` |
+| Default remote Relay Hub (`release.json`) | `https://8.163.53.156` |
 | Local loopback URL | `http://127.0.0.1:8787` |
+
+- Fresh external installs from GitHub Releases default to `%APPDATA%\Relay\data` on Windows and `~/Library/Application Support/Relay/data` on macOS; `D:/Relay-Bot-data` and `https://bot.lin0.org` in the table above apply only to the author's existing production host.
 
 - Requires Node.js 24+; Windows builds must avoid Node builds affected by the Windows libuv TCP keepalive bug (see [Operations · Releases & Upgrades](OPERATIONS.md#2-releases--upgrades)). Dependencies are pinned by `package-lock.json` (`npm ci` from the repo root when needed).
 - Model connections and purpose routing tables live in `config/model-connections.json`, API keys and standalone subscription credentials live in `config/model-credentials.json`, and existing `config/runtime.env` entries are referenced explicitly by variable name. Local Codex/Grok imports reference their auth files directly without copying secrets into chat or source. Client signing credentials stay in existing host private configs and preserve existing app IDs.

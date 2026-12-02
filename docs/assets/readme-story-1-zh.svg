@@ -174,7 +174,7 @@
         <text x="22" y="188" class="font" font-size="22" fill="#413D35">要让真实岗位既不刷屏也不卡聊，背后靠三层解耦：</text>
         <rect x="22" y="210" width="534" height="64" rx="12" fill="#EBF4EE" stroke="none"/>
         <text x="38" y="235" class="font" font-size="18.5" font-weight="700" fill="#2E633D">① 快读层（关闭思考 · 只读零写权限）</text>
-        <text x="38" y="261" class="font" font-size="16.5" fill="#4A453D">毫秒判断该静默、主动救场，还是直转补件给在途任务</text>
+        <text x="38" y="261" class="font" font-size="16.5" fill="#4A453D">快速判断该保持静默（quiet），还是转入主对话（main）</text>
       
         <rect x="22" y="284" width="534" height="64" rx="12" fill="#EEF3F7" stroke="none"/>
         <text x="38" y="309" class="font" font-size="18.5" font-weight="700" fill="#325672">② 群主对话（深度思考 · 扁平同伴）</text>

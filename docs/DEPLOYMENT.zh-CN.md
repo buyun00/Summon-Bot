@@ -36,8 +36,11 @@ Windows、macOS 和 Android 的公开包均由 Actions 发布，iOS 经 TestFlig
 | 正式业务数据 | `D:/Relay-Bot-data` |
 | Windows 本机发行物 | `D:/Relay-Bot-data/client-releases` |
 | 各平台远程发行物 | GitHub Releases：`buyun00/Summon-Bot` |
-| 正式公网入口 | `https://bot.lin0.org` |
+| 正式公网入口（作者自管实例） | `https://bot.lin0.org` |
+| 默认远端中转 Hub（`release.json`） | `https://8.163.53.156` |
 | 同一环境的本机入口 | `http://127.0.0.1:8787` |
+
+- 外部用户直接安装桌面发行包时，新机器默认将数据存放在 `%APPDATA%\Relay\data`（Windows）或 `~/Library/Application Support/Relay/data`（macOS）；上表 `D:/Relay-Bot-data` 与 `https://bot.lin0.org` 仅指作者本机正式实例的既有约定。
 
 - 运行需要 Node.js 24+，Windows 构建所用运行时须避开受 libuv TCP keepalive 缺陷影响的旧版本（详见 [运行维护 · 发行与升级](OPERATIONS.zh-CN.md#2-发行与升级)）。依赖由 `package-lock.json` 锁定，需要安装时在源码根目录运行 `npm ci`。
 - 模型连接与用途路由表保存在数据根 `config/model-connections.json`，API Key 与独立订阅授权保存在 `config/model-credentials.json`，既有 `config/runtime.env` 凭据按显式变量名引用。本机 Codex / Grok 导入直接引用其登录文件，绝不将密钥写入聊天或代码。客户端签名与发布凭据沿用既有私有配置及当前应用 ID。

@@ -12,7 +12,7 @@
 | `eggbot` | 常驻团队成员 EggBot | 观察谁已经负责，查团队目录，邀请已有专员或建立长期岗位。已有负责人时可以保持安静。 |
 | `default` | 按需要创建的专职成员 | 将具体专业职责写入 `public_duty` 和自己的指令，积累资料与技能，并对接下的工作负责。 |
 
-实例初始化时创建或复用 Summon 和 EggBot。默认创建普通群时，系统把已启用的两位成员加入群中。不同群可以复用同一个人，也可以各有自己的专员。群对话分别保存，Bot 的身份、资料和工作记录随成员保留。[预置成员](../capabilities/bot-management/service.mjs#L147) · [建群逻辑](../capabilities/chatroom/service.mjs#L871)
+实例初始化时创建或复用 Summon 和 EggBot。默认创建普通群时，系统把已启用的两位成员加入群中。不同群可以复用同一个人，也可以各有自己的专员。群对话分别保存，Bot 的身份、资料和工作记录随成员保留。[预置成员](../capabilities/bot-management/service.mjs#L147) · [建群逻辑](../capabilities/chatroom/service.mjs#L899)
 
 早期群聊示例里出现过单独的“总接口 Bot”。现在系统维护群的 Summon 承担本机工作引擎的接入与维护职责，普通群里的工作负责人直接选用已经启用的引擎。[当前维护职责](../capabilities/bot-management/roles.mjs#L6) · [派工入口](../capabilities/platform/contract.mjs#L535)
 

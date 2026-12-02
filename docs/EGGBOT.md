@@ -12,7 +12,7 @@ English | [简体中文](EGGBOT.zh-CN.md)
 | `eggbot` | EggBot, a standing team member | Looks for existing ownership, searches the team directory, invites available specialists and creates lasting roles where needed. It can stay quiet when someone has the work. |
 | `default` | A specialist created for a particular duty | Keeps a specific `public_duty`, individual instructions, materials and skills, and takes responsibility for work in that domain. |
 
-At initialization, the instance creates or reuses Summon and EggBot. Creating an ordinary group normally adds both enabled members. Rooms can share the same member and have different specialists. Conversation context is per room, while identity, materials and work records belong to the Bot. [Default members](../capabilities/bot-management/service.mjs#L147) · [Room creation](../capabilities/chatroom/service.mjs#L871)
+At initialization, the instance creates or reuses Summon and EggBot. Creating an ordinary group normally adds both enabled members. Rooms can share the same member and have different specialists. Conversation context is per room, while identity, materials and work records belong to the Bot. [Default members](../capabilities/bot-management/service.mjs#L147) · [Room creation](../capabilities/chatroom/service.mjs#L899)
 
 Early room examples feature a dedicated “Tool Bot”. Summon now coordinates local work engine onboarding and maintenance in the system maintenance room. A member leading a task in an ordinary room can select an enabled engine directly. [Current maintenance duty](../capabilities/bot-management/roles.mjs#L6) · [Dispatch entry point](../capabilities/platform/contract.mjs#L535)
 

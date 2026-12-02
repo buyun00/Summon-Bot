@@ -160,21 +160,21 @@
     <g transform="translate(682, 302)">
       <circle cx="28" cy="30" r="22" fill="#23211E"/>
       <text x="28" y="36.5" text-anchor="middle" class="mono" font-size="16" font-weight="800" fill="#FFF">05</text>
-      <text x="62" y="21" class="font" font-size="15" font-weight="700" fill="#4B4840">分批验收、90%+ 缓存与五层人格落盘</text>
-      <text x="62" y="50" class="font" font-size="24" font-weight="700" fill="#1F1E1B">先好的先交，试玩秒改，长期约定永不丢</text>
+      <text x="62" y="21" class="font" font-size="15" font-weight="700" fill="#4B4840">分批验收、前缀缓存与持久化记忆</text>
+      <text x="62" y="50" class="font" font-size="24" font-weight="700" fill="#1F1E1B">先好的先交，试玩秒改，长期约定稳沉淀</text>
       <g transform="translate(0, 70)" filter="url(#cardShadow)">
         <rect width="578" height="456" rx="18" fill="#FFFDF8" stroke="#E0DACB" stroke-width="1.3"/>
         <text x="22" y="38" class="font" font-size="22" fill="#413D35">• <tspan x="42" font-weight="700" fill="#1F1E1B">谁先跑完先交付，引用原提问结案</tspan>：10:06</text>
         <text x="42" y="72" class="font" font-size="22" fill="#413D35">CLI 交出 report.json。10:07 战报页合入补件，</text>
         <text x="42" y="106" class="font" font-size="22" fill="#413D35">核对后引用 10:03 原提问交付，微调后几秒重打。</text>
-        <text x="22" y="154" class="font" font-size="22" fill="#413D35">• <tspan x="42" font-weight="700" fill="#2E633D">稳定公开主线 + 私有 Fork（90%+ 缓存命中）</tspan>：</text>
+        <text x="22" y="154" class="font" font-size="22" fill="#413D35">• <tspan x="42" font-weight="700" fill="#2E633D">稳定公开主线 + 显式前缀缓存断点</tspan>：</text>
         <text x="42" y="188" class="font" font-size="22" fill="#413D35">本轮工具调用与插话按 A→B→C 运行。发布 D 后，</text>
-        <text x="42" y="222" class="font" font-size="22" fill="#413D35">下轮收敛为公开主线 A→C→D，提速也省费。</text>
-        <text x="22" y="270" class="font" font-size="22" fill="#413D35">• <tspan x="42" font-weight="700" fill="#785620">五层人格与资料索引落盘</tspan>：10:10 拍板的格式</text>
-        <text x="42" y="304" class="font" font-size="22" fill="#413D35">写入 <tspan class="mono">material_index_ref</tspan> (applies_to: room)。</text>
-        <text x="42" y="338" class="font" font-size="22" fill="#413D35">即使几百轮后触发历史压缩，全员依然遵守。</text>
+        <text x="42" y="222" class="font" font-size="22" fill="#413D35">下轮收敛为公开主线 A→C→D，命中率记入账本。</text>
+        <text x="22" y="270" class="font" font-size="22" fill="#413D35">• <tspan x="42" font-weight="700" fill="#785620">实时写盘 + RoomDreamer 记忆</tspan>：10:10 拍板</text>
+        <text x="42" y="304" class="font" font-size="22" fill="#413D35">当轮写入 <tspan class="mono">host-profile</tspan> / 知识库与私有记忆，</text>
+        <text x="42" y="338" class="font" font-size="22" fill="#413D35">后台 RoomDreamer 在压缩时锚定未结案任务。</text>
       <rect x="22" y="366" width="534" height="68" rx="11" fill="#F3F0E7"/>
-      <text x="36" y="392" class="mono" font-size="15.8" font-weight="600" fill="#4B4840">生效优先级：硬底线 &gt; 本轮要求 &gt; 本群约定</text><text x="36" y="417" class="mono" font-size="15.8" font-weight="600" fill="#4B4840">&gt; 个体性格 &gt; 17 种内置岗位</text>
+      <text x="36" y="392" class="mono" font-size="15.8" font-weight="600" fill="#4B4840">生效优先级：硬底线 &gt; 本轮纠正 &gt; 本群约定</text><text x="36" y="417" class="mono" font-size="15.8" font-weight="600" fill="#4B4840">&gt; 个人指令与记忆 &gt; 角色与通用默认</text>
     
       </g>
     </g>

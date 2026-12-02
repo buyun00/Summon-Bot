@@ -2,7 +2,9 @@
 
 # 运行维护
 
-Summon Bot 仅运行唯一正式环境：业务数据根目录为 `D:/Relay-Bot-data`，运行主体统一为独立安装的 Tauri 桌面客户端内置运行时（`%LOCALAPPDATA%/Summon Bot/summon-runtime`）。公网入口 `https://bot.lin0.org` 与本机入口 `http://127.0.0.1:8787` 共用同一实例与数据。
+本文档记录作者本机唯一正式环境的维护方式：业务数据根目录为 `D:/Relay-Bot-data`，运行主体统一为独立安装的 Tauri 桌面客户端内置运行时（`%LOCALAPPDATA%/Summon Bot/summon-runtime`）。该实例的自管公网入口 `https://bot.lin0.org` 与本机入口 `http://127.0.0.1:8787` 共用同一份数据；而 `release.json` 中的 `appUrl`（`https://8.163.53.156`）对应四端默认配对使用的中转 Hub 地址。
+
+> **外部新装说明**：在新电脑上直接安装 GitHub Releases 发布的 Tauri 桌面端时，不需要创建 `D:/Relay-Bot-data`。客户端仅在检测到该目录已存在时沿用，新机器默认将数据保存在系统用户目录下（Windows：`%APPDATA%\Relay\data`，macOS：`~/Library/Application Support/Relay/data`）。[数据目录选择](../scripts/installation/desktop.mjs#L54-L60) · [默认中枢地址](../web/backend/relay-connector.mjs#L8)
 
 ## 1. 启停、状态与日志
 

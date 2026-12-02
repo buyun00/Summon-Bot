@@ -160,11 +160,11 @@
       <text x="104" y="66.5" text-anchor="middle" class="font" font-size="9.2" font-weight="600" fill="#2E633D">Sharp judgment</text>
     </g>
 
-    <!-- Bottom-Left Peer: Tool Bot -->
+    <!-- Bottom-Left Peer: Ops Peer -->
     <g transform="translate(24, 188)">
       <rect width="160" height="80" rx="14" fill="#F6F4EC" stroke="#D9D3C5"/>
       <use href="#cmp-super-en-av-tool" transform="translate(31.00 39.00) scale(0.18038)"/>
-      <text x="60" y="30" class="font" font-size="12" font-weight="700" fill="#1F1E1B">Tool Bot</text>
+      <text x="60" y="30" class="font" font-size="12" font-weight="700" fill="#1F1E1B">Ops Peer</text>
       <text x="60" y="48" class="font" font-size="10.2" fill="#6E4940">Spots tool traps</text>
       <rect x="60" y="55" width="88" height="16" rx="8" fill="#F9EAE6"/>
       <text x="104" y="66.5" text-anchor="middle" class="font" font-size="9.2" font-weight="600" fill="#9A4834">Peer rescue</text>

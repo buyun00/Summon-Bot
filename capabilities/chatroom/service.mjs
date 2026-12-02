@@ -216,22 +216,43 @@ function normalizePromptResponse(raw, room, lookupMessage) {
   }
   const isSecretPrompt = promptMsg.prompt.kind === 'secret';
   const byId = new Map(promptMsg.prompt.questions.map(q => [q.id, q]));
+  const seenAnswerIds = new Set();
   const answers = raw.answers.map(item => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) fail('回答条目格式无效');
     const question_id = identifier(item.question_id, '问题 ID');
+    if (seenAnswerIds.has(question_id)) fail('同一问题不能重复作答');
+    seenAnswerIds.add(question_id);
     const q = byId.get(question_id);
     if (!q) fail('回答对应的问题 ID 不存在');
     const isSecretField = q.mode === 'secret' || q.secret === true;
     const optMap = new Map((q.options || []).map(o => [o.id, o.label]));
-    const selected_ids = Array.isArray(item.selected_ids)
-      ? [...new Set(item.selected_ids.filter(v => typeof v === 'string' && optMap.has(v)))]
-      : [];
+    if (item.selected_ids !== undefined && !Array.isArray(item.selected_ids)) {
+      fail('选项列表格式无效');
+    }
+    const rawSelected = Array.isArray(item.selected_ids) ? item.selected_ids : [];
+    const selected_ids = [];
+    const seenSelected = new Set();
+    for (const v of rawSelected) {
+      if (typeof v !== 'string' || !optMap.has(v)) {
+        fail('回答包含不属于该问题的无效选项');
+      }
+      if (!seenSelected.has(v)) {
+        seenSelected.add(v);
+        selected_ids.push(v);
+      }
+    }
     const selected_labels = selected_ids.map(oid => optMap.get(oid));
     // Never persist raw values of secret fields in chat history or Bot context.
     const custom_text = isSecretField
       ? ''
       : (typeof item.custom_text === 'string' ? item.custom_text.trim().slice(0, 4000) : '');
+    if (custom_text && q.mode !== 'text' && q.allow_custom === false) {
+      fail('该问题不支持自定义输入');
+    }
     if (q.mode === 'single' && selected_ids.length > 1) fail('单选题只能选择一个选项');
+    if (q.required !== false && !isSecretField && !selected_ids.length && !custom_text) {
+      fail('必答问题请至少选择一项或填写内容');
+    }
     return {
       question_id,
       label: q.label,
@@ -241,6 +262,13 @@ function normalizePromptResponse(raw, room, lookupMessage) {
       ...(custom_text ? { custom_text } : {}),
     };
   });
+  if (!isSecretPrompt) {
+    for (const q of promptMsg.prompt.questions) {
+      if (q.required !== false && !seenAnswerIds.has(q.id)) {
+        fail(`请先完成必答问题：${q.label}`);
+      }
+    }
+  }
   let secret_delivery;
   if (isSecretPrompt && raw.secret_delivery && typeof raw.secret_delivery === 'object' && !Array.isArray(raw.secret_delivery)) {
     const d = raw.secret_delivery;

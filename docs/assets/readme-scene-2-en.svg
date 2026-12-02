@@ -70,15 +70,15 @@
       
         <g transform="translate(38, 313)">
           <use href="#sc2en-av-tool" transform="translate(20.00 42.00) scale(0.18987)"/>
-          <text x="52" y="15" class="font" font-size="12.8" font-weight="700" fill="#4B4840">Tool Bot <tspan font-weight="400" fill="#A8A193">21:06</tspan></text>
+          <text x="52" y="15" class="font" font-size="12.8" font-weight="700" fill="#4B4840">Infra Bot <tspan font-weight="400" fill="#A8A193">21:06</tspan></text>
           
           <rect x="152" y="1" width="177" height="20" rx="10" fill="#F9EAE6" stroke="#E8C8BE"/>
           <text x="240.5" y="14.5" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#9A4834">No @mention · Safety Catch</text>
         
           <path d="M 56 24 H 732 Q 750 24 750 42 V 118 Q 750 136 732 136 H 68 Q 50 136 50 118 V 30 Q 50 24 56 24 Z" fill="#EFECE4" stroke="#E5E0D5"/>
-          <text x="68" y="55" class="font" font-size="14" fill="#1F1E1B">Hold off on hard restart and cache wipe! Use this ops connection to capture a heap snapshot</text><text x="68" y="78" class="font" font-size="14" fill="#1F1E1B">and run a graceful reload so we keep OOM evidence intact:</text>
-            <rect x="68" y="92" width="113" height="26" rx="13" fill="#E6E1D6" stroke="#D5CFC2"/>
-            <text x="124.5" y="109" text-anchor="middle" class="font" font-size="12" font-weight="600" fill="#3E3B35">🔗 ops-ssh-sg</text>
+          <text x="68" y="55" class="font" font-size="14" fill="#1F1E1B">Hold off on hard restart and cache wipe! Use the vault SSH credential to capture a heap dump</text><text x="68" y="78" class="font" font-size="14" fill="#1F1E1B">and run a graceful reload so we keep OOM evidence intact:</text>
+            <rect x="68" y="92" width="166" height="26" rx="13" fill="#E6E1D6" stroke="#D5CFC2"/>
+            <text x="151" y="109" text-anchor="middle" class="font" font-size="12" font-weight="600" fill="#3E3B35">🔐 {{vault:ops_sg}}</text>
           
         </g>
       
@@ -87,7 +87,7 @@
           <text x="52" y="15" class="font" font-size="12.8" font-weight="700" fill="#4B4840">Ops Bot <tspan font-weight="400" fill="#A8A193">21:07</tspan></text>
           
           <path d="M 56 24 H 710 Q 728 24 728 42 V 59 Q 728 77 710 77 H 68 Q 50 77 50 59 V 30 Q 50 24 56 24 Z" fill="#EFECE4" stroke="#E5E0D5"/>
-          <text x="68" y="55" class="font" font-size="14" fill="#1F1E1B">Good catch! Captured heap dump via ops-ssh-sg and reloaded gracefully—200 OK restored.</text>
+          <text x="68" y="55" class="font" font-size="14" fill="#1F1E1B">Good catch! Captured heap dump via vault SSH and reloaded gracefully—200 OK restored.</text>
         </g>
       
   

@@ -27,7 +27,7 @@
   <circle cx="38" cy="36" r="4.5" fill="#2E8548"/>
   <text x="52" y="41" class="font" font-size="14" font-weight="700" fill="#1F1E1B">个人日程与事务群</text>
   <rect x="181" y="24" width="225" height="24" rx="12" fill="#E7F2EA"/>
-  <text x="293.5" y="40" text-anchor="middle" class="font" font-size="11.8" font-weight="700" fill="#235E34">日程管理 · 随口插话直转与习惯落盘</text>
+  <text x="293.5" y="40" text-anchor="middle" class="font" font-size="11.8" font-weight="700" fill="#235E34">日程管理 · 在途改道与习惯落盘</text>
   <use href="#sc4zh-av-sched" transform="translate(914.00 36.00) scale(0.11392)"/>
 
   
@@ -38,7 +38,7 @@
           
           <rect x="-71" y="90" width="578" height="26" rx="13" fill="#E8F4EC" stroke="#C9E2D0"/>
           <circle cx="-55" cy="103" r="3.5" fill="#2E8548"/>
-          <text x="-45" y="107"  class="font" font-size="11.8" fill="#2C4A35"><tspan font-weight="700" fill="#235E34">快读直转 · 日程助理：</tspan> 周四改 11 点高铁并预留 15:00 会面（已直转在途排程任务，无需重排）</text>
+          <text x="-45" y="107"  class="font" font-size="11.8" fill="#2C4A35"><tspan font-weight="700" fill="#235E34">主对话 steer · 日程助理：</tspan> 周四改 11 点高铁并预留 15:00 会面（已注入在途排程任务，无需重排）</text>
         
         </g>
       

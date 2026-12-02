@@ -167,7 +167,7 @@
         <text x="22" y="38" class="font" font-size="20.5" fill="#413D35">Summon Bots are not <tspan font-weight="700" fill="#1F1E1B">cyber cosplay</tspan>—slapping job</text><text x="22" y="69" class="font" font-size="20.5" fill="#413D35">titles onto throwaway prompts. Each Bot owns a real</text><text x="22" y="100" class="font" font-size="20.5" fill="#413D35">domain over time: <tspan font-weight="700" fill="#325672">catching mistakes early</tspan>, joining</text><text x="22" y="131" class="font" font-size="20.5" fill="#413D35">proactively, compounding memory, and maintaining</text><text x="22" y="162" class="font" font-size="20.5" fill="#413D35">living domain docs just like a real teammate.</text><text x="22" y="207" class="font" font-size="20.5" fill="#413D35">Three decoupled layers keep real roles calm &amp; fast:</text>
         <rect x="22" y="226" width="534" height="64" rx="12" fill="#EBF4EE" stroke="none"/>
         <text x="38" y="251" class="font" font-size="17.5" font-weight="700" fill="#2E633D">① Fast-Read (thinking: off · read-only)</text>
-        <text x="38" y="277" class="font" font-size="15.8" fill="#4A453D">Decides in ms to stay quiet, rescue peers, or steer live jobs</text>
+        <text x="38" y="277" class="font" font-size="15.8" fill="#4A453D">Routes each turn quickly to stay quiet or wake Main Chat</text>
       
         <rect x="22" y="300" width="534" height="64" rx="12" fill="#EEF3F7" stroke="none"/>
         <text x="38" y="325" class="font" font-size="17.5" font-weight="700" fill="#325672">② Main Room Chat (thinking: high · peers)</text>

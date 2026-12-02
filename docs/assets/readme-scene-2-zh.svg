@@ -70,15 +70,15 @@
       
         <g transform="translate(38, 313)">
           <use href="#sc2zh-av-tool" transform="translate(20.00 42.00) scale(0.18987)"/>
-          <text x="52" y="15" class="font" font-size="12.8" font-weight="700" fill="#4B4840">总接口 Bot <tspan font-weight="400" fill="#A8A193">21:06</tspan></text>
+          <text x="52" y="15" class="font" font-size="12.8" font-weight="700" fill="#4B4840">架构专员 <tspan font-weight="400" fill="#A8A193">21:06</tspan></text>
           
           <rect x="165" y="1" width="138" height="20" rx="10" fill="#F9EAE6" stroke="#E8C8BE"/>
           <text x="234" y="14.5" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#9A4834">未被 @ · 主动拦住风险</text>
         
           <path d="M 56 24 H 719 Q 737 24 737 42 V 95 Q 737 113 719 113 H 68 Q 50 113 50 95 V 30 Q 50 24 56 24 Z" fill="#EFECE4" stroke="#E5E0D5"/>
-          <text x="68" y="55" class="font" font-size="14" fill="#1F1E1B">先别硬重启和删全量缓存！直接用现成安全运维连接先导出一份堆快照再平滑 reload，保住现场：</text>
-            <rect x="68" y="69" width="142" height="26" rx="13" fill="#E6E1D6" stroke="#D5CFC2"/>
-            <text x="139" y="86" text-anchor="middle" class="font" font-size="12" font-weight="600" fill="#3E3B35">🔗 连接 ops-ssh-sg</text>
+          <text x="68" y="55" class="font" font-size="14" fill="#1F1E1B">先别硬重启和删全量缓存！用保险箱凭据先导出一份堆快照再平滑 reload，保住现场：</text>
+            <rect x="68" y="69" width="172" height="26" rx="13" fill="#E6E1D6" stroke="#D5CFC2"/>
+            <text x="154" y="86" text-anchor="middle" class="font" font-size="12" font-weight="600" fill="#3E3B35">🔐 {{vault:ops_sg}}</text>
           
         </g>
       
@@ -87,7 +87,7 @@
           <text x="52" y="15" class="font" font-size="12.8" font-weight="700" fill="#4B4840">运维专员 <tspan font-weight="400" fill="#A8A193">21:07</tspan></text>
           
           <path d="M 56 24 H 702 Q 720 24 720 42 V 59 Q 720 77 702 77 H 68 Q 50 77 50 59 V 30 Q 50 24 56 24 Z" fill="#EFECE4" stroke="#E5E0D5"/>
-          <text x="68" y="55" class="font" font-size="14" fill="#1F1E1B">幸好拦住了！已通过 ops-ssh-sg 导出堆快照并平滑 reload，服务恢复 200，正在排查泄漏点。</text>
+          <text x="68" y="55" class="font" font-size="14" fill="#1F1E1B">幸好拦住了！已用保险箱凭据导出堆快照并平滑 reload，服务恢复 200，正在排查泄漏点。</text>
         </g>
       
   
