@@ -32,6 +32,41 @@ npm run summon:replay -- --plan --targets 10.04
 npm run summon:replay -- --plan --targets 17.06 --neighbors 11.03
 ```
 
+## 从变更路径追到行为
+
+`changes.files` 只提示候选。`--targets` 选择本次要观察的行为，`--neighbors` 只在对应条件成立时加入下游目标。源码提示和案例来源各有归属。[路径规则](changed.mjs) · [案例来源](scenarios.mjs) · [目标与条件](selection-index.json)
+
+| 变更位置 | 对应的直接候选与选择条件 |
+| --- | --- |
+| `capabilities/gateway/api.mjs`、`capabilities/chatroom/service.mjs`、`capabilities/platform/tasks.mjs` | 从关闭入口跟到房间消息 03.09、等待任务 06.05。显示优先级或活动提示也变了，再选 18.04 或 18.09。 |
+| `capabilities/gateway/index.mjs`、`capabilities/platform/host-settings.mjs`、`bot/src/runtime/session-input.mjs` | 网关启动清单选 16.04，宿主开始或恢复引导选 01.03/01.04，在途追加输入选 07.06。涉及安装交接或重启恢复时，分别补 19.08、08.06。 |
+| `capabilities/platform/webhooks.mjs`、`capabilities/platform/delivery.mjs`、`bot/src/storage/inbox.mjs` | Webhook 入口和去重选 11.01–11.04，唤醒订阅与到期补发选 11.05–11.08，Bot 快读收件选 04.01–04.03。 |
+| `bundled-engines/<id>/guide.md` | 维护群实际读取此文件，选 01.06。引擎启动参数也改了再选 07.01，可用性或受理行为也改了再选 07.04。只改译文按文档轻检。 |
+| `procedures/relay-http.mjs`、`procedures/room-inputs.mjs` | 通过直接导入者及其 YAML 找到行为目标。前者涉及 17.01–17.06，后者随实际例程涉及成员、流式文件、Pi、Web 或 Relay。 |
+| `cases/observer-routing.yaml`、`cases/dreamer-routing.yaml`、`procedures/background-routing.mjs` | 两个 YAML 分别提示 15.05、15.06，共用例程提示两者。`routingCheck.case` 下的脚本观察用途路由。模型实际如何告警或整理仍需独立选取真实评估。 |
+
+## 已登记、尚未执行的场景
+
+在覆盖账按“编号 + `variant` + `platform`”查找。`recipe-defined` 需要对应例程，`dedicated-environment` 需要所列客户端或专项环境，`infrastructure-pending` 仍缺所列环境能力。下表的变体没有可执行命令。已有命名案例的历史结果归其原有断言。[业务覆盖账](coverage.json)
+
+| 行为与变体 | 选择端别及可观察的结果 |
+| --- | --- |
+| 16.04 · `bootstrap-build-stamp` | `web`。协议匹配且未更新时，首次握手建立基线。同版本的已装 buildId 改变时，分别看 bootstrap 值、一次重载和恢复后的原群草稿。 |
+| 03.09 / 06.05 · `awaiting-reply-dismiss`、`awaiting-reply-clear` | 从等价初态分别调用关闭及等待任务 clear。回读消息、被排除的结构化卡、两个等待任务和对照群，核对计数与通知收件人。专用关闭可重复，第二次计数为零。 |
+| 18.04 / 18.09 · `awaiting-reply-indicator` | `web`、`windows-tauri`、`macos-tauri`、`ios` 或 `android`。18.04 看自由追问、结构化卡和执行请求的优先级。18.09 看任务及输入框的等待提示，并在刷新后区分恢复与移除的任务。 |
+| 18.01 · `inline-reply-and-task-anchor` | 同上五端分别选。从消息菜单回复第二条同文消息，再关联任务。两种引用各自可取消。发送后确认两端读到同一个新消息 ID，并将持久消息中的两种锚点与请求的 `reply_to`、`task_id` 对照。服务端字段也变了才加 03.03，`address-by-id` 直接构造引用。 |
+| 17.01 · `default-hub-entry` / 18.05 · `connection-storage-identity` | 17.01 的 `web`、`relay`、`ios`、`android` 在合成请求边界观察空地址登录、注册和自建地址。18.05 的 `web` 观察连接器地址及节点 ID，`ios` / `android` 读取旧默认配置与自建配置的原存储键、节点和群草稿。新默认 origin 为 `https://summon.jiayan.ink`。 |
+| 18.03 · `native-drop-reference-or-upload` | `windows-tauri` 或 `macos-tauri`。系统拖入会话后，工作区内文件成为 `workspace_file`，外部文件成为附件。核对接收端从消息打开的来源，并用落在侧栏的拖放对照草稿。 |
+| 19.02 · `retained-version-downloads` | `release`。后继 B 缺一端时 Latest 仍指向 A，齐三端后指向 B。检查 0.8.5 起的 A 卡片、三个固定 tag 清单、各自主安装包和过时草稿 D 的清理。下载端的版本 URL 也变了再选 19.01。 |
+| 19.01 · `local-vs-github-build` | `web`、`windows-x64-tauri`、`macos-arm64-tauri`、`android`。比 build、再比数字版本，全同取本机。Web 只有显式 `?local=1` 要求零远端查询。普通本机单平台清单遇到更新的远端版本返回 404，要和原生客户端最终采用的 URL 对照。 |
+| 19.04 · `external-group-status` / `public-join-entry` | 前者选 `ios-testflight`，按同一 build ID 分开读取内部可用、外部组关联与审核状态。后者选 `web` 或 `ios`，对照 `release.json` 的 `testflightUrl`、网页加入链接及 iOS 需更新提示的目的地。实际安装另有观察点。 |
+
+例如，以下只读计划将 Windows 桌面的双引用设计与同一编号的其他场景区分开。仅在用户明确要求验证时执行计划给出的案例。
+
+```sh
+npm run summon:replay -- --plan --targets 18.01 --platform windows-tauri --variant inline-reply-and-task-anchor
+```
+
 ## 根据计划决定是否实跑
 
 | 要验证的变化 | 选择方式 |

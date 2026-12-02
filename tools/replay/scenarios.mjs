@@ -28,7 +28,16 @@ export function caseSources(name) {
     procedure ??= raw?.procedure;
     id = raw?.extends;
   }
-  if (typeof procedure === 'string' && slug.test(procedure)) paths.push('tools/replay/procedures/' + procedure + '.mjs');
+  if (typeof procedure === 'string' && slug.test(procedure)) {
+    const prefix = 'tools/replay/procedures/';
+    paths.push(prefix + procedure + '.mjs');
+    const file = procedureUrl(procedure);
+    if (existsSync(file)) {
+      const source = readFileSync(file, 'utf8');
+      const localImports = source.matchAll(/^[ \t]*import\s+[^;'"]*['"]\.\/([\w-]+\.mjs)['"]/gm);
+      for (const [, helper] of localImports) paths.push(prefix + helper);
+    }
+  }
   return paths;
 }
 

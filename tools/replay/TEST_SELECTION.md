@@ -32,6 +32,41 @@ npm run summon:replay -- --plan --targets 10.04
 npm run summon:replay -- --plan --targets 17.06 --neighbors 11.03
 ```
 
+## Follow a changed path to its behavior
+
+`changes.files` suggests candidate IDs. Use `--targets` to select the behavior under review and `--neighbors` when a downstream condition applies. Source-path hints and case sources have separate owners. [Path rules](changed.mjs) · [Case sources](scenarios.mjs) · [Targets and conditions](selection-index.json)
+
+| Changed location | Direct candidates and when to select them |
+| --- | --- |
+| `capabilities/gateway/api.mjs`, `capabilities/chatroom/service.mjs`, `capabilities/platform/tasks.mjs` | Follow dismissal to room messages (03.09) and waiting tasks (06.05). Add 18.04 for a change in prompt precedence or 18.09 for a change in activity indicators. |
+| `capabilities/gateway/index.mjs`, `capabilities/platform/host-settings.mjs`, `bot/src/runtime/session-input.mjs` | Select 16.04 for gateway bootstrap, 01.03/01.04 for starting or resuming onboarding, and 07.06 for follow-up input to ongoing work. Add 19.08 for an affected install handoff or 08.06 for an affected restart. |
+| `capabilities/platform/webhooks.mjs`, `capabilities/platform/delivery.mjs`, `bot/src/storage/inbox.mjs` | Use 11.01–11.04 for webhook intake and deduplication, 11.05–11.08 for wake subscriptions and overdue deliveries, and 04.01–04.03 for Bot fast-read intake. |
+| `bundled-engines/<id>/guide.md` | The maintenance room reads this file. Select 01.06. Add 07.01 if launch arguments change or 07.04 if engine availability or acceptance changes. Translation-only edits receive a prose light check. |
+| `procedures/relay-http.mjs`, `procedures/room-inputs.mjs` | Follow direct importers to their YAML and owning targets. The first helper reaches 17.01–17.06. The second reaches member, streamed-file, Pi, Web or Relay behaviors through the procedures that use it. |
+| `cases/observer-routing.yaml`, `cases/dreamer-routing.yaml`, `procedures/background-routing.mjs` | The YAML files suggest 15.05 and 15.06 respectively. The shared procedure suggests both. The scripted `routingCheck.case` observes purpose routing. Evaluating the model's actual alerts or summaries needs a separate live selection. |
+
+## Designed scenarios awaiting execution
+
+Look up the target, `variant` and `platform` together. A `recipe-defined` row needs a procedure. A `dedicated-environment` row needs the named client or environment. An `infrastructure-pending` row still needs the listed capability. These variants produce no executable command. A named case's historical result belongs to its original assertions. [Business coverage](coverage.json)
+
+| Behavior and variant | Platform and observation |
+| --- | --- |
+| 16.04 · `bootstrap-build-stamp` | `web`. With a matching protocol and no update in progress, the first handshake establishes the baseline. Change the installed buildId at the same version and inspect the bootstrap value, one reload and the restored draft in its original room. |
+| 03.09 / 06.05 · `awaiting-reply-dismiss`, `awaiting-reply-clear` | Exercise the dismissal endpoint and the waiting-task clear action from equivalent fresh states. Read back messages, the excluded structured card, two waiting tasks and a control room. Check counts and notification recipients. A repeat of the dedicated dismissal returns zero counts. |
+| 18.04 / 18.09 · `awaiting-reply-indicator` | Select `web`, `windows-tauri`, `macos-tauri`, `ios` or `android`. Use 18.04 for open-reply, structured-card and execution-input precedence. Use 18.09 for task and composer indicators and for resumed or removed tasks after a refresh. |
+| 18.01 · `inline-reply-and-task-anchor` | Select one of the same five clients. Reply to the second of two identical messages through its menu and anchor a task. Cancel each anchor independently. After sending, read back the same new message ID on both clients and match its stored anchors to `reply_to` and `task_id` in the request. Add 03.03 if server addressing changes. `address-by-id` supplies the reference directly. |
+| 17.01 · `default-hub-entry` / 18.05 · `connection-storage-identity` | For 17.01 use `web`, `relay`, `ios` or `android` to capture blank-address login and registration and a custom address at a synthetic request boundary. For 18.05, `web` observes the connector address and node IDs. On `ios` / `android`, read back the original storage key, node and draft for a saved previous default and a self-hosted connection. The new default origin is `https://summon.jiayan.ink`. |
+| 18.03 · `native-drop-reference-or-upload` | `windows-tauri` or `macos-tauri`. A native drop on the conversation produces a `workspace_file` for a file inside the workspace and an attachment for an external file. Open each from the recipient's message and use a drop on the sidebar as the draft control. |
+| 19.02 · `retained-version-downloads` | `release`. Latest stays at A while successor B lacks one platform, then moves to B when all three are ready. For A at version 0.8.5 or later, check its card, three tagged manifests and each main installer. Check removal of superseded draft D. Select 19.01 if the consumer's versioned URL also changes. |
+| 19.01 · `local-vs-github-build` | `web`, `windows-x64-tauri`, `macos-arm64-tauri` or `android`. Compare build number, then numeric version components. A complete tie selects local. Only an explicit Web `?local=1` query requires zero remote lookups. When a newer remote exists, correlate the normal local per-platform manifest's 404 with the native client's final URL. |
+| 19.04 · `external-group-status` / `public-join-entry` | Use `ios-testflight` for the first variant. Read internal availability, external group membership and review state separately for the same build ID. Use `web` or `ios` for the second. Compare `testflightUrl` in `release.json` with the Web join link and the iOS update notice. Device installation has its own observation. |
+
+For example, this read-only plan isolates the Windows desktop double-anchor design from other rows under the same ID. Execute a planned case only when the user explicitly requests verification.
+
+```sh
+npm run summon:replay -- --plan --targets 18.01 --platform windows-tauri --variant inline-reply-and-task-anchor
+```
+
 ## Decide what to run
 
 | Change under review | Selection |

@@ -1,6 +1,5 @@
 {
   "version": 1,
-  "targetCatalog": "Summon Bot 端到端回放测试目标清单.md",
   "defaults": {
     "replayMode": "scripted",
     "liveInference": false,
@@ -815,6 +814,64 @@
     }
   ],
   "examples": [
+    {
+      "change": "调整本机 bootstrap 报告的已装 buildId",
+      "selection": [{"verification": "component", "targets": ["16.04"], "component": "Web 网关与浏览器"}],
+      "conditionalNeighbors": [{"when": "改动也影响宿主安装后的交接", "targets": ["19.08"]}],
+      "why": "同版本更换构建时，同时观察 bootstrap 响应、重载次数和原群草稿。"
+    },
+    {
+      "change": "修改维护群实际读取的 bundled-engines/<id>/guide.md",
+      "selection": [{"verification": "scripted", "targets": ["01.06"]}],
+      "conditionalNeighbors": [{"when": "也改变了引擎可用性及受理结果", "targets": ["07.04"]}],
+      "why": "按引擎维护引导选目标。翻译文件的文字同步沿用文档轻检。"
+    },
+    {
+      "change": "改变 session-input 对在途工作的追加输入",
+      "selection": [{"verification": "scripted", "targets": ["07.06"]}],
+      "conditionalNeighbors": [{"when": "还改变了重启后该会话的恢复", "targets": ["08.06"]}],
+      "why": "核对追加指令送达原会话。"
+    },
+    {
+      "change": "关闭开放追问，或在等待任务上选择清除",
+      "selection": [{"verification": "scripted", "targets": ["03.09", "06.05"]}],
+      "conditionalNeighbors": [{"when": "客户端也改了结构化待答或执行请求的显示优先级", "targets": ["18.04"]}, {"when": "客户端也改了等待任务及输入框的活动提示", "targets": ["18.09"]}],
+      "why": "专用 POST 与 action=clear 分别从等价初态进入，按消息、任务及通知收件人回读。"
+    },
+    {
+      "change": "从消息菜单回复并在同一条消息关联任务",
+      "selection": [{"verification": "component", "targets": ["18.01"], "component": "受影响的聊天客户端"}],
+      "conditionalNeighbors": [{"when": "服务端消息引用的地址字段也变了", "targets": ["03.03"]}],
+      "why": "在输入框分别取消两种引用，双引用发送后对照接收端的消息和任务 ID。"
+    },
+    {
+      "change": "三端新版就绪后设置 Latest 并保留旧正式版",
+      "selection": [{"verification": "component", "targets": ["19.02"], "component": "专用发行仓库"}],
+      "conditionalNeighbors": [{"when": "也改变了下载端组装的版本化 URL", "targets": ["19.01"]}],
+      "why": "分别读取 Latest 清单和旧版固定 tag 的清单与三个主安装包。"
+    },
+    {
+      "change": "改变本机和 GitHub 清单的比较",
+      "selection": [{"verification": "component", "targets": ["19.01"], "component": "Web、Tauri 或 Android 的更新入口"}],
+      "conditionalNeighbors": [{"when": "也改变了桌面宿主的安装交接", "targets": ["19.08"]}, {"when": "也改变了 Android 系统安装交接", "targets": ["18.10"]}],
+      "why": "核对 build、数字版本分量、平手时的来源和最终 URL。"
+    },
+    {
+      "change": "首次登录及注册使用新的默认 Hub",
+      "selection": [{"verification": "component", "targets": ["17.01"], "component": "本机 Web 与连接器或受影响的原生端"}],
+      "why": "记录空地址与自建地址最终发往的目的地。已有连接的地址、节点及原生草稿归 18.05。"
+    },
+    {
+      "change": "桌面原生拖放在工作区引用与上传之间分流",
+      "selection": [{"verification": "component", "targets": ["18.03"], "component": "Windows 或 macOS Tauri"}],
+      "conditionalNeighbors": [{"when": "接收端对已发送附件的读取与预览也改变", "targets": ["10.02"]}],
+      "why": "按会话命中位置、最终消息和接收端打开的来源判断。"
+    },
+    {
+      "change": "改变 TestFlight 外部组分发或公开加入地址",
+      "selection": [{"verification": "component", "targets": ["19.04"], "component": "App Store Connect、Web 发布页或 iOS 更新提示"}],
+      "why": "分发观察对齐同一构建的内部状态、外部组和审核状态。入口观察对照配置与实际链接。"
+    },
     {
       "change": "只改普通 README 的链接",
       "selection": [],
