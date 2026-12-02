@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 468" width="100%" height="100%" style="display:block">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 468" width="1040" height="468" style="display:block">
   <defs>
     <style>
-      .font { font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .font { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "Helvetica Neue", Arial, sans-serif; }
       .mono { font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace; }
       .flow { stroke-dasharray: 6 4; animation: dash 12s linear infinite; }
       @keyframes dash { to { stroke-dashoffset: -90; } }
@@ -35,9 +35,9 @@
 
   <rect x="8" y="8" width="1024" height="452" rx="22" fill="url(#cmp-cybercab-en-bg)" stroke="#E1DBD0" stroke-width="1.5"/>
 
-  <rect x="30" y="24" width="212" height="28" rx="14" fill="#EFEAE0" stroke="#DDD5C5"/>
-  <text x="136" y="43" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#5C4828">Design Philosophy · Less is More</text>
-  <text x="256" y="44" class="font" font-size="17.2" font-weight="800" fill="#1F1E1B">Not a Switch-Packed Jet Cockpit — A Steering-Wheel-Free Cybercab</text>
+  <rect x="30" y="24" width="248" height="28" rx="14" fill="#EFEAE0" stroke="#DDD5C5"/>
+  <text x="154" y="43" text-anchor="middle" class="font" font-size="13" font-weight="700" fill="#5C4828">Design Philosophy · Less is More</text>
+  <text x="294" y="44" class="font" font-size="17.2" font-weight="800" fill="#1F1E1B">Not a Switch-Packed Jet Cockpit — A Steering-Wheel-Free Cybercab</text>
 
   <g transform="translate(30, 68)">
     <rect width="468" height="372" rx="18" fill="#FAF8F4" stroke="#E4DDD2" stroke-width="1.2" filter="url(#cmp-cybercab-en-shadow)"/>
@@ -49,32 +49,32 @@
     <g transform="translate(18, 58)">
       <rect width="210" height="74" rx="12" fill="#FFF7F4" stroke="#E4C3B8" stroke-width="1.2"/>
       <text x="16" y="27" class="font" font-size="14" font-weight="700" fill="#7D3B2D">01 · Workspaces &amp; Boards</text>
-      <text x="16" y="49" class="font" font-size="12.5" fill="#7A5248">Learn space trees &amp; drag kanban cards</text>
-      <text x="16" y="66" class="font" font-size="11.2" font-weight="600" fill="#B85540">Memorize tool jargon before starting</text>
+      <text x="16" y="49" class="font" font-size="12.5" fill="#7A5248">Navigate trees and drag cards</text>
+      <text x="16" y="66" class="font" font-size="11.2" font-weight="600" fill="#B85540">Learn the tool’s jargon first</text>
 
       <rect x="222" y="0" width="210" height="74" rx="12" fill="#FFF7F4" stroke="#E4C3B8" stroke-width="1.2"/>
       <text x="238" y="27" class="font" font-size="14" font-weight="700" fill="#7D3B2D">02 · Node Graphs &amp; Wires</text>
-      <text x="238" y="49" class="font" font-size="12.5" fill="#7A5248">Manually wire routers &amp; handoff DAGs</text>
-      <text x="238" y="66" class="font" font-size="11.2" font-weight="600" fill="#B85540">Turns you into a workflow plumber</text>
+      <text x="238" y="49" class="font" font-size="12.5" fill="#7A5248">Wire routers and handoff DAGs</text>
+      <text x="238" y="66" class="font" font-size="11.2" font-weight="600" fill="#B85540">Keep the workflow running</text>
 
       <rect x="0" y="86" width="210" height="78" rx="12" fill="#1F222A"/>
-      <text x="16" y="113" class="font" font-size="13.8" font-weight="700" fill="#F2CA85">03 · Role Prompts &amp; Knobs</text>
-      <text x="16" y="135" class="font" font-size="12.2" fill="#D5DCE6">Pre-author 5 role prompts upfront</text>
+      <text x="16" y="113" class="font" font-size="13.8" font-weight="700" fill="#F2CA85">03 · Prompts &amp; Knobs</text>
+      <text x="16" y="135" class="font" font-size="12.2" fill="#D5DCE6">Write five role prompts first</text>
       <text x="16" y="153" class="font" font-size="11.2" fill="#E8A295">Plugins / Top-P / Memory slots…</text>
 
       <rect x="222" y="86" width="210" height="78" rx="12" fill="#1F222A"/>
-      <text x="238" y="113" class="font" font-size="13.8" font-weight="700" fill="#E8A295">04 · 45-Min Tutorial Videos</text>
-      <text x="238" y="135" class="font" font-size="12.2" fill="#D5DCE6">“Before starting, first study our</text>
-      <text x="238" y="153" class="font" font-size="12.2" fill="#D5DCE6"> 12 core dashboard concepts…”</text>
+      <text x="238" y="113" class="font" font-size="13.8" font-weight="700" fill="#E8A295">04 · 45-Min Video Guides</text>
+      <text x="238" y="135" class="font" font-size="12.2" fill="#D5DCE6">“Before you start, learn these</text>
+      <text x="238" y="153" class="font" font-size="12.2" fill="#D5DCE6">12 dashboard concepts…”</text>
 
-      <rect x="36" y="178" width="360" height="58" rx="29" fill="#FBE8E2" stroke="#E5B9AD" stroke-width="1.4"/>
+      <rect x="8" y="178" width="416" height="58" rx="29" fill="#FBE8E2" stroke="#E5B9AD" stroke-width="1.4"/>
       <text x="216" y="203" text-anchor="middle" class="font" font-size="13.5" font-weight="800" fill="#8C3826">You: Overwhelmed inside a switch-packed cockpit</text>
       <text x="216" y="224" text-anchor="middle" class="font" font-size="12" font-weight="600" fill="#A65341">Operating the tool itself is harder than your actual project</text>
     </g>
 
     <rect x="16" y="324" width="436" height="34" rx="10" fill="#F8ECE9" stroke="#ECCFC8"/>
     <circle cx="30" cy="341" r="4" fill="#B85540"/>
-    <text x="42" y="346" class="font" font-size="12.6" font-weight="700" fill="#8C3E2D">Study tutorials &amp; workspace concepts first, then wrestle with cockpit panels</text>
+    <text x="42" y="346" class="font" font-size="12.6" font-weight="700" fill="#8C3E2D">Study workspace concepts, then navigate the cockpit controls.</text>
   </g>
 
   <g transform="translate(542, 68)">
@@ -85,13 +85,14 @@
     <text x="34" y="27" class="font" font-size="14" font-weight="700" fill="#235433">Summon Bot (A Cybercab Without Even a Steering Wheel)</text>
 
     <g transform="translate(22, 58)">
-      <rect width="424" height="86" rx="16" fill="#E1EAE4" stroke="#CBE0D2" stroke-width="1.4"/>
-      <text x="20" y="27" class="font" font-size="13" font-weight="700" fill="#235433">No Steering Wheel or Dashboard — Just Familiar Group Chat</text>
-      <text x="20" y="52" class="font" font-size="14.5" font-weight="800" fill="#1F1E1B">You: “Let’s build a maritime route game with an offline report…”</text>
-      <text x="20" y="73" class="font" font-size="12.2" font-weight="600" fill="#46614E">Zero concepts to learn: state your destination and the ride starts</text>
+      <rect width="424" height="100" rx="16" fill="#E1EAE4" stroke="#CBE0D2" stroke-width="1.4"/>
+      <text x="20" y="23" class="font" font-size="13" font-weight="700" fill="#235433">No Wheel or Dashboard. Just a Familiar Group Chat.</text>
+      <text x="20" y="48" class="font" font-size="14.5" font-weight="800" fill="#1F1E1B">You: “Let’s build a maritime route game</text>
+      <text x="20" y="67" class="font" font-size="14.5" font-weight="800" fill="#1F1E1B">with an offline report…”</text>
+      <text x="20" y="88" class="font" font-size="12.2" font-weight="600" fill="#46614E">Say where you want to go, and the ride starts.</text>
     </g>
 
-    <line x1="234" y1="144" x2="234" y2="174" stroke="#3E7650" stroke-width="2.4" class="flow"/>
+    <line x1="234" y1="158" x2="234" y2="174" stroke="#3E7650" stroke-width="2.4" class="flow"/>
     <polygon points="234.00,179.00 229.00,170.50 239.00,170.50" fill="#3E7650"/>
 
     <g transform="translate(22, 180)">
@@ -100,17 +101,17 @@
       <use href="#cmp-cybercab-en-av-ui" transform="translate(88.00 46.00) scale(0.195)"/>
       <use href="#cmp-cybercab-en-av-tool" transform="translate(138.00 46.00) scale(0.195)"/>
 
-      <text x="172" y="30" class="font" font-size="14.5" font-weight="800" fill="#1F1E1B">Cybercab Autopilot Drives You There</text>
-      <text x="172" y="56" class="font" font-size="12.8" font-weight="600" fill="#3F3C35">• EggBot auto-recruits missing specialists</text>
-      <text x="172" y="80" class="font" font-size="12.8" font-weight="600" fill="#3F3C35">• Peers self-triage &amp; catch mistakes live</text>
-      <text x="172" y="104" class="font" font-size="12.8" font-weight="600" fill="#3F3C35">• Parallel background coding; instant chat</text>
+      <text x="172" y="30" class="font" font-size="14.5" font-weight="800" fill="#1F1E1B">Cybercab on Autopilot</text>
+      <text x="172" y="56" class="font" font-size="12.8" font-weight="600" fill="#3F3C35">• EggBot recruits specialists</text>
+      <text x="172" y="80" class="font" font-size="12.8" font-weight="600" fill="#3F3C35">• Peers triage and catch mistakes</text>
+      <text x="172" y="104" class="font" font-size="12.8" font-weight="600" fill="#3F3C35">• Coding runs in parallel as you chat</text>
       <rect x="18" y="86" width="140" height="26" rx="13" fill="#E6EFE9" stroke="#C8DDD0"/>
       <text x="88" y="103" text-anchor="middle" class="font" font-size="11.5" font-weight="700" fill="#235433">Go Brew Your Coffee</text>
     </g>
 
     <rect x="16" y="324" width="436" height="34" rx="10" fill="#E9F4EC" stroke="#C9E2D0"/>
     <circle cx="30" cy="341" r="4" fill="#2E7A46"/>
-    <text x="42" y="346" class="font" font-size="12.6" font-weight="700" fill="#225732">No steering wheel or dashboard: just chat your destination and self-drive</text>
+    <text x="42" y="346" class="font" font-size="12.6" font-weight="700" fill="#225732">Tell the group where to go. The Cybercab does the driving.</text>
   </g>
 
   <g transform="translate(520, 238)">
