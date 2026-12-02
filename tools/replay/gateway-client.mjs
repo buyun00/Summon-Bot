@@ -49,11 +49,18 @@ export class Gateway {
     } finally { clearTimeout(timer); handshake.resolve(); }
   }
   headers() { return { authorization: 'Bearer ' + this.token, 'x-summon-protocol': String(this.protocol || ''), 'content-type': 'application/json' }; }
+  async http(method, path, payload) {
+    requireThat(typeof path === 'string' && path.startsWith('/') && !path.startsWith('//'), 'scenario', 'Supply a gateway API path');
+    const res = await fetch(this.url + '/api' + path, { method, headers: this.headers(), redirect: 'error', signal: AbortSignal.timeout(6000),
+      body: payload === undefined ? undefined : JSON.stringify(payload) });
+    const raw = await res.text();
+    const body = raw && res.headers.get('content-type')?.includes('json') ? JSON.parse(raw) : raw || null;
+    return { status: res.status, body, headers: Object.fromEntries(res.headers) };
+  }
   async request(path, method = 'GET', payload) {
-    const res = await fetch(this.url + '/api' + path, { method, headers: this.headers(), signal: AbortSignal.timeout(6000), body: payload && JSON.stringify(payload) });
-    const value = await res.json();
-    requireThat(res.ok, 'runtime', method + ' ' + path.split('?')[0] + ' returned ' + res.status + ' ' + JSON.stringify(value).slice(0, 300));
-    return value;
+    const { status, body } = await this.http(method, path, payload);
+    requireThat(status >= 200 && status < 300, 'runtime', method + ' ' + path.split('?')[0] + ' returned ' + status + ' ' + JSON.stringify(body).slice(0, 300));
+    return body;
   }
   get(path) { return this.request(path); }
   post(path, payload) { return this.request(path, 'POST', payload); }
