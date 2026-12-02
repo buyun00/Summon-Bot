@@ -1,9 +1,8 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { changedFiles } from './changed.mjs';
-import { caseSources, names, scenario, requireThat } from './scenarios.mjs';
+import { caseSources, names, readCoverage, scenario, supportsComponent, requireThat } from './scenarios.mjs';
 
 const index = JSON.parse(readFileSync(new URL('./selection-index.json', import.meta.url), 'utf8').replace(/^\uFEFF/, ''));
-const mapping = new URL('./coverage.json', import.meta.url);
 const catalog = new Map();
 for (const area of index.areas) for (const topic of area.topics) for (const id of topic.targets)
   catalog.set(id, { area: area.area, behavior: topic.behavior, mode: area.verification, neighbors: [...(area.conditionalNeighbors || [])] });
@@ -13,7 +12,7 @@ const csv = value => [...new Set((value || '').split(',').map(s => s.trim()).fil
 const schema = (value, msg) => requireThat(value, 'scenario', msg);
 
 export function coverage() {
-  const entries = existsSync(mapping) ? JSON.parse(readFileSync(mapping, 'utf8').replace(/^\uFEFF/, '')) : {};
+  const entries = readCoverage();
   schema(entries && typeof entries === 'object' && !Array.isArray(entries), 'Expected an object in coverage.json');
   for (const [id, rows] of Object.entries(entries)) {
     schema(catalog.has(id) && Array.isArray(rows), 'Unknown or malformed coverage target: ' + id);
@@ -38,7 +37,7 @@ function classify(row, mode, opt) {
   if (!names.includes(row.case)) return 'case-unavailable';
   const spec = scenario(row.case);
   if (spec.modes && !spec.modes.includes(mode === 'component' ? 'scripted' : mode)) return 'unsupported-mode';
-  if (mode === 'external' || (mode === 'component' && !spec.components?.length)) return 'requires-environment';
+  if (mode === 'external' || (mode === 'component' && !supportsComponent(spec, row.platform))) return 'requires-environment';
   if (mode === 'live-bot') {
     if (!row.subject || !row.purposes?.length) return 'unbound-subject';
     if (opt.mode !== 'live-bot' || opt.bot !== row.subject || !row.purposes.every(p => csv(opt.purposes).includes(p)) ||

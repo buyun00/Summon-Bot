@@ -66,6 +66,8 @@ npm run summon:replay -- --case report-lookup --mode live-bot --bot lead --purpo
 
 脚本作者在 `coverage.json` 中以目标编号为键登记变体数组。可执行条目包含 `case`、`evidence`，可附 `mode`、`variant`、`platform`、`subject` 和 `purposes`。专项条目可写 `prerequisites` 和 `instructions`。计划输出去重的 `commands[].argv` 和各目标的前提、缺口。真实判断须显式指定模式、主体、用途、连接和预算才产生运行参数。计划本身只读，零次真实推理。所请求的目标存在缺口时退出 2；可用的其他条目仍会列出。实际执行时，启动器逐例核对报告，容器在写出报告前崩溃会退出 2。
 
+单例执行也会核对平台和已登记变体。若单独选择负变体，命令还须带上该变体登记的故障参数；原有 `--case report-lookup --fault missing-receipt-body` 可直接使用。结果中的 `requested` 记录选择，`components`、`platform`、`variant` 和 `applied_fault` 列出实际启动与生效情况。
+
 ## 退出码和 CI
 
 退出 0 表示选中至少一例且必经阶段全部通过。退出 1 表示业务失败。退出 2 表示结论不完整、剧本错误、用途未覆盖或运行环境故障。批量出现 1 和 2 时返回 1。每例输出一行 JSON，含首个失败条件、末次观测、相对时间和真实对象 ID。单独重跑案例即可沿用户消息、供应商工具调用、引擎调用、会话、回执和群交付定位。
