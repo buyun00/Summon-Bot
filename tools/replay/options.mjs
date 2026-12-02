@@ -2,10 +2,11 @@ import { parseArgs } from 'node:util';
 import { requireThat } from './scenarios.mjs';
 
 export function options(argv) {
-  const strings = ['case','suite','mode','bot','purposes','connection','max-calls','max-tokens','timeout','fault'];
+  const planOnly = ['targets','neighbors','files','base','head','from-release'];
+  const strings = ['case','suite','mode','bot','purposes','connection','max-calls','max-tokens','timeout','fault','variant','platform',...planOnly];
   const { values } = parseArgs({ args: argv, options: {
     ...Object.fromEntries(strings.map(key => [key, { type: 'string' }])),
-    list: { type: 'boolean' }, check: { type: 'boolean' }, help: { type: 'boolean' },
+    list: { type: 'boolean' }, check: { type: 'boolean' }, help: { type: 'boolean' }, plan: { type: 'boolean' }, changed: { type: 'boolean' },
   } });
   const mode = values.mode || 'scripted';
   const positive = (value, key) => {
@@ -14,6 +15,11 @@ export function options(argv) {
     return n;
   };
   requireThat(['scripted','live-bot'].includes(mode), 'scenario', 'Unknown mode: ' + mode);
+  if (values.plan) {
+    requireThat(!values.case && !values.suite && !values.fault && !values.list && !values.check, 'scenario', 'Plan target IDs separately from case execution');
+    return { ...values, mode };
+  }
+  requireThat(!values.changed && !planOnly.some(key => values[key] !== undefined), 'scenario', 'Use --plan with selection inputs');
   const live = mode === 'live-bot';
   if (live) {
     requireThat(values.case && /^[a-z][a-z0-9-]*$/.test(values.bot || '') && /^[a-zA-Z0-9_-]+$/.test(values.connection || ''), 'scenario', 'Live mode needs --case, --bot and --connection');

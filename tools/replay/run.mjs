@@ -4,10 +4,12 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { names, suites, scenario, selected, requireThat } from './scenarios.mjs';
 import { options } from './options.mjs';
+import { coverage, plan } from './selection.mjs';
+import { runDockerCases } from './launch-result.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const args = process.argv.slice(2);
-const help = 'npm run summon:replay -- --list | --check | (--case ID | --suite release) --mode scripted | --case ID --mode live-bot --bot lead --connection ID --max-calls N --max-tokens N --timeout SECONDS';
+const help = 'npm run summon:replay -- --list | --check | --plan (--targets ID,... [--neighbors ID,...] | --changed | --base REF | --from-release REF) [--variant NAME] [--platform NAME] | (--case ID | --suite release) --mode scripted | --case ID --mode live-bot --bot SUBJECT --purposes PURPOSES --connection ID --max-calls N --max-tokens N --timeout SECONDS';
 function docker(args, extraEnv = {}) {
   const run = spawnSync('docker', args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...extraEnv } });
   if (run.error) throw new Error('Docker on a disposable Linux runner is required: ' + run.error.message);
@@ -16,7 +18,7 @@ function docker(args, extraEnv = {}) {
 function must(args) {
   if (docker(args) !== 0) throw new Error('Docker ' + args[0] + ' failed');
 }
-function launch(opt) {
+async function launch(opt, expected) {
   const run = 'summon-replay-' + randomUUID();
   const image = run + ':case';
   const volume = run + '-egress';
@@ -47,8 +49,7 @@ function launch(opt) {
         '--entrypoint','node',image,'tools/replay/egress.mjs',provider.hostname,provider.port || '443']);
       hasSidecar = true;
     }
-    const code = docker(['run',...runner,image,...args], extra);
-    return [0,1,2].includes(code) ? code : 2;
+    return await runDockerCases(['run',...runner,image,...args], { cwd: root, env: { ...process.env, ...extra } }, expected, opt.mode);
   } finally {
     if (hasSidecar) docker(['rm','-f',sidecar]);
     if (hasVolume) docker(['volume','rm',volume]);
@@ -59,12 +60,18 @@ try {
   const opt = options(args);
   if (opt.help) console.log(help);
   else if (opt.list) console.log(JSON.stringify({ cases: names, suites }, null, 2));
+  else if (opt.plan) {
+    const report = plan(opt);
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.incomplete ? 2 : 0;
+  }
   else if (opt.check) {
+    coverage();
     for (const name of names) scenario(name);
     for (const suite of Object.keys(suites)) selected({ suite });
     console.log('Validated ' + names.length + ' YAML cases and ' + Object.keys(suites).length + ' suite(s).');
   } else {
-    selected(opt);
-    process.exitCode = launch(opt);
+    const cases = selected(opt);
+    process.exitCode = await launch(opt, cases.map(spec => spec.id));
   }
 } catch (error) { console.error(error.message); process.exitCode = 2; }

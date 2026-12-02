@@ -1,0 +1,1004 @@
+{
+  "version": 1,
+  "targetCatalog": "Summon Bot 端到端回放测试目标清单.md",
+  "defaults": {
+    "replayMode": "scripted",
+    "liveInference": false,
+    "realProviderOrEngine": false
+  },
+  "selection": {
+    "primary": "按本次改变的可观察行为选择具体目标，分类内的编号是候选集合。",
+    "neighbors": "仅选对外约定实际受影响的消费方。",
+    "live": "只有本次要评价指定角色、用途或模型自身的实际判断时才选择 live-bot，改变文件路径或运行轮次不自动启用。",
+    "external": "真实供应商与 CLI 依本次真实兼容问题显式选择，CLI 若会间接调用模型，须按真实调用处理。"
+  },
+  "verificationTypes": {
+    "scripted": "框架 scripted，外部应答全部脚本化，真实推理为零。",
+    "live-bot": "框架 live-bot，只放行选定 Bot 或后台用途的真实推理。",
+    "component": "专项组件或客户端验收。使用回放时选 scripted，以所选组件为实际观察点。",
+    "external": "显式限定的真实供应商、CLI 或额度查询。和 Bot 的决策质量分别记账。"
+  },
+  "executionPolicy": {
+    "scripted": {
+      "liveInference": "off",
+      "realProviderOrCli": "off"
+    },
+    "live-bot": {
+      "liveInference": "explicit",
+      "scope": [
+        "subject",
+        "purpose"
+      ],
+      "realProviderOrCli": "selected-model-only"
+    },
+    "component": {
+      "liveInference": "off",
+      "realProviderOrCli": "off"
+    },
+    "external": {
+      "realProviderOrCli": "explicit",
+      "byTarget": {
+        "20.01": {
+          "liveInference": "explicit",
+          "scope": "selected-provider"
+        },
+        "20.02": {
+          "liveInference": "explicit-if-used-or-unknown",
+          "scope": "selected-cli-version"
+        },
+        "20.03": {
+          "liveInference": "off",
+          "scope": "usage-metadata-only"
+        }
+      }
+    }
+  },
+  "areas": [
+    {
+      "area": "引导、主机设置与成员",
+      "verification": "scripted",
+      "topics": [
+        {
+          "behavior": "初始身份和引导",
+          "targets": [
+            "01.01",
+            "01.02",
+            "01.03",
+            "01.04"
+          ]
+        },
+        {
+          "behavior": "资料和群内设置",
+          "targets": [
+            "01.05",
+            "01.06",
+            "01.07"
+          ]
+        },
+        {
+          "behavior": "群、私聊和成员生命周期",
+          "targets": [
+            "02.01",
+            "02.02",
+            "02.03",
+            "02.04",
+            "02.05",
+            "02.06",
+            "02.07"
+          ]
+        }
+      ],
+      "conditionalNeighbors": [
+        {
+          "when": "成员关系改变了被点名者的收件",
+          "targets": [
+            "03.03",
+            "04.02"
+          ]
+        },
+        {
+          "when": "引擎设置改变了实际派工参数",
+          "targets": [
+            "07.01"
+          ]
+        }
+      ]
+    },
+    {
+      "area": "消息、交互卡与客户端同步",
+      "verification": "scripted",
+      "topics": [
+        {
+          "behavior": "发送幂等和独立用户操作",
+          "targets": [
+            "03.01",
+            "03.02"
+          ]
+        },
+        {
+          "behavior": "引用、点名和交互卡",
+          "targets": [
+            "03.03",
+            "03.04",
+            "03.05",
+            "03.09"
+          ]
+        },
+        {
+          "behavior": "公开消息与内部明细",
+          "targets": [
+            "03.06"
+          ]
+        },
+        {
+          "behavior": "断流、分页和慢订阅者",
+          "targets": [
+            "03.07",
+            "03.08",
+            "12.02"
+          ]
+        }
+      ],
+      "conditionalNeighbors": [
+        {
+          "when": "改到客户端消费的确认、同步或答题协议，按实际平台取相应目标",
+          "targets": [
+            "18.01",
+            "18.02",
+            "18.04"
+          ]
+        },
+        {
+          "when": "改到消息如何触发成员而非只改展示",
+          "targets": [
+            "04.01",
+            "04.02"
+          ]
+        }
+      ]
+    },
+    {
+      "area": "Bot 收件、插话与回合结束",
+      "verification": "scripted",
+      "topics": [
+        {
+          "behavior": "快读分流和回退",
+          "targets": [
+            "04.01",
+            "04.02",
+            "04.03"
+          ]
+        },
+        {
+          "behavior": "在途输入和后台工作",
+          "targets": [
+            "04.04",
+            "04.05"
+          ]
+        },
+        {
+          "behavior": "发言、派工和收尾竞争",
+          "targets": [
+            "04.06",
+            "04.07",
+            "04.08"
+          ]
+        },
+        {
+          "behavior": "多群突发积压",
+          "targets": [
+            "12.01"
+          ]
+        }
+      ],
+      "conditionalNeighbors": [
+        {
+          "when": "收尾改动可能影响已经发出的回执或公开交付",
+          "targets": [
+            "08.01",
+            "08.07"
+          ]
+        },
+        {
+          "when": "改到新输入如何进入原工作会话",
+          "targets": [
+            "07.05",
+            "07.06"
+          ]
+        }
+      ]
+    },
+    {
+      "area": "模型连接、SDK 与用量",
+      "verification": "scripted",
+      "topics": [
+        {
+          "behavior": "用途、Bot 覆盖与在途绑定",
+          "targets": [
+            "05.01",
+            "05.02",
+            "05.03"
+          ]
+        },
+        {
+          "behavior": "流式参数、不完整响应与协议",
+          "targets": [
+            "05.04",
+            "05.05",
+            "05.08"
+          ]
+        },
+        {
+          "behavior": "授权、恢复和用量",
+          "targets": [
+            "05.06",
+            "05.07",
+            "05.09"
+          ]
+        }
+      ],
+      "conditionalNeighbors": [
+        {
+          "when": "改动涉及内置 Pi 的实际调用边界",
+          "targets": [
+            "07.02"
+          ]
+        },
+        {
+          "when": "流式工具结果变化可能丢失下游可见的正文",
+          "targets": [
+            "08.01"
+          ]
+        }
+      ]
+    },
+    {
+      "area": "任务、负责人、步骤与面板",
+      "verification": "scripted",
+      "topics": [
+        {
+          "behavior": "意图入账与任务合并",
+          "targets": [
+            "06.01",
+            "06.02"
+          ]
+        },
+        {
+          "behavior": "同群多任务、接力与等待",
+          "targets": [
+            "06.03",
+            "06.04",
+            "06.05"
+          ]
+        },
+        {
+          "behavior": "终态、告警及公开或私有观察",
+          "targets": [
+            "06.06",
+            "06.07",
+            "06.08"
+          ]
+        },
+        {
+          "behavior": "无进展空转",
+          "targets": [
+            "12.04"
+          ]
+        }
+      ],
+      "conditionalNeighbors": [
+        {
+          "when": "改到会话如何关联到同群任务",
+          "targets": [
+            "08.03"
+          ]
+        },
+        {
+          "when": "改变了跨进程保存的等待或交付状态",
+          "targets": [
+            "08.06",
+            "08.07"
+          ]
+        }
+      ]
+    },
+    {
+      "area": "工作引擎、Pi 与工作区排队",
+      "verification": "scripted",
+      "topics": [
+        {
+          "behavior": "引擎选择、Pi、exec 和不可用引擎",
+          "targets": [
+            "07.01",
+            "07.02",
+            "07.03",
+            "07.04"
+          ]
+        },
+        {
+          "behavior": "补充输入、纠偏和停止",
+          "targets": [
+            "07.05",
+            "07.06",
+            "07.07"
+          ]
+        },
+        {
+          "behavior": "写入争用、取消排队和释放资源",
+          "targets": [
+            "07.08",
+            "12.03",
+            "12.05"
+          ]
+        },
+        {
+          "behavior": "执行日志、原生桥和冷却",
+          "targets": [
+            "07.09",
+            "07.10",
+            "07.11"
+          ]
+        }
+      ],
+      "conditionalNeighbors": [
+        {
+          "when": "引擎出口或终态格式改变，用户交付受影响",
+          "targets": [
+            "08.01",
+            "08.04"
+          ]
+        },
+        {
+          "when": "输入或工作区控制主体改变",
+          "targets": [
+            "10.05",
+            "10.06"
+          ]
+        }
+      ]
+    },
+    {
+      "area": "派工回执、结果归属与恢复",
+      "verification": "scripted",
+      "topics": [
+        {
+          "behavior": "正文、双群和同群归属",
+          "targets": [
+            "08.01",
+            "08.02",
+            "08.03"
+          ]
+        },
+        {
+          "behavior": "重复回执与未知执行结果",
+          "targets": [
+            "08.04",
+            "08.05"
+          ]
+        },
+        {
+          "behavior": "中断、失去目标与人工重试",
+          "targets": [
+            "08.06",
+            "08.07",
+            "08.08",
+            "08.09"
+          ]
+        }
+      ],
+      "conditionalNeighbors": [
+        {
+          "when": "改了任务和结果的关联数据",
+          "targets": [
+            "06.03",
+            "06.06"
+          ]
+        },
+        {
+          "when": "回执会触发重新提交或回合收尾",
+          "targets": [
+            "04.08",
+            "07.09"
+          ]
+        }
+      ]
+    },
+    {
+      "area": "上下文、知识、记忆与技能加载",
+      "verification": "scripted",
+      "topics": [
+        {
+          "behavior": "历史、纠正、未完成事项和分段",
+          "targets": [
+            "09.01",
+            "09.02",
+            "09.03",
+            "09.04"
+          ]
+        },
+        {
+          "behavior": "群与个人资料、共享知识及整理竞争",
+          "targets": [
+            "09.05",
+            "09.06",
+            "09.07"
+          ]
+        },
+        {
+          "behavior": "指令加载、长期约定及公开历史边界",
+          "targets": [
+            "09.08",
+            "09.09",
+            "09.10"
+          ]
+        }
+      ],
+      "conditionalNeighbors": [
+        {
+          "when": "改变了实际交给另一个成员的任务材料",
+          "targets": [
+            "06.04"
+          ]
+        },
+        {
+          "when": "有效权限或私有输入的可见范围也改变",
+          "targets": [
+            "10.06",
+            "10.07",
+            "10.08"
+          ]
+        }
+      ]
+    },
+    {
+      "area": "文件、工作区、权限与凭据",
+      "verification": "scripted",
+      "topics": [
+        {
+          "behavior": "附件、文档、大小边界和文件修订",
+          "targets": [
+            "10.01",
+            "10.02",
+            "10.03",
+            "10.04"
+          ]
+        },
+        {
+          "behavior": "项目归属、会话和路径权限",
+          "targets": [
+            "10.05",
+            "10.06",
+            "10.10"
+          ]
+        },
+        {
+          "behavior": "私密输入、执行时注入与撤回",
+          "targets": [
+            "10.07",
+            "10.08",
+            "10.09"
+          ]
+        }
+      ],
+      "conditionalNeighbors": [
+        {
+          "when": "改变了客户端收到的附件或隐私卡接口，限定实际端别",
+          "targets": [
+            "18.03",
+            "18.04"
+          ]
+        },
+        {
+          "when": "返回给模型的受保护材料范围也改变",
+          "targets": [
+            "09.09",
+            "09.10"
+          ]
+        }
+      ]
+    },
+    {
+      "area": "Webhook、订阅与提醒",
+      "verification": "scripted",
+      "topics": [
+        {
+          "behavior": "通知、事件、重复投递与无效入口",
+          "targets": [
+            "11.01",
+            "11.02",
+            "11.03",
+            "11.04"
+          ]
+        },
+        {
+          "behavior": "到期、改期、订阅范围和离线计时",
+          "targets": [
+            "11.05",
+            "11.06",
+            "11.07",
+            "11.08"
+          ]
+        }
+      ],
+      "conditionalNeighbors": [
+        {
+          "when": "改变了节点与 Relay 之间的确认或补送",
+          "targets": [
+            "17.05",
+            "17.06"
+          ]
+        },
+        {
+          "when": "订阅处理会推进用户可见的任务等待",
+          "targets": [
+            "06.05"
+          ]
+        }
+      ]
+    },
+    {
+      "area": "群主控 Summon 的判断",
+      "verification": "live-bot",
+      "topics": [
+        {
+          "behavior": "讨论、授权、派工选择与必要追问",
+          "targets": [
+            "13.01",
+            "13.02",
+            "13.03",
+            "13.04"
+          ]
+        },
+        {
+          "behavior": "补充旧任务、停止、交付依据和已有负责人",
+          "targets": [
+            "13.05",
+            "13.06",
+            "13.07",
+            "13.08"
+          ]
+        },
+        {
+          "behavior": "敏感操作与 Pi 升级接力",
+          "targets": [
+            "13.09",
+            "13.10"
+          ]
+        }
+      ],
+      "conditionalNeighbors": []
+    },
+    {
+      "area": "EggBot 配人和组群的判断",
+      "verification": "live-bot",
+      "topics": [
+        {
+          "behavior": "已有人、群外可复用或确实空缺",
+          "targets": [
+            "14.01",
+            "14.02",
+            "14.03"
+          ]
+        },
+        {
+          "behavior": "一次性工作、职责边界与另起群",
+          "targets": [
+            "14.04",
+            "14.05",
+            "14.06"
+          ]
+        }
+      ],
+      "conditionalNeighbors": []
+    },
+    {
+      "area": "专员、Pi 或指定后台用途的判断",
+      "verification": "live-bot",
+      "topics": [
+        {
+          "behavior": "专职成员接手、纠错、交接",
+          "targets": [
+            "15.01",
+            "15.02",
+            "15.03"
+          ]
+        },
+        {
+          "behavior": "Pi 能否办妥完整小任务",
+          "targets": [
+            "15.04"
+          ]
+        },
+        {
+          "behavior": "观察器如何决定告警",
+          "targets": [
+            "15.05"
+          ]
+        },
+        {
+          "behavior": "整理模型是否忠实于历史",
+          "targets": [
+            "15.06"
+          ]
+        }
+      ],
+      "conditionalNeighbors": []
+    },
+    {
+      "area": "Web 门面、认证与资源",
+      "verification": "component",
+      "topics": [
+        {
+          "behavior": "登录、会话轮换和限流",
+          "targets": [
+            "16.01",
+            "16.02",
+            "16.03"
+          ]
+        },
+        {
+          "behavior": "协议、维护、转发和游戏资源",
+          "targets": [
+            "16.04",
+            "16.05",
+            "16.06"
+          ]
+        }
+      ],
+      "conditionalNeighbors": [
+        {
+          "when": "认证、协议或资源合约影响实际客户端",
+          "targets": [
+            "18.01",
+            "18.02",
+            "18.03"
+          ]
+        },
+        {
+          "when": "请求同时经过节点隧道且转发语义改变",
+          "targets": [
+            "17.04"
+          ]
+        }
+      ]
+    },
+    {
+      "area": "Relay 节点和离线投递",
+      "verification": "component",
+      "topics": [
+        {
+          "behavior": "账号、节点归属和连接切换",
+          "targets": [
+            "17.01",
+            "17.02",
+            "17.03",
+            "17.04"
+          ]
+        },
+        {
+          "behavior": "离线、补送与推送登记",
+          "targets": [
+            "17.05",
+            "17.06",
+            "17.07"
+          ]
+        }
+      ],
+      "conditionalNeighbors": [
+        {
+          "when": "节点消费事件时的幂等或目标成员也改变",
+          "targets": [
+            "11.02",
+            "11.03"
+          ]
+        },
+        {
+          "when": "改变客户端节点缓存或 iOS 推送打开目标",
+          "targets": [
+            "18.05",
+            "18.07"
+          ]
+        }
+      ]
+    },
+    {
+      "area": "网页、桌面或原生客户端",
+      "verification": "component",
+      "topics": [
+        {
+          "behavior": "跨端状态、草稿、附件、卡片及连接切换",
+          "targets": [
+            "18.01",
+            "18.02",
+            "18.03",
+            "18.04",
+            "18.05"
+          ]
+        },
+        {
+          "behavior": "桌面托管与 iOS 推送",
+          "targets": [
+            "18.06",
+            "18.07"
+          ]
+        },
+        {
+          "behavior": "Android 会话控制、跨端显示及 Android 安装交接",
+          "targets": [
+            "18.08",
+            "18.09",
+            "18.10"
+          ]
+        }
+      ],
+      "conditionalNeighbors": [
+        {
+          "when": "共享协议的消息确认或快照也改变",
+          "targets": [
+            "03.01",
+            "03.07"
+          ]
+        },
+        {
+          "when": "下载源或升级交接协议改变",
+          "targets": [
+            "19.01",
+            "19.08"
+          ]
+        }
+      ]
+    },
+    {
+      "area": "发行、安装、升级与数据",
+      "verification": "component",
+      "topics": [
+        {
+          "behavior": "来源、版本、签名与 TestFlight",
+          "targets": [
+            "19.01",
+            "19.02",
+            "19.03",
+            "19.04"
+          ]
+        },
+        {
+          "behavior": "排空、中断、数据保留和自更新",
+          "targets": [
+            "19.05",
+            "19.06",
+            "19.07",
+            "19.08"
+          ]
+        }
+      ],
+      "conditionalNeighbors": [
+        {
+          "when": "跨版本的在途工作、回执或持久化格式改变",
+          "targets": [
+            "08.05",
+            "08.06",
+            "08.07"
+          ]
+        },
+        {
+          "when": "安装或返回前台会处理客户端的未确认发送",
+          "targets": [
+            "18.02"
+          ]
+        }
+      ]
+    },
+    {
+      "area": "真实供应商与第三方引擎兼容",
+      "verification": "external",
+      "topics": [
+        {
+          "behavior": "真实模型协议或认证",
+          "targets": [
+            "20.01"
+          ]
+        },
+        {
+          "behavior": "真实第三方 CLI 版本",
+          "targets": [
+            "20.02"
+          ]
+        },
+        {
+          "behavior": "真实供应商或引擎额度查询",
+          "targets": [
+            "20.03"
+          ]
+        }
+      ],
+      "conditionalNeighbors": []
+    }
+  ],
+  "examples": [
+    {
+      "change": "只改普通 README 的链接",
+      "selection": [],
+      "why": "执行现有 npm 轻检。回放集合为空。"
+    },
+    {
+      "change": "修复流式输出被截断时仍执行半条工具指令",
+      "selection": [
+        {
+          "verification": "scripted",
+          "targets": [
+            "05.04",
+            "05.05"
+          ]
+        }
+      ],
+      "why": "用脚本端点分别返回完整和截断参数，核对执行次数。"
+    },
+    {
+      "change": "修复同群两张任务卡逆序完成时挂错结果",
+      "selection": [
+        {
+          "verification": "scripted",
+          "targets": [
+            "06.03",
+            "08.03"
+          ]
+        }
+      ],
+      "conditionalNeighbors": [{"when": "修的是两群共用的归属逻辑", "targets": ["08.02"]}],
+      "why": "让两单同时在途并逆序完成。如果修的是两群共用的归属逻辑，再补 08.02。"
+    },
+    {
+      "change": "修改 EggBot 邀请已有成员后的保存逻辑",
+      "selection": [
+        {
+          "verification": "scripted",
+          "targets": [
+            "02.02"
+          ]
+        }
+      ],
+      "conditionalNeighbors": [{"when": "还改了并发修订", "targets": ["02.03"]}],
+      "why": "给定邀请决定，核对入群的是原成员 ID。若还改了并发修订，再取 02.03。"
+    },
+    {
+      "change": "修改 EggBot 应优先邀请已有专员的岗位指令，并评估它的判断",
+      "selection": [
+        {
+          "verification": "scripted",
+          "targets": [
+            "09.08"
+          ]
+        },
+        {
+          "verification": "live-bot",
+          "targets": [
+            "14.02",
+            "14.03"
+          ],
+          "subject": "EggBot",
+          "purpose": "本次修改实际影响的快读或主对话"
+        }
+      ],
+      "conditionalNeighbors": [{"when": "改动也涉及群内已有人负责", "targets": ["14.01"]}],
+      "why": "核对新指令进入模型请求，再对照“群外可复用”和“确实空缺”。若改动也涉及“群内已有人负责”，追加 14.01。"
+    },
+    {
+      "change": "修复整理后丢失在途任务 ID，模型和摘要要求均沿用原配置",
+      "selection": [
+        {
+          "verification": "scripted",
+          "targets": [
+            "09.03"
+          ]
+        }
+      ],
+      "why": "在下一轮实际发往脚本端点的输入中找到原 ID，并把补充送到原会话。"
+    },
+    {
+      "change": "本次要评价新的历史整理指令能否保留用户更正",
+      "selection": [
+        {
+          "verification": "scripted",
+          "targets": [
+            "09.02"
+          ]
+        },
+        {
+          "verification": "live-bot",
+          "targets": [
+            "15.06"
+          ],
+          "subject": "历史整理",
+          "purpose": "仅该次历史整理调用"
+        }
+      ],
+      "why": "先核对输入含有更正，再让指定的整理模型实际生成摘要。"
+    },
+    {
+      "change": "调整默认路由的保存方式，生效模型及职责相同",
+      "selection": [
+        {
+          "verification": "scripted",
+          "targets": [
+            "05.01",
+            "05.02"
+          ]
+        }
+      ],
+      "why": "用不同脚本端点证明各用途仍选中约定的连接。"
+    },
+    {
+      "change": "把群主控主对话换成新模型，并验收它是否理解施工授权",
+      "selection": [
+        {
+          "verification": "scripted",
+          "targets": [
+            "05.02"
+          ]
+        },
+        {
+          "verification": "live-bot",
+          "targets": [
+            "13.01"
+          ],
+          "subject": "群主控 Summon",
+          "purpose": "conversation"
+        }
+      ],
+      "why": "只让群主控主对话真实运行，对照讨论和授权施工。"
+    },
+    {
+      "change": "修复节点离线重连后 Webhook 重复开工",
+      "selection": [
+        {
+          "verification": "scripted",
+          "targets": [
+            "11.03"
+          ]
+        },
+        {
+          "verification": "component",
+          "targets": [
+            "17.05",
+            "17.06"
+          ],
+          "component": "Relay 与节点连接"
+        }
+      ],
+      "why": "实际经过中转队列及确认丢失窗口，Bot 和工作引擎继续使用剧本。"
+    },
+    {
+      "change": "只修 Android 交互卡的待答计数",
+      "selection": [
+        {
+          "verification": "component",
+          "targets": [
+            "18.04"
+          ],
+          "component": "Android"
+        }
+      ],
+      "conditionalNeighbors": [{"when": "服务端卡片协议也改了", "targets": ["03.04", "03.05"]}],
+      "why": "在 Android 上复现卡片处理后的计数变化。若服务端卡片协议也改了，增加 03.04、03.05。"
+    },
+    {
+      "change": "验证某家供应商新认证方式在真实账户上能用",
+      "selection": [
+        {
+          "verification": "scripted",
+          "targets": [
+            "05.08"
+          ]
+        },
+        {
+          "verification": "external",
+          "targets": [
+            "20.01"
+          ],
+          "component": "选定的一家供应商"
+        }
+      ],
+      "why": "先核对构造出的请求，再对真实协议做一次受限检查。此次不评价各 Bot 的提示词质量。"
+    }
+  ]
+}
