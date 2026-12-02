@@ -66,6 +66,8 @@ When publishing current release metadata, give each field its own line labelled 
 
 Pushes and pull requests run the offline check. Changes to npm manifests or lockfiles also run `npm ci --ignore-scripts` at the owning install root. The root lock covers `bot`, `web` and `capabilities`. Tauri and Relay have independent locks. [GitHub workflow](../.github/workflows/source-checks.yml)
 
+Manual end-to-end replay uses disposable Linux runners and synthetic rooms. The replay guide covers scripted cases, live Bot selection, budgets and exit codes. [End-to-end replay](../tools/replay/README.md)
+
 ## Module and runtime references
 
 The runtime reads the Chinese originals at `instructions.md`, `guide.md` and `SKILL.md`. The English editions describe the same roles and tools.

@@ -93,6 +93,12 @@ export async function scripted(run, bot, purpose, request, signal) {
     job.replyText = reply;
     return say(reply, request);
   }
+  const inputReceipt = fs.findLast(f => f.type === 'call_result' && f.status === 'needs_input');
+  if (inputReceipt) {
+    const j = one(run.jobs.filter(j => j.on_input && j.starts.some(s => s.callId === inputReceipt.call_id)), 'input request receipt');
+    run.hit(j, 'engine.question', { call: inputReceipt.call_id });
+    return { text: '等待用户补充查询范围。' };
+  }
   const trigger = fs.findLast(f => f.type === 'current_room_inputs');
   if (!trigger && !receipts.length && !fs.some(f => f.type === 'current_event')) {
     // A room observation can run after the lead's own posted result. It may only acknowledge

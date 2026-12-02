@@ -26,6 +26,7 @@ List and check work on a developer machine without starting services. For execut
 | permission-denied | A real workspace file write is rejected. The driver rereads the original content and checks for unexpected sessions. |
 | report-recovery | The driver kills the gateway after the terminal receipt is durable and reaches the model, before the provider replies. A new gateway processes the same receipt and delivers once. |
 | pi-lookup | Pi reads a synthetic workspace file with the product read tool. Its model extracts the code from that tool result and the lead extracts it from the Pi receipt. |
+| engine-input | The engine asks for a query period. The user answers through the session API. The bridge returns the result only after stdin receives the matching question, input call ID and text. |
 
 Each YAML job defines a user action, per-member fast-read decisions, a tool or dispatch, external responses and a separate public expectation. Case inheritance merges keyed maps and replaces arrays. Steps release engines by observed state. The judge searches every case room for wrong or repeated deliveries, checks the session's author, access, originating message and call, then waits for processed deliveries and closed waits. The missing-body control removes only the matched output on the HTTP hop before the scripted provider sees it. Its expected standalone result is exit 1 and `capture_missing`.
 
@@ -37,7 +38,7 @@ Provide a private JSON manifest through `SUMMON_REPLAY_CONNECTIONS`. Its top-lev
 npm run summon:replay -- --case report-lookup --mode live-bot --bot lead --purposes fast_read,conversation --connection evaluation --max-calls 8 --max-tokens 80000 --timeout 120
 ```
 
-The model SDK uses the selected connection directly. A separate TCP relay carries its TLS connection to the configured provider. Other purposes, including the task observer, use scripted connections. The selected Bot's scripted decisions are disabled for its live purposes. The report shows per-request usage, public actions and observed tool calls. A selected purpose without a successful provider response is incomplete. Budgets count observed requests and known tokens, including pending requests where available. Concurrent requests can already be in flight when the monitor detects the limit. Use a provider-side quota for a monetary cap. The recovery case requires a scripted lead conversation at its controlled crash point.
+The model SDK uses the selected connection directly. A separate TCP relay carries its TLS connection to the configured provider. Other purposes, including the task observer, use scripted connections. Before each provider HTTP attempt the driver checks the ledger for the Bot, purpose, connection and remaining budget. The report includes request status, usage, tool calls and public messages. A selected purpose without a successful provider response is incomplete. Token limits use reported totals, so concurrent requests can add usage after the limit is reached. Use a provider-side quota for a monetary cap. For a live lead the recovery case pauses provider traffic and restarts when the receipt is durable and the next live request appears in the ledger.
 
 ## Results and CI
 

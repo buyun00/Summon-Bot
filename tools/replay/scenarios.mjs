@@ -43,10 +43,15 @@ export function scenario(name, ancestors = []) {
       schema(job.on_receipt?.reply.includes('{{capture}}') && job.expect.session_status && job.dispatch.access, 'Invalid receipt rule: ' + key);
       new RegExp(job.on_receipt.capture, 'u');
       if (job.dispatch.engine === 'pi') schema(job.pi_read?.path && job.pi_read.capture && job.expect.engine_starts === 0, 'Missing Pi script: ' + key);
-      else schema(job.dispatch.engine === 'codex' && job.on_start?.input_contains && job.emit?.at(-1)?.type === 'outcome', 'Invalid engine script: ' + key);
+      else {
+        const last = job.emit?.at(-1);
+        const validInput = job.on_input?.request_id && last?.type === 'request' && last.id === job.on_input.request_id &&
+          job.on_input.text && job.on_input.emit?.at(-1)?.type === 'outcome';
+        schema(job.dispatch.engine === 'codex' && job.on_start?.input_contains && (job.on_input ? validInput : last?.type === 'outcome'), 'Invalid engine script: ' + key);
+      }
     } else schema(job.tool?.name && job.on_tool_error?.code && job.expect.file, 'Invalid tool error rule: ' + key);
   }
-  const actions = ['send','waiting','release','delivered','retry','reconnect','restart_at_receipt'];
+  const actions = ['send','waiting','release','reply','delivered','retry','reconnect','restart_at_receipt'];
   for (const step of spec.steps) {
     const [[action, alias] = []] = Object.entries(step);
     schema(Object.keys(step).length === 1 && actions.includes(action) && (action === 'reconnect' ? alias === true : Object.hasOwn(spec.jobs, alias)), 'Invalid step: ' + JSON.stringify(step));

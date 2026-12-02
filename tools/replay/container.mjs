@@ -7,7 +7,7 @@ import { requireThat, selected } from './scenarios.mjs';
 import { Gateway } from './gateway-client.mjs';
 import { boundary } from './server.mjs';
 import { prepare, setup } from './world.mjs';
-import { liveActions, settled, snapshot, usage, usageRows } from './observe.mjs';
+import { liveActions, permitLive, settled, snapshot, usage, usageRows } from './observe.mjs';
 import { tunnel } from './egress.mjs';
 
 async function send(run, j, retry) {
@@ -49,6 +49,15 @@ async function step(run, action, alias) {
       tls.hold(true);
     }
     j.release();
+  } else if (action === 'reply') {
+    await run.until('session input request ' + alias, async () => {
+      await snapshot(run);
+      return j.session?.pending_requests?.some(r => r.request_id === j.on_input.request_id);
+    });
+    const result = await run.api.post('/executions/input', { target: { kind: 'session', id: j.session.id },
+      kind: 'reply', request_id: j.on_input.request_id, input: j.on_input.text, clientId: j.send.client_id + '-answer' });
+    j.userInputCall = result.call_id;
+    run.note('user.answer', { alias, session: j.session.id, call: j.userInputCall });
   } else if (action === 'delivered') {
     await run.until(run.step, async () => { await snapshot(run); return j.delivery; });
   } else if (action === 'restart_at_receipt') {
@@ -81,6 +90,8 @@ async function step(run, action, alias) {
 async function execute(spec, opt) {
   const run = new Run(spec, opt), root = await mkdtemp('/tmp/summon-replay-');
   const api = run.api = new Gateway(run, root);
+  run.liveAttempts = 0;
+  run.permit = () => permitLive(run);
   let server, budgetTimer, inFlight, actions;
   try {
     server = await boundary(run);
@@ -119,7 +130,9 @@ async function execute(spec, opt) {
     await rm(root, { recursive: true, force: true });
     console.log(JSON.stringify({ case: spec.id, mode: opt.mode, boundary: 'user gateway HTTP / model SDK / ExecRunner or built-in Pi',
       result: run.failure?.category || 'passed', ...run.failure, elapsed_ms: Math.round(performance.now() - run.started),
-      trace: run.trace, usage: run.usage, ...(actions ? { target_tools: actions } : {}), ...(run.observationError ? { observation_error: run.observationError } : {}) }));
+      trace: run.trace, usage: run.usage, provider_http_attempts: run.liveAttempts,
+      ...(actions ? { target_actions: actions } : {}), ...(run.observationError ? { observation_error: run.observationError } : {}) },
+      (_, value) => typeof value === 'string' && process.env.SUMMON_REPLAY_KEY ? value.replaceAll(process.env.SUMMON_REPLAY_KEY, '[redacted]') : value));
   }
 }
 

@@ -1,5 +1,4 @@
 import { fork } from 'node:child_process';
-import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { ReplayError, requireThat } from './scenarios.mjs';
@@ -14,6 +13,16 @@ export class Gateway {
       env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: join(this.dir, 'home'), TMPDIR: join(this.dir, 'tmp'), LANG: 'C.UTF-8', NODE_NO_WARNINGS: '1' },
     });
     this.child = child;
+    const startup = Promise.withResolvers();
+    child.once('error', startup.reject);
+    child.on('message', async message => {
+      if (message?.url || message?.error) startup.resolve(message);
+      if (!message?.authorize) return;
+      let ok = false;
+      try { await handshake.promise; await this.run.permit(); ok = true; }
+      catch (error) { this.run.fail(error); }
+      if (child.connected) child.send({ permit: message.authorize, ok }, () => {});
+    });
     let last = '';
     this.dead = new Promise(done => child.once('exit', (code, signal) => {
       if (this.child === child && !this.stopping) this.run.fail(new ReplayError('runtime', 'Gateway exited: ' + (signal || code) + ' ' + last));
@@ -22,9 +31,9 @@ export class Gateway {
     child.stderr.on('data', chunk => { last = (last + chunk).slice(-1400); });
     let timer;
     try {
-      const ready = once(child, 'message').then(([v]) => v);
-      child.send({ dataRoot: join(this.dir, 'data'), token: this.token });
-      const result = await Promise.race([ready, this.dead.then(() => ({ error: 'Gateway exited before bootstrap. ' + last })),
+      const baseUrl = this.run.opt.mode === 'live-bot' ? JSON.parse(process.env.SUMMON_REPLAY_PROVIDER).baseUrl : undefined;
+      child.send({ dataRoot: join(this.dir, 'data'), token: this.token, baseUrl });
+      const result = await Promise.race([startup.promise, this.dead.then(() => ({ error: 'Gateway exited before bootstrap. ' + last })),
         new Promise(resolve => { timer = setTimeout(() => resolve({ error: 'Gateway startup timed out' }), 20000); })]);
       requireThat(result.url, 'runtime', result.error || 'Gateway did not start');
       this.url = result.url;

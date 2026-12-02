@@ -1,5 +1,6 @@
 import { pages } from './gateway-client.mjs';
 import { requireThat } from './scenarios.mjs';
+import { performance } from 'node:perf_hooks';
 
 const apiId = encodeURIComponent;
 const check = (value, msg) => requireThat(value, 'behavior', msg);
@@ -16,16 +17,28 @@ export async function usage(run, final = false) {
   const live = run.opt.mode === 'live-bot';
   const allowed = new Set([...Object.values(run.bindings).flatMap(map => Object.values(map).map(v => v.connection_id)), 'global-task_observer']);
   for (const row of rows) requireThat(allowed.has(row.connectionId), 'runtime', 'Unexpected model connection for ' + row.botId + '/' + row.purpose + ': ' + row.connectionId);
-  run.usage = rows.map(({ id, botId, roomId, purpose, connectionId, model, status, totalTokens, responseModel, usageSource }) =>
-    ({ id, botId, roomId, purpose, connectionId, model, status, totalTokens, responseModel, usageSource }));
+  run.usage = rows.map(({ id, botId, roomId, purpose, connectionId, model, status, totalTokens, responseModel, responseId, httpStatus, usageSource }) =>
+    ({ id, botId, roomId, purpose, connectionId, model, status, totalTokens, responseModel, responseId, httpStatus, usageSource }));
   if (!live) return;
   const target = rows.filter(r => r.connectionId === run.opt.connection);
   for (const r of target) requireThat(r.botId === run.bots[run.opt.bot] && run.opt.purposes.includes(r.purpose), 'runtime', 'Non-target live invocation ' + r.id + ' ' + r.botId + '/' + r.purpose);
   const tokens = target.reduce((sum, r) => sum + (r.totalTokens || 0), 0);
   requireThat(target.length <= run.opt.maxCalls && tokens <= run.opt.maxTokens, 'incomplete', 'Live budget exhausted; calls=' + target.length + ' known tokens=' + tokens);
   requireThat(!target.some(r => r.id !== run.interruptedRequest && ['failed','unknown'].includes(r.status)), 'runtime', 'Live provider did not complete a request');
-  if (final) for (const p of run.opt.purposes) requireThat(target.some(r => r.purpose === p && r.status === 'succeeded' && r.sentModel),
+  if (final) for (const p of run.opt.purposes) requireThat(target.some(r => r.purpose === p && r.status === 'succeeded' && r.sentModel && r.httpStatus >= 200 && r.httpStatus < 300),
     'incomplete', 'No successful live provider response for ' + p);
+  return target;
+}
+
+export async function permitLive(run) {
+  requireThat(run.baseline && !run.error && !run.closing, 'incomplete', 'Live request outside the scored case');
+  const target = await usage(run);
+  requireThat(target.some(r => r.status === 'pending'), 'incomplete', 'Live HTTP attempt lacks a pending target usage record');
+  const tokens = target.reduce((sum, r) => sum + (r.totalTokens || 0), 0);
+  requireThat(run.liveAttempts < run.opt.maxCalls && tokens < run.opt.maxTokens && performance.now() < run.deadline,
+    'incomplete', 'Live HTTP budget exhausted before sending the next request');
+  run.liveAttempts++;
+  run.note('provider.authorized', { attempt: run.liveAttempts, pending: target.filter(r => r.status === 'pending').map(r => r.id) });
 }
 
 export async function snapshot(run) {
@@ -53,7 +66,7 @@ export async function snapshot(run) {
     if (session) {
       j.sessionState = session.status;
       j.session = await api.get('/executions/session/' + apiId(session.id));
-      j.call = await api.get('/calls/' + apiId(session.latest_call_id));
+      j.call = await api.get('/calls/' + apiId(j.starts[0]?.callId || session.latest_call_id));
       if (j.starts.length) check(j.starts[0].callId === j.call.id && j.call.target?.id === session.id, 'Engine call/session mismatch for ' + j.alias);
       if (j.call.result_ref?.kind === 'event' && j.call.status === j.expect.session_status && !j.terminal) {
         const event = await api.get('/events/' + apiId(j.call.result_ref.id));
@@ -104,6 +117,7 @@ export async function settled(run) {
       check(j.hits.has('dispatch') && j.hits.has(j.dispatch ? 'receipt.send' : 'tool.rejected'), 'Uncovered scripted stage for ' + j.alias);
     }
     if (j.pi_read && !run.live('lead','pi_session')) check(j.hits.has('pi.read') && j.hits.has('pi.result'), 'Missing Pi file read');
+    if (j.on_input) check(j.engineInputCall && j.engineInputCall === j.userInputCall, 'Engine did not receive the user input call for ' + j.alias);
     const relevant = messages.filter(m => m.id === j.messageId || m.id === j.delivery.id);
     for (const message of relevant) {
       const { deliveries } = await run.api.get('/events/' + apiId(message.id) + '/deliveries');
@@ -117,16 +131,27 @@ export async function settled(run) {
 }
 
 export async function liveActions(run) {
-  const target = run.bots[run.opt.bot], actions = [];
+  const target = run.bots[run.opt.bot], tools = [], messages = [], inbox = [];
   for (const room of Object.values(run.rooms)) {
+    for (const m of await pages(run.api, '/rooms/' + apiId(room.id) + '/messages?limit=100','messages','cursor')) {
+      if (m.senderId === target) messages.push({ room: room.id, id: m.id, text: m.content.slice(0,1000) });
+    }
     for (const conv of await pages(run.api, '/executions?room=' + apiId(room.id))) {
-      if (conv.kind !== 'conversation' || conv.bot_id !== target) continue;
-      const transcript = await pages(run.api, '/executions/conversation/' + apiId(conv.id) + '?limit=100', 'messages');
+      if (conv.bot_id !== target || (conv.kind !== 'conversation' && conv.engine !== 'pi')) continue;
+      const transcript = await pages(run.api, '/executions/' + conv.kind + '/' + apiId(conv.id) + '?limit=100', 'messages');
       for (const { run_id, message } of transcript) {
         if (message.role !== 'assistant' || !Array.isArray(message.content)) continue;
-        for (const part of message.content.filter(p => p.type === 'toolCall')) actions.push({ room: room.id, run: run_id, tool: part.name, id: part.id });
+        for (const p of message.content.filter(p => p.type === 'toolCall')) {
+          const a = p.arguments || {};
+          tools.push({ room: room.id, run: run_id, tool: p.name, id: p.id, engine: a.engine, access: a.access, ref: a.ref, path: a.path });
+        }
       }
     }
   }
-  return actions;
+  for (const j of run.jobs.filter(j => j.messageId)) {
+    const { deliveries } = await run.api.get('/events/' + apiId(j.messageId) + '/deliveries');
+    const d = deliveries.find(d => d.bot_id === target);
+    inbox.push({ message: j.messageId, status: d?.status, runs: d?.runs || [] });
+  }
+  return { tools, messages, inbox };
 }

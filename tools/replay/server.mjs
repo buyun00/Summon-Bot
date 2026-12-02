@@ -30,7 +30,16 @@ export async function boundary(run) {
       const path = new URL(req.url, 'http://localhost').pathname;
       if (path === '/' + nonce + '/engine') {
         requireThat(req.headers.authorization === 'Bearer ' + token, 'scenario', 'Engine control credential mismatch');
-        const { summonStart: start } = await body(req);
+        const { summonStart: start, summonInput: input, startCall } = await body(req);
+        if (input) {
+          const j = run.jobs.find(j => j.starts.some(s => s.callId === startCall));
+          requireThat(j?.on_input && input.type === 'answer' && input.id && input.requestId === j.on_input.request_id &&
+            input.text === j.on_input.text, 'behavior', 'Unexpected summonInput for ' + startCall);
+          j.engineInputCall = input.id;
+          run.hit(j, 'summonInput', { call: startCall, input_call: input.id, request: input.requestId });
+          json(res, 200, { events: j.on_input.emit });
+          return;
+        }
         requireThat(start?.callId && start.cwd && start.engineDir, 'scenario', 'Expected a summonStart frame');
         const matches = run.jobs.filter(j => j.on_start && j.dispatch.engine === basename(start.engineDir) &&
           j.on_start.input_contains && start.text?.includes(j.on_start.input_contains) && run.rooms[j.room]?.path === start.cwd);
@@ -45,7 +54,7 @@ export async function boundary(run) {
           run.changed();
         });
         if (released && !res.destroyed) {
-          run.note('summonEvent', { alias: job.alias, call: start.callId, status: job.emit.at(-1).status });
+          run.note('summonEvent', { alias: job.alias, call: start.callId, event: job.emit.at(-1).type, status: job.emit.at(-1).status });
           json(res, 200, { events: job.emit });
         }
         return;

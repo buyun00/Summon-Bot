@@ -1,0 +1,18 @@
+id: engine-input
+extends: report-lookup
+jobs:
+  lookup:
+    emit:
+      - { type: request, id: period, kind: question, text: 查询哪个时间段？ }
+    on_input:
+      request_id: period
+      text: 本周
+      emit:
+        - { type: result, text: 北区工单结果编号 NR-614, confirmed: true }
+        - { type: outcome, status: completed }
+steps:
+  - { send: lookup }
+  - { waiting: lookup }
+  - { release: lookup }
+  - { reply: lookup }
+  - { delivered: lookup }

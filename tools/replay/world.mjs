@@ -50,7 +50,7 @@ export async function prepare(run, root, server) {
   const original = JSON.parse(await readFile('/opt/summon/bundled-engines/codex/engine.json', 'utf8'));
   await writeFile(join(engine, 'engine.json'), JSON.stringify({ ...original, script: 'replay-engine.mjs', command: null }));
   await copyFile(new URL('./engine.mjs', import.meta.url), join(engine, 'replay-engine.mjs'));
-  await ownedFile(join(engine, 'control.json'), JSON.stringify(server.control));
+  await ownedFile(join(config, 'replay-engine-control.json'), JSON.stringify(server.control));
   await chown(join(data, 'engines'), uid, uid);
   await chown(engine, uid, uid);
   for (const [alias, room] of Object.entries(run.spec.rooms)) {
