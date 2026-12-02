@@ -9,7 +9,8 @@ const callSettled = status => status !== 'unknown' && terminalCallStates.has(sta
 export async function dispatch(runtime, inbox, bot) {
   const snapshot = inbox.pending();
   const settled = new Set(snapshot.filter(route =>
-    runtime.settledProgress(inbox, route) || runtime.deadWaitRoute(inbox, route) || runtime.deadPiInputRoute(inbox, route)));
+    runtime.settledProgress(inbox, route) || runtime.deadWaitRoute(inbox, route) || runtime.deadPiInputRoute(inbox, route) ||
+    (!route.wait_id && route.event.type !== 'pi.input' && route.run_id && inbox.run(route.run_id)?.state === 'stopped')));
   if (settled.size) runtime.discard(inbox, [...settled], 'cancelled');
   const pending = snapshot.filter(route => !settled.has(route));
   const unassigned = new Map();

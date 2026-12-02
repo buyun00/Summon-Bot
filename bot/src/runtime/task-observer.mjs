@@ -303,6 +303,7 @@ export class TaskObserver {
     }
 
     const lines = track.pendingDelta.splice(0, track.pendingDelta.length);
+    const sessionId = track.lastSignalSessionId;
     track.errorCountInBatch = 0;
     if (!lines.length) return;
 
@@ -406,7 +407,7 @@ export class TaskObserver {
         const lastAlertAt = track.lastAlertAtByKind.get(kind) || 0;
         if (severity === 'critical' || Date.now() - lastAlertAt >= ALERT_COOLDOWN_MS) {
           track.lastAlertAtByKind.set(kind, Date.now());
-          this.platform.tasks.deliverTaskAlert(track.taskId, alert, { sessionId: track.lastSignalSessionId });
+          this.platform.tasks.deliverTaskAlert(track.taskId, alert, { sessionId });
         }
       }
     } catch {

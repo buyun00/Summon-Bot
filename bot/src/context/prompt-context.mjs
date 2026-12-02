@@ -15,6 +15,8 @@ function runtimeFactSignature(text) {
           room: parsed.room?.id ?? null,
           tasks: (parsed.tasks || []).map(task => ({
             id: task.id,
+            title: task.title,
+            done_criteria: task.done_criteria,
             status: task.status,
             status_label: task.status_label ?? null,
             runtime_status: task.runtime_status ?? null,
@@ -26,7 +28,7 @@ function runtimeFactSignature(text) {
             stalled: Boolean(task.stalled),
             user_replied_at: task.user_replied_at ?? null,
             sessions: (task.sessions || []).map(s => [s.id, s.status, s.cooldown_until ?? null]),
-            steps: (task.steps || []).map(step => [step.id, step.status, step.owner?.id ?? step.owner ?? null]),
+            steps: (task.steps || []).map(step => [step.id, step.title, step.status, step.owner?.id ?? step.owner ?? null]),
           })),
         }),
       };

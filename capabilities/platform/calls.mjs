@@ -5,7 +5,7 @@ import { keyOf, reject, sameIdentity, sameRef } from './contract.mjs';
 export const callRecords = 'platform-calls';
 export const waitRecords = 'platform-waits';
 const settledOutcomes = new Set(['completed', 'failed', 'stopped', 'unsupported', 'cancelled', 'not_submitted']);
-const receiptOutcomes = new Set([...settledOutcomes, 'unknown']);
+export const receiptOutcomes = new Set([...settledOutcomes, 'unknown']);
 
 export function mayAdvanceReceipt(call, status) {
   return !settledOutcomes.has(call.status) || settledOutcomes.has(status);

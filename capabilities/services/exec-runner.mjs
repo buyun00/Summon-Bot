@@ -30,6 +30,10 @@ const DEFAULT_EXEC_TIMEOUT_MS = 180_000;
 const MIN_EXEC_TIMEOUT_MS = 5_000;
 const MAX_EXEC_TIMEOUT_MS = 1_800_000;
 
+function rejectUnsubmitted(code, message) {
+  throw Object.assign(new Error(message), { code, status: 409, beforeSubmit: true });
+}
+
 function resolveExecTimeoutMs(data) {
   if (data?.timeout_sec == null) return DEFAULT_EXEC_TIMEOUT_MS;
   const num = Number(data.timeout_sec);
@@ -250,16 +254,30 @@ async function hostCredentialPaths(dataRoot) {
   return [...paths, ...resolved.filter(Boolean)];
 }
 
+async function readLogBytes(file, offset, length) {
+  const buffer = Buffer.alloc(length);
+  let used = 0;
+  while (used < length) {
+    const { bytesRead } = await file.read(buffer, used, length - used, offset + used);
+    if (!bytesRead) break;
+    used += bytesRead;
+  }
+  return buffer.subarray(0, used);
+}
+
 async function readLogPage(filePath, offset = 0, limit = 65_536) {
   const fh = await open(filePath, 'r').catch(err => (err.code === 'ENOENT' ? null : Promise.reject(err)));
   if (!fh) return { text: '', next_offset: offset, more: false };
   try {
     const size = (await fh.stat()).size;
-    const len = Math.min(limit, Math.max(0, size - offset));
+    const len = Math.min(limit + 1, Math.max(0, size - offset));
     if (!len) return { text: '', next_offset: offset, more: false };
-    const buf = Buffer.alloc(len);
-    const { bytesRead } = await fh.read(buf, 0, len, offset);
-    return { text: buf.toString('utf8', 0, bytesRead), next_offset: offset + bytesRead, more: offset + bytesRead < size };
+    const buf = await readLogBytes(fh, offset, len);
+    let start = 0;
+    while (start < buf.length && (buf[start] & 0xc0) === 0x80) start++;
+    let end = Math.min(limit, buf.length);
+    while (end > start && end < buf.length && (buf[end] & 0xc0) === 0x80) end--;
+    return { text: buf.toString('utf8', start, end), next_offset: offset + end, more: end < buf.length };
   } finally {
     await fh.close();
   }
@@ -272,18 +290,17 @@ async function readLogTail(filePath, maxBytes = 12_288, maxLines = null) {
     const size = (await fh.stat()).size;
     if (!size) return { text: '', start_offset: 0, next_offset: 0, total_bytes: 0, has_earlier: false, more: false };
     const start = Math.max(0, size - maxBytes);
-    const len = size - start;
-    const buf = Buffer.alloc(len);
-    const { bytesRead } = await fh.read(buf, 0, len, start);
-    let text = buf.toString('utf8', 0, bytesRead);
-    let alignedStart = start;
+    const buf = await readLogBytes(fh, start, size - start);
+    let first = 0;
     if (start > 0) {
-      const firstNl = text.indexOf('\n');
-      if (firstNl >= 0 && firstNl + 1 < text.length) {
-        alignedStart = start + Buffer.byteLength(text.slice(0, firstNl + 1), 'utf8');
-        text = text.slice(firstNl + 1);
+      const firstNl = buf.indexOf(0x0a);
+      if (firstNl >= 0 && firstNl + 1 < buf.length) first = firstNl + 1;
+      else {
+        while (first < buf.length && (buf[first] & 0xc0) === 0x80) first++;
       }
     }
+    let alignedStart = start + first;
+    let text = buf.toString('utf8', first);
     if (Number.isSafeInteger(maxLines) && maxLines > 0) {
       const lines = text.split('\n');
       const trailingEmpty = lines.length > 1 && lines.at(-1) === '';
@@ -297,7 +314,7 @@ async function readLogTail(filePath, maxBytes = 12_288, maxLines = null) {
     return {
       text,
       start_offset: alignedStart,
-      next_offset: start + bytesRead,
+      next_offset: start + buf.length,
       total_bytes: size,
       has_earlier: alignedStart > 0,
       more: false,
@@ -328,6 +345,7 @@ export class ExecRunner {
       secrets,
       redact: typeof redact === 'function' ? redact : (v => v),
     });
+    this.starting = new Map(); // sessionId -> callId while preparing a process
     this.running = new Map(); // sessionId -> LiveRun
     this.parked = new Map(); // sessionId -> ParkedEntry (cooling_down | waiting_workspace)
     this.engineCooldowns = new Map(); // engineId -> { untilMs, untilIso, reason, timer, waiters: [] }
@@ -399,23 +417,13 @@ export class ExecRunner {
 
   drainWorkspaceQueue() {
     if (this.closing || !this.workspaceQueue.length) return;
-    for (let i = 0; i < this.workspaceQueue.length; ) {
-      const entry = this.workspaceQueue[i];
-      if (entry.cancelled) {
-        this.workspaceQueue.splice(i, 1);
-        continue;
+    for (const entry of this.workspaceQueue.splice(0)) {
+      if (entry.cancelled) continue;
+      if (this.engineCooldown(entry.engineId) || this.hasConflictingWriter(entry.dirKey, entry.session.id)) {
+        this.workspaceQueue.push(entry);
+      } else {
+        void this.resumeParkedEntry(entry);
       }
-      if (entry.engineId && this.engineCooldown(entry.engineId)) {
-        i++;
-        continue;
-      }
-      if (this.hasConflictingWriter(entry.dirKey, entry.session.id)) {
-        i++;
-        continue;
-      }
-      this.workspaceQueue.splice(i, 1);
-      if (this.parked.get(entry.session.id) === entry) this.parked.delete(entry.session.id);
-      void this.resumeParkedEntry(entry);
     }
   }
 
@@ -458,7 +466,6 @@ export class ExecRunner {
     const waiters = cd.waiters.splice(0, cd.waiters.length);
     for (const entry of waiters) {
       if (entry.cancelled || this.closing) continue;
-      if (this.parked.get(entry.session.id) === entry) this.parked.delete(entry.session.id);
       void this.resumeParkedEntry(entry);
     }
     this.drainWorkspaceQueue();
@@ -522,23 +529,11 @@ export class ExecRunner {
 
   async resumeParkedEntry(entry) {
     if (entry.cancelled || this.closing) return;
-    const latestSession = this.store.get(executionRecords, entry.session.id) || entry.session;
-    if (latestSession.authority_revoked || latestSession.control?.state === 'paused') {
-      return;
-    }
-    // Re-check engine cooldown & workspace lock before spawning
-    if (entry.engineId) {
-      const cd = this.engineCooldown(entry.engineId);
-      if (cd) {
-        this.parkEntry(entry, 'cooling_down', { cooldownUntil: cd.until, waitingReason: cd.reason });
-        return;
-      }
-    }
-    if (entry.isWrite && this.hasConflictingWriter(entry.dirKey, entry.session.id)) {
-      this.parkEntry(entry, 'waiting_workspace', { waitingReason: '同工作区写任务排队中，前序完成后自动启动' });
-      return;
-    }
+    const sessionId = entry.session.id;
+    const steerOverride = entry.steerOverride;
+    this.starting.set(sessionId, entry.call.id);
     try {
+      const latestSession = this.store.get(executionRecords, sessionId) || entry.session;
       const nextInput = entry.nativeSessionId && entry.launch.originExecInput
         ? {
             ...entry.launch.originExecInput,
@@ -555,7 +550,25 @@ export class ExecRunner {
         ? { ...(entry.prior || {}), cwd: entry.launch.cwd, native_session_id: entry.nativeSessionId, input_revision: entry.inputRevision - 1, origin_exec_input: entry.launch.originExecInput }
         : entry.prior;
       const launch = await this.prepareLaunch(latestSession, entry.call, nextInput, nextPrior);
-      this.spawnRun(latestSession, entry.call, nextInput, launch, {
+      if (entry.cancelled || this.closing || this.parked.get(sessionId) !== entry) return;
+      const current = this.store.get(executionRecords, sessionId) || latestSession;
+      if (current.authority_revoked || current.control?.state === 'paused') {
+        await this.stop({ session: current });
+        return;
+      }
+      if (entry.steerOverride !== steerOverride) return await this.resumeParkedEntry(entry);
+      const cooldown = this.engineCooldown(entry.engineId);
+      if (cooldown) {
+        this.parkEntry(entry, 'cooling_down', { cooldownUntil: cooldown.until, waitingReason: cooldown.reason });
+        return;
+      }
+      entry.dirKey = normalizeDirKey(launch.cwd);
+      if (entry.isWrite && this.hasConflictingWriter(entry.dirKey, sessionId)) {
+        this.parkEntry(entry, 'waiting_workspace', { waitingReason: '同工作区写任务排队中，前序完成后自动启动' });
+        return;
+      }
+      this.parked.delete(sessionId);
+      this.spawnRun(current, entry.call, nextInput, launch, {
         prior: nextPrior,
         opId: entry.call.id,
         inputRevision: entry.inputRevision,
@@ -566,6 +579,8 @@ export class ExecRunner {
         engineId: entry.engineId,
       });
     } catch (error) {
+      if (entry.cancelled || this.closing) return;
+      if (this.parked.get(sessionId) === entry) this.parked.delete(sessionId);
       const saved = this.store.save(operationRecords, {
         id: entry.call.id,
         status: 'failed',
@@ -575,6 +590,8 @@ export class ExecRunner {
         finished_at: new Date().toISOString(),
       });
       void this.publishReceipt(saved, 'terminal:failed');
+    } finally {
+      if (this.starting.get(sessionId) === entry.call.id) this.starting.delete(sessionId);
     }
   }
 
@@ -712,12 +729,15 @@ export class ExecRunner {
         },
       }) + '\n';
       rejectInlineSecrets([...scriptArgs, initialInput]);
+      const defaultBridge = !isAcp && scriptPath === resolve(engineDir, 'bridge.mjs');
       return {
         file: process.execPath,
         args: [scriptPath, ...scriptArgs],
         cwd, env, secrets,
         protocol: 'summon-jsonl',
         keepInput: true,
+        canSteer: !defaultBridge || !['claude-code', 'grok-build'].includes(engineId),
+        waitForCodexTurn: defaultBridge && engineId === 'codex',
         initialInput,
         programLabel: `engine/${engineId}`,
         resumable: true,
@@ -836,6 +856,19 @@ export class ExecRunner {
   }
 
   async startRun(session, call, input, beforeSubmit, prior) {
+    if (this.starting.has(session.id)) reject('execution_busy', 'This Session is already starting a process', 409);
+    this.starting.set(session.id, call.id);
+    const checkStarting = () => {
+      if (this.starting.get(session.id) !== call.id) rejectUnsubmitted('execution_interrupted', 'Execution stopped during startup');
+    };
+    try {
+      return await this.prepareAndStart(session, call, input, beforeSubmit, prior, checkStarting);
+    } finally {
+      if (this.starting.get(session.id) === call.id) this.starting.delete(session.id);
+    }
+  }
+
+  async prepareAndStart(session, call, input, beforeSubmit, prior, checkStarting) {
     const launch = await this.prepareLaunch(session, call, input, prior);
     if (prior && launch.cwd !== prior.cwd) {
       reject('workspace_binding_changed', 'The original execution working directory changed', 409);
@@ -847,7 +880,9 @@ export class ExecRunner {
     const isWrite = this.isWriteLaunch(session, launch, input);
     const dirKey = normalizeDirKey(launch.cwd);
 
+    checkStarting();
     await beforeSubmit();
+    checkStarting();
 
     // 1. Platform-wide 429 cooldown check: queue cleanly without burning another 429
     if (engineId) {
@@ -924,6 +959,7 @@ export class ExecRunner {
       secrets: launch.secrets, placeholderMap: launch.placeholderMap || new Map(), protocol: launch.protocol, dir,
       stopping: false, settled: false, timedOut: false, timeoutMs: launch.timeoutMs || 0,
       nativeOutcome: null, finalResult: null,
+      firstCodexTurn: launch.waitForCodexTurn ? Promise.withResolvers() : null,
       stdoutTail: '', stderrTail: '', pending: [], drainTimer: null, timeoutTimer: null,
       hasReadableProgress: false,
       recentProgress: [],
@@ -946,6 +982,7 @@ export class ExecRunner {
     this.store.save(executionRecords, {
       id: session.id,
       status: 'running',
+      can_steer: launch.canSteer !== false && child.stdin.writable,
       cooldown_until: null,
       waiting_reason: null,
       updated_at: new Date().toISOString(),
@@ -1002,6 +1039,8 @@ export class ExecRunner {
         const cleanSid = this.clean(ev.sessionId, live.secrets).slice(0, 512);
         this.store.save(operationRecords, { id: opId, native_session_id: cleanSid });
         this.syncSessionNative(session.id, { session_id: cleanSid });
+      } else if (ev.type === 'turn' && ev.turnId) {
+        live.firstCodexTurn?.resolve(true);
       } else if (ev.type === 'progress' && typeof ev.text === 'string' && ev.text.trim()) {
         live.hasReadableProgress = true;
         emitProgress(ev.text);
@@ -1097,6 +1136,7 @@ export class ExecRunner {
     const finalize = (exitCode, exitSignal, spawnError) => {
       if (live.settled) return;
       live.settled = true;
+      live.firstCodexTurn?.resolve(false);
       clearTimeout(live.drainTimer);
       clearTimeout(live.timeoutTimer);
       if (stdoutBuf.trim()) handleEvent(stdoutBuf);
@@ -1236,7 +1276,7 @@ export class ExecRunner {
       ...(op.waiting_reason ? { waiting_reason: op.waiting_reason } : {}),
       input_revision: op.input_revision,
       safe_to_disconnect: !isLive,
-      can_steer: (isLive && Boolean(live.child?.stdin?.writable)) || isParked,
+      can_steer: (isLive && live.launch.canSteer !== false && Boolean(live.child?.stdin?.writable)) || isParked,
       can_continue: !isLive && !isParked && op.resumable && Boolean(op.origin_exec_input && op.native_session_id) && ['completed', 'failed', 'stopped'].includes(op.status),
       native: { protocol: op.protocol, pid: isLive ? (op.child_pid || null) : null, session_id: op.native_session_id || null },
       ...(Number.isInteger(op.exit_code) ? { exit_code: op.exit_code } : {}),
@@ -1336,7 +1376,9 @@ export class ExecRunner {
 
     const parked = this.parked.get(session.id);
     if (parked && !parked.cancelled && kind === 'steer') {
-      await beforeSubmit();
+      const submitting = beforeSubmit();
+      if (submitting) await submitting;
+      if (this.parked.get(session.id) !== parked || parked.cancelled) rejectUnsubmitted('input_closed', 'The queued execution is no longer accepting input');
       parked.steerOverride = parked.steerOverride ? `${parked.steerOverride}\n${text}` : text;
       const facts = this.factsFor(this.store.get(operationRecords, parked.call.id) || latest);
       return { ...facts, status: 'completed', session_status: facts.status, input_status: 'queued_for_resume' };
@@ -1347,6 +1389,16 @@ export class ExecRunner {
       reject('input_closed', 'The running process is no longer accepting live input', 409);
     }
 
+    if (kind === 'steer' && live.launch.canSteer === false) {
+      reject('unsupported', 'This engine accepts new input only between turns', 409);
+    }
+
+    if (kind === 'steer' && live.firstCodexTurn) {
+      const ready = await live.firstCodexTurn.promise;
+      signal?.throwIfAborted();
+      if (!ready || live.settled || live.stopping || this.closing) reject('input_closed', 'The Codex turn is no longer accepting input', 409);
+    }
+
     let targetRequest = null;
     if (kind === 'reply') {
       targetRequest = request_id ? live.pending.find(p => p.id === request_id) : (live.pending.length === 1 ? live.pending[0] : null);
@@ -1354,6 +1406,7 @@ export class ExecRunner {
     }
 
     await beforeSubmit();
+    if (live.settled || live.stopping || this.closing) rejectUnsubmitted('input_closed', 'The process stopped before the input was written');
     const resolvedText = this.resolveVaultText(text, live.secrets, live.placeholderMap);
     const wire = live.protocol === 'summon-jsonl'
       ? JSON.stringify({
@@ -1380,6 +1433,7 @@ export class ExecRunner {
   }
 
   async stop({ session }) {
+    this.starting.delete(session.id);
     const parked = this.parked.get(session.id);
     if (parked) {
       parked.cancelled = true;
@@ -1405,6 +1459,7 @@ export class ExecRunner {
     const live = this.running.get(session.id);
     if (!live || live.settled) return { status: 'stopped' };
     live.stopping = true;
+    live.firstCodexTurn?.resolve(false);
     if (live.protocol === 'summon-jsonl' && live.child.stdin.writable) {
       try { live.child.stdin.write(JSON.stringify({ summonInput: { type: 'stop' } }) + '\n'); } catch {}
     }
@@ -1518,11 +1573,15 @@ export class ExecRunner {
     const active = [...this.running.values()]
       .filter(live => !live.settled)
       .map(live => ({ kind: 'exec', id: live.opId, session_id: live.sessionId, status: 'running', safe_to_disconnect: false }));
+    for (const [session_id, id] of this.starting) {
+      if (!this.running.has(session_id)) active.push({ kind: 'exec', id, session_id, status: 'starting', safe_to_disconnect: false });
+    }
     return { active, ready: active.length === 0 };
   }
 
   async close() {
     this.closing = true;
+    this.starting.clear();
     for (const cd of this.engineCooldowns.values()) clearTimeout(cd.timer);
     this.engineCooldowns.clear();
     for (const entry of this.parked.values()) {
@@ -1539,6 +1598,7 @@ export class ExecRunner {
     this.workspaceActiveWriters.clear();
     await Promise.allSettled([...this.running.values()].map(async live => {
       live.interruptedByRestart = true;
+      live.firstCodexTurn?.resolve(false);
       try {
         const current = this.store.get(operationRecords, live.opId);
         if (current && !settled(current.status)) {

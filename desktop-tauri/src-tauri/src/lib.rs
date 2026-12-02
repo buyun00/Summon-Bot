@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -209,6 +209,12 @@ struct NativeDropPayload {
     y: f64,
 }
 
+#[derive(Default)]
+struct InstallerCache {
+    downloaded: Option<PathBuf>,
+    handed_off: HashSet<PathBuf>,
+}
+
 struct AppState {
     release: ReleaseMeta,
     is_packaged: bool,
@@ -218,7 +224,7 @@ struct AppState {
     checking_update: AtomicBool,
     boot_state: Mutex<BootState>,
     update_state: Mutex<UpdateState>,
-    downloaded_installer: Mutex<Option<PathBuf>>,
+    installers: tokio::sync::Mutex<InstallerCache>,
     connection: Mutex<Option<LocalConnection>>,
     intro_done_tx: Mutex<Option<oneshot::Sender<()>>>,
     intro_bounds: Mutex<Option<RectPx>>,
@@ -1407,17 +1413,14 @@ async fn perform_check_update(app: &AppHandle, force: bool) -> UpdateState {
                 );
                 match download_update_installer(app, &client, &resolved_dl, &manifest.version).await
                 {
-                    Ok(path) => {
-                        *state.downloaded_installer.lock().unwrap() = Some(path);
-                        UpdateState {
-                            status: "downloaded".into(),
-                            current_version: current_version.clone(),
-                            version: Some(manifest.version),
-                            percent: Some(100),
-                            message: None,
-                            download_url: Some(resolved_dl),
-                        }
-                    }
+                    Ok(()) => UpdateState {
+                        status: "downloaded".into(),
+                        current_version: current_version.clone(),
+                        version: Some(manifest.version),
+                        percent: Some(100),
+                        message: None,
+                        download_url: Some(resolved_dl),
+                    },
                     Err(first_err) => {
                         let remote_retry = if is_local {
                             fallback.and_then(|(fb_feed, fb_manifest, _)| {
@@ -1451,17 +1454,14 @@ async fn perform_check_update(app: &AppHandle, force: bool) -> UpdateState {
                             );
                             match download_update_installer(app, &client, &fb_dl, &fb_version).await
                             {
-                                Ok(path) => {
-                                    *state.downloaded_installer.lock().unwrap() = Some(path);
-                                    UpdateState {
-                                        status: "downloaded".into(),
-                                        current_version: current_version.clone(),
-                                        version: Some(fb_version),
-                                        percent: Some(100),
-                                        message: None,
-                                        download_url: Some(fb_dl),
-                                    }
-                                }
+                                Ok(()) => UpdateState {
+                                    status: "downloaded".into(),
+                                    current_version: current_version.clone(),
+                                    version: Some(fb_version),
+                                    percent: Some(100),
+                                    message: None,
+                                    download_url: Some(fb_dl),
+                                },
                                 Err(e) => UpdateState {
                                     status: "error".into(),
                                     current_version: current_version.clone(),
@@ -1515,7 +1515,7 @@ async fn download_update_installer(
     client: &reqwest::Client,
     url: &str,
     version: &str,
-) -> Result<PathBuf, String> {
+) -> Result<(), String> {
     let resp = client
         .get(url)
         .timeout(Duration::from_secs(600))
@@ -1525,14 +1525,59 @@ async fn download_update_installer(
     if !resp.status().is_success() {
         return Err(format!("下载更新失败（HTTP {}）", resp.status().as_u16()));
     }
-    let total = resp.content_length().unwrap_or(0);
     let dir = std::env::temp_dir().join("summon-tauri-update");
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| e.to_string())?;
-    let ext = if cfg!(target_os = "macos") { "dmg" } else { "exe" };
+    let ext = if cfg!(target_os = "macos") {
+        "dmg"
+    } else {
+        "exe"
+    };
     let file_path = dir.join(format!("Summon-Bot-{version}-tauri-setup.{ext}"));
-    let mut file = tokio::fs::File::create(&file_path)
+    let partial = file_path.with_extension(format!("{ext}.part"));
+    if let Err(error) = write_update_download(app, resp, url, version, &partial).await {
+        let _ = tokio::fs::remove_file(&partial).await;
+        return Err(error);
+    }
+
+    let state = app.state::<AppState>();
+    let mut cache = state.installers.lock().await;
+    if cache.handed_off.contains(&file_path) {
+        let _ = tokio::fs::remove_file(&partial).await;
+    } else if let Err(error) = tokio::fs::rename(&partial, &file_path).await {
+        let _ = tokio::fs::remove_file(&partial).await;
+        return Err(error.to_string());
+    }
+    cache.downloaded = Some(file_path.clone());
+    if let Ok(mut files) = tokio::fs::read_dir(&dir).await {
+        let suffix = format!("-tauri-setup.{ext}");
+        let partial_suffix = format!("{suffix}.part");
+        while let Ok(Some(entry)) = files.next_entry().await {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if path != file_path
+                && !cache.handed_off.contains(&path)
+                && name.starts_with("Summon-Bot-")
+                && (name.ends_with(suffix.as_str()) || name.ends_with(partial_suffix.as_str()))
+            {
+                let _ = tokio::fs::remove_file(path).await;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn write_update_download(
+    app: &AppHandle,
+    resp: reqwest::Response,
+    url: &str,
+    version: &str,
+    partial: &Path,
+) -> Result<(), String> {
+    let total = resp.content_length().unwrap_or(0);
+    let mut file = tokio::fs::File::create(partial)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -1564,8 +1609,7 @@ async fn download_update_installer(
             }
         }
     }
-    file.flush().await.map_err(|e| e.to_string())?;
-    Ok(file_path)
+    file.flush().await.map_err(|e| e.to_string())
 }
 
 fn open_manual_update_download(app: &AppHandle, state: &AppState) -> bool {
@@ -1626,18 +1670,25 @@ fn current_macos_app_bundle() -> Option<PathBuf> {
 }
 
 async fn launch_downloaded_installer_and_quit(app: &AppHandle, state: &AppState) -> bool {
-    let path = state.downloaded_installer.lock().unwrap().clone();
-    let Some(installer) = path else {
+    let mut cache = state.installers.lock().await;
+    let Some(installer) = cache.downloaded.clone() else {
         return false;
     };
     if !installer.exists() {
         return false;
     }
-    stop_bundled_runtime_before_update(app).await;
+    if hand_off_installer(app, &installer).await {
+        cache.handed_off.insert(installer);
+        return true;
+    }
+    false
+}
 
+async fn hand_off_installer(app: &AppHandle, installer: &Path) -> bool {
     #[cfg(target_os = "windows")]
     {
-        if std::process::Command::new(&installer)
+        stop_bundled_runtime_before_update(app).await;
+        if std::process::Command::new(installer)
             .arg("/S")
             .spawn()
             .is_ok()
@@ -1673,12 +1724,12 @@ TARGET_APP="$3"
 SCRIPT_PATH="$4"
 
 i=0
-while kill -0 "$OLD_PID" 2>/dev/null && [ "$i" -lt 80 ]; do
+# Allow the host to finish its 15-second runtime shutdown before replacing the bundle.
+while kill -0 "$OLD_PID" 2>/dev/null && [ "$i" -lt 200 ]; do
   sleep 0.15
   i=$((i + 1))
 done
-
-MNT_DIR=$(mktemp -d /tmp/summon-update-mnt.XXXXXX)
+MNT_DIR=
 cleanup() {
   if [ -n "$MNT_DIR" ] && [ -d "$MNT_DIR" ]; then
     hdiutil detach "$MNT_DIR" -quiet 2>/dev/null || hdiutil detach "$MNT_DIR" -force -quiet 2>/dev/null || true
@@ -1687,6 +1738,8 @@ cleanup() {
   rm -f "$SCRIPT_PATH" 2>/dev/null || true
 }
 trap cleanup EXIT
+if kill -0 "$OLD_PID" 2>/dev/null; then exit 1; fi
+MNT_DIR=$(mktemp -d /tmp/summon-update-mnt.XXXXXX) || exit 1
 
 if ! hdiutil attach "$DMG_PATH" -nobrowse -readonly -mountpoint "$MNT_DIR" -quiet; then
   open "$DMG_PATH"
@@ -1737,7 +1790,7 @@ fi
                     let spawned = std::process::Command::new("/bin/sh")
                         .arg(&script_path)
                         .arg(std::process::id().to_string())
-                        .arg(&installer)
+                        .arg(installer)
                         .arg(&target_app)
                         .arg(&script_path)
                         .stdin(std::process::Stdio::null())
@@ -1746,6 +1799,7 @@ fi
                         .spawn()
                         .is_ok();
                     if spawned {
+                        stop_bundled_runtime_before_update(app).await;
                         let app_exit = app.clone();
                         tauri::async_runtime::spawn(async move {
                             tokio::time::sleep(Duration::from_millis(120)).await;
@@ -1758,7 +1812,7 @@ fi
         }
         // Fallback: open downloaded DMG directly if app dir is read-only
         if std::process::Command::new("open")
-            .arg(&installer)
+            .arg(installer)
             .spawn()
             .is_ok()
         {
@@ -2338,7 +2392,7 @@ pub fn run() {
                 checking_update: AtomicBool::new(false),
                 boot_state: Mutex::new(init_boot),
                 update_state: Mutex::new(init_update),
-                downloaded_installer: Mutex::new(None),
+                installers: tokio::sync::Mutex::new(InstallerCache::default()),
                 connection: Mutex::new(None),
                 intro_done_tx: Mutex::new(None),
                 intro_bounds: Mutex::new(None),

@@ -61,7 +61,7 @@ export function buildWindowsUpdateScript({
     '      $st.pending | Add-Member -NotePropertyName updaterExitCode -NotePropertyValue $exitCode -Force',
     '      $st.pending | Add-Member -NotePropertyName updaterFinishedAt -NotePropertyValue ((Get-Date).ToString("o")) -Force',
     '      $tmp = "$statePath.upd.tmp"',
-    '      ($st | ConvertTo-Json -Depth 12) | Set-Content -LiteralPath $tmp -Encoding UTF8',
+    '      [System.IO.File]::WriteAllText($tmp, ($st | ConvertTo-Json -Depth 12), [System.Text.UTF8Encoding]::new($false))',
     '      Move-Item -LiteralPath $tmp -Destination $statePath -Force',
     '    }',
     '  }',
