@@ -398,12 +398,27 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     if ((match = path.match(/^\/api\/rooms\/([^/]+)\/stop$/)) && method === 'POST') {
       return platform.stopRoom(decodeURIComponent(match[1]), user);
     }
+    if ((match = path.match(/^\/api\/rooms\/([^/]+)\/dismiss-awaiting-reply$/)) && method === 'POST') {
+      return room.dismissAwaitingReply(decodeURIComponent(match[1]), user.id, {
+        taskId: typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : null,
+        messageId: typeof args.message_id === 'string' && args.message_id.trim() ? args.message_id.trim() : null,
+      });
+    }
     if ((match = path.match(/^\/api\/rooms\/([^/]+)\/tasks(?:\/([^/]+))?$/)) && method === 'POST') {
       const id = decodeURIComponent(match[1]);
       const taskId = match[2] ? decodeURIComponent(match[2]) : (typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : null);
       if (args.action === 'stop') return platform.tasks.stop(id, taskId, user);
       if (args.action === 'resume') return platform.tasks.resume(id, taskId, user);
-      if (args.action === 'clear') return platform.tasks.update({ room: id, ...(taskId ? { task_id: taskId } : {}), clear: true }, userContext);
+      if (args.action === 'clear') {
+        const targetTask = taskId ? platform.tasks.get(taskId) : null;
+        const clearingWaiting = targetTask
+          ? ['waiting', 'awaiting_user'].includes(targetTask.status) && !targetTask.runtime_status
+          : platform.tasks.rawForRoom(id).some(t => ['waiting', 'awaiting_user'].includes(t.status) && !t.runtime_status);
+        if (clearingWaiting) {
+          return room.dismissAwaitingReply(id, user.id, { taskId });
+        }
+        return platform.tasks.update({ room: id, ...(taskId ? { task_id: taskId } : {}), clear: true }, userContext);
+      }
       if (args.action === 'dismiss_alert' && taskId) {
         platform.tasks.resolveAlert(taskId);
         return platform.tasks.view(taskId);

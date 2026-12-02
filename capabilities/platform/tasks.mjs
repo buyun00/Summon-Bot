@@ -1119,6 +1119,48 @@ export class TaskManager {
     this.platform.emit('execution', { room_id: roomId });
   }
 
+  dismissWaiting(roomId, taskId = null) {
+    const nowIso = new Date().toISOString();
+    const isWaitingForUser = task => {
+      if (!task || !['waiting', 'awaiting_user'].includes(task.status) || task.user_replied_at || task.runtime_status) return false;
+      const hasAwaitingStep = Array.isArray(task.steps) && task.steps.some(s => s.status === 'awaiting_user');
+      const text = `${task.status_label || ''} ${task.waiting_reason || ''}`;
+      return Boolean(task.status === 'awaiting_user' || task.has_prompt || hasAwaitingStep || /(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|决定|意见)/i.test(text));
+    };
+    const all = this.rawForRoom(roomId);
+    const targets = all.filter(task => (taskId && task.id === taskId && ['waiting', 'awaiting_user'].includes(task.status)) || isWaitingForUser(task));
+    const botIds = new Set();
+    const removedTaskIds = [];
+    let mutated = false;
+    for (const task of targets) {
+      if (task.owner_bot_id) botIds.add(task.owner_bot_id);
+      if (!this.taskHasLiveSessions(task)) {
+        this.remove(roomId, task.id);
+        removedTaskIds.push(task.id);
+      } else {
+        const nextSteps = Array.isArray(task.steps)
+          ? task.steps.map(s => (s.status === 'awaiting_user' || s.status === 'waiting' ? { ...s, status: 'pending', updated_at: nowIso } : s))
+          : task.steps;
+        this.platform.store.save(taskRecords, {
+          id: task.id,
+          status: 'active',
+          status_label: null,
+          waiting_reason: null,
+          has_prompt: false,
+          user_replied_at: nowIso,
+          steps: nextSteps,
+          updated_at: nowIso,
+        });
+        mutated = true;
+      }
+    }
+    if (mutated) {
+      this.platform.emit('room', { id: roomId });
+      this.platform.emit('execution', { room_id: roomId });
+    }
+    return { count: targets.length, botIds: [...botIds], removedTaskIds };
+  }
+
   taskHasLiveSessions(task) {
     const linked = new Set(task.session_ids || []);
     for (const session of this.platform.store.list(sessionRecords)) {

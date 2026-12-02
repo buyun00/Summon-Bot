@@ -252,12 +252,6 @@ html.dark .user-avatar.is-initial { background: rgba(140, 166, 138, 0.24); color
 .reply-text { display: block; color: inherit; opacity: .8; font-size:var(--text-meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .outgoing .bubble-reply { color: #e0e6d9; background: #ffffff08; border-left-color: #b5c4a8; }
 .reply-copy { min-width: 0; flex: 1; }
-.bubble-actions { position: absolute; top: calc(100% + 2px); right: 2px; width: fit-content; margin: 0; height: 24px; padding: 0 4px; gap: 6px; font-size:var(--text-caption); color: #8e9483; background: transparent; border-radius: 8px; opacity: 0; pointer-events: none; transition: opacity 140ms ease; z-index: 3; }
-.incoming .bubble-actions { left: 2px; right: auto; }
-.chat-message:hover .bubble-actions, .chat-message:focus-within .bubble-actions { opacity: 1; pointer-events: auto; }
-.bubble-actions button { min-width: 24px; height: 24px; }
-.bubble-actions > span { display: none; }
-.bubble-actions time { font-size:var(--text-caption); white-space: nowrap; }
 .message-work-status { display: flex; flex-direction: column; align-items: stretch; gap: 4px; margin: 6px 3px 0; color: #919787; font-size:var(--text-meta); line-height: 1.55; max-width: 100%; min-width: 0; }
 .message-work-status > button, .message-work-status > summary, .message-work-summary { display: flex; align-items: center; gap: 11px; width: 100%; min-width: 0; padding: 0; text-align: left; color: inherit; font-size: inherit; background: none; border: 0; }
 .message-work-status .status-dot { width: 12px; height: 12px; background: var(--member-color, #ff725c); }
@@ -331,7 +325,6 @@ html.dark .user-avatar.is-initial { background: rgba(140, 166, 138, 0.24); color
 .composer-send:disabled { opacity: 1; background: #e9ece3; color: #a5ad9a; }
 .composer-hint { padding-top: 8px; text-align: center; color: #b0b5a6; font-size:var(--text-caption); line-height: 1.4; user-select: none; }
 .composer-menu { bottom: 40px; }
-.reply-preview { align-items: center; background: #f2f4ed; border: 1px solid #e1e6d8; border-radius: 12px; color: #7b856e; margin: 0 auto 8px; font-size:var(--text-meta); }
 .attachment-drafts { padding-bottom: 7px; max-height: 130px; }
 .attachment-draft { flex-basis: 240px; border-radius: 10px; padding: 8px; }
 .attachment-draft strong { font-size:var(--text-meta); }
@@ -586,8 +579,6 @@ html.dark .summon-win-btn:active {
   .bot-mention .bot-avatar, .bot-mention .summon-bot-face { width: 21px !important; height: 21px !important; }
   .bubble-reply { margin-bottom: 8px; padding: 5px 9px; font-size:var(--text-meta); }
   .reply-author, .reply-text { font-size:var(--text-meta); }
-  .bubble-actions { height: 31px; border: 1px solid #e1e4eb; box-shadow: var(--shadow); }
-  .bubble-actions button { height: 30px; min-width: 34px; }
   .message-work-status { font-size:var(--text-meta); margin: 5px 2px 0; }
   .message-work-status .agent-run-heading { font-size:var(--text-meta); }
   .message-work-status .status-dot { width: 9px; height: 9px; }
@@ -611,7 +602,6 @@ html.dark .summon-win-btn:active {
   .composer-mention { height: 36px; min-width: 30px; padding: 0 3px; }
   .composer-mention.has-target > span { display: none; }
   .message-target { font-size:var(--text-section); }
-  .reply-preview { min-height: 36px; align-items: center; font-size:var(--text-meta); padding: 5px 9px; }
   .attachment-draft { flex-basis: 220px; }
   .message-attachment strong { font-size:var(--text-meta); }
   .message-attachment small { font-size:var(--text-caption); }

@@ -486,6 +486,7 @@ html.dark .message-bubble {
 }
 .outgoing .message-bubble,
 .outgoing.in-group .message-bubble {
+  position: relative;
   background: var(--bubble-user);
   color: var(--bubble-user-ink);
   border: 1px solid rgba(34, 32, 28, 0.06);
@@ -499,8 +500,7 @@ html.dark .outgoing.in-group .message-bubble {
 }
 .chat-message.system-message { justify-content: center; }
 .chat-message.system-message .message-avatar,
-.chat-message.system-message .message-identity,
-.chat-message.system-message .bubble-actions { display: none; }
+.chat-message.system-message .message-identity { display: none; }
 .chat-message.system-message .message-bubble {
   background: transparent; border: 0; box-shadow: none; padding: 2px 10px;
   color: var(--muted); font-size: calc(12.5px * var(--ui-font-scale, 1));
@@ -655,21 +655,6 @@ html.dark .outgoing .bot-mention {
 
 .chat-message:hover,
 .chat-message:focus-within { z-index: 3; }
-.bubble-actions {
-  background: var(--pill-bg);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border: 1px solid var(--line);
-  color: var(--muted);
-  gap: 2px;
-  padding: 1px 4px;
-  border-radius: 999px;
-}
-.bubble-actions button {
-  padding: 2px 6px; border-radius: 999px;
-  transition: background 140ms ease, color 140ms ease;
-}
-.bubble-actions button:hover { background: var(--hover); color: var(--ink); }
 
 .suspended-runs-banner {
   display: flex; flex-direction: column; gap: 4px;
@@ -768,19 +753,17 @@ html.dark .outgoing .bot-mention {
 /* ==================== INLINE @MENTION QUICK-ACK PILLS (FEISHU-STYLE) ==================== */
 .message-acks {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-  margin-top: 8px;
-}
-.chat-message.outgoing .message-acks {
-  justify-content: flex-end;
+  margin-top: 7px;
+  justify-content: flex-start;
 }
 .message-ack-pill {
-  display: inline-flex; align-items: center; gap: 6px;
+  display: inline-flex; align-items: center; gap: 5px;
   max-width: 100%;
-  padding: 3px 10px 3px 8px;
+  padding: 2px 9px 2px 7px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--surface) 76%, transparent);
   border: 1px solid color-mix(in srgb, var(--line) 125%, transparent);
-  font-size: calc(12px * var(--ui-font-scale, 1));
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
   line-height: 1.3;
   color: var(--ink-2);
   user-select: none;
@@ -830,10 +813,72 @@ html.dark .message-ack-pill {
   100% { transform: translateX(320%); }
 }
 
+@property --reply-glow-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 135deg;
+}
+@keyframes replyGlowOrbit {
+  from { --reply-glow-angle: 0deg; }
+  to { --reply-glow-angle: 360deg; }
+}
+
+.composer-shell-wrap {
+  --shell-radius: 28px;
+  position: relative;
+  width: 100%;
+  border-radius: var(--shell-radius);
+}
+.composer-shell-wrap.has-expanded-radius {
+  --shell-radius: 24px;
+}
+.composer-shell-wrap.is-awaiting-reply::after {
+  content: '';
+  position: absolute;
+  inset: -1.5px;
+  border-radius: calc(var(--shell-radius) + 1.5px);
+  background: conic-gradient(
+    from var(--reply-glow-angle, 135deg),
+    #c48b52 0deg,
+    #bd7160 68deg,
+    #a87d91 138deg,
+    #658aa0 212deg,
+    #6e9170 286deg,
+    #c48b52 360deg
+  );
+  filter: blur(10px);
+  opacity: 0.22;
+  pointer-events: none;
+  z-index: 0;
+  animation: replyGlowOrbit 7.5s linear infinite;
+  transition: opacity 220ms ease;
+}
+.composer-shell-wrap.is-awaiting-reply:focus-within::after {
+  opacity: 0.28;
+}
+html.dark .composer-shell-wrap.is-awaiting-reply::after {
+  background: conic-gradient(
+    from var(--reply-glow-angle, 135deg),
+    #cfa065 0deg,
+    #c97b68 68deg,
+    #a288bf 138deg,
+    #6e9fc0 212deg,
+    #6fa17d 286deg,
+    #cfa065 360deg
+  );
+  filter: blur(12px);
+  opacity: 0.26;
+}
+html.dark .composer-shell-wrap.is-awaiting-reply:focus-within::after {
+  opacity: 0.34;
+}
+
 .composer-shell {
+  position: relative;
+  z-index: 1;
   width: 100%;
   display: flex; flex-direction: column;
-  border-radius: 28px;
+  border-radius: var(--shell-radius, 28px);
   background: var(--composer-bg);
   backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
   -webkit-backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
@@ -845,12 +890,68 @@ html.dark .message-ack-pill {
   border-color: var(--composer-focus-border);
 }
 .composer-shell.has-work {
-  border-radius: 24px;
+  border-radius: var(--shell-radius, 24px);
   border-color: color-mix(in srgb, var(--ok) 22%, var(--composer-border));
+}
+.composer-shell.has-context {
+  border-radius: var(--shell-radius, 24px);
 }
 .composer-shell.has-work.is-waiting,
 .composer-shell.has-work.is-quiet {
   border-color: color-mix(in srgb, var(--warn) 34%, var(--composer-border));
+}
+.composer-shell.is-awaiting-reply,
+.composer-shell.has-work.is-awaiting-reply,
+.composer-shell.has-work.is-waiting.is-awaiting-reply,
+.composer-shell.is-awaiting-reply:focus-within {
+  border-color: transparent;
+}
+html.dark .composer-shell.is-awaiting-reply {
+  background: rgba(20, 23, 32, 0.90);
+}
+.composer-shell.is-awaiting-reply::before {
+  content: '';
+  position: absolute;
+  inset: -1.5px;
+  border-radius: calc(var(--shell-radius, 28px) + 0.5px);
+  padding: 2px;
+  background: conic-gradient(
+    from var(--reply-glow-angle, 135deg),
+    #c48b52 0deg,
+    #bd7160 68deg,
+    #a87d91 138deg,
+    #658aa0 212deg,
+    #6e9170 286deg,
+    #c48b52 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: 2;
+  animation: replyGlowOrbit 7.5s linear infinite;
+}
+html.dark .composer-shell.is-awaiting-reply::before {
+  background: conic-gradient(
+    from var(--reply-glow-angle, 135deg),
+    #cfa065 0deg,
+    #c97b68 68deg,
+    #a288bf 138deg,
+    #6e9fc0 212deg,
+    #6fa17d 286deg,
+    #cfa065 360deg
+  );
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-shell-wrap.is-awaiting-reply::after,
+  .composer-shell.is-awaiting-reply::before {
+    animation: none;
+  }
 }
 .composer-shell .composer {
   background: transparent !important;
@@ -860,8 +961,127 @@ html.dark .message-ack-pill {
   -webkit-backdrop-filter: none !important;
   border-radius: 0 0 23px 23px;
 }
-.composer-shell:not(.has-work) .composer {
+.composer-shell:not(.has-work):not(.has-context) .composer {
   border-radius: 28px;
+}
+.composer-shell.has-context .composer {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  grid-template-rows: auto auto;
+  align-items: center;
+  row-gap: 10px;
+  column-gap: 8px;
+  min-height: 0;
+  padding: 10px 10px 10px 12px;
+}
+.composer-shell.has-context .composer textarea {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  width: 100%;
+  min-width: 0;
+  flex: none;
+  margin: 0;
+  padding: 2px 4px;
+  align-self: stretch;
+}
+.composer-shell.has-context .composer .composer-plus {
+  grid-column: 1;
+  grid-row: 2;
+  justify-self: start;
+}
+.composer-shell.has-context .composer .composer-tools {
+  grid-column: 3;
+  grid-row: 2;
+  justify-self: end;
+}
+.composer-shell.has-context .composer .composer-send {
+  grid-column: 4;
+  grid-row: 2;
+  justify-self: end;
+}
+
+/* Inline reply / task quote inside the composer box */
+.composer-context {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 10px 0;
+}
+.composer-inline-quote {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 7px 8px 7px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--ink) 11%, transparent);
+  background: color-mix(in srgb, var(--ink) 1.8%, transparent);
+  transition: background 140ms ease, border-color 140ms ease;
+}
+html.dark .composer-inline-quote {
+  border-color: rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.04);
+}
+.composer-inline-quote.is-reply:hover {
+  background: color-mix(in srgb, var(--ink) 4.5%, transparent);
+}
+html.dark .composer-inline-quote.is-reply:hover {
+  background: rgba(255, 255, 255, 0.075);
+}
+.composer-quote-jump,
+.composer-quote-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+.composer-quote-jump {
+  cursor: pointer;
+}
+.composer-quote-jump .summon-bot-face,
+.composer-quote-jump .bot-avatar {
+  width: 16px !important;
+  height: 16px !important;
+  flex: none;
+}
+.composer-quote-author {
+  flex: none;
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.composer-quote-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer-quote-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--muted);
+}
+.composer-quote-close:hover {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--ink);
+}
+@media (max-width: 640px) {
+  .composer-context { padding: 8px 8px 0; }
+  .composer-inline-quote { padding: 6px 6px 6px 10px; }
+  .composer-shell.has-context .composer { padding: 8px 8px 8px 10px; row-gap: 8px; }
 }
 
 /* Integrated single-line clickable work status band at top of unified shell */
@@ -1200,7 +1420,6 @@ button.bot-execution-item:hover { background: var(--hover); border-color: var(--
   transition: background 140ms ease, border-color 140ms ease;
 }
 .drawer-reply-btn:hover { background: color-mix(in srgb, var(--ink) 12%, transparent); }
-.task-anchor-preview { gap: 8px; }
 .task-anchor-badge {
   flex: none; padding: 1px 7px; border-radius: 999px;
   font-size: 11px; font-weight: 600;
@@ -1476,6 +1695,24 @@ button.goal-step-live:hover { background: var(--active); }
 .composer-mention, .composer-tools .icon-button {
   color: var(--muted); border-radius: 999px;
 }
+.composer-dismiss-wait {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+  height: 28px; padding: 0 7px 0 10px; border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--hover);
+  color: var(--muted);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.composer-dismiss-wait:hover {
+  background: var(--active);
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--ink) 18%, transparent);
+}
+.composer-dismiss-wait svg { flex: none; }
 .composer-mention:hover, .composer-tools .icon-button:hover { background: var(--hover); color: var(--ink); }
 .composer-send {
   background: var(--ink); color: var(--bg);
@@ -1484,10 +1721,6 @@ button.goal-step-live:hover { background: var(--active); }
 .composer-send:hover:not(:disabled) { background: var(--ink); opacity: 0.9; transform: scale(1.05); }
 .composer-send:disabled { background: var(--hover); color: var(--faint); }
 .composer-hint { color: var(--faint); font-size: calc(11.5px * var(--ui-font-scale, 1)); }
-.reply-preview {
-  background: var(--bubble-bot); border: 1px solid var(--bubble-bot-border);
-  color: var(--muted); border-radius: 14px;
-}
 
 /* ==================== FULL-HEIGHT RIGHT DETAIL SIDEBAR ==================== */
 .detail-panel {
@@ -1906,9 +2139,15 @@ html.dark .display-theme-bar button.active { background: rgba(255,255,255,0.14);
 .floating-context-menu {
   position: fixed; z-index: 120; width: 256px; max-height: min(82vh, 560px); overflow-y: auto;
   padding: 8px; border-radius: 18px;
-  background: var(--paper-elevated); border: 1px solid var(--bubble-stroke);
-  box-shadow: 0 18px 46px rgba(0,0,0,0.22); backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
+  background: var(--pop-bg); border: 1px solid var(--pill-border);
+  box-shadow: var(--pop-shadow); backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
   display: flex; flex-direction: column; gap: 2px;
+}
+.floating-context-menu.is-compact {
+  width: auto; min-width: 112px; padding: 5px; border-radius: 13px;
+}
+.floating-context-menu.is-compact .floating-menu-item {
+  padding: 7px 11px; gap: 8px; border-radius: 9px;
 }
 .floating-menu-preview {
   padding: 8px 10px 10px; margin-bottom: 6px; border-bottom: 1px solid var(--line);
@@ -2009,17 +2248,27 @@ html.summon-resizing *::after {
   -webkit-backdrop-filter: none !important;
 }
 
-/* Outgoing message bottom-right timestamp (no user avatar or name header) */
+/* Outgoing message timestamp: hidden by default, softly revealed on hover */
 .outgoing-time {
-  display: block;
-  text-align: right;
+  position: absolute;
+  right: calc(100% + 8px);
+  bottom: 6px;
   font-size: calc(11px * var(--ui-font-scale, 1));
   line-height: 1.25;
-  margin-top: 4px;
-  opacity: 0.72;
-  color: inherit;
+  white-space: nowrap;
+  color: var(--faint);
   font-variant-numeric: tabular-nums;
   user-select: none;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.chat-message.outgoing:hover .outgoing-time,
+.chat-message.outgoing:focus-within .outgoing-time {
+  opacity: 0.85;
+}
+@media (hover: none) {
+  .outgoing-time { display: none; }
 }
 
 /* ==================== CONTINUOUS VIDEO-MATCHED RESPONSIVE LAYOUT ==================== */
@@ -4051,8 +4300,7 @@ html.dark .pending-prompt-dock {
 .pending-prompt-dock.is-collapsed .pending-dock-pulse {
   margin-top: 0;
 }
-.pending-prompt-dock.is-question .pending-dock-pulse,
-.pending-prompt-dock.is-reply .pending-dock-pulse {
+.pending-prompt-dock.is-question .pending-dock-pulse {
   background: #d97706;
   box-shadow: 0 0 0 4px color-mix(in srgb, #d97706 22%, transparent);
 }
@@ -4083,8 +4331,7 @@ html.dark .pending-prompt-dock {
   color: #fff;
   background: #ea580c;
 }
-.pending-prompt-dock.is-question .pending-dock-badge,
-.pending-prompt-dock.is-reply .pending-dock-badge {
+.pending-prompt-dock.is-question .pending-dock-badge {
   background: #d97706;
 }
 .pending-dock-count {
@@ -4114,6 +4361,11 @@ html.dark .pending-dock-count {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+.pending-dock-actions .small-button {
+  min-height: 28px;
+  padding: 4px 12px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
 }
 .pending-dock-choices {
   display: flex;

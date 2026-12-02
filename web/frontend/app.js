@@ -588,7 +588,7 @@ const ui = {
   avatarSelectionRevision:0, searchOpen:false, roomQuery:'', archiveDrawerOpen:false, menu:null, sendingRooms:new Set(), navigationSeq:0,
   messageCache:new Map(), roomReadSeq:{},
   promptDrafts:new Map(), promptSubmitting:new Set(), execPromptDrafts:new Map(), execPromptBusy:new Set(), execPromptMasked:new Map(),
-  collapsedPromptDocks:new Set(), expandedPromptDocks:new Set(), dismissedReplyDocks:new Set(),
+  collapsedPromptDocks:new Set(), expandedPromptDocks:new Set(),
   historyEpoch:null, historyGeneration:0, retiredHistoryEpochs:new Set(), desktopUpdate:null,
 };
 document.addEventListener('summon-desktop-update', event => {
@@ -2740,7 +2740,7 @@ async function act(action, element) {
   if (action === 'remove-reference') { ui.draftReferences[ui.roomId] = ui.draftReferences[ui.roomId].filter(item => !sameRef(item,ref)); return render(); }
   if (action === 'open-reference') return openReference(ref);
   if (action === 'reply-message') {
-    const roomId = element.closest('.chat-layout')?.dataset.roomId;
+    const roomId = element.dataset.room || element.closest('.chat-layout')?.dataset.roomId || ui.roomId;
     if (!roomId || roomId !== ui.roomId || !id || id.startsWith('local-')) return;
     const message = mergedRoomMessages(roomId,ui.messages).find(item => item.id === id && !item._delivery);
     ui.draftReplies[roomId] = message ?? { id,roomId,content:'原消息' };
@@ -2872,9 +2872,53 @@ async function act(action, element) {
     await api(roomPath(ui.roomId) + '/tasks/' + encodeURIComponent(taskId), 'POST', { action: 'dismiss_alert' });
     return refresh();
   }
+  if (action === 'dismiss-awaiting-reply') {
+    if (!ui.roomId) return;
+    const roomId = ui.roomId;
+    const taskId = element.dataset.taskId || null;
+    const msgId = element.dataset.msgId || null;
+    const room = roomById(roomId);
+    for (const msg of ui.messages) {
+      if (msg && msg.senderId !== 'user' && !msg.prompt?.questions?.length && (msg.awaitingReply || msg.awaiting_reply)) {
+        msg.awaitingReply = false;
+        msg.awaiting_reply = false;
+      }
+    }
+    const isWaitingTask = t => t && ['waiting', 'awaiting_user'].includes(t.status) && !t.user_replied_at && !t.runtime_status;
+    ui.roomTasks = ui.roomTasks.filter(t => !((taskId && t.id === taskId && ['waiting', 'awaiting_user'].includes(t.status)) || isWaitingTask(t)));
+    if (taskId && ui.selectedTaskIdByRoom[roomId] === taskId) delete ui.selectedTaskIdByRoom[roomId];
+    if (taskId && ui.draftTaskByRoom[roomId]?.id === taskId) delete ui.draftTaskByRoom[roomId];
+    if (room) {
+      room.tasks = ui.roomTasks;
+      if (room.pending_prompt && ['reply', 'task_waiting'].includes(room.pending_prompt.kind)) {
+        delete room.pending_prompt;
+      }
+    }
+    const cached = ui.messageCache.get(roomId);
+    if (cached?.snapshot) {
+      cached.snapshot.tasks = ui.roomTasks;
+      for (const msg of cached.snapshot.messages || []) {
+        if (msg && msg.senderId !== 'user' && !msg.prompt?.questions?.length && (msg.awaitingReply || msg.awaiting_reply)) {
+          msg.awaitingReply = false;
+          msg.awaiting_reply = false;
+        }
+      }
+    }
+    if (!ui.roomTasks.length) ui.openRoomExecution = null;
+    render();
+    await api(`${roomPath(roomId)}/dismiss-awaiting-reply`, 'POST', {
+      ...(taskId ? { task_id: taskId } : {}),
+      ...(msgId ? { message_id: msgId } : {}),
+    });
+    return refresh();
+  }
   if (action === 'clear-room-task') {
     if (!ui.roomId) return;
     const taskId = element.dataset.taskId || selectedRoomTask(roomById(ui.roomId))?.id;
+    const targetTask = taskId ? ui.roomTasks.find(t => t.id === taskId) : null;
+    const clearingWaiting = targetTask
+      ? ['waiting', 'awaiting_user'].includes(targetTask.status) && !targetTask.runtime_status
+      : ui.roomTasks.some(t => ['waiting', 'awaiting_user'].includes(t.status) && !t.runtime_status);
     const url = taskId ? `${roomPath(ui.roomId)}/tasks/${encodeURIComponent(taskId)}` : `${roomPath(ui.roomId)}/tasks`;
     await api(url, 'POST', { action: 'clear' });
     if (taskId) {
@@ -2884,8 +2928,21 @@ async function act(action, element) {
     } else {
       ui.roomTasks = [];
     }
+    if (clearingWaiting) {
+      for (const msg of ui.messages) {
+        if (msg && msg.senderId !== 'user' && !msg.prompt?.questions?.length && (msg.awaitingReply || msg.awaiting_reply)) {
+          msg.awaitingReply = false;
+          msg.awaiting_reply = false;
+        }
+      }
+    }
     const room = roomById(ui.roomId);
-    if (room) room.tasks = ui.roomTasks;
+    if (room) {
+      room.tasks = ui.roomTasks;
+      if (clearingWaiting && room.pending_prompt && ['reply', 'task_waiting'].includes(room.pending_prompt.kind)) {
+        delete room.pending_prompt;
+      }
+    }
     const cached = ui.messageCache.get(ui.roomId);
     if (cached?.snapshot) cached.snapshot.tasks = ui.roomTasks;
     if (!ui.roomTasks.length) ui.openRoomExecution = null;
@@ -2993,17 +3050,6 @@ async function act(action, element) {
     }
     return render();
   }
-  if (action === 'reply-waiting-task') {
-    const taskId = element.dataset.taskId;
-    const room = roomById(ui.roomId);
-    const task = (ui.roomTasks || []).find(t => t.id === taskId);
-    if (room && task) {
-      ui.draftTaskByRoom[room.id] = { id: task.id, title: task.title };
-      render();
-      $('#message-input')?.focus();
-    }
-    return;
-  }
   if (action === 'jump-to-prompt-msg') {
     const msgId = element.dataset.msgId;
     if (!msgId) return;
@@ -3014,23 +3060,6 @@ async function act(action, element) {
       setTimeout(() => anchor.classList.remove('is-flash-highlight'), 1400);
     }
     return;
-  }
-  if (action === 'reply-pending-msg') {
-    const msgId = element.dataset.msgId;
-    const room = roomById(ui.roomId);
-    if (!room || !msgId) return;
-    const msg = mergedRoomMessages(room.id, ui.messages).find(item => item.id === msgId);
-    if (msg) {
-      ui.draftReplies[room.id] = msg;
-      render();
-      $('#message-input')?.focus();
-    }
-    return;
-  }
-  if (action === 'dismiss-reply-dock') {
-    const msgId = element.dataset.msgId;
-    if (msgId) ui.dismissedReplyDocks.add(msgId);
-    return render();
   }
   if (action === 'prompt-secret-open') {
     return openSecretPromptModal(element.dataset.msgId);
@@ -3102,10 +3131,10 @@ function closeFloatingMenus() {
   for (const menu of document.querySelectorAll('.context-menu,.floating-context-menu')) menu.remove();
   for (const button of document.querySelectorAll('[data-action="owner-click"],[data-action="toggle-apps"],[data-action="toggle-chat-menu"],[data-action="toggle-mention-menu"],[data-action="toggle-draft-workspace"]')) button.setAttribute('aria-expanded', 'false');
 }
-function openFloatingContextMenu(x, y, html) {
+function openFloatingContextMenu(x, y, html, extraClass = '') {
   closeFloatingMenus();
   const menu = document.createElement('div');
-  menu.className = 'floating-context-menu';
+  menu.className = extraClass ? `floating-context-menu ${extraClass}` : 'floating-context-menu';
   menu.innerHTML = html;
   document.body.append(menu);
   const rect = menu.getBoundingClientRect();
@@ -3113,6 +3142,15 @@ function openFloatingContextMenu(x, y, html) {
   const top = Math.max(10, Math.min(y, window.innerHeight - rect.height - 10));
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
+}
+function openMessageContextMenu(messageId, x, y) {
+  const room = roomById(ui.roomId);
+  if (!room || isArchivedRoom(room) || !messageId || messageId.startsWith('local-')) return;
+  const message = mergedRoomMessages(room.id, ui.messages).find(item => item.id === messageId);
+  if (!message || message._delivery) return;
+  openFloatingContextMenu(x, y, `
+    <button type="button" class="floating-menu-item" data-action="reply-message" data-id="${esc(message.id)}" data-room="${esc(room.id)}">${icon('back', 15)}<span>回复</span></button>
+  `, 'is-compact');
 }
 function openHomeEntryContextMenu(key, x, y) {
   const entry = [...buildHomeEntries(state.rooms), ...buildHomeEntries(state.archivedRooms || [])].find(item => item.key === key);
@@ -3173,8 +3211,22 @@ document.addEventListener('contextmenu', event => {
   if (folderEl) {
     event.preventDefault();
     openHomeFolderContextMenu(folderEl.dataset.folderId, event.clientX, event.clientY);
+    return;
+  }
+  const bubbleEl = event.target.closest('.chat-message[data-message-id] .message-bubble');
+  if (bubbleEl) {
+    const msgEl = bubbleEl.closest('.chat-message[data-message-id]');
+    const room = roomById(ui.roomId);
+    const msgId = msgEl?.dataset.messageId;
+    if (room && !isArchivedRoom(room) && msgId && !msgId.startsWith('local-')) {
+      event.preventDefault();
+      openMessageContextMenu(msgId, event.clientX, event.clientY);
+    }
   }
 });
+document.addEventListener('wheel', event => {
+  if (document.querySelector('.floating-context-menu') && !event.target.closest?.('.floating-context-menu')) closeFloatingMenus();
+}, { passive: true });
 document.addEventListener('click', event => {
   if (event.target.id === 'lightbox') { event.target.hidden = true; event.target.innerHTML = ''; return; }
   if (event.target.closest('summon-wordmark') && ui.view !== 'chat') { void navigate('chat'); return; }
@@ -4665,7 +4717,7 @@ function collectRoomPendingActions(room) {
       if (!findPromptAnswer(msg, timeline)) {
         structured.push({ type: 'prompt', kind: msg.prompt.kind || 'question', message: msg });
       }
-    } else if (i > latestUserIdx && (msg.awaitingReply || msg.awaiting_reply) && !ui.dismissedReplyDocks.has(msg.id) && !openReply) {
+    } else if (i > latestUserIdx && (msg.awaitingReply || msg.awaiting_reply) && !openReply) {
       openReply = { type: 'reply', kind: 'reply', message: msg };
     }
   }
@@ -4674,10 +4726,10 @@ function collectRoomPendingActions(room) {
   const items = openReply ? [...structured, openReply] : structured;
   if (!items.length) {
     const waitingTasks = (ui.roomTasks || []).filter(t => {
-      if (!t || t.status !== 'waiting' || t.user_replied_at || ui.dismissedReplyDocks.has(`task:${t.id}`)) return false;
+      if (!t || !['waiting', 'awaiting_user'].includes(t.status) || t.user_replied_at || t.runtime_status) return false;
       const hasAwaitingStep = Array.isArray(t.steps) && t.steps.some(s => s.status === 'awaiting_user');
       const text = `${t.status_label || ''} ${t.waiting_reason || ''}`;
-      return Boolean(t.has_prompt || hasAwaitingStep || /(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|决定|意见)/i.test(text));
+      return Boolean(t.status === 'awaiting_user' || t.has_prompt || hasAwaitingStep || /(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|决定|意见)/i.test(text));
     });
     if (waitingTasks.length) {
       items.push({ type: 'task_waiting', kind: 'task_waiting', task: waitingTasks[0] });
@@ -4741,138 +4793,73 @@ function renderDockInlinePromptForm(message) {
 }
 
 function renderPendingPromptDock(room) {
-  const pending = collectRoomPendingActions(room);
+  const pending = collectRoomPendingActions(room).filter(item => item.type === 'prompt');
   if (!pending.length) return '';
   const top = pending[0];
   const extraCount = pending.length > 1 ? `<span class="pending-dock-count">+${pending.length - 1}</span>` : '';
-
-  if (top.type === 'task_waiting') {
-    const task = top.task;
-    const dockKey = `task:${task.id}`;
-    const collapsed = ui.collapsedPromptDocks.has(dockKey);
-    const ownerId = task.owner_bot_id || room.lead_bot_id;
-    const title = task.status_label || task.title || '待你确认';
-    const desc = String(task.waiting_reason || task.live_summary || task.title || '').trim();
-    if (collapsed) {
-      return `<div class="pending-prompt-dock is-reply is-collapsed" role="region" aria-label="${esc(title)}">
-        <div class="pending-dock-main">
-          <span class="pending-dock-pulse" aria-hidden="true"></span>
-          <span class="pending-dock-badge">待你拍板</span>
-          <div class="pending-dock-copy"><div class="pending-dock-head"><strong>${esc(title)}</strong>${extraCount}</div></div>
-          <div class="pending-dock-actions">
-            <button type="button" class="primary-button small-button" data-action="prompt-dock-expand" data-dock-key="${esc(dockKey)}">展开</button>
-          </div>
-        </div>
-      </div>`;
-    }
-    return `<div class="pending-prompt-dock is-reply" role="region" aria-label="${esc(title)}">
-      <div class="pending-dock-main">
-        <span class="pending-dock-pulse" aria-hidden="true"></span>
-        ${ownerId ? avatar(ownerId, 24, '') : ''}
-        <div class="pending-dock-copy">
-          <div class="pending-dock-head">
-            <span class="pending-dock-badge">待你拍板</span>
-            <strong>${esc(title)}</strong>
-            ${extraCount}
-          </div>
-          ${desc ? `<div class="pending-dock-desc">${esc(desc.slice(0, 200))}</div>` : ''}
-        </div>
-        <div class="pending-dock-actions">
-          <button type="button" class="primary-button small-button" data-action="reply-waiting-task" data-task-id="${esc(task.id)}">回复此任务</button>
-          <button type="button" class="text-button" data-action="prompt-dock-collapse" data-dock-key="${esc(dockKey)}">收起</button>
-        </div>
-      </div>
-    </div>`;
-  }
-
   const msg = top.message;
-  const senderName = msg.senderName || nameOf(msg.senderId) || '伙伴';
-  if (top.type === 'prompt') {
-    const prompt = msg.prompt;
-    const kind = top.kind;
-    const dockKey = msg.id;
-    const collapsed = ui.collapsedPromptDocks.has(dockKey);
-    const isStrong = kind === 'confirm' || kind === 'permission' || kind === 'secret';
-    const badgeText = kind === 'secret' ? '隐私输入' : kind === 'permission' ? '权限确认' : kind === 'confirm' ? '待你确认' : '待你选择';
-    const title = prompt.title || prompt.questions?.[0]?.label || badgeText;
-    const busy = ui.promptSubmitting.has(msg.id);
-    if (collapsed) {
-      return `<div class="pending-prompt-dock ${isStrong ? 'is-confirm' : 'is-question'} is-collapsed" role="region" aria-label="${esc(badgeText)}">
-        <div class="pending-dock-main">
-          <span class="pending-dock-pulse" aria-hidden="true"></span>
-          <span class="pending-dock-badge">${esc(badgeText)}</span>
-          <div class="pending-dock-copy"><div class="pending-dock-head"><strong>${esc(title)}</strong>${extraCount}</div></div>
-          <div class="pending-dock-actions">
-            <button type="button" class="primary-button small-button" data-action="prompt-dock-expand" data-dock-key="${esc(dockKey)}">展开</button>
-          </div>
-        </div>
-      </div>`;
-    }
-    const singleChoiceQ = kind !== 'secret' && prompt.questions?.length === 1 && prompt.questions[0].mode === 'single' && (prompt.questions[0].options?.length || 0) > 0 && prompt.questions[0].options.length <= 5
-      ? prompt.questions[0]
-      : null;
-    const autoExpandForm = kind !== 'secret' && !singleChoiceQ;
-    const formExpanded = kind !== 'secret' && (autoExpandForm || ui.expandedPromptDocks.has(dockKey));
-    const draft = ui.promptDrafts.get(msg.id) || {};
-    const qDraft = singleChoiceQ ? (draft[singleChoiceQ.id] || { selected: [], custom: '' }) : null;
-    const ready = singleChoiceQ ? isPromptReady(prompt, draft) : false;
-    const submitLabel = prompt.submit_label || (kind === 'permission' ? '确认授权' : kind === 'confirm' ? '确认' : '提交');
-    const quickChoicesHtml = singleChoiceQ && !formExpanded
-      ? `<div class="pending-dock-choices">${singleChoiceQ.options.map(opt => {
-          const sel = qDraft.selected.includes(opt.id);
-          return `<button type="button" class="pending-dock-chip ${sel ? 'is-selected' : ''}" data-action="prompt-toggle" data-msg-id="${esc(msg.id)}" data-qid="${esc(singleChoiceQ.id)}" data-opt-id="${esc(opt.id)}" data-mode="single" title="${esc(opt.description || opt.label)}" ${busy ? 'disabled' : ''}>${esc(opt.label)}${opt.recommended ? ' · 推荐' : ''}</button>`;
-        }).join('')}${ready ? `<button type="button" class="primary-button small-button" data-action="prompt-submit" data-msg-id="${esc(msg.id)}" ${busy ? 'disabled' : ''}>${busy ? '提交中…' : esc(submitLabel)}</button>` : ''}</div>`
-      : '';
-    const inlineFormHtml = formExpanded ? renderDockInlinePromptForm(msg) : '';
-    const toggleDetailBtn = kind === 'secret'
-      ? `<button type="button" class="primary-button small-button" data-action="prompt-secret-open" data-msg-id="${esc(msg.id)}">安全填写</button>`
-      : singleChoiceQ
-        ? `<button type="button" class="text-button" data-action="prompt-dock-toggle-form" data-dock-key="${esc(dockKey)}">${formExpanded ? '简洁选项' : (singleChoiceQ.allow_custom ? '详细/自定义' : '看详情')}</button>`
-        : '';
-    return `<div class="pending-prompt-dock ${isStrong ? 'is-confirm' : 'is-question'}" role="region" aria-label="${esc(badgeText)}">
+  const prompt = msg.prompt;
+  const kind = top.kind;
+  const dockKey = msg.id;
+  const collapsed = ui.collapsedPromptDocks.has(dockKey);
+  const isStrong = kind === 'confirm' || kind === 'permission' || kind === 'secret';
+  const badgeText = kind === 'secret' ? '隐私输入' : kind === 'permission' ? '权限确认' : kind === 'confirm' ? '待你确认' : '待你选择';
+  const title = prompt.title || prompt.questions?.[0]?.label || badgeText;
+  const busy = ui.promptSubmitting.has(msg.id);
+  if (collapsed) {
+    return `<div class="pending-prompt-dock ${isStrong ? 'is-confirm' : 'is-question'} is-collapsed" role="region" aria-label="${esc(badgeText)}">
       <div class="pending-dock-main">
         <span class="pending-dock-pulse" aria-hidden="true"></span>
-        ${avatar(msg.senderId, 24, '')}
-        <div class="pending-dock-copy">
-          <div class="pending-dock-head">
-            <span class="pending-dock-badge">${esc(badgeText)}</span>
-            <strong>${esc(title)}</strong>
-            ${extraCount}
-          </div>
-          ${prompt.description ? `<div class="pending-dock-desc">${esc(prompt.description.slice(0, 220))}</div>` : ''}
-        </div>
+        <span class="pending-dock-badge">${esc(badgeText)}</span>
+        <div class="pending-dock-copy"><div class="pending-dock-head"><strong>${esc(title)}</strong>${extraCount}</div></div>
         <div class="pending-dock-actions">
-          ${toggleDetailBtn}
-          <button type="button" class="text-button" data-action="jump-to-prompt-msg" data-msg-id="${esc(msg.id)}">定位</button>
-          ${!formExpanded ? `<button type="button" class="text-button" data-action="prompt-skip" data-msg-id="${esc(msg.id)}" ${busy ? 'disabled' : ''}>跳过</button>` : ''}
-          <button type="button" class="text-button" data-action="prompt-dock-collapse" data-dock-key="${esc(dockKey)}">收起</button>
+          <button type="button" class="primary-button small-button" data-action="prompt-dock-expand" data-dock-key="${esc(dockKey)}">展开</button>
         </div>
       </div>
-      ${quickChoicesHtml}
-      ${inlineFormHtml}
     </div>`;
   }
-
-  const snippet = String(msg.content || '').replace(/\s+/g, ' ').trim();
-  const shortSnippet = snippet.length > 160 ? snippet.slice(0, 160) + '…' : snippet;
-  return `<div class="pending-prompt-dock is-reply" role="region" aria-label="等你回复">
+  const singleChoiceQ = kind !== 'secret' && prompt.questions?.length === 1 && prompt.questions[0].mode === 'single' && (prompt.questions[0].options?.length || 0) > 0 && prompt.questions[0].options.length <= 5
+    ? prompt.questions[0]
+    : null;
+  const autoExpandForm = kind !== 'secret' && !singleChoiceQ;
+  const formExpanded = kind !== 'secret' && (autoExpandForm || ui.expandedPromptDocks.has(dockKey));
+  const draft = ui.promptDrafts.get(msg.id) || {};
+  const qDraft = singleChoiceQ ? (draft[singleChoiceQ.id] || { selected: [], custom: '' }) : null;
+  const ready = singleChoiceQ ? isPromptReady(prompt, draft) : false;
+  const submitLabel = prompt.submit_label || (kind === 'permission' ? '确认授权' : kind === 'confirm' ? '确认' : '提交');
+  const quickChoicesHtml = singleChoiceQ && !formExpanded
+    ? `<div class="pending-dock-choices">${singleChoiceQ.options.map(opt => {
+        const sel = qDraft.selected.includes(opt.id);
+        return `<button type="button" class="pending-dock-chip ${sel ? 'is-selected' : ''}" data-action="prompt-toggle" data-msg-id="${esc(msg.id)}" data-qid="${esc(singleChoiceQ.id)}" data-opt-id="${esc(opt.id)}" data-mode="single" title="${esc(opt.description || opt.label)}" ${busy ? 'disabled' : ''}>${esc(opt.label)}${opt.recommended ? ' · 推荐' : ''}</button>`;
+      }).join('')}${ready ? `<button type="button" class="primary-button small-button" data-action="prompt-submit" data-msg-id="${esc(msg.id)}" ${busy ? 'disabled' : ''}>${busy ? '提交中…' : esc(submitLabel)}</button>` : ''}</div>`
+    : '';
+  const inlineFormHtml = formExpanded ? renderDockInlinePromptForm(msg) : '';
+  const toggleDetailBtn = kind === 'secret'
+    ? `<button type="button" class="primary-button small-button" data-action="prompt-secret-open" data-msg-id="${esc(msg.id)}">安全填写</button>`
+    : singleChoiceQ
+      ? `<button type="button" class="text-button" data-action="prompt-dock-toggle-form" data-dock-key="${esc(dockKey)}">${formExpanded ? '简洁选项' : (singleChoiceQ.allow_custom ? '详细/自定义' : '看详情')}</button>`
+      : '';
+  return `<div class="pending-prompt-dock ${isStrong ? 'is-confirm' : 'is-question'}" role="region" aria-label="${esc(badgeText)}">
     <div class="pending-dock-main">
       <span class="pending-dock-pulse" aria-hidden="true"></span>
       ${avatar(msg.senderId, 24, '')}
       <div class="pending-dock-copy">
         <div class="pending-dock-head">
-          <span class="pending-dock-badge">等你回复</span>
-          <strong>${esc(senderName)} 正在等你回一句</strong>
+          <span class="pending-dock-badge">${esc(badgeText)}</span>
+          <strong>${esc(title)}</strong>
           ${extraCount}
         </div>
-        ${shortSnippet ? `<div class="pending-dock-desc">${esc(shortSnippet)}</div>` : ''}
+        ${prompt.description ? `<div class="pending-dock-desc">${esc(prompt.description.slice(0, 220))}</div>` : ''}
       </div>
       <div class="pending-dock-actions">
-        <button type="button" class="primary-button small-button" data-action="reply-pending-msg" data-msg-id="${esc(msg.id)}">回复此条</button>
+        ${toggleDetailBtn}
         <button type="button" class="text-button" data-action="jump-to-prompt-msg" data-msg-id="${esc(msg.id)}">定位</button>
-        <button type="button" class="icon-button" data-action="dismiss-reply-dock" data-msg-id="${esc(msg.id)}" aria-label="先隐藏">${icon('close', 14)}</button>
+        ${!formExpanded ? `<button type="button" class="text-button" data-action="prompt-skip" data-msg-id="${esc(msg.id)}" ${busy ? 'disabled' : ''}>跳过</button>` : ''}
+        <button type="button" class="text-button" data-action="prompt-dock-collapse" data-dock-key="${esc(dockKey)}">收起</button>
       </div>
     </div>
+    ${quickChoicesHtml}
+    ${inlineFormHtml}
   </div>`;
 }
 
@@ -5101,7 +5088,6 @@ function renderChatMessage(message, timeline, grouped, isGroup, previous = null,
   const rawParent = message.replyTo ? timeline.find(item => item.id === message.replyTo) : null;
   const showReplyQuote = Boolean(message.replyTo && message.replyTo !== previous?.id && !rawParent?.promptResponse);
   const parent = showReplyQuote ? rawParent : null;
-  const pinned = roomById(ui.roomId)?.pins.some(ref => ref.kind === 'event' && ref.id === message.id);
   const mentions = message.mentions || [];
   const identity = own || grouped || (!isGroup && !platform) ? '' : `<div class="message-identity"><strong>${esc(senderLabel)}</strong><time datetime="${esc(message.createdAt)}" title="${esc(formatTime(message.createdAt,true))}">${formatTime(message.createdAt)}</time></div>`;
   const ownTime = own && message.createdAt ? `<time class="outgoing-time" datetime="${esc(message.createdAt)}" title="${esc(formatTime(message.createdAt,true))}">${formatTime(message.createdAt)}</time>` : '';
@@ -5113,11 +5099,6 @@ function renderChatMessage(message, timeline, grouped, isGroup, previous = null,
     : `<span class="message-avatar">${avatar(sender,36,'')}</span>`;
   const reply = showReplyQuote ? `<button type="button" class="reply-quote" data-action="open-reference" data-kind="event" data-id="${esc(message.replyTo)}">
     <strong>${esc(parent ? nameOf(parent.senderId) : '引用消息')}</strong><span>${esc(parent ? messagePreview(parent) : '查看原文')}</span></button>` : '';
-  const actions = message._delivery ? '' : `<div class="bubble-actions">
-    <button data-action="reply-message" data-id="${esc(message.id)}" title="回复" aria-label="回复">${icon('back',16)}</button>
-    <button data-action="copy-message" data-id="${esc(message.id)}" title="复制" aria-label="复制">${icon('copy',15)}</button>
-    <button data-action="${pinned ? 'unpin' : 'pin'}" data-kind="event" data-id="${esc(message.id)}" title="${pinned ? '取消置顶' : '置顶'}" aria-label="${pinned ? '取消置顶' : '置顶'}">${icon('pin',16)}</button>
-  </div>`;
   const promptHtml = !own ? renderMessagePrompt(message, timeline) : '';
   const detailsHtml = message.details
     ? `<details class="msg-details"><summary>展开技术明细</summary><div class="msg-details-body">${richText(message.details)}</div></details>`
@@ -5138,7 +5119,7 @@ function renderChatMessage(message, timeline, grouped, isGroup, previous = null,
       ${message.references?.length ? `<div class="reference-list">${message.references.map(ref => renderReference(ref)).join('')}</div>` : ''}
       ${renderMessageAcks(message, timeline)}
       ${ownTime}
-    </div>${handoffsHtml}${renderDelivery(message)}${actions}</div></article>`;
+    </div>${handoffsHtml}${renderDelivery(message)}</div></article>`;
 }
 
 function renderNewGroupDraft() {
@@ -5847,7 +5828,11 @@ function renderUnifiedWorkBand(room, items, work, drawerOpen) {
         </div>
       </button>
       ${multiNavRight}
-      ${canQuickClear ? `<button type="button" class="cwb-dismiss" data-action="clear-room-task" data-task-id="${esc(task.id)}" title="清除此任务" aria-label="清除此任务">${icon('close', 14)}</button>` : ''}
+      ${isWaiting && !task.has_prompt
+        ? `<button type="button" class="cwb-dismiss" data-action="dismiss-awaiting-reply" data-task-id="${esc(task.id)}" title="关闭等待回复（告诉 Bot 不用等）" aria-label="关闭等待回复">${icon('close', 14)}</button>`
+        : canQuickClear
+          ? `<button type="button" class="cwb-dismiss" data-action="clear-room-task" data-task-id="${esc(task.id)}" title="清除此任务" aria-label="清除此任务">${icon('close', 14)}</button>`
+          : ''}
       <div class="cwb-rail ${railDeterminate ? 'is-determinate' : ''}" aria-hidden="true">
         <span class="cwb-rail-fill" ${railDeterminate ? `style="width:${railPct}%"` : ''}></span>
       </div>
@@ -5976,31 +5961,74 @@ function renderChatComposer(room, members, liveWorkItems, liveWork) {
       class="mention-choice" data-action="toggle-mention" data-id="${esc(member.id)}" aria-pressed="${mentions.includes(member.id)}">
       ${avatar(member.id,32,'')}<span>${esc(member.name)}</span>${mentions.includes(member.id) ? icon('check',16) : ''}</button>`).join('')}</div>` : '';
   const selectedReply = ui.draftReplies[room.id];
-  const reply = selectedReply ? `<div class="reply-preview">${avatar(selectedReply.senderId,25,'')}<span>回复 ${esc(nameOf(selectedReply.senderId))}
-    · ${esc(messagePreview(selectedReply))}</span><button type="button" class="icon-button" data-action="cancel-reply" aria-label="取消回复">${icon('close',16)}</button></div>` : '';
   const anchoredTask = ui.draftTaskByRoom[room.id];
-  const taskAnchor = anchoredTask ? `<div class="reply-preview task-anchor-preview"><span class="task-anchor-badge">任务</span><span>针对「${esc(anchoredTask.title)}」补充/纠偏</span><button type="button" class="icon-button" data-action="cancel-task-anchor" aria-label="取消任务关联">${icon('close',16)}</button></div>` : '';
+  const inlineQuoteItems = [];
+  if (anchoredTask) {
+    inlineQuoteItems.push(`<div class="composer-inline-quote is-task">
+      <div class="composer-quote-body">
+        <span class="task-anchor-badge">任务</span>
+        <span class="composer-quote-text">针对「${esc(anchoredTask.title)}」补充/纠偏</span>
+      </div>
+      <button type="button" class="icon-button composer-quote-close" data-action="cancel-task-anchor" aria-label="取消任务关联">${icon('close', 14)}</button>
+    </div>`);
+  }
+  if (selectedReply) {
+    inlineQuoteItems.push(`<div class="composer-inline-quote is-reply">
+      <button type="button" class="composer-quote-jump" data-action="jump-to-prompt-msg" data-msg-id="${esc(selectedReply.id)}" data-no-press-scale title="定位到原消息">
+        ${avatar(selectedReply.senderId, 16, '')}
+        <span class="composer-quote-author">${esc(nameOf(selectedReply.senderId))}：</span>
+        <span class="composer-quote-text">${esc(messagePreview(selectedReply))}</span>
+      </button>
+      <button type="button" class="icon-button composer-quote-close" data-action="cancel-reply" aria-label="取消回复">${icon('close', 14)}</button>
+    </div>`);
+  }
+  const hasInlineContext = inlineQuoteItems.length > 0;
+  const inlineContext = hasInlineContext ? `<div class="composer-context">${inlineQuoteItems.join('')}</div>` : '';
   const suspendedBanner = renderRoomSuspendedBanner();
-  const pendingPromptDock = renderPendingPromptDock(room);
   const pendingItems = collectRoomPendingActions(room);
+  const hasStructuredPrompt = pendingItems.some(it => it.type === 'prompt');
+  const pendingPromptDock = hasStructuredPrompt ? renderPendingPromptDock(room) : '';
   const topPendingReply = pendingItems.find(it => it.type === 'reply');
-  const composerPlaceholder = topPendingReply
-    ? `回复 ${topPendingReply.message.senderName || nameOf(topPendingReply.message.senderId)}…`
-    : `给 ${room.name} 发消息`;
-  return `<div class="composer-wrap">${suspendedBanner}${pendingPromptDock}${taskAnchor}${reply}${renderAttachmentDrafts()}
+  const hasTaskWaitingUser = pendingItems.some(it => it.type === 'task_waiting') || Boolean(
+    task && !task.user_replied_at && !task.runtime_status &&
+    (task.status === 'awaiting_user' || (task.status === 'waiting' && (
+      task.has_prompt ||
+      (Array.isArray(task.steps) && task.steps.some(s => s.status === 'awaiting_user')) ||
+      /(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|决定|意见)/i.test(`${task.status_label || ''} ${task.waiting_reason || ''}`)
+    )))
+  );
+  const awaitingReplyGlow = !hasStructuredPrompt && !activeRoomPendingRequests().length && Boolean(
+    topPendingReply || hasTaskWaitingUser || work?.hasWaitingInput
+  );
+  const hasWaitingTaskDismissBtn = Boolean(
+    task && ['waiting', 'awaiting_user'].includes(task.status) && !task.user_replied_at && !task.runtime_status && !task.has_prompt
+  );
+  const dismissWaitingBtn = awaitingReplyGlow && !hasWaitingTaskDismissBtn && Boolean(topPendingReply || hasTaskWaitingUser)
+    ? `<button type="button" class="composer-dismiss-wait" data-action="dismiss-awaiting-reply" ${topPendingReply ? `data-msg-id="${esc(topPendingReply.message.id)}"` : ''} title="关闭等待回复（告诉 Bot 不用等）" aria-label="关闭等待回复"><span>不回复</span>${icon('close', 13)}</button>`
+    : '';
+  const composerPlaceholder = selectedReply
+    ? `回复 ${nameOf(selectedReply.senderId)}…`
+    : topPendingReply
+      ? `回复 ${topPendingReply.message.senderName || nameOf(topPendingReply.message.senderId)}…`
+      : hasTaskWaitingUser
+        ? '输入回复以继续任务…'
+        : `给 ${room.name} 发消息`;
+  return `<div class="composer-wrap">${suspendedBanner}${pendingPromptDock}${renderAttachmentDrafts()}
     ${references.length ? `<div class="reference-list draft-references">${references.map(ref => `<span>${renderReference(ref)}
       <button type="button" class="icon-button" aria-label="移除引用" data-action="remove-reference" data-kind="${esc(ref.kind)}" ${ref.kind === 'workspace_file' ? `data-workspace-id="${esc(ref.workspace_id)}" data-path="${esc(ref.path)}"` : `data-id="${esc(ref.id)}"`}>${icon('close',14)}</button></span>`).join('')}</div>` : ''}
-    <div class="composer-shell ${hasWorkShell ? 'has-work' : ''} ${drawerOpen ? 'drawer-open' : ''} ${workStateClass} ${pendingItems.length ? 'has-pending-prompt' : ''}" data-composer-shell aria-live="polite">
-      ${drawer}${workBand}
-      <form id="message-form" class="composer" data-room-id="${esc(room.id)}">
-        <button class="composer-plus" type="button" data-action="attach-file" aria-label="添加附件" ${ui.sendingRooms.has(room.id) ? 'disabled' : ''}>${icon('plus',22)}</button>
-        <textarea id="message-input" name="content" rows="1" maxlength="16000" aria-label="消息内容" placeholder="${esc(composerPlaceholder)}">${esc(ui.drafts[room.id] || '')}</textarea>
-        <div class="composer-tools"><div class="menu-anchor">${members.length ? `<button class="composer-mention ${mentions.length ? 'has-target' : ''}" type="button"
-          data-action="toggle-mention-menu" aria-label="@ 成员" aria-expanded="${ui.menu === 'mentions'}">${mentions.length ? esc(mentions.map(id => '@' + nameOf(id)).join(' ')) : '@'}</button>${menu}` : ''}</div>
-          <button class="icon-button composer-secret-btn" type="button" data-action="open-secret-input" title="凭据保险箱 / 隐私输入" aria-label="凭据保险箱">${icon('shield',18)}</button>
-          <button class="icon-button" type="button" data-action="add-reference" title="添加资料引用" aria-label="添加资料引用">${icon('link',18)}</button></div>
-        <button type="submit" class="composer-send" ${sendBusy(room.id) ? 'disabled' : ''} aria-label="发送消息">${icon('send',22)}</button>
-      </form>
+    <div class="composer-shell-wrap ${hasWorkShell || hasInlineContext ? 'has-expanded-radius' : ''} ${awaitingReplyGlow ? 'is-awaiting-reply' : ''}">
+      <div class="composer-shell ${hasWorkShell ? 'has-work' : ''} ${hasInlineContext ? 'has-context' : ''} ${drawerOpen ? 'drawer-open' : ''} ${workStateClass} ${hasStructuredPrompt ? 'has-pending-prompt' : ''} ${awaitingReplyGlow ? 'is-awaiting-reply' : ''}" data-composer-shell aria-live="polite">
+        ${drawer}${workBand}${inlineContext}
+        <form id="message-form" class="composer" data-room-id="${esc(room.id)}">
+          <button class="composer-plus" type="button" data-action="attach-file" aria-label="添加附件" ${ui.sendingRooms.has(room.id) ? 'disabled' : ''}>${icon('plus',22)}</button>
+          <textarea id="message-input" name="content" rows="1" maxlength="16000" aria-label="消息内容" placeholder="${esc(composerPlaceholder)}">${esc(ui.drafts[room.id] || '')}</textarea>
+          <div class="composer-tools">${dismissWaitingBtn}<div class="menu-anchor">${members.length ? `<button class="composer-mention ${mentions.length ? 'has-target' : ''}" type="button"
+            data-action="toggle-mention-menu" aria-label="@ 成员" aria-expanded="${ui.menu === 'mentions'}">${mentions.length ? esc(mentions.map(id => '@' + nameOf(id)).join(' ')) : '@'}</button>${menu}` : ''}</div>
+            <button class="icon-button composer-secret-btn" type="button" data-action="open-secret-input" title="凭据保险箱 / 隐私输入" aria-label="凭据保险箱">${icon('shield',18)}</button>
+            <button class="icon-button" type="button" data-action="add-reference" title="添加资料引用" aria-label="添加资料引用">${icon('link',18)}</button></div>
+          <button type="submit" class="composer-send" ${sendBusy(room.id) ? 'disabled' : ''} aria-label="发送消息">${icon('send',22)}</button>
+        </form>
+      </div>
     </div></div>`;
 }
 

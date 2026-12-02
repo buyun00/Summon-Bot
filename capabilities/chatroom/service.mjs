@@ -1283,6 +1283,77 @@ export class ChatroomService {
     return updated;
   }
 
+  dismissAwaitingReply(id, actor, { taskId = null, messageId = null } = {}) {
+    id = idOf(id, 'room');
+    actor = identity(actor).id;
+    const room = this.room(id, actor);
+    const userName = this.currentUserName();
+    const updatedMessages = [];
+    const targetBotIds = new Set();
+    let latestReplyMsg = null;
+
+    this.store.transaction(() => {
+      const rows = this.recentVisibleMessages.all(id);
+      const messages = rows.map(r => rowMessage(r, userName)).filter(Boolean);
+      let latestUserSeq = 0;
+      for (const msg of messages) {
+        if (msg.senderId === 'user' && (msg.sequence || 0) > latestUserSeq) {
+          latestUserSeq = msg.sequence || 0;
+        }
+      }
+      for (const msg of messages) {
+        if (msg.senderId === 'user' || msg.senderId === 'system') continue;
+        if (msg.prompt?.questions?.length) continue;
+        const matches = (msg.sequence || 0) > latestUserSeq || (Boolean(messageId) && msg.id === messageId);
+        if (msg.awaitingReply && matches) {
+          this.store.save('messages', { id: msg.id, awaitingReply: false });
+          const projected = this.projectMessage(this.messageRow.get(msg.id), userName);
+          if (projected) updatedMessages.push(projected);
+          if (msg.senderId) targetBotIds.add(msg.senderId);
+          if (!latestReplyMsg || (msg.sequence || 0) > (latestReplyMsg.sequence || 0)) {
+            latestReplyMsg = msg;
+          }
+        }
+      }
+    });
+
+    const taskResult = this.platform.tasks?.dismissWaiting
+      ? this.platform.tasks.dismissWaiting(id, taskId)
+      : { count: 0, botIds: [], removedTaskIds: [] };
+    for (const botId of taskResult.botIds || []) targetBotIds.add(botId);
+
+    for (const msg of updatedMessages) {
+      if (!msg.internalOnly) this.emit('message', msg);
+    }
+    this.emit('room', { id });
+
+    const dismissedCount = updatedMessages.length + (taskResult.count || 0);
+    let notified = false;
+    if (dismissedCount > 0) {
+      const mentions = [...targetBotIds].filter(botId => botId && botId !== 'user' && botId !== 'system' && room.members.includes(botId));
+      if (!mentions.length && room.lead_bot_id && room.members.includes(room.lead_bot_id)) {
+        mentions.push(room.lead_bot_id);
+      }
+      if (mentions.length) {
+        this.send(id, {
+          text: '',
+          details: '用户手动关闭了「等待回复」提示，表示暂时不想回复，请不要再等待用户回复或继续追问；若没有其他必须推进的工作请直接保持静默，不要再发送 awaiting_reply。',
+          mentions,
+          ...(latestReplyMsg ? { reply_to: { kind: 'event', id: latestReplyMsg.id } } : {}),
+        }, actor);
+        notified = true;
+      }
+    }
+
+    return {
+      room_id: id,
+      dismissed: dismissedCount > 0,
+      dismissed_messages: updatedMessages.length,
+      dismissed_tasks: taskResult.count || 0,
+      notified,
+    };
+  }
+
   messageReceipt(message) {
     return { message, deliveries: this.platform.messageDeliveries(message.id) };
   }

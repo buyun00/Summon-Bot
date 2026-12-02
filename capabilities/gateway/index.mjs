@@ -136,6 +136,7 @@ export async function startGateway(options = {}) {
 
   const token = options.token || randomBytes(32).toString('base64url');
   const release = await readOptional(join(releaseRoot, 'release.json'));
+  const manifest = await readOptional(join(releaseRoot, 'release-manifest.json'));
   const history = await readOptional(join(dataRoot, 'history.json'));
   if (history?.status && history.status !== 'complete') throw new Error('Offline history maintenance is incomplete');
   const historyEpoch = history?.historyEpoch ?? null;
@@ -302,7 +303,7 @@ export async function startGateway(options = {}) {
           applyWindow(currentInstall);
           if (path === '/api/bootstrap' && req.method === 'GET') {
             const updating = platform.draining || closing || ['converting', 'data_ready'].includes(currentInstall?.phase);
-            return json(res, 200, { protocolVersion, updating, version: release?.version ?? options.version ?? null, buildId: release?.buildId ?? null, releasesUrl: '/api/releases' });
+            return json(res, 200, { protocolVersion, updating, version: manifest?.version ?? release?.version ?? options.version ?? null, buildId: manifest?.buildId ?? release?.buildId ?? null, releasesUrl: '/api/releases' });
           }
           if (closing) reject('updating', 'Summon Bot is stopping', 503);
           if (!path.startsWith('/api/')) reject('not_found', 'Route not found', 404);
