@@ -46,6 +46,20 @@ export async function completion(response, model, requestId, answer) {
       await once(response, 'drain', { signal: AbortSignal.timeout(2000) });
     }
   }
+  if (answer.frames !== undefined) {
+    requireThat(Array.isArray(answer.frames) && ['done', 'eof', 'disconnect'].includes(answer.end || 'done'), 'scenario', 'Invalid scripted SSE frames');
+    response.flushHeaders();
+    for (const part of answer.frames) {
+      requireThat(part && typeof part.delta === 'object' && part.delta !== null, 'scenario', 'Missing SSE delta');
+      await frame(part.delta, part.finish_reason ?? null, part.usage);
+    }
+    if (answer.end === 'disconnect') {
+      // Give the peer a chance to consume the headers and partial SSE body.
+      await new Promise(resolve => setImmediate(resolve));
+      response.destroy();
+    } else response.end(answer.end === 'eof' ? undefined : 'data: [DONE]\n\n');
+    return;
+  }
   await frame({ role: 'assistant' });
   if (answer.tool) {
     const args = JSON.stringify(answer.args), half = Math.ceil(args.length / 2);

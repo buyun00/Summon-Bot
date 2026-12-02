@@ -36,7 +36,7 @@ export async function prepare(run, root, server) {
     await ownedFile(join(config, 'model-credentials.json'), JSON.stringify({ [run.opt.connection]: { type: 'api_key', key: process.env.SUMMON_REPLAY_KEY } }));
   }
   run.bindings = {};
-  for (const alias of ['lead','egg']) {
+  for (const alias of ['lead','egg',...Object.keys(run.spec.bots || {})]) {
     const entries = {};
     for (const purpose of purposes) entries[purpose] = { connection_id: run.live(alias, purpose) ? run.opt.connection : script(alias, purpose) };
     run.bindings[alias] = entries;
@@ -65,9 +65,16 @@ export async function setup(run) {
   for (const [alias, role] of Object.entries({ lead: 'group-lead', egg: 'eggbot' })) {
     const botsForRole = bots.filter(b => b.role_id === role);
     requireThat(botsForRole.length === 1, 'scenario', 'Cannot bind built-in role ' + role);
-    const bot = botsForRole[0];
+    run.bots[alias] = botsForRole[0].id;
+  }
+  for (const [alias, fixture] of Object.entries(run.spec.bots || {})) {
+    const bot = await api.post('/bots', { name: fixture.name, public_duty: fixture.public_duty, instructions: fixture.instructions });
+    requireThat(bot.id, 'scenario', 'Could not create specialist ' + alias);
     run.bots[alias] = bot.id;
-    const path = '/bots/' + encodeURIComponent(bot.id);
+    run.note('bot.ready', { alias, bot: bot.id });
+  }
+  for (const [alias, id] of Object.entries(run.bots)) {
+    const path = '/bots/' + encodeURIComponent(id);
     const current = await api.get(path);
     const updated = await api.request(path, 'PATCH', { revision: current.revision, model: { mode: 'custom',
       connection_id: 'global-conversation', purposes: run.bindings[alias] } });
@@ -80,7 +87,8 @@ export async function setup(run) {
   requireThat(engine.available && engine.script === 'replay-engine.mjs' && !engine.detected_path, 'scenario', 'Scripted Codex bridge is unavailable or resolves a host CLI');
   for (const room of Object.values(run.rooms)) {
     room.workspaceId = (await api.post('/workspaces', { name: room.workspace, path: room.path, write: room.write })).id;
-    const created = await api.post('/rooms', { mode: 'group', members: Object.values(run.bots), lead_bot: run.bots.lead,
+    const members = (room.members || ['lead','egg']).map(alias => run.bots[alias]);
+    const created = await api.post('/rooms', { mode: 'group', members, lead_bot: run.bots.lead,
       title: room.title, workspace: room.workspaceId, skip_welcome: true });
     room.id = created.id;
     run.note('room.ready', { room: room.id, workspace: room.workspaceId });

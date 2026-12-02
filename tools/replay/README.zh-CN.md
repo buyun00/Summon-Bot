@@ -32,6 +32,16 @@ npm run summon:replay -- --case report-lookup --fault missing-receipt-body
 
 YAML 中每个任务分别定义用户动作、各成员快读决策、工具或派工、外部应答和公开结果断言。案例可继承，按键合并对象并整体替换数组。步骤依据已观察到的状态释放结果。判定器检查全部案例群中的错投或重复交付，核对归属、权限、来源消息和调用，并等待投递处理及等待项收敛。正文丢失对照在脚本模型收到 HTTP 请求前移除匹配回执的输出，单独运行预期退出 1，定位为 `capture_missing`。
 
+## 自定义业务剧本
+
+成员、消息或交互卡等场景可在 YAML 中声明 `kind: procedure`、`procedure: <名称>` 和 `rooms`。一次性容器只在驱动进程加载 `tools/replay/procedures/<名称>.mjs`，每个案例独立加载。模块导出 `async execute(run, controls)`。通过 `run.rooms[别名].id/workspaceId/path` 和 `run.bots.lead/egg` 取现场真实值。`run.api.get(path)`、`post(path, body)`、`request(path, method, body)` 返回成功应答；`controls.http(method, path, body?)` 返回含 status、body 和 headers 对象的结果，可核对预期错误。路径从 `/api` 后写起。
+
+每例至少用一次 `controls.expect(label, condition, evidence?)` 核对业务结果，报告保留断言和证据。`controls.until(label, asyncProbe)` 支持在事件唤醒后读回产品状态，`controls.reconnect()` 重连用户流，`controls.restart()` 用相同数据库重启网关。用量和外部进程约束在所有剧本上生效。
+
+可选的 `scriptModel(run, {bot, purpose, request, signal})` 接收真实 SDK 请求。可返回 `{text}`、`protocol.mjs` 的 `tool(name, args, request)`、`{httpStatus, body}` 或 `{frames: [{delta, finish_reason?, usage?}], end: 'done' | 'eof' | 'disconnect'}`。返回 undefined 时，未指定的快读会逐条静默，后台用途得到脚本应答，未编排的主对话报错。外部引擎可用 `scriptEngine(run, {start, input, startCall, signal})` 根据实际协议输入返回事件数组。
+
+YAML 可通过 `bots: {curator: {name, public_duty, instructions}}` 建立专员，再以 `rooms.<别名>.members: [lead, egg, curator]` 指定成员。脚本从 `run.bots.curator` 读取实际 ID，可用 `--bot curator` 选择该专员。省略 members 时群包含 lead 与 egg。用 `modes: [live-bot]` 约束只能实评的剧本。前提不足时调用 `controls.incomplete(reason)`，退出码为 2。
+
 ## 单 Bot 真实模型
 
 用 `SUMMON_REPLAY_CONNECTIONS` 指向私有 JSON 配置文件，每个顶层键代表可选的连接 ID。例如 `evaluation` 可配置为 `{"baseUrl":"https://provider.example/v1","model":"chosen-model","apiKeyEnv":"REPLAY_EVAL_KEY"}`，密钥在启动器环境中提供。选择支持 OpenAI Chat Completions 的 HTTPS 地址，显式指定调用次数、token 和时间预算。
