@@ -69,10 +69,11 @@ export async function scriptModel(run, { bot, purpose, request }) {
   const retry = sources.some(m => m.clientId === 'catalogue-retry');
   const first = sources.some(m => m.clientId === 'catalogue-original');
   if (!first && !retry) return { text: '已阅。' };
-  if (run.spec.id === 'stream-cutoff' && !retry) {
-    if (run.breakCall) return { text: '等待用户重试归档。' };
+  const cutoff = run.spec.id === 'stream-cutoff';
+  if (cutoff && first && !run.breakCall) {
     const c = saveCall(request, current.room, editions[0]);
     run.breakCall = c.callId;
+    run.cutSource = sources.find(m => m.clientId === 'catalogue-original').id;
     const args = JSON.stringify(c.args);
     const prefix = args.slice(0, args.indexOf(c.args.content_or_source) + 2);
     run.note('stream.cutoff', { call: c.callId, characters: prefix.length, completeCharacters: args.length });
@@ -81,7 +82,13 @@ export async function scriptModel(run, { bot, purpose, request }) {
     ] } }], end: 'disconnect' };
   }
   if (run.writes) return { text: '本次应答已结束。' };
-  run.writes = (retry ? editions.slice(0, 1) : editions).map(record => saveCall(request, current.room, record));
+  if (cutoff) {
+    run.partialReceipt = request.messages.some(m => m.role === 'tool' && m.tool_call_id === run.breakCall);
+    run.retryRequested = true;
+    run.note('stream.retry_request', { ids: current.message_ids, partialReceipt: run.partialReceipt });
+    await run.resumeResponse.promise;
+  }
+  run.writes = (cutoff ? editions.slice(0, 1) : editions).map(record => saveCall(request, current.room, record));
   const mixed = run.spec.id === 'stream-interleaved';
   run.note('stream.complete_response', { order: mixed ? 'interleaved' : 'ordered', calls: run.writes.map(c => c.callId) });
   return { frames: framesFor(run.writes, mixed), end: 'done' };
@@ -96,22 +103,42 @@ export async function execute(run, { expect, until }) {
     const runs = deliveries.find(d => d.bot_id === run.bots.lead)?.runs || [];
     return runs.find(r => ['completed', 'failed', 'interrupted', 'stopped', 'unknown'].includes(r.state));
   }
+  if (cutoff) run.resumeResponse = Promise.withResolvers();
   let source = await post('catalogue-original', initialText);
   let conversation;
   if (cutoff) {
-    await until('SDK has finished the truncated response', async () => run.breakCall && (await usageRows(run.api))
-      .some(r => r.botId === run.bots.lead && r.purpose === 'conversation' && r.roomId === room &&
+    const attempt = await until('SDK has finished the truncated response', async () => run.breakCall && (await usageRows(run.api))
+      .find(r => r.botId === run.bots.lead && r.purpose === 'conversation' && r.roomId === room &&
         !run.baseline.has(r.id) && r.status !== 'pending'));
-    const original = await until('the original lead turn settles before admitting a new user retry', () => terminalLead(source.message.id));
-    conversation = (await pages(run.api, '/executions?room=' + room)).find(c => c.kind === 'conversation' && c.bot_id === run.bots.lead)?.id;
-    expect('05.05 the interrupted input has a real lead conversation and run', Boolean(conversation && original.run_id),
-      { room, conversation, run: original.run_id, message: source.message.id });
-    const attempts = await recordedWrites(run.api, conversation, original.run_id, run.breakCall);
+    conversation = attempt.sessionId;
+    const listed = (await pages(run.api, '/executions?room=' + room)).find(c => c.id === conversation && c.bot_id === run.bots.lead);
+    expect('05.05 the interrupted SDK request identifies its lead conversation, original message and run',
+      listed?.kind === 'conversation' && Boolean(attempt.runId) && source.message.id === run.cutSource,
+      { room, conversation, run: attempt.runId, message: source.message.id, request: attempt.id, status: attempt.status });
+    let previous;
+    const state = await until('users can observe the interrupted turn or the SDK requests a retry', async () => {
+      const detail = await run.api.get('/executions/conversation/' + conversation);
+      const { deliveries } = await run.api.get('/events/' + source.message.id + '/deliveries');
+      const runs = deliveries.find(d => d.bot_id === run.bots.lead)?.runs || [];
+      const delivery = runs.find(r => r.run_id === attempt.runId);
+      const state = delivery?.state || detail.status;
+      if (state !== previous) {
+        run.note('stream.after_disconnect', { run: attempt.runId, inbox: delivery?.state, conversationState: detail.status, error: detail.last_error?.code });
+        previous = state;
+      }
+      return run.retryRequested ? 'retry' : ['retry', 'suspended', 'idle', 'completed'].includes(state) && state;
+    });
+    const attempts = await recordedWrites(run.api, conversation, attempt.runId, run.breakCall);
     const initial = await files();
-    expect('05.05 interrupted tool never executes or returns a tool receipt before the user retries',
-      attempts.results.length === 0 && attempts.calls.length === 0 && initial.length === 0,
-      { cutCall: run.breakCall, run: original, ...attempts, paths: initial.map(f => f.path) });
-    source = await post('catalogue-retry', retryText);
+    expect('05.05 interrupted tool never executes or returns a receipt before admitting the complete response',
+      !run.partialReceipt && attempts.results.length === 0 && attempts.calls.length === 0 && initial.length === 0,
+      { cutCall: run.breakCall, run: attempt.runId, state, ...attempts, paths: initial.map(f => f.path) });
+    if (state === 'suspended') {
+      const retry = await run.api.post('/executions/retry', { target: { kind: 'conversation', id: conversation }, run_id: attempt.runId });
+      expect('User retry resumes the suspended run in its original conversation', retry.run_id === attempt.runId &&
+        retry.conversation_id === conversation && retry.state === 'pending', { run: retry.run_id, state: retry.state });
+    } else if (state !== 'retry') source = await post('catalogue-retry', retryText);
+    run.resumeResponse.resolve();
   }
   const wanted = cutoff ? editions.slice(0, 1) : editions;
   const report = await until('real SDK processes the completed tool response', async () => {
@@ -137,14 +164,14 @@ export async function execute(run, { expect, until }) {
     (await roomHistory(run.api, room)).find(m => m.senderId === run.bots.lead && m.content === text));
   const send = await run.api.get('/calls/' + sent.callId);
   if (cutoff) {
-    const completed = await until('retried lead turn settles', () => terminalLead(source.message.id));
-    const after = await recordedWrites(run.api, conversation, completed.run_id, run.writes[0].callId);
+    const runId = send.origin?.run_id;
+    const after = await recordedWrites(run.api, conversation, runId, run.writes[0].callId);
     const save = await run.api.get('/calls/' + report.feedback[0].file);
     expect('05.05 the retry yields one actual tool receipt and one completed platform write sourced by the retry',
       after.results.length === 1 && after.results[0].id === run.writes[0].callId && !after.results[0].error &&
       after.calls.length === 1 && after.calls[0].status === 'completed' &&
-      save.tool === 'save_file' && save.source_event_ids?.includes(source.message.id) && save.origin?.run_id === completed.run_id,
-      { run: completed.run_id, message: source.message.id, ...after, write: save.id });
+      save.tool === 'save_file' && save.source_event_ids?.includes(source.message.id) && save.origin?.run_id === runId,
+      { run: runId, message: source.message.id, ...after, write: save.id });
   }
   expect('Published outcome links to the completed request', send.source_event_ids.includes(source.message.id) &&
     (!cutoff || run.breakCall !== run.writes[0].callId), { message: sent.id, origin: source.message.id, call: sent.callId });

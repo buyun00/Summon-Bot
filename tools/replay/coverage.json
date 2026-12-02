@@ -235,8 +235,8 @@
       "lastRun": {
         "result": "behavior-failed",
         "case": "invalid-card-option",
-        "commit": "d6e3f1c",
-        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46805247771",
+        "commit": "57bd9e5",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46808300411",
         "finding": "地点卡的 east 提交到时段卡后返回 200，待答数从 2 变为 1。"
       }
     }
@@ -402,21 +402,31 @@
       "evidence": "两份真实 SDK 工具回执分别按原调用 ID 读回文件路径，用户收取一次归档结果，两个文件各写一版。",
       "readiness": "script-written",
       "variant": "interleaved",
-      "scope": "本变体在每个工具首帧给出完整名称和 ID，按索引传续帧；流式文本和工具参数跨帧。"
+      "scope": "本变体在每个工具首帧给出完整名称和 ID，按索引传续帧；流式文本和工具参数跨帧。",
+      "lastRun": {
+        "result": "passed",
+        "commit": "57bd9e5",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46808300411"
+      }
     },
     {
       "case": "stream-ordered",
       "variant": "ordered",
       "readiness": "script-written",
       "evidence": "同一组工具分帧依次完成，各自一次写入及对应回执。作为交错变体的顺序对照。",
-      "scope": "本变体在每个工具首帧给出完整名称和 ID，按索引传续帧；流式文本和工具参数跨帧。"
+      "scope": "本变体在每个工具首帧给出完整名称和 ID，按索引传续帧；流式文本和工具参数跨帧。",
+      "lastRun": {
+        "result": "passed",
+        "commit": "57bd9e5",
+        "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46808300411"
+      }
     }
   ],
   "05.05": [
     {
       "case": "stream-cutoff",
-      "instructions": "同一群的 save_file 只收到部分参数便断流；原轮收敛后查文件，再由用户从正常入口主动重试。",
-      "evidence": "原消息、原运行与模型工具 ID 下，执行记录、工具回执和文件均为零；重试的真实 SDK 回执、平台写调用和公开发言关联重试消息，唯一文件为第一版。",
+      "instructions": "同一群的 save_file 在参数中途断流，读回原 SDK 用量、会话状态、执行明细和平台调用。允许产品自动重试；已挂起的原运行用用户重试入口恢复，已结束的空操作由用户重新提交。",
+      "evidence": "半截参数在恢复前留下零执行回执、零平台写调用和零文件。完整参数进入 SDK 后，唯一写入的文件为第一版，工具回执、平台调用和公开结果均关联发起的用户操作。",
       "readiness": "script-written",
       "variant": "interrupted"
     }
