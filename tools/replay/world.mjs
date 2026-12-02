@@ -32,7 +32,8 @@ export async function prepare(run, root, server) {
     const provider = JSON.parse(process.env.SUMMON_REPLAY_PROVIDER);
     requireThat(process.env.SUMMON_REPLAY_KEY, 'scenario', 'Live credential unavailable');
     connections.push({ id: run.opt.connection, kind: 'api', name: run.opt.connection, provider: 'openai-compatible', api: 'openai-completions',
-      ...provider, apiKey: process.env.SUMMON_REPLAY_KEY });
+      ...provider });
+    await ownedFile(join(config, 'model-credentials.json'), JSON.stringify({ [run.opt.connection]: { type: 'api_key', key: process.env.SUMMON_REPLAY_KEY } }));
   }
   run.bindings = {};
   for (const alias of ['lead','egg']) {

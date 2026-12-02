@@ -12,11 +12,11 @@ export class Gateway {
       env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: join(this.dir, 'home'), TMPDIR: join(this.dir, 'tmp'), LANG: 'C.UTF-8', NODE_NO_WARNINGS: '1' },
     });
     this.child = child;
+    let last = '';
     this.dead = new Promise(done => child.once('exit', (code, signal) => {
-      if (this.child === child && !this.stopping) this.run.fail(new ReplayError('runtime', 'Gateway exited: ' + (signal || code)));
+      if (this.child === child && !this.stopping) this.run.fail(new ReplayError('runtime', 'Gateway exited: ' + (signal || code) + ' ' + last));
       done();
     }));
-    let last = '';
     child.stderr.on('data', chunk => { last = (last + chunk).slice(-1400); });
     let timer;
     try {

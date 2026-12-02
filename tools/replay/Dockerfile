@@ -7,6 +7,7 @@ COPY web/package.json ./web/
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY bot/src ./bot/src
 COPY capabilities ./capabilities
+COPY web/backend ./web/backend
 COPY scripts ./scripts
 COPY bundled-bots ./bundled-bots
 COPY bundled-engines ./bundled-engines

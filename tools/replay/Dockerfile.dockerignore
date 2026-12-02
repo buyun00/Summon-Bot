@@ -8,6 +8,8 @@
 !bot/src/**
 !web
 !web/package.json
+!web/backend
+!web/backend/**
 !capabilities
 !capabilities/**
 !scripts
