@@ -1194,6 +1194,7 @@ final class SummonStore {
             answers.append(.object(answer))
         }
         var receipt: [String: SummonJSONValue] = ["target_kind": .string(kind)]
+        var placeholders: [String] = []
         var auth: SummonHubAuthResponse?
         switch kind {
         case "hub_login":
@@ -1215,7 +1216,8 @@ final class SummonStore {
             if !vaultName.isEmpty { body["vault_name"] = .string(vaultName) }
             let result = try await origin.request(SummonJSONValue.self, path: "/api/secrets/deliver", method: "POST",
                                                   body: .object(body), clientID: Self.newID())
-            for key in ["target_kind", "target_label", "configured_keys", "detail", "vault_item"] {
+            placeholders = result["vault_item"]["placeholders"].array?.compactMap(\.string) ?? []
+            for key in ["target_kind", "target_label", "configured_keys", "detail"] {
                 if let value = result.object?[key] { receipt[key] = value }
             }
         }
@@ -1227,7 +1229,6 @@ final class SummonStore {
         }
         let keys = receipt["configured_keys"]?.array?.compactMap(\.string) ?? []
         let extra = visibleValues.isEmpty ? keys.joined(separator: "、") : visibleValues.joined(separator: " · ")
-        let placeholders = receipt["vault_item"]?["placeholders"].array?.compactMap(\.string) ?? []
         var summary = "已提交：" + (prompt["title"].string ?? receipt["target_label"]?.string ?? "隐私输入")
         if !extra.isEmpty { summary += "（\(extra)）" }
         if !placeholders.isEmpty { summary += " · 保险箱替代符：" + placeholders.joined(separator: "、") }

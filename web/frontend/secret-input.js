@@ -550,6 +550,7 @@
     callbacks.onStart?.();
     try {
       let delivery;
+      let placeholders = [];
       if (target.kind === 'hub_login') {
         const hubUrl = values.hub_url || target.hub_url || window.SummonHub?.state?.hubUrl || undefined;
         const res = await hubPost('/hub/auth/login', {
@@ -585,17 +586,18 @@
           ...(vaultName ? { vault_name: vaultName } : {}),
           ...(envEntries.length ? { entries: envEntries } : {}),
         });
+        placeholders = res.vault_item?.placeholders ?? [];
         delivery = {
           target_kind: res.target_kind || target.kind,
+          ...(res.target_label ? { target_label: res.target_label } : {}),
           configured_keys: Array.isArray(res.configured_keys) ? res.configured_keys : [],
-          ...(res.vault_item ? { vault_item: res.vault_item } : {}),
           detail: res.detail || '已提交',
         };
       }
 
       const label = prompt.title || compactTargetHint(target) || '隐私输入';
-      const placeholderHint = delivery.vault_item?.placeholders?.length
-        ? ` · 保险箱替代符：${delivery.vault_item.placeholders.join('、')}`
+      const placeholderHint = placeholders.length
+        ? ` · 保险箱替代符：${placeholders.join('、')}`
         : '';
       const extra = visibleValues.length
         ? `（${visibleValues.join(' · ')}）`

@@ -1188,6 +1188,7 @@ class SummonStore(private val app: Context) {
                 })
             }
             val receipt = mutableMapOf<String, SummonJson>("target_kind" to SummonJson.Str(kind))
+            var placeholders = emptyList<String>()
             val auth = withContext(Dispatchers.IO) {
                 val hubURL = fields["hub_url"] ?: target["hub_url"].string
                 when (kind) {
@@ -1208,7 +1209,8 @@ class SummonStore(private val app: Context) {
                             if (vaultName.isNotEmpty()) put("vault_name", SummonJson.Str(vaultName))
                         })
                         val result = origin.requestJson("/api/secrets/deliver", "POST", body, newID())
-                        for (key in listOf("target_kind", "target_label", "configured_keys", "detail", "vault_item")) {
+                        placeholders = result["vault_item"]["placeholders"].array.orEmpty().mapNotNull { it.string }
+                        for (key in listOf("target_kind", "target_label", "configured_keys", "detail")) {
                             result.obj?.get(key)?.let { receipt[key] = it }
                         }
                         null
@@ -1223,7 +1225,6 @@ class SummonStore(private val app: Context) {
             }
             val keys = receipt["configured_keys"]?.array.orEmpty().mapNotNull { it.string }
             val extra = if (visibleValues.isEmpty()) keys.joinToString("、") else visibleValues.joinToString(" · ")
-            val placeholders = receipt["vault_item"]?.get("placeholders")?.array.orEmpty().mapNotNull { it.string }
             var summary = "已提交：" + (prompt["title"].string ?: receipt["target_label"]?.string ?: "隐私输入")
             if (extra.isNotEmpty()) summary += "（$extra）"
             if (placeholders.isNotEmpty()) summary += " · 保险箱替代符：" + placeholders.joinToString("、")
