@@ -2,7 +2,7 @@ English | [简体中文](README.md)
 
 # Summon Bot for Android
 
-The native Compose client connects to the host using protocol 3. The production entry point is `https://bot.lin0.org`.
+The native Compose client signs in through the Relay Hub and connects to paired online host nodes using protocol 3 (default Hub URL comes from root `release.json`).
 
 Group chats support mentions, replies, attachments, material references and pins. The client also exposes Bot settings, base attention rules, subscriptions and reminders. For work sessions and internal conversations, the service supplies the targets available for input, output, stopping and resuming. Settings cover model connections, execution directories and host quotas. The client keeps local drafts, attachments and unconfirmed sends during upgrades. Before retrying a send, it checks the original `clientId`.
 

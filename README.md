@@ -26,16 +26,16 @@
 <summary>
   <strong>简体中文</strong><br />
   <picture>
-    <img src="docs/assets/readme-guide-zh.svg" alt="主控 Bot 导览：一镜到底群聊实录、真实案例、多场景演示与竞品对比" width="100%" />
+    <img src="docs/assets/readme-guide-zh.svg" alt="主控 Bot 导览：概念流程导览、真实生产案例、日常场景与竞品对比" width="100%" />
   </picture>
 </summary>
 
 *点开下方配图，可按原尺寸阅读图中文字。下方三联图为概念流程导览，真实常驻主机上的生产协作轨迹见[真实运行案例与实测指标](docs/REAL_WORLD_CASES.zh-CN.md)。*
 
 <p align="center">
-  <a href="docs/assets/readme-story-1-zh.svg"><img src="docs/assets/readme-story-1-zh.svg" alt="Summon Bot 流程导览（1 / 3）：00 阅读导览指出 Summon 的 Bot 不是套头衔的赛博 Cosplay，而是长期负责一个领域的真实感赛博岗位（主动参与、及时纠错、沉淀记忆、维护专业文档），背后由 ① 快读层（关闭思考·只读路由 quiet/main）、② 群主对话（深度思考·扁平同伴）、③ 后台执行（Codex/Pi·多路并行）三层解耦支撑；随后演示《雾港远征》中 01 EggBot 旁听发现长期岗位缺口并引入 @关卡策划。" width="100%" /></a><br/>
-  <a href="docs/assets/readme-story-2-zh.svg"><img src="docs/assets/readme-story-2-zh.svg" alt="Summon Bot 流程导览（2 / 3）：02 ① 快读层（thinking: off）实现无关消息当场 quiet 静默避免无效唤醒主模型，并在策划想重下 FFmpeg 时由工程专员免 @ 分享本机路径与技能；03 ② 群主对话与 ③ 后台执行会话双层分离，后台并行跑 CLI 与战报 HTML 两路 Codex，平台硬门禁（403 room_send_forbidden）禁止执行器刷群，前台照常聊雪原章；04 随口补充 0 字节 blank.png 与前后两列时，快读唤醒主控，主对话调用 send_input(kind:steer) 在途改道 Codex，引擎异常由系统维护群主控修复桥接脚本。" width="100%" /></a><br/>
-  <a href="docs/assets/readme-story-3-zh.svg"><img src="docs/assets/readme-story-3-zh.svg" alt="Summon Bot 流程导览（3 / 3）：05 先好的先交（10:06 report.json、10:07 report.html 引用原提问）、稳定主线加显式前缀缓存断点、实时 save_file 写入 host-profile/共享知识库/Bot 私有记忆并由 RoomDreamer 在压缩时锚定未结案任务；06 按用途为快读、主对话与独立执行分层配模型与思考档，usage.sqlite 独立记账并统计缓存命中率。" width="100%" /></a>
+  <a href="docs/assets/readme-story-1-zh.svg"><img src="docs/assets/readme-story-1-zh.svg" alt="Summon Bot 流程导览（1 / 3）：00 阅读导览指出 Summon 的 Bot 不是套头衔的赛博 Cosplay，而是长期负责一个领域的真实感赛博岗位（主动参与、及时纠错、沉淀记忆、维护专业文档），背后由 ① 快读层（默认关闭思考、可按需配置 · 路由 quiet/main 与运行中协同提示）、② 群主对话（深度思考·扁平同伴）、③ 后台执行（Codex/Pi·多路并行）三层解耦支撑；随后演示《雾港远征》中 01 EggBot 旁听发现长期岗位缺口并引入 @关卡策划。" width="100%" /></a><br/>
+  <a href="docs/assets/readme-story-2-zh.svg"><img src="docs/assets/readme-story-2-zh.svg" alt="Summon Bot 流程导览（2 / 3）：02 ① 快读层（默认 thinking: off）实现无关消息当场 quiet 静默记入 Bot 独立收件箱不刷群，并在策划想重下 FFmpeg 时由工程专员免 @ 分享本机路径与技能；03 ② 群主对话与 ③ 后台执行会话双层分离，后台并行跑 CLI 与战报 HTML 两路 Codex，平台硬门禁（403 room_send_forbidden）禁止执行器刷群，前台照常聊雪原章；04 随口补充 0 字节 blank.png 与前后两列时，快读唤醒主控，主对话调用 send_input(kind:steer) 在途改道 Codex，引擎异常由系统维护群主控修复桥接脚本。" width="100%" /></a><br/>
+  <a href="docs/assets/readme-story-3-zh.svg"><img src="docs/assets/readme-story-3-zh.svg" alt="Summon Bot 流程导览（3 / 3）：05 先好的先交（10:06 report.json、10:07 report.html 引用原提问）、稳定主线加显式前缀缓存断点、实时 save_file 写入 host-profile/共享知识库/Bot 私有记忆，后台 RoomDreamer 整理历史时以未结案任务和在途会话为参照；06 按用途为快读、主对话与独立执行分层配模型与思考档，usage.sqlite 独立记账并统计缓存命中率。" width="100%" /></a>
 </p>
 
 ---
@@ -57,7 +57,7 @@
 
 ### 3. 本机账本实测样本（单机透明口径）
 
-来自同一常驻主机 `usage.sqlite`（2026-11-27 ～ 2026-12-02 11:30，4,118 条含完整缓存字段的成功调用，跨 0.8.x 多版）：全部用途加权输入缓存命中率 **92.19%**（群主对话 **92.71%**、Pi 工作会话 **91.68%**、快读 **51.79%**）；516 次快读调用中位耗时 **1.16 秒**、P95 **11.43 秒**（取决于所配模型与供应商延迟）。详情见[真实运行案例与实测指标](docs/REAL_WORLD_CASES.zh-CN.md#本机用量与缓存实测样本)。
+来自同一常驻主机 `usage.sqlite`（2026-11-27 ～ 2026-12-02 11:30 UTC+8，4,118 条含完整缓存字段的成功调用，跨 `0.7.x` 多版；注：作者单机自述，公开仓不含原始账本）：全部用途加权输入缓存命中率 **92.19%**（群主对话 **92.71%**、Pi 工作会话 **91.68%**、快读 **51.79%**）；516 次快读调用中位耗时 **1.16 秒**、P95 **11.43 秒**（仅统计快读模型耗时，取决于所配模型与供应商延迟）。详情见[真实运行案例与实测指标](docs/REAL_WORLD_CASES.zh-CN.md#本机用量与缓存实测样本)。
 
 ---
 
@@ -93,8 +93,8 @@
 
 - **长期盯死一个领域，而不是用完即丢**：无论是负责项目代码与容器的 `@openGym 工程维护`、把关视觉规范的 `@前端视觉`、守着线上节点的 `@运维工程师`，还是长期跟踪恢复指标的 `@健康与训练分析师`，每位 Bot 都拥有独立、干净、不被其他杂事污染的领域上下文，跨天跨周持续对这一摊事负责。
 - **独立视角及时纠错，而不是一味顺着你说**：单对话大模型最容易越聊越顺从、陪着你一起掉进盲区；但在 Summon 群里，不同岗位各自守着自己的边界——工程专员能用实测代码推翻主控的错误假设，主控能用实测数据反证分析师的误读，同伴间的审活与对账通过静默 `details` 在幕后完成，不刷屏却把关到位。
-- **该出手时主动参与，无关时静默不抢话**：依托关闭思考的快读旁听层（只做 `quiet`/`main` 路由判断），Bot 既不是必须手动 `@` 才动一下的提线木偶，也不是每句话都要插嘴刷屏的复读机——无关讨论自动安静旁听，触及自身领域或发现队友走弯路时再切入主对话接手或救场。
-- **当轮写盘 + 后台整理的持续记忆**：你在群里拍板的偏好红线、规范口径与排障结论，主对话当轮即可通过 `save_file` 实时写入用户画像（`host-profile.md`）、Bot 文件夹私有记忆（`bots/<id>/.local/memory/`）或跨群共享知识库（`knowledge/`）；同时后台 `RoomDreamer` 在群空闲或高水位时提纯四区活体群摘要并强制锚定未结案任务，按“硬底线 > 本轮纠正 > 本群约定 > 个人指令与记忆 > 角色与通用默认”生效。
+- **该出手时主动参与，无关时静默不抢话**：依托默认关闭思考（可按需配置）的快读旁听层（输出 `quiet`/`main` 路由，并支持运行中协同提示/新群命名），Bot 既不是必须手动 `@` 才动一下的提线木偶，也不是每句话都要插嘴刷屏的复读机——无关讨论自动安静旁听，触及自身领域或发现队友走弯路时再切入主对话接手或救场。
+- **当轮写盘 + 后台整理的持续记忆**：你在群里拍板的偏好红线、规范口径与排障结论，主对话当轮即可通过 `save_file` 实时写入用户画像（`host-profile.md`）、Bot 文件夹私有记忆（`bots/<id>/.local/memory/`）或跨群共享知识库（`knowledge/`）。主对话系统提示置顶不可突破的硬边界，规则遵循“本轮明确纠正 > 本群约定 > 个人指令/记忆 > 角色默认 > 通用默认”；同时后台 `RoomDreamer` 在群空闲或高水位时整理四区活体群摘要，整理提示以未完成任务和在途会话为参照。
 - **长期维护本领域的专业文档与资产**：真实岗位的价值不止于聊天，更在于把零散讨论沉淀成可复用的活资产——接口规范、运维排障手册、个人技能脚本（`skills/` / `scripts/`），以及系统维护群里对工作引擎桥接脚本（`engines/<id>/bridge.mjs`）的自检与热修复，越用越像一支磨合已久的真团队。
 
 > 也正因为每个 Bot 都是真实岗位而非固定剧本，你**不需要**开局手写一堆繁琐的角色模板——只管在群里聊目标，EggBot 会优先从已有团队目录中复用对口成员，真正出现长期职责缺口时才自动招进新专员。
@@ -123,24 +123,24 @@
 平时安静旁听不刷屏，关键时刻免 `@` 主动拦住风险。
 
 <p align="center">
-  <a href="docs/assets/readme-scene-2-zh.svg"><img src="docs/assets/readme-scene-2-zh.svg" alt="服务器维护对话示意（线上服务运维群 · 静默旁听与免 @ 救场）：你（21:05）：刚收到告警，新加坡节点反向代理报 502 了，先帮我查下最近 10 分钟的 Nginx 错误日志。［快读摘要 · 主控 Bot / EggBot：线上故障日志排查，与代码发版和建制无关，保持静默］｜运维专员（21:06）：定位到了，上游 Node 进程 OOM 重启导致连接断开。我先执行 systemctl restart nginx 并清掉 /var/cache/nginx 缓存目录？｜架构专员（21:06，未被 @ · 主动拦住风险）：先别硬重启和删全量缓存！用保险箱凭据先导出一份堆快照再平滑 reload，保住现场：［🔐 {{vault:ops_sg}}］｜运维专员（21:07）：幸好拦住了！已用保险箱凭据导出堆快照并平滑 reload，服务恢复 200，正在排查泄漏点。" width="100%" /></a>
+  <a href="docs/assets/readme-scene-2-zh.svg"><img src="docs/assets/readme-scene-2-zh.svg" alt="服务器维护对话示意（线上服务运维群 · 静默旁听与免 @ 救场）：你（21:05）：刚收到告警，新加坡节点反向代理报 502 了，先帮我查下最近 10 分钟的 Nginx 错误日志。［快读分流：运维专员已「收到」接手；主控 Bot 与 EggBot 判为 quiet 保持静默］｜运维专员（21:06）：定位到了，上游 Node 进程 OOM 重启导致连接断开。我先执行 systemctl restart nginx 并清掉 /var/cache/nginx 缓存目录？｜架构专员（21:06，未被 @ · 主动拦住风险）：先别硬重启和删全量缓存！用保险箱凭据先导出一份堆快照再平滑 reload，保住现场：［🔐 {{vault:ops_sg}}］｜运维专员（21:07）：幸好拦住了！已用保险箱凭据导出堆快照并平滑 reload，服务恢复 200，正在排查泄漏点。" width="100%" /></a>
 </p>
 
-- **无关成员自动静默，绝不抢话刷屏**：每条消息先经关闭思考的快读层分流。当你让运维专员排查 502 告警时，不相关的成员判断与自身职责无关便保持静默，只在气泡下方留一行折叠摘要。
-- **发现隐患免 `@` 主动救场 + 凭据不进上下文**：架构或安全专员旁听到高风险操作时主动介入劝阻，运维命令中的敏感密码与密钥通过 `{{vault:...}}` 保险箱占位符在执行前注入、回显自动脱敏，明文永不进入聊天记录。
+- **无关成员自动静默，绝不抢话刷屏**：每条消息先经默认关闭思考的快读层分流。当你让运维专员排查 502 告警时，接手成员在原消息下给出「收到」确认，无关成员在各自收件箱内判为 `quiet` 保持静默，不向群里刷屏。
+- **发现隐患免 `@` 主动救场 + 受保护路径凭据不进上下文**：架构或安全专员旁听到高风险操作时可主动介入劝阻；经隐私输入窗（`secret` 卡片）收集的密码与密钥保存在本机保险箱，命令中通过 `{{vault:...}}` 占位符在执行前注入并在回显中脱敏，不经聊天正文或模型上下文传递。
 
 ---
 
 ### 3. 全栈开发
 
-后台多路跑代码和迁移，前台照常秒回聊下一模块。
+后台多路跑代码和迁移，前台照常继续聊下一模块。
 
 <p align="center">
-  <a href="docs/assets/readme-scene-3-zh.svg"><img src="docs/assets/readme-scene-3-zh.svg" alt="全栈开发对话示意（全栈开发协作群 · 聊干双层分离）：你（15:20）：好，那现在开工把用户鉴权 API 迁移到新库，同时把前端登录页和 OAuth 回调联调跑通吧。｜主控 Bot（15:20）：收到，后端迁移脚本与前端登录页改造已拆成两路在后台并行开工。后台写代码不影响我们聊天，趁现在要不要先把下一阶段「安全通知邮件」的字段定了？｜你（15:21）：行，正好不用盯着编译干等！新设备登录提醒要带上登录城市、设备型号和一键下线链接。｜前端视觉（15:21）：明白！我这就把邮件卡片的亮暗两套 HTML 模板和一键安全按钮样式排出来。｜［底部状态条：执行过程（2）· #1 鉴权 API 与数据库迁移（Codex 运行中）｜ #2 登录页与 OAuth 联调（Codex 构建中）· 前台聊天 0 卡顿］" width="100%" /></a>
+  <a href="docs/assets/readme-scene-3-zh.svg"><img src="docs/assets/readme-scene-3-zh.svg" alt="全栈开发对话示意（全栈开发协作群 · 聊干双层分离）：你（15:20）：好，那现在开工把用户鉴权 API 迁移到新库，同时把前端登录页和 OAuth 回调联调跑通吧。｜主控 Bot（15:20）：收到，后端迁移脚本与前端登录页改造已拆成两路在后台并行开工。后台写代码不影响我们聊天，趁现在要不要先把下一阶段「安全通知邮件」的字段定了？｜你（15:21）：行，正好不用盯着编译干等！新设备登录提醒要带上登录城市、设备型号和一键下线链接。｜前端视觉（15:21）：明白！我这就把邮件卡片的亮暗两套 HTML 模板和一键安全按钮样式排出来。｜［底部状态条：执行过程（2）· #1 鉴权 API 与数据库迁移（Codex 运行中）｜ #2 登录页与 OAuth 联调（Codex 构建中）· 前台聊天不阻塞］" width="100%" /></a>
 </p>
 
 - **聊天层与执行层彻底解耦**：普通 AI 编程工具一旦开始跑数据库迁移或前端联调，整个聊天框就会卡住几分钟；在 Summon 群里，“陪你聊天的群主对话”和“在后台埋头干重活的 Codex / Claude Code / Pi 等执行会话”彼此独立，执行进程受硬门禁约束（`403 room_send_forbidden`）无法刷群。
-- **前台聊天不卡顿**：后台跑编译、容器重建或并发只读调查的同时，群里照常推进下一项决策；同一工作区的写会话由执行器写锁自动排队，避免互相覆盖。
+- **前台聊天不被后台执行阻塞**：后台跑编译、容器重建或并发只读调查的同时，群里照常推进下一项决策；同一工作区的已识别写会话由执行器目录写锁排队协调。
 
 ---
 
@@ -185,11 +185,11 @@
 ### 3. Grokbot / OpenBot 等云端个人助手
 
 <p align="center">
-  <a href="docs/assets/readme-cmp-grokbot-zh.svg"><img src="docs/assets/readme-cmp-grokbot-zh.svg" alt="对比 03（Summon Bot vs Grokbot / OpenBot 等云端个人助手）：大厂个人 Agent 往往专注在云端虚拟机里尝试对接外卖点咖啡、购物社交等消费级应用，结果变成 AI 帮你点咖啡、真正的代码和重活还得你自己干；Summon Bot 100% 跑在你自己的电脑上，直接读写本地仓库、调用本机工具并混搭已有模型订阅，把真正的活交给 Summon 完成——过上自己慢慢冲咖啡、让 AI 干活的生活。" width="100%" /></a>
+  <a href="docs/assets/readme-cmp-grokbot-zh.svg"><img src="docs/assets/readme-cmp-grokbot-zh.svg" alt="对比 03（Summon Bot vs Grokbot / OpenBot 等云端个人助手）：大厂个人 Agent 往往专注在云端虚拟机里尝试对接外卖点咖啡、购物社交等消费级应用，结果变成 AI 帮你点咖啡、真正的代码和重活还得你自己干；Summon Bot 的主数据库与代码执行运行在你自己的电脑上，直接读写本地仓库、调用本机工具并混搭已有模型订阅，把真正的活交给 Summon 完成——过上自己慢慢冲咖啡、让 AI 干活的生活。" width="100%" /></a>
 </p>
 
 - **专注把真正的活干完，而非云端炫技**：大厂云端个人 Agent 擅长在云端虚拟机里对接消费级应用生态，但很难深度接管你电脑上的真实项目、代码仓库与本地工具链。
-- **自己冲咖啡，让 AI 干活**：Summon Bot 100% 本地自托管，直接操作你的本地工作区并自由混搭本机已有的 Codex、Grok、Claude 登录订阅与 DeepSeek 等模型。我们不需要“AI 帮点咖啡、自己苦干重活”，而是把能交给 AI 的活和事务尽量交给 Summon 完成，把生活留给自己慢慢冲咖啡。
+- **自己冲咖啡，让 AI 干活**：Summon Bot 的主数据库、工作区读写与代码执行都运行在你自己的电脑上，可直接操作本地仓库并自由混搭已有的 Codex、Grok、Claude 登录订阅与 DeepSeek 等模型（配置云端模型时推理请求发往所选供应商；出门用手机远程查看时默认经中转 Hub 定位在线节点，也支持自建中转）。把能交给 AI 的活尽量交给 Summon，把生活留给自己慢慢冲咖啡。
 
 ---
 
@@ -204,10 +204,10 @@
 
 ---
 
-## 全自研原生四端随时接力
+## 四端实时接力（Web / 桌面 / 原生移动）
 
 <p align="center">
-  <a href="docs/assets/readme-clients-zh.svg"><img src="docs/assets/readme-clients-zh.svg" alt="四端实时同步（Protocol 3）与 Bloub 纸片几何头像、按用途精细记账：涵盖普通网页（Paper / Midnight）、Tauri 桌面端（Win x64 / Mac arm64，复用正式网页并内嵌本机运行时）、iOS 26 原生客户端（SwiftUI Liquid Glass）与 Android 原生客户端（Jetpack Compose），所有对话与凭据保存在本地电脑，出门拿手机随时查看进度或拍板。" width="100%" /></a>
+  <a href="docs/assets/readme-clients-zh.svg"><img src="docs/assets/readme-clients-zh.svg" alt="四端实时同步（Protocol 3）与 Bloub 纸片几何头像、按用途精细记账：涵盖普通网页（Paper / Midnight）、Tauri 桌面端（Win x64 / Mac arm64，复用正式网页并内嵌本机运行时）、iOS 26 原生客户端（SwiftUI Liquid Glass）与 Android 原生客户端（Jetpack Compose），核心业务数据与执行保存在本地电脑，出门拿手机随时查看进度或拍板。" width="100%" /></a>
 </p>
 
 - **普通网页**（Paper / Midnight 双主题）
@@ -258,9 +258,9 @@
 *Open an illustration below to read it at full size. The 3-part comic strip illustrates the core workflow conceptually; for anonymized production traces and measured host telemetry, see [Real-World Production Cases & Telemetry](docs/REAL_WORLD_CASES.md).*
 
 <p align="center">
-  <a href="docs/assets/readme-story-1-en.svg"><img src="docs/assets/readme-story-1-en.svg" alt="Summon Bot Walkthrough (1 / 3): 00 Why Create Bots clarifies that Summon Bots are not cyber cosplay slapping job titles onto throwaway prompts, but real long-term cyber roles owning a domain (catching mistakes early, joining proactively, compounding memory, and maintaining living domain docs), powered by 3 decoupled layers (① Fast-Read quiet/main triage, ② Main Room Chat, ③ Background Exec); then illustrates Mistport Expedition where 01 EggBot spots a balance ownership gap and brings in @LevelDesigner." width="100%" /></a><br/>
-  <a href="docs/assets/readme-story-2-en.svg"><img src="docs/assets/readme-story-2-en.svg" alt="Summon Bot Walkthrough (2 / 3): 02 ① Fast-Read layer (thinking: off) stays quiet on unrelated turns to avoid unnecessary main-model wakeups while Infra Bot proactively shares the host ffmpeg skill without @mention; 03 ② Main Room Chat and ③ Background Execution Sessions split so parallel Codex lanes run under code hard gate (403 room_send_forbidden) while chat plans Chapter 2; 04 Casual mid-build addendum wakes Lead Bot via Fast-Read, and Main Chat redirects live Session #2 via send_input(kind:steer) while the Maintenance Lead fixes CLI bridge drift out-of-band." width="100%" /></a><br/>
-  <a href="docs/assets/readme-story-3-en.svg"><img src="docs/assets/readme-story-3-en.svg" alt="Summon Bot Walkthrough (3 / 3): 05 Staged verified delivery (10:06 report.json, 10:07 report.html quoting the original request), stable trunk + explicit cache breakpoint, live save_file writes to host-profile, shared knowledge & Bot memory plus RoomDreamer anchoring active work; 06 Purpose-based model routing assigns distinct models and thinking levels to Fast-Read, Main Chat, and Standalone Execution with usage.sqlite accounting and cache hit telemetry." width="100%" /></a>
+  <a href="docs/assets/readme-story-1-en.svg"><img src="docs/assets/readme-story-1-en.svg" alt="Summon Bot Walkthrough (1 / 3): 00 Why Create Bots clarifies that Summon Bots are not cyber cosplay slapping job titles onto throwaway prompts, but real long-term cyber roles owning a domain (catching mistakes early, joining proactively, compounding memory, and maintaining living domain docs), powered by 3 decoupled layers (① Fast-Read triage with thinking off by default, ② Main Room Chat, ③ Background Exec); then illustrates Mistport Expedition where 01 EggBot spots a balance ownership gap and brings in @LevelDesigner." width="100%" /></a><br/>
+  <a href="docs/assets/readme-story-2-en.svg"><img src="docs/assets/readme-story-2-en.svg" alt="Summon Bot Walkthrough (2 / 3): 02 ① Fast-Read layer (thinking off by default) keeps unrelated turns quiet in each Bot's local inbox without spamming chat while Infra Bot proactively shares the host ffmpeg skill without @mention; 03 ② Main Room Chat and ③ Background Execution Sessions split so parallel Codex lanes run under code hard gate (403 room_send_forbidden) while chat plans Chapter 2; 04 Casual mid-build addendum wakes Lead Bot via Fast-Read, and Main Chat redirects live Session #2 via send_input(kind:steer) while the Maintenance Lead fixes CLI bridge drift out-of-band." width="100%" /></a><br/>
+  <a href="docs/assets/readme-story-3-en.svg"><img src="docs/assets/readme-story-3-en.svg" alt="Summon Bot Walkthrough (3 / 3): 05 Staged verified delivery (10:06 report.json, 10:07 report.html quoting the original request), stable trunk + explicit cache breakpoint, live save_file writes to host-profile, shared knowledge & Bot memory, and RoomDreamer consolidating older history with active tasks & sessions in view; 06 Purpose-based model routing assigns distinct models and thinking levels to Fast-Read, Main Chat, and Standalone Execution with usage.sqlite accounting and cache hit telemetry." width="100%" /></a>
 </p>
 
 ---
@@ -282,7 +282,7 @@ Beyond illustrative scenarios, two real production workflows running on the auth
 
 ### 3. Measured Host Telemetry Sample
 
-Aggregated from the same host's `usage.sqlite` (2026-11-27 to 2026-12-02 11:30, 4,118 succeeded calls with complete provider cache fields across 0.8.x builds): overall weighted input cache hit rate **92.19%** (room main chat **92.71%**, Pi work sessions **91.68%**, fast-read **51.79%**); median fast-read call latency across 516 succeeded calls was **1.16 s** (P95 **11.43 s**, provider-dependent). See [Measured Host Telemetry](docs/REAL_WORLD_CASES.md#measured-host-telemetry--prompt-cache-sample).
+Aggregated from the same host's `usage.sqlite` (2026-11-27 to 2026-12-02 11:30 UTC+8, 4,118 succeeded calls with complete provider cache fields across `0.7.x` builds; self-reported single-host sample not bundled in the public repo): overall weighted input cache hit rate **92.19%** (room main chat **92.71%**, Pi work sessions **91.68%**, fast-read **51.79%**); median fast-read call latency across 516 succeeded calls was **1.16 s** (P95 **11.43 s**, fast-read calls only, provider-dependent). See [Measured Host Telemetry](docs/REAL_WORLD_CASES.md#measured-host-telemetry--prompt-cache-sample).
 
 ---
 
@@ -318,8 +318,8 @@ Many "multi-agent" setups feel gimmicky because they are just **cyber cosplay**�
 
 - **Long-term ownership of a real domain**: Whether it is `@openGym Engineering` owning backend code and containers, `@UIDesigner` guarding design tokens and mobile grids, `@Ops Bot` watching production nodes, or `@Health Analyst` tracking recovery trends, every Bot keeps a clean, role-isolated context focused on its area—never discarded after a single prompt.
 - **Timely error-catching instead of yes-man echoing**: A single overloaded chat thread easily drifts into blind agreement. With independent domain perspectives, specialists catch blind spots early—correcting wrong assumptions with live code or JSON snapshots, and exchanging verification details via silent `details` handoffs so chat stays focused.
-- **Proactive participation without chatter spam**: Powered by the zero-thinking Fast-Read triage layer (`quiet` or `main` routing), Bots are neither passive puppets waiting to be `@`-mentioned nor noisy chatbots replying to everything. They stay silent on unrelated turns and step into main chat when a teammate takes a detour or touches their domain.
-- **Live persistence + background memory consolidation**: Conventions, preferences, and hard-won lessons can be written immediately via `save_file` into `host-profile.md`, per-Bot private memory (`bots/<id>/.local/memory/`), or shared `knowledge/`. In the background, `RoomDreamer` consolidates older room turns into a structured room summary while anchoring active tasks and sessions, following the rule priority: hard guardrails > turn correction > room conventions > personal instructions/memory > defaults.
+- **Proactive participation without chatter spam**: Powered by the Fast-Read triage layer (thinking off by default and configurable; outputs `quiet` or `main` plus active-run coordination hints and auto-titling), Bots are neither passive puppets waiting to be `@`-mentioned nor noisy chatbots replying to everything. They stay silent on unrelated turns and step into main chat when a teammate takes a detour or touches their domain.
+- **Live persistence + background memory consolidation**: Conventions, preferences, and hard-won lessons can be written immediately via `save_file` into `host-profile.md`, per-Bot private memory (`bots/<id>/.local/memory/`), or shared `knowledge/`. Main-chat prompts pin non-overridable hard guardrails at the top and follow the priority order `turn correction > room conventions > personal instructions/memory > role defaults > general defaults`; in the background, `RoomDreamer` consolidates older room turns into a four-section summary while referencing open tasks and active sessions.
 - **Maintaining living domain documentation & assets**: Real teammates leave behind durable artifacts, not just chat logs. Each specialist maintains runbooks, specs, skills, and scripts (`skills/` / `scripts/`), while the built-in Maintenance Room checks and repairs engine bridge scripts (`engines/<id>/bridge.mjs`) as upstream CLIs evolve.
 
 > Because these are real roles rather than static roleplay scripts, you **never** have to pre-author a YAML org chart upfront—just talk through your goal in chat, and let EggBot reuse existing teammates first or recruit a new specialist only when a genuine long-term ownership gap emerges.
@@ -348,11 +348,11 @@ Missing a specialist? The room recruits one automatically.
 Bots stay quiet on unrelated tasks and speak up when they spot a risk.
 
 <p align="center">
-  <a href="docs/assets/readme-scene-2-en.svg"><img src="docs/assets/readme-scene-2-en.svg" alt="Server Ops Dialogue (Server Ops Room · Quiet Triage & Proactive Rescue): You (21:05): Alert just fired: Singapore reverse proxy is returning 502. Check the last 10m Nginx logs. [Fast-Read · Lead Bot & EggBot: Live incident log triage, unrelated to app code—staying quiet] | Ops Bot (21:06): Found it—upstream Node process OOM-restarted and dropped sockets. Should I run systemctl restart nginx and wipe /var/cache/nginx/* to reset? | Infra Bot (21:06, No @mention · Safety Catch): Hold off on hard restart and cache wipe! Use the vault SSH credential to capture a heap dump and run a graceful reload so we keep OOM evidence intact: [🔐 {{vault:ops_sg}}] | Ops Bot (21:07): Good catch! Captured heap dump via vault SSH and reloaded gracefully—200 OK restored." width="100%" /></a>
+  <a href="docs/assets/readme-scene-2-en.svg"><img src="docs/assets/readme-scene-2-en.svg" alt="Server Ops Dialogue (Server Ops Room · Quiet Triage & Proactive Rescue): You (21:05): Alert just fired: Singapore reverse proxy is returning 502. Check the last 10m Nginx logs. [Fast-Read Triage: Ops Bot acked & took over; Lead Bot & EggBot stayed quiet] | Ops Bot (21:06): Found it—upstream Node process OOM-restarted and dropped sockets. Should I run systemctl restart nginx and wipe /var/cache/nginx/* to reset? | Infra Bot (21:06, No @mention · Safety Catch): Hold off on hard restart and cache wipe! Use the vault SSH credential to capture a heap dump and run a graceful reload so we keep OOM evidence intact: [🔐 {{vault:ops_sg}}] | Ops Bot (21:07): Good catch! Captured heap dump via vault SSH and reloaded gracefully—200 OK restored." width="100%" /></a>
 </p>
 
-- **Zero chatter on unrelated rooms/tasks**: Every message first passes through a zero-thinking Fast-Read triage layer. When you ask `Ops Bot` to inspect a 502 outage, unrelated peers recognize it doesn't touch their domain and stay silent—leaving only a compact 1-line summary.
-- **Proactive safety catch without `@mention` + vault placeholders**: When a teammate proposes a risky restart or cache wipe, a peer steps in automatically; credentials stay out of chat and model context via `{{vault:...}}` placeholders resolved only at process launch and masked in output.
+- **Zero chatter on unrelated rooms/tasks**: Every message first passes through Fast-Read triage (thinking off by default). When you ask `Ops Bot` to inspect a 502 outage, the taking member acknowledges the message while unrelated peers mark it `quiet` in their local inboxes without posting chatter to the room.
+- **Proactive safety catch without `@mention` + protected credential paths**: When a teammate proposes a risky restart or cache wipe, a peer can step in automatically; credentials submitted through `secret` prompt cards stay in the host vault, are substituted from `{{vault:...}}` placeholders only at process launch, and are masked in execution output rather than flowing through chat text or model context.
 
 ---
 
@@ -361,11 +361,11 @@ Bots stay quiet on unrelated tasks and speak up when they spot a risk.
 Heavy migrations run in the background while you plan ahead.
 
 <p align="center">
-  <a href="docs/assets/readme-scene-3-en.svg"><img src="docs/assets/readme-scene-3-en.svg" alt="Full-Stack Dev Dialogue (Full-Stack Dev Room · Chat & Work Split): You (15:20): Let us kick off the auth API database migration and wire up the new OAuth login page now. | Lead Bot (15:20): Started both jobs in parallel in the background. Coding will not freeze our chat—want to finalize fields for the next security alert email template while they build? | You (15:21): Yes, love not waiting on builds! Include login city, device model, and a one-click revoke link. | UIDesigner (15:21): On it! Drafting both light and dark HTML email cards with the one-click revoke button. | [Footer status bar: Background Jobs (2) · #1 Auth API & DB Migration (Codex running) | #2 Login UI & OAuth Flow (Codex building) · Zero Chat Freeze]" width="100%" /></a>
+  <a href="docs/assets/readme-scene-3-en.svg"><img src="docs/assets/readme-scene-3-en.svg" alt="Full-Stack Dev Dialogue (Full-Stack Dev Room · Chat & Work Split): You (15:20): Let us kick off the auth API database migration and wire up the new OAuth login page now. | Lead Bot (15:20): Started both jobs in parallel in the background. Coding will not freeze our chat—want to finalize fields for the next security alert email template while they build? | You (15:21): Yes, love not waiting on builds! Include login city, device model, and a one-click revoke link. | UIDesigner (15:21): On it! Drafting both light and dark HTML email cards with the one-click revoke button. | [Footer status bar: Background Jobs (2) · #1 Auth API & DB Migration (Codex running) | #2 Login UI & OAuth Flow (Codex building) · Chat Unblocked]" width="100%" /></a>
 </p>
 
 - **Chatting and heavy execution are completely separated**: Unlike single-window coding CLIs that freeze whenever a database migration or frontend build starts, Summon separates foreground group chat from background Codex / Claude Code / Pi sessions, with a hard gate (`403 room_send_forbidden`) preventing workers from spamming the room.
-- **Zero chat freeze**: While heavy builds or read-only checks run in the background, the room stays responsive; concurrent write sessions targeting the same workspace are serialized automatically by the executor lock.
+- **Foreground chat stays unblocked**: While heavy builds or read-only checks run in the background, the room continues accepting new decisions; recognized concurrent write sessions targeting overlapping workspaces are serialized by the executor directory write lock.
 
 ---
 
@@ -410,11 +410,11 @@ Steer plans mid-flight and persist personal habits across sessions.
 ### 3. Grokbot / OpenBot
 
 <p align="center">
-  <a href="docs/assets/readme-cmp-grokbot-en.svg"><img src="docs/assets/readme-cmp-grokbot-en.svg" alt="Compare 03 (Summon Bot vs Grokbot / OpenBot cloud lifestyle agents): Big-tech cloud agents focus on remote cloud VMs trying to wire up consumer apps like ordering coffee or shopping—leaving you doing the actual heavy coding and project work yourself. Summon Bot runs 100% locally on your own machine with direct workspace access and your own model accounts, handing real work to Summon so you can brew your own coffee while AI does the work." width="100%" /></a>
+  <a href="docs/assets/readme-cmp-grokbot-en.svg"><img src="docs/assets/readme-cmp-grokbot-en.svg" alt="Compare 03 (Summon Bot vs Grokbot / OpenBot cloud lifestyle agents): Big-tech cloud agents focus on remote cloud VMs trying to wire up consumer apps like ordering coffee or shopping—leaving you doing the actual heavy coding and project work yourself. Summon Bot runs its primary state and code execution on your own machine with direct workspace access and your own model accounts, handing real work to Summon so you can brew your own coffee while AI does the work." width="100%" /></a>
 </p>
 
 - **Built for real work, not cloud consumer demos**: Big-tech cloud personal agents chase remote cloud VMs wired into consumer apps—great for demos, yet detached from your real repositories, servers, and local toolchains.
-- **Brew your own coffee while AI does the work**: Summon Bot runs 100% on your own machine, directly reading your local workspaces and freely mixing your existing Codex, Grok, Claude, and DeepSeek subscriptions. We don't want AI ordering coffee while we grind through work—we want to brew our own coffee while Summon gets the real work done.
+- **Brew your own coffee while AI does the work**: Primary SQLite state, workspace I/O, and code execution run on your own machine, freely mixing your existing Codex, Grok, Claude, and DeepSeek accounts (configured cloud models call their providers for inference, and remote mobile access routes through the default or self-hosted Relay Hub to reach your online node). Hand the real work to Summon and brew your own coffee.
 
 ---
 
@@ -432,7 +432,7 @@ Steer plans mid-flight and persist personal habits across sessions.
 ## Four Client Surfaces in Sync
 
 <p align="center">
-  <a href="docs/assets/readme-clients-en.svg"><img src="docs/assets/readme-clients-en.svg" alt="4 Client Surfaces (Protocol 3), Bloub Vector Paper Avatars, and Purpose-Based Token Ledger: Web App (Paper / Midnight), Tauri Desktop (Win x64 / Mac arm64, reusing the Web UI with an embedded local runtime), Native iOS 26 (SwiftUI Liquid Glass), and Native Android (Jetpack Compose). All data stays on your own machine while your phone stays live in sync." width="100%" /></a>
+  <a href="docs/assets/readme-clients-en.svg"><img src="docs/assets/readme-clients-en.svg" alt="4 Client Surfaces (Protocol 3), Bloub Vector Paper Avatars, and Purpose-Based Token Ledger: Web App (Paper / Midnight), Tauri Desktop (Win x64 / Mac arm64, reusing the Web UI with an embedded local runtime), Native iOS 26 (SwiftUI Liquid Glass), and Native Android (Jetpack Compose). Primary state and execution stay on your own machine while your phone stays in sync." width="100%" /></a>
 </p>
 
 - **Web** (Paper & Midnight themes)

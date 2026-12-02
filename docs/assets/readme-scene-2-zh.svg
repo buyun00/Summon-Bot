@@ -56,7 +56,7 @@
           
           <rect x="107" y="67" width="530" height="26" rx="13" fill="#EFECE4" stroke="#E0DACB"/>
           
-          <text x="372" y="84" text-anchor="middle" class="font" font-size="11.8" fill="#4B4840"><tspan font-weight="700" fill="#7D7669">快读摘要 · 主控 Bot / EggBot：</tspan> 线上故障日志排查，与代码发版和建制无关，保持静默</text>
+          <text x="372" y="84" text-anchor="middle" class="font" font-size="11.8" fill="#4B4840"><tspan font-weight="700" fill="#7D7669">快读分流：</tspan> 运维专员已「收到」接手；主控 Bot 与 EggBot 判为 quiet 保持静默</text>
         
         </g>
       

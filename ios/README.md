@@ -9,7 +9,7 @@
 1. 安装 Xcode 26 或更新版本及 iOS 26 SDK，clone 本仓库。
 2. 打开 `ios/Summon.xcodeproj`，选择 `SummonBot` scheme 和 iOS 26 模拟器或 iPhone。
 3. 真机运行时，在 target 的 **Signing & Capabilities** 中选择自己的 Team；使用 `org.lin0.summon` Bundle Identifier，Team 为 `6Y29E7PSVF`，并在 iPhone 开启开发者模式。
-4. 点击 Run。首次启动时填写部署机的服务地址与访问令牌。正式入口为 `https://bot.lin0.org`。
+4. 点击 Run。首次启动时通过中转 Hub 账号登录（默认 Hub 地址见根目录 `release.json`）并选择已配对的在线电脑节点。
 
 应用连接既有 Summon Bot API，Bot、模型凭据和服务端能力仍在服务器上运行，手机只负责原生交互。无需在 Mac 上启动 Node 服务即可连接已部署的服务器；需要自行部署时参考仓库根目录说明。
 
@@ -32,7 +32,7 @@
 
 ## 工程说明
 
-版本统一由根目录 `release.json` 管理。已配置 GitHub Actions 签名上传与 TestFlight 内部组分发代码，启用步骤见 [完整教程](../docs/IOS_TESTFLIGHT.zh-CN.md)。应用更新由 TestFlight 完成。手动归档命令 `npm run release:ios` 继续保留，需要导出 IPA 时传入本机 `--export-options` 文件。各端云端发布见 [客户端发行与更新](../docs/CLIENT_RELEASES.zh-CN.md)。
+版本统一由根目录 `release.json` 管理。已配置 GitHub Actions 签名上传与 TestFlight 分发（内部组 `Personal` 与可选外部公开组 `Alpha Test`），启用步骤见 [完整教程](../docs/IOS_TESTFLIGHT.zh-CN.md)。应用更新由 TestFlight 完成。手动归档命令 `npm run release:ios` 继续保留，需要导出 IPA 时传入本机 `--export-options` 文件。各端云端发布见 [客户端发行与更新](../docs/CLIENT_RELEASES.zh-CN.md)。
 
 `Summon/` 是 Xcode 自动同步目录，新增 Swift 文件会自动进入 target；`Info.plist` 已从资源 membership 排除。未添加测试 target 或第三方包。
 

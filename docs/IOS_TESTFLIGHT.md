@@ -2,7 +2,7 @@
 
 # Summon Bot: iOS Auto-Packaging, TestFlight & APNs Push Guide
 
-Windows prepares the source tree and repository configuration; GitHub Actions macOS runners handle Xcode compilation, signing, archiving, upload, and distribution; iPhone and iPad devices install and update via TestFlight internal testing. No simulator, UI, or automated test gates block publishing.
+Windows prepares the source tree and repository configuration; GitHub Actions macOS runners handle Xcode compilation, signing, archiving, upload, and distribution; iPhone and iPad devices install and update via TestFlight internal (`Personal`) and external (`Alpha Test`, optional Public Link) testing groups. No simulator, UI, or automated test gates block publishing.
 
 ## 1. Fixed Application Identifiers
 
@@ -54,7 +54,7 @@ Reference: [Apple: Register an App ID](https://developer.apple.com/help/account/
 1. Open [App Store Connect](https://appstoreconnect.apple.com/) → **Apps** → **+** → **New App**.
 2. Choose **iOS**, Name **Summon Bot**, Primary Language **Simplified Chinese**, Bundle ID **org.lin0.summon**, and SKU **summon-bot-ios**.
 3. Grant **Full Access** so existing team API credentials and internal testers can access the app, then click **Create**.
-4. Internal TestFlight distribution does not require App Store review, store screenshots, or external Beta App Review.
+4. Internal TestFlight distribution (`Personal`) requires no App Store or Beta App Review; enabling the external group (`Alpha Test`) with a Public Link requires Apple Beta App Review for the first build of each new version.
 
 Reference: [Apple: Add a New App](https://developer.apple.com/help/app-store-connect/create-an-app-record/add-a-new-app/).
 
@@ -126,9 +126,9 @@ gh workflow run ios-testflight.yml --repo buyun00/Summon-Bot --ref main -f actio
 
 ## 9. Install on iPhone & Verify Push Notifications
 
-1. Ensure the iPhone runs iOS 26+ with **TestFlight** installed, and accept the internal tester invite with the matching Apple Account.
+1. Ensure the iPhone runs iOS 26+ with **TestFlight** installed, and join via the internal tester invite (`Personal`) or external Public Link (`Alpha Test`).
 2. Open **Summon Bot** in TestFlight, confirm the version and full build number match the Actions summary, and tap Install.
-3. Launch the app, enter the formal URL (`https://bot.lin0.org`) and access token, allow notifications when prompted, and verify **Settings → Notifications** shows push enabled.
+3. Launch the app, sign in with your Relay Hub account (or register with an invite code) and choose a paired online PC node, allow notifications when prompted, and verify **Settings → Notifications** shows push enabled.
 4. Push banners show the room/group title and the redacted plain-text message preview (prefixed with the sender Bot name in groups, plus node name as subtitle when multiple PCs are paired), notifying only for Bot replies in rooms the user participates in. Background SSE keepalive is unnecessary.
 
 ## 10. Troubleshooting

@@ -28,17 +28,17 @@ GitHub Actions publishes Windows, Apple Silicon macOS and Android packages from 
 | Web | Standard browser app | Refresh the page after the runtime update |
 | Desktop (Windows / macOS) | Tauri (`desktop-tauri`) loading formal Web UI | Auto-checks and downloads in background; click "Install Update" in the avatar menu to stop local runtime, apply update (NSIS silent install on Windows / atomic DMG replace on macOS), and relaunch |
 | Android | Native Kotlin / Jetpack Compose | Foreground check, background APK download, and one-click install from the avatar menu |
-| iOS | Native SwiftUI (iOS 26+) | Installed and updated via TestFlight internal testing |
+| iOS | Native SwiftUI (iOS 26+) | Installed and updated via TestFlight (`Personal` internal group or public `Alpha Test` external group) |
 
 > Because Tauri Desktop loads the formal Web UI, Web changes deployed during crafting on the host machine also appear in Desktop on refresh.
 
-## 4. Fixed Paths & Release Sources
+## 4. Author Host Paths & Release Sources
 
 | Purpose | Path / Source |
 | --- | --- |
 | Source Git repository | `D:/Relay-Bot` |
 | Windows runtime host | Tauri client with embedded `%LOCALAPPDATA%/Summon Bot/summon-runtime` |
-| Formal business data | `D:/Relay-Bot-data` |
+| Formal business data (author's existing host) | `D:/Relay-Bot-data` (fresh external installs default to `%APPDATA%\Relay\data` on Windows or `~/Library/Application Support/Relay/data` on macOS) |
 | Local Windows releases | `D:/Relay-Bot-data/client-releases` |
 | Remote platform releases | GitHub Releases: `buyun00/Summon-Bot` |
 

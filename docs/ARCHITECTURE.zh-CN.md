@@ -19,7 +19,7 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 
 短答发完后再让模型判断是否结束，会多用一轮推理。曾考虑在一轮只调用 `send` 时自动收尾，但真实对话里出现过先说“我来查”、下一轮才打开工作会话的顺序。发送成功能证明用户收到一句话，接下来是否还有工具要用，得由这一轮的负责人表达。
 
-现在发言或派工时可以显式请求 `end_turn`。运行时还会检查有没有新输入、工具是否报错、发出的消息是否有送达回执，以及本轮派工是否受理。结束当前回合后，后台工作仍有自己的完成回执。[参数定义](../capabilities/platform/contract.mjs#L297) · [收尾条件](../bot/src/agent/engine.mjs#L311-L333)
+现在发言或派工时可以显式请求 `end_turn`。运行时还会检查有没有新输入、工具是否报错、发出的消息是否已写入消息库（含消息 ID），以及本轮派工是否受理。结束当前回合后，后台工作仍有自己的完成回执。[参数定义](../capabilities/platform/contract.mjs#L297) · [收尾条件](../bot/src/agent/engine.mjs#L311-L333)
 
 ### 两个成员能否同时调查
 
@@ -30,13 +30,13 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 | 范围 | 保存什么 | 实现入口 |
 | --- | --- | --- |
 | 群与平台 | `capabilities/chatroom/state.sqlite` 保存群、成员关系、消息，以及平台调用、任务和会话记录。网页和原生端看到的是同一实例的状态。 | [网关中的共享存储](../capabilities/gateway/index.mjs#L212) · [任务状态](../capabilities/platform/tasks.mjs) |
-| 单个 Bot | `bots/<id>/state.sqlite` 保存该成员的收件、主对话和等待记录。同一个 Bot 可以参与多个群，每个群保有单独的对话上下文。 | [Bot 收件箱](../bot/src/storage/inbox.mjs) · [群历史](../bot/src/context/room-history.mjs) |
+| 单个 Bot | `bots/<id>/.local/state.sqlite` 保存该成员的收件、主对话和等待记录。同一个 Bot 可以参与多个群，每个群保有单独的对话上下文。 | [Bot 收件箱](../bot/src/storage/inbox.mjs) · [群历史](../bot/src/context/room-history.mjs) |
 | 长期知识与历史 | 成员有自己的资料和技能。团队可把共用事实写入共享知识库。整理群历史时保留近期原文，以未完成任务和在途会话为参照。 | [成员资料目录](../capabilities/bot-management/folders.mjs) · [共享知识库](../capabilities/knowledge/service.mjs) · [RoomDreamer](../bot/src/runtime/room-dreamer.mjs#L138) |
 | 用量 | `usage.sqlite` 记录 Summon 自身模型调用的用途、模型及可得的 token 数据。供应商的剩余额度来自单独的查询。 | [用量账本](../bot/src/agent/usage.mjs) · [模型连接](MODEL_CONNECTIONS.zh-CN.md) |
 
 ## 从这里继续读
 
-- 想知道群里原先没人负责时会发生什么，读 [EggBot 与内置角色](EGGBOT.zh-CN.md)。其中有同一条需求在三种人员配置下的回放样本。
+- 想知道群里原先没人负责时会发生什么，读 [EggBot 与内置角色](EGGBOT.zh-CN.md)。其中列出了同一条需求在三种人员配置下的预期行为与一次实跑反例。
 - 想知道一个 Bot 怎么选模型、怎么派给执行引擎，读[模型路由与执行连接](MODEL_CONNECTIONS.zh-CN.md)。工具清单和各参数的校验定义在[平台契约](../capabilities/platform/contract.mjs#L619)，Bot 在每种会话中可用的工具由[主对话引擎](../bot/src/agent/engine.mjs)选取。
 - 想追踪客户端请求，Web 后端负责页面、认证和转发。本机网关承载业务 API 和事件流，客户端使用协议 3。异地访问由中转服务定位已配对的节点，工作仍在所选节点上执行。[Web 与 App 认证](WEB_AUTH.zh-CN.md) · [网关](../capabilities/gateway/index.mjs) · [节点中转](../relay/src/server.mjs)
 - 想运行或发布项目，读[运行维护](OPERATIONS.zh-CN.md)和[客户端发行与更新](CLIENT_RELEASES.zh-CN.md)。

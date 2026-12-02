@@ -9,7 +9,7 @@ The native iPhone and iPad client shares the `SummonBot` target. It uses Swift 6
 1. Install Xcode 26 or later with the iOS 26 SDK and clone this repository.
 2. Open `ios/Summon.xcodeproj`. Choose the `SummonBot` scheme and an iOS 26 simulator or iPhone.
 3. For a device build, select a development team under **Signing & Capabilities** and enable Developer Mode on the iPhone. The project's bundle identifier is `org.lin0.summon` and its team ID is `6Y29E7PSVF`.
-4. Choose Run. At first launch, enter the server address and access token. The production address is `https://bot.lin0.org`.
+4. Choose Run. At first launch, sign in with your Relay Hub account (default Hub URL comes from root `release.json`) and select a paired online host node.
 
 The app connects to an existing Summon Bot API. Bots, model credentials and server capabilities stay on the host. A Mac can run the client against an existing server without starting Node locally. For a self-hosted installation, see the repository's [deployment guide](../docs/DEPLOYMENT.md).
 
@@ -32,7 +32,7 @@ The access token is stored in the system Keychain. The server address stays in l
 
 ## Project and distribution
 
-The root `release.json` supplies the version. GitHub Actions signs and uploads builds for the internal TestFlight group. TestFlight handles app updates. Use `npm run release:ios` for a manual archive and pass a local `--export-options` file when exporting an IPA. [TestFlight setup](../docs/IOS_TESTFLIGHT.md) · [Client releases](../docs/CLIENT_RELEASES.md)
+The root `release.json` supplies the version. GitHub Actions signs and distributes builds to TestFlight (internal group `Personal` and optional public external group `Alpha Test`). TestFlight handles app updates. Use `npm run release:ios` for a manual archive and pass a local `--export-options` file when exporting an IPA. [TestFlight setup](../docs/IOS_TESTFLIGHT.md) · [Client releases](../docs/CLIENT_RELEASES.md)
 
 Xcode automatically includes new Swift files from `Summon/` in the target. Resource membership excludes `Info.plist`. The project has no test target or third-party packages.
 

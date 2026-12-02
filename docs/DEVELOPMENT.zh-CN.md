@@ -22,9 +22,9 @@
    - GitHub Actions 打包发布后，本机独立 Tauri 客户端自动检测并下载新版，由用户点击「安装更新」一次性更新桌面端、网页与内置后端运行时。
 3. **分渠道构建发布**：
    - GitHub Releases 上的 Windows（`windows/x64-tauri`）、macOS（仅 Apple Silicon `macos/arm64-tauri`，Developer ID 签名与 Apple 公证）与 Android 正式包统一由 GitHub Actions 从同一提交构建并发布；
-   - iOS 由 GitHub Actions 签名归档并上传至 TestFlight 内部测试组；
+   - iOS 由 GitHub Actions 签名归档并分发至 TestFlight（内部组 `Personal` 与可选外部公开组 `Alpha Test`）；
    - 如外部开发需在 Windows 本地提前验证安装包，可运行 `npm run release:desktop:tauri` 仅发布至本机发行目录（`D:/Relay-Bot-data/client-releases`），不从本机上传 GitHub。
-4. **协议变更顺序**：若本次改动涉及协议版本升级，须先确保同提交的客户端发行包在 GitHub Releases 与 TestFlight 内部测试组均可取得，再切换正式环境。
+4. **协议变更顺序**：若本次改动涉及协议版本升级，须先确保同提交的客户端发行包在 GitHub Releases 与 TestFlight 均可取得，再切换正式环境。
 
 ## 3. 四类终端形态与更新方式
 
@@ -33,15 +33,15 @@
 | 网页 | 普通浏览器网页 | 本机 Tauri 内置运行时更新后，刷新网页即生效 |
 | 桌面端（Windows / macOS） | Tauri 外壳 + 内嵌 `summon-runtime`（`desktop-tauri`） | 后台自动检测并下载新版，点头像弹窗菜单「安装更新」自动停服覆盖并重启，同步升级桌面端、网页与本地后端 |
 | Android | Kotlin / Jetpack Compose 原生客户端 | 前台检查新版并后台自动下载 APK，点头像菜单「安装更新」交系统覆盖安装 |
-| iOS | SwiftUI 原生客户端（iOS 26+） | 通过 TestFlight 内部测试组安装与更新 |
+| iOS | SwiftUI 原生客户端（iOS 26+） | 通过 TestFlight（`Personal` 内部组或公开 `Alpha Test` 组）安装与更新 |
 
-## 4. 固定位置与发行来源
+## 4. 作者正式环境固定位置与发行来源
 
 | 用途 | 位置 |
 | --- | --- |
 | 源码 Git 仓库 | `D:/Relay-Bot` |
 | 本机运行主体 | 独立 Tauri 桌面端内置运行时（`%LOCALAPPDATA%/Summon Bot/summon-runtime`） |
-| 正式业务数据 | `D:/Relay-Bot-data` |
+| 正式业务数据（作者本机既有目录） | `D:/Relay-Bot-data`（外部新装机器默认使用 `%APPDATA%\Relay\data` 或 macOS 的 `~/Library/Application Support/Relay/data`） |
 | Windows 本机发行物（可选本地预发） | `D:/Relay-Bot-data/client-releases` |
 | 各平台远程发行物 | GitHub Releases：`buyun00/Summon-Bot` |
 

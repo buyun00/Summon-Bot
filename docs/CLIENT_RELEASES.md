@@ -7,11 +7,11 @@ Summon Bot ships four first-party clients: standard Web, Windows / macOS (Apple 
 Once Web changes are finalized, synced to native clients, committed, and pushed:
 - **Windows**: Packaged locally on Windows and published only to the local release directory (never uploaded from the local machine to GitHub).
 - **GitHub Releases (Windows / macOS / Android)**: Built and published exclusively by GitHub Actions from the same commit.
-- **iOS**: Signed, archived, uploaded, and distributed to the TestFlight internal group by GitHub Actions; see [iOS Auto-Packaging, TestFlight & APNs Guide](IOS_TESTFLIGHT.md).
+- **iOS**: Signed, archived, uploaded, and distributed to TestFlight internal (`Personal`) and external (`Alpha Test`) groups by GitHub Actions; see [iOS Auto-Packaging, TestFlight & APNs Guide](IOS_TESTFLIGHT.md).
 
 ## 1. Download & Update Source Order
 
-Windows x64 ships a Tauri NSIS EXE installer, Apple Silicon macOS ships a signed/notarized Tauri `arm64` DMG, and Android ships a universal APK. Native iOS and Android prompt for the instance URL and access token on first launch.
+Windows x64 ships a Tauri NSIS EXE installer, Apple Silicon macOS ships a signed/notarized Tauri `arm64` DMG, and Android ships a universal APK. Native iOS and Android sign in with a Relay Hub account on first launch and select an online paired host node.
 
 Every client selects the newest available release across local and remote feeds:
 
@@ -40,7 +40,7 @@ npm run release:all
 
 This builds the local Windows package plus the formal Web and backend from the current Git commit:
 - **Same-protocol releases**: Update Web/backend immediately while clients roll out via their respective channels.
-- **Protocol-changing releases**: Stage the local Windows package first, then verify that same-commit GitHub Releases and TestFlight internal builds are actually available before switching the formal server (querying App Store Connect directly when configured, or reading the same-commit Actions result).
+- **Protocol-changing releases**: Stage the local Windows package first, then verify that same-commit GitHub Releases and TestFlight builds are actually available before switching the formal server (querying App Store Connect directly when configured, or reading the same-commit Actions result).
 - For initial Tauri desktop dependency installation, run `npm ci --prefix desktop-tauri --no-audit --no-fund`.
 
 You can also invoke individual release commands:
@@ -73,8 +73,8 @@ Production builds upload their installers and platform manifests to one `client-
 - **Windows Tauri Desktop**: Installs per-user via NSIS EXE. Automatically checks for updates on startup and periodically (1.2 s local probe before falling back to GitHub Releases) and downloads in the background; once ready, an indicator dot appears on the bottom-left avatar and clicking **Install Update** in the avatar popup menu stops any self-managed local runtime, silently installs, and restarts automatically.
 - **macOS Tauri Desktop**: Automatically checks and downloads the notarized `arm64` DMG in the background; clicking **Install Update** in the avatar popup menu stops any self-managed local runtime, silently mounts the DMG, atomically replaces the `.app`, and relaunches (falling back to opening the downloaded DMG if the install directory is read-only).
 - **Android**: Checks for updates on foreground resume, automatically downloads newer APKs in the background, shows an indicator dot on the avatar with an **Install Update** entry in the avatar menu, and hands installation to the Android package installer.
-- **iOS**: Installed and updated through TestFlight internal testing; see [iOS Auto-Packaging, TestFlight & APNs Guide](IOS_TESTFLIGHT.md).
+- **iOS**: Installed and updated through TestFlight (`Personal` internal group or public `Alpha Test` external group); see [iOS Auto-Packaging, TestFlight & APNs Guide](IOS_TESTFLIGHT.md).
 
 ## 5. Production Boundaries
 
-- The installed Tauri desktop client hosts the Windows runtime at `%LOCALAPPDATA%/Summon Bot/summon-runtime` and uses `D:/Relay-Bot-data` for business data. Source `dist/` is strictly a backend build staging area; `D:/Relay-Bot-data/client-releases` is never wiped by backend cleanup and keeps only the current artifact per target.
+- On the author's Windows host, the installed Tauri desktop client hosts the runtime at `%LOCALAPPDATA%/Summon Bot/summon-runtime` and reuses existing `D:/Relay-Bot-data` for business data (fresh external installs default to `%APPDATA%\Relay\data` on Windows or `~/Library/Application Support/Relay/data` on macOS). Source `dist/` is strictly a backend build staging area; `D:/Relay-Bot-data/client-releases` is never wiped by backend cleanup and keeps only the current artifact per target.

@@ -56,7 +56,7 @@
           
           <rect x="83" y="67" width="597" height="26" rx="13" fill="#EFECE4" stroke="#E0DACB"/>
           
-          <text x="381.5" y="84" text-anchor="middle" class="font" font-size="11.8" fill="#4B4840"><tspan font-weight="700" fill="#7D7669">Fast-Read · Lead Bot &amp; EggBot:</tspan> Live incident log triage, unrelated to app code—staying quiet</text>
+          <text x="381.5" y="84" text-anchor="middle" class="font" font-size="11.8" fill="#4B4840"><tspan font-weight="700" fill="#7D7669">Fast-Read Triage:</tspan> Ops Bot acked &amp; took over; Lead Bot &amp; EggBot stayed quiet</text>
         
         </g>
       

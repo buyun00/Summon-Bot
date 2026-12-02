@@ -101,7 +101,7 @@
     <path d="M 18 0.6 H 450 Q 467.4 0.6 467.4 18 V 42 H 0.6 V 18 Q 0.6 0.6 18 0.6 Z" fill="#EDF5EF"/>
     <line x1="0" y1="42" x2="468" y2="42" stroke="#DAE8DE" stroke-width="1"/>
     <circle cx="20" cy="21" r="4.5" fill="#3B7A4E"/>
-    <text x="33" y="25.5" class="font" font-size="13" font-weight="700" fill="#235433">Summon Bot（100% 本地专注交付真工作）</text>
+    <text x="33" y="25.5" class="font" font-size="13" font-weight="700" fill="#235433">Summon Bot（本机主机执行，专注交付真工作）</text>
     
     <!-- Top: Human calmly brewing coffee & setting direction -->
     <g transform="translate(24, 54)">

@@ -2,7 +2,7 @@
 
 # Summon Bot：iOS 自动打包、TestFlight 与消息推送操作教程
 
-Windows 负责准备源码与配置，GitHub Actions 的 macOS runner 负责 Xcode 编译、签名归档、上传与分发，iPhone / iPad 通过 TestFlight 内部测试安装与更新。不设模拟器、UI 或核心自动测试发布门槛。
+Windows 负责准备源码与配置，GitHub Actions 的 macOS runner 负责 Xcode 编译、签名归档、上传与分发，iPhone / iPad 通过 TestFlight 内部测试组（`Personal`）及外部测试组（`Alpha Test`，支持公开链接）安装与更新。不设模拟器、UI 或核心自动测试发布门槛。
 
 ## 1. 本应用固定标识
 
@@ -54,7 +54,7 @@ Windows 负责准备源码与配置，GitHub Actions 的 macOS runner 负责 Xco
 1. 打开 [App Store Connect](https://appstoreconnect.apple.com/) →「App」→「＋」→「新建 App」。
 2. 平台选 **iOS**，名称填 **Summon Bot**，主要语言选 **简体中文**，套装 ID 选 **org.lin0.summon**，SKU 填 **summon-bot-ios**。
 3. 用户访问权限选「完全访问权限」，确保团队 API 凭据与内部测试员均可访问，点击「创建」。
-4. 仅用于 TestFlight 内部测试，无需提交 App Store 正式审核、商店截图或外部 Beta 审核。
+4. 仅使用内部测试组（`Personal`）时无需提交 App Store 正式审核或外部 Beta 审核；启用外部测试组（`Alpha Test`）与公开加入链接时，每个新版本号的首次外部构建需通过 Apple Beta App 审核。
 
 参考：[Apple 中文：添加新 App](https://developer.apple.com/cn/help/app-store-connect/create-an-app-record/add-a-new-app/)。
 
@@ -126,9 +126,9 @@ gh workflow run ios-testflight.yml --repo buyun00/Summon-Bot --ref main -f actio
 
 ## 9. 在 iPhone 上安装与确认推送
 
-1. 确保 iPhone 为 iOS 26 或更新版本并安装 **TestFlight**，使用内部测试员对应 Apple 账户接受邀请。
+1. 确保 iPhone 为 iOS 26 或更新版本并安装 **TestFlight**，通过内部测试邀请（`Personal` 组）或外部测试公开链接（`Alpha Test` 组）加入。
 2. 在 TestFlight 中确认 **Summon Bot** 的版本与完整构建号与 Actions 汇总一致后安装。
-3. 打开应用填写正式地址（`https://bot.lin0.org`）与访问令牌，在系统提示通知权限时点击「允许」，确认应用「设置 → 消息通知」显示「已启用新消息推送」。
+3. 打开应用通过中转 Hub 账号登录（或凭邀请码注册）并选择已配对的在线电脑节点，在系统提示通知权限时点击「允许」，确认应用「设置 → 消息通知」显示「已启用新消息推送」。
 4. 通知标题直接显示对应群聊/会话名称，正文显示经过脱敏与纯文本清理后的实际消息内容（群聊内附发送 Bot 名称；多台电脑节点时附副标题区分节点），只推送用户参与会话中的 Bot 回复；后台不保活 SSE，不依赖应用常驻后台。
 
 ## 10. 常见问题排查

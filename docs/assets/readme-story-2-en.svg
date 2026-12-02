@@ -171,14 +171,14 @@
       <g transform="translate(0, 102)" filter="url(#cardShadow)">
         <rect width="578" height="353" rx="18" fill="#FFFDF8" stroke="#E0DACB" stroke-width="1.3"/>
         <text x="22" y="38" class="font" font-size="20.5" fill="#413D35">• <tspan x="42" font-weight="700" fill="#1F1E1B">Silent when unrelated (quiet)</tspan>: Every message runs</text>
-        <text x="42" y="69" class="font" font-size="20.5" fill="#413D35">zero-thinking ① <tspan font-weight="700" fill="#2E633D">Fast-Read</tspan>, logging a 1-line summary.</text>
+        <text x="42" y="69" class="font" font-size="20.5" fill="#413D35">① <tspan font-weight="700" fill="#2E633D">Fast-Read</tspan> (thinking off by default), staying quiet.</text>
         <text x="42" y="100" class="font" font-size="20.5" fill="#413D35">At 10:00 Lead Bot &amp; EggBot stay quiet, avoiding</text>
         <text x="42" y="131" class="font" font-size="20.5" fill="#413D35">chatter spam and unnecessary main-model runs.</text>
         <text x="22" y="176" class="font" font-size="20.5" fill="#413D35">• <tspan x="42" font-weight="700" fill="#B2634F">Proactive rescue without @mention</tspan>: Nobody tagged</text>
         <text x="42" y="207" class="font" font-size="20.5" fill="#413D35"><tspan font-weight="700" fill="#1F1E1B">Infra Bot</tspan> at 10:02, yet it caught a redundant FFmpeg</text>
         <text x="42" y="238" class="font" font-size="20.5" fill="#413D35">download and shared the host ffmpeg skill right away!</text>
       <rect x="22" y="263" width="534" height="68" rx="11" fill="#EBF4EE"/>
-      <text x="36" y="289" class="mono" font-size="14.8" font-weight="600" fill="#2E633D">Summaries sync via room-message-summaries channel</text><text x="36" y="314" class="mono" font-size="14.8" font-weight="600" fill="#2E633D">with zero prompt pollution to main models</text>
+      <text x="36" y="289" class="mono" font-size="14.8" font-weight="600" fill="#2E633D">Quiet routes stay in each Bot's local inbox—no spam;</text><text x="36" y="314" class="mono" font-size="14.8" font-weight="600" fill="#2E633D">members entering Main Chat ack the user message</text>
     
       </g>
     </g>

@@ -172,9 +172,9 @@
         <text x="42" y="222" class="font" font-size="22" fill="#413D35">下轮收敛为公开主线 A→C→D，命中率记入账本。</text>
         <text x="22" y="270" class="font" font-size="22" fill="#413D35">• <tspan x="42" font-weight="700" fill="#785620">实时写盘 + RoomDreamer 记忆</tspan>：10:10 拍板</text>
         <text x="42" y="304" class="font" font-size="22" fill="#413D35">当轮写入 <tspan class="mono">host-profile</tspan> / 知识库与私有记忆，</text>
-        <text x="42" y="338" class="font" font-size="22" fill="#413D35">后台 RoomDreamer 在压缩时锚定未结案任务。</text>
+        <text x="42" y="338" class="font" font-size="22" fill="#413D35">后台 RoomDreamer 整理历史时参照未结案任务。</text>
       <rect x="22" y="366" width="534" height="68" rx="11" fill="#F3F0E7"/>
-      <text x="36" y="392" class="mono" font-size="15.8" font-weight="600" fill="#4B4840">生效优先级：硬底线 &gt; 本轮纠正 &gt; 本群约定</text><text x="36" y="417" class="mono" font-size="15.8" font-weight="600" fill="#4B4840">&gt; 个人指令与记忆 &gt; 角色与通用默认</text>
+      <text x="36" y="392" class="mono" font-size="15.8" font-weight="600" fill="#4B4840">硬底线置顶不可突破；主对话规则优先级：</text><text x="36" y="417" class="mono" font-size="15.8" font-weight="600" fill="#4B4840">本轮明确纠正 &gt; 本群约定 &gt; 个人指令/记忆 &gt; 默认</text>
     
       </g>
     </g>

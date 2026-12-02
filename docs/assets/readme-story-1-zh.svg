@@ -55,7 +55,7 @@
       <g transform="translate(26, 32)">
         <rect x="0" y="0" width="288" height="34" rx="17" fill="#E5DFD0"/>
         <circle cx="18" cy="17" r="5" fill="#477A54" class="pulse"/>
-        <text x="32" y="22.5" class="font" font-size="14.5" font-weight="700" fill="#4B4840">一镜到底 · 真实群聊实录（1 / 3）</text>
+        <text x="32" y="22.5" class="font" font-size="14.5" font-weight="700" fill="#4B4840">一镜到底 · 概念流程导览（1 / 3）</text>
         <text x="0" y="82" class="font" font-size="40" font-weight="700" fill="#1F1E1B" letter-spacing="-0.6">从一句模糊的想法，到一款游戏做完交付</text>
         <text x="0" y="120" class="font" font-size="18.5" fill="#5C564B">群界面干净得就像普通聊天软件——快读分流、自动招人、后台并行 Codex 与工具自修都在幕后自动发生。</text>
       </g>

@@ -54,17 +54,17 @@ The user wanted concise summaries delivered automatically after each drive witho
 
 ## Measured Host Telemetry & Prompt Cache Sample
 
-The numbers below are aggregated directly from `usage.sqlite` on that always-on Windows host between 2026-11-27 and 2026-12-02 11:30 (4,342 total calls; 4,118 succeeded calls with complete provider cache telemetry, spanning multiple 0.8.x builds):
+The numbers below are aggregated directly from `usage.sqlite` on that always-on Windows host between 2026-11-27 and 2026-12-02 11:30 (UTC+8) (4,342 total calls; 4,118 succeeded calls with complete provider cache telemetry, spanning multiple `0.7.x` builds—public `main` first bumped to `0.8.0` at 14:46 UTC+8 on 2026-12-02):
 
 | Metric | Measured Value | Notes |
 | --- | ---: | --- |
-| Overall weighted input cache hit rate | **92.19%** | Provider-reported `cacheHitTokens / (cacheHitTokens + cacheMissTokens)` |
-| Room main chat cache hit rate | **92.71%** | Driven by stable room public prefix and explicit cache breakpoints |
-| Pi work session cache hit rate | **91.68%** | Prefix reuse across multi-step in-process tool loops |
+| Overall weighted input cache hit rate | **92.19%** | Aggregated only across calls with consistent provider cache fields: `cacheHitTokens / (cacheHitTokens + cacheMissTokens)` |
+| Room main chat cache hit rate | **92.71%** | Observed under that host's configured chat model mix (stable room public prefix plus explicit cache breakpoints on supported OpenAI Responses models; not broken down per model) |
+| Pi work session cache hit rate | **91.68%** | Observed prefix reuse across multi-step in-process tool loops |
 | Fast-read cache hit rate | **51.79%** | Short batched routing judgments |
-| Fast-read call latency (516 succeeded calls) | Median **1.16 s** / P95 **11.43 s** | Depends on configured model and provider latency—not sub-millisecond |
+| Fast-read call latency (516 succeeded calls) | Median **1.16 s** / P95 **11.43 s** | Measures fast-read model calls only, not end-to-end chat latency; provider-dependent and not sub-millisecond |
 
-> Note: These figures reflect one production host under a specific model mix and workload rather than a guaranteed constant across all setups. Because no controlled A/B benchmark toggling fast-read on vs. off has been run on identical message streams, the documentation avoids claiming a fixed percentage for "quiet-mode token savings."
+> Note: These figures are self-reported measurements from one production host under a specific model mix and workload—raw logs and SQLite ledgers are intentionally omitted from the public repository and cannot be independently recomputed from this tree. They are not guaranteed constants across all setups, and because no controlled A/B benchmark toggling fast-read on vs. off has been run on identical message streams, the documentation avoids claiming a fixed percentage for "quiet-mode token savings."
 
 ## Implementation Entrypoints
 
@@ -72,4 +72,4 @@ The numbers below are aggregated directly from `usage.sqlite` on that always-on 
 - Immediate writes to `host-profile.md`, per-Bot private memory, and shared knowledge: [tool-execution.mjs](../capabilities/platform/tool-execution.mjs#L126-L206) · [folders.mjs](../capabilities/bot-management/folders.mjs#L185-L207)
 - Asynchronous background consolidation (RoomDreamer): [room-dreamer.mjs](../bot/src/runtime/room-dreamer.mjs#L138)
 - Interactive prompt cards & response validation: [ChatroomService](../capabilities/chatroom/service.mjs#L199-L290)
-- Usage ledger & cache hit rate aggregation: [usage.mjs](../bot/src/agent/usage.mjs#L95-L105) · [usage.js](../web/frontend/usage.js#L46)
+- Usage ledger & cache hit accounting: [usage.mjs normalization](../bot/src/agent/usage.mjs#L9-L33) · [usage.mjs totals](../bot/src/agent/usage.mjs#L95-L105) · [usage.js](../web/frontend/usage.js#L46)

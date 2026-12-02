@@ -34,6 +34,6 @@
     <text x="6" y="15" class="font" font-size="12.2" font-weight="700" fill="#4B4840">主控 Bot <tspan font-weight="400" fill="#A6A093">刚刚</tspan></text>
     <path d="M 14 24 H 820 Q 834 24 834 38 V 88 Q 834 102 820 102 H 14 Q 0 102 0 88 V 68 L -12 58 L 0 48 V 38 Q 0 24 14 24 Z" fill="#FFFDF9" stroke="#E2DDD1" stroke-width="1.5"/>
     <text x="22" y="57" class="font" font-size="15" font-weight="700" fill="#1F1E1B">👋 嗨！我是主控 Bot。来看看我们怎么在群里一边聊天，一边把项目做完。</text>
-    <text x="22" y="83" class="font" font-size="12.5" font-weight="600" fill="#2E633D">一镜到底群聊实录 · 日常场景演示 · 工具架构对比</text>
+    <text x="22" y="83" class="font" font-size="12.5" font-weight="600" fill="#2E633D">概念流程导览 · 真实生产案例 · 日常场景与架构对比</text>
   </g>
 </svg>

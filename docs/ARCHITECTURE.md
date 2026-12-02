@@ -19,7 +19,7 @@ If the user adds “Include one more column” while the export is running, fast
 
 After a short, complete answer, asking the model whether it is finished costs another inference. Ending any turn that only called `send` seemed attractive until conversations showed the opposite sequence. A Bot would first say “I'll check” and only open the work session on the next model step. A message receipt establishes delivery. The Bot still needs a way to express whether it has more to do this turn.
 
-A send or dispatch can now explicitly request `end_turn`. The runtime checks for new input, tool errors, delivery receipts for messages, and acceptance of work dispatched in that turn. Background work keeps its own completion receipt after the conversation turn ends. [Tool parameter](../capabilities/platform/contract.mjs#L297) · [End-of-turn conditions](../bot/src/agent/engine.mjs#L311-L333)
+A send or dispatch can now explicitly request `end_turn`. The runtime checks for new input, tool errors, persisted message records (`result.message.id`) for sends, and acceptance of work dispatched in that turn. Background work keeps its own completion receipt after the conversation turn ends. [Tool parameter](../capabilities/platform/contract.mjs#L297) · [End-of-turn conditions](../bot/src/agent/engine.mjs#L311-L333)
 
 ### When two members investigate at once
 
@@ -30,13 +30,13 @@ An earlier room activity check could block a second member's read-only investiga
 | Scope | What it holds | Implementation |
 | --- | --- | --- |
 | Room and platform | `capabilities/chatroom/state.sqlite` holds rooms, membership and messages alongside platform call, task and session records. Web and native clients read the same instance. | [Shared store assembly](../capabilities/gateway/index.mjs#L212) · [Task state](../capabilities/platform/tasks.mjs) |
-| Individual Bot | `bots/<id>/state.sqlite` holds the member's inbox, conversations and waits. One Bot can participate in several rooms with a separate conversation context in each. | [Bot inbox](../bot/src/storage/inbox.mjs) · [Room history](../bot/src/context/room-history.mjs) |
+| Individual Bot | `bots/<id>/.local/state.sqlite` holds the member's inbox, conversations and waits. One Bot can participate in several rooms with a separate conversation context in each. | [Bot inbox](../bot/src/storage/inbox.mjs) · [Room history](../bot/src/context/room-history.mjs) |
 | Longer-lived knowledge | Members have their own materials and skills. Shared facts can go in the team knowledge store. Room-history consolidation retains recent messages and takes open tasks and active sessions into account. | [Bot folders](../capabilities/bot-management/folders.mjs) · [Shared knowledge](../capabilities/knowledge/service.mjs) · [RoomDreamer](../bot/src/runtime/room-dreamer.mjs#L138) |
 | Usage | `usage.sqlite` records the purpose, model and available token counts for Summon’s own model requests. Remaining provider quota comes from separate queries. | [Usage ledger](../bot/src/agent/usage.mjs#L43) · [Model connections](MODEL_CONNECTIONS.md) |
 
 ## Where to read next
 
-- For a room with a missing specialist, see [EggBot and built-in roles](EGGBOT.md). Its replay example varies the team available for the same request.
+- For a room with a missing specialist, see [EggBot and built-in roles](EGGBOT.md), which documents expected behavior across three staffing setups alongside an observed live counterexample.
 - For model selection and work dispatch, see [Model routing and execution connections](MODEL_CONNECTIONS.md). The [platform contract](../capabilities/platform/contract.mjs#L619) defines the tools and their validation, and the [conversation engine](../bot/src/agent/engine.mjs) selects the tools available in a given session.
 - For client requests, the web backend serves pages, authenticates clients and forwards requests. The local gateway hosts the business APIs and event stream for protocol 3. The relay routes remote clients to a paired node, where work executes. [Web and app authentication](WEB_AUTH.md) · [Gateway](../capabilities/gateway/index.mjs) · [Node relay](../relay/src/server.mjs)
 - For installation and distribution, see [Operations](OPERATIONS.md) and [Client releases](CLIENT_RELEASES.md).

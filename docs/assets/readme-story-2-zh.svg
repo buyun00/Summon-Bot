@@ -170,14 +170,14 @@
       <g transform="translate(0, 70)" filter="url(#cardShadow)">
         <rect width="578" height="374" rx="18" fill="#FFFDF8" stroke="#E0DACB" stroke-width="1.3"/>
         <text x="22" y="38" class="font" font-size="22" fill="#413D35">• <tspan x="42" font-weight="700" fill="#1F1E1B">无关消息当场 quiet 静默</tspan>：每条群消息先经过</text>
-        <text x="42" y="72" class="font" font-size="22" fill="#413D35">关闭思考的 ① <tspan font-weight="700" fill="#2E633D">快读层</tspan>，气泡下只留一行折叠摘要。</text>
+        <text x="42" y="72" class="font" font-size="22" fill="#413D35">默认关闭思考的 ① <tspan font-weight="700" fill="#2E633D">快读层</tspan>，静默记录留在本机收件箱。</text>
         <text x="42" y="106" class="font" font-size="22" fill="#413D35">10:00 调勋章不改代码，主控与 EggBot 保持静默，</text>
         <text x="42" y="140" class="font" font-size="22" fill="#413D35">既不刷屏，又避免无效唤醒主模型。</text>
         <text x="22" y="188" class="font" font-size="22" fill="#413D35">• <tspan x="42" font-weight="700" fill="#B2634F">队友走弯路时免 @ 救场</tspan>：10:02 没人点名</text>
         <text x="42" y="222" class="font" font-size="22" fill="#413D35">工程专员。它听到策划要写脚本重下 FFmpeg，</text>
         <text x="42" y="256" class="font" font-size="22" fill="#413D35">就递上本机路径与技能，当场拦住重复安装！</text>
       <rect x="22" y="284" width="534" height="68" rx="11" fill="#EBF4EE"/>
-      <text x="36" y="310" class="mono" font-size="15.8" font-weight="600" fill="#2E633D">① 快读摘要走独立 room-message-summaries 通道，</text><text x="36" y="335" class="mono" font-size="15.8" font-weight="600" fill="#2E633D">绝不污染主模型上下文，也不触发多余回复</text>
+      <text x="36" y="310" class="mono" font-size="15.8" font-weight="600" fill="#2E633D">① 快读 quiet 只记入 Bot 独立收件箱不刷群，</text><text x="36" y="335" class="mono" font-size="15.8" font-weight="600" fill="#2E633D">转入 main 的成员在原消息下打「收到」确认</text>
     
       </g>
     </g>

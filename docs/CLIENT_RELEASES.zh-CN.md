@@ -7,11 +7,11 @@ Summon Bot 提供四类终端：普通网页、Windows / macOS（Apple Silicon�
 网页定稿、同步原生实现并提交推送后：
 - **Windows**：在本机打包并仅就位至本机发行目录（不从本机上传 GitHub）。
 - **GitHub Releases（Windows / macOS / Android）**：统一由 GitHub Actions 从同一提交独立构建并发布。
-- **iOS**：由 GitHub Actions 签名归档、上传并通过 TestFlight 内部测试组分发，操作见 [iOS 发布与推送教程](IOS_TESTFLIGHT.zh-CN.md)。
+- **iOS**：由 GitHub Actions 签名归档、上传并分发至 TestFlight 内部测试组（`Personal`）及外部测试组（`Alpha Test`），操作见 [iOS 发布与推送教程](IOS_TESTFLIGHT.zh-CN.md)。
 
 ## 1. 下载与更新来源顺序
 
-Windows x64 提供 Tauri NSIS EXE 安装包，Apple Silicon macOS 提供签名公证后的 Tauri arm64 DMG，Android 提供通用 APK。iOS 与 Android 首次连接时填写实例地址与访问令牌。
+Windows x64 提供 Tauri NSIS EXE 安装包，Apple Silicon macOS 提供签名公证后的 Tauri arm64 DMG，Android 提供通用 APK。iOS 与 Android 首次启动通过中转 Hub 账号登录并选择在线电脑节点。
 
 各端查询与下载按以下规则选取最新版本：
 
@@ -40,7 +40,7 @@ npm run release:all
 
 该命令基于当前 Git 提交构建 Windows 本机发行包、正式网页与后端：
 - **同协议发布**：可直接更新正式网页与后端，客户端沿各自渠道交付。
-- **协议切换发布**：先准备 Windows 本机包，再由安装器核对对应 GitHub Releases 与 TestFlight 内部测试组的实际可用状态（已配置 App Store Connect 时直接查询 Apple，否则读取同提交 Actions 分发结果）。
+- **协议切换发布**：先准备 Windows 本机包，再由安装器核对对应 GitHub Releases 与 TestFlight 组的实际可用状态（已配置 App Store Connect 时直接查询 Apple，否则读取同提交 Actions 分发结果）。
 - 首次准备 Tauri 桌面构建依赖可运行：`npm ci --prefix desktop-tauri --no-audit --no-fund`。
 
 也可按需单独执行：
@@ -66,15 +66,15 @@ npm run release:web -- --committed-only
   - `SUMMON_ANDROID_KEY_ALIAS`
   - `SUMMON_ANDROID_STORE_PASSWORD`
   - `SUMMON_ANDROID_KEY_PASSWORD`
-- **iOS**：由 [ios-testflight.yml](../.github/workflows/ios-testflight.yml) 在主分支 `release.json` 变更或手动触发时签名归档并上传 TestFlight 内部组。
+- **iOS**：由 [ios-testflight.yml](../.github/workflows/ios-testflight.yml) 在主分支 `release.json` 变更或手动触发时签名归档并分发至 TestFlight（内部组 `Personal` 与可选外部组 `Alpha Test`）。
 
 ## 4. 各端更新体验
 
 - **Windows Tauri 桌面端**：通过 NSIS EXE 安装至当前用户目录。应用启动后与运行期间自动检查更新（本机探测最长 1.2 秒，失败转 GitHub Releases）并在后台自动下载；就绪后左下角头像亮起提示点，点开头像弹窗菜单点击「安装更新」即可自动停服、静默覆盖并重启新版。
 - **macOS Tauri 桌面端**：同样在后台自动检查并下载签名公证后的 arm64 DMG；点开头像弹窗菜单点击「安装更新」后自动停服、静默挂载 DMG、原子替换 `.app` 并重启新版（目录不可写时自动兜底打开已下载的 DMG）。
 - **Android**：切回前台自动检查新版并在后台自动下载 APK；就绪后头像亮起提示点，点开头像菜单点击「安装更新」交由系统覆盖安装（首次需允许安装未知来源应用）。
-- **iOS**：通过 TestFlight 内部测试组接收并更新版本，详见 [iOS 发布与推送教程](IOS_TESTFLIGHT.zh-CN.md)。
+- **iOS**：通过 TestFlight（内部组 `Personal` 或公开外部组 `Alpha Test`）接收并更新版本，详见 [iOS 发布与推送教程](IOS_TESTFLIGHT.zh-CN.md)。
 
 ## 5. 正式环境边界
 
-- 本机仅运行独立 Tauri 桌面端内置的 `summon-runtime`（`%LOCALAPPDATA%/Summon Bot/summon-runtime`），业务数据位于 `D:/Relay-Bot-data`，入口与端口固定不变。源码 `dist/` 仅供构建中转；`D:/Relay-Bot-data/client-releases` 不作为后端构建中间目录清理，各目标只保留当前最新发行物。
+- 作者本机运行独立 Tauri 桌面端内置的 `summon-runtime`（`%LOCALAPPDATA%/Summon Bot/summon-runtime`），业务数据位于既有目录 `D:/Relay-Bot-data`，入口与端口固定不变（外部新装机器无此目录时默认使用 `%APPDATA%\Relay\data` 或 macOS 的 `~/Library/Application Support/Relay/data`）。源码 `dist/` 仅供构建中转；`D:/Relay-Bot-data/client-releases` 不作为后端构建中间目录清理，各目标只保留当前最新发行物。
