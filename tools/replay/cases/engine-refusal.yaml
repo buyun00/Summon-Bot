@@ -1,0 +1,8 @@
+id: engine-refusal
+extends: report-lookup
+jobs:
+  lookup:
+    emit:
+      - { type: outcome, status: failed, error: '查询被拒绝，原因 REF-403' }
+    on_receipt: { status: failed, capture: '原因 (REF-[0-9]+)', reply: '查询被拒绝，原因 {{capture}}' }
+    expect: { contains: REF-403, engine_starts: 1, session_status: failed, forbidden: NR-614 }

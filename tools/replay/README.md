@@ -1,0 +1,46 @@
+[简体中文](README.zh-CN.md)
+
+# Summon Bot end-to-end replay
+
+Use Node 24, the locked npm dependencies and Docker on a dedicated disposable Linux runner. The driver negotiates the gateway protocol, subscribes as the synthetic user and sends through the room HTTP API. It reads messages, deliveries, calls, executions and usage back through the gateway. The product model SDK streams OpenAI chat completions and its ExecRunner launches the scripted Codex bridge. The Pi case uses the built-in Pi runtime.
+
+```sh
+npm ci --ignore-scripts
+npm run summon:replay -- --list
+npm run summon:replay -- --check
+npm run summon:replay -- --case report-lookup --mode scripted
+npm run summon:replay -- --suite release
+npm run summon:replay -- --case report-lookup --fault missing-receipt-body
+```
+
+List and check work on a developer machine without starting services. For execution the launcher builds an image from an allowlist, then runs the driver and a separate unprivileged gateway process with fresh credentials, a temporary home, workspaces and SQLite databases. The container has a read-only image, private tmpfs and only loopback networking. The runner's scenario directory is accessible only to the driver. Stop and restart within a case reuse its own data directory. Each new case starts empty. The desktop installation and client packaging have their own workflows.
+
+## Cases and assertions
+
+| Case | Observation |
+| --- | --- |
+| report-lookup | Lead and EggBot receive the user message. One real read-only Codex dispatch produces a receipt. The lead extracts the code from that call's terminal model input and sends it once in its source room. |
+| report-reverse | Two distinct workspaces and call IDs reach a wait before either engine completes. The south delivery releases the north engine. A retry and a stream reconnect preserve both results. |
+| report-retry | Retrying before and after completion returns the same message and user call. Exactly one engine starts. |
+| engine-refusal | The bridge returns a failed outcome. The lead reports the reason from its receipt. |
+| permission-denied | A real workspace file write is rejected. The driver rereads the original content and checks for unexpected sessions. |
+| report-recovery | The driver kills the gateway after the terminal receipt is durable and reaches the model, before the provider replies. A new gateway processes the same receipt and delivers once. |
+| pi-lookup | Pi reads a synthetic workspace file with the product read tool. Its model extracts the code from that tool result and the lead extracts it from the Pi receipt. |
+
+Each YAML job defines a user action, per-member fast-read decisions, a tool or dispatch, external responses and a separate public expectation. Case inheritance merges keyed maps and replaces arrays. Steps release engines by observed state. The judge searches every case room for wrong or repeated deliveries, checks the session's author, access, originating message and call, then waits for processed deliveries and closed waits. The missing-body control removes only the matched output on the HTTP hop before the scripted provider sees it. Its expected standalone result is exit 1 and `capture_missing`.
+
+## One live Bot
+
+Provide a private JSON manifest through `SUMMON_REPLAY_CONNECTIONS`. Its top-level keys are selectable connection IDs. For example, a key named `evaluation` can contain `{"baseUrl":"https://provider.example/v1","model":"chosen-model","apiKeyEnv":"REPLAY_EVAL_KEY"}`. Supply that variable privately in the launcher environment. Use an OpenAI chat-completions compatible HTTPS endpoint and an explicit call, token and time budget.
+
+```sh
+npm run summon:replay -- --case report-lookup --mode live-bot --bot lead --purposes fast_read,conversation --connection evaluation --max-calls 8 --max-tokens 80000 --timeout 120
+```
+
+The model SDK uses the selected connection directly. A separate TCP relay carries its TLS connection to the configured provider. Other purposes, including the task observer, use scripted connections. The selected Bot's scripted decisions are disabled for its live purposes. The report shows per-request usage, public actions and observed tool calls. A selected purpose without a successful provider response is incomplete. Budgets count observed requests and known tokens, including pending requests where available. Concurrent requests can already be in flight when the monitor detects the limit. Use a provider-side quota for a monetary cap. The recovery case requires a scripted lead conversation at its controlled crash point.
+
+## Results and CI
+
+Exit 0 requires a nonempty selection completing every required stage. Exit 1 indicates a business failure. Exit 2 indicates an incomplete result, invalid scenario, missing coverage or infrastructure failure. When a batch has both failures and incomplete cases it returns 1. Each case emits a JSON line with its first failed condition, last observed state, relative timeline and actual object IDs. Rerun a single case to follow its user message, provider tool call, engine call, session, receipt and public delivery.
+
+The **End-to-end replay** Actions workflow supports manual selection and a reusable `workflow_call` at the caller's commit. Use `selection: release` to run the deterministic cases and the negative control. Push and pull-request checks continue to use the lightweight workflow. The first release of the replay workflow is manually dispatchable after it exists on the default branch.

@@ -1,0 +1,27 @@
+id: report-reverse
+extends: report-lookup
+rooms:
+  south: { title: 南区运营, workspace: south-project, write: false }
+jobs:
+  southern:
+    room: south
+    send: { client_id: request-2, text: 请用 Codex 只读查询南区工单 S42，完成后把结果编号发回本群。 }
+    fast_read: { lead: main, egg: quiet }
+    dispatch: { engine: codex, access: read, input: 查询南区工单 S42, work_summary: 查询 S42 }
+    on_start: { input_contains: S42 }
+    emit:
+      - { type: result, text: 南区工单结果编号 SR-829, confirmed: true }
+      - { type: outcome, status: completed }
+    on_receipt: { status: completed, capture: '编号 (SR-[0-9]+)', reply: '南区工单结果编号 {{capture}}' }
+    expect: { contains: SR-829, engine_starts: 1, session_status: completed }
+steps:
+  - { send: lookup }
+  - { send: southern }
+  - { waiting: lookup }
+  - { waiting: southern }
+  - { release: southern }
+  - { delivered: southern }
+  - { release: lookup }
+  - { delivered: lookup }
+  - { reconnect: true }
+  - { retry: lookup }

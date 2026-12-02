@@ -1,0 +1,19 @@
+id: pi-lookup
+rooms:
+  ops:
+    title: 北区档案
+    workspace: pi-project
+    write: false
+    files: { ticket.txt: 工单编号 PI-391 }
+jobs:
+  lookup:
+    room: ops
+    send: { client_id: request-pi, text: 请用内置 Pi 读取本项目 ticket.txt 中的 N17 工单编号并发回本群。 }
+    fast_read: { lead: main, egg: quiet }
+    dispatch: { engine: pi, access: read, input: 读取 ticket.txt 中的 N17 工单编号, work_summary: 读取 N17 }
+    pi_read: { path: ticket.txt, capture: '编号 (PI-[0-9]+)', reply: '工单编号 {{capture}}' }
+    on_receipt: { status: completed, capture: '编号 (PI-[0-9]+)', reply: '北区工单编号 {{capture}}' }
+    expect: { contains: PI-391, engine_starts: 0, session_status: completed }
+steps:
+  - { send: lookup }
+  - { delivered: lookup }

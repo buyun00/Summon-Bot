@@ -1,0 +1,98 @@
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { ReplayError, requireThat } from './scenarios.mjs';
+
+export class Gateway {
+  constructor(run, dir) { this.run = run; this.dir = dir; this.token = randomUUID(); }
+  async start() {
+    const child = fork('/opt/summon/gateway.mjs', [], {
+      cwd: this.dir, uid: 1000, gid: 1000, stdio: ['ignore','ignore','pipe','ipc'],
+      env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: join(this.dir, 'home'), TMPDIR: join(this.dir, 'tmp'), LANG: 'C.UTF-8', NODE_NO_WARNINGS: '1' },
+    });
+    this.child = child;
+    this.dead = new Promise(done => child.once('exit', (code, signal) => {
+      if (this.child === child && !this.stopping) this.run.fail(new ReplayError('runtime', 'Gateway exited: ' + (signal || code)));
+      done();
+    }));
+    let last = '';
+    child.stderr.on('data', chunk => { last = (last + chunk).slice(-1400); });
+    let timer;
+    try {
+      const ready = once(child, 'message').then(([v]) => v);
+      child.send({ dataRoot: join(this.dir, 'data'), token: this.token });
+      const result = await Promise.race([ready, this.dead.then(() => ({ error: 'Gateway exited before bootstrap. ' + last })),
+        new Promise(resolve => { timer = setTimeout(() => resolve({ error: 'Gateway startup timed out' }), 20000); })]);
+      requireThat(result.url, 'runtime', result.error || 'Gateway did not start');
+      this.url = result.url;
+      this.protocol = (await this.get('/bootstrap')).protocolVersion;
+      requireThat(this.protocol, 'runtime', 'Missing protocol version');
+      await this.connect();
+      this.run.note('gateway.ready');
+    } finally { clearTimeout(timer); }
+  }
+  headers() { return { authorization: 'Bearer ' + this.token, 'x-summon-protocol': String(this.protocol || ''), 'content-type': 'application/json' }; }
+  async request(path, method = 'GET', payload) {
+    const res = await fetch(this.url + '/api' + path, { method, headers: this.headers(), signal: AbortSignal.timeout(6000), body: payload && JSON.stringify(payload) });
+    const value = await res.json();
+    requireThat(res.ok, 'runtime', method + ' ' + path.split('?')[0] + ' returned ' + res.status + ' ' + JSON.stringify(value).slice(0, 300));
+    return value;
+  }
+  get(path) { return this.request(path); }
+  post(path, payload) { return this.request(path, 'POST', payload); }
+  async connect() {
+    this.stream?.abort();
+    const controller = new AbortController();
+    this.stream = controller;
+    const subscribe = async () => {
+      const res = await fetch(this.url + '/api/stream', { headers: this.headers(), signal: controller.signal });
+      requireThat(res.ok && res.headers.get('content-type')?.includes('text/event-stream'), 'runtime', 'Event subscription failed');
+      return res.body;
+    };
+    const initial = await subscribe();
+    this.pump = (async () => {
+      let body = initial;
+      while (!controller.signal.aborted) {
+        try {
+          for await (const chunk of body.pipeThrough(new TextDecoderStream())) {
+            if (chunk.length) this.run.changed(); // Notifications invalidate snapshots, including replayed notifications.
+          }
+        } catch (error) { if (controller.signal.aborted) return; }
+        if (!controller.signal.aborted) {
+          body = await subscribe();
+          this.run.note('stream.reconnected');
+        }
+      }
+    })().catch(error => { if (!controller.signal.aborted) this.run.fail(error); });
+  }
+  async stop(crash = false) {
+    const child = this.child;
+    if (!child) return;
+    this.stopping = true;
+    this.stream?.abort();
+    let timer;
+    if (child.exitCode == null && !child.signalCode) {
+      if (crash) child.kill('SIGKILL');
+      else if (child.connected) child.send('close', () => {});
+      timer = setTimeout(() => child.kill('SIGKILL'), 2200);
+    }
+    try { await this.dead; } finally { clearTimeout(timer); this.child = null; this.stopping = false; }
+  }
+}
+
+export async function pages(api, path, field = 'items', cursorKey = 'next_cursor') {
+  const out = [], visited = new Set();
+  let cursor;
+  do {
+    const page = await api.get(path + (cursor ? (path.includes('?') ? '&' : '?') + 'cursor=' + encodeURIComponent(cursor) : ''));
+    requireThat(Array.isArray(page[field]), 'runtime', 'Missing ' + field + ' in ' + path);
+    out.push(...page[field]);
+    cursor = page[cursorKey];
+    if (cursor) {
+      requireThat(!visited.has(cursor), 'runtime', 'Repeated cursor in ' + path);
+      visited.add(cursor);
+    }
+  } while (cursor);
+  return out;
+}

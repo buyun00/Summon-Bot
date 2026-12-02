@@ -1,0 +1,46 @@
+[English](README.md)
+
+# Summon Bot 端到端回放
+
+在专用的一次性 Linux 运行机上使用 Node 24、锁定的 npm 依赖和 Docker。驱动器用合成用户凭据协商网关协议，订阅事件流，通过群消息 HTTP API 发言，再从群消息、投递、调用、会话和用量 API 读回结果。产品模型 SDK 实际发送 OpenAI Chat Completions 流式请求，ExecRunner 启动脚本 Codex 引擎。Pi 案例使用产品内置的 Pi 运行时。
+
+```sh
+npm ci --ignore-scripts
+npm run summon:replay -- --list
+npm run summon:replay -- --check
+npm run summon:replay -- --case report-lookup --mode scripted
+npm run summon:replay -- --suite release
+npm run summon:replay -- --case report-lookup --fault missing-receipt-body
+```
+
+开发机可直接列出和检查剧本。执行回放时，启动器从指定的源码目录构建镜像，在容器中分别运行驱动器和低权限网关进程，每例分配短期凭据、独立用户目录、工作区和 SQLite 数据库。镜像只读，临时数据写入 tmpfs，全回放期间只开放回环通信。只有驱动器能读取剧本目录。恢复案例在本例内复用磁盘数据。桌面正式实例和客户端出包沿用各自流程。
+
+## 案例与判定
+
+| 案例 | 实际观察 |
+| --- | --- |
+| report-lookup | 主控与 EggBot 收到用户消息。Codex 接到一次只读派工。主控从模型请求里与该调用关联的终态回执提取编号，在原群交付一次。 |
+| report-reverse | 两个工作区和调用均进入等待，先释放南区，南区交付后才释放北区。重连及重发后两群各有一份正确结果。 |
+| report-retry | 等待时和完成后以原 clientId 重发，核对消息和用户调用 ID 相同，引擎仅启动一次。 |
+| engine-refusal | 引擎按协议发回失败终态，主控从回执读出拒绝原因并告知群内用户。 |
+| permission-denied | Bot 尝试写只读项目，平台拒绝。用户 API 回读原文件，检查是否出现额外工作会话。 |
+| report-recovery | 终态回执已经保存并抵达模型时暂扣模型应答，强制终止网关。新网关从同一数据库取回原回执，最终仅交付一次。 |
+| pi-lookup | Pi 用产品的 read 工具读取合成工作区文件，从该工具结果提取编号，主控再从真实 Pi 回执提取编号。 |
+
+YAML 中每个任务分别定义用户动作、各成员快读决策、工具或派工、外部应答和公开结果断言。案例可继承，按键合并对象并整体替换数组。步骤依据已观察到的状态释放结果。判定器检查全部案例群中的错投或重复交付，核对归属、权限、来源消息和调用，并等待投递处理及等待项收敛。正文丢失对照在脚本模型收到 HTTP 请求前移除匹配回执的输出，单独运行预期退出 1，定位为 `capture_missing`。
+
+## 单 Bot 真实模型
+
+用 `SUMMON_REPLAY_CONNECTIONS` 指向私有 JSON 配置文件，每个顶层键代表可选的连接 ID。例如 `evaluation` 可配置为 `{"baseUrl":"https://provider.example/v1","model":"chosen-model","apiKeyEnv":"REPLAY_EVAL_KEY"}`，密钥在启动器环境中提供。选择支持 OpenAI Chat Completions 的 HTTPS 地址，显式指定调用次数、token 和时间预算。
+
+```sh
+npm run summon:replay -- --case report-lookup --mode live-bot --bot lead --purposes fast_read,conversation --connection evaluation --max-calls 8 --max-tokens 80000 --timeout 120
+```
+
+产品 SDK 使用所选连接，通过独立的 TCP 转发进程与指定供应商建立 TLS 连接。其他用途及全局任务观察器仍走脚本连接，选中的真实用途停用脚本应答。报告按请求列出用量及公开动作、工具调用。指定用途缺少成功的供应商应答时，结果为未完成。监控依据已观察到的请求和已知 token 用量判断预算，计入已知在途请求，达到上限时可能已有并发请求发出。金额硬上限由供应商侧独立配额控制。恢复案例的受控中断点要求主控对话使用脚本模型。
+
+## 退出码和 CI
+
+退出 0 表示选中至少一例且必经阶段全部通过。退出 1 表示业务失败。退出 2 表示结论不完整、剧本错误、用途未覆盖或运行环境故障。批量出现 1 和 2 时返回 1。每例输出一行 JSON，含首个失败条件、末次观测、相对时间和真实对象 ID。单独重跑案例即可沿用户消息、供应商工具调用、引擎调用、会话、回执和群交付定位。
+
+GitHub Actions 的 **End-to-end replay** 支持手动选择，也支持通过 `workflow_call` 在调用方同一提交上复用。`selection: release` 执行确定性集合和正文丢失对照。日常推送和 PR 继续运行轻量检查。首版工作流进入默认分支后即可从 Actions 手动派发。

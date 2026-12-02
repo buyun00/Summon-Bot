@@ -1,0 +1,8 @@
+id: report-recovery
+extends: report-lookup
+steps:
+  - { send: lookup }
+  - { waiting: lookup }
+  - { release: lookup }
+  - { restart_at_receipt: lookup }
+  - { delivered: lookup }
