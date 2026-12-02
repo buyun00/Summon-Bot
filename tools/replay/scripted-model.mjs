@@ -55,6 +55,8 @@ async function pi(run, request, fs) {
 export async function scripted(run, bot, purpose, request, signal) {
   requireThat(!run.live(bot, purpose), 'scenario', 'A selected live purpose reached the script: ' + bot + '/' + purpose);
   const fs = facts(request.messages);
+  if (bot === 'global' && purpose === 'room_dream')
+    return { text: JSON.stringify({ room_memory: 'Synthetic replay summary.' }) };
   if (bot === 'global' && purpose === 'task_observer')
     return { text: JSON.stringify({ panel_update: { worth_showing: false, live_summary: null, milestone: null }, alert: null }) };
   // User POSTs can race model intake. Bind the actual POST response before matching its id.

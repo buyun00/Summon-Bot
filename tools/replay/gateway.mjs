@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { basename, join } from 'node:path';
 
 // The scenarios declare exactly one executable bridge. Keep the actual ExecRunner launch
@@ -23,6 +24,27 @@ function restrictPrograms(dataRoot, workspaces) {
   syncBuiltinESMExports();
 }
 
+// Both platform jobs resolve the same product role binding. At the fixture boundary,
+// route only the other background job to its own scripted SDK connection. The selected
+// job retains the model that the product resolved. Async context identifies its fetch
+// even when a foreground or another background request is pending at the same time.
+const scope = new AsyncLocalStorage();
+async function scopeModelRequests(background) {
+  const { ModelProvider } = await import('./bot/src/agent/provider.mjs');
+  const { bindModel, boundModel } = await import('./bot/src/agent/model.mjs');
+  const stream = ModelProvider.prototype.stream;
+  ModelProvider.prototype.stream = function(model, context, options) {
+    const { botId, purpose, runId, roomId, sessionId } = options?.usageContext || {};
+    if (botId === 'platform-observer' || botId === 'platform-dreamer') {
+      const expected = botId === 'platform-observer' ? 'task_observer' : 'room_dream';
+      if (purpose !== expected || model.provider !== background.shared) throw new Error('Unexpected background model binding for ' + botId + '/' + purpose);
+      const id = background.purposes[purpose];
+      if (id !== background.shared) model = boundModel(this.config, bindModel(this.config, { connection_id: id }, 'task_observer'));
+    }
+    return scope.run({ botId, purpose, runId, roomId, sessionId, connectionId: model.provider }, () => stream.call(this, model, context, options));
+  };
+}
+
 // Authorize the SDK's actual paid HTTP attempts, including transport retries. Pass the original
 // request and response through untouched. Neither the URL credentials nor the body go over IPC.
 function budgetProvider(baseUrl) {
@@ -40,7 +62,7 @@ function budgetProvider(baseUrl) {
       const id = randomUUID(), gate = Promise.withResolvers();
       pending.set(id, gate);
       try {
-        process.send({ authorize: id });
+        process.send({ authorize: id, scope: scope.getStore() });
         await gate.promise;
       } finally { pending.delete(id); }
     }
@@ -48,9 +70,10 @@ function budgetProvider(baseUrl) {
   };
 }
 
-process.once('message', async ({ dataRoot, token, baseUrl, workspaces }) => {
+process.once('message', async ({ dataRoot, token, baseUrl, workspaces, background }) => {
   try {
     restrictPrograms(dataRoot, workspaces);
+    await scopeModelRequests(background);
     if (baseUrl) budgetProvider(baseUrl);
     const { startGateway } = await import('./capabilities/gateway/index.mjs');
     const gateway = await startGateway({ dataRoot, token, releaseRoot: import.meta.dirname });

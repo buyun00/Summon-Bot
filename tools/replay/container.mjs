@@ -101,7 +101,7 @@ async function execute(spec, opt) {
   const run = new Run(spec, opt), root = await mkdtemp('/tmp/summon-replay-');
   const api = run.api = new Gateway(run, root);
   run.liveAttempts = 0;
-  run.permit = () => permitLive(run);
+  run.permit = scope => permitLive(run, scope);
   let server, budgetTimer, inFlight, actions;
   try {
     if (spec.kind === 'procedure') run.procedure = await loadProcedure(spec);

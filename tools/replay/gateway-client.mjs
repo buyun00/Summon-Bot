@@ -23,7 +23,7 @@ export class Gateway {
       if (message?.url || message?.error) startup.resolve(message);
       if (!message?.authorize) return;
       let ok = false;
-      try { await handshake.promise; await this.run.permit(); ok = true; }
+      try { await handshake.promise; await this.run.permit(message.scope); ok = true; }
       catch (error) { this.run.fail(error); }
       if (child.connected) child.send({ permit: message.authorize, ok }, () => {});
     });
@@ -37,6 +37,7 @@ export class Gateway {
     try {
       const baseUrl = this.run.opt.mode === 'live-bot' ? JSON.parse(process.env.SUMMON_REPLAY_PROVIDER).baseUrl : undefined;
       child.send({ dataRoot: join(this.dir, 'data'), token: this.token, baseUrl,
+        background: { shared: this.run.observerBinding, purposes: this.run.globalBindings },
         workspaces: Object.values(this.run.rooms).map(room => room.path) });
       const result = await Promise.race([startup.promise, this.dead.then(() => ({ error: 'Gateway exited before bootstrap. ' + last })),
         new Promise(resolve => { timer = setTimeout(() => resolve({ error: 'Gateway startup timed out' }), 20000); })]);

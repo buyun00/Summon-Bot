@@ -27,15 +27,19 @@ export async function prepare(run, root, server) {
     return id;
   };
   for (const purpose of [...purposes, 'task_observer']) routing[purpose] = { connection_id: script('global', purpose), model: 'script-model', thinking_level: null };
+  script('global', 'room_dream');
   const live = run.opt.mode === 'live-bot';
   if (live) {
     const provider = JSON.parse(process.env.SUMMON_REPLAY_PROVIDER);
     requireThat(process.env.SUMMON_REPLAY_KEY, 'scenario', 'Live credential unavailable');
     connections.push({ id: run.opt.connection, kind: 'api', name: run.opt.connection, provider: 'openai-compatible', api: 'openai-completions',
       ...provider });
+    if (run.opt.bot === 'global') routing.task_observer = { connection_id: run.opt.connection, model: provider.model, thinking_level: null };
     await ownedFile(join(config, 'model-credentials.json'), JSON.stringify({ [run.opt.connection]: { type: 'api_key', key: process.env.SUMMON_REPLAY_KEY } }));
   }
   run.bindings = {};
+  run.observerBinding = routing.task_observer.connection_id;
+  run.globalBindings = Object.fromEntries([...purposes,'task_observer','room_dream'].map(p => [p, run.live('global',p) ? run.opt.connection : 'global-' + p]));
   for (const alias of ['lead','egg',...Object.keys(run.spec.bots || {})]) {
     const entries = {};
     for (const purpose of purposes) entries[purpose] = { connection_id: run.live(alias, purpose) ? run.opt.connection : script(alias, purpose) };
@@ -81,7 +85,7 @@ export async function setup(run) {
     for (const [purpose, binding] of Object.entries(run.bindings[alias])) {
       requireThat(updated.effective_models?.[purpose]?.connection_id === binding.connection_id, 'scenario', alias + '/' + purpose + ' binding mismatch');
     }
-    requireThat(updated.effective_models.task_observer?.connection_id === 'global-task_observer', 'scenario', 'Observer binding mismatch');
+    requireThat(updated.effective_models.task_observer?.connection_id === run.observerBinding, 'scenario', 'Observer binding mismatch');
   }
   const engine = await api.request('/engines/codex','PATCH',{ enabled: true });
   requireThat(engine.available && engine.script === 'replay-engine.mjs' && !engine.detected_path, 'scenario', 'Scripted Codex bridge is unavailable or resolves a host CLI');
@@ -93,5 +97,5 @@ export async function setup(run) {
     room.id = created.id;
     run.note('room.ready', { room: room.id, workspace: room.workspaceId });
   }
-  console.log('Bindings', JSON.stringify({ ...run.bindings, task_observer: 'global-task_observer' }));
+  console.log('Bindings', JSON.stringify({ ...run.bindings, global: run.globalBindings }));
 }

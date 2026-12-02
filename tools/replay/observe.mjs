@@ -4,6 +4,10 @@ import { performance } from 'node:perf_hooks';
 
 const apiId = encodeURIComponent;
 const check = (value, msg) => requireThat(value, 'behavior', msg);
+const backgroundActors = { task_observer: 'platform-observer', room_dream: 'platform-dreamer' };
+function targetActor(run) {
+  return run.opt.bot === 'global' ? backgroundActors[run.opt.purposes[0]] : run.bots[run.opt.bot];
+}
 export async function usageRows(api) {
   const out = [];
   for (let offset = 0; ; offset += 100) {
@@ -15,30 +19,39 @@ export async function usageRows(api) {
 export async function usage(run, final = false) {
   const rows = (await usageRows(run.api)).filter(r => !run.baseline.has(r.id));
   const live = run.opt.mode === 'live-bot';
-  const allowed = new Set([...Object.values(run.bindings).flatMap(map => Object.values(map).map(v => v.connection_id)), 'global-task_observer']);
-  for (const row of rows) requireThat(allowed.has(row.connectionId), 'runtime', 'Unexpected model connection for ' + row.botId + '/' + row.purpose + ': ' + row.connectionId);
-  run.usage = rows.map(({ id, botId, roomId, purpose, connectionId, model, status, totalTokens, responseModel, responseId, httpStatus, usageSource }) =>
-    ({ id, botId, roomId, purpose, connectionId, model, status, totalTokens, responseModel, responseId, httpStatus, usageSource }));
+  const allowed = new Set([...Object.values(run.bindings).flatMap(map => Object.values(map).map(v => v.connection_id)), ...Object.values(run.globalBindings)]);
+  for (const row of rows) {
+    requireThat(allowed.has(row.connectionId), 'runtime', 'Unexpected model connection for ' + row.botId + '/' + row.purpose + ': ' + row.connectionId);
+    if (Object.hasOwn(backgroundActors, row.purpose)) requireThat(row.botId === backgroundActors[row.purpose] &&
+      row.connectionId === run.globalBindings[row.purpose], 'runtime', 'Background request crossed its binding: ' + row.id);
+  }
+  run.usage = rows.map(({ id, botId, roomId, sessionId, runId, purpose, connectionId, model, status, totalTokens, responseModel, responseId, httpStatus, usageSource }) =>
+    ({ id, botId, roomId, sessionId, runId, purpose, connectionId, model, status, totalTokens, responseModel, responseId, httpStatus, usageSource }));
   if (!live) return;
   const target = rows.filter(r => r.connectionId === run.opt.connection);
-  for (const r of target) requireThat(r.botId === run.bots[run.opt.bot] && run.opt.purposes.includes(r.purpose), 'runtime', 'Non-target live invocation ' + r.id + ' ' + r.botId + '/' + r.purpose);
+  for (const r of target) requireThat(r.botId === targetActor(run) && run.opt.purposes.includes(r.purpose), 'runtime', 'Non-target live invocation ' + r.id + ' ' + r.botId + '/' + r.purpose);
   const tokens = target.reduce((sum, r) => sum + (r.totalTokens || 0), 0);
   requireThat(target.length <= run.opt.maxCalls && tokens <= run.opt.maxTokens, 'incomplete', 'Live budget exhausted; calls=' + target.length + ' known tokens=' + tokens);
   requireThat(!target.some(r => r.id !== run.interruptedRequest && ['failed','unknown'].includes(r.status)), 'runtime', 'Live provider did not complete a request');
-  if (final) for (const p of run.opt.purposes) requireThat(target.some(r => r.purpose === p && r.status === 'succeeded' && r.sentModel && r.httpStatus >= 200 && r.httpStatus < 300),
+  if (final) for (const p of run.opt.purposes) requireThat(target.some(r => r.purpose === p && r.status === 'succeeded' && r.sentModel &&
+    r.httpStatus >= 200 && r.httpStatus < 300 && run.trace.some(t => t.stage === 'provider.authorized' && t.request === r.id)),
     'incomplete', 'No successful live provider response for ' + p);
   return target;
 }
 
-export async function permitLive(run) {
+export async function permitLive(run, scope) {
   requireThat(run.baseline && !run.error && !run.closing, 'incomplete', 'Live request outside the scored case');
+  requireThat(scope?.runId && scope.botId === targetActor(run) && run.opt.purposes.includes(scope.purpose) &&
+    scope.connectionId === run.opt.connection, 'runtime', 'Live transport scope differs from the selected actor and purpose');
   const target = await usage(run);
-  requireThat(target.some(r => r.status === 'pending'), 'incomplete', 'Live HTTP attempt lacks a pending target usage record');
+  const pending = target.filter(r => r.status === 'pending' && r.runId === scope.runId && r.botId === scope.botId && r.purpose === scope.purpose &&
+    r.roomId === scope.roomId && r.sessionId === scope.sessionId);
+  requireThat(pending.length === 1, 'incomplete', 'Live HTTP attempt lacks its unique pending target usage record');
   const tokens = target.reduce((sum, r) => sum + (r.totalTokens || 0), 0);
   requireThat(run.liveAttempts < run.opt.maxCalls && tokens < run.opt.maxTokens && performance.now() < run.deadline,
     'incomplete', 'Live HTTP budget exhausted before sending the next request');
   run.liveAttempts++;
-  run.note('provider.authorized', { attempt: run.liveAttempts, pending: target.filter(r => r.status === 'pending').map(r => r.id) });
+  run.note('provider.authorized', { attempt: run.liveAttempts, request: pending[0].id, ...scope });
 }
 
 export async function snapshot(run) {
@@ -164,7 +177,8 @@ async function verifyEvidence(run, job, conversations) {
 }
 
 export async function liveActions(run) {
-  const target = run.bots[run.opt.bot], tools = [], messages = [], inbox = [];
+  const target = targetActor(run), tools = [], messages = [], inbox = [];
+  if (run.opt.bot === 'global') return { background: run.usage.filter(r => r.botId === target && r.connectionId === run.opt.connection) };
   for (const room of Object.values(run.rooms)) {
     for (const m of await pages(run.api, '/rooms/' + apiId(room.id) + '/messages?limit=100','messages','cursor')) {
       if (m.senderId === target) messages.push({ room: room.id, id: m.id, text: m.content.slice(0,1000) });

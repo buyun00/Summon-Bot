@@ -28,8 +28,11 @@ export function options(argv) {
     for (const key of ['bot','purposes','connection','max-calls','max-tokens'])
       requireThat(!values[key], 'scenario', '--' + key + ' requires live-bot mode');
   }
-  const purposes = live ? (values.purposes || 'fast_read,conversation').split(',') : [];
-  requireThat(new Set(purposes).size === purposes.length && purposes.every(p => ['conversation','fast_read','pi_session'].includes(p)), 'scenario', 'Invalid --purposes');
+  const background = live && values.bot === 'global';
+  const purposes = live ? (values.purposes || (background ? '' : 'fast_read,conversation')).split(',') : [];
+  const allowed = background ? ['task_observer','room_dream'] : ['conversation','fast_read','pi_session'];
+  requireThat((!background || purposes.length === 1) && new Set(purposes).size === purposes.length &&
+    purposes.every(p => allowed.includes(p)), 'scenario', 'Invalid --purposes for ' + values.bot);
   if (values.fault) requireThat(values.fault === 'missing-receipt-body' && values.case === 'report-lookup', 'scenario', 'Use --fault missing-receipt-body with --case report-lookup');
   return { ...values, mode, purposes, timeout: positive(values.timeout ?? (live ? undefined : 90), 'timeout'),
     maxCalls: live ? positive(values['max-calls'], 'max-calls') : 0,
