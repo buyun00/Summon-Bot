@@ -1,24 +1,23 @@
 ---
 name: self-update
-description: 通过官方 manage_update 接口安全检查、下载并无人值守更新本机 Summon Bot（支持 Windows 与 macOS）
+description: 通过 manage_update 检查、下载和安装本机 Summon Bot 更新（Windows x64、macOS arm64）
 owner_bot: null
 env_slots: []
 ---
 
 # 本机自更新能力（self-update）
 
-## 怎么用
-- 使用平台工具 `manage_update` 管理本机 Summon Bot 的版本检查、预下载与静默更新（底层自动脱离进程树、等待当前回合排空后静默覆盖安装并重启，重启后自动往本房间回传升级结果）：
-  - `manage_update({ action: "status" })`：查看本机当前运行版本、构建号、已下载包与上一次自更新回执。
-  - `manage_update({ action: "check", expected_commit? })`：查询本机发行目录与 GitHub Releases 最新发行包；自研提交推送后可传入 `expected_commit`（commit 前缀）确认新包是否已产出。
-  - `manage_update({ action: "download", expected_commit?, source? })`：后台下载对应平台安装包并校验大小，不中断当前对话。
-  - `manage_update({ action: "install", expected_commit?, source?, room?, force? })`：自动补下载（如尚未下载）、启动脱离进程树的独立更新器并立即返回 `{ scheduled: true }`。收到 `scheduled: true` 后，简短告知用户即将离线重启（约 20–30 秒后上线）并立刻结束本回合，让系统完成排空与安装。
+用 `manage_update` 管理本机安装。
 
-## 授权规则
-- 若用户已在群里明确要求更新本机（例如“有新版直接更新”“打包完自动把自己更新了”），检查/下载就绪后可直接调用 `manage_update({ action: "install" })`。
-- 若用户未明确提出要立即更新（例如只是让你查版本、或者你主动发现有新版），先调用 `send` 附带 `prompt: { kind: "permission", ... }` 弹确认卡说明版本变化与短暂重启影响，获用户同意后再调用 `install`。
+- `manage_update({action:"status"})` 查看当前版本、构建号、已下载的包和上次更新回执。
+- `manage_update({action:"check",expected_commit:"<sha>"})` 查询本机发行目录和 GitHub Releases。省略 `expected_commit` 可查最新版。指定提交前缀时，`commitMatched` 表示候选包匹配目标，`alreadyRunningCommit` 表示本机已运行该提交。
+- `manage_update({action:"download",expected_commit:"<sha>"})` 等待下载结果再返回。预下载可指定 `source`，也可省略提交前缀。
+- `manage_update({action:"install",expected_commit:"<sha>"})` 按需下载并尝试安排独立更新器，可指定 `source`、`room` 或 `force`。仅当回执为 `scheduled:true` 才告知用户即将重启并结束本回合，让更新器排空、安装和重启。恢复后结果发往 `room` 指定的群，省略时发往当前群。若为 `scheduled:false`，按返回的 `status` 说明原因。
 
-## 标准自研闭环
-1. 代码修改完成并自检后，执行 `npm run release:version`、提交并推送到 `main`，触发 GitHub Actions 打包。
-2. 等待构建时使用 `manage_update({ action: "check", expected_commit: "<sha>" })` 核对新包就绪状态（可配合 `set_wakeup` 提醒，不必死循环轮询）。
-3. 确认新包就绪且符合上述授权规则后，调用 `manage_update({ action: "install", expected_commit: "<sha>" })`，向用户发出即将重启的简短提示后结束本回合；重启恢复后系统会自动往本房间回发升级结果。
+## 安装授权
+
+用户明确要求本机更新，包括“有新版直接更新”或“打包完自动更新”，包就绪后即可安装。若用户只问版本或 Bot 自行发现新版，用 `send` 的 `permission` 卡说明版本变化与短暂重启，获准后安装。
+
+## Summon 内自研更新
+
+完成源码修改并自检后，运行 `npm run release:version`，提交并推送到 `main` 触发 GitHub Actions 打包。用 `check` 和目标提交前缀查看进度，可用 `set_wakeup` 稍后再查。若本机已运行目标提交，直接告知。否则等 `commitMatched` 和 `updateAvailable` 均为真，再按上述授权与安装回执处理。

@@ -9,13 +9,28 @@ English | [简体中文](SKILL.md)
 
 # Credential vault and private input
 
-The context includes `vault_index`. Use `find({ kind: "vault", query? })` to see stored entries, field names and references of the form `{{vault:<id>.<key>}}`. Plaintext values stay out of the conversation context.
+Check the available `vault_index` first. It lists up to 24 entries. If the index or the entry is missing, use `find({kind:"vault",query})` to look up fields and `{{vault:<id>.<key>}}` references by name. The reference is enough to use a credential.
 
-Collect new account details, passwords, URLs, tokens or SSH key paths with a private `send` prompt. Never ask the user to post them in the room. A vault prompt has the form `prompt: { kind: "secret", title: "...", secret_target: { kind: "vault", vault_name: "Entry name", vault_category: "server|account|token|url" }, questions: [{ id, label, mode: "text"|"secret", field: "key" }] }`. Use `env_name` or `kind: "env"` when an environment variable is also needed. **Save to vault** is selected by default. On submission, the platform returns a usable vault reference.
+## Collect credentials
 
-## Use in a command or script
+Always collect passwords, tokens, sensitive URLs or SSH key paths through a private prompt. Use `mode:"secret"` for sensitive fields. Use `mode:"text"` only for information that may appear in the room receipt.
 
-1. The preferred method is to put `{{vault:<id>.<key>}}` directly in `shell`, `node`, `args` or `stdin` for `open_session(engine: "exec")`. For example, `ssh -i {{vault:aliyun_ecs.key_path}} {{vault:aliyun_ecs.user}}@{{vault:aliyun_ecs.host}} "docker ps"`. The runner substitutes the value before launching the process and masks it with the reference in returned output.
-2. For a field bound to an `env_name`, pass an array of variable names, e.g. `["VAR_NAME"]`, in `open_session`'s `input.env`.
+```js
+send({message:{
+  text:"请在隐私窗填写服务器密码。",
+  prompt:{
+    kind:"secret",
+    secret_target:{kind:"vault",vault_name:"服务器",vault_category:"server"},
+    questions:[{id:"password",label:"密码",field:"password",mode:"secret"}]
+  }
+}})
+```
 
-Keep passwords, tokens and private key contents out of chat history, source code, `SKILL.md` and shared knowledge. In a server or service access note, use the vault reference. Never read or print the host's protected `config/vault.json`, `config/runtime.env`, `config/deployment.json` or runtime tokens.
+To set an environment variable, use `secret_target.kind:"env"` and put `env_name` on the corresponding field in `questions[]`. **Save to vault** is selected by default. Use the returned `vault_item` or placeholders to reference the credential. If an environment-variable receipt contains only `configured_keys`, use the returned variable names.
+
+## Use at execution time
+
+- For `engine:"exec"`, place a vault reference directly in `input.shell`, `input.node`, `input.args` or `input.stdin`. For example, `ssh -i {{vault:aliyun_ecs.key_path}} {{vault:aliyun_ecs.user}}@{{vault:aliyun_ecs.host}} "docker ps"`. The runner substitutes the values before launching the process and masks them in its output.
+- To pass configured variables to `engine:"exec"`, supply an array of names in `input.env`, for example `["VAR_NAME"]`. External work engines receive configured host variables through their declared `env_slots`.
+
+Use only credential references in chat, code, `SKILL.md` and shared knowledge. Never read or print the host's `config/vault.json`, `config/runtime.env`, `config/deployment.json` or runtime tokens.

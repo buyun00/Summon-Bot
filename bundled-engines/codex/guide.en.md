@@ -4,13 +4,13 @@ English | [简体中文](guide.md)
 
 The executable is `codex`. On Windows, common locations include `%APPDATA%\npm\codex.cmd`, the npm vendor copy of `codex.exe` and `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe`. On macOS and Linux, check `~/.local/bin/codex` and `/opt/homebrew/bin/codex`.
 
-`bridge.mjs` launches `codex app-server` and uses JSON-RPC for native threads and turns, live progress, approvals and `turn/steer`. By default the bridge uses the host-authorized settings `sandbox: "danger-full-access"` and `approvalPolicy: "never"`. State ordinary task boundaries in `text`, for example, inspect read-only or leave production untouched. Override `sandbox` or `approvalPolicy` at the engine level only for maintenance or when the user explicitly requests different isolation. The `read-only` sandbox applies OS-level filesystem and network restrictions that can limit access to local credentials and external services.
+`bridge.mjs` launches `codex app-server` and uses JSON-RPC for native threads and turns, live progress, approvals and `turn/steer`. By default the bridge uses the host-authorized settings `sandbox: "danger-full-access"` and `approvalPolicy: "never"`. State ordinary task boundaries in `input.text`, for example, inspect read-only or leave production untouched. Only for maintenance or when the user explicitly requests different isolation, pass an override in `open_session` through `input.sandbox` or `input.approvalPolicy`, for example `input:{text:"检查项目说明",sandbox:"read-only"}`. The `read-only` sandbox applies OS-level filesystem and network restrictions that can limit access to local credentials and external services.
 
 ## Installation and diagnosis
 
-1. Use `open_session({ engine: "exec", input: { shell: "codex --version" } })` and `codex app-server --help` to check the local installation and its options.
-2. Check the bridge end to end with `open_session({ engine: "codex", workspace: "ws-summon-home", work_summary: "Check the Codex bridge", input: { text: "Reply only OK. Do not modify any files." } })`.
+1. Use `open_session({ engine: "exec", access: "read", work_summary: "检查 Codex 版本与协议参数", input: { shell: "codex --version; codex app-server --help" } })` to check the local CLI version and app-server options.
+2. Check the bridge's end-to-end response with `open_session({ engine: "codex", workspace: "ws-summon-home", access: "read", work_summary: "验证 Codex 桥接连通性", input: { text: "只回复 OK，不修改任何文件。" } })`.
 3. If the CLI is missing, recommend `npm i -g @openai/codex`. If it is signed out, use `codex login`.
-4. If upstream app-server options or events change, use `read` and `save_file` with `{ kind: "engine", id: "codex" }` to update `bridge.mjs` and its guide.
+4. If app-server options or events change, use `read` to inspect `bridge.mjs` for engine `codex`. A room specialist reports the engine ID and the failing command or protocol symptom to the platform maintenance lead or the user for bridge and guide maintenance.
 
 [Codex app-server](https://developers.openai.com/codex/app-server)

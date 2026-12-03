@@ -1,16 +1,22 @@
 ---
 name: sessions
-description: 异步后台执行任务（已启用的外部工作引擎、exec 命令/脚本、pi 轻量调研）
+description: 异步后台会话、exec 命令、Pi 多步核查、外部工作引擎与会话控制
 owner_bot: null
 env_slots: []
 ---
 
 # 后台执行与工作引擎（sessions）
 
-## 怎么用
-- **Summon Bot**：调用 `open_session` 启动异步会话，配合 `send_input`（`reply` / `steer` / `next`）续接或纠偏、`stop_session` 中断：
-  - 已启用的外部工作引擎（如 `agy`、`codex`、`claude-code`、`grok-build`）：通过 `work_engines` 查看当前启用引擎与分档（`standard` / `deep` / `fast`），开放式现场摸底、排障、编码与架构评估优先整包委派；
-  - `engine: "exec"`：运行确定性的单条本机命令（Windows 下为 PowerShell 5.1，顶层用 `;` 分隔勿用 `&&`）或自身 `scripts/*.mjs`；
-  - `engine: "pi"`：轻量文本阅读与无外部工作引擎时的兜底。
-- **工作引擎**：会话启动于授权工作区目录，进程环境变量中自动提供 `SUMMON_CAPABILITIES_DIR`（平台能力目录）、`SUMMON_KNOWLEDGE_DIR`（团队共享知识库）、`SUMMON_HOST_PROFILE_FILE`、`SUMMON_BOT_DIR` 以及调用方通过 `env` 显式注入的环境变量。
-- **中断恢复**：若因后台更新或重启收到 `interrupted_by_restart`，由发起 Bot 按 `can_continue` 与任务幂等性决定续跑、重跑或同步用户。
+用 `open_session` 分派后台工作。
+
+- `engine:"exec"` 用于 1–3 步确定性的本机速查或运行 Bot 自身的 `scripts/*.mjs`。Windows 下使用 PowerShell 5.1，顶层命令用 `;` 分隔。
+- `engine:"pi"` 用于轻量多步任务，例如核查日志或 CI、写一次性脚本、整理多份文档。
+- 跨文件工程、复杂根因排障与架构分析整包派给 `work_engines` 中标有 `primary: true` 的引擎，用户指定引擎时依其要求。按该引擎的 `tiers` 选择 `standard`、`deep` 或 `fast`，例如 `input:{text:"分析模块依赖",tier:"deep"}`。Claude Code 与 Grok Build 的桥接不会把派单的 `model`、`effort` 传给 CLI。遇到额度冷却时等待原会话恢复。
+
+## 回答、改向与续接
+
+- 用 `send_input` 的 `kind:"reply"` 回答待答请求。有多条时用 `request_id` 标明要回答哪条。
+- 运行中仅对支持且当前 `can_steer:true` 的会话用 `kind:"steer"` 改向。Claude Code 与 Grok Build 运行中不支持 `steer`。要改向先用 `stop_session`，停止确认后查看会话的 `can_continue`。
+- 已结束的轮次若 `can_continue:true`，用 `kind:"next"` 在原会话提交新要求，否则需要继续工作时另开会话。收到 `interrupted_by_restart` 时，发起 Bot 结合 `can_continue` 与重做是否会重复产生影响，决定续接、重跑或向用户说明。
+
+会话从授权工作区启动。进程可用 `SUMMON_CAPABILITIES_DIR`、`SUMMON_KNOWLEDGE_DIR` 和 `SUMMON_HOST_PROFILE_FILE`，由 Bot 发起时还有 `SUMMON_BOT_DIR`。`engine:"exec"` 通过 `input.env` 传变量名数组，例如 `["VAR_NAME"]`。外部引擎通过其声明的 `env_slots` 接收宿主已配置的值。

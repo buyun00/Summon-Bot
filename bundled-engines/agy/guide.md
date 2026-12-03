@@ -1,16 +1,20 @@
 # Antigravity (AGY) 工作引擎维护指南
 
 - 命令名：`agy`（Windows 下常见路径为 `%LOCALAPPDATA%\agy\bin\agy.exe` 或 `%LOCALAPPDATA%\Microsoft\WinGet\Links\agy.exe`；macOS/Linux 常见 `~/.local/bin/agy` 或 `/usr/local/bin/agy`）。
-- 桥接脚本：`bridge.mjs` 使用 `agy --input-format stream-json --output-format stream-json --dangerously-skip-permissions --disable-slash-commands` 以 NDJSON 双向流驱动任务，默认读取「设置 → 模型」中配置的 `standard` 档位（自动将基础模型名与思考深度拼为对应 CLI 模型 ID，兜底 `gemini-4-hydrogen-high`），支持实时工具进度上报、排队追加 `steer` 与 `--conversation` 会话续跑。
-- 额度读取：`quota.mjs` 读取本机 `antigravity-usage-monitor` 插件同步的 `cli-status-snapshot.json` 快照，实时上报各配额池的 5 小时与每周剩余比例及重置时间。
-- 模型分档（均可在设置页通过「AI 自动填写」按 `agy models` 最新目录自动更新）：
-  - `standard`（默认）：`gemini-4-hydrogen`（`high`），常规现场摸底、排障、脚本与中等修改；
-  - `deep`：`gemini-4-neon`（`xhigh`），复杂多文件工程、架构设计与疑难根因攻关；
-  - `fast`：`gemini-3.8-flash`（`low`），轻量速查与简单整理。
-- 效率约定：派给 AGY 的只读摸底/排障任务尽量将同端检查合并成少量复合脚本，快速收口输出实测结论与盲区，避免逐文件地毯式慢扫。
-- 自检与自愈：
-  1. 用 `open_session({ engine: "exec", input: { shell: "agy --version; agy models" } })` 检查本机安装、登录状态与可用模型清单；
-  2. 再用 `open_session({ engine: "agy", workspace: "ws-summon-home", work_summary: "验证 AGY 桥接连通性", input: { text: "只回复 OK，不修改任何文件。", tier: "fast" } })` 端到端验证；
-  3. 若报 `authentication required`，提示用户在终端执行一次交互式 `agy` 完成账号登录；
-  4. 若上游 `agy` 参数或 `stream-json` 协议变更，直接通过 `read` / `save_file`（`{ kind: "engine", id: "agy" }`）更新 `bridge.mjs` 与本指南。
-- 上游文档：`https://antigravity.google/docs/cli/headless`
+
+`bridge.mjs` 通过双向 NDJSON 驱动 `agy --input-format stream-json --output-format stream-json --dangerously-skip-permissions --disable-slash-commands`，实时上报工具进度，用 `--conversation` 续接。运行中 `steer` 默认中断当前轮并按新要求续跑，`interrupt:false` 才排队追加。
+
+按 `work_engines` 中 AGY 当前的 `tiers` 选 `standard`（默认）、`deep` 或 `fast`。桥接按派单的模型和思考深度生成 CLI 参数。未传模型时先取 `SUMMON_AGY_DEFAULT_MODEL`，也未设置时才用 `gemini-4-hydrogen-high`。可在「设置 → 模型」调整档位。`agy models` 提供本机可列出的目录，标为 `source:"preset"` 的目录是预设值。
+
+`quota.mjs` 读取本机 `antigravity-usage-monitor` 同步的 `cli-status-snapshot.json`。按上次快照中的五小时和每周剩余额度、重置时间作答，查看 `checkedAt` 和 `stale`（如有）。没有官方快照数据时没有额度可报。
+
+只读排障可把同一台机器上的相关检查合并为少量脚本，报告观察结果和仍待核实之处。
+
+## 安装与排障
+
+1. 用 `open_session({ engine: "exec", access: "read", work_summary: "检查 AGY 版本和模型目录", input: { shell: "agy --version; agy models" } })` 查看本机 CLI 版本和可列出的模型。
+2. 用 `open_session({ engine: "agy", workspace: "ws-summon-home", access: "read", work_summary: "验证 AGY 桥接连通性", input: { text: "只回复 OK，不修改任何文件。", tier: "fast" } })` 检查桥接，以实际返回 `OK` 确认本次推理可用。
+3. 若报 `authentication required`，请用户在终端交互运行 `agy` 完成登录。
+4. 若上游参数或 `stream-json` 协议变化，可用 `read` 查看引擎 `agy` 的 `bridge.mjs`。群专员将引擎 ID、失败的命令或协议现象交给平台维护主控或用户，由其维护桥接与指南。
+
+[Antigravity 无界面 CLI 文档](https://antigravity.google/docs/cli/headless)

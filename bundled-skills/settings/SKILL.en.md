@@ -1,6 +1,6 @@
 ---
 name: settings
-description: Read and change profile, appearance, chat connections, model routing, work engines, credential names, reminders, workspaces, the hub and updates
+description: Profile and appearance, chat connections and OAuth, model routing, work engines, credential names, reminders, workspaces, hub and updates
 owner_bot: null
 env_slots: []
 ---
@@ -9,15 +9,28 @@ English | [简体中文](SKILL.md)
 
 # System settings from a conversation
 
-When the user asks to inspect or change settings in a room or direct chat, the main-conversation Bot uses the corresponding tool and briefly reports the result.
+The main-conversation Bot handles settings requests in rooms and direct chats. For theme or font size, use `manage_settings({action:"get",section:"general"})`. Select the relevant section for other settings. Use `section:"all"` only for an overview.
 
-1. **Inspect settings.** Use `manage_settings({ action: "get", section?: "all" | "general" | "models" | "engines" | "secrets" | "wakeups" | "workspaces" | "hub" | "updates" })`. The snapshot includes the account nickname, theme, zoom, font sizes, model connections and quotas, locally available subscriptions, model assignments, work engine status and catalogs, and stored credential names.
-2. **Profile and appearance.** Change the display name with `manage_settings({ action: "update_profile", display_name: "..." })`. Change live preferences for all connected clients with `manage_settings({ action: "update_ui_preferences", theme?: "system"|"light"|"dark", desktop_zoom?: 50..160, desktop_font?: 90..160, mobile_zoom?: 50..160, mobile_font?: 90..160, reset_display?: true })`. Edit the host profile with `save_file({ space: { kind: "user", id: "user" }, path: "host-profile.md", content_or_source: "..." })`.
-3. **Chat connections and subscriptions** for room conversations, fast-read and standalone Pi. Import a locally signed-in subscription with `manage_settings({ action: "import_local_subscription", kind: "codex" | "grok", activate?: true })`. Use `manage_settings({ action: "save_model_connection", connection_id?, kind: "codex"|"grok"|"api", name?, provider?, api?, base_url?, model?, thinking_level?, allow_no_key?, context_window?, max_tokens?, balance_path?, balance_field?, balance_currency?, activate? })` for non-secret fields. For a separate subscription login, use `start_model_oauth`, send the user the returned authorization link and device code, then use `check_model_oauth` or `cancel_model_oauth`. Switch the default with `set_active_model({ connection_id })`. Use `test_model_connection`, `discover_model_choices`, `refresh_usage` and `remove_model_connection` for connectivity, catalog discovery, quota refresh and removal.
-4. **Model assignments.** Use `manage_settings({ action: "set_model_routing", role_routing?: { fast_read?, task_observer?, conversation?, pi_session? }, engine_routing?: { <engineId>: { standard?, deep?, fast? } }, primary_engine_id?, merge?: true })` for partial or complete changes. Request automatic allocation with `manage_settings({ action: "auto_recommend_models", apply?: true })`.
-5. **Local work engines** handle background coding, file changes, diagnosis and project tasks. Use `manage_settings({ action: "set_engine_enabled", engine_id: "agy"|"codex"|"claude-code"|"grok-build", enabled: true|false|null })` to enable, disable or restore autodetection. Use `set_primary_engine` with `engine_id` to select the main engine, `discover_engine_models` with `engine_id, fresh: true` to refresh its catalog, and `check_work_engine` with `engine_id, wake?: true` to request a self-check. These are actions of `manage_settings`.
-6. **Credentials, reminders, workspaces, hub and updates.** Use `manage_settings({ action: "list_env_keys" })` for names only and `manage_settings({ action: "delete_env_key", env_name })` for removal. Manage reminders and subscriptions with `set_wakeup` (delete with `remove: true` and `subscription: "<id>"`). Use `configure_workspace` for execution directories, `manage_hub` for the cloud hub and signed-in devices (including `list_devices` and `revoke_device`), and `manage_update` for client and host updates.
+## Profile and display
 
-## Credentials and destructive changes
+In `manage_settings`, `update_profile` sets the nickname with `display_name`. `update_ui_preferences` updates theme, desktop and mobile zoom and font size across connected clients immediately. Edit the host profile with `save_file({space:{kind:"user",id:"user"},path:"host-profile.md",content_or_source:content})`.
 
-Never ask the user to post an API key, password or token in chat. When creating or replacing an API key, environment credential or hub password, save the non-sensitive settings first or issue a private `send` prompt using `prompt: { kind: "secret", secret_target: { kind: "model_api_key" | "env" | "hub_login", ... }, questions: [...] }`. The prompt writes to secure storage on the host. Only remove existing model connections, disable an active primary engine or revoke credentials when the user requests it.
+## Chat connections and OAuth
+
+Use these `manage_settings` `action` values for room chat, fast reads and standalone Pi.
+
+- `import_local_subscription` imports a signed-in local subscription of `kind` `codex` or `grok`. Pass `activate:true` to activate it. `manage_settings({action:"save_model_connection",kind:"codex",name:"Codex"})` creates a subscription connection and returns `saved_id`. API connections use `kind` `api`. To edit a connection, pass `connection_id` and the non-sensitive fields to change.
+- Start device login with `manage_settings({action:"start_model_oauth",connection_id:id})`. If `login.status` is `starting`, call `check_model_oauth` with the same `connection_id`. Once both `login.verificationUri` and `login.userCode` arrive, send them to the user for authorization, then check the result. To cancel, call `cancel_model_oauth` with the same ID.
+- With a specific `connection_id`, `set_active_model` switches the default, `test_model_connection` checks connectivity, `discover_model_choices` lists models and `remove_model_connection` removes the connection. `refresh_usage` refreshes quotas globally.
+
+## Model routing and work engines
+
+- The `set_model_routing` action of `manage_settings` merges changes by default. `role_routing` maps chat roles and `engine_routing` maps each engine's `standard`, `deep` and `fast` tiers. For advice only, use `manage_settings({action:"auto_recommend_models",apply:false})` and explain the rationale. The returned routing is the current snapshot. For automatic allocation, pass `apply:true` (also the default). Report `recommendation.applied`. Claude Code and Grok Build store tier settings, but neither bridge passes `model` or `effort` to its CLI.
+- Get the engine ID from `find({kind:"engine"})`, including OpenCode and registered custom ACP engines. Enable it with `manage_settings({action:"set_engine_enabled",engine_id:id,enabled:true})`. `enabled:false` disables it and `enabled:null` restores autodetection. In the same tool, `set_primary_engine` selects the primary engine and `discover_engine_models` with `fresh:true` refreshes the catalog. Both take `engine_id`. `save_acp_engine` registers a custom ACP engine and `remove_engine` removes a custom entry.
+- `check_work_engine` refreshes detection by default. Dispatch a self-check with `manage_settings({action:"check_work_engine",engine_id:id,wake:true})`. A nonempty `wake_message_id` confirms dispatch. Report the task's actual response as the self-check result.
+
+## Credentials and other settings
+
+- In `manage_settings`, `list_env_keys` lists names and `delete_env_key` removes one by `env_name`. Collect passwords, API keys and tokens only through a private `send` prompt in `message.prompt` (`kind:"secret"`). Set sensitive fields to `mode:"secret"`. Save the model connection's non-sensitive settings first, then use `secret_target:{kind:"model_api_key",connection_id:id}` to store its key on the host. The `env` target writes a host variable named by the question's `env_name`. `hub_login` submits credentials for hub sign-in.
+- `set_wakeup` manages reminders and subscriptions. Delete with `remove:true` and `subscription:id`. `configure_workspace` manages execution directories. `manage_hub` manages the hub and signed-in devices (`list_devices`, `revoke_device`). `manage_update` handles client and host updates.
+- Remove existing model connections, disable the current primary engine or revoke credentials only when the user requests it.
