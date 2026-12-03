@@ -142,7 +142,9 @@ export class BotRuntime {
       if (!published || published.bot_id !== inbox.botId || published.run_id !== wait.run_id ||
           published.call_id !== wait.call_id || published.conversation_id !== wait.conversation_id ||
           inbox.run(wait.run_id)?.conversation_id !== wait.conversation_id) continue;
-      if (published.status === 'inline') {
+      if (published.status === 'pending_delivery') {
+        this.platform.deliveries.resumeAwaitedReceipt(published);
+      } else if (published.status === 'inline') {
         inbox.store.putRecord(R.wait, { ...wait, status: 'inline', result_position: published.result_position });
         owners.add(wait.run_id);
       } else if (published.status === 'access_revoked' && published.latest_event_id === wait.latest_event_id) {
@@ -174,7 +176,7 @@ export class BotRuntime {
   async receive(delivery) {
     if (this.closed) return { accepted: false, retryable: true, code: 'runtime_closed' };
     this.platform.getBot(delivery.bot_id);
-    const inbox = await this.inbox(delivery.bot_id);
+    const inbox = this.inboxes.get(delivery.bot_id) || await this.inbox(delivery.bot_id);
     if (runContext.protectedEvent(delivery.event) &&
         !this.platform.canReadEvent(delivery.event, { actor: botRef(delivery.bot_id) }))
       return { accepted: false, retryable: false, code: 'access_revoked' };
@@ -187,6 +189,26 @@ export class BotRuntime {
   }
 
   async inboxReceipt(botId, deliveryId) { return (await this.inbox(botId, { create: false }))?.receipt(deliveryId) || null; }
+
+  retainReturnWait(wait, delivery, inboxChecked) {
+    const inbox = this.inboxes.get(wait.bot_id);
+    if (!inbox) return !inboxChecked;
+    try {
+      const owner = inbox.run(wait.run_id);
+      if (owner && (activeRunStates.has(owner.state) || owner.state === 'suspended')) {
+        const local = inbox.wait(wait.id);
+        if (local?.status !== 'inline' && local?.status !== 'access_revoked' && !terminalCallStates.has(local?.status)) return true;
+        if (local?.status === 'unknown' && local.latest_event_id !== wait.latest_event_id) return true;
+      }
+      if (inboxChecked || delivery.status !== 'unknown') return false;
+      // A finished owner may already have processed this delivery before its acknowledgement was lost.
+      const received = inbox.store.getRecord(R.delivery, delivery.id);
+      return received?.state === 'received' && (received.revision ?? 1) >= (delivery.revision ?? 1);
+    } catch {
+      // A temporarily unreadable inbox still owns its outstanding receipts.
+      return true;
+    }
+  }
 
   deliveryRuns(botId, eventId) {
     const inbox = this.inboxes.get(botId);
@@ -433,10 +455,10 @@ export class BotRuntime {
     return roomPresence.roomLivePresence(this, roomId);
   }
 
-  applyFastReadDirective(botId, roomId, { action, reason, source = 'fast_read' } = {}) {
+  applyFastReadDirective(botId, roomId, { runId, action, reason, source = 'fast_read' } = {}) {
     if (!action || action === 'continue') return false;
     const job = this.activeRoomMainJob(botId, roomId);
-    if (!job) return false;
+    if (!job || job.runId !== runId) return false;
     const MAX_INTERRUPTS_PER_RUN = 3;
     const notice = {
       action,

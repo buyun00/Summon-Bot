@@ -368,10 +368,11 @@ export class TaskManager {
       const liveRoomTasks = this.rawForRoom(roomId).filter(t => liveStatuses.has(t.status));
       const reqOriginId = args.origin_message_id ? idOf(args.origin_message_id, 'event') : null;
       const nowMs = Date.now();
-      existing = liveRoomTasks.find(t => t.auto_created && t.owner_bot_id === context.actor.id)
-        || (reqOriginId ? liveRoomTasks.find(t => t.origin_message_id === reqOriginId) : null)
-        || liveRoomTasks.find(t => t.auto_created && liveRoomTasks.length === 1)
-        || liveRoomTasks.find(t => (nowMs - (Date.parse(t.created_at || 0) || 0)) < 30_000)
+      const newRequest = Boolean(reqOriginId && args.title);
+      existing = (reqOriginId && liveRoomTasks.find(t => t.origin_message_id === reqOriginId))
+        || liveRoomTasks.find(t => t.auto_created && (!newRequest || !t.origin_message_id) && t.owner_bot_id === context.actor.id)
+        || liveRoomTasks.find(t => t.auto_created && (!newRequest || !t.origin_message_id) && liveRoomTasks.length === 1)
+        || (!newRequest && liveRoomTasks.find(t => (nowMs - (Date.parse(t.created_at || 0) || 0)) < 30_000))
         || (!args.title && liveRoomTasks.length === 1 ? liveRoomTasks[0] : null)
         || (!args.title ? liveRoomTasks.find(t => t.owner_bot_id === context.actor.id) : null)
         || null;

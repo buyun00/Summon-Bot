@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { createWriteStream, existsSync } from 'node:fs';
 import { chmod, copyFile, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -44,6 +45,8 @@ export class SelfUpdateService {
     this.statePath = join(this.dataRoot, 'config', 'self-update.json');
     this.logPath = join(this.dataRoot, 'web', 'logs', 'self-update.log');
     this.downloadDir = join(tmpdir(), 'summon-self-update');
+    this.stateWrites = Promise.resolve();
+    this.preparingInstall = null;
     this.activeDownload = null;
     this.downloadProgress = null;
     this.installScheduled = null;
@@ -59,11 +62,14 @@ export class SelfUpdateService {
     return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
   }
 
-  async saveState(patch) {
-    const current = await this.readState();
-    const next = { ...current, ...patch };
-    await writeJsonAtomic(this.statePath, next);
-    return next;
+  saveState(patch) {
+    const write = this.stateWrites.then(async () => {
+      const next = { ...await this.readState(), ...patch };
+      await writeJsonAtomic(this.statePath, next);
+      return next;
+    });
+    this.stateWrites = write.catch(() => {});
+    return write;
   }
 
   async currentRelease() {
@@ -229,19 +235,29 @@ export class SelfUpdateService {
     const entries = await readdir(this.downloadDir, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
       if (!entry.isFile()) continue;
-      if (entry.name === keepFileName) continue;
+      const filePath = join(this.downloadDir, entry.name);
+      if (entry.name === keepFileName || filePath === this.preparingInstall?.installerPath || filePath === this.installScheduled?.installerPath) continue;
       if (/\.(?:exe|dmg|part)$/i.test(entry.name)) {
-        await rm(join(this.downloadDir, entry.name), { force: true }).catch(() => {});
+        await rm(filePath, { force: true }).catch(() => {});
       }
     }
   }
 
-  async download({ source = 'auto', expected_commit, force = false } = {}) {
-    if (this.activeDownload) {
-      return await this.activeDownload;
+  async download(args) {
+    const { installer, ...result } = await this.downloadPackage(args);
+    return result;
+  }
+
+  async downloadPackage({ source = 'auto', expected_commit, force = false } = {}) {
+    const expectedCommit = normalizeCommitPrefix(expected_commit);
+    const key = JSON.stringify([source, expectedCommit, force]);
+    while (this.activeDownload) {
+      const active = this.activeDownload;
+      if (active.key === key) return active.task;
+      await active.task.catch(() => {});
     }
     const task = (async () => {
-      const checked = await this.check({ source, expected_commit });
+      const checked = await this.check({ source, expected_commit: expectedCommit });
       if (!checked.supported) return { ...checked, action: 'download', downloaded: false };
       if (!checked._candidate) {
         return { ...checked, action: 'download', downloaded: false };
@@ -255,13 +271,15 @@ export class SelfUpdateService {
           message: `最新可用包为 v${rest.latest.version} (${rest.latest.buildNumber}, commit ${String(rest.latest.sourceCommit || '未知').slice(0, 7)})，尚未包含目标提交 ${rest.expectedCommit}，请等待 GitHub Actions 构建完成后重试。`,
         };
       }
-      if (!checked.updateAvailable && !force) {
+      if ((expectedCommit && !checked.commitMatched) || (!checked.updateAvailable && !force)) {
         const { _candidate, ...rest } = checked;
         return {
           ...rest,
           action: 'download',
           downloaded: false,
-          message: `当前已是最新版本 v${rest.current.version} (${rest.current.buildNumber})。`,
+          message: expectedCommit && !checked.commitMatched
+            ? `本机已运行指定提交 ${expectedCommit}。`
+            : `当前已是最新版本 v${rest.current.version} (${rest.current.buildNumber})。`,
         };
       }
 
@@ -292,6 +310,7 @@ export class SelfUpdateService {
             status: 'downloaded',
             downloaded: true,
             reused: true,
+            installer: downloadedMeta,
             current: checked.current,
             latest: checked.latest,
             size: info.size,
@@ -358,6 +377,7 @@ export class SelfUpdateService {
           status: 'downloaded',
           downloaded: true,
           reused: false,
+          installer: downloadedMeta,
           current: checked.current,
           latest: checked.latest,
           size: info.size,
@@ -370,11 +390,11 @@ export class SelfUpdateService {
       }
     })();
 
-    this.activeDownload = task;
+    this.activeDownload = { key, task };
     try {
       return await task;
     } finally {
-      if (this.activeDownload === task) this.activeDownload = null;
+      this.activeDownload = null;
     }
   }
 
@@ -392,10 +412,18 @@ export class SelfUpdateService {
     if (context.session) {
       reject('update_forbidden', '工作引擎子会话不可直接触发本机自更新，请返回结果交由主对话 Bot 发起', 403);
     }
-    if (this.installScheduled) {
+    if (this.preparingInstall || this.installScheduled) {
       reject('update_already_scheduled', '本机自更新已安排执行，请等待重启完成', 409);
     }
+    this.preparingInstall = {};
+    try {
+      return await this.scheduleInstall(args, context);
+    } finally {
+      this.preparingInstall = null;
+    }
+  }
 
+  async scheduleInstall(args, context) {
     const current = await this.currentRelease();
     if (!current.target.supported) {
       reject('update_unsupported', current.target.reason, 400);
@@ -409,7 +437,7 @@ export class SelfUpdateService {
       ? Math.max(MIN_DRAIN_TIMEOUT_MS, Math.min(MAX_DRAIN_TIMEOUT_MS, Math.round(rawTimeout)))
       : DEFAULT_DRAIN_TIMEOUT_MS;
 
-    const dl = await this.download({ source, expected_commit: expectedCommit, force });
+    const dl = await this.downloadPackage({ source, expected_commit: expectedCommit, force });
     if (!dl.downloaded) {
       return {
         ...dl,
@@ -418,11 +446,11 @@ export class SelfUpdateService {
       };
     }
 
-    const state = await this.readState();
-    const downloaded = state.downloaded;
+    const downloaded = dl.installer;
     if (!downloaded?.filePath || !existsSync(downloaded.filePath)) {
       reject('installer_missing', '已下载的安装包文件不存在，请重新下载', 500);
     }
+    this.preparingInstall.installerPath = downloaded.filePath;
 
     const updateId = randomUUID();
     const roomId = this.resolveRoomId(args, context);
@@ -465,6 +493,7 @@ export class SelfUpdateService {
 
     this.installScheduled = {
       id: updateId,
+      installerPath: downloaded.filePath,
       drainReadyFile,
       scheduledAt,
       drainTimeoutMs,
@@ -514,6 +543,7 @@ export class SelfUpdateService {
         stdio: 'ignore',
         windowsHide: true,
       });
+      await once(child, 'spawn');
       child.unref();
       return;
     }
@@ -535,6 +565,7 @@ export class SelfUpdateService {
         detached: true,
         stdio: 'ignore',
       });
+      await once(child, 'spawn');
       child.unref();
       return;
     }
@@ -552,7 +583,7 @@ export class SelfUpdateService {
     const pendingModels = (this.platform?.resources?.recordCurrentUsage?.()?.pending || [])
       .filter(item => item.resource === 'models').length;
 
-    if (activeRuns === 0 && !flushing && pendingModels === 0) {
+    if (activeRuns === 0 && !flushing && pendingModels === 0 && this.platform?.exec?.drainStatus?.().ready !== false) {
       scheduled.signaled = true;
       void writeFile(scheduled.drainReadyFile, new Date().toISOString(), 'utf8').catch(() => {});
     }

@@ -129,7 +129,8 @@ export class FastReadRuntime {
     const convId = keyOf('fast_read_watch', bot.id, room.id);
     const lease = this.platform.acquireModel({
       actor, execution_actor: actor, submitted_by: actor,
-      origin: { bot_id: bot.id, conversation_id: convId, conversation_kind: 'fast_read', run_id: runId, space: { kind: 'room', id: room.id } },
+      origin: { bot_id: bot.id, conversation_id: convId, conversation_kind: 'fast_read', run_id: runId,
+        event_ids: mainJob.context().origin.event_ids, space: { kind: 'room', id: room.id } },
     }, { reserve_tokens: 1500 });
     try {
       const stream = this.runtime.engine.provider.stream(model, { messages }, {
@@ -159,6 +160,7 @@ export class FastReadRuntime {
           action,
           reason: parsed?.reason || `${activity.actor_name} 已启动 ${activity.engine || '工作会话'}：${activity.summary}`,
           source: 'fast_read_peer_watch',
+          runId: mainJob.runId,
         });
       }
     } catch {
@@ -363,6 +365,7 @@ export class FastReadRuntime {
       const request = buildFastReadRequest(this, { bot, liveBot, room, roomId, batch, eventIds, snapshot, namingContext, model });
       if (!request) return this.runBatch(inbox, bot, roomId, batch.slice(0, Math.ceil(batch.length / 2)), controller);
       const { messages, maxTokens, keptPublic, selfMainPresence } = request;
+      const mainRunId = selfMainPresence && this.runtime.activeRoomMainJob(bot.id, roomId)?.runId;
 
       const priorState = inbox.store.getRecord(R.fastRead, roomId);
       let cacheSessionId;
@@ -379,10 +382,10 @@ export class FastReadRuntime {
         const next = new Promise(r => { doneSlot = r; });
         const tailChain = prev.then(() => next);
         this.cacheChains.set(cacheSessionId, tailChain);
-        releaseCacheSlot = () => {
+        releaseCacheSlot = doneSlot;
+        void tailChain.then(() => {
           if (this.cacheChains.get(cacheSessionId) === tailChain) this.cacheChains.delete(cacheSessionId);
-          doneSlot();
-        };
+        });
         try {
           await Promise.race([
             prev,
@@ -397,21 +400,21 @@ export class FastReadRuntime {
           throw waitErr;
         }
       }
-      const cachePoint = keptPublic.at(-1);
-      const roomCache = cachePoint
-        ? {
-            current: cachePoint.content[0].text,
-            throughMessageId: cachePoint.public_event_id,
-            previous: keptPublic.find(message => message.public_event_id === priorState?.cache_through_message_id)?.content[0].text,
-          }
-        : undefined;
-
-      check();
-      const estimate = contextTokens(messages);
-      const lease = this.platform.acquireModel(context(), { reserve_tokens: estimate + maxTokens });
       let beforeFetchError = null;
-      let answer;
+      let answer, lease;
       try {
+        const cachePoint = keptPublic.at(-1);
+        const roomCache = cachePoint
+          ? {
+              current: cachePoint.content[0].text,
+              throughMessageId: cachePoint.public_event_id,
+              previous: keptPublic.find(message => message.public_event_id === priorState?.cache_through_message_id)?.content[0].text,
+            }
+          : undefined;
+
+        check();
+        const estimate = contextTokens(messages);
+        lease = this.platform.acquireModel(context(), { reserve_tokens: estimate + maxTokens });
         const stream = this.runtime.engine.provider.stream(model, { messages }, {
           signal: controller.signal,
           maxTokens,
@@ -450,7 +453,7 @@ export class FastReadRuntime {
           : answer.generationBudget.input + answer.generationBudget.output;
         lease.finish({ tokens, outcome: answer?.stopReason || 'unknown' });
       } catch (error) {
-        lease.finish({ outcome: 'failed' });
+        lease?.finish({ outcome: 'failed' });
         throw beforeFetchError || error;
       } finally {
         releaseCacheSlot?.();
@@ -463,7 +466,7 @@ export class FastReadRuntime {
       }
 
       const parsed = parseFastReadResponse(answer, eventIds, namingContext);
-      if (parsed.mainDirective && selfMainPresence) {
+      if (parsed.mainDirective && mainRunId && this.runtime.activeRoomMainJob(bot.id, roomId)?.runId === mainRunId) {
         for (const route of batch) {
           if (route.event?.author?.id === 'user' || route.event?.senderId === 'user') {
             this.platform.room?.ackMessage?.(roomId, route.event_id, bot.id, '收到');
@@ -473,6 +476,7 @@ export class FastReadRuntime {
           action: parsed.mainDirective.action,
           reason: parsed.mainDirective.reason,
           source: 'fast_read_message',
+          runId: mainRunId,
         });
       }
       await this.commitDecisions(inbox, bot, room, batch, parsed.decisions, answer.roomCacheThroughMessageId, check, parsed.reason, null, parsed.naming);

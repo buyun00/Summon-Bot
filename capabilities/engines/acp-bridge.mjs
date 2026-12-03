@@ -542,7 +542,8 @@ async function runAcpBridge(startPayload) {
   }
 
   async function executePromptLoop(initialText) {
-    let nextText = String(initialText || '');
+    let nextText = pendingRedirect?.text ?? String(initialText || '');
+    pendingRedirect = null;
     while (!ending && !stopping) {
       turnInFlight = true;
       turnText = '';
@@ -618,7 +619,7 @@ async function runAcpBridge(startPayload) {
       if (msg.interrupt === true) {
         pendingRedirect = { id: msg.id, text: msg.text.trim() };
         emit('progress', { text: '收到硬改道指令，正在中断当前跑偏轮次…' });
-        sendCancel();
+        if (turnInFlight) sendCancel();
       } else {
         queuedMessages.push({ id: msg.id, text: msg.text.trim() });
         emit('progress', { text: '已排队补充指令，当前轮结束后自动续跑…' });

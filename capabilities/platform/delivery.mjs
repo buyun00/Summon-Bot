@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { assertRevision, idOf, identity, keyOf, reject, sameIdentity, sameRef } from './contract.mjs';
 import { messageEvent } from '../chatroom/service.mjs';
-import { waitRecords } from './calls.mjs';
+import { receiptOutcomes, waitRecords } from './calls.mjs';
 
 export const wakeupRecords = 'platform-wakeups';
 export const wakeupRunRecords = 'platform-wakeup-runs';
@@ -32,6 +32,10 @@ function dedupeKeyFor(botId, rule, at = null) {
   return keyOf('event', botId, rule.type, rule.room ?? null, authorKey, refKey);
 }
 
+function hasTerminalReturn(delivery) {
+  return delivery.event.type === 'call.receipt' && receiptOutcomes.has(delivery.event.status) && delivery.wait_refs?.length > 0;
+}
+
 function deliveryBackoffMs(attempts) {
   return Math.min(MAX_DELIVERY_BACKOFF_MS, 1000 * (2 ** Math.min(Math.max(0, attempts - 1), 6)));
 }
@@ -43,7 +47,8 @@ export class Deliveries {
       CREATE INDEX IF NOT EXISTS platform_delivery_event ON records (json_extract(data,'$.event.id')) WHERE kind='platform-deliveries';
       CREATE INDEX IF NOT EXISTS platform_wakeup_run_rule ON records (json_extract(data,'$.wakeup_id')) WHERE kind='platform-wakeup-runs'`);
     this.returningRecords = store.db.prepare(`SELECT data FROM records WHERE kind='platform-deliveries'
-      AND json_extract(data,'$.status') IN ('pending','unknown') AND COALESCE(json_extract(data,'$.retry_at'),0)<=?
+      AND json_extract(data,'$.status') IN ('pending','unknown')
+      AND (COALESCE(json_extract(data,'$.retry_at'),0)<=? OR json_extract(data,'$.retry_count')>=${MAX_DELIVERY_RETRIES})
       AND (json_extract(data,'$.status')='unknown' OR COALESCE(json_array_length(data,'$.wait_refs'),0)>0) ORDER BY rowid`);
     this.pendingRecords = store.db.prepare(`SELECT data FROM records WHERE kind='platform-deliveries'
       AND json_extract(data,'$.status')='pending' AND COALESCE(json_extract(data,'$.retry_at'),0)<=?
@@ -624,18 +629,48 @@ export class Deliveries {
     });
   }
 
-  scheduleDeliveryRetry(delivery, code = 'delivery_retry', keepUnknown = false) {
-    const attempts = (delivery.retry_count || 0) + 1;
+  resumeAwaitedReceipt(wait) {
+    const delivery = this.deliveriesFor(wait.latest_event_id).find(item => item.bot_id === wait.bot_id &&
+      item.status === 'dead_letter' && hasTerminalReturn(item) && item.wait_refs.some(link => link.id === wait.id));
+    if (delivery) this.store.save(deliveryRecords, { id: delivery.id, status: 'unknown', retry_at: null, dead_letter_at: null });
+  }
+
+  retainOpenReceiptWaits(delivery, runtime, inboxChecked = false) {
+    const current = this.store.get(deliveryRecords, delivery.id);
+    if (!current || (current.revision ?? 1) !== (delivery.revision ?? 1) || !['pending', 'unknown'].includes(current.status)) return null;
+    const cancelled = [];
+    const waits = current.wait_refs.filter(link => {
+      const wait = this.store.get(waitRecords, link.id);
+      if (wait?.latest_event_id !== current.event.id || !['pending_delivery', 'received'].includes(wait.status)) return false;
+      if (runtime.retainReturnWait(wait, current, inboxChecked)) return true;
+      cancelled.push(wait.id);
+      return false;
+    });
+    if (waits.length === current.wait_refs.length) return current;
+    return this.store.transaction(() => {
+      const processed_at = new Date().toISOString();
+      for (const id of cancelled) this.store.save(waitRecords, { id, status: 'cancelled', processed_at });
+      if (waits.length) return this.store.save(deliveryRecords, { id: current.id, wait_refs: waits });
+      this.store.save(deliveryRecords, { id: current.id, status: 'cancelled', code: 'wait_closed', retry_at: null, processed_at });
+      return null;
+    });
+  }
+
+  scheduleDeliveryRetry(runtime, delivery, code = 'delivery_retry', keepUnknown = false) {
+    const attempts = Math.min(MAX_DELIVERY_RETRIES, (delivery.retry_count || 0) + 1);
     const revision = delivery.revision ?? 1;
-    if (attempts >= MAX_DELIVERY_RETRIES) {
+    if (attempts === MAX_DELIVERY_RETRIES && hasTerminalReturn(delivery)) {
+      if (!this.retainOpenReceiptWaits(delivery, runtime)) return;
+    } else if (attempts === MAX_DELIVERY_RETRIES) {
       const deadAt = new Date().toISOString();
-      this.updateDelivery(delivery.id, revision, {
+      const dead = this.updateDelivery(delivery.id, revision, {
         status: 'dead_letter',
         code,
         retry_count: attempts,
         retry_at: null,
         dead_letter_at: deadAt,
       });
+      if (!dead) return;
       this.recordWakeupOutcome(delivery.event.id, delivery.bot_id, { outcome: 'failed', error: code });
       this.emit('delivery.dead_letter', { id: delivery.id, bot_id: delivery.bot_id, event_id: delivery.event.id, code });
       return;
@@ -655,59 +690,72 @@ export class Deliveries {
       const now = Date.now();
       const deliveries = [...this.returningRecords.all(now), ...this.pendingRecords.all(now, 512)];
       for (const row of deliveries) {
-        const delivery = JSON.parse(row.data);
-        const { id, bot_id, event, wait_refs = [], revision = 1, match_sources = [] } = delivery;
+        let delivery = JSON.parse(row.data);
+        const { id, bot_id, event, revision = 1, match_sources = [] } = delivery;
+        const extendedRetry = delivery.retry_count >= MAX_DELIVERY_RETRIES;
+        if (extendedRetry && delivery.retry_at > now) {
+          this.retainOpenReceiptWaits(delivery, runtime);
+          continue;
+        }
+        let prior;
+        try { prior = (delivery.status === 'unknown' || extendedRetry) ? await runtime.inboxReceipt(bot_id, id) : null; }
+        catch {
+          this.scheduleDeliveryRetry(runtime, delivery, 'inbox_receipt_unavailable', true);
+          continue;
+        }
+        const alreadyReceived = prior?.accepted && (prior.revision ?? 1) >= revision;
+        if (extendedRetry && !alreadyReceived) {
+          delivery = this.retainOpenReceiptWaits(delivery, runtime, true);
+          if (!delivery) continue;
+        }
+        const wait_refs = delivery.wait_refs || [];
         let readable, waitAccess;
         try {
           readable = this.canReadEvent(bot_id, event);
           waitAccess = new Map(wait_refs.map(wait => [wait.id, readable && (!wait.input_call_id || this.canReadWait(wait, event))]));
         } catch {
-          this.scheduleDeliveryRetry(delivery, 'read_check_failed', delivery.status === 'unknown');
+          this.scheduleDeliveryRetry(runtime, delivery, 'read_check_failed', delivery.status === 'unknown');
           continue;
         }
         const read = readable && (!wait_refs.length || match_sources.length > 0 || [...waitAccess.values()].some(Boolean));
-        let prior;
-        try { prior = delivery.status === 'unknown' ? await runtime.inboxReceipt(bot_id, id) : null; }
-        catch {
-          this.scheduleDeliveryRetry(delivery, 'inbox_receipt_unavailable', true);
-          continue;
-        }
-        if (prior?.accepted && (prior.revision ?? 1) >= revision) {
+        if (alreadyReceived) {
           const acceptedAccess = new Map([...waitAccess].map(([waitId, allowed]) =>
             [waitId, allowed && delivery.sent_wait_access?.[waitId] !== false]));
           this.markReceived(delivery, acceptedAccess, prior);
           continue;
         }
         if (!read && !wait_refs.length) {
-          this.updateDelivery(id, revision, { status: 'access_revoked' });
+          if (!this.updateDelivery(id, revision, { status: 'access_revoked' })) continue;
           this.recordWakeupOutcome(event.id, bot_id, { outcome: 'failed', error: 'access_revoked' });
           continue;
         }
         const body = read ? event : { id: event.id, kind: 'event', type: event.type, call_id: event.call_id, status: event.status,
           result_position: event.result_position, result_access: 'revoked', time: event.time, author: event.author };
-        if (!this.updateDelivery(id, revision, { status: 'unknown', sent_wait_access: Object.fromEntries(waitAccess) })) continue;
+        if (!this.updateDelivery(id, revision, { status: 'unknown', sent_wait_access: Object.fromEntries(waitAccess) }, delivery.status)) continue;
         let result;
         try { result = await runtime.receive({ id, bot_id, event: body, match_sources, wait_refs, revision }); }
         catch (error) {
           if ([400, 403, 404, 409].includes(error.status)) {
-            this.updateDelivery(id, revision, { status: 'rejected', code: error.code || 'delivery_rejected' });
+            if (!this.updateDelivery(id, revision, { status: 'rejected', code: error.code || 'delivery_rejected' })) continue;
             this.recordWakeupOutcome(event.id, bot_id, { outcome: 'failed', error: error.code || 'delivery_rejected' });
-          } else this.scheduleDeliveryRetry(delivery, error.code || 'receive_failed', true);
+          } else this.scheduleDeliveryRetry(runtime, delivery, error.code || 'receive_failed', true);
           continue;
         }
         if (result?.accepted) this.markReceived(delivery, waitAccess, result);
-        else if (result?.retryable !== false) this.scheduleDeliveryRetry(delivery, result?.code || 'delivery_deferred', false);
+        else if (result?.retryable !== false) this.scheduleDeliveryRetry(runtime, delivery, result?.code || 'delivery_deferred', false);
         else {
-          this.updateDelivery(id, revision, { status: 'rejected', code: result.code || 'delivery_rejected' });
+          if (!this.updateDelivery(id, revision, { status: 'rejected', code: result.code || 'delivery_rejected' })) continue;
           this.recordWakeupOutcome(event.id, bot_id, { outcome: 'failed', error: result.code || 'delivery_rejected' });
         }
       }
     } finally { this.flushing = false; }
   }
 
-  updateDelivery(id, revision, value) {
+  updateDelivery(id, revision, value, expectedStatus) {
     const current = this.store.get(deliveryRecords, id);
-    if (current && (current.revision ?? 1) === revision) return this.store.save(deliveryRecords, { id, ...value });
+    if (!current || (current.revision ?? 1) !== revision || !['pending', 'unknown'].includes(current.status)) return;
+    if (expectedStatus && current.status !== expectedStatus) return;
+    return this.store.save(deliveryRecords, { id, ...value });
   }
 
   markReceived(delivery, waitAccess, receipt) {

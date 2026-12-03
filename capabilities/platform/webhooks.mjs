@@ -563,6 +563,17 @@ export class WebhookManager {
     if (!room) failAndLog('room_not_found', '目标群聊不存在', 404);
     if (room.archivedAt) failAndLog('room_archived', '目标群聊已归档', 409);
 
+    const ingest = () => this.ingestInRoom(webhook, room, payload, { cleanIdem, cleanQueuedAt, source, preview, failAndLog });
+    const receipt = webhook.mode === 'event' ? this.platform.store.transaction(ingest) : ingest();
+    if (!receipt) failAndLog('no_target_bot', '目标群内暂无可用 Bot 处理该事件', 409);
+    if (!receipt.deduplicated) {
+      if (receipt.event_id) this.platform.runtime?.wake?.();
+      this.platform.emit('room', { id: room.id });
+    }
+    return receipt;
+  }
+
+  ingestInRoom(webhook, room, payload, { cleanIdem, cleanQueuedAt, source, preview, failAndLog }) {
     const dedupId = cleanIdem ? JSON.stringify([webhook.id, cleanIdem]) : null;
     if (dedupId) {
       const existing = this.platform.store.get(webhookDedupRecords, dedupId);
@@ -615,9 +626,7 @@ export class WebhookManager {
       const targetBot = candidateIds
         .map(id => this.platform.store.get('platform-bots', id))
         .find(bot => bot && bot.enabled !== false && !bot.archivedAt && room.members.includes(bot.id));
-      if (!targetBot) {
-        failAndLog('no_target_bot', '目标群内暂无可用 Bot 处理该事件', 409);
-      }
+      if (!targetBot) return null;
       const eventUid = randomUUID();
       const customHint = webhook.instructions ? `处理要求：${webhook.instructions}。` : '';
       const replayHint = cleanQueuedAt ? `（本事件原于 ${cleanQueuedAt} 抵达云端中枢，本机恢复在线后由中枢自动补推。）` : '';
@@ -645,7 +654,6 @@ export class WebhookManager {
         [{ id: keyOf('webhook', webhook.id), revision: webhook.revision || 1, kind: 'external_event' }],
         [],
       );
-      this.platform.runtime?.wake?.();
       result = { event_id: event.id, bot_id: targetBot.id };
     }
 
@@ -674,7 +682,6 @@ export class WebhookManager {
       });
       if ((webhook.trigger_count || 0) % 25 === 0) this.pruneOldDedup();
     }
-    this.platform.emit('room', { id: room.id });
 
     return {
       ok: true,
