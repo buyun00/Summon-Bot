@@ -92,6 +92,7 @@ export const modelEngineSettingActions = new Map(Object.entries({
     }
     const result = await platform.models.importLocal(args.kind, { activate: args.activate === true });
     platform.initializeDefaults();
+    platform.nerves?.onConnectionChanged?.(result?.importedId, { reason: 'import_local' });
     platform.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: result?.importedId || null });
     const imported = result.connections?.find(c => c.id === result.importedId) || null;
     return {
@@ -130,6 +131,7 @@ export const modelEngineSettingActions = new Map(Object.entries({
     };
     const result = await platform.models.save(payload);
     if (args.activate === true) platform.initializeDefaults();
+    platform.nerves?.onConnectionChanged?.(result?.savedId || args.connection_id, { reason: 'saved' });
     platform.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: result?.savedId || args.connection_id || null });
     const saved = result.connections?.find(c => c.id === result.savedId) || null;
     const needsApiKey = Boolean(saved && saved.kind === 'api' && !saved.configured && !saved.allowNoKey);
@@ -247,6 +249,7 @@ export const modelEngineSettingActions = new Map(Object.entries({
     const updated = platform.engines.setEnabled(args.engine_id, args.enabled === undefined ? true : args.enabled);
     platform.emit('engine');
     platform.emit('models.changed');
+    platform.nerves?.onEngineChanged?.(args.engine_id, { reason: updated.enabled ? 'enabled' : 'disabled', enabled: Boolean(updated.enabled) });
     if (updated?.available) platform.models.ensureEngineRouting(args.engine_id);
     if (!platform.models.closing) void platform.models.refreshUsage(false).catch(() => {});
     const primaryId = platform.models.primaryEngineId?.() ?? null;
@@ -286,6 +289,7 @@ export const modelEngineSettingActions = new Map(Object.entries({
     });
     platform.emit('engine');
     platform.emit('models.changed');
+    platform.nerves?.onEngineChanged?.(saved.id, { reason: 'acp_saved', enabled: Boolean(saved.enabled) });
     if (saved?.available) platform.models.ensureEngineRouting(saved.id);
     const primaryId = platform.models.primaryEngineId?.() ?? null;
     return {
@@ -314,5 +318,26 @@ export const modelEngineSettingActions = new Map(Object.entries({
     if (!args.engine_id) reject('invalid_arguments', '请提供工作引擎 engine_id');
     const roomId = context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null;
     return { ...platform.checkWorkEngine(args.engine_id, { roomId, wake: args.wake === true }) };
+  },
+
+  probe_capabilities(platform, args) {
+    if (args.engine_id) {
+      return { engine_id: args.engine_id, profile: platform.capabilityProfile.probeEngine(args.engine_id, { write: true }) };
+    }
+    return { profile: platform.capabilityProfile.probeAll({ write: true }) };
+  },
+
+  save_engine_capabilities(platform, args) {
+    if (!args.engine_id) reject('invalid_arguments', '请提供工作引擎 engine_id');
+    platform.nerves?.suppressSelfWrite?.(`engine:${args.engine_id}`, 30_000);
+    const saved = platform.capabilityProfile.recordVerifiedEngineCheck(args.engine_id, {
+      ...(Array.isArray(args.capabilities) ? { capabilities: args.capabilities } : {}),
+      ...(Array.isArray(args.input_modalities) ? { input_modalities: args.input_modalities } : {}),
+      ...(typeof args.best_for === 'string' ? { best_for: args.best_for } : {}),
+      ...(Array.isArray(args.mcp_servers) ? { mcp_servers: args.mcp_servers } : {}),
+      check: { capability: 'onboarding_interview', ok: true },
+    });
+    platform.emit('engine');
+    return { engine_id: args.engine_id, profile: saved };
   },
 }));

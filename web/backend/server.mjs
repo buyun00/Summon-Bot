@@ -90,6 +90,7 @@ export async function startWeb({ host = '127.0.0.1', port = 8787, dataRoot, getR
     if (typeof req.headers['last-event-id'] === 'string') headers['Last-Event-ID'] = req.headers['last-event-id'];
     if (writes && req.headers['content-type']) headers['Content-Type'] = req.headers['content-type'];
     if (writes && req.headers['content-length']) headers['Content-Length'] = req.headers['content-length'];
+    if (writes && typeof req.headers['x-attachment-name'] === 'string') headers['X-Attachment-Name'] = req.headers['x-attachment-name'];
     const outgoing = (target.protocol === 'https:' ? httpsRequest : httpRequest)(target, { method: req.method, headers }, incoming => {
       const responseHeaders = Object.fromEntries(Object.entries(incoming.headers).filter(([key]) => !hopHeaders.has(key.toLowerCase()) && key.toLowerCase() !== 'set-cookie'));
       responseHeaders['Cache-Control'] = 'private, no-store, no-transform';

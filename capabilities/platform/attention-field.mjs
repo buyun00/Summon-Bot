@@ -1,0 +1,764 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { botMaintenanceLeadId, eggbotRole } from '../bot-management/roles.mjs';
+import { assertRevision, keyOf, reject } from './contract.mjs';
+
+export const tensionRecords = 'attention-field';
+export const ideaRecords = 'platform-ideas';
+
+export const TENSION_DOMAINS = Object.freeze([
+  'host.onboarding',
+  'capability',
+  'external.watch',
+  'personal.rhythm',
+  'team.reflect',
+  'room.work',
+]);
+
+export const TENSION_STATUSES = Object.freeze([
+  'open',
+  'active',
+  'resolved',
+  'expired',
+  'dismissed',
+]);
+
+export const TENSION_VISIBILITIES = Object.freeze([
+  'domain_private',
+  'shared_signal',
+]);
+
+export const EVIDENCE_KINDS = Object.freeze([
+  'user_message',
+  'external_event',
+  'tool_result',
+]);
+
+const ACTIVE_STATUSES = new Set(['open', 'active']);
+const STEP_STATUSES = new Set(['claimed', 'done', 'released']);
+const IDEA_STATUSES = new Set(['open', 'adopted', 'dismissed', 'snoozed']);
+const MAX_PULSE_ITEMS = 10;
+const PULSE_TTL_MS = 24 * 60 * 60 * 1000;
+const BACKOFF_MINUTES = [20, 45, 90, 180];
+
+const SECRET_RE = [
+  /\b(?:Bearer|Basic)\s+[^\s,"'\\}]{8,}/gi,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
+  /\b(?:sk-|xai-|ghp_|gho_|AIza|AKIA|xox[baprs]-)[A-Za-z0-9_-]{12,}\b/g,
+  /-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY-----/gi,
+  /(["']?(?:access_token|refresh_token|api_key|apiKey|password|passwd|secret|cookie|private_key|authorization)["']?\s*[:=]\s*["']?)[^\s,"'\\}]{6,}/gi,
+];
+
+function cleanStr(value, maxLen = 300) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+
+function scrubSignalText(raw, maxLen = 140) {
+  let text = cleanStr(raw, maxLen);
+  for (const re of SECRET_RE) {
+    text = text.replace(re, '[redacted]');
+  }
+  return text;
+}
+
+function clampEnergy(value, fallback = 0.7) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Number(Math.max(0.05, Math.min(1, num)).toFixed(3));
+}
+
+function normalizeEvidenceRefs(raw, nowIso) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const kind = typeof item.kind === 'string' ? item.kind.trim() : '';
+    const id = typeof item.id === 'string' ? item.id.trim().slice(0, 200) : '';
+    // Strictly accept only original evidence kinds; bot messages/paraphrases never count.
+    if (!EVIDENCE_KINDS.includes(kind) || !id) continue;
+    const k = `${kind}:${id}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({
+      kind,
+      id,
+      at: typeof item.at === 'string' && Number.isFinite(Date.parse(item.at)) ? item.at : nowIso,
+    });
+  }
+  return out.slice(-30);
+}
+
+function mergeEvidenceRefs(existing = [], incoming = []) {
+  const map = new Map();
+  for (const item of existing) {
+    if (item?.kind && item?.id) map.set(`${item.kind}:${item.id}`, item);
+  }
+  let added = 0;
+  for (const item of incoming) {
+    const k = `${item.kind}:${item.id}`;
+    if (!map.has(k)) {
+      map.set(k, item);
+      added++;
+    }
+  }
+  return { merged: [...map.values()].slice(-30), added };
+}
+
+function normalizeArtifactRefs(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw.slice(0, 20)) {
+    if (!item || typeof item !== 'object') continue;
+    const kind = cleanStr(item.kind, 40);
+    const id = cleanStr(item.id, 240);
+    if (kind && id) out.push({ kind, id });
+  }
+  return out;
+}
+
+function atomicWriteJson(filePath, data) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${randomUUID().slice(0, 6)}.tmp`;
+  writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8');
+  renameSync(tmp, filePath);
+}
+
+export function recentPulsePath(dataRoot) {
+  return join(resolve(dataRoot), 'recent-pulse.json');
+}
+
+export function effectiveEnergy(tension, nowMs = Date.now()) {
+  if (!tension) return 0;
+  const base = Number.isFinite(tension.energy) ? tension.energy : 0.5;
+  const halfLifeHours = Number.isFinite(tension.decay_half_life_hours) && tension.decay_half_life_hours > 0
+    ? tension.decay_half_life_hours
+    : 12;
+  const updatedMs = Date.parse(tension.updated_at || tension.created_at || 0) || nowMs;
+  const elapsedHours = Math.max(0, (nowMs - updatedMs) / 3_600_000);
+  return Number((base * Math.pow(0.5, elapsedHours / halfLifeHours)).toFixed(4));
+}
+
+export function backoffMinutesFor(noProgressCount = 0) {
+  const idx = Math.min(Math.max(0, Math.floor(noProgressCount)), BACKOFF_MINUTES.length - 1);
+  return BACKOFF_MINUTES[idx];
+}
+
+export class AttentionField {
+  constructor({ store, dataRoot, emit = () => {} }) {
+    this.store = store;
+    this.dataRoot = resolve(dataRoot);
+    this.emit = emit;
+    this.store.db.exec(`
+      CREATE INDEX IF NOT EXISTS attention_field_status ON records (json_extract(data,'$.status')) WHERE kind='attention-field';
+      CREATE INDEX IF NOT EXISTS attention_field_subject ON records (json_extract(data,'$.subject')) WHERE kind='attention-field';
+      CREATE INDEX IF NOT EXISTS platform_ideas_status ON records (json_extract(data,'$.status')) WHERE kind='platform-ideas';
+    `);
+  }
+
+  getTension(id) {
+    if (!id) return null;
+    const direct = this.store.get(tensionRecords, id);
+    if (direct) return direct;
+    const clean = String(id).trim();
+    if (clean.length >= 6) {
+      const matches = this.store.list(tensionRecords).filter(item => item.id.startsWith(clean));
+      if (matches.length === 1) return matches[0];
+    }
+    return null;
+  }
+
+  getIdea(id) {
+    if (!id) return null;
+    const direct = this.store.get(ideaRecords, id);
+    if (direct) return direct;
+    const clean = String(id).trim();
+    if (clean.length >= 6) {
+      const matches = this.store.list(ideaRecords).filter(item => item.id.startsWith(clean));
+      if (matches.length === 1) return matches[0];
+    }
+    return null;
+  }
+
+  canReadTension(tension, actor, platform = null) {
+    if (!tension) return false;
+    if (!actor || actor.kind === 'user') return true;
+    if (tension.visibility === 'shared_signal') return true;
+    if (actor.kind !== 'bot') return false;
+    if (tension.owner_hint === actor.id || tension.delivery_owner === actor.id || tension.created_by?.id === actor.id) {
+      return true;
+    }
+    if (Array.isArray(tension.contributions) && tension.contributions.some(c => c.owner_bot_id === actor.id)) {
+      return true;
+    }
+    if (tension.room_id && platform?.roomMembers?.(tension.room_id)?.includes(actor.id)) {
+      return true;
+    }
+    const bot = platform?.store?.get('platform-bots', actor.id);
+    if (tension.domain === 'team.reflect' && bot?.built_in_role?.id === eggbotRole) return true;
+    if (['host.onboarding', 'capability'].includes(tension.domain) && actor.id === botMaintenanceLeadId) return true;
+    return false;
+  }
+
+  projectTension(tension, nowMs = Date.now()) {
+    if (!tension) return null;
+    return {
+      ...tension,
+      kind: 'tension',
+      effective_energy: effectiveEnergy(tension, nowMs),
+    };
+  }
+
+  postTension(input, actor = { kind: 'platform', id: 'platform' }) {
+    const domain = typeof input.domain === 'string' && TENSION_DOMAINS.includes(input.domain.trim())
+      ? input.domain.trim()
+      : reject('invalid_tension', `domain must be one of: ${TENSION_DOMAINS.join(', ')}`);
+    const subject = cleanStr(input.subject, 160);
+    if (!subject) reject('invalid_tension', 'subject is required as an unambiguous object anchor');
+    const summary = cleanStr(input.summary, 600);
+    if (!summary) reject('invalid_tension', 'summary is required');
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const roomId = typeof input.room_id === 'string' && input.room_id.trim() ? input.room_id.trim() : null;
+    const defaultVisibility = (domain === 'personal.rhythm' || roomId) ? 'domain_private' : 'shared_signal';
+    const visibility = TENSION_VISIBILITIES.includes(input.visibility) ? input.visibility : defaultVisibility;
+    const incomingEvidence = normalizeEvidenceRefs(input.evidence_refs, nowIso);
+    const deliverable = input.deliverable !== undefined ? (cleanStr(input.deliverable, 320) || null) : undefined;
+    const needsExternalCheck = input.needs_external_check === true;
+    const checkHint = input.check_hint !== undefined ? (cleanStr(input.check_hint, 320) || null) : undefined;
+    const ownerHint = typeof input.owner_hint === 'string' && input.owner_hint.trim() ? input.owner_hint.trim() : null;
+    const originMessageId = typeof input.origin_message_id === 'string' && input.origin_message_id.trim()
+      ? input.origin_message_id.trim() : null;
+    const taskId = typeof input.task_id === 'string' && input.task_id.trim() ? input.task_id.trim() : null;
+    const expiresInHours = Number.isFinite(Number(input.expires_in_hours))
+      ? Math.max(0.5, Math.min(24 * 30, Number(input.expires_in_hours)))
+      : (domain === 'external.watch' ? 24 : domain === 'host.onboarding' ? 168 : 72);
+    const expiresAt = typeof input.expires_at === 'string' && Number.isFinite(Date.parse(input.expires_at))
+      ? new Date(Date.parse(input.expires_at)).toISOString()
+      : new Date(nowMs + expiresInHours * 3_600_000).toISOString();
+    const decayHalfLife = Number.isFinite(Number(input.decay_half_life_hours)) && Number(input.decay_half_life_hours) > 0
+      ? Math.min(720, Number(input.decay_half_life_hours))
+      : (domain === 'external.watch' ? 8 : domain === 'host.onboarding' ? 48 : 12);
+
+    const saved = this.store.transaction(() => {
+      const existing = this.store.list(tensionRecords).find(item =>
+        ACTIVE_STATUSES.has(item.status) &&
+        item.domain === domain &&
+        item.subject === subject &&
+        (item.room_id || null) === roomId,
+      );
+
+      if (existing) {
+        const { merged, added } = mergeEvidenceRefs(existing.evidence_refs || [], incomingEvidence);
+        // Only boost energy when brand-new original evidence arrives or summary genuinely changes from platform/user.
+        const shouldBoost = added > 0 || (actor?.kind !== 'bot' && input.energy !== undefined);
+        const nextEnergy = shouldBoost
+          ? clampEnergy(Math.max(effectiveEnergy(existing, nowMs), input.energy ?? existing.energy ?? 0.7))
+          : existing.energy;
+        const nextCheckAt = needsExternalCheck
+          ? (input.next_check_at
+            || existing.check_state?.next_check_at
+            || new Date(nowMs + backoffMinutesFor(0) * 60_000).toISOString())
+          : existing.check_state?.next_check_at ?? null;
+        return this.store.save(tensionRecords, {
+          id: existing.id,
+          summary,
+          visibility: existing.visibility === 'domain_private' ? 'domain_private' : visibility,
+          evidence_refs: merged,
+          ...(deliverable !== undefined ? { deliverable } : {}),
+          ...(taskId ? { task_id: taskId } : {}),
+          ...(ownerHint ? { owner_hint: ownerHint } : {}),
+          ...(originMessageId && !existing.origin_message_id ? { origin_message_id: originMessageId } : {}),
+          needs_external_check: input.needs_external_check !== undefined ? needsExternalCheck : existing.needs_external_check,
+          ...(checkHint !== undefined ? { check_hint: checkHint } : {}),
+          check_state: {
+            ...(existing.check_state || { last_checked_at: null, next_check_at: null, no_progress_count: 0, last_fingerprint: null }),
+            ...(needsExternalCheck ? { next_check_at: nextCheckAt } : {}),
+          },
+          energy: nextEnergy,
+          expires_at: expiresAt > (existing.expires_at || '') ? expiresAt : existing.expires_at,
+          revision: (existing.revision || 1) + 1,
+          updated_at: nowIso,
+          ...(input.meta && typeof input.meta === 'object' ? { meta: { ...(existing.meta || {}), ...input.meta } } : {}),
+        });
+      }
+
+      const initialDelayMin = Number.isFinite(Number(input.initial_check_delay_minutes))
+        ? Math.max(1, Math.min(240, Number(input.initial_check_delay_minutes)))
+        : backoffMinutesFor(0);
+      const nextCheckAt = needsExternalCheck
+        ? (input.next_check_at || new Date(nowMs + initialDelayMin * 60_000).toISOString())
+        : null;
+
+      return this.store.save(tensionRecords, {
+        id: `af_${randomUUID()}`,
+        domain,
+        subject,
+        summary,
+        status: 'open',
+        visibility,
+        room_id: roomId,
+        origin_message_id: originMessageId,
+        evidence_refs: incomingEvidence,
+        delivery_owner: null,
+        deliverable: deliverable ?? null,
+        task_id: taskId,
+        contributions: [],
+        needs_external_check: needsExternalCheck,
+        check_hint: checkHint ?? null,
+        check_state: {
+          last_checked_at: null,
+          next_check_at: nextCheckAt,
+          no_progress_count: 0,
+          last_fingerprint: null,
+        },
+        energy: clampEnergy(input.energy, domain === 'host.onboarding' ? 0.95 : 0.75),
+        decay_half_life_hours: decayHalfLife,
+        owner_hint: ownerHint,
+        expires_at: expiresAt,
+        revision: 1,
+        created_by: actor || { kind: 'platform', id: 'platform' },
+        created_at: nowIso,
+        updated_at: nowIso,
+        ...(input.meta && typeof input.meta === 'object' ? { meta: input.meta } : {}),
+      });
+    });
+
+    this.emit('field', { action: 'post', id: saved.id, domain: saved.domain });
+    return this.projectTension(saved, nowMs);
+  }
+
+  claimDelivery(id, revision, actor) {
+    if (!actor || actor.kind !== 'bot') reject('claim_forbidden', 'Only a Bot can claim delivery_owner', 403);
+    const saved = this.store.transaction(() => {
+      const current = this.getTension(id);
+      if (!current) reject('tension_not_found', `Tension not found: ${id}`, 404);
+      if (!ACTIVE_STATUSES.has(current.status)) {
+        reject('tension_closed', `Tension is already ${current.status}`, 409, { status: current.status, revision: current.revision });
+      }
+      if (revision !== undefined) assertRevision(current.revision, revision);
+      if (current.delivery_owner && current.delivery_owner !== actor.id) {
+        reject('delivery_owner_taken', `Final delivery is already owned by ${current.delivery_owner}. Use action:"claim_step" / "contribute_step" if you want to contribute a sub-step.`, 409, {
+          delivery_owner: current.delivery_owner,
+          revision: current.revision,
+        });
+      }
+      return this.store.save(tensionRecords, {
+        id: current.id,
+        delivery_owner: actor.id,
+        status: 'active',
+        revision: current.revision + 1,
+        updated_at: new Date().toISOString(),
+      });
+    });
+    this.emit('field', { action: 'claim_delivery', id: saved.id });
+    return this.projectTension(saved);
+  }
+
+  releaseDelivery(id, revision, actor) {
+    const saved = this.store.transaction(() => {
+      const current = this.getTension(id);
+      if (!current) reject('tension_not_found', `Tension not found: ${id}`, 404);
+      if (revision !== undefined) assertRevision(current.revision, revision);
+      if (actor.kind === 'bot' && current.delivery_owner && current.delivery_owner !== actor.id) {
+        reject('release_forbidden', `Only current delivery_owner (${current.delivery_owner}) can release delivery ownership`, 403);
+      }
+      return this.store.save(tensionRecords, {
+        id: current.id,
+        delivery_owner: null,
+        status: ACTIVE_STATUSES.has(current.status) ? 'open' : current.status,
+        revision: current.revision + 1,
+        updated_at: new Date().toISOString(),
+      });
+    });
+    this.emit('field', { action: 'release_delivery', id: saved.id });
+    return this.projectTension(saved);
+  }
+
+  transferDelivery(id, revision, actor, toBotId) {
+    const targetId = cleanStr(toBotId, 160);
+    if (!targetId) reject('invalid_arguments', 'to_bot_id is required for transfer_delivery');
+    const saved = this.store.transaction(() => {
+      const current = this.getTension(id);
+      if (!current) reject('tension_not_found', `Tension not found: ${id}`, 404);
+      if (!ACTIVE_STATUSES.has(current.status)) reject('tension_closed', `Tension is already ${current.status}`, 409);
+      if (revision !== undefined) assertRevision(current.revision, revision);
+      if (actor.kind === 'bot' && current.delivery_owner && current.delivery_owner !== actor.id) {
+        reject('transfer_forbidden', `Only current delivery_owner (${current.delivery_owner}) can transfer delivery ownership`, 403);
+      }
+      const targetBot = this.store.get('platform-bots', targetId);
+      if (!targetBot || targetBot.archivedAt) reject('bot_not_found', `Target Bot not available: ${targetId}`, 404);
+      return this.store.save(tensionRecords, {
+        id: current.id,
+        delivery_owner: targetId,
+        owner_hint: targetId,
+        status: 'active',
+        revision: current.revision + 1,
+        updated_at: new Date().toISOString(),
+      });
+    });
+    this.emit('field', { action: 'transfer_delivery', id: saved.id, to_bot_id: targetId });
+    return this.projectTension(saved);
+  }
+
+  claimStep(id, stepKey, actor, { revision } = {}) {
+    if (!actor || actor.kind !== 'bot') reject('claim_forbidden', 'Only a Bot can claim a sub-step', 403);
+    const key = cleanStr(stepKey, 80);
+    if (!key) reject('invalid_arguments', 'step_key is required for claim_step');
+    const nowIso = new Date().toISOString();
+    const saved = this.store.transaction(() => {
+      const current = this.getTension(id);
+      if (!current) reject('tension_not_found', `Tension not found: ${id}`, 404);
+      if (!ACTIVE_STATUSES.has(current.status)) reject('tension_closed', `Tension is already ${current.status}`, 409);
+      if (revision !== undefined) assertRevision(current.revision, revision);
+      const list = Array.isArray(current.contributions) ? current.contributions.map(c => ({ ...c })) : [];
+      const idx = list.findIndex(c => c.step_key === key);
+      if (idx >= 0) {
+        const existing = list[idx];
+        if (existing.status === 'claimed' && existing.owner_bot_id && existing.owner_bot_id !== actor.id) {
+          reject('step_already_claimed', `Sub-step "${key}" is already claimed by ${existing.owner_bot_id}`, 409, {
+            step_key: key,
+            owner_bot_id: existing.owner_bot_id,
+            revision: current.revision,
+          });
+        }
+        list[idx] = { ...existing, owner_bot_id: actor.id, status: 'claimed', updated_at: nowIso };
+      } else {
+        list.push({
+          step_key: key,
+          owner_bot_id: actor.id,
+          status: 'claimed',
+          artifact_refs: [],
+          summary: '',
+          updated_at: nowIso,
+        });
+      }
+      // Note: claiming a sub-step NEVER occupies delivery_owner!
+      return this.store.save(tensionRecords, {
+        id: current.id,
+        contributions: list,
+        revision: current.revision + 1,
+        updated_at: nowIso,
+      });
+    });
+    this.emit('field', { action: 'claim_step', id: saved.id, step_key: key });
+    return this.projectTension(saved);
+  }
+
+  contributeStep(id, stepKey, actor, { summary = '', artifact_refs = [], status = 'done', revision } = {}) {
+    if (!actor || actor.kind !== 'bot') reject('contribute_forbidden', 'Only a Bot can contribute a sub-step', 403);
+    const key = cleanStr(stepKey, 80);
+    if (!key) reject('invalid_arguments', 'step_key is required for contribute_step');
+    const cleanStatus = STEP_STATUSES.has(status) ? status : 'done';
+    const cleanSummary = cleanStr(summary, 500);
+    const refs = normalizeArtifactRefs(artifact_refs);
+    const nowIso = new Date().toISOString();
+
+    const saved = this.store.transaction(() => {
+      const current = this.getTension(id);
+      if (!current) reject('tension_not_found', `Tension not found: ${id}`, 404);
+      if (!ACTIVE_STATUSES.has(current.status)) reject('tension_closed', `Tension is already ${current.status}`, 409);
+      if (revision !== undefined) assertRevision(current.revision, revision);
+      const list = Array.isArray(current.contributions) ? current.contributions.map(c => ({ ...c })) : [];
+      const idx = list.findIndex(c => c.step_key === key);
+      if (idx >= 0) {
+        const existing = list[idx];
+        if (existing.status === 'claimed' && existing.owner_bot_id && existing.owner_bot_id !== actor.id) {
+          reject('step_owned_by_other', `Sub-step "${key}" is currently claimed by ${existing.owner_bot_id}`, 409);
+        }
+        list[idx] = {
+          step_key: key,
+          owner_bot_id: actor.id,
+          status: cleanStatus,
+          artifact_refs: refs.length ? refs : (existing.artifact_refs || []),
+          summary: cleanSummary || existing.summary || '',
+          updated_at: nowIso,
+        };
+      } else {
+        list.push({
+          step_key: key,
+          owner_bot_id: actor.id,
+          status: cleanStatus,
+          artifact_refs: refs,
+          summary: cleanSummary,
+          updated_at: nowIso,
+        });
+      }
+      return this.store.save(tensionRecords, {
+        id: current.id,
+        contributions: list,
+        revision: current.revision + 1,
+        updated_at: nowIso,
+      });
+    });
+    this.emit('field', { action: 'contribute_step', id: saved.id, step_key: key });
+    return this.projectTension(saved);
+  }
+
+  resolveTension(id, revision, actor, resolution = '') {
+    const nowIso = new Date().toISOString();
+    const saved = this.store.transaction(() => {
+      const current = this.getTension(id);
+      if (!current) reject('tension_not_found', `Tension not found: ${id}`, 404);
+      if (current.status === 'resolved') return current;
+      if (revision !== undefined) assertRevision(current.revision, revision);
+      // Enforce split-lock invariant: non-delivery_owner cannot close a tension that has a deliverable or another delivery_owner.
+      if (actor?.kind === 'bot') {
+        if (current.delivery_owner && current.delivery_owner !== actor.id) {
+          reject('resolve_forbidden', `Only delivery_owner (${current.delivery_owner}) can resolve this tension. Use manage_field(action:"contribute_step") to submit your partial contribution instead.`, 403, {
+            delivery_owner: current.delivery_owner,
+          });
+        }
+        if (current.deliverable && !current.delivery_owner) {
+          reject('delivery_owner_required', 'This tension has a user deliverable; claim_delivery first if you are completing the final deliverable, or use contribute_step for partial work.', 409, {
+            deliverable: current.deliverable,
+          });
+        }
+      }
+      return this.store.save(tensionRecords, {
+        id: current.id,
+        status: 'resolved',
+        resolution: cleanStr(resolution, 400) || null,
+        resolved_by: actor || { kind: 'platform', id: 'platform' },
+        resolved_at: nowIso,
+        needs_external_check: false,
+        revision: current.revision + 1,
+        updated_at: nowIso,
+      });
+    });
+    this.emit('field', { action: 'resolve', id: saved.id });
+    return this.projectTension(saved);
+  }
+
+  dismissTension(id, revision, actor, reason = '') {
+    const nowIso = new Date().toISOString();
+    const saved = this.store.transaction(() => {
+      const current = this.getTension(id);
+      if (!current) reject('tension_not_found', `Tension not found: ${id}`, 404);
+      if (current.status === 'dismissed') return current;
+      if (revision !== undefined) assertRevision(current.revision, revision);
+      return this.store.save(tensionRecords, {
+        id: current.id,
+        status: 'dismissed',
+        resolution: cleanStr(reason, 400) || null,
+        resolved_by: actor || { kind: 'user', id: 'user' },
+        resolved_at: nowIso,
+        needs_external_check: false,
+        revision: current.revision + 1,
+        updated_at: nowIso,
+      });
+    });
+    this.emit('field', { action: 'dismiss', id: saved.id });
+    return this.projectTension(saved);
+  }
+
+  updateCheckState(id, patch = {}) {
+    const current = this.getTension(id);
+    if (!current || !ACTIVE_STATUSES.has(current.status)) return null;
+    const nowIso = new Date().toISOString();
+    const prev = current.check_state || { last_checked_at: null, next_check_at: null, no_progress_count: 0, last_fingerprint: null };
+    const nextState = { ...prev, ...patch };
+    const nextEnergy = patch.decay_energy === true
+      ? clampEnergy(effectiveEnergy(current) * 0.85, 0.2)
+      : current.energy;
+    delete nextState.decay_energy;
+    const saved = this.store.save(tensionRecords, {
+      id: current.id,
+      check_state: nextState,
+      energy: nextEnergy,
+      updated_at: nowIso,
+    });
+    return this.projectTension(saved);
+  }
+
+  listTensions({ actor = { kind: 'user', id: 'user' }, platform = null, status = null, domain = null, room_id = null, includeClosed = false } = {}) {
+    const nowMs = Date.now();
+    const allowedStatuses = status
+      ? new Set(Array.isArray(status) ? status : [status])
+      : (includeClosed ? null : ACTIVE_STATUSES);
+    return this.store.list(tensionRecords)
+      .filter(item => {
+        if (allowedStatuses && !allowedStatuses.has(item.status)) return false;
+        if (domain && item.domain !== domain) return false;
+        if (room_id && item.room_id !== room_id) return false;
+        return this.canReadTension(item, actor, platform);
+      })
+      .map(item => this.projectTension(item, nowMs))
+      .sort((a, b) => (b.effective_energy - a.effective_energy) || String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
+  }
+
+  listDueExternalChecks(nowMs = Date.now()) {
+    return this.store.list(tensionRecords)
+      .filter(item => {
+        if (!ACTIVE_STATUSES.has(item.status) || !item.needs_external_check) return false;
+        if (item.expires_at && Date.parse(item.expires_at) <= nowMs) return false;
+        const nextAt = item.check_state?.next_check_at ? Date.parse(item.check_state.next_check_at) : 0;
+        return !nextAt || nextAt <= nowMs;
+      })
+      .map(item => this.projectTension(item, nowMs))
+      .sort((a, b) => b.effective_energy - a.effective_energy);
+  }
+
+  sweepExpired(nowMs = Date.now()) {
+    const nowIso = new Date(nowMs).toISOString();
+    let expiredCount = 0;
+    this.store.transaction(() => {
+      for (const item of this.store.list(tensionRecords)) {
+        if (!ACTIVE_STATUSES.has(item.status)) continue;
+        if (item.expires_at && Date.parse(item.expires_at) <= nowMs) {
+          this.store.save(tensionRecords, {
+            id: item.id,
+            status: 'expired',
+            needs_external_check: false,
+            updated_at: nowIso,
+          });
+          expiredCount++;
+        }
+      }
+    });
+    if (expiredCount) this.emit('field', { action: 'expired', count: expiredCount });
+    return expiredCount;
+  }
+
+  recordIdea(input, actor = { kind: 'platform', id: 'platform' }) {
+    const title = cleanStr(input.title, 120);
+    const summary = cleanStr(input.summary, 600);
+    if (!title || !summary) reject('invalid_idea', 'Idea requires non-empty title and summary');
+    const domain = cleanStr(input.domain || 'team.reflect', 40) || 'team.reflect';
+    const subject = cleanStr(input.subject || title.toLowerCase(), 160);
+    const roomId = typeof input.room_id === 'string' && input.room_id.trim() ? input.room_id.trim() : null;
+    const suggestedAction = cleanStr(input.suggested_action || '', 260);
+    const nowIso = new Date().toISOString();
+    const evidenceRefs = normalizeEvidenceRefs(input.evidence_refs, nowIso);
+    const sourceBotId = typeof input.source_bot_id === 'string' && input.source_bot_id.trim()
+      ? input.source_bot_id.trim()
+      : (actor?.kind === 'bot' ? actor.id : null);
+
+    const saved = this.store.transaction(() => {
+      const evSig = evidenceRefs.map(e => `${e.kind}:${e.id}`).sort().join('|');
+      const existing = this.store.list(ideaRecords).find(item => {
+        if (item.status === 'dismissed') return false;
+        if (item.subject !== subject || (item.room_id || null) !== roomId) return false;
+        if (evSig) {
+          const itemSig = (item.evidence_refs || []).map(e => `${e.kind}:${e.id}`).sort().join('|');
+          if (itemSig === evSig) return true;
+        }
+        return item.title.toLowerCase() === title.toLowerCase();
+      });
+      if (existing) {
+        const { merged } = mergeEvidenceRefs(existing.evidence_refs || [], evidenceRefs);
+        return this.store.save(ideaRecords, {
+          id: existing.id,
+          summary,
+          ...(suggestedAction ? { suggested_action: suggestedAction } : {}),
+          evidence_refs: merged,
+          updated_at: nowIso,
+        });
+      }
+      return this.store.save(ideaRecords, {
+        id: `idea_${randomUUID()}`,
+        kind: 'idea',
+        source_bot_id: sourceBotId,
+        domain,
+        room_id: roomId,
+        subject,
+        title,
+        summary,
+        evidence_refs: evidenceRefs,
+        suggested_action: suggestedAction || null,
+        status: 'open',
+        snoozed_until: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      });
+    });
+    this.emit('field', { action: 'idea', id: saved.id });
+    return { ...saved, kind: 'idea' };
+  }
+
+  actOnIdea(id, action, { snoozeHours = 24 } = {}) {
+    const current = this.getIdea(id);
+    if (!current) reject('idea_not_found', `Idea not found: ${id}`, 404);
+    const cleanAction = String(action || '').trim().toLowerCase();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    let patch;
+    if (cleanAction === 'adopt' || cleanAction === 'adopted') {
+      patch = { id: current.id, status: 'adopted', snoozed_until: null, acted_at: nowIso, updated_at: nowIso };
+    } else if (cleanAction === 'dismiss' || cleanAction === 'dismissed') {
+      patch = { id: current.id, status: 'dismissed', snoozed_until: null, acted_at: nowIso, updated_at: nowIso };
+    } else if (cleanAction === 'snooze' || cleanAction === 'snoozed') {
+      const hours = Math.max(1, Math.min(24 * 14, Number(snoozeHours) || 24));
+      patch = {
+        id: current.id,
+        status: 'snoozed',
+        snoozed_until: new Date(nowMs + hours * 3_600_000).toISOString(),
+        updated_at: nowIso,
+      };
+    } else if (cleanAction === 'reopen' || cleanAction === 'open') {
+      patch = { id: current.id, status: 'open', snoozed_until: null, updated_at: nowIso };
+    } else {
+      reject('invalid_arguments', 'action must be adopt, dismiss, snooze, or reopen');
+    }
+    const saved = this.store.save(ideaRecords, patch);
+    this.emit('field', { action: `idea_${saved.status}`, id: saved.id });
+    return { ...saved, kind: 'idea' };
+  }
+
+  listIdeas({ status = null, room_id = null, includeClosed = false } = {}) {
+    const nowMs = Date.now();
+    return this.store.list(ideaRecords)
+      .filter(item => {
+        if (room_id && item.room_id !== room_id) return false;
+        if (status) return item.status === status;
+        if (includeClosed) return true;
+        if (item.status === 'open') return true;
+        if (item.status === 'snoozed' && item.snoozed_until && Date.parse(item.snoozed_until) <= nowMs) return true;
+        return false;
+      })
+      .map(item => ({ ...item, kind: 'idea' }))
+      .sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')));
+  }
+
+  readRecentPulse(nowMs = Date.now()) {
+    const filePath = recentPulsePath(this.dataRoot);
+    if (!existsSync(filePath)) return [];
+    try {
+      const raw = JSON.parse(readFileSync(filePath, 'utf8'));
+      const items = Array.isArray(raw?.items) ? raw.items : (Array.isArray(raw) ? raw : []);
+      return items.filter(item => {
+        if (!item || typeof item !== 'object' || !item.tag) return false;
+        const exp = Date.parse(item.expires_at || 0);
+        if (Number.isFinite(exp) && exp <= nowMs) return false;
+        const at = Date.parse(item.at || 0);
+        if (Number.isFinite(at) && nowMs - at > PULSE_TTL_MS) return false;
+        return true;
+      }).slice(0, MAX_PULSE_ITEMS);
+    } catch {
+      return [];
+    }
+  }
+
+  updateRecentPulse({ tag, summary, ttl_hours = 12 } = {}) {
+    const cleanTag = cleanStr(tag, 48).replace(/[^a-zA-Z0-9_.-]/g, '_');
+    if (!cleanTag) reject('invalid_signal', 'signal tag is required (short desensitized identifier)');
+    const cleanSummary = scrubSignalText(summary || cleanTag, 120);
+    const nowMs = Date.now();
+    const ttlMs = Math.max(1, Math.min(24, Number(ttl_hours) || 12)) * 3_600_000;
+    const entry = {
+      id: keyOf('pulse', cleanTag),
+      at: new Date(nowMs).toISOString(),
+      tag: cleanTag,
+      summary: cleanSummary,
+      expires_at: new Date(nowMs + ttlMs).toISOString(),
+    };
+    const existing = this.readRecentPulse(nowMs).filter(item => item.tag !== cleanTag);
+    const next = [entry, ...existing].slice(0, MAX_PULSE_ITEMS);
+    atomicWriteJson(recentPulsePath(this.dataRoot), { updated_at: entry.at, items: next });
+    this.emit('field', { action: 'signal', tag: cleanTag });
+    return entry;
+  }
+}

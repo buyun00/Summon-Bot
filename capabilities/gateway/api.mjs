@@ -4,7 +4,7 @@ import { defaultPaperAvatar } from '../shared/avatar-style.mjs';
 import { avatarOf } from '../shared/validation.mjs';
 import { botRecords } from '../bot-management/service.mjs';
 import { listBotFolderFiles, listBotMemoryItems, readBotFolderFile, readHostProfile, writeBotFolderFile, writeHostProfile } from '../bot-management/folders.mjs';
-import { roleCatalog } from '../bot-management/roles.mjs';
+import { roleCatalog, botMaintenanceRoomId } from '../bot-management/roles.mjs';
 import { assertRevision, page, protocolVersion, reject, user } from '../platform/contract.mjs';
 import { readUserProfile, writeUserProfile } from '../platform/user-profile.mjs';
 
@@ -104,6 +104,11 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         onboarding: platform.onboardingState(),
         userProfile: readUserProfile(platform.dataRoot),
         uiPreferences: platform.readUiPreferences(),
+        proactiveSettings: platform.nerves?.readProactiveSettings?.() || null,
+        fieldSummary: {
+          active_tensions: platform.field?.listTensions({ actor: user, platform }).length || 0,
+          open_ideas: platform.field?.listIdeas().length || 0,
+        },
         historyEpoch, protocolVersion,
       };
       return snapshot('state', state, params);
@@ -111,6 +116,58 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     if (path === '/api/ui-preferences') {
       if (method === 'GET') return platform.readUiPreferences();
       if (method === 'PUT' || method === 'PATCH') return platform.writeUiPreferences(args);
+    }
+    if (path === '/api/proactive-settings') {
+      if (method === 'GET') return platform.nerves.readProactiveSettings();
+      if (method === 'PUT' || method === 'PATCH') return platform.nerves.writeProactiveSettings(args);
+    }
+    if (path === '/api/presence/transition' && method === 'POST') {
+      return platform.nerves.recordPresenceTransition(args);
+    }
+    if (path === '/api/field/overview' && method === 'GET') {
+      const roomFilter = params.get('room') || null;
+      const includeClosed = params.get('include_closed') === '1';
+      return {
+        tensions: platform.field.listTensions({ actor: user, platform, room_id: roomFilter, includeClosed }),
+        ideas: platform.field.listIdeas({ room_id: roomFilter, includeClosed }),
+        recent_pulse: platform.field.readRecentPulse(),
+        wake_stats: platform.deliveries.autonomousWakeStats(),
+        proactive_settings: platform.nerves.readProactiveSettings(),
+        active_devices: platform.nerves.activeDeviceSummary(),
+      };
+    }
+    if ((match = path.match(/^\/api\/field\/tensions\/([^/]+)\/dismiss$/)) && method === 'POST') {
+      const id = decodeURIComponent(match[1]);
+      return platform.field.dismissTension(id, args.revision, user, args.reason || '用户已取消关注');
+    }
+    if ((match = path.match(/^\/api\/field\/ideas\/([^/]+)\/action$/)) && method === 'POST') {
+      const id = decodeURIComponent(match[1]);
+      const saved = platform.field.actOnIdea(id, args.action, { snoozeHours: args.snooze_hours });
+      let dispatchedRoomId = null;
+      if (saved.status === 'adopted' && args.dispatch !== false) {
+        try {
+          const allRooms = room.rooms(user.id);
+          const preferred = saved.room_id ? allRooms.find(r => r.id === saved.room_id && !r.archived_at) : null;
+          const fallback = allRooms.find(r => r.id === botMaintenanceRoomId && !r.archived_at) || allRooms.find(r => !r.archived_at);
+          const target = preferred || fallback;
+          if (target) {
+            const members = Array.isArray(target.members) ? target.members : [];
+            const mentions = saved.source_bot_id && members.includes(saved.source_bot_id)
+              ? [{ kind: 'bot', id: saved.source_bot_id }]
+              : [];
+            const actionText = saved.suggested_action
+              ? `采纳后台建议「${saved.title}」：${saved.suggested_action}`
+              : `采纳后台建议「${saved.title}」：${saved.summary}`;
+            await mutation('send', {
+              to: { kind: 'room', id: target.id },
+              text: actionText,
+              ...(mentions.length ? { mentions } : {}),
+            }, clientId);
+            dispatchedRoomId = target.id;
+          }
+        } catch {}
+      }
+      return { ...saved, dispatched_room_id: dispatchedRoomId };
     }
     if (method === 'GET' && path === '/api/user-profile') {
       return readUserProfile(platform.dataRoot);
@@ -236,6 +293,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         const saved = platform.engines.saveAcpEngine(args);
         emit('engine');
         emit('models.changed');
+        platform.nerves?.onEngineChanged?.(saved.id, { reason: 'acp_saved', enabled: Boolean(saved.enabled) });
         if (saved?.available) models.ensureEngineRouting(saved.id);
         const primaryEngineId = models.primaryEngineId?.() ?? null;
         return { ...saved, primary: saved.id === primaryEngineId, cooldown: exec.engineCooldown(saved.id) };
@@ -295,6 +353,9 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         }
         emit('engine');
         emit('models.changed');
+        if (Object.hasOwn(args, 'enabled')) {
+          platform.nerves?.onEngineChanged?.(id, { reason: updated.enabled ? 'enabled' : 'disabled', enabled: Boolean(updated.enabled) });
+        }
         if (updated?.available) models.ensureEngineRouting(id);
         const primaryEngineId = models.primaryEngineId?.() ?? null;
         return { ...updated, primary: updated.id === primaryEngineId, cooldown: exec.engineCooldown(id) };
@@ -566,12 +627,14 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     if (path === preservedModelSettings + '/local/import' && method === 'POST') {
       const result = await models.importLocal(args.kind, { activate: args.activate === true });
       platform.initializeDefaults();
+      platform.nerves?.onConnectionChanged?.(result?.importedId, { reason: 'import_local' });
       platform.runtime.resumeRecoveredRuns({ kind: 'model', id: result?.importedId || null });
       return result;
     }
     if (path === preservedModelSettings + '/connections' && method === 'POST') {
       const result = await models.save(args);
       if (args.activate === true) platform.initializeDefaults();
+      platform.nerves?.onConnectionChanged?.(result?.savedId || args?.id, { reason: 'saved' });
       platform.runtime.resumeRecoveredRuns({ kind: 'model', id: result?.savedId || args?.id || null });
       return result;
     }

@@ -880,6 +880,7 @@ private struct RoomEditView: View {
     let room: SummonRoom
     @State private var name = ""
     @State private var members: Set<String> = []
+    @State private var proactivityTier = "engineering"
     @State private var busy = false
     @State private var error: String?
 
@@ -887,6 +888,13 @@ private struct RoomEditView: View {
         NavigationStack {
             Form {
                 TextField("名称", text: $name)
+                Section("主动提醒档位") {
+                    Picker("档位", selection: $proactivityTier) {
+                        Text("工程克制（默认）").tag("engineering")
+                        Text("随身陪伴（隐藏任务卡）").tag("companion")
+                        Text("关闭主动提醒").tag("off")
+                    }
+                }
                 Section("成员") {
                     ForEach(store.bots) { bot in
                         Toggle(isOn: Binding(get: { members.contains(bot.id) }, set: {
@@ -907,13 +915,251 @@ private struct RoomEditView: View {
                         busy = true
                         Task {
                             defer { busy = false }
-                            do { try await store.updateRoom(room, name: name, members: members.sorted()); dismiss() }
+                            do { try await store.updateRoom(room, name: name, members: members.sorted(), proactivityTier: proactivityTier); dismiss() }
                             catch { self.error = error.localizedDescription }
                         }
                     }.disabled(busy || !store.protocolReady)
                 }
             }
-            .onAppear { name = room.name; members = Set(room.members) }
+            .onAppear {
+                name = room.name
+                members = Set(room.members)
+                proactivityTier = room.resolvedProactivityTier
+            }
+        }
+    }
+}
+
+struct FieldOverviewSheetView: View {
+    @Environment(SummonStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    var onOpenRoom: ((String) -> Void)? = nil
+    @State private var loading = false
+    @State private var busyID: String?
+    @State private var error: String?
+
+    private var overview: SummonJSONValue { store.fieldOverview }
+    private var tensions: [SummonJSONValue] { overview["tensions"].array ?? [] }
+    private var ideas: [SummonJSONValue] { overview["ideas"].array ?? [] }
+    private var pulse: [SummonJSONValue] { overview["recent_pulse"].array ?? [] }
+    private var wakeStats: SummonJSONValue { overview["wake_stats"] }
+    private var proactive: SummonJSONValue {
+        overview["proactive_settings"].object != nil ? overview["proactive_settings"] : store.proactiveSettings
+    }
+    private var implicitEnabled: Bool { proactive["implicit_proactive_enabled"].bool != false }
+    private var quietEnabled: Bool { proactive["quiet_hours"]["enabled"].bool != false }
+    private var quietStart: String { proactive["quiet_hours"]["start"].string ?? "23:00" }
+    private var quietEnd: String { proactive["quiet_hours"]["end"].string ?? "08:00" }
+
+    private func domainTitle(_ domain: String) -> String {
+        switch domain {
+        case "external.watch": return "外部追踪"
+        case "capability": return "能力与引擎"
+        case "team.reflect": return "团队复盘"
+        case "personal.rhythm": return "个人节奏"
+        case "host.onboarding": return "初始配置"
+        case "room.work": return "群内协作"
+        default: return domain.isEmpty ? "事项" : domain
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let error {
+                    Section { InlineError(message: error) }
+                }
+                Section("自主运行与勿扰控制") {
+                    HStack {
+                        Text("近 1 小时轻瞄")
+                        Spacer()
+                        Text("\(wakeStats["glances_last_hour"].int ?? 0) 次").foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("后台私有处理")
+                        Spacer()
+                        Text("\(wakeStats["private_mains_last_hour"].int ?? 0) 次").foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("熔断保护")
+                        Spacer()
+                        Text(wakeStats["tripped"].bool == true ? "冷却中" : "正常")
+                            .foregroundStyle(wakeStats["tripped"].bool == true ? .orange : .secondary)
+                    }
+                    Toggle("允许后台隐式主动提醒", isOn: Binding(
+                        get: { implicitEnabled },
+                        set: { value in
+                            Task {
+                                do { try await store.updateProactiveSettings(["implicit_proactive_enabled": .bool(value)]) }
+                                catch { self.error = error.localizedDescription }
+                            }
+                        }
+                    ))
+                    Toggle("全局勿扰（\(quietStart)–\(quietEnd)）", isOn: Binding(
+                        get: { quietEnabled },
+                        set: { value in
+                            Task {
+                                do {
+                                    try await store.updateProactiveSettings([
+                                        "quiet_hours": .object([
+                                            "enabled": .bool(value),
+                                            "start": .string(quietStart),
+                                            "end": .string(quietEnd),
+                                        ])
+                                    ])
+                                } catch { self.error = error.localizedDescription }
+                            }
+                        }
+                    ))
+                }
+
+                Section("正在留心的事项（\(tensions.count)）") {
+                    if tensions.isEmpty {
+                        Text(loading ? "正在读取…" : "当前没有在盯的后台事项，系统保持零定时静默待命。")
+                            .foregroundStyle(.secondary)
+                            .summonFont(.footnote)
+                    } else {
+                        ForEach(Array(tensions.enumerated()), id: \.offset) { _, item in
+                            let id = item["id"].string ?? ""
+                            let rev = item["revision"].int
+                            let domain = item["domain"].string ?? ""
+                            let subject = item["subject"].string ?? ""
+                            let summary = item["summary"].string ?? ""
+                            let roomID = item["room_id"].string
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(domainTitle(domain))
+                                        .summonFont(.caption, weight: .semibold)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 2)
+                                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                    if !subject.isEmpty {
+                                        Text(subject).summonFont(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Button("不再盯") {
+                                        busyID = id
+                                        Task {
+                                            defer { busyID = nil }
+                                            do { try await store.dismissFieldTension(id: id, revision: rev) }
+                                            catch { self.error = error.localizedDescription }
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                    .disabled(busyID == id)
+                                }
+                                Text(summary).summonFont(.subheadline)
+                                if let roomID, let room = store.room(id: roomID), let onOpenRoom {
+                                    Button("群：\(room.name)") {
+                                        dismiss()
+                                        onOpenRoom(roomID)
+                                    }
+                                    .summonFont(.caption)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+
+                Section("后台建议 · Ideas（\(ideas.count)）") {
+                    if ideas.isEmpty {
+                        Text("暂无新的后台改进建议。")
+                            .foregroundStyle(.secondary)
+                            .summonFont(.footnote)
+                    } else {
+                        ForEach(Array(ideas.enumerated()), id: \.offset) { _, item in
+                            let id = item["id"].string ?? ""
+                            let title = item["title"].string ?? "协作建议"
+                            let summary = item["summary"].string ?? ""
+                            let suggested = item["suggested_action"].string ?? ""
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(title).summonFont(.subheadline, weight: .semibold)
+                                if !summary.isEmpty { Text(summary).summonFont(.footnote).foregroundStyle(.secondary) }
+                                if !suggested.isEmpty { Text("建议动作：\(suggested)").summonFont(.caption).foregroundStyle(.secondary) }
+                                HStack(spacing: 8) {
+                                    Button("采纳并执行") {
+                                        busyID = id
+                                        Task {
+                                            defer { busyID = nil }
+                                            do {
+                                                let roomID = try await store.actOnFieldIdea(id: id, action: "adopt")
+                                                if let roomID, let onOpenRoom {
+                                                    dismiss()
+                                                    onOpenRoom(roomID)
+                                                }
+                                            } catch { self.error = error.localizedDescription }
+                                        }
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .disabled(busyID == id)
+
+                                    Button("稍后") {
+                                        busyID = id
+                                        Task {
+                                            defer { busyID = nil }
+                                            do { _ = try await store.actOnFieldIdea(id: id, action: "snooze") }
+                                            catch { self.error = error.localizedDescription }
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(busyID == id)
+
+                                    Button("忽略") {
+                                        busyID = id
+                                        Task {
+                                            defer { busyID = nil }
+                                            do { _ = try await store.actOnFieldIdea(id: id, action: "dismiss") }
+                                            catch { self.error = error.localizedDescription }
+                                        }
+                                    }
+                                    .controlSize(.small)
+                                    .foregroundStyle(.secondary)
+                                    .disabled(busyID == id)
+                                }
+                                .padding(.top, 2)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+
+                if !pulse.isEmpty {
+                    Section("脱敏跨群状态信号") {
+                        ForEach(Array(pulse.enumerated()), id: \.offset) { _, item in
+                            Text(item["summary"].string ?? item["tag"].string ?? "")
+                                .summonFont(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("动态与想法")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task { await reload() }
+                    } label: { Image(systemName: "arrow.clockwise") }
+                    .disabled(loading)
+                }
+            }
+            .task { await reload() }
+        }
+    }
+
+    private func reload() async {
+        loading = true
+        defer { loading = false }
+        do {
+            _ = try await store.loadFieldOverview()
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 }

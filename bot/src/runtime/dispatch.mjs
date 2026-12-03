@@ -61,6 +61,10 @@ export async function dispatch(runtime, inbox, bot) {
       unassigned.get(key).routes.push(route);
       continue;
     }
+    if (runtime.pulseGlance?.needsPulseGlance(route)) {
+      runtime.pulseGlance.enqueue(inbox, bot, route);
+      continue;
+    }
     if (runtime.fastRead?.needsFastRead(inbox, bot, route)) {
       const roomId = route.event.space.id;
       if (!fastReadBatches.has(roomId)) fastReadBatches.set(roomId, []);
@@ -77,7 +81,9 @@ export async function dispatch(runtime, inbox, bot) {
         continue;
       }
     }
-    const space = route.event.space || botRef(bot.id);
+    const space = route.event?.type === 'field.activate'
+      ? (route.pulse_glance_mode === 'room' && route.event.roomId ? { kind: 'room', id: route.event.roomId } : botRef(bot.id))
+      : (route.event.space || botRef(bot.id));
     const related = route.event.ref?.kind === 'conversation' ? route.event.ref : null;
     const key = recordKey(refKey(space), refKey(related));
     if (!unassigned.has(key)) unassigned.set(key, { space, related, routes: [] });

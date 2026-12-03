@@ -725,6 +725,12 @@ export class ExecRunner {
             basePayload.text = `${basePayload.text}\n\n[知识索引] 团队基线、宿主偏好与领域文档薄索引位于 ${indexFile}（按需直读相关文件，无需全文背诵）。`;
           }
         }
+        if (Array.isArray(basePayload.materialized_resources) && basePayload.materialized_resources.length) {
+          const lines = basePayload.materialized_resources.map(r =>
+            `- ${r.name} (${r.mimeType || 'binary'}${r.size != null ? `, ${r.size} bytes` : ''}): ${r.host_path}`
+          );
+          basePayload.text = `${basePayload.text}\n\n[已挂载只读附件路径]\n${lines.join('\n')}`;
+        }
       }
       const resolvedCmd = typeof meta.command === 'string' && meta.command.trim() ? (detectHostCommand(meta.command) || meta.command.trim()) : null;
       const acpDefaults = isAcp ? {

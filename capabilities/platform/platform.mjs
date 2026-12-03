@@ -3,9 +3,11 @@ import { bindModel } from '../../bot/src/agent/model.mjs';
 import { botMaintenanceLeadId, botMaintenanceRoomId, eggbotRole, groupLeadRole, roleIds } from '../bot-management/roles.mjs';
 import { BotManager, activeControl, botRecords } from '../bot-management/service.mjs';
 import { EngineManager } from '../engines/service.mjs';
+import { CapabilityProfile } from '../engines/capability-profile.mjs';
 import { CapabilityManager } from '../skills/service.mjs';
 import { KnowledgeManager } from '../knowledge/service.mjs';
 import { Files } from '../filesystem/files.mjs';
+import { runWebSearch } from '../services/web-search.mjs';
 import { localWebBridge, manageHub } from './hub-settings.mjs';
 import { compactEnginesSnapshot, compactModelsSettingsSnapshot } from './model-engine-settings.mjs';
 import { Calls } from './calls.mjs';
@@ -16,6 +18,8 @@ import { HostResources } from './resources.mjs';
 import { TaskManager } from './tasks.mjs';
 import { WebhookManager } from './webhooks.mjs';
 import { RoomWork } from './room-work.mjs';
+import { AttentionField } from './attention-field.mjs';
+import { ActivationNerves } from './activation-nerves.mjs';
 import { userDisplayName } from './user-profile.mjs';
 import { SelfUpdateService } from '../services/self-update.mjs';
 import * as toolArguments from './tool-arguments.mjs';
@@ -73,6 +77,9 @@ export class SummonPlatform {
     this.roomWork = new RoomWork(this);
     this.tasks = new TaskManager(this);
     this.webhooks = new WebhookManager(this);
+    this.field = new AttentionField({ store, dataRoot, emit });
+    this.nerves = new ActivationNerves(this);
+    this.capabilityProfile = new CapabilityProfile(this);
     this.selfUpdate = new SelfUpdateService({ dataRoot, releaseRoot, platform: this });
     this.workspaces = workspaces;
   }
@@ -85,6 +92,7 @@ export class SummonPlatform {
       canWriteSpace: (actor, space, context) => this.canWriteSpace(actor, space, context),
       canReadReference: (ref, context) => this.canReadReference(ref, context),
       assertShareable: (ref, options) => this.assertShareable(ref, options), notify: event => this.deliveries.queueEvent(event) });
+    this.nerves.start();
   }
 
   ensureDefaultWorkspace() {
@@ -114,13 +122,16 @@ export class SummonPlatform {
       this.deliveries.syncObserverMemberships();
     });
     this.rebuildKnowledgeIndex();
+    try { this.capabilityProfile.probeAll({ write: true }); } catch {}
     if (changed) this.emit('bot');
   }
 
-  checkWorkEngine(engineId, { roomId = null, wake = true } = {}) {
+  checkWorkEngine(engineId, { roomId = null, wake = true, background = false } = {}) {
     this.initializeDefaults();
     this.engines.clearRuntimeFault(engineId);
+    this.nerves?.suppressSelfWrite?.(`engine:${engineId}`, 60_000);
     const engine = this.engines.get(engineId, { fresh: true });
+    const probed = this.capabilityProfile.probeEngine(engineId, { write: true });
     const targetRoomId = roomId || botMaintenanceRoomId;
     const targetRoom = this.store.get('rooms', targetRoomId);
     const leadId = targetRoom?.lead_bot_id || botMaintenanceLeadId;
@@ -130,18 +141,25 @@ export class SummonPlatform {
     const hasActiveModel = Boolean(catalog.activeId && this.models.isConfigured(
       catalog.connections.find(item => item.id === catalog.activeId),
     ));
+    if (background && hasActiveModel) {
+      this.nerves?.onEngineChanged?.(engine.id, { reason: 'onboarding_check', enabled: true });
+      return { engine, capability_profile: probed, room_id: targetRoom?.id || null, bot_id: leadBot?.id || null, bot_name: leadBot?.name || 'Summon', wake_message_id: null, background: true };
+    }
     if (wake && targetRoom && !targetRoom.archivedAt && leadBot && hasActiveModel) {
       const bridgeHint = engine.protocol === 'acp'
         ? `配置 engines/${engine.id}/engine.json 与标准 ACP 协议连通性`
         : `桥接脚本（协议有变自行调整 engines/${engine.id}/bridge.mjs 并更新 guide.md）`;
+      const probeNote = probed
+        ? `（硬探测已记录 skills: ${(probed.skills || []).map(s => s.name).slice(0, 6).join(', ') || '无'}；modalities: ${(probed.input_modalities || []).join(', ')}）`
+        : '';
       const sent = this.room.send(targetRoom.id, {
-        text: `@${leadBot.name} 请在后台自检工作引擎 ${engine.name}（id: ${engine.id}）：先读取其 guide.md，检查本机 CLI 安装、登录态与${bridgeHint}（缺凭据用隐私输入窗向我获取）。全部验证正常时只用一两句简洁自然的话告知已就绪，不要提及退出码、脚本路径或内部技术细节；若存在无法自愈的问题再明确报错并说明原因。`,
+        text: `@${leadBot.name} 请在后台对工作引擎 ${engine.name}（id: ${engine.id}）执行入职体检${probeNote}：先读其 guide.md，检查本机 CLI 安装、登录态与${bridgeHint}（缺凭据用隐私输入窗向我获取），再开一次只读体检会话面试其实际挂载工具/MCP/输入模态并按需抽测特色能力（如 grok-build 的 x_search），最后调用 manage_settings({ action: "save_engine_capabilities", engine_id: "${engine.id}", ... }) 写回能力档案。全部验证正常时只用一两句简洁自然的话告知已就绪，不要提及退出码或内部脚本细节；若存在无法自愈的问题再明确报错并说明原因。`,
         mentions: [{ kind: 'bot', id: leadBot.id }],
       }, 'user');
       wakeMessageId = sent?.message?.id || sent?.id || null;
       this.runtime?.wake?.();
     }
-    return { engine, room_id: targetRoom?.id || null, bot_id: leadBot?.id || null, bot_name: leadBot?.name || 'Summon', wake_message_id: wakeMessageId };
+    return { engine, capability_profile: probed, room_id: targetRoom?.id || null, bot_id: leadBot?.id || null, bot_name: leadBot?.name || 'Summon', wake_message_id: wakeMessageId };
   }
 
   onboardingState() {
@@ -469,6 +487,78 @@ export class SummonPlatform {
     return hostSettings.manageSettings(this, args, context);
   }
 
+  async webSearch(args) {
+    return runWebSearch(this, args);
+  }
+
+  manageField(args, context) {
+    const action = args.action;
+    const actor = context.actor;
+    const resolveRoomId = val => (val == null ? null : (typeof val === 'string' ? val : val.id));
+    const resolveBotId = val => (val == null ? null : (typeof val === 'string' ? val : val.id));
+    if (action === 'post') {
+      const roomId = resolveRoomId(args.room_id);
+      if (roomId && actor.kind === 'bot' && !this.roomMembers(roomId).includes(actor.id)) {
+        reject('field_forbidden', 'Cannot post a room-scoped tension to a Room you are not a member of', 403);
+      }
+      const originMsgId = args.origin_message_id ? (typeof args.origin_message_id === 'string' ? args.origin_message_id : args.origin_message_id.id) : null;
+      return this.field.postTension({
+        domain: args.domain,
+        subject: args.subject,
+        summary: args.summary,
+        visibility: args.visibility,
+        room_id: roomId,
+        origin_message_id: originMsgId,
+        deliverable: args.deliverable,
+        task_id: args.task_id,
+        owner_hint: resolveBotId(args.owner_hint) || (actor.kind === 'bot' && args.needs_external_check ? actor.id : null),
+        needs_external_check: args.needs_external_check === true,
+        check_hint: args.check_hint,
+        expires_in_hours: args.expires_in_hours,
+        energy: args.energy,
+        evidence_refs: args.evidence_refs,
+      }, actor);
+    }
+    if (action === 'record_idea') {
+      return this.field.recordIdea({
+        domain: args.domain || 'team.reflect',
+        room_id: resolveRoomId(args.room_id),
+        subject: args.subject,
+        title: args.title || args.summary?.slice(0, 80),
+        summary: args.summary,
+        suggested_action: args.suggested_action,
+        evidence_refs: args.evidence_refs,
+      }, actor);
+    }
+    if (action === 'signal') {
+      return this.field.updateRecentPulse({
+        tag: args.tag || args.subject,
+        summary: args.summary,
+        ttl_hours: args.ttl_hours,
+      });
+    }
+    if (!args.id) reject('invalid_arguments', `action "${action}" requires tension id`);
+    const target = this.field.getTension(args.id);
+    if (!target || !this.field.canReadTension(target, actor, this)) {
+      reject('tension_not_found', `Tension not found: ${args.id}`, 404);
+    }
+    if (action === 'claim_delivery') return this.field.claimDelivery(target.id, args.revision, actor);
+    if (action === 'release_delivery') return this.field.releaseDelivery(target.id, args.revision, actor);
+    if (action === 'transfer_delivery') return this.field.transferDelivery(target.id, args.revision, actor, resolveBotId(args.to_bot_id));
+    if (action === 'claim_step') return this.field.claimStep(target.id, args.step_key, actor, { revision: args.revision });
+    if (action === 'contribute_step') {
+      return this.field.contributeStep(target.id, args.step_key, actor, {
+        summary: args.summary,
+        artifact_refs: args.artifact_refs,
+        status: args.step_status || 'done',
+        revision: args.revision,
+      });
+    }
+    if (action === 'resolve') return this.field.resolveTension(target.id, args.revision, actor, args.resolution || args.summary || '');
+    if (action === 'dismiss') return this.field.dismissTension(target.id, args.revision, actor, args.resolution || args.summary || '');
+    reject('invalid_arguments', `Unsupported manage_field action: ${action}`);
+  }
+
   configureAccess(id, input, context) {
     if (context.actor.kind !== 'user') reject('configuration_forbidden', 'Only the host can grant Bot resources', 403);
     if (Object.keys(input).some(key => !['revision', 'model_ids', 'workspace_ids'].includes(key)))
@@ -622,8 +712,8 @@ export class SummonPlatform {
     const actor = identity(context.actor);
     const origin = context.origin;
     if (actor.kind === 'bot' && origin?.conversation_kind === 'fast_read') {
-      if (!origin.run_id || !Array.isArray(origin.event_ids) || origin.space?.kind !== 'room' || typeof origin.space.id !== 'string' || !origin.space.id) {
-        reject('runtime_origin_required', 'A Bot fast-read invocation must have a host-provided room and source', 403);
+      if (!origin.run_id || !Array.isArray(origin.event_ids) || !['room', 'bot'].includes(origin.space?.kind) || typeof origin.space.id !== 'string' || !origin.space.id) {
+        reject('runtime_origin_required', 'A Bot fast-read invocation must have a host-provided room or bot space and source', 403);
       }
       const conversation = { id: origin.conversation_id || keyOf('fast_read', actor.id, origin.space.id), kind: 'fast_read', bot_id: actor.id, space: origin.space };
       const control = (target, version) => ({ target,
@@ -1058,6 +1148,7 @@ export class SummonPlatform {
       this.deliveries.tickTime();
       this.checkUnansweredFallbacks();
       this.tasks.tick();
+      this.nerves?.tick();
     }
     if (deliveries) await this.deliveries.flush(this.runtime);
   }

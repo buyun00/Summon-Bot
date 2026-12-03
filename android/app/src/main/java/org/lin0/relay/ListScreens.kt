@@ -64,6 +64,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -272,6 +273,7 @@ private sealed interface HomeDetailsTarget {
 
 private sealed interface HomeSheet {
     data object Settings : HomeSheet
+    data object Field : HomeSheet
     data class Quota(val role: String) : HomeSheet
 }
 
@@ -819,6 +821,11 @@ fun ConversationListScreen(
                         }
                     }
                     HorizontalDivider(Modifier.padding(vertical = 4.dp), color = palette.hairline)
+                    DropdownMenuItem(
+                        text = { Text(if (store.fieldBadgeCount > 0) "动态与想法（${store.fieldBadgeCount}）" else "动态与想法") },
+                        leadingIcon = { Icon(Icons.Filled.AutoAwesome, null) },
+                        onClick = { menu = false; openSheet(HomeSheet.Field) },
+                    )
                     DropdownMenuItem(text = { Text("面板") }, leadingIcon = { Icon(Icons.Filled.BarChart, null) }, onClick = { menu = false; onOpenPanel() })
                     DropdownMenuItem(text = { Text("设置") }, leadingIcon = { Icon(Icons.Filled.Settings, null) }, onClick = { menu = false; openSheet(HomeSheet.Settings) })
                     if (hiddenEntries.isNotEmpty()) {
@@ -832,6 +839,34 @@ fun ConversationListScreen(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box {
+                    Surface(
+                        shape = CircleShape,
+                        color = palette.glassPill,
+                        border = BorderStroke(0.8.dp, palette.bubbleStroke),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.size(40.dp).clip(CircleShape).clickable(enabled = store.protocolReady) { openSheet(HomeSheet.Field) },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.AutoAwesome, "动态与想法", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(19.dp))
+                        }
+                    }
+                    if (store.fieldBadgeCount > 0) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 4.dp, y = (-4).dp)
+                                .background(palette.ok, CircleShape)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                if (store.fieldBadgeCount > 99) "99+" else "${store.fieldBadgeCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                            )
+                        }
+                    }
+                }
                 Surface(
                     shape = CircleShape,
                     color = palette.glassPill,
@@ -1108,6 +1143,15 @@ fun ConversationListScreen(
                         onOpenVault = { sheetSubPage = HomeSheetSubPage.Vault },
                         onOpenWakeups = { sheetSubPage = HomeSheetSubPage.Resources(ResourceSection.Wakeups) },
                         onOpenConnections = { sheetSubPage = HomeSheetSubPage.Resources(ResourceSection.Connections) },
+                        onBack = { dismissSheet() },
+                        embedded = true,
+                    )
+                    HomeSheet.Field -> FieldOverviewScreen(
+                        store = store,
+                        onOpenRoom = { roomId ->
+                            dismissSheet()
+                            onOpenRoom(roomId)
+                        },
                         onBack = { dismissSheet() },
                         embedded = true,
                     )

@@ -270,7 +270,8 @@ export class BotEngine {
       if (signal.aborted || failure || ['error', 'aborted', 'length'].includes(message.stopReason)) return { action: 'end' };
       if (message.stopReason === 'stop' && job.hasNewInput(boundary.current.map(event => event.id))) return { action: 'continue' };
       if (message.stopReason === 'stop') {
-        if (isRoomConversation && nudgedUnsentCycleKey !== currentCycleKey && !cycleSentMessage && !inbox.hasOpenWaits(runId)) {
+        const isPublicRoomSpace = isRoomConversation && conversation.space?.kind === 'room';
+        if (isPublicRoomSpace && nudgedUnsentCycleKey !== currentCycleKey && !cycleSentMessage && !inbox.hasOpenWaits(runId)) {
           const plainText = (message.content || [])
             .filter(part => part.type === 'text' && typeof part.text === 'string')
             .map(part => part.text)

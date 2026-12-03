@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { createWriteStream, readFileSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile, rm, rmdir, rename } from 'node:fs/promises';
 import { join, resolve, extname } from 'node:path';
 import { documentText } from './document-text.mjs';
 
-export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+export const MAX_STREAM_ATTACHMENT_BYTES = 100 * 1024 * 1024;
 export const MAX_ATTACHMENT_REQUEST_BYTES = Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4 + 4096;
 const validId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
@@ -30,11 +31,11 @@ export class AttachmentStore {
 
   async upload(input, { ownerId, id = randomUUID() }) {
     if (typeof input.name !== 'string' || !input.name.trim() || input.name.length > 240 || /[\\/\x00-\x1f\x7f]/.test(input.name)) fail('附件文件名无效');
-    if (typeof input.data !== 'string' || input.data.length > Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4) fail('附件不能超过 20 MB', 413);
+    if (typeof input.data !== 'string' || input.data.length > Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4) fail('附件不能超过 50 MB', 413);
     if (input.data.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(input.data) || input.data.slice(0, -2).includes('=')) fail('附件数据必须为有效的 Base64');
     const bytes = Buffer.from(input.data, 'base64');
     if (bytes.toString('base64') !== input.data) fail('附件数据必须为有效的 Base64');
-    if (bytes.length > MAX_ATTACHMENT_BYTES) fail('附件不能超过 20 MB', 413);
+    if (bytes.length > MAX_ATTACHMENT_BYTES) fail('附件不能超过 50 MB', 413);
     const detected = rasterType(bytes);
     const declared = typeof input.mimeType === 'string' && /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(input.mimeType) ? input.mimeType.toLowerCase() : 'application/octet-stream';
     this.directory(id);
@@ -59,6 +60,80 @@ export class AttachmentStore {
       await rmdir(staging).catch(error => { if (error.code !== 'ENOENT') throw error; });
     }
     return this.project(record);
+  }
+
+  async uploadStream(readable, { name, mimeType = 'application/octet-stream', ownerId, id = randomUUID(), maxBytes = MAX_STREAM_ATTACHMENT_BYTES }) {
+    const cleanName = typeof name === 'string' ? name.trim() : '';
+    if (!cleanName || cleanName.length > 240 || /[\\/\x00-\x1f\x7f]/.test(cleanName)) fail('附件文件名无效');
+    const declared = typeof mimeType === 'string' && /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(mimeType.split(';')[0].trim())
+      ? mimeType.split(';')[0].trim().toLowerCase()
+      : 'application/octet-stream';
+    this.directory(id);
+    const directory = this.directory(id);
+    await mkdir(this.root, { recursive: true });
+    const staging = join(this.root, '.' + randomUUID() + '.upload');
+    await mkdir(staging);
+    const dataPath = join(staging, 'data');
+    let totalBytes = 0;
+    const headChunks = [];
+    let headBytes = 0;
+    try {
+      const ws = createWriteStream(dataPath, { flags: 'wx' });
+      await new Promise((resolveStream, rejectStream) => {
+        let aborted = false;
+        const abortWith = err => {
+          if (aborted) return;
+          aborted = true;
+          ws.destroy();
+          rejectStream(err);
+        };
+        ws.on('error', abortWith);
+        ws.on('finish', () => { if (!aborted) resolveStream(); });
+        readable.on('error', abortWith);
+        readable.on('data', chunk => {
+          if (aborted) return;
+          totalBytes += chunk.length;
+          if (totalBytes > maxBytes) {
+            abortWith(Object.assign(new Error(`附件不能超过 ${Math.round(maxBytes / (1024 * 1024))} MB`), { status: 413 }));
+            return;
+          }
+          if (headBytes < 64) {
+            const need = Math.min(chunk.length, 64 - headBytes);
+            headChunks.push(chunk.subarray(0, need));
+            headBytes += need;
+          }
+          if (!ws.write(chunk)) {
+            readable.pause();
+            ws.once('drain', () => readable.resume());
+          }
+        });
+        readable.on('end', () => { if (!aborted) ws.end(); });
+      });
+      const detected = rasterType(Buffer.concat(headChunks));
+      const record = {
+        id,
+        name: cleanName,
+        mimeType: detected || declared,
+        size: totalBytes,
+        ownerId,
+        ref: { kind: 'file', id },
+        revision: 1,
+        url: `/api/attachments/${id}`,
+        ...(detected ? { previewUrl: `/api/attachments/${id}/preview` } : {}),
+        ...(openable(cleanName) ? { openUrl: `/api/attachments/${id}/view` } : {}),
+        createdAt: new Date().toISOString(),
+      };
+      await writeFile(join(staging, 'metadata.json'), JSON.stringify(record), { flag: 'wx' });
+      await rename(staging, directory);
+      return this.project(record);
+    } catch (error) {
+      const previous = this.find(id);
+      if (previous && previous.ownerId === ownerId) return this.project(previous);
+      throw error;
+    } finally {
+      await Promise.all([rm(dataPath, { force: true }), rm(join(staging, 'metadata.json'), { force: true })]);
+      await rmdir(staging).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    }
   }
 
   project(record) {

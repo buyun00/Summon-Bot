@@ -1,0 +1,434 @@
+import { randomUUID } from 'node:crypto';
+import { listBotMemoryItems, readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
+import { defaultPublicDuty, roleNames } from '../../../capabilities/bot-management/roles.mjs';
+import { backoffMinutesFor } from '../../../capabilities/platform/attention-field.mjs';
+import { keyOf } from '../../../capabilities/platform/contract.mjs';
+import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
+import { bindModel, boundModel } from '../agent/model.mjs';
+import { textMessage } from '../context/projection.mjs';
+import { now, recordKey, runtimeFailure, runtimeRecords as R, botRef } from '../storage/runtime-records.mjs';
+import { extractJsonObject } from './fast-read-decision.mjs';
+
+const PULSE_GLANCE_TIMEOUT_MS = 30_000;
+const MAX_FRESHNESS_MESSAGES = 12;
+
+function buildGlanceSystemPrompt(bot) {
+  const roleId = bot.built_in_role?.id || 'default';
+  const roleLabel = roleNames[roleId] || roleId;
+  const duty = (bot.public_duty || defaultPublicDuty(bot) || '').slice(0, 260);
+  const instructions = (bot._instructions || '').slice(0, 240);
+  return [
+    `你是 ${bot.name}（Bot ID: ${bot.id}，角色：${roleLabel}）的「便宜睁眼决策器（PulseGlance）」。`,
+    ...(duty ? [`你的核心职责：${duty}`] : []),
+    ...(instructions ? [`你的风格边界：${instructions}`] : []),
+    '',
+    '你的任务：用极低成本扫一眼刚刚触发你的张力卡片（`tension`）、原群最新几条进展（`recent_room_tail`，用于核查是否已被用户或同伴解决/叫停）以及脱敏跨群近况（`recent_pulse`），只输出一个紧凑决策 JSON：',
+    '- `"action": "sleep"` — 无需行动（若原群已经解决、用户已改口或张力已过期，填写 `resolve_reason` 静默结案）；',
+    '- `"action": "defer"` — 暂时不动，延后复查（填写 `next_check_minutes`，如 45 / 90）；',
+    '- `"action": "idea"` — 发现了值得沉淀但不必打扰聊天窗的建议/反思，填写 `idea: { title, summary, suggested_action }` 静默写入 `platform-ideas`；',
+    '- `"action": "wake_main"` — 确有实质行动要做，指定 `mode` 与清晰的 `brief`：',
+    '  - `mode: "private"`：在私有后台空间执行查证（如 `web_search`）、引擎体检、读改能力档案或起草，不打扰群聊；',
+    '  - `mode: "room"`：需要直接进群面向用户自然说话（例如首次冷启动破冰、随身陪伴提醒、或已完成确认需直接回复原群）。',
+    '',
+    '判断原则：',
+    '1. 宁静优先：如果 `recent_pulse` 提示用户此刻不宜打扰（如 `prefer_quiet_non_urgent`），非紧急事项优先 `defer` 或 `idea`；',
+    '2. 新鲜度第一：如果 `recent_room_tail` 显示用户或同伴已经解决、改主意或叫停，直接 `sleep` 并填 `resolve_reason` 静默消解；',
+    '3. 对于 `host.onboarding` 首次破冰张力，若维护群尚无破冰欢迎消息，直接选 `wake_main` + `mode: "room"`；',
+    '4. 对于 `external.watch` 需查外部源的张力，优先选 `wake_main` + `mode: "private"` 去后台查证，切勿在未核实前直接进群打扰；',
+    '5. 对于 `team.reflect` 反思种子，若当前信息已足够提炼出清晰改进建议直接 `idea` 落盘，否则 `wake_main` + `mode: "private"` 只读抽查后再写 `platform-ideas`。',
+    '',
+    '严格只输出单个合法 JSON 对象（不要 Markdown 代码块或任何解释）：',
+    '{"action":"sleep"|"defer"|"idea"|"wake_main","mode":"private"|"room","next_check_minutes":45,"resolve_reason":"","idea":{"title":"","summary":"","suggested_action":""},"brief":""}',
+  ].join('\n');
+}
+
+export class PulseGlanceRuntime {
+  constructor(runtime) {
+    this.runtime = runtime;
+    this.platform = runtime.platform;
+    this.active = new Map();
+  }
+
+  needsPulseGlance(route) {
+    if (!route || route.run_id || route.wait_id || route.pulse_glance_decision) return false;
+    return route.event?.type === 'field.activate';
+  }
+
+  enqueue(inbox, bot, route) {
+    if (!route || this.runtime.closed || this.runtime.draining || this.platform.draining) return;
+    const key = recordKey('pulse', bot.id, route.event_id);
+    if (this.active.has(key)) return;
+    const controller = new AbortController();
+    const entry = { key, botId: bot.id, eventId: route.event_id, controller, done: null };
+    entry.done = this.runGlance(inbox, bot, route, controller)
+      .catch(error => {
+        this.runtime.emit('pulse_glance.error', {
+          bot_id: bot.id,
+          event_id: route.event_id,
+          ...this.runtime.clean.error({ code: error.code, message: error.message, status: error.status }),
+        });
+      })
+      .finally(() => {
+        this.active.delete(key);
+        if (!this.runtime.closed && !this.runtime.draining) this.runtime.wake();
+      });
+    this.active.set(key, entry);
+  }
+
+  resolveCheapModel(bot) {
+    const actor = botRef(bot.id);
+    const fast = this.platform.models.resolveForBot(bot, 'fast_read');
+    if (fast && !this.platform.modelAccessBlocker(actor, fast.connection_id)) {
+      return { selection: fast, purpose: 'fast_read' };
+    }
+    const obs = this.platform.models.resolveTaskObserver?.();
+    if (obs && !this.platform.modelAccessBlocker(actor, obs.connection_id)) {
+      return { selection: obs, purpose: 'task_observer' };
+    }
+    return null;
+  }
+
+  collectFreshnessTail(tension, botId) {
+    if (!tension?.room_id) return [];
+    const room = this.platform.store.get('rooms', tension.room_id);
+    if (!room || room.archivedAt) return [];
+    const userName = userDisplayName(this.platform.dataRoot);
+    try {
+      const all = this.platform.room.messages(tension.room_id, botId, { allowCrossRoomGroup: true });
+      let slice = all;
+      if (tension.origin_message_id) {
+        const idx = all.findIndex(m => m.id === tension.origin_message_id);
+        if (idx >= 0) slice = all.slice(idx);
+      }
+      return slice.slice(-MAX_FRESHNESS_MESSAGES).map(m => ({
+        id: m.id,
+        seq: m.sequence,
+        sender: m.senderId === 'user' ? userName : (m.senderName || m.senderId),
+        text: String(m.content || '').replace(/\s+/g, ' ').trim().slice(0, 220),
+        at: m.createdAt,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  async runGlance(inbox, bot, route, controller) {
+    const event = route.event || inbox.event(route.event_id);
+    const tension = event?.tension_id ? this.platform.field?.getTension(event.tension_id) : null;
+    const finishRoute = (state = 'processed', patch = {}) => {
+      const live = inbox.store.getRecord(R.route, route.id);
+      if (!live || live.state !== 'pending') return;
+      inbox.store.putRecord(R.route, { ...live, state, processed_at: now(), ...patch });
+      this.runtime.consumeDeliveries(inbox, [route.event_id]);
+    };
+
+    if (!tension || !['open', 'active'].includes(tension.status)) {
+      finishRoute('processed', { pulse_glance_decision: 'sleep' });
+      return;
+    }
+
+    // Fast path for initial onboarding landing: go straight to room main run so user sees prompt immediately.
+    if (tension.domain === 'host.onboarding' && event.trigger_type === 'host_initialized') {
+      const live = inbox.store.getRecord(R.route, route.id);
+      if (live && live.state === 'pending') {
+        inbox.store.putRecord(R.route, {
+          ...live,
+          pulse_glance_decision: 'wake_main',
+          pulse_glance_mode: 'room',
+          pulse_glance_brief: `首次进入默认维护群，请自然简洁地向用户破冰问好，并结合本机快扫结果发起个性化识人引导（使用内联 prompt 选择卡让用户挑选要扫描的工具或近期项目）。张力 ID: ${tension.id}（revision: ${tension.revision}）。`,
+          pulse_glance_at: now(),
+        });
+      }
+      return;
+    }
+
+    const picked = this.resolveCheapModel(bot);
+    if (!picked) {
+      finishRoute('processed', { pulse_glance_decision: 'sleep' });
+      return;
+    }
+
+    const actor = botRef(bot.id);
+    const modelSelection = bindModel(this.runtime.model, { ...picked.selection, thinking_level: 'off' }, picked.purpose);
+    const model = boundModel(this.runtime.model, modelSelection);
+    const liveBot = this.platform.store.get('platform-bots', bot.id) || bot;
+    const instructions = readBotInstructions(this.platform.dataRoot, liveBot) || '';
+    const memoryTopics = listBotMemoryItems(this.platform.dataRoot, liveBot.id).slice(0, 8).map(item => item.item_id);
+    const freshnessTail = this.collectFreshnessTail(tension, bot.id);
+    const recentPulse = this.platform.field?.readRecentPulse?.() || [];
+    const capabilityMap = this.platform.capabilityProfile?.compactCapabilityMap?.(this.platform) || null;
+
+    const payload = {
+      type: 'pulse_glance',
+      now: new Date().toISOString(),
+      trigger: event.trigger_type || 'field',
+      self: {
+        id: liveBot.id,
+        name: liveBot.name,
+        role: liveBot.built_in_role?.id || 'default',
+        memory_topics: memoryTopics,
+      },
+      tension: {
+        id: tension.id,
+        revision: tension.revision,
+        domain: tension.domain,
+        subject: tension.subject,
+        summary: tension.summary,
+        status: tension.status,
+        room_id: tension.room_id,
+        deliverable: tension.deliverable,
+        delivery_owner: tension.delivery_owner,
+        contributions: (tension.contributions || []).slice(-6),
+        needs_external_check: Boolean(tension.needs_external_check),
+        check_hint: tension.check_hint || null,
+        no_progress_count: tension.check_state?.no_progress_count || 0,
+        energy: tension.energy,
+        meta: tension.meta || undefined,
+      },
+      ...(freshnessTail.length ? { recent_room_tail: freshnessTail } : {}),
+      ...(recentPulse.length ? { recent_pulse: recentPulse } : {}),
+      ...(capabilityMap ? { capabilities_summary: capabilityMap } : {}),
+    };
+
+    const messages = [
+      { role: 'system', timestamp: 0, content: buildGlanceSystemPrompt({ ...liveBot, _instructions: instructions }) },
+      textMessage(payload),
+    ];
+
+    const runId = randomUUID();
+    const convId = keyOf('pulse_glance', bot.id, tension.id);
+    const lease = this.platform.acquireModel({
+      actor,
+      execution_actor: actor,
+      submitted_by: actor,
+      origin: {
+        bot_id: bot.id,
+        conversation_id: convId,
+        conversation_kind: 'fast_read',
+        run_id: runId,
+        event_ids: [route.event_id],
+        space: tension.room_id && this.platform.canReadSpace(actor, { kind: 'room', id: tension.room_id })
+          ? { kind: 'room', id: tension.room_id }
+          : { kind: 'bot', id: bot.id },
+      },
+    }, { reserve_tokens: 3500 });
+
+    let answer;
+    try {
+      const stream = this.runtime.engine.provider.stream(model, { messages }, {
+        signal: controller.signal,
+        maxTokens: 480,
+        timeoutMs: PULSE_GLANCE_TIMEOUT_MS,
+        reasoning: 'off',
+        usageContext: {
+          purpose: 'pulse_glance',
+          botId: bot.id,
+          roomId: tension.room_id || null,
+          sessionId: convId,
+          runId,
+          chargeAccount: 'host',
+          hostUsageId: lease.id,
+          submittedBy: actor,
+        },
+      });
+      answer = await stream.result();
+      const tokens = answer?.generationBudget?.input == null || answer?.generationBudget?.output == null
+        ? undefined
+        : answer.generationBudget.input + answer.generationBudget.output;
+      lease.finish({ tokens, outcome: answer?.stopReason || 'unknown' });
+    } catch (err) {
+      lease.finish({ outcome: 'failed' });
+      finishRoute('processed', { pulse_glance_decision: 'sleep' });
+      return;
+    }
+
+    if (controller.signal.aborted || answer?.stopReason !== 'stop') {
+      finishRoute('processed', { pulse_glance_decision: 'sleep' });
+      return;
+    }
+
+    const raw = (answer.content || []).filter(p => p?.type === 'text').map(p => p.text).join('\n');
+    const parsed = extractJsonObject(raw) || {};
+    const action = typeof parsed.action === 'string' ? parsed.action.trim().toLowerCase() : 'sleep';
+    const mode = parsed.mode === 'room' ? 'room' : 'private';
+    const brief = typeof parsed.brief === 'string' ? parsed.brief.trim().slice(0, 800) : '';
+    const resolveReason = typeof parsed.resolve_reason === 'string' ? parsed.resolve_reason.trim().slice(0, 300) : '';
+
+    // Freshness re-check before applying side effects
+    const latestTension = this.platform.field.getTension(tension.id);
+    if (!latestTension || !['open', 'active'].includes(latestTension.status)) {
+      finishRoute('processed', { pulse_glance_decision: 'sleep' });
+      return;
+    }
+
+    const sourceKey = event.source_key || `tension:${tension.id}`;
+
+    if (action === 'sleep') {
+      if (resolveReason) {
+        try {
+          this.platform.field.resolveTension(latestTension.id, latestTension.revision, actor, resolveReason);
+          this.platform.deliveries.recordAutonomousWake(bot.id, sourceKey, event.fingerprint || '', {
+            mode: 'glance',
+            progressed: true,
+          });
+        } catch {
+          // Bot not allowed to resolve someone else's deliverable: just record no_progress and sleep silently.
+          this.bumpNoProgress(latestTension, bot.id, sourceKey, event.fingerprint || '');
+        }
+      } else {
+        this.bumpNoProgress(latestTension, bot.id, sourceKey, event.fingerprint || '');
+      }
+      finishRoute('processed', { pulse_glance_decision: 'sleep' });
+      return;
+    }
+
+    if (action === 'defer') {
+      const nextCount = (latestTension.check_state?.no_progress_count || 0) + 1;
+      const requestedMin = Number(parsed.next_check_minutes);
+      const delayMin = Number.isFinite(requestedMin) && requestedMin >= 5
+        ? Math.min(24 * 60, Math.round(requestedMin))
+        : backoffMinutesFor(nextCount);
+      this.platform.field.updateCheckState(latestTension.id, {
+        last_checked_at: new Date().toISOString(),
+        next_check_at: new Date(Date.now() + delayMin * 60_000).toISOString(),
+        no_progress_count: nextCount,
+        decay_energy: true,
+      });
+      this.platform.deliveries.recordAutonomousWake(bot.id, sourceKey, event.fingerprint || '', {
+        mode: 'glance',
+        progressed: false,
+      });
+      finishRoute('processed', { pulse_glance_decision: 'defer' });
+      return;
+    }
+
+    if (action === 'idea') {
+      const idea = parsed.idea && typeof parsed.idea === 'object' ? parsed.idea : {};
+      if (idea.title && idea.summary) {
+        try {
+          this.platform.field.recordIdea({
+            source_bot_id: bot.id,
+            domain: latestTension.domain === 'team.reflect' ? 'team.reflect' : 'personal.discovery',
+            room_id: latestTension.room_id,
+            subject: latestTension.subject,
+            title: idea.title,
+            summary: idea.summary,
+            suggested_action: idea.suggested_action || '',
+            evidence_refs: latestTension.evidence_refs || [],
+          }, actor);
+          if (latestTension.domain === 'team.reflect') {
+            try {
+              this.platform.field.resolveTension(latestTension.id, latestTension.revision, actor, `已沉淀想法：${idea.title}`);
+            } catch {}
+          }
+          this.platform.deliveries.recordAutonomousWake(bot.id, sourceKey, event.fingerprint || '', {
+            mode: 'glance',
+            progressed: true,
+          });
+        } catch {}
+      }
+      finishRoute('processed', { pulse_glance_decision: 'idea' });
+      return;
+    }
+
+    if (action === 'wake_main') {
+      const settings = this.platform.nerves?.readProactiveSettings?.() || {};
+      const guard = this.platform.deliveries.checkAutonomousWakeGuard(bot.id, sourceKey, `${latestTension.revision}:${mode}`, {
+        mode: 'private_main',
+        limits: {
+          hourlyGlanceLimit: settings.hourly_glance_limit,
+          hourlyPrivateMainLimit: settings.hourly_private_main_limit,
+        },
+      });
+      if (!guard.allowed && latestTension.domain !== 'host.onboarding') {
+        finishRoute('processed', { pulse_glance_decision: 'defer' });
+        return;
+      }
+
+      let effectiveMode = mode;
+      if (effectiveMode === 'room') {
+        const roomCheck = this.platform.nerves?.canSendProactiveRoomMessage?.(latestTension.room_id, latestTension);
+        if (roomCheck && !roomCheck.allowed) {
+          if (roomCheck.downgrade === 'idea' && brief) {
+            try {
+              this.platform.field.recordIdea({
+                source_bot_id: bot.id,
+                domain: latestTension.domain === 'team.reflect' ? 'team.reflect' : 'personal.discovery',
+                room_id: latestTension.room_id,
+                subject: latestTension.subject,
+                title: latestTension.summary.slice(0, 80),
+                summary: brief,
+                evidence_refs: latestTension.evidence_refs || [],
+              }, actor);
+            } catch {}
+            finishRoute('processed', { pulse_glance_decision: 'idea' });
+            return;
+          }
+          this.platform.field.updateCheckState(latestTension.id, {
+            next_check_at: new Date(Date.now() + 60 * 60_000).toISOString(),
+          });
+          finishRoute('processed', { pulse_glance_decision: 'defer' });
+          return;
+        }
+        if (latestTension.room_id && latestTension.subject) {
+          this.platform.nerves?.noteProactiveRoomMessageSent?.(latestTension.room_id, latestTension.subject);
+        }
+      }
+
+      this.platform.deliveries.recordAutonomousWake(bot.id, sourceKey, `${latestTension.revision}:${effectiveMode}`, {
+        mode: 'private_main',
+        progressed: true,
+      });
+
+      const live = inbox.store.getRecord(R.route, route.id);
+      if (live && live.state === 'pending') {
+        inbox.store.putRecord(R.route, {
+          ...live,
+          pulse_glance_decision: 'wake_main',
+          pulse_glance_mode: effectiveMode,
+          pulse_glance_brief: brief || `跟进张力 ${latestTension.id}（${latestTension.subject}）：${latestTension.summary}`,
+          pulse_glance_at: now(),
+        });
+      }
+      return;
+    }
+
+    finishRoute('processed', { pulse_glance_decision: 'sleep' });
+  }
+
+  bumpNoProgress(tension, botId, sourceKey, fingerprint) {
+    const nextCount = (tension.check_state?.no_progress_count || 0) + 1;
+    const delayMin = backoffMinutesFor(nextCount);
+    this.platform.field.updateCheckState(tension.id, {
+      last_checked_at: new Date().toISOString(),
+      next_check_at: new Date(Date.now() + delayMin * 60_000).toISOString(),
+      no_progress_count: nextCount,
+      decay_energy: true,
+    });
+    this.platform.deliveries.recordAutonomousWake(botId, sourceKey, fingerprint, {
+      mode: 'glance',
+      progressed: false,
+    });
+  }
+
+  stopBot(botId) {
+    const entries = [...this.active.values()].filter(e => e.botId === botId);
+    for (const entry of entries) entry.controller.abort(runtimeFailure('bot_paused', 'Bot was explicitly stopped', 409));
+    return Promise.allSettled(entries.map(e => e.done));
+  }
+
+  drainActive() {
+    return [...this.active.values()].map(entry => ({
+      id: entry.key,
+      kind: 'pulse_glance',
+      bot_id: entry.botId,
+      status: 'running',
+    }));
+  }
+
+  async close() {
+    const entries = [...this.active.values()];
+    for (const entry of entries) entry.controller.abort(runtimeFailure('runtime_closed', 'Bot runtime is closing', 503));
+    await Promise.allSettled(entries.map(e => e.done));
+  }
+}

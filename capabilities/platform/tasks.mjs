@@ -524,6 +524,9 @@ export class TaskManager {
     if (status === 'completed' || status === 'stopped') {
       this.platform.runtime?.taskObserver?.destroyTrack?.(taskId);
     }
+    if (status === 'completed' && existing?.status !== 'completed') {
+      try { this.platform.nerves?.noteTaskDelivered?.(saved); } catch {}
+    }
 
     this.platform.emit('room', { id: roomId });
     this.platform.emit('execution', { room_id: roomId, task_id: taskId });

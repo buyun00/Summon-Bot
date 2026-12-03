@@ -65,6 +65,18 @@ export async function executeTool(platform, name, rawArgs, input) {
       if (trackedActivity) trackedActivity.status = 'completed';
       return { result, call_id: record.id };
     }
+    if (name === 'manage_field') {
+      const result = platform.manageField(args, context);
+      platform.calls.finish(record.id, 'completed', result);
+      if (trackedActivity) trackedActivity.status = 'completed';
+      return { result, call_id: record.id };
+    }
+    if (name === 'web_search') {
+      const result = await platform.webSearch(args, context);
+      platform.calls.finish(record.id, 'completed', result);
+      if (trackedActivity) trackedActivity.status = 'completed';
+      return { result, call_id: record.id };
+    }
     if (name === 'open_session' || name === 'send_input' || name === 'stop_session') {
       if (name === 'open_session') {
         const checkRoomId = (context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null)
@@ -144,6 +156,8 @@ export async function executeTool(platform, name, rawArgs, input) {
       }
       const content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
       if (typeof content !== 'string') reject('invalid_content', 'Provide text content when saving into an engine folder');
+      platform.nerves?.suppressSelfWrite?.(`engine:${args.space.id}`);
+      platform.nerves?.suppressSelfWrite?.(`${platform.dataRoot}/engines/${args.space.id}`);
       const written = platform.engines.writeFile(args.space.id, args.path, content);
       platform.emit('engine');
       const result = platform.store.transaction(() => {
@@ -171,6 +185,7 @@ export async function executeTool(platform, name, rawArgs, input) {
       }
       const content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
       if (typeof content !== 'string') reject('invalid_content', 'Provide text content when saving into a capability folder');
+      platform.nerves?.suppressSelfWrite?.(`${platform.dataRoot}/skills/${args.space.id}`);
       const written = platform.capabilities.writeFile(args.space.id, args.path, content);
       platform.rebuildKnowledgeIndex();
       platform.emit('capability');
@@ -301,6 +316,12 @@ export function write(platform, name, args, context, call, workspaceFile) {
     }
     if (!platform.canWriteSpace(actor, space, context)) {
       reject('room_forbidden', `You are not a member of room "${id}" and cannot send there.`, 403);
+    }
+    if (actor.kind === 'bot' && context.conversation?.space?.kind === 'bot') {
+      const check = platform.nerves?.canSendProactiveRoomMessage?.(id, null);
+      if (check && !check.allowed) {
+        reject('proactive_send_blocked', `Outbound proactive room message blocked (${check.reason}); update attention-field or record_idea silently instead.`, 409);
+      }
     }
     const attachments = args.attachments?.map(ref => normalize(ref, 'file'));
     if (context.session) for (const ref of [...(attachments || []), ...(args.references || [])]) {

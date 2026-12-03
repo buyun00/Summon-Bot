@@ -320,6 +320,13 @@ export class RoomDreamer {
       );
 
       this.backoffUntil.delete(roomId);
+      try {
+        this.platform.nerves?.noteMemoryConsolidated?.(roomId, {
+          through: saved?.through || throughMessage.id,
+          updatedHostProfile,
+          updatedKnowledgePaths,
+        });
+      } catch {}
       this.runtime.emit('room_dream.completed', {
         room_id: roomId,
         trigger: triggerReason,

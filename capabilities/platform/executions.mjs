@@ -2,6 +2,7 @@ import { activeControl } from '../bot-management/service.mjs';
 import { modelError } from '../../bot/src/agent/connections.mjs';
 import { idOf, keyOf, reject, sameIdentity, sameRef } from './contract.mjs';
 import { callRecords, errorResult, mayAdvanceReceipt } from './calls.mjs';
+import { materializeSessionResources } from './session-work.mjs';
 import { operationRecords } from '../services/exec-runner.mjs';
 
 export const sessionRecords = 'platform-sessions';
@@ -370,6 +371,8 @@ export class Executions {
         if (!basePayload.model && chosenTier?.model) basePayload.model = chosenTier.model;
         if (!basePayload.effort && chosenTier?.effort) basePayload.effort = chosenTier.effort;
         delete basePayload.tier;
+        const materialized = await materializeSessionResources(this.platform, session, context);
+        if (materialized.length) basePayload.materialized_resources = materialized;
         execInput = {
           engine: session.work_engine.id,
           payload: basePayload,

@@ -1,0 +1,772 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, watch } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { botMaintenanceLeadId, botMaintenanceRoomId, eggbotRole } from '../bot-management/roles.mjs';
+import { backoffMinutesFor, effectiveEnergy } from './attention-field.mjs';
+import { keyOf, reject } from './contract.mjs';
+
+const SETTINGS_KEY = 'proactive-settings';
+const COUNTERS_KEY = 'reflection-counters';
+const DEBOUNCE_MS = 3_000;
+const DEFAULT_SUPPRESS_TTL_MS = 15_000;
+const TICK_MIN_INTERVAL_MS = 15_000;
+const PRESENCE_EVAL_MIN_GAP_MS = 20 * 60_000;
+const ACTIVE_DEVICE_TTL_MS = 60_000;
+const ROOM_SUBJECT_COOLDOWN_MS = 60 * 60_000;
+const MAX_EXTERNAL_CHECK_RETRIES = 5;
+const TASK_REFLECT_THRESHOLD = 3;
+const MEMORY_REFLECT_INTERVAL_MS = 24 * 60 * 60_000;
+
+const DEFAULT_PROACTIVE_SETTINGS = Object.freeze({
+  implicit_proactive_enabled: true,
+  quiet_hours: {
+    enabled: false,
+    start: '23:00',
+    end: '08:00',
+    timezone: 'Asia/Shanghai',
+  },
+  hourly_glance_limit: 20,
+  hourly_private_main_limit: 6,
+});
+
+function normalizeKey(value) {
+  return String(value || '').replace(/\\/g, '/').trim().toLowerCase();
+}
+
+function parseClockMinutes(hhmm) {
+  const m = String(hhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
+
+function currentClockMinutes(nowMs, timezone) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: timezone || undefined,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date(nowMs));
+    const h = Number(parts.find(p => p.type === 'hour')?.value ?? 0);
+    const m = Number(parts.find(p => p.type === 'minute')?.value ?? 0);
+    return (h % 24) * 60 + m;
+  } catch {
+    const d = new Date(nowMs);
+    return d.getHours() * 60 + d.getMinutes();
+  }
+}
+
+export class ActivationNerves {
+  constructor(platform) {
+    this.platform = platform;
+    this.watchers = [];
+    this.debounceTimers = new Map();
+    this.selfWriteSuppressions = new Map(); // normalizedKey -> expiresAtMs
+    this.activeDevices = new Map(); // deviceId -> { device_id, active_room_id, visible, last_seen_at_ms, last_seen_at }
+    this.roomSubjectLastNudge = new Map(); // keyOf(roomId, subject) -> ms
+    this.lastPresenceEvalAtMs = 0;
+    this.lastRoomPresenceEvalAtMs = new Map();
+    this.lastTickMs = 0;
+    this.started = false;
+    this.closed = false;
+  }
+
+  start() {
+    if (this.started || this.closed) return;
+    this.started = true;
+    this.setupDeclarationWatchers();
+  }
+
+  close() {
+    this.closed = true;
+    for (const timer of this.debounceTimers.values()) clearTimeout(timer);
+    this.debounceTimers.clear();
+    for (const w of this.watchers) {
+      try { w.close(); } catch {}
+    }
+    this.watchers = [];
+  }
+
+  // --- Self-write suppression (breaks watch/self-probe loops) ---
+
+  suppressSelfWrite(keyOrPath, ttlMs = DEFAULT_SUPPRESS_TTL_MS) {
+    const k = normalizeKey(keyOrPath);
+    if (!k) return;
+    const until = Date.now() + Math.max(1000, ttlMs);
+    const prev = this.selfWriteSuppressions.get(k) || 0;
+    if (until > prev) this.selfWriteSuppressions.set(k, until);
+    if (this.selfWriteSuppressions.size > 200) this.pruneSuppressions();
+  }
+
+  isSelfWriteSuppressed(keyOrPath, nowMs = Date.now()) {
+    const k = normalizeKey(keyOrPath);
+    if (!k) return false;
+    const direct = this.selfWriteSuppressions.get(k);
+    if (direct && direct > nowMs) return true;
+    for (const [entry, expires] of this.selfWriteSuppressions.entries()) {
+      if (expires <= nowMs) {
+        this.selfWriteSuppressions.delete(entry);
+        continue;
+      }
+      if (k.startsWith(entry) || entry.startsWith(k)) return true;
+    }
+    return false;
+  }
+
+  pruneSuppressions(nowMs = Date.now()) {
+    for (const [k, exp] of this.selfWriteSuppressions.entries()) {
+      if (exp <= nowMs) this.selfWriteSuppressions.delete(k);
+    }
+  }
+
+  // --- Proactive settings & outbound guardrails ---
+
+  readProactiveSettings() {
+    const saved = this.platform.store.get('platform-settings', SETTINGS_KEY) || {};
+    const qh = saved.quiet_hours && typeof saved.quiet_hours === 'object' ? saved.quiet_hours : {};
+    return {
+      implicit_proactive_enabled: saved.implicit_proactive_enabled !== false,
+      quiet_hours: {
+        enabled: qh.enabled === true,
+        start: parseClockMinutes(qh.start) != null ? String(qh.start).trim() : DEFAULT_PROACTIVE_SETTINGS.quiet_hours.start,
+        end: parseClockMinutes(qh.end) != null ? String(qh.end).trim() : DEFAULT_PROACTIVE_SETTINGS.quiet_hours.end,
+        timezone: typeof qh.timezone === 'string' && qh.timezone.trim() ? qh.timezone.trim() : DEFAULT_PROACTIVE_SETTINGS.quiet_hours.timezone,
+      },
+      hourly_glance_limit: Number.isSafeInteger(saved.hourly_glance_limit) && saved.hourly_glance_limit >= 1
+        ? saved.hourly_glance_limit : DEFAULT_PROACTIVE_SETTINGS.hourly_glance_limit,
+      hourly_private_main_limit: Number.isSafeInteger(saved.hourly_private_main_limit) && saved.hourly_private_main_limit >= 1
+        ? saved.hourly_private_main_limit : DEFAULT_PROACTIVE_SETTINGS.hourly_private_main_limit,
+      updated_at: saved.updated_at || null,
+    };
+  }
+
+  writeProactiveSettings(input = {}) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      reject('invalid_arguments', '主动设置参数格式无效');
+    }
+    const current = this.readProactiveSettings();
+    const nextQh = { ...current.quiet_hours };
+    if (input.quiet_hours && typeof input.quiet_hours === 'object') {
+      if (input.quiet_hours.enabled !== undefined) nextQh.enabled = Boolean(input.quiet_hours.enabled);
+      if (input.quiet_hours.start !== undefined) {
+        if (parseClockMinutes(input.quiet_hours.start) == null) reject('invalid_arguments', '勿扰开始时间格式须为 HH:MM');
+        nextQh.start = String(input.quiet_hours.start).trim();
+      }
+      if (input.quiet_hours.end !== undefined) {
+        if (parseClockMinutes(input.quiet_hours.end) == null) reject('invalid_arguments', '勿扰结束时间格式须为 HH:MM');
+        nextQh.end = String(input.quiet_hours.end).trim();
+      }
+      if (typeof input.quiet_hours.timezone === 'string' && input.quiet_hours.timezone.trim()) {
+        nextQh.timezone = input.quiet_hours.timezone.trim().slice(0, 64);
+      }
+    }
+    const clampLimit = (val, fallback, max) => {
+      if (val === undefined) return fallback;
+      const n = Math.round(Number(val));
+      if (!Number.isFinite(n) || n < 1 || n > max) reject('invalid_arguments', `频控上限必须在 1 至 ${max} 之间`);
+      return n;
+    };
+    const saved = this.platform.store.save('platform-settings', {
+      id: SETTINGS_KEY,
+      implicit_proactive_enabled: input.implicit_proactive_enabled !== undefined
+        ? Boolean(input.implicit_proactive_enabled)
+        : current.implicit_proactive_enabled,
+      quiet_hours: nextQh,
+      hourly_glance_limit: clampLimit(input.hourly_glance_limit, current.hourly_glance_limit, 200),
+      hourly_private_main_limit: clampLimit(input.hourly_private_main_limit, current.hourly_private_main_limit, 60),
+      updated_at: new Date().toISOString(),
+    });
+    this.platform.emit('field', { action: 'proactive_settings' });
+    return this.readProactiveSettings(saved);
+  }
+
+  isQuietHours(nowMs = Date.now()) {
+    const settings = this.readProactiveSettings();
+    if (!settings.quiet_hours.enabled) return false;
+    const start = parseClockMinutes(settings.quiet_hours.start);
+    const end = parseClockMinutes(settings.quiet_hours.end);
+    if (start == null || end == null || start === end) return false;
+    const cur = currentClockMinutes(nowMs, settings.quiet_hours.timezone);
+    return start < end ? (cur >= start && cur < end) : (cur >= start || cur < end);
+  }
+
+  canSendProactiveRoomMessage(roomId, tension = null, nowMs = Date.now()) {
+    if (!roomId) return { allowed: false, reason: 'missing_room', downgrade: 'idea' };
+    const room = this.platform.store.get('rooms', roomId);
+    if (!room || room.archivedAt) return { allowed: false, reason: 'room_unavailable', downgrade: 'defer' };
+    // Initial onboarding welcome is user-initiated setup landing, always allowed.
+    if (tension?.domain === 'host.onboarding') return { allowed: true };
+    const settings = this.readProactiveSettings();
+    if (!settings.implicit_proactive_enabled) {
+      return { allowed: false, reason: 'implicit_proactive_disabled', downgrade: 'idea' };
+    }
+    const tier = room.proactivity_tier || 'engineering';
+    if (tier === 'off') {
+      return { allowed: false, reason: 'room_proactivity_off', downgrade: 'idea' };
+    }
+    if (this.isQuietHours(nowMs)) {
+      return { allowed: false, reason: 'quiet_hours', downgrade: 'defer' };
+    }
+    if (tension?.subject) {
+      const nudgeKey = keyOf(roomId, tension.subject);
+      const last = this.roomSubjectLastNudge.get(nudgeKey) || 0;
+      if (nowMs - last < ROOM_SUBJECT_COOLDOWN_MS) {
+        return { allowed: false, reason: 'subject_cooldown', downgrade: 'defer' };
+      }
+    }
+    return { allowed: true, tier };
+  }
+
+  noteProactiveRoomMessageSent(roomId, subject) {
+    if (!roomId || !subject) return;
+    this.roomSubjectLastNudge.set(keyOf(roomId, subject), Date.now());
+  }
+
+  // --- Nerve A: Environment Reflex (strictly declaration/config paths, NEVER sessions/) ---
+
+  setupDeclarationWatchers() {
+    const home = homedir();
+    const dataRoot = resolve(this.platform.dataRoot);
+
+    const targets = [
+      { key: 'codex-skills', path: join(home, '.codex', 'skills'), recursive: true, filter: name => !name || /skill\.md$/i.test(name) || !/sessions|tmp|log/i.test(name) },
+      { key: 'codex-config', path: join(home, '.codex'), recursive: false, filter: name => Boolean(name && /^(?:config\.toml|AGENTS\.md)$/i.test(name)) },
+      { key: 'agents-skills', path: join(home, '.agents', 'skills'), recursive: true, filter: name => !name || !/\.tmp|node_modules/i.test(name) },
+      { key: 'claude-skills', path: join(home, '.claude', 'skills'), recursive: true, filter: name => !name || !/\.tmp/i.test(name) },
+      { key: 'claude-config', path: join(home, '.claude'), recursive: false, filter: name => Boolean(name && /^(?:CLAUDE\.md|settings\.json)$/i.test(name)) },
+      { key: 'summon-skills', path: join(dataRoot, 'skills'), recursive: true, filter: name => !name || !/\.tmp/i.test(name) },
+      { key: 'summon-engines', path: join(dataRoot, 'engines'), recursive: true, filter: name => Boolean(name && /(?:engine\.json|bridge\.mjs|guide\.md)$/i.test(name)) },
+    ];
+
+    for (const target of targets) {
+      if (!existsSync(target.path)) continue;
+      try {
+        const watcher = watch(target.path, { recursive: Boolean(target.recursive), persistent: false }, (_eventType, filename) => {
+          if (this.closed) return;
+          const rel = typeof filename === 'string' ? filename.replace(/\\/g, '/') : '';
+          // Hard guard: never react to session/log/tmp writes even if OS emits parent events.
+          if (/(?:^|\/)(?:sessions|projects|logs|\.tmp|history\.jsonl|auth\.json)(?:\/|$)/i.test(rel)) return;
+          if (!target.filter(rel)) return;
+          const fullPath = rel ? join(target.path, rel) : target.path;
+          if (this.isSelfWriteSuppressed(fullPath) || this.isSelfWriteSuppressed(target.path)) return;
+          this.scheduleDeclarationReflex(target.key, fullPath, rel);
+        });
+        watcher.on('error', () => {});
+        this.watchers.push(watcher);
+      } catch {
+        // Non-fatal on platforms/paths without fs.watch support
+      }
+    }
+  }
+
+  scheduleDeclarationReflex(watchKey, fullPath, rel) {
+    const existing = this.debounceTimers.get(watchKey);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      this.debounceTimers.delete(watchKey);
+      if (this.closed || this.platform.draining) return;
+      if (this.isSelfWriteSuppressed(fullPath)) return;
+      this.handleDeclarationChange(watchKey, fullPath, rel);
+    }, DEBOUNCE_MS);
+    timer.unref?.();
+    this.debounceTimers.set(watchKey, timer);
+  }
+
+  handleDeclarationChange(watchKey, fullPath, rel) {
+    try {
+      const prevFp = this.platform.capabilityProfile?.fingerprint?.() || '';
+      const refreshed = this.platform.capabilityProfile?.probeAll?.({ write: true }) || null;
+      const nextFp = refreshed?.fingerprint || `${watchKey}:${rel}`;
+      if (prevFp && nextFp && prevFp === nextFp) return;
+
+      const subject = `env:declarations:${watchKey}`;
+      const tension = this.platform.field.postTension({
+        domain: 'capability',
+        subject,
+        summary: `检测到本机能力声明目录变动（${watchKey}${rel ? ` / ${rel}` : ''}），已自动刷新硬探测能力档案，必要时核查是否新增可用技能或引擎变动。`,
+        visibility: 'shared_signal',
+        room_id: botMaintenanceRoomId,
+        owner_hint: botMaintenanceLeadId,
+        evidence_refs: [{ kind: 'external_event', id: `fs:${watchKey}:${Date.now()}` }],
+        energy: 0.65,
+        expires_in_hours: 12,
+      }, { kind: 'platform', id: 'platform' });
+
+      this.triggerFieldActivate(botMaintenanceLeadId, tension, {
+        sourceKey: `fs:${watchKey}`,
+        fingerprint: nextFp,
+        triggerType: 'env_declaration_change',
+      });
+    } catch {}
+  }
+
+  onHostInitialized({ preview = null, selectedEngineId = null } = {}) {
+    if (this.closed || !this.platform.field) return null;
+    const toolsDetected = Array.isArray(preview?.tools) ? preview.tools.map(t => t.name || t.id).filter(Boolean) : [];
+    const projectTitles = Array.isArray(preview?.projects) ? preview.projects.slice(0, 6).map(p => p.name || p.title).filter(Boolean) : [];
+    const summaryParts = ['首次初始化已进入默认维护群，请向用户自然破冰并引导个性化识人建队。'];
+    if (selectedEngineId) summaryParts.push(`用户刚选择了工作引擎 ${selectedEngineId}（后台正在异步体检）。`);
+    if (toolsDetected.length) summaryParts.push(`本机快扫已发现工具：${toolsDetected.join('、')}。`);
+    if (projectTitles.length) summaryParts.push(`近期活跃工作预览：${projectTitles.join('、')}。`);
+
+    const tension = this.platform.field.postTension({
+      domain: 'host.onboarding',
+      subject: 'host:initial-onboarding',
+      summary: summaryParts.join(' '),
+      visibility: 'domain_private',
+      room_id: botMaintenanceRoomId,
+      owner_hint: botMaintenanceLeadId,
+      evidence_refs: [{ kind: 'external_event', id: `host.onboarding:${Date.now()}` }],
+      energy: 0.98,
+      expires_in_hours: 168,
+      meta: { preview, selected_engine_id: selectedEngineId || null },
+    }, { kind: 'platform', id: 'platform' });
+
+    this.triggerFieldActivate(botMaintenanceLeadId, tension, {
+      sourceKey: 'host:onboarding',
+      fingerprint: `onboarding:${selectedEngineId || 'none'}:${toolsDetected.join(',')}`,
+      triggerType: 'host_initialized',
+      bypassGuard: true,
+    });
+    return tension;
+  }
+
+  onEngineChanged(engineId, { reason = 'updated', enabled = true } = {}) {
+    if (this.closed || !engineId || !this.platform.field) return null;
+    this.suppressSelfWrite(`engine:${engineId}`, 30_000);
+    try { this.platform.capabilityProfile?.probeEngine?.(engineId, { write: true }); } catch {}
+    if (!enabled) return null;
+
+    const tension = this.platform.field.postTension({
+      domain: 'capability',
+      subject: `engine:${engineId}`,
+      summary: `工作引擎 ${engineId} 发生配置变动（${reason}），需要后台确认连通性、挂载技能与能力档案。`,
+      visibility: 'shared_signal',
+      room_id: botMaintenanceRoomId,
+      owner_hint: botMaintenanceLeadId,
+      evidence_refs: [{ kind: 'external_event', id: `engine:${engineId}:${reason}:${Date.now()}` }],
+      energy: 0.78,
+      expires_in_hours: 24,
+      meta: { engine_id: engineId, reason },
+    }, { kind: 'platform', id: 'platform' });
+
+    this.triggerFieldActivate(botMaintenanceLeadId, tension, {
+      sourceKey: `engine:${engineId}`,
+      fingerprint: `${engineId}:${reason}`,
+      triggerType: 'engine_changed',
+    });
+    return tension;
+  }
+
+  onConnectionChanged(connectionId, { reason = 'updated' } = {}) {
+    if (this.closed || !connectionId) return null;
+    this.suppressSelfWrite(`connection:${connectionId}`, 15_000);
+    try { this.platform.capabilityProfile?.refreshConnections?.({ write: true }); } catch {}
+    return { connection_id: connectionId, reason };
+  }
+
+  onCapabilityFailure(kind, id, errorCode, detail = '') {
+    if (this.closed || !kind || !id) return null;
+    const suppressKey = `${kind}:${id}`;
+    if (this.isSelfWriteSuppressed(suppressKey)) return null;
+    try {
+      if (kind === 'native_tool' && id.includes(':')) {
+        const [connId, toolName] = id.split(':');
+        this.platform.capabilityProfile?.markConnectionNativeTool?.(connId, toolName, {
+          status: 'unsupported',
+          error_code: String(errorCode || '400'),
+        });
+      }
+    } catch {}
+    if (!this.platform.field) return null;
+    const tension = this.platform.field.postTension({
+      domain: 'capability',
+      subject: `${kind}:${id}`,
+      summary: `能力调用异常（${kind} / ${id}，错误 ${errorCode || 'unknown'}）：${String(detail || '').slice(0, 180)}`,
+      visibility: 'shared_signal',
+      room_id: botMaintenanceRoomId,
+      owner_hint: botMaintenanceLeadId,
+      evidence_refs: [{ kind: 'tool_result', id: `capfail:${kind}:${id}:${errorCode}` }],
+      energy: 0.72,
+      expires_in_hours: 12,
+    }, { kind: 'platform', id: 'platform' });
+    this.triggerFieldActivate(botMaintenanceLeadId, tension, {
+      sourceKey: `capfail:${kind}:${id}`,
+      fingerprint: `${errorCode}`,
+      triggerType: 'capability_failure',
+    });
+    return tension;
+  }
+
+  onWebhookSignal(webhook, payload, event = null) {
+    if (this.closed || !webhook || !this.platform.field) return null;
+    const preview = typeof payload === 'string'
+      ? payload.slice(0, 220)
+      : JSON.stringify(payload || {}).slice(0, 220);
+    const subject = `webhook:${webhook.short_id || webhook.id}`;
+    // Update matching active tension in that room if one exists; otherwise avoid creating noise for every notify webhook.
+    const existing = this.platform.field.listTensions({
+      actor: { kind: 'user', id: 'user' },
+      room_id: webhook.room_id,
+    }).find(t => t.subject === subject || (t.domain === 'external.watch' && t.room_id === webhook.room_id));
+    if (!existing && webhook.mode !== 'event') return null;
+
+    const targetSubject = existing?.subject || subject;
+    const tension = this.platform.field.postTension({
+      domain: existing?.domain || 'external.watch',
+      subject: targetSubject,
+      summary: `收到 Webhook「${webhook.name}」信号：${preview}`,
+      visibility: 'domain_private',
+      room_id: webhook.room_id,
+      owner_hint: webhook.bot_id || existing?.delivery_owner || existing?.owner_hint || null,
+      evidence_refs: [{ kind: 'external_event', id: event?.id || `webhook:${webhook.id}:${Date.now()}` }],
+      energy: 0.85,
+      expires_in_hours: 24,
+    }, { kind: 'platform', id: 'platform' });
+    return tension;
+  }
+
+  // --- Nerve B: Human Presence Transitions & Active Device Tracking ---
+
+  isUserActivelyViewingRoom(roomId, nowMs = Date.now()) {
+    if (!roomId) return false;
+    for (const [id, entry] of this.activeDevices.entries()) {
+      if (nowMs - entry.last_seen_at_ms > ACTIVE_DEVICE_TTL_MS) {
+        this.activeDevices.delete(id);
+        continue;
+      }
+      if (entry.visible && entry.active_room_id === roomId) return true;
+    }
+    return false;
+  }
+
+  activeDeviceSummary(nowMs = Date.now()) {
+    const list = [];
+    for (const [id, entry] of this.activeDevices.entries()) {
+      if (nowMs - entry.last_seen_at_ms > ACTIVE_DEVICE_TTL_MS) {
+        this.activeDevices.delete(id);
+        continue;
+      }
+      list.push({
+        device_id: entry.device_id,
+        active_room_id: entry.active_room_id,
+        visible: entry.visible,
+        last_seen_at: entry.last_seen_at,
+      });
+    }
+    return list;
+  }
+
+  recordPresenceTransition(input = {}) {
+    const type = typeof input.type === 'string' ? input.type.trim() : 'heartbeat';
+    const allowedTypes = new Set(['focus_return', 'idle_gap', 'room_entered', 'heartbeat', 'hidden']);
+    if (!allowedTypes.has(type)) {
+      reject('invalid_arguments', 'Unsupported presence transition type');
+    }
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const deviceId = typeof input.device_id === 'string' && input.device_id.trim()
+      ? input.device_id.trim().slice(0, 128)
+      : 'web-default';
+    const activeRoomId = typeof (input.active_room_id ?? input.room_id) === 'string' && String(input.active_room_id ?? input.room_id).trim()
+      ? String(input.active_room_id ?? input.room_id).trim()
+      : null;
+    const visible = type === 'hidden' ? false : input.visible !== false;
+
+    this.activeDevices.set(deviceId, {
+      device_id: deviceId,
+      active_room_id: visible ? activeRoomId : null,
+      visible,
+      last_seen_at_ms: nowMs,
+      last_seen_at: nowIso,
+    });
+
+    if (!['focus_return', 'idle_gap', 'room_entered'].includes(type)) {
+      return { ok: true, evaluated: false, active_devices: this.activeDevices.size };
+    }
+    if (this.closed || this.platform.draining || !this.platform.field) {
+      return { ok: true, evaluated: false };
+    }
+    const settings = this.readProactiveSettings();
+    if (!settings.implicit_proactive_enabled || this.isQuietHours(nowMs)) {
+      return { ok: true, evaluated: false, reason: !settings.implicit_proactive_enabled ? 'disabled' : 'quiet_hours' };
+    }
+
+    if (type === 'room_entered' && activeRoomId) {
+      const lastRoomEval = this.lastRoomPresenceEvalAtMs.get(activeRoomId) || 0;
+      if (nowMs - lastRoomEval < PRESENCE_EVAL_MIN_GAP_MS) {
+        return { ok: true, evaluated: false, reason: 'room_throttled' };
+      }
+    } else if (nowMs - this.lastPresenceEvalAtMs < PRESENCE_EVAL_MIN_GAP_MS) {
+      return { ok: true, evaluated: false, reason: 'throttled' };
+    }
+
+    const candidates = this.platform.field.listTensions({
+      actor: { kind: 'user', id: 'user' },
+      platform: this.platform,
+    }).filter(t => {
+      if (t.effective_energy < 0.25) return false;
+      if (type === 'room_entered' && activeRoomId) {
+        return t.room_id === activeRoomId;
+      }
+      return ['host.onboarding', 'personal.rhythm', 'team.reflect', 'room.work', 'capability'].includes(t.domain);
+    }).slice(0, 3);
+
+    if (!candidates.length) {
+      return { ok: true, evaluated: true, triggered: 0 };
+    }
+
+    if (type === 'room_entered' && activeRoomId) {
+      this.lastRoomPresenceEvalAtMs.set(activeRoomId, nowMs);
+    } else {
+      this.lastPresenceEvalAtMs = nowMs;
+    }
+
+    let triggered = 0;
+    for (const tension of candidates) {
+      const targetBotId = this.resolveTargetBotForTension(tension);
+      if (!targetBotId) continue;
+      const queued = this.triggerFieldActivate(targetBotId, tension, {
+        sourceKey: `presence:${type}:${tension.id}`,
+        fingerprint: `${tension.revision}:${type}`,
+        triggerType: type,
+      });
+      if (queued) triggered++;
+    }
+    return { ok: true, evaluated: true, triggered };
+  }
+
+  // --- Nerve C: Single Adaptive Breath (0 wakes when no needs_external_check tensions exist) ---
+
+  tick() {
+    if (this.closed || this.platform.draining || !this.platform.field) return;
+    const nowMs = Date.now();
+    if (nowMs - this.lastTickMs < TICK_MIN_INTERVAL_MS) return;
+    this.lastTickMs = nowMs;
+
+    this.platform.field.sweepExpired(nowMs);
+    const due = this.platform.field.listDueExternalChecks(nowMs);
+    if (!due.length) return; // Zero timers, zero wakes when no external watches exist.
+
+    const settings = this.readProactiveSettings();
+    if (!settings.implicit_proactive_enabled) return;
+
+    let dispatched = 0;
+    for (const tension of due) {
+      if (dispatched >= 2) break;
+      const noProgress = tension.check_state?.no_progress_count || 0;
+      if (noProgress >= MAX_EXTERNAL_CHECK_RETRIES) {
+        // Exhausted retries: back off to 6h until natural expiry, never loop.
+        this.platform.field.updateCheckState(tension.id, {
+          last_checked_at: new Date(nowMs).toISOString(),
+          next_check_at: new Date(nowMs + 6 * 3_600_000).toISOString(),
+        });
+        continue;
+      }
+      const targetBotId = this.resolveTargetBotForTension(tension);
+      if (!targetBotId) continue;
+      const nextMinutes = backoffMinutesFor(noProgress);
+      this.platform.field.updateCheckState(tension.id, {
+        last_checked_at: new Date(nowMs).toISOString(),
+        next_check_at: new Date(nowMs + nextMinutes * 60_000).toISOString(),
+      });
+      const ok = this.triggerFieldActivate(targetBotId, tension, {
+        sourceKey: `external:${tension.id}`,
+        fingerprint: `${tension.revision}:${noProgress}`,
+        triggerType: 'adaptive_breath',
+      });
+      if (ok) dispatched++;
+    }
+  }
+
+  // --- Activity-Driven Reflection (zero idle timers) ---
+
+  readReflectionCounters() {
+    const stored = this.platform.store.get('platform-settings', COUNTERS_KEY);
+    return {
+      id: COUNTERS_KEY,
+      room_deliveries: stored?.room_deliveries && typeof stored.room_deliveries === 'object' ? { ...stored.room_deliveries } : {},
+      last_platform_reflect_at: stored?.last_platform_reflect_at || null,
+    };
+  }
+
+  eggBotId() {
+    const egg = this.platform.manager?.eggBot?.();
+    if (egg && egg.enabled !== false && !egg.archivedAt) return egg.id;
+    return null;
+  }
+
+  noteTaskDelivered(task) {
+    if (this.closed || !task?.id || !task.room_id || !this.platform.field) return;
+    const counters = this.readReflectionCounters();
+    const bucket = counters.room_deliveries[task.room_id] || { count: 0, items: [] };
+    const items = Array.isArray(bucket.items) ? [...bucket.items] : [];
+    if (items.some(i => i.task_id === task.id)) return;
+    const nowIso = new Date().toISOString();
+    items.push({
+      task_id: task.id,
+      title: String(task.title || '').slice(0, 80),
+      at: nowIso,
+    });
+    const nextCount = items.length;
+    if (nextCount < TASK_REFLECT_THRESHOLD) {
+      counters.room_deliveries[task.room_id] = { count: nextCount, items };
+      this.platform.store.save('platform-settings', counters);
+      return;
+    }
+
+    counters.room_deliveries[task.room_id] = { count: 0, items: [] };
+    this.platform.store.save('platform-settings', counters);
+
+    const targetBotId = this.eggBotId() || botMaintenanceLeadId;
+    const roomName = this.platform.store.get('rooms', task.room_id)?.name || task.room_id;
+    const summaryList = items.map(i => `「${i.title}」(${i.task_id.slice(0, 8)})`).join('、');
+    const tension = this.platform.field.postTension({
+      domain: 'team.reflect',
+      subject: `reflect:room:${task.room_id}`,
+      summary: `群「${roomName}」刚累计完成 ${items.length} 次真实任务交付：${summaryList}。请静默复盘是否存在用户反复补要材料、重复纠偏或可沉淀为群约定/技能的共性缺口；有价值则写入 platform-ideas，无需打扰聊天窗。`,
+      visibility: 'domain_private',
+      room_id: task.room_id,
+      owner_hint: targetBotId,
+      evidence_refs: items.map(i => ({ kind: 'tool_result', id: `task:${i.task_id}`, at: i.at })),
+      energy: 0.65,
+      expires_in_hours: 72,
+      meta: { reflection_kind: 'task_deliveries', delivered_tasks: items },
+    }, { kind: 'platform', id: 'platform' });
+
+    this.triggerFieldActivate(targetBotId, tension, {
+      sourceKey: `reflect:room:${task.room_id}`,
+      fingerprint: items.map(i => i.task_id).join(','),
+      triggerType: 'activity_reflect_tasks',
+    });
+  }
+
+  noteMemoryConsolidated(roomId, summaryMeta = {}) {
+    if (this.closed || !roomId || !this.platform.field) return;
+    const counters = this.readReflectionCounters();
+    const nowMs = Date.now();
+    const lastMs = Date.parse(counters.last_platform_reflect_at || 0) || 0;
+    if (lastMs && nowMs - lastMs < MEMORY_REFLECT_INTERVAL_MS) return;
+
+    const nowIso = new Date(nowMs).toISOString();
+    counters.last_platform_reflect_at = nowIso;
+    this.platform.store.save('platform-settings', counters);
+
+    const targetBotId = this.eggBotId() || botMaintenanceLeadId;
+    const roomName = this.platform.store.get('rooms', roomId)?.name || roomId;
+    const parts = [`群「${roomName}」刚完成新一轮记忆沉淀`];
+    if (summaryMeta.updatedHostProfile) parts.push('更新了 host-profile.md');
+    if (summaryMeta.updatedKnowledgePaths?.length) parts.push(`更新了共享知识 ${summaryMeta.updatedKnowledgePaths.join('、')}`);
+
+    const tension = this.platform.field.postTension({
+      domain: 'team.reflect',
+      subject: 'reflect:platform:memory',
+      summary: `${parts.join('，')}。请以全平台视角静默检查近 24 小时是否出现跨群重复摩擦、岗位职责缺口或值得沉淀的规范，必要时记录到 platform-ideas。`,
+      visibility: 'shared_signal',
+      room_id: roomId,
+      owner_hint: targetBotId,
+      evidence_refs: [{ kind: 'external_event', id: `dream:${roomId}:${summaryMeta.through || nowMs}`, at: nowIso }],
+      energy: 0.6,
+      expires_in_hours: 48,
+      meta: { reflection_kind: 'memory_consolidated', room_id: roomId, ...summaryMeta },
+    }, { kind: 'platform', id: 'platform' });
+
+    this.triggerFieldActivate(targetBotId, tension, {
+      sourceKey: 'reflect:platform:memory',
+      fingerprint: `${roomId}:${summaryMeta.through || nowIso.slice(0, 10)}`,
+      triggerType: 'activity_reflect_memory',
+    });
+  }
+
+  // --- Dispatching field.activate onto Lane 2 (guarded by autonomous-wake-guard) ---
+
+  resolveTargetBotForTension(tension) {
+    const usable = id => {
+      if (!id || id === 'user') return null;
+      const bot = this.platform.store.get('platform-bots', id);
+      if (!bot || bot.enabled === false || bot.archivedAt) return null;
+      if (!this.platform.canUseModel({ kind: 'bot', id: bot.id }, this.platform.botModelConnectionId(bot))) return null;
+      return bot.id;
+    };
+    if (tension.delivery_owner) return usable(tension.delivery_owner);
+    if (tension.owner_hint) {
+      const hinted = usable(tension.owner_hint);
+      if (hinted) return hinted;
+    }
+    if (tension.domain === 'team.reflect') {
+      const egg = usable(this.eggBotId());
+      if (egg) return egg;
+    }
+    if (tension.domain === 'host.onboarding' || tension.domain === 'capability') {
+      const lead = usable(botMaintenanceLeadId);
+      if (lead) return lead;
+    }
+    if (tension.room_id) {
+      const room = this.platform.store.get('rooms', tension.room_id);
+      if (room && !room.archivedAt) {
+        const lead = usable(room.lead_bot_id);
+        if (lead) return lead;
+        for (const m of (room.members || [])) {
+          const picked = usable(m);
+          if (picked) return picked;
+        }
+      }
+    }
+    return usable(botMaintenanceLeadId);
+  }
+
+  triggerFieldActivate(botId, tension, { sourceKey, fingerprint = '', triggerType = 'field', bypassGuard = false } = {}) {
+    if (!botId || !tension || this.closed || this.platform.draining) return false;
+    const bot = this.platform.store.get('platform-bots', botId);
+    if (!bot || bot.enabled === false || bot.archivedAt) return false;
+    if (!this.platform.canUseModel({ kind: 'bot', id: bot.id }, this.platform.botModelConnectionId(bot))) return false;
+
+    const settings = this.readProactiveSettings();
+    const sKey = sourceKey || `tension:${tension.id}`;
+    if (!bypassGuard && this.platform.deliveries?.checkAutonomousWakeGuard) {
+      const guard = this.platform.deliveries.checkAutonomousWakeGuard(botId, sKey, fingerprint, {
+        mode: 'glance',
+        limits: {
+          hourlyGlanceLimit: settings.hourly_glance_limit,
+          hourlyPrivateMainLimit: settings.hourly_private_main_limit,
+        },
+      });
+      if (!guard.allowed) return false;
+      this.platform.deliveries.recordAutonomousWake(botId, sKey, fingerprint, { mode: 'glance' });
+    }
+
+    const nowIso = new Date().toISOString();
+    const space = tension.room_id && this.platform.roomMembers(tension.room_id).includes(botId)
+      ? { kind: 'room', id: tension.room_id }
+      : { kind: 'bot', id: botId };
+
+    const event = this.platform.store.save('platform-events', {
+      id: keyOf('field.activate', tension.id, botId, randomUUID().slice(0, 8)),
+      kind: 'event',
+      type: 'field.activate',
+      author: { kind: 'platform', id: 'platform' },
+      bot_id: botId,
+      space,
+      ...(tension.room_id ? { roomId: tension.room_id } : {}),
+      time: nowIso,
+      tension_id: tension.id,
+      tension_domain: tension.domain,
+      tension_subject: tension.subject,
+      trigger_type: triggerType,
+      source_key: sKey,
+      fingerprint,
+    });
+    this.platform.deliveries.enqueue(
+      botId,
+      event,
+      [{ id: keyOf('field_activate', tension.id), revision: tension.revision || 1, kind: 'field_activate' }],
+      [],
+    );
+    this.platform.runtime?.wake?.();
+    return true;
+  }
+}

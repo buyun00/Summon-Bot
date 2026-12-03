@@ -112,6 +112,11 @@ export function canReadReference(platform, ref, context) {
     case 'capability': return Boolean(platform.capabilities.readEntry(ref.id));
     case 'knowledge': return ref.id === 'shared' || platform.knowledge.exists(ref.id);
     case 'wakeup': return platform.deliveries.list(context).some(item => item.id === ref.id);
+    case 'tension': {
+      const t = platform.field?.getTension(ref.id);
+      return Boolean(t && platform.field.canReadTension(t, actor, platform));
+    }
+    case 'idea': return Boolean(platform.field?.getIdea(ref.id));
     default: return false;
   }
 }

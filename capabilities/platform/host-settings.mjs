@@ -3,6 +3,7 @@ import { readHostProfile } from '../bot-management/folders.mjs';
 import { modelEngineSettingActions } from './model-engine-settings.mjs';
 import { reject } from './contract.mjs';
 import { readUserProfile, writeUserProfile } from './user-profile.mjs';
+import { quickPreview, readProjectDeep } from './local-history-scanner.mjs';
 
 export function onboardingState(platform) {
   const saved = platform.store.get('platform-settings', 'onboarding');
@@ -19,7 +20,8 @@ export function onboardingState(platform) {
     };
   }
   if (saved) {
-    return { ...saved, roomId: saved.roomId || botMaintenanceRoomId, hasActiveModel: true };
+    const status = saved.status === 'choosing_engine' ? 'choosing_engine' : 'completed';
+    return { ...saved, status, roomId: saved.roomId || botMaintenanceRoomId, hasActiveModel: true };
   }
   return {
     id: 'onboarding',
@@ -36,21 +38,10 @@ export function startOnboarding(platform, { checkEngine = null, skipEngine = fal
   const hasActiveModel = Boolean(activeConn && platform.models.isConfigured(activeConn));
   if (!hasActiveModel) return platform.onboardingState();
 
+  const previous = platform.store.get('platform-settings', 'onboarding');
   const nowIso = new Date().toISOString();
-  if (skipEngine) {
-    const next = {
-      id: 'onboarding',
-      status: 'completed',
-      roomId: botMaintenanceRoomId,
-      startedAt: nowIso,
-      completedAt: nowIso,
-    };
-    platform.store.save('platform-settings', next);
-    platform.emit('onboarding', next);
-    return { ...next, hasActiveModel, engine: null };
-  }
 
-  if (chooseEngine || !checkEngine) {
+  if (chooseEngine && !skipEngine && !checkEngine) {
     const suggestedEngineId = activeConn?.kind === 'codex'
       ? 'codex'
       : activeConn?.kind === 'grok'
@@ -61,43 +52,66 @@ export function startOnboarding(platform, { checkEngine = null, skipEngine = fal
             ? 'claude-code'
             : null;
     const next = {
+      ...(previous || {}),
       id: 'onboarding',
       status: 'choosing_engine',
       roomId: botMaintenanceRoomId,
       suggestedEngineId,
-      startedAt: nowIso,
+      startedAt: previous?.startedAt || nowIso,
     };
     platform.store.save('platform-settings', next);
     platform.emit('onboarding', next);
     return { ...next, hasActiveModel, engine: null };
   }
 
-  let checked = null;
-  try {
-    const targetEngine = platform.engines.get(checkEngine, { fresh: true });
-    if (targetEngine.enabled_override === false) {
-      platform.engines.setEnabled(checkEngine, true);
-      platform.emit('engine');
-    }
-    checked = platform.checkWorkEngine(checkEngine, { roomId: botMaintenanceRoomId, wake: true });
-  } catch {}
-  const configuringEngine = Boolean(checked?.engine && checked.wake_message_id);
+  let selectedEngine = null;
+  if (!skipEngine && checkEngine) {
+    try {
+      const targetEngine = platform.engines.get(checkEngine, { fresh: true });
+      if (targetEngine.enabled_override === false) {
+        platform.engines.setEnabled(checkEngine, true);
+        platform.emit('engine');
+      }
+      if (!platform.models.primaryEngineId?.()) {
+        void Promise.resolve(platform.models.setPrimaryEngine?.(checkEngine)).catch(() => {});
+      }
+      selectedEngine = targetEngine;
+      // Trigger non-blocking background capability inspection instead of freezing onboarding.
+      Promise.resolve().then(() => {
+        try {
+          platform.checkWorkEngine(checkEngine, { roomId: botMaintenanceRoomId, wake: false, background: true });
+        } catch {}
+      });
+    } catch {}
+  }
+
+  let livingTriggeredAt = previous?.living_onboarding_triggered_at || null;
+  let localPreview = null;
+  const hostProfile = readHostProfile(platform.dataRoot);
+  if (!hostProfile?.content?.trim() && !livingTriggeredAt) {
+    try {
+      localPreview = quickPreview({ dataRoot: platform.dataRoot });
+      livingTriggeredAt = nowIso;
+      platform.nerves?.onHostInitialized?.({
+        preview: localPreview,
+        selectedEngineId: selectedEngine?.id || null,
+      });
+    } catch {}
+  }
+
   const next = {
+    ...(previous || {}),
     id: 'onboarding',
-    status: configuringEngine ? 'configuring_bot' : 'completed',
+    status: 'completed',
     roomId: botMaintenanceRoomId,
-    ...(configuringEngine ? {
-      engineId: checked.engine.id,
-      engineName: checked.engine.name,
-      botId: checked.bot_id,
-      botName: checked.bot_name,
-      wakeMessageId: checked.wake_message_id,
-    } : { completedAt: nowIso }),
-    startedAt: nowIso,
+    ...(selectedEngine ? { engineId: selectedEngine.id, engineName: selectedEngine.name } : {}),
+    ...(livingTriggeredAt ? { living_onboarding_triggered_at: livingTriggeredAt } : {}),
+    startedAt: previous?.startedAt || nowIso,
+    completedAt: nowIso,
   };
   platform.store.save('platform-settings', next);
   platform.emit('onboarding', next);
-  return { ...next, hasActiveModel, engine: checked?.engine || null };
+  return { ...next, hasActiveModel, engine: selectedEngine, preview: localPreview };
 }
 
 export function finishOnboarding(platform) {
@@ -181,9 +195,23 @@ export function writeUiPreferences(platform, input = {}) {
 
 export async function manageSettings(platform, args, context) {
   const action = args.action;
-  const readOnlyActions = new Set(['get', 'list_env_keys', 'discover_model_choices', 'discover_engine_models', 'check_model_oauth', 'refresh_usage']);
+  const readOnlyActions = new Set(['get', 'list_env_keys', 'discover_model_choices', 'discover_engine_models', 'check_model_oauth', 'refresh_usage', 'probe_capabilities', 'scan_local_history']);
   if (context.session && !readOnlyActions.has(action)) {
     reject('configuration_forbidden', 'Work Sessions cannot modify host settings; handle settings changes from the main Room conversation', 403);
+  }
+
+  if (action === 'scan_local_history') {
+    const stage = args.stage || 'preview';
+    if (stage === 'deep') {
+      const projects = Array.isArray(args.projects) ? args.projects : [];
+      if (!projects.length) reject('invalid_arguments', '深度扫描需要提供用户勾选的 projects 列表');
+      return { action, stage: 'deep', ...readProjectDeep(projects) };
+    }
+    return {
+      action,
+      stage: 'preview',
+      ...quickPreview({ sources: Array.isArray(args.sources) ? args.sources : null, dataRoot: platform.dataRoot }),
+    };
   }
 
   if (action === 'get') {

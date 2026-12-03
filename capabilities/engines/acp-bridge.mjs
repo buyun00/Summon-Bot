@@ -156,6 +156,69 @@ export function extractAcpModelsFromSession(sessionResult) {
 }
 
 /** Probe an ACP CLI agent for its live model catalog via initialize + session/new. */
+export async function probeAcpCapabilities({ command, args = ['acp'], cwd = process.cwd(), env = process.env, timeoutMs = 8_000 } = {}) {
+  if (!command) return null;
+  const child = spawn(command, Array.isArray(args) ? args.map(String) : ['acp'], {
+    cwd,
+    env,
+    shell: windows && !/\.exe$/i.test(command),
+    windowsHide: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  child.stdin.on('error', () => {});
+  const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const pending = new Map();
+  let nextId = 0;
+  const cleanup = () => {
+    for (const req of pending.values()) { clearTimeout(req.timer); req.reject(new Error('probe closed')); }
+    pending.clear();
+    try { rl.close(); } catch {}
+    try { child.stdin.end(); } catch {}
+    try { child.kill(); } catch {}
+  };
+  const send = msg => {
+    if (!child.stdin.writable) throw new Error('ACP stdin closed');
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
+  };
+  const rpc = (method, params, ms) => {
+    const id = ++nextId;
+    return new Promise((resolveReq, rejectReq) => {
+      const timer = setTimeout(() => { pending.delete(id); rejectReq(new Error(`${method} timed out`)); }, ms);
+      pending.set(id, { resolve: resolveReq, reject: rejectReq, timer });
+      try { send({ id, method, params }); } catch (err) { clearTimeout(timer); pending.delete(id); rejectReq(err); }
+    });
+  };
+  rl.on('line', line => {
+    if (!line.trimStart().startsWith('{')) return;
+    let msg;
+    try { msg = JSON.parse(line); } catch { return; }
+    if (msg.id !== undefined && pending.has(msg.id)) {
+      const req = pending.get(msg.id);
+      pending.delete(msg.id);
+      clearTimeout(req.timer);
+      if (msg.error) req.reject(new Error(msg.error.message || 'ACP error'));
+      else req.resolve(msg.result);
+    }
+  });
+  const errorPromise = new Promise((_, rejectSpawn) => {
+    child.once('error', err => rejectSpawn(err));
+    child.once('exit', code => rejectSpawn(new Error(`ACP process exited (${code})`)));
+  });
+  try {
+    const init = await Promise.race([
+      rpc('initialize', {
+        protocolVersion: 1,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientInfo: { name: 'summon-bot', title: 'Summon Bot', version: '1.0.0' },
+      }, timeoutMs),
+      errorPromise,
+    ]);
+    return init?.agentCapabilities || null;
+  } finally {
+    cleanup();
+  }
+}
+
 export async function probeAcpModels({ command, args = ['acp'], cwd = process.cwd(), env = process.env, timeoutMs = 12_000 } = {}) {
   if (!command) return [];
   const child = spawn(command, Array.isArray(args) ? args.map(String) : ['acp'], {

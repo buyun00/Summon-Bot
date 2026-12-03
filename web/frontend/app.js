@@ -310,7 +310,21 @@ function renderSettingsPanelBody(tab) {
   }
   if (tab === 'wakeups') {
     const custom = (state.wakeups || []).filter(item => item.rule.kind !== 'room_base');
+    const implicitOn = state.proactiveSettings?.implicit_proactive_enabled !== false;
+    const fieldCount = (state.fieldSummary?.active_tensions || 0) + (state.fieldSummary?.open_ideas || 0);
     return renderSettingsNodeSelector() + `<div class="settings-section">
+      <h3 class="settings-group-label">后台动态与主动意识</h3>
+      <div class="settings-card">
+        <div class="settings-row">
+          <div class="settings-row-copy">
+            <strong>动态与想法 · 隐式主动与勿扰控制</strong>
+            <small>${implicitOn ? '隐式主动已开启' : '隐式主动已暂停（不影响下方显式定时）'}${fieldCount ? ` · 当前 ${fieldCount} 条待关注或建议` : ' · 当前静默待命'}</small>
+          </div>
+          <button type="button" class="secondary-button small-button" data-action="open-field-panel">${icon('spark', 15)}查看动态与控制</button>
+        </div>
+      </div>
+    </div>
+    <div class="settings-section">
       <div class="settings-group-head">
         <h3 class="settings-group-label">定时提醒与自定义订阅</h3>
         <button type="button" class="primary-button small-button" data-action="add-wakeup">${icon('plus', 14)}新增订阅</button>
@@ -320,7 +334,7 @@ function renderSettingsPanelBody(tab) {
           : '<div class="settings-row"><div class="settings-row-copy"><strong>暂无定时或自定义订阅</strong><small>可为任意 Bot 设置定时巡检、周期汇报或事件触发提醒</small></div></div>'}
         ${ui.listPages?.wakeups?.next_cursor ? '<div class="settings-row"><button type="button" class="text-button" data-action="more-list" data-kind="wakeups" data-endpoint="/api/wakeups">加载更多</button></div>' : ''}
       </div>
-      <p class="settings-footnote">各群聊的基础消息关注规则（全量监听 / 仅 @ 唤醒）请在对应群聊右侧详情面板中调整。</p>
+      <p class="settings-footnote">各群聊的基础消息关注规则（全量监听 / 仅 @ 唤醒）及主动提醒档位请在对应群聊详情或编辑会话中调整。</p>
     </div>`;
   }
   if (tab === 'connection') {
@@ -482,7 +496,7 @@ function openSettingsModal(tab = 'general', releasesUrl = ui.releasesUrl) {
   ui.returnToSettingsTab = null;
   ui.menu = null;
   renderTopbar();
-  modal.classList.remove('create-bot-modal');
+  modal.classList.remove('create-bot-modal', 'field-modal');
   modal.classList.add('settings-modal');
   $('#modal-content').innerHTML = renderSettingsModalShell(tab);
   if (ui.settingsTab === 'general') { syncDisplaySettingsControls(); applyTheme(); }
@@ -494,6 +508,307 @@ function openSettingsModal(tab = 'general', releasesUrl = ui.releasesUrl) {
 }
 window.SummonOpenSettings = openSettingsModal;
 function openDisplaySettings() { return openSettingsModal('general'); }
+
+const ROOM_PROACTIVITY_LABELS = {
+  engineering: '工程克制',
+  companion: '随身陪伴',
+  off: '关闭主动',
+};
+function roomProactivityTier(room) {
+  const tier = room?.proactivity_tier;
+  return ['engineering', 'companion', 'off'].includes(tier) ? tier : 'engineering';
+}
+const FIELD_DOMAIN_META = {
+  'external.watch': { label: '外部追踪', cls: 'is-external' },
+  capability: { label: '能力与引擎', cls: 'is-capability' },
+  'team.reflect': { label: '团队复盘', cls: 'is-reflect' },
+  'personal.rhythm': { label: '个人节奏', cls: 'is-personal' },
+  'host.onboarding': { label: '初始配置', cls: 'is-onboarding' },
+  'room.work': { label: '群内协作', cls: '' },
+};
+function fieldBadgeCount() {
+  return (Number(state.fieldSummary?.active_tensions) || 0) + (Number(state.fieldSummary?.open_ideas) || 0);
+}
+function formatRemainingExpiry(iso) {
+  if (!iso) return '';
+  const ms = Date.parse(iso) - Date.now();
+  if (!Number.isFinite(ms)) return '';
+  if (ms <= 0) return '即将到期';
+  const hrs = Math.round(ms / 3_600_000);
+  if (hrs >= 24) return `约 ${Math.round(hrs / 24)} 天后消散`;
+  if (hrs >= 1) return `约 ${hrs} 小时后消散`;
+  return `约 ${Math.max(1, Math.round(ms / 60_000))} 分钟后消散`;
+}
+function renderFieldPanelBody() {
+  const ov = state.fieldOverview;
+  if (!ov && ui.fieldModalLoading) {
+    return '<div class="field-empty">正在读取后台动态与建议…</div>';
+  }
+  const tensions = Array.isArray(ov?.tensions) ? ov.tensions : [];
+  const ideas = Array.isArray(ov?.ideas) ? ov.ideas : [];
+  const pulse = Array.isArray(ov?.recent_pulse) ? ov.recent_pulse : [];
+  const stats = ov?.wake_stats || { glances_last_hour: 0, private_mains_last_hour: 0, tripped: false };
+  const ps = ov?.proactive_settings || state.proactiveSettings || {
+    implicit_proactive_enabled: true,
+    quiet_hours: { enabled: true, start: '23:00', end: '08:00' },
+  };
+  const quiet = ps.quiet_hours || { enabled: true, start: '23:00', end: '08:00' };
+
+  const controlsHtml = `<section class="field-stats-card" aria-label="自主运行与勿扰控制">
+    <div class="field-stats-row">
+      <span class="field-stat-chip">近 1 小时轻瞄：<strong>${Number(stats.glances_last_hour) || 0}</strong> 次</span>
+      <span class="field-stat-chip">后台私有处理：<strong>${Number(stats.private_mains_last_hour) || 0}</strong> 次</span>
+      <span class="field-stat-chip ${stats.tripped ? 'is-tripped' : ''}">熔断保护：<strong>${stats.tripped ? '冷却中' : '正常'}</strong></span>
+    </div>
+    <div class="field-controls-grid">
+      <label class="field-toggle-label" title="关闭后停止所有后台自动轻瞄与气口主动提醒，不影响你显式创建的定时提醒">
+        <input type="checkbox" data-field-setting="implicit_proactive_enabled" ${ps.implicit_proactive_enabled !== false ? 'checked' : ''}>
+        <span>允许后台隐式主动提醒</span>
+      </label>
+      <div class="field-quiet-inline">
+        <label class="field-toggle-label">
+          <input type="checkbox" data-field-setting="quiet_enabled" ${quiet.enabled !== false ? 'checked' : ''}>
+          <span>全局勿扰</span>
+        </label>
+        <input type="time" data-field-setting="quiet_start" value="${esc(quiet.start || '23:00')}" aria-label="勿扰开始时间" ${quiet.enabled === false ? 'disabled' : ''}>
+        <span>–</span>
+        <input type="time" data-field-setting="quiet_end" value="${esc(quiet.end || '08:00')}" aria-label="勿扰结束时间" ${quiet.enabled === false ? 'disabled' : ''}>
+      </div>
+    </div>
+  </section>`;
+
+  const tensionsHtml = `<section class="field-section">
+    <div class="field-section-head">
+      <h3>正在留心的事项（${tensions.length}）</h3>
+      <span class="subtle" style="font-size:12px">到期自动消散，可随时一键取消</span>
+    </div>
+    <div class="field-list">
+      ${tensions.length ? tensions.map(item => {
+        const meta = FIELD_DOMAIN_META[item.domain] || { label: item.domain || '事项', cls: '' };
+        const room = item.room_id ? roomById(item.room_id) : null;
+        const ownerName = item.delivery_owner ? nameOf(item.delivery_owner) : (item.owner_hint ? `待认领 · 建议 ${nameOf(item.owner_hint)}` : '待对口伙伴认领');
+        const stepCount = Array.isArray(item.contributions) ? item.contributions.length : 0;
+        const expiryText = formatRemainingExpiry(item.expires_at);
+        const checkNote = item.needs_external_check && item.check_state?.next_check_at
+          ? `下次外部核查 ${formatTime(item.check_state.next_check_at, true)}`
+          : '';
+        return `<article class="field-card">
+          <div class="field-card-top">
+            <div class="field-card-badges">
+              <span class="field-domain-pill ${meta.cls}">${esc(meta.label)}</span>
+              ${item.subject ? `<span class="field-subject-tag">${esc(item.subject)}</span>` : ''}
+            </div>
+            <button type="button" class="secondary-button small-button" data-action="dismiss-field-tension" data-id="${esc(item.id)}" data-revision="${esc(item.revision ?? 1)}">不再盯</button>
+          </div>
+          <div class="field-card-summary">${esc(item.summary || '')}</div>
+          <div class="field-card-meta">
+            <span>主责：${esc(ownerName)}</span>
+            ${stepCount ? `<span>已协同 ${stepCount} 步</span>` : ''}
+            ${room ? `<button type="button" class="text-button" data-action="jump-field-room" data-room="${esc(room.id)}">群：${esc(room.name)}</button>` : ''}
+            ${checkNote ? `<span>${esc(checkNote)}</span>` : ''}
+            ${expiryText ? `<span>${esc(expiryText)}</span>` : ''}
+          </div>
+        </article>`;
+      }).join('') : '<div class="field-empty">当前没有在盯的后台事项，系统保持零定时静默待命。</div>'}
+    </div>
+  </section>`;
+
+  const ideasHtml = `<section class="field-section">
+    <div class="field-section-head">
+      <h3>后台建议 · Ideas（${ideas.length}）</h3>
+      <span class="subtle" style="font-size:12px">由 EggBot 与专员静默整理，等你拍板</span>
+    </div>
+    <div class="field-list">
+      ${ideas.length ? ideas.map(item => {
+        const room = item.room_id ? roomById(item.room_id) : null;
+        const srcBot = item.source_bot_id ? nameOf(item.source_bot_id) : '平台';
+        return `<article class="field-card">
+          <div class="field-card-top">
+            <div class="field-card-title">${esc(item.title || '协作建议')}</div>
+            <span class="field-domain-pill is-reflect">${esc(srcBot)}</span>
+          </div>
+          <div class="field-card-summary">${esc(item.summary || '')}</div>
+          ${item.suggested_action ? `<div class="field-card-meta"><span>建议动作：${esc(item.suggested_action)}</span></div>` : ''}
+          <div class="field-card-meta">
+            ${room ? `<button type="button" class="text-button" data-action="jump-field-room" data-room="${esc(room.id)}">关联群：${esc(room.name)}</button>` : '<span>跨群建议</span>'}
+            ${item.updated_at ? `<span>${esc(formatTime(item.updated_at, true))}</span>` : ''}
+          </div>
+          <div class="field-card-actions">
+            <button type="button" class="text-button" data-action="field-idea-action" data-id="${esc(item.id)}" data-idea-action="dismiss">忽略</button>
+            <button type="button" class="secondary-button small-button" data-action="field-idea-action" data-id="${esc(item.id)}" data-idea-action="snooze">稍后 (24h)</button>
+            <button type="button" class="primary-button small-button" data-action="field-idea-action" data-id="${esc(item.id)}" data-idea-action="adopt">采纳并执行</button>
+          </div>
+        </article>`;
+      }).join('') : '<div class="field-empty">暂无新的后台改进建议。累计真实交付或记忆沉淀后，EggBot 会在后台静默给出有据可依的建议。</div>'}
+    </div>
+  </section>`;
+
+  const pulseHtml = pulse.length ? `<section class="field-section">
+    <div class="field-section-head">
+      <h3>脱敏跨群状态信号</h3>
+      <span class="subtle" style="font-size:12px">仅保留极简状态标签，24h 自动清除</span>
+    </div>
+    <div class="field-pulse-tags">${pulse.map(p => `<span class="field-pulse-chip" title="${esc(p.tag)}">${esc(p.summary || p.tag)}</span>`).join('')}</div>
+  </section>` : '';
+
+  return controlsHtml + tensionsHtml + ideasHtml + pulseHtml;
+}
+function renderFieldPanelShell() {
+  return `<div class="field-modal-header">
+    <div class="field-modal-title">
+      <h2>${icon('spark', 18)}<span>动态与想法</span></h2>
+      <small>透明查看 Bot 正在留心的事项、后台静默建议与自主唤醒边界</small>
+    </div>
+    <div class="field-modal-head-actions">
+      <button type="button" class="icon-button" data-action="refresh-field-panel" title="刷新" aria-label="刷新">${icon('refresh', 17)}</button>
+      <button type="button" class="icon-button" data-action="close-modal" aria-label="关闭">${icon('close', 19)}</button>
+    </div>
+  </div>
+  <div class="field-modal-body">${renderFieldPanelBody()}</div>`;
+}
+function refreshOpenFieldPanel() {
+  const modal = $('#modal');
+  if (!modal?.open || !modal.classList.contains('field-modal')) return;
+  const body = $('.field-modal-body', modal);
+  if (!body) return;
+  const oldTop = body.scrollTop;
+  body.innerHTML = renderFieldPanelBody();
+  body.scrollTop = oldTop;
+}
+async function loadFieldOverview({ silent = false } = {}) {
+  if (!ui.protocolReady) return;
+  ui.fieldModalLoading = true;
+  if (!silent) refreshOpenFieldPanel();
+  try {
+    const overview = await api('/api/field/overview');
+    state.fieldOverview = overview;
+    if (overview?.proactive_settings) state.proactiveSettings = overview.proactive_settings;
+    state.fieldSummary = {
+      active_tensions: Array.isArray(overview?.tensions) ? overview.tensions.length : 0,
+      open_ideas: Array.isArray(overview?.ideas) ? overview.ideas.length : 0,
+    };
+    ui.lastSidebarHtml = null;
+    renderTopbar();
+  } catch (error) {
+    if (!silent) toast(error.message || '读取后台动态失败', true);
+  } finally {
+    ui.fieldModalLoading = false;
+    refreshOpenFieldPanel();
+  }
+}
+function openFieldPanel() {
+  const modal = $('#modal');
+  ui.menu = null;
+  ui.returnToSettingsTab = null;
+  renderTopbar();
+  modal.classList.remove('create-bot-modal', 'settings-modal');
+  modal.classList.add('field-modal');
+  $('#modal-content').innerHTML = renderFieldPanelShell();
+  if (!modal.open) showModal(modal);
+  void loadFieldOverview();
+}
+async function saveProactiveSettingsPatch(patch) {
+  try {
+    const saved = await api('/api/proactive-settings', 'PUT', patch);
+    state.proactiveSettings = saved;
+    if (state.fieldOverview) state.fieldOverview.proactive_settings = saved;
+    refreshOpenFieldPanel();
+    refreshOpenSettingsBody();
+    toast('自主运行与勿扰设置已更新');
+  } catch (error) {
+    toast(error.message || '更新设置失败', true);
+    refreshOpenFieldPanel();
+  }
+}
+
+// --- Client Presence Transition Reporter (Nerve B & Active-Room APNs Suppression) ---
+const PRESENCE_DEVICE_KEY = 'summon:presence-device-id:v1';
+const PRESENCE_HIDDEN_KEY = 'summon:presence-last-hidden:v1';
+const PRESENCE_ROOM_OPENED_KEY = 'summon:presence-room-opened:v1';
+const PRESENCE_AWAY_RETURN_MS = 15 * 60 * 1000;
+const PRESENCE_IDLE_GAP_MS = 150 * 1000;
+const PRESENCE_ROOM_REENTRY_MS = 12 * 3600 * 1000;
+let presenceIdleTimer = null;
+let presenceLastFocusReturnAt = 0;
+function presenceDeviceId() {
+  try {
+    let id = localStorage.getItem(PRESENCE_DEVICE_KEY);
+    if (!id) {
+      id = `web-${crypto?.randomUUID?.() || Math.random().toString(36).slice(2, 12)}`;
+      localStorage.setItem(PRESENCE_DEVICE_KEY, id);
+    }
+    return id;
+  } catch {
+    return 'web-ephemeral';
+  }
+}
+function readRoomOpenedMap() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PRESENCE_ROOM_OPENED_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch {
+    return {};
+  }
+}
+function saveRoomOpenedAt(roomId, ts = Date.now()) {
+  if (!roomId) return;
+  try {
+    const map = readRoomOpenedMap();
+    map[roomId] = ts;
+    localStorage.setItem(PRESENCE_ROOM_OPENED_KEY, JSON.stringify(map));
+  } catch {}
+}
+function reportPresenceTransition(type, { roomId = null } = {}) {
+  if (!ui.protocolReady || navigator.onLine === false) return;
+  const activeRoomId = !document.hidden && ui.view === 'chat' && !ui.creatingRoom ? (roomId || ui.roomId || null) : null;
+  const payload = {
+    type,
+    device_id: presenceDeviceId(),
+    active_room_id: type === 'hidden' ? null : activeRoomId,
+    ...(roomId ? { room_id: roomId } : (activeRoomId ? { room_id: activeRoomId } : {})),
+  };
+  void api('/api/presence/transition', 'POST', payload).catch(() => {});
+}
+function cancelIdleGapPresence() {
+  if (presenceIdleTimer) { clearTimeout(presenceIdleTimer); presenceIdleTimer = null; }
+}
+function scheduleIdleGapPresence(roomId) {
+  cancelIdleGapPresence();
+  if (document.hidden || !ui.protocolReady) return;
+  presenceIdleTimer = setTimeout(() => {
+    presenceIdleTimer = null;
+    if (document.hidden || !ui.protocolReady) return;
+    reportPresenceTransition('idle_gap', { roomId: roomId || ui.roomId });
+  }, PRESENCE_IDLE_GAP_MS);
+}
+function recordRoomOpenedPresence(roomId) {
+  if (!roomId) return;
+  const now = Date.now();
+  const prev = Number(readRoomOpenedMap()[roomId] || 0);
+  saveRoomOpenedAt(roomId, now);
+  if (prev > 0 && now - prev >= PRESENCE_ROOM_REENTRY_MS) {
+    reportPresenceTransition('room_entered', { roomId });
+  } else {
+    reportPresenceTransition('heartbeat', { roomId });
+  }
+}
+function handleWindowPresenceChange(visible) {
+  const now = Date.now();
+  if (!visible) {
+    cancelIdleGapPresence();
+    try { localStorage.setItem(PRESENCE_HIDDEN_KEY, String(now)); } catch {}
+    reportPresenceTransition('hidden');
+    return;
+  }
+  let hiddenAt = 0;
+  try { hiddenAt = Number(localStorage.getItem(PRESENCE_HIDDEN_KEY) || 0); } catch {}
+  if (hiddenAt > 0 && now - hiddenAt >= PRESENCE_AWAY_RETURN_MS && now - presenceLastFocusReturnAt >= 30_000) {
+    presenceLastFocusReturnAt = now;
+    reportPresenceTransition('focus_return', { roomId: ui.roomId });
+  } else {
+    reportPresenceTransition('heartbeat', { roomId: ui.roomId });
+  }
+}
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const icons = {
   chat: '<path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5Z"/>',
@@ -574,9 +889,9 @@ const NEW_GROUP_SUGGESTIONS = [
     prompt: '我想建一个专题研究与方案写作群，用来收集资料、推演方案并长期维护专业文档。',
   },
 ];
-const state = { bots: [], archivedBots: [], engines: [], roles: [], rooms: [], archivedRooms: [], executions: [], files: [], wakeups: [], workspaces: [], hostProfile: { content: '', updated_at: null, loaded: false }, userProfile: null };
+const state = { bots: [], archivedBots: [], engines: [], roles: [], rooms: [], archivedRooms: [], executions: [], files: [], wakeups: [], workspaces: [], hostProfile: { content: '', updated_at: null, loaded: false }, userProfile: null, proactiveSettings: null, fieldSummary: { active_tensions: 0, open_ideas: 0 }, fieldOverview: null };
 const ui = {
-  view:'chat', lastPanelView:'overview', settingsTab:'general', returnToSettingsTab:null, hostProfileSaving:false, userProfileSaving:false, roomId:null, creatingRoom:false, creatingRoomBusy:false, draftWorkspaceId:'',
+  view:'chat', lastPanelView:'overview', settingsTab:'general', returnToSettingsTab:null, hostProfileSaving:false, userProfileSaving:false, fieldModalLoading:false, fieldOverviewTab:'all', roomId:null, creatingRoom:false, creatingRoomBusy:false, draftWorkspaceId:'',
   messages:[], roomActivities:[], roomTasks:[], selectedTaskIdByRoom:{}, draftTaskByRoom:{}, roomDrawerMode:'plan', optimisticRoomWork:{}, roomWorkEpoch:{}, roomSuspendedRuns:[], activityTickerIndex:0, mobileRoom:false, draftReplies:{}, drafts:{}, draftTargets:{}, draftAttachments:{},
   draftReferences:{}, localMessages:{}, loading:true, refreshing:false, streamConnected:false, connectionNotice:'',
   detailOpen:false, detailTab:'details', profileBotId:null, avatarEditing:false, avatarDraft:null, avatarTab:'bot',
@@ -593,7 +908,7 @@ document.addEventListener('summon-desktop-update', event => {
 });
 const activeNodeId = () => window.SummonHub?.state?.activeNodeId ?? null;
 const composerKey = (roomId, nodeId = activeNodeId()) => JSON.stringify([nodeId, roomId]);
-const attachmentLimit = 8, attachmentMaxBytes = 20 * 1024 * 1024;
+const attachmentLimit = 8, attachmentMaxBytes = 100 * 1024 * 1024, attachmentStreamThreshold = 5 * 1024 * 1024;
 const attachmentDrafts = (roomId = ui.roomId) => ui.draftAttachments[composerKey(roomId)] || [];
 const attachmentBusy = (roomId = ui.roomId) => attachmentDrafts(roomId).some(item => item.status !== 'ready');
 const sendBusy = (roomId = ui.roomId) => !ui.protocolReady || ui.sendingRooms.has(composerKey(roomId)) || attachmentBusy(roomId);
@@ -702,7 +1017,7 @@ async function addAttachments(roomId, files) {
       continue;
     }
     if (items.length >= attachmentLimit) { toast('每条消息最多添加 8 个附件。', true); break; }
-    if (file.size > attachmentMaxBytes) { toast(`${file.name} 超过 20 MB，请选择小一些的文件。`, true); continue; }
+    if (file.size > attachmentMaxBytes) { toast(`${file.name} 超过 100 MB，请选择小一些的文件。`, true); continue; }
     const item = { key: newClientId(), file, name: file.name || 'clipboard-file', size: file.size, status: 'staged',
       preview: /^image\/(png|jpeg|gif|webp)$/.test(file.type) ? URL.createObjectURL(file) : '' };
     items.push(item); added.push(item);
@@ -715,11 +1030,31 @@ async function uploadAttachment(roomId, item) {
   const nodeId = activeNodeId();
   item.status = 'uploading'; item.error = ''; render();
   try {
-    const data = await new Promise((resolve, reject) => {
-      const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]);
-      reader.onerror = () => reject(new Error('文件读取失败，请重新选择。')); reader.readAsDataURL(item.file);
-    });
-    const attachment = await api('/api/attachments', 'POST', { name: item.name, mimeType: item.file.type || 'application/octet-stream', data }, { clientId:item.key, nodeId });
+    const mimeType = item.file.type || 'application/octet-stream';
+    const useStream = item.file.size > attachmentStreamThreshold || /^(?:video|audio)\//i.test(mimeType);
+    let attachment;
+    if (useStream) {
+      const targetUrl = window.SummonHub?.apiPath?.('/api/attachments', nodeId) || '/api/attachments';
+      const response = await fetch(targetUrl, {
+        method: 'POST',
+        headers: {
+          'X-Summon-Protocol': String(protocolVersion),
+          'X-Summon-Client-Id': item.key,
+          'Content-Type': mimeType,
+          'X-Attachment-Name': encodeURIComponent(item.name || 'attachment'),
+        },
+        body: item.file,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data?.error?.message || data?.error || `附件上传失败（${response.status}）`);
+      attachment = data;
+    } else {
+      const data = await new Promise((resolve, reject) => {
+        const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]);
+        reader.onerror = () => reject(new Error('文件读取失败，请重新选择。')); reader.readAsDataURL(item.file);
+      });
+      attachment = await api('/api/attachments', 'POST', { name: item.name, mimeType, data }, { clientId:item.key, nodeId });
+    }
     if (!attachmentUrl(attachment)) throw new Error('附件上传未完成，请重试。');
     item.attachment = attachment; item.status = 'ready'; delete item.file;
   } catch (error) { item.status = 'error'; item.error = error.message; }
@@ -1308,12 +1643,18 @@ async function handshake() {
   } else if (!stream) {
     stream = new EventSource('/api/stream?protocol=' + protocolVersion);
     stream.onopen = () => { ui.streamConnected = true; scheduleRefresh(); };
-    const onStream = () => {
+    const onStream = event => {
       scheduleRefresh();
       window.SummonOnboarding?.notifyUpdate?.();
+      if (event?.type === 'field' || event?.type === 'proactive_settings') {
+        const modal = $('#modal');
+        if (modal?.open && modal.classList.contains('field-modal')) {
+          void loadFieldOverview({ silent: true });
+        }
+      }
     };
     stream.onmessage = onStream;
-    for (const type of ['change', 'state', 'message', 'room', 'delivery', 'execution', 'onboarding', 'workspace', 'engine', 'user_profile', 'host_profile', 'ui_preferences']) stream.addEventListener(type, onStream);
+    for (const type of ['change', 'state', 'message', 'room', 'delivery', 'execution', 'onboarding', 'workspace', 'engine', 'user_profile', 'host_profile', 'ui_preferences', 'field', 'proactive_settings']) stream.addEventListener(type, onStream);
     stream.onerror = () => { ui.streamConnected = false; scheduleRefresh(); };
   }
   return true;
@@ -1340,13 +1681,22 @@ async function refresh(force = false) {
     const synced = await requestSyncedSnapshot('/api/state', { snapshot:ui.stateSnapshot, cursor:ui.stateCursor });
     if (!synced || generation !== ui.nodeGeneration) return;
     const prevUserProfile = state.userProfile ? JSON.stringify(state.userProfile) : '';
+    const prevFieldSig = JSON.stringify({ fieldSummary: state.fieldSummary, proactiveSettings: state.proactiveSettings });
     const prevModelSig = JSON.stringify({ modelSettings: state.modelSettings, engines: state.engines });
     ui.stateSnapshot = synced.snapshot; ui.stateCursor = synced.cursor;
     Object.assign(state, synced.snapshot);
     const nextUserProfile = state.userProfile ? JSON.stringify(state.userProfile) : '';
+    const nextFieldSig = JSON.stringify({ fieldSummary: state.fieldSummary, proactiveSettings: state.proactiveSettings });
     if (prevUserProfile !== nextUserProfile) {
       ui.lastSidebarHtml = null;
       ui.lastMainHtml = null;
+    }
+    if (prevFieldSig !== nextFieldSig) {
+      ui.lastSidebarHtml = null;
+      const modal = $('#modal');
+      if (modal?.open && modal.classList.contains('field-modal')) {
+        void loadFieldOverview({ silent: true });
+      }
     }
     if (state.uiPreferences) applyServerUiPreferences(state.uiPreferences);
     window.SummonHub?.syncActiveSnapshot?.(state);
@@ -1800,6 +2150,7 @@ function resetNodeView(nodeId) {
   state.workspaces = []; state.executions = []; state.files = []; state.wakeups = []; state.archivedBots = [];
   state.engines = []; state.roles = []; state.connections = []; state.userProfile = null; state.modelSettings = null;
   state.hostProfile = { content: '', updated_at: null, loaded: false };
+  state.proactiveSettings = null; state.fieldSummary = { active_tensions: 0, open_ideas: 0 }; state.fieldOverview = null;
   globalThis.SummonUsage?.changeNode();
 }
 
@@ -1816,6 +2167,7 @@ async function selectRoom(id, nodeId = null) {
     location.hash = 'chat';
     render();
     await refresh(true);
+    recordRoomOpenedPresence(id);
     return;
   }
   ui.navigationSeq++; ui.creatingRoom = false; ui.roomId = id; ui.view = 'chat'; ui.mobileRoom = true;
@@ -1823,6 +2175,7 @@ async function selectRoom(id, nodeId = null) {
   ui.roomSuspendedRuns = []; ui.roomActivities = []; ui.roomTasks = Array.isArray(roomById(id)?.tasks) ? roomById(id).tasks : []; ui.roomDrawerMode = 'plan';
   ui.openRoomExecution = null; ui.activityTickerIndex = 0;
   location.hash = 'chat';
+  recordRoomOpenedPresence(id);
   await restoreRoomMessages(id);
   render();
   await loadCurrent();
@@ -1854,10 +2207,18 @@ async function openRoomEdit() {
   if (!room || isArchivedRoom(room)) return;
   const old = room.members.filter(id => id !== 'user');
   const workspaceField = room.mode === 'group' ? await roomWorkspaceField(room.workspace?.id) : '';
-  openModal('编辑会话', '', field('会话名称', 'title', room.name, { placeholder:'留空保留原名称' }) + workspaceField + memberChoices(old), async data => {
+  const currentTier = roomProactivityTier(room);
+  const proactivityField = selectField('主动提醒档位', 'proactivity_tier', [
+    { value: 'engineering', label: '工程克制（默认 · 仅重要悬念与变化）' },
+    { value: 'companion', label: '随身陪伴（顺着空闲气口自然提醒，隐藏工程任务卡）' },
+    { value: 'off', label: '关闭主动（仅响应对话与显式定时提醒）' },
+  ], currentTier, '控制本群 Bot 在后台气口的主动性；随时可切换，不影响你显式创建的定时提醒。');
+  openModal('编辑会话', '', field('会话名称', 'title', room.name, { placeholder:'留空保留原名称' }) + workspaceField + proactivityField + memberChoices(old), async data => {
     const selected = data.getAll('members'), previous = old.filter(id => botById(id)), title = data.get('title').trim();
+    const nextTier = String(data.get('proactivity_tier') || currentTier);
     await api(roomPath(room.id), 'PATCH', { revision:room.revision, ...(title && title !== room.name ? { title } : {}),
       ...(workspaceField && data.get('workspace') !== (room.workspace?.id || '') ? {workspace:data.get('workspace') || null} : {}),
+      ...(nextTier !== currentTier ? { proactivity_tier: nextTier } : {}),
       add_members:selected.filter(id => !old.includes(id)), remove_members:previous.filter(id => !selected.includes(id)) });
   });
 }
@@ -2594,6 +2955,60 @@ async function act(action, element) {
   if (action === 'refresh') return refresh(true);
   if (action === 'close-modal') return closeModal();
   if (action === 'open-settings') return openSettingsModal(element.dataset.tab || 'general');
+  if (action === 'open-field-panel') return openFieldPanel();
+  if (action === 'refresh-field-panel') return loadFieldOverview();
+  if (action === 'dismiss-field-tension') {
+    const id = element.dataset.id;
+    const rev = element.dataset.revision ? Number(element.dataset.revision) : undefined;
+    if (!id) return;
+    element.disabled = true;
+    try {
+      await api(`/api/field/tensions/${encodeURIComponent(id)}/dismiss`, 'POST', {
+        ...(Number.isSafeInteger(rev) ? { revision: rev } : {}),
+        reason: '用户已取消关注',
+      });
+      toast('已取消关注该事项');
+      await loadFieldOverview({ silent: true });
+    } catch (error) {
+      toast(error.message || '取消失败', true);
+    } finally {
+      element.disabled = false;
+    }
+    return;
+  }
+  if (action === 'field-idea-action') {
+    const id = element.dataset.id;
+    const ideaAction = element.dataset.ideaAction;
+    if (!id || !ideaAction) return;
+    element.disabled = true;
+    try {
+      const res = await api(`/api/field/ideas/${encodeURIComponent(id)}/action`, 'POST', { action: ideaAction });
+      if (ideaAction === 'adopt') {
+        toast('已采纳建议并派发到群聊执行');
+        if (res?.dispatched_room_id) {
+          await closeModal($('#modal'), { suppressReturn: true });
+          await selectRoom(res.dispatched_room_id);
+          return;
+        }
+      } else if (ideaAction === 'snooze') {
+        toast('已延后 24 小时再提醒');
+      } else {
+        toast('已忽略该建议');
+      }
+      await loadFieldOverview({ silent: true });
+    } catch (error) {
+      toast(error.message || '操作失败', true);
+    } finally {
+      element.disabled = false;
+    }
+    return;
+  }
+  if (action === 'jump-field-room') {
+    const targetRoomId = element.dataset.room;
+    if (!targetRoomId) return;
+    await closeModal($('#modal'), { suppressReturn: true });
+    return selectRoom(targetRoomId);
+  }
   if (action === 'settings-tab') return openSettingsModal(element.dataset.tab || 'general');
   if (action === 'settings-navigate') { await closeModal($('#modal'), { suppressReturn: true }); return navigate(element.dataset.view); }
   if (action === 'open-panel') return navigate(ui.lastPanelView || 'overview');
@@ -3113,7 +3528,7 @@ function openModal(title, description, content, save, submitLabel = '保存') {
   const modal = $('#modal');
   if (modal.open && modal.classList.contains('settings-modal')) ui.returnToSettingsTab = ui.settingsTab;
   captureMotion($('#modal-content'));
-  modal.classList.remove('create-bot-modal', 'settings-modal'); ui.menu = null; renderTopbar();
+  modal.classList.remove('create-bot-modal', 'settings-modal', 'field-modal'); ui.menu = null; renderTopbar();
   const header = `<div class="modal-header"><div><h2>${esc(title)}</h2>${description ? `<p>${esc(description)}</p>` : ''}</div><button class="icon-button" data-action="close-modal" aria-label="关闭">${icon('close',17)}</button></div>`;
   $('#modal-content').innerHTML = header + (save ? `<form id="modal-form" class="modal-form">${content}<div class="form-error" role="alert"></div><div class="modal-footer"><button class="secondary-button" type="button" data-action="close-modal">取消</button><button class="primary-button" type="submit">${esc(submitLabel)}</button></div></form>`
     : `<div class="modal-form read-modal">${content}</div>`);
@@ -3382,7 +3797,7 @@ window.SummonDesktop?.onNativeFileDrop?.(async payload => {
       continue;
     }
     if (Number(meta?.size) > attachmentMaxBytes) {
-      toast(`${meta?.name || '文件'} 超过 20 MB，请选择小一些的文件。`, true);
+      toast(`${meta?.name || '文件'} 超过 100 MB，请选择小一些的文件。`, true);
       continue;
     }
     try {
@@ -3479,7 +3894,28 @@ async function submitRoomMessage(form) {
   delete ui.draftReplies[composerKey(room.id)];
   delete ui.draftTaskByRoom[composerKey(room.id)];
   await sendLocalMessage(entry,true);
+  scheduleIdleGapPresence(room.id);
 }
+
+document.addEventListener('change', event => {
+  const el = event.target?.closest?.('[data-field-setting]');
+  if (!el) return;
+  const key = el.dataset.fieldSetting;
+  const current = state.fieldOverview?.proactive_settings || state.proactiveSettings || {
+    implicit_proactive_enabled: true,
+    quiet_hours: { enabled: true, start: '23:00', end: '08:00' },
+  };
+  const quiet = { ...(current.quiet_hours || { enabled: true, start: '23:00', end: '08:00' }) };
+  if (key === 'implicit_proactive_enabled') {
+    void saveProactiveSettingsPatch({ implicit_proactive_enabled: Boolean(el.checked) });
+  } else if (key === 'quiet_enabled') {
+    void saveProactiveSettingsPatch({ quiet_hours: { ...quiet, enabled: Boolean(el.checked) } });
+  } else if (key === 'quiet_start' && el.value) {
+    void saveProactiveSettingsPatch({ quiet_hours: { ...quiet, start: el.value } });
+  } else if (key === 'quiet_end' && el.value) {
+    void saveProactiveSettingsPatch({ quiet_hours: { ...quiet, end: el.value } });
+  }
+});
 
 $('#modal').addEventListener('click', event => { if (event.target === $('#modal')) { const box = $('#modal').getBoundingClientRect(); if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) closeModal(); } });
 $('#modal').addEventListener('cancel', event => { event.preventDefault(); closeModal(); });
@@ -4265,6 +4701,8 @@ function renderTopbar() {
     : updateDownloading
       ? `<div class="apps-menu-update-progress">${icon('install', 15)}<span>正在下载更新 ${Number(desktopUpdate?.percent) || 0}%</span></div><div class="apps-menu-divider"></div>`
       : '';
+  const fieldCount = fieldBadgeCount();
+  const fieldBadgeHtml = fieldCount > 0 ? `<span class="field-badge">${fieldCount > 99 ? '99+' : fieldCount}</span>` : '';
   const settings = ui.menu === 'apps' ? `<div class="context-menu apps-menu">
     ${updateMenuItem}
     ${identity.signedIn
@@ -4272,6 +4710,7 @@ function renderTopbar() {
       : `<button class="apps-menu-login" data-action="open-account-login">${icon('link', 17)}<span>登录云端账号</span></button>`}
     <div class="apps-menu-divider"></div>
     <button data-action="edit-user-profile">${icon('edit', 17)}<span>编辑资料</span></button>
+    <button data-action="open-field-panel">${icon('spark', 17)}<span>动态与想法</span>${fieldCount > 0 ? `<span class="apps-menu-badge">${fieldCount > 99 ? '99+' : fieldCount}</span>` : ''}</button>
     <button data-action="open-panel">${icon('layers', 18)}<span>面板</span></button>
     <button data-action="open-settings">${icon('settings', 18)}<span>设置</span></button>
     ${identity.signedIn ? `<div class="apps-menu-divider"></div><button data-hub-action="logout">${icon('close', 16)}<span>退出账号</span></button>` : ''}
@@ -4282,12 +4721,14 @@ function renderTopbar() {
   const html = `<div class="sidebar-toolbar"><summon-wordmark></summon-wordmark>
       <div class="search-slot ${ui.searchOpen ? 'open' : ''}">${ui.searchOpen ? `<input id="room-search" value="${esc(ui.roomQuery)}" placeholder="搜索群聊" aria-label="搜索群聊">` : ''}
         <button class="round-button" data-action="toggle-search" title="搜索群聊" aria-label="搜索群聊">${icon('search', 20)}</button></div>
+      <button class="round-button field-pulse-btn" data-action="open-field-panel" title="动态与想法（查看 Bot 正在留心的事项、后台建议与勿扰控制）" aria-label="动态与想法">${icon('spark', 19)}${fieldBadgeHtml}</button>
       <button class="round-button create-button ${creatingActive ? 'selected' : ''}" data-action="new-room" title="新建群聊" aria-label="新建群聊" aria-pressed="${creatingActive}">${icon('plus', 23)}</button></div>
     ${nodeStrip}
     <div class="contacts-scroll">${contactsHtml}</div>
     <div class="sidebar-controls">
       <div class="rail-quick-actions">
         <button type="button" class="rail-action-btn ${creatingActive ? 'selected' : ''}" data-action="new-room" title="新建群聊" aria-label="新建群聊" aria-pressed="${creatingActive}">${icon('plus', 20)}</button>
+        <button type="button" class="rail-action-btn field-pulse-btn" data-action="open-field-panel" title="动态与想法" aria-label="动态与想法">${icon('spark', 18)}${fieldBadgeHtml}</button>
         <button type="button" class="rail-action-btn ${ui.view !== 'chat' ? 'selected' : ''}" data-action="open-panel" title="面板" aria-label="面板">${icon('layers', 18)}</button>
         <button type="button" class="rail-action-btn" data-action="open-settings" title="设置" aria-label="设置">${icon('settings', 18)}</button>
       </div>
@@ -5267,7 +5708,8 @@ function renderChat() {
       ${messages || `<div class="conversation-empty">${groupAvatar(room,86)}<p>${ui.messagesRoomId === room.id ? '还没有消息' : '正在读取消息…'}</p></div>`}</div>
       ${archived ? '' : renderRoomPendingPrompts()}
       ${renderChatComposer(room, members, liveWorkItems, liveWork)}`;
-  return `<div data-room-id="${esc(ui.roomId)}" data-ready="${ui.messagesRoomId === ui.roomId}" class="chat-layout ${ui.detailOpen ? 'detail-open' : ''}"
+  const isCompanion = roomProactivityTier(room) === 'companion';
+  return `<div data-room-id="${esc(ui.roomId)}" data-ready="${ui.messagesRoomId === ui.roomId}" class="chat-layout ${ui.detailOpen ? 'detail-open' : ''} ${isCompanion ? 'is-companion' : ''}"
     style="--accent:${esc(currentAccent())}"><section class="conversation">${header}${body}</section>${ui.detailOpen && room ? renderDetailPanel(room, ui.profileBotId ? profileBot() : null) : ''}</div>`;
 }
 
@@ -5740,8 +6182,9 @@ function renderRoomExecutionDrawer(room, liveItems) {
 }
 
 function renderUnifiedWorkBand(room, items, work, drawerOpen) {
-  const tasks = currentRoomTasks(room);
-  const task = selectedRoomTask(room);
+  const isCompanion = roomProactivityTier(room) === 'companion';
+  const tasks = isCompanion ? [] : currentRoomTasks(room);
+  const task = isCompanion ? null : selectedRoomTask(room);
   if (task) {
     const taskIdx = Math.max(0, tasks.findIndex(t => t.id === task.id));
     const snap = goalStepSnapshot(task);
@@ -6112,10 +6555,14 @@ function renderDetailPanel(room, bot) {
     : archived
       ? `<div class="detail-panel-footer"><button type="button" class="primary-button" data-action="restore-room" data-id="${esc(room.id)}">移出归档</button><button type="button" class="secondary-button" data-action="copy-conversation">复制文字</button>${room.deletable ? '<button type="button" class="text-button" data-action="delete-group">删除群聊</button>' : ''}</div>`
       : `<div class="detail-panel-footer"><button type="button" class="secondary-button" data-action="edit-room">编辑会话</button><button type="button" class="secondary-button" data-action="copy-conversation">复制文字</button>${room.deletable ? '<button type="button" class="text-button" data-action="delete-group">删除群聊</button>' : ''}</div>`;
+  const roomTier = roomProactivityTier(room);
+  const tierBadge = !bot
+    ? `<button type="button" class="proactivity-tier-pill is-${esc(roomTier)}" data-action="edit-room" title="点击编辑会话并切换主动提醒档位">主动档位：${esc(ROOM_PROACTIVITY_LABELS[roomTier] || '工程克制')}</button>`
+    : '';
   return `<aside class="detail-panel" data-section="${esc(tab + ':' + (bot?.id || room.id))}"><div class="detail-panel-inner">
     <div class="detail-panel-toolbar">${toolbarLeft}<button class="round-button" data-action="close-details" aria-label="关闭详情">${icon('close',20)}</button></div>
     <div class="profile-identity">${bot ? `<button class="profile-avatar" data-action="edit-avatar" aria-label="编辑头像" title="点击实时编辑头像">${face(ui.avatarEditing ? ui.avatarDraft : botAvatar(bot),104,{ key:'slot:profile',preview:true,followPointer:true })}</button>` : groupAvatar(room,92)}
-      <h2>${esc(bot?.name || room.name)}</h2></div><nav class="profile-tabs" aria-label="详情分类">${tabs.map(item => `<button class="${tab === item.id ? 'active' : ''}" data-action="detail-tab" data-tab="${item.id}">${item.label}</button>`).join('')}</nav>
+      <h2>${esc(bot?.name || room.name)}</h2>${tierBadge}</div><nav class="profile-tabs" aria-label="详情分类">${tabs.map(item => `<button class="${tab === item.id ? 'active' : ''}" data-action="detail-tab" data-tab="${item.id}">${item.label}</button>`).join('')}</nav>
     <div class="detail-panel-body">${body}</div>${footer}</div></aside>`;
 }
 
@@ -6501,10 +6948,19 @@ renderTopbar();
     toast,
     refresh,
     onRender: render,
-    onEnterNewGroup: async ({ preview = false } = {}) => {
+    onEnterMaintenanceRoom: async ({ preview = false, roomId = BOT_MAINTENANCE_ROOM_ID } = {}) => {
       if (preview) return;
       await refresh(true);
-      await openNewGroupDraft();
+      const targetId = roomById(roomId) ? roomId : (roomById(BOT_MAINTENANCE_ROOM_ID)?.id || defaultGroupRoom()?.id);
+      if (targetId) await selectRoom(targetId);
+      else await openNewGroupDraft();
+    },
+    onEnterNewGroup: async ({ preview = false, roomId = BOT_MAINTENANCE_ROOM_ID } = {}) => {
+      if (preview) return;
+      await refresh(true);
+      const targetId = roomById(roomId) ? roomId : (roomById(BOT_MAINTENANCE_ROOM_ID)?.id || defaultGroupRoom()?.id);
+      if (targetId) await selectRoom(targetId);
+      else await openNewGroupDraft();
     },
   });
   window.SummonDesktop?.onPreviewOnboarding?.(() => {
@@ -6515,21 +6971,32 @@ renderTopbar();
   }
   await restoreCachedState();
   await refresh();
+  if (!document.hidden) handleWindowPresenceChange(true);
   if (new URLSearchParams(location.search).get('onboarding') === 'preview') {
     window.SummonOnboarding?.startPreview?.();
   }
 })();
 setInterval(() => { if (!ui.streamConnected && navigator.onLine && !document.hidden) scheduleRefresh(); }, 3000);
+setInterval(() => { if (ui.protocolReady && navigator.onLine && !document.hidden) reportPresenceTransition('heartbeat', { roomId: ui.roomId }); }, 30000);
 window.addEventListener('offline', () => { setProtocol(false, '当前离线。草稿和待确认的发送已保留。'); persistClientSession(); });
 window.addEventListener('online', scheduleRefresh);
+document.addEventListener('input', event => {
+  if (event.target?.id === 'message-input') cancelIdleGapPresence();
+});
 let desktopWindowActive = true;
+let lastPresenceActive = !document.hidden;
 function syncWindowActivity() {
   const active = desktopWindowActive && !document.hidden && (typeof document.hasFocus === 'function' ? document.hasFocus() : true);
   document.documentElement.classList.toggle('summon-inactive', !active);
   window.SummonAvatars?.setActive?.(!document.hidden);
+  const visibleNow = desktopWindowActive && !document.hidden;
+  if (visibleNow !== lastPresenceActive) {
+    lastPresenceActive = visibleNow;
+    handleWindowPresenceChange(visibleNow);
+  }
 }
 window.addEventListener('blur', syncWindowActivity);
-window.addEventListener('focus', syncWindowActivity);
+window.addEventListener('focus', () => { syncWindowActivity(); if (!document.hidden) handleWindowPresenceChange(true); });
 document.addEventListener('visibilitychange', syncWindowActivity);
 window.SummonDesktop?.onWindowActive?.(active => { desktopWindowActive = Boolean(active); syncWindowActivity(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleRefresh(); else persistClientSession(); });

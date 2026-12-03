@@ -182,7 +182,7 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
     val directBot = room?.takeIf { !it.isGroup }?.members?.firstNotNullOfOrNull { store.bot(it) }
     val title = room?.name ?: "聊天"
     val messages = store.messagesForRoom(roomID)
-    val roomTasks = store.tasksForRoom(roomID)
+    val roomTasks = if (room?.isCompanion == true) emptyList() else store.tasksForRoom(roomID)
     val handoffsByTask = remember(roomTasks, messages) {
         buildMap<String, List<SummonTaskHandoff>> {
             for (task in roomTasks) {

@@ -155,6 +155,19 @@ export function describeToolActivity(name, args = {}, platform = null) {
       if (args.action === 'logs') return '正在查看入站钩子触发记录';
       return '正在管理入站钩子';
     }
+    case 'manage_field': {
+      if (args.action === 'post') return '正在记录关注事项';
+      if (args.action === 'claim_delivery') return '正在认领交付主责';
+      if (args.action === 'claim_step' || args.action === 'contribute_step') return '正在提交子步成果';
+      if (args.action === 'resolve') return '正在消解关注事项';
+      if (args.action === 'record_idea') return '正在沉淀后台建议';
+      if (args.action === 'signal') return '正在同步脱敏近况';
+      return '正在更新共享状态';
+    }
+    case 'web_search':
+      return args.source === 'x'
+        ? `正在检索 X 原帖：${compactActivityText(args.query || '', 18)}`
+        : `正在实时联网搜索：${compactActivityText(args.query || '', 18)}`;
     case 'send':
       return args.prompt ? '正在发送确认卡片' : '正在整理并回复';
     default:

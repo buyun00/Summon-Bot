@@ -567,6 +567,7 @@ export class WebhookManager {
     const receipt = webhook.mode === 'event' ? this.platform.store.transaction(ingest) : ingest();
     if (!receipt) failAndLog('no_target_bot', '目标群内暂无可用 Bot 处理该事件', 409);
     if (!receipt.deduplicated) {
+      try { this.platform.nerves?.onWebhookSignal?.(webhook, payload, receipt.event_id ? { id: receipt.event_id } : null); } catch {}
       if (receipt.event_id) this.platform.runtime?.wake?.();
       this.platform.emit('room', { id: room.id });
     }

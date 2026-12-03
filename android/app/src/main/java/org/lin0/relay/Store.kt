@@ -84,6 +84,15 @@ class SummonStore(private val app: Context) {
         private set
     var modelSummary by mutableStateOf<SummonJson>(SummonJson.Null)
         private set
+    var fieldActiveTensions by mutableStateOf(0)
+        private set
+    var fieldOpenIdeas by mutableStateOf(0)
+        private set
+    var proactiveSettings by mutableStateOf<SummonJson>(SummonJson.Null)
+        private set
+    var fieldOverview by mutableStateOf<SummonJson>(SummonJson.Null)
+        private set
+    val fieldBadgeCount: Int get() = fieldActiveTensions + fieldOpenIdeas
     var roomExecutions by mutableStateOf<Map<String, List<SummonJson>>>(emptyMap())
         private set
     var roomActivities by mutableStateOf<Map<String, List<SummonRoomActivity>>>(emptyMap())
@@ -109,6 +118,7 @@ class SummonStore(private val app: Context) {
     private var refreshJob: Job? = null
     private var activeRoomRefreshJob: Job? = null
     private var recoveryJob: Job? = null
+    private var presenceJob: Job? = null
     private var persistenceJob: Job? = null
     private val avatarFetchInFlight = mutableMapOf<String, Deferred<Bitmap?>>()
     private val roomReads = mutableSetOf<String>()
@@ -194,17 +204,38 @@ class SummonStore(private val app: Context) {
         if (!foreground || connection != connectionGeneration) return
         startStream()
         startRecovery()
+        startPresenceLoop()
     }
 
     suspend fun reconnect() = start()
 
     fun disconnect() {
+        val outgoingClient = client
+        val wasReady = protocolReady
+        val devId = presenceDeviceId()
+        prefs.edit().putLong("presence_hidden_at_v1", System.currentTimeMillis()).apply()
+        if (outgoingClient != null && wasReady) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    outgoingClient.requestJson(
+                        "/api/presence/transition",
+                        "POST",
+                        SummonJson.obj(
+                            "type" to SummonJson.Str("hidden"),
+                            "device_id" to SummonJson.Str(devId),
+                            "active_room_id" to SummonJson.Null,
+                        ),
+                    )
+                }
+            }
+        }
         connectionGeneration++
         foreground = false
         streamJob?.cancel(); streamJob = null
         refreshJob?.cancel(); refreshJob = null
         activeRoomRefreshJob?.cancel(); activeRoomRefreshJob = null
         recoveryJob?.cancel(); recoveryJob = null
+        presenceJob?.cancel(); presenceJob = null
         remoteRefreshJob?.cancel(); remoteRefreshJob = null
         remotePending.clear(); includeRemoteOnRefresh = false
         submittingSecrets = emptySet()
@@ -502,6 +533,11 @@ class SummonStore(private val app: Context) {
             archivedRooms = state["archivedRooms"].array.orEmpty().map { SummonRoom.parse(it) }
             roomTasks = (rooms + archivedRooms).associate { it.id to it.tasks }.filterValues { it.isNotEmpty() }
             if (state["modelSettings"].obj != null) modelSummary = state["modelSettings"]
+            if (state["fieldSummary"].obj != null) {
+                fieldActiveTensions = state["fieldSummary"]["active_tensions"].int ?: 0
+                fieldOpenIdeas = state["fieldSummary"]["open_ideas"].int ?: 0
+            }
+            if (state["proactiveSettings"].obj != null) proactiveSettings = state["proactiveSettings"]
             val stateProfile = SummonUserProfile.parse(state["userProfile"])
             if (stateProfile != null) {
                 applyUserProfile(stateProfile)
@@ -569,8 +605,16 @@ class SummonStore(private val app: Context) {
         loadRoom(id)
     }
 
-    fun ensureRoomActive(id: String) { activeRoomID = id }
-    fun deactivateRoom(id: String) { if (activeRoomID == id) activeRoomID = null }
+    fun ensureRoomActive(id: String) {
+        activeRoomID = id
+        recordRoomOpenedPresence(id)
+    }
+    fun deactivateRoom(id: String) {
+        if (activeRoomID == id) {
+            activeRoomID = null
+            reportPresenceTransition("heartbeat", null)
+        }
+    }
 
     fun messagesForRoom(id: String, includePending: Boolean = true): List<SummonMessage> {
         val remote = messageHistory[id].orEmpty()
@@ -966,13 +1010,106 @@ class SummonStore(private val app: Context) {
         return SummonRoom.parse(request("/api/rooms", "POST", body, newID())).also(::upsertRoom)
     }
 
-    suspend fun updateRoom(room: SummonRoom, name: String, members: List<String>) {
+    suspend fun updateRoom(room: SummonRoom, name: String, members: List<String>, proactivityTier: String? = null) {
         val title = name.trim()
         changeRoom(room, buildMap {
             if (title.isNotEmpty() && title != room.name) put("title", SummonJson.Str(title))
+            if (!proactivityTier.isNullOrBlank() && proactivityTier != room.resolvedProactivityTier) {
+                put("proactivity_tier", SummonJson.Str(proactivityTier))
+            }
             put("add_members", members.filterNot { it in room.members }.toJsonStrings())
             put("remove_members", room.members.filter { it != "user" && it !in members }.toJsonStrings())
         })
+    }
+
+    private fun presenceDeviceId(): String {
+        val key = "presence_device_id_v1"
+        val existing = prefs.getString(key, null)
+        if (!existing.isNullOrBlank()) return existing
+        val created = "android-${newID()}"
+        prefs.edit().putString(key, created).apply()
+        return created
+    }
+
+    private fun startPresenceLoop() {
+        presenceJob?.cancel()
+        val connection = connectionGeneration
+        val hiddenAt = prefs.getLong("presence_hidden_at_v1", 0L)
+        val awayMs = if (hiddenAt > 0L) System.currentTimeMillis() - hiddenAt else 0L
+        if (awayMs >= 15L * 60L * 1000L) {
+            reportPresenceTransition("focus_return", activeRoomID)
+        } else {
+            reportPresenceTransition("heartbeat", activeRoomID)
+        }
+        presenceJob = scope.launch {
+            while (isActive) {
+                delay(30_000L)
+                if (!foreground || connection != connectionGeneration) return@launch
+                reportPresenceTransition("heartbeat", activeRoomID)
+            }
+        }
+    }
+
+    private fun recordRoomOpenedPresence(roomId: String) {
+        val key = "presence_room_opened_v1_$roomId"
+        val now = System.currentTimeMillis()
+        val prev = prefs.getLong(key, 0L)
+        prefs.edit().putLong(key, now).apply()
+        if (prev > 0L && now - prev >= 12L * 3600L * 1000L) {
+            reportPresenceTransition("room_entered", roomId)
+        } else {
+            reportPresenceTransition("heartbeat", roomId)
+        }
+    }
+
+    fun reportPresenceTransition(type: String, roomId: String? = null) {
+        val api = client ?: return
+        if (!protocolReady) return
+        val devId = presenceDeviceId()
+        val activeId = if (type == "hidden") null else (roomId ?: activeRoomID)
+        val body = SummonJson.Obj(buildMap {
+            put("type", SummonJson.Str(type))
+            put("device_id", SummonJson.Str(devId))
+            put("active_room_id", activeId.strOrNull())
+            (roomId ?: activeId)?.let { put("room_id", SummonJson.Str(it)) }
+        })
+        scope.launch(Dispatchers.IO) {
+            runCatching { api.requestJson("/api/presence/transition", "POST", body) }
+        }
+    }
+
+    suspend fun loadFieldOverview(): SummonJson {
+        val data = request("/api/field/overview")
+        fieldOverview = data
+        if (data["proactive_settings"].obj != null) proactiveSettings = data["proactive_settings"]
+        fieldActiveTensions = data["tensions"].array?.size ?: 0
+        fieldOpenIdeas = data["ideas"].array?.size ?: 0
+        return data
+    }
+
+    suspend fun dismissFieldTension(id: String, revision: Int?) {
+        val body = SummonJson.Obj(buildMap {
+            put("reason", SummonJson.Str("用户已取消关注"))
+            if (revision != null) put("revision", revision.numOrNull())
+        })
+        request("/api/field/tensions/${SummonApiClient.component(id)}/dismiss", "POST", body)
+        runCatching { loadFieldOverview() }
+    }
+
+    suspend fun actOnFieldIdea(id: String, action: String): String? {
+        val res = request(
+            "/api/field/ideas/${SummonApiClient.component(id)}/action",
+            "POST",
+            SummonJson.obj("action" to SummonJson.Str(action)),
+        )
+        runCatching { loadFieldOverview() }
+        return res["dispatched_room_id"].string
+    }
+
+    suspend fun updateProactiveSettings(patch: Map<String, SummonJson>) {
+        val saved = request("/api/proactive-settings", "PUT", SummonJson.Obj(patch))
+        proactiveSettings = saved
+        runCatching { loadFieldOverview() }
     }
 
     suspend fun leaveRoom(room: SummonRoom) {
@@ -1546,6 +1683,7 @@ class SummonStore(private val app: Context) {
         pendingMessages = emptyList(); drafts = emptyMap(); draftAttachments = emptyMap(); draftMentions = emptyMap()
         draftReplies = emptyMap(); draftReferences = emptyMap(); draftTaskIds = emptyMap(); draftTaskTitles = emptyMap(); activeRoomID = null; historyEpoch = null; lastSyncAt = null
         modelSummary = SummonJson.Null
+        fieldActiveTensions = 0; fieldOpenIdeas = 0; proactiveSettings = SummonJson.Null; fieldOverview = SummonJson.Null
     }
 
     private fun snapshotFile(): File? {

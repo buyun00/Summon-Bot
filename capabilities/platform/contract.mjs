@@ -4,12 +4,13 @@ export const protocolVersion = 3;
 
 const text = { type: 'string' };
 const integer = { type: 'integer', minimum: 0 };
+const number = { type: 'number' };
 const flag = { type: 'boolean' };
 const value = {};
 const oneOf = (...values) => ({ enum: values });
 const array = items => ({ type: 'array', items });
 const object = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
-const kinds = ['bot', 'room', 'event', 'file', 'session', 'wakeup', 'conversation', 'call', 'wait', 'workspace', 'engine', 'capability', 'knowledge', 'vault'];
+const kinds = ['bot', 'room', 'event', 'file', 'session', 'wakeup', 'conversation', 'call', 'wait', 'workspace', 'engine', 'capability', 'knowledge', 'vault', 'tension', 'idea'];
 const typedRef = (...types) => object({ kind: oneOf(...types), id: text }, ['kind', 'id']);
 const workspaceFileRef = object({ kind: oneOf('workspace_file'), workspace_id: text, path: text }, ['kind', 'workspace_id', 'path']);
 const ref = { anyOf: [typedRef(...kinds, 'user'), workspaceFileRef] };
@@ -122,6 +123,8 @@ const subscriptionRules = [
 const timeFields = {
   at: { ...text, description: 'Due timestamp with time zone.' },
   scope: { ...ref, description: 'Use the Room reference for a reminder about that conversation.' },
+  note: { ...text, description: 'Optional context note for this reminder.' },
+  expires_at: { ...text, description: 'Optional ISO expiry timestamp after which the reminder silently archives without firing.' },
 };
 const interval = { type: 'integer', minimum: 1000 };
 
@@ -308,6 +311,8 @@ const mWakeupRule = mObj({
   at: { type: 'string', description: 'Due ISO timestamp with time zone.' },
   scope: mRef,
   interval_ms: { type: 'integer', minimum: 1000 },
+  note: { type: 'string', description: 'Optional context note for time reminders.' },
+  expires_at: { type: 'string', description: 'Optional ISO expiry timestamp.' },
 }, ['kind']);
 const mStep = mObj({
   id: text,
@@ -338,6 +343,9 @@ const settingsActions = [
   'remove_engine',
   'discover_engine_models',
   'check_work_engine',
+  'probe_capabilities',
+  'save_engine_capabilities',
+  'scan_local_history',
   'list_env_keys',
   'delete_env_key',
 ];
@@ -385,6 +393,13 @@ const mSettingsInput = mObj({
   fresh: flag,
   wake: flag,
   env_name: text,
+  capabilities: array(text),
+  input_modalities: array(text),
+  best_for: text,
+  mcp_servers: array(text),
+  stage: oneOf('preview', 'deep'),
+  sources: array(text),
+  projects: array(value),
 }, ['action']);
 const settingsInput = object({
   action: oneOf(...settingsActions),
@@ -427,11 +442,18 @@ const settingsInput = object({
   fresh: flag,
   wake: flag,
   env_name: text,
+  capabilities: array(text),
+  input_modalities: array(text),
+  best_for: text,
+  mcp_servers: array(text),
+  stage: oneOf('preview', 'deep'),
+  sources: array(text),
+  projects: array(value),
 }, ['action']);
 
 // [name, description, modelInputSchema, validationSchema, toPlatformArgs?]
 const definitions = [
-  ['find', 'Find accessible objects (bot, room, event, file, session, wakeup, conversation, call, wait, workspace, engine, capability, knowledge). Omit scope on kind:"event" for cross-room search.',
+  ['find', 'Find accessible objects (bot, room, event, file, session, wakeup, conversation, call, wait, workspace, engine, capability, knowledge, vault, tension, idea). Omit scope on kind:"event" for cross-room search.',
     mObj({ kind: oneOf(...kinds), scope: mRef, query: text, cursor: text }, ['kind']),
     object({ kind: oneOf(...kinds), scope: ref, query: text, cursor: text }, ['kind'])],
   ['read', 'Read an object, history/output (session defaults to latest tail without cursor), workspace file/dir (put path/directory at top level, not inside ref), knowledge, capability, Bot folder, host profile ({kind:"user",id:"user"}, path:"host-profile.md"), or engine file. Supports 8-char short ids and #seq.',
@@ -499,7 +521,7 @@ const definitions = [
         }),
       ] },
     }, ['bot', 'revision'])],
-  ['create_room', 'Create a Room with members, optional title, workspace, lead_bot, origin_room, and opening_message.',
+  ['create_room', 'Create a Room with members, optional title, workspace, lead_bot, origin_room, proactivity_tier, and opening_message.',
     mObj({
       members: array(text),
       title: text,
@@ -507,6 +529,7 @@ const definitions = [
       workspace: text,
       lead_bot: text,
       origin_room: text,
+      proactivity_tier: oneOf('engineering', 'companion', 'off'),
       opening_message: { description: 'Opening text string, or {text, mentions?, references?, attachments?}.' },
       skip_welcome: flag,
       auto_title: flag,
@@ -518,20 +541,22 @@ const definitions = [
       workspace: refOrId,
       lead_bot: { anyOf: [typedRef('bot'), text] },
       origin_room: roomOrId,
+      proactivity_tier: oneOf('engineering', 'companion', 'off'),
       opening_message: createRoomOpeningMessage,
       skip_welcome: flag,
       auto_title: flag,
     }, ['members'])],
-  ['configure_room', 'Update Room title, membership, pins, or project workspace at its current revision (omit room for current Room).',
-    mObj({ room: text, revision: integer, title: text, workspace: nullableText, add_members: array(text), remove_members: array(text), pin_add: array(mRef), pin_remove: array(mRef) }, ['revision']),
-    object({ room: refOrId, revision: integer, title: text, workspace: { anyOf: [ref, text, { type: 'null' }] }, add_members: array(principal), remove_members: array(principal), pin_add: array(ref), pin_remove: array(ref) }, ['revision'])],
-  ['open_session', 'Open an async work Session ("pi" for lightweight multi-step tasks/checks/scripts/docs, "exec" for one-shot shell/script, or a work_engines id for coding/deep debugging). Room and active task bind automatically. Pass access:"read" for parallel read-only work, concise Chinese work_summary, and end_turn:true when done dispatching to yield straight to waiting for its receipt.',
+  ['configure_room', 'Update Room title, membership, pins, proactivity_tier, or project workspace at its current revision (omit room for current Room).',
+    mObj({ room: text, revision: integer, title: text, workspace: nullableText, proactivity_tier: oneOf('engineering', 'companion', 'off'), add_members: array(text), remove_members: array(text), pin_add: array(mRef), pin_remove: array(mRef) }, ['revision']),
+    object({ room: refOrId, revision: integer, title: text, workspace: { anyOf: [ref, text, { type: 'null' }] }, proactivity_tier: oneOf('engineering', 'companion', 'off'), add_members: array(principal), remove_members: array(principal), pin_add: array(ref), pin_remove: array(ref) }, ['revision'])],
+  ['open_session', 'Open an async work Session ("pi" for lightweight multi-step tasks/checks/scripts/docs, "exec" for one-shot shell/script, or a work_engines id matched by capability/modality/skill). Room and active task bind automatically. Pass resource_refs:[{kind:"file",id}] to hand off non-text attachments (video/audio/PDF/PPT) as read-only host paths, access:"read" for parallel read-only work, concise Chinese work_summary, and end_turn:true when done dispatching.',
     mObj({
       engine: { type: 'string', description: '"pi", "exec", or work_engines id.' },
       input: { description: 'For exec: inline command string, {shell:"<cmd>", timeout_sec?}, {node:"<utf8 JS source>", args?, stdin?} (preferred for JS snippets to bypass PowerShell quoting), or {script:"scripts/<file>.mjs"} for Bot files. Supports {{vault:<id>.<key>}} placeholders resolved securely at spawn time. For work engines/pi: prompt string or payload object.' },
       workspace: { type: 'string', description: 'Workspace id/name or host path.' },
       access: oneOf('read', 'write'),
       task_id: { type: 'string', description: 'Optional 8-char task id (auto-bound when room has one active task).' },
+      resource_refs: { type: 'array', items: mRef, description: 'Optional refs (e.g. [{kind:"file",id:"..."}]) materialized as read-only host paths for the work engine.' },
       work_summary: text,
       end_turn: { type: 'boolean', description: 'True to end turn immediately and wait for async receipt (default false).' },
     }, ['engine', 'input']),
@@ -569,7 +594,7 @@ const definitions = [
   ['configure_workspace', 'Register, update, or delete a local host workspace directory.',
     mObj({ id: text, revision: integer, name: text, path: text, write: flag, remove: flag }),
     object({ id: text, revision: integer, name: text, path: text, write: flag, remove: flag })],
-  ['manage_settings', 'Inspect or update host settings via natural language: general profile & UI theme/zoom/font, chat model connections & local subscription import & OAuth login & usage refresh, chat/work-engine model routing & AI auto-recommend, work engine enable/disable/primary/model discovery/self-check, and runtime.env key names (never pass plaintext API keys or passwords; use send.prompt kind:"secret" for secrets).',
+  ['manage_settings', 'Inspect or update host settings via natural language: general profile & UI theme/zoom/font, chat model connections & local subscription import & OAuth login & usage refresh, chat/work-engine model routing & AI auto-recommend, work engine enable/disable/primary/model discovery/self-check/capability probe, read-only local AI history scan (scan_local_history stage:"preview"|"deep" for living onboarding), and runtime.env key names (never pass plaintext API keys or passwords; use send.prompt kind:"secret" for secrets).',
     mSettingsInput,
     settingsInput],
   ['manage_hub', 'Inspect or manage this host’s connection to the Summon Cloud Relay Hub (status | login | register | disconnect | rename_node | delete_node | list_devices | revoke_device).',
@@ -607,6 +632,76 @@ const definitions = [
       payload: value,
       limit: { type: 'integer', minimum: 1, maximum: 50 },
     }, ['action'])],
+  ['manage_field', 'Interact with the shared attention-field, silent platform-ideas, and desensitized recent-pulse signals: post lightweight tensions (with unambiguous subject anchor), CAS claim/release/transfer final delivery_owner, claim/contribute sub-steps (without locking delivery_owner), resolve/dismiss tensions, record_idea silently, or emit a desensitized shared signal.',
+    mObj({
+      action: oneOf('post', 'claim_delivery', 'release_delivery', 'transfer_delivery', 'claim_step', 'contribute_step', 'resolve', 'dismiss', 'record_idea', 'signal'),
+      id: text,
+      revision: integer,
+      domain: oneOf('host.onboarding', 'capability', 'external.watch', 'personal.rhythm', 'team.reflect', 'room.work'),
+      subject: { type: 'string', description: 'Unambiguous object anchor (e.g. "account:codex-work", "xai:tibo-reset", "room:<id>:<topic>").' },
+      summary: text,
+      visibility: oneOf('domain_private', 'shared_signal'),
+      room_id: text,
+      origin_message_id: text,
+      deliverable: text,
+      task_id: text,
+      owner_hint: text,
+      to_bot_id: text,
+      step_key: text,
+      step_status: oneOf('claimed', 'done', 'released'),
+      artifact_refs: array(mRef),
+      needs_external_check: flag,
+      check_hint: text,
+      expires_in_hours: number,
+      energy: number,
+      evidence_refs: array(mObj({ kind: oneOf('user_message', 'external_event', 'tool_result'), id: text, at: text }, ['kind', 'id'])),
+      resolution: text,
+      title: text,
+      suggested_action: text,
+      tag: text,
+      ttl_hours: number,
+    }, ['action']),
+    object({
+      action: oneOf('post', 'claim_delivery', 'release_delivery', 'transfer_delivery', 'claim_step', 'contribute_step', 'resolve', 'dismiss', 'record_idea', 'signal'),
+      id: text,
+      revision: integer,
+      domain: oneOf('host.onboarding', 'capability', 'external.watch', 'personal.rhythm', 'team.reflect', 'room.work'),
+      subject: text,
+      summary: text,
+      visibility: oneOf('domain_private', 'shared_signal'),
+      room_id: roomOrId,
+      origin_message_id: eventOrId,
+      deliverable: text,
+      task_id: text,
+      owner_hint: { anyOf: [typedRef('bot'), text] },
+      to_bot_id: { anyOf: [typedRef('bot'), text] },
+      step_key: text,
+      step_status: oneOf('claimed', 'done', 'released'),
+      artifact_refs: array(ref),
+      needs_external_check: flag,
+      check_hint: text,
+      expires_in_hours: number,
+      energy: number,
+      evidence_refs: array(object({ kind: oneOf('user_message', 'external_event', 'tool_result'), id: text, at: text }, ['kind', 'id'])),
+      resolution: text,
+      title: text,
+      suggested_action: text,
+      tag: text,
+      ttl_hours: number,
+    }, ['action'])],
+  ['web_search', 'Isolated real-time search on the open web or X (Twitter) using host native search tools (no custom tools mixed in, automatic 400 negative caching & fallback). Use source:"x" for X/Twitter posts & citations, source:"web" for general web search.',
+    mObj({
+      query: { type: 'string', description: 'Search query string.' },
+      source: oneOf('web', 'x'),
+      recency: { type: 'string', description: 'Optional time window hint (e.g. "24h", "7d", "30d", "this week").' },
+      max_results: { type: 'integer', minimum: 1, maximum: 10 },
+    }, ['query']),
+    object({
+      query: text,
+      source: oneOf('web', 'x'),
+      recency: text,
+      max_results: { type: 'integer', minimum: 1, maximum: 10 },
+    }, ['query'])],
 ];
 
 export const tools = Object.freeze(definitions.map(([name, description, inputSchema, _validationSchema, toPlatformArgs]) =>
@@ -690,6 +785,8 @@ function validateAgainst(schema, input, path = '') {
       return Number.isSafeInteger(input) && input >= schema.minimum && input <= (schema.maximum ?? Number.MAX_SAFE_INTEGER)
         ? null
         : `${at} must be an integer >= ${schema.minimum}${schema.maximum != null ? ` and <= ${schema.maximum}` : ''}`;
+    case 'number':
+      return typeof input === 'number' && Number.isFinite(input) ? null : `${at} must be a finite number`;
     case 'string': return typeof input === 'string' ? null : `${at} must be a string`;
     case 'boolean': return typeof input === 'boolean' ? null : `${at} must be a boolean`;
     case 'null': return input === null ? null : `${at} must be null`;

@@ -13,7 +13,7 @@ Summon Bot organizes ongoing work around a group chat. A member can pick up “E
 | Execute | The responsible member can start background work with `open_session`. The platform records the originating room, message, dispatching conversation and associated task. The user can keep discussing the output in the room. | [Dispatch contract](../capabilities/platform/contract.mjs#L535) · [Session ownership and origin](../capabilities/platform/platform.mjs#L573-L589) |
 | Deliver | The execution result returns to the dispatcher through a wait record. The responsible member checks the result and publishes it with `send`. Session progress, internal model text and delivery to the user each have their own records. | [Calls and receipts](../capabilities/platform/calls.mjs) · [Conversation engine](../bot/src/agent/engine.mjs) |
 
-If the user adds “Include one more column” while the export is running, fast-read still chooses `quiet` or `main` for the incoming message. The main conversation that takes it can use `send_input` to pass the change to an input target supported by the running engine. [Fast-read result](../bot/src/runtime/fast-read-decision.mjs#L165-L177) · [Input to active work](../capabilities/platform/contract.mjs#L566)
+If the user adds “Include one more column” while the export is running, fast-read still chooses `quiet` or `main` for the incoming message. The main conversation that takes it can use `send_input` to pass the change to an input target supported by the running engine. [Fast-read result](../bot/src/runtime/fast-read-decision.mjs#L161-L173) · [Input to active work](../capabilities/platform/contract.mjs#L566)
 
 ### Why a reply can precede the work
 
@@ -40,3 +40,4 @@ An earlier room activity check could block a second member's read-only investiga
 - For model selection and work dispatch, see [Model routing and execution connections](MODEL_CONNECTIONS.md). The [platform contract](../capabilities/platform/contract.mjs#L619) defines the tools and their validation, and the [conversation engine](../bot/src/agent/engine.mjs) selects the tools available in a given session.
 - For client requests, the web backend serves pages, authenticates clients and forwards requests. The local gateway hosts the business APIs and event stream for protocol 3. The relay routes remote clients to a paired node, where work executes. [Web and app authentication](WEB_AUTH.md) · [Gateway](../capabilities/gateway/index.mjs) · [Node relay](../relay/src/server.mjs)
 - For installation and distribution, see [Operations](OPERATIONS.md) and [Client releases](CLIENT_RELEASES.md).
+- For module split boundaries, see [Monolith split blueprint](MONOLITH_SPLIT_BLUEPRINT.md).

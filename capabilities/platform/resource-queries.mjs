@@ -64,6 +64,10 @@ export function searchableTexts(platform, kind, item, context) {
       return [item.id, item.path, item.title, item.summary, item._text];
     case 'vault':
       return [item.id, item.name, item.category, item.note, ...(item.fields || []).flatMap(f => [f.key, f.label, f.env_name, f.placeholder])];
+    case 'tension':
+      return [item.id, item.domain, item.subject, item.summary, item.deliverable, item.status, item.room_id, item.delivery_owner, item.owner_hint];
+    case 'idea':
+      return [item.id, item.domain, item.subject, item.title, item.summary, item.suggested_action, item.status, item.room_id];
     default:
       return [item.id, item.name, item.path, item.content, item.text, item.public_duty, item.role_id, item.summary, item.work_summary];
   }
@@ -161,6 +165,18 @@ export async function find(platform, { kind, scope, query, cursor }, context) {
     case 'wait': items = platform.store.list(waitRecords).filter(item => (actor.kind === 'user' || actor.id === item.bot_id) &&
       (!context.session || item.session_id === context.session.id) && (!scope || scope.kind === 'call' && item.call_id === scope.id ||
         scope.kind === 'conversation' && item.conversation_id === scope.id)).map(wait => ({ ...wait, kind: 'wait' })); break;
+    case 'tension':
+      items = platform.field ? platform.field.listTensions({
+        actor,
+        platform,
+        room_id: scope?.kind === 'room' ? scope.id : null,
+      }) : [];
+      break;
+    case 'idea':
+      items = platform.field ? platform.field.listIdeas({
+        room_id: scope?.kind === 'room' ? scope.id : null,
+      }) : [];
+      break;
     default: items = [];
   }
   if (items?.items) items = items.items;
@@ -393,6 +409,16 @@ export async function read(platform, args, context) {
     case 'session': case 'conversation': return platform.executions.read(ref, context, args);
     case 'call': return platform.calls.view(platform.calls.get(ref.id), context);
     case 'wakeup': return platform.deliveries.list(context).find(item => item.id === ref.id);
+    case 'tension': {
+      const t = platform.field?.getTension(ref.id);
+      if (!t || !platform.field.canReadTension(t, context.actor, platform)) reject('object_not_found', 'Tension is unavailable', 404);
+      return platform.field.projectTension(t);
+    }
+    case 'idea': {
+      const idea = platform.field?.getIdea(ref.id);
+      if (!idea) reject('object_not_found', 'Idea is unavailable', 404);
+      return { ...idea, kind: 'idea' };
+    }
     case 'workspace': {
       if (args.directory !== undefined) return platform.workspaceEntries(args, context);
       if (args.path === undefined) {

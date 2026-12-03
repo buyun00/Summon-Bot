@@ -202,6 +202,7 @@ export async function startGateway(options = {}) {
       const closed = server?.listening ? new Promise(done => server.close(done)) : null;
       server?.closeIdleConnections();
       await Promise.allSettled([...requests, activeTick]);
+      try { platform?.nerves?.close?.(); } catch {}
       await Promise.allSettled([runtime?.close(), exec?.close(), models?.close(), push?.close()]);
       await Promise.allSettled([...(platform?.botStops || [])]);
       await closed;
@@ -243,6 +244,7 @@ export async function startGateway(options = {}) {
     platform.recoverCalls();
     await runtime.initialize();
     push = await new PushService({ openStore: () => store('push'), messages: records, dataRoot, historyEpoch, redact: clean,
+      isRoomViewed: roomId => platform?.nerves?.isUserActivelyViewingRoom?.(roomId) === true,
       onNotify: item => emit('push.notify', item) }).initialize();
     const api = createApi({ platform, room, attachments, models, exec, secrets, push, sync, historyEpoch, emit,
       getUsage: (params, context) => {
@@ -324,6 +326,25 @@ export async function startGateway(options = {}) {
           }
           if (platform.draining && !['GET', 'HEAD'].includes(req.method) && !acceptsDuringDrain(path)) {
             reject('updating', 'Summon Bot is being updated', 503);
+          }
+          if (path === '/api/attachments' && req.method === 'POST' && !req.headers['content-type']?.toLowerCase().startsWith('application/json')) {
+            const rawName = req.headers['x-attachment-name'] || params.get('name') || '';
+            const decodedName = rawName ? decodeURIComponent(String(rawName)) : '';
+            const clientId = req.headers['x-summon-client-id'];
+            const { record, existing } = platform.calls.begin('upload_attachment', { actor: user, clientId });
+            if (existing && record.status !== 'prepared') return json(res, 200, platform.calls.replay(record, { actor: user }));
+            try {
+              const result = await attachments.uploadStream(req, {
+                name: decodedName,
+                mimeType: String(req.headers['content-type'] || 'application/octet-stream'),
+                ownerId: user.id,
+                id: record.id,
+              });
+              return json(res, 200, platform.calls.finish(record.id, 'completed', result));
+            } catch (error) {
+              platform.calls.fail(record.id, error);
+              throw error;
+            }
           }
           const limit = path === '/api/attachments' ? MAX_ATTACHMENT_REQUEST_BYTES : 4 * 1024 * 1024;
           const body = await requestBody(req, limit);

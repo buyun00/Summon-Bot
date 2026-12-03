@@ -1,5 +1,6 @@
 import { collectBotContextBundle, readHostProfile } from '../../../capabilities/bot-management/folders.mjs';
 import { builtInInstructions } from '../../../capabilities/bot-management/roles.mjs';
+import { runtimeRecords as R } from '../storage/runtime-records.mjs';
 import { textMessage } from './projection.mjs';
 
 function runtimeFactSignature(text) {
@@ -247,6 +248,92 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
         }),
         view_revision: authorizedView,
       });
+    }
+  }
+  if (isRoomConversation && platform.field) {
+    const runRecord = job.inbox?.run?.(job.runId);
+    const activeRoutes = (runRecord?.route_ids || [])
+      .map(id => job.inbox.store.getRecord(R.route, id))
+      .filter(r => r && r.pulse_glance_brief);
+    if (activeRoutes.length) {
+      const briefs = activeRoutes.map(r => {
+        const ev = job.inbox.event(r.event_id);
+        const tension = ev?.tension_id ? platform.field.getTension(ev.tension_id) : null;
+        return {
+          mode: r.pulse_glance_mode || 'private',
+          brief: r.pulse_glance_brief,
+          ...(tension ? {
+            tension: {
+              id: tension.id,
+              revision: tension.revision,
+              domain: tension.domain,
+              subject: tension.subject,
+              summary: tension.summary,
+              room_id: tension.room_id,
+              deliverable: tension.deliverable,
+              delivery_owner: tension.delivery_owner,
+              contributions: tension.contributions || [],
+              ...(tension.meta ? { meta: tension.meta } : {}),
+            },
+          } : {}),
+        };
+      });
+      const isPrivateSpace = conversation.space?.kind === 'bot';
+      facts.push({
+        ...textMessage({
+          type: 'activation_brief',
+          mode: isPrivateSpace ? 'private' : 'room',
+          guidance: isPrivateSpace
+            ? '当前处于 Bot 私有后台空间（不会污染任何群聊上下文）。请专注执行 brief 指定的查证、体检、档案更新、子步贡献或静默记录 platform-ideas；默认无需向群聊发言，仅当完成核实且确有高价值结果需要通知原群（并确认原群未自行解决）时，才显式传 to 发一条极简人话并结案张力。'
+            : '本次唤醒来自平台活体激活（PulseGlance）。请结合原群最新上下文复核新鲜度：若用户或同伴已解决则静默结案张力不打扰；若确需发言，自然简洁地开口并在完成后更新或结案对应张力。',
+          items: briefs,
+        }),
+        view_revision: authorizedView,
+      });
+    }
+    const visibleTensions = platform.field.listTensions({
+      actor: { kind: 'bot', id: conversation.bot_id },
+      platform,
+      ...(roomId ? { room_id: roomId } : {}),
+    }).slice(0, 8).map(t => ({
+      id: t.id,
+      revision: t.revision,
+      domain: t.domain,
+      subject: t.subject,
+      summary: t.summary.slice(0, 180),
+      status: t.status,
+      delivery_owner: t.delivery_owner,
+      ...(t.deliverable ? { deliverable: t.deliverable } : {}),
+      ...(t.contributions?.length ? { contributions: t.contributions.map(c => ({ step_key: c.step_key, owner_bot_id: c.owner_bot_id, status: c.status })) } : {}),
+      energy: t.effective_energy,
+    }));
+    const tensionSig = JSON.stringify(visibleTensions.map(t => [t.id, t.revision, t.status]));
+    if (visibleTensions.length && tensionSig !== (job.lastActiveTensionsSig ?? null)) {
+      job.lastActiveTensionsSig = tensionSig;
+      facts.push({
+        ...textMessage({
+          type: 'active_tensions',
+          usage: '共享张力场活跃事项：若你要对最终交付物负责到底请用 manage_field(action:"claim_delivery")；若只承担其中子步骤（如搜集资料/原帖）请用 claim_step + contribute_step，绝不抢占 delivery_owner，也不可越权 resolve。',
+          items: visibleTensions,
+        }),
+        view_revision: authorizedView,
+      });
+    }
+    const roomRec = roomId ? platform.store.get('rooms', roomId) : null;
+    const recentPulse = platform.field.readRecentPulse();
+    if (recentPulse.length && (!roomRec || roomRec.proactivity_tier === 'companion' || conversation.space?.kind === 'bot')) {
+      const pulseSig = JSON.stringify(recentPulse.map(p => [p.tag, p.at]));
+      if (pulseSig !== (job.lastRecentPulseSig ?? null)) {
+        job.lastRecentPulseSig = pulseSig;
+        facts.push({
+          ...textMessage({
+            type: 'recent_pulse',
+            note: '近 24 小时已脱敏跨群状态信号，仅用于把握沟通分寸与打扰节奏。',
+            items: recentPulse.map(({ tag, summary, at }) => ({ tag, summary, at })),
+          }),
+          view_revision: authorizedView,
+        });
+      }
     }
   }
   return { newFacts: newPromptFacts(facts, sameRun), currentFolderBundle, duty };

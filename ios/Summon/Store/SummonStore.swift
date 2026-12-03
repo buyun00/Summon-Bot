@@ -37,6 +37,9 @@ final class SummonStore {
     private(set) var submittingSecrets: Set<[String?]> = []
     private(set) var lastSyncAt: Date?
     private(set) var modelSummary: SummonJSONValue = .null
+    private(set) var fieldSummary = SummonFieldSummary()
+    private(set) var proactiveSettings: SummonJSONValue = .null
+    private(set) var fieldOverview: SummonJSONValue = .null
     private(set) var roomExecutions: [String: [SummonJSONValue]] = [:]
     private(set) var roomActivities: [String: [SummonRoomActivity]] = [:]
     private(set) var roomTasks: [String: [SummonRoomTask]] = [:]
@@ -55,6 +58,7 @@ final class SummonStore {
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var activeRoomRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var recoveryTask: Task<Void, Never>?
+    @ObservationIgnored private var presenceTask: Task<Void, Never>?
     @ObservationIgnored private var persistenceTask: Task<Void, Never>?
     @ObservationIgnored private var avatarFetchTasks: [String: Task<UIImage?, Never>] = [:]
     @ObservationIgnored private var roomReads: Set<String> = []
@@ -165,17 +169,36 @@ final class SummonStore {
         guard foreground, connection == connectionGeneration else { return }
         startStream()
         startRecovery()
+        startPresenceLoop()
     }
 
     func reconnect() async { await start() }
 
     func disconnect() {
+        let outgoingClient = client
+        let devID = presenceDeviceID()
+        defaults.set(Date().timeIntervalSince1970, forKey: "SummonNative.presenceHiddenAt.v1")
+        if let outgoingClient, protocolReady {
+            Task.detached {
+                _ = try? await outgoingClient.request(
+                    SummonJSONValue.self,
+                    path: "/api/presence/transition",
+                    method: "POST",
+                    body: .object([
+                        "type": .string("hidden"),
+                        "device_id": .string(devID),
+                        "active_room_id": .null,
+                    ])
+                )
+            }
+        }
         connectionGeneration += 1
         foreground = false
         streamTask?.cancel(); streamTask = nil
         refreshTask?.cancel(); refreshTask = nil
         activeRoomRefreshTask?.cancel(); activeRoomRefreshTask = nil
         recoveryTask?.cancel(); recoveryTask = nil
+        presenceTask?.cancel(); presenceTask = nil
         remoteRefreshTask?.cancel(); remoteRefreshTask = nil
         remotePending.removeAll(); includeRemoteOnRefresh = false
         submittingSecrets.removeAll()
@@ -511,6 +534,8 @@ final class SummonStore {
                 return (r.id, list)
             })
             if let model = state.modelSettings { modelSummary = model }
+            if let summary = state.fieldSummary { fieldSummary = summary }
+            if let proactive = state.proactiveSettings { proactiveSettings = proactive }
             if let profile = state.userProfile {
                 applyUserProfile(profile)
             } else if userProfile == nil {
@@ -579,10 +604,14 @@ final class SummonStore {
         selectedRoomID = id
         activeRoomID = id
         schedulePersistence()
+        recordRoomOpenedPresence(id)
     }
 
     func deactivateRoom(_ id: String) {
-        if activeRoomID == id { activeRoomID = nil }
+        if activeRoomID == id {
+            activeRoomID = nil
+            reportPresenceTransition("heartbeat", roomID: nil)
+        }
     }
 
     func messagesForRoom(_ id: String, includePending: Bool = true) -> [SummonMessage] {
@@ -985,14 +1014,109 @@ final class SummonStore {
         return result
     }
 
-    func updateRoom(_ room: SummonRoom, name: String, members: [String]) async throws {
+    func updateRoom(_ room: SummonRoom, name: String, members: [String], proactivityTier: String? = nil) async throws {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
         var changes: [String: SummonJSONValue] = [
             "add_members": .array(members.filter { !room.members.contains($0) }.map(SummonJSONValue.string)),
             "remove_members": .array(room.members.filter { $0 != "user" && !members.contains($0) }.map(SummonJSONValue.string))
         ]
         if !title.isEmpty, title != room.name { changes["title"] = .string(title) }
+        if let proactivityTier, proactivityTier != room.resolvedProactivityTier {
+            changes["proactivity_tier"] = .string(proactivityTier)
+        }
         try await changeRoom(room, changes)
+    }
+
+    private func presenceDeviceID() -> String {
+        let key = "SummonNative.presenceDeviceID.v1"
+        if let existing = defaults.string(forKey: key), !existing.isEmpty { return existing }
+        let created = "ios-\(Self.newID())"
+        defaults.set(created, forKey: key)
+        return created
+    }
+
+    private func startPresenceLoop() {
+        presenceTask?.cancel()
+        let connection = connectionGeneration
+        let hiddenAt = defaults.double(forKey: "SummonNative.presenceHiddenAt.v1")
+        let awaySec = hiddenAt > 0 ? Date().timeIntervalSince1970 - hiddenAt : 0
+        if awaySec >= 15 * 60 {
+            reportPresenceTransition("focus_return", roomID: activeRoomID)
+        } else {
+            reportPresenceTransition("heartbeat", roomID: activeRoomID)
+        }
+        presenceTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled, let self, self.foreground, connection == self.connectionGeneration else { return }
+                self.reportPresenceTransition("heartbeat", roomID: self.activeRoomID)
+            }
+        }
+    }
+
+    private func recordRoomOpenedPresence(_ roomID: String) {
+        let key = "SummonNative.roomOpenedAt.v1.\(roomID)"
+        let now = Date().timeIntervalSince1970
+        let prev = defaults.double(forKey: key)
+        defaults.set(now, forKey: key)
+        if prev > 0, now - prev >= 12 * 3600 {
+            reportPresenceTransition("room_entered", roomID: roomID)
+        } else {
+            reportPresenceTransition("heartbeat", roomID: roomID)
+        }
+    }
+
+    func reportPresenceTransition(_ type: String, roomID: String? = nil) {
+        guard let client, protocolReady else { return }
+        let devID = presenceDeviceID()
+        let activeID = type == "hidden" ? nil : (roomID ?? activeRoomID)
+        var body: [String: SummonJSONValue] = [
+            "type": .string(type),
+            "device_id": .string(devID),
+            "active_room_id": activeID.map(SummonJSONValue.string) ?? .null,
+        ]
+        if let targetRoom = roomID ?? activeID {
+            body["room_id"] = .string(targetRoom)
+        }
+        Task {
+            _ = try? await client.request(SummonJSONValue.self, path: "/api/presence/transition", method: "POST", body: .object(body))
+        }
+    }
+
+    func loadFieldOverview() async throws -> SummonJSONValue {
+        let data = try await request(path: "/api/field/overview")
+        fieldOverview = data
+        if data["proactive_settings"].object != nil {
+            proactiveSettings = data["proactive_settings"]
+        }
+        fieldSummary = SummonFieldSummary(
+            active_tensions: data["tensions"].array?.count ?? 0,
+            open_ideas: data["ideas"].array?.count ?? 0
+        )
+        return data
+    }
+
+    func dismissFieldTension(id: String, revision: Int?) async throws {
+        var body: [String: SummonJSONValue] = ["reason": .string("用户已取消关注")]
+        if let revision { body["revision"] = .number(Double(revision)) }
+        _ = try await request(path: "/api/field/tensions/\(SummonAPIClient.component(id))/dismiss", method: "POST", body: .object(body))
+        _ = try? await loadFieldOverview()
+    }
+
+    func actOnFieldIdea(id: String, action: String) async throws -> String? {
+        let res = try await request(
+            path: "/api/field/ideas/\(SummonAPIClient.component(id))/action",
+            method: "POST",
+            body: .object(["action": .string(action)])
+        )
+        _ = try? await loadFieldOverview()
+        return res["dispatched_room_id"].string
+    }
+
+    func updateProactiveSettings(_ patch: [String: SummonJSONValue]) async throws {
+        let saved = try await request(path: "/api/proactive-settings", method: "PUT", body: .object(patch))
+        proactiveSettings = saved
+        _ = try? await loadFieldOverview()
     }
 
     func leaveRoom(_ room: SummonRoom) async throws {
@@ -1530,6 +1654,7 @@ final class SummonStore {
         roomActivities = [:]; roomTasks = [:]; draftTaskIDs = [:]; draftTaskTitles = [:]; optimisticRoomWork = [:]; roomSuspendedRuns = [:]; roomMessageStates = [:]
         pendingMessages = []; drafts = [:]; draftAttachments = [:]; draftMentions = [:]; draftReplies = [:]; draftReferences = [:]
         selectedRoomID = nil; activeRoomID = nil; historyEpoch = nil; lastSyncAt = nil; modelSummary = .null
+        fieldSummary = SummonFieldSummary(); proactiveSettings = .null; fieldOverview = .null
     }
 
     private func upsertBot(_ bot: SummonBot) {

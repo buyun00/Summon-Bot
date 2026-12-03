@@ -569,10 +569,26 @@ private fun RoomEditor(store: SummonStore, room: SummonRoom, onBack: () -> Unit)
     val scope = rememberCoroutineScope()
     var name by remember(room) { mutableStateOf(room.name) }
     var members by remember(room) { mutableStateOf(room.members.toSet()) }
+    var proactivityTier by remember(room) { mutableStateOf(room.resolvedProactivityTier) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     SummonDetailsPage("编辑会话", onBack) {
         SummonTextField("名称", name, { name = it })
+        Text("主动提醒档位", style = MaterialTheme.typography.titleMedium)
+        val tierOptions = listOf(
+            "engineering" to "工程克制（默认）",
+            "companion" to "随身陪伴（隐藏任务卡）",
+            "off" to "关闭主动提醒",
+        )
+        tierOptions.forEach { (value, label) ->
+            Row(
+                Modifier.fillMaxWidth().clickable { proactivityTier = value },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = proactivityTier == value, onClick = { proactivityTier = value })
+                Text(label)
+            }
+        }
         Text("成员", style = MaterialTheme.typography.titleMedium)
         store.bots.forEach { bot ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -585,12 +601,224 @@ private fun RoomEditor(store: SummonStore, room: SummonRoom, onBack: () -> Unit)
         Button(enabled = !busy && store.protocolReady, onClick = {
             busy = true; error = null
             scope.launch {
-                try { store.updateRoom(room, name, members.sorted()); onBack() }
+                try { store.updateRoom(room, name, members.sorted(), proactivityTier); onBack() }
                 catch (failure: Exception) { error = failure.localizedMessage }
                 finally { busy = false }
             }
         }) { Text("保存") }
         error?.let { SummonError(it) }
+    }
+}
+
+@Composable
+internal fun FieldOverviewScreen(
+    store: SummonStore,
+    onOpenRoom: (String) -> Unit,
+    onBack: () -> Unit,
+    embedded: Boolean = true,
+) {
+    val palette = LocalSummonPalette.current
+    val scope = rememberCoroutineScope()
+    var loading by remember { mutableStateOf(false) }
+    var busyId by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun reload() {
+        scope.launch {
+            loading = true
+            try {
+                store.loadFieldOverview()
+                error = null
+            } catch (failure: Exception) {
+                error = failure.localizedMessage ?: "读取后台动态失败"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    LaunchedEffect(store.activeNodeID, store.protocolReady) {
+        if (store.protocolReady) reload()
+    }
+
+    val overview = store.fieldOverview
+    val tensions = overview["tensions"].array.orEmpty()
+    val ideas = overview["ideas"].array.orEmpty()
+    val pulse = overview["recent_pulse"].array.orEmpty()
+    val wakeStats = overview["wake_stats"]
+    val proactive = if (overview["proactive_settings"].obj != null) overview["proactive_settings"] else store.proactiveSettings
+    val implicitEnabled = proactive["implicit_proactive_enabled"].bool != false
+    val quietEnabled = proactive["quiet_hours"]["enabled"].bool != false
+    val quietStart = proactive["quiet_hours"]["start"].string ?: "23:00"
+    val quietEnd = proactive["quiet_hours"]["end"].string ?: "08:00"
+
+    fun domainLabel(domain: String): String = when (domain) {
+        "external.watch" -> "外部追踪"
+        "capability" -> "能力与引擎"
+        "team.reflect" -> "团队复盘"
+        "personal.rhythm" -> "个人节奏"
+        "host.onboarding" -> "初始配置"
+        "room.work" -> "群内协作"
+        else -> domain.ifBlank { "事项" }
+    }
+
+    SummonDetailsPage("动态与想法", onBack, embedded = embedded) {
+        error?.let { SummonError(it) }
+
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = palette.surfaceElevated,
+            border = BorderStroke(0.8.dp, palette.bubbleStroke),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("自主运行与勿扰控制", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "近 1 小时轻瞄 ${wakeStats["glances_last_hour"].int ?: 0} 次 · 后台处理 ${wakeStats["private_mains_last_hour"].int ?: 0} 次 · 熔断：${if (wakeStats["tripped"].bool == true) "冷却中" else "正常"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary,
+                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("允许后台隐式主动提醒", style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = implicitEnabled, onCheckedChange = { checked ->
+                        scope.launch {
+                            runCatching {
+                                store.updateProactiveSettings(mapOf("implicit_proactive_enabled" to SummonJson.Bool(checked)))
+                            }.onFailure { error = it.localizedMessage }
+                        }
+                    })
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("全局勿扰（$quietStart–$quietEnd）", style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = quietEnabled, onCheckedChange = { checked ->
+                        scope.launch {
+                            runCatching {
+                                store.updateProactiveSettings(mapOf(
+                                    "quiet_hours" to SummonJson.obj(
+                                        "enabled" to SummonJson.Bool(checked),
+                                        "start" to SummonJson.Str(quietStart),
+                                        "end" to SummonJson.Str(quietEnd),
+                                    ),
+                                ))
+                            }.onFailure { error = it.localizedMessage }
+                        }
+                    })
+                }
+            }
+        }
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("正在留心的事项（${tensions.size}）", style = MaterialTheme.typography.titleMedium)
+            TextButton(enabled = !loading, onClick = { reload() }) { Text(if (loading) "刷新中…" else "刷新") }
+        }
+        if (tensions.isEmpty()) {
+            Text(
+                if (loading) "正在读取…" else "当前没有在盯的后台事项，系统保持零定时静默待命。",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textSecondary,
+            )
+        } else {
+            tensions.forEach { item ->
+                val id = item["id"].string.orEmpty()
+                val rev = item["revision"].int
+                val domain = item["domain"].string.orEmpty()
+                val subject = item["subject"].string.orEmpty()
+                val summary = item["summary"].string.orEmpty()
+                val roomId = item["room_id"].string
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.surfaceElevated,
+                    border = BorderStroke(0.8.dp, palette.bubbleStroke),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("${domainLabel(domain)}${if (subject.isNotBlank()) " · $subject" else ""}", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary, modifier = Modifier.weight(1f))
+                            TextButton(enabled = busyId != id, onClick = {
+                                busyId = id
+                                scope.launch {
+                                    runCatching { store.dismissFieldTension(id, rev) }
+                                        .onFailure { error = it.localizedMessage }
+                                    busyId = null
+                                }
+                            }) { Text("不再盯") }
+                        }
+                        Text(summary, style = MaterialTheme.typography.bodyMedium)
+                        roomId?.let { rid -> store.room(rid) }?.let { targetRoom ->
+                            TextButton(onClick = { onBack(); onOpenRoom(targetRoom.id) }) {
+                                Text("群：${targetRoom.name}")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Text("后台建议 · Ideas（${ideas.size}）", style = MaterialTheme.typography.titleMedium)
+        if (ideas.isEmpty()) {
+            Text("暂无新的后台改进建议。", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+        } else {
+            ideas.forEach { item ->
+                val id = item["id"].string.orEmpty()
+                val title = item["title"].string ?: "协作建议"
+                val summary = item["summary"].string.orEmpty()
+                val suggested = item["suggested_action"].string.orEmpty()
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.surfaceElevated,
+                    border = BorderStroke(0.8.dp, palette.bubbleStroke),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(title, style = MaterialTheme.typography.titleSmall)
+                        if (summary.isNotBlank()) Text(summary, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                        if (suggested.isNotBlank()) Text("建议动作：$suggested", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(enabled = busyId != id, onClick = {
+                                busyId = id
+                                scope.launch {
+                                    runCatching {
+                                        val dispatchedRoom = store.actOnFieldIdea(id, "adopt")
+                                        if (!dispatchedRoom.isNullOrBlank()) {
+                                            onBack()
+                                            onOpenRoom(dispatchedRoom)
+                                        }
+                                    }.onFailure { error = it.localizedMessage }
+                                    busyId = null
+                                }
+                            }) { Text("采纳并执行") }
+                            TextButton(enabled = busyId != id, onClick = {
+                                busyId = id
+                                scope.launch {
+                                    runCatching { store.actOnFieldIdea(id, "snooze") }
+                                        .onFailure { error = it.localizedMessage }
+                                    busyId = null
+                                }
+                            }) { Text("稍后") }
+                            TextButton(enabled = busyId != id, onClick = {
+                                busyId = id
+                                scope.launch {
+                                    runCatching { store.actOnFieldIdea(id, "dismiss") }
+                                        .onFailure { error = it.localizedMessage }
+                                    busyId = null
+                                }
+                            }) { Text("忽略") }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (pulse.isNotEmpty()) {
+            Text("脱敏跨群状态信号", style = MaterialTheme.typography.titleMedium)
+            pulse.forEach { item ->
+                Text(
+                    item["summary"].string ?: item["tag"].string.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary,
+                )
+            }
+        }
     }
 }
 

@@ -424,6 +424,7 @@ struct SummonRoom: Codable, Identifiable, Equatable, Sendable {
     var mode: String?
     var members: [String]
     var lead_bot_id: String?
+    var proactivity_tier: String? = nil
     var auto_title_pending: Bool? = nil
     var pending_prompt: SummonPendingPrompt? = nil
     var pins: [SummonReference]?
@@ -434,6 +435,13 @@ struct SummonRoom: Codable, Identifiable, Equatable, Sendable {
     var updatedAt: String?
 
     var isArchived: Bool { !(archived_at ?? "").isEmpty }
+    var resolvedProactivityTier: String {
+        switch proactivity_tier {
+        case "companion", "off", "engineering": return proactivity_tier ?? "engineering"
+        default: return "engineering"
+        }
+    }
+    var isCompanion: Bool { resolvedProactivityTier == "companion" }
     var isGroup: Bool {
         if let mode { return mode != "direct" }
         return members.count != 2 || !members.contains("user")
@@ -494,6 +502,13 @@ struct SummonUserProfile: Codable, Equatable, Sendable {
     }
 }
 
+struct SummonFieldSummary: Codable, Equatable, Sendable {
+    var active_tensions: Int? = 0
+    var open_ideas: Int? = 0
+
+    var badgeCount: Int { (active_tensions ?? 0) + (open_ideas ?? 0) }
+}
+
 struct SummonState: Decodable, Sendable {
     var historyEpoch: String?
     var bots: [SummonBot]
@@ -501,6 +516,8 @@ struct SummonState: Decodable, Sendable {
     var archivedRooms: [SummonRoom]?
     var modelSettings: SummonJSONValue?
     var userProfile: SummonUserProfile?
+    var proactiveSettings: SummonJSONValue?
+    var fieldSummary: SummonFieldSummary?
 }
 
 struct SummonRoomSnapshot: Decodable, Sendable {

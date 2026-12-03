@@ -528,12 +528,13 @@ export class ChatroomService {
   }
 
   projectRoom(room, userName = this.currentUserName()) {
-    const { id, name, members, mode, pins, revision, createdAt, updatedAt, lead_bot_id, archivedAt, auto_title_pending, origin_room } = room;
+    const { id, name, members, mode, pins, revision, createdAt, updatedAt, lead_bot_id, archivedAt, auto_title_pending, origin_room, proactivity_tier } = room;
     const pendingPrompt = this.pendingPromptForRoom(room, userName);
     return { id, ref: { kind: 'room', id }, name, members, mode, pins,
       deletable: mode === 'group' && id !== botMaintenanceRoomId,
       archivable: mode === 'group' && id !== botMaintenanceRoomId,
       archived_at: archivedAt || null,
+      proactivity_tier: ['engineering', 'companion', 'off'].includes(proactivity_tier) ? proactivity_tier : 'engineering',
       ...(lead_bot_id ? { lead_bot_id } : {}),
       ...(origin_room ? { origin_room } : {}),
       ...(auto_title_pending ? { auto_title_pending: true } : {}),
@@ -834,7 +835,7 @@ export class ChatroomService {
     }
   }
 
-  createRoom({ title, members, mode, workspace, lead_bot, skip_welcome, auto_title, origin_room, opening_message }, actor, { id = randomUUID() } = {}) {
+  createRoom({ title, members, mode, workspace, lead_bot, skip_welcome, auto_title, origin_room, opening_message, proactivity_tier }, actor, { id = randomUUID() } = {}) {
     actor = identity(actor).id;
     const explicitMembers = [...new Set(list(members, '成员').map(member => identity(member).id))];
     const explicitLeadId = lead_bot != null ? identity(lead_bot).id : null;
@@ -907,8 +908,10 @@ export class ChatroomService {
         if (egg?.enabled && !included.includes(egg.id)) included.push(egg.id);
       }
       const boundWorkspace = workspace == null ? null : this.platform.bindRoomWorkspace(workspace, actor, mode);
+      const cleanTier = ['engineering', 'companion', 'off'].includes(proactivity_tier) ? proactivity_tier : 'engineering';
       const room = this.store.save('rooms', {
         id, name: roomName, members: included, mode, pins: [], revision: 1,
+        proactivity_tier: cleanTier,
         ...(leadBotId ? { lead_bot_id: leadBotId } : {}),
         ...(originRoomRef ? { origin_room: originRoomRef } : {}),
         ...(autoNameGroup ? { auto_title_pending: true } : {}),
@@ -1027,6 +1030,7 @@ export class ChatroomService {
       const updated = this.store.save('rooms', {
         id, name: nextName, members, mode, pins: [...pins.values()], revision: room.revision + 1,
         ...(input.title !== undefined && room.auto_title_pending ? { auto_title_pending: false } : {}),
+        ...(input.proactivity_tier !== undefined && ['engineering', 'companion', 'off'].includes(input.proactivity_tier) ? { proactivity_tier: input.proactivity_tier } : {}),
         ...(input.workspace !== undefined && { workspace: this.platform.bindRoomWorkspace(input.workspace, actor, mode) }),
       });
       for (const member of removed) if (member !== 'user') this.platform.removeRoomBase(member, id);

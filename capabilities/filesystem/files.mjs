@@ -1,4 +1,4 @@
-import { lstat, open, readdir, stat } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, open, readdir, stat, writeFile } from 'node:fs/promises';
 import { closeSync, createReadStream, lstatSync, openSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, extname, join, posix } from 'node:path';
@@ -291,7 +291,20 @@ export class Files {
     catch (error) {
       if (error.status && error.status !== 404) throw error;
       if (cursor != null) reject('file_text_unavailable', 'This File has no available text projection', 409);
-      return { ...projection, content_status: error.status === 404 ? 'unavailable' : 'unsupported', next_cursor: null };
+      const status = error.status === 404 ? 'unavailable' : 'unsupported';
+      const attachmentMeta = file?.attachment_id ? this.attachments.find(file.attachment_id) : (!file ? this.attachments.find(id) : null);
+      const mimeType = projection.mimeType || attachmentMeta?.mimeType || 'application/octet-stream';
+      const size = projection.size ?? attachmentMeta?.size ?? null;
+      return {
+        ...projection,
+        mimeType,
+        ...(size != null ? { size } : {}),
+        content_status: status,
+        next_cursor: null,
+        ...(status === 'unsupported' ? {
+          delegate_hint: `此附件（${projection.name || id}，${mimeType}）为非纯文本媒体/二进制文件，聊天主模型不能直接按文本读取。请调用 open_session({ engine: "<支持该模态或本机工具链的工作引擎，如 agy/codex>", resource_refs: [{ kind: "file", id: "${id}" }], input: "..." })，宿主机将自动物化为工作引擎可读的只读宿主机文件路径传入。`,
+        } : {}),
+      };
     }
     if (!this.canRead(id, context)) reject('file_not_found', 'File is unavailable', 404);
     return this.pageText(projection, content, cursor, limit);
@@ -415,5 +428,38 @@ export class Files {
     const name = encodeURIComponent(posix.basename(file.path)).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16)}`);
     return { bytes, headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length,
       'Content-Disposition': `attachment; filename="file"; filename*=UTF-8''${name}`, 'Content-Security-Policy': "sandbox; default-src 'none'" } };
+  }
+
+  async materializeToHostPath(id, context, destDir) {
+    const { file, projection } = this.getProjection(id, context);
+    const rawName = posix.basename(projection.name || file?.path || id).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 140) || id;
+    const shortPrefix = String(id).slice(0, 8);
+    const destName = rawName.startsWith(shortPrefix) ? rawName : `${shortPrefix}-${rawName}`;
+    await mkdir(destDir, { recursive: true });
+    const hostPath = join(destDir, destName);
+    if (!file || file.attachment_id) {
+      const attId = file?.attachment_id || id;
+      const attRecord = this.attachments.get(attId);
+      const srcPath = join(this.attachments.directory(attId), 'data');
+      await copyFile(srcPath, hostPath);
+      try { await chmod(hostPath, 0o444); } catch {}
+      return {
+        id,
+        name: attRecord.name || projection.name || destName,
+        mimeType: attRecord.mimeType || projection.mimeType || 'application/octet-stream',
+        size: attRecord.size ?? projection.size ?? null,
+        host_path: hostPath,
+      };
+    }
+    const bytes = file.blob == null ? Buffer.from(file.content ?? '', 'utf8') : Buffer.from(file.blob, 'base64');
+    await writeFile(hostPath, bytes);
+    try { await chmod(hostPath, 0o444); } catch {}
+    return {
+      id,
+      name: projection.name || destName,
+      mimeType: projection.mimeType || 'application/octet-stream',
+      size: bytes.length,
+      host_path: hostPath,
+    };
   }
 }

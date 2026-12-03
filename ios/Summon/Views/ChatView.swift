@@ -55,7 +55,7 @@ struct ChatView: View {
         room?.members.compactMap { store.bot(id: $0) } ?? []
     }
     private var title: String { room?.name ?? "聊天" }
-    private var roomTasks: [SummonRoomTask] { store.tasksForRoom(roomID) }
+    private var roomTasks: [SummonRoomTask] { room?.isCompanion == true ? [] : store.tasksForRoom(roomID) }
     private var activeTask: SummonRoomTask? {
         if let selectedTaskID, let match = roomTasks.first(where: { $0.id == selectedTaskID }) { return match }
         return roomTasks.first

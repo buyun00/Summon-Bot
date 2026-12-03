@@ -386,6 +386,15 @@ export function normalizeToolArgs(platform, name, rawArgs, context) {
       if (args.bot_id != null && args.bot_id !== '') args.bot_id = platform.resolveHandle(args.bot_id, 'bot', context);
       break;
     }
+    case 'manage_field': {
+      if (args.room_id != null) args.room_id = platform.resolveHandle(args.room_id, 'room', context);
+      else if (currentRoomId && ['post', 'record_idea'].includes(args.action)) args.room_id = currentRoomId;
+      if (args.to_bot_id != null) args.to_bot_id = platform.resolveHandle(args.to_bot_id, 'bot', context);
+      if (args.owner_hint != null) args.owner_hint = platform.resolveHandle(args.owner_hint, 'bot', context);
+      if (args.task_id != null) args.task_id = platform.resolveHandle(args.task_id, 'task', context, { roomId: typeof args.room_id === 'string' ? args.room_id : currentRoomId });
+      if (args.origin_message_id != null) args.origin_message_id = platform.resolveHandle(args.origin_message_id, 'event', context, { roomId: typeof args.room_id === 'string' ? args.room_id : currentRoomId });
+      break;
+    }
   }
   return args;
 }

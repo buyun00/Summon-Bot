@@ -85,8 +85,8 @@ function buildApnsPayload({ title, subtitle = '', body, threadId, extra }) {
  * Persisted queue + message cursor survives gateway and capability restarts.
  */
 export class PushService {
-  constructor({ openStore, messages, dataRoot, historyEpoch, redact, onNotify }) {
-    Object.assign(this, { openStore, messages, dataRoot, historyEpoch, redact, onNotify });
+  constructor({ openStore, messages, dataRoot, historyEpoch, redact, onNotify, isRoomViewed = null }) {
+    Object.assign(this, { openStore, messages, dataRoot, historyEpoch, redact, onNotify, isRoomViewed });
     this.closed = false;
     this.inflight = null;
     this.dirty = false;
@@ -245,13 +245,16 @@ export class PushService {
           const senderBot = this.messages.get('platform-bots', message.senderId) || this.messages.get('deleted-bots', message.senderId);
           const senderName = truncateCodePoints(String(message.senderName || message.webhookName || senderBot?.name || '').trim(), 48);
           const preview = formatMessagePreview(message, this.redact);
+          const viewingRoom = this.isRoomViewed?.(message.roomId) === true;
           notified.push({ roomId: message.roomId, roomName, roomMode, senderId: message.senderId, senderName,
             messageId: message.id, preview, notificationId, createdAt: message.createdAt });
-          for (const device of devices) {
-            if (Date.parse(device.createdAt) > Date.parse(message.createdAt)) continue;
-            this.store.save('push-queue', { id: `${message.id}:${device.id}`, messageId: message.id,
-              roomId: message.roomId, roomName, roomMode, senderId: message.senderId, senderName, preview,
-              deviceId: device.id, notificationId, createdAt: message.createdAt, attempts: 0, nextAt: 0 });
+          if (!viewingRoom) {
+            for (const device of devices) {
+              if (Date.parse(device.createdAt) > Date.parse(message.createdAt)) continue;
+              this.store.save('push-queue', { id: `${message.id}:${device.id}`, messageId: message.id,
+                roomId: message.roomId, roomName, roomMode, senderId: message.senderId, senderName, preview,
+                deviceId: device.id, notificationId, createdAt: message.createdAt, attempts: 0, nextAt: 0 });
+            }
           }
         }
       }

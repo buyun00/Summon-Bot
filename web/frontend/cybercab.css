@@ -4424,3 +4424,294 @@ html.dark .contact-pending-tag.is-reply {
   0%, 100% { box-shadow: none; }
   25%, 55% { box-shadow: 0 0 0 3px color-mix(in srgb, #ea580c 45%, transparent); border-radius: 16px; }
 }
+
+/* Living Platform — Transparent Field & Ideas Panel, Presence & Companion Mode */
+.field-pulse-btn {
+  position: relative;
+}
+.field-pulse-btn .field-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--ok, #477a54);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+}
+.rail-action-btn .field-badge {
+  top: 2px;
+  right: 2px;
+}
+.apps-menu-badge {
+  margin-left: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ok, #477a54) 18%, transparent);
+  color: var(--ok, #477a54);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+}
+.modal.field-modal {
+  width: min(720px, calc(100vw - 28px));
+  max-height: min(86dvh, 780px);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.modal.field-modal #modal-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: min(86dvh, 780px);
+}
+.field-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.field-modal-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.field-modal-title h2 {
+  font-size: 17px;
+  font-weight: 650;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.field-modal-title small {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.field-modal-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.field-modal-body {
+  padding: 16px 22px 22px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.field-stats-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg);
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.field-stats-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.field-stat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.field-stat-chip strong {
+  color: var(--ink);
+  font-weight: 650;
+}
+.field-stat-chip.is-tripped {
+  color: var(--warn, #b67d2e);
+}
+.field-controls-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.field-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.field-toggle-label input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--ok, #477a54);
+  cursor: pointer;
+}
+.field-quiet-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.field-quiet-inline input[type="time"] {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 3px 7px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+.field-section {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.field-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.field-section-head h3 {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--muted);
+  letter-spacing: 0.01em;
+}
+.field-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.field-card {
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--surface);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.field-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.field-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.field-domain-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink-2);
+}
+.field-domain-pill.is-external { background: color-mix(in srgb, #2563eb 14%, transparent); color: #2563eb; }
+.field-domain-pill.is-capability { background: color-mix(in srgb, #7c3aed 14%, transparent); color: #7c3aed; }
+.field-domain-pill.is-reflect { background: color-mix(in srgb, #0d9488 14%, transparent); color: #0f766e; }
+.field-domain-pill.is-personal { background: color-mix(in srgb, #d97706 15%, transparent); color: #b45309; }
+.field-domain-pill.is-onboarding { background: color-mix(in srgb, #477a54 16%, transparent); color: #3d6b49; }
+html.dark .field-domain-pill.is-external { color: #93c5fd; }
+html.dark .field-domain-pill.is-capability { color: #c4b5fd; }
+html.dark .field-domain-pill.is-reflect { color: #5eead4; }
+html.dark .field-domain-pill.is-personal { color: #fcd34d; }
+html.dark .field-domain-pill.is-onboarding { color: #86efac; }
+.field-subject-tag {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.field-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.45;
+}
+.field-card-summary {
+  font-size: 13px;
+  color: var(--ink-2);
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+.field-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.field-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+.field-pulse-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.field-pulse-chip {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--ink-2);
+  background: var(--bg);
+}
+.field-empty {
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+}
+.proactivity-tier-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 550;
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--muted);
+}
+.proactivity-tier-pill.is-companion {
+  background: color-mix(in srgb, var(--ok, #477a54) 15%, transparent);
+  color: var(--ok, #477a54);
+}
+.proactivity-tier-pill.is-off {
+  opacity: 0.72;
+}

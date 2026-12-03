@@ -242,7 +242,7 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
   const piWatch = isPiSession ? engine.getPiWatch(conversation.session_id) : null;
   let cycleExecCount = 0;
   const piDisallowedTools = new Set(['send', 'create_bot', 'create_room', 'configure_room', 'configure_bot', 'set_wakeup', 'manage_settings', 'manage_update', 'manage_hub', 'manage_webhooks']);
-  const eggbotAllowedTools = new Set(['find', 'read', 'send', 'create_bot', 'configure_bot', 'create_room', 'configure_room', 'save_file']);
+  const eggbotAllowedTools = new Set(['find', 'read', 'send', 'create_bot', 'configure_bot', 'create_room', 'configure_room', 'save_file', 'manage_field']);
   const specs = isPiSession
     ? engine.toolSpecs.filter(spec => !piDisallowedTools.has(spec.name))
     : (isRoomConversation && isEggBot)

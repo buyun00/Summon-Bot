@@ -17,6 +17,7 @@ import { UsageLedger } from '../agent/usage.mjs';
 import { createRedactor } from './config.mjs';
 import { describeToolActivity } from './tool-activity.mjs';
 import { FastReadRuntime } from './fast-read.mjs';
+import { PulseGlanceRuntime } from './pulse-glance.mjs';
 import { TaskObserver } from './task-observer.mjs';
 import { RoomDreamer } from './room-dreamer.mjs';
 import * as runContext from '../context/run-context.mjs';
@@ -60,6 +61,7 @@ export class BotRuntime {
         this.emit('engine.usage_unavailable');
       } });
     this.fastRead = new FastReadRuntime(this);
+    this.pulseGlance = new PulseGlanceRuntime(this);
     this.taskObserver = new TaskObserver(this);
     this.roomDreamer = new RoomDreamer(this);
     this.roomDreamer.start();
@@ -968,7 +970,7 @@ export class BotRuntime {
   stopBot(id) {
     const jobs = [...this.active.values()].filter(job => job.inbox.botId === id);
     for (const job of jobs) job.controller.abort(runtimeFailure('bot_paused', 'Bot was explicitly stopped'));
-    return Promise.all([...jobs.map(job => job.done), this.fastRead?.stopBot(id)]).then(() => ({ status: 'stopped' }));
+    return Promise.all([...jobs.map(job => job.done), this.fastRead?.stopBot(id), this.pulseGlance?.stopBot(id)]).then(() => ({ status: 'stopped' }));
   }
 
   async disposeBot(id) {
@@ -1085,6 +1087,7 @@ export class BotRuntime {
     return {
       running: [...this.active.values()].map(job => job.runId),
       fast_read: this.fastRead ? this.fastRead.drainActive().map(item => item.id) : [],
+      pulse_glance: this.pulseGlance ? this.pulseGlance.drainActive().map(item => item.id) : [],
     };
   }
 
@@ -1092,6 +1095,7 @@ export class BotRuntime {
     const active = [
       ...this.activeRuns().map(job => ({ ...job, id: job.run_id, kind: 'run', status: 'running' })),
       ...(this.fastRead ? this.fastRead.drainActive() : []),
+      ...(this.pulseGlance ? this.pulseGlance.drainActive() : []),
     ];
     if (this.pumping) active.push({ id: 'bot-runtime', kind: 'runtime', status: 'writing' });
     for (const inbox of this.inboxes.values()) {
@@ -1117,10 +1121,11 @@ export class BotRuntime {
     clearImmediate(this.scheduled);
     for (const job of this.active.values()) job.controller.abort(runtimeFailure('runtime_closed', 'Bot runtime is closing', 503));
     const fastReadClose = this.fastRead?.close();
+    const pulseGlanceClose = this.pulseGlance?.close();
     const observerClose = this.taskObserver?.close();
     const dreamerClose = this.roomDreamer?.close();
     this.engine?.stop();
-    await Promise.allSettled([this.pumpTask, fastReadClose, observerClose, dreamerClose, ...this.opening.values(), ...this.starting.values()]);
+    await Promise.allSettled([this.pumpTask, fastReadClose, pulseGlanceClose, observerClose, dreamerClose, ...this.opening.values(), ...this.starting.values()]);
     for (const inbox of this.inboxes.values()) inbox.store.close();
     this.usage?.close();
   }

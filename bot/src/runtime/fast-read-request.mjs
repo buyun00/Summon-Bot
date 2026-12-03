@@ -46,11 +46,13 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
   const members = [...(room.members || [])].sort((a, b) => (a === 'user' ? -1 : b === 'user' ? 1 : a.localeCompare(b))).map(memberId => {
     if (memberId === 'user') return { id: 'user', kind: 'user', name: currentUserName };
     const memberBot = intake.platform.store.get('platform-bots', memberId);
+    const memberRole = memberBot?.built_in_role?.id || 'default';
     return {
       id: memberId,
       kind: 'bot',
       name: memberBot?.name || memberId,
-      role: memberBot?.built_in_role?.id || 'default',
+      role: memberRole,
+      ...(memberRole === 'default' && memberBot?.public_duty ? { duty: memberBot.public_duty.slice(0, 64) } : {}),
     };
   });
   const selfRole = liveBot.built_in_role?.id || 'default';
@@ -108,6 +110,20 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
     ? []
     : (intake.platform.tasks?.listForRoom(roomId) || [])
         .filter(t => ['active', 'waiting', 'cooling_down', 'waiting_workspace', 'awaiting_user'].includes(t.status));
+  const roomTensions = intake.platform.field
+    ? intake.platform.field.listTensions({
+        actor: botRef(bot.id),
+        platform: intake.platform,
+        room_id: roomId,
+      }).slice(0, 5).map(t => ({
+        id: t.id,
+        domain: t.domain,
+        subject: t.subject,
+        delivery_owner: t.delivery_owner,
+        deliverable: t.deliverable || undefined,
+        contributions: (t.contributions || []).map(c => ({ step_key: c.step_key, owner_bot_id: c.owner_bot_id, status: c.status })),
+      }))
+    : [];
   const memberNameById = new Map(members.map(member => [member.id, member.name]));
   const roomLiveBots = (intake.runtime.roomLivePresence?.(roomId) || []);
   const selfMainPresence = roomLiveBots.find(item => item.bot_id === bot.id && item.active_main) || null;
@@ -188,6 +204,7 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
         steps: task.steps.map(s => ({ id: s.id, title: s.title, owner: s.owner, status: s.status })),
       })),
     } : {}),
+    ...(roomTensions.length ? { active_tensions: roomTensions } : {}),
     ...(namingContext ? {
       auto_naming: {
         needs_room_title: needsRoomTitle,

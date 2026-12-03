@@ -52,17 +52,28 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
     }));
   }
   const workEngines = isEggBotActor ? [] : (platform.workEngines?.() || []);
-  if (workEngines.length) {
+  const hostCaps = !isEggBotActor && platform.capabilityProfile?.hostSearchCapabilities
+    ? platform.capabilityProfile.hostSearchCapabilities()
+    : null;
+  if (workEngines.length || hostCaps) {
     facts.push(textMessage({
       type: 'work_engines',
-      engines: workEngines.map(({ id, name, protocol, primary, tiers, cooldown }) => ({
-        id,
-        name,
-        ...(protocol === 'acp' ? { protocol: 'acp' } : {}),
-        ...(primary ? { primary: true } : {}),
-        ...(tiers && Object.keys(tiers).length ? { tiers } : {}),
-        ...(cooldown ? { cooldown } : {}),
-      })),
+      ...(hostCaps ? { host_capabilities: hostCaps } : {}),
+      engines: workEngines.map(({ id, name, protocol, primary, tiers, cooldown }) => {
+        const cap = platform.capabilityProfile?.engineSummary?.(id) || null;
+        return {
+          id,
+          name,
+          ...(protocol === 'acp' ? { protocol: 'acp' } : {}),
+          ...(primary ? { primary: true } : {}),
+          ...(cap?.capabilities?.length ? { capabilities: cap.capabilities } : {}),
+          ...(cap?.input_modalities?.length ? { input_modalities: cap.input_modalities } : {}),
+          ...(cap?.best_for ? { best_for: cap.best_for } : {}),
+          ...(cap?.skills?.length ? { skills: cap.skills } : {}),
+          ...(tiers && Object.keys(tiers).length ? { tiers } : {}),
+          ...(cooldown ? { cooldown } : {}),
+        };
+      }),
     }));
   }
   if (!conversation.session_id && room && room.mode === 'group' && room.id !== botMaintenanceRoomId) {

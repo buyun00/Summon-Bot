@@ -137,6 +137,7 @@ private struct HomeEntry: Identifiable {
 
 private enum HomeSheet: Identifiable {
     case panel
+    case field
     case settings
     case quota(String)
     case archived
@@ -144,6 +145,7 @@ private enum HomeSheet: Identifiable {
     var id: String {
         switch self {
         case .panel: "panel"
+        case .field: "field"
         case .settings: "settings"
         case .quota(let role): "quota:\(role)"
         case .archived: "archived"
@@ -493,11 +495,30 @@ struct ConversationListView: View {
                     .accessibilityLabel("\(store.userDisplayName)，菜单，\(store.isConnected ? "已连接" : "正在连接")")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { path.append(.newGroup) } label: {
-                        Image(systemName: "plus").summonFont(.title2)
+                    HStack(spacing: 14) {
+                        Button { activeSheet = .field } label: {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: "sparkles").summonFont(.title3)
+                                if store.fieldSummary.badgeCount > 0 {
+                                    Text(store.fieldSummary.badgeCount > 99 ? "99+" : "\(store.fieldSummary.badgeCount)")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 4)
+                                        .frame(minWidth: 16, minHeight: 16)
+                                        .background(SummonTheme.ok, in: Capsule())
+                                        .offset(x: 8, y: -6)
+                                }
+                            }
+                        }
+                        .accessibilityLabel("动态与想法")
+                        .disabled(!store.protocolReady)
+
+                        Button { path.append(.newGroup) } label: {
+                            Image(systemName: "plus").summonFont(.title2)
+                        }
+                        .accessibilityLabel("新建群聊")
+                        .disabled(!store.protocolReady)
                     }
-                    .accessibilityLabel("新建群聊")
-                    .disabled(!store.protocolReady)
                 }
             }
             .navigationDestination(for: ConversationRoute.self) { route in
@@ -561,6 +582,14 @@ struct ConversationListView: View {
                             activeSheet = nil
                             openRoom(roomID)
                         }
+                    }
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(28)
+                case .field:
+                    FieldOverviewSheetView { roomID in
+                        activeSheet = nil
+                        openRoom(roomID)
                     }
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)

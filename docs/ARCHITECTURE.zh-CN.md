@@ -13,7 +13,7 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 | 开工 | 接手的成员可通过 `open_session` 启动后台工作。平台保存来源群、原消息、派工对话以及关联任务，用户在群里可以继续补充导出要求。 | [派工契约](../capabilities/platform/contract.mjs#L535) · [会话与来源记录](../capabilities/platform/platform.mjs#L573-L589) |
 | 交付 | 执行结果沿等待记录回到派工方。负责成员核对结果，通过 `send` 向群里交付。后台进度、模型写下的总结和用户实际收到的消息各有各的记录。 | [调用与回执](../capabilities/platform/calls.mjs) · [主对话引擎](../bot/src/agent/engine.mjs) |
 
-如果用户在制作中补一句“导出时再加一列”，现行快读仍对消息作 `quiet` 或 `main` 判断。需要改变在途工作时，接手的主对话用 `send_input` 向引擎支持的输入目标追加要求。[快读结果](../bot/src/runtime/fast-read-decision.mjs#L165-L177) · [运行中输入](../capabilities/platform/contract.mjs#L566)
+如果用户在制作中补一句“导出时再加一列”，现行快读仍对消息作 `quiet` 或 `main` 判断。需要改变在途工作时，接手的主对话用 `send_input` 向引擎支持的输入目标追加要求。[快读结果](../bot/src/runtime/fast-read-decision.mjs#L161-L173) · [运行中输入](../capabilities/platform/contract.mjs#L566)
 
 ### 为什么“我来查”之后还要继续运行
 
@@ -40,3 +40,4 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 - 想知道一个 Bot 怎么选模型、怎么派给执行引擎，读[模型路由与执行连接](MODEL_CONNECTIONS.zh-CN.md)。工具清单和各参数的校验定义在[平台契约](../capabilities/platform/contract.mjs#L619)，Bot 在每种会话中可用的工具由[主对话引擎](../bot/src/agent/engine.mjs)选取。
 - 想追踪客户端请求，Web 后端负责页面、认证和转发。本机网关承载业务 API 和事件流，客户端使用协议 3。异地访问由中转服务定位已配对的节点，工作仍在所选节点上执行。[Web 与 App 认证](WEB_AUTH.zh-CN.md) · [网关](../capabilities/gateway/index.mjs) · [节点中转](../relay/src/server.mjs)
 - 想运行或发布项目，读[运行维护](OPERATIONS.zh-CN.md)和[客户端发行与更新](CLIENT_RELEASES.zh-CN.md)。
+- 想看模块拆分边界与演进蓝图，读[模块拆分蓝图](MONOLITH_SPLIT_BLUEPRINT.zh-CN.md)。
