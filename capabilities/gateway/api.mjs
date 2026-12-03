@@ -142,32 +142,41 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     }
     if ((match = path.match(/^\/api\/field\/ideas\/([^/]+)\/action$/)) && method === 'POST') {
       const id = decodeURIComponent(match[1]);
-      const saved = platform.field.actOnIdea(id, args.action, { snoozeHours: args.snooze_hours });
-      let dispatchedRoomId = null;
-      if (saved.status === 'adopted' && args.dispatch !== false) {
-        try {
+      const cleanAction = String(args.action || '').trim().toLowerCase();
+      if (cleanAction === 'adopt' || cleanAction === 'adopted') {
+        const current = platform.field.getIdea(id);
+        if (!current) reject('idea_not_found', `Idea not found: ${id}`, 404);
+        if (current.status === 'adopted') {
+          return { ...current, kind: 'idea', dispatched_room_id: current.dispatched_room_id || null, already_adopted: true };
+        }
+        let dispatchedRoomId = null;
+        let dispatchedMessageId = null;
+        if (args.dispatch !== false) {
           const allRooms = room.rooms(user.id);
-          const preferred = saved.room_id ? allRooms.find(r => r.id === saved.room_id && !r.archived_at) : null;
+          const preferred = current.room_id ? allRooms.find(r => r.id === current.room_id && !r.archived_at) : null;
           const fallback = allRooms.find(r => r.id === botMaintenanceRoomId && !r.archived_at) || allRooms.find(r => !r.archived_at);
           const target = preferred || fallback;
-          if (target) {
-            const members = Array.isArray(target.members) ? target.members : [];
-            const mentions = saved.source_bot_id && members.includes(saved.source_bot_id)
-              ? [{ kind: 'bot', id: saved.source_bot_id }]
-              : [];
-            const actionText = saved.suggested_action
-              ? `采纳后台建议「${saved.title}」：${saved.suggested_action}`
-              : `采纳后台建议「${saved.title}」：${saved.summary}`;
-            await mutation('send', {
-              to: { kind: 'room', id: target.id },
-              text: actionText,
-              ...(mentions.length ? { mentions } : {}),
-            }, clientId);
-            dispatchedRoomId = target.id;
-          }
-        } catch {}
+          if (!target) reject('room_unavailable', '未找到可用的活跃群聊来下发此建议', 409);
+          const members = Array.isArray(target.members) ? target.members : [];
+          const mentions = current.source_bot_id && members.includes(current.source_bot_id)
+            ? [{ kind: 'bot', id: current.source_bot_id }]
+            : [];
+          const actionText = current.suggested_action
+            ? `采纳后台建议「${current.title}」：${current.suggested_action}`
+            : `采纳后台建议「${current.title}」：${current.summary}`;
+          const sent = await mutation('send', {
+            to: { kind: 'room', id: target.id },
+            text: actionText,
+            ...(mentions.length ? { mentions } : {}),
+          }, clientId);
+          dispatchedRoomId = target.id;
+          dispatchedMessageId = sent?.message?.id || sent?.id || null;
+        }
+        const saved = platform.field.actOnIdea(id, 'adopt', { dispatchedRoomId, dispatchedMessageId });
+        return { ...saved, dispatched_room_id: dispatchedRoomId };
       }
-      return { ...saved, dispatched_room_id: dispatchedRoomId };
+      const saved = platform.field.actOnIdea(id, args.action, { snoozeHours: args.snooze_hours });
+      return { ...saved, dispatched_room_id: null };
     }
     if (method === 'GET' && path === '/api/user-profile') {
       return readUserProfile(platform.dataRoot);
@@ -342,6 +351,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       }
       if (method === 'PATCH') {
         let updated = platform.engines.get(id, { fresh: true });
+        const wasEnabled = Boolean(updated.enabled);
         if (Object.hasOwn(args, 'enabled')) {
           updated = platform.engines.setEnabled(id, args.enabled === undefined ? null : args.enabled);
         }
@@ -353,7 +363,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         }
         emit('engine');
         emit('models.changed');
-        if (Object.hasOwn(args, 'enabled')) {
+        if (Object.hasOwn(args, 'enabled') && Boolean(updated.enabled) !== wasEnabled) {
           platform.nerves?.onEngineChanged?.(id, { reason: updated.enabled ? 'enabled' : 'disabled', enabled: Boolean(updated.enabled) });
         }
         if (updated?.available) models.ensureEngineRouting(id);

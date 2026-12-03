@@ -289,7 +289,8 @@ export class CapabilityProfile {
       if (prev?.native_tools && typeof prev.native_tools === 'object') {
         for (const toolName of ['web_search', 'x_search']) {
           const prevTool = prev.native_tools[toolName];
-          if (prevTool && prev.provider === base.provider && prev.api === base.api && prev.model === base.model) {
+          const sameModel = !prevTool?.model || !base.model || prevTool.model === base.model;
+          if (prevTool && sameModel && prev.provider === base.provider && prev.api === base.api && prev.model === base.model) {
             mergedTools[toolName] = prevTool;
           }
         }
@@ -352,17 +353,19 @@ export class CapabilityProfile {
     return write ? this.write(next) : next;
   }
 
-  markConnectionNativeTool(connectionId, toolName, { status, error_code = null } = {}) {
+  markConnectionNativeTool(connectionId, toolName, { status, error_code = null, model = null } = {}) {
     if (!connectionId || !['web_search', 'x_search'].includes(toolName)) return null;
     const current = this.refreshConnections({ write: false });
     const entry = current.connections?.[connectionId] || {
       provider: 'unknown', api: '', model: '', native_tools: {}, input_modalities: ['text'],
     };
+    const boundModel = String(model || entry.model || '').slice(0, 120);
     entry.native_tools = {
       ...(entry.native_tools || {}),
       [toolName]: {
         status: ['supported', 'unsupported', 'unknown'].includes(status) ? status : 'unknown',
         checked_at: new Date().toISOString(),
+        ...(boundModel ? { model: boundModel } : {}),
         ...(error_code ? { error_code: String(error_code).slice(0, 80) } : {}),
       },
     };

@@ -1034,7 +1034,9 @@ async function uploadAttachment(roomId, item) {
     const useStream = item.file.size > attachmentStreamThreshold || /^(?:video|audio)\//i.test(mimeType);
     let attachment;
     if (useStream) {
-      const targetUrl = window.SummonHub?.apiPath?.('/api/attachments', nodeId) || '/api/attachments';
+      const baseUrl = window.SummonHub?.apiPath?.('/api/attachments', nodeId) || '/api/attachments';
+      const sep = baseUrl.includes('?') ? '&' : '?';
+      const targetUrl = `${baseUrl}${sep}name=${encodeURIComponent(item.name || 'attachment')}`;
       const response = await fetch(targetUrl, {
         method: 'POST',
         headers: {

@@ -202,6 +202,21 @@ export class AttentionField {
     return false;
   }
 
+  canReadIdea(idea, actor, platform = null) {
+    if (!idea) return false;
+    if (!actor || actor.kind === 'user') return true;
+    if (idea.visibility === 'shared_signal') return true;
+    if (actor.kind !== 'bot') return false;
+    if (idea.source_bot_id === actor.id) return true;
+    if (idea.room_id && platform?.roomMembers?.(idea.room_id)?.includes(actor.id)) {
+      return true;
+    }
+    const bot = platform?.store?.get('platform-bots', actor.id);
+    if (idea.domain === 'team.reflect' && bot?.built_in_role?.id === eggbotRole) return true;
+    if (['host.onboarding', 'capability'].includes(idea.domain) && actor.id === botMaintenanceLeadId) return true;
+    return false;
+  }
+
   projectTension(tension, nowMs = Date.now()) {
     if (!tension) return null;
     return {
@@ -248,7 +263,9 @@ export class AttentionField {
         ACTIVE_STATUSES.has(item.status) &&
         item.domain === domain &&
         item.subject === subject &&
-        (item.room_id || null) === roomId,
+        (item.room_id || null) === roomId &&
+        !(taskId && item.task_id && item.task_id !== taskId) &&
+        !(originMessageId && item.origin_message_id && item.origin_message_id !== originMessageId),
       );
 
       if (existing) {
@@ -608,6 +625,8 @@ export class AttentionField {
     this.store.transaction(() => {
       for (const item of this.store.list(tensionRecords)) {
         if (!ACTIVE_STATUSES.has(item.status)) continue;
+        // Do not silently expire claimed user deliverables or task-backed commitments.
+        if (item.delivery_owner && (item.deliverable || item.task_id)) continue;
         if (item.expires_at && Date.parse(item.expires_at) <= nowMs) {
           this.store.save(tensionRecords, {
             id: item.id,
@@ -630,6 +649,7 @@ export class AttentionField {
     const domain = cleanStr(input.domain || 'team.reflect', 40) || 'team.reflect';
     const subject = cleanStr(input.subject || title.toLowerCase(), 160);
     const roomId = typeof input.room_id === 'string' && input.room_id.trim() ? input.room_id.trim() : null;
+    const visibility = input.visibility === 'shared_signal' ? 'shared_signal' : 'domain_private';
     const suggestedAction = cleanStr(input.suggested_action || '', 260);
     const nowIso = new Date().toISOString();
     const evidenceRefs = normalizeEvidenceRefs(input.evidence_refs, nowIso);
@@ -653,6 +673,7 @@ export class AttentionField {
         return this.store.save(ideaRecords, {
           id: existing.id,
           summary,
+          visibility: (existing.visibility === 'domain_private' || visibility === 'domain_private') ? 'domain_private' : 'shared_signal',
           ...(suggestedAction ? { suggested_action: suggestedAction } : {}),
           evidence_refs: merged,
           updated_at: nowIso,
@@ -664,6 +685,7 @@ export class AttentionField {
         source_bot_id: sourceBotId,
         domain,
         room_id: roomId,
+        visibility,
         subject,
         title,
         summary,
@@ -679,7 +701,7 @@ export class AttentionField {
     return { ...saved, kind: 'idea' };
   }
 
-  actOnIdea(id, action, { snoozeHours = 24 } = {}) {
+  actOnIdea(id, action, { snoozeHours = 24, dispatchedRoomId = null, dispatchedMessageId = null } = {}) {
     const current = this.getIdea(id);
     if (!current) reject('idea_not_found', `Idea not found: ${id}`, 404);
     const cleanAction = String(action || '').trim().toLowerCase();
@@ -687,7 +709,15 @@ export class AttentionField {
     const nowIso = new Date(nowMs).toISOString();
     let patch;
     if (cleanAction === 'adopt' || cleanAction === 'adopted') {
-      patch = { id: current.id, status: 'adopted', snoozed_until: null, acted_at: nowIso, updated_at: nowIso };
+      patch = {
+        id: current.id,
+        status: 'adopted',
+        snoozed_until: null,
+        acted_at: nowIso,
+        updated_at: nowIso,
+        ...(dispatchedRoomId ? { dispatched_room_id: dispatchedRoomId } : {}),
+        ...(dispatchedMessageId ? { dispatched_message_id: dispatchedMessageId } : {}),
+      };
     } else if (cleanAction === 'dismiss' || cleanAction === 'dismissed') {
       patch = { id: current.id, status: 'dismissed', snoozed_until: null, acted_at: nowIso, updated_at: nowIso };
     } else if (cleanAction === 'snooze' || cleanAction === 'snoozed') {
@@ -708,11 +738,12 @@ export class AttentionField {
     return { ...saved, kind: 'idea' };
   }
 
-  listIdeas({ status = null, room_id = null, includeClosed = false } = {}) {
+  listIdeas({ actor = { kind: 'user', id: 'user' }, platform = null, status = null, room_id = null, includeClosed = false } = {}) {
     const nowMs = Date.now();
     return this.store.list(ideaRecords)
       .filter(item => {
         if (room_id && item.room_id !== room_id) return false;
+        if (!this.canReadIdea(item, actor, platform)) return false;
         if (status) return item.status === status;
         if (includeClosed) return true;
         if (item.status === 'open') return true;

@@ -62,7 +62,10 @@ export async function scripted(run, bot, purpose, request, signal) {
   // User POSTs can race model intake. Bind the actual POST response before matching its id.
   await Promise.all(run.jobs.map(j => j.posting).filter(Boolean));
   await run.api.ready;
-  if (purpose === 'fast_read') return fastRead(run, bot, fs.findLast(f => f.type === 'fast_read_batch'));
+  if (purpose === 'fast_read') {
+    if (fs.some(f => f.type === 'pulse_glance')) return { text: JSON.stringify({ action: 'sleep' }) };
+    return fastRead(run, bot, fs.findLast(f => f.type === 'fast_read_batch'));
+  }
   if (purpose === 'pi_session') return pi(run, request, fs);
   requireThat(bot === 'lead' && purpose === 'conversation', 'scenario', 'Unexpected script connection ' + bot + '/' + purpose);
 

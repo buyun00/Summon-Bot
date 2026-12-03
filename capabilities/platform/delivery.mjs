@@ -181,11 +181,12 @@ export class Deliveries {
     return { allowed: true };
   }
 
-  recordAutonomousWake(botId, sourceKey, fingerprint = '', { mode = 'glance', progressed = null, cooldownMs = null, nowMs = Date.now() } = {}) {
+  recordAutonomousWake(botId, sourceKey, fingerprint = '', { mode = 'glance', progressed = null, countWake = undefined, cooldownMs = null, nowMs = Date.now() } = {}) {
     const nowIso = new Date(nowMs).toISOString();
     const cutoff = nowMs - AUTONOMOUS_WINDOW_MS;
+    const shouldCount = countWake !== undefined ? Boolean(countWake) : progressed === null;
     this.store.transaction(() => {
-      if (progressed === null) {
+      if (shouldCount) {
         const globalState = this.store.get(autonomousWakeGuardRecords, AUTONOMOUS_GLOBAL_KEY) || {
           id: AUTONOMOUS_GLOBAL_KEY,
           glance_timestamps: [],

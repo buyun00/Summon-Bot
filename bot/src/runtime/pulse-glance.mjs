@@ -158,6 +158,7 @@ export class PulseGlanceRuntime {
     const recentPulse = this.platform.field?.readRecentPulse?.() || [];
     const capabilityMap = this.platform.capabilityProfile?.compactCapabilityMap?.(this.platform) || null;
 
+    const readRevision = tension.revision;
     const payload = {
       type: 'pulse_glance',
       now: new Date().toISOString(),
@@ -266,13 +267,14 @@ export class PulseGlanceRuntime {
     if (action === 'sleep') {
       if (resolveReason) {
         try {
-          this.platform.field.resolveTension(latestTension.id, latestTension.revision, actor, resolveReason);
+          // Use the revision actually read by the model so concurrent new evidence isn't silently closed.
+          this.platform.field.resolveTension(latestTension.id, readRevision, actor, resolveReason);
           this.platform.deliveries.recordAutonomousWake(bot.id, sourceKey, event.fingerprint || '', {
             mode: 'glance',
             progressed: true,
           });
         } catch {
-          // Bot not allowed to resolve someone else's deliverable: just record no_progress and sleep silently.
+          // Bot not allowed or revision moved due to concurrent update: keep silent.
           this.bumpNoProgress(latestTension, bot.id, sourceKey, event.fingerprint || '');
         }
       } else {
@@ -309,6 +311,7 @@ export class PulseGlanceRuntime {
           this.platform.field.recordIdea({
             source_bot_id: bot.id,
             domain: latestTension.domain === 'team.reflect' ? 'team.reflect' : 'personal.discovery',
+            visibility: latestTension.visibility || 'domain_private',
             room_id: latestTension.room_id,
             subject: latestTension.subject,
             title: idea.title,
@@ -318,7 +321,7 @@ export class PulseGlanceRuntime {
           }, actor);
           if (latestTension.domain === 'team.reflect') {
             try {
-              this.platform.field.resolveTension(latestTension.id, latestTension.revision, actor, `已沉淀想法：${idea.title}`);
+              this.platform.field.resolveTension(latestTension.id, readRevision, actor, `已沉淀想法：${idea.title}`);
             } catch {}
           }
           this.platform.deliveries.recordAutonomousWake(bot.id, sourceKey, event.fingerprint || '', {
@@ -354,6 +357,7 @@ export class PulseGlanceRuntime {
               this.platform.field.recordIdea({
                 source_bot_id: bot.id,
                 domain: latestTension.domain === 'team.reflect' ? 'team.reflect' : 'personal.discovery',
+                visibility: latestTension.visibility || 'domain_private',
                 room_id: latestTension.room_id,
                 subject: latestTension.subject,
                 title: latestTension.summary.slice(0, 80),
@@ -378,6 +382,7 @@ export class PulseGlanceRuntime {
       this.platform.deliveries.recordAutonomousWake(bot.id, sourceKey, `${latestTension.revision}:${effectiveMode}`, {
         mode: 'private_main',
         progressed: true,
+        countWake: true,
       });
 
       const live = inbox.store.getRecord(R.route, route.id);

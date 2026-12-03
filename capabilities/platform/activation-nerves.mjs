@@ -310,7 +310,7 @@ export class ActivationNerves {
     const projectTitles = Array.isArray(preview?.projects) ? preview.projects.slice(0, 6).map(p => p.name || p.title).filter(Boolean) : [];
     const summaryParts = ['首次初始化已进入默认维护群，请向用户自然破冰并引导个性化识人建队。'];
     if (selectedEngineId) summaryParts.push(`用户刚选择了工作引擎 ${selectedEngineId}（后台正在异步体检）。`);
-    if (toolsDetected.length) summaryParts.push(`本机快扫已发现工具：${toolsDetected.join('、')}。`);
+    if (toolsDetected.length) summaryParts.push(`本机检测到已安装工具：${toolsDetected.join('、')}（尚未读取任何会话或项目内容，请先征得用户同意并确认范围后再扫描）。`);
     if (projectTitles.length) summaryParts.push(`近期活跃工作预览：${projectTitles.join('、')}。`);
 
     const tension = this.platform.field.postTension({
@@ -408,11 +408,11 @@ export class ActivationNerves {
       ? payload.slice(0, 220)
       : JSON.stringify(payload || {}).slice(0, 220);
     const subject = `webhook:${webhook.short_id || webhook.id}`;
-    // Update matching active tension in that room if one exists; otherwise avoid creating noise for every notify webhook.
+    // Match only tensions explicitly anchored to this webhook (never hijack unrelated watches in the same room).
     const existing = this.platform.field.listTensions({
       actor: { kind: 'user', id: 'user' },
       room_id: webhook.room_id,
-    }).find(t => t.subject === subject || (t.domain === 'external.watch' && t.room_id === webhook.room_id));
+    }).find(t => t.subject === subject || t.meta?.webhook_id === webhook.id);
     if (!existing && webhook.mode !== 'event') return null;
 
     const targetSubject = existing?.subject || subject;
@@ -426,6 +426,7 @@ export class ActivationNerves {
       evidence_refs: [{ kind: 'external_event', id: event?.id || `webhook:${webhook.id}:${Date.now()}` }],
       energy: 0.85,
       expires_in_hours: 24,
+      meta: { webhook_id: webhook.id, webhook_name: webhook.name },
     }, { kind: 'platform', id: 'platform' });
     return tension;
   }
@@ -472,9 +473,14 @@ export class ActivationNerves {
     const deviceId = typeof input.device_id === 'string' && input.device_id.trim()
       ? input.device_id.trim().slice(0, 128)
       : 'web-default';
-    const activeRoomId = typeof (input.active_room_id ?? input.room_id) === 'string' && String(input.active_room_id ?? input.room_id).trim()
-      ? String(input.active_room_id ?? input.room_id).trim()
+    // Preserve explicit active_room_id: null (e.g. user is on settings/panel view, NOT viewing the previous room).
+    const rawActiveRoom = Object.hasOwn(input, 'active_room_id') ? input.active_room_id : input.room_id;
+    const activeRoomId = typeof rawActiveRoom === 'string' && rawActiveRoom.trim()
+      ? rawActiveRoom.trim()
       : null;
+    const eventRoomId = typeof input.room_id === 'string' && input.room_id.trim()
+      ? input.room_id.trim()
+      : activeRoomId;
     const visible = type === 'hidden' ? false : input.visible !== false;
 
     this.activeDevices.set(deviceId, {
@@ -496,8 +502,8 @@ export class ActivationNerves {
       return { ok: true, evaluated: false, reason: !settings.implicit_proactive_enabled ? 'disabled' : 'quiet_hours' };
     }
 
-    if (type === 'room_entered' && activeRoomId) {
-      const lastRoomEval = this.lastRoomPresenceEvalAtMs.get(activeRoomId) || 0;
+    if (type === 'room_entered' && eventRoomId) {
+      const lastRoomEval = this.lastRoomPresenceEvalAtMs.get(eventRoomId) || 0;
       if (nowMs - lastRoomEval < PRESENCE_EVAL_MIN_GAP_MS) {
         return { ok: true, evaluated: false, reason: 'room_throttled' };
       }
@@ -510,8 +516,8 @@ export class ActivationNerves {
       platform: this.platform,
     }).filter(t => {
       if (t.effective_energy < 0.25) return false;
-      if (type === 'room_entered' && activeRoomId) {
-        return t.room_id === activeRoomId;
+      if (type === 'room_entered' && eventRoomId) {
+        return t.room_id === eventRoomId;
       }
       return ['host.onboarding', 'personal.rhythm', 'team.reflect', 'room.work', 'capability'].includes(t.domain);
     }).slice(0, 3);
@@ -684,15 +690,18 @@ export class ActivationNerves {
 
   // --- Dispatching field.activate onto Lane 2 (guarded by autonomous-wake-guard) ---
 
-  resolveTargetBotForTension(tension) {
+  resolveTargetBotForTension(tension, { excludeBotId = null } = {}) {
     const usable = id => {
-      if (!id || id === 'user') return null;
+      if (!id || id === 'user' || (excludeBotId && id === excludeBotId)) return null;
       const bot = this.platform.store.get('platform-bots', id);
       if (!bot || bot.enabled === false || bot.archivedAt) return null;
       if (!this.platform.canUseModel({ kind: 'bot', id: bot.id }, this.platform.botModelConnectionId(bot))) return null;
       return bot.id;
     };
-    if (tension.delivery_owner) return usable(tension.delivery_owner);
+    if (tension.delivery_owner) {
+      const owner = usable(tension.delivery_owner);
+      if (owner) return owner;
+    }
     if (tension.owner_hint) {
       const hinted = usable(tension.owner_hint);
       if (hinted) return hinted;
@@ -708,6 +717,38 @@ export class ActivationNerves {
     if (tension.room_id) {
       const room = this.platform.store.get('rooms', tension.room_id);
       if (room && !room.archivedAt) {
+        // Prefer a specialist member whose public_duty/name matches the tension (0-token keyword/bigram score).
+        const haystack = `${tension.summary || ''} ${tension.subject || ''} ${tension.deliverable || ''} ${tension.check_hint || ''}`.toLowerCase();
+        const extractTerms = text => {
+          const clean = String(text || '').toLowerCase();
+          const latin = clean.match(/[a-z0-9][a-z0-9_-]{1,}/g) || [];
+          const cjkSeqs = clean.match(/[\u4e00-\u9fff]{2,}/g) || [];
+          const cjkBigrams = [];
+          for (const seq of cjkSeqs) {
+            for (let i = 0; i < seq.length - 1; i++) cjkBigrams.push(seq.slice(i, i + 2));
+          }
+          return [...new Set([...latin, ...cjkBigrams])];
+        };
+        let bestSpecialist = null;
+        let bestScore = 0;
+        for (const memberId of (room.members || [])) {
+          const picked = usable(memberId);
+          if (!picked) continue;
+          const bot = this.platform.store.get('platform-bots', picked);
+          const roleId = bot?.built_in_role?.id || null;
+          if (roleId === 'eggbot' || roleId === 'group-lead' || roleId === 'tool-onboarding' || picked === room.lead_bot_id) continue;
+          const terms = extractTerms(`${bot.name || ''} ${bot.public_duty || ''}`);
+          let score = 0;
+          for (const term of terms) {
+            if (term.length >= 2 && haystack.includes(term)) score += term.length >= 3 ? 2 : 1;
+          }
+          if (score > bestScore) {
+            bestScore = score;
+            bestSpecialist = picked;
+          }
+        }
+        if (bestSpecialist && bestScore >= 2) return bestSpecialist;
+
         const lead = usable(room.lead_bot_id);
         if (lead) return lead;
         for (const m of (room.members || [])) {
@@ -726,6 +767,7 @@ export class ActivationNerves {
     if (!this.platform.canUseModel({ kind: 'bot', id: bot.id }, this.platform.botModelConnectionId(bot))) return false;
 
     const settings = this.readProactiveSettings();
+    if (!bypassGuard && !settings.implicit_proactive_enabled) return false;
     const sKey = sourceKey || `tension:${tension.id}`;
     if (!bypassGuard && this.platform.deliveries?.checkAutonomousWakeGuard) {
       const guard = this.platform.deliveries.checkAutonomousWakeGuard(botId, sKey, fingerprint, {

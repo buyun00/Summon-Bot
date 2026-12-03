@@ -3,7 +3,6 @@ import { reject } from '../platform/contract.mjs';
 
 const SEARCH_TIMEOUT_MS = 35_000;
 const X_POST_URL_RE = /https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)\/[A-Za-z0-9_]+\/status\/\d+/i;
-const X_DOMAIN_URL_RE = /https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)\/[^\s)\]"'<>]+/gi;
 const GENERIC_URL_RE = /https?:\/\/[^\s)\]"'<>]+/gi;
 
 function cleanQuery(raw) {
@@ -98,8 +97,11 @@ function extractAnthropicOutput(data) {
 }
 
 function isToolUnsupportedError(status, errText) {
-  if ([400, 404, 422].includes(status)) return true;
-  return /unsupported|invalid tool|not supported|unknown tool|tools?.*not allowed|unrecognized/i.test(String(errText || ''));
+  const msg = String(errText || '');
+  if (!/unsupported|invalid tool|not supported|unknown tool|tools?.*not allowed|unrecognized|not available for this model|does not support.*(?:tool|search)/i.test(msg)) {
+    return false;
+  }
+  return status === 0 || [400, 404, 422].includes(status);
 }
 
 function candidateRank(conn, source) {
@@ -231,7 +233,12 @@ export async function runWebSearch(platform, args = {}) {
     .filter(conn => platform.models.isConfigured(conn))
     .map(conn => ({ conn, rank: candidateRank(conn, source) }))
     .filter(item => item.rank >= 0)
-    .filter(item => profile.connections?.[item.conn.id]?.native_tools?.[toolKey]?.status !== 'unsupported')
+    .filter(item => {
+      const cached = profile.connections?.[item.conn.id]?.native_tools?.[toolKey];
+      if (!cached || cached.status !== 'unsupported') return true;
+      if (cached.model && item.conn.model && cached.model !== item.conn.model) return true;
+      return false;
+    })
     .sort((a, b) => a.rank - b.rank)
     .map(item => item.conn);
 
@@ -250,15 +257,14 @@ export async function runWebSearch(platform, args = {}) {
         ? await callAnthropicSearch(conn, token, { query, recency, maxResults })
         : await callResponsesSearch(conn, token, { query, source, recency, maxResults });
 
-      platform.capabilityProfile?.markConnectionNativeTool?.(conn.id, toolKey, { status: 'supported' });
+      platform.capabilityProfile?.markConnectionNativeTool?.(conn.id, toolKey, { status: 'supported', model: conn.model });
 
       const citations = (result.citations || []).slice(0, maxResults);
       let degraded = false;
       let warning = null;
       if (source === 'x') {
         const hasRealXPost = citations.some(c => X_POST_URL_RE.test(c.url))
-          || X_POST_URL_RE.test(result.text || '')
-          || citations.some(c => X_DOMAIN_URL_RE.test(c.url));
+          || X_POST_URL_RE.test(result.text || '');
         if (!hasRealXPost) {
           degraded = true;
           warning = '本次 X 检索未返回明确的 x.com/twitter.com 原帖链接，结果可能仅为泛泛概括；如需精确原帖建议改用 open_session(engine:"grok-build") 进一步核实。';
@@ -287,6 +293,7 @@ export async function runWebSearch(platform, args = {}) {
       if (isToolUnsupportedError(status, msg)) {
         platform.capabilityProfile?.markConnectionNativeTool?.(conn.id, toolKey, {
           status: 'unsupported',
+          model: conn.model,
           error_code: status ? `http_${status}` : 'unsupported',
         });
         platform.nerves?.onCapabilityFailure?.('native_tool', `${conn.id}:${toolKey}`, status || 'unsupported', msg);

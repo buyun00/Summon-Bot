@@ -213,7 +213,7 @@ class NodeTunnel {
     for (const [k, v] of Object.entries(req.headers)) {
       const lower = k.toLowerCase();
       if (hopHeaders.has(lower) || v === undefined) continue;
-      if (['accept', 'content-type', 'content-length', 'x-summon-protocol', 'x-summon-client-id', 'last-event-id'].includes(lower)) {
+      if (['accept', 'content-type', 'content-length', 'x-summon-protocol', 'x-summon-client-id', 'x-attachment-name', 'last-event-id'].includes(lower)) {
         forwardHeaders[k] = Array.isArray(v) ? v.join(', ') : v;
       }
     }

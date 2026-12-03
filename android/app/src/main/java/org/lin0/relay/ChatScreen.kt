@@ -2461,7 +2461,7 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
     val targetKind = target["kind"].string ?: "vault"
     var selectedByQ by remember(message.id) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
     var customByQ by remember(message.id) {
-        mutableStateOf(if (kind == "secret") questions.mapNotNull { q ->
+        mutableStateOf<Map<String, String>>(if (kind == "secret") questions.mapNotNull { q ->
             if (q["mode"].string == "secret" || q["secret"].bool == true) return@mapNotNull null
             q["default_value"].string?.let { q["id"].stringValue to it }
         }.toMap() else emptyMap())

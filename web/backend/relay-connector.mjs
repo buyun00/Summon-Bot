@@ -943,6 +943,7 @@ export class RelayConnector {
     if (typeof req.headers['x-summon-client-id'] === 'string') headers['X-Summon-Client-Id'] = req.headers['x-summon-client-id'];
     if (writes && req.headers['content-type']) headers['Content-Type'] = req.headers['content-type'];
     if (writes && req.headers['content-length']) headers['Content-Length'] = req.headers['content-length'];
+    if (writes && typeof req.headers['x-attachment-name'] === 'string') headers['X-Attachment-Name'] = req.headers['x-attachment-name'];
 
     const reqFn = target.protocol === 'https:' ? httpsRequest : httpRequest;
     const outgoing = reqFn(target, { method: req.method, headers }, incoming => {

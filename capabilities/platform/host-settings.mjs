@@ -3,7 +3,7 @@ import { readHostProfile } from '../bot-management/folders.mjs';
 import { modelEngineSettingActions } from './model-engine-settings.mjs';
 import { reject } from './contract.mjs';
 import { readUserProfile, writeUserProfile } from './user-profile.mjs';
-import { quickPreview, readProjectDeep } from './local-history-scanner.mjs';
+import { detectAvailableTools, quickPreview, readProjectDeep } from './local-history-scanner.mjs';
 
 export function onboardingState(platform) {
   const saved = platform.store.get('platform-settings', 'onboarding');
@@ -90,7 +90,8 @@ export function startOnboarding(platform, { checkEngine = null, skipEngine = fal
   const hostProfile = readHostProfile(platform.dataRoot);
   if (!hostProfile?.content?.trim() && !livingTriggeredAt) {
     try {
-      localPreview = quickPreview({ dataRoot: platform.dataRoot });
+      // Pre-consent onboarding only checks which tool folders exist on disk (0 session/project reads).
+      localPreview = detectAvailableTools();
       livingTriggeredAt = nowIso;
       platform.nerves?.onHostInitialized?.({
         preview: localPreview,
@@ -205,7 +206,11 @@ export async function manageSettings(platform, args, context) {
     if (stage === 'deep') {
       const projects = Array.isArray(args.projects) ? args.projects : [];
       if (!projects.length) reject('invalid_arguments', '深度扫描需要提供用户勾选的 projects 列表');
-      return { action, stage: 'deep', ...readProjectDeep(projects) };
+      return {
+        action,
+        stage: 'deep',
+        ...readProjectDeep(projects, { sources: Array.isArray(args.sources) ? args.sources : null }),
+      };
     }
     return {
       action,

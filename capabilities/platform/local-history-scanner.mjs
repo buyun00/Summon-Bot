@@ -265,6 +265,30 @@ function extractTurnsFromJsonl(filePath, maxTurns = 12) {
 }
 
 /**
+ * Lightweight pre-consent presence check: ONLY checks which local AI tool folders exist (0 session/project reads).
+ */
+export function detectAvailableTools() {
+  const home = homedir();
+  const candidates = [
+    ['codex', 'Codex', process.env.CODEX_HOME || join(home, '.codex')],
+    ['claude-code', 'Claude Code', process.env.CLAUDE_CONFIG_DIR || join(home, '.claude')],
+    ['agy', 'Antigravity (AGY)', join(home, '.gemini', 'antigravity')],
+    ['opencode', 'OpenCode', join(home, '.opencode')],
+    ['grok', 'Grok', process.env.GROK_HOME || join(home, '.grok')],
+  ];
+  const tools = [];
+  for (const [id, name, dir] of candidates) {
+    if (existsSync(dir)) tools.push({ id, name, available: true });
+  }
+  return {
+    scanned_at: new Date().toISOString(),
+    tools,
+    global_rules: [],
+    projects: [],
+  };
+}
+
+/**
  * Stage 1 (<1s, 0 tokens): fast deterministic read-only preview of local AI tools & active works.
  */
 export function quickPreview({ sources = null, dataRoot = null } = {}) {
@@ -377,19 +401,40 @@ export function quickPreview({ sources = null, dataRoot = null } = {}) {
 /**
  * Stage 2: Targeted deep read ONLY on user-selected projects/directories/rules.
  */
-export function readProjectDeep(projectSelections = [], { includeGlobalRules = true, maxSessionsPerProject = 4 } = {}) {
+export function readProjectDeep(projectSelections = [], { sources = null, includeGlobalRules = true, maxSessionsPerProject = 4 } = {}) {
   const home = homedir();
   const codexHome = process.env.CODEX_HOME || join(home, '.codex');
   const claudeHome = process.env.CLAUDE_CONFIG_DIR || join(home, '.claude');
   const agyHome = join(home, '.gemini', 'antigravity');
 
   const selections = Array.isArray(projectSelections) ? projectSelections.slice(0, 8) : [];
+  const explicitSources = Array.isArray(sources) && sources.length
+    ? new Set(sources.map(s => String(s).toLowerCase()))
+    : null;
+  const inferredSources = new Set();
+  for (const sel of selections) {
+    if (sel && typeof sel === 'object') {
+      if (Array.isArray(sel.sources)) {
+        for (const s of sel.sources) inferredSources.add(String(s).toLowerCase());
+      }
+      if (Array.isArray(sel.session_refs)) {
+        for (const ref of sel.session_refs) {
+          const head = String(ref || '').split(':')[0].toLowerCase();
+          if (head) inferredSources.add(head);
+        }
+      }
+    }
+  }
+  const allowedSources = explicitSources || (inferredSources.size ? inferredSources : null);
+  const allowSource = id => !allowedSources || allowedSources.has(id);
+
   const globalRules = [];
   if (includeGlobalRules) {
     for (const [source, filePath] of [
       ['codex', join(codexHome, 'AGENTS.md')],
       ['claude-code', join(claudeHome, 'CLAUDE.md')],
     ]) {
+      if (!allowSource(source)) continue;
       const content = safeReadText(filePath, 6000);
       if (content) {
         globalRules.push({ source, path: filePath, excerpt: redactText(content, 2400) });
@@ -397,7 +442,7 @@ export function readProjectDeep(projectSelections = [], { includeGlobalRules = t
     }
   }
 
-  const codexIndex = existsSync(codexHome) ? readCodexSessionsPreview(codexHome, 250) : [];
+  const codexIndex = allowSource('codex') && existsSync(codexHome) ? readCodexSessionsPreview(codexHome, 250) : [];
   const results = [];
 
   for (const sel of selections) {
@@ -446,7 +491,7 @@ export function readProjectDeep(projectSelections = [], { includeGlobalRules = t
     const refs = typeof sel === 'object' && Array.isArray(sel.session_refs) ? sel.session_refs : [];
     for (const ref of refs.slice(0, maxSessionsPerProject)) {
       const str = String(ref || '');
-      if (str.startsWith('agy:')) {
+      if (str.startsWith('agy:') && allowSource('agy')) {
         const cid = str.replace(/^(?:agy:)+/, '');
         const dir = join(agyHome, 'brain', cid);
         if (existsSync(dir)) {
@@ -461,7 +506,7 @@ export function readProjectDeep(projectSelections = [], { includeGlobalRules = t
             }
           } catch {}
         }
-      } else if (str.startsWith('claude-code:')) {
+      } else if (str.startsWith('claude-code:') && allowSource('claude-code')) {
         const dirName = str.replace(/^claude-code:(?:claude:)?/, '');
         const projDir = join(claudeHome, 'projects', dirName);
         if (existsSync(projDir)) {

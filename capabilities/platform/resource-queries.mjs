@@ -174,6 +174,8 @@ export async function find(platform, { kind, scope, query, cursor }, context) {
       break;
     case 'idea':
       items = platform.field ? platform.field.listIdeas({
+        actor,
+        platform,
         room_id: scope?.kind === 'room' ? scope.id : null,
       }) : [];
       break;
@@ -416,7 +418,7 @@ export async function read(platform, args, context) {
     }
     case 'idea': {
       const idea = platform.field?.getIdea(ref.id);
-      if (!idea) reject('object_not_found', 'Idea is unavailable', 404);
+      if (!idea || !platform.field.canReadIdea(idea, context.actor, platform)) reject('object_not_found', 'Idea is unavailable', 404);
       return { ...idea, kind: 'idea' };
     }
     case 'workspace': {

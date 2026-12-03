@@ -520,9 +520,14 @@ export class SummonPlatform {
       }, actor);
     }
     if (action === 'record_idea') {
+      const ideaRoomId = resolveRoomId(args.room_id);
+      if (ideaRoomId && actor.kind === 'bot' && !this.roomMembers(ideaRoomId).includes(actor.id)) {
+        reject('field_forbidden', 'Cannot record a room-scoped idea to a Room you are not a member of', 403);
+      }
       return this.field.recordIdea({
         domain: args.domain || 'team.reflect',
-        room_id: resolveRoomId(args.room_id),
+        room_id: ideaRoomId,
+        visibility: args.visibility,
         subject: args.subject,
         title: args.title || args.summary?.slice(0, 80),
         summary: args.summary,
@@ -544,15 +549,44 @@ export class SummonPlatform {
     }
     if (action === 'claim_delivery') return this.field.claimDelivery(target.id, args.revision, actor);
     if (action === 'release_delivery') return this.field.releaseDelivery(target.id, args.revision, actor);
-    if (action === 'transfer_delivery') return this.field.transferDelivery(target.id, args.revision, actor, resolveBotId(args.to_bot_id));
+    if (action === 'transfer_delivery') {
+      const toBotId = resolveBotId(args.to_bot_id);
+      const saved = this.field.transferDelivery(target.id, args.revision, actor, toBotId);
+      if (toBotId && toBotId !== actor.id) {
+        this.nerves?.triggerFieldActivate(toBotId, saved, {
+          sourceKey: `transfer:${saved.id}`,
+          fingerprint: `${saved.revision}`,
+          triggerType: 'delivery_transferred',
+          bypassGuard: true,
+        });
+      }
+      return saved;
+    }
     if (action === 'claim_step') return this.field.claimStep(target.id, args.step_key, actor, { revision: args.revision });
     if (action === 'contribute_step') {
-      return this.field.contributeStep(target.id, args.step_key, actor, {
+      const stepStatus = args.step_status || 'done';
+      const saved = this.field.contributeStep(target.id, args.step_key, actor, {
         summary: args.summary,
         artifact_refs: args.artifact_refs,
-        status: args.step_status || 'done',
+        status: stepStatus,
         revision: args.revision,
       });
+      if (stepStatus === 'done') {
+        const nextOwner = saved.delivery_owner && saved.delivery_owner !== actor.id
+          ? saved.delivery_owner
+          : (!saved.delivery_owner && saved.deliverable
+            ? this.nerves?.resolveTargetBotForTension(saved, { excludeBotId: actor.id })
+            : null);
+        if (nextOwner && nextOwner !== actor.id) {
+          this.nerves?.triggerFieldActivate(nextOwner, saved, {
+            sourceKey: `step:${saved.id}:${args.step_key}`,
+            fingerprint: `${saved.revision}`,
+            triggerType: 'step_contributed',
+            bypassGuard: true,
+          });
+        }
+      }
+      return saved;
     }
     if (action === 'resolve') return this.field.resolveTension(target.id, args.revision, actor, args.resolution || args.summary || '');
     if (action === 'dismiss') return this.field.dismissTension(target.id, args.revision, actor, args.resolution || args.summary || '');
