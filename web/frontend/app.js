@@ -3803,6 +3803,7 @@ document.addEventListener('click', event => {
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
     if (window.SummonSecretInput?.isOpen?.()) return;
+    if (ui.searchOpen && event.target?.id === 'room-search') { ui.searchOpen = false; ui.roomQuery = ''; renderTopbar(); return; }
     closeFloatingMenus();
     const lb = $('#lightbox'); if (lb && !lb.hidden) { lb.hidden = true; lb.innerHTML = ''; }
     if (ui.view === 'overview' && !$('#modal')?.open && globalThis.SummonCanvasOverview?.closeInspectorIfOpen()) return;
@@ -4794,6 +4795,39 @@ function renderHomeEntryRow(entry, { showArchivedBadge = false } = {}) {
     ${entry.archived ? '' : unreadRoomBadge(entry.room)}
   </button>`;
 }
+function cleanHubSpeech(text) {
+  return String(text || '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[*_`~#>]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+function hubCardSpeech(entry) {
+  const room = entry?.room;
+  if (!room) return { text: '随手问点什么、搜动态，或说“几天后提醒我…”', empty: true };
+  if (entry.running) {
+    const live = roomLivePreview(room);
+    if (live) {
+      const isLead = live.primary?.botId === room.lead_bot_id || live.primary?.name === 'Summon';
+      const text = live.hasWaitingInput
+        ? (isLead ? '正在等你回复…' : `${live.primary.name} · 等待输入`)
+        : live.items.length > 1
+          ? `${live.items.length} 位伙伴正在处理…`
+          : (isLead ? '正在思考与处理…' : `${live.primary.name} · 工作中`);
+      return { text, empty: false };
+    }
+  }
+  const last = room.lastMessage;
+  if (!last) return { text: '随手问点什么、搜动态，或说“几天后提醒我…”', empty: true };
+  if (last.card) {
+    const label = last.card.source_room_name || last.card.title || (last.card.kind === 'reminder' ? '提醒' : last.card.kind === 'idea' ? '建议' : '动态');
+    return { text: cleanHubSpeech(`${label} · ${messagePreview(last)}`), empty: false };
+  }
+  const body = cleanHubSpeech(messagePreview(last));
+  if (last.senderId === 'user') return { text: `我：${body}`, empty: false };
+  if (last.senderId === room.lead_bot_id || nameOf(last.senderId) === 'Summon') return { text: body, empty: false };
+  return { text: `${nameOf(last.senderId)}：${body}`, empty: false };
+}
 function renderTopbar() {
   const sidebar = $('#contact-sidebar'), oldTop = $('.contacts-scroll')?.scrollTop || 0;
   const query = ui.roomQuery.trim().toLowerCase();
@@ -4808,7 +4842,7 @@ function renderTopbar() {
     ? allSearchEntries.filter(entry => entry.title.toLowerCase().includes(query) || entry.preview.toLowerCase().includes(query))
     : visibleEntries;
   const byKey = new Map(visibleEntries.map(entry => [entry.key, entry]));
-  const hubEntry = query ? null : visibleEntries.find(entry => entry.isHub) || null;
+  const hubEntry = visibleEntries.find(entry => entry.isHub) || null;
   const nonHubVisible = hubEntry ? visibleEntries.filter(entry => entry.key !== hubEntry.key) : visibleEntries;
   const pinnedEntries = query ? [] : homeOrg.pinnedKeys.map(key => byKey.get(key)).filter(entry => entry && !entry.isHub);
   const pinnedSet = new Set(pinnedEntries.map(entry => entry.key));
@@ -4816,10 +4850,19 @@ function renderTopbar() {
   const assignedKeys = new Set(homeOrg.folders.flatMap(f => f.keys || []));
   const defaultEntries = unpinnedEntries.filter(entry => !assignedKeys.has(entry.key) && !entry.isSystem);
   const systemEntries = unpinnedEntries.filter(entry => !assignedKeys.has(entry.key) && entry.isSystem);
+  const creatingActive = ui.view === 'chat' && ui.creatingRoom;
+  const listActionsHtml = ui.searchOpen ? '' : `<div class="folder-header-actions">
+    <button type="button" class="folder-action-btn" data-action="toggle-search" title="搜索群聊" aria-label="搜索群聊">${icon('search', 16)}</button>
+    <button type="button" class="folder-action-btn is-create ${creatingActive ? 'selected' : ''}" data-action="new-room" title="新建群聊" aria-label="新建群聊" aria-pressed="${creatingActive}">${icon('plus', 17)}</button>
+  </div>`;
+  let listActionsRendered = false;
+  const claimListActions = () => {
+    if (listActionsRendered || !listActionsHtml) return '';
+    listActionsRendered = true;
+    return listActionsHtml;
+  };
   let contactsHtml = '';
-  if (query) {
-    contactsHtml += `<section class="sidebar-section"><div class="bot-contacts">${filteredEntries.map(entry => renderHomeEntryRow(entry, { showArchivedBadge: entry.archived })).join('') || '<p class="sidebar-empty">没有匹配的群聊</p>'}</div></section>`;
-  } else if (ui.archiveDrawerOpen && archivedEntries.length) {
+  if (ui.archiveDrawerOpen && archivedEntries.length && !query) {
     contactsHtml += `<section class="sidebar-section archive-assistant-panel">
       <div class="archive-assistant-header">
         <button type="button" class="archive-assistant-back" data-action="close-archive-assistant" aria-label="返回群聊列表">${icon('chevronBack', 16)}<span>返回</span></button>
@@ -4830,43 +4873,68 @@ function renderTopbar() {
     </section>`;
   } else {
     if (hubEntry) {
+      const speech = hubCardSpeech(hubEntry);
+      const pp = hubEntry.room?.pending_prompt;
+      const pendingTag = pp
+        ? (['confirm', 'permission', 'secret'].includes(pp.kind)
+            ? '<span class="contact-pending-tag is-confirm">待确认</span>'
+            : '<span class="contact-pending-tag is-reply">等你回复</span>')
+        : '';
       contactsHtml += `<section class="sidebar-section summon-hub-anchor-section">
-        <button class="contact-row summon-hub-row ${hubEntry.selected ? 'selected' : ''}" data-action="select-room" data-id="${esc(hubEntry.id)}" data-node-id="${esc(hubEntry.nodeId || '')}" data-home-key="${esc(hubEntry.key)}" ${hubEntry.selected ? 'aria-current="page"' : ''} title="Summon · 日常与动态总入口">
-          <span class="contact-avatar-wrap">${groupAvatar(hubEntry.room, 44, `sidebar:hub:${hubEntry.nodeId || ''}:${hubEntry.id}`)}${hubEntry.running ? '<i class="presence-dot running" aria-hidden="true"></i>' : ''}</span>
-          <span class="contact-copy"><span class="contact-heading"><strong>${esc(hubEntry.title)}</strong>${renderContactTime(hubEntry.room)}</span><span class="contact-preview ${hubEntry.running ? 'is-working' : ''}">${esc(hubEntry.preview)}</span></span>
-          ${unreadRoomBadge(hubEntry.room)}
-        </button>
+        <div class="summon-hub-card-wrap ${hubEntry.selected ? 'selected' : ''}">
+          <button class="contact-row summon-hub-row ${hubEntry.selected ? 'selected' : ''} ${hubEntry.running ? 'is-working' : ''} ${pp ? 'has-pending-action' : ''}" data-action="select-room" data-id="${esc(hubEntry.id)}" data-node-id="${esc(hubEntry.nodeId || '')}" data-home-key="${esc(hubEntry.key)}" ${hubEntry.selected ? 'aria-current="page"' : ''} title="${esc(hubEntry.title)}">
+            <span class="contact-avatar-wrap summon-hub-avatar-wrap">${groupAvatar(hubEntry.room, 48, `sidebar:hub:${hubEntry.nodeId || ''}:${hubEntry.id}`)}${hubEntry.running ? '<i class="presence-dot running" aria-hidden="true"></i>' : ''}</span>
+            <span class="contact-copy summon-hub-copy"><span class="contact-heading"><strong>${esc(hubEntry.title)}</strong>${pendingTag}${renderContactTime(hubEntry.room)}</span><span class="contact-preview ${hubEntry.running ? 'is-working' : ''}">${esc(speech.text)}</span></span>
+            ${unreadRoomBadge(hubEntry.room)}
+          </button>
+        </div>
       </section>`;
     }
-    if (pinnedEntries.length) {
-      contactsHtml += `<section class="sidebar-section pinned-section"><div class="pinned-shelf">${pinnedEntries.map(renderHomePinnedTile).join('')}</div></section>`;
+    if (ui.searchOpen) {
+      contactsHtml += `<section class="sidebar-section sidebar-search-section">
+        <div class="sidebar-search-row">
+          <div class="sidebar-search-bar">
+            <span class="sidebar-search-icon" aria-hidden="true">${icon('search', 15)}</span>
+            <input id="room-search" value="${esc(ui.roomQuery)}" placeholder="搜索群聊" aria-label="搜索群聊">
+            <button type="button" class="sidebar-search-close" data-action="toggle-search" title="关闭搜索" aria-label="关闭搜索">${icon('close', 14)}</button>
+          </div>
+          <button type="button" class="folder-action-btn is-create ${creatingActive ? 'selected' : ''}" data-action="new-room" title="新建群聊" aria-label="新建群聊" aria-pressed="${creatingActive}">${icon('plus', 17)}</button>
+        </div>
+      </section>`;
     }
-    if (defaultEntries.length || archivedEntries.length || !homeOrg.folders.length) {
-      const collapsed = isFolderCollapsed(DEFAULT_FOLDER_ID);
-      const archiveAssistantHtml = archivedEntries.length ? (() => {
-        const previewNames = archivedEntries.slice(0, 3).map(e => e.title).join('、')
-          + (archivedEntries.length > 3 ? ` 等 ${archivedEntries.length} 个群` : '');
-        const hasSelectedArchived = archivedEntries.some(e => e.selected);
-        return `<button type="button" class="contact-row archive-assistant-row ${hasSelectedArchived ? 'selected' : ''}" data-action="open-archive-assistant" title="归档群助手（${archivedEntries.length} 个已归档群聊）">
-          <span class="contact-avatar-wrap"><span class="archive-assistant-avatar" aria-hidden="true">${icon('archive', 20)}</span></span>
-          <span class="contact-copy"><span class="contact-heading"><strong>归档群助手</strong><span class="archive-assistant-count">${archivedEntries.length}</span></span><span class="contact-preview">${esc(previewNames)}</span></span>
-        </button>`;
-      })() : '';
-      const defaultBodyHtml = defaultEntries.map(renderHomeEntryRow).join('') + archiveAssistantHtml;
-      contactsHtml += `<section class="sidebar-section folder-section ${collapsed ? 'is-collapsed' : ''}"><button type="button" class="folder-header ${collapsed ? 'collapsed' : ''}" data-action="toggle-folder" data-id="${DEFAULT_FOLDER_ID}"><span class="folder-header-label"><span>群聊</span>${icon('chevronDown', 13)}</span><span class="folder-count">${defaultEntries.length + archivedEntries.length}</span></button>
-        <div class="bot-contacts">${defaultBodyHtml || '<p class="sidebar-empty">点右上角 + 开始建一个新群</p>'}</div></section>`;
-    }
-    for (const folder of homeOrg.folders) {
-      const folderKeys = new Set(folder.keys || []);
-      const folderEntries = unpinnedEntries.filter(entry => folderKeys.has(entry.key));
-      const collapsed = isFolderCollapsed(folder.id);
-      contactsHtml += `<section class="sidebar-section folder-section ${collapsed ? 'is-collapsed' : ''}"><button type="button" class="folder-header ${collapsed ? 'collapsed' : ''}" data-action="toggle-folder" data-id="${esc(folder.id)}" data-folder-id="${esc(folder.id)}"><span class="folder-header-label"><span>${esc(folder.name)}</span>${icon('chevronDown', 13)}</span><span class="folder-count">${folderEntries.length}</span></button>
-        <div class="bot-contacts">${folderEntries.map(renderHomeEntryRow).join('') || '<p class="sidebar-empty">右键任意群聊可移入此分组</p>'}</div></section>`;
-    }
-    if (systemEntries.length) {
-      const collapsed = isFolderCollapsed('__system__');
-      contactsHtml += `<section class="sidebar-section folder-section system-folder-section ${collapsed ? 'is-collapsed' : ''}"><button type="button" class="folder-header ${collapsed ? 'collapsed' : ''}" data-action="toggle-folder" data-id="__system__"><span class="folder-header-label"><span>系统</span>${icon('chevronDown', 13)}</span><span class="folder-count">${systemEntries.length}</span></button>
-        <div class="bot-contacts">${systemEntries.map(renderHomeEntryRow).join('')}</div></section>`;
+    if (query) {
+      contactsHtml += `<section class="sidebar-section"><div class="bot-contacts">${filteredEntries.map(entry => renderHomeEntryRow(entry, { showArchivedBadge: entry.archived })).join('') || '<p class="sidebar-empty">没有匹配的群聊</p>'}</div></section>`;
+    } else {
+      if (pinnedEntries.length) {
+        contactsHtml += `<section class="sidebar-section pinned-section"><div class="pinned-shelf">${pinnedEntries.map(renderHomePinnedTile).join('')}</div></section>`;
+      }
+      if (defaultEntries.length || archivedEntries.length || !homeOrg.folders.length) {
+        const collapsed = isFolderCollapsed(DEFAULT_FOLDER_ID);
+        const archiveAssistantHtml = archivedEntries.length ? (() => {
+          const previewNames = archivedEntries.slice(0, 3).map(e => e.title).join('、')
+            + (archivedEntries.length > 3 ? ` 等 ${archivedEntries.length} 个群` : '');
+          const hasSelectedArchived = archivedEntries.some(e => e.selected);
+          return `<button type="button" class="contact-row archive-assistant-row ${hasSelectedArchived ? 'selected' : ''}" data-action="open-archive-assistant" title="归档群助手（${archivedEntries.length} 个已归档群聊）">
+            <span class="contact-avatar-wrap"><span class="archive-assistant-avatar" aria-hidden="true">${icon('archive', 20)}</span></span>
+            <span class="contact-copy"><span class="contact-heading"><strong>归档群助手</strong><span class="archive-assistant-count">${archivedEntries.length}</span></span><span class="contact-preview">${esc(previewNames)}</span></span>
+          </button>`;
+        })() : '';
+        const defaultBodyHtml = defaultEntries.map(renderHomeEntryRow).join('') + archiveAssistantHtml;
+        contactsHtml += `<section class="sidebar-section folder-section ${collapsed ? 'is-collapsed' : ''}"><div class="folder-header-row"><button type="button" class="folder-header ${collapsed ? 'collapsed' : ''}" data-action="toggle-folder" data-id="${DEFAULT_FOLDER_ID}"><span class="folder-header-label"><span>群聊</span>${icon('chevronDown', 13)}</span><span class="folder-count">${defaultEntries.length + archivedEntries.length}</span></button>${claimListActions()}</div>
+          <div class="bot-contacts">${defaultBodyHtml || '<p class="sidebar-empty">点右侧 + 开始建一个新群</p>'}</div></section>`;
+      }
+      for (const folder of homeOrg.folders) {
+        const folderKeys = new Set(folder.keys || []);
+        const folderEntries = unpinnedEntries.filter(entry => folderKeys.has(entry.key));
+        const collapsed = isFolderCollapsed(folder.id);
+        contactsHtml += `<section class="sidebar-section folder-section ${collapsed ? 'is-collapsed' : ''}"><div class="folder-header-row"><button type="button" class="folder-header ${collapsed ? 'collapsed' : ''}" data-action="toggle-folder" data-id="${esc(folder.id)}" data-folder-id="${esc(folder.id)}"><span class="folder-header-label"><span>${esc(folder.name)}</span>${icon('chevronDown', 13)}</span><span class="folder-count">${folderEntries.length}</span></button>${claimListActions()}</div>
+          <div class="bot-contacts">${folderEntries.map(renderHomeEntryRow).join('') || '<p class="sidebar-empty">右键任意群聊可移入此分组</p>'}</div></section>`;
+      }
+      if (systemEntries.length) {
+        const collapsed = isFolderCollapsed('__system__');
+        contactsHtml += `<section class="sidebar-section folder-section system-folder-section ${collapsed ? 'is-collapsed' : ''}"><div class="folder-header-row"><button type="button" class="folder-header ${collapsed ? 'collapsed' : ''}" data-action="toggle-folder" data-id="__system__"><span class="folder-header-label"><span>系统</span>${icon('chevronDown', 13)}</span><span class="folder-count">${systemEntries.length}</span></button>${claimListActions()}</div>
+          <div class="bot-contacts">${systemEntries.map(renderHomeEntryRow).join('')}</div></section>`;
+      }
     }
   }
   const identity = ownerIdentity();
@@ -4890,12 +4958,9 @@ function renderTopbar() {
     ${identity.signedIn ? `<div class="apps-menu-divider"></div><button data-hub-action="logout">${icon('close', 16)}<span>退出账号</span></button>` : ''}
   </div>` : '';
   const connected = ui.streamConnected && ui.protocolReady;
-  const creatingActive = ui.view === 'chat' && ui.creatingRoom;
   const nodeStrip = hub?.renderNodeFilterBar?.() || '';
   const html = `<div class="sidebar-toolbar"><summon-wordmark></summon-wordmark>
-      <div class="search-slot ${ui.searchOpen ? 'open' : ''}">${ui.searchOpen ? `<input id="room-search" value="${esc(ui.roomQuery)}" placeholder="搜索群聊" aria-label="搜索群聊">` : ''}
-        <button class="round-button" data-action="toggle-search" title="搜索群聊" aria-label="搜索群聊">${icon('search', 20)}</button></div>
-      <button class="round-button create-button ${creatingActive ? 'selected' : ''}" data-action="new-room" title="新建群聊" aria-label="新建群聊" aria-pressed="${creatingActive}">${icon('plus', 23)}</button></div>
+      <button type="button" class="sidebar-toggle-btn sidebar-toolbar-toggle" data-action="toggle-sidebar" title="收起侧栏" aria-label="收起侧栏">${icon('panel', 18)}</button></div>
     ${nodeStrip}
     <div class="contacts-scroll">${contactsHtml}</div>
     <div class="sidebar-controls">

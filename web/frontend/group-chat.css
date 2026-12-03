@@ -33,13 +33,9 @@ button, a, input, textarea, select { touch-action: manipulation; }
 button:focus-visible, a:focus-visible, select:focus-visible { outline-color: #657a64; }
 .app-shell { height: var(--ui-vh); min-height: 0; }
 .contact-sidebar { width: clamp(280px, 22vw, 336px); background: var(--sidebar-background); border-right: 1px solid var(--line); }
-.sidebar-toolbar { height: 76px; padding: 18px 18px 16px 22px; gap: 8px; align-items: center; }
+.sidebar-toolbar { height: 54px; padding: 10px 12px 6px 18px; gap: 8px; align-items: center; }
 .round-button { width: 36px; height: 36px; min-width: 36px; color: #53544f; border: 1px solid var(--line); background: #fff; box-shadow: none; }
 .round-button:hover { background: #eeefeb; }
-.search-slot:not(.open) .round-button { width: 34px; min-width: 34px; border: 0; background: transparent; }
-.search-slot.open { position: absolute; inset: 18px 62px 16px 18px; z-index: 2; background: #fff; border-radius: 12px; border-color: #d9dcd4; box-shadow: 0 2px 8px #20202006; }
-.search-slot.open .round-button { width: 36px; min-width: 36px; height: 36px; background: transparent; }
-.search-slot input { font-size:var(--text-meta); padding-left: 12px; }
 .contacts-scroll { scrollbar-color: #d8d9d2 transparent; scrollbar-gutter: stable; padding: 4px 0 16px; mask-image: linear-gradient(to bottom, transparent, #000 12px, #000 calc(100% - 10px), transparent); }
 .sidebar-section { padding: 0 12px; }
 .sidebar-section-heading { display: flex; align-items: center; justify-content: space-between; padding: 0 10px; min-height: 36px; margin-bottom: 3px; }
@@ -428,7 +424,7 @@ html.dark .user-avatar.is-initial { background: rgba(140, 166, 138, 0.24); color
 }
 .desktop-overlay :is(.sidebar-toolbar, .floating-header, .detail-panel-toolbar) :is(img, svg) { -webkit-user-drag: none; }
 .desktop-overlay .floating-header { pointer-events: auto; }
-.desktop-overlay .sidebar-toolbar { min-height: calc(56px / var(--ui-zoom)); padding-left: calc(22px + var(--window-controls-left-inset)); }
+.desktop-overlay .sidebar-toolbar { min-height: calc(52px / var(--ui-zoom)); padding-left: calc(18px + var(--window-controls-left-inset)); }
 .desktop-overlay .chat-layout:not(.detail-open) .floating-header { padding-right: calc(18px + var(--window-controls-right-inset)); }
 .desktop-overlay .chat-layout:not(.detail-open) .chat-title-pill { max-width: min(320px, calc(100% - 2 * var(--window-controls-right-inset) - 320px)); }
 .desktop-overlay .chat-layout:not(.detail-open) .header-members { display: none; }
@@ -436,17 +432,19 @@ html.dark .user-avatar.is-initial { background: rgba(140, 166, 138, 0.24); color
 .desktop-overlay .usage-header { padding-right: var(--window-controls-right-inset); }
 .desktop-overlay .connection-banner { padding-right: calc(22px + var(--window-controls-right-inset)); }
 
-/* macOS window buttons keep their own top row; the logo and actions sit below. */
+/* macOS traffic lights share a single airy top bar with the Summon wordmark and sidebar toggle. */
 .desktop-overlay[data-desktop-platform="darwin"] .sidebar-toolbar {
-  --mac-titlebar-clearance: calc(44px / var(--ui-zoom));
-  height: calc(var(--mac-titlebar-clearance) + 60px);
-  min-height: calc(var(--mac-titlebar-clearance) + 60px);
-  padding: var(--mac-titlebar-clearance) 18px 16px 22px;
+  height: max(48px, calc(46px / var(--ui-zoom)));
+  min-height: max(48px, calc(46px / var(--ui-zoom)));
+  padding: 0 12px 0 calc(8px + var(--window-controls-left-inset));
   justify-content: flex-start;
   align-items: center;
 }
-.desktop-overlay[data-desktop-platform="darwin"] .search-slot.open {
-  inset: var(--mac-titlebar-clearance) 62px 16px 22px;
+.desktop-overlay[data-desktop-platform="darwin"] .sidebar-toolbar summon-wordmark {
+  font-size: 21px;
+}
+.desktop-overlay[data-desktop-platform="darwin"] .app-shell.sidebar-collapsed .contact-sidebar {
+  padding-top: calc(44px / var(--ui-zoom));
 }
 
 /* Tauri handles window dragging natively via startDragging(); disable Chromium CSS app-region on WebView2 to avoid conflicts. */
