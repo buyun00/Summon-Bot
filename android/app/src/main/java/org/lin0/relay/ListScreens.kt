@@ -349,21 +349,9 @@ fun ConversationListScreen(
         null -> Unit
     }
 
-    val allEntries = remember(store.rooms, store.bots, store.hubNodes, store.filterNodeID, store.remoteNodeRooms, store.remoteNodeBots, store.isConnected, store.settings.userName) {
+    val allEntries = remember(store.rooms, store.bots, store.hubNodes, store.filterNodeID, store.remoteNodeRooms, store.remoteNodeBots, store.isConnected, store.settings.userName, store.roomActivities, store.activeNodeID) {
         val groupRooms = store.rooms.filter { it.isGroup }
         val multiOnline = store.onlineNodes.size > 1
-        fun exclusiveWorkingBot(room: SummonRoom): SummonBot? {
-            if (!store.isConnected) return null
-            val candidates = mutableListOf<SummonBot>()
-            room.leadBotId?.let { leadId -> store.bots.firstOrNull { it.id == leadId }?.let { candidates.add(it) } }
-            for (memberId in room.members) {
-                if (memberId == "user" || memberId == room.leadBotId) continue
-                val bot = store.bots.firstOrNull { it.id == memberId } ?: continue
-                if (bot.roleId in listOf("eggbot", "tool-onboarding")) continue
-                if (groupRooms.count { memberId in it.members } <= 1) candidates.add(bot)
-            }
-            return candidates.firstOrNull { it.resolvedActivity == "working" }
-        }
 
         val sourceItems = if (store.hubNodes.isEmpty()) {
             groupRooms.map { Triple("", "", it) }
@@ -374,7 +362,8 @@ fun ConversationListScreen(
             .map { (nodeId, nodeName, room) ->
                 val last = room.lastMessage
                 val sameNode = nodeId.isEmpty() || nodeId == store.activeNodeID
-                val activeBot = if (sameNode) exclusiveWorkingBot(room) else null
+                val workingIDs = if (store.isConnected && sameNode) store.workingBotIDsForRoom(room.id) else emptySet()
+                val activeBot = store.bots.firstOrNull { it.id in workingIDs }
                 val summary = when {
                     activeBot != null -> "${activeBot.name} · 正在处理…"
                     last != null && last.card != null -> {

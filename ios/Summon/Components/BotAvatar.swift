@@ -19,11 +19,14 @@ struct BotAvatar:View {
     var secondary:String?=nil
     var ink:String?=nil
     var paper:String?=nil
-    var motion:String="idle"
+    var motion:String?="idle"
     var animated:Bool=false
     var groupOutline:Color?=nil
+    var identity:String=""
     private var role:String {PaperLibrary.role(shape)}
-    private var shouldAnimate:Bool { !reduceMotion && decodedImage == nil && (animated || motion != "idle") }
+    private var requestedMotion: String { motion ?? "idle" }
+    private var canAnimate: Bool { motion != nil && !reduceMotion && decodedImage == nil && scenePhase == .active }
+    private var shouldAnimate: Bool { canAnimate && (animated || requestedMotion != "idle" || driver.isCompleting) }
     @MainActor private static let decodedImageCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 128
@@ -64,26 +67,30 @@ struct BotAvatar:View {
                 do { try await Task.sleep(for: .milliseconds(16)) } catch { break }
             }
         }
-        .onChange(of:motion,initial:true) {_,value in driver.requested=value}
-        .task(id:"\(role)-\(scenePhase)-\(shouldAnimate)") {
-            guard scenePhase == .active, shouldAnimate else {return}
-            var last=Date.timeIntervalSinceReferenceDate
-            while !Task.isCancelled {
+        .task(id: "\(role)-\(identity)-\(motion ?? "")-\(canAnimate)-\(animated)") {
+            guard canAnimate else { driver.reset(role: role, state: requestedMotion); return }
+            var last = ProcessInfo.processInfo.systemUptime
+            driver.step(role: role, identity: identity, state: requestedMotion, now: last, dt: 0)
+            while !Task.isCancelled && (animated || requestedMotion != "idle" || driver.isCompleting) {
                 do {try await Task.sleep(for:.milliseconds(33))} catch {break}
-                let now=Date.timeIntervalSinceReferenceDate
-                driver.step(role:role,state:driver.requested,dt:min(now-last,0.064));last=now
+                guard !Task.isCancelled else { break }
+                let now = ProcessInfo.processInfo.systemUptime
+                driver.step(role: role, identity: identity, state: requestedMotion, now: now, dt: min(now - last, 0.064))
+                last = now
             }
         }
     }
     private func draw(_ input:GraphicsContext,_ bounds:CGSize) {
-        let frame=shouldAnimate ? driver.frame ?? PaperLibrary.frame(role:role,state:motion,time:0) : PaperLibrary.frame(role:role,state:motion,time:0)
+        let frame = (shouldAnimate ? driver.frame : nil) ?? PaperLibrary.frame(role: role, state: requestedMotion, time: 0)
         let appearance = look ?? PaperLook.make(shape: shape, color: color, secondary: secondary, ink: ink, paper: paper)
         let body=frame.outlinePath ?? appearance.body,paint=appearance.color(0),backing=appearance.color(1),edge=appearance.color(2),eyes=appearance.color(3)
         // Keep the silhouette, paper backing and separator inside the nominal size while allowing animated arcs to orbit freely.
         let inset = groupOutline == nil ? 0 : min(4, size * 0.08)
         let scale = (size - inset * 2)/316*1.5
         var context=input;context.translateBy(x:bounds.width/2,y:bounds.height/2);context.scaleBy(x:scale,y:scale)
-        let arcs=motion == "work" ? PaperLibrary.arcs(time:driver.age) : (frame.effects["arcs"] as? [[String:Any]] ?? []).map { PaperLibrary.Arc(back:PaperLibrary.path($0["back"] as? [[Any]] ?? []),front:PaperLibrary.path($0["front"] as? [[Any]] ?? []),width:$0["width"] as? Double ?? 1,opacity:$0["opacity"] as? Double ?? 1) }
+        let arcs = motion == "work" && PaperLibrary.work?.clips[role] == nil
+            ? PaperLibrary.arcs(time: shouldAnimate ? driver.age : 0)
+            : (frame.effects["arcs"] as? [[String:Any]] ?? []).map { PaperLibrary.Arc(back:PaperLibrary.path($0["back"] as? [[Any]] ?? []),front:PaperLibrary.path($0["front"] as? [[Any]] ?? []),width:$0["width"] as? Double ?? 1,opacity:$0["opacity"] as? Double ?? 1) }
         func drawDots(_ input:GraphicsContext, color dotColor: Color) {
             for dot in frame.effects["dots"] as? [[String:Any]] ?? [] {
                 var c=input;c.opacity=dot["alpha"] as? Double ?? 1

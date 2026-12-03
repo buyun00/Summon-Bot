@@ -118,11 +118,13 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -228,6 +230,8 @@ fun ChatScreen(
     val roomExecutions = store.executionsForRoom(roomID)
     val roomActivities = store.activitiesForRoom(roomID)
     val optimisticWork = store.optimisticWorkForRoom(roomID)
+    val workingBotIDs = if (store.isRoomOpen(roomID)) store.workingBotIDsForRoom(roomID) else null
+    fun workMotion(botId: String): String? = workingBotIDs?.let { if (botId in it) "work" else "idle" }
     var selectedTaskId by remember(roomID) { mutableStateOf<String?>(null) }
     val selectedTask = remember(roomTasks, selectedTaskId) {
         roomTasks.firstOrNull { it.id == selectedTaskId } ?: roomTasks.firstOrNull()
@@ -265,16 +269,10 @@ fun ChatScreen(
             }
             items += ActiveBotStatus(key, bot, name, status, ref)
         }
-        if (directBot != null && !directBot.isPaused && seen.add(directBot.id)) {
-            when (directBot.resolvedActivity) {
-                "working" -> items += ActiveBotStatus(directBot.id, directBot, directBot.name, "正在处理中", null)
-                "error" -> items += ActiveBotStatus(directBot.id, directBot, directBot.name, "运行异常", null)
-            }
-        }
         if (items.isEmpty() && optimisticWork != null) {
             val bot = store.bot(optimisticWork.botId)
             val name = bot?.name ?: store.name(optimisticWork.botId)
-            val status = if (room?.autoTitlePending == true) "正在理解需求并命名群聊" else "正在工作"
+            val status = if (room?.autoTitlePending == true) "等待 Bot 命名群聊" else "等待 Bot 响应"
             items += ActiveBotStatus(optimisticWork.botId, bot, name, status, null)
         }
         items
@@ -298,6 +296,29 @@ fun ChatScreen(
     var executionsExpanded by remember(roomID) { mutableStateOf(false) }
     var drawerShowsExecutions by remember(roomID) { mutableStateOf(false) }
     var activityTickerIndex by remember(roomID) { mutableIntStateOf(0) }
+    var lastWorkingTickerItem by remember(roomID) { mutableStateOf<ActiveBotStatus?>(null) }
+    val safeActivityIndex = if (activeBotItems.isEmpty()) 0 else activityTickerIndex % activeBotItems.size
+    val nextTickerItem = activeBotItems.getOrNull(safeActivityIndex).takeIf { roomTasks.isEmpty() && workingBotIDs != null }
+    val nextWorkingTickerItem = nextTickerItem?.takeIf { workingBotIDs?.contains(it.key) == true }
+    val latestWorkingTickerItem by rememberUpdatedState(nextWorkingTickerItem)
+    val finishingCandidate = lastWorkingTickerItem?.takeIf {
+        roomTasks.isEmpty() && workingBotIDs?.contains(it.key) == false && it.bot != null
+    }
+    val avatarContext = LocalContext.current
+    val tickerMotionEnabled = workingBotIDs != null && paperAnimationEnabled()
+    val tickerCompletionDuration = if (tickerMotionEnabled) {
+        finishingCandidate?.bot?.let { PaperLibrary.completionDuration(avatarContext, it.resolvedAvatar.shape) }
+    } else null
+    val completingTickerItem = finishingCandidate?.takeIf { tickerCompletionDuration != null }
+    val displayedTickerItem = completingTickerItem ?: nextTickerItem
+    SideEffect {
+        if (completingTickerItem == null) lastWorkingTickerItem = nextWorkingTickerItem
+    }
+    LaunchedEffect(completingTickerItem?.key, tickerCompletionDuration) {
+        if (tickerCompletionDuration == null) return@LaunchedEffect
+        delay((tickerCompletionDuration * 1000).toLong())
+        lastWorkingTickerItem = latestWorkingTickerItem
+    }
     var showReferences by remember(roomID) { mutableStateOf(false) }
     var attachMenu by remember { mutableStateOf(false) }
     var targetMenu by remember { mutableStateOf(false) }
@@ -561,9 +582,9 @@ fun ChatScreen(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     if (directBot != null) {
-                        MemberAvatar(directBot, 24.dp)
+                        MemberAvatar(directBot, 24.dp, motion = workMotion(directBot.id))
                     } else if (room != null) {
-                        RoomAvatar(room, store.bots, 24.dp, showOutline = false)
+                        RoomAvatar(room, store.bots, 24.dp, showOutline = false, workingBotIDs = workingBotIDs)
                     }
                     Text(
                         title,
@@ -1153,7 +1174,7 @@ fun ChatScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    item.bot?.let { MemberAvatar(it, 22.dp, motion = "work") }
+                                    item.bot?.let { MemberAvatar(it, 22.dp, motion = workMotion(it.id)) }
                                     Column(Modifier.weight(1f)) {
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Text(item.name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1179,7 +1200,8 @@ fun ChatScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     actorId?.let { store.bot(it) }?.let { bot ->
-                                        MemberAvatar(bot, 22.dp, motion = if (isLive) "work" else "idle")
+                                        val motion = workMotion(bot.id)
+                                        MemberAvatar(bot, 22.dp, motion = if (isLive || motion == "idle") motion else null)
                                     }
                                     Column(Modifier.weight(1f)) {
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1236,7 +1258,7 @@ fun ChatScreen(
                 }
             }
             AnimatedVisibility(
-                visible = roomTasks.isNotEmpty() || activeBotItems.isNotEmpty(),
+                visible = roomTasks.isNotEmpty() || displayedTickerItem != null,
                 enter = fadeIn() + slideInVertically { it / 2 },
                 exit = fadeOut(),
             ) {
@@ -1326,7 +1348,9 @@ fun ChatScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         ownerBot?.let {
-                                            MemberAvatar(it, 20.dp, motion = if (task.status == "active" && !task.stalled && rtStatus == null) "work" else "idle")
+                                            val motion = workMotion(it.id)
+                                            val live = task.status == "active" && !task.stalled && rtStatus == null
+                                            MemberAvatar(it, 20.dp, motion = if (live || motion == "idle") motion else null)
                                         }
                                         Text(
                                             labelText,
@@ -1416,9 +1440,7 @@ fun ChatScreen(
                             }
                         }
                     }
-                } else if (activeBotItems.isNotEmpty()) {
-                    val safeIndex = activityTickerIndex % activeBotItems.size
-                    val current = activeBotItems[safeIndex]
+                } else if (displayedTickerItem != null) {
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -1430,7 +1452,8 @@ fun ChatScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         AnimatedContent(
-                            targetState = current,
+                            targetState = displayedTickerItem,
+                            contentKey = { it.key },
                             transitionSpec = {
                                 (slideInVertically { it } + fadeIn()) togetherWith (slideOutVertically { -it } + fadeOut())
                             },
@@ -1440,13 +1463,13 @@ fun ChatScreen(
                             BotWorkingIndicator(
                                 item.bot,
                                 item.name,
-                                item.status,
-                                motion = if (item.status == "运行异常") "failed" else "work",
+                                if (item.key == completingTickerItem?.key) "" else item.status,
+                                motion = workMotion(item.key),
                             )
                         }
-                        if (activeBotItems.size > 1) {
+                        if (completingTickerItem == null && activeBotItems.size > 1) {
                             Text(
-                                "${safeIndex + 1}/${activeBotItems.size}",
+                                "${safeActivityIndex + 1}/${activeBotItems.size}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.textSecondary,
                             )

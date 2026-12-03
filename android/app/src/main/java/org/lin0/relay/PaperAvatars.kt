@@ -1,7 +1,11 @@
 package org.lin0.relay
 
 import android.content.Context
+import android.database.ContentObserver
 import android.graphics.Path
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import org.json.JSONObject
 import org.json.JSONArray
 import androidx.compose.foundation.Canvas
@@ -29,6 +33,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.isActive
 import kotlin.math.*
+import kotlin.random.Random
 
 private data class PaperLook(val points: FloatArray, val colors: List<Color>) {
     fun blend(from: PaperLook, amount: Float) = PaperLook(
@@ -42,12 +47,10 @@ private data class PaperLook(val points: FloatArray, val colors: List<Color>) {
     }
     companion object {
         fun make(context: Context, shape: String, color: String, secondary: String?, ink: String?, paper: String?): PaperLook {
-            val commands=PaperLibrary.data(context).getJSONObject("characters").getJSONObject(PaperLibrary.role(shape)).getJSONArray("body")
-            val values=mutableListOf<Float>()
-            for(i in 0 until commands.length()){val row=commands.getJSONArray(i);for(j in 1 until row.length())values.add(row.getDouble(j).toFloat())}
+            val outline = PaperLibrary.model(context, PaperLibrary.role(shape)).outline
             val pigment=summonColor(color)
             val light=pigment.red*.2126f+pigment.green*.7152f+pigment.blue*.0722f
-            return PaperLook(values.toFloatArray(),listOf(pigment,summonColor(secondary ?: "#E6DDC8"),summonColor(ink ?: "#414A3C"),summonColor(if(light>.69f)"#485346" else paper ?: "#FFFBF0")))
+            return PaperLook(outline,listOf(pigment,summonColor(secondary ?: "#E6DDC8"),summonColor(ink ?: "#414A3C"),summonColor(if(light>.69f)"#485346" else paper ?: "#FFFBF0")))
         }
     }
 }
@@ -81,8 +84,31 @@ object PaperLibrary {
             return copy(body=mix(from.body,body),eyes=eyes.mapIndexed{i,e->if(i<from.eyes.size)mix(from.eyes[i],e) else e},alpha=from.alpha+(alpha-from.alpha)*k,outline=outline?.let{to->from.outline?.let{mix(it,to)} ?: to})
         }
     }
-    data class Clip(val duration:Float,val once:Boolean,val pingpong:Boolean,val frames:List<Frame>)
-    data class Model(val body:Path,val clips:Map<String,Clip>)
+    data class Clip(val duration: Double, val once: Boolean, val pingpong: Boolean, val frames: List<Frame>) {
+        fun frameAt(time: Double, fps: Double = 20.0, playOnce: Boolean = false): Frame {
+            val position = when {
+                once || playOnce -> min(time, duration)
+                pingpong -> {
+                    val phase = time % (duration * 2)
+                    if (phase <= duration) phase else duration * 2 - phase
+                }
+                else -> time % duration
+            }
+            val x = min(max(0.0, position) * fps, frames.lastIndex.toDouble())
+            val lo = x.toInt()
+            return frames[min(lo + 1, frames.lastIndex)].blend(frames[lo], (x - lo).toFloat())
+        }
+    }
+    data class Work(
+        val gestureChance: Double,
+        val morph: Double,
+        val gestures: List<String>,
+        val completionClip: String,
+        val completionMorph: Double,
+        val fps: Double,
+        val clips: Map<String, Clip>,
+    )
+    data class Model(val outline: FloatArray, val clips: Map<String, Clip>, val work: Work?, val workBase: Clip?)
     data class Arc(val back:Path,val front:Path,val width:Float,val alpha:Float)
     private val models=mutableMapOf<String,Model>()
     private var rings:List<List<Arc>>?=null
@@ -94,18 +120,55 @@ object PaperLibrary {
             if(dots==null)emptyList() else (0 until dots.length()).map{i->val d=dots.getJSONObject(i);Dot(d.getDouble("x").toFloat(),d.getDouble("y").toFloat(),d.getDouble("r").toFloat(),d.getDouble("alpha").toFloat(),d.optJSONArray("path")?.let{path(it)},d.optDouble("rotation",0.0).toFloat())},
             row.optBoolean("dotsBehind"),if(arcs==null)emptyList() else (0 until arcs.length()).map{arc(arcs.getJSONObject(it))},row.optJSONArray("notification")?.let{floats(it)})
     }
+    private fun parseClip(clip: JSONObject): Clip {
+        val rows = clip.getJSONArray("rows")
+        val duration = clip.getDouble("duration")
+        require(duration > 0 && rows.length() > 0)
+        return Clip(duration, clip.getBoolean("once"), clip.getBoolean("pingpong"),
+            (0 until rows.length()).map { parseFrame(rows.getJSONObject(it)) })
+    }
+    private var workConfig: Result<Work>? = null
+    private fun work(context: Context): Work? = (workConfig ?: runCatching {
+        val json = JSONObject(context.assets.open("paper-work.json").bufferedReader().use { it.readText() })
+        val gestures = json.getJSONArray("gestures")
+        val completion = json.getJSONObject("completion")
+        val clips = json.getJSONObject("clips")
+        val rollPeriod = json.getDouble("rollPeriod")
+        val morph = json.getDouble("morph")
+        val completionMorph = completion.getDouble("morph")
+        val fps = json.getDouble("fps")
+        require(rollPeriod > 0 && morph > 0 && completionMorph > 0 && fps > 0)
+        val workClips = clips.keys().asSequence().associateWith { parseClip(clips.getJSONObject(it)) }
+            .filterValues { it.duration == rollPeriod }
+        Work(json.getDouble("gestureChance"), morph,
+            (0 until gestures.length()).map { gestures.getString(it) }, completion.getString("clip"),
+            completionMorph, fps, workClips)
+    }.also { workConfig = it }).getOrNull()
+
     fun model(context:Context,role:String):Model=models.getOrPut(role){
         val model=data(context).getJSONObject("characters").getJSONObject(role);val clips=model.getJSONObject("frames");val shared=data(context).getJSONObject("sharedClips")
-        Model(path(model.getJSONArray("body")),(clips.keys().asSequence().toList()+shared.keys().asSequence().toList()).associateWith{key->
-            val clip=shared.optJSONObject(key) ?: clips.getJSONObject(key);val rows=clip.getJSONArray("rows")
-            Clip(clip.getDouble("duration").toFloat(),clip.getBoolean("once"),clip.getBoolean("pingpong"),(0 until rows.length()).map{i->parseFrame(rows.getJSONObject(i))})
-        })
+        val work = work(context)
+        val commands = model.getJSONArray("body")
+        val outline = buildList {
+            for (index in 0 until commands.length()) {
+                val command = commands.getJSONArray(index)
+                for (coordinate in 1 until command.length()) add(command.getDouble(coordinate).toFloat())
+            }
+        }.toFloatArray()
+        Model(outline,(clips.keys().asSequence().toList()+shared.keys().asSequence().toList()).associateWith{key->
+            parseClip(shared.optJSONObject(key) ?: clips.getJSONObject(key))
+        }, work, work?.clips?.get(role))
     }
-    fun frame(model:Model,state:String,time:Float):Frame {
-        val clip=model.clips[state] ?: model.clips.getValue("idle")
-        val age=if(clip.once)min(time,clip.duration) else if(clip.pingpong){val t=time%(clip.duration*2);if(t<=clip.duration)t else clip.duration*2-t} else time%clip.duration
-        val x=min(max(0f,age)*20,clip.frames.lastIndex.toFloat());val lo=x.toInt();val hi=min(lo+1,clip.frames.lastIndex)
-        return clip.frames[hi].blend(clip.frames[lo],x-lo)
+    fun frame(model: Model, state: String, time: Double): Frame {
+        if (state == "work" && model.workBase != null && model.work != null) {
+            return model.workBase.frameAt(time, model.work.fps)
+        }
+        return (model.clips[state] ?: model.clips.getValue("idle")).frameAt(time)
+    }
+    fun completionDuration(context: Context, shape: String): Double? {
+        val model = model(context, role(shape))
+        val work = model.work ?: return null
+        return model.workBase?.let { model.clips[work.completionClip]?.duration }
     }
     fun arcs(context:Context,time:Float):List<Arc>{
         val clips=rings ?: data(context).getJSONObject("rings").getJSONArray("rows").let{rows->(0 until rows.length()).map{i->val list=rows.getJSONArray(i);(0 until list.length()).map{j->val a=list.getJSONObject(j);Arc(path(a.getJSONArray("back")),path(a.getJSONArray("front")),a.getDouble("width").toFloat(),a.getDouble("opacity").toFloat())}}}.also{rings=it}
@@ -113,8 +176,143 @@ object PaperLibrary {
     }
 }
 
+private class PaperMotion(private val model: PaperLibrary.Model, private val identity: String) {
+    private data class Gesture(val clip: PaperLibrary.Clip, val started: Double, val endsAt: Double)
+    private data class Completion(val clip: PaperLibrary.Clip, val started: Double, val from: PaperLibrary.Frame)
+
+    var frame by mutableStateOf(PaperLibrary.frame(model, "idle", 0.0))
+        private set
+    var age = 0.0
+        private set
+    val isCompleting: Boolean get() = completion != null
+    private var current = "idle"
+    private var previous: PaperLibrary.Frame? = null
+    private var workStarted = 0.0
+    private var phase = 0.0
+    private var workRound = 0
+    private var lastGesture: String? = null
+    private var gesture: Gesture? = null
+    private var completion: Completion? = null
+
+    fun reset(state: String) {
+        current = "idle"
+        age = 0.0
+        previous = null
+        gesture = null
+        completion = null
+        frame = PaperLibrary.frame(model, state, 0.0)
+    }
+
+    private fun morph(start: PaperLibrary.Frame, end: PaperLibrary.Frame, progress: Double): PaperLibrary.Frame {
+        val amount = (progress * progress * (3 - 2 * progress)).toFloat()
+        return when {
+            start.outline == null && end.outline != null -> end.blend(start.copy(outline = model.outline), amount)
+            start.outline != null && end.outline == null -> end.copy(outline = model.outline).blend(start, amount)
+            else -> end.blend(start, amount)
+        }
+    }
+
+    fun step(state: String, now: Double, dt: Double) {
+        val work = model.work
+        val base = model.workBase
+        if (work != null && base != null) {
+            if (state == "work") {
+                if (current != "work") {
+                    current = "work"
+                    previous = null
+                    completion = null
+                    val hash = identity.fold(2_166_136_261u) { acc, char -> (acc xor char.code.toUInt()) * 16_777_619u }
+                    phase = (hash % (base.duration * 100).roundToInt().coerceAtLeast(1).toUInt()).toDouble() / 100
+                    workStarted = now
+                    workRound = 0
+                    lastGesture = null
+                    gesture = null
+                }
+                val elapsed = now - workStarted + phase
+                val round = (elapsed / base.duration).toInt()
+                if (round > workRound) {
+                    workRound = round
+                    if (Random.nextDouble() < work.gestureChance) {
+                        val name = work.gestures.filter { it != lastGesture }.randomOrNull()
+                        val clip = name?.let(model.clips::get)
+                        if (clip != null) {
+                            lastGesture = name
+                            gesture = Gesture(clip, now, now + clip.duration + 2 * work.morph)
+                        }
+                    }
+                }
+                val baseFrame = base.frameAt(elapsed, work.fps)
+                val playing = gesture
+                frame = if (playing != null && now < playing.endsAt) {
+                    val t = now - playing.started
+                    val target = playing.clip.frameAt(t - work.morph, work.fps, playOnce = true)
+                    val blend = minOf(1.0, t / work.morph, (playing.endsAt - now) / work.morph)
+                    morph(baseFrame, target, blend)
+                } else {
+                    gesture = null
+                    baseFrame
+                }
+                return
+            }
+            if (state == "idle" && current == "work") {
+                model.clips[work.completionClip]?.let { clip ->
+                    completion = Completion(clip, now, frame)
+                    current = "idle"
+                    gesture = null
+                }
+            }
+            val finishing = completion
+            if (finishing != null && state == "idle") {
+                val elapsed = now - finishing.started
+                if (elapsed < finishing.clip.duration) {
+                    val target = finishing.clip.frameAt(elapsed, work.fps, playOnce = true)
+                    val blend = min(1.0, elapsed / work.completionMorph)
+                    frame = morph(finishing.from, target, blend)
+                } else {
+                    reset("idle")
+                }
+                return
+            }
+        }
+        completion = null
+        if (current != state) {
+            previous = frame
+            current = state
+            age = 0.0
+        }
+        age += dt
+        val target = PaperLibrary.frame(model, current, age)
+        val from = previous
+        frame = if (from != null && age < 0.4) {
+            target.blend(from, (1 - (1 - age / 0.4).pow(5)).toFloat())
+        } else {
+            previous = null
+            target
+        }
+    }
+}
+
 @Composable
-fun BotAvatar(shape:String,color:String,image:String?=null,size:Dp=48.dp,modifier:Modifier=Modifier,secondary:String?=null,ink:String?=null,paper:String?=null,motion:String="idle",animated:Boolean=false,groupOutline:Color?=null){
+internal fun paperAnimationEnabled(): Boolean {
+    val resolver = LocalContext.current.contentResolver
+    val setting = Settings.Global.ANIMATOR_DURATION_SCALE
+    fun enabled() = Settings.Global.getFloat(resolver, setting, 1f) != 0f
+    val initial = remember(resolver) { enabled() }
+    val value by produceState(initial, resolver) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                value = enabled()
+            }
+        }
+        resolver.registerContentObserver(Settings.Global.getUriFor(setting), false, observer)
+        value = enabled()
+        awaitDispose { resolver.unregisterContentObserver(observer) }
+    }
+    return value
+}
+
+@Composable
+fun BotAvatar(shape:String,color:String,image:String?=null,size:Dp=48.dp,modifier:Modifier=Modifier,secondary:String?=null,ink:String?=null,paper:String?=null,motion:String?="idle",animated:Boolean=false,groupOutline:Color?=null,identity:String=""){
     val bitmap=remember(image){decodeDataImage(image)}
     val inset=if(groupOutline==null) 0.dp else minOf(4.dp,size*.08f)
     if(bitmap!=null){
@@ -127,35 +325,41 @@ fun BotAvatar(shape:String,color:String,image:String?=null,size:Dp=48.dp,modifie
     }
     val context=LocalContext.current;val role=PaperLibrary.role(shape)
     val model=remember(role){PaperLibrary.model(context,role)}
-    var frame by remember{mutableStateOf(PaperLibrary.frame(model,motion,0f))}
-    var age by remember{mutableFloatStateOf(0f)}
+    val driver = remember(role, identity) { PaperMotion(model, identity) }
+    val requested = motion ?: "idle"
     val targetLook=remember(shape,color,secondary,ink,paper){PaperLook.make(context,shape,color,secondary,ink,paper)}
     var look by remember{mutableStateOf(targetLook)}
-    val requested by rememberUpdatedState(motion)
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val enabled=(animated || motion != "idle") && android.animation.ValueAnimator.areAnimatorsEnabled()
-    LaunchedEffect(targetLook, enabled){
+    val enabled = motion != null && paperAnimationEnabled() && lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+    val animateLook = enabled && (animated || requested != "idle")
+    LaunchedEffect(targetLook, animateLook){
         if(look === targetLook)return@LaunchedEffect
-        if(!enabled){look=targetLook;return@LaunchedEffect}
+        if(!animateLook){look=targetLook;return@LaunchedEffect}
         val from=look;val start=withFrameNanos{it}
         while(isActive){val t=withFrameNanos{((it-start)/420_000_000f).coerceIn(0f,1f)};look=targetLook.blend(from,1-(1-t).pow(3));if(t>=1f)break}
     }
-    LaunchedEffect(role,enabled,lifecycle){
-        if(!enabled||!lifecycle.isAtLeast(Lifecycle.State.STARTED)){frame=PaperLibrary.frame(model,requested,0f);return@LaunchedEffect}
-        var last=0L;var current=requested;var previous:PaperLibrary.Frame?=frame;age=0f
-        while(isActive){withFrameNanos{now->
-            if(last==0L)last=now
-            val dt=(now-last)/1_000_000_000f
-            if(dt>=1f/30){
-                if(current!=requested){previous=frame;current=requested;age=0f}
-                age+=dt.coerceAtMost(.064f)
-                val target=PaperLibrary.frame(model,current,age)
-                frame=if(previous!=null&&age<.4f)target.blend(previous!!,1-(1-age/.4f).pow(5)) else target.also{previous=null}
-                last=now
+    LaunchedEffect(driver, motion, animated, enabled) {
+        if (!enabled) {
+            driver.reset(requested)
+            return@LaunchedEffect
+        }
+        var last = withFrameNanos { it }
+        driver.step(requested, last / 1e9, 0.0)
+        if (!animated && requested == "idle" && !driver.isCompleting) {
+            driver.reset("idle")
+            return@LaunchedEffect
+        }
+        while (isActive && (animated || requested != "idle" || driver.isCompleting)) {
+            withFrameNanos { now ->
+                val dt = (now - last) / 1e9
+                if (dt >= 1.0 / 30) {
+                    driver.step(requested, now / 1e9, dt.coerceAtMost(0.064))
+                    last = now
+                }
             }
-        }}
+        }
     }
-    val displayed=if(enabled)frame else PaperLibrary.frame(model,motion,0f)
+    val displayed = if (enabled) driver.frame else remember(model, requested) { PaperLibrary.frame(model, requested, 0.0) }
     val outline=displayed.outline?.let{points->Path().apply{moveTo(points[0],points[1]);var i=2;while(i+5<points.size){cubicTo(points[i],points[i+1],points[i+2],points[i+3],points[i+4],points[i+5]);i+=6};close()}} ?: remember(look){look.path()}
     val fibers=remember{val rows=PaperLibrary.data(context).getJSONArray("fibers");(0 until rows.length()).map{PaperLibrary.floats(rows.getJSONArray(it))}}
     val isDarkGlass=LocalSummonIsDark.current
@@ -170,7 +374,9 @@ fun BotAvatar(shape:String,color:String,image:String?=null,size:Dp=48.dp,modifie
             fun fill(path:Path,slot:Int){paint.shader=null;paint.style=android.graphics.Paint.Style.FILL;paint.color=look.colors[slot].toArgb();c.drawPath(path,paint)}
             fun matrix(a:FloatArray)=android.graphics.Matrix().apply{setValues(floatArrayOf(a[0],a[2],a[4],a[1],a[3],a[5],0f,0f,1f))}
             val decoColor=if(isDarkGlass) glass.edge else look.colors[0].toArgb()
-            val arcs=if(motion=="work")PaperLibrary.arcs(context,age) else displayed.arcs
+            val arcs = if (motion == "work" && model.workBase == null) {
+                PaperLibrary.arcs(context, if (enabled) driver.age.toFloat() else 0f)
+            } else displayed.arcs
             fun drawDots(){paint.shader=null;for(dot in displayed.dots){paint.style=android.graphics.Paint.Style.FILL;paint.color=decoColor;paint.alpha=(dot.alpha*255).toInt();if(dot.path!=null){val state=c.save();c.translate(dot.x,dot.y);c.rotate(dot.rotation);c.drawPath(dot.path,paint);c.restoreToCount(state)}else c.drawCircle(dot.x,dot.y,dot.radius,paint)};paint.alpha=255}
             fun drawArcs(front:Boolean){paint.shader=null;for(a in arcs){paint.style=android.graphics.Paint.Style.STROKE;paint.color=decoColor;paint.alpha=(a.alpha*255).toInt();paint.strokeWidth=a.width;c.drawPath(if(front)a.front else a.back,paint)};paint.alpha=255}
             drawArcs(false)

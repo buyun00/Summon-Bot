@@ -22,6 +22,7 @@ struct ChatView: View {
     @State private var drawerShowsExecutions = false
     @State private var selectedTaskID: String?
     @State private var activityTickerIndex = 0
+    @State private var lastWorkingTickerItem: ActiveBotItem?
     @State private var localError: String?
     @State private var quoteScrollID: String?
     @State private var nearBottom = true
@@ -73,6 +74,13 @@ struct ChatView: View {
     }
     private var roomExecutions: [SummonJSONValue] { store.executionsForRoom(roomID) }
     private static let liveExecutionStatuses: Set<String> = ["opening", "running", "submitted", "waiting", "queued", "cooling_down", "needs_input", "awaiting_input"]
+    private var workingBotIDs: Set<String>? {
+        store.isRoomOpen(roomID) ? store.workingBotIDsForRoom(roomID) : nil
+    }
+
+    private func workMotion(for botID: String) -> String? {
+        workingBotIDs.map { $0.contains(botID) ? "work" : "idle" }
+    }
 
     private static func formatLiveText(_ raw: String?) -> String {
         let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -120,20 +128,31 @@ struct ChatView: View {
             }
             result.append(ActiveBotItem(id: key, bot: bot, name: name, status: status, ref: SummonReference(exec["execution_ref"])))
         }
-        if let direct = directBot, !direct.isPaused, seen.insert(direct.id).inserted {
-            if direct.resolvedActivity == "working" {
-                result.append(ActiveBotItem(id: direct.id, bot: direct, name: direct.name, status: "正在处理中", ref: nil))
-            } else if direct.resolvedActivity == "error" {
-                result.append(ActiveBotItem(id: direct.id, bot: direct, name: direct.name, status: "运行异常", ref: nil))
-            }
-        }
         if result.isEmpty, let optimistic = store.optimisticWorkForRoom(roomID) {
             let bot = store.bot(id: optimistic.botID)
             let name = bot?.name ?? store.name(for: optimistic.botID)
-            let status = room?.auto_title_pending == true ? "正在理解需求并命名群聊" : "正在工作"
+            let status = room?.auto_title_pending == true ? "等待 Bot 命名群聊" : "等待 Bot 响应"
             result.append(ActiveBotItem(id: optimistic.botID, bot: bot, name: name, status: status, ref: nil))
         }
         return result
+    }
+
+    private var nextTickerItem: ActiveBotItem? {
+        guard roomTasks.isEmpty, workingBotIDs != nil else { return nil }
+        let items = activeBotItems
+        return items.isEmpty ? nil : items[activityTickerIndex % items.count]
+    }
+
+    private var completingTickerItem: ActiveBotItem? {
+        guard !reduceMotion, roomTasks.isEmpty, let workingBotIDs, let item = lastWorkingTickerItem,
+              !workingBotIDs.contains(item.id), let bot = item.bot,
+              PaperLibrary.completionDuration(for: bot.resolvedAvatar.shape) != nil else { return nil }
+        return item
+    }
+
+    private var nextWorkingTickerItem: ActiveBotItem? {
+        guard let item = nextTickerItem, workingBotIDs?.contains(item.id) == true else { return nil }
+        return item
     }
     private var pendingInputExecutions: [SummonJSONValue] {
         roomExecutions.filter { ["needs_input", "awaiting_input"].contains($0["status"].stringValue) }
@@ -415,9 +434,9 @@ struct ChatView: View {
                 Button { showDetails = true } label: {
                     HStack(spacing: 7) {
                         if let bot = directBot {
-                            MemberAvatar(bot: bot, size: 24)
+                            MemberAvatar(bot: bot, size: 24, motion: workMotion(for: bot.id))
                         } else if let room {
-                            RoomAvatar(room: room, size: 24, showOutline: false)
+                            RoomAvatar(room: room, size: 24, showOutline: false, workingBotIDs: workingBotIDs)
                         }
                         Text(title)
                             .summonFont(.subheadline, weight: .semibold)
@@ -457,6 +476,16 @@ struct ChatView: View {
         .task(id: roomID) { await store.selectRoom(roomID) }
         .onAppear { store.ensureRoomActive(roomID) }
         .onDisappear { store.deactivateRoom(roomID) }
+        .onChange(of: nextWorkingTickerItem, initial: true) { _, item in
+            if completingTickerItem == nil { lastWorkingTickerItem = item }
+        }
+        .onChange(of: reduceMotion) { _, _ in lastWorkingTickerItem = nextWorkingTickerItem }
+        .task(id: completingTickerItem?.id) {
+            guard let bot = completingTickerItem?.bot,
+                  let duration = PaperLibrary.completionDuration(for: bot.resolvedAvatar.shape) else { return }
+            do { try await Task.sleep(for: .seconds(duration)) } catch { return }
+            lastWorkingTickerItem = nextWorkingTickerItem
+        }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls): Task { await stageFiles(urls) }
@@ -905,7 +934,9 @@ struct ChatView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         if let ownerBot {
-                            MemberAvatar(bot: ownerBot, size: 20, motion: (task.status == "active" && !task.isStalled) ? "work" : "idle")
+                            let motion = workMotion(for: ownerBot.id)
+                            let live = task.status == "active" && !task.isStalled
+                            MemberAvatar(bot: ownerBot, size: 20, motion: live || motion == "idle" ? motion : nil)
                         }
                         if task.hasUnresolvedAlert {
                             Image(systemName: "exclamationmark.circle.fill")
@@ -1053,7 +1084,7 @@ struct ChatView: View {
                     ForEach(syntheticLive) { item in
                         HStack(spacing: 10) {
                             if let bot = item.bot {
-                                MemberAvatar(bot: bot, size: 22, motion: "work")
+                                MemberAvatar(bot: bot, size: 22, motion: workMotion(for: bot.id))
                             }
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
@@ -1085,7 +1116,8 @@ struct ChatView: View {
                             Button { activeExecutionRef = ref } label: {
                                 HStack(spacing: 10) {
                                     if let actorID, let bot = store.bot(id: actorID) {
-                                        MemberAvatar(bot: bot, size: 22, motion: isLive ? "work" : "idle")
+                                        let motion = workMotion(for: bot.id)
+                                        MemberAvatar(bot: bot, size: 22, motion: isLive || motion == "idle" ? motion : nil)
                                     }
                                     VStack(alignment: .leading, spacing: 2) {
                                         HStack(spacing: 6) {
@@ -1234,10 +1266,9 @@ struct ChatView: View {
             }
             if !roomTasks.isEmpty {
                 taskSummaryDeck
-            } else if !activeBotItems.isEmpty {
+            } else if let current = completingTickerItem ?? nextTickerItem {
                 let items = activeBotItems
                 let safeIndex = items.isEmpty ? 0 : (activityTickerIndex % items.count)
-                let current = items[safeIndex]
                 HStack(spacing: 8) {
                     Button {
                         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
@@ -1248,15 +1279,15 @@ struct ChatView: View {
                             BotWorkingIndicator(
                                 bot: current.bot,
                                 name: current.name,
-                                status: current.status,
-                                motion: current.status == "运行异常" ? "failed" : "work"
+                                status: completingTickerItem == nil ? current.status : "",
+                                motion: workMotion(for: current.id)
                             )
                             .id(current.id)
                             .transition(.asymmetric(
                                 insertion: .move(edge: .bottom).combined(with: .opacity),
                                 removal: .move(edge: .top).combined(with: .opacity)
                             ))
-                            if items.count > 1 {
+                            if completingTickerItem == nil && items.count > 1 {
                                 Text("\(safeIndex + 1)/\(items.count)")
                                     .summonFont(.caption2, weight: .medium)
                                     .foregroundStyle(.secondary)

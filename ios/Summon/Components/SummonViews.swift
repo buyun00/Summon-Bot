@@ -75,7 +75,9 @@ struct MemberAvatar: View {
     var body: some View {
         let avatar = bot?.resolvedAvatar ?? SummonAvatar()
         BotAvatar(shape: avatar.shape, color: avatar.color,
-                  image: avatar.image, size: size, secondary: avatar.secondary, ink: avatar.ink, paper: avatar.paper, motion: motion ?? bot?.activityMotion ?? "idle", groupOutline: groupOutline)
+                  image: avatar.image, size: size, secondary: avatar.secondary, ink: avatar.ink, paper: avatar.paper,
+                  motion: motion, groupOutline: groupOutline, identity: bot?.id ?? "")
+            .id(bot?.id)
     }
 }
 
@@ -137,6 +139,7 @@ struct RoomAvatar: View {
     var background: Color = SummonTheme.background
     var showOutline: Bool = true
     var bots: [SummonBot]? = nil
+    var workingBotIDs: Set<String>? = nil
 
     private var resolvedBots: [SummonBot] {
         bots ?? store?.bots ?? []
@@ -170,7 +173,9 @@ struct RoomAvatar: View {
                                 }
                                 .frame(width: child, height: child)
                         } else {
-                            MemberAvatar(bot: resolvedBots.first { $0.id == id }, size: child, groupOutline: showOutline ? background : nil)
+                            MemberAvatar(bot: resolvedBots.first { $0.id == id }, size: child,
+                                         motion: workingBotIDs.map { $0.contains(id) ? "work" : "idle" },
+                                         groupOutline: showOutline ? background : nil)
                         }
                     }
                     .offset(x: xOffset(index), y: yOffset(index))

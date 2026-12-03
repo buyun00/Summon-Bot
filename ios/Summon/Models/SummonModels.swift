@@ -108,18 +108,6 @@ struct SummonBot: Codable, Identifiable, Equatable, Sendable {
     var avatar: SummonAvatar?
 
     var isPaused: Bool { enabled == false || control?["state"].string == "paused" || activity == "paused" }
-    var resolvedActivity: String {
-        if isPaused { return "paused" }
-        return activity ?? "idle"
-    }
-    var activityMotion: String {
-        switch resolvedActivity {
-        case "paused": "sleep"
-        case "working": "work"
-        case "error": "failed"
-        default: "idle"
-        }
-    }
     var resolvedAvatar: SummonAvatar { avatar ?? SummonAvatar.defaultAvatar(for: id) }
 }
 
@@ -441,6 +429,7 @@ struct SummonRoom: Codable, Identifiable, Equatable, Sendable {
     var revision: Int?
     var lastMessage: SummonMessage?
     var tasks: [SummonRoomTask]? = nil
+    var activities: [SummonRoomActivity]? = nil
     var createdAt: String?
     var updatedAt: String?
 
@@ -488,6 +477,7 @@ struct SummonRoomActivity: Codable, Equatable, Sendable, Identifiable {
     var started_at: String?
     var updated_at: String?
     var id: String { bot_id }
+    var isWorking: Bool { !["waiting_input", "cooling_down", "planned"].contains(phase ?? "") }
 }
 
 struct SummonOptimisticWork: Equatable, Sendable {

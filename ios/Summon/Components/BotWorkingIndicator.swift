@@ -6,14 +6,14 @@ struct BotWorkingIndicator: View {
     let bot: SummonBot?
     var name: String? = nil
     var status: String = "正在仔细分析"
-    var motion: String? = "work"
+    var motion: String? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var isVisible = false
 
     private var animates: Bool {
-        isVisible && scenePhase == .active && !reduceMotion
+        isVisible && scenePhase == .active && !reduceMotion && motion == "work"
     }
 
     private var displayName: String? {
@@ -22,14 +22,14 @@ struct BotWorkingIndicator: View {
     }
 
     private var label: String {
-        [displayName, status].compactMap { $0 }.joined(separator: " · ")
+        [displayName, status.isEmpty ? nil : status].compactMap { $0 }.joined(separator: " · ")
     }
 
     var body: some View {
         HStack(spacing: 8) {
             ZStack {
                 if let bot {
-                    MemberAvatar(bot: bot, size: 24, motion: motion ?? "work")
+                    MemberAvatar(bot: bot, size: 24, motion: motion)
                         .id(bot.id)
                         .transition(.scale(scale: 0.75).combined(with: .opacity))
                 } else {
@@ -73,7 +73,7 @@ struct BotWorkingIndicator: View {
         .onAppear { isVisible = true }
         .onDisappear { isVisible = false }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([displayName, status].compactMap { $0 }.joined(separator: "，"))
+        .accessibilityLabel([displayName, status.isEmpty ? nil : status].compactMap { $0 }.joined(separator: "，"))
     }
 
     private var statusText: some View {

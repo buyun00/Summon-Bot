@@ -130,7 +130,7 @@ class SummonStore(private val app: Context) {
     private var otherComposers = mutableMapOf<String, SummonJson>()
     private var connectionGeneration = 0
     private var historyEpoch: String? = null
-    private var activeRoomID: String? = null
+    private var activeRoomID by mutableStateOf<String?>(null)
     private var includeRemoteOnRefresh = false
     private var remoteRefreshJob: Job? = null
     private val remotePending = mutableSetOf<String>()
@@ -613,6 +613,15 @@ class SummonStore(private val app: Context) {
         }
     }
 
+    fun isRoomOpen(id: String): Boolean = protocolReady && activeRoomID == id
+
+    fun workingBotIDsForRoom(id: String): Set<String> {
+        if (room(id)?.isArchived != false) return emptySet()
+        return activitiesForRoom(id).mapNotNullTo(mutableSetOf()) { activity ->
+            activity.botId.takeIf { activity.isWorking && bot(it)?.isPaused != true }
+        }
+    }
+
     fun messagesForRoom(id: String, includePending: Boolean = true): List<SummonMessage> {
         val remote = messageHistory[id].orEmpty()
         val confirmed = remote.filter(SummonMessage::isOwn).mapNotNull(SummonMessage::clientId).toSet()
@@ -642,7 +651,7 @@ class SummonStore(private val app: Context) {
         else -> ref.id
     }
 
-    fun activitiesForRoom(id: String): List<SummonRoomActivity> = roomActivities[id].orEmpty()
+    fun activitiesForRoom(id: String): List<SummonRoomActivity> = room(id)?.activities ?: roomActivities[id].orEmpty()
     fun tasksForRoom(id: String): List<SummonRoomTask> {
         val list = roomTasks[id] ?: room(id)?.tasks.orEmpty()
         return list.filterNot { task ->

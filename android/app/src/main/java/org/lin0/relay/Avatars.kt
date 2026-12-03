@@ -50,7 +50,7 @@ fun decodeDataImage(value: String?): Bitmap? {
 @Composable
 fun MemberAvatar(bot:SummonBot?,size:Dp=48.dp,modifier:Modifier=Modifier,motion:String?=null,groupOutline:Color?=null) {
     val a=bot?.resolvedAvatar ?: SummonAvatar()
-    BotAvatar(a.shape,a.color,a.image,size,modifier,a.secondary,a.ink,a.paper,motion ?: bot?.activityMotion ?: "idle",groupOutline=groupOutline)
+    BotAvatar(a.shape,a.color,a.image,size,modifier,a.secondary,a.ink,a.paper,motion,groupOutline=groupOutline,identity=bot?.id.orEmpty())
 }
 
 
@@ -116,6 +116,7 @@ fun RoomAvatar(
     size: Dp = 86.dp,
     background: Color = androidx.compose.material3.MaterialTheme.colorScheme.background,
     showOutline: Boolean = true,
+    workingBotIDs: Set<String>? = null,
 ) {
     val palette = LocalSummonPalette.current
     val store = LocalSummonStore.current
@@ -148,7 +149,11 @@ fun RoomAvatar(
                             avatarPath = store?.userProfile?.normalizedAvatarPath,
                         )
                     } else {
-                        MemberAvatar(bots.first { it.id == id }, child, groupOutline = if (showOutline) background else null)
+                        MemberAvatar(
+                            bots.first { it.id == id }, child,
+                            motion = workingBotIDs?.let { if (id in it) "work" else "idle" },
+                            groupOutline = if (showOutline) background else null,
+                        )
                     }
                 }
             }
@@ -157,33 +162,36 @@ fun RoomAvatar(
 }
 
 @Composable
-fun BotWorkingIndicator(bot: SummonBot?, name: String?, status: String, motion: String? = "work") {
+fun BotWorkingIndicator(bot: SummonBot?, name: String?, status: String, motion: String? = null) {
     val palette = LocalSummonPalette.current
     val baseColor = palette.textSecondary
     val shineColor = androidx.compose.material3.MaterialTheme.colorScheme.onBackground
-    val transition = rememberInfiniteTransition(label = "bot-shimmer")
-    val offset by transition.animateFloat(
-        initialValue = -180f,
-        targetValue = 540f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2100, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "shimmer-x",
-    )
     val label = listOfNotNull(name?.takeIf { it.isNotBlank() } ?: bot?.name, status.takeIf { it.isNotBlank() }).joinToString(" · ")
-    val shimmerBrush = androidx.compose.ui.graphics.Brush.linearGradient(
-        colors = listOf(baseColor, shineColor, baseColor),
-        start = androidx.compose.ui.geometry.Offset(offset - 120f, 0f),
-        end = androidx.compose.ui.geometry.Offset(offset + 120f, 0f),
-    )
+    val labelStyle = androidx.compose.material3.MaterialTheme.typography.bodySmall
+    val style = if (motion == "work" && paperAnimationEnabled()) {
+        val transition = rememberInfiniteTransition(label = "bot-shimmer")
+        val offset by transition.animateFloat(
+            initialValue = -180f,
+            targetValue = 540f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2100, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "shimmer-x",
+        )
+        labelStyle.copy(brush = androidx.compose.ui.graphics.Brush.linearGradient(
+            colors = listOf(baseColor, shineColor, baseColor),
+            start = androidx.compose.ui.geometry.Offset(offset - 120f, 0f),
+            end = androidx.compose.ui.geometry.Offset(offset + 120f, 0f),
+        ))
+    } else labelStyle.copy(color = baseColor)
     Row(
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         modifier = Modifier.padding(vertical = 2.dp),
     ) {
         Box(Modifier.size(36.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
             if (bot != null) {
-                MemberAvatar(bot, 24.dp, motion = motion ?: "work")
+                MemberAvatar(bot, 24.dp, motion = motion)
             } else {
                 androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.ok)
             }
@@ -192,7 +200,7 @@ fun BotWorkingIndicator(bot: SummonBot?, name: String?, status: String, motion: 
         androidx.compose.material3.Text(
             text = label,
             maxLines = 1,
-            style = androidx.compose.material3.MaterialTheme.typography.bodySmall.copy(brush = shimmerBrush),
+            style = style,
         )
     }
 }

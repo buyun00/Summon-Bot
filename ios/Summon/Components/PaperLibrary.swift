@@ -58,6 +58,11 @@ struct PaperFrame {
     static let models=data["characters"] as? [String:[String:Any]] ?? [:]
     static let templates=data["templates"] as? [[String:String]] ?? []
     static let bodies=models.mapValues { PaperLibrary.path($0["body"] as? [[Any]] ?? []) }
+    private static let outlines = models.mapValues { model in
+        (model["body"] as? [[Any]] ?? []).flatMap { command in
+            command.dropFirst().compactMap { ($0 as? NSNumber)?.doubleValue }
+        }
+    }
     static let fibers=data["fibers"] as? [[Double]] ?? []
     static let fibersPath: Path = {
         var path = Path()
@@ -67,21 +72,78 @@ struct PaperFrame {
         }
         return path
     }()
-    struct Clip { var duration:Double;var once:Bool;var pingpong:Bool;var rows:[PaperFrame] }
-    static let clips:[String:[String:Clip]]=models.mapValues { model in
-        ((model["frames"] as? [String:[String:Any]] ?? [:]).merging(data["sharedClips"] as? [String:[String:Any]] ?? [:]) { _,new in new }).mapValues { value in
-            Clip(duration:value["duration"] as? Double ?? 6.4,once:value["once"] as? Bool ?? false,pingpong:value["pingpong"] as? Bool ?? false,rows:(value["rows"] as? [[String:Any]] ?? []).map(PaperFrame.init))
+    struct Clip {
+        let duration: Double
+        let once: Bool
+        let pingpong: Bool
+        let rows: [PaperFrame]
+
+        init(_ value: [String: Any]) {
+            duration = value["duration"] as? Double ?? 6.4
+            once = value["once"] as? Bool ?? false
+            pingpong = value["pingpong"] as? Bool ?? false
+            rows = (value["rows"] as? [[String: Any]] ?? []).map(PaperFrame.init)
+        }
+
+        func frame(at time: Double, fps: Double = 20, once playOnce: Bool = false) -> PaperFrame {
+            guard !rows.isEmpty, duration > 0 else { return PaperFrame([:]) }
+            let position: Double
+            if once || playOnce { position = min(time, duration) }
+            else if pingpong {
+                let phase = time.truncatingRemainder(dividingBy: duration * 2)
+                position = phase <= duration ? phase : duration * 2 - phase
+            } else { position = time.truncatingRemainder(dividingBy: duration) }
+            let x = min(max(0, position) * fps, Double(rows.count - 1))
+            let lo = Int(x), hi = min(lo + 1, rows.count - 1)
+            return rows[hi].blended(from: rows[lo], amount: x - Double(lo))
         }
     }
+    static let clips:[String:[String:Clip]]=models.mapValues { model in
+        ((model["frames"] as? [String:[String:Any]] ?? [:]).merging(data["sharedClips"] as? [String:[String:Any]] ?? [:]) { _,new in new }).mapValues(Clip.init)
+    }
+    struct Work {
+        let gestureChance: Double
+        let morph: Double
+        let gestures: [String]
+        let completionClip: String
+        let completionMorph: Double
+        let fps: Double
+        let clips: [String: Clip]
+    }
+    static let work: Work? = {
+        guard let url = Bundle.main.url(forResource: "paper-work", withExtension: "json"),
+              let bytes = try? Data(contentsOf: url),
+              let value = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              let rollPeriod = value["rollPeriod"] as? Double, rollPeriod > 0,
+              let gestureChance = value["gestureChance"] as? Double,
+              let morph = value["morph"] as? Double, morph > 0,
+              let gestures = value["gestures"] as? [String],
+              let completion = value["completion"] as? [String: Any],
+              let completionClip = completion["clip"] as? String,
+              let completionMorph = completion["morph"] as? Double, completionMorph > 0,
+              let fps = value["fps"] as? Double, fps > 0,
+              let clips = value["clips"] as? [String: [String: Any]] else { return nil }
+        let workClips = clips.mapValues(Clip.init).filter { $0.value.duration == rollPeriod && !$0.value.rows.isEmpty }
+        return Work(gestureChance: gestureChance, morph: morph, gestures: gestures,
+                    completionClip: completionClip, completionMorph: completionMorph, fps: fps, clips: workClips)
+    }()
     static func role(_ shape: String) -> String { ids.contains(shape) ? shape : "cercle" }
+    static func completionDuration(for shape: String) -> Double? {
+        let role = role(shape)
+        guard let work, work.clips[role] != nil else { return nil }
+        return clips[role]?[work.completionClip]?.duration
+    }
     static func frame(role:String,state:String,time:Double)->PaperFrame {
-        guard let clip=clips[role]?[state] ?? clips[role]?["idle"],!clip.rows.isEmpty else { return PaperFrame([:]) }
-        let position:Double
-        if clip.once { position=min(time,clip.duration) }
-        else if clip.pingpong { let phase=time.truncatingRemainder(dividingBy:clip.duration*2);position=phase<=clip.duration ? phase : clip.duration*2-phase }
-        else { position=time.truncatingRemainder(dividingBy:clip.duration) }
-        let x=min(max(0,position)*20,Double(clip.rows.count-1)),lo=Int(x),hi=min(lo+1,clip.rows.count-1)
-        return clip.rows[hi].blended(from:clip.rows[lo],amount:x-Double(lo))
+        if state == "work", let work, let clip = work.clips[role] { return clip.frame(at: time, fps: work.fps) }
+        return (clips[role]?[state] ?? clips[role]?["idle"])?.frame(at: time) ?? PaperFrame([:])
+    }
+    static func morph(role: String, from start: PaperFrame, to end: PaperFrame, progress: Double) -> PaperFrame {
+        var start = start, end = end
+        if start.outline.isEmpty != end.outline.isEmpty, let outline = outlines[role] {
+            if start.outline.isEmpty { start.outline = outline }
+            else { end.outline = outline }
+        }
+        return end.blended(from: start, amount: progress * progress * (3 - 2 * progress))
     }
     struct Arc {var back:Path;var front:Path;var width:Double;var opacity:Double}
     static let rings:[[Arc]] = {
@@ -92,11 +154,88 @@ struct PaperFrame {
 }
 
 @MainActor final class PaperMotion:ObservableObject {
-    var requested="idle"
     @Published var frame:PaperFrame?
     private(set) var age=0.0
+    private(set) var isCompleting = false
     private var current="idle",currentRole="",previous:PaperFrame?
-    func step(role:String,state:String,dt:Double) {
+    private var workStarted = 0.0
+    private var phase = 0.0
+    private var workRound = 0
+    private var lastGesture: String?
+    private var gesture: (clip: PaperLibrary.Clip, started: Double, endsAt: Double)?
+    private var completion: (clip: PaperLibrary.Clip, started: Double, from: PaperFrame)?
+
+    func reset(role: String, state: String) {
+        currentRole = ""
+        current = "idle"
+        age = 0
+        previous = nil
+        gesture = nil
+        completion = nil
+        isCompleting = false
+        frame = PaperLibrary.frame(role: role, state: state, time: 0)
+    }
+
+    func step(role: String, identity: String, state: String, now: Double, dt: Double) {
+        if let work = PaperLibrary.work, let base = work.clips[role] {
+            if state == "work" {
+                if current != "work" || currentRole != role {
+                    current = "work"
+                    currentRole = role
+                    previous = nil
+                    completion = nil
+                    isCompleting = false
+                    let hash = identity.utf16.reduce(UInt32(2_166_136_261)) { ($0 ^ UInt32($1)) &* 16_777_619 }
+                    phase = Double(hash % UInt32(max(1, (base.duration * 100).rounded()))) / 100
+                    workStarted = now
+                    workRound = 0
+                    lastGesture = nil
+                    gesture = nil
+                }
+                let elapsed = now - workStarted + phase
+                let round = Int(elapsed / base.duration)
+                if round > workRound {
+                    workRound = round
+                    if Double.random(in: 0..<1) < work.gestureChance,
+                       let name = work.gestures.filter({ $0 != lastGesture }).randomElement(),
+                       let clip = PaperLibrary.clips[role]?[name] {
+                        lastGesture = name
+                        gesture = (clip, now, now + clip.duration + 2 * work.morph)
+                    }
+                }
+                let baseFrame = base.frame(at: elapsed, fps: work.fps)
+                if let gesture, now < gesture.endsAt {
+                    let t = now - gesture.started
+                    let target = gesture.clip.frame(at: t - work.morph, fps: work.fps, once: true)
+                    let blend = min(1, t / work.morph, (gesture.endsAt - now) / work.morph)
+                    frame = PaperLibrary.morph(role: role, from: baseFrame, to: target, progress: blend)
+                } else {
+                    gesture = nil
+                    frame = baseFrame
+                }
+                return
+            }
+            if state == "idle", current == "work", currentRole == role,
+               let clip = PaperLibrary.clips[role]?[work.completionClip], let frame {
+                completion = (clip, now, frame)
+                isCompleting = true
+                current = "idle"
+                gesture = nil
+            }
+            if let completion, state == "idle", currentRole == role {
+                let elapsed = now - completion.started
+                if elapsed < completion.clip.duration {
+                    let target = completion.clip.frame(at: elapsed, fps: work.fps, once: true)
+                    let blend = min(1, elapsed / work.completionMorph)
+                    frame = PaperLibrary.morph(role: role, from: completion.from, to: target, progress: blend)
+                } else {
+                    reset(role: role, state: "idle")
+                }
+                return
+            }
+        }
+        completion = nil
+        isCompleting = false
         if role != currentRole {currentRole=role;previous=frame;age=0}
         if state != current {previous=frame;current=state;age=0}
         age+=dt

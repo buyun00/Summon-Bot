@@ -96,13 +96,6 @@ data class SummonBot(
     val homeRoomId: String? = null,
 ) {
     val isPaused: Boolean get() = enabled == false || control["state"].string == "paused" || activity == "paused"
-    val resolvedActivity: String get() = if (isPaused) "paused" else activity ?: "idle"
-    val activityMotion: String get() = when (resolvedActivity) {
-        "paused" -> "sleep"
-        "working" -> "work"
-        "error" -> "failed"
-        else -> "idle"
-    }
     val resolvedAvatar: SummonAvatar get() = avatar ?: SummonAvatar.defaultFor(id)
 
     fun toJson(): SummonJson = SummonJson.obj(
@@ -703,6 +696,7 @@ data class SummonRoom(
     val pendingPrompt: SummonPendingPrompt? = null,
     val mode: String? = null,
     val tasks: List<SummonRoomTask> = emptyList(),
+    val activities: List<SummonRoomActivity>? = null,
 ) {
     val isHub: Boolean get() = id == SUMMON_HUB_ROOM_ID
     val isMaintenance: Boolean get() = id == BOT_MAINTENANCE_ROOM_ID
@@ -752,6 +746,7 @@ data class SummonRoom(
             pendingPrompt = SummonPendingPrompt.parse(json["pending_prompt"]),
             mode = json["mode"].string,
             tasks = json["tasks"].array.orEmpty().mapNotNull(SummonRoomTask::parse),
+            activities = json["activities"].array?.let { SummonRoomActivity.list(json["activities"]) },
         )
     }
 }
@@ -797,6 +792,8 @@ data class SummonRoomActivity(
     val startedAt: String? = null,
     val updatedAt: String? = null,
 ) {
+    val isWorking: Boolean get() = phase != "waiting_input" && phase != "cooling_down" && phase != "planned"
+
     companion object {
         fun list(json: SummonJson): List<SummonRoomActivity> = json.array.orEmpty().mapNotNull {
             val id = it["bot_id"].string ?: return@mapNotNull null

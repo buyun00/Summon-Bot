@@ -174,21 +174,6 @@ struct ConversationListView: View {
     @State private var openingPush = false
     @FocusState private var searchFocused: Bool
 
-    private func exclusiveWorkingBot(in room: SummonRoom) -> SummonBot? {
-        var candidates: [SummonBot] = []
-        if let leadID = room.lead_bot_id, let lead = store.bots.first(where: { $0.id == leadID }) {
-            candidates.append(lead)
-        }
-        let allGroups = store.rooms.filter(\.isGroup)
-        for memberID in room.members where memberID != "user" && memberID != room.lead_bot_id {
-            guard let bot = store.bots.first(where: { $0.id == memberID }),
-                  !["eggbot", "tool-onboarding"].contains(bot.role_id ?? "") else { continue }
-            let roomCount = allGroups.filter { $0.members.contains(memberID) }.count
-            if roomCount <= 1 { candidates.append(bot) }
-        }
-        return candidates.first { $0.resolvedActivity == "working" }
-    }
-
     private var allEntries: [HomeEntry] {
         let multiOnline = store.onlineNodes.count > 1
         let items = store.hubNodes.isEmpty
@@ -197,7 +182,8 @@ struct ConversationListView: View {
         return items.map { (nodeID, nodeName, room) in
             let last = room.lastMessage
             let sameNode = nodeID.isEmpty || nodeID == store.activeNodeID
-            let activeBot = store.isConnected && sameNode ? exclusiveWorkingBot(in: room) : nil
+            let workingIDs = store.isConnected && sameNode ? store.workingBotIDsForRoom(room.id) : []
+            let activeBot = store.bots.first { workingIDs.contains($0.id) }
             let singleLine: String
             let fullText: String
             if let activeBot {

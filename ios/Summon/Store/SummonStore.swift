@@ -70,7 +70,7 @@ final class SummonStore {
     @ObservationIgnored private var connectionGeneration = 0
     @ObservationIgnored private var pushGeneration: Int?
     @ObservationIgnored private var historyEpoch: String?
-    @ObservationIgnored private var activeRoomID: String?
+    private var activeRoomID: String?
     @ObservationIgnored private var includeRemoteOnRefresh = false
     @ObservationIgnored private var remoteRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var remotePending: Set<String> = []
@@ -606,6 +606,15 @@ final class SummonStore {
         }
     }
 
+    func isRoomOpen(_ id: String) -> Bool { protocolReady && activeRoomID == id }
+
+    func workingBotIDsForRoom(_ id: String) -> Set<String> {
+        guard room(id: id)?.isArchived == false else { return [] }
+        return Set(activitiesForRoom(id).compactMap { activity in
+            activity.isWorking && bot(id: activity.bot_id)?.isPaused != true ? activity.bot_id : nil
+        })
+    }
+
     func messagesForRoom(_ id: String, includePending: Bool = true) -> [SummonMessage] {
         let remote = messageHistory[id] ?? []
         let confirmed = Set(remote.filter(\.isOwn).compactMap(\.clientId))
@@ -640,7 +649,7 @@ final class SummonStore {
         }
     }
 
-    func activitiesForRoom(_ id: String) -> [SummonRoomActivity] { roomActivities[id] ?? [] }
+    func activitiesForRoom(_ id: String) -> [SummonRoomActivity] { room(id: id)?.activities ?? roomActivities[id] ?? [] }
     func tasksForRoom(_ id: String) -> [SummonRoomTask] {
         let list = roomTasks[id] ?? room(id: id)?.tasks ?? []
         return list.filter { task in
@@ -1833,7 +1842,12 @@ final class SummonStore {
         let trimmedHistory = messageHistory.mapValues { Array($0.suffix(100)) }
         let keptMessageIDs = Set(trimmedHistory.values.flatMap { $0.map(\.id) })
         let trimmedSummaries = messageSummaries.filter { keptMessageIDs.contains($0.key) }
-        let saved = LocalSnapshot(endpoint: settings.storageKey, nodeID: activeNodeID, historyEpoch: historyEpoch, bots: bots, rooms: rooms,
+        let cachedRooms = rooms.map { room in
+            var cached = room
+            cached.activities = nil
+            return cached
+        }
+        let saved = LocalSnapshot(endpoint: settings.storageKey, nodeID: activeNodeID, historyEpoch: historyEpoch, bots: bots, rooms: cachedRooms,
             messageHistory: trimmedHistory, summaries: trimmedSummaries.isEmpty ? nil : trimmedSummaries, savedAt: lastSyncAt ?? Date())
         do {
             try saveLocal(saved, to: url)
