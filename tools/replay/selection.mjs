@@ -69,12 +69,14 @@ export function plan(opt) {
     selected.set(id, 'conditional-neighbor');
   }
   const byCase = new Map(), byPath = new Map();
-  for (const [id, variants] of Object.entries(entries)) for (const row of variants) {
-    if (!row.case) continue;
-    if (!byCase.has(row.case)) byCase.set(row.case, caseSources(row.case));
-    for (const path of byCase.get(row.case)) {
-      if (!byPath.has(path)) byPath.set(path, new Set());
-      byPath.get(path).add(id);
+  for (const [id, rows] of Object.entries(entries)) {
+    const cases = new Set(rows.flatMap(row => [row.case, row.routingCheck?.case]).filter(Boolean));
+    for (const name of cases) {
+      if (!byCase.has(name)) byCase.set(name, caseSources(name));
+      for (const path of byCase.get(name)) {
+        if (!byPath.has(path)) byPath.set(path, new Set());
+        byPath.get(path).add(id);
+      }
     }
   }
   const changes = changedFiles(opt, byPath);

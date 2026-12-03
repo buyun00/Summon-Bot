@@ -283,6 +283,24 @@
       "prerequisites": [
         "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
       ]
+    },
+    {
+      "variant": "awaiting-reply-dismiss",
+      "prerequisites": [
+        "需要接入隔离 scripted 例程。A 群有末次用户发言后的开放追问、一张未答结构化卡和两个不同成员负责的等待任务。两任务均有等待步骤，仅其一有活会话。B 群有独立待答项。"
+      ],
+      "instructions": "向 A 的 POST /api/rooms/{room}/dismiss-awaiting-reply 传 task_id。另放两条早于末次用户发言的待答消息，仅以 message_id 点名其中一条。回读后，在无新增工作的情况下重复专用 POST。",
+      "evidence": "按消息 ID 回读，自由追问的 awaitingReply 清除，卡片仍可答，B 群未动。dismissed_messages、dismissed_tasks 与变更 ID 数相符，通知的 mentions 是受影响的群成员，每个成员只出现一次。被点名的旧追问一并清除，另一条保持原标记。首次 notified=true，再次同请求两项计数均为 0、notified=false。",
+      "readiness": "recipe-defined"
+    },
+    {
+      "variant": "awaiting-reply-clear",
+      "prerequisites": [
+        "需要接入隔离 scripted 例程。A 群有末次用户发言后的开放追问、一张未答结构化卡和两个不同成员负责的等待任务。两任务均有等待步骤，仅其一有活会话。B 群有独立待答项。"
+      ],
+      "instructions": "从相同的新初态对 A 的无 runtime_status 等待任务提交 POST /api/rooms/{room}/tasks/{taskId}，action=clear。保留一条早于末次用户发言的合成旧追问，回读开放追问、旧追问、结构化卡和通知。",
+      "evidence": "按消息 ID 回读，自由追问的 awaitingReply 清除，卡片仍可答，B 群未动。dismissed_messages、dismissed_tasks 与变更 ID 数相符，通知的 mentions 是受影响的群成员，每个成员只出现一次。本次 clear 没有显式 message_id，旧追问保留。首次响应 notified=true。",
+      "readiness": "recipe-defined"
     }
   ],
   "04.01": [
@@ -533,6 +551,24 @@
       "prerequisites": [
         "需将此具体业务步骤接入隔离 procedure；本条目前用于复现设计，尚无执行通过数。"
       ]
+    },
+    {
+      "variant": "awaiting-reply-dismiss",
+      "prerequisites": [
+        "需要接入隔离 scripted 例程。A 群有末次用户发言后的开放追问、一张未答结构化卡和两个不同成员负责的等待任务。两任务均有等待步骤，仅其一有活会话。B 群有独立待答项。"
+      ],
+      "instructions": "向 A 的 POST /api/rooms/{room}/dismiss-awaiting-reply 传 task_id。只指定有活会话的等待任务，随后回读同群另一合格任务、B 群和通知。在没有新工作的状态下重复专用 POST。",
+      "evidence": "按任务 ID 回读，有活会话的任务转 active，等待步骤转 pending，无活会话的任务已移除。B 群保留原等待。响应的 dismissed_tasks 为 2，消息计数与实际改变相符，通知同时包含两个负责人。首次 notified=true，再次同请求消息与任务计数均为 0、notified=false。",
+      "readiness": "recipe-defined"
+    },
+    {
+      "variant": "awaiting-reply-clear",
+      "prerequisites": [
+        "需要接入隔离 scripted 例程。A 群有末次用户发言后的开放追问、一张未答结构化卡和两个不同成员负责的等待任务。两任务均有等待步骤，仅其一有活会话。B 群有独立待答项。"
+      ],
+      "instructions": "从相同的新初态对 A 的无 runtime_status 等待任务提交 POST /api/rooms/{room}/tasks/{taskId}，action=clear。在这次 clear 之后读回两项任务、步骤、群消息与通知。",
+      "evidence": "按任务 ID 回读，有活会话的任务转 active，等待步骤转 pending，无活会话的任务已移除。B 群保留原等待。响应的 dismissed_tasks 为 2，消息计数与实际改变相符，通知同时包含两个负责人。本次 clear 的响应含关闭计数和 notified=true。",
+      "readiness": "recipe-defined"
     }
   ],
   "06.06": [
@@ -1970,6 +2006,17 @@
       "instructions": "分别用当前和旧协议提交同一合成意图，在维护前/中/后提交不同 clientId；从用户消息回执检查是否受理。",
       "evidence": "协议错误带支持版本，维护答复明确阶段，未受理项无群消息，放行后同一意图只出现一次。",
       "readiness": "infrastructure-pending"
+    },
+    {
+      "platform": "web",
+      "mode": "component",
+      "variant": "bootstrap-build-stamp",
+      "prerequisites": [
+        "可切换已装 manifest 的 Web 宿主和能保留同一浏览器会话的页面环境。协议匹配、本机连接、updating=false。"
+      ],
+      "instructions": "首次握手读出版本 V、buildId A。在群 R 留草稿，保持页面和发行元数据不变，让同源隔离网关重新载入同版本、buildId 为 B 的已装 manifest，再触发握手。页面恢复后再次读取同一 B。",
+      "evidence": "GET /api/bootstrap 先报 A 后报 B。浏览器首读 A 只建立基线，改读 B 时先保存草稿再重载一次，恢复后仍在 R 且原文可见。再次读 B 不重载。",
+      "readiness": "infrastructure-pending"
     }
   ],
   "16.05": [
@@ -2024,6 +2071,50 @@
         "commit": "a965731",
         "url": "https://github.com/buyun00/Summon-Bot/actions/runs/46807377994"
       }
+    },
+    {
+      "platform": "web",
+      "mode": "component",
+      "variant": "default-hub-entry",
+      "prerequisites": [
+        "合成账号、邀请、可在请求边界观察目的地址并应答的隔离 Hub 环境。以 Web 的本机连接模式进入。"
+      ],
+      "instructions": "分别从全新配置打开登录和注册页，记录默认地址，再将地址留空提交。对照隐私输入面板的 Hub 地址与提交。对自建地址用同一表单再提交一次。",
+      "evidence": "默认字段与连接器最终请求的 origin 均为 https://summon.jiayan.ink，分别命中 /hub/auth/login、/hub/auth/register。自建配置的登录、注册仍发往其原地址。",
+      "readiness": "infrastructure-pending"
+    },
+    {
+      "platform": "relay",
+      "mode": "component",
+      "variant": "default-hub-entry",
+      "prerequisites": [
+        "合成账号、邀请、可在请求边界观察目的地址并应答的隔离 Hub 环境。使用本机连接器、全新配置及有识别标记的自建 Hub。"
+      ],
+      "instructions": "由正常登录和注册入口分别提交合成账号，留空 hubUrl 后捕获连接器的出站请求。另显式填写含路径前缀的自建地址重复两种操作。",
+      "evidence": "空值落到 https://summon.jiayan.ink 的 /hub/auth/login 或 /hub/auth/register，指定自建地址时目的 origin 和路径前缀均来自该配置。",
+      "readiness": "infrastructure-pending"
+    },
+    {
+      "platform": "ios",
+      "mode": "component",
+      "variant": "default-hub-entry",
+      "prerequisites": [
+        "合成账号、邀请、可在请求边界观察目的地址并应答的隔离 Hub 环境。使用全新原生客户端设置。"
+      ],
+      "instructions": "在该端的登录与注册表单分别留空 Hub 地址并提交，再用一个可辨认的自建地址重复。记录每次实际请求的目的地。",
+      "evidence": "空地址登录和注册分别到 https://summon.jiayan.ink 的 /hub/auth/login 和 /hub/auth/register，自建配置命中对应的自建 origin 和路径。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "android",
+      "mode": "component",
+      "variant": "default-hub-entry",
+      "prerequisites": [
+        "合成账号、邀请、可在请求边界观察目的地址并应答的隔离 Hub 环境。使用全新原生客户端设置。"
+      ],
+      "instructions": "在该端的登录与注册表单分别留空 Hub 地址并提交，再用一个可辨认的自建地址重复。记录每次实际请求的目的地。",
+      "evidence": "空地址登录和注册分别到 https://summon.jiayan.ink 的 /hub/auth/login 和 /hub/auth/register，自建配置命中对应的自建 origin 和路径。",
+      "readiness": "dedicated-environment"
     }
   ],
   "17.02": [
@@ -2178,6 +2269,61 @@
       "instructions": "A 回复群内第二条同文消息，B 保持打开，等同步后分别查看作者、成员、任务卡、引用和消息 ID。",
       "evidence": "两端同消息同引用只出现一次。每个端对单记；未实际组合不计数。",
       "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "web",
+      "mode": "component",
+      "variant": "inline-reply-and-task-anchor",
+      "prerequisites": [
+        "对应浏览器或 Tauri WebView 的聊天界面及可回读的隔离房间。接收端可读同一房间。准备两条同文且 ID 不同的已确认消息、一个可引用任务。"
+      ],
+      "instructions": "右键第二条气泡，先按 Escape 退出，再次右键选「回复」。对照归档群、本地未确认的气泡与侧栏条目，它们均不提供该消息的回复动作。再关联任务，分别从双引用初态取消消息、取消任务，最后重新保留两者并发送。",
+      "evidence": "两个预览分别绑定第二条消息和选中的任务，撤销其一保留另一项。Escape 后草稿未增加引用。两端只读到同一个新消息 ID，持久消息中的回复 ID 和任务 ID 对应请求的 reply_to.id、task_id。发送后原群输入框清空这两个引用。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "windows-tauri",
+      "mode": "component",
+      "variant": "inline-reply-and-task-anchor",
+      "prerequisites": [
+        "对应浏览器或 Tauri WebView 的聊天界面及可回读的隔离房间。接收端可读同一房间。准备两条同文且 ID 不同的已确认消息、一个可引用任务。"
+      ],
+      "instructions": "右键第二条气泡，先按 Escape 退出，再次右键选「回复」。对照归档群、本地未确认的气泡与侧栏条目，它们均不提供该消息的回复动作。再关联任务，分别从双引用初态取消消息、取消任务，最后重新保留两者并发送。",
+      "evidence": "两个预览分别绑定第二条消息和选中的任务，撤销其一保留另一项。Escape 后草稿未增加引用。两端只读到同一个新消息 ID，持久消息中的回复 ID 和任务 ID 对应请求的 reply_to.id、task_id。发送后原群输入框清空这两个引用。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "macos-tauri",
+      "mode": "component",
+      "variant": "inline-reply-and-task-anchor",
+      "prerequisites": [
+        "对应浏览器或 Tauri WebView 的聊天界面及可回读的隔离房间。接收端可读同一房间。准备两条同文且 ID 不同的已确认消息、一个可引用任务。"
+      ],
+      "instructions": "右键第二条气泡，先按 Escape 退出，再次右键选「回复」。对照归档群、本地未确认的气泡与侧栏条目，它们均不提供该消息的回复动作。再关联任务，分别从双引用初态取消消息、取消任务，最后重新保留两者并发送。",
+      "evidence": "两个预览分别绑定第二条消息和选中的任务，撤销其一保留另一项。Escape 后草稿未增加引用。两端只读到同一个新消息 ID，持久消息中的回复 ID 和任务 ID 对应请求的 reply_to.id、task_id。发送后原群输入框清空这两个引用。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "ios",
+      "mode": "component",
+      "variant": "inline-reply-and-task-anchor",
+      "prerequisites": [
+        "对应原生客户端的聊天界面及可回读的隔离房间。接收端可读同一房间。准备两条同文且 ID 不同的已确认消息、一个可引用任务。"
+      ],
+      "instructions": "长按第二条消息，从该端的原生上下文菜单选「回复」。再关联任务，分别从双引用初态取消消息、取消任务，最后重新保留两者并发送。",
+      "evidence": "两个预览分别绑定第二条消息和选中的任务，撤销其一保留另一项。两端只读到同一个新消息 ID，持久消息中的回复 ID 和任务 ID 对应请求的 reply_to.id、task_id。发送后原群输入框清空这两个引用。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "android",
+      "mode": "component",
+      "variant": "inline-reply-and-task-anchor",
+      "prerequisites": [
+        "对应原生客户端的聊天界面及可回读的隔离房间。接收端可读同一房间。准备两条同文且 ID 不同的已确认消息、一个可引用任务。"
+      ],
+      "instructions": "长按第二条消息，从该端的原生上下文菜单选「回复」。再关联任务，分别从双引用初态取消消息、取消任务，最后重新保留两者并发送。",
+      "evidence": "两个预览分别绑定第二条消息和选中的任务，撤销其一保留另一项。两端只读到同一个新消息 ID，持久消息中的回复 ID 和任务 ID 对应请求的 reply_to.id、task_id。发送后原群输入框清空这两个引用。",
+      "readiness": "dedicated-environment"
     }
   ],
   "18.02": [
@@ -2252,6 +2398,28 @@
       "instructions": "先选择再取消，随后选择并发送；接收端正常下载、打开或分享至测试接收程序，再取消一次分享。",
       "evidence": "实际字节属于原消息，取消选择零上传/消息，取消分享零额外发送，按平台支持范围登记。",
       "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "windows-tauri",
+      "mode": "component",
+      "variant": "native-drop-reference-or-upload",
+      "prerequisites": [
+        "对应 Tauri 客户端、可见会话和侧栏，已授权工作区内一份文件和目录外一份可上传的小文件，接收端能打开两者。"
+      ],
+      "instructions": "将两文件从系统拖入同一会话。在当前屏幕缩放下核对原生事件的坐标、命中元素和外部文件的 dropId，再查看草稿并发送。另一次在会话可见时明确落在侧栏元素上。",
+      "evidence": "工作区内文件成为 references 中的 workspace_file，workspace_id 与相对 path 指向原文件。外部文件按其 dropId 读取并出现在 attachments。接收端从同一消息分别打开工作区来源和已上传的内容，侧栏拖入后草稿无新增。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "macos-tauri",
+      "mode": "component",
+      "variant": "native-drop-reference-or-upload",
+      "prerequisites": [
+        "对应 Tauri 客户端、可见会话和侧栏，已授权工作区内一份文件和目录外一份可上传的小文件，接收端能打开两者。"
+      ],
+      "instructions": "将两文件从系统拖入同一会话。在当前屏幕缩放下核对原生事件的坐标、命中元素和外部文件的 dropId，再查看草稿并发送。另一次在会话可见时明确落在侧栏元素上。",
+      "evidence": "工作区内文件成为 references 中的 workspace_file，workspace_id 与相对 path 指向原文件。外部文件按其 dropId 读取并出现在 attachments。接收端从同一消息分别打开工作区来源和已上传的内容，侧栏拖入后草稿无新增。",
+      "readiness": "dedicated-environment"
     }
   ],
   "18.04": [
@@ -2303,6 +2471,61 @@
       ],
       "instructions": "从客户端回答第一张、跳过第二张、用正常私密通道完成第三张；每步刷新客户端和房间状态。",
       "evidence": "计数与剩下的问题 ID 相符；历史、显示及后续模型输入不回显合成值。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "web",
+      "mode": "component",
+      "variant": "awaiting-reply-indicator",
+      "prerequisites": [
+        "对应浏览器或 Tauri WebView 的聊天界面及可回读的隔离房间。"
+      ],
+      "instructions": "依次观察仅有开放追问、同一追问另有未答结构化卡、同一追问另有待输入执行请求三种初态。回到仅有追问的初态，从输入框关闭，再从服务端刷新。",
+      "evidence": "仅有追问时出现等待边框和关闭入口。有结构化卡或执行请求时优先呈现相应输入且自由等待辉光消失。关闭后该追问在服务端已清除，刷新不会带回提示。开启 prefers-reduced-motion 时，等待边框保持可见且停止旋转。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "windows-tauri",
+      "mode": "component",
+      "variant": "awaiting-reply-indicator",
+      "prerequisites": [
+        "对应浏览器或 Tauri WebView 的聊天界面及可回读的隔离房间。"
+      ],
+      "instructions": "依次观察仅有开放追问、同一追问另有未答结构化卡、同一追问另有待输入执行请求三种初态。回到仅有追问的初态，从输入框关闭，再从服务端刷新。",
+      "evidence": "仅有追问时出现等待边框和关闭入口。有结构化卡或执行请求时优先呈现相应输入且自由等待辉光消失。关闭后该追问在服务端已清除，刷新不会带回提示。开启 prefers-reduced-motion 时，等待边框保持可见且停止旋转。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "macos-tauri",
+      "mode": "component",
+      "variant": "awaiting-reply-indicator",
+      "prerequisites": [
+        "对应浏览器或 Tauri WebView 的聊天界面及可回读的隔离房间。"
+      ],
+      "instructions": "依次观察仅有开放追问、同一追问另有未答结构化卡、同一追问另有待输入执行请求三种初态。回到仅有追问的初态，从输入框关闭，再从服务端刷新。",
+      "evidence": "仅有追问时出现等待边框和关闭入口。有结构化卡或执行请求时优先呈现相应输入且自由等待辉光消失。关闭后该追问在服务端已清除，刷新不会带回提示。开启 prefers-reduced-motion 时，等待边框保持可见且停止旋转。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "ios",
+      "mode": "component",
+      "variant": "awaiting-reply-indicator",
+      "prerequisites": [
+        "对应原生客户端的聊天界面及可回读的隔离房间。"
+      ],
+      "instructions": "依次观察仅有开放追问、同一追问另有未答结构化卡、同一追问另有待输入执行请求三种初态。回到仅有追问的初态，从输入框关闭，再从服务端刷新。",
+      "evidence": "仅有追问时出现等待边框和关闭入口。有结构化卡或执行请求时优先呈现相应输入且自由等待辉光消失。关闭后该追问在服务端已清除，刷新不会带回提示。开启系统「减少动态效果」时等待边框保持静止。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "android",
+      "mode": "component",
+      "variant": "awaiting-reply-indicator",
+      "prerequisites": [
+        "对应原生客户端的聊天界面及可回读的隔离房间。"
+      ],
+      "instructions": "依次观察仅有开放追问、同一追问另有未答结构化卡、同一追问另有待输入执行请求三种初态。回到仅有追问的初态，从输入框关闭，再从服务端刷新。",
+      "evidence": "仅有追问时出现等待边框和关闭入口。有结构化卡或执行请求时优先呈现相应输入且自由等待辉光消失。关闭后该追问在服务端已清除，刷新不会带回提示。",
       "readiness": "dedicated-environment"
     }
   ],
@@ -2356,6 +2579,39 @@
       "instructions": "在 A 留草稿/待确认操作，切到 B 写另一份，再返回 A 并让原请求完成。",
       "evidence": "连接标识、群历史、草稿、待确认队列均按实例隔离；对照 B 回读数目。",
       "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "ios",
+      "mode": "component",
+      "variant": "connection-storage-identity",
+      "prerequisites": [
+        "合成账号、邀请、可在请求边界观察目的地址并应答的隔离 Hub 环境。两份已存连接，分别使用客户端识别的旧默认地址和含子路径的自建地址。每份各有独立存储键、已选节点、群草稿。"
+      ],
+      "instructions": "从持久设置重开客户端，读取连接目的地、storageKey 和已选节点，打开同一群恢复合成草稿。分别对旧默认和自建配置观察实际请求。",
+      "evidence": "旧默认连接改用 https://summon.jiayan.ink，localStorageID 保留原 storageKey，所选节点和原草稿均可找回。自建地址、路径前缀和该配置的草稿、节点保持原值。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "android",
+      "mode": "component",
+      "variant": "connection-storage-identity",
+      "prerequisites": [
+        "合成账号、邀请、可在请求边界观察目的地址并应答的隔离 Hub 环境。两份已存连接，分别使用客户端识别的旧默认地址和含子路径的自建地址。每份各有独立存储键、已选节点、群草稿。"
+      ],
+      "instructions": "从持久设置重开客户端，读取连接目的地、storageKey 和已选节点，打开同一群恢复合成草稿。分别对旧默认和自建配置观察实际请求。",
+      "evidence": "旧默认连接改用 https://summon.jiayan.ink，localStorageID 保留原 storageKey，所选节点和原草稿均可找回。自建地址、路径前缀和该配置的草稿、节点保持原值。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "web",
+      "mode": "component",
+      "variant": "connection-storage-identity",
+      "prerequisites": [
+        "合成账号、邀请、可在请求边界观察目的地址并应答的隔离 Hub 环境。本机 Web 的连接器已有旧默认或自建地址，保存了已知 localNodeId 和 nodeId。"
+      ],
+      "instructions": "分别载入两份配置，打开本机 Web 的节点选择界面，记录连接器保存的地址、节点身份、实际出站目的地和页面所示节点。",
+      "evidence": "识别出的旧默认改用 https://summon.jiayan.ink，localNodeId、nodeId 对应原本机与注册节点。自建配置保留其 origin 和路径前缀，两种初态都能按原 ID 找到节点。",
+      "readiness": "infrastructure-pending"
     }
   ],
   "18.06": [
@@ -2454,6 +2710,61 @@
       "instructions": "改名/换头像，依次让 Bot 运行、等待及完成，断开重连。",
       "evidence": "各阶段显示的是该成员与真实活动，重连后不残留工作中，按所测端记结果。",
       "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "web",
+      "mode": "component",
+      "variant": "awaiting-reply-indicator",
+      "prerequisites": [
+        "对应浏览器或 Tauri WebView 的聊天界面及可回读的隔离房间。选中未生成结构化卡、无 runtime_status 的待用户任务。"
+      ],
+      "instructions": "分别从有活会话与无活会话的初态打开工作带，记录所选任务和输入框提示。使用该任务的关闭控件，待乐观更新后重新读取房间。",
+      "evidence": "工作带/任务卡提供当前等待任务的关闭动作，输入框不重复提供同一按钮。刷新后有活会话的原任务显示 active、无活会话的原任务消失，两种初态的等待提示均已清除。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "windows-tauri",
+      "mode": "component",
+      "variant": "awaiting-reply-indicator",
+      "prerequisites": [
+        "对应浏览器或 Tauri WebView 的聊天界面及可回读的隔离房间。选中未生成结构化卡、无 runtime_status 的待用户任务。"
+      ],
+      "instructions": "分别从有活会话与无活会话的初态打开工作带，记录所选任务和输入框提示。使用该任务的关闭控件，待乐观更新后重新读取房间。",
+      "evidence": "工作带/任务卡提供当前等待任务的关闭动作，输入框不重复提供同一按钮。刷新后有活会话的原任务显示 active、无活会话的原任务消失，两种初态的等待提示均已清除。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "macos-tauri",
+      "mode": "component",
+      "variant": "awaiting-reply-indicator",
+      "prerequisites": [
+        "对应浏览器或 Tauri WebView 的聊天界面及可回读的隔离房间。选中未生成结构化卡、无 runtime_status 的待用户任务。"
+      ],
+      "instructions": "分别从有活会话与无活会话的初态打开工作带，记录所选任务和输入框提示。使用该任务的关闭控件，待乐观更新后重新读取房间。",
+      "evidence": "工作带/任务卡提供当前等待任务的关闭动作，输入框不重复提供同一按钮。刷新后有活会话的原任务显示 active、无活会话的原任务消失，两种初态的等待提示均已清除。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "ios",
+      "mode": "component",
+      "variant": "awaiting-reply-indicator",
+      "prerequisites": [
+        "对应原生客户端的聊天界面及可回读的隔离房间。选中未生成结构化卡、无 runtime_status 的待用户任务。"
+      ],
+      "instructions": "分别从有活会话与无活会话的初态打开工作带，记录所选任务和输入框提示。使用该任务的关闭控件，待乐观更新后重新读取房间。",
+      "evidence": "合格等待任务的卡片与输入框显示等待边框，卡片提供关闭动作，输入框不重复提供同一按钮。刷新后有活会话的原任务显示 active、无活会话的原任务消失，两种初态的等待提示均已清除。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "android",
+      "mode": "component",
+      "variant": "awaiting-reply-indicator",
+      "prerequisites": [
+        "对应原生客户端的聊天界面及可回读的隔离房间。选中未生成结构化卡、无 runtime_status 的待用户任务。"
+      ],
+      "instructions": "分别从有活会话与无活会话的初态打开工作带，记录所选任务和输入框提示。使用该任务的关闭控件，待乐观更新后重新读取房间。",
+      "evidence": "合格等待任务的卡片与输入框显示等待边框，卡片提供关闭动作，输入框不重复提供同一按钮。刷新后有活会话的原任务显示 active、无活会话的原任务消失，两种初态的等待提示均已清除。",
+      "readiness": "dedicated-environment"
     }
   ],
   "18.10": [
@@ -2473,30 +2784,44 @@
       "platform": "windows-x64-tauri",
       "mode": "component",
       "prerequisites": [
-        "各平台发行物、可控本地发行目录和可开关的测试下载源。"
+        "对应客户端与可控的本机及 GitHub 发行清单，版本候选高于已安装构建，可辨认两份主安装包 URL。"
       ],
-      "instructions": "依次提供当前本地候选、过旧本地候选、缺失本地包及显式本地模式；记录下载源和交给客户端的文件。",
-      "evidence": "实际来源遵循该端规则，文件对应平台/架构/版本；本地模式不发外部请求。",
-      "readiness": "dedicated-environment"
+      "instructions": "分别让本机 build 较高、远端 build 较高、build 相同而版本分量不同、两者全同。再分别只提供本机或远端。从客户端的正常更新入口查询两份清单，记录所选版本、来源和主安装包请求。远端更新时一并观察本机单平台 latest.json 的响应。",
+      "evidence": "按 build、数字版本分量依次取新，全同取本机，只有一个候选时取可用项。普通本机 latest.json 遇到更高远端候选时返回 404，客户端仍选中远端版本。最终 URL 与该平台、架构及获选清单一致。",
+      "readiness": "dedicated-environment",
+      "variant": "local-vs-github-build"
     },
     {
       "platform": "macos-arm64-tauri",
       "mode": "component",
       "prerequisites": [
-        "各平台发行物、可控本地发行目录和可开关的测试下载源。"
+        "对应客户端与可控的本机及 GitHub 发行清单，版本候选高于已安装构建，可辨认两份主安装包 URL。"
       ],
-      "instructions": "依次提供当前本地候选、过旧本地候选、缺失本地包及显式本地模式；记录下载源和交给客户端的文件。",
-      "evidence": "实际来源遵循该端规则，文件对应平台/架构/版本；本地模式不发外部请求。",
-      "readiness": "dedicated-environment"
+      "instructions": "分别让本机 build 较高、远端 build 较高、build 相同而版本分量不同、两者全同。再分别只提供本机或远端。从客户端的正常更新入口查询两份清单，记录所选版本、来源和主安装包请求。远端更新时一并观察本机单平台 latest.json 的响应。",
+      "evidence": "按 build、数字版本分量依次取新，全同取本机，只有一个候选时取可用项。普通本机 latest.json 遇到更高远端候选时返回 404，客户端仍选中远端版本。最终 URL 与该平台、架构及获选清单一致。",
+      "readiness": "dedicated-environment",
+      "variant": "local-vs-github-build"
     },
     {
       "platform": "android",
       "mode": "component",
       "prerequisites": [
-        "各平台发行物、可控本地发行目录和可开关的测试下载源。"
+        "对应客户端与可控的本机及 GitHub 发行清单，版本候选高于已安装构建，可辨认两份主安装包 URL。"
       ],
-      "instructions": "依次提供当前本地候选、过旧本地候选、缺失本地包及显式本地模式；记录下载源和交给客户端的文件。",
-      "evidence": "实际来源遵循该端规则，文件对应平台/架构/版本；本地模式不发外部请求。",
+      "instructions": "分别让本机 build 较高、远端 build 较高、build 相同而版本分量不同、两者全同。再分别只提供本机或远端。从客户端的正常更新入口查询两份清单，记录所选版本、来源和主安装包请求。远端更新时一并观察本机单平台 latest.json 的响应。",
+      "evidence": "按 build、数字版本分量依次取新，全同取本机，只有一个候选时取可用项。普通本机 latest.json 遇到更高远端候选时返回 404，客户端仍选中远端版本。最终 URL 与该平台、架构及获选清单一致。",
+      "readiness": "dedicated-environment",
+      "variant": "local-vs-github-build"
+    },
+    {
+      "platform": "web",
+      "mode": "component",
+      "variant": "local-vs-github-build",
+      "prerequisites": [
+        "可分别提供本机与 GitHub 合成发行清单的浏览器环境，候选平台、架构一致，主安装包的 URL 可区分。"
+      ],
+      "instructions": "分别让本机 build 较高、远端 build 较高、build 相同而版本分量不同、两者全同。再分别只提供本机或远端。对照普通 /api/releases 的合并目录、客户端发布页呈现的版本和下载 href。另对本机接口显式传 ?local=1，记录该请求的远端访问次数。",
+      "evidence": "按 build、数字版本分量依次取新，全同取本机，只有一个候选时取可用项。目录的 source、版本与页面 href 指向同一主安装包。仅本机查询只返回本机项，到 GitHub 的请求数为 0。",
       "readiness": "dedicated-environment"
     }
   ],
@@ -2509,6 +2834,17 @@
       ],
       "instructions": "先完成两个端查看草稿，再补第三端并按正常发布流程读回各平台清单及来源提交。",
       "evidence": "缺产物时未升为最新正式发行；齐备后版本、提交、三份实际发行物及清单相符。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "release",
+      "mode": "component",
+      "variant": "retained-version-downloads",
+      "prerequisites": [
+        "专用发行仓库，含 0.8.5 起的已发布版本 A、后继草稿 B 和更低构建号的过时草稿 D。三端为 windows/x64-tauri、macos/arm64-tauri、android/universal。"
+      ],
+      "instructions": "B 只有两端时读取 Latest。补齐第三端并完成正常发布，再读取 Latest 的三份 latest-<platform>-<arch>.json、A 的卡片、download/client-v<版本 A>/ 下的三份清单和各自 mainFile 的固定版本 URL。回读旧草稿 D 是否仍存在。",
+      "evidence": "B 缺一端时 Latest 仍是 A，齐备后 Latest 的三份清单均指 B。A 卡片仍公开，各固定 tag 清单的版本、平台与架构仍属 A，三份主安装包仍能按清单所列名称取得。被清理的是 D。",
       "readiness": "dedicated-environment"
     }
   ],
@@ -2553,6 +2889,39 @@
       ],
       "instructions": "跟踪同一构建在上传、处理、内部组可见及设备安装各阶段；由测试员启动读实际构建号。",
       "evidence": "四阶段 ID 可串联，运行端与指定构建一致。上传成功单独登记不会充作安装成功。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "ios-testflight",
+      "mode": "component",
+      "variant": "external-group-status",
+      "prerequisites": [
+        "指定的 App Store Connect 测试团队、同一个 build ID、内部组、外部组和对应测试员。"
+      ],
+      "instructions": "按同一 build ID 分别读回内部组分发状态、外部组是否关联该构建，以及 buildBetaDetail.externalBuildState 与审核提交情况。若外部已开放，在外部测试设备查看可装构建。",
+      "evidence": "内部组已可用时，外部仍可处于待提交或审核中。外部组关联和审核阶段各有自己的观察值。只有外部已开放且该组设备看到对应构建，才记录外部可安装。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "web",
+      "mode": "component",
+      "variant": "public-join-entry",
+      "prerequisites": [
+        "含明确 testflightUrl 的候选 release.json 与使用同一发行配置的 Web 客户端发布页。"
+      ],
+      "instructions": "打开客户端发布页的 iOS 条目，从发行 API 读 testflightUrl，再读实际渲染的加入链接目的地。",
+      "evidence": "配置、发行目录和链接的目的 URL 一致。记录入口指向的公开加入页面，设备实际安装另属分发条目。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "platform": "ios",
+      "mode": "component",
+      "variant": "public-join-entry",
+      "prerequisites": [
+        "同一候选 release.json 与可显示「需更新」协议提示的 iOS 客户端。"
+      ],
+      "instructions": "在需更新状态读取「打开 TestFlight」链接的实际目的地，对照当前发行配置的 testflightUrl。",
+      "evidence": "iOS 提示的目的 URL 与当前配置的公开加入入口相符。入口观察只说明跳往何处。",
       "readiness": "dedicated-environment"
     }
   ],
