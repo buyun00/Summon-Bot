@@ -8,6 +8,28 @@ plugins {
 
 val summonRelease = JsonSlurper().parse(rootProject.file("../release.json")) as Map<*, *>
 
+fun resolveSummonEnv(key: String): String {
+    System.getenv(key)?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    val envFile = rootProject.file("../.env")
+    if (envFile.isFile) {
+        envFile.readLines().forEach { rawLine ->
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) return@forEach
+            val idx = line.indexOf('=')
+            if (idx > 0 && line.substring(0, idx).trim() == key) {
+                val value = line.substring(idx + 1).trim().trim('"', '\'').trim()
+                if (value.isNotEmpty()) return value
+            }
+        }
+    }
+    return ""
+}
+
+val summonDefaultHubUrl = resolveSummonEnv("SUMMON_HUB_URL")
+    .trimEnd('/')
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+
 android {
     namespace = "org.lin0.relay"
     compileSdk = 35
@@ -19,6 +41,7 @@ android {
         versionCode = (summonRelease["buildNumber"] as Number).toInt()
         versionName = summonRelease["version"] as String
         buildConfigField("String", "SUMMON_GITHUB_REPOSITORY", "\"${summonRelease["githubRepository"]}\"")
+        buildConfigField("String", "SUMMON_DEFAULT_HUB_URL", "\"$summonDefaultHubUrl\"")
     }
 
     signingConfigs {

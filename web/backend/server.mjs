@@ -34,7 +34,13 @@ export async function startWeb({ host = '127.0.0.1', port = 8787, dataRoot, getR
   const upstream = new URL(gatewayUrl);
   if (!['http:', 'https:'].includes(upstream.protocol) || upstream.username || upstream.password) throw new Error('Invalid gateway URL');
   if (!gatewayToken) throw new Error('gatewayToken is required');
-  const relay = await new RelayConnector({ dataRoot, gatewayUrl, gatewayToken, version: webRelease?.version || '0.5.5' }).initialize();
+  const relay = await new RelayConnector({
+    dataRoot,
+    gatewayUrl,
+    gatewayToken,
+    version: webRelease?.version || '0.5.5',
+    defaultHubUrl: process.env.SUMMON_HUB_URL || webRelease?.appUrl || '',
+  }).initialize();
 
   async function readJsonBody(req, limit = 65536) {
     const chunks = [];

@@ -9,7 +9,7 @@ macOS distributes via GitHub Releases using the Tauri bundle identifier `org.lin
 ## 1. Issue the Developer ID Application Certificate
 
 The original `.key` file stays in the host's private signing directory. If the certificate signing request (CSR) is missing, run `python scripts/macos/signing.py prepare` from the repository root. It reuses an existing key or creates one on first use, then writes the CSR to the path below.
-`C:\Users\win11\.codex\private\summon-macos-signing\Summon-Developer-ID.certSigningRequest`
+`%USERPROFILE%\.codex\private\summon-macos-signing\Summon-Developer-ID.certSigningRequest`
 
 1. Sign in as the Account Holder at [Apple Developer](https://developer.apple.com/account/) and select team `6Y29E7PSVF`.
 2. Go to **Certificates, Identifiers & Profiles** → **Certificates** → **+**.

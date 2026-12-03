@@ -67,7 +67,7 @@ Windows 负责准备源码与仓库配置，GitHub Actions 的 macOS runner 负�
 3. App ID 选择 `Summon Bot / org.lin0.summon`，证书选择团队现有 **Apple Distribution** 证书。
 4. 描述文件名称填 **Summon App Store** → Generate → Download。
 5. 将下载的 `.mobileprovision` 保存至本机私有目录：
-   `C:\Users\win11\.codex\private\summon-ios-signing\app.mobileprovision`
+   `%USERPROFILE%\.codex\private\summon-ios-signing\app.mobileprovision`
 
 后续若调整应用 Capabilities，需重新生成描述文件并更新 GitHub Secret。参考：[Apple：创建 App Store 描述文件](https://developer.apple.com/help/account/provisioning-profiles/create-an-app-store-provisioning-profile)。
 
@@ -75,13 +75,13 @@ Windows 负责准备源码与仓库配置，GitHub Actions 的 macOS runner 负�
 
 1. Developer →「Keys / 密钥」→「＋」，Key Name 填 **Summon APNs Production**。
 2. 勾选 **Apple Push Notifications service (APNs)** 并点击 Configure（如显示），环境必须允许 **Production**（TestFlight 使用生产 APNs，而非 Sandbox）。
-3. 注册并下载 `.p8` 私钥（通常仅可下载一次），保存为 `C:\Users\win11\.codex\private\summon-ios-signing\apns.p8`，并将页面上的 Key ID 单独写入同目录 `apns-key-id.txt`。
+3. 注册并下载 `.p8` 私钥（通常仅可下载一次），保存为 `%USERPROFILE%\.codex\private\summon-ios-signing\apns.p8`，并将页面上的 Key ID 单独写入同目录 `apns-key-id.txt`。
 
 > 将 APNs 签名私钥保存在实际发送推送的服务端。App Store Connect 上传另用自己的 `.p8`。iOS 安装包和 GitHub Actions 均无需 APNs 私钥。
 
 通过中转 Hub 配对的 iPhone 向 `/hub/push/register` 登记设备。在该 Hub 的数据目录（`SUMMON_RELAY_DATA_DIR`，默认 `/data`）中，将生产私钥放入 `config/apns.p8`，并在 `config/apns.json` 中设置 `teamId`、`keyId` 和本应用的 `bundleId`（`org.lin0.summon`）。重启 Hub 后会加载两份文件。Hub 返回 `configured: true` 时，iPhone 显示「已启用新消息推送」。
 
-如需配置**自行发送推送的 Windows 主机网关**，`scripts/ios/configure-apns.mjs` 将密钥写入 `D:/Relay-Bot-data/config`，配置后重启该网关。独立部署的中转 Hub 读取自己的数据目录。
+如需配置**自行发送推送的 Windows 主机网关**，`scripts/ios/configure-apns.mjs` 会读取 `.env` 中的 `SUMMON_DATA_ROOT` 与 `SUMMON_APPLE_TEAM_ID`，将密钥写入 `<SUMMON_DATA_ROOT>/config`，配置后重启该网关。独立部署的中转 Hub 读取自己的数据目录。
 
 ```powershell
 $apnsKeyId = (Get-Content "$env:USERPROFILE/.codex/private/summon-ios-signing/apns-key-id.txt" -Raw).Trim()
@@ -92,7 +92,7 @@ node scripts/ios/configure-apns.mjs "$env:USERPROFILE/.codex/private/summon-ios-
 
 ## 7. 核对 App Store Connect API Key 与内部测试组
 
-1. 在 App Store Connect →「用户和访问」→「集成」→「App Store Connect API」中核对现有团队上传 API Key 具备上传构建、访问 `Summon Bot` 与管理内部测试的权限（App Manager / Admin），并将 **Issuer ID** 保存至 `C:\Users\win11\.codex\private\summon-ios-signing\asc-issuer-id.txt`。
+1. 在 App Store Connect →「用户和访问」→「集成」→「App Store Connect API」中核对现有团队上传 API Key 具备上传构建、访问 `Summon Bot` 与管理内部测试的权限（App Manager / Admin），并将 **Issuer ID** 保存至 `%USERPROFILE%\.codex\private\summon-ios-signing\asc-issuer-id.txt`。
 2. 在 App Store Connect →「App」→ **Summon Bot** → **TestFlight** 中新建内部测试组 **Personal**，添加需要接收测试版本的 App Store Connect 团队用户（支持开启或关闭自动分发）。
 
 参考：[Apple：添加内部测试员](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers)。

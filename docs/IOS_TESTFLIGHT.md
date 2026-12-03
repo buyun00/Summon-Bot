@@ -67,7 +67,7 @@ Reference: [Apple: Add a New App](https://developer.apple.com/help/app-store-con
 3. Select App ID `Summon Bot / org.lin0.summon` and the existing **Apple Distribution** certificate.
 4. Name the profile **Summon App Store** → Generate → Download.
 5. Save the file locally as:
-   `C:\Users\win11\.codex\private\summon-ios-signing\app.mobileprovision`
+   `%USERPROFILE%\.codex\private\summon-ios-signing\app.mobileprovision`
 
 Whenever app capabilities change, regenerate the profile and update the GitHub Secret. Reference: [Apple: Create an App Store Provisioning Profile](https://developer.apple.com/help/account/provisioning-profiles/create-an-app-store-provisioning-profile).
 
@@ -75,13 +75,13 @@ Whenever app capabilities change, regenerate the profile and update the GitHub S
 
 1. Developer → **Keys** → **+**, name it **Summon APNs Production**.
 2. Enable **Apple Push Notifications service (APNs)** and click Configure (if shown); ensure **Production** is permitted (TestFlight uses Production APNs, not Sandbox).
-3. Register and download the `.p8` key (downloadable once), save it to `C:\Users\win11\.codex\private\summon-ios-signing\apns.p8`, and save the Key ID alone in `apns-key-id.txt` in the same folder.
+3. Register and download the `.p8` key (downloadable once), save it to `%USERPROFILE%\.codex\private\summon-ios-signing\apns.p8`, and save the Key ID alone in `apns-key-id.txt` in the same folder.
 
 > Keep the APNs signing key on the server that sends push notifications. App Store Connect uses its own `.p8` for uploads. The iOS build and GitHub Actions do not need the APNs key.
 
 An iPhone paired through Relay Hub registers at `/hub/push/register`. On that Hub, place the production key in `config/apns.p8` and its settings in `config/apns.json` under the Hub data directory (`SUMMON_RELAY_DATA_DIR`, default `/data`). Set `teamId`, `keyId` and `bundleId` for this app (`org.lin0.summon`). Restart the Hub to load both files. The iPhone shows push as enabled when the Hub reports `configured: true`.
 
-For a **Windows host gateway** that sends its own push notifications, `scripts/ios/configure-apns.mjs` installs the key under `D:/Relay-Bot-data/config`. Restart that gateway after configuring it. A separately deployed Relay Hub reads its own data directory.
+For a **Windows host gateway** that sends its own push notifications, `scripts/ios/configure-apns.mjs` reads `SUMMON_DATA_ROOT` and `SUMMON_APPLE_TEAM_ID` from `.env` and installs the key under `<SUMMON_DATA_ROOT>/config`. Restart that gateway after configuring it. A separately deployed Relay Hub reads its own data directory.
 
 ```powershell
 $apnsKeyId = (Get-Content "$env:USERPROFILE/.codex/private/summon-ios-signing/apns-key-id.txt" -Raw).Trim()
@@ -92,7 +92,7 @@ References: [Apple: Create a Private Key](https://developer.apple.com/help/accou
 
 ## 7. Verify ASC API Key & Internal Testing Group
 
-1. In App Store Connect → **Users and Access** → **Integrations** → **App Store Connect API**, verify the existing team API Key has upload, app access, and TestFlight management permissions (App Manager / Admin), and save its **Issuer ID** to `C:\Users\win11\.codex\private\summon-ios-signing\asc-issuer-id.txt`.
+1. In App Store Connect → **Users and Access** → **Integrations** → **App Store Connect API**, verify the existing team API Key has upload, app access, and TestFlight management permissions (App Manager / Admin), and save its **Issuer ID** to `%USERPROFILE%\.codex\private\summon-ios-signing\asc-issuer-id.txt`.
 2. In App Store Connect → **Apps** → **Summon Bot** → **TestFlight**, create the internal group **Personal** and add your App Store Connect team testers (both automatic and scripted group distribution are supported).
 
 Reference: [Apple: Add Internal Testers](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers).

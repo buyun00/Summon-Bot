@@ -40,7 +40,7 @@ struct ConnectionSettingsView: View {
                 }
                 Section("账号与中枢") {
                     LabeledContent("账号", value: store.settings.hubUsername ?? store.userDisplayName)
-                    LabeledContent("中枢", value: store.settings.baseURL.isEmpty ? SummonAPIClient.defaultHubURL : store.settings.baseURL)
+                    LabeledContent("中枢", value: store.settings.baseURL.isEmpty ? (SummonAPIClient.defaultHubURL.isEmpty ? "未配置" : SummonAPIClient.defaultHubURL) : store.settings.baseURL)
                     LabeledContent("实时连接", value: store.isConnected ? "已连接" : "重连中")
                     Button("退出账号", role: .destructive) {
                         Task {
@@ -341,7 +341,7 @@ struct SummonConnectionGuideView: View {
     @State private var username = ""
     @State private var displayName = ""
     @State private var password = ""
-    @State private var showAdvanced = false
+    @State private var showAdvanced = SummonAPIClient.defaultHubURL.isEmpty
     @State private var saving = false
     @State private var failure: String?
 
@@ -376,7 +376,7 @@ struct SummonConnectionGuideView: View {
                     .textFieldStyle(.roundedBorder)
 
                 DisclosureGroup("自定义中枢服务器地址", isExpanded: $showAdvanced) {
-                    TextField(SummonAPIClient.defaultHubURL, text: $hubURL)
+                    TextField(SummonAPIClient.defaultHubURL.isEmpty ? "https://hub.example.com" : SummonAPIClient.defaultHubURL, text: $hubURL)
                         .keyboardType(.URL).textContentType(.URL)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .textFieldStyle(.roundedBorder)
@@ -395,7 +395,7 @@ struct SummonConnectionGuideView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(saving || username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty || (isRegister && inviteCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                .disabled(saving || username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty || (hubURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && SummonAPIClient.defaultHubURL.isEmpty) || (isRegister && inviteCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
 
                 if saving { ProgressView("正在连接中枢…") }
                 if let failure { InlineError(message: failure) }

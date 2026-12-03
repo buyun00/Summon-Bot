@@ -83,6 +83,7 @@ jobs:
         env:
           CANDIDATE: ${{ inputs.candidate }}
           GH_TOKEN: ${{ github.token }}
+          SUMMON_HUB_URL: ${{ vars.SUMMON_HUB_URL }}
           SUMMON_ANDROID_KEYSTORE: ${{ runner.temp }}/summon-android.p12
           SUMMON_ANDROID_KEY_ALIAS: ${{ secrets.SUMMON_ANDROID_KEY_ALIAS }}
           SUMMON_ANDROID_STORE_PASSWORD: ${{ secrets.SUMMON_ANDROID_STORE_PASSWORD }}
@@ -126,6 +127,7 @@ jobs:
         env:
           CANDIDATE: ${{ inputs.candidate }}
           GH_TOKEN: ${{ github.token }}
+          SUMMON_HUB_URL: ${{ vars.SUMMON_HUB_URL }}
       - uses: actions/upload-artifact@v4
         if: inputs.candidate
         with:
@@ -187,6 +189,7 @@ jobs:
         env:
           CANDIDATE: ${{ inputs.candidate }}
           GH_TOKEN: ${{ github.token }}
+          SUMMON_HUB_URL: ${{ vars.SUMMON_HUB_URL }}
           APPLE_CERTIFICATE: ${{ !inputs.candidate && secrets.SUMMON_MACOS_P12_BASE64 || '' }}
           APPLE_CERTIFICATE_PASSWORD: ${{ !inputs.candidate && secrets.SUMMON_MACOS_P12_PASSWORD || '' }}
           APPLE_API_KEY: ${{ !inputs.candidate && secrets.SUMMON_ASC_KEY_ID || '' }}

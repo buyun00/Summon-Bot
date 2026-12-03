@@ -19,13 +19,13 @@
    - **同步原生端与桌面代码**：网页定稿后，将确定的行为、视觉与协议变更同步实现到 iOS（SwiftUI）、Android（Kotlin/Compose）以及必要的 Tauri 桌面端代码（`desktop-tauri/`）。
    - **统一基线提交并推送**：按 `npm run release:version` 递增版本与构建号，提交并推送至 `main`，由 GitHub Actions 统一出包。
 2. **Summon 内部自研群开发（彻底隔离轨）**：
-   - 在 Summon 自研开发群进行修改时，Bot 与工作引擎只修改 `D:/Relay-Bot` 源码，**严禁在 Summon 内部会话执行 `release:web` / `release:all` 或直接启停正式服**（防止排空死锁与进程树终止）。
+   - 在 Summon 自研开发群进行修改时，Bot 与工作引擎只修改源码仓库目录，**严禁在 Summon 内部会话执行 `release:web` / `release:all` 或直接启停正式服**（防止排空死锁与进程树终止）。
    - 自研群改完后按实际改动自检，再执行 `npm run release:version`、提交并推送至 GitHub。
    - GitHub Actions 打包发布后，本机独立 Tauri 客户端自动检测并下载新版，由用户点击「安装更新」一次性更新桌面端、网页与内置后端运行时。
 3. **分渠道构建发布**：
    - GitHub Releases 上的 Windows（`windows/x64-tauri`）、macOS（仅 Apple Silicon `macos/arm64-tauri`，Developer ID 签名与 Apple 公证）与 Android 正式包统一由 GitHub Actions 从同一提交构建并发布；
    - iOS 由 GitHub Actions 签名归档并分发至 TestFlight（内部组 `Personal` 与可选外部公开组 `Alpha Test`）；
-   - 如外部开发需在 Windows 本地提前验证安装包，可运行 `npm run release:desktop:tauri` 仅发布至本机发行目录（`D:/Relay-Bot-data/client-releases`），不从本机上传 GitHub。
+   - 如外部开发需在 Windows 本地提前验证安装包，可运行 `npm run release:desktop:tauri` 仅发布至本机发行目录（`<SUMMON_DATA_ROOT>/client-releases`），不从本机上传 GitHub。
 4. **协议变更顺序**：若本次改动涉及协议版本升级，须先确保同提交的客户端发行包在 GitHub Releases 与 TestFlight 均可取得，再切换正式环境。
 
 ## 3. 四类终端形态与更新方式
@@ -37,21 +37,21 @@
 | Android | Kotlin / Jetpack Compose 原生客户端 | 前台检查新版并后台自动下载 APK，点头像菜单「安装更新」交系统覆盖安装 |
 | iOS | SwiftUI 原生客户端（iOS 26+） | 通过 TestFlight（默认内部组 `Personal`，可选外部组 `Alpha Test`）安装与更新 |
 
-## 4. 作者正式环境固定位置与发行来源
+## 4. 本机环境配置与发行来源
 
 | 用途 | 位置 |
 | --- | --- |
-| 源码 Git 仓库 | `D:/Relay-Bot` |
+| 源码 Git 仓库 | 本地仓库目录（本机覆盖项写在未提交的 `.env`，模板见 [`.env.example`](../.env.example)） |
 | 本机运行主体 | 独立 Tauri 桌面端内置运行时（`%LOCALAPPDATA%/Summon Bot/summon-runtime`） |
-| 正式业务数据（作者本机既有目录） | `D:/Relay-Bot-data`（外部新装机器默认使用 `%APPDATA%\Relay\data` 或 macOS 的 `~/Library/Application Support/Relay/data`） |
-| Windows 本机发行物（可选本地预发） | `D:/Relay-Bot-data/client-releases` |
+| 正式业务数据 | 由 `SUMMON_DATA_ROOT` 指定；未配置时默认使用 `%APPDATA%\Relay\data`（Windows）或 `~/Library/Application Support/Relay/data`（macOS） |
+| Windows 本机发行物（可选本地预发） | `<SUMMON_DATA_ROOT>/client-releases` |
 | 各平台远程发行物 | GitHub Releases：`buyun00/Summon-Bot` |
 
 Tauri 并行查询本机与 GitHub 清单，Android 先查本机再查 GitHub。两者选择可用的较新版本，相同时优先本机。网页面板比较发行目录，直接链接到所选安装包。远程安装包从 GitHub 下载，iOS 通过 TestFlight 更新。本机发行目录按目标保留最新版。GitHub Releases 从 0.8.5 起按版本保留已发布的安装包。安装包绝不提交进源码 Git，也不长期滞留源码 `dist/`。操作细节见 [客户端发行与更新](CLIENT_RELEASES.zh-CN.md)。
 
 ## 5. 纯开发阶段约束与交付准则
 
-- **唯一正式环境**：仅运行本机 Tauri 内嵌运行时（`http://127.0.0.1:8787`，远程经由 `https://summon.jiayan.ink` 中转），直接使用 Summon 客户端查看与验证（旧 `https://bot.lin0.org` 隧道已停用），不再创建或启动开发、测试、临时预览服务及独立数据根。源码修改通过 [运行维护](OPERATIONS.zh-CN.md) 中的正式构建安装流程交付。
+- **唯一正式环境**：仅运行本机 Tauri 内嵌运行时（`http://127.0.0.1:8787`，远程经由 `SUMMON_HUB_URL` 中转），直接使用 Summon 客户端查看与验证，不再创建或启动开发、测试、临时预览服务及独立数据根。源码修改通过 [运行维护](OPERATIONS.zh-CN.md) 中的正式构建安装流程交付。
 - **本机运行环境和构建目录**使用最新版。每次交付同步更新运行引用，清理本机旧版本、旧配置、过时文档、构建中间目录、回退副本与旧兼容层。数据结构变更通过一次性转换保留有效对话、记忆、工具记录与用户文件，完成后移除转换代码。
 - **不主动扩展验证范围**：除非用户另行明确要求，不自动运行回归、单元、集成、浏览器或真实模型测试，不补写测试或恢复已删除测试入口；不计算或比对文件/目录/数据哈希；不以额外验收报告或回执作为交付前置条件。
 - **环境与凭据**：构建与安装使用 Node.js 24+；模型与签名凭据沿用正式数据根的私有配置，不为看效果向模型发送样例任务或填充已清空的历史对话。

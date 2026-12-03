@@ -1887,7 +1887,7 @@ fun SettingsScreen(
                     Text("账号与已绑定电脑（${store.onlineNodes.size} 台在线）", style = MaterialTheme.typography.titleSmall, color = palette.textSecondary)
                     Spacer(Modifier.height(6.dp))
                     Text("账号：${store.settings.hubUsername ?: store.userDisplayName}", style = MaterialTheme.typography.bodyMedium)
-                    Text("中枢：${store.settings.baseURL.ifEmpty { SummonApiClient.DEFAULT_HUB_URL }}", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
+                    Text("中枢：${store.settings.baseURL.ifEmpty { SummonApiClient.DEFAULT_HUB_URL.ifEmpty { "未配置" } }}", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
                     Text("实时连接：${if (store.isConnected) "已连接" else "重连中"}", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(8.dp))
                     if (store.hubNodes.isNotEmpty()) {

@@ -41,6 +41,7 @@ xcodebuild -project ios/Summon.xcodeproj -scheme SummonBot \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY='Apple Distribution' \
   DEVELOPMENT_TEAM="$SUMMON_APPLE_TEAM_ID" PROVISIONING_PROFILE_SPECIFIER="$(cat "$SIGNING_DIR/profile-id")" \
   MARKETING_VERSION="$(cat "$SIGNING_DIR/version")" CURRENT_PROJECT_VERSION="$(cat "$SIGNING_DIR/build")" \
+  SUMMON_HUB_URL="${SUMMON_HUB_URL:-}" \
   archive > "$RUNNER_TEMP/summon-archive.log" 2>&1 || { tail -n 120 "$RUNNER_TEMP/summon-archive.log"; exit 1; }
 xcodebuild -exportArchive -archivePath "$SIGNING_DIR/Summon.xcarchive" \
   -exportOptionsPlist "$SIGNING_DIR/ExportOptions.plist" -exportPath "$SIGNING_DIR/export" \

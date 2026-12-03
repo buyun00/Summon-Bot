@@ -19,7 +19,7 @@ fun SummonConnectionGuide(store: SummonStore, scope: CoroutineScope) {
     val palette = LocalSummonPalette.current
     var isRegister by remember { mutableStateOf(false) }
     var hubURL by remember { mutableStateOf(SummonApiClient.DEFAULT_HUB_URL) }
-    var showAdvanced by remember { mutableStateOf(false) }
+    var showAdvanced by remember { mutableStateOf(SummonApiClient.DEFAULT_HUB_URL.isBlank()) }
     var inviteCode by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
@@ -89,6 +89,7 @@ fun SummonConnectionGuide(store: SummonStore, scope: CoroutineScope) {
             OutlinedTextField(
                 hubURL, { hubURL = it },
                 label = { Text("中枢地址") },
+                placeholder = { Text("https://hub.example.com") },
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 singleLine = true,
@@ -96,7 +97,9 @@ fun SummonConnectionGuide(store: SummonStore, scope: CoroutineScope) {
             )
         }
 
-        val canSubmit = !saving && username.isNotBlank() && password.isNotEmpty() && (!isRegister || inviteCode.isNotBlank())
+        val canSubmit = !saving && username.isNotBlank() && password.isNotEmpty()
+            && (hubURL.isNotBlank() || SummonApiClient.DEFAULT_HUB_URL.isNotBlank())
+            && (!isRegister || inviteCode.isNotBlank())
         Button(
             enabled = canSubmit,
             modifier = Modifier.fillMaxWidth(),

@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const DEFAULT_HUB_URL = 'https://summon.jiayan.ink';
+  const DEFAULT_HUB_URL = '';
   const PROTOCOL_VERSION = 3;
   const LAST_NODE_KEY = 'summon:hub:active-node:v1';
 
@@ -346,7 +346,7 @@
         ${isReg ? `<label class="hub-field"><span>显示名称（可选）</span><input name="displayName" autocomplete="name" placeholder="你的昵称"></label>` : ''}
         <label class="hub-field"><span>密码</span><input name="password" type="password" required autocomplete="${isReg ? 'new-password' : 'current-password'}" placeholder="${isReg ? '至少 8 位密码' : '输入密码'}"></label>
         ${isLocal ? `<label class="hub-field"><span>这台电脑的名称</span><input name="nodeName" value="${esc(hub.localNodeName || '')}" placeholder="例如 家里的台式机 / 公司 Mac"></label>` : ''}
-        ${isLocal ? `<details class="hub-advanced"><summary>中枢服务器地址（可改自部署）</summary><label class="hub-field"><span>中枢 URL</span><input name="hubUrl" value="${esc(hub.hubUrl || DEFAULT_HUB_URL)}" placeholder="${DEFAULT_HUB_URL}"></label></details>` : ''}
+        ${isLocal ? `<details class="hub-advanced"${hub.hubUrl ? '' : ' open'}><summary>中枢服务器地址（可改自部署）</summary><label class="hub-field"><span>中枢 URL</span><input name="hubUrl" value="${esc(hub.hubUrl || DEFAULT_HUB_URL)}" placeholder="https://hub.example.com"></label></details>` : ''}
         <p class="hub-auth-error" id="hub-auth-error" role="alert" hidden></p>
         <button type="submit" class="primary-button hub-auth-submit">${isReg ? '注册并连接' : '登录'}</button>
       </form>

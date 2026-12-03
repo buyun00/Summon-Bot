@@ -12,13 +12,13 @@ import { instanceProof } from '../../web/backend/instance-probe.mjs';
 import { parseArgs, readJson, writeJson } from './files.mjs';
 import { protocolVersion } from '../../capabilities/platform/contract.mjs';
 import { dataFormat, readInstallationState, writeInstallationState } from './installation-state.mjs';
+import { loadLocalEnv } from './local-env.mjs';
 import { inspectServiceLock } from './service-lock.mjs';
 import { inspectService, serviceRunPath, startSystem, stopSystem } from './system.mjs';
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const connectionPath = root => join(root, 'desktop-connection.json');
 const schemaVersion = 1;
-const formalDataRoot = 'D:/Relay-Bot-data';
 export const formalOrigin = 'http://127.0.0.1:8787';
 const defaultProfile = () => join(process.platform === 'win32' ? process.env.APPDATA || join(homedir(), 'AppData', 'Roaming')
   : join(homedir(), 'Library', 'Application Support'), 'Relay');
@@ -53,9 +53,9 @@ function wakeWindowsWatchdogTask() {
 
 export function resolveLocalDataRoot(requested, profileRoot = defaultProfile()) {
   if (requested) return resolve(requested);
-  if (process.platform === 'win32' && statSync(formalDataRoot, { throwIfNoEntry: false })?.isDirectory()) {
-    return formalDataRoot;
-  }
+  loadLocalEnv([join(resolve(profileRoot), '.env'), join(packageRoot, '.env')]);
+  const envRoot = String(process.env.SUMMON_DATA_ROOT || '').trim();
+  if (envRoot) return resolve(envRoot);
   return join(resolve(profileRoot), 'data');
 }
 

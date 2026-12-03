@@ -27,7 +27,7 @@ Runtime status drives only facial expression and motion—never mutating the Bot
 ## 3. Source Files & Cross-Platform Export
 
 - `capabilities/shared/avatar-style.mjs`: shared shapes, palettes, and normalization.
-- Standalone Bloub avatar generator project (maintained externally at `D:\Summon-Bloub-Avatars`): wraps the Bloub engine, builds the Web bundle (`web/frontend/avatars.js`), and exports the 20 FPS native vector motion catalog (format v3) via `node export-paper.mjs --target D:/Relay-Bot`.
+- Standalone Bloub avatar generator project (maintained externally): wraps the Bloub engine, builds the Web bundle (`web/frontend/avatars.js`), and exports the 20 FPS native vector motion catalog (format v3) via `node export-paper.mjs --target <path/to/Summon-Bot>`.
 - iOS `PaperLibrary.swift` & Android `PaperAvatars.kt`: native Canvas renderers interpolating shared vector geometry and eye transforms directly (no frame bitmaps or WebViews).
 
 Committed cross-platform outputs in this repository:

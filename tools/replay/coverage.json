@@ -2080,7 +2080,7 @@
         "合成账号、邀请、可在请求边界观察目的地址并应答的隔离 Hub 环境。以 Web 的本机连接模式进入。"
       ],
       "instructions": "分别从全新配置打开登录和注册页，记录默认地址，再将地址留空提交。对照隐私输入面板的 Hub 地址与提交。对自建地址用同一表单再提交一次。",
-      "evidence": "默认字段与连接器最终请求的 origin 均为 https://summon.jiayan.ink，分别命中 /hub/auth/login、/hub/auth/register。自建配置的登录、注册仍发往其原地址。",
+      "evidence": "默认字段与连接器最终请求的 origin 均为 https://hub.example.com，分别命中 /hub/auth/login、/hub/auth/register。自建配置的登录、注册仍发往其原地址。",
       "readiness": "infrastructure-pending"
     },
     {
@@ -2091,7 +2091,7 @@
         "合成账号、邀请、可在请求边界观察目的地址并应答的隔离 Hub 环境。使用本机连接器、全新配置及有识别标记的自建 Hub。"
       ],
       "instructions": "由正常登录和注册入口分别提交合成账号，留空 hubUrl 后捕获连接器的出站请求。另显式填写含路径前缀的自建地址重复两种操作。",
-      "evidence": "空值落到 https://summon.jiayan.ink 的 /hub/auth/login 或 /hub/auth/register，指定自建地址时目的 origin 和路径前缀均来自该配置。",
+      "evidence": "空值落到 https://hub.example.com 的 /hub/auth/login 或 /hub/auth/register，指定自建地址时目的 origin 和路径前缀均来自该配置。",
       "readiness": "infrastructure-pending"
     },
     {
@@ -2102,7 +2102,7 @@
         "合成账号、邀请、可在请求边界观察目的地址并应答的隔离 Hub 环境。使用全新原生客户端设置。"
       ],
       "instructions": "在该端的登录与注册表单分别留空 Hub 地址并提交，再用一个可辨认的自建地址重复。记录每次实际请求的目的地。",
-      "evidence": "空地址登录和注册分别到 https://summon.jiayan.ink 的 /hub/auth/login 和 /hub/auth/register，自建配置命中对应的自建 origin 和路径。",
+      "evidence": "空地址登录和注册分别到 https://hub.example.com 的 /hub/auth/login 和 /hub/auth/register，自建配置命中对应的自建 origin 和路径。",
       "readiness": "dedicated-environment"
     },
     {
@@ -2113,7 +2113,7 @@
         "合成账号、邀请、可在请求边界观察目的地址并应答的隔离 Hub 环境。使用全新原生客户端设置。"
       ],
       "instructions": "在该端的登录与注册表单分别留空 Hub 地址并提交，再用一个可辨认的自建地址重复。记录每次实际请求的目的地。",
-      "evidence": "空地址登录和注册分别到 https://summon.jiayan.ink 的 /hub/auth/login 和 /hub/auth/register，自建配置命中对应的自建 origin 和路径。",
+      "evidence": "空地址登录和注册分别到 https://hub.example.com 的 /hub/auth/login 和 /hub/auth/register，自建配置命中对应的自建 origin 和路径。",
       "readiness": "dedicated-environment"
     }
   ],
@@ -2588,7 +2588,7 @@
         "合成账号、邀请、可在请求边界观察目的地址并应答的隔离 Hub 环境。两份已存连接，分别使用客户端识别的旧默认地址和含子路径的自建地址。每份各有独立存储键、已选节点、群草稿。"
       ],
       "instructions": "从持久设置重开客户端，读取连接目的地、storageKey 和已选节点，打开同一群恢复合成草稿。分别对旧默认和自建配置观察实际请求。",
-      "evidence": "旧默认连接改用 https://summon.jiayan.ink，localStorageID 保留原 storageKey，所选节点和原草稿均可找回。自建地址、路径前缀和该配置的草稿、节点保持原值。",
+      "evidence": "旧默认连接改用 https://hub.example.com，localStorageID 保留原 storageKey，所选节点和原草稿均可找回。自建地址、路径前缀和该配置的草稿、节点保持原值。",
       "readiness": "dedicated-environment"
     },
     {
@@ -2599,7 +2599,7 @@
         "合成账号、邀请、可在请求边界观察目的地址并应答的隔离 Hub 环境。两份已存连接，分别使用客户端识别的旧默认地址和含子路径的自建地址。每份各有独立存储键、已选节点、群草稿。"
       ],
       "instructions": "从持久设置重开客户端，读取连接目的地、storageKey 和已选节点，打开同一群恢复合成草稿。分别对旧默认和自建配置观察实际请求。",
-      "evidence": "旧默认连接改用 https://summon.jiayan.ink，localStorageID 保留原 storageKey，所选节点和原草稿均可找回。自建地址、路径前缀和该配置的草稿、节点保持原值。",
+      "evidence": "旧默认连接改用 https://hub.example.com，localStorageID 保留原 storageKey，所选节点和原草稿均可找回。自建地址、路径前缀和该配置的草稿、节点保持原值。",
       "readiness": "dedicated-environment"
     },
     {
@@ -2610,7 +2610,7 @@
         "合成账号、邀请、可在请求边界观察目的地址并应答的隔离 Hub 环境。本机 Web 的连接器已有旧默认或自建地址，保存了已知 localNodeId 和 nodeId。"
       ],
       "instructions": "分别载入两份配置，打开本机 Web 的节点选择界面，记录连接器保存的地址、节点身份、实际出站目的地和页面所示节点。",
-      "evidence": "识别出的旧默认改用 https://summon.jiayan.ink，localNodeId、nodeId 对应原本机与注册节点。自建配置保留其 origin 和路径前缀，两种初态都能按原 ID 找到节点。",
+      "evidence": "识别出的旧默认改用 https://hub.example.com，localNodeId、nodeId 对应原本机与注册节点。自建配置保留其 origin 和路径前缀，两种初态都能按原 ID 找到节点。",
       "readiness": "infrastructure-pending"
     }
   ],

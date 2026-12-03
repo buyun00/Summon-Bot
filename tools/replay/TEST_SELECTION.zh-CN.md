@@ -55,7 +55,7 @@ npm run summon:replay -- --plan --targets 17.06 --neighbors 11.03
 | 03.09 / 06.05 · `awaiting-reply-dismiss`、`awaiting-reply-clear` | 从等价初态分别调用关闭及等待任务 clear。回读消息、被排除的结构化卡、两个等待任务和对照群，核对计数与通知收件人。专用关闭可重复，第二次计数为零。 |
 | 18.04 / 18.09 · `awaiting-reply-indicator` | `web`、`windows-tauri`、`macos-tauri`、`ios` 或 `android`。18.04 看自由追问、结构化卡和执行请求的优先级。18.09 看任务及输入框的等待提示，并在刷新后区分恢复与移除的任务。 |
 | 18.01 · `inline-reply-and-task-anchor` | 同上五端分别选。从消息菜单回复第二条同文消息，再关联任务。两种引用各自可取消。发送后确认两端读到同一个新消息 ID，并将持久消息中的两种锚点与请求的 `reply_to`、`task_id` 对照。服务端字段也变了才加 03.03，`address-by-id` 直接构造引用。 |
-| 17.01 · `default-hub-entry` / 18.05 · `connection-storage-identity` | 17.01 的 `web`、`relay`、`ios`、`android` 在合成请求边界观察空地址登录、注册和自建地址。18.05 的 `web` 观察连接器地址及节点 ID，`ios` / `android` 读取旧默认配置与自建配置的原存储键、节点和群草稿。新默认 origin 为 `https://summon.jiayan.ink`。 |
+| 17.01 · `default-hub-entry` / 18.05 · `connection-storage-identity` | 17.01 的 `web`、`relay`、`ios`、`android` 在合成请求边界观察空地址登录、注册和自建地址。18.05 的 `web` 观察连接器地址及节点 ID，`ios` / `android` 读取已保存配置与自建配置的原存储键、节点和群草稿。默认 origin 由 `SUMMON_HUB_URL` 注入。 |
 | 18.03 · `native-drop-reference-or-upload` | `windows-tauri` 或 `macos-tauri`。系统拖入会话后，工作区内文件成为 `workspace_file`，外部文件成为附件。核对接收端从消息打开的来源，并用落在侧栏的拖放对照草稿。 |
 | 19.02 · `retained-version-downloads` | `release`。后继 B 缺一端时 Latest 仍指向 A，齐三端后指向 B。检查 0.8.5 起的 A 卡片、三个固定 tag 清单、各自主安装包和过时草稿 D 的清理。下载端的版本 URL 也变了再选 19.01。 |
 | 19.01 · `local-vs-github-build` | `web`、`windows-x64-tauri`、`macos-arm64-tauri`、`android`。比 build、再比数字版本，全同取本机。Web 只有显式 `?local=1` 要求零远端查询。普通本机单平台清单遇到更新的远端版本返回 404，要和原生客户端最终采用的 URL 对照。 |

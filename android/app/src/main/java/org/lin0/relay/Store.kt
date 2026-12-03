@@ -176,13 +176,8 @@ class SummonStore(private val app: Context) {
         val saved = prefs.getString(SETTINGS_KEY, null)
         if (saved != null) runCatching {
             val previous = SummonJson.parse(saved)
-            var parsed = SummonConnectionSettings.parse(previous)
-            var shouldPersist = previous.obj?.containsKey("workspaceID") == true
-            val savedOrigin = parsed.baseURL.trim().trimEnd('/').lowercase().removeSuffix(":443")
-            if (savedOrigin in setOf("https://8.163.53.156", "https://bot.lin0.org")) {
-                parsed = parsed.copy(baseURL = SummonApiClient.DEFAULT_HUB_URL, localStorageID = parsed.storageKey)
-                shouldPersist = true
-            }
+            val parsed = SummonConnectionSettings.parse(previous)
+            val shouldPersist = previous.obj?.containsKey("workspaceID") == true
             settings = parsed
             if (shouldPersist) {
                 prefs.edit().putString(SETTINGS_KEY, settings.toJson().encode().toString()).apply()

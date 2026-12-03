@@ -2,9 +2,9 @@
 
 # Operations & Maintenance
 
-On the author's Windows host, the installed Tauri desktop client runs `%LOCALAPPDATA%/Summon Bot/summon-runtime` with business data in `D:/Relay-Bot-data`, serving loopback `http://127.0.0.1:8787` for the desktop client. For remote pairing, clients default to the Relay Hub at `https://summon.jiayan.ink`.
+On a Windows host, the installed Tauri desktop client runs `%LOCALAPPDATA%/Summon Bot/summon-runtime` with business data in the default user data folder (overridable via `SUMMON_DATA_ROOT` in `.env` or environment), serving loopback `http://127.0.0.1:8787` for the desktop client. The Relay Hub URL for remote pairing is configured via `SUMMON_HUB_URL` or entered directly in the client sign-in screen.
 
-> **Fresh installs on other machines**: External users installing the Tauri desktop package from GitHub Releases do not need `D:/Relay-Bot-data`. The desktop app reuses `D:/Relay-Bot-data` only if it already exists on Windows; otherwise it defaults to `%APPDATA%\Relay\data` on Windows and `~/Library/Application Support/Relay/data` on macOS. [Data root resolution](../scripts/installation/desktop.mjs#L54-L60) · [Default Hub URL](../web/backend/relay-connector.mjs#L8)
+> **Data directory & Relay Hub config**: Fresh installs of the Tauri desktop package from GitHub Releases work out of the box using `%APPDATA%\Relay\data` on Windows and `~/Library/Application Support/Relay/data` on macOS. Set `SUMMON_DATA_ROOT` / `SUMMON_HUB_URL` (see [`.env.example`](../.env.example)) when using a custom data root or default Relay Hub. [Data root resolution](../scripts/installation/desktop.mjs#L54-L60) · [Default Hub URL](../web/backend/relay-connector.mjs#L8)
 
 ## 1. Start, Stop, Status & Logs
 
@@ -12,9 +12,9 @@ Choose the required action from an external Windows maintenance session. Summon 
 
 | Action | PowerShell |
 | --- | --- |
-| Start | `& "$env:LOCALAPPDATA\Summon Bot\summon-runtime\Start.ps1" -DataRoot D:/Relay-Bot-data` |
-| Stop gracefully | `& "$env:LOCALAPPDATA\Summon Bot\summon-runtime\Stop.ps1" -DataRoot D:/Relay-Bot-data` |
-| Inspect status | `npm run summon:status -- --data-root D:/Relay-Bot-data` |
+| Start | `& "$env:LOCALAPPDATA\Summon Bot\summon-runtime\Start.ps1" -DataRoot $env:SUMMON_DATA_ROOT` |
+| Stop gracefully | `& "$env:LOCALAPPDATA\Summon Bot\summon-runtime\Stop.ps1" -DataRoot $env:SUMMON_DATA_ROOT` |
+| Inspect status | `npm run summon:status` |
 
 - On Windows, `Start-Hidden.vbs` and `Run.cmd` start the active release with its bundled Node runtime in the background. Closing the desktop window leaves the services running. Web and mobile access continue while the host and remote connection are available.
 - The StartupHub `Summon Bot` scheduled task runs the watchdog through `Start-Hidden.vbs` and recovers exited Web or gateway processes. **Install Update** gracefully stops the runtime and watchdog, installs the Windows NSIS or notarized macOS DMG update, and relaunches. A graceful stop records the intended state. Bots, conversations, and execution sessions paused by the user remain paused across restarts.
@@ -38,7 +38,7 @@ Windows release builds must use a Node 24 LTS build that fixes the libuv Windows
 - The installer checks that the running instance supports draining, closes autonomous intake, and waits for in-flight calls and writes. The default drain timeout is 10 minutes and can be adjusted with `--drain-timeout-ms`.
 - For a protocol change, the release owner confirms that the same commit's client builds are available on GitHub Releases and TestFlight before switching the production runtime. The standard installer can warn and continue if its client availability check fails.
 - If draining times out or you interrupt it, check the progress output or `summon:status` for blocking calls or services. Rerun the release command to prepare a new build and retry the update.
-- Once the new runtime starts, the installer cleans up its build staging folders. It reports cleanup failures in `cleanupPending`. `D:/Relay-Bot-data/client-releases` is managed separately by client release scripts and is never cleared by backend cleanup.
+- Once the new runtime starts, the installer cleans up its build staging folders. It reports cleanup failures in `cleanupPending`. `<SUMMON_DATA_ROOT>/client-releases` is managed separately by client release scripts and is never cleared by backend cleanup.
 
 ## 3. Data Storage & Clearing Chat History
 

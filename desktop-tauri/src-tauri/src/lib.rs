@@ -277,13 +277,35 @@ fn profile_root() -> PathBuf {
     std::env::temp_dir().join("Relay")
 }
 
-fn resolve_local_data_root_sync(profile: &Path) -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        let formal = PathBuf::from("D:/Relay-Bot-data");
-        if formal.is_dir() {
-            return formal;
+fn read_env_value(file: &Path, target_key: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(file).ok()?;
+    for raw_line in raw.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
         }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() == target_key {
+            let trimmed = value.trim().trim_matches('"').trim_matches('\'').trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn resolve_local_data_root_sync(profile: &Path) -> PathBuf {
+    if let Ok(custom) = std::env::var("SUMMON_DATA_ROOT") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Some(from_env) = read_env_value(&profile.join(".env"), "SUMMON_DATA_ROOT") {
+        return PathBuf::from(from_env);
     }
     profile.join("data")
 }

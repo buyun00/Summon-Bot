@@ -8,13 +8,15 @@ import { describeArtifacts, inside, publishRelease, removeInside, validateReleas
 import { finalizeGithubRelease, prepareGithubRelease, stageGithubPackage } from './github.mjs';
 import { localWindowsRelease } from './availability.mjs';
 import { readInstallationState } from '../installation/installation-state.mjs';
+import { loadLocalEnv } from '../installation/local-env.mjs';
 
 const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+loadLocalEnv([join(sourceRoot, '.env')]);
 const buildRoot = join(sourceRoot, '.relay/client-builds');
 const { options, positional } = parseArgs(process.argv.slice(2));
 const command = positional[0] || 'help';
 const flag = name => options[name] === true || options[name] === 'true';
-const dataRoot = resolve(options['data-root'] || process.env.SUMMON_DATA_ROOT || (process.platform === 'win32' ? 'D:/Relay-Bot-data' : join(sourceRoot, '../Relay-Bot-data')));
+const dataRoot = resolve(options['data-root'] || process.env.SUMMON_DATA_ROOT || join(sourceRoot, '../Relay-Bot-data'));
 const repositoryRoot = join(dataRoot, 'client-releases');
 
 async function run(executable, args, { cwd = sourceRoot, env = process.env } = {}) {

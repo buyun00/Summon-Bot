@@ -46,7 +46,12 @@ final class SummonConnectionProbe: NSObject, URLSessionTaskDelegate {
 
 struct SummonAPIClient: Sendable {
     static let protocolVersion = 3
-    static let defaultHubURL = "https://summon.jiayan.ink"
+    static let defaultHubURL: String = {
+        let raw = (Bundle.main.object(forInfoDictionaryKey: "SummonHubURL") as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return raw.hasPrefix("$(") ? "" : raw
+    }()
     let baseURL: URL
     let nodeID: String?
     private let token: String

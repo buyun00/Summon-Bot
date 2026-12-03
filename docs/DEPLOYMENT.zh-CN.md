@@ -31,16 +31,16 @@ Windows、macOS 和 Android 的公开包均由 Actions 发布，iOS 经 TestFlig
 
 | 用途 | 位置 |
 | --- | --- |
-| 源码仓库 | `D:/Relay-Bot` |
+| 源码仓库 | 本地克隆目录（在根目录 `.env` 配置本机覆盖项，模板见 [`.env.example`](../.env.example)） |
 | Windows 运行主体 | 独立 Tauri 客户端内嵌的 `%LOCALAPPDATA%/Summon Bot/summon-runtime` |
-| 正式业务数据 | `D:/Relay-Bot-data` |
-| Windows 本机发行物 | `D:/Relay-Bot-data/client-releases` |
+| 正式业务数据 | 默认 `%APPDATA%\Relay\data`（Windows）或 `~/Library/Application Support/Relay/data`（macOS），可通过 `SUMMON_DATA_ROOT` 覆写 |
+| Windows 本机发行物 | `<SUMMON_DATA_ROOT>/client-releases` |
 | 各平台远程发行物 | GitHub Releases：`buyun00/Summon-Bot` |
-| 客户端远程配对的默认中转 Hub | `https://summon.jiayan.ink` |
-| 中转 Hub 的 HTTPS 证书 | 阿里云主机上的 Caddy 向 Let's Encrypt 为 `summon.jiayan.ink` 申请证书，并自动续期 |
+| 客户端远程配对中转 Hub | 由 `SUMMON_HUB_URL`（本地 `.env` 或 GitHub Actions 变量）注入，或在客户端登录页手动填写 |
+| 中转 Hub 的 HTTPS 证书 | 推荐使用 Caddy / Nginx 自动向 Let's Encrypt 申请并续期证书 |
 | 本机客户端内部回环地址 | `http://127.0.0.1:8787` |
 
-- 外部用户直接安装桌面发行包时，新机器默认将数据存放在 `%APPDATA%\Relay\data`（Windows）或 `~/Library/Application Support/Relay/data`（macOS）；上表 `D:/Relay-Bot-data` 仅指作者本机正式实例的既有约定。
+- 外部用户直接安装桌面发行包时，新机器默认将数据存放在系统用户目录；若需要在本机指定自定义数据根或默认 Hub 地址，可复制 [`.env.example`](../.env.example) 为 `.env`（或设置用户级环境变量 `SUMMON_DATA_ROOT` / `SUMMON_HUB_URL`）。
 
 - 运行需要 Node.js 24+，Windows 构建所用运行时须避开受 libuv TCP keepalive 缺陷影响的旧版本（详见 [运行维护 · 发行与升级](OPERATIONS.zh-CN.md#2-发行与升级)）。依赖由 `package-lock.json` 锁定，需要安装时在源码根目录运行 `npm ci`。
 - 模型连接与用途路由表保存在数据根 `config/model-connections.json`，API Key 与独立订阅授权保存在 `config/model-credentials.json`，既有 `config/runtime.env` 凭据按显式变量名引用。本机 Codex / Grok 导入直接引用其登录文件，绝不将密钥写入聊天或代码。客户端签名与发布凭据沿用既有私有配置及当前应用 ID。

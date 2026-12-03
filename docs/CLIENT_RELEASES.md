@@ -13,7 +13,7 @@ Once Web changes are finalized, synced to native clients, committed, and pushed:
 
 Windows x64 ships a Tauri NSIS EXE installer, Apple Silicon macOS ships a signed/notarized Tauri `arm64` DMG, and Android ships a universal APK. Native iOS and Android sign in with a Relay Hub account on first launch and select an online paired host node.
 
-Windows, macOS and Android compare the available builds by `buildNumber`, then by version. The device's local package wins a tie. Remote installers download directly from [GitHub Releases](https://github.com/buyun00/Summon-Bot/releases). On the author's Windows host, the local feed serves `D:/Relay-Bot-data/client-releases/<platform>/<arch>` at `http://127.0.0.1:8787`.
+Windows, macOS and Android compare the available builds by `buildNumber`, then by version. The device's local package wins a tie. Remote installers download directly from [GitHub Releases](https://github.com/buyun00/Summon-Bot/releases). Locally, `http://127.0.0.1:8787` serves `<SUMMON_DATA_ROOT>/client-releases/<platform>/<arch>`.
 
 - **Tauri desktop** requests the local and GitHub manifests in parallel. The local request has a 1.2-second timeout. If the selected local download fails, Tauri can retry the GitHub package when it too is newer than the installed version.
 - **Android** checks localhost first, then GitHub, even when it finds a local APK. If the selected local download fails, it can retry with a newer-than-installed APK from GitHub.
@@ -28,7 +28,7 @@ Tauri and Android read the `latest-<platform>-<arch>.json` manifest for their ta
 
 ## 2. Versioning & Local Windows Release
 
-Root `release.json` supplies the release `version`, monotonic `buildNumber` and `githubRepository` for packaging and distribution. Its `appUrl` records the public Relay Hub address. The Web client, host connector and native mobile clients also define their own default pairing URL. Bump the version before each release.
+Root `release.json` supplies the release `version`, monotonic `buildNumber` and `githubRepository` for packaging and distribution. The default Relay Hub URL is injected from `SUMMON_HUB_URL` (via `.env` or GitHub Actions variables), or entered directly in the client sign-in screen when unset. Bump the version before each release.
 
 ```powershell
 npm run release:version
@@ -79,4 +79,4 @@ Production builds upload their installers and platform manifests to one `client-
 
 ## 5. Production Boundaries
 
-- On the author's Windows host, the installed Tauri desktop client hosts the runtime at `%LOCALAPPDATA%/Summon Bot/summon-runtime` and reuses existing `D:/Relay-Bot-data` for business data (fresh external installs default to `%APPDATA%\Relay\data` on Windows or `~/Library/Application Support/Relay/data` on macOS). Source `dist/` is strictly a backend build staging area; `D:/Relay-Bot-data/client-releases` is never wiped by backend cleanup and keeps only the current artifact per target.
+- The installed Tauri desktop client hosts the runtime at `%LOCALAPPDATA%/Summon Bot/summon-runtime` and stores business data under `%APPDATA%\Relay\data` on Windows or `~/Library/Application Support/Relay/data` on macOS (overridable via `SUMMON_DATA_ROOT` in `.env`). Source `dist/` is strictly a backend build staging area; `<SUMMON_DATA_ROOT>/client-releases` is never wiped by backend cleanup and keeps only the current artifact per target.

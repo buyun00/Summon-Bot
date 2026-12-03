@@ -31,16 +31,16 @@ explicitly requested. Fix real errors directly and report exact modified files, 
 
 | Purpose | Location |
 | --- | --- |
-| Source repository | `D:/Relay-Bot` |
+| Source repository | Local checkout (machine overrides in gitignored `.env`, see [`.env.example`](../.env.example)) |
 | Windows runtime host | The installed Tauri client embeds `%LOCALAPPDATA%/Summon Bot/summon-runtime` |
-| Formal business data | `D:/Relay-Bot-data` |
-| Local Windows releases | `D:/Relay-Bot-data/client-releases` |
+| Formal business data | Defaults to `%APPDATA%\Relay\data` (Windows) or `~/Library/Application Support/Relay/data` (macOS); override via `SUMMON_DATA_ROOT` |
+| Local Windows releases | `<SUMMON_DATA_ROOT>/client-releases` |
 | Remote client releases | GitHub Releases: `buyun00/Summon-Bot` |
-| Default Relay Hub for remote pairing | `https://summon.jiayan.ink` |
-| Relay Hub HTTPS certificate | Caddy on the Alibaba Cloud host obtains and renews the Let's Encrypt certificate for `summon.jiayan.ink` |
+| Relay Hub for remote pairing | Injected via `SUMMON_HUB_URL` (local `.env` or GitHub Actions variable), or entered in the client sign-in UI |
+| Relay Hub HTTPS certificate | Provisioned and renewed automatically via your reverse proxy (e.g. Caddy / Nginx with Let's Encrypt) |
 | Local client loopback URL | `http://127.0.0.1:8787` |
 
-- Fresh external installs from GitHub Releases default to `%APPDATA%\Relay\data` on Windows and `~/Library/Application Support/Relay/data` on macOS; `D:/Relay-Bot-data` in the table above applies only to the author's existing production host.
+- Fresh installs from GitHub Releases automatically store data under the standard user profile directory. To point a host at a custom data root or default Relay Hub URL, copy [`.env.example`](../.env.example) to `.env` or set `SUMMON_DATA_ROOT` / `SUMMON_HUB_URL` in the environment.
 
 - Requires Node.js 24+; Windows builds must avoid Node builds affected by the Windows libuv TCP keepalive bug (see [Operations · Releases & Upgrades](OPERATIONS.md#2-releases--upgrades)). Dependencies are pinned by `package-lock.json` (`npm ci` from the repo root when needed).
 - Model connections and purpose routing tables live in `config/model-connections.json`, API keys and standalone subscription credentials live in `config/model-credentials.json`, and existing `config/runtime.env` entries are referenced explicitly by variable name. Local Codex/Grok imports reference their auth files directly without copying secrets into chat or source. Client signing credentials stay in existing host private configs and preserve existing app IDs.

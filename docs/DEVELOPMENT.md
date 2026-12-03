@@ -17,9 +17,9 @@ Both workflows hand off through Git `main`. Check `git status` before editing so
 | Development path | Iteration and release |
 | --- | --- |
 | External developer or IDE | Refine the Web UI first. `npm run release:web` can sync protocol-compatible workspace changes to the initialized Tauri runtime. After finalizing Web behavior, update iOS, Android and any necessary desktop code, run `npm run release:version`, commit and push to `main`. |
-| Summon development room | Edit only the source checkout at `D:/Relay-Bot`. Internal sessions must never run `release:web` or `release:all`, or start or stop local services. After checking the changes, run `npm run release:version`, commit and push. Actions builds the release and the user installs it through the independent Tauri client. |
+| Summon development room | Edit only the source checkout. Internal sessions must never run `release:web` or `release:all`, or start or stop local services. After checking the changes, run `npm run release:version`, commit and push. Actions builds the release and the user installs it through the independent Tauri client. |
 
-GitHub Actions publishes Windows, Apple Silicon macOS and Android packages from the release commit. iOS is distributed via TestFlight. Local Windows packaging by an external developer writes to `D:/Relay-Bot-data/client-releases`. For a protocol change, the release owner confirms that the same commit's builds are available on GitHub Releases and TestFlight before switching the production runtime. [Release workflow](../.github/workflows/client-releases.yml) · [Client releases](CLIENT_RELEASES.md)
+GitHub Actions publishes Windows, Apple Silicon macOS and Android packages from the release commit. iOS is distributed via TestFlight. Local Windows packaging by an external developer writes to `<SUMMON_DATA_ROOT>/client-releases`. For a protocol change, the release owner confirms that the same commit's builds are available on GitHub Releases and TestFlight before switching the production runtime. [Release workflow](../.github/workflows/client-releases.yml) · [Client releases](CLIENT_RELEASES.md)
 
 ## 3. Four First-Party Clients & Update Channels
 
@@ -32,21 +32,21 @@ GitHub Actions publishes Windows, Apple Silicon macOS and Android packages from 
 
 > Because Tauri Desktop loads the formal Web UI, Web changes deployed during crafting on the host machine also appear in Desktop on refresh.
 
-## 4. Author Host Paths & Release Sources
+## 4. Local Environment Paths & Release Sources
 
 | Purpose | Path / Source |
 | --- | --- |
-| Source Git repository | `D:/Relay-Bot` |
+| Source Git repository | Local checkout (machine overrides in gitignored `.env`, see [`.env.example`](../.env.example)) |
 | Windows runtime host | Tauri client with embedded `%LOCALAPPDATA%/Summon Bot/summon-runtime` |
-| Formal business data (author's existing host) | `D:/Relay-Bot-data` (fresh external installs default to `%APPDATA%\Relay\data` on Windows or `~/Library/Application Support/Relay/data` on macOS) |
-| Local Windows releases | `D:/Relay-Bot-data/client-releases` |
+| Formal business data | Configured via `SUMMON_DATA_ROOT`; defaults to `%APPDATA%\Relay\data` on Windows or `~/Library/Application Support/Relay/data` on macOS |
+| Local Windows releases | `<SUMMON_DATA_ROOT>/client-releases` |
 | Remote platform releases | GitHub Releases: `buyun00/Summon-Bot` |
 
 Tauri queries the local and GitHub manifests in parallel. Android queries localhost first, then GitHub. Both select the newer available build and prefer local on a tie. The Web panel compares catalogs and links directly to the selected package. Remote downloads come from GitHub, and iOS updates through TestFlight. The local release directory keeps the latest package for each target. GitHub Releases retains published installers by version starting with 0.8.5. Installers are never committed to Git or left in source `dist/`. See [Client Releases & Auto-Update](CLIENT_RELEASES.md).
 
 ## 5. Pure-Development Constraints & Delivery Discipline
 
-- **Single formal environment**: Only the local Tauri embedded runtime (`http://127.0.0.1:8787`, with remote access through Relay Hub `https://summon.jiayan.ink`) runs; verify directly in Summon clients (the legacy `https://bot.lin0.org` tunnel is retired). Never spin up dev, test, or temporary preview servers or alternate data roots. Deliver source changes through the formal install pipeline in [Operations & Maintenance](OPERATIONS.md).
+- **Single formal environment**: Only the local Tauri embedded runtime (`http://127.0.0.1:8787`, with remote access through `SUMMON_HUB_URL`) runs; verify directly in Summon clients. Never spin up dev, test, or temporary preview servers or alternate data roots. Deliver source changes through the formal install pipeline in [Operations & Maintenance](OPERATIONS.md).
 - **Local runtime and builds** use the latest version. On delivery, update live references and remove superseded local builds, configurations, obsolete docs, intermediate directories, rollback copies, and legacy compatibility branches. Data schema shifts migrate valid chats, memories, tool records, and user files once, then remove the migration code.
 - **No unrequested test/hash overhead**: Unless explicitly requested by the user, do not run regression, unit, integration, browser, or live-model tests; do not write or restore tests; do not compute or compare file/directory/artifact hashes; and never gate delivery on extra verification reports.
 - **Runtime & credentials**: Build and install with Node.js 24+. Reuse host private configs for model and signing credentials—never send test prompts to models or populate cleared user chat history just to inspect UI.

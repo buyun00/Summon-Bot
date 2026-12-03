@@ -27,7 +27,7 @@
 ## 3. 源码结构与跨端导出
 
 - `capabilities/shared/avatar-style.mjs`：跨端造型、纸色与规范化逻辑。
-- 独立 Bloub 头像源工程（已迁至外部目录 `D:\Summon-Bloub-Avatars`）：封装 Bloub 原引擎，在其中运行 `node export-paper.mjs --target D:/Relay-Bot` 可重新生成网页产物与 20 FPS 原生矢量动作目录（版本 3）。
+- 独立 Bloub 头像源工程（外部独立目录）：封装 Bloub 原引擎，在其中运行 `node export-paper.mjs --target <path/to/Summon-Bot>` 可重新生成网页产物与 20 FPS 原生矢量动作目录（版本 3）。
 - iOS `PaperLibrary.swift` / Android `PaperAvatars.kt`：使用原生 Canvas 直接绘制共享矢量动作并插值，不使用逐帧位图或 WebView。
 
 本仓库内随源码提交的跨端产物：

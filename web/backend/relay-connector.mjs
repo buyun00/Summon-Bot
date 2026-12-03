@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-export const DEFAULT_HUB_URL = 'https://summon.jiayan.ink';
+export const DEFAULT_HUB_URL = String(process.env.SUMMON_HUB_URL || '').trim().replace(/\/+$/, '');
 const CHUNK_REQ = 1;
 const CHUNK_RES = 2;
 const CHUNK_SIZE = 64 * 1024;
@@ -24,11 +24,14 @@ function encodeBinaryChunk(kind, streamId, payload) {
   return buf;
 }
 
-export function normalizeHubUrl(raw) {
-  const value = String(raw || DEFAULT_HUB_URL).trim();
+export function normalizeHubUrl(raw, fallback = DEFAULT_HUB_URL) {
+  const value = String(raw || fallback || '').trim();
+  if (!value) {
+    throw Object.assign(new Error('请输入有效的中枢地址（或在 .env 中配置 SUMMON_HUB_URL），例如 https://hub.example.com'), { status: 400, code: 'invalid_hub_url' });
+  }
   let url;
   try { url = new URL(value); } catch {
-    throw Object.assign(new Error(`请输入有效的中枢地址，例如 ${DEFAULT_HUB_URL}`), { status: 400, code: 'invalid_hub_url' });
+    throw Object.assign(new Error('请输入有效的中枢地址，例如 https://hub.example.com'), { status: 400, code: 'invalid_hub_url' });
   }
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw Object.assign(new Error('中枢地址格式无效'), { status: 400, code: 'invalid_hub_url' });
@@ -38,15 +41,16 @@ export function normalizeHubUrl(raw) {
 }
 
 export class RelayConnector {
-  constructor({ dataRoot, gatewayUrl, gatewayToken, version = '0.5.5' }) {
+  constructor({ dataRoot, gatewayUrl, gatewayToken, version = '0.5.5', defaultHubUrl = '' }) {
     this.dataRoot = dataRoot;
     this.configPath = dataRoot ? join(dataRoot, 'config', 'relay.json') : null;
     this.gatewayUrl = new URL(gatewayUrl);
     this.gatewayToken = gatewayToken;
     this.version = version;
+    this.defaultHubUrl = String(defaultHubUrl || process.env.SUMMON_HUB_URL || DEFAULT_HUB_URL).trim().replace(/\/+$/, '');
 
     this.state = {
-      hubUrl: DEFAULT_HUB_URL,
+      hubUrl: this.defaultHubUrl,
       localNodeId: randomUUID(),
       nodeId: null,
       nodeSecret: null,
@@ -97,10 +101,8 @@ export class RelayConnector {
       const saved = JSON.parse(await readFile(this.configPath, 'utf8'));
       if (saved && typeof saved === 'object') {
         const rawHubUrl = typeof saved.hubUrl === 'string' ? saved.hubUrl.trim().replace(/\/+$/, '') : '';
-        const savedOrigin = rawHubUrl.toLowerCase().replace(/:443$/, '');
-        const migratedHub = ['https://8.163.53.156', 'https://bot.lin0.org'].includes(savedOrigin);
         this.state = {
-          hubUrl: (!rawHubUrl || migratedHub) ? DEFAULT_HUB_URL : saved.hubUrl,
+          hubUrl: rawHubUrl || this.defaultHubUrl,
           localNodeId: saved.localNodeId || saved.nodeId || randomUUID(),
           nodeId: saved.nodeId || null,
           nodeSecret: saved.nodeSecret || null,
@@ -108,7 +110,6 @@ export class RelayConnector {
           userToken: saved.userToken || null,
           user: saved.user || null,
         };
-        if (migratedHub) await this.saveConfig().catch(() => {});
       }
     } catch (error) {
       if (error.code !== 'ENOENT') console.warn('Failed to read relay.json:', error.message);
@@ -671,7 +672,7 @@ export class RelayConnector {
   }
 
   async authWithHub(mode, payload) {
-    const hubUrl = normalizeHubUrl(payload.hubUrl || this.state.hubUrl || DEFAULT_HUB_URL);
+    const hubUrl = normalizeHubUrl(payload.hubUrl || this.state.hubUrl, this.defaultHubUrl);
     const endpoint = mode === 'register' ? '/hub/auth/register' : '/hub/auth/login';
     const reqBody = mode === 'register'
       ? {

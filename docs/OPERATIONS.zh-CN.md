@@ -2,9 +2,9 @@
 
 # 运行维护
 
-作者的 Windows 主机由独立安装的 Tauri 桌面端运行 `%LOCALAPPDATA%/Summon Bot/summon-runtime`，业务数据位于 `D:/Relay-Bot-data`，本机回环地址为 `http://127.0.0.1:8787`（供桌面客户端直接加载）。客户端远程配对时默认连接中转 Hub `https://summon.jiayan.ink`。
+Windows 主机由独立安装的 Tauri 桌面端运行 `%LOCALAPPDATA%/Summon Bot/summon-runtime`，业务数据默认保存在系统用户目录（可通过 `.env` 或环境变量 `SUMMON_DATA_ROOT` 覆写），本机回环地址为 `http://127.0.0.1:8787`（供桌面客户端直接加载）。远程配对的中转 Hub 地址由 `SUMMON_HUB_URL` 注入或在客户端登录页填写。
 
-> **外部新装说明**：在新电脑上直接安装 GitHub Releases 发布的 Tauri 桌面端时，不需要创建 `D:/Relay-Bot-data`。客户端仅在检测到该目录已存在时沿用，新机器默认将数据保存在系统用户目录下（Windows：`%APPDATA%\Relay\data`，macOS：`~/Library/Application Support/Relay/data`）。[数据目录选择](../scripts/installation/desktop.mjs#L54-L60) · [默认中枢地址](../web/backend/relay-connector.mjs#L8)
+> **数据目录与中转配置**：新机器直接安装 GitHub Releases 发布的 Tauri 桌面端时无需任何手动路径配置，默认保存在 Windows `%APPDATA%\Relay\data` 或 macOS `~/Library/Application Support/Relay/data`；如需指向自定义目录或预设中转 Hub，可配置 `SUMMON_DATA_ROOT` / `SUMMON_HUB_URL`（参考 [`.env.example`](../.env.example)）。[数据目录选择](../scripts/installation/desktop.mjs#L54-L60) · [默认中枢地址](../web/backend/relay-connector.mjs#L8)
 
 ## 1. 启停、状态与日志
 
@@ -12,9 +12,9 @@
 
 | 操作 | PowerShell |
 | --- | --- |
-| 启动 | `& "$env:LOCALAPPDATA\Summon Bot\summon-runtime\Start.ps1" -DataRoot D:/Relay-Bot-data` |
-| 正常停止 | `& "$env:LOCALAPPDATA\Summon Bot\summon-runtime\Stop.ps1" -DataRoot D:/Relay-Bot-data` |
-| 查看状态 | `npm run summon:status -- --data-root D:/Relay-Bot-data` |
+| 启动 | `& "$env:LOCALAPPDATA\Summon Bot\summon-runtime\Start.ps1" -DataRoot $env:SUMMON_DATA_ROOT` |
+| 正常停止 | `& "$env:LOCALAPPDATA\Summon Bot\summon-runtime\Stop.ps1" -DataRoot $env:SUMMON_DATA_ROOT` |
+| 查看状态 | `npm run summon:status` |
 
 - 在 Windows 上，双击 `Start-Hidden.vbs` 或 `Run.cmd` 可用当前发行版自带的 Node 在后台启动服务。关闭桌面窗口后服务仍在运行，主机和远程连接可用时，网页和手机可继续访问。
 - StartupHub 的 `Summon Bot` 计划任务通过 `Start-Hidden.vbs` 启动看门狗，恢复意外退出的 Web 或网关进程。点击「安装更新」会正常停止运行时和看门狗，安装 Windows NSIS 或 macOS 公证 DMG 更新后重启。正常停止会记录运行意图，用户主动暂停的 Bot、对话和执行会话在重启后继续暂停。
@@ -38,7 +38,7 @@ Windows 构建必须使用已修复 TCP keepalive 栈越界问题（`nodejs/node
 - 安装器确认现行实例支持排空后，关闭自主收件，等待在途调用及其写入完成。默认排空超时为 10 分钟，可用 `--drain-timeout-ms` 调整。
 - 协议变更时，发布者须确认同一提交的客户端已在 GitHub Releases 和 TestFlight 可取得，再切换正式运行时。普通安装流程在客户端可用性检查失败时会告警，并可能继续安装。
 - 排空超时或手动中断后，可从进度输出或 `summon:status` 查看仍在运行的调用与服务。重跑发行命令会重新准备构建并重试更新。
-- 新版本启动后，安装器会清理构建中转目录。清理遇到错误时，结果中的 `cleanupPending` 会给出原因。`D:/Relay-Bot-data/client-releases` 由客户端发布入口独立维护，不会被后端清理。
+- 新版本启动后，安装器会清理构建中转目录。清理遇到错误时，结果中的 `cleanupPending` 会给出原因。`<SUMMON_DATA_ROOT>/client-releases` 由客户端发布入口独立维护，不会被后端清理。
 
 ## 3. 数据存储与清理历史
 

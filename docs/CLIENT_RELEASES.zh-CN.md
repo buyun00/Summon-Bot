@@ -13,7 +13,7 @@ Summon Bot 提供四类终端：普通网页、Windows / macOS（Apple Silicon�
 
 Windows x64 提供 Tauri NSIS EXE 安装包，Apple Silicon macOS 提供签名公证后的 Tauri arm64 DMG，Android 提供通用 APK。iOS 与 Android 首次启动通过中转 Hub 账号登录并选择在线电脑节点。
 
-Windows、macOS 和 Android 比较可用发行物的 `buildNumber`，再比较版本号，相同版本优先选设备本机包。远程安装包直接从 [GitHub Releases](https://github.com/buyun00/Summon-Bot/releases) 下载。作者的 Windows 主机通过 `http://127.0.0.1:8787` 提供 `D:/Relay-Bot-data/client-releases/<平台>/<架构>` 下的本机发行物。
+Windows、macOS 和 Android 比较可用发行物的 `buildNumber`，再比较版本号，相同版本优先选设备本机包。远程安装包直接从 [GitHub Releases](https://github.com/buyun00/Summon-Bot/releases) 下载。本机通过 `http://127.0.0.1:8787` 提供 `<SUMMON_DATA_ROOT>/client-releases/<平台>/<架构>` 下的本机发行物。
 
 - **Tauri 桌面端**并行查询本机和 GitHub 清单。本机请求的超时为 1.2 秒。选中的本机包下载失败时，若 GitHub 包也高于已安装版本，桌面端可改从 GitHub 下载。
 - **Android** 先查本机，再查 GitHub，即使找到本机 APK 也会比较两方版本。选中的本机包下载失败时，可改从 GitHub 下载高于已安装版本的 APK。
@@ -28,7 +28,7 @@ Tauri 和 Android 从最新发布读取各自的 `latest-<platform>-<arch>.json`
 
 ## 2. 版本递增与 Windows 本地发布
 
-根目录 `release.json` 为构建和分发提供 `version`、递增的 `buildNumber` 和 `githubRepository`。其中 `appUrl` 记录公开中转 Hub 地址。网页、主机连接器及原生移动端各自在代码中定义默认配对地址。每次正式发布前先递增版本。
+根目录 `release.json` 为构建和分发提供 `version`、递增的 `buildNumber` 和 `githubRepository`。默认中转 Hub 地址由 `.env` 或 GitHub Actions 变量 `SUMMON_HUB_URL` 注入（未配置时在客户端登录页手动填写）。每次正式发布前先递增版本。
 
 ```powershell
 npm run release:version
@@ -79,4 +79,4 @@ npm run release:web -- --committed-only
 
 ## 5. 正式环境边界
 
-- 作者本机运行独立 Tauri 桌面端内置的 `summon-runtime`（`%LOCALAPPDATA%/Summon Bot/summon-runtime`），业务数据位于既有目录 `D:/Relay-Bot-data`，入口与端口固定不变（外部新装机器无此目录时默认使用 `%APPDATA%\Relay\data` 或 macOS 的 `~/Library/Application Support/Relay/data`）。源码 `dist/` 仅供构建中转；`D:/Relay-Bot-data/client-releases` 不作为后端构建中间目录清理，各目标只保留当前最新发行物。
+- 本机运行独立 Tauri 桌面端内置的 `summon-runtime`（`%LOCALAPPDATA%/Summon Bot/summon-runtime`），业务数据目录默认位于系统用户目录（Windows `%APPDATA%\Relay\data` 或 macOS `~/Library/Application Support/Relay/data`，可通过 `.env` 的 `SUMMON_DATA_ROOT` 覆写）。源码 `dist/` 仅供构建中转；`<SUMMON_DATA_ROOT>/client-releases` 不作为后端构建中间目录清理，各目标只保留当前最新发行物。

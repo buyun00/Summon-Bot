@@ -189,7 +189,7 @@ class SummonApiClient(val baseURL: URI, private val token: String, val nodeID: S
 
     companion object {
         const val PROTOCOL_VERSION = 3
-        const val DEFAULT_HUB_URL = "https://summon.jiayan.ink"
+        const val DEFAULT_HUB_URL = BuildConfig.SUMMON_DEFAULT_HUB_URL
 
         fun normalized(value: String): URI {
             val cleaned = value.trim()

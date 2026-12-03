@@ -5,9 +5,11 @@ import { existsSync } from 'node:fs';
 import { parseArgs, readJson } from './files.mjs';
 import { deploymentPath, startSystem, stopSystem, inspectService } from './system.mjs';
 import { assertInstallationWritable, dataFormat, readInstallationState } from './installation-state.mjs';
+import { loadLocalEnv } from './local-env.mjs';
 import { watchSystem } from './watchdog.mjs';
 
 const installedRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+loadLocalEnv([join(installedRoot, '.env')]);
 export async function main(args = process.argv.slice(2)) {
   const { options, positional } = parseArgs(args), command = positional[0] || 'help';
   if (command === 'help') { console.log('Summon Bot: start [--foreground] [--respect-intent] | status | stop; --data-root PATH --release-root PATH'); return; }

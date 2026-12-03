@@ -130,18 +130,9 @@ final class SummonStore {
 
     init() {
         if let data = defaults.data(forKey: settingsKey),
-           var saved = try? JSONDecoder().decode(SummonConnectionSettings.self, from: data) {
-            var shouldPersist = false
-            if let previous = try? SummonAPIClient.normalizedURL(saved.baseURL),
-               previous.scheme?.lowercased() == "https", previous.path.isEmpty,
-               previous.port == nil || previous.port == 443,
-               ["8.163.53.156", "bot.lin0.org"].contains(previous.host?.lowercased() ?? "") {
-                saved.localStorageID = saved.storageKey
-                saved.baseURL = SummonAPIClient.defaultHubURL
-                shouldPersist = true
-            }
+           let saved = try? JSONDecoder().decode(SummonConnectionSettings.self, from: data) {
             settings = saved
-            if shouldPersist || ((try? JSONSerialization.jsonObject(with: data) as? [String: Any])?.keys.contains("workspaceID") == true),
+            if ((try? JSONSerialization.jsonObject(with: data) as? [String: Any])?.keys.contains("workspaceID") == true),
                let updated = try? JSONEncoder().encode(saved) {
                 defaults.set(updated, forKey: settingsKey)
             }

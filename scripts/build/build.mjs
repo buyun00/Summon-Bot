@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { copyTree, readJson, writeJson, within, parseArgs } from './files.mjs';
+import { loadLocalEnv, normalizeEnvUrl } from '../installation/local-env.mjs';
 import { removeInside } from '../release/repository.mjs';
 
 export const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -114,6 +115,12 @@ export async function buildRelease({ sourceRoot = projectRoot, releaseRoot, bund
     pkg.scripts = Object.fromEntries(runtimeCommands.map(name => [name, pkg.scripts[name]]));
     await writeJson(packagePath, pkg);
     const release = await readJson(join(stage, 'release.json'));
+    loadLocalEnv([join(sourceRoot, '.env')]);
+    const configuredHubUrl = normalizeEnvUrl(process.env.SUMMON_HUB_URL || release.appUrl);
+    if (configuredHubUrl && release.appUrl !== configuredHubUrl) {
+      release.appUrl = configuredHubUrl;
+      await writeJson(join(stage, 'release.json'), release);
+    }
     const { protocolVersion } = await import(pathToFileURL(join(stage, 'capabilities/platform/contract.mjs')));
     const { dataFormat } = await import(pathToFileURL(join(stage, 'scripts/installation/installation-state.mjs')));
     const dependencies = await copyProductionDependencies(sourceRoot, stage);

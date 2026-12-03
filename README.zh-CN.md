@@ -64,7 +64,7 @@
 ## 快速安装与上手
 
 - **直接下载安装包**：从 [GitHub Releases](https://github.com/buyun00/Summon-Bot/releases) 获取 Windows（x64）或 macOS（Apple Silicon）桌面端安装包，以及 Android APK；iOS 可加入 [TestFlight](https://testflight.apple.com/join/quWXakuV)。
-- **开箱自动初始化，不依赖作者路径**：桌面端内嵌本机运行时（本机入口 `http://127.0.0.1:8787`），新电脑首次安装自动将数据存放在系统用户目录（Windows：`%APPDATA%\Relay\data`，macOS：`~/Library/Application Support/Relay/data`）。运维文档中出现的 `D:/Relay-Bot-data` 仅是作者本机已有正式环境的约定，新装机器无需配置。
+- **开箱自动初始化**：桌面端内嵌本机运行时（本机入口 `http://127.0.0.1:8787`），新电脑首次安装自动将数据存放在系统用户目录（Windows：`%APPDATA%\Relay\data`，macOS：`~/Library/Application Support/Relay/data`）；如需自定义数据目录或默认中转 Hub，可在本地 `.env`（参考 [.env.example](.env.example)）中设置 `SUMMON_DATA_ROOT` 与 `SUMMON_HUB_URL`。
 - **三步引导启用**：打开客户端后按引导配置至少一个聊天模型（支持 Codex/Grok 订阅导入，以及 OpenAI、Anthropic、DeepSeek、OpenRouter 或兼容接口）并探测本机已装工作引擎（内置支持 Codex、Claude Code、Antigravity、Grok Build、OpenCode 与进程内 Pi），即可开始在群里派活。
 
 ---
@@ -293,7 +293,7 @@ Aggregated from the same host's `usage.sqlite` (2026-11-27 to 2026-12-02 11:30 U
 ## Quick Start & Installation
 
 - **Install a prebuilt client**: Download the standalone Windows (x64) or macOS (Apple Silicon) desktop installer or Android APK from [GitHub Releases](https://github.com/buyun00/Summon-Bot/releases), or join iOS via [TestFlight](https://testflight.apple.com/join/quWXakuV).
-- **Zero manual path setup on fresh machines**: The desktop app embeds the local runtime (`http://127.0.0.1:8787`) and automatically stores data in your standard user profile directory (`%APPDATA%\Relay\data` on Windows, `~/Library/Application Support/Relay/data` on macOS). References to `D:/Relay-Bot-data` in ops guides apply only to the author's existing host.
+- **Zero manual path setup on fresh machines**: The desktop app embeds the local runtime (`http://127.0.0.1:8787`) and automatically stores data in your standard user profile directory (`%APPDATA%\Relay\data` on Windows, `~/Library/Application Support/Relay/data` on macOS). Custom data roots or default Relay Hub URLs can be configured via `.env` (see [.env.example](.env.example)).
 - **3-step onboarding**: Configure at least one chat model (Codex/Grok subscription import or OpenAI, Anthropic, DeepSeek, OpenRouter, or custom endpoints) and detect your installed work engines (built-in support for Codex, Claude Code, Antigravity, Grok Build, OpenCode, and in-process Pi), then start delegating in group chat.
 
 ---
