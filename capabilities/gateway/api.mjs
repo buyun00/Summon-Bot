@@ -590,6 +590,15 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     if ((match = path.match(/^\/api\/rooms\/([^/]+)\/stop$/)) && method === 'POST') {
       return platform.stopRoom(decodeURIComponent(match[1]), user);
     }
+    if ((match = path.match(/^\/api\/rooms\/([^/]+)\/suspended\/dismiss$/)) && method === 'POST') {
+      const id = decodeURIComponent(match[1]);
+      platform.room.room(id, user.id);
+      const dismissed = await platform.runtime.dismissSuspendedRuns(id, {
+        runId: typeof args.run_id === 'string' && args.run_id.trim() ? args.run_id.trim() : null,
+        botId: typeof args.bot_id === 'string' && args.bot_id.trim() ? args.bot_id.trim() : null,
+      });
+      return { room_id: id, dismissed };
+    }
     if ((match = path.match(/^\/api\/rooms\/([^/]+)\/dismiss-awaiting-reply$/)) && method === 'POST') {
       return room.dismissAwaitingReply(decodeURIComponent(match[1]), user.id, {
         taskId: typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : null,
@@ -599,6 +608,9 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     if ((match = path.match(/^\/api\/rooms\/([^/]+)\/tasks(?:\/([^/]+))?$/)) && method === 'POST') {
       const id = decodeURIComponent(match[1]);
       const taskId = match[2] ? decodeURIComponent(match[2]) : (typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : null);
+      if (platform.draining && !['stop', 'clear', 'dismiss_alert'].includes(args.action)) {
+        reject('updating', 'Summon Bot is being updated', 503);
+      }
       if (args.action === 'stop') return platform.tasks.stop(id, taskId, user);
       if (args.action === 'resume') return platform.tasks.resume(id, taskId, user);
       if (args.action === 'clear') {

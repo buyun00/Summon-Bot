@@ -412,7 +412,7 @@ data class SummonRoomTask(
     val isWaiting: Boolean get() = status == "waiting" || status == "awaiting_user"
     val effectiveRuntimeStatus: String?
         get() = runtimeStatus?.takeIf { it.isNotBlank() }
-            ?: status.takeIf { it == "cooling_down" || it == "waiting_workspace" }
+            ?: status.takeIf { it == "cooling_down" }
     val doneCount: Int get() = steps.count { it.status == "done" || it.status == "skipped" }
     val totalCount: Int get() = steps.size
     val currentStep: SummonTaskStep?

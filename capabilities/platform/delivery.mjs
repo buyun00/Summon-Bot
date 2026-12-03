@@ -733,6 +733,45 @@ export class Deliveries {
     return purged;
   }
 
+  purgeStoppedRoomDeliveries(roomId) {
+    const now = new Date().toISOString();
+    let purged = 0;
+    this.store.transaction(() => {
+      const roomConvIds = new Set(
+        this.store.list('platform-conversations')
+          .filter(c => c.space?.kind === 'room' && c.space.id === roomId)
+          .map(c => c.id)
+      );
+      const roomSessionIds = new Set(
+        this.store.list('platform-sessions')
+          .filter(s => s.origin_room?.id === roomId || (s.space?.kind === 'room' && s.space.id === roomId))
+          .map(s => s.id)
+      );
+      for (const wait of this.store.list(waitRecords)) {
+        if (!['waiting', 'pending_delivery', 'received'].includes(wait.status)) continue;
+        const inRoom = (wait.conversation_id && roomConvIds.has(wait.conversation_id))
+          || (wait.target?.kind === 'session' && roomSessionIds.has(wait.target.id));
+        if (!inRoom) continue;
+        this.store.save(waitRecords, { id: wait.id, status: 'cancelled', updated_at: now });
+        purged++;
+      }
+      for (const item of this.store.list(deliveryRecords)) {
+        if (!['pending', 'received', 'unknown'].includes(item.status)) continue;
+        const ev = item.event;
+        const inRoom = ev?.roomId === roomId
+          || (ev?.space?.kind === 'room' && ev.space.id === roomId)
+          || ev?.origin_room?.id === roomId
+          || (ev?.owner_conversation_id && roomConvIds.has(ev.owner_conversation_id))
+          || (ev?.target?.kind === 'session' && roomSessionIds.has(ev.target.id));
+        if (!inRoom) continue;
+        this.store.save(deliveryRecords, { id: item.id, status: 'cancelled', processed_at: now, retry_at: null });
+        purged++;
+      }
+    });
+    if (purged) this.emit('delivery');
+    return purged;
+  }
+
   removeAllForBot(botId) {
     this.store.transaction(() => {
       for (const wakeup of this.store.list(wakeupRecords)) {

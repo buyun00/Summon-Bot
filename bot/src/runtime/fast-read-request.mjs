@@ -110,7 +110,7 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
   const roomTasks = selfRole === eggbotRole
     ? []
     : (intake.platform.tasks?.listForRoom(roomId) || [])
-        .filter(t => ['active', 'waiting', 'cooling_down', 'waiting_workspace', 'awaiting_user'].includes(t.status));
+        .filter(t => ['active', 'waiting', 'cooling_down', 'awaiting_user'].includes(t.status));
   const roomTensions = intake.platform.field
     ? intake.platform.field.listTensions({
         actor: botRef(bot.id),

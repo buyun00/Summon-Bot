@@ -114,7 +114,7 @@ export class FastReadRuntime {
       },
       room_sessions: this.listAllRoomSessions(room.id, memberNameById),
       room_tasks: (this.platform.tasks?.listForRoom(room.id) || [])
-        .filter(t => ['active', 'waiting', 'cooling_down', 'waiting_workspace', 'awaiting_user'].includes(t.status))
+        .filter(t => ['active', 'waiting', 'cooling_down', 'awaiting_user'].includes(t.status))
         .map(t => ({ id: String(t.id).slice(0, 8), title: t.title, status: t.status, owner_bot_id: t.owner_bot_id })),
     };
     const messages = [

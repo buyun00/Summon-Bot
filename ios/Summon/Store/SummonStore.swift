@@ -789,7 +789,7 @@ final class SummonStore {
     }
     func executionsForRoom(_ id: String) -> [SummonJSONValue] { roomExecutions[id] ?? [] }
     func activeExecutionsForRoom(_ id: String) -> [SummonJSONValue] {
-        let live: Set<String> = ["opening", "running", "submitted", "waiting", "queued", "cooling_down", "waiting_workspace", "needs_input", "awaiting_input"]
+        let live: Set<String> = ["opening", "running", "submitted", "waiting", "queued", "cooling_down", "needs_input", "awaiting_input"]
         return (roomExecutions[id] ?? []).filter { live.contains($0["status"].stringValue) }
     }
     func suspendedRunsForRoom(_ roomID: String) -> [SummonJSONValue] {
@@ -801,6 +801,14 @@ final class SummonStore {
         ]
         if let runID, !runID.isEmpty { payload["run_id"] = .string(runID) }
         _ = try await request(path: "/api/executions/retry", method: "POST", body: .object(payload))
+        scheduleRefresh()
+    }
+    func dismissSuspendedRun(roomID: String, botID: String?, runID: String?) async throws {
+        var payload: [String: SummonJSONValue] = [:]
+        if let runID, !runID.isEmpty { payload["run_id"] = .string(runID) }
+        if let botID, !botID.isEmpty { payload["bot_id"] = .string(botID) }
+        _ = try await request(path: Self.roomPath(roomID) + "/suspended/dismiss", method: "POST", body: .object(payload))
+        scheduleActiveRoomRefresh(roomID, delayMs: 80)
         scheduleRefresh()
     }
     func stopRoom(_ roomID: String) async throws {

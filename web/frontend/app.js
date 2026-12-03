@@ -872,7 +872,7 @@ const icons = {
 const icon = (name, size = 18) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">${icons[name] || icons.chat}</svg>`;
 const labels = {
   queued:'待投递', pending:'待确认', sending:'传输中', submitted:'已提交', accepted:'已受理', received:'Bot 已接收',
-  processed:'本轮已处理', running:'正在运行', waiting:'等待结果', cooling_down:'配额冷却中', waiting_workspace:'等待工作区写锁',
+  processed:'本轮已处理', running:'正在运行', waiting:'等待结果', cooling_down:'配额冷却中',
   needs_input:'待输入', completed:'执行已结束', failed:'失败',
   cancelled:'已取消', interrupted:'已中断', active:'启用', idle:'空闲', paused:'已暂停', stopping:'停止中',
   stopped:'已停止', unknown:'状态未知', reception_unknown:'接收情况未知', unsupported:'连接不支持', limited:'达到资源限额',
@@ -3417,6 +3417,13 @@ async function act(action, element) {
     toast('已重新排队重试');
     return refresh();
   }
+  if (action === 'dismiss-suspended') {
+    if (!ui.roomId) return;
+    const runId = element.dataset.run || undefined, botId = element.dataset.bot || undefined;
+    await api(roomPath(ui.roomId) + '/suspended/dismiss', 'POST', { ...(runId ? { run_id: runId } : {}), ...(botId ? { bot_id: botId } : {}) });
+    toast('已忽略挂起提示');
+    return refresh();
+  }
   if (action === 'edit-avatar' || action.startsWith('avatar-')) return handleAvatarAction(action, element);
   if (action === 'open-execution') return openReference(ref);
   if (action === 'toggle-room-executions') {
@@ -5116,7 +5123,8 @@ function renderRoomSuspendedBanner() {
       : isQuota
         ? '<button type="button" class="text-button" data-action="navigate" data-view="models">更换模型</button>'
         : `<button type="button" class="text-button" data-action="retry-suspended" data-conversation="${esc(run.conversation_id)}" data-run="${esc(run.run_id)}">重试</button>`;
-    return `<div class="suspended-run-row" role="status"><span>${esc(nameOf(run.bot_id))} · ${esc(summary)}</span>${actionBtn}</div>`;
+    const dismissBtn = `<button type="button" class="text-button" data-action="dismiss-suspended" data-bot="${esc(run.bot_id)}" data-run="${esc(run.run_id)}">忽略</button>`;
+    return `<div class="suspended-run-row" role="status"><span>${esc(nameOf(run.bot_id))} · ${esc(summary)}</span><span class="suspended-run-actions">${actionBtn}${dismissBtn}</span></div>`;
   }).join('')}</div>`;
 }
 
@@ -6084,7 +6092,7 @@ function selectedMentions(room) {
   return (Array.isArray(value) ? value : value ? [value] : []).filter(id => room.members.includes(id));
 }
 
-const LIVE_EXEC_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'waiting_workspace', 'needs_input', 'awaiting_input']);
+const LIVE_EXEC_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'needs_input', 'awaiting_input']);
 
 function formatLiveStatusText(raw) {
   const cleaned = String(raw || '').replace(/\s+/g, ' ').trim().replace(/[。！？!?,，；;…\.]+$/u, '');
@@ -6382,7 +6390,7 @@ function renderRoomExecutionDrawer(room, liveItems) {
     const snap = goalStepSnapshot(task);
     const intentBadge = goalIntentBadge(task);
     const isWaiting = task.status === 'waiting' || task.status === 'awaiting_user';
-    const runtimeStatus = task.runtime_status || (task.status === 'cooling_down' || task.status === 'waiting_workspace' ? task.status : null);
+    const runtimeStatus = task.runtime_status || (task.status === 'cooling_down' ? task.status : null);
     const awaiting = isWaiting ? goalAwaitingContext(room, task, snap) : null;
     const hasAlert = taskHasAlert(task);
     const badge = task.status === 'completed'
@@ -6395,11 +6403,9 @@ function renderRoomExecutionDrawer(room, liveItems) {
             ? { text: '已暂停', cls: 'warn' }
             : runtimeStatus === 'cooling_down'
               ? { text: '配额冷却中', cls: 'warn' }
-              : runtimeStatus === 'waiting_workspace'
-                ? { text: '等待写锁', cls: 'warn' }
-                : { text: task.status_label || '进行中', cls: 'live' };
-    const runtimePillHtml = isWaiting && runtimeStatus
-      ? `<span class="bot-execution-status warn">${runtimeStatus === 'cooling_down' ? '引擎冷却中' : '等待写锁'}</span>`
+              : { text: task.status_label || '进行中', cls: 'live' };
+    const runtimePillHtml = isWaiting && runtimeStatus === 'cooling_down'
+      ? '<span class="bot-execution-status warn">引擎冷却中</span>'
       : '';
     const canStop = ['active', 'waiting'].includes(task.status);
     const canResume = Boolean(task.stalled || task.status === 'stopped' || isWaiting);
@@ -6424,9 +6430,7 @@ function renderRoomExecutionDrawer(room, liveItems) {
     const cooldownMs = task.cooldown_until ? Date.parse(task.cooldown_until) : NaN;
     const parkedBannerHtml = runtimeStatus === 'cooling_down'
       ? `<div class="goal-stall-banner">引擎配额冷却中${Number.isFinite(cooldownMs) ? `（剩余 <strong data-live-cooldown data-until="${cooldownMs}">${esc(formatCooldownCountdown(cooldownMs))}</strong>）` : ''}，到点后将自动原会话断点续跑。</div>`
-      : runtimeStatus === 'waiting_workspace'
-        ? `<div class="goal-stall-banner">${esc(task.runtime_reason || '等待同工作区前序写任务释放写锁，完成后自动启动。')}</div>`
-        : '';
+      : '';
     const awaitingBannerHtml = isWaiting
       ? `<div class="goal-stall-banner">${esc(
           awaiting?.detail
@@ -6514,8 +6518,8 @@ function renderRoomExecutionDrawer(room, liveItems) {
     const botId = item.execution_actor?.id || item.bot_id;
     const isLive = LIVE_EXEC_STATUSES.has(item.status);
     const needsInput = ['needs_input', 'awaiting_input'].includes(item.status);
-    const isParked = item.status === 'cooling_down' || item.status === 'waiting_workspace';
-    const statusLabel = needsInput ? '等待输入' : item.status === 'cooling_down' ? '冷却中' : item.status === 'waiting_workspace' ? '等待写锁' : isLive ? '进行中' : (labels[item.status] || item.status || '未知');
+    const isParked = item.status === 'cooling_down';
+    const statusLabel = needsInput ? '等待输入' : item.status === 'cooling_down' ? '冷却中' : isLive ? '进行中' : (labels[item.status] || item.status || '未知');
     const summary = needsInput
       ? (item.pending_requests?.[0]?.question || '等待确认或输入')
       : (item.live_progress || item.waiting_reason || item.work_summary || '');
@@ -6558,7 +6562,7 @@ function renderUnifiedWorkBand(room, items, work, drawerOpen) {
     const active = snap.active;
     const hasAlert = taskHasAlert(task);
     const isWaiting = task.status === 'waiting' || task.status === 'awaiting_user';
-    const runtimeStatus = task.runtime_status || (task.status === 'cooling_down' || task.status === 'waiting_workspace' ? task.status : null);
+    const runtimeStatus = task.runtime_status || (task.status === 'cooling_down' ? task.status : null);
     const displayItems = work?.items || items || [];
     const ownerBotId = active?.owner && active.owner !== 'user' && botById(active.owner)
       ? active.owner
@@ -6590,9 +6594,6 @@ function renderUnifiedWorkBand(room, items, work, drawerOpen) {
         ? `剩余 <span data-live-cooldown data-until="${cooldownMs}">${esc(formatCooldownCountdown(cooldownMs))}</span> 后自动续跑`
         : '配额冷却中，到点自动续跑';
       stepHtml = `<span class="cwb-waiting">${esc(task.title)} · ${cd}</span>`;
-    } else if (runtimeStatus === 'waiting_workspace') {
-      labelText = '等待写锁';
-      stepHtml = `<span class="cwb-waiting">${esc(task.title)} · ${esc(task.runtime_reason || '等待前序写任务完成')}</span>`;
     } else if (task.stalled) {
       labelText = '已暂停';
       stepHtml = `<span class="cwb-quiet">${esc(active?.title || task.title)}（点击查看或继续）</span>`;
@@ -6761,7 +6762,7 @@ function renderChatComposer(room, members, liveWorkItems, liveWork) {
   const workBand = renderUnifiedWorkBand(room, items, work, drawerOpen);
   const hasWorkShell = Boolean(workBand || drawer);
   const task = selectedRoomTask(room);
-  const workStateClass = (work?.hasWaitingInput || (task && (['waiting', 'awaiting_user', 'cooling_down', 'waiting_workspace'].includes(task.status) || Boolean(task.runtime_status))) || taskHasAlert(task)) ? 'is-waiting'
+  const workStateClass = (work?.hasWaitingInput || (task && (['waiting', 'awaiting_user', 'cooling_down'].includes(task.status) || Boolean(task.runtime_status))) || taskHasAlert(task)) ? 'is-waiting'
     : (work?.isQuiet || task?.stalled) ? 'is-quiet'
     : (task?.status === 'completed') ? 'is-completed'
     : '';

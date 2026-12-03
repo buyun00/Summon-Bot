@@ -162,7 +162,7 @@ private data class ActiveBotStatus(
     val ref: SummonReference?,
 )
 
-private val LIVE_EXECUTION_STATUSES = setOf("opening", "running", "submitted", "waiting", "queued", "needs_input", "awaiting_input", "cooling_down", "waiting_workspace")
+private val LIVE_EXECUTION_STATUSES = setOf("opening", "running", "submitted", "waiting", "queued", "needs_input", "awaiting_input", "cooling_down")
 
 private fun formatLiveProgress(raw: String?): String {
     val trimmed = raw?.trim().orEmpty()
@@ -261,7 +261,6 @@ fun ChatScreen(
                     if (waiting.isEmpty()) "等待你的输入" else "等待输入：$waiting"
                 }
                 "cooling_down" -> exec["live_progress"].string?.takeIf { it.isNotBlank() } ?: "引擎额度冷却中，自动恢复"
-                "waiting_workspace" -> exec["lock_reason"].string?.takeIf { it.isNotBlank() } ?: "排队等待目录写锁"
                 else -> formatLiveProgress(exec["live_progress"].string ?: exec["work_summary"].string)
             }
             items += ActiveBotStatus(key, bot, name, status, ref)
@@ -685,20 +684,18 @@ fun ChatScreen(
                         task.status == "stopped" -> "已停止"
                         task.isWaiting -> "等待中"
                         rtStatus == "cooling_down" -> "冷却中"
-                        rtStatus == "waiting_workspace" -> "等待目录锁"
                         else -> if (task.stalled) "已暂停" else "进行中"
                     }
                     val badgeColor = when {
                         task.status == "completed" -> palette.ok
                         task.status == "stopped" -> palette.textSecondary
-                        task.isWaiting || rtStatus == "cooling_down" || rtStatus == "waiting_workspace" || task.stalled -> palette.warn
+                        task.isWaiting || rtStatus == "cooling_down" || task.stalled -> palette.warn
                         else -> palette.ok
                     }
                     val canStop = task.status == "active" || task.isWaiting
                     val canResume = task.stalled || task.status == "stopped" || task.isWaiting
                     val canClear = task.status == "completed" || task.status == "stopped" || task.isWaiting || task.stalled
                     val coolingExec = liveExecs.firstOrNull { it["status"].stringValue == "cooling_down" }
-                    val lockExec = liveExecs.firstOrNull { it["status"].stringValue == "waiting_workspace" }
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = palette.glassPill,
@@ -857,19 +854,6 @@ fun ChatScreen(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(palette.warn.copy(alpha = 0.10f))
-                                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                                )
-                            } else if (lockExec != null || rtStatus == "waiting_workspace") {
-                                Text(
-                                    lockExec?.get("lock_reason")?.string?.takeIf { it.isNotBlank() }
-                                        ?: task.runtimeReason?.takeIf { it.isNotBlank() }
-                                        ?: "目录写锁排队中，前序写入完成后自动继续。",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textSecondary,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(palette.surface)
                                         .padding(horizontal = 8.dp, vertical = 5.dp),
                                 )
                             } else if (task.isWaiting && (!task.waitingReason.isNullOrBlank() || !task.statusLabel.isNullOrBlank())) {
@@ -1293,14 +1277,12 @@ fun ChatScreen(
                                 task.status == "stopped" -> "已停止"
                                 task.isWaiting -> "等待中 · ${task.currentStepIndex}/${task.totalCount}"
                                 rtStatus == "cooling_down" -> "冷却中 · ${task.currentStepIndex}/${task.totalCount}"
-                                rtStatus == "waiting_workspace" -> "等待目录锁 · ${task.currentStepIndex}/${task.totalCount}"
                                 else -> if (task.stalled) "已暂停 · ${task.currentStepIndex}/${task.totalCount}" else "第 ${task.currentStepIndex}/${task.totalCount} 步"
                             }
                             val stepText = when {
                                 task.observerAlert != null -> "⚠ ${task.observerAlert.summary}"
                                 task.status == "completed" || task.status == "stopped" -> task.title
                                 rtStatus == "cooling_down" -> "${task.title} · ${task.runtimeReason?.takeIf { it.isNotBlank() } ?: "配额冷却中，到点自动续跑"}"
-                                rtStatus == "waiting_workspace" -> "${task.title} · ${task.runtimeReason?.takeIf { it.isNotBlank() } ?: "等待目录锁释放"}"
                                 task.isWaiting && !task.waitingReason.isNullOrBlank() -> "${task.title} · ${task.waitingReason}"
                                 !task.liveSummary.isNullOrBlank() -> "${task.title} · ${task.liveSummary}"
                                 task.stalled -> "${active?.title ?: task.title}（点击查看或继续）"
@@ -1310,7 +1292,7 @@ fun ChatScreen(
                                     if (hint != null) "$base · $hint" else base
                                 }
                             }
-                            val isWarnState = task.observerAlert != null || task.isWaiting || rtStatus == "cooling_down" || rtStatus == "waiting_workspace" || task.stalled
+                            val isWarnState = task.observerAlert != null || task.isWaiting || rtStatus == "cooling_down" || task.stalled
                             val accentColor = if (isWarnState) palette.warn else palette.ok
                             val progress = when {
                                 task.status == "completed" -> 1f
@@ -1506,20 +1488,29 @@ fun ChatScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text("$botName · $summary", style = MaterialTheme.typography.labelSmall, color = palette.warn)
-                                val convId = run["conversation_id"].string
-                                if (isAuth) {
-                                    TextButton(onClick = onOpenModels) { Text("重新登录") }
-                                } else if (isQuota) {
-                                    TextButton(onClick = onOpenModels) { Text("更换模型") }
-                                } else if (convId != null) {
+                                Text("$botName · $summary", style = MaterialTheme.typography.labelSmall, color = palette.warn, modifier = Modifier.weight(1f))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    val convId = run["conversation_id"].string
+                                    if (isAuth) {
+                                        TextButton(onClick = onOpenModels) { Text("重新登录") }
+                                    } else if (isQuota) {
+                                        TextButton(onClick = onOpenModels) { Text("更换模型") }
+                                    } else if (convId != null) {
+                                        TextButton(onClick = {
+                                            scope.launch {
+                                                runCatching { store.retrySuspendedRun(convId, run["run_id"].string) }
+                                                    .onSuccess { localError = null }
+                                                    .onFailure { localError = it.localizedMessage }
+                                            }
+                                        }) { Text("重试") }
+                                    }
                                     TextButton(onClick = {
                                         scope.launch {
-                                            runCatching { store.retrySuspendedRun(convId, run["run_id"].string) }
+                                            runCatching { store.dismissSuspendedRun(roomID, run["bot_id"].string, run["run_id"].string) }
                                                 .onSuccess { localError = null }
                                                 .onFailure { localError = it.localizedMessage }
                                         }
-                                    }) { Text("重试") }
+                                    }) { Text("忽略", color = palette.textSecondary) }
                                 }
                             }
                         }

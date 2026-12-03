@@ -72,7 +72,7 @@ struct ChatView: View {
         return roomTasks.first
     }
     private var roomExecutions: [SummonJSONValue] { store.executionsForRoom(roomID) }
-    private static let liveExecutionStatuses: Set<String> = ["opening", "running", "submitted", "waiting", "queued", "cooling_down", "waiting_workspace", "needs_input", "awaiting_input"]
+    private static let liveExecutionStatuses: Set<String> = ["opening", "running", "submitted", "waiting", "queued", "cooling_down", "needs_input", "awaiting_input"]
 
     private static func formatLiveText(_ raw: String?) -> String {
         let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -560,7 +560,6 @@ struct ChatView: View {
         }
         if task.isStalled { return ("已暂停", SummonTheme.warn) }
         if task.effectiveRuntimeStatus == "cooling_down" { return ("冷却中", SummonTheme.warn) }
-        if task.effectiveRuntimeStatus == "waiting_workspace" { return ("等待写锁", SummonTheme.warn) }
         let label = task.status_label?.trimmingCharacters(in: .whitespacesAndNewlines)
         return (label?.isEmpty == false ? label! : "进行中", SummonTheme.ok)
     }
@@ -870,7 +869,6 @@ struct ChatView: View {
                 return custom?.isEmpty == false ? custom! : "等待中"
             }
             if task.effectiveRuntimeStatus == "cooling_down" { return "冷却中" }
-            if task.effectiveRuntimeStatus == "waiting_workspace" { return "等待写锁" }
             if task.isStalled { return "已暂停" }
             let custom = task.status_label?.trimmingCharacters(in: .whitespacesAndNewlines)
             if let custom, !custom.isEmpty { return custom }
@@ -883,7 +881,6 @@ struct ChatView: View {
                 return task.title
             }
             if task.effectiveRuntimeStatus == "cooling_down" { return "\(task.title) · 配额冷却中，到点自动续跑" }
-            if task.effectiveRuntimeStatus == "waiting_workspace" { return "\(task.title) · \(task.runtime_reason ?? "等待写锁")" }
             if let summary = task.live_summary, !summary.isEmpty { return "\(task.title) · \(summary)" }
             let base = active?.title ?? task.title
             if task.isStalled { return "\(base)（点击查看或继续）" }
@@ -1323,6 +1320,12 @@ struct ChatView: View {
                                     }
                                 }.summonFont(.caption, weight: .medium).foregroundStyle(SummonTheme.warn)
                             }
+                            Button("忽略") {
+                                Task {
+                                    do { try await store.dismissSuspendedRun(roomID: roomID, botID: run["bot_id"].string, runID: run["run_id"].string); localError = nil }
+                                    catch { localError = error.localizedDescription }
+                                }
+                            }.summonFont(.caption, weight: .medium).foregroundStyle(.secondary)
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)

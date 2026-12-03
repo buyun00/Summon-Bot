@@ -550,7 +550,7 @@ const definitions = [
   ['configure_room', 'Update Room title, membership, pins, proactivity_tier, or project workspace at its current revision (omit room for current Room).',
     mObj({ room: text, revision: integer, title: text, workspace: nullableText, proactivity_tier: oneOf('engineering', 'companion', 'off'), add_members: array(text), remove_members: array(text), pin_add: array(mRef), pin_remove: array(mRef) }, ['revision']),
     object({ room: refOrId, revision: integer, title: text, workspace: { anyOf: [ref, text, { type: 'null' }] }, proactivity_tier: oneOf('engineering', 'companion', 'off'), add_members: array(principal), remove_members: array(principal), pin_add: array(ref), pin_remove: array(ref) }, ['revision'])],
-  ['open_session', 'Open an async work Session ("pi" for lightweight multi-step tasks/checks/scripts/docs, "exec" for one-shot shell/script, or a work_engines id matched by capability/modality/skill). Room and active task bind automatically. Pass resource_refs:[{kind:"file",id}] to hand off non-text attachments (video/audio/PDF/PPT) as read-only host paths, access:"read" for parallel read-only work, concise Chinese work_summary, and end_turn:true when done dispatching.',
+  ['open_session', 'Open an async work Session ("pi" for lightweight multi-step tasks/checks/scripts/docs, "exec" for one-shot shell/script, or a work_engines id matched by capability/modality/skill). Room and active task bind automatically. Pass resource_refs:[{kind:"file",id}] to hand off non-text attachments (video/audio/PDF/PPT) as read-only host paths, access:"read" when read-only, concise Chinese work_summary, and end_turn:true when done dispatching.',
     mObj({
       engine: { type: 'string', description: '"pi", "exec", or work_engines id.' },
       input: { description: 'For exec: inline command string, {shell:"<cmd>", timeout_sec?}, {node:"<utf8 JS source>", args?, stdin?} (preferred for JS snippets to bypass PowerShell quoting), or {script:"scripts/<file>.mjs"} for Bot files. Supports {{vault:<id>.<key>}} placeholders resolved securely at spawn time. For work engines/pi: prompt string or payload object.' },
@@ -582,7 +582,7 @@ const definitions = [
       clear: flag,
     }),
     updateTaskInput],
-  ['send_input', 'Send reply, steer (hard interrupt unless interrupt:false), or next to a Session or Conversation. Omit target to act on your sole active session in this room; pass end_turn:true when done dispatching.',
+  ['send_input', 'Send reply, steer (mid-turn course correction; pass interrupt:true only to immediately abort and redirect a wrong-direction turn), or next to a Session or Conversation. Omit target to act on your sole active session in this room; pass end_turn:true when done dispatching.',
     mObj({ target: mExecRef, kind: oneOf('reply', 'steer', 'next'), input: value, request_id: text, interrupt: flag, control_version: integer, end_turn: { type: 'boolean', description: 'True to end turn immediately and wait for async receipt (default false).' } }, ['kind']),
     object({ target: executionRefOrId, kind: oneOf('reply', 'steer', 'next'), input: value, request_id: text, interrupt: flag, control_version: integer, end_turn: flag }, ['kind'])],
   ['stop_session', 'Interrupt the current in-flight run, turn, or process for the selected scope (omit target for your sole active session in this room).',

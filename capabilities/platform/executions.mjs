@@ -386,7 +386,7 @@ export class Executions {
       throw error;
     }
     const updated = this.record(target);
-    const isAsyncActive = ['running', 'submitted', 'waiting_workspace', 'cooling_down', 'opening'].includes(facts.status);
+    const isAsyncActive = ['running', 'submitted', 'cooling_down', 'opening'].includes(facts.status);
     return {
       ...this.baseView(target, updated, context),
       status: facts.status,
@@ -469,7 +469,7 @@ export class Executions {
     };
 
     try {
-      const shouldInterrupt = kind === 'steer' ? interrupt !== false : interrupt === true;
+      const shouldInterrupt = interrupt === true;
       const options = { session: current, conversation: current, call: this.calls.get(call.id), kind, input, request_id, interrupt: shouldInterrupt, beforeSubmit, signal: context.signal };
       const result = target.kind === 'conversation'
         ? await this.platform.runtime.submitConversation(options)
@@ -537,7 +537,9 @@ export class Executions {
     return selected;
   }
 
-  async stop(args, context, call) {
+  async stop(args, context, call, options = {}) {
+    const suppressReceipt = options.suppressReceipt === true;
+    const suppressWake = options.suppressWake === true;
     const affected = this.store.transaction(() => {
       const record = this.require(args.target, context);
       const selected = [{ target: args.target, record }];
@@ -564,9 +566,9 @@ export class Executions {
     for (const { target, record } of affected) {
       let result;
       try {
-        if (target.kind === 'conversation') result = await this.platform.runtime.stopConversation(target.id);
-        else if (record.engine === 'pi') result = await this.platform.runtime.pi.stop({ session: record, call });
-        else result = await this.platform.exec.stop({ session: record, call });
+        if (target.kind === 'conversation') result = await this.platform.runtime.stopConversation(target.id, { suppressReceipt });
+        else if (record.engine === 'pi') result = await this.platform.runtime.pi.stop({ session: record, call, suppressReceipt });
+        else result = await this.platform.exec.stop({ session: record, call, suppressReceipt });
       } catch { result = { status: 'stopped' }; }
       const stopStatus = 'stopped';
       const latest = this.record(target);
@@ -577,16 +579,34 @@ export class Executions {
         const latestCall = this.store.get(callRecords, latest.latest_call_id);
         if (latestCall && !terminal.has(latestCall.status)) {
           this.saveFacts(latest.id, latest.latest_call_id, { status: 'stopped', code: 'interrupted_by_user', safe_to_disconnect: true });
-          this.calls.recordReceipt(latest.latest_call_id, {
-            position: keyOf('interrupted', call.id, latest.latest_call_id),
-            status: 'stopped', session_status: 'stopped', code: 'interrupted_by_user',
-            safe_to_disconnect: true, output: { status: 'interrupted_by_user', message: 'Interrupted by user.' },
-          }, target);
+          if (suppressReceipt) {
+            const stoppedResult = {
+              status: 'stopped',
+              session_status: 'stopped',
+              code: 'interrupted_by_user',
+              safe_to_disconnect: true,
+              output: { status: 'interrupted_by_user', message: 'Interrupted by user.' },
+            };
+            this.store.save(callRecords, {
+              id: latest.latest_call_id,
+              status: 'stopped',
+              safe_to_disconnect: true,
+              result: stoppedResult,
+              result_ref: { kind: 'call', id: latest.latest_call_id },
+            });
+            if (latestCall.lease_id) this.resources.finish(latestCall.lease_id, { outcome: 'stopped' });
+          } else {
+            this.calls.recordReceipt(latest.latest_call_id, {
+              position: keyOf('interrupted', call.id, latest.latest_call_id),
+              status: 'stopped', session_status: 'stopped', code: 'interrupted_by_user',
+              safe_to_disconnect: true, output: { status: 'interrupted_by_user', message: 'Interrupted by user.' },
+            }, target);
+          }
         }
       }
       results.push({ target, status: stopStatus, control });
     }
-    this.platform.runtime?.wake();
+    if (!suppressWake) this.platform.runtime?.wake();
     return this.calls.finish(call.id, 'completed', { status: 'stopped', targets: results });
   }
 

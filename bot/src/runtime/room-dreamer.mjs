@@ -23,7 +23,7 @@ const MAX_KNOWLEDGE_UPDATES = 2;
 const RETRY_BACKOFF_MS = 5 * 60_000;
 
 const LIVE_SESSION_STATUSES = new Set([
-  'opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'waiting_workspace', 'needs_input', 'awaiting_input',
+  'opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'needs_input', 'awaiting_input',
 ]);
 
 const SECRET_PATTERNS = [

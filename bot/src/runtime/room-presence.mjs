@@ -142,21 +142,18 @@ export function roomActivities(runtime, roomId) {
     if (!botId) continue;
     const needsInput = ['needs_input', 'awaiting_input'].includes(session.status);
     const isCooling = session.status === 'cooling_down';
-    const isWaitingWs = session.status === 'waiting_workspace';
     const piLive = session.engine === 'pi' ? runtime.conversationLiveProgress(session.conversation_id || session.id) : null;
     const text = needsInput
       ? (session.pending_input?.[0]?.question ? `等待输入：${compactActivityText(session.pending_input[0].question, 30)}` : '等待你的输入')
       : isCooling
         ? (compactActivityText(session.live_progress || session.waiting_reason, 44) || '引擎配额冷却中，到点自动续跑')
-        : isWaitingWs
-          ? (compactActivityText(session.live_progress || session.waiting_reason, 44) || '等待工作区写锁')
-          : (piLive || ensureDoingText(session.live_progress || session.work_summary, 44) || '正在执行任务');
+        : (piLive || ensureDoingText(session.live_progress || session.work_summary, 44) || '正在执行任务');
     const existing = byBot.get(botId);
     const updatedAt = session.updated_at || session.created_at || now();
     if (!existing || (needsInput && existing.phase !== 'waiting_input') || updatedAt > existing.updated_at) {
       byBot.set(botId, {
         bot_id: botId,
-        phase: needsInput ? 'waiting_input' : isCooling ? 'cooling_down' : isWaitingWs ? 'waiting_workspace' : 'session',
+        phase: needsInput ? 'waiting_input' : isCooling ? 'cooling_down' : 'session',
         text,
         work_summary: session.work_summary || null,
         execution_ref: sessionRef(session.id),

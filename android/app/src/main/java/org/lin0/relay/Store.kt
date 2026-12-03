@@ -817,7 +817,7 @@ class SummonStore(private val app: Context) {
     }
     fun executionsForRoom(id: String): List<SummonJson> = roomExecutions[id].orEmpty()
     fun activeExecutionsForRoom(id: String): List<SummonJson> {
-        val live = setOf("opening", "running", "submitted", "waiting", "queued", "needs_input", "awaiting_input", "cooling_down", "waiting_workspace")
+        val live = setOf("opening", "running", "submitted", "waiting", "queued", "needs_input", "awaiting_input", "cooling_down")
         return roomExecutions[id].orEmpty().filter { it["status"].stringValue in live }
     }
     fun suspendedRunsForRoom(roomId: String): List<SummonJson> =
@@ -828,6 +828,14 @@ class SummonStore(private val app: Context) {
         )
         if (!runId.isNullOrBlank()) fields += "run_id" to SummonJson.Str(runId)
         request("/api/executions/retry", "POST", SummonJson.Obj(fields.toMap()))
+        scheduleRefresh()
+    }
+    suspend fun dismissSuspendedRun(roomId: String, botId: String?, runId: String?) {
+        val fields = mutableListOf<Pair<String, SummonJson>>()
+        if (!runId.isNullOrBlank()) fields += "run_id" to SummonJson.Str(runId)
+        if (!botId.isNullOrBlank()) fields += "bot_id" to SummonJson.Str(botId)
+        request(roomPath(roomId) + "/suspended/dismiss", "POST", SummonJson.Obj(fields.toMap()))
+        scheduleActiveRoomRefresh(roomId, 80L)
         scheduleRefresh()
     }
     suspend fun stopRoom(roomId: String) {

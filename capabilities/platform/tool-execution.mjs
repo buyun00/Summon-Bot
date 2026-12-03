@@ -21,7 +21,7 @@ export async function executeTool(platform, name, rawArgs, input) {
   const context = platform.context(input);
   const args = platform.normalizeToolArgs(name, rawArgs, context);
   validateTool(name, args);
-  if (name === 'send_input' && args.kind === 'reply' && context.actor.kind === 'user') context.allowDraining = true;
+  if ((name === 'stop_session' || (name === 'send_input' && args.kind === 'reply')) && context.actor.kind === 'user') context.allowDraining = true;
   if (context.actor.kind === 'bot') {
     if ((context.origin?.conversation_kind === 'fast_read' || context.conversation?.kind === 'fast_read') && !readTools.has(name)) {
       reject('fast_read_readonly', 'Fast-read intake is read-only and cannot execute writable tools', 403);

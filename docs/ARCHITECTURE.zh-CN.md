@@ -23,7 +23,7 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 
 ### 两个成员能否同时调查
 
-群活动序号曾把并行开工也视为冲突，先启动的工作可能挡住另一个成员的只读调查。现在快读根据职责和在途会话判断是否重复介入。建 Bot、建群和修改成员仍检查并发结构变化。普通 `open_session` 可以并行启动，同一工作区的写操作由执行器协调。[群活动检查](../capabilities/platform/room-activity.mjs#L128-L143) · [工作区写锁](../capabilities/services/exec-runner.mjs#L390)
+群活动序号曾把并行开工也视为冲突，先启动的工作可能挡住另一个成员的只读调查。现在快读根据职责和在途会话判断是否重复介入。建 Bot、建群和修改成员仍检查并发结构变化。普通 `open_session` 可以并行启动，内核不再对工作区加整仓写锁；跨端或共文件协作由编排层划清边界，并由 Task Observer 监控异常冲突。[群活动检查](../capabilities/platform/room-activity.mjs#L128-L143) · [任务观察轨](../bot/src/runtime/task-observer.mjs)
 
 ## 状态由谁保存
 

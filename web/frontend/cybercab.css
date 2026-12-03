@@ -670,6 +670,9 @@ html.dark .outgoing .bot-mention {
 .suspended-run-row .text-button {
   flex: none; color: var(--warn); font-weight: 600; text-decoration: none;
 }
+.suspended-run-actions {
+  display: inline-flex; align-items: center; gap: 10px; flex: none;
+}
 .suspended-run-row .text-button:hover { text-decoration: underline; }
 
 /* Delivery Receipt Disclosure & Retry */

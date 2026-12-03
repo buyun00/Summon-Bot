@@ -106,6 +106,11 @@ export async function restoreRoom(platform, roomId, revision, actor = user) {
 
 export async function stopRoom(platform, roomId, actor = user) {
   const room = platform.room.room(roomId, actor.id);
+  // 1. Immediately abort in-flight fast-reads and cancel pending room deliveries so no late event races in
+  await platform.runtime?.fastRead?.stopRoom?.(room.id);
+  platform.deliveries.purgeStoppedRoomDeliveries(room.id);
+  platform.deliveries.resumeRoomChain?.(room.id);
+
   const conversations = platform.store.list('platform-conversations').filter(c => c.space?.kind === 'room' && c.space.id === room.id);
   const sessions = platform.store.list(sessionRecords).filter(s =>
     !s.authority_revoked && platform.isActiveSession(s) &&
@@ -115,7 +120,10 @@ export async function stopRoom(platform, roomId, actor = user) {
     const target = { kind: 'conversation', id: conv.id };
     const { record } = platform.calls.begin('stop_session', { actor });
     try {
-      const res = await platform.executions.stop({ target, scope: 'target_and_owned_calls' }, { actor }, record);
+      const res = await platform.executions.stop({ target, scope: 'target_and_owned_calls' }, { actor }, record, {
+        suppressReceipt: true,
+        suppressWake: true,
+      });
       convResults.push({ bot_id: conv.bot_id, conversation_id: conv.id, ...res });
     } catch (error) {
       platform.calls.fail(record.id, error);
@@ -128,14 +136,22 @@ export async function stopRoom(platform, roomId, actor = user) {
     if (covered.has(keyOf(target.kind, target.id))) continue;
     const { record } = platform.calls.begin('stop_session', { actor });
     try {
-      const res = await platform.executions.stop({ target, scope: 'target_and_owned_calls' }, { actor }, record);
+      const res = await platform.executions.stop({ target, scope: 'target_and_owned_calls' }, { actor }, record, {
+        suppressReceipt: true,
+        suppressWake: true,
+      });
       sessionResults.push({ session_id: session.id, engine: session.engine, ...res });
     } catch (error) {
       platform.calls.fail(record.id, error);
     }
   }
   await platform.tasks.stop(room.id, null, actor);
-  platform.emit('execution');
+  // 2. Atomically stop any residual runs/suspended states, cancel inbox routes, and advance stop watermark
+  await platform.runtime?.stopRoom?.(room.id, room.members || []);
+  // 3. Final sweep for any delivery emitted while sessions were winding down
+  platform.deliveries.purgeStoppedRoomDeliveries(room.id);
+  platform.emit('room', { id: room.id });
+  platform.emit('execution', { room_id: room.id });
   return {
     room_id: room.id,
     conversations: convResults,

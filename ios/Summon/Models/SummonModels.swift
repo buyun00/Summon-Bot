@@ -325,7 +325,7 @@ struct SummonRoomTask: Codable, Identifiable, Equatable, Sendable {
     var isWaiting: Bool { status == "waiting" || status == "awaiting_user" }
     var effectiveRuntimeStatus: String? {
         if let rt = runtime_status, !rt.isEmpty { return rt }
-        if status == "cooling_down" || status == "waiting_workspace" { return status }
+        if status == "cooling_down" { return status }
         return nil
     }
     var hasUnresolvedAlert: Bool { alert != nil && alert?.resolved != true }

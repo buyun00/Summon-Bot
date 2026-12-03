@@ -8,7 +8,7 @@ export const taskRecords = 'room-tasks';
 const TASK_STATUSES = new Set(['active', 'waiting', 'completed', 'stopped']);
 const TASK_INTENTS = new Set(['inquiry', 'execute']);
 const STEP_STATUSES = new Set(['pending', 'in_progress', 'waiting', 'awaiting_user', 'done', 'blocked', 'skipped']);
-const LIVE_SESSION_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'waiting_workspace', 'awaiting_input', 'needs_input', 'stopping']);
+const LIVE_SESSION_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'awaiting_input', 'needs_input', 'stopping']);
 const TASK_IDLE_DEBOUNCE_MS = 12_000;
 const DEFAULT_MAX_CONTINUATIONS = 3;
 const COMPLETED_CLEAR_MS = 5 * 60_000;
@@ -100,9 +100,9 @@ function normalizeBusinessStatusInput(rawStatus, rawLabel, rawReason, existing =
       waiting_reason: explicitReason,
     };
   }
-  // Kernel-only runtime tokens (cooling_down / waiting_workspace) cannot be forged manually:
+  // Kernel-only runtime token (cooling_down) cannot be forged manually:
   // gracefully park as ordinary business waiting instead of hard-failing or faking engine cooldown.
-  if (lower === 'cooling_down' || lower === 'waiting_workspace') {
+  if (lower === 'cooling_down') {
     return {
       status: 'waiting',
       status_label: explicitLabel || (explicitReason ? cleanText(explicitReason, 20) : '等待条件满足'),
@@ -175,13 +175,13 @@ export class TaskManager {
             steps,
             updated_at: task.updated_at || nowIso,
           });
-        } else if (task.status === 'cooling_down' || task.status === 'waiting_workspace') {
+        } else if (task.status === 'cooling_down') {
           const linked = (task.session_ids || [])
             .map(sid => this.platform.store.get(sessionRecords, sid))
             .filter(Boolean);
           const hasRealRuntimeWait = linked.some(s =>
             !s.authority_revoked && s.control?.state === 'active' &&
-            (s.status === 'cooling_down' || s.status === 'waiting_workspace'));
+            s.status === 'cooling_down');
           if (hasRealRuntimeWait) {
             this.platform.store.save(taskRecords, {
               id: task.id,
@@ -250,10 +250,9 @@ export class TaskManager {
         updated_at: s.updated_at || s.created_at || null,
       }));
     const liveCooling = sessions.find(s => s.status === 'cooling_down') || null;
-    const liveLocking = sessions.find(s => s.status === 'waiting_workspace') || null;
-    const runtime_status = liveCooling ? 'cooling_down' : (liveLocking ? 'waiting_workspace' : null);
+    const runtime_status = liveCooling ? 'cooling_down' : null;
     const cooldown_until = liveCooling?.cooldown_until || null;
-    const runtime_reason = liveCooling?.waiting_reason || liveLocking?.waiting_reason || null;
+    const runtime_reason = liveCooling?.waiting_reason || null;
     const status_label = task.status_label || (task.status === 'waiting' && task.has_prompt ? '待你确认' : null);
     return {
       ...task,
@@ -725,15 +724,11 @@ export class TaskManager {
 
     // Session runtime transitions NEVER overwrite business task.status (e.g. a read-only exec
     // reporting 'running' must never resurrect a 'waiting' task back to 'active').
-    // Runtime indicators (cooling_down / waiting_workspace) are derived live in view().
+    // Runtime indicator (cooling_down) is derived live in view().
     if (status === 'cooling_down') {
       const summary = cleanText(meta.live_progress || '引擎配额冷却中，到点自动续跑', 140);
       if (task.status === 'active') patch.live_summary = summary;
       patch.milestones = this.appendMilestone(task, summary, 'cooldown');
-    } else if (status === 'waiting_workspace') {
-      const summary = cleanText(meta.live_progress || meta.waiting_reason || '等待工作区写锁（前序完成后自动启动）', 140);
-      if (task.status === 'active') patch.live_summary = summary;
-      patch.milestones = this.appendMilestone(task, '等待同工作区前序写任务释放写锁', 'lock');
     } else if (status === 'running') {
       if (task.status === 'active') {
         patch.continuation_count = 0;
@@ -794,7 +789,7 @@ export class TaskManager {
     const severity = alert?.severity === 'critical' ? 'critical' : 'warn';
     const kind = cleanText(alert?.kind || 'drift', 32) || 'drift';
     const suggestedAction = cleanText(alert?.suggested_action || 'inspect', 32) || 'inspect';
-    const liveStatuses = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'waiting_workspace', 'needs_input', 'awaiting_input']);
+    const liveStatuses = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'needs_input', 'awaiting_input']);
     const resolveActiveBot = botId => {
       if (!botId || botId === 'user' || !room.members.includes(botId)) return null;
       const bot = this.platform.store.get('platform-bots', botId);
@@ -864,7 +859,7 @@ export class TaskManager {
         ...(resolvedSessionId ? { target_session_id: resolvedSessionId } : {}),
         session_ids: task.session_ids || [],
         alert: alertRecord,
-        guidance: `平台 Task Observer 在监控任务「${task.title}」${sessionHint}时发现异常（${kind} / ${severity}）：${summary}。此警报仅私下投递给你（群聊不可见）。请立即核实该会话进展，自行裁决：1) 误报则直接忽略；2) 轻偏航则用 send_input(kind:"steer", interrupt:false) 补充引导；3) 确凿原地打转或硬跑偏则直接用 send_input(kind:"steer") 原地硬中断改道${upgradeHint}；4) 若需用户做范围/取舍拍板，用 send（带 task_id:"${task.id}"）询问用户并更新 update_task。`,
+        guidance: `平台 Task Observer 在监控任务「${task.title}」${sessionHint}时发现异常（${kind} / ${severity}）：${summary}。此警报仅私下投递给你（群聊不可见）。请先核实该会话最新进展，再自行裁决：1) 属正常试错或误报则直接忽略；2) 轻偏航或需补充约束则用 send_input(kind:"steer") 轮内软引导（默认不打断当前轮次），把要求一次说准；3) 确凿原地打转、硬跑偏或触红线需立刻止损时才用 send_input(kind:"steer", interrupt:true) 原地硬中断改道${upgradeHint}；4) 若需用户做范围/取舍拍板，用 send（带 task_id:"${task.id}"）询问用户并更新 update_task。`,
       });
       this.platform.deliveries.enqueue(
         ownerBot.id,
@@ -1046,7 +1041,12 @@ export class TaskManager {
           const target = { kind: 'session', id: sid };
           const { record } = this.platform.calls.begin('stop_session', { actor });
           try {
-            await this.platform.executions.stop({ target, scope: 'target_and_owned_calls' }, { actor }, record);
+            await this.platform.executions.stop(
+              { target, scope: 'target_and_owned_calls' },
+              { actor },
+              record,
+              actor?.kind === 'user' ? { suppressReceipt: true, suppressWake: true } : {},
+            );
           } catch (error) {
             this.platform.calls.fail(record.id, error);
           }
@@ -1266,9 +1266,9 @@ export class TaskManager {
       }
       if (this.platform.deliveries.roomChainState(room.id)?.paused) continue;
 
-      // Skip continuation watchdog when an attached live session is kernel-parked (cooling_down / waiting_workspace)
+      // Skip continuation watchdog when an attached live session is kernel-parked (cooling_down)
       const view = this.view(task);
-      if (view?.runtime_status === 'cooling_down' || view?.runtime_status === 'waiting_workspace') {
+      if (view?.runtime_status === 'cooling_down') {
         continue;
       }
 

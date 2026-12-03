@@ -95,8 +95,16 @@ function canOmitVersion(method, path) {
 }
 
 function acceptsDuringDrain(path) {
-  return ['/api/attachments', '/api/executions/input', '/api/platform/send', '/api/platform/send_input'].includes(path) ||
-    /^\/api\/rooms\/[^/]+\/messages$/.test(path);
+  return [
+    '/api/attachments',
+    '/api/executions/input',
+    '/api/executions/stop',
+    '/api/platform/send',
+    '/api/platform/send_input',
+  ].includes(path) ||
+    /^\/api\/rooms\/[^/]+\/(?:messages|stop)$/.test(path) ||
+    /^\/api\/rooms\/[^/]+\/tasks(?:\/[^/]+)?$/.test(path) ||
+    /^\/api\/rooms\/[^/]+\/suspended\/dismiss$/.test(path);
 }
 
 function usageSnapshot(ledger, params, bots, rooms) {

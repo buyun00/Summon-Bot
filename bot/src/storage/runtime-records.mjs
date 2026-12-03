@@ -11,7 +11,7 @@ export const executionRef = id => ({ kind: 'conversation', id });
 export const botRef = id => ({ kind: 'bot', id });
 export const sessionRef = id => ({ kind: 'session', id });
 export const activeRunStates = new Set(['pending', 'running', 'waiting', 'interrupted', 'retry']);
-export const liveSessionStatuses = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'waiting_workspace', 'needs_input', 'awaiting_input']);
+export const liveSessionStatuses = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'needs_input', 'awaiting_input']);
 
 export function eventOrder(left, right) {
   if (sameRef(left.space, right.space) && Number.isSafeInteger(left.sequence) && Number.isSafeInteger(right.sequence))

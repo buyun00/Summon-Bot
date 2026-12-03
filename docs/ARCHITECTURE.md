@@ -23,7 +23,7 @@ A send or dispatch can now explicitly request `end_turn`. The runtime checks for
 
 ### When two members investigate at once
 
-An earlier room activity check could block a second member's read-only investigation as soon as the first member started work. Fast-read now uses responsibilities and live sessions to decide whether another member should get involved. Creating Bots or rooms and changing membership still check for concurrent structural changes. Ordinary `open_session` calls can proceed in parallel, and the executor coordinates writes to the same workspace. [Room activity checks](../capabilities/platform/room-activity.mjs#L128-L143) · [Workspace write lock](../capabilities/services/exec-runner.mjs#L390)
+An earlier room activity check could block a second member's read-only investigation as soon as the first member started work. Fast-read now uses responsibilities and live sessions to decide whether another member should get involved. Creating Bots or rooms and changing membership still check for concurrent structural changes. Ordinary `open_session` calls proceed in parallel without a repo-wide workspace write lock; shared-file or cross-end boundaries are coordinated at the orchestration layer and monitored by Task Observer. [Room activity checks](../capabilities/platform/room-activity.mjs#L128-L143) · [Task Observer](../bot/src/runtime/task-observer.mjs)
 
 ## State ownership
 

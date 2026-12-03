@@ -55,8 +55,6 @@ function resolveExecTimeoutMs(data) {
 }
 
 const QUOTA_ERROR_RE = /\b429\b|resource[_\s-]*exhausted|rate[_\s-]*limit|too many requests|quota.*(?:exhaust|exceed|limit|reset)|capacity.*(?:exhaust|limit)|model_capacity_exhausted/i;
-const READ_ONLY_SHELL_RE = /^\s*(?:git\s+(?:status|log|diff|show|branch|rev-parse|remote|tag)|ls|dir|pwd|whoami|hostname|uname|cat|head|tail|wc|rg|grep|findstr|select-string|get-childitem|get-content|get-item|get-process|get-nettcpconnection|ps|ss|netstat|docker\s+(?:ps|logs|inspect|images)|systemctl\s+(?:status|is-active|list-timers)|journalctl|df|free|uptime|node\s+--check|cargo\s+check)\b/i;
-const SHELL_MUTATION_RE = /(?:^|[^0-9])>>?(?!&)|\|\s*(?:tee|set-content|out-file|add-content)|\b(?:rm|del|remove-item|mv|move-item|cp|copy-item|mkdir|new-item|set-content|out-file|add-content|git\s+(?:commit|push|pull|merge|rebase|reset|checkout|switch|stash|add|clean)|npm\s+(?:install|ci|run\s+release)|docker\s+(?:rm|stop|restart|up|down|compose)|systemctl\s+(?:start|stop|restart|enable|disable)|kill|stop-process|taskkill)\b/i;
 
 const SHELL_INTERPRETER_RE = /^(?:pwsh(?:\.exe)?|powershell(?:\.exe)?|cmd(?:\.exe)?|sh|bash|zsh)$/i;
 const BOT_SCRIPT_REL_RE = /^scripts\/[A-Za-z0-9_./-]+\.mjs$/;
@@ -142,18 +140,6 @@ function normalizeExecInput(rawInput) {
     delete data.script;
   }
   return data;
-}
-
-function normalizeDirKey(dirPath) {
-  const clean = resolve(dirPath).replace(/[\\/]+$/, '');
-  return windows ? clean.toLowerCase() : clean;
-}
-
-function dirsOverlap(keyA, keyB) {
-  if (!keyA || !keyB) return false;
-  if (keyA === keyB) return true;
-  const sepChar = windows ? '\\' : '/';
-  return keyA.startsWith(keyB + sepChar) || keyB.startsWith(keyA + sepChar);
 }
 
 export function detectQuotaCooldown(text) {
@@ -360,10 +346,8 @@ export class ExecRunner {
     });
     this.starting = new Map(); // sessionId -> callId while preparing a process
     this.running = new Map(); // sessionId -> LiveRun
-    this.parked = new Map(); // sessionId -> ParkedEntry (cooling_down | waiting_workspace)
+    this.parked = new Map(); // sessionId -> ParkedEntry (cooling_down)
     this.engineCooldowns = new Map(); // engineId -> { untilMs, untilIso, reason, timer, waiters: [] }
-    this.workspaceActiveWriters = new Map(); // sessionId -> { dirKey, opId }
-    this.workspaceQueue = []; // ParkedEntry[] waiting for write lock
     this.closing = false;
   }
 
@@ -391,53 +375,6 @@ export class ExecRunner {
       if (info) out[engineId] = info;
     }
     return out;
-  }
-
-  isWriteLaunch(session, launch, input) {
-    if (session?.access === 'read') return false;
-    if (session?.access === 'write') return true;
-    const data = normalizeExecInput(input);
-    if (data?.shell !== undefined) {
-      const cmd = String(data.shell || '').trim();
-      if (READ_ONLY_SHELL_RE.test(cmd) && !SHELL_MUTATION_RE.test(cmd)) return false;
-      return true;
-    }
-    if (data?.script !== undefined) return false;
-    if (launch.originExecInput?.engine) {
-      // Coding work engines write to the repo unless explicitly marked read-only.
-      return true;
-    }
-    return false;
-  }
-
-  hasConflictingWriter(dirKey, excludeSessionId = null) {
-    for (const [sid, lock] of this.workspaceActiveWriters) {
-      if (sid === excludeSessionId) continue;
-      if (dirsOverlap(lock.dirKey, dirKey)) return sid;
-    }
-    return null;
-  }
-
-  acquireWorkspaceLock(sessionId, dirKey, opId) {
-    this.workspaceActiveWriters.set(sessionId, { dirKey, opId });
-  }
-
-  releaseWorkspaceLock(sessionId) {
-    if (!this.workspaceActiveWriters.has(sessionId)) return;
-    this.workspaceActiveWriters.delete(sessionId);
-    this.drainWorkspaceQueue();
-  }
-
-  drainWorkspaceQueue() {
-    if (this.closing || !this.workspaceQueue.length) return;
-    for (const entry of this.workspaceQueue.splice(0)) {
-      if (entry.cancelled) continue;
-      if (this.engineCooldown(entry.engineId) || this.hasConflictingWriter(entry.dirKey, entry.session.id)) {
-        this.workspaceQueue.push(entry);
-      } else {
-        void this.resumeParkedEntry(entry);
-      }
-    }
   }
 
   enterEngineCooldown(engineId, { retryAfterMs, reason }) {
@@ -481,7 +418,6 @@ export class ExecRunner {
       if (entry.cancelled || this.closing) continue;
       void this.resumeParkedEntry(entry);
     }
-    this.drainWorkspaceQueue();
   }
 
   parkEntry(entry, mode, meta = {}) {
@@ -489,9 +425,7 @@ export class ExecRunner {
     entry.cooldownUntil = meta.cooldownUntil || null;
     entry.waitingReason = meta.waitingReason || null;
     this.parked.set(entry.session.id, entry);
-    const liveProgress = mode === 'cooling_down'
-      ? formatCooldownLabel(Date.parse(meta.cooldownUntil) || (Date.now() + DEFAULT_COOLDOWN_MS))
-      : (meta.waitingReason || '等待工作区写锁（前序任务完成后自动开始）');
+    const liveProgress = formatCooldownLabel(Date.parse(meta.cooldownUntil) || (Date.now() + DEFAULT_COOLDOWN_MS));
     const op = this.store.save(operationRecords, {
       id: entry.call.id,
       session_id: entry.session.id,
@@ -534,8 +468,6 @@ export class ExecRunner {
     if (mode === 'cooling_down' && entry.engineId) {
       const cd = this.engineCooldowns.get(entry.engineId);
       if (cd && !cd.waiters.includes(entry)) cd.waiters.push(entry);
-    } else if (mode === 'waiting_workspace') {
-      if (!this.workspaceQueue.includes(entry)) this.workspaceQueue.push(entry);
     }
     return this.factsFor(op);
   }
@@ -552,7 +484,7 @@ export class ExecRunner {
             ...entry.launch.originExecInput,
             payload: {
               ...(plain(entry.input?.payload) ? entry.input.payload : {}),
-              text: entry.steerOverride || '配额冷却/排队已结束，请接着刚才的上下文继续完成剩余工作。',
+              text: entry.steerOverride || '配额冷却已结束，请接着刚才的上下文继续完成剩余工作。',
               sessionId: entry.nativeSessionId,
             },
           }
@@ -575,11 +507,6 @@ export class ExecRunner {
         this.parkEntry(entry, 'cooling_down', { cooldownUntil: cooldown.until, waitingReason: cooldown.reason });
         return;
       }
-      entry.dirKey = normalizeDirKey(launch.cwd);
-      if (entry.isWrite && this.hasConflictingWriter(entry.dirKey, sessionId)) {
-        this.parkEntry(entry, 'waiting_workspace', { waitingReason: '同工作区写任务排队中，前序完成后自动启动' });
-        return;
-      }
       this.parked.delete(sessionId);
       this.spawnRun(current, entry.call, nextInput, launch, {
         prior: nextPrior,
@@ -587,8 +514,6 @@ export class ExecRunner {
         inputRevision: entry.inputRevision,
         startedAt: entry.startedAt,
         cooldownCycles: entry.cooldownCycles || 0,
-        isWrite: entry.isWrite,
-        dirKey: entry.dirKey,
         engineId: entry.engineId,
       });
     } catch (error) {
@@ -896,20 +821,18 @@ export class ExecRunner {
     const inputRevision = (prior?.input_revision ?? session.input_revision ?? 0) + 1;
     const startedAt = new Date().toISOString();
     const engineId = launch.originExecInput?.engine || null;
-    const isWrite = this.isWriteLaunch(session, launch, input);
-    const dirKey = normalizeDirKey(launch.cwd);
 
     checkStarting();
     await beforeSubmit();
     checkStarting();
 
-    // 1. Platform-wide 429 cooldown check: queue cleanly without burning another 429
+    // Platform-wide 429 cooldown check: queue cleanly without burning another 429
     if (engineId) {
       const cd = this.engineCooldown(engineId);
       if (cd) {
         const entry = {
           session, call, input, launch, prior,
-          engineId, isWrite, dirKey,
+          engineId,
           inputRevision, startedAt,
           nativeSessionId: prior?.native_session_id ?? null,
           cooldownCycles: 0,
@@ -920,26 +843,12 @@ export class ExecRunner {
       }
     }
 
-    // 2. Per-workspace write serialization guard (reads stay parallel)
-    if (isWrite && this.hasConflictingWriter(dirKey, session.id)) {
-      const entry = {
-        session, call, input, launch, prior,
-        engineId, isWrite, dirKey,
-        inputRevision, startedAt,
-        nativeSessionId: prior?.native_session_id ?? null,
-        cooldownCycles: 0,
-        cancelled: false,
-        steerOverride: null,
-      };
-      return this.parkEntry(entry, 'waiting_workspace', { waitingReason: '同工作区写任务排队中，前序完成后自动启动' });
-    }
-
     return this.spawnRun(session, call, input, launch, {
-      prior, opId, inputRevision, startedAt, cooldownCycles: 0, isWrite, dirKey, engineId,
+      prior, opId, inputRevision, startedAt, cooldownCycles: 0, engineId,
     });
   }
 
-  spawnRun(session, call, input, launch, { prior, opId, inputRevision, startedAt, cooldownCycles = 0, isWrite, dirKey, engineId }) {
+  spawnRun(session, call, input, launch, { prior, opId, inputRevision, startedAt, cooldownCycles = 0, engineId }) {
     const dir = this.logDir(opId);
     const op = this.store.save(operationRecords, {
       id: opId,
@@ -963,7 +872,6 @@ export class ExecRunner {
       error: null,
       result: null,
     });
-    if (isWrite) this.acquireWorkspaceLock(session.id, dirKey, opId);
 
     const child = spawn(launch.file, launch.args, {
       cwd: launch.cwd,
@@ -985,7 +893,7 @@ export class ExecRunner {
       startedMs: Date.now(),
       lastSignalAtMs: Date.now(),
       lastActivityLabel: launch.programLabel || session.work_summary || '',
-      engineId, isWrite, dirKey, cooldownCycles,
+      engineId, cooldownCycles,
       launch, call, input, prior, inputRevision, startedAt,
     };
     if (live.timeoutMs > 0) {
@@ -1162,7 +1070,6 @@ export class ExecRunner {
       if (live.stopping || live.interruptedByRestart || live.timedOut) live.childJob?.kill();
       else live.childJob?.release();
       if (this.running.get(session.id) === live) this.running.delete(session.id);
-      if (live.isWrite) this.releaseWorkspaceLock(session.id);
 
       const restarted = Boolean(live.interruptedByRestart);
       const timedOut = Boolean(live.timedOut);
@@ -1199,8 +1106,6 @@ export class ExecRunner {
             launch: live.launch,
             prior: live.prior,
             engineId: live.engineId,
-            isWrite: live.isWrite,
-            dirKey: live.dirKey,
             inputRevision: live.inputRevision,
             startedAt: live.startedAt,
             nativeSessionId: nativeSid,
@@ -1231,7 +1136,9 @@ export class ExecRunner {
         error, result,
         finished_at: new Date().toISOString(),
       });
-      void this.publishReceipt(saved, restarted ? 'terminal:interrupted_by_restart' : timedOut ? 'terminal:timeout' : `terminal:${status}`);
+      if (!live.suppressReceipt) {
+        void this.publishReceipt(saved, restarted ? 'terminal:interrupted_by_restart' : timedOut ? 'terminal:timeout' : `terminal:${status}`);
+      }
       const finishedEngineId = launch.originExecInput?.engine;
       if (finishedEngineId && !restarted && (status === 'completed' || status === 'failed')) {
         this.onEngineHealth?.(finishedEngineId, { ok: status === 'completed', error });
@@ -1451,14 +1358,12 @@ export class ExecRunner {
     return { ...facts, status: 'completed', session_status: facts.status, input_status: interrupt === true ? 'hard_redirected' : 'delivered' };
   }
 
-  async stop({ session }) {
+  async stop({ session, suppressReceipt = false }) {
     this.starting.delete(session.id);
     const parked = this.parked.get(session.id);
     if (parked) {
       parked.cancelled = true;
       this.parked.delete(session.id);
-      const qIdx = this.workspaceQueue.indexOf(parked);
-      if (qIdx >= 0) this.workspaceQueue.splice(qIdx, 1);
       if (parked.engineId) {
         const cd = this.engineCooldowns.get(parked.engineId);
         if (cd) cd.waiters = cd.waiters.filter(w => w !== parked);
@@ -1471,13 +1376,14 @@ export class ExecRunner {
         pending: [],
         finished_at: new Date().toISOString(),
       });
-      void this.publishReceipt(saved, 'terminal:stopped');
+      if (!suppressReceipt) void this.publishReceipt(saved, 'terminal:stopped');
       this.onSessionStateChange?.(session.id, 'stopped', { engine_id: parked.engineId });
       return { status: 'stopped' };
     }
     const live = this.running.get(session.id);
     if (!live || live.settled) return { status: 'stopped' };
     live.stopping = true;
+    if (suppressReceipt) live.suppressReceipt = true;
     live.firstCodexTurn?.resolve(false);
     if (live.protocol === 'summon-jsonl' && live.child.stdin.writable) {
       try { live.child.stdin.write(JSON.stringify({ summonInput: { type: 'stop' } }) + '\n'); } catch {}
@@ -1502,7 +1408,7 @@ export class ExecRunner {
   }
 
   recoverInterrupted() {
-    const activeStatuses = new Set(['opening', 'running', 'submitted', 'needs_input', 'awaiting_input', 'cooling_down', 'waiting_workspace']);
+    const activeStatuses = new Set(['opening', 'running', 'submitted', 'needs_input', 'awaiting_input', 'cooling_down']);
     const nowIso = new Date().toISOString();
     const recoveredSessions = new Set();
     for (const session of this.store.list(executionRecords)) {
@@ -1613,8 +1519,6 @@ export class ExecRunner {
       } catch {}
     }
     this.parked.clear();
-    this.workspaceQueue.length = 0;
-    this.workspaceActiveWriters.clear();
     await Promise.allSettled([...this.running.values()].map(async live => {
       live.interruptedByRestart = true;
       live.firstCodexTurn?.resolve(false);
