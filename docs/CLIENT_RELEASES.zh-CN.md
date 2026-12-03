@@ -7,26 +7,28 @@ Summon Bot 提供四类终端：普通网页、Windows / macOS（Apple Silicon�
 网页定稿、同步原生实现并提交推送后：
 - **Windows**：在本机打包并仅就位至本机发行目录（不从本机上传 GitHub）。
 - **GitHub Releases（Windows / macOS / Android）**：统一由 GitHub Actions 从同一提交独立构建并发布。
-- **iOS**：由 GitHub Actions 签名归档、上传并分发至 TestFlight 内部测试组（`Personal`）及外部测试组（`Alpha Test`），操作见 [iOS 发布与推送教程](IOS_TESTFLIGHT.zh-CN.md)。
+- **iOS** 通过 TestFlight 分发，默认内部组为 `Personal`，可选外部组为 `Alpha Test`。[iOS 发布与推送指南](IOS_TESTFLIGHT.zh-CN.md)
 
 ## 1. 下载与更新来源顺序
 
 Windows x64 提供 Tauri NSIS EXE 安装包，Apple Silicon macOS 提供签名公证后的 Tauri arm64 DMG，Android 提供通用 APK。iOS 与 Android 首次启动通过中转 Hub 账号登录并选择在线电脑节点。
 
-各端查询与下载按以下规则选取最新版本：
+Windows、macOS 和 Android 比较可用发行物的 `buildNumber`，再比较版本号，相同版本优先选设备本机包。远程安装包直接从 [GitHub Releases](https://github.com/buyun00/Summon-Bot/releases) 下载。作者的 Windows 主机通过 `http://127.0.0.1:8787` 提供 `D:/Relay-Bot-data/client-releases/<平台>/<架构>` 下的本机发行物。
 
-1. **本机与 GitHub 对比取新**：同时探测本机 `http://127.0.0.1:8787`（`D:/Relay-Bot-data/client-releases/<platform>/<arch>`）与公开仓库 [buyun00/Summon-Bot Releases](https://github.com/buyun00/Summon-Bot/releases)，按 `buildNumber` 与版本号比较取较新的一方；本机版本不低于 GitHub 时优先从本机下载，本机过期、缺失或下载失败时直接回退 GitHub 下载，不经过正式主机转发，也不依赖源码目录。
-2. **iOS TestFlight 入口**：在根目录 `release.json` 配置 `testflightUrl`（推荐使用苹果官方外部测试公开链接 `https://testflight.apple.com/join/<邀请码>`）后，软件内「设置 → 更新」的 iOS 栏与 GitHub Release 发布页表格会自动显示跳转按钮。
+- **Tauri 桌面端**并行查询本机和 GitHub 清单。本机请求的超时为 1.2 秒。选中的本机包下载失败时，若 GitHub 包也高于已安装版本，桌面端可改从 GitHub 下载。
+- **Android** 先查本机，再查 GitHub，即使找到本机 APK 也会比较两方版本。选中的本机包下载失败时，可改从 GitHub 下载高于已安装版本的 APK。
+- **网页**先查询本机，再与发行目录合并。浏览器阻止访问本机时，面板仍可列出 GitHub 发行物。下载按钮直接链接到选中的文件，若链接失效，可刷新目录后重试。
+- **iOS** 通过 TestFlight 安装与更新。根目录 `release.json` 的 `testflightUrl` 为「设置 → 更新」及 GitHub Release 表格提供跳转链接。公开测试可填写 Apple 的 `https://testflight.apple.com/join/<邀请码>` 链接。
 
-网页“客户端下载与更新”遵循相同来源顺序。远程 `GET /api/releases` 仅返回 GitHub 版本目录与直链；本机入口会对比本机发行物与 GitHub 取较新版本（`?local=1` 仅查本机且不访问 GitHub，`?refresh=1` 跳过缓存即时拉取 GitHub）。浏览器禁止访问本机回环网络时自动回退 GitHub。
+已登录的远端请求 `GET /api/releases` 会取得 GitHub 目录及直链。本机请求会按平台比较本机与 GitHub 记录。在本机使用 `?local=1` 只读本机发行物，查询 GitHub 时可用 `?refresh=1` 刷新目录。
 
 Windows、macOS 和 Android 共用一条 [GitHub 最新发布](https://github.com/buyun00/Summon-Bot/releases/latest)。发布页按平台列出 EXE、DMG 和 APK 的下载链接，更新说明只写一次。
 
-客户端从最新发布读取各自的 `latest-<platform>-<arch>.json`，再按清单中的版本链接下载安装包。本机 API 仍在各平台目录提供 `latest.json`。
+Tauri 和 Android 从最新发布读取各自的 `latest-<platform>-<arch>.json`，再按清单中的版本链接下载安装包。本机 API 仍在各平台目录提供 `latest.json`。
 
 ## 2. 版本递增与 Windows 本地发布
 
-各端统一读取根目录 `release.json` 中的 `version`、递增 `buildNumber`、正式入口地址与 GitHub 仓库名。每次正式发布前先递增版本：
+根目录 `release.json` 为构建和分发提供 `version`、递增的 `buildNumber` 和 `githubRepository`。其中 `appUrl` 记录公开中转 Hub 地址。网页、主机连接器及原生移动端各自在代码中定义默认配对地址。每次正式发布前先递增版本。
 
 ```powershell
 npm run release:version
@@ -40,7 +42,7 @@ npm run release:all
 
 该命令基于当前 Git 提交构建 Windows 本机发行包、正式网页与后端：
 - **同协议发布**：可直接更新正式网页与后端，客户端沿各自渠道交付。
-- **协议切换发布**：先准备 Windows 本机包，再由安装器核对对应 GitHub Releases 与 TestFlight 组的实际可用状态（已配置 App Store Connect 时直接查询 Apple，否则读取同提交 Actions 分发结果）。
+- **协议变更。** 发布者须先确认同一提交的客户端在 GitHub Releases 和 TestFlight 均可取得，再切换正式运行时。Windows 上的 `release:all` 会先准备本机 Windows 包。普通安装流程无法确认客户端就绪时会告警并可能继续安装，切换时间仍由发布者按远端构建的实际状态安排。
 - 首次准备 Tauri 桌面构建依赖可运行：`npm ci --prefix desktop-tauri --no-audit --no-fund`。
 
 也可按需单独执行：
@@ -50,12 +52,12 @@ npm run release:desktop:tauri
 npm run release:web -- --committed-only
 ```
 
-- 网页制作阶段可运行 `npm run release:web` 安装与现行协议兼容的工作区构建，供唯一正式入口实时查看效果。
+- 外部开发者在网页制作阶段可用 `npm run release:web` 将工作区改动同步到唯一正式网页入口，前提是改动兼容已部署客户端的协议。
 - Windows 的 `release:desktop:tauri` 默认仅发布至本机发行目录（`--publish` 同样只发布本机，`--github` 仅供 GitHub Actions 使用）。
 
 ## 3. GitHub Actions 自动化构建
 
-[Client releases 工作流](../.github/workflows/client-releases.yml) 在主分支 `release.json` 变更时自动触发，也支持手动选择 `cloud`、`windows-tauri`、`macos-tauri` 或 `android` 运行。工作流仅安装依赖、构建与发布，不运行测试，不启动额外预览服务。
+主分支 `release.json` 变更会触发客户端发行工作流。手动运行可选择 `cloud`、`windows-tauri`、`macos-tauri` 或 `android`。勾选 `candidate` 时，候选包上传到该次 Actions 运行的 Artifacts，跳过 GitHub Release 发布。该工作流构建客户端，无需运行测试套件或启动预览服务。[客户端发行工作流](../.github/workflows/client-releases.yml)
 
 正式构建将安装包和各平台清单上传到同一个 `client-v<版本号>` 草稿。同一提交的三个安装包齐备后，工作流将它标记为 Latest。自 0.8.5 起，每个正式版都保留独立的发布卡片、安装包和更新清单，原版本的下载链接持续可用。单独补建某个平台也使用该版本的草稿。
 
@@ -66,14 +68,14 @@ npm run release:web -- --committed-only
   - `SUMMON_ANDROID_KEY_ALIAS`
   - `SUMMON_ANDROID_STORE_PASSWORD`
   - `SUMMON_ANDROID_KEY_PASSWORD`
-- **iOS**：由 [ios-testflight.yml](../.github/workflows/ios-testflight.yml) 在主分支 `release.json` 变更或手动触发时签名归档并分发至 TestFlight（内部组 `Personal` 与可选外部组 `Alpha Test`）。
+- **iOS** 在 `SUMMON_IOS_RELEASE_ENABLED` 为 `true` 时，由主分支的 `release.json` 变更或手动发布触发签名归档与上传。TestFlight 分发到默认内部组 `Personal`，以及已启用且可用的外部组 `Alpha Test`。[TestFlight 工作流](../.github/workflows/ios-testflight.yml)
 
 ## 4. 各端更新体验
 
-- **Windows Tauri 桌面端**：通过 NSIS EXE 安装至当前用户目录。应用启动后与运行期间自动检查更新（本机探测最长 1.2 秒，失败转 GitHub Releases）并在后台自动下载；就绪后左下角头像亮起提示点，点开头像弹窗菜单点击「安装更新」即可自动停服、静默覆盖并重启新版。
-- **macOS Tauri 桌面端**：同样在后台自动检查并下载签名公证后的 arm64 DMG；点开头像弹窗菜单点击「安装更新」后自动停服、静默挂载 DMG、原子替换 `.app` 并重启新版（目录不可写时自动兜底打开已下载的 DMG）。
+- **Windows Tauri 桌面端**：通过 NSIS EXE 安装至当前用户目录。应用启动后与运行期间自动检查更新并在后台自动下载；就绪后左下角头像亮起提示点，点开头像弹窗菜单点击「安装更新」即可自动停服、静默覆盖并重启新版。
+- **macOS Tauri 桌面端**：同样在后台自动检查并下载签名公证后的 arm64 DMG；点开头像弹窗菜单点击「安装更新」后自动停服、静默挂载 DMG、用 DMG 中的 `.app` 替换已安装应用 并重启新版（目录不可写时自动兜底打开已下载的 DMG）。
 - **Android**：切回前台自动检查新版并在后台自动下载 APK；就绪后头像亮起提示点，点开头像菜单点击「安装更新」交由系统覆盖安装（首次需允许安装未知来源应用）。
-- **iOS**：通过 TestFlight（内部组 `Personal` 或公开外部组 `Alpha Test`）接收并更新版本，详见 [iOS 发布与推送教程](IOS_TESTFLIGHT.zh-CN.md)。
+- **iOS** 通过 TestFlight 的 `Personal` 内部组或可选的 `Alpha Test` 外部组安装与更新。[iOS 发布指南](IOS_TESTFLIGHT.zh-CN.md)
 
 ## 5. 正式环境边界
 

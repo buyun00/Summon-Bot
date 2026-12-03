@@ -33,8 +33,8 @@
 *点开下方配图，可按原尺寸阅读图中文字。下方三联图为概念流程导览，真实常驻主机上的生产协作轨迹见[真实运行案例与实测指标](docs/REAL_WORLD_CASES.zh-CN.md)。*
 
 <p align="center">
-  <a href="docs/assets/readme-story-1-zh.svg"><img src="docs/assets/readme-story-1-zh.svg" alt="Summon Bot 流程导览（1 / 3）：00 阅读导览指出 Summon 的 Bot 不是套头衔的赛博 Cosplay，而是长期负责一个领域的真实感赛博岗位（主动参与、及时纠错、沉淀记忆、维护专业文档），背后由 ① 快读层（默认关闭思考、可按需配置 · 路由 quiet/main 与运行中协同提示）、② 群主对话（深度思考·扁平同伴）、③ 后台执行（Codex/Pi·多路并行）三层解耦支撑；随后演示《雾港远征》中 01 EggBot 旁听发现长期岗位缺口并引入 @关卡策划。" width="100%" /></a><br/>
-  <a href="docs/assets/readme-story-2-zh.svg"><img src="docs/assets/readme-story-2-zh.svg" alt="Summon Bot 流程导览（2 / 3）：02 ① 快读层（默认 thinking: off）实现无关消息当场 quiet 静默记入 Bot 独立收件箱不刷群，并在策划想重下 FFmpeg 时由工程专员免 @ 分享本机路径与技能；03 ② 群主对话与 ③ 后台执行会话双层分离，后台并行跑 CLI 与战报 HTML 两路 Codex，平台硬门禁（403 room_send_forbidden）禁止执行器刷群，前台照常聊雪原章；04 随口补充 0 字节 blank.png 与前后两列时，快读唤醒主控，主对话调用 send_input(kind:steer) 在途改道 Codex，引擎异常由系统维护群主控修复桥接脚本。" width="100%" /></a><br/>
+  <a href="docs/assets/readme-story-1-zh.svg"><img src="docs/assets/readme-story-1-zh.svg" alt="Summon Bot 流程导览（1 / 3）：00 阅读导览指出 Summon 的 Bot 不是套头衔的赛博 Cosplay，而是长期负责一个领域的真实感赛博岗位（主动参与、及时纠错、沉淀记忆、维护专业文档），背后由 ① 快读层（默认关闭思考、可按需配置 · 路由 quiet/main 与运行中协同提示）、② 群主对话（本例采用深度思考，扁平同伴协作）、③ 后台执行（Codex/Pi·多路并行）三层解耦支撑；随后演示《雾港远征》中 01 EggBot 旁听发现长期岗位缺口并引入 @关卡策划。" width="100%" /></a><br/>
+  <a href="docs/assets/readme-story-2-zh.svg"><img src="docs/assets/readme-story-2-zh.svg" alt="Summon Bot 流程导览（2 / 3）：02 ① 快读层（默认 thinking: off）实现无关消息当场 quiet 静默记入 Bot 独立收件箱不刷群，并在策划想重下 FFmpeg 时由工程专员免 @ 分享本机路径与技能；03 ② 群主对话与 ③ 后台执行会话双层分离，后台并行跑 CLI 与战报 HTML 两路 Codex，平台硬门禁（403 room_send_forbidden）禁止执行器刷群，前台照常聊雪原章；04 随口补充 0 字节 blank.png 与前后两列时，快读唤醒主控，主对话用 send_input({target, kind: 'steer', input, interrupt: false}) 将补充交给支持追加输入的同一 Codex 会话，引擎异常由系统维护群主控修复桥接脚本。" width="100%" /></a><br/>
   <a href="docs/assets/readme-story-3-zh.svg"><img src="docs/assets/readme-story-3-zh.svg" alt="Summon Bot 流程导览（3 / 3）：05 先好的先交（10:06 report.json、10:07 report.html 引用原提问）、稳定主线加显式前缀缓存断点、实时 save_file 写入 host-profile/共享知识库/Bot 私有记忆，后台 RoomDreamer 整理历史时以未结案任务和在途会话为参照；06 按用途为快读、主对话与独立执行分层配模型与思考档，usage.sqlite 独立记账并统计缓存命中率。" width="100%" /></a>
 </p>
 
@@ -149,10 +149,10 @@
 在途任务随时改道，长期偏好实时写入并跨天生效。
 
 <p align="center">
-  <a href="docs/assets/readme-scene-4-zh.svg"><img src="docs/assets/readme-scene-4-zh.svg" alt="日程管理对话示意（个人日程与事务群 · 在途改道与习惯落盘）：你（08:42）：对了，刚想起来！周四下午 3 点要和王总碰面，正在排的上海出差行程把虹桥高铁改成 11 点那班，午饭和路程时间留宽裕一点。［主对话 steer · 日程助理：周四改 11 点高铁并预留 15:00 会面（已注入在途排程任务，无需重排）］｜日程助理（08:43）：今日待办与待回复客户邮件先整理好了，重点事项已标红；你刚改的高铁与会面已合入行程任务：［📄 today-brief.md］｜日程助理（08:44）：三天上海出差日程也排好了！已切到 11:00 高铁、预留 15:00 与王总会面，可直接导入日历：［📅 shanghai-trip.ics］［📄 trip-plan.md］｜你（08:45）：很顺手！以后我的出差安排默认避开早 8 点前的航班，重要会面前至少留 40 分钟缓冲。［长期习惯已落盘 · 后续每次排差旅与日程自动遵守］" width="100%" /></a>
+  <a href="docs/assets/readme-scene-4-zh.svg"><img src="docs/assets/readme-scene-4-zh.svg" alt="日程管理对话示意（个人日程与事务群 · 在途改道与习惯落盘）：你（08:42）：对了，刚想起来！周四下午 3 点要和王总碰面，正在排的上海出差行程把虹桥高铁改成 11 点那班，午饭和路程时间留宽裕一点。［主对话 steer · 日程助理：周四改 11 点高铁并预留 15:00 会面（通过 send_input({target, kind: 'steer', input, interrupt: false}) 补充到同一排程会话）］｜日程助理（08:43）：今日待办与待回复客户邮件先整理好了，重点事项已标红；你刚改的高铁与会面已合入行程任务：［📄 today-brief.md］｜日程助理（08:44）：三天上海出差日程也排好了！已切到 11:00 高铁、预留 15:00 与王总会面，可直接导入日历：［📅 shanghai-trip.ics］［📄 trip-plan.md］｜你（08:45）：很顺手！以后我的出差安排默认避开早 8 点前的航班，重要会面前至少留 40 分钟缓冲。［长期习惯已落盘 · 后续每次排差旅与日程自动遵守］" width="100%" /></a>
 </p>
 
-- **临时改计划不用推倒重来**：后台任务跑到一半想改条件，只需在群里随口补一句，快读唤醒负责 Bot 后，主对话直接调用 `send_input(kind: "steer")` 把变更注入在途会话，无需重头再聊。
+- **在同一会话补充行程。** 临时多了一场下午 3 点的会面，直接告诉日程助理即可。快读唤醒负责 Bot 后，主对话可用 `send_input({target, kind: "steer", input, interrupt: false})` 把新要求交给支持追加输入的工作引擎。省略 `interrupt: false` 时，`steer` 默认会中断当前轮次。
 - **多项事务先好先交**：先整理完的文档或 `.ics` 日历文件先交付，不因另一条后台任务还在跑而卡死。
 - **个人偏好实时写入 + 后台兜底**：你交代的长期习惯可由主对话当轮写入 `host-profile.md` 或共享知识库，后台 `RoomDreamer` 也会在空闲后归纳未手动落盘的长期约定。
 
@@ -189,7 +189,7 @@
 </p>
 
 - **专注把真正的活干完，而非云端炫技**：大厂云端个人 Agent 擅长在云端虚拟机里对接消费级应用生态，但很难深度接管你电脑上的真实项目、代码仓库与本地工具链。
-- **自己冲咖啡，让 AI 干活**：Summon Bot 的主数据库、工作区读写与代码执行都运行在你自己的电脑上，可直接操作本地仓库并自由混搭已有的 Codex、Grok、Claude 登录订阅与 DeepSeek 等模型（配置云端模型时推理请求发往所选供应商；出门用手机远程查看时默认经中转 Hub 定位在线节点，也支持自建中转）。把能交给 AI 的活尽量交给 Summon，把生活留给自己慢慢冲咖啡。
+- **自己冲咖啡，让 AI 干活。** Summon Bot 在你的电脑上保存主数据库，读写工作区并运行代码。聊天可导入本机已有的 Codex、Grok 登录，或配置 Anthropic、DeepSeek 等模型 API。Claude Code 可作为独立工作引擎。使用云端模型时，推理请求发给所选供应商。用手机远程查看时，默认或自建的中转 Hub 会连接你的在线节点。把能交给 AI 的活交给 Summon，给自己留点时间冲咖啡。
 
 ---
 
@@ -251,15 +251,15 @@
 <summary>
   <strong>English</strong><br />
   <picture>
-    <img src="docs/assets/readme-guide-en.svg" alt="Lead Bot & EggBot Welcome Card: English Edition — Walkthrough, Real-World Cases, Scenarios & Comparisons" width="100%" />
+    <img src="docs/assets/readme-guide-en.svg" alt="Lead Bot’s guide to the walkthrough, real-world cases, everyday scenarios and comparisons" width="100%" />
   </picture>
 </summary>
 
 *Open an illustration below to read it at full size. The 3-part comic strip illustrates the core workflow conceptually; for anonymized production traces and measured host telemetry, see [Real-World Production Cases & Telemetry](docs/REAL_WORLD_CASES.md).*
 
 <p align="center">
-  <a href="docs/assets/readme-story-1-en.svg"><img src="docs/assets/readme-story-1-en.svg" alt="Summon Bot Walkthrough (1 / 3): 00 Why Create Bots clarifies that Summon Bots are not cyber cosplay slapping job titles onto throwaway prompts, but real long-term cyber roles owning a domain (catching mistakes early, joining proactively, compounding memory, and maintaining living domain docs), powered by 3 decoupled layers (① Fast-Read triage with thinking off by default, ② Main Room Chat, ③ Background Exec); then illustrates Mistport Expedition where 01 EggBot spots a balance ownership gap and brings in @LevelDesigner." width="100%" /></a><br/>
-  <a href="docs/assets/readme-story-2-en.svg"><img src="docs/assets/readme-story-2-en.svg" alt="Summon Bot Walkthrough (2 / 3): 02 ① Fast-Read layer (thinking off by default) keeps unrelated turns quiet in each Bot's local inbox without spamming chat while Infra Bot proactively shares the host ffmpeg skill without @mention; 03 ② Main Room Chat and ③ Background Execution Sessions split so parallel Codex lanes run under code hard gate (403 room_send_forbidden) while chat plans Chapter 2; 04 Casual mid-build addendum wakes Lead Bot via Fast-Read, and Main Chat redirects live Session #2 via send_input(kind:steer) while the Maintenance Lead fixes CLI bridge drift out-of-band." width="100%" /></a><br/>
+  <a href="docs/assets/readme-story-1-en.svg"><img src="docs/assets/readme-story-1-en.svg" alt="Summon Bot Walkthrough (1 / 3): 00 Why Create Bots clarifies that Summon Bots are not cyber cosplay slapping job titles onto throwaway prompts, but real long-term cyber roles owning a domain (catching mistakes early, joining proactively, compounding memory, and maintaining living domain docs), powered by 3 decoupled layers (① Fast-Read triage with thinking off by default, ② Main Room Chat with high thinking effort in this example, ③ Background Exec); then illustrates Mistport Expedition where 01 EggBot spots a balance ownership gap and brings in @LevelDesigner." width="100%" /></a><br/>
+  <a href="docs/assets/readme-story-2-en.svg"><img src="docs/assets/readme-story-2-en.svg" alt="Summon Bot Walkthrough (2 / 3): 02 ① Fast-Read layer (thinking off by default) keeps unrelated turns quiet in each Bot's local inbox without spamming chat while Infra Bot proactively shares the host ffmpeg skill without @mention; 03 ② Main Room Chat and ③ Background Execution Sessions split so parallel Codex lanes run under code hard gate (403 room_send_forbidden) while chat plans Chapter 2; 04 Casual mid-build addendum wakes Lead Bot via Fast-Read, and Main Chat sends the addition to the same input-capable Codex session via send_input({target, kind: 'steer', input, interrupt: false}) while the Maintenance Lead fixes CLI bridge drift out-of-band." width="100%" /></a><br/>
   <a href="docs/assets/readme-story-3-en.svg"><img src="docs/assets/readme-story-3-en.svg" alt="Summon Bot Walkthrough (3 / 3): 05 Staged verified delivery (10:06 report.json, 10:07 report.html quoting the original request), stable trunk + explicit cache breakpoint, live save_file writes to host-profile, shared knowledge & Bot memory, and RoomDreamer consolidating older history with active tasks & sessions in view; 06 Purpose-based model routing assigns distinct models and thinking levels to Fast-Read, Main Chat, and Standalone Execution with usage.sqlite accounting and cache hit telemetry." width="100%" /></a>
 </p>
 
@@ -374,10 +374,10 @@ Heavy migrations run in the background while you plan ahead.
 Steer plans mid-flight and persist personal habits across sessions.
 
 <p align="center">
-  <a href="docs/assets/readme-scene-4-en.svg"><img src="docs/assets/readme-scene-4-en.svg" alt="Schedule Management Dialogue (Daily Schedule & Life Room · Live Steer & Preferences): You (08:42): Oh, just remembered! I am meeting Mr. Wang at 3 PM Thursday—shift my Shanghai train in the itinerary you are building to the 11 AM train with room for lunch and transit. [Main Chat Steer · Schedule Bot: Updated Thu to 11 AM train + 3 PM meeting in live job (no restart)] | Schedule Bot (08:43): Today todo list and urgent client email summary are ready! Your Thursday change is steered in: [📄 today-brief.md] | Schedule Bot (08:44): Your 3-day Shanghai itinerary is done too—11:00 train, 15:00 meeting, ready for your calendar: [📅 shanghai-trip.ics] [📄 trip-plan.md] | You (08:45): Super smooth! Going forward, avoid pre-8 AM flights and keep a 40-min buffer before key meetings. [Saved as Permanent Habit: Auto-applied to all future travel & schedule plans]" width="100%" /></a>
+  <a href="docs/assets/readme-scene-4-en.svg"><img src="docs/assets/readme-scene-4-en.svg" alt="Schedule Management Dialogue (Daily Schedule & Life Room · Live Steer & Preferences): You (08:42): Oh, just remembered! I am meeting Mr. Wang at 3 PM Thursday—shift my Shanghai train in the itinerary you are building to the 11 AM train with room for lunch and transit. [Main Chat Steer · Schedule Bot: Updated Thu to 11 AM train + 3 PM meeting in the same scheduling session via send_input({target, kind: 'steer', input, interrupt: false})] | Schedule Bot (08:43): Today todo list and urgent client email summary are ready! Your Thursday change is steered in: [📄 today-brief.md] | Schedule Bot (08:44): Your 3-day Shanghai itinerary is done too—11:00 train, 15:00 meeting, ready for your calendar: [📅 shanghai-trip.ics] [📄 trip-plan.md] | You (08:45): Super smooth! Going forward, avoid pre-8 AM flights and keep a 40-min buffer before key meetings. [Saved as Permanent Habit: Auto-applied to all future travel & schedule plans]" width="100%" /></a>
 </p>
 
-- **Change plans mid-run without restarting**: Remember a new 3 PM client meeting while your trip itinerary is still being compiled? Drop one casual message; Fast-Read wakes `Schedule Bot` and Main Chat injects the change into the live task via `send_input(kind: "steer")`—no aborting or repeating yourself.
+- **Add to the itinerary in the same session.** When a new 3 PM meeting comes up, tell Schedule Bot in the room. Fast-Read wakes the responsible Bot, and Main Chat can pass the update to a work engine that accepts follow-up input with `send_input({target, kind: "steer", input, interrupt: false})`. Omitting `interrupt: false` makes `steer` interrupt the current turn by default.
 - **Delivered as each piece finishes**: Completed briefs (`today-brief.md`) or calendar files (`shanghai-trip.ics`) arrive as soon as ready without blocking on other background jobs.
 - **Personal habits stick across sessions**: Mention recurring rules once and Bots can persist them immediately into `host-profile.md` or shared knowledge, while `RoomDreamer` consolidates room history asynchronously in the background.
 
@@ -414,7 +414,7 @@ Steer plans mid-flight and persist personal habits across sessions.
 </p>
 
 - **Built for real work, not cloud consumer demos**: Big-tech cloud personal agents chase remote cloud VMs wired into consumer apps—great for demos, yet detached from your real repositories, servers, and local toolchains.
-- **Brew your own coffee while AI does the work**: Primary SQLite state, workspace I/O, and code execution run on your own machine, freely mixing your existing Codex, Grok, Claude, and DeepSeek accounts (configured cloud models call their providers for inference, and remote mobile access routes through the default or self-hosted Relay Hub to reach your online node). Hand the real work to Summon and brew your own coffee.
+- **Brew your own coffee while AI does the work.** Summon Bot keeps its primary database, workspace and code execution on your computer. For chat, import an existing local Codex or Grok login, or configure a model API such as Anthropic or DeepSeek. Claude Code is available as a separate work engine. Cloud inference goes to the provider you select. From a phone, the default or self-hosted Relay Hub connects you to your online node. Hand the work to Summon and brew your coffee.
 
 ---
 

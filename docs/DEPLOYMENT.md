@@ -9,7 +9,7 @@ This guide is written for AI coding assistants operating on the repository and h
 ```text
 Please deploy or update Summon Bot.
 
-Read AGENTS.md, docs/DEVELOPMENT.md, docs/DEPLOYMENT.md,
+Read AGENTS.en.md, docs/DEVELOPMENT.md, docs/DEPLOYMENT.md,
 docs/OPERATIONS.md, and docs/CLIENT_RELEASES.md first, then inspect the current source tree and existing installation.
 Only touch files owned by this task and preserve any other in-progress work.
 
@@ -37,7 +37,7 @@ explicitly requested. Fix real errors directly and report exact modified files, 
 | Local Windows releases | `D:/Relay-Bot-data/client-releases` |
 | Remote client releases | GitHub Releases: `buyun00/Summon-Bot` |
 | Public instance URL (author's host) | `https://bot.lin0.org` |
-| Default remote Relay Hub (`release.json`) | `https://summon.jiayan.ink` |
+| Default Relay Hub for remote pairing | `https://summon.jiayan.ink` |
 | Relay Hub HTTPS certificate | Caddy on the Alibaba Cloud host obtains and renews the Let's Encrypt certificate for `summon.jiayan.ink` |
 | Local loopback URL | `http://127.0.0.1:8787` |
 

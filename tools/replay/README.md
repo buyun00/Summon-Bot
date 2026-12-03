@@ -64,7 +64,7 @@ Use `--bot global --purposes task_observer` or `--bot global --purposes room_dre
 
 ## Plan by changed behavior
 
-Use `npm run summon:replay -- --plan --targets 06.03,08.03 --neighbors 08.02` for a read-only plan. Target IDs come from `selection-index.json`. Select a one-hop conditional neighbor only when the change affects its stated contract. Filter with `--platform android` or `--variant NAME`. Use `--plan --changed` for staged, unstaged and untracked files, `--base REF --head CANDIDATE` for a PR, and `--from-release REF --head CANDIDATE` for a release range. Both paths of a rename are considered. Paths suggest candidates. Documentation-only changes can end at the lightweight checks.
+Use `npm run summon:replay -- --plan --targets 06.03,08.03 --neighbors 08.02` for a read-only plan. Target IDs come from `selection-index.json`. Select a one-hop conditional neighbor only when the change affects its stated contract. Filter with `--platform android` or `--variant NAME`. Use `--plan --changed` for staged, unstaged and untracked files, `--plan --base REF --head CANDIDATE` for a PR, and `--plan --from-release REF --head CANDIDATE` for a release range. Both paths of a rename are considered. Paths suggest candidates. Documentation-only changes can end at the lightweight checks.
 
 Scenario authors register variants in `coverage.json`, keyed by target ID. An executable entry includes `case` and observable `evidence`. Optional fields are `mode`, `variant`, `platform`, `subject` and `purposes`. Register manual and external prerequisites with `prerequisites` and `instructions`. The plan lists deduplicated `commands[].argv`, missing coverage and prerequisites. Producing live evaluation arguments requires an explicit mode, subject, purposes, connection and budget. Planning makes zero provider calls. A gap in a requested selection returns 2 and still lists other available entries. The launcher checks that every executed case emitted a report. A container crash before reporting returns 2.
 
@@ -72,7 +72,7 @@ Single-case execution checks the requested platform and registered variant. Nami
 
 ### Business coverage and independent runs
 
-The 157 target IDs cover 101 program behaviors, 22 model judgments, 31 component targets and three third-party evaluations. Each variant lists its actions and observable criteria. Runnable entries include a case name. Select the IDs affected by a change, then run the commands from that plan on the disposable runner. [Business coverage](coverage.json)
+The 157 target IDs cover 101 program behaviors, 22 model judgments, 31 component targets and three third-party evaluations. Each variant lists its actions and observable criteria. Runnable entries include a case name. Select the IDs affected by the change to produce a read-only plan. Run its selected commands on the disposable runner only when the user explicitly requests verification. [Business coverage](coverage.json)
 
 | `readiness` | Next step |
 | --- | --- |

@@ -12,6 +12,7 @@
 | `conversation` | Bot 在群或私聊中理解需求、作决定、调用工具和回复。 |
 | `pi_session` | 独立 Pi 会话处理需要多步而又较轻的后台工作，例如整理几份资料。 |
 | `task_observer` | 观察在途工作的进展，更新面板，必要时私下提醒负责人。 |
+| `room_dream` | RoomDreamer 在后台整理较早的群消息，沿用任务观察器的选模配置，用量以 `room_dream` 单独记账。 |
 
 实例的 `roleRouting` 可为不同用途指定连接和模型。对快读、主对话和独立 Pi，Bot 可以跟随实例默认、跟随指定连接或使用自己的覆盖项。任务观察器优先用它的显式配置，其次跟随实例的快读路由，再取活动连接的默认值。已经启动的 Pi 会话记录启动时的模型绑定。绑定的提供方、协议或地址发生不兼容变化时会报错。[用途解析](../bot/src/agent/connections.mjs#L347) · [会话绑定](../bot/src/agent/model.mjs#L30) · [任务观察器](../bot/src/runtime/task-observer.mjs)
 

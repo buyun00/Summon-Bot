@@ -220,9 +220,9 @@
       <text x="62" y="50" class="font" font-size="24" font-weight="800" fill="#1F1E1B">Mid-flight chat steers</text><text x="62" y="81" class="font" font-size="24" font-weight="800" fill="#1F1E1B">Codex; bridges self-heal</text>
       <g transform="translate(0, 102)" filter="url(#cardShadow)">
         <rect width="578" height="322" rx="18" fill="#FFFDF8" stroke="#E0DACB" stroke-width="1.3"/>
-        <text x="22" y="38" class="font" font-size="20.5" fill="#413D35">• <tspan x="42" font-weight="700" fill="#235E34">Mid-flight steer (send_input)</tspan>: Fast-Read wakes</text>
-        <text x="42" y="69" class="font" font-size="20.5" fill="#413D35">Lead Bot for 10:05; Main Chat redirects Session #2</text>
-        <text x="42" y="100" class="font" font-size="20.5" fill="#413D35">via <tspan class="mono" font-weight="700" fill="#235E34">send_input(steer)</tspan>—no full restart needed.</text>
+        <text x="22" y="38" class="font" font-size="20.5" fill="#413D35">• <tspan x="42" font-weight="700" fill="#235E34">Same session</tspan> · At 10:05 you add a 0-byte blank.png</text>
+        <text x="42" y="69" class="font" font-size="20.5" fill="#413D35">and two columns. Fast-Read wakes Lead Bot,</text>
+        <text x="42" y="100" class="font" font-size="20.5" fill="#413D35">and Main Chat updates Session #2 with <tspan class="mono" font-weight="700" fill="#235E34">send_input</tspan>.</text>
         <text x="22" y="145" class="font" font-size="20.5" fill="#413D35">• <tspan x="42" font-weight="700" fill="#5E4B73">Out-of-band engine self-repair</tspan>: When a local CLI</text>
         <text x="42" y="176" class="font" font-size="20.5" fill="#413D35">update breaks parsing, the <tspan font-weight="700" fill="#1F1E1B">Maintenance Lead</tspan></text>
         <text x="42" y="207" class="font" font-size="20.5" fill="#413D35">patches the engine bridge out-of-band without spam.</text>

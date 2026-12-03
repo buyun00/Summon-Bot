@@ -64,7 +64,7 @@ npm run summon:replay -- --case report-lookup --mode live-bot --bot lead --purpo
 
 ## 按改动选择目标
 
-`npm run summon:replay -- --plan --targets 06.03,08.03 --neighbors 08.02` 输出只读计划。目标编号来自 `selection-index.json`。相邻编号必须属于直接目标所在领域的一级条件，调用方根据实际改动选择；报告列出选择理由。可用 `--platform android`、`--variant <名称>` 限定变体。用 `--plan --changed` 查看暂存、工作区和未跟踪路径，PR 用 `--base <基准> --head <候选>`，发版用 `--from-release <旧版> --head <候选>`。改名的旧新路径都会参与。路径仅提供候选，普通说明文档可只做轻检。
+`npm run summon:replay -- --plan --targets 06.03,08.03 --neighbors 08.02` 输出只读计划。目标编号来自 `selection-index.json`。相邻编号必须属于直接目标所在领域的一级条件，调用方根据实际改动选择；报告列出选择理由。可用 `--platform android`、`--variant <名称>` 限定变体。用 `--plan --changed` 查看暂存、工作区和未跟踪路径，PR 用 `--plan --base <基准> --head <候选>`，发版用 `--plan --from-release <旧版> --head <候选>`。改名的旧新路径都会参与。路径仅提供候选，普通说明文档可只做轻检。
 
 脚本作者在 `coverage.json` 中以目标编号为键登记变体数组。可执行条目包含 `case`、`evidence`，可附 `mode`、`variant`、`platform`、`subject` 和 `purposes`。专项条目可写 `prerequisites` 和 `instructions`。计划输出去重的 `commands[].argv` 和各目标的前提、缺口。真实判断须显式指定模式、主体、用途、连接和预算才产生运行参数。计划本身只读，零次真实推理。所请求的目标存在缺口时退出 2；可用的其他条目仍会列出。实际执行时，启动器逐例核对报告，容器在写出报告前崩溃会退出 2。
 
@@ -72,7 +72,7 @@ npm run summon:replay -- --case report-lookup --mode live-bot --bot lead --purpo
 
 ### 业务覆盖账与独立实跑
 
-157 个编号包括 101 项程序行为、22 项真实判断、31 项组件和 3 项第三方专项。每个变体写明操作与可观察的通过依据，有脚本时另列案例名。先根据改动选编号，再在一次性运行机上执行计划返回的命令。[业务覆盖账](coverage.json)
+157 个编号包括 101 项程序行为、22 项真实判断、31 项组件和 3 项第三方专项。每个变体写明操作与可观察的通过依据，有脚本时另列案例名。根据改动选编号并生成只读计划。仅在用户明确要求验证时，才在一次性运行机上执行计划中选定的命令。[业务覆盖账](coverage.json)
 
 | `readiness` | 从哪里继续 |
 | --- | --- |
