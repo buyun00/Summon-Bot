@@ -4497,17 +4497,24 @@ function avatar(id, large = false, key = '', motionOverride = null) {
   const motion = motionOverride ?? (key ? (botActivity(botById(id)).motion || 'idle') : 'idle');
   return `<span class="bot-avatar" style="width:${size}px;height:${size}px" aria-hidden="true">${face(botAvatar(id), size, { key, static: !key, identity: `bot:${id}`, state: motion })}</span>`;
 }
+function isOpenChatRoom(room) {
+  if (!room?.id || ui.view !== 'chat' || ui.creatingRoom) return false;
+  const activeNodeId = window.SummonHub?.state?.activeNodeId || '';
+  const sameNode = !room._nodeId || room._nodeId === activeNodeId;
+  return sameNode && room.id === ui.roomId;
+}
 function groupAvatar(room, size = 96, key = '') {
   const bots = (room?.members || []).filter(id => botById(id));
   const workingIds = key ? roomWorkingBotIds(room) : new Set();
+  const allowMotion = Boolean(key && isOpenChatRoom(room));
   if (isSummonHubRoom(room)) {
     const specialists = bots.filter(id => botById(id)?.role_id !== 'eggbot');
     if (specialists.length === 1) {
       const leadId = specialists[0];
       const isWorking = workingIds.has(leadId);
-      const faceKey = key ? `${key}:${leadId}` : '';
+      const faceKey = allowMotion ? `${key}:${leadId}` : '';
       const liveKey = faceKey && (isWorking || window.SummonAvatars?.has?.(faceKey)) ? faceKey : '';
-      return `<span class="group-avatar is-hub-avatar" data-count="1" style="width:${size}px;height:${size}px"><span class="group-face pos-0${isWorking ? ' is-working' : ''}">${avatar(leadId, size, liveKey, isWorking ? 'work' : 'idle')}</span></span>`;
+      return `<span class="group-avatar is-hub-avatar" data-count="1" style="width:${size}px;height:${size}px"><span class="group-face pos-0${isWorking ? ' is-working' : ''}">${avatar(leadId, size, liveKey, allowMotion && isWorking ? 'work' : 'idle')}</span></span>`;
     }
   }
   let members = (bots.length ? bots : (room?.members || []).filter(id => id === 'user')).slice(0, 4);
@@ -4527,9 +4534,9 @@ function groupAvatar(room, size = 96, key = '') {
   if (!members.length) return `<span class="group-avatar group-avatar-empty" style="width:${size}px;height:${size}px">${icon('chat', Math.round(size * .6))}</span>`;
   return `<span class="group-avatar" data-count="${members.length}" style="width:${size}px;height:${size}px">${members.map((id, index) => {
     const isWorking = workingIds.has(id);
-    const faceKey = key && botById(id) ? `${key}:${id}` : '';
+    const faceKey = allowMotion && botById(id) ? `${key}:${id}` : '';
     const liveKey = faceKey && (isWorking || window.SummonAvatars?.has?.(faceKey)) ? faceKey : '';
-    return `<span class="group-face pos-${index}${isWorking ? ' is-working' : ''}">${avatar(id, members.length === 1 ? size : Math.round(size * .64), liveKey, isWorking ? 'work' : 'idle')}</span>`;
+    return `<span class="group-face pos-${index}${isWorking ? ' is-working' : ''}">${avatar(id, members.length === 1 ? size : Math.round(size * .64), liveKey, allowMotion && isWorking ? 'work' : 'idle')}</span>`;
   }).join('')}</span>`;
 }
 function currentBot() {
