@@ -153,6 +153,7 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
     var id: String
     var roomId: String
     var senderId: String
+    var senderName: String?
     var content: String
     var details: String?
     var internalOnly: Bool?
@@ -171,6 +172,14 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
     var promptAnswer: SummonJSONValue?
 
     var isOwn: Bool { senderId == "user" }
+    var previewText: String {
+        let text = content.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty { return text }
+        if let title = prompt?["title"].string, !title.isEmpty { return title }
+        if let label = prompt?["questions"].array?.first?["label"].string { return label }
+        if !attachments.isEmpty { return "[附件] " + attachments.map(\.name).joined(separator: "、") }
+        return references.isEmpty ? "消息" : "共享了引用"
+    }
     var stableListID: String { isOwn ? (clientId ?? id) : id }
     var trimmedDetails: String? {
         guard let raw = details?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
@@ -216,6 +225,7 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
         id = try c.decode(String.self, forKey: .id)
         roomId = try c.decode(String.self, forKey: .roomId)
         senderId = try c.decodeIfPresent(String.self, forKey: .senderId) ?? "platform"
+        senderName = try c.decodeIfPresent(String.self, forKey: .senderName)
         content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
         details = try c.decodeIfPresent(String.self, forKey: .details)
         let stored = try decoder.container(keyedBy: StoredFields.self)
@@ -574,6 +584,7 @@ struct SummonHubNode: Codable, Identifiable, Equatable, Sendable {
     var platform: String?
     var hostname: String?
     var online: Bool
+    var isLocal: Bool?
     var lastSeenAt: String?
 }
 
@@ -586,7 +597,9 @@ struct SummonHubUser: Codable, Equatable, Sendable {
 
 struct SummonHubAuthResponse: Codable, Sendable {
     var user: SummonHubUser
-    var token: String
+    var token: String?
+    var mode: String?
+    var localNodeId: String?
 }
 
 struct SummonHubNodesResponse: Codable, Sendable {

@@ -204,8 +204,8 @@ struct ConversationListView: View {
                 let raw = last?.content.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 fullText = raw.isEmpty ? singleLine : raw
             } else if let last {
-                let body = messageBodySummary(last)
-                let sender = store.anyBot(id: last.senderId)?.name ?? store.name(for: last.senderId)
+                let body = last.previewText
+                let sender = store.name(for: last)
                 singleLine = "\(sender)：\(body)"
                 let raw = last.content.trimmingCharacters(in: .whitespacesAndNewlines)
                 fullText = raw.isEmpty ? singleLine : raw
@@ -504,7 +504,7 @@ struct ConversationListView: View {
             .navigationDestination(for: ConversationRoute.self) { route in
                 switch route {
                 case .room(let id):
-                    ChatView(roomID: id)
+                    ChatView(roomID: id).id([store.activeNodeID, id])
                 case .newGroup:
                     NewGroupDraftView { room in
                         path = [.room(room.id)]
@@ -528,8 +528,10 @@ struct ConversationListView: View {
             .onChange(of: org) { _, updated in
                 updated.save(for: store.settings.baseURL)
             }
-            .onChange(of: SummonPush.shared.destinationRoomID, initial: true) { _, _ in openNotification() }
+            .onChange(of: [SummonPush.shared.destinationNodeID, SummonPush.shared.destinationRoomID], initial: true) { _, _ in openNotification() }
+            .onChange(of: store.onlineNodes.map(\.id)) { _, _ in openNotification() }
             .onChange(of: store.protocolReady) { _, _ in openNotification() }
+            .onChange(of: store.isConnected) { _, connected in if connected { openNotification() } }
             .onChange(of: store.settings) { old, new in
                 if old.baseURL != new.baseURL { path = [] }
             }
@@ -1061,39 +1063,29 @@ struct ConversationListView: View {
         openRoute(route)
     }
 
-    private func messageBodySummary(_ message: SummonMessage) -> String {
-        let cleaned = message.content
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleaned.isEmpty { return cleaned }
-        if !message.attachments.isEmpty {
-            return "[附件] " + message.attachments.map(\.name).joined(separator: "、")
-        }
-        return "共享了引用"
-    }
+
 
     private func openNotification() {
-        guard let id = SummonPush.shared.destinationRoomID, store.protocolReady, !openingPush else { return }
+        guard let id = SummonPush.shared.destinationRoomID, !openingPush else { return }
+        let targetNode = SummonPush.shared.destinationNodeID
+        if let targetNode, !store.onlineNodes.contains(where: { $0.id == targetNode }) { return }
+        guard store.protocolReady || (targetNode != nil && targetNode != store.activeNodeID) else { return }
         openingPush = true
         Task {
             defer {
                 openingPush = false
-                if SummonPush.shared.destinationRoomID != id { openNotification() }
+                if SummonPush.shared.destinationRoomID != id || SummonPush.shared.destinationNodeID != targetNode { openNotification() }
             }
             do {
-                let targetNode = SummonPush.shared.destinationNodeID
-                try await store.openPushRoom(id, nodeID: targetNode)
-                guard SummonPush.shared.destinationRoomID == id else { return }
+                guard try await store.openPushRoom(id, nodeID: targetNode),
+                      SummonPush.shared.destinationRoomID == id, SummonPush.shared.destinationNodeID == targetNode else { return }
                 showProfileMenu = false
                 activeSheet = nil
                 path = [.room(id)]
                 SummonPush.shared.destinationRoomID = nil
                 SummonPush.shared.destinationNodeID = nil
             } catch {
-                if SummonPush.shared.destinationRoomID == id {
-                    SummonPush.shared.destinationRoomID = nil
-                    SummonPush.shared.destinationNodeID = nil
-                }
+                guard SummonPush.shared.destinationRoomID == id, SummonPush.shared.destinationNodeID == targetNode else { return }
                 store.errorMessage = error.localizedDescription
             }
         }

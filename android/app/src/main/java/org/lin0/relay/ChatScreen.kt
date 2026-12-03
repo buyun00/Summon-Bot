@@ -266,7 +266,7 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
         }
         items
     }
-    val pendingInputExec = roomExecutions.firstOrNull { it["status"].stringValue in setOf("needs_input", "awaiting_input") }
+    val pendingInputExecutions = roomExecutions.filter { it["status"].stringValue in setOf("needs_input", "awaiting_input") }
     val composerAccent = remember(directBot, roomBots) {
         val bot = directBot ?: roomBots.firstOrNull()
         summonColor(bot?.resolvedAvatar?.color ?: SummonAvatar().color)
@@ -300,7 +300,7 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
         if (room?.isArchived == true) emptyList()
         else {
             val answeredIds = buildSet {
-                for (m in messages) {
+                for (m in store.messagesForRoom(roomID, includePending = false)) {
                     if (m.promptAnswer != null) add(m.id)
                     m.promptResponse?.get("prompt_message_id")?.string?.takeIf { it.isNotBlank() }?.let(::add)
                 }
@@ -315,15 +315,7 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
             }
         }
     }
-    val unansweredOpenReply = remember(visibleMessages, room?.isArchived) {
-        if (room?.isArchived == true) null
-        else {
-            val latestUserIdx = visibleMessages.indexOfLast { it.isOwn }
-            visibleMessages.drop(latestUserIdx + 1).lastOrNull { m ->
-                !m.isOwn && m.senderId != "system" && m.prompt == null && m.awaitingReply
-            }
-        }
-    }
+    val unansweredOpenReply = room?.takeUnless { it.isArchived }?.pendingPrompt?.takeIf { it.kind == "reply" }
     val waitingUserTask = remember(roomTasks, room?.isArchived) {
         if (room?.isArchived == true) null
         else roomTasks.firstOrNull { t ->
@@ -336,7 +328,7 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                 )
         }
     }
-    val isAwaitingReply = unansweredStructuredPrompts.isEmpty() && pendingInputExec == null &&
+    val isAwaitingReply = unansweredStructuredPrompts.isEmpty() && pendingInputExecutions.isEmpty() &&
         (unansweredOpenReply != null || waitingUserTask != null)
     val hasWaitingTaskDismiss = selectedTask != null && selectedTask.isWaiting &&
         selectedTask.userRepliedAt.isNullOrBlank() && selectedTask.effectiveRuntimeStatus == null && !selectedTask.hasPrompt
@@ -352,7 +344,7 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                     val current = store.draftAttachments[roomID].orEmpty()
                     if (current.size >= 8) { localError = "每条消息最多添加 8 个附件。"; break }
                     val file = store.stageAttachment(uri)
-                    if (settings.baseURL != store.settings.baseURL) {
+                    if (settings.baseURL != store.settings.baseURL || settings.activeNodeID != store.activeNodeID) {
                         store.discardStagedAttachment(file)
                         break
                     }
@@ -1323,11 +1315,11 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                                         )
                                         if (canDismissWaiting) {
                                             IconButton(
+                                                enabled = roomID !in store.dismissingRoomIDs,
                                                 onClick = {
                                                     scope.launch {
                                                         runCatching {
                                                             store.dismissAwaitingReply(roomID, taskId = task.id)
-                                                            if (roomTasks.size <= 1) executionsExpanded = false
                                                         }.onFailure { localError = it.localizedMessage }
                                                     }
                                                 },
@@ -1540,32 +1532,38 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                     }
                 }
             }
-            if (pendingInputExec != null) {
-                val pendingRef = SummonReference.parse(pendingInputExec["execution_ref"])
-                val pendingRequests = pendingInputExec["pending_requests"].array.orEmpty()
-                if (pendingRequests.isNotEmpty()) {
-                    ExecutionPendingPromptCard(
-                        store = store,
-                        exec = pendingInputExec,
-                        request = pendingRequests.first(),
-                        onError = { localError = it },
-                    )
-                } else if (pendingRef != null) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = palette.glassPill,
-                        border = BorderStroke(0.8.dp, palette.warn.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp).clip(RoundedCornerShape(16.dp))
-                            .clickable { activeExecutionRef = pendingRef },
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.HelpOutline, null, tint = palette.warn, modifier = Modifier.size(18.dp))
-                            Text("有待处理的确认或输入请求", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                            Text("去回复", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = palette.warn)
+            if (pendingInputExecutions.isNotEmpty()) {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    pendingInputExecutions.forEach { pendingInputExec ->
+                        val pendingRef = SummonReference.parse(pendingInputExec["execution_ref"])
+                        val pendingRequests = pendingInputExec["pending_requests"].array.orEmpty()
+                        if (pendingRequests.isNotEmpty()) {
+                            pendingRequests.forEach { request ->
+                                androidx.compose.runtime.key(pendingRef, pendingInputExec["control_version"].int, request["request_id"].string ?: request["id"].string) {
+                                    ExecutionPendingPromptCard(store, pendingInputExec, request) { localError = it }
+                                }
+                            }
+                        } else if (pendingRef != null) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = palette.glassPill,
+                                border = BorderStroke(0.8.dp, palette.warn.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp).clip(RoundedCornerShape(16.dp))
+                                    .clickable { activeExecutionRef = pendingRef },
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.HelpOutline, null, tint = palette.warn, modifier = Modifier.size(18.dp))
+                                    Text("有待处理的确认或输入请求", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                    Text("去回复", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = palette.warn)
+                                }
+                            }
                         }
                     }
                 }
@@ -1620,8 +1618,8 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                     val hasInlineContext = draftTaskId != null || replyID != null
                     val composerRadius = if (hasInlineContext) 22.dp else 25.dp
                     val composerPlaceholder = when {
-                        quotedReply != null -> "回复 ${store.name(quotedReply.senderId)}…"
-                        unansweredOpenReply != null -> "回复 ${store.name(unansweredOpenReply.senderId)}…"
+                        quotedReply != null -> "回复 ${store.name(quotedReply)}…"
+                        unansweredOpenReply != null -> "回复 ${unansweredOpenReply.senderName ?: store.name(unansweredOpenReply.senderId.orEmpty())}…"
                         waitingUserTask != null -> "输入回复以继续任务…"
                         else -> "给 $title 发消息"
                     }
@@ -1705,10 +1703,16 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
                                                 Text(
-                                                    if (quotedReply != null) "${store.name(quotedReply.senderId)}：${quotedReply.content.trim()}" else "回复消息",
+                                                    if (quotedReply != null) "${store.name(quotedReply)}：${messageSummary(quotedReply)}" else "回复消息",
                                                     color = palette.textSecondary,
                                                     style = MaterialTheme.typography.bodySmall,
-                                                    modifier = Modifier.weight(1f),
+                                                    modifier = Modifier.weight(1f).clickable(enabled = quotedReply != null) {
+                                                        val index = visibleMessages.indexOfFirst { it.id == replyID }
+                                                        if (index >= 0) {
+                                                            nearBottom = false
+                                                            scope.launch { listState.animateScrollToItem(index + if (store.canLoadOlder(roomID)) 1 else 0) }
+                                                        }
+                                                    },
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
@@ -1744,10 +1748,10 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                                         modifier = Modifier
                                             .padding(bottom = 10.dp, end = 2.dp)
                                             .clip(CircleShape)
-                                            .clickable {
+                                            .clickable(enabled = roomID !in store.dismissingRoomIDs) {
                                                 scope.launch {
                                                     runCatching {
-                                                        store.dismissAwaitingReply(roomID, messageId = unansweredOpenReply?.id)
+                                                        store.dismissAwaitingReply(roomID, messageId = unansweredOpenReply?.messageId)
                                                         localError = null
                                                     }.onFailure { localError = it.localizedMessage }
                                                 }
@@ -2076,7 +2080,7 @@ private fun MessageRow(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (!message.isOwn && !grouped) {
-                    Text(store.name(message.senderId), style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                    Text(store.name(message), style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
                 }
                 message.replyTo?.takeIf { it != previousId }?.let { id ->
                     val quoted = store.messagesForRoom(roomID).firstOrNull { it.id == id }
@@ -2088,7 +2092,7 @@ private fun MessageRow(
                         ) {
                             Box(Modifier.width(2.5.dp).fillMaxHeight().clip(CircleShape).background(palette.ok))
                             Text(
-                                store.name(quoted.senderId) + "：" + quoted.content,
+                                store.name(quoted) + "：" + messageSummary(quoted),
                                 color = palette.textSecondary,
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 3,
@@ -2342,8 +2346,8 @@ private fun MessageRow(
             }
             if (saved) {
                 DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem(text = { Text("回复") }, onClick = { menu = false; onReply() })
-                    if (room != null && store.protocolReady) {
+                    if (room != null && !room.isArchived) DropdownMenuItem(text = { Text("回复") }, onClick = { menu = false; onReply() })
+                    if (room != null && !room.isArchived && store.protocolReady) {
                         val pinned = ref in room.pins
                         DropdownMenuItem(text = { Text(if (pinned) "取消置顶" else "置顶") }, onClick = {
                             menu = false
@@ -2435,22 +2439,38 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
     val scope = rememberCoroutineScope()
     val kind = prompt["kind"].string ?: "question"
     val questions = prompt["questions"].array.orEmpty()
-    val isSkipped = remember(message.id, message.promptAnswer, store.messagesForRoom(roomID)) {
+    val isSkipped = remember(message.id, message.promptAnswer, store.messagesForRoom(roomID, includePending = false)) {
         message.promptAnswer?.get("skipped")?.bool == true ||
-            store.messagesForRoom(roomID)
+            store.messagesForRoom(roomID, includePending = false)
                 .firstOrNull { it.promptResponse?.get("prompt_message_id")?.string == message.id }
                 ?.promptResponse?.get("skipped")?.bool == true
     }
-    val answeredItems = remember(message.id, message.promptAnswer, store.messagesForRoom(roomID), isSkipped) {
+    val answeredItems = remember(message.id, message.promptAnswer, store.messagesForRoom(roomID, includePending = false), isSkipped) {
         if (isSkipped) emptyList()
         else message.promptAnswer?.get("answers")?.array?.takeIf { it.isNotEmpty() }
-            ?: store.messagesForRoom(roomID)
+            ?: store.messagesForRoom(roomID, includePending = false)
                 .firstOrNull { it.promptResponse?.get("prompt_message_id")?.string == message.id }
                 ?.promptResponse?.get("answers")?.array?.takeIf { it.isNotEmpty() }
     }
+    var deliveryError by remember(message.id) { mutableStateOf<String?>(null) }
+    var saveToVault by remember(message.id) { mutableStateOf(true) }
+    val target = prompt["secret_target"]
+    var vaultName by remember(message.id) {
+        mutableStateOf(target["vault_name"].string ?: target["label"].string ?: prompt["title"].string.orEmpty())
+    }
+    val targetKind = target["kind"].string ?: "vault"
     var selectedByQ by remember(message.id) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
-    var customByQ by remember(message.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var submitting by remember(message.id) { mutableStateOf(false) }
+    var customByQ by remember(message.id) {
+        mutableStateOf(if (kind == "secret") questions.mapNotNull { q ->
+            if (q["mode"].string == "secret" || q["secret"].bool == true) return@mapNotNull null
+            q["default_value"].string?.let { q["id"].stringValue to it }
+        }.toMap() else emptyMap())
+    }
+    LaunchedEffect(message.id, answeredItems != null) {
+        if (answeredItems != null && kind == "secret") customByQ = emptyMap()
+    }
+    var localSubmitting by remember(message.id) { mutableStateOf(false) }
+    val submitting = localSubmitting || (store.activeNodeID to message.id) in store.submittingSecrets
 
     val isReady = questions.isNotEmpty() && questions.all { q ->
         if (q["required"].bool == false) true
@@ -2465,9 +2485,16 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
 
     val doSubmit: () -> Unit = {
         if (!submitting && store.protocolReady && isReady) {
-            submitting = true
+            localSubmitting = true
             scope.launch {
                 try {
+                    if (kind == "secret") {
+                        val values = customByQ
+                        customByQ = emptyMap()
+                        store.submitSecretPrompt(message, values, selectedByQ, saveToVault && targetKind != "model_api_key", vaultName)
+                        deliveryError = null
+                        return@launch
+                    }
                     val answers = mutableListOf<SummonJson>()
                     val lines = mutableListOf<String>()
                     for (q in questions) {
@@ -2483,15 +2510,22 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
                             put("label", SummonJson.Str(label))
                             put("selected_ids", selIds.toJsonStrings())
                             put("selected_labels", selLabels.toJsonStrings())
-                            if (customText.isNotEmpty()) put("custom_text", SummonJson.Str(customText))
+                            if (q["mode"].string == "secret" || q["secret"].bool == true) put("redacted", SummonJson.Bool(true))
+                            else if (customText.isNotEmpty()) put("custom_text", SummonJson.Str(customText))
                         })
+                        if (q["mode"].string == "secret" || q["secret"].bool == true) {
+                            lines += label + "：已填写"
+                            continue
+                        }
                         val parts = selLabels + listOfNotNull(customText.takeIf { it.isNotEmpty() }?.let { if (selLabels.isEmpty()) it else "补充：$it" })
                         lines += if (questions.size == 1) "已选择：${parts.joinToString("、")}" else "$label：${parts.joinToString("、")}"
                     }
                     if (answers.isNotEmpty()) {
                         store.sendPromptResponse(roomID, message, answers, lines.joinToString("\n"))
                     }
-                } finally { submitting = false }
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { deliveryError = e.localizedMessage }
+                finally { localSubmitting = false }
             }
         }
     }
@@ -2530,7 +2564,13 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
                 }
                 val badgeText = when {
                     isSkipped -> "已跳过"
-                    answeredItems != null -> if (kind == "permission") "已确认权限" else if (kind == "confirm") "已确认" else "已提交选择"
+                    answeredItems != null -> when (kind) {
+                        "secret" -> "已安全提交"
+                        "permission" -> "已确认权限"
+                        "confirm" -> "已确认"
+                        else -> "已提交选择"
+                    }
+                    kind == "secret" -> "隐私输入"
                     kind == "permission" -> "权限确认"
                     kind == "confirm" -> "操作确认"
                     else -> "待你选择"
@@ -2557,7 +2597,7 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
                             val summary = (labels + listOfNotNull(custom.takeIf { it.isNotEmpty() })).joinToString(" · ")
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(ans["label"].string ?: ans["question_id"].stringValue, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
-                                Text(summary.ifEmpty { "—" }, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium))
+                                Text(if (ans["redacted"].bool == true) "已提交" else summary.ifEmpty { "—" }, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium))
                             }
                         }
                     }
@@ -2576,7 +2616,7 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
-                                (if (mode == "multi") "多选" else if (mode == "text") "填写" else "单选") +
+                                (if (mode == "secret") "隐私输入" else if (mode == "multi") "多选" else if (mode == "text") "填写" else "单选") +
                                     (if (q["required"].bool == false) " · 选填" else ""),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.textTertiary,
@@ -2638,7 +2678,8 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
                                 }
                             }
                         }
-                        if (mode == "text" || allowCustom) {
+                        val masked = mode == "secret" || q["secret"].bool == true
+                        if (masked || mode == "text" || allowCustom) {
                             val placeholder = q["custom_placeholder"].string
                                 ?: if (mode == "text") "请输入回答…" else if (mode == "multi") "补充说明或自填其他选项（选填）" else "或自定义填写其他想法…"
                             OutlinedTextField(
@@ -2650,23 +2691,34 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
                                 placeholder = { Text(placeholder, style = MaterialTheme.typography.bodySmall) },
                                 enabled = !submitting,
                                 singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                visualTransformation = if (masked) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+                                keyboardOptions = KeyboardOptions(keyboardType = if (masked) androidx.compose.ui.text.input.KeyboardType.Password else androidx.compose.ui.text.input.KeyboardType.Text, imeAction = ImeAction.Send),
                                 keyboardActions = KeyboardActions(onSend = { doSubmit() }),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
                 }
+                if (kind == "secret" && targetKind !in setOf("hub_login", "hub_register", "hub_password", "model_api_key")) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(checked = saveToVault, onCheckedChange = { saveToVault = it }, enabled = !submitting && targetKind != "vault")
+                        Text("保存到凭据保险箱")
+                    }
+                    if (saveToVault) OutlinedTextField(value = vaultName, onValueChange = { vaultName = it },
+                        label = { Text("保险箱条目名称") }, singleLine = true)
+                }
+                deliveryError?.let { Text(it, color = palette.warn) }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                     TextButton(
                         enabled = !submitting && store.protocolReady,
                         onClick = {
-                            submitting = true
+                            localSubmitting = true
                             scope.launch {
                                 try {
+                                    customByQ = emptyMap()
                                     val text = if (kind == "permission") "已跳过权限确认" else "已跳过选择，由你自行处理"
                                     store.sendPromptResponse(roomID, message, emptyList(), text, skipped = true)
-                                } finally { submitting = false }
+                                } finally { localSubmitting = false }
                             }
                         },
                     ) { Text("跳过") }
@@ -2689,9 +2741,10 @@ private fun ExecutionPendingPromptCard(store: SummonStore, exec: SummonJson, req
     val scope = rememberCoroutineScope()
     val isApproval = request["kind"].string == "approval"
     val choices = request["choices"].array.orEmpty()
-    var selectedChoice by remember(request["request_id"].string) { mutableStateOf("") }
-    var freeText by remember(request["request_id"].string) { mutableStateOf("") }
-    var busy by remember(request["request_id"].string) { mutableStateOf(false) }
+    val requestId = request["request_id"].string ?: request["id"].string
+    var selectedChoice by remember(requestId) { mutableStateOf("") }
+    var freeText by remember(requestId) { mutableStateOf("") }
+    var busy by remember(requestId) { mutableStateOf(false) }
     val currentVal = if (choices.isEmpty()) freeText.trim() else selectedChoice
 
     Surface(
@@ -2763,7 +2816,7 @@ private fun ExecutionPendingPromptCard(store: SummonStore, exec: SummonJson, req
                                     store.submitPendingExecutionInput(
                                         target = exec["execution_ref"],
                                         controlVersion = exec["control_version"].int ?: 1,
-                                        requestId = request["request_id"].string ?: request["id"].string,
+                                        requestId = requestId,
                                         input = currentVal,
                                     )
                                     selectedChoice = ""; freeText = ""
@@ -2788,7 +2841,7 @@ private fun ExecutionPendingPromptCard(store: SummonStore, exec: SummonJson, req
                                     store.submitPendingExecutionInput(
                                         target = exec["execution_ref"],
                                         controlVersion = exec["control_version"].int ?: 1,
-                                        requestId = request["request_id"].string ?: request["id"].string,
+                                        requestId = requestId,
                                         input = skipChoiceId,
                                     )
                                     selectedChoice = ""; freeText = ""
@@ -2808,7 +2861,7 @@ private fun ExecutionPendingPromptCard(store: SummonStore, exec: SummonJson, req
                                 store.submitPendingExecutionInput(
                                     target = exec["execution_ref"],
                                     controlVersion = exec["control_version"].int ?: 1,
-                                    requestId = request["request_id"].string ?: request["id"].string,
+                                    requestId = requestId,
                                     input = currentVal,
                                 )
                                 selectedChoice = ""; freeText = ""

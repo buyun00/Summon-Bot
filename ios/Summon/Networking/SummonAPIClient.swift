@@ -67,16 +67,18 @@ struct SummonAPIClient: Sendable {
         SummonAPIClient(baseURL: baseURL, token: token, nodeID: id)
     }
 
-    func hubLogin(username: String, password: String) async throws -> SummonHubAuthResponse {
-        try await request(SummonHubAuthResponse.self, path: "/hub/auth/login", method: "POST", body: .object([
+    func hubLogin(username: String, password: String, hubURL: String? = nil) async throws -> SummonHubAuthResponse {
+        var fields: [String: SummonJSONValue] = [
             "username": .string(username),
             "password": .string(password),
             "clientType": .string("ios"),
             "deviceLabel": .string("iPhone"),
-        ]))
+        ]
+        if let hubURL { fields["hubUrl"] = .string(hubURL) }
+        return try await request(SummonHubAuthResponse.self, path: "/hub/auth/login", method: "POST", body: .object(fields))
     }
 
-    func hubRegister(inviteCode: String, username: String, password: String, displayName: String?) async throws -> SummonHubAuthResponse {
+    func hubRegister(inviteCode: String, username: String, password: String, displayName: String?, hubURL: String? = nil) async throws -> SummonHubAuthResponse {
         var obj: [String: SummonJSONValue] = [
             "inviteCode": .string(inviteCode),
             "username": .string(username),
@@ -84,6 +86,7 @@ struct SummonAPIClient: Sendable {
             "clientType": .string("ios"),
             "deviceLabel": .string("iPhone"),
         ]
+        if let hubURL { obj["hubUrl"] = .string(hubURL) }
         if let displayName, !displayName.isEmpty { obj["displayName"] = .string(displayName) }
         return try await request(SummonHubAuthResponse.self, path: "/hub/auth/register", method: "POST", body: .object(obj))
     }

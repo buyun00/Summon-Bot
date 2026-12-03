@@ -33,6 +33,8 @@ final class SummonStore {
     private(set) var protocolNotice: String?
     private(set) var needsClientUpdate = false
     private(set) var sendingRoomIDs: Set<String> = []
+    private(set) var dismissingRoomIDs: Set<String> = []
+    private(set) var submittingSecrets: Set<[String?]> = []
     private(set) var lastSyncAt: Date?
     private(set) var modelSummary: SummonJSONValue = .null
     private(set) var roomExecutions: [String: [SummonJSONValue]] = [:]
@@ -58,10 +60,15 @@ final class SummonStore {
     @ObservationIgnored private var roomReads: Set<String> = []
     @ObservationIgnored private var latestReadsWaiting: Set<String> = []
     @ObservationIgnored private var olderReadsWaiting: Set<String> = []
+    @ObservationIgnored private var nodeGeneration = 0
+    @ObservationIgnored private var otherComposers: [String: LocalComposer] = [:]
     @ObservationIgnored private var connectionGeneration = 0
     @ObservationIgnored private var pushGeneration: Int?
     @ObservationIgnored private var historyEpoch: String?
     @ObservationIgnored private var activeRoomID: String?
+    @ObservationIgnored private var includeRemoteOnRefresh = false
+    @ObservationIgnored private var remoteRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var remotePending: Set<String> = []
     @ObservationIgnored private var refreshAgain = false
     @ObservationIgnored private var foreground = false
     @ObservationIgnored private let defaults = UserDefaults.standard
@@ -171,6 +178,9 @@ final class SummonStore {
         refreshTask?.cancel(); refreshTask = nil
         activeRoomRefreshTask?.cancel(); activeRoomRefreshTask = nil
         recoveryTask?.cancel(); recoveryTask = nil
+        remoteRefreshTask?.cancel(); remoteRefreshTask = nil
+        remotePending.removeAll(); includeRemoteOnRefresh = false
+        submittingSecrets.removeAll()
         for task in avatarFetchTasks.values { task.cancel() }
         avatarFetchTasks.removeAll()
         roomReads.removeAll()
@@ -187,6 +197,7 @@ final class SummonStore {
             pendingMessages[index].error = "保存状态待确认。"
         }
         sendingRoomIDs.removeAll()
+        dismissingRoomIDs.removeAll()
         persistNow()
     }
 
@@ -210,15 +221,24 @@ final class SummonStore {
     }
 
     private func finishHubAuth(url: URL, result: SummonHubAuthResponse) async throws {
+        guard let token = result.token else { throw SummonAPIError.invalidResponse }
         let endpoint = url.absoluteString
+        if endpoint == settings.baseURL, result.user.username == settings.hubUsername {
+            try SummonKeychain.save(token: token, for: settings.storageKey)
+            disconnect()
+            client = SummonAPIClient(baseURL: url, token: token, nodeID: activeNodeID)
+            await start()
+            return
+        }
         let next = SummonConnectionSettings(baseURL: endpoint,
             userName: result.user.displayName?.nilIfEmpty ?? result.user.username,
             hubUsername: result.user.username,
             localStorageID: endpoint == settings.baseURL ? settings.localStorageID : nil)
-        try SummonKeychain.save(token: result.token, for: next.storageKey)
+        try SummonKeychain.save(token: token, for: next.storageKey)
         SummonPush.shared.changeServer()
         disconnect()
         clearServerState()
+        otherComposers.removeAll()
         hubNodes = []
         remoteNodeRooms = [:]
         remoteNodeBots = [:]
@@ -226,7 +246,7 @@ final class SummonStore {
         filterNodeID = nil
         settings = next
         if let data = try? JSONEncoder().encode(settings) { defaults.set(data, forKey: settingsKey) }
-        client = SummonAPIClient(baseURL: url, token: result.token, nodeID: nil)
+        client = SummonAPIClient(baseURL: url, token: token, nodeID: nil)
         errorMessage = nil
         protocolNotice = nil
         persistNow()
@@ -240,6 +260,7 @@ final class SummonStore {
         SummonPush.shared.changeServer()
         disconnect()
         clearServerState()
+        otherComposers.removeAll()
         hubNodes = []
         remoteNodeRooms = [:]
         remoteNodeBots = [:]
@@ -256,28 +277,32 @@ final class SummonStore {
     func switchNode(_ nodeID: String) async {
         guard nodeID != activeNodeID, let baseClient = client else { return }
         guard hubNodes.contains(where: { $0.id == nodeID && $0.online }) else { return }
-        activeNodeID = nodeID
-        settings.activeNodeID = nodeID
-        if let data = try? JSONEncoder().encode(settings) { defaults.set(data, forKey: settingsKey) }
-        client = baseClient.forNode(nodeID)
-        historyEpoch = nil
-        userProfile = nil
-        for task in avatarFetchTasks.values { task.cancel() }
-        avatarFetchTasks.removeAll()
-        messageHistory = [:]
-        deliveries = [:]
-        messageSummaries = [:]
-        roomActivities = [:]
-        roomTasks = [:]
-        optimisticRoomWork = [:]
-        cursors = [:]
-        roomSuspendedRuns = [:]
-        roomMessageStates = [:]
-        if let cachedRooms = remoteNodeRooms[nodeID] { rooms = cachedRooms }
-        if let cachedBots = remoteNodeBots[nodeID] { bots = cachedBots }
+        activateNode(nodeID, using: baseClient)
+        isRefreshing = false
+        await refresh()
+    }
+
+    private func activateNode(_ id: String?, using baseClient: SummonAPIClient) {
+        guard id != activeNodeID else { return }
+        if let previous = activeNodeID { otherComposers[previous] = currentComposer() }
+        nodeGeneration += 1
+        activeRoomRefreshTask?.cancel(); activeRoomRefreshTask = nil
+        roomReads.removeAll(); latestReadsWaiting.removeAll(); olderReadsWaiting.removeAll()
+        sendingRoomIDs.removeAll()
+        dismissingRoomIDs.removeAll()
+        clearServerState()
+        activeNodeID = id
+        settings.activeNodeID = id
+        client = baseClient.forNode(id)
+        if let id {
+            rooms = remoteNodeRooms[id] ?? []
+            bots = remoteNodeBots[id] ?? []
+            if let composer = otherComposers.removeValue(forKey: id) { loadComposer(composer) }
+        }
         protocolReady = false
         protocolNotice = nil
-        await refresh()
+        if let data = try? JSONEncoder().encode(settings) { defaults.set(data, forKey: settingsKey) }
+        persistNow()
     }
 
     func saveConnection(baseURL: String, token: String) async throws {
@@ -294,14 +319,19 @@ final class SummonStore {
         catch { throw startupError(error) }
         let previousToken = savedToken
         let next = SummonConnectionSettings(baseURL: endpoint, userName: settings.userName,
-            localStorageID: changed ? nil : settings.localStorageID)
+            activeNodeID: changed ? nil : activeNodeID, localStorageID: changed ? nil : settings.localStorageID)
         try SummonKeychain.save(token: newToken, for: next.storageKey)
         if changed || newToken != previousToken { SummonPush.shared.changeServer() }
         disconnect()
-        if changed { clearServerState() }
+        if changed {
+            clearServerState()
+            otherComposers.removeAll()
+            hubNodes = []; remoteNodeRooms = [:]; remoteNodeBots = [:]
+            activeNodeID = nil; filterNodeID = nil
+        }
         settings = next
         if let data = try? JSONEncoder().encode(settings) { defaults.set(data, forKey: settingsKey) }
-        client = newClient
+        client = newClient.forNode(activeNodeID)
         if changed { restoreSnapshot() }
         if let startup { acceptStartup(startup) }
         else { protocolNotice = "连接已保存，等待服务响应。" }
@@ -311,18 +341,23 @@ final class SummonStore {
         else { Task { await start() } }
     }
 
-    func openPushRoom(_ id: String, nodeID: String? = nil) async throws {
-        if let nodeID, !nodeID.isEmpty, nodeID != activeNodeID {
+    func openPushRoom(_ id: String, nodeID: String?) async throws -> Bool {
+        if let nodeID, nodeID != activeNodeID {
+            guard onlineNodes.contains(where: { $0.id == nodeID }) else { return false }
             await switchNode(nodeID)
         }
-        if room(id: id) != nil { return }
-        guard protocolReady, let client else {
-            throw SummonAPIError.protocolUnavailable(protocolNotice ?? "正在连接实例。")
+        guard (nodeID == nil || nodeID == activeNodeID), protocolReady, let client else { return false }
+        if room(id: id) != nil { return true }
+        let connection = connectionGeneration, node = nodeGeneration
+        let snapshot: SummonRoomSnapshot
+        do { snapshot = try await client.request(SummonRoomSnapshot.self, path: Self.roomPath(id) + "?limit=1") }
+        catch {
+            guard connection == connectionGeneration, node == nodeGeneration else { return false }
+            throw error
         }
-        let connection = connectionGeneration
-        let snapshot = try await client.request(SummonRoomSnapshot.self, path: Self.roomPath(id) + "?limit=1")
-        guard connection == connectionGeneration else { throw CancellationError() }
+        guard connection == connectionGeneration, node == nodeGeneration else { return false }
         if room(id: id) == nil { rooms.append(snapshot.room) }
+        return true
     }
 
     private func applyUserProfile(_ profile: SummonUserProfile) {
@@ -441,30 +476,37 @@ final class SummonStore {
         return image
     }
 
-    func refresh() async {
+    func refresh(includeRemote: Bool = true) async {
         guard let client, foreground else { return }
-        if isRefreshing { refreshAgain = true; return }
+        if isRefreshing {
+            refreshAgain = true
+            includeRemoteOnRefresh = includeRemoteOnRefresh || includeRemote
+            return
+        }
         let connection = connectionGeneration
+        var node = nodeGeneration
         isRefreshing = true
         isLoading = rooms.isEmpty && bots.isEmpty
         defer {
-            if connection == connectionGeneration {
+            if connection == connectionGeneration, node == nodeGeneration {
                 isLoading = false
                 isRefreshing = false
-                if refreshAgain { refreshAgain = false; scheduleRefresh() }
+                if refreshAgain { refreshAgain = false; scheduleRefresh(includeRemote: false) }
             }
         }
         do {
             let nodes = try await client.hubNodes()
-            guard connection == connectionGeneration, !Task.isCancelled else { return }
+            guard connection == connectionGeneration, node == nodeGeneration, !Task.isCancelled else { return }
             hubNodes = nodes
             let online = nodes.filter(\.online)
             if pushGeneration != connection {
                 pushGeneration = connection
                 await SummonPush.shared.connect(client)
+                guard connection == connectionGeneration, node == nodeGeneration else { return }
             }
             guard !online.isEmpty else {
-                activeNodeID = nil
+                activateNode(nil, using: client)
+                node = nodeGeneration
                 rooms = []
                 archivedRooms = []
                 bots = []
@@ -476,20 +518,19 @@ final class SummonStore {
                 return
             }
             if activeNodeID == nil || !online.contains(where: { $0.id == activeNodeID }) {
-                activeNodeID = online.first?.id
-                settings.activeNodeID = activeNodeID
-                if let data = try? JSONEncoder().encode(settings) { defaults.set(data, forKey: settingsKey) }
+                activateNode(online.first?.id, using: client)
+                node = nodeGeneration
             }
             let activeClient = client.forNode(activeNodeID)
             self.client = activeClient
             if !protocolReady || protocolNotice != nil {
                 let startup = try await activeClient.bootstrap(probe: true)
-                guard connection == connectionGeneration, !Task.isCancelled else { return }
+                guard connection == connectionGeneration, node == nodeGeneration, !Task.isCancelled else { return }
                 acceptStartup(startup)
                 guard startup.ready else { return }
             }
             let state = try await activeClient.request(SummonState.self, path: "/api/state")
-            guard connection == connectionGeneration, !Task.isCancelled else { return }
+            guard connection == connectionGeneration, node == nodeGeneration, !Task.isCancelled else { return }
             if historyEpoch != state.historyEpoch {
                 messageHistory = [:]
                 deliveries = [:]
@@ -510,10 +551,10 @@ final class SummonStore {
             if let model = state.modelSettings { modelSummary = model }
             if let profile = state.userProfile {
                 applyUserProfile(profile)
-            } else if userProfile == nil,
-                      let fetched = try? await activeClient.request(SummonUserProfile.self, path: "/api/user-profile") {
-                guard connection == connectionGeneration, !Task.isCancelled else { return }
-                applyUserProfile(fetched)
+            } else if userProfile == nil {
+                let fetched = try? await activeClient.request(SummonUserProfile.self, path: "/api/user-profile")
+                guard connection == connectionGeneration, node == nodeGeneration, !Task.isCancelled else { return }
+                if let fetched { applyUserProfile(fetched) }
             }
             if let aid = activeNodeID {
                 remoteNodeRooms[aid] = state.rooms
@@ -522,20 +563,14 @@ final class SummonStore {
             errorMessage = nil
             lastSyncAt = Date()
             if let id = activeRoomID, room(id: id) != nil { await loadRoom(id) }
-            guard connection == connectionGeneration, !Task.isCancelled else { return }
-            // Fetch lightweight room summaries for all other online PCs after the active room is already up to date.
-            for other in online where other.id != activeNodeID {
-                let otherClient = activeClient.forNode(other.id)
-                if let otherState = try? await otherClient.request(SummonState.self, path: "/api/state") {
-                    guard connection == connectionGeneration, !Task.isCancelled else { return }
-                    remoteNodeRooms[other.id] = otherState.rooms
-                    remoteNodeBots[other.id] = otherState.bots
-                }
+            guard connection == connectionGeneration, node == nodeGeneration, !Task.isCancelled else { return }
+            if includeRemote {
+                for other in online where other.id != activeNodeID { scheduleRemoteRefresh(other.id) }
             }
-            guard connection == connectionGeneration else { return }
+            guard connection == connectionGeneration, node == nodeGeneration else { return }
             schedulePersistence()
         } catch {
-            guard connection == connectionGeneration, !Task.isCancelled else { return }
+            guard connection == connectionGeneration, node == nodeGeneration, !Task.isCancelled else { return }
             if case SummonAPIError.http(401, _, _) = error {
                 await logoutHub()
                 errorMessage = "请使用 Summon Bot 账号登录。"
@@ -588,14 +623,19 @@ final class SummonStore {
         if activeRoomID == id { activeRoomID = nil }
     }
 
-    func messagesForRoom(_ id: String) -> [SummonMessage] {
+    func messagesForRoom(_ id: String, includePending: Bool = true) -> [SummonMessage] {
         let remote = messageHistory[id] ?? []
         let confirmed = Set(remote.filter(\.isOwn).compactMap(\.clientId))
-        return remote + pendingMessages.filter { $0.roomID == id && !confirmed.contains($0.clientID) }.map(\.message)
+        return remote + pendingMessages.filter { $0.roomID == id && (includePending || $0.status == "sent") && !confirmed.contains($0.clientID) }.map(\.message)
     }
 
     func bot(id: String) -> SummonBot? { bots.first { $0.id == id } }
     func room(id: String) -> SummonRoom? { rooms.first { $0.id == id } ?? archivedRooms.first { $0.id == id } }
+    func name(for message: SummonMessage) -> String {
+        if message.isOwn { return userDisplayName }
+        if let name = message.senderName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { return name }
+        return anyBot(id: message.senderId)?.name ?? name(for: message.senderId)
+    }
     func name(for id: String) -> String {
         switch id {
         case "user": userDisplayName
@@ -676,34 +716,19 @@ final class SummonStore {
         scheduleRefresh()
     }
     func dismissAwaitingReply(_ roomID: String, taskID: String? = nil, messageID: String? = nil) async throws {
+        guard dismissingRoomIDs.insert(roomID).inserted else { return }
+        let connection = connectionGeneration, node = nodeGeneration
         var payload: [String: SummonJSONValue] = [:]
         if let taskID, !taskID.isEmpty { payload["task_id"] = .string(taskID) }
         if let messageID, !messageID.isEmpty { payload["message_id"] = .string(messageID) }
-        if var history = messageHistory[roomID] {
-            for idx in history.indices where !history[idx].isOwn && history[idx].prompt == nil && history[idx].awaitingReply == true {
-                history[idx].awaitingReply = false
-            }
-            messageHistory[roomID] = history
-        }
-        let remainingTasks = (roomTasks[roomID] ?? []).filter { task in
-            if let taskID, task.id == taskID && task.isWaiting { return false }
-            if task.isWaiting && (task.user_replied_at ?? "").isEmpty && task.effectiveRuntimeStatus == nil { return false }
-            return true
-        }
-        roomTasks[roomID] = remainingTasks
-        if let taskID, draftTaskIDs[roomID] == taskID {
-            draftTaskIDs.removeValue(forKey: roomID)
-            draftTaskTitles.removeValue(forKey: roomID)
-        }
-        if let index = rooms.firstIndex(where: { $0.id == roomID }) {
-            rooms[index].tasks = remainingTasks
-            if let kind = rooms[index].pending_prompt?.kind, kind == "reply" || kind == "task_waiting" {
-                rooms[index].pending_prompt = nil
+        defer {
+            if connection == connectionGeneration, node == nodeGeneration {
+                dismissingRoomIDs.remove(roomID)
+                scheduleActiveRoomRefresh(roomID, delayMs: 80)
+                scheduleRefresh(includeRemote: false)
             }
         }
         _ = try await request(path: Self.roomPath(roomID) + "/dismiss-awaiting-reply", method: "POST", body: .object(payload))
-        scheduleActiveRoomRefresh(roomID, delayMs: 80)
-        scheduleRefresh()
     }
     func clearRoomTask(_ roomID: String, taskID: String) async throws {
         let wasWaiting = (roomTasks[roomID] ?? []).first(where: { $0.id == taskID })?.isWaiting == true
@@ -816,17 +841,17 @@ final class SummonStore {
             else { latestReadsWaiting.insert(id) }
             return
         }
-        let connection = connectionGeneration
+        let connection = connectionGeneration, node = nodeGeneration
         defer {
-            if connection == connectionGeneration {
+            if connection == connectionGeneration, node == nodeGeneration {
                 roomReads.remove(id)
                 if latestReadsWaiting.remove(id) != nil, activeRoomID == id {
                     Task {
-                        if connection == connectionGeneration, activeRoomID == id { await loadRoom(id, older: false) }
+                        if connection == connectionGeneration, node == nodeGeneration, activeRoomID == id { await loadRoom(id, older: false) }
                     }
                 } else if olderReadsWaiting.remove(id) != nil, activeRoomID == id {
                     Task {
-                        if connection == connectionGeneration, activeRoomID == id { await loadRoom(id, older: true) }
+                        if connection == connectionGeneration, node == nodeGeneration, activeRoomID == id { await loadRoom(id, older: true) }
                     }
                 }
             }
@@ -839,7 +864,7 @@ final class SummonStore {
             async let execsRequest: [SummonJSONValue]? = older ? nil : (try? await list("/api/executions?room=" + SummonAPIClient.component(id)))
             let snapshot = try await snapshotRequest
             let execs = await execsRequest
-            guard connection == connectionGeneration, !Task.isCancelled else { return }
+            guard connection == connectionGeneration, node == nodeGeneration, !Task.isCancelled else { return }
             guard snapshot.historyEpoch == historyEpoch else { scheduleRefresh(); return }
             upsertRoom(snapshot.room)
             let cached = messageHistory[id] ?? []
@@ -886,7 +911,7 @@ final class SummonStore {
             schedulePersistence()
             lastSyncAt = Date()
         } catch {
-            if connection == connectionGeneration, id == activeRoomID, !Task.isCancelled { handle(error) }
+            if connection == connectionGeneration, node == nodeGeneration, id == activeRoomID, !Task.isCancelled { handle(error) }
         }
     }
 
@@ -1096,9 +1121,12 @@ final class SummonStore {
         await deliver(id, queryFirst: false)
     }
 
-    func sendPromptResponse(roomID: String, message: SummonMessage, answers: [SummonJSONValue], summaryText: String, skipped: Bool = false) async {
-        guard protocolReady, !sendingRoomIDs.contains(roomID), skipped || !answers.isEmpty else { return }
-        let room = rooms.first(where: { $0.id == roomID })
+    func sendPromptResponse(roomID: String, message: SummonMessage, answers: [SummonJSONValue], summaryText: String,
+                            skipped: Bool = false, secretDelivery: SummonJSONValue? = nil, originNodeID: String? = nil) async {
+        guard secretDelivery != nil || (protocolReady && !sendingRoomIDs.contains(roomID)), skipped || !answers.isEmpty else { return }
+        let owner = originNodeID ?? activeNodeID
+        let originRooms = owner == activeNodeID ? rooms : (owner.flatMap { remoteNodeRooms[$0] } ?? [])
+        let room = originRooms.first(where: { $0.id == roomID })
         let mentions = (message.senderId != "user" && message.senderId != "system" && room?.members.contains(message.senderId) == true)
             ? [message.senderId] : []
         var responseObj: [String: SummonJSONValue] = [
@@ -1106,6 +1134,7 @@ final class SummonStore {
             "answers": .array(answers)
         ]
         if skipped { responseObj["skipped"] = .bool(true) }
+        if let secretDelivery { responseObj["secret_delivery"] = secretDelivery }
         let promptResponse: SummonJSONValue = .object(responseObj)
         let id = Self.newID()
         let outgoing = SummonMessage(
@@ -1114,8 +1143,98 @@ final class SummonStore {
             createdAt: ISO8601DateFormatter().string(from: Date()),
             promptResponse: promptResponse
         )
-        pendingMessages.append(SummonPendingMessage(clientID: id, message: outgoing, status: "queued"))
+        let canSend = owner == activeNodeID && protocolReady && !sendingRoomIDs.contains(roomID)
+        let item = SummonPendingMessage(clientID: id, message: outgoing, status: canSend ? "queued" : "failed",
+                                        error: canSend ? nil : "回执待发送，可重试。")
+        if let owner, owner != activeNodeID {
+            let empty = LocalComposer(endpoint: settings.storageKey, nodeID: owner, pendingMessages: [], drafts: [:],
+                                      draftAttachments: [:], draftReplies: [:])
+            otherComposers[owner, default: empty].pendingMessages.append(item)
+            persistComposer()
+            return
+        }
+        pendingMessages.append(item)
+        persistComposer()
         await deliver(id, queryFirst: false)
+    }
+
+    func submitSecretPrompt(_ message: SummonMessage, values: [String: String], selections: [String: [String]],
+                            saveToVault: Bool, vaultName: String) async throws {
+        let origin = try apiClient(), connection = connectionGeneration
+        let originIsLocal = hubNodes.contains { $0.id == origin.nodeID && $0.isLocal == true }
+        let key = [origin.nodeID, message.id]
+        guard let prompt = message.prompt, submittingSecrets.insert(key).inserted else { return }
+        defer { if connection == connectionGeneration { submittingSecrets.remove(key) } }
+        let target = prompt["secret_target"]
+        let kind = target["kind"].string ?? "vault"
+        var fields: [String: String] = [:], metadata: [SummonJSONValue] = [], entries: [SummonJSONValue] = []
+        var answers: [SummonJSONValue] = []
+        var visibleValues: [String] = []
+        for q in prompt["questions"].array ?? [] {
+            let id = q["id"].stringValue
+            let chosen = selections[id] ?? []
+            let raw = values[id].flatMap { $0.isEmpty ? nil : $0 } ?? chosen.joined(separator: ",")
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let secret = q["mode"].string == "secret" || q["secret"].bool == true
+            let key = q["field"].string ?? q["env_name"].string ?? id
+            fields[key] = secret ? raw : trimmed
+            let inviteCode = kind == "hub_register" && ["invite_code", "inviteCode"].contains(key)
+            if !secret, !inviteCode { visibleValues.append(trimmed) }
+            var field: [String: SummonJSONValue] = ["key": .string(key), "label": q["label"], "secret": .bool(secret)]
+            if let env = q["env_name"].string {
+                field["env_name"] = .string(env)
+                entries.append(.object(["name": .string(env), "value": .string(raw)]))
+            }
+            metadata.append(.object(field))
+            var answer: [String: SummonJSONValue] = ["question_id": .string(id), "label": q["label"]]
+            if secret { answer["redacted"] = .bool(true) }
+            else if !chosen.isEmpty { answer["selected_ids"] = .array(chosen.map(SummonJSONValue.string)) }
+            else { answer["custom_text"] = .string("已提交") }
+            answers.append(.object(answer))
+        }
+        var receipt: [String: SummonJSONValue] = ["target_kind": .string(kind)]
+        var placeholders: [String] = []
+        var auth: SummonHubAuthResponse?
+        switch kind {
+        case "hub_login":
+            auth = try await origin.hubLogin(username: fields["username"] ?? "", password: fields["password"] ?? "",
+                                             hubURL: fields["hub_url"] ?? target["hub_url"].string)
+        case "hub_register":
+            auth = try await origin.hubRegister(inviteCode: fields["invite_code"] ?? fields["inviteCode"] ?? "",
+                username: fields["username"] ?? "", password: fields["password"] ?? "",
+                displayName: fields["display_name"] ?? fields["displayName"], hubURL: fields["hub_url"] ?? target["hub_url"].string)
+        case "hub_password":
+            _ = try await origin.request(SummonJSONValue.self, path: "/hub/auth/password", method: "POST", body: .object([
+                "currentPassword": .string(fields["current_password"] ?? fields["currentPassword"] ?? ""),
+                "newPassword": .string(fields["new_password"] ?? fields["newPassword"] ?? "")]))
+        default:
+            var body: [String: SummonJSONValue] = [
+                "target": target, "fields": .object(fields.mapValues(SummonJSONValue.string)),
+                "field_meta": .array(metadata), "save_to_vault": .bool(saveToVault)]
+            if !entries.isEmpty { body["entries"] = .array(entries) }
+            if !vaultName.isEmpty { body["vault_name"] = .string(vaultName) }
+            let result = try await origin.request(SummonJSONValue.self, path: "/api/secrets/deliver", method: "POST",
+                                                  body: .object(body), clientID: Self.newID())
+            placeholders = result["vault_item"]["placeholders"].array?.compactMap(\.string) ?? []
+            for key in ["target_kind", "target_label", "configured_keys", "detail"] {
+                if let value = result.object?[key] { receipt[key] = value }
+            }
+        }
+        guard connection == connectionGeneration else { return }
+        let owner = originIsLocal ? (auth?.localNodeId ?? origin.nodeID) : origin.nodeID
+        if owner != origin.nodeID {
+            await refresh(includeRemote: false)
+            guard connection == connectionGeneration else { return }
+        }
+        let keys = receipt["configured_keys"]?.array?.compactMap(\.string) ?? []
+        let extra = visibleValues.isEmpty ? keys.joined(separator: "、") : visibleValues.joined(separator: " · ")
+        var summary = "已提交：" + (prompt["title"].string ?? receipt["target_label"]?.string ?? "隐私输入")
+        if !extra.isEmpty { summary += "（\(extra)）" }
+        if !placeholders.isEmpty { summary += " · 保险箱替代符：" + placeholders.joined(separator: "、") }
+        await sendPromptResponse(roomID: message.roomId, message: message, answers: answers, summaryText: summary,
+                                 secretDelivery: .object(receipt), originNodeID: owner)
+        if let auth, auth.mode != "local", connection == connectionGeneration { try await finishHubAuth(url: origin.baseURL, result: auth) }
     }
 
     func submitPendingExecutionInput(target: SummonJSONValue, controlVersion: Int, requestId: String?, input: String) async throws {
@@ -1157,9 +1276,9 @@ final class SummonStore {
     private func deliver(_ id: String, queryFirst: Bool) async {
         guard protocolReady, let client, let item = pendingMessages.first(where: { $0.id == id }),
               !["sent", "rejected"].contains(item.status), sendingRoomIDs.insert(item.roomID).inserted else { return }
-        let connection = connectionGeneration
+        let connection = connectionGeneration, node = nodeGeneration
         defer {
-            if connection == connectionGeneration {
+            if connection == connectionGeneration, node == nodeGeneration {
                 sendingRoomIDs.remove(item.roomID)
                 if pendingMessages.first(where: { $0.id == id })?.status == "sending" {
                     updatePending(id) { $0.status = "failed"; $0.error = protocolNotice ?? "保存状态待确认。" }
@@ -1184,11 +1303,11 @@ final class SummonStore {
                 let message = item.message
                 var attachments: [SummonJSONValue] = []
                 for attachment in item.attachments {
-                    guard connection == connectionGeneration, protocolReady else { return }
+                    guard connection == connectionGeneration, node == nodeGeneration, protocolReady else { return }
                     let file = try await preparedAttachment(attachment, client: client)
                     attachments.append(SummonReference(kind: "file", id: file.id).json)
                 }
-                guard connection == connectionGeneration, protocolReady else { return }
+                guard connection == connectionGeneration, node == nodeGeneration, protocolReady else { return }
                 var body: [String: SummonJSONValue] = ["text": .string(message.content), "clientId": .string(id),
                     "attachments": .array(attachments), "references": .array(message.references.map(\.json)),
                     "mentions": .array(message.mentions.map(SummonJSONValue.string))]
@@ -1198,7 +1317,7 @@ final class SummonStore {
                 submittingMessage = true
                 receipt = try await client.request(SummonReceipt.self, path: path, method: "POST", body: .object(body), clientID: id)
             }
-            guard connection == connectionGeneration else { return }
+            guard connection == connectionGeneration, node == nodeGeneration else { return }
             guard let receipt, receipt.message.clientId == id, receipt.message.roomId == item.roomID,
                   receipt.message.isOwn, !receipt.message.id.isEmpty else { throw SummonAPIError.invalidReceipt }
             deliveries[receipt.message.id] = receipt.deliveries
@@ -1214,17 +1333,17 @@ final class SummonStore {
             scheduleActiveRoomRefresh(item.roomID, delayMs: 120)
             Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(1600))
-                guard let self, self.foreground, connection == self.connectionGeneration,
+                guard let self, self.foreground, connection == self.connectionGeneration, node == self.nodeGeneration,
                       self.optimisticRoomWork[item.roomID]?.sentMessageID == receipt.message.id else { return }
                 await self.loadRoom(item.roomID)
                 try? await Task.sleep(for: .milliseconds(1800))
-                guard self.foreground, connection == self.connectionGeneration,
+                guard self.foreground, connection == self.connectionGeneration, node == self.nodeGeneration,
                       self.optimisticRoomWork[item.roomID]?.sentMessageID == receipt.message.id else { return }
                 await self.loadRoom(item.roomID)
             }
             scheduleRefresh()
         } catch {
-            guard connection == connectionGeneration else { return }
+            guard connection == connectionGeneration, node == nodeGeneration else { return }
             var rejected = false
             if submittingMessage, case SummonAPIError.http(let status, _, _) = error { rejected = [400, 413, 415, 422].contains(status) }
             updatePending(id) { $0.status = rejected ? "rejected" : "failed"; $0.error = error.localizedDescription }
@@ -1330,13 +1449,13 @@ final class SummonStore {
 
     private func business<T: Decodable & Sendable>(_ type: T.Type, _ path: String, _ method: String,
         _ body: SummonJSONValue?, clientID: String? = nil) async throws -> T {
-        let connection = connectionGeneration
+        let connection = connectionGeneration, node = nodeGeneration
         do {
             let result = try await apiClient().request(type, path: path, method: method, body: body, clientID: clientID)
-            guard connection == connectionGeneration else { throw CancellationError() }
+            guard connection == connectionGeneration, node == nodeGeneration else { throw CancellationError() }
             return result
         } catch {
-            if connection == connectionGeneration, (error as? SummonAPIError)?.interruptsProtocol == true {
+            if connection == connectionGeneration, node == nodeGeneration, (error as? SummonAPIError)?.interruptsProtocol == true {
                 handle(error)
             }
             throw error
@@ -1376,10 +1495,10 @@ final class SummonStore {
         switch event {
         case .connected:
             scheduleRefresh()
+        case .nodeChanged(let id):
+            if id == activeNodeID { scheduleRefresh(includeRemote: false) }
+            else { scheduleRemoteRefresh(id) }
         case .change:
-            if let id = activeRoomID, protocolReady {
-                scheduleActiveRoomRefresh(id, delayMs: 120)
-            }
             scheduleRefresh()
         case .keepAlive: break
         }
@@ -1388,12 +1507,13 @@ final class SummonStore {
     private func scheduleActiveRoomRefresh(_ roomID: String, delayMs: Int = 120) {
         guard foreground, protocolReady else { return }
         activeRoomRefreshTask?.cancel()
-        let connection = connectionGeneration
+        let connection = connectionGeneration, node = nodeGeneration
         activeRoomRefreshTask = Task { [weak self] in
             if delayMs > 0 {
                 do { try await Task.sleep(for: .milliseconds(delayMs)) } catch { return }
             }
             guard let self, self.foreground, connection == self.connectionGeneration else { return }
+            guard node == self.nodeGeneration else { return }
             self.activeRoomRefreshTask = nil
             await self.loadRoom(roomID)
         }
@@ -1411,14 +1531,40 @@ final class SummonStore {
         }
     }
 
-    private func scheduleRefresh() {
+    private func scheduleRemoteRefresh(_ id: String) {
+        guard foreground, id != activeNodeID, let client else { return }
+        remotePending.insert(id)
+        guard remoteRefreshTask == nil else { return }
+        let connection = connectionGeneration
+        remoteRefreshTask = Task {
+            defer { if connection == connectionGeneration { remoteRefreshTask = nil } }
+            while !Task.isCancelled, connection == connectionGeneration, !remotePending.isEmpty {
+                do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+                let pending = remotePending
+                remotePending.removeAll()
+                for id in pending where onlineNodes.contains(where: { $0.id == id }) && id != activeNodeID {
+                    let snapshot = try? await client.forNode(id).request(SummonState.self, path: "/api/state")
+                    guard connection == connectionGeneration, !Task.isCancelled else { return }
+                    if let snapshot, id != activeNodeID, onlineNodes.contains(where: { $0.id == id }) {
+                        remoteNodeRooms[id] = snapshot.rooms
+                        remoteNodeBots[id] = snapshot.bots
+                    }
+                }
+            }
+        }
+    }
+
+    private func scheduleRefresh(includeRemote: Bool = true) {
+        includeRemoteOnRefresh = includeRemoteOnRefresh || includeRemote
         guard foreground, refreshTask == nil else { return }
         let connection = connectionGeneration
         refreshTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
             guard let self, connection == self.connectionGeneration else { return }
             self.refreshTask = nil
-            await self.refresh()
+            let includeRemote = self.includeRemoteOnRefresh
+            self.includeRemoteOnRefresh = false
+            await self.refresh(includeRemote: includeRemote)
         }
     }
 
@@ -1458,6 +1604,7 @@ final class SummonStore {
 
     private struct LocalSnapshot: Codable {
         var endpoint: String
+        var nodeID: String?
         var historyEpoch: String?
         var bots: [SummonBot]
         var rooms: [SummonRoom]
@@ -1468,6 +1615,10 @@ final class SummonStore {
 
     private struct LocalComposer: Codable {
         var endpoint: String
+        var nodeID: String?
+        var nodes: [String: LocalComposer]?
+        var taskIDs: [String: String]?
+        var taskTitles: [String: String]?
         var pendingMessages: [SummonPendingMessage]
         var drafts: [String: String]
         var draftAttachments: [String: [SummonAttachment]]
@@ -1496,11 +1647,19 @@ final class SummonStore {
             return try? decoder.decode(type, from: data)
         }
         let composerURL = url.deletingLastPathComponent().appending(path: "composer.json")
-        if let snapshot = decode(LocalSnapshot.self, url), snapshot.endpoint == settings.storageKey {
+        if let snapshot = decode(LocalSnapshot.self, url), snapshot.endpoint == settings.storageKey, snapshot.nodeID == nil || snapshot.nodeID == activeNodeID {
             loadSnapshot(snapshot)
         }
         if let composer = decode(LocalComposer.self, composerURL), composer.endpoint == settings.storageKey {
-            loadComposer(composer)
+            otherComposers = composer.nodes ?? [:]
+            let owner = composer.nodeID ?? activeNodeID
+            if owner == activeNodeID { loadComposer(composer) }
+            else if let owner {
+                var previous = composer
+                previous.nodes = nil
+                otherComposers[owner] = previous
+                if let activeNodeID, let current = otherComposers.removeValue(forKey: activeNodeID) { loadComposer(current) }
+            }
         }
     }
 
@@ -1520,6 +1679,8 @@ final class SummonStore {
             guard entry.status == "sending" || entry.status == "queued" else { return entry }
             var value = entry; value.status = "failed"; value.error = "上次发送的保存状态待确认。"; return value
         }
+        draftTaskIDs = composer.taskIDs ?? [:]
+        draftTaskTitles = composer.taskTitles ?? [:]
         drafts.merge(composer.drafts) { _, latest in latest }
         draftAttachments.merge(composer.draftAttachments) { _, latest in latest }
         draftMentions.merge(composer.draftMentions ?? [:]) { _, latest in latest }
@@ -1527,12 +1688,17 @@ final class SummonStore {
         draftReferences.merge(composer.draftReferences ?? [:]) { _, latest in latest }
     }
 
+    private func currentComposer() -> LocalComposer {
+        LocalComposer(endpoint: settings.storageKey, nodeID: activeNodeID, taskIDs: draftTaskIDs, taskTitles: draftTaskTitles,
+            pendingMessages: pendingMessages, drafts: drafts, draftAttachments: draftAttachments,
+            draftMentions: draftMentions, draftReplies: draftReplies, draftReferences: draftReferences)
+    }
+
     @discardableResult
     private func persistComposer() -> Bool {
         guard let folder = snapshotURL?.deletingLastPathComponent() else { return false }
-        let composer = LocalComposer(endpoint: settings.storageKey,
-            pendingMessages: pendingMessages, drafts: drafts, draftAttachments: draftAttachments,
-            draftMentions: draftMentions, draftReplies: draftReplies, draftReferences: draftReferences)
+        var composer = currentComposer()
+        composer.nodes = otherComposers
         do {
             try saveLocal(composer, to: folder.appending(path: "composer.json"))
             return true
@@ -1557,7 +1723,7 @@ final class SummonStore {
         let trimmedHistory = messageHistory.mapValues { Array($0.suffix(100)) }
         let keptMessageIDs = Set(trimmedHistory.values.flatMap { $0.map(\.id) })
         let trimmedSummaries = messageSummaries.filter { keptMessageIDs.contains($0.key) }
-        let saved = LocalSnapshot(endpoint: settings.storageKey, historyEpoch: historyEpoch, bots: bots, rooms: rooms,
+        let saved = LocalSnapshot(endpoint: settings.storageKey, nodeID: activeNodeID, historyEpoch: historyEpoch, bots: bots, rooms: rooms,
             messageHistory: trimmedHistory, summaries: trimmedSummaries.isEmpty ? nil : trimmedSummaries, savedAt: lastSyncAt ?? Date())
         do {
             try saveLocal(saved, to: url)

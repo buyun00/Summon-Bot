@@ -1124,12 +1124,17 @@
   async function transitionToMainNewGroup({ preview = false, skipFinish = false } = {}) {
     if (ob.morphing) return;
     ob.morphing = true;
-    stopOAuthPoll();
-    stopBotWatchers();
     const api = ob.callbacks?.api;
     if (!preview && !skipFinish && api) {
-      await api('/api/onboarding/finish', 'POST', {}).catch(() => {});
+      try { await api('/api/onboarding/finish', 'POST', {}); }
+      catch (error) {
+        ob.morphing = false;
+        ob.callbacks?.toast?.(error.message || '无法进入工作台，请重试。', true);
+        return;
+      }
     }
+    stopOAuthPoll();
+    stopBotWatchers();
     // Prepare the New Group Draft screen underneath BEFORE fading out overlay so reveal is instant & 0-flash!
     await ob.callbacks?.onEnterNewGroup?.({ preview });
     document.documentElement.classList.remove('desktop-onboarding-window');
@@ -1431,7 +1436,7 @@
       return;
     }
     if (ob.open && onboarding.status === 'completed') {
-      void transitionToMainNewGroup({ preview: false });
+      void transitionToMainNewGroup({ preview: false, skipFinish: true });
     }
   }
 
@@ -1463,7 +1468,12 @@
       else if (feed) feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' });
       return;
     }
-    if (action === 'finish-to-main') return void transitionToMainNewGroup({ preview: ob.preview });
+    if (action === 'finish-to-main') {
+      btn.disabled = true;
+      try { await transitionToMainNewGroup({ preview: ob.preview }); }
+      finally { btn.disabled = false; }
+      return;
+    }
     if (action === 'retry-bot-check') {
       const botLabel = ob.botName || 'Summon';
       const engineLabel = engineDisplayName();

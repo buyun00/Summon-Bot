@@ -215,6 +215,7 @@ data class SummonMessage(
     val internalOnly: Boolean = false,
     val awaitingReply: Boolean = false,
     val acks: List<SummonMessageAck> = emptyList(),
+    val senderName: String? = null,
 ) {
     val isOwn: Boolean get() = senderId == "user"
     val stableListID: String get() = if (isOwn) (clientId ?: id) else id
@@ -230,6 +231,7 @@ data class SummonMessage(
 
     fun toJson(): SummonJson = SummonJson.obj(
         "id" to SummonJson.Str(id), "roomId" to SummonJson.Str(roomId), "senderId" to SummonJson.Str(senderId),
+        "senderName" to senderName.strOrNull(),
         "content" to SummonJson.Str(content), "attachments" to SummonJson.Arr(attachments.map(SummonAttachment::toJson)),
         "references" to SummonJson.Arr(references.map(SummonReference::toJson)), "mentions" to mentions.toJsonStrings(),
         "replyTo" to replyTo.strOrNull(), "clientId" to clientId.strOrNull(), "createdAt" to createdAt.strOrNull(),
@@ -249,6 +251,7 @@ data class SummonMessage(
             id = json["id"].string ?: throw SummonApiException.invalidResponse,
             roomId = json["roomId"].string ?: throw SummonApiException.invalidResponse,
             senderId = json["senderId"].string ?: "platform",
+            senderName = json["senderName"].string,
             content = json["content"].string.orEmpty(),
             attachments = json["attachments"].array.orEmpty().map(SummonAttachment::parse),
             references = json["references"].array.orEmpty().mapNotNull(SummonReference::parse),
@@ -878,6 +881,7 @@ data class SummonHubNode(
     val platform: String? = null,
     val hostname: String? = null,
     val online: Boolean = false,
+    val isLocal: Boolean = false,
 ) {
     companion object {
         fun parse(json: SummonJson): SummonHubNode = SummonHubNode(
@@ -886,6 +890,7 @@ data class SummonHubNode(
             platform = json["platform"].string,
             hostname = json["hostname"].string,
             online = json["online"].bool == true,
+            isLocal = json["isLocal"].bool == true,
         )
     }
 }
@@ -893,7 +898,9 @@ data class SummonHubNode(
 data class SummonHubAuthResult(
     val username: String,
     val displayName: String,
-    val token: String,
+    val token: String?,
+    val mode: String?,
+    val localNodeId: String?,
 )
 
 data class SummonUserProfile(

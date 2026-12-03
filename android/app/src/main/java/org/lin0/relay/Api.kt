@@ -49,21 +49,22 @@ class SummonApiClient(val baseURL: URI, private val token: String, val nodeID: S
 
     fun forNode(id: String?): SummonApiClient = SummonApiClient(baseURL, token, id)
 
-    fun hubLogin(username: String, password: String): SummonHubAuthResult {
-        val data = requestJson("/hub/auth/login", "POST", SummonJson.obj(
+    fun hubLogin(username: String, password: String, hubURL: String? = null): SummonHubAuthResult {
+        val fields = mutableListOf(
             "username" to SummonJson.Str(username),
             "password" to SummonJson.Str(password),
             "clientType" to SummonJson.Str("android"),
             "deviceLabel" to SummonJson.Str("Android"),
-        ))
+        )
+        hubURL?.let { fields.add("hubUrl" to SummonJson.Str(it)) }
+        val data = requestJson("/hub/auth/login", "POST", SummonJson.obj(*fields.toTypedArray()))
         val user = data["user"]
-        val tok = data["token"].string ?: throw SummonApiException.invalidResponse
         val uname = user["username"].string ?: username
         val dname = user["displayName"].string?.ifBlank { uname } ?: uname
-        return SummonHubAuthResult(uname, dname, tok)
+        return SummonHubAuthResult(uname, dname, data["token"].string, data["mode"].string, data["localNodeId"].string)
     }
 
-    fun hubRegister(inviteCode: String, username: String, password: String, displayName: String?): SummonHubAuthResult {
+    fun hubRegister(inviteCode: String, username: String, password: String, displayName: String?, hubURL: String? = null): SummonHubAuthResult {
         val fields = mutableListOf(
             "inviteCode" to SummonJson.Str(inviteCode),
             "username" to SummonJson.Str(username),
@@ -71,13 +72,13 @@ class SummonApiClient(val baseURL: URI, private val token: String, val nodeID: S
             "clientType" to SummonJson.Str("android"),
             "deviceLabel" to SummonJson.Str("Android"),
         )
+        hubURL?.let { fields.add("hubUrl" to SummonJson.Str(it)) }
         if (!displayName.isNullOrBlank()) fields.add("displayName" to SummonJson.Str(displayName))
         val data = requestJson("/hub/auth/register", "POST", SummonJson.obj(*fields.toTypedArray()))
         val user = data["user"]
-        val tok = data["token"].string ?: throw SummonApiException.invalidResponse
         val uname = user["username"].string ?: username
         val dname = user["displayName"].string?.ifBlank { uname } ?: uname
-        return SummonHubAuthResult(uname, dname, tok)
+        return SummonHubAuthResult(uname, dname, data["token"].string, data["mode"].string, data["localNodeId"].string)
     }
 
     fun hubNodes(): List<SummonHubNode> {
@@ -258,7 +259,8 @@ class SummonEventStream(private val client: SummonApiClient) {
 sealed class SummonStreamEvent {
     data object Connected : SummonStreamEvent()
     data object KeepAlive : SummonStreamEvent()
-    data class Change(val type: String?, val roomID: String?, val botID: String?) : SummonStreamEvent()
+    data class NodeChanged(val nodeID: String) : SummonStreamEvent()
+    object Change : SummonStreamEvent()
 }
 
 private class SummonSseParser {
@@ -304,8 +306,8 @@ private class SummonSseParser {
             val payload = runCatching { SummonJson.parse(lines.joinToString("\n")) }.getOrNull()
             val type = payload?.get("type")?.string ?: name
             if (type == "connected") return SummonStreamEvent.Connected
-            val roomID = payload?.get("roomId")?.string ?: if (type == "room") payload?.get("id")?.string else null
-            return SummonStreamEvent.Change(type, roomID, payload?.get("botId")?.string)
+            if (type == "node.event") payload?.get("nodeId")?.string?.let { return SummonStreamEvent.NodeChanged(it) }
+            return SummonStreamEvent.Change
         }
         if (value.startsWith(":")) {
             hasComment = true

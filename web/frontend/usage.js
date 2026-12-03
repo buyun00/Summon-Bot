@@ -15,7 +15,11 @@ globalThis.SummonUsage = (() => {
   const percent = value => value === null || value === undefined ? '—' : `${(value * 100).toFixed(1)}%`;
   const money = totals => !totals?.pricedCalls ? '—' : `$${totals.costMin.toFixed(4)}–${totals.costMax.toFixed(4)}`;
   const time = value => value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
-  const keyFor = (selected = view.selected, offset = view.offset) => `${view.period}:${selected?.kind || 'all'}:${selected?.id || ''}:${offset}`;
+  const keyFor = (selected = view.selected, offset = view.offset) =>
+    JSON.stringify([globalThis.SummonHub?.state?.activeNodeId, view.period, selected?.kind, selected?.id, offset]);
+  function changeNode() {
+    view.selected = null; view.offset = 0; view.expanded.clear();
+  }
   async function fetchPage(api, selected, offset) {
     const key = keyFor(selected, offset);
     if (view.loading.has(key)) return view.loading.get(key);
@@ -77,5 +81,5 @@ globalThis.SummonUsage = (() => {
       ${unknown?.calls ? `<p class="usage-unassigned">未归属会话：${number(unknown.totalTokens)} Token · ${number(unknown.calls)} 次<button class="text-button" data-action="usage-select" data-kind="room" data-id="" data-name="未归属会话">查看明细</button></p>` : ''}</section>${detail}
       <footer class="usage-footnote"><p>按供应商返回的输入、输出与缓存字段统计；未返回的明细保持未知。订阅来源记录 Token，不换算成 API 扣费或余额。</p><p>统计包括聊天、工作、路由及压缩 / 整理 / 组装。历史仅回填原有 Token 记录，缺失回执无法追溯，不能代替完整账单。DeepSeek 费用为美元低峰至高峰参考区间，单价核对于 2026-11-03；其他 API 使用已知模型目录单价，实际扣费以供应商账单为准。<a href="https://api-docs.deepseek.com/quick_start/pricing/" target="_blank" rel="noopener noreferrer">官方价格</a> · <a href="https://api-docs.deepseek.com/guides/kv_cache/" target="_blank" rel="noopener noreferrer">缓存规则</a></p></footer></div>`;
   }
-  return { render, load, act };
+  return { render, load, act, changeNode };
 })();
