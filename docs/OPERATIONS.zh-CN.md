@@ -2,7 +2,7 @@
 
 # 运行维护
 
-作者的 Windows 主机由独立安装的 Tauri 桌面端运行 `%LOCALAPPDATA%/Summon Bot/summon-runtime`，业务数据位于 `D:/Relay-Bot-data`。公网入口 `https://bot.lin0.org` 和本机入口 `http://127.0.0.1:8787` 指向同一实例。客户端远程配对时默认连接中转 Hub `https://summon.jiayan.ink`。
+作者的 Windows 主机由独立安装的 Tauri 桌面端运行 `%LOCALAPPDATA%/Summon Bot/summon-runtime`，业务数据位于 `D:/Relay-Bot-data`，本机回环地址为 `http://127.0.0.1:8787`（供桌面客户端直接加载）。客户端远程配对时默认连接中转 Hub `https://summon.jiayan.ink`。
 
 > **外部新装说明**：在新电脑上直接安装 GitHub Releases 发布的 Tauri 桌面端时，不需要创建 `D:/Relay-Bot-data`。客户端仅在检测到该目录已存在时沿用，新机器默认将数据保存在系统用户目录下（Windows：`%APPDATA%\Relay\data`，macOS：`~/Library/Application Support/Relay/data`）。[数据目录选择](../scripts/installation/desktop.mjs#L54-L60) · [默认中枢地址](../web/backend/relay-connector.mjs#L8)
 

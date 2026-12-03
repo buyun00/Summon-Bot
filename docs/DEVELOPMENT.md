@@ -46,7 +46,7 @@ Tauri queries the local and GitHub manifests in parallel. Android queries localh
 
 ## 5. Pure-Development Constraints & Delivery Discipline
 
-- **Single formal environment**: Only `https://bot.lin0.org` (local `http://127.0.0.1:8787`) runs. Never spin up dev, test, or temporary preview servers or alternate data roots. Deliver source changes through the formal install pipeline in [Operations & Maintenance](OPERATIONS.md).
+- **Single formal environment**: Only the local Tauri embedded runtime (`http://127.0.0.1:8787`, with remote access through Relay Hub `https://summon.jiayan.ink`) runs; verify directly in Summon clients (the legacy `https://bot.lin0.org` tunnel is retired). Never spin up dev, test, or temporary preview servers or alternate data roots. Deliver source changes through the formal install pipeline in [Operations & Maintenance](OPERATIONS.md).
 - **Local runtime and builds** use the latest version. On delivery, update live references and remove superseded local builds, configurations, obsolete docs, intermediate directories, rollback copies, and legacy compatibility branches. Data schema shifts migrate valid chats, memories, tool records, and user files once, then remove the migration code.
 - **No unrequested test/hash overhead**: Unless explicitly requested by the user, do not run regression, unit, integration, browser, or live-model tests; do not write or restore tests; do not compute or compare file/directory/artifact hashes; and never gate delivery on extra verification reports.
 - **Runtime & credentials**: Build and install with Node.js 24+. Reuse host private configs for model and signing credentials—never send test prompts to models or populate cleared user chat history just to inspect UI.

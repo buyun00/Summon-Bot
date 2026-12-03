@@ -2,7 +2,7 @@
 
 # Operations & Maintenance
 
-On the author's Windows host, the installed Tauri desktop client runs `%LOCALAPPDATA%/Summon Bot/summon-runtime` with business data in `D:/Relay-Bot-data`. The public URL `https://bot.lin0.org` and loopback URL `http://127.0.0.1:8787` reach the same instance. For remote pairing, clients default to the Relay Hub at `https://summon.jiayan.ink`.
+On the author's Windows host, the installed Tauri desktop client runs `%LOCALAPPDATA%/Summon Bot/summon-runtime` with business data in `D:/Relay-Bot-data`, serving loopback `http://127.0.0.1:8787` for the desktop client. For remote pairing, clients default to the Relay Hub at `https://summon.jiayan.ink`.
 
 > **Fresh installs on other machines**: External users installing the Tauri desktop package from GitHub Releases do not need `D:/Relay-Bot-data`. The desktop app reuses `D:/Relay-Bot-data` only if it already exists on Windows; otherwise it defaults to `%APPDATA%\Relay\data` on Windows and `~/Library/Application Support/Relay/data` on macOS. [Data root resolution](../scripts/installation/desktop.mjs#L54-L60) · [Default Hub URL](../web/backend/relay-connector.mjs#L8)
 
