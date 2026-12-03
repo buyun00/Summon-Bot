@@ -243,6 +243,10 @@
 - [iOS TestFlight 与推送](docs/IOS_TESTFLIGHT.zh-CN.md)
 - [macOS 签名与公证](docs/MACOS_SIGNING.zh-CN.md)
 
+## 许可证
+
+Summon Bot 的原创代码和文档采用 [MIT 许可证](LICENSE)。第三方组件和素材适用各自的许可证。
+
 [返回语言导览](#top)
 
 </details>
@@ -467,6 +471,10 @@ All detailed guides are maintained in both English and Simplified Chinese:
 - [Client Releases & Auto-Update](docs/CLIENT_RELEASES.md)
 - [iOS TestFlight & APNs](docs/IOS_TESTFLIGHT.md)
 - [macOS Signing & Notarization](docs/MACOS_SIGNING.md)
+
+## License
+
+Summon Bot's original code and documentation are licensed under the [MIT License](LICENSE). Third-party components and assets are covered by their respective licenses.
 
 [Back to the language guide](#top)
 
