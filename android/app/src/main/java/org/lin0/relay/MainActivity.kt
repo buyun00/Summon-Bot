@@ -176,7 +176,13 @@ private fun SummonApp(model: SummonViewModel = viewModel()) {
                         composable("chat/{roomId}", arguments = listOf(navArgument("roomId") { type = NavType.StringType })) { entry ->
                             val id = URLDecoder.decode(entry.arguments?.getString("roomId").orEmpty(), "UTF-8")
                             androidx.compose.runtime.key(store.activeNodeID, id) {
-                                ChatScreen(store, id, onBack = { nav.popBackStack() }, onOpenModels = { nav.navigate("models") })
+                                ChatScreen(
+                                    store = store,
+                                    roomID = id,
+                                    onBack = { nav.popBackStack() },
+                                    onOpenModels = { nav.navigate("models") },
+                                    onJumpRoom = { targetId -> nav.navigate("chat/${URLEncoder.encode(targetId, "UTF-8")}") },
+                                )
                             }
                         }
                         composable("usage") { TokenUsageScreen(store = store, onBack = { nav.popBackStack() }) }

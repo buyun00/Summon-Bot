@@ -1,5 +1,5 @@
 import { listBotMemoryItems, readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
-import { botMaintenanceRoomId, defaultPublicDuty, eggbotRole, groupLeadRole } from '../../../capabilities/bot-management/roles.mjs';
+import { botMaintenanceRoomId, defaultPublicDuty, eggbotRole, groupLeadRole, isBuiltinSystemRoom, summonHubRoomId } from '../../../capabilities/bot-management/roles.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
 import { buildFastReadSystemPrompt } from './fast-read-decision.mjs';
 import { contextTokens, roomChatMessage, textMessage } from '../context/projection.mjs';
@@ -31,6 +31,7 @@ const roomEvent = message => ({
   ...(message.prompt ? { prompt: message.prompt } : {}),
   ...(message.promptResponse ? { prompt_response: message.promptResponse } : {}),
   ...(message.promptAnswer ? { prompt_answer: message.promptAnswer } : {}),
+  ...(message.card ? { card: message.card } : {}),
 });
 
 export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch, eventIds, snapshot, namingContext, model }) {
@@ -154,8 +155,9 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
     }
   }
   const hasSpecialistMember = members.some(m => m.kind === 'bot' && m.role !== groupLeadRole && m.role !== eggbotRole);
+  const isSummonHub = room.id === summonHubRoomId;
   const isNewEmptyGroup = room.mode === 'group'
-    && room.id !== botMaintenanceRoomId
+    && !isBuiltinSystemRoom(room.id)
     && !room.origin_room
     && !hasSpecialistMember
     && rawHistoryEvents.length <= 4;
@@ -181,6 +183,7 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
     room: {
       id: room.id,
       name: room.name || room.id,
+      ...(isSummonHub ? { is_summon_hub: true } : {}),
       ...(isNewEmptyGroup ? { is_new_group: true } : {}),
       ...(availableTeamBots.length ? { available_team_bots: availableTeamBots } : {}),
       ...(room.workspace?.name || room.workspace?.path ? { workspace: room.workspace.name || room.workspace.path } : {}),

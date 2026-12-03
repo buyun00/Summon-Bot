@@ -259,14 +259,14 @@ export class AttentionField {
       : (domain === 'external.watch' ? 8 : domain === 'host.onboarding' ? 48 : 12);
 
     const saved = this.store.transaction(() => {
-      const existing = this.store.list(tensionRecords).find(item =>
-        ACTIVE_STATUSES.has(item.status) &&
-        item.domain === domain &&
-        item.subject === subject &&
-        (item.room_id || null) === roomId &&
-        !(taskId && item.task_id && item.task_id !== taskId) &&
-        !(originMessageId && item.origin_message_id && item.origin_message_id !== originMessageId),
-      );
+      const existing = this.store.list(tensionRecords).find(item => {
+        if (!ACTIVE_STATUSES.has(item.status) || item.domain !== domain || item.subject !== subject || (item.room_id || null) !== roomId) {
+          return false;
+        }
+        if (taskId && item.task_id) return item.task_id === taskId;
+        if (originMessageId && item.origin_message_id && item.origin_message_id !== originMessageId) return false;
+        return true;
+      });
 
       if (existing) {
         const { merged, added } = mergeEvidenceRefs(existing.evidence_refs || [], incomingEvidence);
@@ -611,7 +611,8 @@ export class AttentionField {
     return this.store.list(tensionRecords)
       .filter(item => {
         if (!ACTIVE_STATUSES.has(item.status) || !item.needs_external_check) return false;
-        if (item.expires_at && Date.parse(item.expires_at) <= nowMs) return false;
+        const pinnedDeliverable = Boolean(item.delivery_owner && (item.deliverable || item.task_id));
+        if (!pinnedDeliverable && item.expires_at && Date.parse(item.expires_at) <= nowMs) return false;
         const nextAt = item.check_state?.next_check_at ? Date.parse(item.check_state.next_check_at) : 0;
         return !nextAt || nextAt <= nowMs;
       })

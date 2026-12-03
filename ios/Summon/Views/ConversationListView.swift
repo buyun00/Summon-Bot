@@ -110,7 +110,8 @@ private struct HomeOrganization: Codable, Equatable, Sendable {
     }
 }
 
-private let botMaintenanceRoomID = "room-default-bot-maintenance"
+private let botMaintenanceRoomID = SummonRoom.botMaintenanceRoomID
+private let summonHubRoomID = SummonRoom.summonHubRoomID
 
 private enum ConversationRoute: Hashable {
     case room(String)
@@ -128,6 +129,7 @@ private struct HomeEntry: Identifiable {
     let fullPreview: String
     let timestamp: String
     let sortDate: String
+    let isHub: Bool
     let isSystem: Bool
     let isWorking: Bool
 
@@ -137,7 +139,6 @@ private struct HomeEntry: Identifiable {
 
 private enum HomeSheet: Identifiable {
     case panel
-    case field
     case settings
     case quota(String)
     case archived
@@ -145,7 +146,6 @@ private enum HomeSheet: Identifiable {
     var id: String {
         switch self {
         case .panel: "panel"
-        case .field: "field"
         case .settings: "settings"
         case .quota(let role): "quota:\(role)"
         case .archived: "archived"
@@ -206,13 +206,18 @@ struct ConversationListView: View {
                 fullText = raw.isEmpty ? singleLine : raw
             } else if let last {
                 let body = last.previewText
-                let sender = store.name(for: last)
-                singleLine = "\(sender)：\(body)"
+                if let card = last.card {
+                    let source = card["source_room_name"].string ?? card["title"].string ?? (card["kind"].string == "reminder" ? "提醒" : card["kind"].string == "idea" ? "建议" : "动态")
+                    singleLine = "\(source)：\(body)"
+                } else {
+                    let sender = store.name(for: last)
+                    singleLine = "\(sender)：\(body)"
+                }
                 let raw = last.content.trimmingCharacters(in: .whitespacesAndNewlines)
                 fullText = raw.isEmpty ? singleLine : raw
             } else {
-                singleLine = "开始聊天"
-                fullText = "还没有消息，点按开始对话。"
+                singleLine = room.isHub ? "随手问 · 通知与提醒" : "开始聊天"
+                fullText = room.isHub ? "随手问点什么、搜动态，或说“几天后提醒我…”" : "还没有消息，点按开始对话。"
             }
             let date = last?.createdAt ?? room.updatedAt ?? room.createdAt ?? ""
             let entryKey = multiOnline && !nodeID.isEmpty ? "room:\(nodeID):\(room.id)" : "room:\(room.id)"
@@ -226,6 +231,7 @@ struct ConversationListView: View {
                 fullPreview: fullText,
                 timestamp: SummonFormat.time(last?.createdAt),
                 sortDate: date,
+                isHub: room.id == summonHubRoomID,
                 isSystem: room.id == botMaintenanceRoomID,
                 isWorking: activeBot != nil
             )
@@ -258,16 +264,21 @@ struct ConversationListView: View {
         }
     }
 
+    private var hubEntry: HomeEntry? {
+        guard trimmedQuery.isEmpty else { return nil }
+        return visibleEntries.first(where: \.isHub)
+    }
+
     private var pinnedEntries: [HomeEntry] {
         guard trimmedQuery.isEmpty else { return [] }
         let byKey = Dictionary(uniqueKeysWithValues: visibleEntries.map { ($0.key, $0) })
-        return org.pinnedKeys.compactMap { byKey[$0] }
+        return org.pinnedKeys.compactMap { byKey[$0] }.filter { !$0.isHub }
     }
 
     private var unpinnedEntries: [HomeEntry] {
         guard trimmedQuery.isEmpty else { return filteredEntries }
         let pinned = Set(org.pinnedKeys)
-        return visibleEntries.filter { !pinned.contains($0.key) }
+        return visibleEntries.filter { !$0.isHub && !pinned.contains($0.key) }
     }
 
     private var defaultFolderEntries: [HomeEntry] {
@@ -335,6 +346,57 @@ struct ConversationListView: View {
                         .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 8, trailing: 20))
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
+                }
+
+                if let hubEntry {
+                    Button { openEntry(hubEntry) } label: {
+                        HStack(spacing: 14) {
+                            entryAvatar(hubEntry, size: 50)
+                                .overlay(alignment: .bottomTrailing) {
+                                    if hubEntry.isWorking {
+                                        Circle()
+                                            .fill(Color.orange)
+                                            .frame(width: 11, height: 11)
+                                            .overlay { Circle().strokeBorder(SummonTheme.background, lineWidth: 2) }
+                                    }
+                                }
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Text(hubEntry.title)
+                                        .summonFont(.body, weight: .semibold)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 8)
+                                    if !hubEntry.timestamp.isEmpty {
+                                        Text(hubEntry.timestamp)
+                                            .summonFont(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                }
+                                Text(hubEntry.preview)
+                                    .summonFont(.footnote)
+                                    .foregroundStyle(hubEntry.isWorking ? Color.orange : Color.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(SummonTheme.hairline, lineWidth: 0.7)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(SummonPressStyle(compact: true))
+                    .contextMenu {
+                        entryContextMenu(hubEntry)
+                    } preview: {
+                        entryPreviewCard(hubEntry)
+                    }
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 10, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
                 }
 
                 if !pinnedEntries.isEmpty {
@@ -495,36 +557,19 @@ struct ConversationListView: View {
                     .accessibilityLabel("\(store.userDisplayName)，菜单，\(store.isConnected ? "已连接" : "正在连接")")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 14) {
-                        Button { activeSheet = .field } label: {
-                            ZStack(alignment: .topTrailing) {
-                                Image(systemName: "sparkles").summonFont(.title3)
-                                if store.fieldSummary.badgeCount > 0 {
-                                    Text(store.fieldSummary.badgeCount > 99 ? "99+" : "\(store.fieldSummary.badgeCount)")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 4)
-                                        .frame(minWidth: 16, minHeight: 16)
-                                        .background(SummonTheme.ok, in: Capsule())
-                                        .offset(x: 8, y: -6)
-                                }
-                            }
-                        }
-                        .accessibilityLabel("动态与想法")
-                        .disabled(!store.protocolReady)
-
-                        Button { path.append(.newGroup) } label: {
-                            Image(systemName: "plus").summonFont(.title2)
-                        }
-                        .accessibilityLabel("新建群聊")
-                        .disabled(!store.protocolReady)
+                    Button { path.append(.newGroup) } label: {
+                        Image(systemName: "plus").summonFont(.title2)
                     }
+                    .accessibilityLabel("新建群聊")
+                    .disabled(!store.protocolReady)
                 }
             }
             .navigationDestination(for: ConversationRoute.self) { route in
                 switch route {
                 case .room(let id):
-                    ChatView(roomID: id).id([store.activeNodeID, id])
+                    ChatView(roomID: id, onJumpRoom: { targetID in
+                        openRoom(targetID)
+                    }).id([store.activeNodeID, id])
                 case .newGroup:
                     NewGroupDraftView { room in
                         path = [.room(room.id)]
@@ -582,14 +627,6 @@ struct ConversationListView: View {
                             activeSheet = nil
                             openRoom(roomID)
                         }
-                    }
-                    .presentationDetents([.medium, .large])
-                    .presentationDragIndicator(.visible)
-                    .presentationCornerRadius(28)
-                case .field:
-                    FieldOverviewSheetView { roomID in
-                        activeSheet = nil
-                        openRoom(roomID)
                     }
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
@@ -952,6 +989,14 @@ struct ConversationListView: View {
 
     @ViewBuilder
     private func entryContextMenu(_ entry: HomeEntry) -> some View {
+        if entry.isHub {
+            Button("提醒与偏好", systemImage: "info.circle") {
+                activeSheet = .roomDetails(entry.roomID)
+            }
+            Button("勿扰与主动设置", systemImage: "gearshape") {
+                activeSheet = .settings
+            }
+        } else {
         let pinned = org.isPinned(entry.key)
         Button(pinned ? "取消置顶" : "置顶", systemImage: pinned ? "pin.slash" : "pin") {
             withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82)) {
@@ -994,6 +1039,7 @@ struct ConversationListView: View {
             withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.84)) {
                 org.setHidden(entry.key, hidden: true)
             }
+        }
         }
     }
 

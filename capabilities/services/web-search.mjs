@@ -98,7 +98,7 @@ function extractAnthropicOutput(data) {
 
 function isToolUnsupportedError(status, errText) {
   const msg = String(errText || '');
-  if (!/unsupported|invalid tool|not supported|unknown tool|tools?.*not allowed|unrecognized|not available for this model|does not support.*(?:tool|search)/i.test(msg)) {
+  if (!/(?:invalid|unknown|unsupported|unrecognized)\s+(?:tool|search|web_search|x_search|function)|(?:tool|tools|search|web_search|x_search)[^.\n]{0,60}(?:not supported|not allowed|unsupported|not available|unrecognized)|does not support[^.\n]{0,40}(?:tool|search|web_search|x_search)/i.test(msg)) {
     return false;
   }
   return status === 0 || [400, 404, 422].includes(status);

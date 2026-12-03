@@ -185,6 +185,38 @@ struct ConnectionSettingsView: View {
                     Text(SummonPush.shared.status).foregroundStyle(.secondary)
                     Button("启用消息通知") { Task { await SummonPush.shared.enable() } }
                     Link("打开系统通知设置", destination: URL(string: UIApplication.openNotificationSettingsURLString)!)
+                    if store.protocolReady {
+                        let ps = store.proactiveSettings
+                        let implicitOn = ps["implicit_proactive_enabled"].bool != false
+                        let quietOn = ps["quiet_hours"]["enabled"].bool != false
+                        let quietStart = ps["quiet_hours"]["start"].string ?? "23:00"
+                        let quietEnd = ps["quiet_hours"]["end"].string ?? "08:00"
+                        Toggle("允许后台隐式主动提醒", isOn: Binding(
+                            get: { implicitOn },
+                            set: { value in
+                                Task { try? await store.updateProactiveSettings(["implicit_proactive_enabled": .bool(value)]) }
+                            }
+                        ))
+                        Toggle("全局勿扰（\(quietStart)–\(quietEnd)）", isOn: Binding(
+                            get: { quietOn },
+                            set: { value in
+                                Task {
+                                    try? await store.updateProactiveSettings([
+                                        "quiet_hours": .object([
+                                            "enabled": .bool(value),
+                                            "start": .string(quietStart),
+                                            "end": .string(quietEnd),
+                                        ])
+                                    ])
+                                }
+                            }
+                        ))
+                        NavigationLink {
+                            FieldOverviewSheetView(embedded: true)
+                        } label: {
+                            Label("后台运行诊断", systemImage: "waveform.path.ecg")
+                        }
+                    }
                 }
                 Section {
                     Text("草稿和待确认的发送保存在这台设备。重新连接后，可按原发送记录查询保存状态。")

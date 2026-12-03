@@ -127,6 +127,17 @@ export class PulseGlanceRuntime {
       return;
     }
 
+    const isHandoff = ['step_contributed', 'delivery_transferred'].includes(event?.trigger_type);
+    const isOnboarding = tension.domain === 'host.onboarding';
+    if (!isHandoff && !isOnboarding) {
+      const liveSettings = this.platform.nerves?.readProactiveSettings?.() || {};
+      const liveRoom = tension.room_id ? this.platform.store.get('rooms', tension.room_id) : null;
+      if (liveSettings.implicit_proactive_enabled === false || liveRoom?.proactivity_tier === 'off') {
+        finishRoute('processed', { pulse_glance_decision: 'sleep' });
+        return;
+      }
+    }
+
     // Fast path for initial onboarding landing: go straight to room main run so user sees prompt immediately.
     if (tension.domain === 'host.onboarding' && event.trigger_type === 'host_initialized') {
       const live = inbox.store.getRecord(R.route, route.id);
@@ -263,8 +274,13 @@ export class PulseGlanceRuntime {
     }
 
     const sourceKey = event.source_key || `tension:${tension.id}`;
+    const staleRevision = latestTension.revision !== readRevision;
 
     if (action === 'sleep') {
+      if (staleRevision) {
+        finishRoute('processed', { pulse_glance_decision: 'sleep' });
+        return;
+      }
       if (resolveReason) {
         try {
           // Use the revision actually read by the model so concurrent new evidence isn't silently closed.
@@ -275,7 +291,9 @@ export class PulseGlanceRuntime {
           });
         } catch {
           // Bot not allowed or revision moved due to concurrent update: keep silent.
-          this.bumpNoProgress(latestTension, bot.id, sourceKey, event.fingerprint || '');
+          if (this.platform.field.getTension(latestTension.id)?.revision === readRevision) {
+            this.bumpNoProgress(latestTension, bot.id, sourceKey, event.fingerprint || '');
+          }
         }
       } else {
         this.bumpNoProgress(latestTension, bot.id, sourceKey, event.fingerprint || '');
@@ -285,6 +303,10 @@ export class PulseGlanceRuntime {
     }
 
     if (action === 'defer') {
+      if (staleRevision) {
+        finishRoute('processed', { pulse_glance_decision: 'defer' });
+        return;
+      }
       const nextCount = (latestTension.check_state?.no_progress_count || 0) + 1;
       const requestedMin = Number(parsed.next_check_minutes);
       const delayMin = Number.isFinite(requestedMin) && requestedMin >= 5
@@ -308,7 +330,7 @@ export class PulseGlanceRuntime {
       const idea = parsed.idea && typeof parsed.idea === 'object' ? parsed.idea : {};
       if (idea.title && idea.summary) {
         try {
-          this.platform.field.recordIdea({
+          const savedIdea = this.platform.field.recordIdea({
             source_bot_id: bot.id,
             domain: latestTension.domain === 'team.reflect' ? 'team.reflect' : 'personal.discovery',
             visibility: latestTension.visibility || 'domain_private',
@@ -319,6 +341,7 @@ export class PulseGlanceRuntime {
             suggested_action: idea.suggested_action || '',
             evidence_refs: latestTension.evidence_refs || [],
           }, actor);
+          try { this.platform.surfaceIdeaToSummon?.(savedIdea); } catch {}
           if (latestTension.domain === 'team.reflect') {
             try {
               this.platform.field.resolveTension(latestTension.id, readRevision, actor, `已沉淀想法：${idea.title}`);
@@ -336,16 +359,25 @@ export class PulseGlanceRuntime {
 
     if (action === 'wake_main') {
       const settings = this.platform.nerves?.readProactiveSettings?.() || {};
-      const guard = this.platform.deliveries.checkAutonomousWakeGuard(bot.id, sourceKey, `${latestTension.revision}:${mode}`, {
-        mode: 'private_main',
-        limits: {
-          hourlyGlanceLimit: settings.hourly_glance_limit,
-          hourlyPrivateMainLimit: settings.hourly_private_main_limit,
-        },
-      });
-      if (!guard.allowed && latestTension.domain !== 'host.onboarding') {
-        finishRoute('processed', { pulse_glance_decision: 'defer' });
-        return;
+      if (!isHandoff && !isOnboarding) {
+        const liveRoom = latestTension.room_id ? this.platform.store.get('rooms', latestTension.room_id) : null;
+        if (settings.implicit_proactive_enabled === false || liveRoom?.proactivity_tier === 'off') {
+          finishRoute('processed', { pulse_glance_decision: 'sleep' });
+          return;
+        }
+      }
+      if (!isHandoff && !isOnboarding) {
+        const guard = this.platform.deliveries.checkAutonomousWakeGuard(bot.id, sourceKey, `${latestTension.revision}:${mode}`, {
+          mode: 'private_main',
+          limits: {
+            hourlyGlanceLimit: settings.hourly_glance_limit,
+            hourlyPrivateMainLimit: settings.hourly_private_main_limit,
+          },
+        });
+        if (!guard.allowed) {
+          finishRoute('processed', { pulse_glance_decision: 'defer' });
+          return;
+        }
       }
 
       let effectiveMode = mode;
@@ -354,7 +386,7 @@ export class PulseGlanceRuntime {
         if (roomCheck && !roomCheck.allowed) {
           if (roomCheck.downgrade === 'idea' && brief) {
             try {
-              this.platform.field.recordIdea({
+              const savedIdea = this.platform.field.recordIdea({
                 source_bot_id: bot.id,
                 domain: latestTension.domain === 'team.reflect' ? 'team.reflect' : 'personal.discovery',
                 visibility: latestTension.visibility || 'domain_private',
@@ -364,6 +396,7 @@ export class PulseGlanceRuntime {
                 summary: brief,
                 evidence_refs: latestTension.evidence_refs || [],
               }, actor);
+              try { this.platform.surfaceIdeaToSummon?.(savedIdea); } catch {}
             } catch {}
             finishRoute('processed', { pulse_glance_decision: 'idea' });
             return;

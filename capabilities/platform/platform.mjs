@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { bindModel } from '../../bot/src/agent/model.mjs';
-import { botMaintenanceLeadId, botMaintenanceRoomId, eggbotRole, groupLeadRole, roleIds } from '../bot-management/roles.mjs';
+import { botMaintenanceLeadId, botMaintenanceRoomId, eggbotRole, groupLeadRole, isBuiltinSystemRoom, roleIds, summonHubRoomId } from '../bot-management/roles.mjs';
+import { readHostProfile, writeHostProfile } from '../bot-management/folders.mjs';
 import { BotManager, activeControl, botRecords } from '../bot-management/service.mjs';
 import { EngineManager } from '../engines/service.mjs';
 import { CapabilityProfile } from '../engines/capability-profile.mjs';
@@ -118,6 +119,7 @@ export class SummonPlatform {
     this.knowledge.ensureRoot();
     const { changed } = this.store.transaction(() => this.manager.ensureDefaults());
     this.room.ensureMaintenanceRoom({ defaultWorkspaceId: defaultWs?.id || null });
+    this.room.ensureSummonHubRoom();
     this.store.transaction(() => {
       this.deliveries.syncObserverMemberships();
     });
@@ -260,7 +262,7 @@ export class SummonPlatform {
     let updatedRoom = null;
     this.store.transaction(() => {
       const room = this.store.get('rooms', roomId);
-      if (!room || room.archivedAt || room.mode !== 'group' || room.id === botMaintenanceRoomId) return;
+      if (!room || room.archivedAt || room.mode !== 'group' || isBuiltinSystemRoom(room.id)) return;
       const effectiveLeadId = room.lead_bot_id || (room.members || []).find(member =>
         member !== 'user' && this.store.get(botRecords, member)?.built_in_role?.id === groupLeadRole);
       if (botId && effectiveLeadId && botId !== effectiveLeadId) return;
@@ -288,6 +290,222 @@ export class SummonPlatform {
   removeRoomBase(botId, roomId) { return this.deliveries.removeBase(botId, roomId); }
   queueMessage(event) { return this.deliveries.queueMessage(event); }
   messageDeliveries(eventId) { return this.deliveries.messageDeliveries(eventId); }
+
+  surfaceToSummon({
+    kind = 'relay',
+    title = '',
+    summary = '',
+    badge = '',
+    urgent = false,
+    sourceRoomId = null,
+    sourceRoomName = null,
+    sourceMessageId = null,
+    sourceBotId = null,
+    sourceBotName = null,
+    sourceKey = null,
+    ideaId = null,
+    suggestedAction = null,
+    wakeupId = null,
+    createdFromAt = null,
+    webhookNotify = false,
+    respectPresence = true,
+  } = {}) {
+    const cleanSummary = String(summary || '').replace(/\r\n/g, '\n').trim().slice(0, 1200);
+    if (!cleanSummary) return { surfaced: false, reason: 'empty_summary' };
+    if (kind === 'relay' && sourceRoomId === summonHubRoomId) {
+      return { surfaced: false, reason: 'already_in_summon' };
+    }
+    if (kind === 'relay' && respectPresence && sourceRoomId && this.nerves?.isUserActivelyViewingRoom?.(sourceRoomId)) {
+      return { surfaced: false, reason: 'user_viewing_source_room' };
+    }
+    if (!this.store.get('rooms', summonHubRoomId)) {
+      this.room.ensureSummonHubRoom();
+    }
+    const resolvedSourceRoom = sourceRoomId ? this.store.get('rooms', sourceRoomId) : null;
+    const roomLabel = sourceRoomName || resolvedSourceRoom?.name || '';
+    const botLabel = sourceBotName || (sourceBotId ? this.store.get(botRecords, sourceBotId)?.name : '') || '';
+    const foldKey = sourceKey || (sourceRoomId ? `room:${sourceRoomId}` : null);
+    const nowIso = new Date().toISOString();
+
+    // Fold consecutive non-urgent relay cards from the same source within 20 minutes.
+    if (kind === 'relay' && !urgent && foldKey) {
+      const latest = this.room.latestVisibleMessage(summonHubRoomId);
+      const latestCard = latest?.card;
+      const ageMs = latest?.createdAt ? (Date.now() - Date.parse(latest.createdAt)) : Infinity;
+      if (latestCard?.kind === 'relay' && latestCard.status === 'open' && !latestCard.urgent
+          && (latestCard.source_key || (latestCard.source_room_id ? `room:${latestCard.source_room_id}` : null)) === foldKey
+          && Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= 20 * 60_000) {
+        const prevItems = Array.isArray(latestCard.items) && latestCard.items.length
+          ? latestCard.items
+          : [{
+              summary: latestCard.summary || latest.content || '',
+              at: latest.createdAt,
+              ...(latestCard.source_message_id ? { source_message_id: latestCard.source_message_id } : {}),
+              ...(latestCard.source_bot_name ? { source_bot_name: latestCard.source_bot_name } : {}),
+            }];
+        const nextItems = [...prevItems, {
+          summary: cleanSummary,
+          at: nowIso,
+          ...(sourceMessageId ? { source_message_id: sourceMessageId } : {}),
+          ...(botLabel ? { source_bot_name: botLabel } : {}),
+        }].slice(-10);
+        const updated = this.room.updateMessageCard(latest.id, {
+          summary: cleanSummary,
+          ...(sourceMessageId ? { source_message_id: sourceMessageId } : {}),
+          ...(botLabel ? { source_bot_name: botLabel } : {}),
+          items: nextItems,
+        }, { content: cleanSummary });
+        return { surfaced: true, folded: true, message: updated };
+      }
+    }
+
+    const card = {
+      kind,
+      status: 'open',
+      ...(title ? { title: String(title).trim().slice(0, 140) } : {}),
+      summary: cleanSummary,
+      ...(badge ? { badge: String(badge).trim().slice(0, 40) } : {}),
+      ...(urgent ? { urgent: true } : {}),
+      ...(sourceRoomId ? { source_room_id: sourceRoomId } : {}),
+      ...(roomLabel ? { source_room_name: roomLabel } : {}),
+      ...(sourceMessageId ? { source_message_id: sourceMessageId } : {}),
+      ...(sourceBotId ? { source_bot_id: sourceBotId } : {}),
+      ...(botLabel ? { source_bot_name: botLabel } : {}),
+      ...(foldKey ? { source_key: foldKey } : {}),
+      ...(ideaId ? { idea_id: ideaId } : {}),
+      ...(suggestedAction ? { suggested_action: String(suggestedAction).trim().slice(0, 320) } : {}),
+      ...(wakeupId ? { wakeup_id: wakeupId } : {}),
+      ...(createdFromAt ? { created_from_at: createdFromAt } : {}),
+    };
+    const receipt = this.room.send(summonHubRoomId, {
+      text: cleanSummary,
+      card,
+    }, 'system', {
+      skipDelivery: true,
+      excludeFromContext: true,
+      webhookNotify: Boolean(webhookNotify),
+      senderName: title || roomLabel || botLabel || (kind === 'idea' ? 'EggBot 建议' : kind === 'reminder' ? '提醒' : '系统动态'),
+    });
+    return { surfaced: true, folded: false, message: receipt.message };
+  }
+
+  findSummonCardByIdeaId(ideaId) {
+    if (!ideaId) return null;
+    const rows = this.store.db.prepare(`
+      SELECT id FROM records
+      WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND json_extract(data,'$.card.idea_id')=?
+      ORDER BY rowid DESC LIMIT 1
+    `).all(summonHubRoomId, ideaId);
+    return rows[0]?.id ? this.room.getMessage(rows[0].id) : null;
+  }
+
+  surfaceIdeaToSummon(idea) {
+    if (!idea?.id || idea.status !== 'open') return null;
+    const existing = this.findSummonCardByIdeaId(idea.id);
+    if (existing) {
+      return this.room.updateMessageCard(existing.id, {
+        title: idea.title,
+        summary: idea.summary,
+        ...(idea.suggested_action ? { suggested_action: idea.suggested_action } : {}),
+        status: 'open',
+        status_label: undefined,
+      }, { content: idea.summary });
+    }
+    const sourceRoom = idea.room_id ? this.store.get('rooms', idea.room_id) : null;
+    const sourceBot = idea.source_bot_id ? this.store.get(botRecords, idea.source_bot_id) : null;
+    return this.surfaceToSummon({
+      kind: 'idea',
+      title: idea.title || '协作建议',
+      summary: idea.summary,
+      badge: '建议',
+      sourceRoomId: idea.room_id || null,
+      sourceRoomName: sourceRoom?.name || null,
+      sourceBotId: idea.source_bot_id || null,
+      sourceBotName: sourceBot?.name || 'EggBot',
+      ideaId: idea.id,
+      suggestedAction: idea.suggested_action || null,
+      respectPresence: false,
+      webhookNotify: false,
+    });
+  }
+
+  syncIdeaCard(idea) {
+    if (!idea?.id) return null;
+    const existing = this.findSummonCardByIdeaId(idea.id);
+    if (!existing) return null;
+    const labels = { adopted: '已采纳', dismissed: '已忽略', snoozed: '已延后 24 小时' };
+    return this.room.updateMessageCard(existing.id, {
+      status: idea.status === 'open' ? 'open' : idea.status,
+      ...(labels[idea.status] ? { status_label: labels[idea.status] } : { status_label: undefined }),
+      acted_at: idea.acted_at || idea.updated_at || new Date().toISOString(),
+    });
+  }
+
+  readSurfacePreferences() {
+    const { content } = readHostProfile(this.dataRoot);
+    if (!content) return [];
+    const lines = content.replace(/\r\n/g, '\n').split('\n');
+    const headingIdx = lines.findIndex(line => /^##\s*通知与上浮偏好\s*$/.test(line.trim()));
+    if (headingIdx < 0) return [];
+    const items = [];
+    for (let i = headingIdx + 1; i < lines.length; i++) {
+      const trimmed = lines[i].trim();
+      if (/^##\s+/.test(trimmed)) break;
+      const m = trimmed.match(/^[-*]\s+(.+)$/);
+      if (m && m[1].trim()) items.push(m[1].trim());
+    }
+    return items;
+  }
+
+  addSurfacePreference(rawRule) {
+    const rule = String(rawRule || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+    if (!rule) reject('invalid_preference', '偏好内容不能为空');
+    const current = readHostProfile(this.dataRoot).content || '';
+    const existing = this.readSurfacePreferences();
+    if (existing.some(item => item === rule)) return { items: existing, added: false };
+    const lines = current ? current.replace(/\r\n/g, '\n').split('\n') : [];
+    const headingIdx = lines.findIndex(line => /^##\s*通知与上浮偏好\s*$/.test(line.trim()));
+    if (headingIdx < 0) {
+      const next = `${current.trim() ? `${current.trim()}\n\n` : ''}## 通知与上浮偏好\n- ${rule}`;
+      writeHostProfile(this.dataRoot, next);
+    } else {
+      let insertAt = headingIdx + 1;
+      while (insertAt < lines.length && !/^##\s+/.test(lines[insertAt].trim())) insertAt++;
+      while (insertAt > headingIdx + 1 && !lines[insertAt - 1].trim()) insertAt--;
+      lines.splice(insertAt, 0, `- ${rule}`);
+      writeHostProfile(this.dataRoot, lines.join('\n'));
+    }
+    return { items: this.readSurfacePreferences(), added: true };
+  }
+
+  removeSurfacePreference(rawRule) {
+    const target = String(rawRule || '').trim();
+    if (!target) return { items: this.readSurfacePreferences(), removed: false };
+    const current = readHostProfile(this.dataRoot).content || '';
+    if (!current) return { items: [], removed: false };
+    const lines = current.replace(/\r\n/g, '\n').split('\n');
+    const headingIdx = lines.findIndex(line => /^##\s*通知与上浮偏好\s*$/.test(line.trim()));
+    if (headingIdx < 0) return { items: [], removed: false };
+    let endIdx = headingIdx + 1;
+    while (endIdx < lines.length && !/^##\s+/.test(lines[endIdx].trim())) endIdx++;
+    let removed = false;
+    const sectionLines = [];
+    for (let i = headingIdx + 1; i < endIdx; i++) {
+      const m = lines[i].trim().match(/^[-*]\s+(.+)$/);
+      if (m && m[1].trim() === target && !removed) {
+        removed = true;
+        continue;
+      }
+      sectionLines.push(lines[i]);
+    }
+    if (!removed) return { items: this.readSurfacePreferences(), removed: false };
+    const hasRemainingBullets = sectionLines.some(line => /^[-*]\s+/.test(line.trim()));
+    const nextLines = hasRemainingBullets
+      ? [...lines.slice(0, headingIdx + 1), ...sectionLines, ...lines.slice(endIdx)]
+      : [...lines.slice(0, headingIdx), ...lines.slice(endIdx)];
+    writeHostProfile(this.dataRoot, nextLines.join('\n').replace(/\n{3,}/g, '\n\n'));
+    return { items: this.readSurfacePreferences(), removed: true };
+  }
   hostMessageDeliveries(eventId) {
     return this.messageDeliveries(eventId).map(item => ({ ...item, ...this.runtime.roomDeliveryDetails(item.bot_id, eventId) }));
   }
@@ -512,7 +730,7 @@ export class SummonPlatform {
         deliverable: args.deliverable,
         task_id: args.task_id,
         owner_hint: resolveBotId(args.owner_hint) || (actor.kind === 'bot' && args.needs_external_check ? actor.id : null),
-        needs_external_check: args.needs_external_check === true,
+        ...(args.needs_external_check !== undefined ? { needs_external_check: args.needs_external_check === true } : {}),
         check_hint: args.check_hint,
         expires_in_hours: args.expires_in_hours,
         energy: args.energy,
@@ -524,7 +742,7 @@ export class SummonPlatform {
       if (ideaRoomId && actor.kind === 'bot' && !this.roomMembers(ideaRoomId).includes(actor.id)) {
         reject('field_forbidden', 'Cannot record a room-scoped idea to a Room you are not a member of', 403);
       }
-      return this.field.recordIdea({
+      const saved = this.field.recordIdea({
         domain: args.domain || 'team.reflect',
         room_id: ideaRoomId,
         visibility: args.visibility,
@@ -534,6 +752,8 @@ export class SummonPlatform {
         suggested_action: args.suggested_action,
         evidence_refs: args.evidence_refs,
       }, actor);
+      try { this.surfaceIdeaToSummon(saved); } catch {}
+      return saved;
     }
     if (action === 'signal') {
       return this.field.updateRecentPulse({

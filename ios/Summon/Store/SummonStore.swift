@@ -40,6 +40,7 @@ final class SummonStore {
     private(set) var fieldSummary = SummonFieldSummary()
     private(set) var proactiveSettings: SummonJSONValue = .null
     private(set) var fieldOverview: SummonJSONValue = .null
+    private(set) var summonDetail: SummonJSONValue = .null
     private(set) var roomExecutions: [String: [SummonJSONValue]] = [:]
     private(set) var roomActivities: [String: [SummonRoomActivity]] = [:]
     private(set) var roomTasks: [String: [SummonRoomTask]] = [:]
@@ -1119,6 +1120,37 @@ final class SummonStore {
         _ = try? await loadFieldOverview()
     }
 
+    func loadSummonDetail() async throws -> SummonJSONValue {
+        let data = try await request(path: "/api/summon/detail")
+        summonDetail = data
+        if data["proactive_settings"].object != nil {
+            proactiveSettings = data["proactive_settings"]
+        }
+        return data
+    }
+
+    func actOnMessageCard(messageID: String, action: String) async throws -> String? {
+        let res = try await request(
+            path: "/api/messages/\(SummonAPIClient.component(messageID))/card-action",
+            method: "POST",
+            body: .object(["action": .string(action)])
+        )
+        if let activeID = activeRoomID {
+            await loadRoom(activeID)
+        }
+        _ = try? await loadSummonDetail()
+        return res["dispatched_room_id"].string
+    }
+
+    func removeSurfacePreference(_ rule: String) async throws {
+        _ = try await request(
+            path: "/api/summon/preferences/remove",
+            method: "POST",
+            body: .object(["rule": .string(rule)])
+        )
+        _ = try? await loadSummonDetail()
+    }
+
     func leaveRoom(_ room: SummonRoom) async throws {
         try await changeRoom(room, ["remove_members": .array([.string("user")])])
         removeLocalRoom(room.id)
@@ -1654,7 +1686,7 @@ final class SummonStore {
         roomActivities = [:]; roomTasks = [:]; draftTaskIDs = [:]; draftTaskTitles = [:]; optimisticRoomWork = [:]; roomSuspendedRuns = [:]; roomMessageStates = [:]
         pendingMessages = []; drafts = [:]; draftAttachments = [:]; draftMentions = [:]; draftReplies = [:]; draftReferences = [:]
         selectedRoomID = nil; activeRoomID = nil; historyEpoch = nil; lastSyncAt = nil; modelSummary = .null
-        fieldSummary = SummonFieldSummary(); proactiveSettings = .null; fieldOverview = .null
+        fieldSummary = SummonFieldSummary(); proactiveSettings = .null; fieldOverview = .null; summonDetail = .null
     }
 
     private func upsertBot(_ bot: SummonBot) {

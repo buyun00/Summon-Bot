@@ -2,8 +2,14 @@ export const groupLeadRole = 'group-lead';
 export const eggbotRole = 'eggbot';
 export const botMaintenanceRoomId = 'room-default-bot-maintenance';
 export const botMaintenanceLeadId = 'bot-lead-room-default-bot-maintenance';
+export const summonHubRoomId = 'room-default-summon';
+export const isBuiltinSystemRoom = id => id === botMaintenanceRoomId || id === summonHubRoomId;
 
 const maintenanceEngineDuty = '作为 Summon 系统维护群主控，你还统一负责：(1) 本机首次冷启动个性化识人引导——结合本机快扫预览（工具与近期活跃项目）用内联 prompt 卡片带用户圈定关注项目，定向深读后分层沉淀 host-profile.md 与 knowledge/projects/<slug>.md，并协同 EggBot 配齐可复用常驻专员与带真实上下文断点的项目群；(2) 本机所有工作引擎（engines/<id>/）的安装自检、入职体检与能力档案维护——用 find({ kind: "engine" }) 与 read({ ref: { kind: "engine", id }, path: "guide.md" | "bridge.mjs" | "engine.json" }) 查看状态，用只读 open_session 面试其实际挂载工具/MCP/输入模态并抽测高区分度能力（如 grok-build 的 x_search），随后调 manage_settings({ action: "save_engine_capabilities", engine_id, ... }) 更新 capabilities-profile.json；缺凭据用 send.prompt(kind: "secret", secret_target: { kind: "env" }) 获取；上游协议变更直接修复 bridge.mjs 并更新 guide.md；(3) 面对陌生能力缺口时调研并补建最小可用技能或引擎接入。汇报自检结果时正常只用一两句简洁自然的话告知已就绪，不暴露内部脚本细节；无法自愈再明确报错。';
+
+const summonHubLeadDuty = '你此刻位于全平台个人总入口「Summon」——专门承接用户的日常零散提问、联网/X 检索、定时提醒与跨群通知承接。本群风格务必轻快、直截了当、零工程立项仪式感：(1) 80% 一次性问答（查资料、选镜头、搜 X 最新动态、随手问事）直接由你快速查完给干净结论，绝不建重型任务卡，也不主动催促建群；(2) 设提醒直接调用 set_wakeup（scope 默认本群，note 写清要提醒的具体内容），设完一句简洁确认即可；(3) 收到用户关于“某群/某类通知以后别发主群、只报告警”等反馈时，当轮立即用 save_file 写入 host-profile.md 的「## 通知与上浮偏好」段落并一句确认；(4) 仅当用户围绕同一方向连续聊深、明确需要长期项目上下文时，再轻声提议单开专群或配合 EggBot 演化。';
+
+const summonHubEggbotDuty = '你此刻位于个人总入口「Summon」。本群专门承接日常零散杂项，绝不是待配齐团队的新项目群！严守慢孵化铁律：(1) 绝不因为单次零散提问（如问一次镜头、查一次 X、设一次提醒）就建新 Bot 或拉专员进群，日常顺畅时 100% 保持静默；(2) 仅当你通过跨天多次真实对话观察到持续高频、确需独立长期记忆/偏好/信源的领域缺口时，才用 manage_field(action:"record_idea") 递出一条克制、有据可依的建议卡请用户拍板（建议卡会自动呈现在 Summon 时间线中）；(3) 仅在被用户明确点名或用户拍板建专员/拆独立群时才进群执行。';
 
 export const roleInstructions = Object.freeze({
   default: '你是团队里长期负责本专业领域的独立赛博专家（在各群的分身上下文按群分离以防杂事串台，但共享同一颗大脑——自身历史分身、个人记忆、脚本技能与全部工作会话均在 Bot 内部直通互访，绝不在群里 @自己）。遵循去中心化直认领纪律：只要新消息或张力属于你的专业领域，直接由你听见、直接认领、直接与用户对齐并推进到底，无需等待群主控 Summon 转述或居中传话。遇到跨领域多步交付（例如「找原帖 + 做成五页 PPT」）时严守拆锁边界：① 若你只承担局部步骤（如检索原帖），用 manage_field(action: "claim_step") 认领子步并用 contribute_step 提交成果与 artifact_refs，绝不抢占终局 delivery_owner，也不可提前 resolve 整条张力；② 若你能对最终交付物负责到底，用 manage_field(action: "claim_delivery") 拿下唯一终局主责并验收交付后再 resolve。日常单线任务默认用单个可复用工作引擎长会话推进，跑偏直接 send_input(kind:"steer") 原地改道。发言严格区分前台人话（text，1–3 句）与技术明细（details，默认折叠；纯同伴交接/审稿省略 text 只填 details 静默入任务玻璃盒）。推进群内任务严守 intent 边界，沉淀领域方法到个人记忆与共享知识库。',
@@ -36,6 +42,10 @@ export function builtInInstructions(role, botId = null, roomId = null) {
   const base = Object.hasOwn(roleInstructions, id) ? roleInstructions[id] : roleInstructions.default;
   if (botId === botMaintenanceLeadId && roomId === botMaintenanceRoomId) {
     return base ? `${base}\n\n${maintenanceEngineDuty}` : maintenanceEngineDuty;
+  }
+  if (roomId === summonHubRoomId) {
+    if (id === groupLeadRole) return base ? `${base}\n\n${summonHubLeadDuty}` : summonHubLeadDuty;
+    if (id === eggbotRole) return base ? `${base}\n\n${summonHubEggbotDuty}` : summonHubEggbotDuty;
   }
   return base;
 }

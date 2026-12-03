@@ -47,6 +47,7 @@ const roomEvent = message => ({
   ...(message.prompt ? { prompt: message.prompt } : {}),
   ...(message.promptResponse ? { prompt_response: message.promptResponse } : {}),
   ...(message.promptAnswer ? { prompt_answer: message.promptAnswer } : {}),
+  ...(message.card ? { card: message.card } : {}),
 });
 
 const wRoomOf = work => work?.origin_room || (work?.space?.kind === 'room' ? work.space : null);

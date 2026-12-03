@@ -290,6 +290,7 @@ const mSendMessage = mObj({
   reply_to: { type: 'string', description: 'Message #seq (e.g. "#8550") or id.' },
   task_id: { type: 'string', description: 'Optional 8-char task id (auto-bound when room has one active task).' },
   awaiting_reply: { type: 'boolean', description: 'Set true on open-ended user questions when expecting a text reply (pins a non-blocking prompt bar above the composer).' },
+  surface_to_summon: { anyOf: [flag, text], description: 'Optional (non-Summon rooms): set true or a concise 1-sentence summary when this update is worth surfacing as a calm card in the main Summon room while the user is not viewing this room (e.g. external event/alert, completed long job, blocking prompt). Omit for routine chat.' },
   end_turn: { type: 'boolean', description: 'True to end turn after sending this non-empty message (never send an empty message for end_turn; default false).' },
   prompt: mMessagePrompt,
 });

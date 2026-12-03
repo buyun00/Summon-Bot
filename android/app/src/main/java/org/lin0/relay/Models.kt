@@ -215,18 +215,19 @@ data class SummonMessage(
     val awaitingReply: Boolean = false,
     val acks: List<SummonMessageAck> = emptyList(),
     val senderName: String? = null,
+    val card: SummonJson? = null,
 ) {
     val isOwn: Boolean get() = senderId == "user"
     val stableListID: String get() = if (isOwn) (clientId ?: id) else id
     val trimmedDetails: String? get() = details?.trim()?.takeIf { it.isNotEmpty() }
     val isInternalOnly: Boolean
-        get() = internalOnly || (
+        get() = card == null && (internalOnly || (
             content.isBlank()
                 && trimmedDetails != null
                 && attachments.isEmpty()
                 && prompt == null
                 && promptResponse == null
-            )
+            ))
 
     fun toJson(): SummonJson = SummonJson.obj(
         "id" to SummonJson.Str(id), "roomId" to SummonJson.Str(roomId), "senderId" to SummonJson.Str(senderId),
@@ -238,6 +239,7 @@ data class SummonMessage(
         "prompt" to (prompt ?: SummonJson.Null),
         "promptResponse" to (promptResponse ?: SummonJson.Null),
         "promptAnswer" to (promptAnswer ?: SummonJson.Null),
+        "card" to (card ?: SummonJson.Null),
         "taskId" to taskId.strOrNull(),
         "details" to details.strOrNull(),
         "internalOnly" to SummonJson.Bool(isInternalOnly),
@@ -263,6 +265,7 @@ data class SummonMessage(
             prompt = json["prompt"].takeIf { it.obj != null },
             promptResponse = json["promptResponse"].takeIf { it.obj != null },
             promptAnswer = json["promptAnswer"].takeIf { it.obj != null },
+            card = json["card"].takeIf { it.obj != null },
             taskId = json["taskId"].string ?: json["task_id"].string,
             details = json["details"].string?.trim()?.takeIf { it.isNotEmpty() },
             internalOnly = json["internalOnly"].bool == true || json["internal_only"].bool == true,
@@ -701,10 +704,12 @@ data class SummonRoom(
     val mode: String? = null,
     val tasks: List<SummonRoomTask> = emptyList(),
 ) {
+    val isHub: Boolean get() = id == SUMMON_HUB_ROOM_ID
+    val isMaintenance: Boolean get() = id == BOT_MAINTENANCE_ROOM_ID
     val isArchived: Boolean get() = !archivedAt.isNullOrBlank()
     val resolvedProactivityTier: String get() = when (proactivityTier) {
         "companion", "off", "engineering" -> proactivityTier
-        else -> "engineering"
+        else -> if (isHub) "companion" else "engineering"
     }
     val isCompanion: Boolean get() = resolvedProactivityTier == "companion"
     val isGroup: Boolean get() = if (mode != null) mode != "direct" else members.size != 2 || "user" !in members
@@ -726,6 +731,9 @@ data class SummonRoom(
     )
 
     companion object {
+        const val SUMMON_HUB_ROOM_ID = "room-default-summon"
+        const val BOT_MAINTENANCE_ROOM_ID = "room-default-bot-maintenance"
+
         fun parse(json: SummonJson, stored: Boolean = false): SummonRoom = SummonRoom(
             deletable = json["deletable"].bool == true,
             archivable = json["archivable"].bool == true,

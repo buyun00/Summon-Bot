@@ -582,13 +582,93 @@ struct RoomDetailsView: View {
                             Text(room.name)
                                 .summonFont(.title2, weight: .semibold)
                                 .multilineTextAlignment(.center)
-                            Text(room.isGroup ? "\(room.members.count) 位成员" : (directBot?.isPaused == true ? "已暂停" : "私聊 · 启用"))
+                            Text(room.isHub ? "日常问答 · 动态卡片 · 定时提醒" : (room.isGroup ? "\(room.members.count) 位成员" : (directBot?.isPaused == true ? "已暂停" : "私聊 · 启用")))
                                 .summonFont(.footnote)
                                 .foregroundStyle(.secondary)
                         }
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.top, 8)
+
+                    if room.isHub {
+                        let reminders = store.summonDetail["upcoming_reminders"].array ?? []
+                        let prefs = store.summonDetail["surface_preferences"].array?.compactMap(\.string) ?? []
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("待触发提醒（\(reminders.count)）")
+                                    .summonFont(.footnote, weight: .semibold)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                NavigationLink("管理") {
+                                    SummonObjectList(section: .wakeups, space: roomRef)
+                                }
+                                .summonFont(.caption)
+                            }
+                            if reminders.isEmpty {
+                                Text("暂无待触发提醒。平时直接说“几天后提醒我…”即可。")
+                                    .summonFont(.footnote)
+                                    .foregroundStyle(.tertiary)
+                                    .padding(12)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                            } else {
+                                VStack(spacing: 8) {
+                                    ForEach(Array(reminders.enumerated()), id: \.offset) { _, item in
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(item["note"].string?.isEmpty == false ? item["note"].stringValue : "定时提醒")
+                                                .summonFont(.subheadline, weight: .medium)
+                                            Text(SummonFormat.time(item["at"].string))
+                                                .summonFont(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .padding(10)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                                    }
+                                }
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("已记住的上浮偏好")
+                                .summonFont(.footnote, weight: .semibold)
+                                .foregroundStyle(.secondary)
+                            if prefs.isEmpty {
+                                Text("暂无记录。对任意通知卡点「少推这类」或在对话里交代，系统会自动记住。")
+                                    .summonFont(.footnote)
+                                    .foregroundStyle(.tertiary)
+                                    .padding(12)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                            } else {
+                                VStack(spacing: 8) {
+                                    ForEach(prefs, id: \.self) { rule in
+                                        HStack(spacing: 8) {
+                                            Text(rule)
+                                                .summonFont(.footnote)
+                                                .foregroundStyle(.primary)
+                                            Spacer(minLength: 6)
+                                            Button {
+                                                Task {
+                                                    do { try await store.removeSurfacePreference(rule) }
+                                                    catch { self.error = error.localizedDescription }
+                                                }
+                                            } label: {
+                                                Image(systemName: "xmark.circle.fill")
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                        .padding(10)
+                                        .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                                    }
+                                }
+                            }
+                        }
+                        .task(id: roomID) {
+                            _ = try? await store.loadSummonDetail()
+                        }
+                    }
 
                     // Quick action tiles
                     HStack(spacing: 10) {
@@ -933,6 +1013,7 @@ private struct RoomEditView: View {
 struct FieldOverviewSheetView: View {
     @Environment(SummonStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    var embedded = false
     var onOpenRoom: ((String) -> Void)? = nil
     @State private var loading = false
     @State private var busyID: String?
@@ -964,7 +1045,16 @@ struct FieldOverviewSheetView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        Group {
+            if embedded {
+                contentList
+            } else {
+                NavigationStack { contentList }
+            }
+        }
+    }
+
+    private var contentList: some View {
             List {
                 if let error {
                     Section { InlineError(message: error) }
@@ -1137,10 +1227,12 @@ struct FieldOverviewSheetView: View {
                     }
                 }
             }
-            .navigationTitle("动态与想法")
+            .navigationTitle("后台运行诊断")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                if !embedded {
+                    ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         Task { await reload() }
@@ -1149,7 +1241,6 @@ struct FieldOverviewSheetView: View {
                 }
             }
             .task { await reload() }
-        }
     }
 
     private func reload() async {

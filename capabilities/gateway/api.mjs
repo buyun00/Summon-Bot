@@ -4,7 +4,7 @@ import { defaultPaperAvatar } from '../shared/avatar-style.mjs';
 import { avatarOf } from '../shared/validation.mjs';
 import { botRecords } from '../bot-management/service.mjs';
 import { listBotFolderFiles, listBotMemoryItems, readBotFolderFile, readHostProfile, writeBotFolderFile, writeHostProfile } from '../bot-management/folders.mjs';
-import { roleCatalog, botMaintenanceRoomId } from '../bot-management/roles.mjs';
+import { roleCatalog, botMaintenanceRoomId, summonHubRoomId } from '../bot-management/roles.mjs';
 import { assertRevision, page, protocolVersion, reject, user } from '../platform/contract.mjs';
 import { readUserProfile, writeUserProfile } from '../platform/user-profile.mjs';
 
@@ -140,21 +140,23 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       const id = decodeURIComponent(match[1]);
       return platform.field.dismissTension(id, args.revision, user, args.reason || '用户已取消关注');
     }
-    if ((match = path.match(/^\/api\/field\/ideas\/([^/]+)\/action$/)) && method === 'POST') {
-      const id = decodeURIComponent(match[1]);
-      const cleanAction = String(args.action || '').trim().toLowerCase();
+    const runIdeaAction = async (ideaId, rawAction, { dispatch = true, snoozeHours = undefined } = {}) => {
+      const cleanAction = String(rawAction || '').trim().toLowerCase();
       if (cleanAction === 'adopt' || cleanAction === 'adopted') {
-        const current = platform.field.getIdea(id);
-        if (!current) reject('idea_not_found', `Idea not found: ${id}`, 404);
+        const current = platform.field.getIdea(ideaId);
+        if (!current) reject('idea_not_found', `Idea not found: ${ideaId}`, 404);
         if (current.status === 'adopted') {
+          platform.syncIdeaCard?.(current);
           return { ...current, kind: 'idea', dispatched_room_id: current.dispatched_room_id || null, already_adopted: true };
         }
         let dispatchedRoomId = null;
         let dispatchedMessageId = null;
-        if (args.dispatch !== false) {
+        if (dispatch !== false) {
           const allRooms = room.rooms(user.id);
           const preferred = current.room_id ? allRooms.find(r => r.id === current.room_id && !r.archived_at) : null;
-          const fallback = allRooms.find(r => r.id === botMaintenanceRoomId && !r.archived_at) || allRooms.find(r => !r.archived_at);
+          const fallback = allRooms.find(r => r.id === summonHubRoomId && !r.archived_at)
+            || allRooms.find(r => r.id === botMaintenanceRoomId && !r.archived_at)
+            || allRooms.find(r => !r.archived_at);
           const target = preferred || fallback;
           if (!target) reject('room_unavailable', '未找到可用的活跃群聊来下发此建议', 409);
           const members = Array.isArray(target.members) ? target.members : [];
@@ -172,11 +174,130 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
           dispatchedRoomId = target.id;
           dispatchedMessageId = sent?.message?.id || sent?.id || null;
         }
-        const saved = platform.field.actOnIdea(id, 'adopt', { dispatchedRoomId, dispatchedMessageId });
+        const saved = platform.field.actOnIdea(ideaId, 'adopt', { dispatchedRoomId, dispatchedMessageId });
+        platform.syncIdeaCard?.(saved);
         return { ...saved, dispatched_room_id: dispatchedRoomId };
       }
-      const saved = platform.field.actOnIdea(id, args.action, { snoozeHours: args.snooze_hours });
+      const saved = platform.field.actOnIdea(ideaId, rawAction, { snoozeHours });
+      platform.syncIdeaCard?.(saved);
       return { ...saved, dispatched_room_id: null };
+    };
+    if ((match = path.match(/^\/api\/field\/ideas\/([^/]+)\/action$/)) && method === 'POST') {
+      const id = decodeURIComponent(match[1]);
+      return await runIdeaAction(id, args.action, { dispatch: args.dispatch !== false, snoozeHours: args.snooze_hours });
+    }
+    if ((match = path.match(/^\/api\/messages\/([^/]+)\/card-action$/)) && method === 'POST') {
+      const messageId = decodeURIComponent(match[1]);
+      const msg = room.getMessage(messageId);
+      if (!msg || !msg.card) reject('card_not_found', '未找到对应卡片消息', 404);
+      const card = msg.card;
+      const cleanAction = String(args.action || '').trim().toLowerCase();
+      const nowIso = new Date().toISOString();
+      if (cleanAction === 'ack') {
+        const updated = room.updateMessageCard(messageId, {
+          status: 'acked',
+          status_label: '知道了',
+          acted_at: nowIso,
+        });
+        return { ok: true, message: updated };
+      }
+      if (cleanAction === 'snooze_reminder') {
+        const minutes = Math.max(5, Math.min(24 * 60, Number(args.minutes) || 60));
+        const dueIso = new Date(Date.now() + minutes * 60_000).toISOString();
+        const hubRoom = platform.store.get('rooms', summonHubRoomId) || room.ensureSummonHubRoom();
+        const leadBotId = hubRoom?.lead_bot_id || platform.manager.ensureSummonLead().id;
+        const noteText = String(card.summary || msg.content || '提醒事项').trim().slice(0, 360);
+        const wakeup = await mutation('set_wakeup', {
+          subscription: 'new',
+          bot: { kind: 'bot', id: leadBotId },
+          event_or_time: {
+            kind: 'time',
+            at: dueIso,
+            scope: { kind: 'room', id: summonHubRoomId },
+            note: `顺延提醒：${noteText}`,
+          },
+        }, clientId);
+        const label = minutes === 60 ? '已顺延 1 小时' : `已顺延 ${minutes} 分钟`;
+        const updated = room.updateMessageCard(messageId, {
+          status: 'snoozed',
+          status_label: label,
+          acted_at: nowIso,
+        });
+        return { ok: true, message: updated, wakeup };
+      }
+      if (cleanAction === 'less_like_this') {
+        const sourceLabel = card.source_room_name || card.title || card.source_bot_name || '该来源';
+        const customRule = typeof args.rule === 'string' && args.rule.trim()
+          ? args.rule.trim().slice(0, 160)
+          : `尽量减少「${sourceLabel}」常规动态上浮到 Summon 主群，仅保留真正需要处理或异常告警的消息`;
+        const prefRes = platform.addSurfacePreference(customRule);
+        const updated = room.updateMessageCard(messageId, {
+          status: 'dismissed',
+          status_label: '已记住少推这类',
+          acted_at: nowIso,
+        });
+        emit('host_profile');
+        return { ok: true, message: updated, preferences: prefRes.items, rule: customRule };
+      }
+      if (['adopt', 'adopted', 'snooze', 'snoozed', 'dismiss', 'dismissed'].includes(cleanAction)) {
+        if (card.idea_id) {
+          const ideaRes = await runIdeaAction(card.idea_id, cleanAction, {
+            dispatch: args.dispatch !== false,
+            snoozeHours: args.snooze_hours,
+          });
+          return { ok: true, idea: ideaRes, message: room.getMessage(messageId), dispatched_room_id: ideaRes.dispatched_room_id || null };
+        }
+        const statusMap = { adopt: 'adopted', adopted: 'adopted', snooze: 'snoozed', snoozed: 'snoozed', dismiss: 'dismissed', dismissed: 'dismissed' };
+        const labelMap = { adopted: '已采纳', snoozed: '已延后 24 小时', dismissed: '已忽略' };
+        const nextStatus = statusMap[cleanAction];
+        const updated = room.updateMessageCard(messageId, {
+          status: nextStatus,
+          status_label: labelMap[nextStatus],
+          acted_at: nowIso,
+        });
+        return { ok: true, message: updated };
+      }
+      reject('invalid_card_action', `不支持的卡片动作: ${cleanAction}`);
+    }
+    if (method === 'GET' && path === '/api/summon/detail') {
+      const nowMs = Date.now();
+      const allRooms = new Map(platform.store.list('rooms').map(r => [r.id, r]));
+      const allBots = new Map(platform.store.list(botRecords).map(b => [b.id, b]));
+      const upcomingReminders = platform.store.list('platform-wakeups')
+        .filter(w => w && w.enabled && !w.archived && w.rule?.kind === 'time')
+        .map(w => {
+          const dueIso = w.next_due || w.rule?.at || null;
+          const dueMs = dueIso ? Date.parse(dueIso) : NaN;
+          const scopeRoomId = w.rule?.scope?.kind === 'room' ? w.rule.scope.id : null;
+          return {
+            id: w.id,
+            revision: w.revision,
+            bot_id: w.bot_id,
+            bot_name: allBots.get(w.bot_id)?.name || w.bot_id,
+            at: dueIso,
+            due_ms: Number.isFinite(dueMs) ? dueMs : Number.MAX_SAFE_INTEGER,
+            interval_ms: w.rule?.interval_ms || null,
+            note: w.rule?.note || '',
+            room_id: scopeRoomId,
+            room_name: scopeRoomId ? (allRooms.get(scopeRoomId)?.name || scopeRoomId) : null,
+            overdue: Number.isFinite(dueMs) && dueMs < nowMs,
+          };
+        })
+        .sort((a, b) => a.due_ms - b.due_ms)
+        .map(({ due_ms, ...rest }) => rest);
+      return {
+        room_id: summonHubRoomId,
+        upcoming_reminders: upcomingReminders,
+        surface_preferences: platform.readSurfacePreferences(),
+        proactive_settings: platform.nerves.readProactiveSettings(),
+      };
+    }
+    if ((method === 'DELETE' && path === '/api/summon/preferences')
+        || (method === 'POST' && path === '/api/summon/preferences/remove')) {
+      const rule = typeof args.rule === 'string' ? args.rule : params.get('rule');
+      const res = platform.removeSurfacePreference(rule);
+      if (res.removed) emit('host_profile');
+      return { ok: true, ...res };
     }
     if (method === 'GET' && path === '/api/user-profile') {
       return readUserProfile(platform.dataRoot);

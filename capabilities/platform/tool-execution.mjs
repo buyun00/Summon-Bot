@@ -1,4 +1,4 @@
-import { eggbotRole } from '../bot-management/roles.mjs';
+import { eggbotRole, summonHubRoomId } from '../bot-management/roles.mjs';
 import { validateBotRelPath, writeBotFolderFile, writeHostProfile } from '../bot-management/folders.mjs';
 import { botRecords } from '../bot-management/service.mjs';
 import { waitRecords } from './calls.mjs';
@@ -337,8 +337,27 @@ export function write(platform, name, args, context, call, workspaceFile) {
       if (ownedLive.length === 1) sendTaskId = ownedLive[0].id;
       else if (liveTasks.length === 1) sendTaskId = liveTasks[0].id;
     }
+    let reminderCard = null;
+    if (actor.kind === 'bot' && id === summonHubRoomId && typeof args.text === 'string' && args.text.trim() && !args.prompt && Array.isArray(context.origin?.event_ids)) {
+      const timeEvent = context.origin.event_ids
+        .map(evId => platform.store.get('platform-events', evId))
+        .find(ev => ev?.type === 'wakeup.time');
+      if (timeEvent) {
+        const matchedWakeup = platform.store.list('platform-wakeups').find(w => w.last_event_id === timeEvent.id);
+        reminderCard = {
+          kind: 'reminder',
+          title: '提醒',
+          summary: args.text.trim().slice(0, 1200),
+          badge: '提醒',
+          status: 'open',
+          ...(matchedWakeup?.id ? { wakeup_id: matchedWakeup.id } : {}),
+          ...(matchedWakeup?.created_at || timeEvent.scheduled_at ? { created_from_at: matchedWakeup?.created_at || timeEvent.scheduled_at } : {}),
+        };
+      }
+    }
     const sendResult = platform.room.send(id, {
       ...args,
+      ...(reminderCard ? { card: reminderCard } : {}),
       ...(sendTaskId ? { task_id: sendTaskId } : {}),
       attachments,
       reply_to: normalize(args.reply_to, 'event'),
@@ -352,6 +371,28 @@ export function write(platform, name, args, context, call, workspaceFile) {
         ownRunCallIds: context.origin.own_run_send_call_ids,
       } : {}),
     });
+    if (sendResult?.message && actor.kind === 'bot' && id !== summonHubRoomId && !sendResult.message.internalOnly && args.surface_to_summon) {
+      const explicitSummary = typeof args.surface_to_summon === 'string' ? args.surface_to_summon.trim() : '';
+      const surfaceSummary = explicitSummary || String(sendResult.message.content || '').trim().slice(0, 320);
+      if (surfaceSummary) {
+        const urgent = Boolean(args.prompt || args.awaiting_reply === true || /(告警|故障|掉线|报错|失败|异常|紧急)/u.test(surfaceSummary));
+        const badge = args.prompt ? '待确认' : (args.awaiting_reply ? '等你回复' : (urgent ? '告警' : ''));
+        try {
+          platform.surfaceToSummon({
+            kind: 'relay',
+            summary: surfaceSummary,
+            badge,
+            urgent,
+            sourceRoomId: id,
+            sourceMessageId: sendResult.message.id,
+            sourceBotId: actor.id,
+            sourceBotName: sendResult.message.senderName || null,
+            webhookNotify: false,
+            respectPresence: true,
+          });
+        } catch {}
+      }
+    }
     if (sendResult?.message && actor.kind === 'bot' && Array.isArray(context.origin?.event_ids)) {
       for (const sourceEventId of context.origin.event_ids) {
         platform.deliveries.recordWakeupOutcome(sourceEventId, actor.id, {

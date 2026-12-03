@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { fail } from '../shared/validation.mjs';
 import { assertRevision, idOf, identity } from '../platform/contract.mjs';
 import { userDisplayName } from '../platform/user-profile.mjs';
-import { botMaintenanceRoomId, groupLeadRole } from '../bot-management/roles.mjs';
+import { botMaintenanceRoomId, groupLeadRole, isBuiltinSystemRoom, summonHubRoomId } from '../bot-management/roles.mjs';
 
 function list(value, label, maximum = 100) {
   if (value === undefined) return [];
@@ -292,6 +292,56 @@ function normalizePromptResponse(raw, room, lookupMessage) {
 const refKey = ref => ref?.kind === 'workspace_file'
   ? JSON.stringify([ref.kind, ref.workspace_id, ref.path])
   : JSON.stringify([ref?.kind, ref?.id]);
+const VALID_CARD_KINDS = new Set(['relay', 'reminder', 'idea']);
+const VALID_CARD_STATUSES = new Set(['open', 'acked', 'adopted', 'dismissed', 'snoozed']);
+
+function cleanCardText(value, maxLen = 600) {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, maxLen) : undefined;
+}
+
+function normalizeCard(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) fail('卡片格式无效');
+  const kind = VALID_CARD_KINDS.has(raw.kind) ? raw.kind : fail('卡片类型无效');
+  const status = VALID_CARD_STATUSES.has(raw.status) ? raw.status : 'open';
+  const items = Array.isArray(raw.items)
+    ? raw.items.slice(-10).map(item => {
+        if (!item || typeof item !== 'object') return null;
+        const summary = cleanCardText(item.summary, 400);
+        if (!summary) return null;
+        return {
+          summary,
+          ...(cleanCardText(item.at, 64) ? { at: cleanCardText(item.at, 64) } : {}),
+          ...(cleanCardText(item.source_message_id, 200) ? { source_message_id: cleanCardText(item.source_message_id, 200) } : {}),
+          ...(cleanCardText(item.source_bot_name, 80) ? { source_bot_name: cleanCardText(item.source_bot_name, 80) } : {}),
+        };
+      }).filter(Boolean)
+    : undefined;
+  return {
+    kind,
+    status,
+    ...(cleanCardText(raw.title, 140) ? { title: cleanCardText(raw.title, 140) } : {}),
+    ...(cleanCardText(raw.summary, 1600) ? { summary: cleanCardText(raw.summary, 1600) } : {}),
+    ...(cleanCardText(raw.badge, 40) ? { badge: cleanCardText(raw.badge, 40) } : {}),
+    ...(raw.urgent === true ? { urgent: true } : {}),
+    ...(cleanCardText(raw.source_room_id, 200) ? { source_room_id: cleanCardText(raw.source_room_id, 200) } : {}),
+    ...(cleanCardText(raw.source_room_name, 120) ? { source_room_name: cleanCardText(raw.source_room_name, 120) } : {}),
+    ...(cleanCardText(raw.source_message_id, 200) ? { source_message_id: cleanCardText(raw.source_message_id, 200) } : {}),
+    ...(cleanCardText(raw.source_bot_id, 200) ? { source_bot_id: cleanCardText(raw.source_bot_id, 200) } : {}),
+    ...(cleanCardText(raw.source_bot_name, 80) ? { source_bot_name: cleanCardText(raw.source_bot_name, 80) } : {}),
+    ...(cleanCardText(raw.source_key, 200) ? { source_key: cleanCardText(raw.source_key, 200) } : {}),
+    ...(cleanCardText(raw.idea_id, 200) ? { idea_id: cleanCardText(raw.idea_id, 200) } : {}),
+    ...(cleanCardText(raw.suggested_action, 320) ? { suggested_action: cleanCardText(raw.suggested_action, 320) } : {}),
+    ...(cleanCardText(raw.wakeup_id, 200) ? { wakeup_id: cleanCardText(raw.wakeup_id, 200) } : {}),
+    ...(cleanCardText(raw.created_from_at, 64) ? { created_from_at: cleanCardText(raw.created_from_at, 64) } : {}),
+    ...(cleanCardText(raw.status_label, 80) ? { status_label: cleanCardText(raw.status_label, 80) } : {}),
+    ...(cleanCardText(raw.acted_at, 64) ? { acted_at: cleanCardText(raw.acted_at, 64) } : {}),
+    ...(items && items.length ? { items } : {}),
+  };
+}
+
 const directMembers = members => members.length === 2 && members.includes('user');
 const roomActivity = "(kind='messages' OR (kind='platform-events' AND json_extract(data,'$.type')='work.tool'))";
 const visibleToUserMessage = `(
@@ -300,6 +350,7 @@ const visibleToUserMessage = `(
   OR json_array_length(COALESCE(json_extract(data,'$.attachments'), '[]')) > 0
   OR json_extract(data,'$.prompt') IS NOT NULL
   OR json_extract(data,'$.promptResponse') IS NOT NULL
+  OR json_extract(data,'$.card') IS NOT NULL
 )`;
 export function isInternalOnlyMessage(message) {
   if (!message || typeof message !== 'object') return false;
@@ -307,7 +358,7 @@ export function isInternalOnlyMessage(message) {
   const details = String(message.details ?? '').trim();
   if (text || !details) return false;
   if (Array.isArray(message.attachments) && message.attachments.length) return false;
-  if (message.prompt || message.promptResponse || message.prompt_response) return false;
+  if (message.prompt || message.promptResponse || message.prompt_response || message.card) return false;
   return true;
 }
 
@@ -315,7 +366,7 @@ function rowMessage(row, userName) {
   if (!row) return null;
   const message = JSON.parse(row.data);
   const { id, roomId, senderId, senderName, content, details, createdAt, clientId, replyTo, replyAuthorId, callId,
-    forSessionId, originMessageId, taskId, awaitingReply, prompt, promptResponse, promptAnswer } = message;
+    forSessionId, originMessageId, taskId, awaitingReply, prompt, promptResponse, promptAnswer, card, excludeFromContext } = message;
   const author = message.author ?? message.source ?? identity(senderId);
   const resolvedSenderName = senderId === 'user'
     ? (typeof userName === 'string' && userName.trim() ? userName.trim() : '用户')
@@ -325,6 +376,8 @@ function rowMessage(row, userName) {
   return { id, ref: { kind: 'event', id }, kind: 'message', roomId, senderId, ...(resolvedSenderName ? { senderName: resolvedSenderName } : {}), content,
     ...(normalizedDetails ? { details: normalizedDetails } : {}),
     ...(internalOnly ? { internalOnly: true } : {}),
+    ...(card ? { card } : {}),
+    ...(excludeFromContext ? { excludeFromContext: true } : {}),
     createdAt, sequence: row.sequence,
     author, space: { kind: 'room', id: roomId }, clientId, replyTo, replyAuthorId, callId,
     ...(forSessionId ? { forSessionId } : {}),
@@ -531,10 +584,12 @@ export class ChatroomService {
     const { id, name, members, mode, pins, revision, createdAt, updatedAt, lead_bot_id, archivedAt, auto_title_pending, origin_room, proactivity_tier } = room;
     const pendingPrompt = this.pendingPromptForRoom(room, userName);
     return { id, ref: { kind: 'room', id }, name, members, mode, pins,
-      deletable: mode === 'group' && id !== botMaintenanceRoomId,
-      archivable: mode === 'group' && id !== botMaintenanceRoomId,
+      is_hub: id === summonHubRoomId,
+      is_maintenance: id === botMaintenanceRoomId,
+      deletable: mode === 'group' && !isBuiltinSystemRoom(id),
+      archivable: mode === 'group' && !isBuiltinSystemRoom(id),
       archived_at: archivedAt || null,
-      proactivity_tier: ['engineering', 'companion', 'off'].includes(proactivity_tier) ? proactivity_tier : 'engineering',
+      proactivity_tier: ['engineering', 'companion', 'off'].includes(proactivity_tier) ? proactivity_tier : (id === summonHubRoomId ? 'companion' : 'engineering'),
       ...(lead_bot_id ? { lead_bot_id } : {}),
       ...(origin_room ? { origin_room } : {}),
       ...(auto_title_pending ? { auto_title_pending: true } : {}),
@@ -603,19 +658,50 @@ export class ChatroomService {
     return messageEvent(message);
   }
 
+  filterContextMessages(roomId, messages, userName) {
+    if (!messages.length) return messages;
+    const referencedIds = new Set();
+    for (const msg of messages) {
+      if (!msg.excludeFromContext && msg.replyTo) referencedIds.add(msg.replyTo);
+    }
+    const kept = [];
+    const seenIds = new Set();
+    for (const msg of messages) {
+      if (msg.excludeFromContext && !referencedIds.has(msg.id)) continue;
+      kept.push(msg);
+      seenIds.add(msg.id);
+    }
+    // If a non-excluded message explicitly replied to an older passive card before the current range,
+    // pull that card in right before the reply so the Bot understands what card the user is asking about.
+    const missingRefs = [...referencedIds].filter(refId => !seenIds.has(refId));
+    if (missingRefs.length) {
+      const extra = [];
+      for (const refId of missingRefs) {
+        const refMsg = rowMessage(this.messageRow.get(refId), userName);
+        if (refMsg && refMsg.roomId === roomId && refMsg.excludeFromContext) extra.push(refMsg);
+      }
+      if (extra.length) {
+        return [...extra, ...kept].sort((a, b) => (a.sequence || 0) - (b.sequence || 0));
+      }
+    }
+    return kept;
+  }
+
   publicHistory(id, actor, end = this.observationEnd(id, actor)) {
     this.room(id, actor);
     const stored = this.store.get('room-public-history', id);
     const summary = stored && stored.sequence <= end ? stored : null;
     const userName = this.currentUserName();
-    const messages = this.publicMessages.all(id, summary?.sequence ?? 0, end).map(row => rowMessage(row, userName));
+    const raw = this.publicMessages.all(id, summary?.sequence ?? 0, end).map(row => rowMessage(row, userName));
+    const messages = this.filterContextMessages(id, raw, userName);
     return { summary, messages, end };
   }
 
   publicMessagesRange(id, actor, afterSequence = 0, end = this.observationEnd(id, actor)) {
     this.room(id, actor);
     const userName = this.currentUserName();
-    const messages = end > afterSequence ? this.publicMessages.all(id, afterSequence, end).map(row => rowMessage(row, userName)) : [];
+    const raw = end > afterSequence ? this.publicMessages.all(id, afterSequence, end).map(row => rowMessage(row, userName)) : [];
+    const messages = this.filterContextMessages(id, raw, userName);
     return { messages, end };
   }
 
@@ -626,9 +712,10 @@ export class ChatroomService {
     const end = latest?.sequence ?? 0;
     const summary = this.store.get('room-public-history', roomId) || null;
     const userName = this.currentUserName();
-    const messages = end > (summary?.sequence ?? 0)
+    const raw = end > (summary?.sequence ?? 0)
       ? this.publicMessages.all(roomId, summary?.sequence ?? 0, end).map(row => rowMessage(row, userName))
       : [];
+    const messages = this.filterContextMessages(roomId, raw, userName);
     return { room, summary, messages, end, latest };
   }
 
@@ -774,7 +861,7 @@ export class ChatroomService {
     if (!existing) {
       const members = [summon.id, ...(egg?.enabled ? [egg.id] : [])];
       return this.createRoom({
-        title: 'Summon',
+        title: '系统维护',
         members,
         mode: 'group',
         workspace: defaultWorkspaceId || undefined,
@@ -784,6 +871,10 @@ export class ChatroomService {
     }
     let changed = false;
     const next = { ...existing };
+    if (normalizeRoomNameKey(next.name) === normalizeRoomNameKey('Summon')) {
+      next.name = '系统维护';
+      changed = true;
+    }
     const members = [...(next.members || [])];
     if (!members.includes('user')) { members.unshift('user'); changed = true; }
     const insertAt = members.includes('user') ? members.indexOf('user') + 1 : 0;
@@ -807,6 +898,46 @@ export class ChatroomService {
       next.revision = (next.revision ?? 0) + 1;
       this.store.save('rooms', next);
       for (const member of members) if (member !== 'user') this.platform.ensureRoomBase(member, botMaintenanceRoomId);
+      this.emit('room', this.projectRoom(next));
+    }
+    return this.projectRoom(next);
+  }
+
+  ensureSummonHubRoom() {
+    const existing = this.store.get('rooms', summonHubRoomId);
+    const summon = this.manager.ensureSummonLead();
+    const egg = this.manager.eggBot();
+    if (!existing) {
+      const members = [summon.id, ...(egg?.enabled ? [egg.id] : [])];
+      return this.createRoom({
+        title: 'Summon',
+        members,
+        mode: 'group',
+        lead_bot: summon.id,
+        proactivity_tier: 'companion',
+        skip_welcome: true,
+      }, 'user', { id: summonHubRoomId });
+    }
+    let changed = false;
+    const next = { ...existing };
+    const members = [...(next.members || [])];
+    if (!members.includes('user')) { members.unshift('user'); changed = true; }
+    const insertAt = members.includes('user') ? members.indexOf('user') + 1 : 0;
+    if (!members.includes(summon.id)) {
+      members.splice(insertAt, 0, summon.id);
+      changed = true;
+    }
+    if (next.lead_bot_id !== summon.id) {
+      next.lead_bot_id = summon.id;
+      changed = true;
+    }
+    if (egg?.enabled && !members.includes(egg.id)) { members.push(egg.id); changed = true; }
+    if (next.archivedAt) { next.archivedAt = null; changed = true; }
+    if (changed) {
+      next.members = members;
+      next.revision = (next.revision ?? 0) + 1;
+      this.store.save('rooms', next);
+      for (const member of members) if (member !== 'user') this.platform.ensureRoomBase(member, summonHubRoomId);
       this.emit('room', this.projectRoom(next));
     }
     return this.projectRoom(next);
@@ -841,7 +972,7 @@ export class ChatroomService {
     const explicitLeadId = lead_bot != null ? identity(lead_bot).id : null;
     if (explicitLeadId === 'user') fail('群主责成员必须是 Bot');
     const hasGroupSignals = Boolean(
-      explicitLeadId || auto_title === true || origin_room || opening_message || workspace != null || id === botMaintenanceRoomId,
+      explicitLeadId || auto_title === true || origin_room || opening_message || workspace != null || isBuiltinSystemRoom(id),
     );
     let openingMessage = null;
     const saved = this.store.transaction(() => {
@@ -869,7 +1000,7 @@ export class ChatroomService {
         }
         originRoomRef = { kind: 'room', id: originId };
       }
-      const isStandardGroup = mode === 'group' && id !== botMaintenanceRoomId;
+      const isStandardGroup = mode === 'group' && !isBuiltinSystemRoom(id);
       const autoNameGroup = isStandardGroup && (
         auto_title === true
         || title === undefined
@@ -881,7 +1012,7 @@ export class ChatroomService {
       } else if (title !== undefined) {
         const requestedName = titleOf(title, '新会话');
         if (mode === 'group') {
-          const dup = this.findDuplicateGroup(requestedName);
+          const dup = this.findDuplicateGroup(requestedName, id);
           if (dup) {
             fail(dup.archivedAt
               ? `已有同名已归档群聊「${dup.name}」，请换一个名称`
@@ -897,10 +1028,10 @@ export class ChatroomService {
       }
       const included = [...requested];
       let leadBotId = null;
-      if (isStandardGroup || (mode === 'group' && id === botMaintenanceRoomId)) {
+      if (isStandardGroup || (mode === 'group' && isBuiltinSystemRoom(id))) {
         const summon = this.manager.ensureSummonLead();
         const insertAt = included.includes('user') ? included.indexOf('user') + 1 : 0;
-        if ((summon.enabled !== false || id === botMaintenanceRoomId) && !included.includes(summon.id)) {
+        if ((summon.enabled !== false || isBuiltinSystemRoom(id)) && !included.includes(summon.id)) {
           included.splice(insertAt, 0, summon.id);
         }
         leadBotId = explicitLeadId || (included.includes(summon.id) ? summon.id : included.find(m => m !== 'user') || null);
@@ -1048,7 +1179,7 @@ export class ChatroomService {
     if (identity(actor).kind !== 'user') fail('只有用户本人能归档群聊', 403);
     const saved = this.store.transaction(() => {
       const room = this.room(id, actor);
-      if (room.mode !== 'group' || id === botMaintenanceRoomId) fail('此会话不能归档', 403);
+      if (room.mode !== 'group' || isBuiltinSystemRoom(id)) fail('此会话不能归档', 403);
       if (revision !== undefined) assertRevision(room.revision, revision);
       if (room.archivedAt) return room;
       return this.store.save('rooms', { id, archivedAt: new Date().toISOString(), revision: room.revision + 1 });
@@ -1083,7 +1214,7 @@ export class ChatroomService {
       }
       const room = this.room(id, actor);
       assertRevision(room.revision, revision);
-      if (room.mode !== 'group' || id === botMaintenanceRoomId) fail('此会话不能删除', 403);
+      if (room.mode !== 'group' || isBuiltinSystemRoom(id)) fail('此会话不能删除', 403);
       for (const member of room.members) if (member !== 'user') this.platform.removeRoomBase(member, id);
       this.store.remove('rooms', id);
       this.store.save('deleted-rooms', { id, revision });
@@ -1121,7 +1252,9 @@ export class ChatroomService {
     let inserted = false;
     let updatedPromptMessage = null;
     const result = this.store.transaction(() => {
-      const room = actor === 'system' && options.webhookNotify !== undefined
+      const card = normalizeCard(input.card ?? options.card);
+      const excludeFromContext = Boolean(options.excludeFromContext || input.exclude_from_context);
+      const room = actor === 'system' && (options.webhookNotify !== undefined || Boolean(card))
         ? this.store.get('rooms', id) || fail('会话不存在', 404)
         : this.room(id, actor);
       if (room.archivedAt) fail('该群聊已归档，请先移出归档后再发送消息', 409);
@@ -1176,11 +1309,11 @@ export class ChatroomService {
           url: sharedFile.url || `/api/files/${encodeURIComponent(ref.id)}/download`,
         };
       });
-      if (!content.trim() && !trimmedDetails && !attachments.length && !refs.length && !prompt && !promptRes) fail('请填写正文或技术明细，或添加附件、引用或选择框');
+      if (!content.trim() && !trimmedDetails && !attachments.length && !refs.length && !prompt && !promptRes && !card) fail('请填写正文或技术明细，或添加附件、引用或选择框');
       const forSessionId = input.for_session_id ? identifier(input.for_session_id, '关联会话 ID') : null;
       const [originRef] = input.origin_message_id === undefined ? [] : references([input.origin_message_id], '关联原消息', 'event');
       const originMessageId = originRef?.id ?? parent?.originMessageId ?? (parent?.senderId === 'user' ? parent.id : null);
-      const internalOnly = !content.trim() && Boolean(trimmedDetails) && !attachments.length && !prompt && !promptRes;
+      const internalOnly = !content.trim() && Boolean(trimmedDetails) && !attachments.length && !prompt && !promptRes && !card;
       let taskId = input.task_id ? identifier(input.task_id, '关联任务 ID') : (parent?.taskId ?? null);
       if (actor !== 'user' && actor !== 'system' && this.platform.tasks?.resolveMessageTask) {
         const resolvedTaskId = this.platform.tasks.resolveMessageTask(id, actor, {
@@ -1198,7 +1331,7 @@ export class ChatroomService {
           const ownCalls = options.ownRunCallIds instanceof Set ? options.ownRunCallIds : new Set();
           const newer = this.publicMessages.all(id, options.expectedSequence, latestSeq)
             .map(row => rowMessage(row, userName))
-            .filter(msg => !(msg.senderId === actor && msg.callId && ownCalls.has(msg.callId)));
+            .filter(msg => !msg.excludeFromContext && !(msg.senderId === actor && msg.callId && ownCalls.has(msg.callId)));
           if (newer.length) {
             return {
               sent: false,
@@ -1225,7 +1358,7 @@ export class ChatroomService {
       const senderName = actor === 'user'
         ? null
         : actor === 'system'
-          ? (options.webhookName || '外部通知')
+          ? (options.senderName || options.webhookName || card?.source_room_name || card?.title || '系统动态')
           : this.store.get('platform-bots', actor)?.name || null;
       const message = this.store.save('messages', {
         id: eventId, kind: 'message', roomId: id, senderId: actor, ...(senderName ? { senderName } : {}), author: actor === 'system' ? { kind: 'platform', id: 'platform' } : identity(actor), content, ...(trimmedDetails ? { details: trimmedDetails } : {}), attachments, references: refs, mentions,
@@ -1235,6 +1368,8 @@ export class ChatroomService {
         ...(taskId ? { taskId } : {}),
         ...(options.webhookNotify !== undefined ? { webhookNotify: Boolean(options.webhookNotify) } : {}),
         ...(options.webhookName ? { webhookName: options.webhookName } : {}),
+        ...(card ? { card } : {}),
+        ...(excludeFromContext ? { excludeFromContext: true } : {}),
         ...(awaitingReply ? { awaitingReply: true } : {}),
         ...(prompt ? { prompt } : {}),
         ...(promptRes ? { promptResponse: promptRes.value } : {}),
@@ -1255,7 +1390,7 @@ export class ChatroomService {
         updatedPromptMessage = this.projectMessage(this.messageRow.get(promptRes.promptMsg.id), userName);
       }
       const saved = rowMessage(this.messageRow.get(message.id), userName);
-      this.platform.recordRoomMessageActivity?.(saved);
+      if (!excludeFromContext) this.platform.recordRoomMessageActivity?.(saved);
       if (!options.skipDelivery) this.platform.queueMessage(saved);
       inserted = true;
       return this.messageReceipt(saved);
@@ -1263,6 +1398,33 @@ export class ChatroomService {
     if (updatedPromptMessage) this.emit('message', updatedPromptMessage);
     if (inserted && !result.message.internalOnly) this.emit('message', result.message);
     return result;
+  }
+
+  latestVisibleMessage(roomId) {
+    return rowMessage(this.latestMessage.get(roomId), this.currentUserName());
+  }
+
+  getMessage(messageId) {
+    return rowMessage(this.messageRow.get(messageId), this.currentUserName());
+  }
+
+  updateMessageCard(messageId, cardPatch, { content = undefined } = {}) {
+    if (!messageId || !cardPatch || typeof cardPatch !== 'object') return null;
+    const userName = this.currentUserName();
+    let updated = null;
+    this.store.transaction(() => {
+      const row = this.messageRow.get(messageId);
+      if (!row) return;
+      const existing = JSON.parse(row.data);
+      if (!existing?.card) return;
+      const mergedCard = normalizeCard({ ...existing.card, ...cardPatch });
+      const patch = { id: messageId, card: mergedCard };
+      if (typeof content === 'string') patch.content = content.slice(0, 16000);
+      this.store.save('messages', patch);
+      updated = this.projectMessage(this.messageRow.get(messageId), userName);
+    });
+    if (updated && !updated.internalOnly) this.emit('message', updated);
+    return updated;
   }
 
   ackMessage(roomId, messageId, botId, label = '收到') {
@@ -1383,6 +1545,8 @@ export function messageEvent(message) {
     ...(message.originMessageId ? { origin_message_id: message.originMessageId } : {}),
     ...(message.taskId ? { task_id: message.taskId } : {}),
     ...(message.awaitingReply ? { awaiting_reply: true } : {}),
+    ...(message.card ? { card: message.card } : {}),
+    ...(message.excludeFromContext ? { exclude_from_context: true } : {}),
     ...(message.prompt ? { prompt: message.prompt } : {}),
     ...(message.promptResponse ? { prompt_response: message.promptResponse } : {}),
     ...(message.promptAnswer ? { prompt_answer: message.promptAnswer } : {}),

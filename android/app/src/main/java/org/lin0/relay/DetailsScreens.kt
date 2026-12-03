@@ -336,10 +336,58 @@ fun RoomDetailsScreen(store: SummonStore, roomID: String, onBack: () -> Unit) {
                             textAlign = TextAlign.Center,
                         )
                         Text(
-                            if (room.isGroup) "${room.members.size} 位成员" else if (directBot?.isPaused == true) "已暂停" else "私聊 · 启用",
+                            if (room.isHub) "日常问答 · 动态卡片 · 定时提醒" else if (room.isGroup) "${room.members.size} 位成员" else if (directBot?.isPaused == true) "已暂停" else "私聊 · 启用",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.textSecondary,
                         )
+                    }
+                }
+
+                if (room.isHub) {
+                    LaunchedEffect(roomID) {
+                        runCatching { store.loadSummonDetail() }
+                    }
+                    val reminders = store.summonDetail["upcoming_reminders"].array.orEmpty()
+                    val prefs = store.summonDetail["surface_preferences"].array.orEmpty().mapNotNull { it.string }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("待触发提醒（${reminders.size}）", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = palette.textSecondary)
+                            TextButton(onClick = { section = ResourceSection.Wakeups }) { Text("管理") }
+                        }
+                        if (reminders.isEmpty()) {
+                            Surface(shape = RoundedCornerShape(14.dp), color = palette.surface, border = BorderStroke(0.6.dp, palette.hairline), modifier = Modifier.fillMaxWidth()) {
+                                Text("暂无待触发提醒。平时直接说“几天后提醒我…”即可。", style = MaterialTheme.typography.bodySmall, color = palette.textTertiary, modifier = Modifier.padding(12.dp))
+                            }
+                        } else {
+                            reminders.forEach { item ->
+                                Surface(shape = RoundedCornerShape(14.dp), color = palette.surface, border = BorderStroke(0.6.dp, palette.hairline), modifier = Modifier.fillMaxWidth()) {
+                                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(item["note"].string?.takeIf { it.isNotBlank() } ?: "定时提醒", style = MaterialTheme.typography.bodyMedium)
+                                        Text(formatSummonTime(item["at"].string), style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("已记住的上浮偏好", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = palette.textSecondary, modifier = Modifier.padding(horizontal = 6.dp))
+                        if (prefs.isEmpty()) {
+                            Surface(shape = RoundedCornerShape(14.dp), color = palette.surface, border = BorderStroke(0.6.dp, palette.hairline), modifier = Modifier.fillMaxWidth()) {
+                                Text("暂无记录。对任意通知卡点「少推这类」或在对话里交代，系统会自动记住。", style = MaterialTheme.typography.bodySmall, color = palette.textTertiary, modifier = Modifier.padding(12.dp))
+                            }
+                        } else {
+                            prefs.forEach { rule ->
+                                Surface(shape = RoundedCornerShape(14.dp), color = palette.surface, border = BorderStroke(0.6.dp, palette.hairline), modifier = Modifier.fillMaxWidth()) {
+                                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(rule, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                        IconButton(onClick = { scope.launch { runCatching { store.removeSurfacePreference(rule) } } }, modifier = Modifier.size(28.dp)) {
+                                            Icon(Icons.Filled.Close, "移除", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -662,7 +710,7 @@ internal fun FieldOverviewScreen(
         else -> domain.ifBlank { "事项" }
     }
 
-    SummonDetailsPage("动态与想法", onBack, embedded = embedded) {
+    SummonDetailsPage("后台运行诊断", onBack, embedded = embedded) {
         error?.let { SummonError(it) }
 
         Surface(

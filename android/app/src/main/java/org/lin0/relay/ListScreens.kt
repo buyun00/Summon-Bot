@@ -101,6 +101,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -249,7 +250,8 @@ private data class HomeOrg(
     }
 }
 
-private const val BOT_MAINTENANCE_ROOM_ID = "room-default-bot-maintenance"
+private const val BOT_MAINTENANCE_ROOM_ID = SummonRoom.BOT_MAINTENANCE_ROOM_ID
+private const val SUMMON_HUB_ROOM_ID = SummonRoom.SUMMON_HUB_ROOM_ID
 
 private data class HomeEntry(
     val key: String,
@@ -261,6 +263,7 @@ private data class HomeEntry(
     val fullPreview: String,
     val timestamp: String,
     val sortDate: String,
+    val isHub: Boolean,
     val isSystem: Boolean,
     val isWorking: Boolean,
 ) {
@@ -273,13 +276,13 @@ private sealed interface HomeDetailsTarget {
 
 private sealed interface HomeSheet {
     data object Settings : HomeSheet
-    data object Field : HomeSheet
     data class Quota(val role: String) : HomeSheet
 }
 
 private sealed interface HomeSheetSubPage {
     data object Models : HomeSheetSubPage
     data object Vault : HomeSheetSubPage
+    data object Diagnostics : HomeSheetSubPage
     data class Resources(val section: ResourceSection) : HomeSheetSubPage
 }
 
@@ -374,12 +377,22 @@ fun ConversationListScreen(
                 val activeBot = if (sameNode) exclusiveWorkingBot(room) else null
                 val summary = when {
                     activeBot != null -> "${activeBot.name} · 正在处理…"
+                    last != null && last.card != null -> {
+                        val c = last.card
+                        val src = c["source_room_name"].string ?: c["title"].string ?: when (c["kind"].string) {
+                            "reminder" -> "提醒"
+                            "idea" -> "建议"
+                            else -> "动态"
+                        }
+                        "$src：${messageSummary(last)}"
+                    }
                     last != null -> "${store.name(last)}：${messageSummary(last)}"
+                    room.isHub -> "随手问 · 通知与提醒"
                     else -> "开始聊天"
                 }
                 val full = if (last != null) {
                     last.content.trim().ifEmpty { summary }
-                } else "还没有消息，点按开始对话。"
+                } else if (room.isHub) "随手问点什么、搜动态，或说“几天后提醒我…”" else "还没有消息，点按开始对话。"
                 val entryKey = if (multiOnline && nodeId.isNotEmpty()) "room:$nodeId:${room.id}" else "room:${room.id}"
                 HomeEntry(
                     key = entryKey,
@@ -391,6 +404,7 @@ fun ConversationListScreen(
                     fullPreview = full,
                     timestamp = formatSummonTime(last?.createdAt),
                     sortDate = last?.createdAt ?: room.updatedAt ?: room.createdAt.orEmpty(),
+                    isHub = room.id == SUMMON_HUB_ROOM_ID,
                     isSystem = room.id == BOT_MAINTENANCE_ROOM_ID,
                     isWorking = activeBot != null,
                 )
@@ -408,9 +422,10 @@ fun ConversationListScreen(
         else visibleEntries.filter { it.title.contains(trimmedQuery, ignoreCase = true) || it.preview.contains(trimmedQuery, ignoreCase = true) }
     }
     val entryByKey = remember(visibleEntries) { visibleEntries.associateBy { it.key } }
-    val pinnedEntries = if (trimmedQuery.isEmpty()) org.pinnedKeys.mapNotNull { entryByKey[it] } else emptyList()
+    val hubEntry = if (trimmedQuery.isEmpty()) visibleEntries.firstOrNull { it.isHub } else null
+    val pinnedEntries = if (trimmedQuery.isEmpty()) org.pinnedKeys.mapNotNull { entryByKey[it] }.filterNot { it.isHub } else emptyList()
     val pinnedSet = org.pinnedKeys.toSet()
-    val unpinnedEntries = if (trimmedQuery.isEmpty()) filteredEntries.filterNot { it.key in pinnedSet } else filteredEntries
+    val unpinnedEntries = if (trimmedQuery.isEmpty()) filteredEntries.filterNot { it.isHub || it.key in pinnedSet } else filteredEntries
     val assignedKeys = org.folders.flatMap { it.keys }.toSet()
     val defaultEntries = unpinnedEntries.filter { it.key !in assignedKeys && !it.isSystem }
     val systemEntries = unpinnedEntries.filter { it.key !in assignedKeys && it.isSystem }
@@ -559,6 +574,53 @@ fun ConversationListScreen(
                                 Icon(Icons.Filled.WifiOff, null, tint = palette.textSecondary)
                                 Spacer(Modifier.width(8.dp))
                                 Text("已显示本机记录，正在连接…", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+
+                if (hubEntry != null) {
+                    item(key = "summon-hub-anchor") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = palette.surface,
+                            border = BorderStroke(0.7.dp, palette.hairline),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .combinedClickable(
+                                    onClick = { openEntry(hubEntry) },
+                                    onLongClick = { detailsTarget = HomeDetailsTarget.Room(hubEntry.roomId) },
+                                ),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                HomeEntryAvatar(hubEntry, store.bots, 48.dp)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            hubEntry.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (hubEntry.timestamp.isNotEmpty()) {
+                                            Text(hubEntry.timestamp, style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                                        }
+                                    }
+                                    Text(
+                                        hubEntry.preview,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (hubEntry.isWorking) palette.warn else palette.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
@@ -821,11 +883,6 @@ fun ConversationListScreen(
                         }
                     }
                     HorizontalDivider(Modifier.padding(vertical = 4.dp), color = palette.hairline)
-                    DropdownMenuItem(
-                        text = { Text(if (store.fieldBadgeCount > 0) "动态与想法（${store.fieldBadgeCount}）" else "动态与想法") },
-                        leadingIcon = { Icon(Icons.Filled.AutoAwesome, null) },
-                        onClick = { menu = false; openSheet(HomeSheet.Field) },
-                    )
                     DropdownMenuItem(text = { Text("面板") }, leadingIcon = { Icon(Icons.Filled.BarChart, null) }, onClick = { menu = false; onOpenPanel() })
                     DropdownMenuItem(text = { Text("设置") }, leadingIcon = { Icon(Icons.Filled.Settings, null) }, onClick = { menu = false; openSheet(HomeSheet.Settings) })
                     if (hiddenEntries.isNotEmpty()) {
@@ -839,34 +896,6 @@ fun ConversationListScreen(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    Surface(
-                        shape = CircleShape,
-                        color = palette.glassPill,
-                        border = BorderStroke(0.8.dp, palette.bubbleStroke),
-                        shadowElevation = 2.dp,
-                        modifier = Modifier.size(40.dp).clip(CircleShape).clickable(enabled = store.protocolReady) { openSheet(HomeSheet.Field) },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Filled.AutoAwesome, "动态与想法", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(19.dp))
-                        }
-                    }
-                    if (store.fieldBadgeCount > 0) {
-                        Box(
-                            Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(x = 4.dp, y = (-4).dp)
-                                .background(palette.ok, CircleShape)
-                                .padding(horizontal = 5.dp, vertical = 1.dp),
-                        ) {
-                            Text(
-                                if (store.fieldBadgeCount > 99) "99+" else "${store.fieldBadgeCount}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                            )
-                        }
-                    }
-                }
                 Surface(
                     shape = CircleShape,
                     color = palette.glassPill,
@@ -1126,6 +1155,18 @@ fun ConversationListScreen(
                         embedded = true,
                     )
                 }
+                HomeSheetSubPage.Diagnostics -> {
+                    BackHandler { sheetSubPage = null }
+                    FieldOverviewScreen(
+                        store = store,
+                        onOpenRoom = { roomId ->
+                            dismissSheet()
+                            onOpenRoom(roomId)
+                        },
+                        onBack = { sheetSubPage = null },
+                        embedded = true,
+                    )
+                }
                 is HomeSheetSubPage.Resources -> {
                     BackHandler { sheetSubPage = null }
                     ResourcesScreen(
@@ -1143,15 +1184,7 @@ fun ConversationListScreen(
                         onOpenVault = { sheetSubPage = HomeSheetSubPage.Vault },
                         onOpenWakeups = { sheetSubPage = HomeSheetSubPage.Resources(ResourceSection.Wakeups) },
                         onOpenConnections = { sheetSubPage = HomeSheetSubPage.Resources(ResourceSection.Connections) },
-                        onBack = { dismissSheet() },
-                        embedded = true,
-                    )
-                    HomeSheet.Field -> FieldOverviewScreen(
-                        store = store,
-                        onOpenRoom = { roomId ->
-                            dismissSheet()
-                            onOpenRoom(roomId)
-                        },
+                        onOpenDiagnostics = { sheetSubPage = HomeSheetSubPage.Diagnostics },
                         onBack = { dismissSheet() },
                         embedded = true,
                     )
@@ -1617,6 +1650,10 @@ private fun HiddenConversationsSheet(
 }
 
 internal fun messageSummary(message: SummonMessage): String {
+    message.card?.let { c ->
+        val s = (c["summary"].string ?: c["title"].string ?: message.content).replace('\n', ' ').trim()
+        if (s.isNotEmpty()) return s
+    }
     val cleaned = message.content.replace('\n', ' ').trim()
     if (cleaned.isNotEmpty()) return cleaned
     message.prompt?.get("title")?.string?.takeIf { it.isNotBlank() }?.let { return it }
@@ -1633,6 +1670,7 @@ fun SettingsScreen(
     onOpenVault: () -> Unit,
     onOpenWakeups: () -> Unit,
     onOpenConnections: () -> Unit,
+    onOpenDiagnostics: (() -> Unit)? = null,
     onBack: () -> Unit,
     embedded: Boolean = false,
 ) {
@@ -1800,6 +1838,45 @@ fun SettingsScreen(
                             PreviewMenuItem(Icons.Filled.Schedule, "订阅与提醒") { if (store.protocolReady) onOpenWakeups() }
                             HorizontalDivider(color = palette.hairline)
                             PreviewMenuItem(Icons.Filled.Link, "执行连接与目录") { if (store.protocolReady) onOpenConnections() }
+                            if (onOpenDiagnostics != null) {
+                                HorizontalDivider(color = palette.hairline)
+                                PreviewMenuItem(Icons.Filled.BarChart, "后台运行诊断") { if (store.protocolReady) onOpenDiagnostics() }
+                            }
+                        }
+                    }
+                    if (store.protocolReady) {
+                        val ps = store.proactiveSettings
+                        val implicitOn = ps["implicit_proactive_enabled"].bool != false
+                        val quietOn = ps["quiet_hours"]["enabled"].bool != false
+                        val quietStart = ps["quiet_hours"]["start"].string ?: "23:00"
+                        val quietEnd = ps["quiet_hours"]["end"].string ?: "08:00"
+                        Spacer(Modifier.height(10.dp))
+                        Surface(shape = RoundedCornerShape(14.dp), color = palette.surface, border = BorderStroke(0.6.dp, palette.hairline)) {
+                            Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("允许后台隐式主动提醒", style = MaterialTheme.typography.bodyMedium)
+                                    Switch(checked = implicitOn, onCheckedChange = { checked ->
+                                        scope.launch { runCatching { store.updateProactiveSettings(mapOf("implicit_proactive_enabled" to SummonJson.Bool(checked))) } }
+                                    })
+                                }
+                                HorizontalDivider(color = palette.hairline)
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("全局勿扰（$quietStart–$quietEnd）", style = MaterialTheme.typography.bodyMedium)
+                                    Switch(checked = quietOn, onCheckedChange = { checked ->
+                                        scope.launch {
+                                            runCatching {
+                                                store.updateProactiveSettings(mapOf(
+                                                    "quiet_hours" to SummonJson.obj(
+                                                        "enabled" to SummonJson.Bool(checked),
+                                                        "start" to SummonJson.Str(quietStart),
+                                                        "end" to SummonJson.Str(quietEnd),
+                                                    ),
+                                                ))
+                                            }
+                                        }
+                                    })
+                                }
+                            }
                         }
                     }
                     HorizontalDivider(Modifier.padding(vertical = 12.dp), color = palette.hairline)

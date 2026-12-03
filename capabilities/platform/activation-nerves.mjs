@@ -634,7 +634,7 @@ export class ActivationNerves {
     const tension = this.platform.field.postTension({
       domain: 'team.reflect',
       subject: `reflect:room:${task.room_id}`,
-      summary: `群「${roomName}」刚累计完成 ${items.length} 次真实任务交付：${summaryList}。请静默复盘是否存在用户反复补要材料、重复纠偏或可沉淀为群约定/技能的共性缺口；有价值则写入 platform-ideas，无需打扰聊天窗。`,
+      summary: `群「${roomName}」刚累计完成 ${items.length} 次真实任务交付：${summaryList}。请静默复盘是否存在用户反复补要材料、重复纠偏或可沉淀为群约定/技能的共性缺口；仅当确有高价值、值得用户拍板的改进时才调用 record_idea（会以建议卡呈现在 Summon 主群），否则静默结束勿刷屏。`,
       visibility: 'domain_private',
       room_id: task.room_id,
       owner_hint: targetBotId,
@@ -671,7 +671,7 @@ export class ActivationNerves {
     const tension = this.platform.field.postTension({
       domain: 'team.reflect',
       subject: 'reflect:platform:memory',
-      summary: `${parts.join('，')}。请以全平台视角静默检查近 24 小时是否出现跨群重复摩擦、岗位职责缺口或值得沉淀的规范，必要时记录到 platform-ideas。`,
+      summary: `${parts.join('，')}。请以全平台视角静默检查近期是否出现跨群重复摩擦、或在 Summon 日常入口里长期高频且确需独立记忆/偏好的新专业领域缺口；宁缺毋滥，仅在确有充分证据且值得用户拍板时调用 record_idea 递交建议卡。`,
       visibility: 'shared_signal',
       room_id: roomId,
       owner_hint: targetBotId,
@@ -768,6 +768,10 @@ export class ActivationNerves {
 
     const settings = this.readProactiveSettings();
     if (!bypassGuard && !settings.implicit_proactive_enabled) return false;
+    if (!bypassGuard && tension.room_id) {
+      const targetRoom = this.platform.store.get('rooms', tension.room_id);
+      if (targetRoom?.proactivity_tier === 'off') return false;
+    }
     const sKey = sourceKey || `tension:${tension.id}`;
     if (!bypassGuard && this.platform.deliveries?.checkAutonomousWakeGuard) {
       const guard = this.platform.deliveries.checkAutonomousWakeGuard(botId, sKey, fingerprint, {

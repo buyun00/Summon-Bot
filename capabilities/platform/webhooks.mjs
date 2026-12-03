@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { summonHubRoomId } from '../bot-management/roles.mjs';
 import { idOf, keyOf, reject } from './contract.mjs';
 
 export const webhookRecords = 'room-webhooks';
@@ -611,16 +612,50 @@ export class WebhookManager {
         const bot = this.platform.store.get('platform-bots', webhook.bot_id);
         if (bot && !bot.archivedAt) authorId = bot.id;
       }
+      const isHubRoom = room.id === summonHubRoomId;
+      const directCard = isHubRoom
+        ? {
+            kind: 'relay',
+            title: webhook.name,
+            summary: text.slice(0, 1200),
+            badge: '通知',
+            source_room_id: room.id,
+            source_room_name: webhook.name,
+            source_key: `webhook:${webhook.id}`,
+            status: 'open',
+          }
+        : undefined;
       const receipt = this.platform.room.send(
         room.id,
-        { text },
+        { text, ...(directCard ? { card: directCard } : {}) },
         authorId,
         {
           skipDelivery: true,
+          excludeFromContext: isHubRoom,
           webhookNotify: webhook.push_apns !== false,
           webhookName: webhook.name,
         },
       );
+      if (!isHubRoom && !this.platform.nerves?.isQuietHours?.()) {
+        const prefs = this.platform.readSurfacePreferences?.() || [];
+        const muted = prefs.some(line => /(不再|不要|别|停止|静音|少推)/u.test(line)
+          && (line.includes(room.name) || line.includes(webhook.name)));
+        if (!muted) {
+          try {
+            this.platform.surfaceToSummon({
+              kind: 'relay',
+              title: webhook.name,
+              summary: text.slice(0, 320),
+              sourceRoomId: room.id,
+              sourceRoomName: room.name,
+              sourceMessageId: receipt.message.id,
+              sourceKey: `webhook:${webhook.id}`,
+              webhookNotify: false,
+              respectPresence: true,
+            });
+          } catch {}
+        }
+      }
       result = { message_id: receipt.message.id, author_id: authorId };
     } else {
       const candidateIds = [webhook.bot_id, room.lead_bot_id, ...(room.members || []).filter(m => m !== 'user')].filter(Boolean);
@@ -647,7 +682,7 @@ export class WebhookManager {
         ...(cleanQueuedAt ? { queued_at: cleanQueuedAt } : {}),
         ...(cleanIdem ? { idempotency_key: cleanIdem } : {}),
         payload,
-        guidance: `收到来自外部入站 Webhook「${webhook.name}」的结构化事件（本原始 JSON 仅私下投递给你，群内不可见）。${replayHint}${customHint}请结合你的长期记忆与上下文提炼重点，用自然简洁的人话通过 send 发到本群（不要原样粘贴 JSON，空字段直接略过绝不编造；若为无意义心跳或明显重复内容则保持静默）。`,
+        guidance: `收到来自外部入站 Webhook「${webhook.name}」的结构化事件（本原始 JSON 仅私下投递给你，群内不可见）。${replayHint}${customHint}请结合你的长期记忆与上下文提炼重点，用自然简洁的人话通过 send 发到本群（不要原样粘贴 JSON，空字段直接略过绝不编造；若为无意义心跳或明显重复内容则保持静默）。若本群不是 Summon 主群，且对照用户「通知与上浮偏好」认为该通知值得在用户不在本群时上浮到 Summon 主群露面，在 send 时附带 surface_to_summon: true（或 1 句超短摘要）。`,
       });
       this.platform.deliveries.enqueue(
         targetBot.id,

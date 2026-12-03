@@ -100,6 +100,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -174,10 +175,19 @@ private fun formatLiveProgress(raw: String?): String {
 }
 
 @Composable
-fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenModels: () -> Unit = {}) {
+fun ChatScreen(
+    store: SummonStore,
+    roomID: String,
+    onBack: () -> Unit,
+    onOpenModels: () -> Unit = {},
+    onJumpRoom: ((String) -> Unit)? = null,
+) {
     val palette = LocalSummonPalette.current
     val scope = rememberCoroutineScope()
     val room = store.room(roomID)
+    val isHub = room?.isHub == true
+    var hubFilter by remember(roomID) { mutableStateOf("all") }
+    var hubFilterMenu by remember(roomID) { mutableStateOf(false) }
     val roomBots = room?.members?.mapNotNull { store.bot(it) }.orEmpty()
     val directBot = room?.takeIf { !it.isGroup }?.members?.firstNotNullOfOrNull { store.bot(it) }
     val title = room?.name ?: "聊天"
@@ -200,8 +210,12 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
             }
         }
     }
-    val visibleMessages = remember(messages) {
-        messages.filterNot { it.isInternalOnly }
+    val visibleMessages = remember(messages, isHub, hubFilter) {
+        messages.filter { msg ->
+            if (msg.isInternalOnly) false
+            else if (isHub && hubFilter != "all") msg.card?.get("kind")?.string == hubFilter
+            else true
+        }
     }
     val lastBotMsgIdByTask = remember(visibleMessages) {
         buildMap<String, String> {
@@ -430,11 +444,18 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
         ) {
             if (visibleMessages.isEmpty() && !store.isLoading) {
                 item {
-                    Text(
-                        "开始聊天\n发一条消息给 $title。",
-                        color = palette.textSecondary,
-                        modifier = Modifier.padding(top = 70.dp, start = 4.dp),
-                    )
+                    if (isHub && hubFilter != "all") {
+                        Column(Modifier.padding(top = 70.dp, start = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("当前没有该类型记录", color = palette.textSecondary)
+                            OutlinedButton(onClick = { hubFilter = "all" }) { Text("查看全部") }
+                        }
+                    } else {
+                        Text(
+                            if (isHub) "Summon\n随手问点什么、搜动态，或说“几天后提醒我…”" else "开始聊天\n发一条消息给 $title。",
+                            color = palette.textSecondary,
+                            modifier = Modifier.padding(top = 70.dp, start = 4.dp),
+                        )
+                    }
                 }
             }
             if (store.canLoadOlder(roomID)) {
@@ -450,7 +471,7 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                 val prevInstant = parseSummonDate(previous?.createdAt)
                 val gapSeconds = if (currentInstant != null && prevInstant != null) currentInstant.epochSecond - prevInstant.epochSecond else null
                 val showTimeDivider = index == 0 || (gapSeconds != null && gapSeconds >= 300L)
-                val grouped = !showTimeDivider && previous?.senderId == message.senderId && (gapSeconds == null || gapSeconds in 0L..120L)
+                val grouped = !showTimeDivider && message.card == null && previous?.card == null && previous?.senderId == message.senderId && (gapSeconds == null || gapSeconds in 0L..120L)
                 if (showTimeDivider) {
                     val label = formatSummonDividerTime(message.createdAt)
                     if (label.isNotEmpty()) {
@@ -462,13 +483,25 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                         }
                     }
                 } else {
-                    Spacer(Modifier.height(if (grouped) 6.dp else 16.dp))
+                    Spacer(Modifier.height(if (grouped) 6.dp else 14.dp))
                 }
                 val msgTaskId = message.taskId
                 val attachedHandoffs = if (!msgTaskId.isNullOrBlank() && lastBotMsgIdByTask[msgTaskId] == message.id) {
                     handoffsByTask[msgTaskId].orEmpty()
                 } else emptyList()
-                MessageRow(store, roomID, message, previous?.id, grouped, attachedHandoffs) { store.setDraftReply(message.id, roomID) }
+                val card = message.card
+                if (card != null) {
+                    HubCardRow(
+                        store = store,
+                        roomID = roomID,
+                        message = message,
+                        card = card,
+                        onReply = { store.setDraftReply(message.id, roomID) },
+                        onJumpRoom = onJumpRoom,
+                    )
+                } else {
+                    MessageRow(store, roomID, message, previous?.id, grouped, attachedHandoffs) { store.setDraftReply(message.id, roomID) }
+                }
             }
         }
 
@@ -540,6 +573,41 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.widthIn(max = 190.dp),
                     )
+                }
+            }
+            if (isHub) {
+                val filterLabel = when (hubFilter) {
+                    "relay" -> "通知"
+                    "reminder" -> "提醒"
+                    "idea" -> "建议"
+                    else -> "全部"
+                }
+                Box(Modifier.align(Alignment.CenterEnd)) {
+                    Surface(
+                        shape = CircleShape,
+                        color = palette.glassPill,
+                        border = BorderStroke(0.8.dp, palette.bubbleStroke),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.clip(CircleShape).clickable { hubFilterMenu = true },
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(filterLabel, style = MaterialTheme.typography.labelMedium)
+                            Icon(Icons.Filled.ExpandMore, "筛选", modifier = Modifier.size(15.dp))
+                        }
+                    }
+                    DropdownMenu(hubFilterMenu, { hubFilterMenu = false }) {
+                        listOf("all" to "全部", "relay" to "通知", "reminder" to "提醒", "idea" to "建议").forEach { (key, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                trailingIcon = if (hubFilter == key) ({ Icon(Icons.Filled.Check, null, modifier = Modifier.size(16.dp)) }) else null,
+                                onClick = { hubFilter = key; hubFilterMenu = false },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1618,9 +1686,14 @@ fun ChatScreen(store: SummonStore, roomID: String, onBack: () -> Unit, onOpenMod
                     val hasInlineContext = draftTaskId != null || replyID != null
                     val composerRadius = if (hasInlineContext) 22.dp else 25.dp
                     val composerPlaceholder = when {
-                        quotedReply != null -> "回复 ${store.name(quotedReply)}…"
+                        quotedReply != null -> {
+                            val label = quotedReply.card?.let { it["source_room_name"].string ?: it["title"].string ?: "该动态" }
+                                ?: store.name(quotedReply)
+                            "回复 $label…"
+                        }
                         unansweredOpenReply != null -> "回复 ${unansweredOpenReply.senderName ?: store.name(unansweredOpenReply.senderId.orEmpty())}…"
                         waitingUserTask != null -> "输入回复以继续任务…"
+                        isHub -> "随手问点什么、搜动态，或说“几天后提醒我…”"
                         else -> "给 $title 发消息"
                     }
                     Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2033,6 +2106,172 @@ private fun CodeBlockCard(language: String, code: String) {
                     lineHeight = 20.sp,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HubCardRow(
+    store: SummonStore,
+    roomID: String,
+    message: SummonMessage,
+    card: SummonJson,
+    onReply: () -> Unit,
+    onJumpRoom: ((String) -> Unit)? = null,
+) {
+    val palette = LocalSummonPalette.current
+    val scope = rememberCoroutineScope()
+    var busy by remember(message.id) { mutableStateOf(false) }
+    var menuOpen by remember(message.id) { mutableStateOf(false) }
+    var foldOpen by remember(message.id) { mutableStateOf(false) }
+
+    val kind = card["kind"].string ?: "relay"
+    val status = card["status"].string ?: "open"
+    val isActed = status != "open"
+    val isUrgent = card["urgent"].bool == true
+    val sourceRoomId = card["source_room_id"].string?.takeIf { it.isNotBlank() && it != roomID && store.room(it) != null }
+    val sourceLabel = when (kind) {
+        "reminder" -> card["title"].string ?: "提醒"
+        "idea" -> card["source_bot_name"].string?.takeIf { it.isNotBlank() }?.let { "$it 建议" } ?: "EggBot 建议"
+        else -> card["source_room_name"].string ?: card["title"].string ?: "动态"
+    }
+    val badgeText = card["badge"].string?.takeIf { it.isNotBlank() && it != sourceLabel }
+    val accent = when {
+        isUrgent -> Color(0xFFD96B38)
+        kind == "reminder" -> Color(0xFFB67D2E)
+        kind == "idea" -> palette.ok
+        else -> Color(0xFF597C91)
+    }
+    val bodyText = (card["summary"].string ?: message.content).trim().ifEmpty { messageSummary(message) }
+    val foldedItems = card["items"].array.orEmpty().takeIf { it.size > 1 }.orEmpty()
+    val statusLabel = card["status_label"].string?.takeIf { it.isNotBlank() }
+        ?: if (isActed) when (status) {
+            "adopted" -> "已采纳"
+            "acked" -> "知道了"
+            "snoozed" -> "已顺延"
+            else -> "已忽略"
+        } else null
+
+    fun runAction(action: String) {
+        if (busy) return
+        scope.launch {
+            busy = true
+            try {
+                val targetRoom = store.actOnMessageCard(message.id, action)
+                if (action == "adopt" && !targetRoom.isNullOrBlank() && targetRoom != roomID) {
+                    onJumpRoom?.invoke(targetRoom)
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(13.dp),
+        color = if (isActed) palette.surface.copy(alpha = 0.72f) else palette.surface,
+        border = BorderStroke(0.8.dp, palette.hairline),
+        modifier = Modifier.fillMaxWidth().widthIn(max = 540.dp),
+    ) {
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+            Box(Modifier.width(3.dp).fillMaxHeight().background(accent))
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(sourceLabel, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (badgeText != null) {
+                        Surface(shape = CircleShape, color = accent.copy(alpha = 0.14f)) {
+                            Text(badgeText, style = MaterialTheme.typography.labelSmall, color = accent, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    val timeText = formatSummonTime(message.createdAt)
+                    if (timeText.isNotEmpty()) {
+                        Text(timeText, style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                    }
+                    if (kind == "relay") {
+                        Box {
+                            Text(
+                                "⋯",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.textSecondary,
+                                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { menuOpen = true }.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                            DropdownMenu(menuOpen, { menuOpen = false }) {
+                                DropdownMenuItem(text = { Text("引用回复") }, onClick = { menuOpen = false; onReply() })
+                                if (!isActed) {
+                                    DropdownMenuItem(text = { Text("少推这类") }, onClick = { menuOpen = false; runAction("less_like_this") })
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (kind == "idea") {
+                    card["title"].string?.takeIf { it.isNotBlank() }?.let {
+                        Text(it, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                    }
+                }
+
+                Text(bodyText, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+
+                if (kind == "idea") {
+                    card["suggested_action"].string?.takeIf { it.isNotBlank() }?.let {
+                        Text("建议：$it", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                    }
+                }
+
+                if (foldedItems.isNotEmpty()) {
+                    Text(
+                        (if (foldOpen) "▾ " else "▸ ") + "已合并近 20 分钟内 ${foldedItems.size} 条同类动态",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        modifier = Modifier.clickable { foldOpen = !foldOpen }.padding(vertical = 2.dp),
+                    )
+                    if (foldOpen) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            foldedItems.forEach { it ->
+                                Text(
+                                    "${formatSummonTime(it["at"].string)}  ${it["summary"].string.orEmpty()}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (statusLabel != null) {
+                        Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    when (kind) {
+                        "relay" -> {
+                            TextButton(onClick = onReply, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text("回复") }
+                            if (sourceRoomId != null && onJumpRoom != null) {
+                                OutlinedButton(onClick = { onJumpRoom(sourceRoomId) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("去原群 →") }
+                            }
+                        }
+                        "reminder" -> {
+                            if (!isActed) {
+                                OutlinedButton(enabled = !busy, onClick = { runAction("snooze_reminder") }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("1 小时后") }
+                                Button(enabled = !busy, onClick = { runAction("ack") }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)) { Text("知道了") }
+                            } else {
+                                TextButton(onClick = onReply, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text("回复") }
+                            }
+                        }
+                        "idea" -> {
+                            if (!isActed) {
+                                TextButton(enabled = !busy, onClick = { runAction("dismiss") }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text("不用了") }
+                                OutlinedButton(enabled = !busy, onClick = { runAction("snooze") }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("稍后") }
+                                Button(enabled = !busy, onClick = { runAction("adopt") }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)) { Text("采纳") }
+                            } else if (sourceRoomId != null && onJumpRoom != null) {
+                                OutlinedButton(onClick = { onJumpRoom(sourceRoomId) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("查看关联群 →") }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

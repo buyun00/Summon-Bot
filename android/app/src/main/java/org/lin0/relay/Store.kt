@@ -92,6 +92,8 @@ class SummonStore(private val app: Context) {
         private set
     var fieldOverview by mutableStateOf<SummonJson>(SummonJson.Null)
         private set
+    var summonDetail by mutableStateOf<SummonJson>(SummonJson.Null)
+        private set
     val fieldBadgeCount: Int get() = fieldActiveTensions + fieldOpenIdeas
     var roomExecutions by mutableStateOf<Map<String, List<SummonJson>>>(emptyMap())
         private set
@@ -1112,6 +1114,33 @@ class SummonStore(private val app: Context) {
         runCatching { loadFieldOverview() }
     }
 
+    suspend fun loadSummonDetail(): SummonJson {
+        val data = request("/api/summon/detail")
+        summonDetail = data
+        if (data["proactive_settings"].obj != null) proactiveSettings = data["proactive_settings"]
+        return data
+    }
+
+    suspend fun actOnMessageCard(messageId: String, action: String): String? {
+        val res = request(
+            "/api/messages/${SummonApiClient.component(messageId)}/card-action",
+            "POST",
+            SummonJson.obj("action" to SummonJson.Str(action)),
+        )
+        activeRoomID?.let { loadRoom(it) }
+        runCatching { loadSummonDetail() }
+        return res["dispatched_room_id"].string
+    }
+
+    suspend fun removeSurfacePreference(rule: String) {
+        request(
+            "/api/summon/preferences/remove",
+            "POST",
+            SummonJson.obj("rule" to SummonJson.Str(rule)),
+        )
+        runCatching { loadSummonDetail() }
+    }
+
     suspend fun leaveRoom(room: SummonRoom) {
         changeRoom(room, mapOf("remove_members" to listOf("user").toJsonStrings()))
         removeLocalRoom(room.id)
@@ -1683,7 +1712,7 @@ class SummonStore(private val app: Context) {
         pendingMessages = emptyList(); drafts = emptyMap(); draftAttachments = emptyMap(); draftMentions = emptyMap()
         draftReplies = emptyMap(); draftReferences = emptyMap(); draftTaskIds = emptyMap(); draftTaskTitles = emptyMap(); activeRoomID = null; historyEpoch = null; lastSyncAt = null
         modelSummary = SummonJson.Null
-        fieldActiveTensions = 0; fieldOpenIdeas = 0; proactiveSettings = SummonJson.Null; fieldOverview = SummonJson.Null
+        fieldActiveTensions = 0; fieldOpenIdeas = 0; proactiveSettings = SummonJson.Null; fieldOverview = SummonJson.Null; summonDetail = SummonJson.Null
     }
 
     private fun snapshotFile(): File? {

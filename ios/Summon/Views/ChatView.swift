@@ -8,6 +8,8 @@ struct ChatView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     let roomID: String
+    var onJumpRoom: ((String) -> Void)? = nil
+    @State private var hubFilter = "all"
     @State private var attachments: [SummonAttachment] = []
     @State private var showFiles = false
     @State private var photo: PhotosPickerItem?
@@ -55,6 +57,15 @@ struct ChatView: View {
         room?.members.compactMap { store.bot(id: $0) } ?? []
     }
     private var title: String { room?.name ?? "聊天" }
+    private var isHub: Bool { room?.isHub == true }
+    private var hubFilterTitle: String {
+        switch hubFilter {
+        case "relay": return "通知"
+        case "reminder": return "提醒"
+        case "idea": return "建议"
+        default: return "全部"
+        }
+    }
     private var roomTasks: [SummonRoomTask] { room?.isCompanion == true ? [] : store.tasksForRoom(roomID) }
     private var activeTask: SummonRoomTask? {
         if let selectedTaskID, let match = roomTasks.first(where: { $0.id == selectedTaskID }) { return match }
@@ -135,7 +146,15 @@ struct ChatView: View {
         !store.draft(for: roomID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty || !references.isEmpty
     }
     private var messages: [SummonMessage] { store.messagesForRoom(roomID) }
-    private var visibleMessages: [SummonMessage] { messages.filter { !$0.isInternalOnly } }
+    private var visibleMessages: [SummonMessage] {
+        messages.filter { msg in
+            if msg.isInternalOnly { return false }
+            if isHub && hubFilter != "all" {
+                return msg.card?["kind"].string == hubFilter
+            }
+            return true
+        }
+    }
     private var answeredPromptIDs: Set<String> {
         var ids = Set<String>()
         for msg in store.messagesForRoom(roomID, includePending: false) {
@@ -218,7 +237,7 @@ struct ChatView: View {
             gapSeconds = nil
         }
         let showTimeDivider = isFirst || (gapSeconds.map { $0 >= 300 } ?? false)
-        let grouped = !showTimeDivider && previous?.senderId == message.senderId
+        let grouped = !showTimeDivider && message.card == nil && previous?.card == nil && previous?.senderId == message.senderId
             && (gapSeconds.map { (0...120).contains($0) } ?? true)
         let attachedHandoffs: [SummonTaskHandoff]
         if let tid = message.taskId, !tid.isEmpty, lastBotByTask[tid] == message.id {
@@ -238,11 +257,26 @@ struct ChatView: View {
                         .padding(.bottom, 12)
                 }
             }
-            MessageRow(message: message, roomID: roomID, previousID: previous?.id, grouped: grouped, attachedHandoffs: attachedHandoffs) {
-                store.setDraftReply(message.id, for: roomID)
-                composing = true
+            if let card = message.card {
+                HubCardRow(
+                    message: message,
+                    card: card,
+                    roomID: roomID,
+                    onReply: {
+                        store.setDraftReply(message.id, for: roomID)
+                        composing = true
+                    },
+                    onJumpRoom: onJumpRoom,
+                    onError: { localError = $0 }
+                )
+                .padding(.top, showTimeDivider ? 0 : 12)
+            } else {
+                MessageRow(message: message, roomID: roomID, previousID: previous?.id, grouped: grouped, attachedHandoffs: attachedHandoffs) {
+                    store.setDraftReply(message.id, for: roomID)
+                    composing = true
+                }
+                .padding(.top, showTimeDivider ? 0 : (grouped ? 6 : 16))
             }
-            .padding(.top, showTimeDivider ? 0 : (grouped ? 6 : 16))
         }
         .id(message.stableListID)
     }
@@ -264,8 +298,21 @@ struct ChatView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if visibleMessages.isEmpty && !store.isLoading {
-                        ContentUnavailableView("开始聊天", systemImage: "bubble.left.and.text.bubble.right", description: Text("发一条消息给 \(title)。"))
+                        if isHub && hubFilter != "all" {
+                            VStack(spacing: 12) {
+                                Text("当前没有该类型记录").summonFont(.subheadline).foregroundStyle(.secondary)
+                                Button("查看全部") { hubFilter = "all" }.buttonStyle(.bordered)
+                            }
+                            .frame(maxWidth: .infinity)
                             .padding(.top, 70)
+                        } else {
+                            ContentUnavailableView(
+                                isHub ? "Summon" : "开始聊天",
+                                systemImage: "bubble.left.and.text.bubble.right",
+                                description: Text(isHub ? "随手问点什么、搜动态，或说“几天后提醒我…”" : "发一条消息给 \(title)。")
+                            )
+                            .padding(.top, 70)
+                        }
                     }
                     if store.canLoadOlder(roomID) {
                         Button("加载更早消息") { Task { await store.loadRoom(roomID, older: true) } }
@@ -386,6 +433,24 @@ struct ChatView: View {
                 }
                 .buttonStyle(SummonPressStyle(compact: true))
                 .accessibilityLabel("\(title)，会话设置")
+            }
+            if isHub {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button { hubFilter = "all" } label: { Label("全部", systemImage: hubFilter == "all" ? "checkmark" : "tray") }
+                        Button { hubFilter = "relay" } label: { Label("通知", systemImage: hubFilter == "relay" ? "checkmark" : "bell") }
+                        Button { hubFilter = "reminder" } label: { Label("提醒", systemImage: hubFilter == "reminder" ? "checkmark" : "clock") }
+                        Button { hubFilter = "idea" } label: { Label("建议", systemImage: hubFilter == "idea" ? "checkmark" : "lightbulb") }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(hubFilterTitle).summonFont(.caption, weight: .medium)
+                            Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .glassEffect(.regular, in: Capsule())
+                    }
+                }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
@@ -1336,10 +1401,16 @@ struct ChatView: View {
                 let hasInlineContext = anchoredTitle != nil || replyID != nil
                 let composerRadius: CGFloat = hasInlineContext ? 22 : 25
                 let composerPlaceholder: String = {
-                    if let quotedReply { return "回复 \(store.name(for: quotedReply))…" }
+                    if let quotedReply {
+                        if let card = quotedReply.card {
+                            let label = card["source_room_name"].string ?? card["title"].string ?? "该动态"
+                            return "回复 \(label)…"
+                        }
+                        return "回复 \(store.name(for: quotedReply))…"
+                    }
                     if let pendingReply = unansweredOpenReply { return "回复 \(pendingReply.sender_name ?? store.name(for: pendingReply.sender_id ?? ""))…" }
                     if waitingUserTask != nil { return "输入回复以继续任务…" }
-                    return "发消息"
+                    return isHub ? "随手问点什么、搜动态，或说“几天后提醒我…”" : "发消息"
                 }()
                 GlassEffectContainer(spacing: 12) {
                     HStack(alignment: .bottom, spacing: 10) {
@@ -1599,6 +1670,233 @@ private struct TaskHandoffsDisclosure: View {
                     }
                 }
                 .frame(maxHeight: 160)
+            }
+        }
+    }
+}
+
+private struct HubCardRow: View {
+    @Environment(SummonStore.self) private var store
+    let message: SummonMessage
+    let card: SummonJSONValue
+    let roomID: String
+    let onReply: () -> Void
+    var onJumpRoom: ((String) -> Void)? = nil
+    var onError: ((String) -> Void)? = nil
+    @State private var busy = false
+    @State private var foldExpanded = false
+
+    private var kind: String { card["kind"].string ?? "relay" }
+    private var status: String { card["status"].string ?? "open" }
+    private var isActed: Bool { status != "open" }
+    private var isUrgent: Bool { card["urgent"].bool == true }
+    private var sourceRoomID: String? {
+        guard let id = card["source_room_id"].string, !id.isEmpty, id != roomID, store.room(id: id) != nil else { return nil }
+        return id
+    }
+    private var sourceLabel: String {
+        switch kind {
+        case "reminder": return card["title"].string ?? "提醒"
+        case "idea":
+            if let botName = card["source_bot_name"].string, !botName.isEmpty { return "\(botName) 建议" }
+            return "EggBot 建议"
+        default:
+            return card["source_room_name"].string ?? card["title"].string ?? "动态"
+        }
+    }
+    private var accentColor: Color {
+        if isUrgent { return Color(red: 0.85, green: 0.42, blue: 0.22) }
+        switch kind {
+        case "reminder": return Color(red: 0.71, green: 0.49, blue: 0.18)
+        case "idea": return SummonTheme.ok
+        default: return Color(red: 0.35, green: 0.49, blue: 0.57)
+        }
+    }
+    private var bodyText: String {
+        let s = (card["summary"].string ?? message.content).trimmingCharacters(in: .whitespacesAndNewlines)
+        return s.isEmpty ? message.previewText : s
+    }
+    private var foldedItems: [SummonJSONValue] {
+        let list = card["items"].array ?? []
+        return list.count > 1 ? list : []
+    }
+
+    private func runAction(_ action: String) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let targetRoom = try await store.actOnMessageCard(messageID: message.id, action: action)
+                if action == "adopt", let targetRoom, targetRoom != roomID {
+                    onJumpRoom?(targetRoom)
+                }
+            } catch {
+                onError?(error.localizedDescription)
+            }
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Rectangle()
+                .fill(accentColor)
+                .frame(width: 3)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(sourceLabel)
+                        .summonFont(.caption, weight: .semibold)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if let badge = card["badge"].string, !badge.isEmpty, badge != sourceLabel {
+                        Text(badge)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(accentColor.opacity(0.15), in: Capsule())
+                            .foregroundStyle(accentColor)
+                    }
+                    Spacer(minLength: 6)
+                    let timeText = SummonFormat.time(message.createdAt)
+                    if !timeText.isEmpty {
+                        Text(timeText)
+                            .summonFont(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                    if kind == "relay" {
+                        Menu {
+                            Button("引用回复", systemImage: "arrowshape.turn.up.left") { onReply() }
+                            if !isActed {
+                                Button("少推这类", systemImage: "bell.slash") { runAction("less_like_this") }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24, height: 22)
+                                .contentShape(Rectangle())
+                        }
+                    }
+                }
+
+                if kind == "idea", let title = card["title"].string, !title.isEmpty {
+                    Text(title)
+                        .summonFont(.subheadline, weight: .semibold)
+                        .foregroundStyle(.primary)
+                }
+
+                Text(bodyText)
+                    .summonFont(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if kind == "idea", let actionHint = card["suggested_action"].string, !actionHint.isEmpty {
+                    Text("建议：\(actionHint)")
+                        .summonFont(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+
+                if !foldedItems.isEmpty {
+                    DisclosureGroup("已合并近 20 分钟内 \(foldedItems.count) 条同类动态", isExpanded: $foldExpanded) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(Array(foldedItems.enumerated()), id: \.offset) { _, it in
+                                HStack(alignment: .top, spacing: 6) {
+                                    Text(SummonFormat.time(it["at"].string))
+                                        .summonFont(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                    Text(it["summary"].string ?? "")
+                                        .summonFont(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
+                    .summonFont(.caption)
+                    .tint(.secondary)
+                }
+
+                HStack(spacing: 8) {
+                    if isActed || (card["status_label"].string ?? "").isEmpty == false {
+                        Text(card["status_label"].string ?? (status == "adopted" ? "已采纳" : status == "acked" ? "知道了" : status == "snoozed" ? "已顺延" : "已忽略"))
+                            .summonFont(.caption2, weight: .medium)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 6)
+                    if kind == "relay" {
+                        Button("回复") { onReply() }
+                            .summonFont(.caption, weight: .medium)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        if let targetID = sourceRoomID {
+                            Button("去原群 →") { onJumpRoom?(targetID) }
+                                .summonFont(.caption, weight: .medium)
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+                    } else if kind == "reminder" {
+                        if !isActed {
+                            Button("1 小时后") { runAction("snooze_reminder") }
+                                .summonFont(.caption, weight: .medium)
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(busy)
+                            Button("知道了") { runAction("ack") }
+                                .summonFont(.caption, weight: .medium)
+                                .buttonStyle(.borderedProminent)
+                                .tint(accentColor)
+                                .controlSize(.small)
+                                .disabled(busy)
+                        } else {
+                            Button("回复") { onReply() }
+                                .summonFont(.caption, weight: .medium)
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+                    } else if kind == "idea" {
+                        if !isActed {
+                            Button("不用了") { runAction("dismiss") }
+                                .summonFont(.caption)
+                                .foregroundStyle(.secondary)
+                                .disabled(busy)
+                            Button("稍后") { runAction("snooze") }
+                                .summonFont(.caption, weight: .medium)
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(busy)
+                            Button("采纳") { runAction("adopt") }
+                                .summonFont(.caption, weight: .medium)
+                                .buttonStyle(.borderedProminent)
+                                .tint(accentColor)
+                                .controlSize(.small)
+                                .disabled(busy)
+                        } else if let targetID = sourceRoomID {
+                            Button("查看关联群 →") { onJumpRoom?(targetID) }
+                                .summonFont(.caption, weight: .medium)
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+        }
+        .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(SummonTheme.hairline, lineWidth: 0.7)
+        }
+        .opacity(isActed ? 0.78 : 1.0)
+        .contextMenu {
+            Button("引用回复", systemImage: "arrowshape.turn.up.left") { onReply() }
+            if kind == "relay" && !isActed {
+                Button("少推这类", systemImage: "bell.slash") { runAction("less_like_this") }
+            }
+            if let targetID = sourceRoomID {
+                Button("去原群处理", systemImage: "arrow.right.circle") { onJumpRoom?(targetID) }
             }
         }
     }

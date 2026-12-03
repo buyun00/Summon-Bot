@@ -96,6 +96,7 @@ export function normalizeRoomMessage(event) {
     ...(event.prompt ? { prompt: event.prompt } : {}),
     ...(event.prompt_response || event.promptResponse ? { prompt_response: event.prompt_response ?? event.promptResponse } : {}),
     ...(event.prompt_answer || event.promptAnswer ? { prompt_answer: event.prompt_answer ?? event.promptAnswer } : {}),
+    ...(event.card ? { card: event.card } : {}),
   };
 }
 
@@ -154,6 +155,17 @@ export function formatRoomMessage(event, displayName, { includeDetails = false }
           return `${ans.label || ans.question_id}=${vals.join(' / ') || (ans.redacted ? '[隐私已安全提交]' : '—')}`;
         }).join('; ');
     meta.push(`卡片作答(针对 msg:${pr.prompt_message_id}): ${summary}`);
+  }
+  if (msg.card) {
+    const c = msg.card;
+    const cKind = c.kind === 'relay' ? '跨群/外部通知卡' : c.kind === 'reminder' ? '定时提醒卡' : c.kind === 'idea' ? '团队建议卡' : '事件卡片';
+    const cParts = [
+      c.source_room_name ? `来源群: ${c.source_room_name}${c.source_room_id ? ` (${c.source_room_id})` : ''}` : null,
+      c.title ? `标题: ${c.title}` : null,
+      c.suggested_action ? `建议动作: ${c.suggested_action}` : null,
+      c.status_label ? `状态: ${c.status_label}` : null,
+    ].filter(Boolean);
+    meta.push(`${cKind}${cParts.length ? `(${cParts.join(' | ')})` : ''}`);
   }
   const lines = [header];
   if (meta.length) lines.push(`(${meta.join(' | ')})`);

@@ -169,9 +169,16 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
     var prompt: SummonJSONValue?
     var promptResponse: SummonJSONValue?
     var promptAnswer: SummonJSONValue?
+    var card: SummonJSONValue? = nil
 
     var isOwn: Bool { senderId == "user" }
     var previewText: String {
+        if let card {
+            let summary = (card["summary"].string ?? card["title"].string ?? content)
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !summary.isEmpty { return summary }
+        }
         let text = content.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         if !text.isEmpty { return text }
         if let title = prompt?["title"].string, !title.isEmpty { return title }
@@ -185,6 +192,7 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
         return raw
     }
     var isInternalOnly: Bool {
+        if card != nil { return false }
         if internalOnly == true { return true }
         return content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && trimmedDetails != nil
@@ -197,7 +205,7 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
          attachments: [SummonAttachment] = [],
          references: [SummonReference] = [], mentions: [String] = [], replyTo: String? = nil, taskId: String? = nil,
          clientId: String? = nil, createdAt: String? = nil, prompt: SummonJSONValue? = nil,
-         promptResponse: SummonJSONValue? = nil, promptAnswer: SummonJSONValue? = nil) {
+         promptResponse: SummonJSONValue? = nil, promptAnswer: SummonJSONValue? = nil, card: SummonJSONValue? = nil) {
         self.id = id
         self.roomId = roomId
         self.senderId = senderId
@@ -214,6 +222,7 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
         self.prompt = prompt
         self.promptResponse = promptResponse
         self.promptAnswer = promptAnswer
+        self.card = card
     }
 
     // The previous on-device snapshot stored a single target. Import it as a mention.
@@ -247,6 +256,7 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
         prompt = try c.decodeIfPresent(SummonJSONValue.self, forKey: .prompt)
         promptResponse = try c.decodeIfPresent(SummonJSONValue.self, forKey: .promptResponse)
         promptAnswer = try c.decodeIfPresent(SummonJSONValue.self, forKey: .promptAnswer)
+        card = try c.decodeIfPresent(SummonJSONValue.self, forKey: .card)
     }
 }
 
@@ -434,11 +444,16 @@ struct SummonRoom: Codable, Identifiable, Equatable, Sendable {
     var createdAt: String?
     var updatedAt: String?
 
+    static let summonHubRoomID = "room-default-summon"
+    static let botMaintenanceRoomID = "room-default-bot-maintenance"
+
+    var isHub: Bool { id == Self.summonHubRoomID }
+    var isMaintenance: Bool { id == Self.botMaintenanceRoomID }
     var isArchived: Bool { !(archived_at ?? "").isEmpty }
     var resolvedProactivityTier: String {
         switch proactivity_tier {
         case "companion", "off", "engineering": return proactivity_tier ?? "engineering"
-        default: return "engineering"
+        default: return isHub ? "companion" : "engineering"
         }
     }
     var isCompanion: Bool { resolvedProactivityTier == "companion" }
