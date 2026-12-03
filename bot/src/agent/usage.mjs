@@ -103,11 +103,6 @@ export function finishUsageTotals(totals) {
     averageInputTokens: totals.inputReportedCalls ? totals.inputTokens / totals.inputReportedCalls : null,
     averageLatencyMs: totals.timedCalls ? totals.latencyMs / totals.timedCalls : null };
 }
-export function combineUsageTotals(groups) {
-  const totals = emptyUsageTotals();
-  for (const group of groups) for (const key of Object.keys(totals)) totals[key] += group[key] || 0;
-  return finishUsageTotals(totals);
-}
 
 function createUsageAccumulator() {
   return {

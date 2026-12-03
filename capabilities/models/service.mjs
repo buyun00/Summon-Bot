@@ -741,7 +741,6 @@ export class ModelConnections {
 
       // Validate & merge AI output with deterministic fallback so nothing invalid ever slips in
       const connMap = new Map(chatInventory.map(c => [c.id, c]));
-      const engMap = new Map(engineInventory.map(e => [e.id, e]));
       const nextRoleRouting = {};
       for (const purpose of modelPurposes) {
         const candidate = aiResult?.roleRouting?.[purpose];

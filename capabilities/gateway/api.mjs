@@ -5,7 +5,7 @@ import { avatarOf } from '../shared/validation.mjs';
 import { botRecords } from '../bot-management/service.mjs';
 import { listBotFolderFiles, listBotMemoryItems, readBotFolderFile, readHostProfile, writeBotFolderFile, writeHostProfile } from '../bot-management/folders.mjs';
 import { roleCatalog } from '../bot-management/roles.mjs';
-import { assertRevision, page, protocolVersion, reject, user, validateTool } from '../platform/contract.mjs';
+import { assertRevision, page, protocolVersion, reject, user } from '../platform/contract.mjs';
 import { readUserProfile, writeUserProfile } from '../platform/user-profile.mjs';
 
 const routeRef = (kind, id) => ({ kind, id: decodeURIComponent(id) });

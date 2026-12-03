@@ -134,7 +134,6 @@ struct SummonAttachment: Codable, Identifiable, Equatable, Sendable {
     var unavailable: Bool?
     var staged: Bool?
 
-    var isImage: Bool { previewUrl != nil }
     var formattedSize: String { size.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? "" }
     var downloadPath: String {
         if let url, url.hasPrefix("/api/files/") { return url }

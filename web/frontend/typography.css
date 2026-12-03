@@ -10,10 +10,10 @@
   --text-display: calc(32px * var(--ui-font-scale, 1));
 }
 
-body, .page, .usage-page, .profile-detail, .work-detail, .catalog-detail,
+body, .page, .usage-page, .profile-detail, .work-detail,
 .message-content, .knowledge-content, .profile-block p, .memory-item p,
 .work-description, .timeline-body, .consultation p, .routine-summary,
-.knowledge-node p, .catalog-row p, .profile-record p, .data-table td,
+.knowledge-node p, .profile-record p, .data-table td,
 .data-table td p, .usage-table, .usage-breakdown-row, .usage-request dl {
   font-size: var(--text-body);
   line-height: 1.65;
@@ -36,7 +36,7 @@ body, .page, .usage-page, .profile-detail, .work-detail, .catalog-detail,
 .routine-summary p, .work-row .item-meta, .timeline-meta,
 .bot-row-copy p, .profile-top p, .directory-list-head { font-size: var(--text-meta); }
 
-.message-content pre, .agent-tool-body pre, .catalog-code,
+.message-content pre, .agent-tool-body pre,
 .display-text-preview code { font-size: var(--text-code); }
 
 .usage-controls, .usage-periods button, .usage-dimensions button,

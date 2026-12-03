@@ -745,33 +745,6 @@ html.desktop-onboarding-window.desktop-overlay[data-desktop-platform="darwin"] .
   50% { opacity: 0.35; transform: scale(0.8); }
 }
 
-.ob-bot-progress {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 9px 14px;
-  border-radius: 13px;
-  background: color-mix(in srgb, var(--ob-accent) 10%, var(--ob-tile-bg));
-  border: 1px solid color-mix(in srgb, var(--ob-accent) 25%, var(--ob-card-border));
-  font-size: 12.5px;
-  color: var(--ink);
-}
-
-.ob-bot-progress-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.ob-bot-progress-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .ob-bot-timer {
   flex: none;
   font-variant-numeric: tabular-nums;
@@ -928,12 +901,6 @@ html.desktop-onboarding-window.desktop-overlay[data-desktop-platform="darwin"] .
 
 .ob-step-title {
   font-weight: 540;
-}
-
-.ob-step-detail {
-  font-size: 12px;
-  color: var(--muted);
-  word-break: break-word;
 }
 
 .ob-step-prompt {
@@ -1253,11 +1220,6 @@ html.desktop-onboarding-window.desktop-overlay[data-desktop-platform="darwin"] .
 @media (max-width: 560px) {
   .ob-provider-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .ob-local-card,
-  .ob-ready-bar {
-    flex-direction: column;
-    align-items: stretch;
   }
 }
 

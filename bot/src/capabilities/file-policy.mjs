@@ -13,7 +13,6 @@ export const pathWithin = (root, path) => {
   return !part || part !== '..' && !part.startsWith('../') && !part.startsWith('..\\') && !isAbsolute(part);
 };
 export const samePath = (left, right) => relative(left, right) === '';
-export const filePathKey = path => process.platform === 'win32' ? path.toLowerCase() : path;
 
 export function assertPathPolicy(path, policy = {}, { operations = ['read', 'write'], alternative = false } = {}) {
   for (const constraint of policy.deniedPaths || []) if ((!constraint.alternativesOnly || alternative) &&

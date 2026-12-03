@@ -11,30 +11,6 @@
 }
 .hub-node-strip::-webkit-scrollbar { display: none; }
 
-.hub-connect-strip {
-  justify-content: space-between;
-  font-size: 12px;
-}
-.hub-strip-note {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-muted, #6f6a60);
-}
-.hub-strip-link {
-  border: 0;
-  background: transparent;
-  color: var(--ok, #2f6feb);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  padding: 2px 6px;
-  border-radius: 6px;
-}
-.hub-strip-link:hover {
-  background: var(--hover, rgba(0, 0, 0, 0.05));
-}
-
 .hub-node-pill {
   display: inline-flex;
   align-items: center;

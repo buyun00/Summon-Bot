@@ -102,7 +102,6 @@ const roomMessageFields = {
   prompt: messagePrompt,
   prompt_response: messagePromptResponse,
 };
-const sendMessage = object({ to: roomOrId, ...roomMessageFields });
 const executionRef = object({ kind: oneOf('session', 'conversation'), id: text }, ['kind', 'id']);
 const executionRefOrId = { anyOf: [executionRef, text] };
 const subscriptionRules = [
@@ -125,12 +124,6 @@ const timeFields = {
   scope: { ...ref, description: 'Use the Room reference for a reminder about that conversation.' },
 };
 const interval = { type: 'integer', minimum: 1000 };
-const wakeupRule = { anyOf: [
-  ...subscriptionRules,
-  object({ kind: oneOf('time'), ...timeFields }, ['kind', 'at']),
-  object({ kind: oneOf('recurring_time'), ...timeFields, interval_ms: interval }, ['kind', 'at', 'interval_ms']),
-] };
-const wakeupSelection = { anyOf: [oneOf('new'), text, object({ id: { ...text, minLength: 1 }, revision: { type: 'integer', minimum: 1 } }, ['id'])] };
 
 function wakeupPlatformArgs({ subscription, ...args }) {
   if (args.event_or_time?.kind === 'recurring_time') args.event_or_time = { ...args.event_or_time, kind: 'time' };

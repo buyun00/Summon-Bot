@@ -84,13 +84,6 @@ function cleanGeneratedLabel(value, { maxLen = 32, forbidden = null } = {}) {
   return text.slice(0, maxLen).trim() || null;
 }
 
-function cleanGeneratedDuty(value, maxLen = 240) {
-  if (typeof value !== 'string') return null;
-  const text = value.replace(/\s+/g, ' ').trim();
-  if (!text || ['null', 'undefined', 'none'].includes(text.toLowerCase())) return null;
-  return text.slice(0, maxLen).trim() || null;
-}
-
 function cleanActivity(value) {
   if (typeof value !== 'string') return null;
   let text = value.replace(/\s+/g, ' ').trim().replace(/[。！？!?,，；;…\.]+$/u, '');

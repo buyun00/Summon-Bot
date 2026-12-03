@@ -174,7 +174,6 @@ private data class HomeOrg(
     val collapsedIds: Set<String> = emptySet(),
 ) {
     fun isPinned(key: String) = key in pinnedKeys
-    fun isHidden(key: String) = key in hiddenKeys
     fun togglePin(key: String): HomeOrg = copy(
         pinnedKeys = if (key in pinnedKeys) pinnedKeys - key else pinnedKeys + key,
         hiddenKeys = if (key in pinnedKeys) hiddenKeys else hiddenKeys - key,

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { modelError } from '../../bot/src/agent/connections.mjs';
-import { keyOf, reject, sameIdentity, sameRef } from './contract.mjs';
+import { keyOf, reject, sameIdentity } from './contract.mjs';
 
 export const callRecords = 'platform-calls';
 export const waitRecords = 'platform-waits';
