@@ -2,6 +2,61 @@ import { botMaintenanceRoomId, eggbotRole, groupLeadRole } from '../../../capabi
 import { refKey } from '../storage/runtime-records.mjs';
 import { textMessage } from './projection.mjs';
 
+const TERMINAL_TASK_STATUSES = new Set(['completed', 'stopped']);
+const MAX_RECENT_TERMINAL_TASKS = 4;
+
+function clipText(value, limit) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  return trimmed.length <= limit ? trimmed : `${trimmed.slice(0, Math.max(1, limit - 1))}…`;
+}
+
+function compactActiveTask(task) {
+  return {
+    id: String(task.id).slice(0, 8),
+    title: clipText(task.title, 120),
+    intent: task.intent || 'inquiry',
+    done_criteria: clipText(task.done_criteria || '', 280),
+    status: task.status,
+    ...(task.status_label ? { status_label: task.status_label } : {}),
+    ...(task.runtime_status ? { runtime_status: task.runtime_status } : {}),
+    owner_bot_id: task.owner_bot_id,
+    live_summary: clipText(task.live_summary || '', 200),
+    ...(task.milestones?.length ? { recent_milestones: task.milestones.slice(-2).map(m => clipText(m.text, 120)) } : {}),
+    ...(task.alert && !task.alert.resolved ? { alert: task.alert } : {}),
+    ...(task.cooldown_until ? { cooldown_until: task.cooldown_until } : {}),
+    ...(task.waiting_reason ? { waiting_reason: clipText(task.waiting_reason, 160) } : {}),
+    stalled: Boolean(task.stalled),
+    revision: task.revision,
+    progress: task.progress,
+    steps: (task.steps || []).map(step => ({
+      ...step,
+      ...(typeof step.title === 'string' ? { title: clipText(step.title, 120) } : {}),
+      ...(typeof step.note === 'string' ? { note: clipText(step.note, 200) } : {}),
+    })),
+    sessions: (task.sessions || []).slice(-4).map(s => ({
+      id: String(s.id).slice(0, 8),
+      engine: s.engine,
+      status: s.status,
+      ...(s.work_summary ? { work_summary: clipText(s.work_summary, 100) } : {}),
+      ...(s.cooldown_until ? { cooldown_until: s.cooldown_until } : {}),
+      ...(s.waiting_reason ? { waiting_reason: clipText(s.waiting_reason, 120) } : {}),
+      ...(s.updated_at ? { updated_at: s.updated_at } : {}),
+    })),
+    ...(task.user_replied_at ? { user_replied_at: task.user_replied_at } : {}),
+  };
+}
+
+function compactTerminalTask(task) {
+  return {
+    id: String(task.id).slice(0, 8),
+    title: clipText(task.title, 100),
+    status: task.status,
+    owner_bot_id: task.owner_bot_id,
+    ...(task.live_summary ? { live_summary: clipText(task.live_summary, 100) } : {}),
+  };
+}
+
 export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId, canReadReference }) {
   const facts = [];
   if (Array.isArray(room?.pins) && room.pins.length) {
@@ -14,42 +69,24 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
   }
   const actorBotRecord = actor.kind === 'bot' ? platform.store.get('platform-bots', actor.id) : null;
   const isEggBotActor = actorBotRecord?.built_in_role?.id === eggbotRole;
-  const activeRoomTasks = (!isEggBotActor && taskRoomId) ? (platform.tasks?.listForRoom(taskRoomId) || []) : [];
-  if (activeRoomTasks.length) {
-    facts.push(textMessage({
-      type: 'room_tasks',
-      room: { kind: 'room', id: taskRoomId },
-      tasks: activeRoomTasks.map(task => ({
-        id: String(task.id).slice(0, 8),
-        title: task.title,
-        intent: task.intent || 'inquiry',
-        done_criteria: task.done_criteria || '',
-        status: task.status,
-        ...(task.status_label ? { status_label: task.status_label } : {}),
-        ...(task.runtime_status ? { runtime_status: task.runtime_status } : {}),
-        owner_bot_id: task.owner_bot_id,
-        live_summary: task.live_summary || '',
-        ...(task.milestones?.length ? { recent_milestones: task.milestones.slice(-3).map(m => m.text) } : {}),
-        ...(task.alert && !task.alert.resolved ? { alert: task.alert } : {}),
-        ...(task.cooldown_until ? { cooldown_until: task.cooldown_until } : {}),
-        ...(task.waiting_reason ? { waiting_reason: task.waiting_reason } : {}),
-        stalled: Boolean(task.stalled),
-        revision: task.revision,
-        progress: task.progress,
-        steps: task.steps,
-        sessions: (task.sessions || []).slice(-6).map(s => ({
-          id: String(s.id).slice(0, 8),
-          engine: s.engine,
-          status: s.status,
-          ...(s.work_summary ? { work_summary: s.work_summary } : {}),
-          ...(s.cooldown_until ? { cooldown_until: s.cooldown_until } : {}),
-          ...(s.waiting_reason ? { waiting_reason: s.waiting_reason } : {}),
-          ...(s.updated_at ? { updated_at: s.updated_at } : {}),
-        })),
-        ...(task.user_replied_at ? { user_replied_at: task.user_replied_at } : {}),
-      })),
-      note: '本群支持多任务并行独立管理（使用 8 位短 task_id 即可）。推进某任务时请在 update_task / open_session / send 中携带对应的 task_id；若处于 waiting 等待外部条件且刚到达的新事件已满足等待条件，请在回复同时将对应任务标为 completed。',
-    }));
+  const allRoomTasks = (!isEggBotActor && taskRoomId) ? (platform.tasks?.listForRoom(taskRoomId) || []) : [];
+  if (allRoomTasks.length) {
+    const activeTasks = allRoomTasks.filter(task => !TERMINAL_TASK_STATUSES.has(task.status));
+    const recentTerminalTasks = allRoomTasks
+      .filter(task => TERMINAL_TASK_STATUSES.has(task.status))
+      .slice(0, MAX_RECENT_TERMINAL_TASKS);
+    const projectedTasks = [
+      ...activeTasks.map(compactActiveTask),
+      ...recentTerminalTasks.map(compactTerminalTask),
+    ];
+    if (projectedTasks.length) {
+      facts.push(textMessage({
+        type: 'room_tasks',
+        room: { kind: 'room', id: taskRoomId },
+        tasks: projectedTasks,
+        note: '本群支持多任务并行独立管理（使用 8 位短 task_id 即可）。推进某任务时请在 update_task / open_session / send 中携带对应的 task_id；若处于 waiting 等待外部条件且刚到达的新事件已满足等待条件，请在回复同时将对应任务标为 completed。已结案任务仅保留简报，按需可 read。',
+      }));
+    }
   }
   const workEngines = isEggBotActor ? [] : (platform.workEngines?.() || []);
   const hostCaps = !isEggBotActor && platform.capabilityProfile?.hostSearchCapabilities

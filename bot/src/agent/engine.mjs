@@ -6,7 +6,7 @@ import { eggbotRole } from '../../../capabilities/bot-management/roles.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
 import { buildSystemContent } from './system-prompt.mjs';
 import { collectPromptContext } from '../context/prompt-context.mjs';
-import { boundModel } from './model.mjs';
+import { auxiliaryOutputBudget, boundModel, lowestThinkingLevel } from './model.mjs';
 import { ModelProvider } from './provider.mjs';
 import { contextTokens, eventInput, projectRoomInputs, repairRun, roomChatMessage, textMessage, toolObservation, toolObservationLimitFor } from '../context/projection.mjs';
 import { fitRoomHistory, pruneOversizedTranscript, splitOversizedCompressionRecord } from '../context/room-history.mjs';
@@ -89,12 +89,39 @@ export class BotEngine {
     const streamFn = (selected, context, options) => this.stream(job, selected, context,
       { ...options, roomCache, inject, neededView: authorizedView, onBeforeFetchError }, outputTokens, requestPurpose)
       .catch(error => { failure = error; throw error; });
-    const compressMaxTokens = Math.max(128, Math.min(model.maxTokens, 8192, outputReserve));
+    const compressReasoning = lowestThinkingLevel(model);
+    const compressMaxTokens = auxiliaryOutputBudget(model, {
+      targetOutputTokens: 8192,
+      reasoningHeadroom: 16384,
+      cap: Math.max(24576, outputReserve),
+    });
     const compress = async messages => {
-      const response = await this.stream(job, model, { messages }, { neededView: authorizedView, onBeforeFetchError },
-        compressMaxTokens, 'compression');
+      const response = await this.stream(
+        job,
+        model,
+        { messages },
+        { neededView: authorizedView, onBeforeFetchError, reasoning: compressReasoning },
+        compressMaxTokens,
+        'compression',
+      );
       const answer = await response.result();
       if (failure) throw failure;
+      if (answer?.providerFault?.code) {
+        throw runtimeFailure(
+          answer.providerFault.code,
+          answer.errorMessage || 'Model authentication or quota error',
+          answer.providerFault.http_status || (answer.providerFault.code === 'quota_exhausted' ? 402 : 401),
+          { connection_id: answer.providerFault.connection_id, http_status: answer.providerFault.http_status },
+        );
+      }
+      if (answer?.transportFailure?.retryable) {
+        throw runtimeFailure(
+          'model_transport_interrupted',
+          answer.errorMessage || 'Model connection was interrupted during compression',
+          503,
+          { phase: answer.transportFailure.phase },
+        );
+      }
       return answer;
     };
     const agent = new Agent({ initialState: { messages: [systemBase], model, tools, thinkingLevel: binding.model.thinking_level ?? 'off' },
@@ -421,7 +448,7 @@ export class BotEngine {
     };
     try {
       const result = this.provider.stream(model, context, { ...options, signal: streamSignal, maxTokens,
-        reasoning: job.binding.model.thinking_level,
+        reasoning: options.reasoning !== undefined ? options.reasoning : job.binding.model.thinking_level,
         usageContext: { purpose, botId: origin.bot_id, roomId: usageRoomId,
           sessionId: origin.session_id || origin.conversation_id, runId: origin.run_id, parentCallId: job.conversation.open_call_id,
           chargeAccount: 'host', hostUsageId: lease.id, submittedBy: job.context().submitted_by },
@@ -639,12 +666,12 @@ export class BotEngine {
 
     if (contextTokens(messages, calibrationRatio) <= budget) return messages;
 
-    // 2) Only if prior history is fully compacted and the active turn's tool transcript still exceeds the physical ceiling,
-    // fold older oversized tool outputs while preserving the most recent 4 tool results.
-    let foldedOnce = false;
-    while (currentTranscript.length && contextTokens(messages, calibrationRatio) > budget) {
-      const pruned = pruneOversizedTranscript(job, currentTranscript, tail, foldedOnce ? 0 : 4);
-      foldedOnce = true;
+    // 2) Only if prior history is fully compacted and the active turn's transcript still exceeds the physical ceiling,
+    // progressively deduplicate superseded runtime_fact snapshots, fold oversized tool/call outputs, and finally collapse.
+    let pruneStage = 0;
+    while (currentTranscript.length && pruneStage <= 3 && contextTokens(messages, calibrationRatio) > budget) {
+      const pruned = pruneOversizedTranscript(job, currentTranscript, tail, pruneStage);
+      pruneStage = pruned.nextStage;
       currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
       current = pruned.privateTurn;
       messages = [system, ...prefix(summary), ...prior, ...current];

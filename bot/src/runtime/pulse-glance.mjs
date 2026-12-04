@@ -4,7 +4,7 @@ import { defaultPublicDuty, roleNames } from '../../../capabilities/bot-manageme
 import { backoffMinutesFor } from '../../../capabilities/platform/attention-field.mjs';
 import { keyOf } from '../../../capabilities/platform/contract.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
-import { bindModel, boundModel } from '../agent/model.mjs';
+import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
 import { textMessage } from '../context/projection.mjs';
 import { now, recordKey, runtimeFailure, runtimeRecords as R, botRef } from '../storage/runtime-records.mjs';
 import { extractJsonObject } from './fast-read-decision.mjs';
@@ -229,9 +229,9 @@ export class PulseGlanceRuntime {
     try {
       const stream = this.runtime.engine.provider.stream(model, { messages }, {
         signal: controller.signal,
-        maxTokens: 480,
+        maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 640, reasoningHeadroom: 3584, cap: 4096 }),
         timeoutMs: PULSE_GLANCE_TIMEOUT_MS,
-        reasoning: 'off',
+        reasoning: lowestThinkingLevel(model),
         usageContext: {
           purpose: 'pulse_glance',
           botId: bot.id,

@@ -3,7 +3,7 @@ import { botMaintenanceRoomId, eggbotRole, groupLeadRole, roleNames } from '../.
 import { keyOf } from '../../../capabilities/platform/contract.mjs';
 import { wakeupRecords } from '../../../capabilities/platform/delivery.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
-import { bindModel, boundModel } from '../agent/model.mjs';
+import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
 import { extractJsonObject, fallbackDecisions, parseFastReadResponse } from './fast-read-decision.mjs';
 import { contextTokens, textMessage } from '../context/projection.mjs';
 import { now, recordKey, runtimeFailure, runtimeRecords as R, botRef } from '../storage/runtime-records.mjs';
@@ -135,9 +135,9 @@ export class FastReadRuntime {
     try {
       const stream = this.runtime.engine.provider.stream(model, { messages }, {
         signal: controller.signal,
-        maxTokens: 160,
+        maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 256, reasoningHeadroom: 3584, cap: 4096 }),
         timeoutMs: 12000,
-        reasoning: 'off',
+        reasoning: lowestThinkingLevel(model),
         usageContext: {
           purpose: 'fast_read',
           botId: bot.id,
@@ -419,7 +419,7 @@ export class FastReadRuntime {
           signal: controller.signal,
           maxTokens,
           timeoutMs: FAST_READ_TIMEOUT_MS,
-          reasoning: modelSelection.thinking_level ?? 'off',
+          reasoning: lowestThinkingLevel(model),
           roomCache,
           cacheSessionId,
           usageContext: {

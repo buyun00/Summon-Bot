@@ -1335,13 +1335,23 @@ struct ChatView: View {
                         let errCode = run["error"]["code"].stringValue
                         let isAuth = errCode == "auth_expired"
                         let isQuota = errCode == "quota_exhausted"
-                        let summary = isAuth ? "模型登录已失效" : isQuota ? "模型额度已用尽" : "暂时无法回复"
+                        let isModelConfig = errCode == "connection_unconfigured" || errCode == "connection_forbidden" || errCode == "model_binding_changed"
+                        let summary: String = switch errCode {
+                        case "auth_expired": "模型登录已失效"
+                        case "quota_exhausted": "模型额度已用尽"
+                        case "connection_unconfigured", "connection_forbidden", "model_binding_changed": "模型配置不可用"
+                        case "context_limit": "上下文超出上限"
+                        case "room_summary_incomplete", "session_summary_incomplete": "历史记忆整理失败"
+                        case "model_transport_interrupted": "模型连接中断"
+                        case "model_response_incomplete": "模型响应未完成"
+                        default: "暂时无法回复"
+                        }
                         HStack(spacing: 8) {
                             Text("\(botName) · \(summary)").summonFont(.caption).foregroundStyle(SummonTheme.warn)
                             Spacer()
                             if isAuth {
                                 Button("重新登录") { showModels = true }.summonFont(.caption, weight: .medium).foregroundStyle(SummonTheme.warn)
-                            } else if isQuota {
+                            } else if isQuota || isModelConfig {
                                 Button("更换模型") { showModels = true }.summonFont(.caption, weight: .medium).foregroundStyle(SummonTheme.warn)
                             } else if let convID = run["conversation_id"].string {
                                 Button("重试") {

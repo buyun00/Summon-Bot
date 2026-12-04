@@ -558,6 +558,22 @@ export class BotRuntime {
           inbox.putRun({ id: run.id, state: next, model_outcome: null, model_outcome_uses_view: null,
             ...(run.transport_retry && { transport_retry: null }),
             ...(run.transient_retry && { transient_retry: null }) });
+          if (next === 'completed' && conversation.kind === 'room' && !conversation.session_id) {
+            const convRuns = inbox.runs(conversation.id);
+            const ts = now();
+            for (const prior of convRuns) {
+              if (!roomPresence.isSupersededSuspendedRun(this, inbox, convRuns, prior)) continue;
+              inbox.putRun({ id: prior.id, state: 'cancelled', retry_at: null });
+              for (const routeId of prior.route_ids || []) {
+                const route = inbox.store.getRecord(R.route, routeId);
+                if (route && route.state === 'pending') {
+                  inbox.store.putRecord(R.route, { ...route, state: 'cancelled', processed_at: ts });
+                  inbox.settleWait(route, 'cancelled');
+                  cancelledProgress.push(route.event_id);
+                }
+              }
+            }
+          }
           if (next === 'completed' || next === 'waiting') this.stageInputs(inbox, conversation, run.id, next, result);
           return next;
         });
@@ -1167,6 +1183,7 @@ export class BotRuntime {
       error: null,
       retry_at: null,
       transport_retry: null,
+      transient_retry: null,
     });
     this.wake();
     return { conversation_id: conversation.id, run_id: target.id, bot_id: inbox.botId, state: 'pending' };

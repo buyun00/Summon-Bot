@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readHostProfile } from '../../../capabilities/bot-management/folders.mjs';
 import { knowledgeIndexPath } from '../../../capabilities/knowledge/service.mjs';
-import { bindModel, boundModel } from '../agent/model.mjs';
+import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
 import { textMessage } from '../context/projection.mjs';
 
 const OBSERVER_TIMEOUT_MS = 25_000;
@@ -344,9 +344,9 @@ export class TaskObserver {
 
       const stream = this.runtime.engine.provider.stream(model, { messages }, {
         signal: controller.signal,
-        maxTokens: 320,
+        maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 480, reasoningHeadroom: 3584, cap: 4096 }),
         timeoutMs: OBSERVER_TIMEOUT_MS,
-        reasoning: modelSelection.thinking_level ?? 'off',
+        reasoning: lowestThinkingLevel(model),
         cacheSessionId,
         usageContext: {
           purpose: 'task_observer',

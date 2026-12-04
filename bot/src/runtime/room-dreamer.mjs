@@ -3,9 +3,15 @@ import { posix } from 'node:path';
 import { readHostProfile, writeHostProfile } from '../../../capabilities/bot-management/folders.mjs';
 import { validateKnowledgeRelPath } from '../../../capabilities/knowledge/service.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
-import { bindModel, boundModel } from '../agent/model.mjs';
+import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
+import {
+  LIVING_MEMORY_PATCH_SPEC,
+  LIVING_ROOM_MEMORY_RULES,
+  MAX_LIVING_MEMORY_CHARS,
+  applyLivingMemoryResponse,
+  formatLivingMemoryForPrompt,
+} from '../context/living-memory.mjs';
 import { contextTokens, formatRoomMessage, roomChatMessage, textMessage } from '../context/projection.mjs';
-import { LIVING_ROOM_MEMORY_RULES } from '../context/room-history.mjs';
 
 const SCAN_INTERVAL_MS = 60_000;
 const INITIAL_SCAN_DELAY_MS = 15_000;
@@ -17,7 +23,6 @@ const KEEP_LIVE_TAIL_MESSAGES = 15;
 const DREAM_TIMEOUT_MS = 90_000;
 const MAX_DREAM_CHUNK_TOKENS = 120_000;
 const MAX_SINGLE_DETAILS_CHARS = 12_000;
-const MAX_ROOM_MEMORY_CHARS = 2_500;
 const MAX_HOST_PROFILE_APPENDS = 2;
 const MAX_KNOWLEDGE_UPDATES = 2;
 const RETRY_BACKOFF_MS = 5 * 60_000;
@@ -35,11 +40,12 @@ const SECRET_PATTERNS = [
 ];
 
 const DREAM_SYSTEM_PROMPT = [
-  '你是 Summon Bot 的后台异步记忆整理器（RoomDreamer）。你只负责把新增群对话提纯为精炼记忆，并按需把已确认的长期规矩或实测环境变更沉淀到共享文档。',
+  '你是 Summon Bot 的后台异步记忆整理器（RoomDreamer）。你只负责把新增群对话提纯为精炼的增量记忆变更，并按需把已确认的长期规矩或实测环境变更沉淀到共享文档。',
   '',
-  '## 任务一：`room_memory`（四区群活体记忆，硬控 ≤2500 字）',
+  '## 任务一：`memory_ops`（四区群活体记忆增量编辑操作，总字数由宿主硬控 ≤2500 字）',
   LIVING_ROOM_MEMORY_RULES,
-  '- 凡 `active_anchors`（当前未结案任务或在途活跃工作会话）列出的事项，必须保留在第 1 区（Open Loops）中，绝不能提前遗忘。',
+  LIVING_MEMORY_PATCH_SPEC,
+  '- 凡 `active_anchors`（当前未结案任务或在途活跃工作会话）列出的事项，必须保留或写入 `open_loops` 区，绝不能提前删除。',
   '',
   '## 任务二：`host_profile_append`（长期用户偏好与红线，默认必须为 `[]`）',
   '- 仅当本段对话中出现**用户明确拍板的跨群长期规矩/偏好**且 `current_host_profile` 尚未记录（或需要替换旧表述）时输出，单次最多 2 条，每条 `rule` ≤120 字；严禁写入密钥、密码、Token 或一次性临时要求。',
@@ -48,40 +54,8 @@ const DREAM_SYSTEM_PROMPT = [
   '- 仅当本段对话中出现**经实测确认的真实环境、服务、端口、机器或架构变更**且值得跨群复查时输出，单次最多 2 篇；`path` 必须是 `knowledge/` 下的合法 `.md` 相对路径（如 `teslamate-setup.md`，禁止 `_index.md`）；若 `current_knowledge_index` 已有对应主题文档请复用其路径；严禁写入私钥正文、Token、密码等真密文（统一存入保险箱并引用 `{{vault:<id>.<key>}}`），但主机地址、登录用户名、SSH 别名、保险箱占位符引用与服务路径属于连接元数据，应准确保留避免后续盲猜。',
   '',
   '## 严格输出格式（只输出单个合法 JSON 对象，不加 Markdown 代码块或任何额外说明）',
-  '{"room_memory":"...","host_profile_append":[{"section":"偏好/红线类别","rule":"<=120字","replaces":"可选旧表述关键字"}],"knowledge_updates":[{"path":"topic-name.md","mode":"merge","summary":"变更简述","content":"精简 Markdown 要点"}]}',
+  '{"memory_ops":[{"op":"add","section":"open_loops","text":"..."},{"op":"update","id":"L1","text":"..."},{"op":"remove","id":"L2"}],"host_profile_append":[{"section":"偏好/红线类别","rule":"<=120字","replaces":"可选旧表述关键字"}],"knowledge_updates":[{"path":"topic-name.md","mode":"merge","summary":"变更简述","content":"精简 Markdown 要点"}]}',
 ].join('\n');
-
-function extractJson(raw) {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  const candidate = fenced ? fenced[1].trim() : trimmed;
-  try {
-    const parsed = JSON.parse(candidate);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
-  } catch {}
-  const start = candidate.indexOf('{');
-  const end = candidate.lastIndexOf('}');
-  if (start >= 0 && end > start) {
-    try {
-      const parsed = JSON.parse(candidate.slice(start, end + 1));
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
-    } catch {}
-  }
-  return null;
-}
-
-function clampRoomMemory(text) {
-  const cleaned = String(text || '').replace(/\r\n/g, '\n').trim();
-  if (cleaned.length <= MAX_ROOM_MEMORY_CHARS) return cleaned;
-  const slice = cleaned.slice(0, MAX_ROOM_MEMORY_CHARS);
-  const lastBreak = slice.lastIndexOf('\n');
-  if (lastBreak > MAX_ROOM_MEMORY_CHARS * 0.75) {
-    return slice.slice(0, lastBreak).trim();
-  }
-  return slice.trim();
-}
 
 function formatDateTag(ts = Date.now()) {
   try {
@@ -251,7 +225,7 @@ export class RoomDreamer {
       const payload = {
         room: { id: roomId, name: snapshot.room?.name || roomId },
         trigger: triggerReason,
-        previous_room_memory: snapshot.summary?.summary || null,
+        previous_room_memory: formatLivingMemoryForPrompt(snapshot.summary?.summary),
         active_anchors: activeAnchors,
         current_host_profile: hostProfile || null,
         current_knowledge_index: knowledgeIndex,
@@ -265,9 +239,9 @@ export class RoomDreamer {
 
       const stream = this.runtime.engine.provider.stream(model, { messages }, {
         signal: controller.signal,
-        maxTokens: 4096,
+        maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 4096, reasoningHeadroom: 12288, cap: 24576 }),
         timeoutMs: DREAM_TIMEOUT_MS,
-        reasoning: modelSelection.thinking_level ?? 'off',
+        reasoning: lowestThinkingLevel(model),
         usageContext: {
           purpose: 'room_dream',
           botId: 'platform-dreamer',
@@ -289,21 +263,24 @@ export class RoomDreamer {
         .filter(part => part?.type === 'text' && typeof part.text === 'string')
         .map(part => part.text)
         .join('\n');
-      const parsed = extractJson(raw);
-      const rawMemory = typeof parsed?.room_memory === 'string' ? parsed.room_memory.trim() : '';
-      if (!rawMemory) {
+      const applied = applyLivingMemoryResponse(raw, snapshot.summary?.summary, {
+        maxChars: MAX_LIVING_MEMORY_CHARS,
+        opsField: 'memory_ops',
+        fallbackTextField: 'room_memory',
+        sanitize: value => this.runtime.clean(value),
+      });
+      const cleanMemory = applied?.text || '';
+      const parsed = applied?.parsed || null;
+      if (!cleanMemory) {
         this.backoffUntil.set(roomId, Date.now() + RETRY_BACKOFF_MS);
         return;
       }
 
-      const cleanMemory = clampRoomMemory(this.runtime.clean(rawMemory));
-      if (!cleanMemory) return;
-
       const latestStored = this.platform.store.get('room-public-history', roomId);
       if ((latestStored?.through ?? null) !== (snapshot.summary?.through ?? null)) return;
 
-      const updatedHostProfile = this.applyHostProfileAppends(parsed.host_profile_append);
-      const updatedKnowledgePaths = this.applyKnowledgeUpdates(parsed.knowledge_updates);
+      const updatedHostProfile = this.applyHostProfileAppends(parsed?.host_profile_append);
+      const updatedKnowledgePaths = this.applyKnowledgeUpdates(parsed?.knowledge_updates);
 
       const saved = this.platform.room.savePublicSummary(
         roomId,

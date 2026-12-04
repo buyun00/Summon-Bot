@@ -225,6 +225,28 @@ export function roomHasActiveWork(runtime, roomId) {
   return false;
 }
 
+const STALE_SUSPENDED_AGE_MS = 2 * 60 * 60 * 1000;
+const STALE_SUSPENDED_NEWER_COMPLETED = 3;
+
+export function isSupersededSuspendedRun(runtime, inbox, runs, run) {
+  if (!run || run.state !== 'suspended') return false;
+  const runCreatedMs = Date.parse(run.created_at || 0);
+  if (!Number.isFinite(runCreatedMs) || runCreatedMs <= 0) return false;
+  const newerCompleted = runs.filter(other =>
+    other.id !== run.id && other.state === 'completed' && Date.parse(other.created_at || 0) > runCreatedMs,
+  );
+  if (!newerCompleted.length) return false;
+  if (!inbox.hasOpenWaits(run.id)) return true;
+  const hasLiveSession = inbox.waits(run.id).some(wait => {
+    const target = wait.target;
+    if (target?.kind !== 'session' || !target.id) return false;
+    const sess = runtime.platform.executions.record(target);
+    return Boolean(sess && runtime.platform.isActiveSession(sess));
+  });
+  if (hasLiveSession) return false;
+  return newerCompleted.length >= STALE_SUSPENDED_NEWER_COMPLETED || (Date.now() - runCreatedMs) >= STALE_SUSPENDED_AGE_MS;
+}
+
 export function botActivityState(runtime, bot) {
   if (!bot || bot.enabled === false) return 'paused';
   const botId = bot.id;
@@ -244,9 +266,10 @@ export function botActivityState(runtime, bot) {
   if (inbox) {
     let hasSuspended = false;
     for (const conv of inbox.store.listRecords(R.conversation)) {
-      for (const run of inbox.runs(conv.id)) {
+      const convRuns = inbox.runs(conv.id);
+      for (const run of convRuns) {
         if (['running', 'waiting', 'retry'].includes(run.state)) return 'working';
-        if (run.state === 'suspended') hasSuspended = true;
+        if (run.state === 'suspended' && !isSupersededSuspendedRun(runtime, inbox, convRuns, run)) hasSuspended = true;
       }
     }
     if (hasSuspended) return 'error';
@@ -264,8 +287,10 @@ export function suspendedRunsForRoom(runtime, roomId) {
     if (!inbox) continue;
     const conversations = inbox.store.listRecords(R.conversation).filter(c => c.kind === 'room' && c.space?.id === roomId && !c.session_id);
     for (const conversation of conversations) {
-      for (const run of inbox.runs(conversation.id)) {
+      const convRuns = inbox.runs(conversation.id);
+      for (const run of convRuns) {
         if (run.state !== 'suspended') continue;
+        if (isSupersededSuspendedRun(runtime, inbox, convRuns, run)) continue;
         const eventIds = [...new Set([...(run.injected_event_ids || []), ...(run.pending_event_ids || [])])];
         results.push({
           run_id: run.id,

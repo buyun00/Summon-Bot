@@ -5115,6 +5115,22 @@ function renderDelivery(message) {
   return message._delivery ? renderSendStatus(message) : '';
 }
 
+function suspendedErrorSummary(errCode) {
+  switch (errCode) {
+    case 'auth_expired': return '模型登录已失效';
+    case 'quota_exhausted': return '模型额度已用尽';
+    case 'connection_unconfigured':
+    case 'connection_forbidden':
+    case 'model_binding_changed': return '模型配置不可用';
+    case 'context_limit': return '上下文超出上限';
+    case 'room_summary_incomplete':
+    case 'session_summary_incomplete': return '历史记忆整理失败';
+    case 'model_transport_interrupted': return '模型连接中断';
+    case 'model_response_incomplete': return '模型响应未完成';
+    default: return '暂时无法回复';
+  }
+}
+
 function renderRoomSuspendedBanner() {
   const runs = ui.roomSuspendedRuns || [];
   if (!runs.length) return '';
@@ -5124,14 +5140,16 @@ function renderRoomSuspendedBanner() {
     const errCode = run.error?.code;
     const isAuth = errCode === 'auth_expired';
     const isQuota = errCode === 'quota_exhausted';
-    const summary = isAuth ? '模型登录已失效' : isQuota ? '模型额度已用尽' : '暂时无法回复';
+    const isModelConfig = errCode === 'connection_unconfigured' || errCode === 'connection_forbidden' || errCode === 'model_binding_changed';
+    const summary = suspendedErrorSummary(errCode);
+    const detail = run.error?.message || '';
     const actionBtn = isAuth
       ? '<button type="button" class="text-button" data-action="navigate" data-view="models">重新登录</button>'
-      : isQuota
+      : (isQuota || isModelConfig)
         ? '<button type="button" class="text-button" data-action="navigate" data-view="models">更换模型</button>'
         : `<button type="button" class="text-button" data-action="retry-suspended" data-conversation="${esc(run.conversation_id)}" data-run="${esc(run.run_id)}">重试</button>`;
     const dismissBtn = `<button type="button" class="text-button" data-action="dismiss-suspended" data-bot="${esc(run.bot_id)}" data-run="${esc(run.run_id)}">忽略</button>`;
-    return `<div class="suspended-run-row" role="status"><span>${esc(nameOf(run.bot_id))} · ${esc(summary)}</span><span class="suspended-run-actions">${actionBtn}${dismissBtn}</span></div>`;
+    return `<div class="suspended-run-row" role="status"${detail ? ` title="${esc(detail)}"` : ''}><span>${esc(nameOf(run.bot_id))} · ${esc(summary)}</span><span class="suspended-run-actions">${actionBtn}${dismissBtn}</span></div>`;
   }).join('')}</div>`;
 }
 

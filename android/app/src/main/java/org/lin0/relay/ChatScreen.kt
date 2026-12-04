@@ -1496,9 +1496,15 @@ fun ChatScreen(
                         val errCode = run["error"]["code"].stringValue
                         val isAuth = errCode == "auth_expired"
                         val isQuota = errCode == "quota_exhausted"
-                        val summary = when {
-                            isAuth -> "模型登录已失效"
-                            isQuota -> "模型额度已用尽"
+                        val isModelConfig = errCode == "connection_unconfigured" || errCode == "connection_forbidden" || errCode == "model_binding_changed"
+                        val summary = when (errCode) {
+                            "auth_expired" -> "模型登录已失效"
+                            "quota_exhausted" -> "模型额度已用尽"
+                            "connection_unconfigured", "connection_forbidden", "model_binding_changed" -> "模型配置不可用"
+                            "context_limit" -> "上下文超出上限"
+                            "room_summary_incomplete", "session_summary_incomplete" -> "历史记忆整理失败"
+                            "model_transport_interrupted" -> "模型连接中断"
+                            "model_response_incomplete" -> "模型响应未完成"
                             else -> "暂时无法回复"
                         }
                         Surface(
@@ -1516,7 +1522,7 @@ fun ChatScreen(
                                     val convId = run["conversation_id"].string
                                     if (isAuth) {
                                         TextButton(onClick = onOpenModels) { Text("重新登录") }
-                                    } else if (isQuota) {
+                                    } else if (isQuota || isModelConfig) {
                                         TextButton(onClick = onOpenModels) { Text("更换模型") }
                                     } else if (convId != null) {
                                         TextButton(onClick = {

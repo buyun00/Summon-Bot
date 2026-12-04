@@ -195,6 +195,12 @@ export async function contextBoundary(runtime, job) {
     } else {
       prefixEnd = run.public_prefix_end;
       prefixSummary = run.public_prefix_summary ?? null;
+      const latestGlobalSummary = runtime.platform.store.get('room-public-history', roomId);
+      if (latestGlobalSummary && latestGlobalSummary.sequence <= prefixEnd &&
+          latestGlobalSummary.sequence > (prefixSummary?.sequence ?? 0)) {
+        prefixSummary = latestGlobalSummary;
+        inbox.putRun({ id: runId, public_prefix_summary: latestGlobalSummary });
+      }
       history = runtime.platform.room.publicMessagesRange(roomId, context.actor.id, prefixSummary?.sequence ?? 0, prefixEnd)
         .messages.map(roomEvent);
       if (latestEnd > prefixEnd) {
@@ -209,6 +215,9 @@ export async function contextBoundary(runtime, job) {
       locked,
       tailMessages,
       save: (previous, through, summary) => runtime.platform.room.savePublicSummary(roomId, context.actor, previous, through, summary),
+      onSummaryUpdated: nextSummary => {
+        if (locked && nextSummary) inbox.putRun({ id: runId, public_prefix_summary: nextSummary });
+      },
     };
     job.seenRoomSequence = Math.max(job.seenRoomSequence ?? 0, latestEnd);
     inbox.putRun({ id: runId, history_read_through: tailMessages.at(-1)?.event.id ?? history.at(-1)?.id ?? prefixSummary?.through ?? null });

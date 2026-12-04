@@ -2,6 +2,7 @@ import { listBotMemoryItems, readBotInstructions } from '../../../capabilities/b
 import { botMaintenanceRoomId, defaultPublicDuty, eggbotRole, groupLeadRole, isBuiltinSystemRoom, summonHubRoomId } from '../../../capabilities/bot-management/roles.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
 import { buildFastReadSystemPrompt } from './fast-read-decision.mjs';
+import { auxiliaryOutputBudget } from '../agent/model.mjs';
 import { contextTokens, roomChatMessage, textMessage } from '../context/projection.mjs';
 import { runtimeFailure, botRef } from '../storage/runtime-records.mjs';
 
@@ -218,7 +219,12 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
     } : {}),
   });
 
-  const maxTokens = Math.max(128, Math.min(model.maxTokens, Math.floor(model.contextWindow * 0.25), Math.max(512, eventIds.length * 160 + 256)));
+  const baseTarget = Math.max(512, eventIds.length * 160 + 256);
+  const maxTokens = auxiliaryOutputBudget(model, {
+    targetOutputTokens: baseTarget,
+    reasoningHeadroom: 4096,
+    cap: Math.max(8192, baseTarget),
+  });
   const physicalBudget = Math.floor(model.contextWindow * 0.85);
   const inputBudget = Math.max(1024, Math.min(physicalBudget, model.contextWindow - maxTokens - 512));
   let keptPrefix = prefix;

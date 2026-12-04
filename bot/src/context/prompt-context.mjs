@@ -3,7 +3,7 @@ import { builtInInstructions } from '../../../capabilities/bot-management/roles.
 import { runtimeRecords as R } from '../storage/runtime-records.mjs';
 import { textMessage } from './projection.mjs';
 
-function runtimeFactSignature(text) {
+export function runtimeFactSignature(text) {
   if (typeof text !== 'string' || !text.startsWith('{')) return { group: null, key: text };
   let parsed;
   try { parsed = JSON.parse(text); } catch { return { group: null, key: text }; }
@@ -66,6 +66,65 @@ function runtimeFactSignature(text) {
           type: 'context_status',
           bucket: Math.floor((parsed.usage_ratio || 0) * 10),
         }),
+      };
+    case 'room_shared_results':
+      return {
+        group: `room_shared_results:${parsed.room ?? ''}`,
+        key: JSON.stringify({
+          type: 'room_shared_results',
+          room: parsed.room ?? null,
+          files: (parsed.room_files || []).map(f => [f.id, f.revision]),
+          sessions: (parsed.peer_completed_sessions || []).map(s => [s.id, s.updated_at]),
+        }),
+      };
+    case 'room_peer_activities':
+      return {
+        group: `room_peer_activities:${parsed.room ?? ''}`,
+        key: JSON.stringify({
+          type: 'room_peer_activities',
+          room: parsed.room ?? null,
+          latest: parsed.latest_activity_seq ?? null,
+          activities: (parsed.activities || []).map(a => [a.seq, a.status]),
+        }),
+      };
+    case 'active_tensions':
+      return {
+        group: 'active_tensions',
+        key: JSON.stringify({
+          type: 'active_tensions',
+          items: (parsed.items || []).map(t => [t.id, t.revision, t.status]),
+        }),
+      };
+    case 'recent_pulse':
+      return {
+        group: 'recent_pulse',
+        key: JSON.stringify({
+          type: 'recent_pulse',
+          items: (parsed.items || []).map(p => [p.tag, p.at]),
+        }),
+      };
+    case 'shared_knowledge_index':
+      return {
+        group: 'shared_knowledge_index',
+        key: JSON.stringify({
+          type: 'shared_knowledge_index',
+          items: (parsed.items || []).map(k => [k.path, k.size]),
+        }),
+      };
+    case 'self_clones':
+      return {
+        group: 'self_clones',
+        key: text,
+      };
+    case 'work_engines':
+      return {
+        group: 'work_engines',
+        key: text,
+      };
+    case 'room_pins':
+      return {
+        group: `room_pins:${parsed.room?.id ?? ''}`,
+        key: text,
       };
     default:
       return { group: null, key: text };

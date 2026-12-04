@@ -27,6 +27,40 @@ export function bindModel(config, selection, purpose = 'conversation') {
   };
 }
 
+const THINKING_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+export function lowestThinkingLevel(model) {
+  if (!model?.reasoning) return 'off';
+  if (Array.isArray(model.thinkingLevels) && model.thinkingLevels.length) {
+    for (const level of THINKING_ORDER) {
+      if (model.thinkingLevels.includes(level)) return level;
+    }
+    return model.thinkingLevels[0];
+  }
+  const map = model.thinkingLevelMap;
+  if (map && typeof map === 'object') {
+    for (const level of THINKING_ORDER) {
+      if (Object.hasOwn(map, level) ? map[level] !== null : level === 'off') return level;
+    }
+  }
+  return 'off';
+}
+
+export function auxiliaryOutputBudget(model, { targetOutputTokens = 1024, reasoningHeadroom = 4096, cap = 32768 } = {}) {
+  const level = lowestThinkingLevel(model);
+  const needsReasoningHeadroom = Boolean(model?.reasoning) && level !== 'off';
+  const headroom = needsReasoningHeadroom
+    ? (['high', 'xhigh', 'max'].includes(level) ? Math.max(reasoningHeadroom, 12288) : reasoningHeadroom)
+    : 0;
+  const desired = Math.max(256, Math.floor(targetOutputTokens + headroom));
+  const modelCeiling = Math.min(
+    model?.maxTokens || desired,
+    model?.outputTokenLimit || model?.maxTokens || desired,
+    Math.max(1024, Math.floor((model?.contextWindow || 64000) * 0.25)),
+  );
+  return Math.max(128, Math.min(modelCeiling, Math.max(targetOutputTokens, cap), desired));
+}
+
 export function boundModel(config, binding) {
   const connection = modelConnection(config, binding.connection_id);
   const actual = connectionModel({ ...connection, model: binding.model_id, reasoning: binding.reasoning,
