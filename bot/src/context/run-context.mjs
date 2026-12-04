@@ -281,7 +281,7 @@ export async function contextBoundary(runtime, job) {
       } : {}),
       ...(dispatchedInput ? { dispatched_input: dispatchedInput } : {}),
       ...(isRoomMainReceipt ? {
-        desk_review_gate: '工位审卷（群里不可见）：先对照用户真实诉求、host_profile 与已知家底核查 steps_taken 及未查盲区——若交回的只是源码/文档纸面推演、漏查本机或远端真实运行态与网络连通、或方案撞用户红线，群里保持静默（勿调 send），直接用 send_input/open_session 打回补查；准备调 send 前必对照群内刚发过的消息严格去重，同伴刚说过的结论绝不复读，只发新增硬事实、反驳点、跨岗位 @交接或关键追问。',
+        desk_review_gate: '工位审卷（群里不可见）：对照用户目标与 host_profile 核查「功能是否真的完成、实现方式是否正确、实际运行效果与报错是否过关」——若功能未达标、只是纸面推演、实现走偏或存在真实缺陷，群里保持静默（勿调 send），直接用 send_input/open_session 打回修实；忽略引擎回执里的文件哈希/字节/mtime 或冗余探针自证套话，切勿为查施工痕迹反复直读磁盘或拉同伴对账。准备调 send 前对照群内刚发过的消息严格去重，不复读同伴结论。',
       } : {}),
       input_status: result?.input_status, session_status: result?.session_status,
       result_ref: { kind: 'event', id: event.id }, result_position: event.result_position,

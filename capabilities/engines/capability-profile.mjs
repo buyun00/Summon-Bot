@@ -1,9 +1,108 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { extraToolDirs } from './service.mjs';
+import { basename, dirname, extname, join, resolve } from 'node:path';
+import { detectHostCommand, extraToolDirs } from './service.mjs';
 import { probeAcpCapabilities } from './acp-bridge.mjs';
+
+const MAX_HOST_TOOLS = 48;
+const HOST_TOOL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/;
+const SHELL_BUILTIN_OR_NOISE = new Set([
+  'if', 'then', 'else', 'elif', 'fi', 'for', 'foreach', 'in', 'do', 'done', 'while', 'until', 'case', 'esac',
+  'function', 'return', 'exit', 'break', 'continue', 'try', 'catch', 'finally', 'switch', 'param', 'begin', 'process', 'end',
+  'true', 'false', 'test', 'export', 'unset', 'local', 'declare', 'readonly', 'alias', 'source', 'eval', 'exec', 'nohup', 'time',
+  'cd', 'pwd', 'pushd', 'popd', 'ls', 'll', 'la', 'dir', 'cat', 'type', 'echo', 'printf', 'write', 'read',
+  'mkdir', 'md', 'rmdir', 'rd', 'rm', 'del', 'erase', 'cp', 'copy', 'xcopy', 'robocopy', 'mv', 'move', 'ren', 'rename', 'touch',
+  'head', 'tail', 'grep', 'egrep', 'fgrep', 'find', 'findstr', 'sort', 'uniq', 'wc', 'cut', 'tr', 'sed', 'awk', 'xargs', 'tee',
+  'more', 'less', 'diff', 'comm', 'fc', 'comp', 'tree', 'stat', 'file', 'basename', 'dirname', 'readlink', 'realpath', 'ln', 'chmod', 'chown',
+  'sleep', 'timeout', 'wait', 'cls', 'clear', 'chcp', 'set', 'env', 'printenv', 'whoami', 'hostname', 'date', 'uname', 'id', 'uptime',
+  'ps', 'kill', 'pkill', 'killall', 'tasklist', 'taskkill', 'netstat', 'ping', 'ipconfig', 'ifconfig', 'ss', 'lsof', 'systeminfo',
+  'cmd', 'cmd.exe', 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe', 'sh', 'bash', 'zsh', 'dash', 'ksh',
+  'where', 'where.exe', 'which', 'command', 'hash', 'start', 'open', 'xdg-open', 'explorer', 'explorer.exe',
+  'attrib', 'icacls', 'reg', 'sc', 'wmic', 'net', 'choice', 'clip', 'subst', 'ver', 'vol', 'path', 'title', 'color', 'pause',
+]);
+const LOOKUP_COMMANDS = new Set(['where', 'where.exe', 'which', 'get-command', 'gcm']);
+const SCRIPT_EXT_RE = /\.(?:m?js|cjs|ts|tsx|jsx|py|rb|pl|php|ps1|psm1|sh|bash|zsh|gd|lua|json|md|txt|ya?ml|toml|log)$/i;
+
+function normalizeToolKey(raw) {
+  const clean = String(raw || '').trim().toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/i, '');
+  if (!clean || !HOST_TOOL_NAME_RE.test(clean)) return '';
+  return clean;
+}
+
+function splitShellSegments(rawShell) {
+  const out = [];
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < rawShell.length; i++) {
+    const ch = rawShell[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < rawShell.length) {
+        cur += ch + rawShell[++i];
+      } else {
+        if (ch === quote) quote = null;
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '\n' || ch === '\r' || ch === ';' || ch === '|') {
+      if (cur.trim()) out.push(cur.trim());
+      cur = '';
+      if (ch === '|' && rawShell[i + 1] === '|') i++;
+      continue;
+    }
+    if (ch === '&' && rawShell[i + 1] === '&') {
+      if (cur.trim()) out.push(cur.trim());
+      cur = '';
+      i++;
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+function tokenizeSegmentHead(seg, maxTokens = 3) {
+  const tokens = [];
+  let i = 0;
+  const n = seg.length;
+  while (i < n && tokens.length < maxTokens) {
+    while (i < n && /\s/.test(seg[i])) i++;
+    if (i >= n) break;
+    const ch = seg[i];
+    if (ch === '#' || ch === '(' || ch === '{' || ch === '}' || ch === ')') break;
+    if (ch === '&' && (i + 1 >= n || /\s/.test(seg[i + 1]))) {
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const q = ch;
+      i++;
+      let tok = '';
+      while (i < n && seg[i] !== q) {
+        if (seg[i] === '\\' && q === '"' && i + 1 < n) tok += seg[++i];
+        else tok += seg[i];
+        i++;
+      }
+      if (i < n && seg[i] === q) i++;
+      tokens.push({ value: tok, quoted: true });
+    } else {
+      let tok = '';
+      while (i < n && !/\s/.test(seg[i])) {
+        tok += seg[i++];
+      }
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok) && tokens.length === 0) continue;
+      tokens.push({ value: tok, quoted: false });
+    }
+  }
+  return tokens;
+}
 
 const ENGINE_BASELINES = Object.freeze({
   agy: {
@@ -189,12 +288,13 @@ export class CapabilityProfile {
             engines: parsed.engines && typeof parsed.engines === 'object' ? parsed.engines : {},
             connections: parsed.connections && typeof parsed.connections === 'object' ? parsed.connections : {},
             platform_skills: Array.isArray(parsed.platform_skills) ? parsed.platform_skills : [],
+            host_tools: parsed.host_tools && typeof parsed.host_tools === 'object' ? parsed.host_tools : {},
           };
           return this.cache;
         }
       } catch {}
     }
-    this.cache = { version: 1, updated_at: null, fingerprint: '', engines: {}, connections: {}, platform_skills: [] };
+    this.cache = { version: 1, updated_at: null, fingerprint: '', engines: {}, connections: {}, platform_skills: [], host_tools: {} };
     return this.cache;
   }
 
@@ -205,6 +305,7 @@ export class CapabilityProfile {
       engines: profile.engines || {},
       connections: profile.connections || {},
       platform_skills: profile.platform_skills || [],
+      host_tools: profile.host_tools && typeof profile.host_tools === 'object' ? profile.host_tools : {},
     };
     next.fingerprint = createHash('sha1').update(JSON.stringify({
       engines: Object.fromEntries(Object.entries(next.engines).map(([k, v]) => [k, {
@@ -214,6 +315,7 @@ export class CapabilityProfile {
         mcp_servers: v.mcp_servers || [],
       }])),
       platform_skills: next.platform_skills.map(s => s.name),
+      host_tools: Object.fromEntries(Object.entries(next.host_tools).map(([k, v]) => [k, [v.status, v.path || '', v.version || '']])),
     })).digest('hex').slice(0, 16);
     this.platform.nerves?.suppressSelfWrite?.(this.filePath, 15_000);
     atomicWriteJson(this.filePath, next);
@@ -417,6 +519,149 @@ export class CapabilityProfile {
     };
   }
 
+  recordHostTool({ name, path = '', version = '', status = 'available', note = '', source = 'bot_recorded' } = {}) {
+    const key = normalizeToolKey(name);
+    if (!key) return null;
+    const current = this.read();
+    const tools = { ...(current.host_tools || {}) };
+    const cleanStatus = ['available', 'missing', 'remove'].includes(status) ? status : 'available';
+    if (cleanStatus === 'remove') {
+      if (!tools[key]) return { name: key, status: 'removed', unchanged: true };
+      delete tools[key];
+      this.write({ ...current, host_tools: tools });
+      return { name: key, status: 'removed' };
+    }
+    const prev = tools[key] || null;
+    let resolvedPath = typeof path === 'string' ? path.trim().slice(0, 320) : '';
+    if (cleanStatus === 'available') {
+      if (resolvedPath) {
+        try {
+          if (!existsSync(resolvedPath) || !statSync(resolvedPath).isFile()) return null;
+        } catch {
+          return null;
+        }
+      } else {
+        resolvedPath = detectHostCommand(name) || detectHostCommand(key) || '';
+      }
+      if (!resolvedPath) return null;
+    } else {
+      resolvedPath = '';
+    }
+    const cleanVersion = typeof version === 'string' ? version.trim().slice(0, 80) : '';
+    const cleanNote = typeof note === 'string' ? note.trim().slice(0, 160) : '';
+    // For passive auto_exec observations, never downgrade or rewrite an already-known valid entry with same path
+    if (source === 'auto_exec' && prev && prev.status === 'available' && prev.path === resolvedPath) {
+      return prev;
+    }
+    const nextEntry = {
+      name: key,
+      status: cleanStatus,
+      ...(resolvedPath ? { path: resolvedPath } : {}),
+      ...(cleanVersion || (source === 'auto_exec' && prev?.version) ? { version: cleanVersion || prev.version } : {}),
+      ...(cleanNote || (source === 'auto_exec' && prev?.note) ? { note: cleanNote || prev.note } : {}),
+      source: source === 'auto_exec' && prev?.source === 'bot_recorded' ? 'bot_recorded' : source,
+      verified_at: new Date().toISOString(),
+    };
+    const same = prev
+      && prev.status === nextEntry.status
+      && (prev.path || '') === (nextEntry.path || '')
+      && (prev.version || '') === (nextEntry.version || '')
+      && (prev.note || '') === (nextEntry.note || '');
+    if (same) return prev;
+    tools[key] = nextEntry;
+    const entries = Object.entries(tools);
+    if (entries.length > MAX_HOST_TOOLS) {
+      entries.sort((a, b) => String(b[1]?.verified_at || '').localeCompare(String(a[1]?.verified_at || '')));
+      for (const [oldKey] of entries.slice(MAX_HOST_TOOLS)) delete tools[oldKey];
+    }
+    this.write({ ...current, host_tools: tools });
+    return nextEntry;
+  }
+
+  observeShellCommand(shellText) {
+    if (typeof shellText !== 'string' || !shellText.trim()) return [];
+    const profile = this.read();
+    const engineIds = new Set(Object.keys(profile.engines || {}).map(k => k.toLowerCase()));
+    const recorded = [];
+    const seen = new Set();
+    const dataRootLower = this.dataRoot.toLowerCase();
+
+    const tryRecordToken = (rawToken, isExplicitPath) => {
+      if (!rawToken || seen.has(rawToken)) return;
+      seen.add(rawToken);
+      if (isExplicitPath) {
+        if (SCRIPT_EXT_RE.test(rawToken)) return;
+        const resolved = resolve(rawToken);
+        const low = resolved.toLowerCase();
+        if (low.startsWith(dataRootLower) || /[\\/](?:tmp|temp|_verify)[\\/]/i.test(resolved)) return;
+        try {
+          if (!existsSync(resolved) || !statSync(resolved).isFile()) return;
+        } catch {
+          return;
+        }
+        const stem = basename(resolved, extname(resolved));
+        const key = normalizeToolKey(stem);
+        if (!key || SHELL_BUILTIN_OR_NOISE.has(key) || engineIds.has(key)) return;
+        const entry = this.recordHostTool({ name: key, path: resolved, status: 'available', source: 'auto_exec' });
+        if (entry) recorded.push(entry);
+        return;
+      }
+      const lower = rawToken.toLowerCase();
+      if (lower.startsWith('$') || lower.startsWith('-') || lower.startsWith('.') || SCRIPT_EXT_RE.test(lower)) return;
+      if (/^[a-z]+-[a-z]+$/i.test(rawToken)) return; // PowerShell Verb-Noun cmdlets
+      const key = normalizeToolKey(lower);
+      if (!key || SHELL_BUILTIN_OR_NOISE.has(key) || SHELL_BUILTIN_OR_NOISE.has(lower) || engineIds.has(key)) return;
+      const detected = detectHostCommand(rawToken);
+      if (!detected) return;
+      if (detected.toLowerCase().startsWith(dataRootLower)) return;
+      const entry = this.recordHostTool({ name: key, path: detected, status: 'available', source: 'auto_exec' });
+      if (entry) recorded.push(entry);
+    };
+
+    for (const seg of splitShellSegments(shellText)) {
+      const tokens = tokenizeSegmentHead(seg, 3);
+      if (!tokens.length) continue;
+      const first = tokens[0].value;
+      const firstLower = first.toLowerCase();
+      if (LOOKUP_COMMANDS.has(firstLower)) {
+        const target = tokens.slice(1).find(t => t.value && !t.value.startsWith('-'))?.value;
+        if (target) tryRecordToken(target, target.includes('/') || target.includes('\\'));
+        continue;
+      }
+      const isPath = first.includes('/') || first.includes('\\');
+      tryRecordToken(first, isPath);
+    }
+    return recorded;
+  }
+
+  knownHostTools() {
+    const current = this.read();
+    const tools = current.host_tools || {};
+    const out = {};
+    let dirty = false;
+    const pruned = { ...tools };
+    for (const [key, item] of Object.entries(tools)) {
+      if (!item || typeof item !== 'object') continue;
+      if (item.status === 'available' && item.path) {
+        let ok = false;
+        try { ok = existsSync(item.path) && statSync(item.path).isFile(); } catch {}
+        if (!ok) {
+          delete pruned[key];
+          dirty = true;
+          continue;
+        }
+        const meta = [item.version, item.note].filter(Boolean).join('; ');
+        out[key] = meta ? `${item.path} (${meta})` : item.path;
+      } else if (item.status === 'missing') {
+        out[key] = item.note ? `missing (${item.note})` : 'missing';
+      }
+    }
+    if (dirty) {
+      try { this.write({ ...current, host_tools: pruned }); } catch {}
+    }
+    return out;
+  }
+
   hostSearchCapabilities() {
     const profile = this.refreshConnections({ write: false });
     const conns = Object.entries(profile.connections || {}).filter(([, c]) => c.configured !== false);
@@ -425,6 +670,15 @@ export class CapabilityProfile {
     return {
       web_search: webCapable,
       x_search: xCapable,
+    };
+  }
+
+  hostCapabilities() {
+    const search = this.hostSearchCapabilities();
+    const knownTools = this.knownHostTools();
+    return {
+      ...search,
+      ...(Object.keys(knownTools).length ? { known_tools: knownTools } : {}),
     };
   }
 

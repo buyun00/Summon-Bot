@@ -617,14 +617,16 @@ export class TaskManager {
     return task.id;
   }
 
-  resolveMessageTask(roomId, botId, { explicitTaskId = null, isInternalOnly = false, originMessageId = null, details = '' } = {}) {
+  resolveMessageTask(roomId, botId, { explicitTaskId = null, isInternalOnly = false, originMessageId = null, details = '', mentions = [] } = {}) {
     if (!roomId) return null;
     if (explicitTaskId) {
       const direct = this.get(explicitTaskId);
       if (direct && direct.room_id === roomId) return direct.id;
     }
+    const byLatest = (a, b) => (Date.parse(b.updated_at || b.created_at || 0) || 0) - (Date.parse(a.updated_at || a.created_at || 0) || 0);
     const liveStatuses = new Set(['active', 'waiting']);
-    const liveTasks = this.rawForRoom(roomId).filter(t => liveStatuses.has(t.status));
+    const liveTasks = this.rawForRoom(roomId).filter(t => liveStatuses.has(t.status)).sort(byLatest);
+    const mentionSet = new Set((Array.isArray(mentions) ? mentions : []).filter(Boolean));
     if (originMessageId) {
       const byOrigin = liveTasks.find(t => t.origin_message_id === originMessageId);
       if (byOrigin) return byOrigin.id;
@@ -634,23 +636,41 @@ export class TaskManager {
       if (owned.length === 1) return owned[0].id;
     }
     if (liveTasks.length === 1) return liveTasks[0].id;
-
-    if (!isInternalOnly) {
-      const recentDone = this.rawForRoom(roomId)
-        .filter(t => t.status === 'completed' && (Date.now() - (Date.parse(t.updated_at || 0) || 0)) < 180_000)
-        .filter(t => !(originMessageId && t.origin_message_id && t.origin_message_id !== originMessageId))
-        .sort((a, b) => (Date.parse(b.updated_at || 0) || 0) - (Date.parse(a.updated_at || 0) || 0));
-      if (originMessageId) {
-        const byOriginDone = recentDone.find(t => t.origin_message_id === originMessageId);
-        if (byOriginDone) return byOriginDone.id;
+    if (liveTasks.length > 1) {
+      if (mentionSet.size) {
+        const byMentionOwner = liveTasks.find(t => mentionSet.has(t.owner_bot_id));
+        if (byMentionOwner) return byMentionOwner.id;
+        const byMentionStep = liveTasks.find(t => (t.steps || []).some(s => mentionSet.has(s.owner?.id || s.owner) && !['done', 'skipped'].includes(s.status)));
+        if (byMentionStep) return byMentionStep.id;
       }
       if (botId) {
-        const ownedDone = recentDone.find(t => t.owner_bot_id === botId);
-        if (ownedDone) return ownedDone.id;
+        const byStepOwner = liveTasks.find(t => (t.steps || []).some(s => (s.owner?.id || s.owner) === botId && !['done', 'skipped'].includes(s.status)));
+        if (byStepOwner) return byStepOwner.id;
+        const byOwnerLatest = liveTasks.find(t => t.owner_bot_id === botId);
+        if (byOwnerLatest) return byOwnerLatest.id;
       }
-      if (recentDone.length === 1) return recentDone[0].id;
-      return null;
+      if (isInternalOnly) return liveTasks[0].id;
     }
+
+    const recentWindowMs = isInternalOnly ? 600_000 : 180_000;
+    const recentDone = this.rawForRoom(roomId)
+      .filter(t => ['completed', 'stopped'].includes(t.status) && (Date.now() - (Date.parse(t.updated_at || 0) || 0)) < recentWindowMs)
+      .filter(t => !(originMessageId && t.origin_message_id && t.origin_message_id !== originMessageId))
+      .sort(byLatest);
+    if (originMessageId) {
+      const byOriginDone = recentDone.find(t => t.origin_message_id === originMessageId);
+      if (byOriginDone) return byOriginDone.id;
+    }
+    if (mentionSet.size) {
+      const byMentionDone = recentDone.find(t => mentionSet.has(t.owner_bot_id));
+      if (byMentionDone) return byMentionDone.id;
+    }
+    if (botId) {
+      const ownedDone = recentDone.find(t => t.owner_bot_id === botId);
+      if (ownedDone) return ownedDone.id;
+    }
+    if (recentDone.length === 1 || (isInternalOnly && recentDone.length > 0)) return recentDone[0].id;
+    if (!isInternalOnly) return null;
     const room = this.platform.store.get('rooms', roomId);
     if (!room || room.mode !== 'group') return null;
     const nowIso = new Date().toISOString();

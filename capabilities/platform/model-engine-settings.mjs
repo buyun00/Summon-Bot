@@ -340,4 +340,23 @@ export const modelEngineSettingActions = new Map(Object.entries({
     platform.emit('engine');
     return { engine_id: args.engine_id, profile: saved };
   },
+
+  record_host_tool(platform, args) {
+    const toolName = args.tool_name || args.name || args.command;
+    if (!toolName || typeof toolName !== 'string' || !toolName.trim()) {
+      reject('invalid_arguments', '请提供工具名 tool_name（如 git、ffmpeg、godot）');
+    }
+    const saved = platform.capabilityProfile.recordHostTool({
+      name: toolName,
+      path: args.tool_path || args.path || '',
+      version: args.tool_version || '',
+      status: args.tool_status || 'available',
+      note: args.tool_note || args.summary || '',
+      source: 'bot_recorded',
+    });
+    if (!saved) {
+      reject('invalid_arguments', '无效的本机工具记录参数（路径不存在或工具名不合法）');
+    }
+    return { tool: saved, known_tools: platform.capabilityProfile.knownHostTools() };
+  },
 }));

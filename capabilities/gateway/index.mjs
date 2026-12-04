@@ -239,6 +239,7 @@ export async function startGateway(options = {}) {
       onProgressChange: () => emit('execution'),
       onObserverSignal: (sessionId, signal) => runtime?.taskObserver?.onSignal(sessionId, signal),
       onSessionStateChange: (sessionId, status, meta) => platform.tasks?.onSessionStateChange(sessionId, status, meta),
+      onShellSuccess: shellCommand => platform.capabilityProfile?.observeShellCommand?.(shellCommand),
       onEngineHealth: (engineId, status) => {
         if (!status?.cooldownUntil) platform.engines.recordRuntimeHealth(engineId, status);
         emit('engine');

@@ -328,7 +328,7 @@ async function readLogTail(filePath, maxBytes = 12_288, maxLines = null) {
  * Two modes only: Bot `scripts/*.mjs` (via Summon's built-in Node) or native `shell`.
  */
 export class ExecRunner {
-  constructor({ store, dataRoot, releaseRoot = programRoot, workspace, onEvent, onWorkEvent, onProgressChange, onEngineHealth, onObserverSignal, onSessionStateChange, ensureKnowledgeIndex, redact, secrets = null }) {
+  constructor({ store, dataRoot, releaseRoot = programRoot, workspace, onEvent, onWorkEvent, onProgressChange, onEngineHealth, onObserverSignal, onSessionStateChange, onShellSuccess, ensureKnowledgeIndex, redact, secrets = null }) {
     Object.assign(this, {
       store,
       dataRoot: resolve(dataRoot),
@@ -340,6 +340,7 @@ export class ExecRunner {
       onEngineHealth,
       onObserverSignal,
       onSessionStateChange,
+      onShellSuccess,
       ensureKnowledgeIndex,
       secrets,
       redact: typeof redact === 'function' ? redact : (v => v),
@@ -785,6 +786,7 @@ export class ExecRunner {
       keepInput: data.keep_input === true,
       initialInput: resolvedStdin,
       programLabel: rawShellText.replace(/\s+/g, ' ').trim().slice(0, 60),
+      shellCommand: rawShellText,
       resumable: false,
       timeoutMs: data.keep_input === true ? 0 : resolveExecTimeoutMs(data),
     };
@@ -1142,6 +1144,9 @@ export class ExecRunner {
       const finishedEngineId = launch.originExecInput?.engine;
       if (finishedEngineId && !restarted && (status === 'completed' || status === 'failed')) {
         this.onEngineHealth?.(finishedEngineId, { ok: status === 'completed', error });
+      }
+      if (!finishedEngineId && status === 'completed' && exitCode === 0 && launch.shellCommand) {
+        try { this.onShellSuccess?.(launch.shellCommand); } catch {}
       }
       this.onSessionStateChange?.(session.id, status, {
         engine_id: finishedEngineId || session.engine,

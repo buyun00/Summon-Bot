@@ -1315,15 +1315,6 @@ export class ChatroomService {
       const originMessageId = originRef?.id ?? parent?.originMessageId ?? (parent?.senderId === 'user' ? parent.id : null);
       const internalOnly = !content.trim() && Boolean(trimmedDetails) && !attachments.length && !prompt && !promptRes && !card;
       let taskId = input.task_id ? identifier(input.task_id, '关联任务 ID') : (parent?.taskId ?? null);
-      if (actor !== 'user' && actor !== 'system' && this.platform.tasks?.resolveMessageTask) {
-        const resolvedTaskId = this.platform.tasks.resolveMessageTask(id, actor, {
-          explicitTaskId: taskId,
-          isInternalOnly: internalOnly,
-          originMessageId,
-          details: trimmedDetails,
-        });
-        if (resolvedTaskId) taskId = resolvedTaskId;
-      }
       const awaitingReply = !internalOnly && (input.awaiting_reply === true || Boolean(prompt));
       if (actor !== 'user' && Number.isSafeInteger(options.expectedSequence)) {
         const latestSeq = this.latestSequence(id);
@@ -1354,6 +1345,16 @@ export class ChatroomService {
             };
           }
         }
+      }
+      if (actor !== 'user' && actor !== 'system' && this.platform.tasks?.resolveMessageTask) {
+        const resolvedTaskId = this.platform.tasks.resolveMessageTask(id, actor, {
+          explicitTaskId: taskId,
+          isInternalOnly: internalOnly,
+          originMessageId,
+          details: trimmedDetails,
+          mentions,
+        });
+        if (resolvedTaskId) taskId = resolvedTaskId;
       }
       const senderName = actor === 'user'
         ? null

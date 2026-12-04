@@ -89,8 +89,10 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
     }
   }
   const workEngines = isEggBotActor ? [] : (platform.workEngines?.() || []);
-  const hostCaps = !isEggBotActor && platform.capabilityProfile?.hostSearchCapabilities
-    ? platform.capabilityProfile.hostSearchCapabilities()
+  const hostCaps = !isEggBotActor && (platform.capabilityProfile?.hostCapabilities || platform.capabilityProfile?.hostSearchCapabilities)
+    ? (platform.capabilityProfile.hostCapabilities
+        ? platform.capabilityProfile.hostCapabilities()
+        : platform.capabilityProfile.hostSearchCapabilities())
     : null;
   if (workEngines.length || hostCaps) {
     facts.push(textMessage({
