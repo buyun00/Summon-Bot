@@ -371,26 +371,45 @@ export function write(platform, name, args, context, call, workspaceFile) {
         ownRunCallIds: context.origin.own_run_send_call_ids,
       } : {}),
     });
-    if (sendResult?.message && actor.kind === 'bot' && id !== summonHubRoomId && !sendResult.message.internalOnly && args.surface_to_summon) {
+    if (sendResult?.message && actor.kind === 'bot' && id !== summonHubRoomId && !sendResult.message.internalOnly && args.surface_to_summon !== false) {
+      const sourceExternalEvent = Array.isArray(context.origin?.event_ids)
+        ? context.origin.event_ids
+            .map(evId => platform.store.get('platform-events', evId))
+            .find(ev => ev?.type === 'external.event' && (!ev.roomId || ev.roomId === id))
+        : null;
       const explicitSummary = typeof args.surface_to_summon === 'string' ? args.surface_to_summon.trim() : '';
-      const surfaceSummary = explicitSummary || String(sendResult.message.content || '').trim().slice(0, 320);
-      if (surfaceSummary) {
-        const urgent = Boolean(args.prompt || args.awaiting_reply === true || /(告警|故障|掉线|报错|失败|异常|紧急)/u.test(surfaceSummary));
-        const badge = args.prompt ? '待确认' : (args.awaiting_reply ? '等你回复' : (urgent ? '告警' : ''));
-        try {
-          platform.surfaceToSummon({
-            kind: 'relay',
-            summary: surfaceSummary,
-            badge,
-            urgent,
-            sourceRoomId: id,
-            sourceMessageId: sendResult.message.id,
-            sourceBotId: actor.id,
-            sourceBotName: sendResult.message.senderName || null,
-            webhookNotify: false,
-            respectPresence: true,
-          });
-        } catch {}
+      const explicitSurface = args.surface_to_summon === true || Boolean(explicitSummary);
+      const autoSurface = args.surface_to_summon === undefined
+        && !platform.nerves?.isQuietHours?.()
+        && Boolean(sourceExternalEvent || args.prompt);
+      if (explicitSurface || autoSurface) {
+        const surfaceSummary = explicitSummary || String(sendResult.message.content || '').trim().slice(0, 320);
+        if (surfaceSummary) {
+          const urgent = Boolean(args.prompt || args.awaiting_reply === true || /(告警|故障|掉线|报错|失败|异常|紧急)/u.test(surfaceSummary));
+          const sourceRoom = platform.store.get('rooms', id);
+          const muteLabels = [sourceRoom?.name, sourceExternalEvent?.webhook_name, sendResult.message.senderName];
+          const muted = platform.isSurfaceMuted?.(muteLabels, { urgent });
+          if (!muted) {
+            const badge = args.prompt ? '待确认' : (args.awaiting_reply ? '等你回复' : (urgent ? '告警' : ''));
+            try {
+              platform.surfaceToSummon({
+                kind: 'relay',
+                ...(sourceExternalEvent?.webhook_name ? { title: sourceExternalEvent.webhook_name } : {}),
+                summary: surfaceSummary,
+                badge,
+                urgent,
+                sourceRoomId: id,
+                sourceRoomName: sourceRoom?.name || null,
+                sourceMessageId: sendResult.message.id,
+                sourceBotId: actor.id,
+                sourceBotName: sendResult.message.senderName || null,
+                ...(sourceExternalEvent?.webhook_id ? { sourceKey: `webhook:${sourceExternalEvent.webhook_id}` } : {}),
+                webhookNotify: false,
+                respectPresence: true,
+              });
+            } catch {}
+          }
+        }
       }
     }
     if (sendResult?.message && actor.kind === 'bot' && Array.isArray(context.origin?.event_ids)) {

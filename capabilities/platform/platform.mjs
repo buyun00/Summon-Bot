@@ -457,6 +457,23 @@ export class SummonPlatform {
     return items;
   }
 
+  isSurfaceMuted(labels = [], { urgent = false } = {}) {
+    const cleanLabels = (Array.isArray(labels) ? labels : [labels])
+      .map(v => String(v || '').trim())
+      .filter(Boolean);
+    if (!cleanLabels.length) return false;
+    const prefs = this.readSurfacePreferences();
+    if (!prefs.length) return false;
+    return prefs.some(line => {
+      if (!cleanLabels.some(label => line.includes(label))) return false;
+      if (/(不再|不要|别|停止|静音|少推|减少)/u.test(line)) {
+        if (urgent && /仅保留/u.test(line)) return false;
+        return true;
+      }
+      return false;
+    });
+  }
+
   addSurfacePreference(rawRule) {
     const rule = String(rawRule || '').replace(/\s+/g, ' ').trim().slice(0, 160);
     if (!rule) reject('invalid_preference', '偏好内容不能为空');

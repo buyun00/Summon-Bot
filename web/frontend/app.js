@@ -750,9 +750,28 @@ const PRESENCE_HIDDEN_KEY = 'summon:presence-last-hidden:v1';
 const PRESENCE_ROOM_OPENED_KEY = 'summon:presence-room-opened:v1';
 const PRESENCE_AWAY_RETURN_MS = 15 * 60 * 1000;
 const PRESENCE_IDLE_GAP_MS = 150 * 1000;
+const PRESENCE_USER_IDLE_MS = 5 * 60 * 1000;
 const PRESENCE_ROOM_REENTRY_MS = 12 * 3600 * 1000;
 let presenceIdleTimer = null;
 let presenceLastFocusReturnAt = 0;
+let desktopWindowActive = true;
+let presenceLastInteractionAt = Date.now();
+let presenceReportedIdle = false;
+function isPresenceWindowFocused() {
+  return desktopWindowActive && !document.hidden && (typeof document.hasFocus === 'function' ? document.hasFocus() : true);
+}
+function isPresenceActivelyViewing() {
+  return isPresenceWindowFocused() && (Date.now() - presenceLastInteractionAt < PRESENCE_USER_IDLE_MS);
+}
+function notePresenceInteraction() {
+  const now = Date.now();
+  if (now - presenceLastInteractionAt < 5000 && !presenceReportedIdle) return;
+  presenceLastInteractionAt = now;
+  if (presenceReportedIdle && isPresenceWindowFocused()) {
+    presenceReportedIdle = false;
+    reportPresenceTransition('heartbeat', { roomId: ui.roomId });
+  }
+}
 function presenceDeviceId() {
   try {
     let id = localStorage.getItem(PRESENCE_DEVICE_KEY);
@@ -783,11 +802,13 @@ function saveRoomOpenedAt(roomId, ts = Date.now()) {
 }
 function reportPresenceTransition(type, { roomId = null } = {}) {
   if (!ui.protocolReady || navigator.onLine === false) return;
-  const activeRoomId = !document.hidden && ui.view === 'chat' && !ui.creatingRoom ? (roomId || ui.roomId || null) : null;
+  const activeRoomId = type !== 'hidden' && isPresenceActivelyViewing() && ui.view === 'chat' && !ui.creatingRoom
+    ? (roomId || ui.roomId || null)
+    : null;
   const payload = {
     type,
     device_id: presenceDeviceId(),
-    active_room_id: type === 'hidden' ? null : activeRoomId,
+    active_room_id: activeRoomId,
     ...(roomId ? { room_id: roomId } : (activeRoomId ? { room_id: activeRoomId } : {})),
   };
   void api('/api/presence/transition', 'POST', payload).catch(() => {});
@@ -7455,32 +7476,49 @@ renderTopbar();
   }
   await restoreCachedState();
   await refresh();
-  if (!document.hidden) handleWindowPresenceChange(true);
+  if (isPresenceWindowFocused()) handleWindowPresenceChange(true);
   if (new URLSearchParams(location.search).get('onboarding') === 'preview') {
     window.SummonOnboarding?.startPreview?.();
   }
 })();
 setInterval(() => { if (!ui.streamConnected && navigator.onLine && !document.hidden) scheduleRefresh(); }, 3000);
-setInterval(() => { if (ui.protocolReady && navigator.onLine && !document.hidden) reportPresenceTransition('heartbeat', { roomId: ui.roomId }); }, 30000);
+setInterval(() => {
+  if (!ui.protocolReady || navigator.onLine === false) return;
+  if (isPresenceActivelyViewing()) {
+    presenceReportedIdle = false;
+    reportPresenceTransition('heartbeat', { roomId: ui.roomId });
+  } else if (!presenceReportedIdle) {
+    presenceReportedIdle = true;
+    reportPresenceTransition('hidden');
+  }
+}, 30000);
 window.addEventListener('offline', () => { setProtocol(false, '当前离线。草稿和待确认的发送已保留。'); persistClientSession(); });
 window.addEventListener('online', scheduleRefresh);
 document.addEventListener('input', event => {
+  notePresenceInteraction();
   if (event.target?.id === 'message-input') cancelIdleGapPresence();
 });
-let desktopWindowActive = true;
-let lastPresenceActive = !document.hidden;
+for (const evt of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'pointermove']) {
+  window.addEventListener(evt, notePresenceInteraction, { passive: true });
+}
+let lastPresenceActive = isPresenceWindowFocused();
 function syncWindowActivity() {
-  const active = desktopWindowActive && !document.hidden && (typeof document.hasFocus === 'function' ? document.hasFocus() : true);
-  document.documentElement.classList.toggle('summon-inactive', !active);
+  const focusedNow = isPresenceWindowFocused();
+  document.documentElement.classList.toggle('summon-inactive', !focusedNow);
   window.SummonAvatars?.setActive?.(!document.hidden);
-  const visibleNow = desktopWindowActive && !document.hidden;
-  if (visibleNow !== lastPresenceActive) {
-    lastPresenceActive = visibleNow;
-    handleWindowPresenceChange(visibleNow);
+  if (focusedNow !== lastPresenceActive) {
+    lastPresenceActive = focusedNow;
+    if (focusedNow) {
+      presenceLastInteractionAt = Date.now();
+      presenceReportedIdle = false;
+    } else {
+      presenceReportedIdle = true;
+    }
+    handleWindowPresenceChange(focusedNow);
   }
 }
 window.addEventListener('blur', syncWindowActivity);
-window.addEventListener('focus', () => { syncWindowActivity(); if (!document.hidden) handleWindowPresenceChange(true); });
+window.addEventListener('focus', syncWindowActivity);
 document.addEventListener('visibilitychange', syncWindowActivity);
 window.SummonDesktop?.onWindowActive?.(active => { desktopWindowActive = Boolean(active); syncWindowActivity(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleRefresh(); else persistClientSession(); });
