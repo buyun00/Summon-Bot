@@ -73,9 +73,38 @@ export function searchableTexts(platform, kind, item, context) {
   }
 }
 
+function scanBoundedRecords(store, kind, { orderColumn = 'created_at', direction = 'DESC', targetCount = 25, batchSize = 80 } = {}, accept) {
+  const results = [];
+  const comparator = direction === 'DESC' ? '<' : '>';
+  const stmtFirst = store.db.prepare(`SELECT rowid AS pos,${orderColumn} AS stamp,data FROM records WHERE kind=? ORDER BY ${orderColumn} ${direction},rowid ${direction} LIMIT ?`);
+  const stmtNext = store.db.prepare(`SELECT rowid AS pos,${orderColumn} AS stamp,data FROM records WHERE kind=? AND (${orderColumn},rowid) ${comparator} (?,?) ORDER BY ${orderColumn} ${direction},rowid ${direction} LIMIT ?`);
+  let cursorStamp = null;
+  let cursorPos = null;
+  while (results.length < targetCount) {
+    const rows = cursorStamp === null
+      ? stmtFirst.all(kind, batchSize)
+      : stmtNext.all(kind, cursorStamp, cursorPos, batchSize);
+    if (!rows.length) break;
+    for (const row of rows) {
+      const record = JSON.parse(row.data);
+      const mapped = accept(record);
+      if (mapped !== null && mapped !== undefined) {
+        results.push(mapped);
+        if (results.length >= targetCount) break;
+      }
+    }
+    if (rows.length < batchSize) break;
+    const last = rows.at(-1);
+    cursorStamp = last.stamp;
+    cursorPos = last.pos;
+  }
+  return results;
+}
+
 export async function find(platform, { kind, scope, query, cursor }, context) {
   const { actor } = context;
   if (scope && !platform.canReadReference(scope, context)) reject('scope_unavailable', 'Search scope is unavailable', 404);
+  const fastFirstPage = !query?.trim() && !cursor;
   let items;
   switch (kind) {
     case 'engine': {
@@ -108,25 +137,32 @@ export async function find(platform, { kind, scope, query, cursor }, context) {
       const allowCross = actor.kind === 'bot';
       const accessibleRooms = platform.room.readableRooms(actor.id, { includeCrossRoomGroups: allowCross })
         .filter(room => !scope || sameRef(scope, room.ref));
+      const formatEvent = event => {
+        const originRoomId = event.origin_room?.id || (event.space?.kind === 'room' ? event.space.id : null);
+        const roomName = originRoomId ? platform.store.get('rooms', originRoomId)?.name : null;
+        const sess = event.target?.kind === 'session' ? platform.executions.record(event.target) : null;
+        return {
+          ...event,
+          ...(roomName ? { room_name: roomName } : {}),
+          ...(sess?.work_summary ? { work_summary: sess.work_summary } : {}),
+        };
+      };
       const messages = accessibleRooms.flatMap(room =>
-        platform.room.messages(room.id, actor.id, { allowCrossRoomGroup: allowCross }).map(msg => ({
+        (fastFirstPage
+          ? platform.room.recentMessages(room.id, actor.id, 25, { allowCrossRoomGroup: allowCross })
+          : platform.room.messages(room.id, actor.id, { allowCrossRoomGroup: allowCross })
+        ).map(msg => ({
           ...msg,
           room_name: room.name,
           senderName: msg.senderName || platform.actorLabel(msg.senderId),
         })),
       );
-      const platformEvents = platform.store.list('platform-events')
-        .filter(event => platform.canReadEvent(event, context) && (!scope || sameRef(event.space || event.target, scope)))
-        .map(event => {
-          const originRoomId = event.origin_room?.id || (event.space?.kind === 'room' ? event.space.id : null);
-          const roomName = originRoomId ? platform.store.get('rooms', originRoomId)?.name : null;
-          const sess = event.target?.kind === 'session' ? platform.executions.record(event.target) : null;
-          return {
-            ...event,
-            ...(roomName ? { room_name: roomName } : {}),
-            ...(sess?.work_summary ? { work_summary: sess.work_summary } : {}),
-          };
-        });
+      const platformEvents = fastFirstPage
+        ? scanBoundedRecords(platform.store, 'platform-events', { orderColumn: 'created_at', direction: 'DESC', targetCount: 25 }, event =>
+            platform.canReadEvent(event, context) && (!scope || sameRef(event.space || event.target, scope)) ? formatEvent(event) : null)
+        : platform.store.list('platform-events')
+          .filter(event => platform.canReadEvent(event, context) && (!scope || sameRef(event.space || event.target, scope)))
+          .map(formatEvent);
       items = [...messages, ...platformEvents].sort((left, right) => {
         const lt = Date.parse(left.createdAt || left.time || 0) || 0;
         const rt = Date.parse(right.createdAt || right.time || 0) || 0;
@@ -140,11 +176,20 @@ export async function find(platform, { kind, scope, query, cursor }, context) {
       items = platform.files.list(context, scope);
       break;
     case 'session': case 'conversation':
-      items = platform.executions.list(context, scope).filter(item => item.kind === kind);
-      if (kind === 'session') {
-        items.sort((left, right) =>
-          (Date.parse(right.updated_at || right.created_at || 0) || 0) -
-          (Date.parse(left.updated_at || left.created_at || 0) || 0));
+      if (kind === 'session' && fastFirstPage) {
+        items = scanBoundedRecords(platform.store, 'platform-sessions', { orderColumn: 'updated_at', direction: 'DESC', targetCount: 16 }, record => {
+          const matchesScope = !scope || sameRef(record.space, scope) || sameRef(record.source_space, scope) ||
+            sameRef(record.origin_room, scope) || scope.kind === 'bot' && record.bot_id === scope.id;
+          if (!matchesScope || !platform.executions.canRead({ kind: 'session', id: record.id }, record, context)) return null;
+          return platform.executions.baseView({ kind: 'session', id: record.id }, record, context);
+        });
+      } else {
+        items = platform.executions.list(context, scope).filter(item => item.kind === kind);
+        if (kind === 'session') {
+          items.sort((left, right) =>
+            (Date.parse(right.updated_at || right.created_at || 0) || 0) -
+            (Date.parse(left.updated_at || left.created_at || 0) || 0));
+        }
       }
       break;
     case 'workspace': {
@@ -156,15 +201,36 @@ export async function find(platform, { kind, scope, query, cursor }, context) {
       break;
     }
     case 'wakeup': items = platform.deliveries.list(context, scope); break;
-    case 'call': items = platform.store.list('platform-calls').filter(call => platform.calls.canRead(actor, call, context) &&
-      (!scope || sameRef(call.target, scope) || scope.kind === 'conversation' && call.origin?.conversation_id === scope.id))
-      .sort((left, right) =>
-        (Date.parse(right.updated_at || right.created_at || 0) || 0) -
-        (Date.parse(left.updated_at || left.created_at || 0) || 0))
-      .map(call => platform.calls.view(call, context)); break;
-    case 'wait': items = platform.store.list(waitRecords).filter(item => (actor.kind === 'user' || actor.id === item.bot_id) &&
-      (!context.session || item.session_id === context.session.id) && (!scope || scope.kind === 'call' && item.call_id === scope.id ||
-        scope.kind === 'conversation' && item.conversation_id === scope.id)).map(wait => ({ ...wait, kind: 'wait' })); break;
+    case 'call':
+      if (fastFirstPage) {
+        items = scanBoundedRecords(platform.store, 'platform-calls', { orderColumn: 'updated_at', direction: 'DESC', targetCount: 21 }, call => {
+          if (!platform.calls.canRead(actor, call, context)) return null;
+          if (scope && !sameRef(call.target, scope) && !(scope.kind === 'conversation' && call.origin?.conversation_id === scope.id)) return null;
+          return platform.calls.view(call, context);
+        });
+      } else {
+        items = platform.store.list('platform-calls').filter(call => platform.calls.canRead(actor, call, context) &&
+          (!scope || sameRef(call.target, scope) || scope.kind === 'conversation' && call.origin?.conversation_id === scope.id))
+          .sort((left, right) =>
+            (Date.parse(right.updated_at || right.created_at || 0) || 0) -
+            (Date.parse(left.updated_at || left.created_at || 0) || 0))
+          .map(call => platform.calls.view(call, context));
+      }
+      break;
+    case 'wait':
+      if (fastFirstPage) {
+        items = scanBoundedRecords(platform.store, waitRecords, { orderColumn: 'created_at', direction: 'ASC', targetCount: 21 }, item => {
+          if (actor.kind !== 'user' && actor.id !== item.bot_id) return null;
+          if (context.session && item.session_id !== context.session.id) return null;
+          if (scope && !(scope.kind === 'call' && item.call_id === scope.id || scope.kind === 'conversation' && item.conversation_id === scope.id)) return null;
+          return { ...item, kind: 'wait' };
+        });
+      } else {
+        items = platform.store.list(waitRecords).filter(item => (actor.kind === 'user' || actor.id === item.bot_id) &&
+          (!context.session || item.session_id === context.session.id) && (!scope || scope.kind === 'call' && item.call_id === scope.id ||
+            scope.kind === 'conversation' && item.conversation_id === scope.id)).map(wait => ({ ...wait, kind: 'wait' }));
+      }
+      break;
     case 'tension':
       items = platform.field ? platform.field.listTensions({
         actor,

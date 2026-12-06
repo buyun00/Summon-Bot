@@ -1947,6 +1947,9 @@ async function loadRoomDetails(id) {
     const scope = bot ? 'bot=' + encodeURIComponent(bot.id) : 'room=' + roomRef;
     roomDetails.push(readList('/api/files?' + scope).then(items => { if (ui.roomId === id && current()) ui.roomFiles = items; }));
   }
+  if (ui.detailOpen && !ui.profileBotId && ui.detailTab === 'executions' && ui.roomHistoryPage?.id !== id) {
+    roomDetails.push(loadRoomExecutionPage(id));
+  }
   await Promise.all(roomDetails);
   if (ui.roomId === id && current()) render();
 }
@@ -7094,7 +7097,19 @@ function renderSummonHubDetailPanel(room) {
 }
 
 function renderDetailPanel(room, bot) {
-  if (!bot && isSummonHubRoom(room) && ui.detailTab !== 'executions') return renderSummonHubDetailPanel(room);
+  if (!bot && isSummonHubRoom(room)) {
+    if (ui.detailTab !== 'executions') return renderSummonHubDetailPanel(room);
+    const page = ui.roomHistoryPage?.id === room.id ? ui.roomHistoryPage : null;
+    let body = (page?.items || []).map(item => `<button class="profile-record record-button" data-action="open-execution" data-kind="${esc(item.kind)}" data-id="${esc(item.id)}">
+      <strong>${esc(item.work_summary || executionLabel(item))}</strong><small>${esc(labels[item.status] || item.status)} · ${esc(nameOf(item.bot_id || item.execution_actor?.id))}</small></button>`).join('');
+    if (page?.error) body += `<p class="panel-empty">${esc(page.error)}</p><button class="text-button" data-action="room-execution-history">重新读取</button>`;
+    if (page?.cursor) body += `<button class="text-button" data-action="more-room-executions" ${page.loading ? 'disabled' : ''}>加载更多执行记录</button>`;
+    if (!body) body = `<p class="panel-empty">${page && !page.loading ? '暂无执行记录' : '正在读取执行记录…'}</p>`;
+    return `<aside class="detail-panel is-hub-detail" data-section="hub:${esc(room.id)}:executions"><div class="detail-panel-inner">
+      <div class="detail-panel-toolbar"><button class="text-button" data-action="detail-tab" data-tab="details">← 返回</button><button class="round-button" data-action="close-details" aria-label="关闭详情">${icon('close', 20)}</button></div>
+      <div class="detail-panel-body">${body}</div>
+    </div></aside>`;
+  }
   const tab = ui.detailTab;
   const tabs = bot ? [{ id:'details', label:'详情' }] :
     [{ id:'members', label:'成员' }, { id:'library', label:'资料' }, { id:'pins', label:'置顶' }, { id:'executions', label:'执行' }, { id:'details', label:'订阅' }];

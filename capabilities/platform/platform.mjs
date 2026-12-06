@@ -1449,17 +1449,23 @@ export class SummonPlatform {
           this.calls.finish(call.id, 'completed', this.manager.view(bot, call.submitted_by));
         } else this.calls.finish(call.id, 'not_submitted', { status: 'not_submitted' });
       }
-      for (const session of this.store.list(sessionRecords)) {
+      const recoveringSessions = this.store.db.prepare(`SELECT data FROM records WHERE kind='platform-sessions'
+        AND (json_extract(data,'$.status')='opening' OR json_extract(data,'$.control.stop_status')='pending') ORDER BY created_at,rowid`).all();
+      for (const row of recoveringSessions) {
+        const session = JSON.parse(row.data);
         const call = this.store.get('platform-calls', session.latest_call_id);
         if (session.status === 'opening' && call?.status === 'not_submitted') this.store.save(sessionRecords, { id: session.id, status: 'not_submitted' });
         if (session.control?.stop_status === 'pending') {
-          this.store.save(sessionRecords, { id: session.id, control: { ...session.control, state: 'active', stop_status: 'stopped' } });
+          const { affected_targets: _ignored, ...restControl } = session.control;
+          this.store.save(sessionRecords, { id: session.id, control: { ...restControl, state: 'active', stop_status: 'stopped' } });
         }
       }
-      for (const conv of this.store.list('platform-conversations')) {
-        if (conv.control?.stop_status === 'pending' || conv.control?.state === 'paused') {
-          this.store.save(conversationRecords, { id: conv.id, control: { ...conv.control, state: 'active', stop_status: 'stopped' } });
-        }
+      const recoveringConvs = this.store.db.prepare(`SELECT data FROM records WHERE kind='platform-conversations'
+        AND (json_extract(data,'$.control.stop_status')='pending' OR json_extract(data,'$.control.state')='paused') ORDER BY created_at,rowid`).all();
+      for (const row of recoveringConvs) {
+        const conv = JSON.parse(row.data);
+        const { affected_targets: _ignored, ...restControl } = conv.control;
+        this.store.save(conversationRecords, { id: conv.id, control: { ...restControl, state: 'active', stop_status: 'stopped' } });
       }
       for (const bot of this.store.list(botRecords)) {
         if (bot.built_in_role?.id && !roleIds.includes(bot.built_in_role.id)) {

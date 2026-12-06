@@ -273,7 +273,8 @@ export async function executeTool(platform, name, rawArgs, input) {
       }
     }
     if (name === 'configure_session') {
-      platform.emit('execution', { call_id: record.id });
+      const room_id = result?.origin_room?.id || (result?.space?.kind === 'room' ? result.space.id : null);
+      platform.emit('execution', { call_id: record.id, ...(room_id ? { room_id } : {}) });
     }
     if (name === 'configure_room' && args.remove_members?.length) {
       platform.stripRemovedFromSharedSessions(result.id, args.remove_members.map(m => identity(m).id));

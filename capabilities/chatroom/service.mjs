@@ -452,9 +452,9 @@ export class ChatroomService {
     store.db.exec(`CREATE INDEX IF NOT EXISTS room_observation_activity ON records(json_extract(data,'$.roomId')) WHERE ${roomActivity}`);
     const roomRange = `FROM records WHERE ${roomActivity} AND json_extract(data,'$.roomId')=?`;
     this.lastActivity = store.db.prepare(`SELECT id,rowid AS sequence ${roomRange} ORDER BY rowid DESC LIMIT 1`);
-    this.lastSavedMessage = store.db.prepare(`SELECT id,rowid AS sequence FROM records INDEXED BY room_observation_activity
+    this.lastSavedMessage = store.db.prepare(`SELECT id,rowid AS sequence FROM records
       WHERE ${roomActivity} AND json_extract(data,'$.roomId')=? AND kind='messages' ORDER BY rowid DESC LIMIT 1`);
-    this.lastMessageChange = store.db.prepare(`SELECT updated_at FROM records INDEXED BY room_message_updated WHERE kind='messages'
+    this.lastMessageChange = store.db.prepare(`SELECT updated_at FROM records WHERE kind='messages'
       AND json_extract(data,'$.roomId')=? ORDER BY updated_at DESC LIMIT 1`);
     this.activityRange = store.db.prepare(`SELECT kind,rowid AS sequence,data ${roomRange}
       AND rowid>? AND rowid<=? AND (kind='messages' OR rowid>?) ORDER BY rowid`);
@@ -642,6 +642,12 @@ export class ChatroomService {
     const room = this.room(id, actor, options);
     const userName = this.currentUserName();
     return this.roomMessages.all(room.id).map(row => rowMessage(row, userName));
+  }
+
+  recentMessages(id, actor, limit = 25, options = {}) {
+    const room = this.room(id, actor, options);
+    const userName = this.currentUserName();
+    return this.messagePage.all(room.id, null, null, null, limit).map(row => rowMessage(row, userName));
   }
 
   replyBy(roomId, senderId, eventId) {

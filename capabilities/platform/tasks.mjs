@@ -168,7 +168,7 @@ export class TaskManager {
     this.pendingDelivery = platform.store.db.prepare(`SELECT 1 FROM records WHERE kind='platform-deliveries'
       AND json_extract(data,'$.status') IN ('pending','received','unknown') AND (${pendingRoom})=? LIMIT 1`);
     const times = "json_extract(data,'$.updated_at') AS updated,json_extract(data,'$.created_at') AS created";
-    this.taskSessionTimes = platform.store.db.prepare(`SELECT ${times} FROM records INDEXED BY task_session
+    this.taskSessionTimes = platform.store.db.prepare(`SELECT ${times} FROM records
       WHERE kind='platform-sessions' AND json_extract(data,'$.task_id')=?
       UNION ALL SELECT ${times} FROM json_each(?) AS linked JOIN records ON records.kind='platform-sessions' AND records.id=linked.value`);
     this.watchdogTasks = platform.store.db.prepare(`SELECT data FROM records WHERE kind='room-tasks'

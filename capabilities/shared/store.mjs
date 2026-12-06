@@ -11,7 +11,8 @@ export class RecordStore {
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id));
-      CREATE INDEX IF NOT EXISTS records_kind ON records(kind,created_at);`);
+      CREATE INDEX IF NOT EXISTS records_kind ON records(kind,created_at);
+      CREATE INDEX IF NOT EXISTS records_kind_updated ON records(kind,updated_at);`);
   }
   get(kind,id) { const row = this.db.prepare('SELECT data FROM records WHERE kind=? AND id=?').get(kind,String(id)); return row ? JSON.parse(row.data) : undefined; }
   list(kind) { return this.db.prepare('SELECT data FROM records WHERE kind=? ORDER BY created_at,rowid').all(kind).map(row => JSON.parse(row.data)); }

@@ -313,7 +313,7 @@ export function reconcileRoomReply(runtime, inbox, event) {
   if (run.error?.code === 'model_response_incomplete' && !inbox.hasOpenWaits(run.id)) {
     const seq = event.sequence ?? runtime.platform.room.messageRow?.get(event.id)?.sequence;
     if (!Number.isSafeInteger(seq)) return;
-    const covering = inbox.store.db.prepare(`SELECT id FROM records INDEXED BY runtime_completed_prefix WHERE kind='run'
+    const covering = inbox.store.db.prepare(`SELECT id FROM records WHERE kind='run'
       AND json_extract(data,'$.state')='completed' AND json_extract(data,'$.conversation_id')=?
       AND json_extract(data,'$.public_prefix_end')>=? AND json_type(data,'$.public_prefix_end')='integer'
       AND julianday(json_extract(data,'$.updated_at'))>=julianday(?) AND id!=? ORDER BY rowid LIMIT 1`)

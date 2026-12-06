@@ -6,8 +6,8 @@ import { sessionRecords } from './executions.mjs';
 const revokedAuthority = new Set(['session_authority_revoked', 'workspace_changed', 'model_binding_changed']);
 
 export async function stopBotExternalSessions(platform, botId, actor = user) {
-  const owned = platform.store.list(sessionRecords).filter(session =>
-    !session.sharing && !session.authority_revoked && platform.isActiveSession(session) &&
+  const owned = platform.activeSessionRecords().filter(session =>
+    !session.sharing && !session.authority_revoked &&
     (session.execution_actor?.id === botId || session.owner?.id === botId));
   const stopped = [];
   for (const session of owned) {
@@ -111,9 +111,11 @@ export async function stopRoom(platform, roomId, actor = user) {
   platform.deliveries.purgeStoppedRoomDeliveries(room.id);
   platform.deliveries.resumeRoomChain?.(room.id);
 
-  const conversations = platform.store.list('platform-conversations').filter(c => c.space?.kind === 'room' && c.space.id === room.id);
-  const sessions = platform.store.list(sessionRecords).filter(s =>
-    !s.authority_revoked && platform.isActiveSession(s) &&
+  const conversations = platform.store.db.prepare(`SELECT data FROM records WHERE kind='platform-conversations'
+    AND json_extract(data,'$.space.kind')='room' AND json_extract(data,'$.space.id')=? ORDER BY created_at,rowid`)
+    .all(room.id).map(row => JSON.parse(row.data));
+  const sessions = platform.activeSessionRecords().filter(s =>
+    !s.authority_revoked &&
     (s.origin_room?.id === room.id || (s.space?.kind === 'room' && s.space.id === room.id)));
   const convResults = [];
   for (const conv of conversations) {

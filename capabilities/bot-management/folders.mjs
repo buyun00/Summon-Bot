@@ -182,6 +182,8 @@ export function writeBotFolderFile(dataRoot, botId, relPath, content) {
   return { path: clean, size: Buffer.byteLength(content, 'utf8') };
 }
 
+const directoryTextCache = new Map();
+
 function directoryText(root, subDir, folderFiles) {
   const files = folderFiles
     ? folderFiles.filter(file => file.path.startsWith(subDir + '/'))
@@ -190,7 +192,16 @@ function directoryText(root, subDir, folderFiles) {
   for (const file of files.slice(0, 20)) {
     if (!textExts.has(extname(file.path).toLowerCase())) continue;
     try {
-      const content = readFileSync(join(root, file.path), 'utf8').trim().slice(0, 24_000);
+      const abs = join(root, file.path);
+      const cached = directoryTextCache.get(abs);
+      let content;
+      if (cached && cached.size === file.size && cached.updated_at === file.updated_at) {
+        content = cached.content;
+      } else {
+        content = readFileSync(abs, 'utf8').trim().slice(0, 24_000);
+        if (directoryTextCache.size >= 512) directoryTextCache.clear();
+        directoryTextCache.set(abs, { size: file.size, updated_at: file.updated_at, content });
+      }
       if (content) items.push({ path: file.path, content, updated_at: file.updated_at });
     } catch {}
   }

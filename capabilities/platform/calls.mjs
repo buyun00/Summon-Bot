@@ -43,9 +43,18 @@ export class Calls {
   constructor({ store, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner }) {
     Object.assign(this, { store, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner });
     store.db.exec(`CREATE INDEX IF NOT EXISTS platform_unfinished_calls ON records(json_extract(data,'$.origin.conversation_id'),created_at)
-      WHERE kind='platform-calls' AND json_extract(data,'$.status') IN ('prepared','submitted','unknown')`);
+      WHERE kind='platform-calls' AND json_extract(data,'$.status') IN ('prepared','submitted','unknown');
+      CREATE INDEX IF NOT EXISTS platform_active_waits ON records(created_at)
+      WHERE kind='platform-waits' AND json_extract(data,'$.status') IN ('waiting','pending_delivery','received')`);
     this.linkedWaits = store.db.prepare(`SELECT data FROM records WHERE kind='platform-waits'
       AND json_extract(data,'$.run_id')=? AND json_extract(data,'$.input_call_id') IS NOT NULL`);
+    this.activeWaits = store.db.prepare(`SELECT data FROM records INDEXED BY platform_active_waits WHERE kind='platform-waits'
+      AND json_extract(data,'$.status') IN ('waiting','pending_delivery','received') ORDER BY created_at,rowid`);
+    this.unfinishedCalls = store.db.prepare(`SELECT id,json_extract(data,'$.status') AS status,json_extract(data,'$.target') AS target
+      FROM records WHERE kind='platform-calls' AND json_extract(data,'$.origin.conversation_id')=?
+        AND json_extract(data,'$.status') IN ('prepared','submitted','unknown')
+        AND json_extract(data,'$.submitted_by.kind')=? AND json_extract(data,'$.submitted_by.id')=?
+      ORDER BY created_at,rowid`);
   }
 
   activeWaitGraph() {
@@ -55,8 +64,9 @@ export class Calls {
       if (!edges.has(from)) edges.set(from, new Set());
       edges.get(from).add(to);
     };
-    for (const wait of this.store.list(waitRecords)) {
-      if (!['waiting', 'pending_delivery', 'received'].includes(wait.status) || !wait.target) continue;
+    for (const row of this.activeWaits.all()) {
+      const wait = JSON.parse(row.data);
+      if (!wait.target) continue;
       const fromExec = wait.session_id ? keyOf('session', wait.session_id) : keyOf('conversation', wait.conversation_id);
       const fromBot = wait.bot_id ? keyOf('bot', wait.bot_id) : null;
       const toExec = keyOf(wait.target.kind, wait.target.id);
@@ -306,11 +316,7 @@ export class Calls {
   }
 
   unfinishedFor(conversationId, actor) {
-    return this.store.db.prepare(`SELECT id,json_extract(data,'$.status') AS status,json_extract(data,'$.target') AS target
-      FROM records WHERE kind='platform-calls' AND json_extract(data,'$.origin.conversation_id')=?
-        AND json_extract(data,'$.status') IN ('prepared','submitted','unknown')
-        AND json_extract(data,'$.submitted_by.kind')=? AND json_extract(data,'$.submitted_by.id')=?
-      ORDER BY created_at,rowid`).all(conversationId, actor.kind, actor.id)
+    return this.unfinishedCalls.all(conversationId, actor.kind, actor.id)
       .map(row => ({ kind: 'call', id: row.id, status: row.status, target: row.target && JSON.parse(row.target) }));
   }
 }

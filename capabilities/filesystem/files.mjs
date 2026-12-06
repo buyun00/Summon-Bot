@@ -27,12 +27,16 @@ export class Files {
   constructor({ store, room, attachments, canReadSpace, canWriteSpace, canReadReference, assertShareable, notify }) {
     Object.assign(this, { store, room, attachments, canReadSpace, canWriteSpace, canReadReference, assertShareable, notify });
     store.db.exec(`CREATE INDEX IF NOT EXISTS platform_files_by_space ON records(
-      json_extract(data,'$.space.kind'),json_extract(data,'$.space.id'),created_at) WHERE kind='platform-files'`);
+      json_extract(data,'$.space.kind'),json_extract(data,'$.space.id'),created_at) WHERE kind='platform-files';
+      CREATE INDEX IF NOT EXISTS platform_files_shared ON records(created_at)
+      WHERE kind='platform-files' AND json_array_length(json_extract(data,'$.shared_rooms'))>0`);
     const metadata = "json_remove(data,'$.blob','$.content') AS data";
     this.fileMetadata = store.db.prepare(`SELECT ${metadata} FROM records WHERE kind='platform-files' ORDER BY created_at,rowid`);
-    this.spaceFileMetadata = store.db.prepare(`SELECT ${metadata} FROM records INDEXED BY platform_files_by_space
+    this.spaceFileMetadata = store.db.prepare(`SELECT ${metadata} FROM records
       WHERE kind='platform-files' AND json_extract(data,'$.space.kind')=? AND json_extract(data,'$.space.id')=?
       ORDER BY created_at,rowid`);
+    this.sharedFileMetadata = store.db.prepare(`SELECT ${metadata} FROM records INDEXED BY platform_files_shared
+      WHERE kind='platform-files' AND json_array_length(json_extract(data,'$.shared_rooms'))>0 ORDER BY created_at,rowid`);
   }
 
   get(id) { return this.store.get(files, id); }
@@ -193,6 +197,19 @@ export class Files {
   list(context, scope) {
     const rows = scope ? this.spaceFileMetadata.all(scope.kind, scope.id) : this.fileMetadata.all();
     return rows.map(row => JSON.parse(row.data)).filter(file => this.canReadStored(file, context)).map(file => this.view(file, context));
+  }
+
+  listRoomMetadata(roomId) {
+    const byId = new Map();
+    for (const row of this.spaceFileMetadata.all('room', roomId)) {
+      const file = JSON.parse(row.data);
+      byId.set(file.id, file);
+    }
+    for (const row of this.sharedFileMetadata.all()) {
+      const file = JSON.parse(row.data);
+      if (file.shared_rooms?.includes(roomId)) byId.set(file.id, file);
+    }
+    return [...byId.values()];
   }
 
   canReadStored(file, context) {

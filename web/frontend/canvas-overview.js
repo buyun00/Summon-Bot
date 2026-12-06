@@ -1217,7 +1217,8 @@ globalThis.SummonCanvasOverview = (() => {
   function mount(mainEl) {
     const host = mainEl?.querySelector('[data-cv-host]');
     if (!host || !ctx) return;
-    host.querySelector('[data-kind="executions"][data-action="more-list"]').hidden = !ctx.moreExecutions;
+    const moreExecBtn = host.querySelector('[data-kind="executions"][data-action="more-list"]');
+    if (moreExecBtn) moreExecBtn.hidden = !ctx.moreExecutions;
     bindHostEvents(host);
     patchCanvasDom(host);
   }

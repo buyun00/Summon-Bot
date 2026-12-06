@@ -88,7 +88,7 @@ export function setLiveActivity(runtime, botId, roomId, { phase = 'thinking', te
       changed = true;
     }
   }
-  if (changed) runtime.emit('execution');
+  if (changed) runtime.emit('execution', roomId ? { room_id: roomId } : null);
 }
 
 export function clearLiveActivity(runtime, botId, roomId, phases = null, conversation_id = null) {
@@ -108,7 +108,7 @@ export function clearLiveActivity(runtime, botId, roomId, phases = null, convers
       changed = true;
     }
   }
-  if (changed) runtime.emit('execution');
+  if (changed) runtime.emit('execution', roomId ? { room_id: roomId } : null);
 }
 
 export function conversationLiveProgress(runtime, conversationId) {

@@ -350,6 +350,14 @@ export class ExecRunner {
     this.parked = new Map(); // sessionId -> ParkedEntry (cooling_down)
     this.engineCooldowns = new Map(); // engineId -> { untilMs, untilIso, reason, timer, waiters: [] }
     this.closing = false;
+    store.db.exec(`CREATE INDEX IF NOT EXISTS exec_op_session ON records(json_extract(data,'$.session_id'),created_at) WHERE kind='session-operations';
+      CREATE INDEX IF NOT EXISTS exec_op_active ON records(created_at)
+      WHERE kind='session-operations' AND COALESCE(json_extract(data,'$.status'),'') NOT IN ('completed','failed','stopped','cancelled','not_submitted','unsupported')`);
+    this.opsBySession = store.db.prepare(`SELECT data FROM records WHERE kind='session-operations'
+      AND json_extract(data,'$.session_id')=? ORDER BY created_at,rowid`);
+    this.activeOps = store.db.prepare(`SELECT data FROM records INDEXED BY exec_op_active WHERE kind='session-operations'
+      AND COALESCE(json_extract(data,'$.status'),'') NOT IN ('completed','failed','stopped','cancelled','not_submitted','unsupported')
+      ORDER BY created_at,rowid`);
   }
 
   engineCooldown(engineId) {
@@ -572,8 +580,8 @@ export class ExecRunner {
   }
 
   operations(sessionId) {
-    return this.store.list(operationRecords)
-      .filter(op => op.session_id === sessionId)
+    return this.opsBySession.all(sessionId)
+      .map(row => JSON.parse(row.data))
       .sort((a, b) => (a.input_revision ?? 0) - (b.input_revision ?? 0));
   }
 
@@ -1416,7 +1424,11 @@ export class ExecRunner {
     const activeStatuses = new Set(['opening', 'running', 'submitted', 'needs_input', 'awaiting_input', 'cooling_down']);
     const nowIso = new Date().toISOString();
     const recoveredSessions = new Set();
-    for (const session of this.store.list(executionRecords)) {
+    const activeList = [...activeStatuses];
+    const activeSessionRows = this.store.db.prepare(`SELECT data FROM records INDEXED BY session_status WHERE kind='platform-sessions'
+      AND json_extract(data,'$.status') IN (${activeList.map(() => '?').join(',')}) ORDER BY created_at,rowid`).all(...activeList);
+    for (const row of activeSessionRows) {
+      const session = JSON.parse(row.data);
       if (session.engine === 'pi' || !activeStatuses.has(session.status) || this.running.has(session.id) || this.parked.has(session.id)) continue;
       recoveredSessions.add(session.id);
       const op = this.operations(session.id).at(-1) || (session.latest_call_id ? this.store.get(operationRecords, session.latest_call_id) : null);
@@ -1487,7 +1499,8 @@ export class ExecRunner {
         } catch {}
       }
     }
-    for (const op of this.store.list(operationRecords)) {
+    for (const row of this.activeOps.all()) {
+      const op = JSON.parse(row.data);
       if (settled(op.status) || this.running.has(op.session_id) || recoveredSessions.has(op.session_id)) continue;
       this.store.save(operationRecords, {
         id: op.id,

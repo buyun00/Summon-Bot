@@ -234,12 +234,19 @@ export async function startGateway(options = {}) {
       workspaces: options.workspaces });
     secrets.attach({ platform, models });
     const room = new ChatroomService({ store: records, manager: platform.manager, attachments, platform, emit });
+    const sessionRoomId = sessionId => {
+      const s = sessionId ? platform.store.get('platform-sessions', sessionId) : null;
+      return s?.origin_room?.id || (s?.space?.kind === 'room' ? s.space.id : null) || s?.project_room?.id || null;
+    };
     exec = new ExecRunner({ store: records, dataRoot, releaseRoot, workspace: options.defaultCwd || join(dataRoot, 'workspace'),
       redact: clean,
       secrets,
       ensureKnowledgeIndex: () => platform.rebuildKnowledgeIndex(),
       onWorkEvent: (sessionId, callId, position, facts) => platform.roomWork.publish(sessionId, callId, position, facts),
-      onProgressChange: () => emit('execution'),
+      onProgressChange: sessionId => {
+        const room_id = sessionRoomId(sessionId);
+        emit('execution', room_id ? { room_id } : null);
+      },
       onObserverSignal: (sessionId, signal) => runtime?.taskObserver?.onSignal(sessionId, signal),
       onSessionStateChange: (sessionId, status, meta) => platform.tasks?.onSessionStateChange(sessionId, status, meta),
       onShellSuccess: shellCommand => platform.capabilityProfile?.observeShellCommand?.(shellCommand),
@@ -247,7 +254,12 @@ export async function startGateway(options = {}) {
         if (!status?.cooldownUntil) platform.engines.recordRuntimeHealth(engineId, status);
         emit('engine');
       },
-      onEvent: (sessionId, callId, facts) => { const event = platform.recordReceipt(callId, facts, sessionId); emit('execution'); return event; } });
+      onEvent: (sessionId, callId, facts) => {
+        const event = platform.recordReceipt(callId, facts, sessionId);
+        const room_id = sessionRoomId(sessionId);
+        emit('execution', room_id ? { room_id } : null);
+        return event;
+      } });
     runtime = new BotRuntime({ dataRoot, releaseRoot, model, platform, emit });
     platform.attach({ room, runtime, exec, secrets });
     models.attach({ engines: platform.engines, platform, getUsageDb: () => runtime.usage });

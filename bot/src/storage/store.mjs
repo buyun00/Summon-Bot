@@ -47,7 +47,8 @@ export class BotStore {
       const insertEvents = `INSERT OR IGNORE INTO runtime_completed_events(conversation_id,event_id,run_id)
         SELECT json_extract(r.data,'$.conversation_id'),event.value,r.id
         FROM records r, json_each(r.data,'$.processed_event_ids') event
-        WHERE r.kind='run' AND json_extract(r.data,'$.state')='completed' AND event.type='text'`;
+        WHERE r.kind='run' AND json_extract(r.data,'$.state')='completed'
+          AND json_extract(r.data,'$.conversation_id') IS NOT NULL AND event.type='text'`;
       this.db.exec(`CREATE TABLE runtime_completed_events(
           conversation_id TEXT NOT NULL,event_id TEXT NOT NULL,run_id TEXT NOT NULL,
           PRIMARY KEY(conversation_id,event_id,run_id)) WITHOUT ROWID;

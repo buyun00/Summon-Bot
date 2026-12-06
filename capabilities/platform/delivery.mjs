@@ -54,24 +54,30 @@ export class Deliveries {
     Object.assign(this, { store, resources, emit, canReadEvent, canReadWait, canReadReference, manager, chatroom, onEnqueue });
     store.db.exec(`CREATE INDEX IF NOT EXISTS platform_delivery_status ON records (json_extract(data,'$.status')) WHERE kind='platform-deliveries';
       CREATE INDEX IF NOT EXISTS platform_delivery_event ON records (json_extract(data,'$.event.id')) WHERE kind='platform-deliveries';
-      CREATE INDEX IF NOT EXISTS platform_wakeup_run_rule ON records (json_extract(data,'$.wakeup_id')) WHERE kind='platform-wakeup-runs'`);
+      CREATE INDEX IF NOT EXISTS platform_received_bot ON records(json_extract(data,'$.bot_id'),created_at)
+        WHERE kind='platform-deliveries' AND json_extract(data,'$.status')='received';
+      CREATE INDEX IF NOT EXISTS platform_wakeup_run_rule ON records (json_extract(data,'$.wakeup_id')) WHERE kind='platform-wakeup-runs';
+      CREATE INDEX IF NOT EXISTS platform_active_waits ON records(created_at)
+        WHERE kind='platform-waits' AND json_extract(data,'$.status') IN ('waiting','pending_delivery','received');
+      CREATE INDEX IF NOT EXISTS task_time_wakeup ON records(json_extract(data,'$.rule.kind'),CAST(json_extract(data,'$.next_due') AS REAL))
+        WHERE kind='platform-wakeups'`);
     this.returningRecords = store.db.prepare(`SELECT data FROM records INDEXED BY platform_delivery_status WHERE kind='platform-deliveries'
       AND json_extract(data,'$.status') IN ('pending','unknown')
       AND (COALESCE(json_extract(data,'$.retry_at'),0)<=? OR json_extract(data,'$.retry_count')>=${MAX_DELIVERY_RETRIES})
       AND (json_extract(data,'$.status')='unknown' OR COALESCE(json_array_length(data,'$.wait_refs'),0)>0) ORDER BY rowid`);
-    this.pendingRecords = store.db.prepare(`SELECT data FROM records INDEXED BY platform_delivery_status WHERE kind='platform-deliveries'
+    this.pendingRecords = store.db.prepare(`SELECT data FROM records WHERE kind='platform-deliveries'
       AND json_extract(data,'$.status')='pending' AND COALESCE(json_extract(data,'$.retry_at'),0)<=?
       AND COALESCE(json_array_length(data,'$.wait_refs'),0)=0 ORDER BY rowid LIMIT ?`);
+    this.pendingDeliveries = store.db.prepare(`SELECT data FROM records WHERE kind='platform-deliveries'
+      AND json_extract(data,'$.status')='pending' ORDER BY rowid`);
+    this.activeDeliveries = store.db.prepare(`SELECT data FROM records INDEXED BY platform_delivery_status WHERE kind='platform-deliveries'
+      AND json_extract(data,'$.status') IN ('pending','received','unknown') ORDER BY rowid`);
     this.receivedByBot = store.db.prepare(`SELECT data FROM records WHERE kind='platform-deliveries'
       AND json_extract(data,'$.status')='received' AND json_extract(data,'$.bot_id')=? ORDER BY created_at,rowid`);
-    store.db.exec(`CREATE INDEX IF NOT EXISTS platform_received_bot ON records(json_extract(data,'$.bot_id'),created_at)
-      WHERE kind='platform-deliveries' AND json_extract(data,'$.status')='received'`);
     this.eventRecords = store.db.prepare(`SELECT data FROM records WHERE kind='platform-deliveries' AND json_extract(data,'$.event.id')=? ORDER BY rowid`);
     this.wakeupRunsByRule = store.db.prepare(`SELECT data FROM records WHERE kind='platform-wakeup-runs'
       AND json_extract(data,'$.wakeup_id')=? ORDER BY rowid DESC LIMIT 5`);
-    store.db.exec(`CREATE INDEX IF NOT EXISTS task_time_wakeup ON records(json_extract(data,'$.rule.kind'),CAST(json_extract(data,'$.next_due') AS REAL))
-      WHERE kind='platform-wakeups'`);
-    this.dueWakeups = store.db.prepare(`SELECT data FROM records INDEXED BY task_time_wakeup WHERE kind='platform-wakeups'
+    this.dueWakeups = store.db.prepare(`SELECT data FROM records WHERE kind='platform-wakeups'
       AND json_extract(data,'$.rule.kind')='time' AND CAST(json_extract(data,'$.next_due') AS REAL)<=?
       AND json_extract(data,'$.enabled') AND json_extract(data,'$.archived') IS NOT 1 ORDER BY created_at,rowid`);
   }
@@ -299,7 +305,8 @@ export class Deliveries {
       this.store.save(wakeupRecords, { id, bot_id: botId, rule: wakeup?.rule ?? { kind: 'room_base', room: roomId, mode: 'all' },
         member_active: false, enabled: false, observation: null, revision: (wakeup?.revision ?? 0) + 1 });
     }
-    for (const delivery of this.store.list(deliveryRecords)) {
+    for (const row of this.pendingDeliveries.all()) {
+      const delivery = JSON.parse(row.data);
       if (delivery.bot_id === botId && delivery.event.roomId === roomId && !delivery.wait_refs?.length && delivery.status === 'pending') {
         this.store.save(deliveryRecords, { id: delivery.id, status: 'access_revoked' });
       }
@@ -331,7 +338,8 @@ export class Deliveries {
   cancelRulePendingDeliveries(wakeupId, botId, reason = 'wakeup_updated') {
     const nowIso = new Date().toISOString();
     let cancelled = 0;
-    for (const delivery of this.store.list(deliveryRecords)) {
+    for (const row of this.pendingDeliveries.all()) {
+      const delivery = JSON.parse(row.data);
       if (delivery.bot_id !== botId || delivery.status !== 'pending' || delivery.wait_refs?.length) continue;
       const sources = delivery.match_sources || [];
       if (!sources.length || !sources.every(src => src.id === wakeupId)) continue;
@@ -712,9 +720,9 @@ export class Deliveries {
     const now = new Date().toISOString();
     let purged = 0;
     this.store.transaction(() => {
-      for (const item of this.store.list(deliveryRecords)) {
+      for (const row of this.activeDeliveries.all()) {
+        const item = JSON.parse(row.data);
         if (botId && item.bot_id !== botId) continue;
-        if (!['pending', 'received', 'unknown'].includes(item.status)) continue;
         if (item.wait_refs?.length) continue;
         const bot = this.store.get('platform-bots', item.bot_id);
         if (bot && bot.enabled && !bot.archivedAt) continue;
@@ -730,9 +738,9 @@ export class Deliveries {
     const now = new Date().toISOString();
     let purged = 0;
     this.store.transaction(() => {
-      for (const item of this.store.list(deliveryRecords)) {
+      for (const row of this.activeDeliveries.all()) {
+        const item = JSON.parse(row.data);
         if (item.event?.roomId !== roomId) continue;
-        if (!['pending', 'received', 'unknown'].includes(item.status)) continue;
         if (item.wait_refs?.length) continue;
         this.store.save(deliveryRecords, { id: item.id, status: 'skipped_while_paused', processed_at: now, retry_at: null });
         purged++;
@@ -747,25 +755,24 @@ export class Deliveries {
     let purged = 0;
     this.store.transaction(() => {
       const roomConvIds = new Set(
-        this.store.list('platform-conversations')
-          .filter(c => c.space?.kind === 'room' && c.space.id === roomId)
-          .map(c => c.id)
+        this.store.db.prepare(`SELECT id FROM records WHERE kind='platform-conversations'
+          AND json_extract(data,'$.space.kind')='room' AND json_extract(data,'$.space.id')=?`).all(roomId).map(r => r.id)
       );
-      const roomSessionIds = new Set(
-        this.store.list('platform-sessions')
-          .filter(s => s.origin_room?.id === roomId || (s.space?.kind === 'room' && s.space.id === roomId))
-          .map(s => s.id)
-      );
-      for (const wait of this.store.list(waitRecords)) {
-        if (!['waiting', 'pending_delivery', 'received'].includes(wait.status)) continue;
+      const roomSessionIds = new Set([
+        ...this.store.db.prepare(`SELECT id FROM records WHERE kind='platform-sessions' AND json_extract(data,'$.origin_room.id')=?`).all(roomId).map(r => r.id),
+        ...this.store.db.prepare(`SELECT id FROM records WHERE kind='platform-sessions' AND json_extract(data,'$.space.kind')='room' AND json_extract(data,'$.space.id')=?`).all(roomId).map(r => r.id),
+      ]);
+      for (const row of this.store.db.prepare(`SELECT data FROM records INDEXED BY platform_active_waits WHERE kind='platform-waits'
+          AND json_extract(data,'$.status') IN ('waiting','pending_delivery','received') ORDER BY created_at,rowid`).all()) {
+        const wait = JSON.parse(row.data);
         const inRoom = (wait.conversation_id && roomConvIds.has(wait.conversation_id))
           || (wait.target?.kind === 'session' && roomSessionIds.has(wait.target.id));
         if (!inRoom) continue;
         this.store.save(waitRecords, { id: wait.id, status: 'cancelled', updated_at: now });
         purged++;
       }
-      for (const item of this.store.list(deliveryRecords)) {
-        if (!['pending', 'received', 'unknown'].includes(item.status)) continue;
+      for (const row of this.activeDeliveries.all()) {
+        const item = JSON.parse(row.data);
         const ev = item.event;
         const inRoom = ev?.roomId === roomId
           || (ev?.space?.kind === 'room' && ev.space.id === roomId)

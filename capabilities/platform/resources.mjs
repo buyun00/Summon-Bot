@@ -55,7 +55,9 @@ export class HostResources {
   }
 
   recoverModels() {
-    for (const item of this.store.list('platform-usage')) {
+    const rows = this.store.db.prepare(`SELECT data FROM records INDEXED BY platform_usage_end WHERE kind='platform-usage' AND json_extract(data,'$.ended_at') IS NULL`).all();
+    for (const row of rows) {
+      const item = JSON.parse(row.data);
       if (item.resource !== 'external' && item.ended_at == null) this.finish(item.id, { outcome: 'unknown' });
     }
   }

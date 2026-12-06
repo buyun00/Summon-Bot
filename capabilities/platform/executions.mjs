@@ -280,7 +280,10 @@ export class Executions {
 
   baseView(target, record, context, observation) {
     const controlled = this.permission(target, record, context);
-    const { control } = record;
+    const { control: rawControl } = record;
+    const control = rawControl?.affected_targets
+      ? (({ affected_targets: _ignored, ...rest }) => rest)(rawControl)
+      : rawControl;
     const conversation = target.kind === 'conversation';
     const facts = conversation ? observation ?? this.platform.runtime.conversationSummary(record.id) : observation;
     const status = facts?.status || (conversation ? 'unknown' : record.status ?? 'idle');
@@ -552,24 +555,28 @@ export class Executions {
   }
 
   collectOwnedDescendants(rootTarget, context) {
-    const allSessions = this.store.list(sessionRecords);
-    const seen = new Set([keyOf(rootTarget.kind, rootTarget.id)]);
-    const queue = [rootTarget];
+    const rootKey = keyOf(rootTarget.kind, rootTarget.id);
+    const rootConvId = rootTarget.kind === 'session' ? this.record(rootTarget)?.conversation_id : null;
     const selected = [];
-    while (queue.length) {
-      const parent = queue.shift();
-      for (const child of allSessions) {
-        if (child.sharing) continue;
-        const childTarget = { kind: 'session', id: child.id };
-        const k = keyOf(childTarget.kind, childTarget.id);
-        if (seen.has(k)) continue;
-        const matchesParent = sameRef(child.origin_execution, parent) ||
-          (parent.kind === 'session' && child.origin_execution?.kind === 'conversation' && child.origin_execution.id === this.record(parent)?.conversation_id);
-        if (matchesParent && this.permission(childTarget, child, context)) {
-          seen.add(k);
-          selected.push({ target: childTarget, record: child });
-          queue.push(childTarget);
+    for (const child of this.platform.activeSessionRecords()) {
+      if (child.sharing) continue;
+      const childTarget = { kind: 'session', id: child.id };
+      if (keyOf(childTarget.kind, childTarget.id) === rootKey) continue;
+      let cursor = child;
+      let matched = false;
+      const visited = new Set([child.id]);
+      while (cursor?.origin_execution) {
+        const parentRef = cursor.origin_execution;
+        if (sameRef(parentRef, rootTarget) || (rootConvId && parentRef.kind === 'conversation' && parentRef.id === rootConvId)) {
+          matched = true;
+          break;
         }
+        if (parentRef.kind !== 'session' || visited.has(parentRef.id)) break;
+        visited.add(parentRef.id);
+        cursor = this.record(parentRef);
+      }
+      if (matched && this.permission(childTarget, child, context)) {
+        selected.push({ target: childTarget, record: child });
       }
     }
     return selected;
@@ -590,7 +597,6 @@ export class Executions {
           stop_id: call.id,
           requested_by: context.actor,
           scope: args.scope || 'target',
-          affected_targets: targets,
           stop_status: 'pending',
           interrupted_at: new Date().toISOString(),
         };

@@ -138,9 +138,11 @@ function readCursor(cursor) {
 
 /** Durable transport cache; never modifies the underlying business records. */
 export class IncrementalSync {
-  constructor(store, { historyLimit = 1024 } = {}) {
+  constructor(store, { historyLimit = 1024, maxScopeBytes = 4 * 1024 * 1024 } = {}) {
     this.store = store;
     this.historyLimit = Math.max(1, Math.min(4096, Math.floor(Number(historyLimit) || 1024)));
+    this.maxScopeBytes = Math.max(256 * 1024, Math.floor(Number(maxScopeBytes) || 4 * 1024 * 1024));
+    this.scopeBytes = new Map();
     store.db.exec(`
       CREATE TABLE IF NOT EXISTS sync_scopes_v1 (
         scope TEXT PRIMARY KEY, epoch TEXT NOT NULL, revision INTEGER NOT NULL, snapshot TEXT NOT NULL
@@ -157,7 +159,27 @@ export class IncrementalSync {
     this.readPatches = store.db.prepare(`SELECT revision,octet_length(patch) AS bytes,
       CASE WHEN octet_length(patch)<=? THEN patch END AS patch FROM sync_journal_v1
       WHERE scope=? AND revision>? AND revision<=? ORDER BY revision`);
+    this.scopeJournalSizes = store.db.prepare('SELECT revision, octet_length(patch) AS bytes FROM sync_journal_v1 WHERE scope = ? ORDER BY revision DESC');
     this.prunePatches = store.db.prepare('DELETE FROM sync_journal_v1 WHERE scope = ? AND revision <= ?');
+    for (const { scope } of store.db.prepare('SELECT DISTINCT scope FROM sync_journal_v1').all()) {
+      this.pruneScopeBudget(scope);
+    }
+  }
+
+  pruneScopeBudget(scope) {
+    let used = 0;
+    let kept = 0;
+    let cutoff = null;
+    for (const row of this.scopeJournalSizes.iterate(scope)) {
+      if (kept > 0 && used + row.bytes > this.maxScopeBytes) {
+        cutoff = row.revision;
+        break;
+      }
+      used += row.bytes;
+      kept++;
+    }
+    if (cutoff !== null) this.prunePatches.run(scope, cutoff);
+    this.scopeBytes.set(scope, used);
   }
 
   respond(scope, snapshot, since, { taskDeltas = false } = {}) {
@@ -177,8 +199,13 @@ export class IncrementalSync {
         const patch = diffSnapshots(JSON.parse(state.snapshot), current(), collectionPaths);
         if (patch.taskPatches || Object.keys(patch.values).length || Object.keys(patch.collections).length) {
           state.revision++;
-          this.writePatch.run(scope, state.revision, JSON.stringify(patch));
+          const patchJson = JSON.stringify(patch);
+          this.writePatch.run(scope, state.revision, patchJson);
           this.prunePatches.run(scope, state.revision - this.historyLimit);
+          const tracked = this.scopeBytes.get(scope);
+          const nextBytes = tracked === undefined ? Infinity : tracked + Buffer.byteLength(patchJson);
+          if (nextBytes > this.maxScopeBytes) this.pruneScopeBudget(scope);
+          else this.scopeBytes.set(scope, nextBytes);
         }
         this.writeScope.run(scope, state.epoch, state.revision, serialized);
       }
