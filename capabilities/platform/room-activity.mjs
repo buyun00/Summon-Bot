@@ -17,8 +17,9 @@ export function recentRoomActivities(platform, roomId, afterSeq = 0, excludeActo
 
 export function roomSharedResults(platform, roomId, { excludeBotId = null, limit = 10 } = {}) {
   if (!roomId) return { files: [], sessions: [] };
+  const fileStamp = file => String(file.updatedAt || file.updated_at || file.createdAt || file.created_at || '');
   const files = platform.files.listRoomMetadata(roomId)
-    .sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')))
+    .sort((a, b) => fileStamp(b).localeCompare(fileStamp(a)))
     .slice(0, limit)
     .map(file => ({
       id: file.id,
@@ -26,7 +27,7 @@ export function roomSharedResults(platform, roomId, { excludeBotId = null, limit
       size: file.size ?? null,
       revision: file.revision ?? 1,
       updated_by: platform.actorLabel(file.updated_by?.id || file.created_by?.id || file.owner?.id),
-      updated_at: file.updated_at || file.created_at || null,
+      updated_at: fileStamp(file) || null,
       read_ref: { kind: 'file', id: file.id },
     }));
   const sessions = platform.store.db.prepare(`WITH scoped AS (

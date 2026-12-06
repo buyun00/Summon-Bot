@@ -273,8 +273,12 @@ export async function executeTool(platform, name, rawArgs, input) {
       }
     }
     if (name === 'configure_session') {
-      const room_id = result?.origin_room?.id || (result?.space?.kind === 'room' ? result.space.id : null);
-      platform.emit('execution', { call_id: record.id, ...(room_id ? { room_id } : {}) });
+      const roomIds = new Set();
+      if (result?.origin_room?.id) roomIds.add(result.origin_room.id);
+      if (result?.space?.kind === 'room' && result.space.id) roomIds.add(result.space.id);
+      if (result?.source_space?.kind === 'room' && result.source_space.id) roomIds.add(result.source_space.id);
+      if (!roomIds.size) platform.emit('execution', { call_id: record.id });
+      else for (const room_id of roomIds) platform.emit('execution', { call_id: record.id, room_id });
     }
     if (name === 'configure_room' && args.remove_members?.length) {
       platform.stripRemovedFromSharedSessions(result.id, args.remove_members.map(m => identity(m).id));

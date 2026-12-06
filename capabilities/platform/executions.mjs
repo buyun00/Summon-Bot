@@ -562,6 +562,7 @@ export class Executions {
       if (child.sharing) continue;
       const childTarget = { kind: 'session', id: child.id };
       if (keyOf(childTarget.kind, childTarget.id) === rootKey) continue;
+      if (!this.permission(childTarget, child, context)) continue;
       let cursor = child;
       let matched = false;
       const visited = new Set([child.id]);
@@ -573,9 +574,12 @@ export class Executions {
         }
         if (parentRef.kind !== 'session' || visited.has(parentRef.id)) break;
         visited.add(parentRef.id);
-        cursor = this.record(parentRef);
+        const parent = this.record(parentRef);
+        // Never cross a shared session or an intermediate session the caller cannot control.
+        if (!parent || parent.sharing || !this.permission(parentRef, parent, context)) break;
+        cursor = parent;
       }
-      if (matched && this.permission(childTarget, child, context)) {
+      if (matched) {
         selected.push({ target: childTarget, record: child });
       }
     }

@@ -234,19 +234,22 @@ export async function startGateway(options = {}) {
       workspaces: options.workspaces });
     secrets.attach({ platform, models });
     const room = new ChatroomService({ store: records, manager: platform.manager, attachments, platform, emit });
-    const sessionRoomId = sessionId => {
+    const emitSessionExecution = sessionId => {
       const s = sessionId ? platform.store.get('platform-sessions', sessionId) : null;
-      return s?.origin_room?.id || (s?.space?.kind === 'room' ? s.space.id : null) || s?.project_room?.id || null;
+      const roomIds = new Set();
+      if (s?.origin_room?.id) roomIds.add(s.origin_room.id);
+      if (s?.space?.kind === 'room' && s.space.id) roomIds.add(s.space.id);
+      if (s?.project_room?.id) roomIds.add(s.project_room.id);
+      if (s?.source_space?.kind === 'room' && s.source_space.id) roomIds.add(s.source_space.id);
+      if (!roomIds.size) emit('execution');
+      else for (const room_id of roomIds) emit('execution', { room_id });
     };
     exec = new ExecRunner({ store: records, dataRoot, releaseRoot, workspace: options.defaultCwd || join(dataRoot, 'workspace'),
       redact: clean,
       secrets,
       ensureKnowledgeIndex: () => platform.rebuildKnowledgeIndex(),
       onWorkEvent: (sessionId, callId, position, facts) => platform.roomWork.publish(sessionId, callId, position, facts),
-      onProgressChange: sessionId => {
-        const room_id = sessionRoomId(sessionId);
-        emit('execution', room_id ? { room_id } : null);
-      },
+      onProgressChange: sessionId => emitSessionExecution(sessionId),
       onObserverSignal: (sessionId, signal) => runtime?.taskObserver?.onSignal(sessionId, signal),
       onSessionStateChange: (sessionId, status, meta) => platform.tasks?.onSessionStateChange(sessionId, status, meta),
       onShellSuccess: shellCommand => platform.capabilityProfile?.observeShellCommand?.(shellCommand),
@@ -256,8 +259,7 @@ export async function startGateway(options = {}) {
       },
       onEvent: (sessionId, callId, facts) => {
         const event = platform.recordReceipt(callId, facts, sessionId);
-        const room_id = sessionRoomId(sessionId);
-        emit('execution', room_id ? { room_id } : null);
+        emitSessionExecution(sessionId);
         return event;
       } });
     runtime = new BotRuntime({ dataRoot, releaseRoot, model, platform, emit });

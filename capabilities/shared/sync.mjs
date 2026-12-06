@@ -168,15 +168,13 @@ export class IncrementalSync {
 
   pruneScopeBudget(scope) {
     let used = 0;
-    let kept = 0;
     let cutoff = null;
     for (const row of this.scopeJournalSizes.iterate(scope)) {
-      if (kept > 0 && used + row.bytes > this.maxScopeBytes) {
+      if (used + row.bytes > this.maxScopeBytes) {
         cutoff = row.revision;
         break;
       }
       used += row.bytes;
-      kept++;
     }
     if (cutoff !== null) this.prunePatches.run(scope, cutoff);
     this.scopeBytes.set(scope, used);
