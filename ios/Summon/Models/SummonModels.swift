@@ -526,6 +526,7 @@ struct SummonState: Decodable, Sendable {
 }
 
 struct SummonRoomSnapshot: Decodable, Sendable {
+    var activeExecutions: [SummonJSONValue]?
     var historyEpoch: String?
     var room: SummonRoom
     var messages: [SummonMessage]
@@ -533,9 +534,43 @@ struct SummonRoomSnapshot: Decodable, Sendable {
     var summaries: [String: [SummonMessageSummary]]?
     var activities: [SummonRoomActivity]?
     var suspendedRuns: [SummonJSONValue]?
-    var tasks: [SummonRoomTask]?
+    var tasks: [SummonJSONValue]?
+    var taskCursor: String?
+    var taskPatches: [SummonTaskCollectionPatch]?
     var messageStates: [String: SummonJSONValue]?
     var cursor: String?
+}
+
+struct SummonTaskCollectionPatch: Decodable, Sendable {
+    struct Update: Decodable, Sendable {
+        let id: String
+        let values: [String: SummonJSONValue]
+        let removedKeys: [String]
+        let lists: [String: SummonTaskCollectionPatch]
+    }
+    let upserts: [SummonJSONValue]
+    let removed: [String]
+    let order: [String]?
+    let updates: [Update]?
+
+    func apply(to items: [SummonJSONValue]) throws -> [SummonJSONValue] {
+        var records: [String: SummonJSONValue] = [:]
+        for item in items { if let id = item["id"].string { records[id] = item } }
+        for id in removed { records[id] = nil }
+        for item in upserts { if let id = item["id"].string { records[id] = item } }
+        for update in updates ?? [] {
+            guard var record = records[update.id]?.object else { throw CocoaError(.coderValueNotFound) }
+            record.merge(update.values) { _, value in value }
+            for key in update.removedKeys { record[key] = nil }
+            for (key, change) in update.lists { record[key] = .array(try change.apply(to: record[key]?.array ?? [])) }
+            records[update.id] = .object(record)
+        }
+        let ids = order ?? items.compactMap { $0["id"].string }
+        return try ids.map { id in
+            guard let item = records[id] else { throw CocoaError(.coderValueNotFound) }
+            return item
+        }
+    }
 }
 
 struct SummonBootstrap: Decodable, Equatable, Sendable {

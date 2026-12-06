@@ -55,16 +55,25 @@ export class Deliveries {
     store.db.exec(`CREATE INDEX IF NOT EXISTS platform_delivery_status ON records (json_extract(data,'$.status')) WHERE kind='platform-deliveries';
       CREATE INDEX IF NOT EXISTS platform_delivery_event ON records (json_extract(data,'$.event.id')) WHERE kind='platform-deliveries';
       CREATE INDEX IF NOT EXISTS platform_wakeup_run_rule ON records (json_extract(data,'$.wakeup_id')) WHERE kind='platform-wakeup-runs'`);
-    this.returningRecords = store.db.prepare(`SELECT data FROM records WHERE kind='platform-deliveries'
+    this.returningRecords = store.db.prepare(`SELECT data FROM records INDEXED BY platform_delivery_status WHERE kind='platform-deliveries'
       AND json_extract(data,'$.status') IN ('pending','unknown')
       AND (COALESCE(json_extract(data,'$.retry_at'),0)<=? OR json_extract(data,'$.retry_count')>=${MAX_DELIVERY_RETRIES})
       AND (json_extract(data,'$.status')='unknown' OR COALESCE(json_array_length(data,'$.wait_refs'),0)>0) ORDER BY rowid`);
-    this.pendingRecords = store.db.prepare(`SELECT data FROM records WHERE kind='platform-deliveries'
+    this.pendingRecords = store.db.prepare(`SELECT data FROM records INDEXED BY platform_delivery_status WHERE kind='platform-deliveries'
       AND json_extract(data,'$.status')='pending' AND COALESCE(json_extract(data,'$.retry_at'),0)<=?
       AND COALESCE(json_array_length(data,'$.wait_refs'),0)=0 ORDER BY rowid LIMIT ?`);
+    this.receivedByBot = store.db.prepare(`SELECT data FROM records WHERE kind='platform-deliveries'
+      AND json_extract(data,'$.status')='received' AND json_extract(data,'$.bot_id')=? ORDER BY created_at,rowid`);
+    store.db.exec(`CREATE INDEX IF NOT EXISTS platform_received_bot ON records(json_extract(data,'$.bot_id'),created_at)
+      WHERE kind='platform-deliveries' AND json_extract(data,'$.status')='received'`);
     this.eventRecords = store.db.prepare(`SELECT data FROM records WHERE kind='platform-deliveries' AND json_extract(data,'$.event.id')=? ORDER BY rowid`);
     this.wakeupRunsByRule = store.db.prepare(`SELECT data FROM records WHERE kind='platform-wakeup-runs'
       AND json_extract(data,'$.wakeup_id')=? ORDER BY rowid DESC LIMIT 5`);
+    store.db.exec(`CREATE INDEX IF NOT EXISTS task_time_wakeup ON records(json_extract(data,'$.rule.kind'),CAST(json_extract(data,'$.next_due') AS REAL))
+      WHERE kind='platform-wakeups'`);
+    this.dueWakeups = store.db.prepare(`SELECT data FROM records INDEXED BY task_time_wakeup WHERE kind='platform-wakeups'
+      AND json_extract(data,'$.rule.kind')='time' AND CAST(json_extract(data,'$.next_due') AS REAL)<=?
+      AND json_extract(data,'$.enabled') AND json_extract(data,'$.archived') IS NOT 1 ORDER BY created_at,rowid`);
   }
 
   deliveriesFor(eventId) { return this.eventRecords.all(eventId).map(row => JSON.parse(row.data)); }
@@ -625,8 +634,8 @@ export class Deliveries {
     this.store.transaction(() => {
       const now = Date.now();
       const nowIso = new Date(now).toISOString();
-      for (const wakeup of this.store.list(wakeupRecords)) {
-        if (!wakeup.enabled || wakeup.archived === true || wakeup.rule.kind !== 'time' || wakeup.next_due == null || wakeup.next_due > now) continue;
+      for (const row of this.dueWakeups.all(now)) {
+        const wakeup = JSON.parse(row.data);
         const { bot_id, rule } = wakeup;
         const scheduledMs = wakeup.next_due;
         const scheduledIso = new Date(scheduledMs).toISOString();

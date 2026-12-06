@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { idOf, keyOf, reject } from './contract.mjs';
-import { wakeupRecords } from './delivery.mjs';
 import { sessionRecords } from './executions.mjs';
 
 export const taskRecords = 'room-tasks';
@@ -158,6 +157,24 @@ export class TaskManager {
   constructor(platform) {
     this.platform = platform;
     this.migrated = false;
+    const pendingRoom = `CASE WHEN json_extract(data,'$.event.space.kind')='room' THEN json_extract(data,'$.event.space.id')
+      ELSE json_extract(data,'$.event.roomId') END`;
+    platform.store.db.exec(`CREATE INDEX IF NOT EXISTS room_tasks_room ON records(json_extract(data,'$.room_id'),created_at) WHERE kind='room-tasks';
+      CREATE INDEX IF NOT EXISTS task_session ON records(json_extract(data,'$.task_id')) WHERE kind='platform-sessions';
+      CREATE INDEX IF NOT EXISTS task_room_delivery ON records((${pendingRoom})) WHERE kind='platform-deliveries'
+        AND json_extract(data,'$.status') IN ('pending','received','unknown');
+      CREATE INDEX IF NOT EXISTS task_handoffs ON records(json_extract(data,'$.taskId'),json_extract(data,'$.roomId'),created_at)
+        WHERE kind='messages' AND json_extract(data,'$.taskId') IS NOT NULL`);
+    this.pendingDelivery = platform.store.db.prepare(`SELECT 1 FROM records WHERE kind='platform-deliveries'
+      AND json_extract(data,'$.status') IN ('pending','received','unknown') AND (${pendingRoom})=? LIMIT 1`);
+    const times = "json_extract(data,'$.updated_at') AS updated,json_extract(data,'$.created_at') AS created";
+    this.taskSessionTimes = platform.store.db.prepare(`SELECT ${times} FROM records INDEXED BY task_session
+      WHERE kind='platform-sessions' AND json_extract(data,'$.task_id')=?
+      UNION ALL SELECT ${times} FROM json_each(?) AS linked JOIN records ON records.kind='platform-sessions' AND records.id=linked.value`);
+    this.watchdogTasks = platform.store.db.prepare(`SELECT data FROM records WHERE kind='room-tasks'
+      AND (json_extract(data,'$.status') IN ('active','completed','stopped') OR json_extract(data,'$.stalled')
+        OR (json_extract(data,'$.status')='waiting' AND json_extract(data,'$.has_prompt') AND json_extract(data,'$.user_replied_at') IS NOT NULL))
+      ORDER BY created_at,rowid`);
   }
 
   ensureMigrated() {
@@ -211,7 +228,8 @@ export class TaskManager {
   rawForRoom(roomId) {
     this.ensureMigrated();
     if (!roomId) return [];
-    return this.platform.store.list(taskRecords).filter(task => task.room_id === roomId);
+    return this.platform.store.db.prepare(`SELECT data FROM records WHERE kind='room-tasks'
+      AND json_extract(data,'$.room_id')=? ORDER BY created_at,rowid`).all(roomId).map(row => JSON.parse(row.data));
   }
 
   listForRoom(roomId) {
@@ -293,9 +311,9 @@ export class TaskManager {
         AND json_array_length(COALESCE(json_extract(data,'$.attachments'), '[]')) = 0
         AND json_extract(data,'$.prompt') IS NULL
         AND json_extract(data,'$.promptResponse') IS NULL
-      ORDER BY created_at, rowid
+      ORDER BY created_at DESC, rowid DESC LIMIT 30
     `).all(roomId, taskId);
-    return rows.slice(-30).map(row => {
+    return rows.reverse().map(row => {
       const m = JSON.parse(row.data);
       const bot = m.senderId && m.senderId !== 'user' && m.senderId !== 'system'
         ? this.platform.store.get('platform-bots', m.senderId)
@@ -1186,35 +1204,30 @@ export class TaskManager {
   }
 
   taskHasLiveSessions(task) {
-    const linked = new Set(task.session_ids || []);
-    for (const session of this.platform.store.list(sessionRecords)) {
-      if (session.authority_revoked || session.control?.state !== 'active') continue;
-      if (!LIVE_SESSION_STATUSES.has(session.status)) continue;
-      if (linked.has(session.id) || session.task_id === task.id) return true;
-      if (!linked.size && session.origin_room?.id === task.room_id &&
-          task.owner_bot_id && (session.owner?.id === task.owner_bot_id || session.execution_actor?.id === task.owner_bot_id)) {
-        return true;
-      }
-    }
-    return false;
+    const linked = task.session_ids || [];
+    return Boolean(this.platform.store.db.prepare(`SELECT 1 FROM records INDEXED BY session_status WHERE kind='platform-sessions'
+      AND json_extract(data,'$.status') IN (${[...LIVE_SESSION_STATUSES].map(() => '?').join(',')})
+      AND NOT COALESCE(json_extract(data,'$.authority_revoked'),0) AND json_extract(data,'$.control.state')='active'
+      AND (json_extract(data,'$.task_id')=? OR id IN (SELECT value FROM json_each(?))
+        OR (? AND json_extract(data,'$.origin_room.id')=? AND (json_extract(data,'$.owner.id')=? OR json_extract(data,'$.execution_actor.id')=?)))
+      LIMIT 1`).get(...LIVE_SESSION_STATUSES, task.id, JSON.stringify(linked), !linked.length && task.owner_bot_id ? 1 : 0,
+      task.room_id, task.owner_bot_id ?? null, task.owner_bot_id ?? null));
   }
 
   roomHasPendingDeliveries(roomId) {
-    for (const delivery of this.platform.store.list('platform-deliveries')) {
-      if (!['pending', 'received', 'unknown'].includes(delivery.status)) continue;
-      const evRoom = delivery.event?.space?.kind === 'room' ? delivery.event.space.id : delivery.event?.roomId;
-      if (evRoom === roomId) return true;
-    }
-    return false;
+    return Boolean(this.pendingDelivery.get(roomId));
   }
 
   roomHasPendingTimeWakeup(roomId, task, nowMs) {
     const taskCreatedMs = Date.parse(task.created_at || 0) || 0;
     const room = this.platform.store.get('rooms', roomId);
     const members = new Set(room?.members || []);
-    for (const wakeup of this.platform.store.list(wakeupRecords)) {
-      if (!wakeup.enabled || wakeup.archived === true || wakeup.member_active === false) continue;
-      if (wakeup.rule?.kind !== 'time') continue;
+    const wakeups = this.platform.store.db.prepare(`SELECT data FROM records WHERE kind='platform-wakeups'
+      AND json_extract(data,'$.rule.kind')='time' AND json_extract(data,'$.enabled')
+      AND json_extract(data,'$.archived') IS NOT 1 AND json_extract(data,'$.member_active') IS NOT 0
+      AND CAST(json_extract(data,'$.next_due') AS REAL)>?`).all(nowMs);
+    for (const row of wakeups) {
+      const wakeup = JSON.parse(row.data);
       const nextDue = Number(wakeup.next_due);
       if (!Number.isFinite(nextDue) || nextDue <= nowMs) continue;
       const scopeRoom = wakeup.rule.room || (wakeup.rule.scope?.kind === 'room' ? wakeup.rule.scope.id : null);
@@ -1231,10 +1244,8 @@ export class TaskManager {
 
   latestTaskSessionFinishMs(task) {
     let latest = 0;
-    const linked = new Set(task.session_ids || []);
-    for (const session of this.platform.store.list(sessionRecords)) {
-      if (!linked.has(session.id) && session.task_id !== task.id) continue;
-      const ts = Date.parse(session.updated_at || session.created_at || 0) || 0;
+    for (const session of this.taskSessionTimes.all(task.id, JSON.stringify(task.session_ids || []))) {
+      const ts = Date.parse(session.updated || session.created || 0) || 0;
       if (ts > latest) latest = ts;
     }
     return latest;
@@ -1256,11 +1267,15 @@ export class TaskManager {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
-    for (const task of this.platform.store.list(taskRecords)) {
+    for (const row of this.watchdogTasks.all()) {
+      const task = JSON.parse(row.data);
       const room = this.platform.store.get('rooms', task.room_id);
       if (!room || room.mode !== 'group' || room.archivedAt) continue;
 
       if (task.status !== 'active' || task.stalled) {
+        const clearAfterMs = task.status === 'waiting' && task.has_prompt && task.user_replied_at ? REPLIED_AWAITING_CLEAR_MS
+          : ['completed','stopped'].includes(task.status) ? COMPLETED_CLEAR_MS : task.stalled ? STALLED_CLEAR_MS : null;
+        if (clearAfterMs == null || nowMs - (Date.parse(task.updated_at || 0) || 0) < clearAfterMs) continue;
         if (this.taskHasLiveSessions(task)) continue;
         if (this.roomHasPendingDeliveries(room.id)) continue;
         if (this.platform.runtime.roomHasActiveWork?.(room.id)) continue;
@@ -1272,14 +1287,7 @@ export class TaskManager {
         );
         // General 'waiting' tasks stay alive until satisfied or closed (never 10-min auto-purged).
         // Only interactive prompt cards already answered by the user settle cleanly after 8s.
-        const clearAfterMs = (task.status === 'waiting' && task.has_prompt && task.user_replied_at)
-          ? REPLIED_AWAITING_CLEAR_MS
-          : (task.status === 'completed' || task.status === 'stopped')
-            ? COMPLETED_CLEAR_MS
-            : task.stalled
-              ? STALLED_CLEAR_MS
-              : null;
-        if (clearAfterMs != null && nowMs - lastActivityMs >= clearAfterMs) {
+        if (nowMs - lastActivityMs >= clearAfterMs) {
           this.remove(room.id, task.id);
         }
         continue;
@@ -1287,8 +1295,7 @@ export class TaskManager {
       if (this.platform.deliveries.roomChainState(room.id)?.paused) continue;
 
       // Skip continuation watchdog when an attached live session is kernel-parked (cooling_down)
-      const view = this.view(task);
-      if (view?.runtime_status === 'cooling_down') {
+      if ((task.session_ids || []).some(id => this.platform.store.get(sessionRecords, id)?.status === 'cooling_down')) {
         continue;
       }
 

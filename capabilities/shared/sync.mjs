@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 const STATE_COLLECTIONS = ['bots', 'archivedBots', 'rooms', 'archivedRooms', 'executions', 'files', 'wakeups', 'connections'];
-const ROOM_COLLECTIONS = ['messages'];
+const ROOM_COLLECTIONS = ['messages', 'tasks'];
 const emptyPatch = () => ({ values: {}, collections: {} });
 const equal = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 const atPath = (value, path) => path.split('.').reduce((parent, key) => parent?.[key], value);
@@ -44,6 +44,36 @@ function valuesOf(snapshot, collectionPaths) {
   return values;
 }
 
+function collectionDiff(before, after, update) {
+  const beforeMap = new Map(before.map(record => [record.id, record]));
+  const afterIds = new Set(after.map(record => record.id));
+  const upserts = [], updates = [];
+  for (const record of after) {
+    const old = beforeMap.get(record.id);
+    if (equal(old, record)) continue;
+    if (update && old) updates.push(update(old, record));
+    else upserts.push(record);
+  }
+  const removed = before.filter(record => !afterIds.has(record.id)).map(record => record.id);
+  const order = after.map(record => record.id);
+  const reordered = !equal(before.map(record => record.id), order);
+  if (!upserts.length && !updates.length && !removed.length && !reordered) return null;
+  return { upserts, removed, ...(reordered && { order }), ...(updates.length && { updates }) };
+}
+
+function taskUpdate(before, current) {
+  const values = {}, removedKeys = [], lists = {};
+  for (const key of new Set([...Object.keys(before), ...Object.keys(current)])) {
+    if (equal(before[key], current[key])) continue;
+    if (!Object.hasOwn(current, key)) removedKeys.push(key);
+    else if (['steps','sessions','handoffs'].includes(key) && [before[key], current[key]].every(items =>
+      Array.isArray(items) && items.every(item => typeof item?.id === 'string') && new Set(items.map(item => item.id)).size === items.length)) {
+      lists[key] = collectionDiff(before[key], current[key]);
+    } else values[key] = current[key];
+  }
+  return { id: current.id, values, removedKeys, lists };
+}
+
 function diffSnapshots(previous, current, collectionPaths) {
   const patch = emptyPatch();
   const beforeValues = valuesOf(previous, collectionPaths);
@@ -54,24 +84,20 @@ function diffSnapshots(previous, current, collectionPaths) {
   for (const path of collectionPaths) {
     const before = atPath(previous, path) || [];
     const after = atPath(current, path) || [];
-    const beforeMap = new Map(before.map(record => [record.id, record]));
-    const afterMap = new Map(after.map(record => [record.id, record]));
-    const upserts = after.filter(record => !equal(beforeMap.get(record.id), record));
-    const removed = before.filter(record => !afterMap.has(record.id)).map(record => record.id);
-    const beforeOrder = before.map(record => record.id);
-    const afterOrder = after.map(record => record.id);
-    const reordered = !equal(beforeOrder, afterOrder);
-    if (upserts.length || removed.length || reordered) {
-      patch.collections[path] = { upserts, removed, ...(reordered ? { order: afterOrder } : {}) };
-    }
+    const change = collectionDiff(before, after, path === 'tasks' ? taskUpdate : null);
+    if (!change) continue;
+    if (path === 'tasks') patch.taskPatches = [change];
+    else patch.collections[path] = change;
   }
   return patch;
 }
 
-function combinePatches(patches) {
+function combinePatches(patches, current, taskDeltas) {
   const result = emptyPatch();
   const collections = new Map();
+  const taskPatches = [];
   for (const patch of patches) {
+    if (patch.taskPatches) taskPatches.push(...patch.taskPatches);
     Object.assign(result.values, patch.values);
     for (const [path, changes] of Object.entries(patch.collections)) {
       let combined = collections.get(path);
@@ -91,6 +117,13 @@ function combinePatches(patches) {
     upserts: [...combined.upserts.values()], removed: [...combined.removed],
     ...(combined.order ? { order: combined.order } : {}),
   };
+  if (taskPatches.length) {
+    // An old journal revision may have replaced the entire array. In that case
+    // use the current array once, including every subsequent task change.
+    if (!taskDeltas || 'tasks' in result.values || JSON.stringify(taskPatches).length >= JSON.stringify(current.tasks).length)
+      result.values.tasks = current.tasks;
+    else result.taskPatches = taskPatches;
+  }
   return result;
 }
 
@@ -125,7 +158,7 @@ export class IncrementalSync {
     this.prunePatches = store.db.prepare('DELETE FROM sync_journal_v1 WHERE scope = ? AND revision <= ?');
   }
 
-  respond(scope, snapshot, since) {
+  respond(scope, snapshot, since, { taskDeltas = false } = {}) {
     const collectionPaths = scope === 'state' ? STATE_COLLECTIONS
       : scope.startsWith('room:') ? ROOM_COLLECTIONS : null;
     if (!collectionPaths) throw new TypeError('Unknown incremental sync scope');
@@ -139,7 +172,7 @@ export class IncrementalSync {
         this.writeScope.run(scope, state.epoch, state.revision, serialized);
       } else if (state.snapshot !== serialized) {
         const patch = diffSnapshots(JSON.parse(state.snapshot), current, collectionPaths);
-        if (Object.keys(patch.values).length || Object.keys(patch.collections).length) {
+        if (patch.taskPatches || Object.keys(patch.values).length || Object.keys(patch.collections).length) {
           state.revision++;
           this.writePatch.run(scope, state.revision, JSON.stringify(patch));
           this.prunePatches.run(scope, state.revision - this.historyLimit);
@@ -155,7 +188,7 @@ export class IncrementalSync {
       const rows = this.readPatches.all(scope, requested.r);
       // A missing journal revision means this client's baseline has expired.
       if (rows.length !== state.revision - requested.r || rows.some((row, index) => row.revision !== requested.r + index + 1)) return reset();
-      return { sync, patch: combinePatches(rows.map(row => JSON.parse(row.patch))) };
+      return { sync, patch: combinePatches(rows.map(row => JSON.parse(row.patch)), current, taskDeltas) };
     });
   }
 }

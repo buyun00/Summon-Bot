@@ -4,6 +4,8 @@ import { idOf, keyOf, reject, sameIdentity, sameRef } from './contract.mjs';
 import { callRecords, errorResult, mayAdvanceReceipt } from './calls.mjs';
 import { materializeSessionResources } from './session-work.mjs';
 import { operationRecords } from '../services/exec-runner.mjs';
+import { indexExecutionPages, matchesExecutionScope } from './execution-pages.mjs';
+import { liveSessionStatuses } from '../../bot/src/storage/runtime-records.mjs';
 
 export const sessionRecords = 'platform-sessions';
 export const conversationRecords = 'platform-conversations';
@@ -53,6 +55,37 @@ function unconfirmedPiSubmission(call) {
 export class Executions {
   constructor({ store, platform, calls, resources }) {
     Object.assign(this, { store, platform, calls, resources });
+    indexExecutionPages(store.db);
+    store.db.exec(`CREATE INDEX IF NOT EXISTS session_status ON records(json_extract(data,'$.status'),created_at) WHERE kind='platform-sessions';
+      CREATE INDEX IF NOT EXISTS session_origin_owner ON records(json_extract(data,'$.origin_room.id'),json_extract(data,'$.owner.id')) WHERE kind='platform-sessions';
+      CREATE INDEX IF NOT EXISTS session_origin_message ON records(json_extract(data,'$.origin_message_id'),json_extract(data,'$.origin_room.id'),created_at) WHERE kind='platform-sessions';
+      CREATE INDEX IF NOT EXISTS session_project_room ON records(json_extract(data,'$.project_room.id')) WHERE kind='platform-sessions'`);
+  }
+
+  liveSessions() {
+    return this.store.db.prepare(`SELECT data FROM records INDEXED BY session_status WHERE kind='platform-sessions'
+      AND json_extract(data,'$.status') IN (${[...liveSessionStatuses].map(() => '?').join(',')})
+      ORDER BY created_at,rowid`).all(...liveSessionStatuses).map(row => JSON.parse(row.data));
+  }
+
+  roomLiveViews(scope, context) {
+    const items = [];
+    for (const record of this.liveSessions()) {
+      const target = { kind: 'session', id: record.id };
+      if (matchesExecutionScope(record, scope) && this.canRead(target, record, context)) items.push(this.baseView(target, record, context));
+    }
+    const runtime = this.platform.runtime;
+    const ids = new Set(runtime.active.keys());
+    for (const inbox of runtime.inboxes.values()) {
+      for (const id of inbox.runConversationIDs([...liveSessionStatuses])) ids.add(id);
+    }
+    for (const id of ids) {
+      const target = { kind: 'conversation', id }, record = this.record(target);
+      if (!record || !matchesExecutionScope(record, scope) || !this.canRead(target, record, context)) continue;
+      const view = this.baseView(target, record, context);
+      if (liveSessionStatuses.has(view.status)) items.push(view);
+    }
+    return items;
   }
 
   record(target) {
@@ -62,8 +95,9 @@ export class Executions {
   activeRoomSessions(botId, roomId) {
     return this.store.db.prepare(`SELECT data FROM records WHERE kind='platform-sessions'
       AND json_extract(data,'$.owner.id')=? AND json_extract(data,'$.origin_room.id')=?
-      AND json_extract(data,'$.origin_execution.kind')='conversation'`)
-      .all(botId, roomId)
+      AND json_extract(data,'$.origin_execution.kind')='conversation'
+      AND json_extract(data,'$.control.state')='active' AND COALESCE(json_extract(data,'$.status'),'') NOT IN (${[...terminal].map(() => '?')})`)
+      .all(botId, roomId, ...terminal)
       .map(row => JSON.parse(row.data))
       .filter(s => !s.authority_revoked && s.control?.state === 'active' && !terminal.has(s.status));
   }
@@ -72,8 +106,9 @@ export class Executions {
     if (!roomId) return [];
     return this.store.db.prepare(`SELECT data FROM records WHERE kind='platform-sessions'
       AND json_extract(data,'$.origin_room.id')=?
-      AND json_extract(data,'$.origin_execution.kind')='conversation'`)
-      .all(roomId)
+      AND json_extract(data,'$.origin_execution.kind')='conversation'
+      AND json_extract(data,'$.control.state')='active' AND COALESCE(json_extract(data,'$.status'),'') NOT IN (${[...terminal].map(() => '?')})`)
+      .all(roomId, ...terminal)
       .map(row => JSON.parse(row.data))
       .filter(s => !s.authority_revoked && s.control?.state === 'active' && !terminal.has(s.status));
   }
@@ -411,7 +446,10 @@ export class Executions {
   }
 
   pendingPiSubmissions() {
-    return this.store.list(callRecords).flatMap(call => {
+    return this.store.db.prepare(`SELECT data FROM records INDEXED BY platform_unfinished_calls WHERE kind='platform-calls'
+      AND json_extract(data,'$.status') IN ('prepared','submitted','unknown') AND json_extract(data,'$.tool') IN ('open_session','send_input')
+      ORDER BY created_at,rowid`).all().flatMap(row => {
+      const call = JSON.parse(row.data);
       if (!call.target || !unconfirmedPiSubmission(call) || !['open_session', 'send_input'].includes(call.tool)) return [];
       const target = this.record(call.target);
       if (!target) return [];

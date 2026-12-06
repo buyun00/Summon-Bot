@@ -5,7 +5,11 @@ const settledRouteStates = new Set(['processed', 'cancelled', 'access_revoked'])
 
 /** Per-Bot inbox. The event is stored once; observation and each wait have independent processing positions. */
 export class Inbox {
-  constructor(store, botId) { this.store = store; this.botId = botId; }
+  constructor(store, botId) {
+    this.store = store;
+    this.botId = botId;
+    this.changes = store.db.prepare('SELECT total_changes() AS local,data_version AS external FROM pragma_data_version');
+  }
 
   receive(delivery) {
     const { id, bot_id, event, match_sources = [], wait_refs = [], revision = 1 } = delivery;
@@ -78,6 +82,19 @@ export class Inbox {
   waits(runId) { return this.list(R.wait, 'run_id', runId); }
   runs(conversationId) { return this.list(R.run, 'conversation_id', conversationId); }
 
+  latestRun(conversationId, excludeSuspended = false) {
+    const row = this.store.db.prepare(`SELECT data FROM records WHERE kind='run' AND json_extract(data,'$.conversation_id')=?
+      ${excludeSuspended ? "AND json_extract(data,'$.state') IS NOT 'suspended'" : ''}
+      ORDER BY COALESCE(json_extract(data,'$.updated_at'),'') DESC,rowid DESC LIMIT 1`).get(conversationId);
+    return row && JSON.parse(row.data);
+  }
+
+  newerCompletionCount(run, limit) {
+    return this.store.db.prepare(`SELECT 1 FROM records WHERE kind='run' AND json_extract(data,'$.state')='completed'
+      AND json_extract(data,'$.conversation_id')=? AND julianday(json_extract(data,'$.created_at'))>julianday(?) LIMIT ?`)
+      .all(run.conversation_id, run.created_at, limit).length;
+  }
+
   canReturnToOwner(wait) {
     const owner = this.run(wait.run_id);
     const control = this.conversation(wait.conversation_id)?.control;
@@ -113,8 +130,32 @@ export class Inbox {
   }
 
   list(kind, field, value) {
-    return this.store.db.prepare('SELECT data FROM records WHERE kind=? AND json_extract(data,?)=? ORDER BY rowid')
-      .all(kind, `$.${field}`, value).map(row => JSON.parse(row.data));
+    // SQLite expression indexes match a literal JSON path, not a bound parameter.
+    if (!Object.values(R).includes(kind) || !/^[a-z_]+(?:\.[a-z_]+)*$/.test(field)) throw new TypeError('Invalid inbox lookup');
+    return this.store.db.prepare(`SELECT data FROM records WHERE kind='${kind}' AND json_extract(data,'$.${field}')=? ORDER BY rowid`)
+      .all(value).map(row => JSON.parse(row.data));
+  }
+
+  runsInStates(states, conversationId) {
+    const byConversation = conversationId === undefined ? '' : "AND json_extract(data,'$.conversation_id')=?";
+    return this.store.db.prepare(`SELECT data FROM records INDEXED BY runtime_run_state_conversation WHERE kind='run'
+      AND json_extract(data,'$.state') IN (${states.map(() => '?').join(',')}) ${byConversation} ORDER BY rowid`)
+      .all(...states, ...(conversationId === undefined ? [] : [conversationId])).map(row => JSON.parse(row.data));
+  }
+
+  schedulableConversations() {
+    return this.store.db.prepare(`SELECT data FROM records WHERE kind='conversation' AND id IN (
+      SELECT json_extract(data,'$.conversation_id') FROM records INDEXED BY runtime_run_state_conversation WHERE kind='run'
+        AND json_extract(data,'$.state') IN ('pending','running','waiting','interrupted','retry')
+      UNION SELECT json_extract(data,'$.conversation_id') FROM records INDEXED BY runtime_recoverable_suspended WHERE kind='run'
+        AND json_extract(data,'$.state')='suspended' AND json_extract(data,'$.error.code')='connection_forbidden'
+      UNION SELECT id FROM records INDEXED BY runtime_unregistered WHERE kind='conversation' AND NOT COALESCE(json_extract(data,'$.registered'),0)
+    ) ORDER BY rowid`).all().map(row => JSON.parse(row.data));
+  }
+
+  runConversationIDs(states) {
+    return this.store.db.prepare(`SELECT DISTINCT json_extract(data,'$.conversation_id') AS id FROM records INDEXED BY runtime_run_state_conversation
+      WHERE kind='run' AND json_extract(data,'$.state') IN (${states.map(() => '?').join(',')})`).all(...states).map(row => row.id);
   }
 
   pending() {

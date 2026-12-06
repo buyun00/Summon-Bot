@@ -5,7 +5,6 @@ import { inspectServiceLock } from '../../../scripts/installation/service-lock.m
 import { botStateDbPath, readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
 import { groupLeadRole } from '../../../capabilities/bot-management/roles.mjs';
 import { tools } from '../../../capabilities/platform/contract.mjs';
-import { deliveryRecords } from '../../../capabilities/platform/delivery.mjs';
 import { waitRecords } from '../../../capabilities/platform/calls.mjs';
 import { BotStore } from '../storage/store.mjs';
 import { Inbox } from '../storage/inbox.mjs';
@@ -38,6 +37,8 @@ export class BotRuntime {
     this.emit = emit;
     this.clean = createRedactor({ model });
     this.inboxes = new Map();
+    this.deliveryCheckpoints = new WeakMap();
+    this.platformChanges = platform.store.db.prepare('SELECT total_changes() AS local,data_version AS external FROM pragma_data_version');
     this.active = new Map();
     this.liveActivities = new Map();
     this.conversationActivities = new Map();
@@ -244,22 +245,23 @@ export class BotRuntime {
     try {
       await this.checkInstallation();
       this.recoverInputs();
-      const received = this.platform.store.list(deliveryRecords).filter(delivery => delivery.status === 'received');
       // Dispatch group-lead bots before specialists so lead fast_read runs first in the same tick
       // and updates live room presence before peer fast_read evaluates.
-      const orderedInboxes = [...this.inboxes.values()].sort((a, b) => {
-        const aRole = this.platform.store.get('platform-bots', a.botId)?.built_in_role?.id;
-        const bRole = this.platform.store.get('platform-bots', b.botId)?.built_in_role?.id;
-        const aScore = aRole === groupLeadRole ? 0 : 1;
-        const bScore = bRole === groupLeadRole ? 0 : 1;
-        return aScore - bScore;
-      });
-      for (const inbox of orderedInboxes) {
+      const ordered = [...this.inboxes.values()].map(inbox => ({ inbox, bot: this.platform.store.get('platform-bots', inbox.botId) }))
+        .sort((a, b) => Number(b.bot?.built_in_role?.id === groupLeadRole) - Number(a.bot?.built_in_role?.id === groupLeadRole));
+      const shared = this.platformChanges.get();
+      for (const { inbox, bot } of ordered) {
         try {
           this.flushInputs(inbox);
-          this.reconcileDeliveries(inbox, received);
-          const bot = this.platform.getBot(inbox.botId);
-          if (bot.enabled) await this.dispatch(inbox, bot);
+          const local = inbox.changes.get(), previous = this.deliveryCheckpoints.get(inbox);
+          // Accepted receipts are also consumed when their routes settle. Recheck on a
+          // database change, on restart, and periodically for an in-memory job transition.
+          const stamp = [shared.local, shared.external, local.local, local.external].join('/');
+          if (previous?.stamp !== stamp || Date.now() >= previous.nextCheck) {
+            this.reconcileDeliveries(inbox);
+            this.deliveryCheckpoints.set(inbox, { stamp, nextCheck: Date.now() + 15000 });
+          }
+          if (bot?.enabled) await this.dispatch(inbox, bot);
         } catch (error) {
           this.emit('engine.runtime_error', { bot_id: inbox.botId, ...this.clean.error(cleanError(error)) });
         }
@@ -358,8 +360,8 @@ export class BotRuntime {
 
   resumeAuthorizedRuns(inbox, conversation, bot, recoveryScope = null) {
     const recoverableCodes = new Set(['connection_forbidden', 'connection_unavailable', 'access_changed', 'updating', 'auth_expired', 'quota_exhausted']);
-    const candidates = inbox.runs(conversation.id).filter(run =>
-      (run.state === 'suspended' || run.state === 'retry') && recoverableCodes.has(run.error?.code) &&
+    const candidates = inbox.runsInStates(recoveryScope ? ['suspended', 'retry'] : ['suspended'], conversation.id).filter(run =>
+      (recoveryScope ? recoverableCodes.has(run.error?.code) : run.error?.code === 'connection_forbidden') &&
       (inbox.hasOpenWaits(run.id) || run.route_ids.some(id => inbox.store.getRecord(R.route, id)?.state === 'pending')));
     if (!candidates.length) return;
     const actor = botRef(bot.id);
@@ -425,8 +427,8 @@ export class BotRuntime {
     return deliveryDispatch.reconcileRoomReply(this, inbox, event);
   }
 
-  reconcileDeliveries(inbox, received) {
-    return deliveryDispatch.reconcileDeliveries(this, inbox, received);
+  reconcileDeliveries(inbox) {
+    return deliveryDispatch.reconcileDeliveries(this, inbox);
   }
 
   syncDelivery(inbox, receipt) {
@@ -889,7 +891,7 @@ export class BotRuntime {
     return conversationInspection.conversationSummary(this, id);
   }
 
-  inputRun(inbox, conversation, runs = inbox.runs(conversation.id)) {
+  inputRun(inbox, conversation, runs) {
     return conversationInspection.inputRun(this, inbox, conversation, runs);
   }
 
@@ -1217,16 +1219,16 @@ export class BotRuntime {
     return roomPresence.conversationLiveProgress(this, conversationId);
   }
 
-  roomActivities(roomId) {
-    return roomPresence.roomActivities(this, roomId);
+  roomActivities(roomId, sessions) {
+    return roomPresence.roomActivities(this, roomId, sessions);
   }
 
   roomHasActiveWork(roomId) {
     return roomPresence.roomHasActiveWork(this, roomId);
   }
 
-  botActivityState(bot) {
-    return roomPresence.botActivityState(this, bot);
+  botActivityState(bot, sessions) {
+    return roomPresence.botActivityState(this, bot, sessions);
   }
 
   suspendedRunsForRoom(roomId) {

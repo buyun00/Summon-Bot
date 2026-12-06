@@ -5,8 +5,9 @@ import { avatarOf } from '../shared/validation.mjs';
 import { botRecords } from '../bot-management/service.mjs';
 import { listBotFolderFiles, listBotMemoryItems, readBotFolderFile, readHostProfile, writeBotFolderFile, writeHostProfile } from '../bot-management/folders.mjs';
 import { roleCatalog, botMaintenanceRoomId, summonHubRoomId } from '../bot-management/roles.mjs';
-import { assertRevision, page, protocolVersion, reject, user } from '../platform/contract.mjs';
+import { assertRevision, protocolVersion, reject, user } from '../platform/contract.mjs';
 import { readUserProfile, writeUserProfile } from '../platform/user-profile.mjs';
+import { userExecutionPage } from '../platform/execution-pages.mjs';
 
 const routeRef = (kind, id) => ({ kind, id: decodeURIComponent(id) });
 const preservedModelSettings = '/api/model-settings';
@@ -50,7 +51,8 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       const { result, call_id } = await platform.executeTool(name, body, { ...userContext, clientId });
       return callResponse(result, call_id);
     };
-    const snapshot = (key, value, params) => params.get('sync') === '1' ? { ...sync.respond(key, value, params.get('since')), historyEpoch } : value;
+    const snapshot = (key, value, params) => params.get('sync') === '1'
+      ? { ...sync.respond(key, value, params.get('since'), { taskDeltas: params.get('taskDeltas') === '1' }), historyEpoch } : value;
 
     function saveAvatar(id, avatar, revision) {
       return platform.store.transaction(() => {
@@ -74,17 +76,18 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     }
     if (method === 'GET' && path === '/api/state') {
       const visible = platform.listBots().filter(bot => platform.visibleBot(bot, userContext));
+      const activeSessions = platform.activeSessionRecords();
       const enrichBot = bot => {
         const view = platform.manager.view(bot, user);
         const memory_items = listBotMemoryItems(platform.dataRoot, bot.id);
         const folder_files = listBotFolderFiles(platform.dataRoot, bot.id);
-        const activity = platform.runtime?.botActivityState?.(bot) || (bot.enabled === false ? 'paused' : 'idle');
+        const activity = platform.runtime?.botActivityState?.(bot, activeSessions) || (bot.enabled === false ? 'paused' : 'idle');
         return { ...view, activity, memory_items, folder_files };
       };
       const enrichRoom = roomItem => {
         const room_files = platform.files.list(userContext, { kind: 'room', id: roomItem.id });
         const tasks = platform.tasks.listForRoom(roomItem.id);
-        const activities = platform.runtime?.roomActivities?.(roomItem.id) || [];
+        const activities = platform.runtime?.roomActivities?.(roomItem.id, activeSessions) || [];
         return { ...roomItem, room_files, activities, tasks };
       };
       const allRooms = room.rooms(user.id).map(enrichRoom);
@@ -648,11 +651,23 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       if (method === 'GET' && match[3]) return room.receipt(ref.id, params.get('clientId'), user.id);
       if (method === 'GET') {
         const result = await read(ref, params);
+        const nativeTasks = match[2] && params.get('taskSync') === '1';
+        if (nativeTasks && params.has('cursor')) return { ...result, historyEpoch };
         const activities = platform.runtime?.roomActivities?.(ref.id) || [];
         const suspendedRuns = platform.runtime.suspendedRunsForRoom(ref.id);
         const tasks = platform.tasks.listForRoom(ref.id);
         const value = { ...result, activities, suspendedRuns, tasks, historyEpoch };
-        return match[2] ? snapshot('room:' + ref.id, value, params) : value;
+        const resultPage = match[2] ? snapshot('room:' + ref.id, value, params) : value;
+        if (nativeTasks && params.get('sync') !== '1') {
+          const response = sync.respond('room:' + ref.id, value, params.get('sinceTask'), { taskDeltas: true });
+          resultPage.taskCursor = response.sync.cursor;
+          if (response.patch && !Object.hasOwn(response.patch.values, 'tasks')) {
+            delete resultPage.tasks;
+            resultPage.taskPatches = response.patch.taskPatches || [];
+          }
+        }
+        if (params.get('active') === '1' && !params.has('cursor')) resultPage.activeExecutions = platform.executions.roomLiveViews(ref, userContext);
+        return resultPage;
       }
       if (method === 'POST' && match[2] && !match[3]) {
         return mutation('send', { ...args, to: ref }, clientId);
@@ -678,7 +693,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     if (path === '/api/executions' && method === 'GET') {
       const scope = scopeOf(params);
       if (scope && !platform.canReadReference(scope, userContext)) reject('scope_unavailable', 'Search scope is unavailable', 404);
-      return page(platform.executions.list(userContext, scope), params.get('cursor') || undefined);
+      return userExecutionPage(platform.executions, scope, params.get('cursor'), params.get('order') === 'recent');
     }
     if (path === '/api/events' && method === 'GET') return list('event', params);
     if (method === 'GET' && (match = path.match(/^\/api\/events\/([^/]+)\/deliveries$/))) {

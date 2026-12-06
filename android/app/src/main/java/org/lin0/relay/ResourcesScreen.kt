@@ -59,8 +59,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 @Composable
@@ -74,6 +72,7 @@ fun ResourcesScreen(
     val scope = rememberCoroutineScope()
     val path = section.path + (space?.let { "?" + it.kind + "=" + SummonApiClient.component(it.id) }).orEmpty()
     var items by remember(path) { mutableStateOf<List<SummonJson>>(emptyList()) }
+    var nextCursor by remember(path) { mutableStateOf<String?>(null) }
     var directories by remember(path) { mutableStateOf<List<SummonJson>>(emptyList()) }
     var detail by remember(path) { mutableStateOf<SummonReference?>(null) }
     var editor by remember(path) { mutableStateOf<EditorRoute?>(null) }
@@ -81,7 +80,7 @@ fun ResourcesScreen(
     var loading by remember(path) { mutableStateOf(false) }
     var error by remember(path) { mutableStateOf<String?>(null) }
 
-    suspend fun reload() {
+    suspend fun reload(more: Boolean = false) {
         if (loading || !store.protocolReady) return
         loading = true; error = null
         try {
@@ -89,6 +88,10 @@ fun ResourcesScreen(
             else if (section == ResourceSection.Connections) {
                 items = store.request("/api/engines")["items"].array.orEmpty()
                 directories = store.list("/api/workspaces")
+            } else if (section == ResourceSection.Executions) {
+                val page = store.executionPage(path, if (more) nextCursor else null)
+                items = (if (more) items else emptyList()) + page["items"].array.orEmpty()
+                nextCursor = page["next_cursor"].string
             } else items = store.list(path)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = failure.localizedMessage }
@@ -185,6 +188,9 @@ fun ResourcesScreen(
             }
         }
         if (!loading && items.isEmpty() && section in listOf(ResourceSection.Files, ResourceSection.Executions)) Text("暂无记录", color = Color.Gray)
+        if (section == ResourceSection.Executions && nextCursor != null) {
+            TextButton(enabled = !loading, onClick = { scope.launch { reload(more = true) } }) { Text("加载更多执行记录") }
+        }
     }
 
     if (createBot) CreateBotSheet(store, onCreated = { scope.launch { reload() } }, onDismiss = { createBot = false })
@@ -757,6 +763,7 @@ private fun WorkspaceOverviewBody(
     val palette = LocalSummonPalette.current
     val scope = rememberCoroutineScope()
     var executions by remember { mutableStateOf<List<SummonJson>>(emptyList()) }
+    var nextCursor by remember { mutableStateOf<String?>(null) }
     var files by remember { mutableStateOf<List<SummonJson>>(emptyList()) }
     var expandedRooms by remember { mutableStateOf<Set<String>>(emptySet()) }
     var expandedBots by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -765,17 +772,14 @@ private fun WorkspaceOverviewBody(
     var detail by remember { mutableStateOf<SummonReference?>(null) }
     var detailRoom by remember { mutableStateOf<SummonReference?>(null) }
 
-    suspend fun reload() {
+    suspend fun reload(more: Boolean = false) {
         if (loading || !store.protocolReady) return
         loading = true; error = null
         try {
-            val (nextExecutions, nextFiles) = coroutineScope {
-                val execJob = async { store.list("/api/executions") }
-                val fileJob = async { store.list("/api/files") }
-                execJob.await() to fileJob.await()
-            }
-            executions = nextExecutions
-            files = nextFiles
+            val page = store.executionPage("/api/executions", if (more) nextCursor else null)
+            executions = (if (more) executions else emptyList()) + page["items"].array.orEmpty()
+            nextCursor = page["next_cursor"].string
+            if (!more) files = store.list("/api/files")
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -862,6 +866,11 @@ private fun WorkspaceOverviewBody(
         }
         if (loading && executions.isEmpty() && files.isEmpty()) {
             item(key = "loading") { CircularProgressIndicator(Modifier.size(22.dp)) }
+        }
+        if (nextCursor != null) {
+            item(key = "more-executions") {
+                TextButton(enabled = !loading, onClick = { scope.launch { reload(more = true) } }) { Text("加载更多执行记录") }
+            }
         }
         error?.let { message ->
             item(key = "error") { SummonError(message) }

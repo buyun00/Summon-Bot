@@ -10,7 +10,7 @@
     room: ['messages'],
   };
   const valuePaths = {
-    state: ['historyEpoch', 'modelSettings', 'limits', 'protocolVersion', 'onboarding', 'roles', 'engines', 'userProfile', 'uiPreferences'],
+    state: ['historyEpoch', 'modelSettings', 'limits', 'protocolVersion', 'onboarding', 'roles', 'engines', 'userProfile', 'uiPreferences', 'fieldSummary', 'proactiveSettings'],
     room: ['historyEpoch', 'room', 'cursor', 'activities', 'suspendedRuns', 'goal', 'tasks'],
   };
   const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
@@ -42,7 +42,7 @@
       if (path === 'historyEpoch' || path === 'cursor') return value === null || validId(value);
       if (path === 'protocolVersion') return value === 3;
       if (path === 'activities' || path === 'suspendedRuns' || path === 'roles' || path === 'engines' || path === 'tasks') return Array.isArray(value);
-      if (path === 'onboarding' || path === 'goal') return value === null || object(value);
+      if (path === 'onboarding' || path === 'goal' || path === 'proactiveSettings' || path === 'fieldSummary') return value === null || object(value);
       return object(value);
     }) && collectionPaths[kind].every(path => {
       const value = getPath(snapshot, path);
@@ -61,6 +61,41 @@
     parent[key] = value;
   }
 
+  function applyCollection(current, change) {
+    if (!collectionValid(current) || !collectionValid(change.upserts) || !Array.isArray(change.removed) || change.removed.some(id => !validId(id)) || new Set(change.removed).size !== change.removed.length) throw new Error('无效的同步集合');
+    const records = new Map(current.map(item => [item.id, item]));
+    const removed = new Set(change.removed);
+    if (change.upserts.some(item => removed.has(item.id))) throw new Error('同步记录同时被删除和修改');
+    // A combined delta may remove an item created and deleted while this
+    // client was offline; deleting an absent ID is intentionally harmless.
+    const idsChanged = removed.size > 0 || change.upserts.some(item => !records.has(item.id));
+    if (idsChanged && !own(change, 'order')) throw new Error('同步记录变化后缺少完整顺序');
+    for (const id of removed) records.delete(id);
+    for (const item of change.upserts) records.set(item.id, copy(item));
+    let items = [...records.values()];
+    if (own(change, 'order')) {
+      if (!Array.isArray(change.order) || change.order.length !== records.size || new Set(change.order).size !== records.size || change.order.some(id => !validId(id) || !records.has(id))) throw new Error('无效的同步顺序');
+      items = change.order.map(id => records.get(id));
+    }
+    return items;
+  }
+
+  function applyTaskChanges(tasks, change) {
+    const updated = new Map();
+    for (const item of change.updates || []) {
+      const task = tasks.find(task => task.id === item.id);
+      if (!task || !object(item.values) || !object(item.lists) || !Array.isArray(item.removedKeys)) throw new Error('任务增量缺少基础记录');
+      const next = { ...task, ...item.values };
+      for (const key of item.removedKeys) delete next[key];
+      for (const [key, delta] of Object.entries(item.lists)) {
+        if (!['steps', 'sessions', 'handoffs'].includes(key)) throw new Error('未知的任务集合');
+        next[key] = applyCollection(task[key], delta);
+      }
+      updated.set(item.id, next);
+    }
+    return applyCollection(tasks.map(task => updated.get(task.id) || task), change);
+  }
+
   // The cursor belongs to the complete snapshot. Never trim collections while
   // retaining a cursor, or a later delta could silently leave history missing.
   function applySync(previous, response) {
@@ -73,7 +108,7 @@
     if (!snapshotValid(previous, sync.scope) || !object(response.patch)) throw new Error('缺少增量同步的完整基础数据');
     if (own(response, 'historyEpoch') && (previous.historyEpoch ?? null) !== response.historyEpoch) throw new Error('历史已清空，需要重新读取完整数据');
     const patch = response.patch;
-    if (Object.keys(patch).some(key => !['values', 'collections'].includes(key))) throw new Error('未知的同步操作');
+    if (Object.keys(patch).some(key => !['values', 'collections'].includes(key) && !(kind === 'room' && key === 'taskPatches'))) throw new Error('未知的同步操作');
     if (!object(patch.values) || !object(patch.collections)) throw new Error('无效的增量同步数据');
     const result = copy(previous);
     for (const [path, value] of Object.entries(patch.values)) {
@@ -83,22 +118,10 @@
     for (const [path, change] of Object.entries(patch.collections)) {
       if (!collectionPaths[kind].includes(path) || !object(change) || Object.keys(change).some(key => !['upserts', 'removed', 'order'].includes(key))) throw new Error('未知的同步集合');
       const current = getPath(result, path) ?? [];
-      if (!collectionValid(current) || !collectionValid(change.upserts) || !Array.isArray(change.removed) || change.removed.some(id => !validId(id)) || new Set(change.removed).size !== change.removed.length) throw new Error('无效的同步集合');
-      const records = new Map(current.map(item => [item.id, item]));
-      const removed = new Set(change.removed);
-      if (change.upserts.some(item => removed.has(item.id))) throw new Error('同步记录同时被删除和修改');
-      // A combined delta may remove an item created and deleted while this
-      // client was offline; deleting an absent ID is intentionally harmless.
-      const idsChanged = removed.size > 0 || change.upserts.some(item => !records.has(item.id));
-      if (idsChanged && !own(change, 'order')) throw new Error('同步记录变化后缺少完整顺序');
-      for (const id of removed) records.delete(id);
-      for (const item of change.upserts) records.set(item.id, copy(item));
-      let items = [...records.values()];
-      if (own(change, 'order')) {
-        if (!Array.isArray(change.order) || change.order.length !== records.size || new Set(change.order).size !== records.size || change.order.some(id => !validId(id) || !records.has(id))) throw new Error('无效的同步顺序');
-        items = change.order.map(id => records.get(id));
-      }
-      putPath(result, path, items);
+      putPath(result, path, applyCollection(current, change));
+    }
+    if (patch.taskPatches) {
+      for (const change of patch.taskPatches) result.tasks = applyTaskChanges(result.tasks || [], change);
     }
     if (!snapshotValid(result, sync.scope)) throw new Error('增量同步结果不完整');
     return result;

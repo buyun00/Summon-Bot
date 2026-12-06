@@ -1206,6 +1206,7 @@ globalThis.SummonCanvasOverview = (() => {
         <span class="cv-ctrl-sep" aria-hidden="true"></span>
         <button type="button" data-cv-ctrl="fit" title="适应画面">适应</button>
         <button type="button" data-cv-ctrl="collapse-all" title="收起所有展开的层级">收起</button>
+        <button type="button" data-action="more-list" data-kind="executions" data-endpoint="/api/executions?order=recent">更多执行记录</button>
         <span class="cv-ctrl-sep" aria-hidden="true"></span>
         <button type="button" data-action="new-bot" title="创建独立 Bot">${icon('plus', 14)}<span>Bot</span></button>
       </div>
@@ -1216,6 +1217,7 @@ globalThis.SummonCanvasOverview = (() => {
   function mount(mainEl) {
     const host = mainEl?.querySelector('[data-cv-host]');
     if (!host || !ctx) return;
+    host.querySelector('[data-kind="executions"][data-action="more-list"]').hidden = !ctx.moreExecutions;
     bindHostEvents(host);
     patchCanvasDom(host);
   }

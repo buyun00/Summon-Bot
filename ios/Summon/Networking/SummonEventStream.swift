@@ -3,8 +3,8 @@ import Foundation
 enum SummonStreamEvent: Sendable {
     case connected
     case keepAlive
-    case nodeChanged(String)
-    case change
+    case nodeChanged(String, roomID: String?)
+    case change(roomID: String?)
 }
 
 /// SSE is a change notification. The server remains authoritative for the next full snapshot.
@@ -92,8 +92,10 @@ private struct SummonSSEParser {
             let payload = try? JSONDecoder().decode(SummonJSONValue.self, from: data)
             let type = payload?["type"].string ?? eventName
             if type == "connected" { return .connected }
-            if type == "node.event", let nodeID = payload?["nodeId"].string { return .nodeChanged(nodeID) }
-            return .change
+            if type == "node.event", let nodeID = payload?["nodeId"].string {
+                return .nodeChanged(nodeID, roomID: payload?["event"]["roomId"].string)
+            }
+            return .change(roomID: payload?["roomId"].string)
         }
         if value.hasPrefix(":") { hasComment = true; return nil }
         let field: String

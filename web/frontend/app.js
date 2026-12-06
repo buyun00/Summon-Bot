@@ -943,7 +943,7 @@ const ui = {
   draftReferences:{}, localMessages:{}, loading:true, refreshing:false, streamConnected:false, connectionNotice:'',
   detailOpen:false, detailTab:'details', profileBotId:null, avatarEditing:false, avatarDraft:null, avatarTab:'bot',
   avatarSelectionRevision:0, searchOpen:false, roomQuery:'', archiveDrawerOpen:false, menu:null, sendingRooms:new Set(), navigationSeq:0,
-  messageCache:new Map(), roomReadSeq:{},
+  messageCache:new Map(), roomReads:new Map(),
   dismissingRooms:new Set(), promptDrafts:new Map(), promptSubmitting:new Set(), execPromptDrafts:new Map(), execPromptBusy:new Set(), execPromptMasked:new Map(),
   collapsedPromptDocks:new Set(), expandedPromptDocks:new Set(),
   nodeGeneration:0, historyEpoch:null, historyGeneration:0, retiredHistoryEpochs:new Set(), desktopUpdate:null,
@@ -1266,7 +1266,7 @@ async function sendLocalMessage(entry, scrollToEnd = false) {
   }
 }
 
-let refreshTimer, syncRetryAt = 0, syncRetryDelay = 0;
+let roomTimer, refreshTimer, syncRetryAt = 0, syncRetryDelay = 0;
 const avatarSaves = new Map();
 ui.avatarSelectionRevision = 0;
 function captureMotion(root) { return window.SummonMotion?.capture(root) || (window.SummonAvatars?.capture?.(root), null); }
@@ -1554,6 +1554,7 @@ function canvasOverviewContext() {
   return {
     state, esc, icon, avatar, groupAvatar, labels, LIVE_EXEC_STATUSES,
     executionLabel, executionError, executionPath, refKey, sameRef,
+    moreExecutions: Boolean(ui.listPages?.executions?.next_cursor),
     roomById, botById, nameOf, formatTime, formatMemoryScope, formatBotModelSummary,
     renderReference, renderBotControls, openFileEdit, api, toast, refresh, selectRoom,
   };
@@ -1691,9 +1692,11 @@ async function handshake() {
     ui.streamConnected = hub.state.sseConnected;
   } else if (!stream) {
     stream = new EventSource('/api/stream?protocol=' + protocolVersion);
-    stream.onopen = () => { ui.streamConnected = true; scheduleRefresh(); };
+    stream.onopen = () => { ui.streamConnected = true; syncActiveView(); };
     const onStream = event => {
-      scheduleRefresh();
+      let change;
+      try { change = JSON.parse(event.data); } catch {}
+      syncActiveView(change);
       window.SummonOnboarding?.notifyUpdate?.();
       if (event?.type === 'field' || event?.type === 'proactive_settings') {
         const modal = $('#modal');
@@ -1712,12 +1715,35 @@ async function handshake() {
   return true;
 }
 
-function scheduleRefresh() {
-  if (refreshTimer || !navigator.onLine) return;
-  refreshTimer = setTimeout(() => { refreshTimer = null; void refresh(); }, Math.max(230, syncRetryAt - Date.now()));
+function scheduleRoomRead(delay = 60) {
+  if (ui.view !== 'chat' || !ui.roomId || !ui.protocolReady || !navigator.onLine) return;
+  if (delay === 0) {
+    clearTimeout(roomTimer?.timer); roomTimer = null;
+    void loadRoomMessages(ui.roomId);
+    return;
+  }
+  if (roomTimer && roomTimer.delay <= delay && roomTimer.id === ui.roomId) return;
+  clearTimeout(roomTimer?.timer);
+  const id = ui.roomId;
+  roomTimer = { id, delay, timer: setTimeout(() => {
+    roomTimer = null;
+    if (ui.view === 'chat' && ui.roomId === id) void loadRoomMessages(id);
+  }, delay) };
 }
 
-async function refresh(force = false) {
+function syncActiveView(change) {
+  if (!change?.roomId || change.roomId === ui.roomId) scheduleRoomRead();
+  scheduleRefresh(change?.roomId ? 1500 : 350);
+}
+
+function scheduleRefresh(delay = 350) {
+  if (refreshTimer || !navigator.onLine) return;
+  refreshTimer = setTimeout(() => { refreshTimer = null; void refresh(false, false); }, Math.max(delay, syncRetryAt - Date.now()));
+}
+
+async function refresh(force = false, syncRoom = true) {
+  const wasReady = ui.protocolReady;
+  if (syncRoom && wasReady) scheduleRoomRead(0);
   if (ui.refreshing) { ui.refreshAgain = true; return; }
   ui.refreshing = true;
   const generation = ui.nodeGeneration;
@@ -1729,6 +1755,8 @@ async function refresh(force = false) {
       render();
       return;
     }
+    if (!wasReady) scheduleRoomRead(0);
+    const activeID = ui.roomId, roomBeforeState = ui.messageCache.get(activeID);
     if (force) ui.stateCursor = null;
     const synced = await requestSyncedSnapshot('/api/state', { snapshot:ui.stateSnapshot, cursor:ui.stateCursor });
     if (!synced || generation !== ui.nodeGeneration) return;
@@ -1736,7 +1764,9 @@ async function refresh(force = false) {
     const prevFieldSig = JSON.stringify({ fieldSummary: state.fieldSummary, proactiveSettings: state.proactiveSettings });
     const prevModelSig = JSON.stringify({ modelSettings: state.modelSettings, engines: state.engines });
     ui.stateSnapshot = synced.snapshot; ui.stateCursor = synced.cursor;
-    Object.assign(state, synced.snapshot);
+    Object.assign(state, synced.snapshot, { rooms:[...synced.snapshot.rooms], archivedRooms:[...(synced.snapshot.archivedRooms || [])] });
+    const latestRoom = ui.messageCache.get(activeID);
+    if (activeID === ui.roomId && latestRoom && latestRoom !== roomBeforeState) projectRoomSnapshot(latestRoom.snapshot);
     const nextUserProfile = state.userProfile ? JSON.stringify(state.userProfile) : '';
     const nextFieldSig = JSON.stringify({ fieldSummary: state.fieldSummary, proactiveSettings: state.proactiveSettings });
     if (prevUserProfile !== nextUserProfile) {
@@ -1772,6 +1802,7 @@ async function refresh(force = false) {
       const nextGroup = defaultGroupRoom();
       ui.roomId = nextGroup?.id ?? null;
       if (!ui.roomId) ui.creatingRoom = true;
+      scheduleRoomRead(0);
       await restoreRoomMessages(ui.roomId);
       if (generation !== ui.nodeGeneration) return;
     }
@@ -1783,7 +1814,8 @@ async function refresh(force = false) {
     }
     ui.loading = false;
     render();
-    await loadCurrent();
+    if (ui.view !== 'chat') await loadCurrent();
+    else if (ui.detailOpen && ui.roomId) await loadRoomDetails(ui.roomId);
     if (generation !== ui.nodeGeneration) return;
     syncRetryAt = syncRetryDelay = 0;
     showConnection(ui.protocolNotice || (ui.streamConnected ? '' : '正在同步会话'));
@@ -1808,7 +1840,7 @@ async function loadCurrent() {
   if (ui.view === 'usage') return globalThis.SummonUsage.load(api);
   if (ui.view === 'overview') {
     const [execPage, filesPage, workspaces] = await Promise.allSettled([
-      api('/api/executions'),
+      api('/api/executions?order=recent'),
       api('/api/files'),
       state.workspaces?.length ? Promise.resolve(state.workspaces) : readList('/api/workspaces'),
     ]);
@@ -1819,11 +1851,33 @@ async function loadCurrent() {
     return;
   }
   if (ui.view !== 'chat' || !ui.roomId) return;
-  const id = ui.roomId, request = ui.roomReadSeq[id] = (ui.roomReadSeq[id] || 0) + 1;
+  const id = ui.roomId;
+  await Promise.all([loadRoomMessages(id), loadRoomDetails(id)]);
+}
+
+function loadRoomMessages(id) {
+  const reads = ui.roomReads, existing = reads.get(id);
+  if (existing) { existing.again = true; return existing.promise; }
+  const entry = { again:false };
+  reads.set(id, entry);
+  entry.promise = readRoomMessages(id).catch(error => {
+    if (ui.roomReads === reads && ui.roomId === id) {
+      showConnection('暂时无法同步此会话。' + error.message);
+      scheduleRoomRead(1500);
+    }
+  }).finally(() => {
+    reads.delete(id);
+    if (entry.again && ui.roomReads === reads && ui.roomId === id) scheduleRoomRead(0);
+  });
+  return entry.promise;
+}
+
+async function readRoomMessages(id) {
+  const generation = ui.nodeGeneration, nav = ui.navigationSeq;
   const baseline = ui.messageCache.get(id);
   const synced = await requestSyncedSnapshot(roomPath(id) + '/messages', baseline);
-  if (!synced || request !== ui.roomReadSeq[id] || !roomById(id)) return;
-  const { messages, activities = [], suspendedRuns = [], tasks = [], room, cursor } = synced.snapshot;
+  if (generation !== ui.nodeGeneration || !synced || (!roomById(id) && ui.roomId !== id)) return;
+  const { messages, activities = [], suspendedRuns = [], tasks = [], cursor } = synced.snapshot;
   const previous = ui.messageCache.get(id) || baseline;
   const boundary = messages.length ? previous?.messages?.findIndex(item => item.id === messages[0].id) : -1;
   const earlier = boundary > 0 ? previous.messages.slice(0, boundary) : [];
@@ -1832,23 +1886,38 @@ async function loadCurrent() {
   ui.messageCache.set(id, cached);
   void globalThis.SummonCache?.writeRoom(id, synced);
   reconcileRoomMessages(id, messages);
-  if (ui.roomId !== id) return;
+  if (ui.roomId !== id || nav !== ui.navigationSeq || ui.view !== 'chat') return;
+  ui.roomExecutions = synced.activeExecutions || [];
   ui.messagesRoomId = id; ui.messages = cached.messages; ui.historyCursor = cached.historyCursor;
   ui.roomActivities = Array.isArray(activities) ? activities : [];
   ui.roomSuspendedRuns = Array.isArray(suspendedRuns) ? suspendedRuns : [];
   ui.roomTasks = Array.isArray(tasks) ? tasks : [];
+  projectRoomSnapshot(synced.snapshot);
+  reconcileOptimisticRoomWork(id, cached.messages, ui.roomActivities, ui.roomSuspendedRuns);
+  render();
+}
+
+function projectRoomSnapshot({ room, activities, tasks }) {
+  if (!room) return;
+  const id = room.id;
   const activeIndex = state.rooms.findIndex(item => item.id === id);
   if (room && activeIndex >= 0 && room.revision >= state.rooms[activeIndex].revision) {
-    state.rooms[activeIndex] = { ...state.rooms[activeIndex], ...room, activities: ui.roomActivities, tasks: ui.roomTasks };
+    state.rooms[activeIndex] = { ...state.rooms[activeIndex], ...room, activities, tasks };
   }
   const archivedIndex = (state.archivedRooms || []).findIndex(item => item.id === id);
   if (room && archivedIndex >= 0 && room.revision >= state.archivedRooms[archivedIndex].revision) {
-    state.archivedRooms[archivedIndex] = { ...state.archivedRooms[archivedIndex], ...room, activities: ui.roomActivities, tasks: ui.roomTasks };
+    state.archivedRooms[archivedIndex] = { ...state.archivedRooms[archivedIndex], ...room, activities, tasks };
   }
+}
+
+async function loadRoomDetails(id) {
+  if (!ui.detailOpen) return;
+  const nav = ui.navigationSeq, tab = ui.detailTab, profile = ui.profileBotId;
+  const current = () => nav === ui.navigationSeq && ui.detailOpen && tab === ui.detailTab && profile === ui.profileBotId;
+  const room = roomById(id);
+  if (!room) return;
   const roomRef = encodeURIComponent(id);
-  const roomDetails = [
-    readList('/api/executions?room=' + roomRef).then(items => { if (ui.roomId === id && current()) ui.roomExecutions = items; }),
-  ];
+  const roomDetails = [];
   if (ui.detailOpen && !ui.profileBotId && isSummonHubRoom(id)) {
     roomDetails.push(api('/api/summon/detail').then(detail => {
       if (ui.roomId !== id || !current()) return;
@@ -1879,16 +1948,14 @@ async function loadCurrent() {
     roomDetails.push(readList('/api/files?' + scope).then(items => { if (ui.roomId === id && current()) ui.roomFiles = items; }));
   }
   await Promise.all(roomDetails);
-  if (ui.roomId === id && current()) {
-    reconcileOptimisticRoomWork(id, cached.messages, ui.roomActivities, ui.roomSuspendedRuns);
-  }
+  if (ui.roomId === id && current()) render();
 }
 
 async function loadOlderMessages() {
   const id = ui.roomId, baseline = ui.messageCache.get(id), generation = ui.historyGeneration;
   const before = baseline?.historyCursor;
   if (!before) return;
-  const response = await api(roomPath(id) + '/messages?cursor=' + encodeURIComponent(before));
+  const response = await api(roomPath(id) + '/messages?taskSync=1&cursor=' + encodeURIComponent(before));
   if (generation !== ui.historyGeneration) return;
   if (response.historyEpoch !== ui.historyEpoch || response.historyEpoch !== baseline.snapshot.historyEpoch) {
     scheduleRefresh();
@@ -1909,17 +1976,21 @@ async function loadOlderMessages() {
 async function restoreRoomMessages(id) {
   const generation = ui.historyGeneration;
   let cached = ui.messageCache.get(id);
+  const nav = ui.navigationSeq;
   if (!cached && id) {
     const stored = await globalThis.SummonCache?.readRoom(id);
     if (stored && (stored.snapshot.historyEpoch ?? null) === ui.historyEpoch && generation === ui.historyGeneration)
       cached = ui.messageCache.get(id) || { ...stored, messages:stored.snapshot.messages, historyCursor:stored.snapshot.cursor };
   }
-  if (ui.roomId !== id || generation !== ui.historyGeneration) return;
+  if (ui.roomId !== id || generation !== ui.historyGeneration || nav !== ui.navigationSeq) return;
+  cached = ui.messageCache.get(id) || cached;
+  if (cached) ui.messageCache.set(id, cached);
   ui.messages = cached?.messages || []; ui.historyCursor = cached?.historyCursor; ui.messagesRoomId = cached ? id : null;
   ui.roomActivities = Array.isArray(cached?.snapshot.activities) ? cached.snapshot.activities : [];
   ui.roomTasks = Array.isArray(cached?.snapshot.tasks) ? cached.snapshot.tasks : (Array.isArray(roomById(id)?.tasks) ? roomById(id).tasks : []);
-  ui.roomDrawerMode = 'plan';
-  ui.roomExecutions = []; ui.roomWakeups = []; ui.roomWebhooks = []; ui.roomFiles = [];
+  ui.roomSuspendedRuns = cached?.snapshot.suspendedRuns || [];
+  ui.roomDrawerMode = 'plan'; ui.roomHistoryPage = null;
+  ui.roomExecutions = cached?.activeExecutions || []; ui.roomWakeups = []; ui.roomWebhooks = []; ui.roomFiles = [];
 }
 
 async function acceptHistoryEpoch(response, generation) {
@@ -1931,18 +2002,28 @@ async function acceptHistoryEpoch(response, generation) {
   if (ui.retiredHistoryEpochs.has(epoch)) { scheduleRefresh(); return false; }
   ui.retiredHistoryEpochs.add(ui.historyEpoch); ui.historyEpoch = epoch; ui.historyGeneration++;
   ui.messages = []; ui.roomActivities = []; ui.roomTasks = []; ui.roomSuspendedRuns = []; ui.messagesRoomId = null;
+  ui.roomHistoryPage = null; ui.roomExecutions = [];
   ui.messageCache.clear(); ui.stateSnapshot = null; ui.stateCursor = null;
   await globalThis.SummonCache?.resetHistory(epoch, clientSessionSnapshot());
+  scheduleRoomRead();
   return true;
 }
 
 async function requestSyncedSnapshot(path, previous) {
   const cache = globalThis.SummonCache, cursor = previous?.cursor;
   const generation = ui.historyGeneration, nodeGeneration = ui.nodeGeneration;
-  const response = await api(cache ? path + '?sync=1&pages=1' + (cursor ? '&since=' + encodeURIComponent(cursor) : '') : path, 'GET', undefined, { sync:true });
+  const room = path.endsWith('/messages');
+  const query = new URLSearchParams();
+  if (room) query.set('active', '1');
+  if (cache) {
+    query.set('sync', '1'); query.set('pages', '1');
+    if (room) query.set('taskDeltas', '1');
+    if (cursor) query.set('since', cursor);
+  }
+  const response = await api(path + (query.size ? '?' + query : ''), 'GET', undefined, { sync:true });
   if (nodeGeneration !== ui.nodeGeneration || !await acceptHistoryEpoch(response, generation) || nodeGeneration !== ui.nodeGeneration) return null;
-  if (!response.sync) return { snapshot:response, cursor:null };
-  try { return { snapshot:cache.applySync(previous?.snapshot, response), cursor:response.sync.cursor }; }
+  if (!response.sync) return { snapshot:response, cursor:null, activeExecutions:response.activeExecutions };
+  try { return { snapshot:cache.applySync(previous?.snapshot, response), cursor:response.sync.cursor, activeExecutions:response.activeExecutions }; }
   catch (error) { if (!cursor) throw error; return requestSyncedSnapshot(path, null); }
 }
 
@@ -2027,7 +2108,7 @@ async function restoreCachedState() {
     if (savedUpdateSession) restoreClientSession({ ...session, ...savedUpdateSession, attachments: { ...session?.attachments, ...savedUpdateSession.attachments } });
     if (generation === ui.nodeGeneration && cached) {
       ui.stateSnapshot = cached.snapshot; ui.stateCursor = cached.cursor;
-      Object.assign(state, cached.snapshot);
+      Object.assign(state, cached.snapshot, { rooms:[...cached.snapshot.rooms], archivedRooms:[...(cached.snapshot.archivedRooms || [])] });
       if (state.uiPreferences) applyServerUiPreferences(state.uiPreferences);
       globalThis.SummonModels.sync(state.modelSettings);
       globalThis.SummonModels.syncEngines?.(state.engines);
@@ -2205,7 +2286,7 @@ async function submitDraftGroupMessage(rawText) {
 function resetNodeView(nodeId) {
   ui.nodeGeneration++; ui.historyGeneration++; ui.navigationSeq++;
   ui.historyEpoch = undefined; ui.retiredHistoryEpochs.clear();
-  ui.stateSnapshot = null; ui.stateCursor = null; ui.messageCache.clear(); ui.roomReadSeq = {};
+  ui.stateSnapshot = null; ui.stateCursor = null; ui.messageCache.clear(); ui.roomReads = new Map(); ui.roomHistoryPage = null;
   ui.messagesRoomId = null; ui.messages = []; ui.historyCursor = null; ui.listPages = {};
   ui.roomTasks = []; ui.roomActivities = []; ui.roomSuspendedRuns = []; ui.roomExecutions = [];
   ui.roomWakeups = []; ui.roomWebhooks = []; ui.roomFiles = [];
@@ -2255,9 +2336,10 @@ async function selectRoom(id, nodeId = null, { highlightMessageId = null } = {})
   ui.openRoomExecution = null; ui.activityTickerIndex = 0;
   location.hash = 'chat';
   recordRoomOpenedPresence(id);
+  const fresh = ui.protocolReady ? loadRoomMessages(id) : null;
   await restoreRoomMessages(id);
   render();
-  await loadCurrent();
+  await fresh;
   render();
   focusHighlightedMessage();
 }
@@ -3337,6 +3419,11 @@ async function act(action, element) {
     render(); await loadCurrent(); return render();
   }
   if (action === 'close-details') { ui.detailOpen = false; ui.profileBotId = null; return render(); }
+  if (action === 'room-execution-history' || action === 'detail-tab' && element.dataset.tab === 'executions') {
+    ui.detailOpen = true; ui.detailTab = 'executions'; ui.profileBotId = null; ui.openRoomExecution = null;
+    return loadRoomExecutionPage(ui.roomId);
+  }
+  if (action === 'more-room-executions') return loadRoomExecutionPage(ui.roomId, true);
   if (action === 'detail-tab') { ui.detailTab = element.dataset.tab; ui.avatarEditing = false; render(); await loadCurrent(); return render(); }
   if (action === 'toggle-mention') {
     const room = roomById(ui.roomId), chosen = selectedMentions(room);
@@ -3450,7 +3537,10 @@ async function act(action, element) {
   if (action === 'toggle-room-executions') {
     if (!ui.roomId) return;
     ui.openRoomExecution = ui.openRoomExecution === ui.roomId ? null : ui.roomId;
-    if (ui.openRoomExecution) ui.roomDrawerMode = 'plan';
+    if (ui.openRoomExecution) {
+      ui.roomDrawerMode = 'plan';
+      if (!selectedRoomTask(roomById(ui.roomId))) void loadRoomExecutionPage(ui.roomId);
+    }
     return render();
   }
   if (action === 'close-room-executions') {
@@ -3459,6 +3549,7 @@ async function act(action, element) {
   }
   if (action === 'toggle-drawer-mode') {
     ui.roomDrawerMode = ui.roomDrawerMode === 'executions' ? 'plan' : 'executions';
+    if (ui.roomDrawerMode === 'executions') void loadRoomExecutionPage(ui.roomId);
     return render();
   }
   if (action === 'resume-room-task') {
@@ -3668,7 +3759,7 @@ async function act(action, element) {
   if (action === 'more-list') {
     const page = ui.listPages[kind], endpoint = element.dataset.endpoint, navigation = ui.navigationSeq;
     if (!page?.next_cursor) return;
-    const next = await api(endpoint + '?cursor=' + encodeURIComponent(page.next_cursor));
+    const next = await api(endpoint + (endpoint.includes('?') ? '&cursor=' : '?cursor=') + encodeURIComponent(page.next_cursor));
     if (navigation === ui.navigationSeq && ui.listPages[kind]?.next_cursor === page.next_cursor) { setListPage(kind,next,true); render(); }
     return;
   }
@@ -6415,6 +6506,27 @@ function goalAwaitingContext(room, task, snap) {
   };
 }
 
+async function loadRoomExecutionPage(id, more = false) {
+  if (!id) return;
+  const page = more ? ui.roomHistoryPage : { id, items:[], cursor:null };
+  if (!page || page.id !== id || page.loading || more && !page.cursor) return;
+  ui.roomHistoryPage = page;
+  const generation = ui.nodeGeneration;
+  page.loading = true;
+  render();
+  try {
+    const next = await api('/api/executions?order=recent&room=' + encodeURIComponent(id) +
+      (more ? '&cursor=' + encodeURIComponent(page.cursor) : ''));
+    if (ui.roomHistoryPage !== page || ui.roomId !== id || generation !== ui.nodeGeneration) return;
+    page.items.push(...next.items);
+    page.cursor = next.next_cursor; page.error = '';
+  } catch (error) {
+    if (ui.roomHistoryPage !== page || generation !== ui.nodeGeneration) return;
+    if (more && error.status === 409) return loadRoomExecutionPage(id);
+    page.error = error.message;
+  } finally { page.loading = false; if (ui.roomHistoryPage === page) render(); }
+}
+
 function renderRoomExecutionDrawer(room, liveItems) {
   if (ui.openRoomExecution !== room.id) return '';
   const tasks = currentRoomTasks(room);
@@ -6426,7 +6538,7 @@ function renderRoomExecutionDrawer(room, liveItems) {
     return String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || ''));
   });
   const liveExecutions = allExecutions.filter(e => LIVE_EXEC_STATUSES.has(e.status));
-  const recentFinished = allExecutions.filter(e => !LIVE_EXEC_STATUSES.has(e.status)).slice(0, 3);
+  const recentFinished = (ui.roomHistoryPage?.items || []).filter(e => !LIVE_EXEC_STATUSES.has(e.status)).slice(0, 3);
   const executions = [...liveExecutions, ...recentFinished];
   const liveBotsInExec = new Set(liveExecutions.map(e => e.execution_actor?.id || e.bot_id));
   const liveBotIds = new Set([...liveBotsInExec, ...liveItems.map(item => item.botId)]);
@@ -6536,7 +6648,7 @@ function renderRoomExecutionDrawer(room, liveItems) {
           <button type="button" class="drawer-reply-btn" data-action="anchor-task-reply" data-task-id="${esc(task.id)}" title="在输入框中针对此任务补充说明或纠偏">补充/纠偏</button>
           ${canResume ? `<button type="button" class="drawer-resume-btn" data-action="resume-room-task" data-task-id="${esc(task.id)}">继续</button>` : ''}
           ${canClear ? `<button type="button" class="text-button" data-action="clear-room-task" data-task-id="${esc(task.id)}">清除</button>` : ''}
-          ${executions.length || activeCount ? `<button type="button" class="text-button" data-action="toggle-drawer-mode">执行明细${activeCount ? ` (${activeCount})` : ''}</button>` : ''}
+          <button type="button" class="text-button" data-action="toggle-drawer-mode">执行明细${activeCount ? ` (${activeCount})` : ''}</button>
           <button type="button" class="icon-button" data-action="close-room-executions" aria-label="收起任务卡片">${icon('close', 15)}</button>
         </div>
       </div>
@@ -6588,7 +6700,7 @@ function renderRoomExecutionDrawer(room, liveItems) {
       <strong>${activeCount ? `执行明细 · 进行中（${activeCount}）` : '最近执行明细'}</strong>
       <div class="bot-execution-drawer-actions">
         ${task ? '<button type="button" class="text-button" data-action="toggle-drawer-mode">返回任务卡片</button>' : ''}
-        <button type="button" class="text-button" data-action="open-panel-room" data-room="${esc(room.id)}">全部记录</button>
+        <button type="button" class="text-button" data-action="room-execution-history">全部记录</button>
         <button type="button" class="icon-button" data-action="close-room-executions" aria-label="收起执行过程">${icon('close', 15)}</button>
       </div>
     </div>
@@ -6962,6 +7074,7 @@ function renderSummonHubDetailPanel(room) {
 
   const quietSummary = quiet.enabled !== false ? `勿扰 ${quiet.start || '23:00'}–${quiet.end || '08:00'}` : '勿扰已关闭';
   const controlsHtml = `<section class="hub-detail-section hub-detail-links">
+    <button type="button" class="hub-detail-link-row" data-action="room-execution-history"><span>执行历史</span></button>
     <button type="button" class="hub-detail-link-row" data-action="open-settings" data-tab="wakeups">
       <span>勿扰与主动设置</span>
       <small>${esc(quietSummary)} →</small>
@@ -6981,10 +7094,10 @@ function renderSummonHubDetailPanel(room) {
 }
 
 function renderDetailPanel(room, bot) {
-  if (!bot && isSummonHubRoom(room)) return renderSummonHubDetailPanel(room);
+  if (!bot && isSummonHubRoom(room) && ui.detailTab !== 'executions') return renderSummonHubDetailPanel(room);
   const tab = ui.detailTab;
   const tabs = bot ? [{ id:'details', label:'详情' }] :
-    [{ id:'members', label:'成员' }, { id:'library', label:'资料' }, { id:'pins', label:'置顶' }, { id:'details', label:'订阅' }];
+    [{ id:'members', label:'成员' }, { id:'library', label:'资料' }, { id:'pins', label:'置顶' }, { id:'executions', label:'执行' }, { id:'details', label:'订阅' }];
   let body;
   if (bot && ui.avatarEditing) body = renderAvatarPicker('edit');
   else if (tab === 'members') {
@@ -7008,6 +7121,13 @@ function renderDetailPanel(room, bot) {
         return `<div class="pin-row"><button class="profile-record record-button" data-action="open-file" data-id="${esc(file.id)}"><strong>${esc(file.name || file.path)}</strong><small>v${esc(file.revision ?? 1)}</small></button>
           <button class="text-button" data-action="${pinned ? 'unpin' : 'pin'}" data-kind="file" data-id="${esc(file.id)}">${pinned ? '取消置顶' : '置顶'}</button></div>`;
       }).join('') || '<p class="panel-empty">没有资料</p>'}`;
+  } else if (tab === 'executions') {
+    const page = ui.roomHistoryPage?.id === room.id ? ui.roomHistoryPage : null;
+    body = (page?.items || []).map(item => `<button class="profile-record record-button" data-action="open-execution" data-kind="${esc(item.kind)}" data-id="${esc(item.id)}">
+      <strong>${esc(item.work_summary || executionLabel(item))}</strong><small>${esc(labels[item.status] || item.status)} · ${esc(nameOf(item.bot_id || item.execution_actor?.id))}</small></button>`).join('');
+    if (page?.error) body += `<p class="panel-empty">${esc(page.error)}</p><button class="text-button" data-action="room-execution-history">重新读取</button>`;
+    if (page?.cursor) body += `<button class="text-button" data-action="more-room-executions" ${page.loading ? 'disabled' : ''}>加载更多执行记录</button>`;
+    if (!body) body = `<p class="panel-empty">${page && !page.loading ? '暂无执行记录' : '正在读取执行记录…'}</p>`;
   } else if (tab === 'pins') {
     body = room.pins.map(ref => `<div class="pin-row">${renderReference(ref)}<button class="text-button" data-action="unpin" data-kind="${esc(ref.kind)}" data-id="${esc(ref.id)}">取消置顶</button></div>`).join('') || '<p class="panel-empty">没有置顶</p>';
   } else if (bot) {
@@ -7411,7 +7531,7 @@ renderTopbar();
         render();
         if (nextNodeId && ui.cacheReady) void refresh(true);
       },
-      onActiveNodeEvent: () => scheduleRefresh(),
+      onActiveNodeEvent: change => syncActiveView(change),
       onUserProfileUpdated: () => {
         ui.lastSidebarHtml = null;
         ui.lastMainHtml = null;
@@ -7421,7 +7541,7 @@ renderTopbar();
       onStreamState: connected => {
         ui.streamConnected = connected;
         renderTopbar();
-        if (connected) scheduleRefresh();
+        if (connected) syncActiveView();
       },
       onAuthSuccess: () => {
         ui.stateSnapshot = null;
@@ -7481,7 +7601,7 @@ renderTopbar();
     window.SummonOnboarding?.startPreview?.();
   }
 })();
-setInterval(() => { if (!ui.streamConnected && navigator.onLine && !document.hidden) scheduleRefresh(); }, 3000);
+setInterval(() => { if (!ui.streamConnected && navigator.onLine && !document.hidden) syncActiveView(); }, 3000);
 setInterval(() => {
   if (!ui.protocolReady || navigator.onLine === false) return;
   if (isPresenceActivelyViewing()) {
@@ -7493,7 +7613,7 @@ setInterval(() => {
   }
 }, 30000);
 window.addEventListener('offline', () => { setProtocol(false, '当前离线。草稿和待确认的发送已保留。'); persistClientSession(); });
-window.addEventListener('online', scheduleRefresh);
+window.addEventListener('online', () => syncActiveView());
 document.addEventListener('input', event => {
   notePresenceInteraction();
   if (event.target?.id === 'message-input') cancelIdleGapPresence();
@@ -7509,6 +7629,7 @@ function syncWindowActivity() {
   if (focusedNow !== lastPresenceActive) {
     lastPresenceActive = focusedNow;
     if (focusedNow) {
+      syncActiveView();
       presenceLastInteractionAt = Date.now();
       presenceReportedIdle = false;
     } else {
@@ -7521,4 +7642,4 @@ window.addEventListener('blur', syncWindowActivity);
 window.addEventListener('focus', syncWindowActivity);
 document.addEventListener('visibilitychange', syncWindowActivity);
 window.SummonDesktop?.onWindowActive?.(active => { desktopWindowActive = Boolean(active); syncWindowActivity(); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleRefresh(); else persistClientSession(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncActiveView(); else persistClientSession(); });

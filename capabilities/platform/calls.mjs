@@ -42,6 +42,8 @@ export function errorResult(error) {
 export class Calls {
   constructor({ store, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner }) {
     Object.assign(this, { store, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner });
+    store.db.exec(`CREATE INDEX IF NOT EXISTS platform_unfinished_calls ON records(json_extract(data,'$.origin.conversation_id'),created_at)
+      WHERE kind='platform-calls' AND json_extract(data,'$.status') IN ('prepared','submitted','unknown')`);
     this.linkedWaits = store.db.prepare(`SELECT data FROM records WHERE kind='platform-waits'
       AND json_extract(data,'$.run_id')=? AND json_extract(data,'$.input_call_id') IS NOT NULL`);
   }
@@ -304,7 +306,11 @@ export class Calls {
   }
 
   unfinishedFor(conversationId, actor) {
-    return this.store.list(callRecords).filter(call => call.origin?.conversation_id === conversationId && sameIdentity(call.submitted_by, actor) &&
-      ['prepared', 'submitted', 'unknown'].includes(call.status)).map(call => ({ kind: 'call', id: call.id, status: call.status, target: call.target }));
+    return this.store.db.prepare(`SELECT id,json_extract(data,'$.status') AS status,json_extract(data,'$.target') AS target
+      FROM records WHERE kind='platform-calls' AND json_extract(data,'$.origin.conversation_id')=?
+        AND json_extract(data,'$.status') IN ('prepared','submitted','unknown')
+        AND json_extract(data,'$.submitted_by.kind')=? AND json_extract(data,'$.submitted_by.id')=?
+      ORDER BY created_at,rowid`).all(conversationId, actor.kind, actor.id)
+      .map(row => ({ kind: 'call', id: row.id, status: row.status, target: row.target && JSON.parse(row.target) }));
   }
 }

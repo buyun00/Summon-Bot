@@ -117,20 +117,19 @@ export async function dispatch(runtime, inbox, bot) {
     if (!conversation) conversation = runtime.register(inbox, inbox.putConversation({ id: randomUUID(), kind: 'room', space, owner: botRef(bot.id) }));
     const newRoutes = routes.slice(0, 32);
     if (receiptGroup) {
-      const acceptance = inbox.runs(conversation.id).find(run => run.receipt_group === receiptGroup && activeRunStates.has(run.state));
+      const acceptance = inbox.runsInStates([...activeRunStates], conversation.id).find(run => run.receipt_group === receiptGroup);
       if (acceptance) inbox.associate(acceptance.id, newRoutes);
       else inbox.createRun(conversation, newRoutes, { receipt_group: receiptGroup });
       continue;
     }
     const running = runtime.active.get(conversation.id);
-    const retainedRun = conversation.kind !== 'room' && inbox.runs(conversation.id).find(run => run.state === 'suspended');
+    const retainedRun = conversation.kind !== 'room' && inbox.runsInStates(['suspended'], conversation.id)[0];
     const handlingWork = running && conversation.kind === 'room' && (inbox.run(running.runId).receipt_group ||
       inbox.calls(running.runId).some(call => call.tool === 'open_session') ||
       inbox.run(running.runId).pending_event_ids.some(id => inbox.event(id)?.type === 'call.receipt'));
     if (!handlingWork && running?.accepting && !running.signal.aborted && inbox.run(running.runId).pending_event_ids.length < 64)
       inbox.associate(running.runId, newRoutes);
-    else if (!running && !runtime.starting.has(conversation.id) && !inbox.runs(conversation.id).some(run =>
-      ['pending', 'interrupted', 'retry'].includes(run.state))) {
+    else if (!running && !runtime.starting.has(conversation.id) && !inbox.runsInStates(['pending','interrupted','retry'], conversation.id).length) {
       if (retainedRun) {
         inbox.associate(retainedRun.id, newRoutes);
         inbox.putRun({ id: retainedRun.id, state: 'pending' });
@@ -138,8 +137,8 @@ export async function dispatch(runtime, inbox, bot) {
         const carried = [];
         const supersededRuns = [];
         if (conversation.kind === 'room') {
-          for (const prior of inbox.runs(conversation.id)) {
-            if (prior.state !== 'suspended' || prior.error?.code !== 'model_response_incomplete' || inbox.hasOpenWaits(prior.id)) continue;
+          for (const prior of inbox.runsInStates(['suspended'], conversation.id)) {
+            if (prior.error?.code !== 'model_response_incomplete' || inbox.hasOpenWaits(prior.id)) continue;
             const priorPending = prior.route_ids
               .map(id => inbox.store.getRecord(R.route, id))
               .filter(route => route?.state === 'pending' && !route.wait_id && inbox.event(route.event_id)?.type === 'message');
@@ -157,13 +156,13 @@ export async function dispatch(runtime, inbox, bot) {
     }
   }
 
-  for (const conversation of inbox.store.listRecords(R.conversation)) {
+  for (const conversation of inbox.schedulableConversations()) {
     if (conversation.kind === 'material') continue;
     if (!runtime.registered(conversation)) runtime.register(inbox, conversation);
     if (runtime.active.has(conversation.id) || runtime.starting.has(conversation.id)) continue;
     if (!runtime.conversationActive(conversation)) continue;
     runtime.resumeAuthorizedRuns(inbox, conversation, bot);
-    let runs = inbox.runs(conversation.id).filter(run => activeRunStates.has(run.state));
+    let runs = inbox.runsInStates([...activeRunStates], conversation.id);
     if (runs.length && conversation.kind === 'room' && conversation.space?.kind === 'room' &&
         runtime.platform.isRoomArchived?.(conversation.space.id)) {
       for (const run of runs) {
@@ -321,19 +320,20 @@ export function reconcileRoomReply(runtime, inbox, event) {
   if (run.error?.code === 'model_response_incomplete' && !inbox.hasOpenWaits(run.id)) {
     const seq = event.sequence ?? runtime.platform.room.messageRow?.get(event.id)?.sequence;
     if (!Number.isSafeInteger(seq)) return;
-    const suspendedAt = Date.parse(run.updated_at || 0);
-    const covering = inbox.runs(run.conversation_id).find(other =>
-      other.id !== run.id && other.state === 'completed' &&
-      Number.isSafeInteger(other.public_prefix_end) && other.public_prefix_end >= seq &&
-      Date.parse(other.updated_at || 0) >= suspendedAt);
+    const covering = inbox.store.db.prepare(`SELECT id FROM records INDEXED BY runtime_completed_prefix WHERE kind='run'
+      AND json_extract(data,'$.state')='completed' AND json_extract(data,'$.conversation_id')=?
+      AND json_extract(data,'$.public_prefix_end')>=? AND json_type(data,'$.public_prefix_end')='integer'
+      AND julianday(json_extract(data,'$.updated_at'))>=julianday(?) AND id!=? ORDER BY rowid LIMIT 1`)
+      .get(run.conversation_id, seq, run.updated_at ?? null, run.id);
     if (covering) {
       inbox.store.putRecord(R.route, { ...route, state: 'processed', processed_at: now(), superseded_by_run_id: covering.id });
     }
   }
 }
 
-export function reconcileDeliveries(runtime, inbox, received) {
-  for (const delivery of received.filter(item => item.bot_id === inbox.botId)) {
+export function reconcileDeliveries(runtime, inbox) {
+  for (const row of runtime.platform.deliveries.receivedByBot.all(inbox.botId)) {
+    const delivery = JSON.parse(row.data);
     runtime.reconcileRoomReply(inbox, delivery.event);
     const receipt = inbox.receipt(delivery.id);
     if (receipt?.revision === (delivery.revision ?? 1)) runtime.syncDelivery(inbox, receipt);

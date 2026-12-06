@@ -34,10 +34,13 @@ import * as executionLifecycle from './execution-lifecycle.mjs';
 import * as toolExecution from './tool-execution.mjs';
 
 const inactiveSessions = new Set(['completed', 'failed', 'stopped', 'unsupported', 'cancelled', 'not_submitted', 'idle']);
+const activeSessionWhere = `kind='platform-sessions' AND COALESCE(json_extract(data,'$.status'),'') NOT IN (${[...inactiveSessions].map(s => `'${s}'`).join(',')})
+  AND NOT (json_extract(data,'$.status') IS 'unknown' AND json_extract(data,'$.safe_to_disconnect') IS 1)`;
 
 export class SummonPlatform {
   constructor({ store, dataRoot, releaseRoot, models, attachments, workspaces = [], emit = () => {} }) {
     Object.assign(this, { store, dataRoot, releaseRoot, models, attachments, emit });
+    store.db.exec(`CREATE INDEX IF NOT EXISTS platform_active_sessions ON records(created_at) WHERE ${activeSessionWhere}`);
     this.draining = false;
     this.roomActivitySeq = new Map();
     this.roomActivityLog = new Map();
@@ -972,7 +975,11 @@ export class SummonPlatform {
   }
 
   activeSessions(exclude) {
-    return this.store.list(sessionRecords).filter(item => item.id !== exclude && this.isActiveSession(item)).length;
+    return this.store.db.prepare(`SELECT count(*) AS n FROM records INDEXED BY platform_active_sessions WHERE ${activeSessionWhere} AND id IS NOT ?`).get(exclude ?? null).n;
+  }
+
+  activeSessionRecords() {
+    return this.store.db.prepare(`SELECT data FROM records INDEXED BY platform_active_sessions WHERE ${activeSessionWhere} ORDER BY created_at,rowid`).all().map(row => JSON.parse(row.data));
   }
 
   isActiveSession(session) {
@@ -1333,8 +1340,9 @@ export class SummonPlatform {
     if (!room) return null;
     const deliveries = this.deliveries.deliveriesFor(message.id);
     const replies = this.room.repliesTo(roomId, message.id).filter(item => item.senderId !== 'user');
-    const relatedSessions = this.store.list(sessionRecords).filter(session =>
-      session.origin_room?.id === roomId && session.origin_message_id === message.id);
+    const relatedSessions = this.store.db.prepare(`SELECT data FROM records WHERE kind='platform-sessions'
+      AND json_extract(data,'$.origin_message_id')=? AND json_extract(data,'$.origin_room.id')=? ORDER BY created_at,rowid`)
+      .all(message.id, roomId).map(row => JSON.parse(row.data));
     const hasActiveSession = relatedSessions.some(session => !session.authority_revoked && this.isActiveSession(session));
     const hostFallback = relatedSessions.find(session => session.host_fallback_delivered_at) || null;
     const runtimeActivity = this.runtime?.messageActivity?.(roomId, message.id) || { inFlight: false, suspended: false };
@@ -1426,7 +1434,10 @@ export class SummonPlatform {
 
   recoverCalls() {
     this.store.transaction(() => {
-      for (const call of this.store.list('platform-calls')) {
+      for (const row of this.store.db.prepare(`SELECT data FROM records INDEXED BY platform_unfinished_calls WHERE kind='platform-calls'
+        AND json_extract(data,'$.status') IN ('prepared','submitted','unknown') AND (json_extract(data,'$.status')='prepared'
+          OR (json_extract(data,'$.status')='submitted' AND json_extract(data,'$.tool')='stop_session')) ORDER BY created_at,rowid`).all()) {
+        const call = JSON.parse(row.data);
         if (call.tool === 'stop_session' && call.status === 'submitted') {
           if (call.result?.targets) this.calls.finish(call.id, 'completed', call.result);
           continue;

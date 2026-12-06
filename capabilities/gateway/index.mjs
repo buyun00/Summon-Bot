@@ -162,6 +162,9 @@ export async function startGateway(options = {}) {
       runtime?.resumeRecoveredRuns?.({ kind: 'model', id: payload.id });
     }
     const event = type === 'push.notify' && payload ? { type, ...payload } : { type };
+    if (type === 'message' && payload?.roomId) Object.assign(event, { roomId: payload.roomId, messageId: payload.id, sequence: payload.sequence });
+    if (type === 'room' && payload?.id) event.roomId = payload.id;
+    if (type === 'execution' && payload?.room_id) event.roomId = payload.room_id;
     const line = `data: ${JSON.stringify(event)}\n\n`;
     for (const client of clients) {
       if (client.writableLength > 65536) client.destroy();

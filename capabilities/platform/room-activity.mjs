@@ -1,5 +1,3 @@
-import { sessionRecords } from './executions.mjs';
-
 export function currentRoomActivitySeq(platform, roomId) {
   return platform.roomActivitySeq.get(roomId) ?? 0;
 }
@@ -32,13 +30,14 @@ export function roomSharedResults(platform, roomId, { excludeBotId = null, limit
       updated_at: file.updated_at || file.created_at || null,
       read_ref: { kind: 'file', id: file.id },
     }));
-  const sessions = platform.store.list(sessionRecords)
-    .filter(s => s && !s.private_work && s.status === 'completed'
-      && (s.origin_room?.id === roomId || s.project_room?.id === roomId)
-      && (!excludeBotId || s.bot_id !== excludeBotId)
-      && (s.work_summary || s.live_progress))
-    .sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')))
-    .slice(0, Math.min(limit, 8))
+  const sessions = platform.store.db.prepare(`WITH scoped AS (
+      SELECT rowid AS pos FROM records INDEXED BY session_origin_owner WHERE kind='platform-sessions' AND json_extract(data,'$.origin_room.id')=?
+      UNION SELECT rowid FROM records INDEXED BY session_project_room WHERE kind='platform-sessions' AND json_extract(data,'$.project_room.id')=?)
+    SELECT data FROM scoped JOIN records ON records.rowid=scoped.pos WHERE json_extract(data,'$.status')='completed'
+      AND NOT COALESCE(json_extract(data,'$.private_work'),0) AND (? IS NULL OR json_extract(data,'$.bot_id') IS NOT ?)
+      AND (NULLIF(json_extract(data,'$.work_summary'),'') IS NOT NULL OR NULLIF(json_extract(data,'$.live_progress'),'') IS NOT NULL)
+    ORDER BY COALESCE(NULLIF(json_extract(data,'$.updated_at'),''),json_extract(data,'$.created_at'),'') DESC,records.created_at,records.rowid LIMIT ?`)
+    .all(roomId, roomId, excludeBotId, excludeBotId, Math.min(limit, 8)).map(row => JSON.parse(row.data))
     .map(s => ({
       id: String(s.id).slice(0, 8),
       bot: platform.actorLabel(s.bot_id),

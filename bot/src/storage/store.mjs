@@ -21,6 +21,19 @@ export class BotStore {
           CREATE INDEX IF NOT EXISTS runtime_route_state ON records(json_extract(data,'$.state')) WHERE kind='inbox-route';
           CREATE INDEX IF NOT EXISTS runtime_route_event ON records(json_extract(data,'$.event_id')) WHERE kind='inbox-route';
           CREATE INDEX IF NOT EXISTS runtime_run_conversation ON records(json_extract(data,'$.conversation_id')) WHERE kind='run';
+          CREATE INDEX IF NOT EXISTS runtime_run_state_conversation ON records(json_extract(data,'$.state'),json_extract(data,'$.conversation_id')) WHERE kind='run';
+          CREATE INDEX IF NOT EXISTS runtime_recoverable_suspended ON records(json_extract(data,'$.conversation_id'))
+            WHERE kind='run' AND json_extract(data,'$.state')='suspended' AND json_extract(data,'$.error.code')='connection_forbidden';
+          CREATE INDEX IF NOT EXISTS runtime_completed_prefix ON records(json_extract(data,'$.conversation_id'),json_extract(data,'$.public_prefix_end'))
+            WHERE kind='run' AND json_extract(data,'$.state')='completed';
+          CREATE INDEX IF NOT EXISTS runtime_latest_run ON records(json_extract(data,'$.conversation_id'),COALESCE(json_extract(data,'$.updated_at'),'')) WHERE kind='run';
+          CREATE INDEX IF NOT EXISTS runtime_completed_run_time ON records(json_extract(data,'$.conversation_id'),julianday(json_extract(data,'$.created_at'))) WHERE kind='run' AND json_extract(data,'$.state')='completed';
+          CREATE INDEX IF NOT EXISTS runtime_conversation_space ON records(json_extract(data,'$.space.id')) WHERE kind='conversation';
+          CREATE INDEX IF NOT EXISTS runtime_unregistered ON records(id) WHERE kind='conversation' AND NOT COALESCE(json_extract(data,'$.registered'),0);
+          CREATE INDEX IF NOT EXISTS runtime_wait_run ON records(json_extract(data,'$.run_id')) WHERE kind='wait';
+          CREATE INDEX IF NOT EXISTS runtime_call_run ON records(json_extract(data,'$.run_id')) WHERE kind='call';
+          CREATE INDEX IF NOT EXISTS runtime_delivery_event ON records(json_extract(data,'$.event_id')) WHERE kind='inbox-delivery';
+          CREATE INDEX IF NOT EXISTS runtime_input_pending ON records(json_extract(data,'$.receipt_pending')) WHERE kind='pi-input';
           PRAGMA user_version=1;`);
       }
     } catch (error) { this.db.close(); throw error; }

@@ -16,7 +16,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -125,7 +124,11 @@ class SummonStore(private val app: Context) {
     private val avatarFetchInFlight = mutableMapOf<String, Deferred<Bitmap?>>()
     private val roomReads = mutableSetOf<String>()
     private val latestReadsWaiting = mutableSetOf<String>()
-    private val olderReadsWaiting = mutableSetOf<String>()
+    private val olderReads = mutableSetOf<String>()
+    private var scheduledRoomID: String? = null
+    private val roomVersions = mutableMapOf<String, Int>()
+    private data class TaskSnapshot(val cursor: String, val records: List<SummonJson>, val tasks: List<SummonRoomTask>)
+    private val taskSnapshots = mutableMapOf<String, TaskSnapshot>()
     private var nodeGeneration = 0
     private var otherComposers = mutableMapOf<String, SummonJson>()
     private var connectionGeneration = 0
@@ -197,10 +200,10 @@ class SummonStore(private val app: Context) {
         if (client == null || foreground) return
         foreground = true
         val connection = connectionGeneration
-        refresh()
-        if (!foreground || connection != connectionGeneration) return
         startStream()
         startRecovery()
+        refresh()
+        if (!foreground || connection != connectionGeneration) return
         startPresenceLoop()
     }
 
@@ -240,7 +243,7 @@ class SummonStore(private val app: Context) {
         avatarFetchInFlight.clear()
         roomReads.clear()
         latestReadsWaiting.clear()
-        olderReadsWaiting.clear()
+        olderReads.clear(); scheduledRoomID = null
         optimisticRoomWork = emptyMap()
         isConnected = false; protocolReady = false; isLoading = false; isRefreshing = false; refreshAgain = false
         pendingMessages = pendingMessages.map { if (it.status == "sending") it.copy(status = "failed", error = "保存状态待确认。") else it }
@@ -330,7 +333,7 @@ class SummonStore(private val app: Context) {
         activeNodeID?.let { otherComposers[it] = currentComposer() }
         nodeGeneration++
         activeRoomRefreshJob?.cancel(); activeRoomRefreshJob = null
-        roomReads.clear(); latestReadsWaiting.clear(); olderReadsWaiting.clear()
+        roomReads.clear(); latestReadsWaiting.clear(); olderReads.clear(); scheduledRoomID = null
         sendingRoomIDs = emptySet()
         dismissingRoomIDs = emptySet()
         clearServerState()
@@ -519,15 +522,23 @@ class SummonStore(private val app: Context) {
                 if (connection != connectionGeneration || node != nodeGeneration) return
                 acceptStartup(startup)
                 if (!startup.ready) return
+                activeRoomID?.let { scheduleActiveRoomRefresh(it, 0L) }
             }
+            val requestedEpoch = historyEpoch
+            val requestedVersions = roomVersions.toMap()
             val state = withContext(Dispatchers.IO) { activeApi.requestJson("/api/state") }
             if (connection != connectionGeneration || node != nodeGeneration) return
             val epoch = state["historyEpoch"].string
-            if (historyEpoch != epoch) { messageHistory = emptyMap(); deliveries = emptyMap(); messageSummaries = emptyMap(); roomActivities = emptyMap(); cursors = emptyMap(); roomSuspendedRuns = emptyMap(); roomMessageStates = emptyMap() }
-            historyEpoch = epoch
+            if (requestedEpoch != historyEpoch && epoch != historyEpoch) { scheduleRefresh(); return }
+            if (historyEpoch != epoch) {
+                resetRoomHistory(epoch)
+                activeRoomID?.let { scheduleActiveRoomRefresh(it, 0L) }
+            }
+            val newerRooms = (rooms + archivedRooms).filter { requestedVersions[it.id] != roomVersions[it.id] }
             bots = (state["bots"].array ?: throw SummonApiException.invalidResponse).map(SummonBot::parse)
             rooms = (state["rooms"].array ?: throw SummonApiException.invalidResponse).map { SummonRoom.parse(it) }
             archivedRooms = state["archivedRooms"].array.orEmpty().map { SummonRoom.parse(it) }
+            newerRooms.filter { room(it.id) != null }.forEach(::upsertRoom)
             roomTasks = (rooms + archivedRooms).associate { it.id to it.tasks }.filterValues { it.isNotEmpty() }
             if (state["modelSettings"].obj != null) modelSummary = state["modelSettings"]
             if (state["fieldSummary"].obj != null) {
@@ -551,7 +562,6 @@ class SummonStore(private val app: Context) {
             }
             errorMessage = null
             lastSyncAt = System.currentTimeMillis()
-            activeRoomID?.takeIf { room(it) != null }?.let { loadRoom(it) }
             if (connection != connectionGeneration || node != nodeGeneration) return
             if (includeRemote) online.filter { it.id != activeNodeID }.forEach { scheduleRemoteRefresh(it.id) }
             if (connection == connectionGeneration && node == nodeGeneration) schedulePersistence()
@@ -858,26 +868,58 @@ class SummonStore(private val app: Context) {
 
     fun canLoadOlder(id: String): Boolean = id in cursors
 
+    private fun applyTaskPatch(items: List<SummonJson>, patch: SummonJson): List<SummonJson> {
+        val records = items.associateBy { it["id"].stringValue }.toMutableMap()
+        for (id in patch["removed"].array.orEmpty()) records.remove(id.stringValue)
+        for (item in patch["upserts"].array.orEmpty()) records[item["id"].stringValue] = item
+        for (update in patch["updates"].array.orEmpty()) {
+            val id = update["id"].stringValue
+            val record = requireNotNull(records[id]?.obj).toMutableMap()
+            record.putAll(update["values"].obj.orEmpty())
+            for (key in update["removedKeys"].array.orEmpty()) record.remove(key.stringValue)
+            for ((key, change) in update["lists"].obj.orEmpty()) {
+                record[key] = SummonJson.Arr(applyTaskPatch(record[key]?.array.orEmpty(), change))
+            }
+            records[id] = SummonJson.Obj(record)
+        }
+        val order = patch["order"].array?.map { it.stringValue } ?: items.map { it["id"].stringValue }
+        return order.map { requireNotNull(records[it]) }
+    }
+
+    private fun resetRoomHistory(epoch: String?) {
+        historyEpoch = epoch
+        messageHistory = emptyMap(); deliveries = emptyMap(); messageSummaries = emptyMap(); cursors = emptyMap()
+        roomActivities = emptyMap(); roomSuspendedRuns = emptyMap(); roomMessageStates = emptyMap(); roomExecutions = emptyMap(); roomTasks = emptyMap()
+        roomVersions.clear(); taskSnapshots.clear()
+    }
+
     suspend fun loadRoom(id: String, older: Boolean = false) {
         val api = client ?: return
         if (!protocolReady) return
-        if (!roomReads.add(id)) {
-            if (older) olderReadsWaiting.add(id) else latestReadsWaiting.add(id)
+        if (older) {
+            if (!olderReads.add(id)) return
+        } else if (!roomReads.add(id)) {
+            latestReadsWaiting.add(id)
             return
         }
         val connection = connectionGeneration
         val node = nodeGeneration
         try {
+            val requestedEpoch = historyEpoch
             val cursor = if (older) cursors[id] ?: return else null
-            val suffix = cursor?.let { "?cursor=" + SummonApiClient.component(it) }.orEmpty()
-            val (snapshot, execs) = coroutineScope {
-                val snapJob = async(Dispatchers.IO) { api.requestJson(roomPath(id) + "/messages" + suffix) }
-                val execJob = if (!older) async { runCatching { list("/api/executions?room=" + SummonApiClient.component(id)) }.getOrNull() } else null
-                snapJob.await() to execJob?.await()
-            }
+            val previousTasks = taskSnapshots[id]
+            val suffix = cursor?.let { "?taskSync=1&cursor=" + SummonApiClient.component(it) }
+                ?: ("?active=1&taskSync=1" + (previousTasks?.let { "&sinceTask=" + SummonApiClient.component(it.cursor) } ?: ""))
+            val snapshot = withContext(Dispatchers.IO) { api.requestJson(roomPath(id) + "/messages" + suffix) }
             if (connection != connectionGeneration || node != nodeGeneration) return
-            if (snapshot["historyEpoch"].string != historyEpoch) { scheduleRefresh(); return }
-            upsertRoom(SummonRoom.parse(snapshot["room"]))
+            val room = SummonRoom.parse(snapshot["room"])
+            if (room.id != id || (this.room(id) == null && activeRoomID != id)) return
+            if (older && (cursor != cursors[id] || requestedEpoch != historyEpoch)) return
+            if (snapshot["historyEpoch"].string != historyEpoch) {
+                if (older || requestedEpoch != historyEpoch) return
+                resetRoomHistory(snapshot["historyEpoch"].string)
+                scheduleRefresh()
+            }
             val page = snapshot["messages"].array.orEmpty().map { SummonMessage.parse(it) }
             val cached = messageHistory[id].orEmpty()
             val pageIDs = page.map(SummonMessage::id).toSet()
@@ -888,8 +930,6 @@ class SummonStore(private val app: Context) {
             if (older || all.firstOrNull()?.id == page.firstOrNull()?.id) {
                 val next = snapshot["cursor"].string
                 cursors = if (next != null) cursors + (id to next) else cursors - id
-            } else if (id !in cursors) {
-                all.firstOrNull()?.id?.let { cursors = cursors + (id to it) }
             }
             deliveries = deliveries + snapshot["deliveries"].obj.orEmpty().mapValues { SummonDelivery.list(it.value) }
             messageSummaries = messageSummaries + snapshot["summaries"].obj.orEmpty().mapValues { SummonMessageSummary.list(it.value) }
@@ -899,12 +939,27 @@ class SummonStore(private val app: Context) {
             if (!older) {
                 val nextActivities = SummonRoomActivity.list(snapshot["activities"])
                 val nextSuspended = snapshot["suspendedRuns"].array.orEmpty()
-                val nextTasks = snapshot["tasks"].array.orEmpty().mapNotNull(SummonRoomTask::parse)
+                val full = snapshot["tasks"].array
+                val taskCursor = snapshot["taskCursor"].string
+                val patches = snapshot["taskPatches"].array
+                val nextTasks = try {
+                    val records = full ?: patches.orEmpty().fold(previousTasks?.records.orEmpty(), ::applyTaskPatch)
+                    val tasks = if (previousTasks != null && full == null && patches.isNullOrEmpty()) previousTasks.tasks
+                        else records.mapNotNull(SummonRoomTask::parse)
+                    if (taskCursor != null) taskSnapshots[id] = TaskSnapshot(taskCursor, records, tasks)
+                    else taskSnapshots.remove(id)
+                    tasks
+                } catch (_: IllegalArgumentException) {
+                    taskSnapshots.remove(id)
+                    if (previousTasks != null) latestReadsWaiting.add(id)
+                    roomTasks[id].orEmpty()
+                }
                 roomActivities = roomActivities + (id to nextActivities)
                 roomSuspendedRuns = roomSuspendedRuns + (id to nextSuspended)
                 roomTasks = if (nextTasks.isNotEmpty()) roomTasks + (id to nextTasks) else roomTasks - id
-                rooms = rooms.map { if (it.id == id) it.copy(tasks = nextTasks) else it }
-                if (execs != null) roomExecutions = roomExecutions + (id to execs)
+                upsertRoom(room.copy(tasks = nextTasks, activities = nextActivities))
+                roomVersions[id] = (roomVersions[id] ?: 0) + 1
+                roomExecutions = roomExecutions + (id to snapshot["activeExecutions"].array.orEmpty())
                 reconcileOptimisticWork(id, all, nextActivities, nextSuspended)
             }
             val confirmed = page.filter(SummonMessage::isOwn).mapNotNull(SummonMessage::clientId).toSet()
@@ -917,11 +972,10 @@ class SummonStore(private val app: Context) {
         catch (error: Exception) { if (connection == connectionGeneration && node == nodeGeneration && id == activeRoomID) handle(error) }
         finally {
             if (connection == connectionGeneration && node == nodeGeneration) {
-                roomReads.remove(id)
-                if (latestReadsWaiting.remove(id) && activeRoomID == id) scope.launch {
-                    if (connection == connectionGeneration && node == nodeGeneration && activeRoomID == id) loadRoom(id, older = false)
-                } else if (olderReadsWaiting.remove(id) && activeRoomID == id) scope.launch {
-                    if (connection == connectionGeneration && node == nodeGeneration && activeRoomID == id) loadRoom(id, older = true)
+                if (older) olderReads.remove(id)
+                else {
+                    roomReads.remove(id)
+                    if (latestReadsWaiting.remove(id) && activeRoomID == id) scheduleActiveRoomRefresh(id, 0L)
                 }
             }
         }
@@ -1576,6 +1630,9 @@ class SummonStore(private val app: Context) {
         return request("/api/platform/read", "POST", SummonJson.obj("arguments" to SummonJson.obj("ref" to ref.toJson())))["result"]
     }
 
+    suspend fun executionPage(path: String, cursor: String? = null): SummonJson =
+        request(path + (if ('?' in path) "&" else "?") + "order=recent" + (cursor?.let { "&cursor=" + SummonApiClient.component(it) } ?: ""))
+
     suspend fun list(path: String): List<SummonJson> {
         val items = mutableListOf<SummonJson>()
         val visited = mutableSetOf<String>()
@@ -1612,9 +1669,18 @@ class SummonStore(private val app: Context) {
                                 if (connection == connectionGeneration && foreground) {
                                     isConnected = true
                                     when (event) {
-                                        is SummonStreamEvent.NodeChanged -> if (event.nodeID == activeNodeID) scheduleRefresh(includeRemote = false)
-                                            else scheduleRemoteRefresh(event.nodeID)
-                                        SummonStreamEvent.Change, SummonStreamEvent.Connected -> scheduleRefresh()
+                                        is SummonStreamEvent.NodeChanged -> if (event.nodeID == activeNodeID) {
+                                            activeRoomID?.takeIf { event.roomID == null || it == event.roomID }?.let { scheduleActiveRoomRefresh(it) }
+                                            scheduleRefresh(includeRemote = false, delayMs = if (event.roomID == null) 180L else 1500L)
+                                        } else scheduleRemoteRefresh(event.nodeID)
+                                        is SummonStreamEvent.Change -> {
+                                            activeRoomID?.takeIf { event.roomID == null || it == event.roomID }?.let { scheduleActiveRoomRefresh(it) }
+                                            scheduleRefresh(delayMs = if (event.roomID == null) 180L else 1500L)
+                                        }
+                                        SummonStreamEvent.Connected -> {
+                                            activeRoomID?.let { scheduleActiveRoomRefresh(it) }
+                                            scheduleRefresh()
+                                        }
                                         SummonStreamEvent.KeepAlive -> Unit
                                     }
                                 }
@@ -1649,14 +1715,16 @@ class SummonStore(private val app: Context) {
     }
 
     private fun scheduleActiveRoomRefresh(roomId: String, delayMs: Long = 120L) {
-        if (!foreground || !protocolReady) return
+        if (!foreground || !protocolReady || activeRoomID != roomId) return
+        if (activeRoomRefreshJob?.isActive == true && scheduledRoomID == roomId) return
         activeRoomRefreshJob?.cancel()
+        scheduledRoomID = roomId
         val connection = connectionGeneration
         val node = nodeGeneration
         activeRoomRefreshJob = scope.launch {
             if (delayMs > 0) delay(delayMs)
             activeRoomRefreshJob = null
-            if (foreground && connection == connectionGeneration && node == nodeGeneration) loadRoom(roomId)
+            if (foreground && connection == connectionGeneration && node == nodeGeneration && activeRoomID == roomId) loadRoom(roomId)
         }
     }
 
@@ -1687,11 +1755,11 @@ class SummonStore(private val app: Context) {
         }
     }
 
-    private fun scheduleRefresh(includeRemote: Boolean = true) {
+    private fun scheduleRefresh(includeRemote: Boolean = true, delayMs: Long = 180) {
         includeRemoteOnRefresh = includeRemoteOnRefresh || includeRemote
         if (!foreground || refreshJob != null) return
         refreshJob = scope.launch {
-            delay(180)
+            delay(delayMs)
             refreshJob = null
             val remote = includeRemoteOnRefresh
             includeRemoteOnRefresh = false
@@ -1701,8 +1769,11 @@ class SummonStore(private val app: Context) {
 
     private fun upsertRoom(room: SummonRoom) {
         val before = room(room.id)
-        if (before == null) rooms = rooms + room
-        else if ((room.revision ?: 0) >= (before.revision ?: 0)) rooms = rooms.map { if (it.id == room.id) room else it }
+        if (before != null && (room.revision ?: 0) < (before.revision ?: 0)) return
+        if (archivedRooms.any { it.id == room.id }) archivedRooms = archivedRooms.map { if (it.id == room.id) room else it }
+        else if (before != null) rooms = rooms.map { if (it.id == room.id) room else it }
+        else if (room.isArchived) archivedRooms = archivedRooms + room
+        else rooms = rooms + room
         schedulePersistence()
     }
 
@@ -1716,6 +1787,7 @@ class SummonStore(private val app: Context) {
     }
 
     private fun clearServerState() {
+        roomVersions.clear(); taskSnapshots.clear()
         avatarFetchInFlight.values.forEach { it.cancel() }
         avatarFetchInFlight.clear()
         userProfile = null; userAvatarBitmaps = emptyMap()

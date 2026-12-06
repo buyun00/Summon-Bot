@@ -21,13 +21,16 @@ export function conversationSummary(runtime, id) {
 }
 
 export function inputRun(runtime, inbox, conversation, runs) {
-  const latest = runtime.latestRun(runs, conversation.id);
+  const active = runtime.active.get(conversation.id);
+  const latest = runs ? runtime.latestRun(runs, conversation.id)
+    : active ? inbox.run(active.runId) : inbox.latestRun(conversation.id);
   if (conversation.kind !== 'room' || !latest || activeRunStates.has(latest.state) || runtime.active.has(conversation.id)) return latest;
   // A newer, completed fork does not remove a suspended fork's original inbox position.
-  const suspended = runs.filter(run => run.state === 'suspended' &&
+  const suspended = (runs || inbox.runsInStates(['suspended'], conversation.id)).filter(run => run.state === 'suspended' &&
     (inbox.hasOpenWaits(run.id) || run.route_ids.some(id => inbox.store.getRecord(R.route, id)?.state === 'pending')));
   return runtime.latestRun(suspended, conversation.id) ||
-    (latest.state === 'suspended' ? runtime.latestRun(runs.filter(run => run.state !== 'suspended'), conversation.id) : latest);
+    (latest.state !== 'suspended' ? latest : runs ? runtime.latestRun(runs.filter(run => run.state !== 'suspended'), conversation.id)
+      : inbox.latestRun(conversation.id, true));
 }
 
 export function latestRun(runtime, runs, id) {

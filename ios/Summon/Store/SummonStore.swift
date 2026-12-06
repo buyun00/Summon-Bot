@@ -64,7 +64,10 @@ final class SummonStore {
     @ObservationIgnored private var avatarFetchTasks: [String: Task<UIImage?, Never>] = [:]
     @ObservationIgnored private var roomReads: Set<String> = []
     @ObservationIgnored private var latestReadsWaiting: Set<String> = []
-    @ObservationIgnored private var olderReadsWaiting: Set<String> = []
+    @ObservationIgnored private var olderReads: Set<String> = []
+    @ObservationIgnored private var roomVersions: [String: Int] = [:]
+    @ObservationIgnored private var taskSnapshots: [String: (cursor: String, records: [SummonJSONValue], tasks: [SummonRoomTask])] = [:]
+    @ObservationIgnored private var scheduledRoomID: String?
     @ObservationIgnored private var nodeGeneration = 0
     @ObservationIgnored private var otherComposers: [String: LocalComposer] = [:]
     @ObservationIgnored private var connectionGeneration = 0
@@ -157,10 +160,10 @@ final class SummonStore {
         guard client != nil, !foreground else { return }
         foreground = true
         let connection = connectionGeneration
-        await refresh()
-        guard foreground, connection == connectionGeneration else { return }
         startStream()
         startRecovery()
+        await refresh()
+        guard foreground, connection == connectionGeneration else { return }
         startPresenceLoop()
     }
 
@@ -198,7 +201,7 @@ final class SummonStore {
         avatarFetchTasks.removeAll()
         roomReads.removeAll()
         latestReadsWaiting.removeAll()
-        olderReadsWaiting.removeAll()
+        olderReads.removeAll(); scheduledRoomID = nil
         optimisticRoomWork.removeAll()
         isConnected = false
         protocolReady = false
@@ -300,7 +303,7 @@ final class SummonStore {
         if let previous = activeNodeID { otherComposers[previous] = currentComposer() }
         nodeGeneration += 1
         activeRoomRefreshTask?.cancel(); activeRoomRefreshTask = nil
-        roomReads.removeAll(); latestReadsWaiting.removeAll(); olderReadsWaiting.removeAll()
+        roomReads.removeAll(); latestReadsWaiting.removeAll(); olderReads.removeAll(); scheduledRoomID = nil
         sendingRoomIDs.removeAll()
         dismissingRoomIDs.removeAll()
         clearServerState()
@@ -478,8 +481,7 @@ final class SummonStore {
             let online = nodes.filter(\.online)
             if pushGeneration != connection {
                 pushGeneration = connection
-                await SummonPush.shared.connect(client)
-                guard connection == connectionGeneration, node == nodeGeneration else { return }
+                Task { await SummonPush.shared.connect(client) }
             }
             guard !online.isEmpty else {
                 activateNode(nil, using: client)
@@ -505,22 +507,21 @@ final class SummonStore {
                 guard connection == connectionGeneration, node == nodeGeneration, !Task.isCancelled else { return }
                 acceptStartup(startup)
                 guard startup.ready else { return }
+                if let id = activeRoomID { scheduleActiveRoomRefresh(id, delayMs: 0) }
             }
+            let requestedEpoch = historyEpoch, requestedVersions = roomVersions
             let state = try await activeClient.request(SummonState.self, path: "/api/state")
             guard connection == connectionGeneration, node == nodeGeneration, !Task.isCancelled else { return }
+            if requestedEpoch != historyEpoch && state.historyEpoch != historyEpoch { scheduleRefresh(); return }
             if historyEpoch != state.historyEpoch {
-                messageHistory = [:]
-                deliveries = [:]
-                messageSummaries = [:]
-                roomActivities = [:]
-                cursors = [:]
-                roomSuspendedRuns = [:]
-                roomMessageStates = [:]
+                resetRoomHistory(to: state.historyEpoch)
+                if let id = activeRoomID { scheduleActiveRoomRefresh(id, delayMs: 0) }
             }
-            historyEpoch = state.historyEpoch
+            let newerRooms = (rooms + archivedRooms).filter { requestedVersions[$0.id] != roomVersions[$0.id] }
             bots = state.bots
             rooms = state.rooms
             archivedRooms = state.archivedRooms ?? []
+            for newer in newerRooms where room(id: newer.id) != nil { upsertRoom(newer) }
             roomTasks = Dictionary(uniqueKeysWithValues: (rooms + archivedRooms).compactMap { r in
                 guard let list = r.tasks, !list.isEmpty else { return nil }
                 return (r.id, list)
@@ -541,7 +542,6 @@ final class SummonStore {
             }
             errorMessage = nil
             lastSyncAt = Date()
-            if let id = activeRoomID, room(id: id) != nil { await loadRoom(id) }
             guard connection == connectionGeneration, node == nodeGeneration, !Task.isCancelled else { return }
             if includeRemote {
                 for other in online where other.id != activeNodeID { scheduleRemoteRefresh(other.id) }
@@ -832,39 +832,46 @@ final class SummonStore {
 
     func canLoadOlder(_ id: String) -> Bool { cursors[id] != nil }
 
+    private func resetRoomHistory(to epoch: String?) {
+        historyEpoch = epoch
+        messageHistory = [:]; deliveries = [:]; messageSummaries = [:]; cursors = [:]
+        roomActivities = [:]; roomSuspendedRuns = [:]; roomMessageStates = [:]; roomExecutions = [:]; roomTasks = [:]
+        roomVersions = [:]; taskSnapshots = [:]
+    }
+
     func loadRoom(_ id: String, older: Bool = false) async {
         guard protocolReady, let client else { return }
-        guard roomReads.insert(id).inserted else {
-            if older { olderReadsWaiting.insert(id) }
-            else { latestReadsWaiting.insert(id) }
+        if older {
+            guard olderReads.insert(id).inserted else { return }
+        } else if !roomReads.insert(id).inserted {
+            latestReadsWaiting.insert(id)
             return
         }
-        let connection = connectionGeneration, node = nodeGeneration
+        let connection = connectionGeneration, node = nodeGeneration, requestedEpoch = historyEpoch
         defer {
             if connection == connectionGeneration, node == nodeGeneration {
-                roomReads.remove(id)
-                if latestReadsWaiting.remove(id) != nil, activeRoomID == id {
-                    Task {
-                        if connection == connectionGeneration, node == nodeGeneration, activeRoomID == id { await loadRoom(id, older: false) }
-                    }
-                } else if olderReadsWaiting.remove(id) != nil, activeRoomID == id {
-                    Task {
-                        if connection == connectionGeneration, node == nodeGeneration, activeRoomID == id { await loadRoom(id, older: true) }
-                    }
+                if older { olderReads.remove(id) }
+                else {
+                    roomReads.remove(id)
+                    if latestReadsWaiting.remove(id) != nil, activeRoomID == id { scheduleActiveRoomRefresh(id, delayMs: 0) }
                 }
             }
         }
         let cursor = older ? cursors[id] : nil
         if older && cursor == nil { return }
-        let suffix = cursor.map { "?cursor=\(SummonAPIClient.component($0))" } ?? ""
+        let previousTasks = taskSnapshots[id]
+        let suffix = cursor.map { "?taskSync=1&cursor=\(SummonAPIClient.component($0))" }
+            ?? ("?active=1&taskSync=1" + (previousTasks.map { "&sinceTask=" + SummonAPIClient.component($0.cursor) } ?? ""))
         do {
-            async let snapshotRequest = client.request(SummonRoomSnapshot.self, path: Self.roomPath(id) + "/messages" + suffix)
-            async let execsRequest: [SummonJSONValue]? = older ? nil : (try? await list("/api/executions?room=" + SummonAPIClient.component(id)))
-            let snapshot = try await snapshotRequest
-            let execs = await execsRequest
+            let snapshot = try await client.request(SummonRoomSnapshot.self, path: Self.roomPath(id) + "/messages" + suffix)
             guard connection == connectionGeneration, node == nodeGeneration, !Task.isCancelled else { return }
-            guard snapshot.historyEpoch == historyEpoch else { scheduleRefresh(); return }
-            upsertRoom(snapshot.room)
+            guard snapshot.room.id == id, room(id: id) != nil || activeRoomID == id else { return }
+            if older && (cursor != cursors[id] || requestedEpoch != historyEpoch) { return }
+            if snapshot.historyEpoch != historyEpoch {
+                guard requestedEpoch == historyEpoch, !older else { return }
+                resetRoomHistory(to: snapshot.historyEpoch)
+                scheduleRefresh()
+            }
             let cached = messageHistory[id] ?? []
             let pageIDs = Set(snapshot.messages.map(\.id))
             let retainCache = older || cached.contains { pageIDs.contains($0.id) }
@@ -875,7 +882,6 @@ final class SummonStore {
             messageHistory[id] = sortedMessages
             let oldest = sortedMessages.first?.id
             if older || oldest == snapshot.messages.first?.id { cursors[id] = snapshot.cursor }
-            else if cursors[id] == nil { cursors[id] = oldest }
             deliveries.merge(snapshot.deliveries ?? [:]) { _, new in new }
             messageSummaries.merge(snapshot.summaries ?? [:]) { _, new in new }
             if let states = snapshot.messageStates {
@@ -890,16 +896,36 @@ final class SummonStore {
                 let nextSuspended = snapshot.suspendedRuns ?? []
                 roomActivities[id] = nextActivities
                 roomSuspendedRuns[id] = nextSuspended
-                let nextTasks = snapshot.tasks ?? []
+                var nextTasks = roomTasks[id] ?? []
+                do {
+                    if let full = snapshot.tasks {
+                        nextTasks = try JSONDecoder().decode([SummonRoomTask].self, from: JSONEncoder().encode(full))
+                        taskSnapshots[id] = snapshot.taskCursor.map { ($0, full, nextTasks) }
+                    } else if let previousTasks, let patches = snapshot.taskPatches, let cursor = snapshot.taskCursor {
+                        if patches.isEmpty {
+                            nextTasks = previousTasks.tasks
+                            taskSnapshots[id] = (cursor, previousTasks.records, nextTasks)
+                        } else {
+                            let records = try patches.reduce(previousTasks.records) { try $1.apply(to: $0) }
+                            nextTasks = try JSONDecoder().decode([SummonRoomTask].self, from: JSONEncoder().encode(records))
+                            taskSnapshots[id] = (cursor, records, nextTasks)
+                        }
+                    }
+                } catch {
+                    taskSnapshots[id] = nil
+                    if previousTasks != nil { latestReadsWaiting.insert(id) }
+                }
                 if !nextTasks.isEmpty {
                     roomTasks[id] = nextTasks
                 } else {
                     roomTasks.removeValue(forKey: id)
                 }
-                if let index = rooms.firstIndex(where: { $0.id == id }) {
-                    rooms[index].tasks = nextTasks
-                }
-                if let execs { roomExecutions[id] = execs }
+                var updatedRoom = snapshot.room
+                updatedRoom.tasks = nextTasks
+                updatedRoom.activities = nextActivities
+                upsertRoom(updatedRoom)
+                roomVersions[id, default: 0] += 1
+                roomExecutions[id] = snapshot.activeExecutions ?? []
                 reconcileOptimisticWork(roomID: id, messages: sortedMessages, activities: nextActivities, suspendedRuns: nextSuspended)
             }
             let confirmed = Set(snapshot.messages.filter(\.isOwn).compactMap(\.clientId))
@@ -1545,6 +1571,11 @@ final class SummonStore {
         return try await request(path: "/api/platform/read", method: "POST", body: .object(["arguments": .object(["ref": ref.json])]))["result"]
     }
 
+    func executionPage(_ path: String, cursor: String? = nil) async throws -> SummonJSONValue {
+        let endpoint = path + (path.contains("?") ? "&" : "?") + "order=recent"
+        return try await request(path: endpoint + (cursor.map { "&cursor=" + SummonAPIClient.component($0) } ?? ""))
+    }
+
     func list(_ path: String) async throws -> [SummonJSONValue] {
         var cursor: String?
         var items: [SummonJSONValue] = []
@@ -1612,19 +1643,26 @@ final class SummonStore {
         isConnected = true
         switch event {
         case .connected:
+            if let id = activeRoomID { scheduleActiveRoomRefresh(id) }
             scheduleRefresh()
-        case .nodeChanged(let id):
-            if id == activeNodeID { scheduleRefresh(includeRemote: false) }
+        case .change(let changedRoom):
+            if let room = activeRoomID, changedRoom == nil || changedRoom == room { scheduleActiveRoomRefresh(room) }
+            scheduleRefresh(delayMs: changedRoom == nil ? 180 : 1500)
+        case .nodeChanged(let id, let changedRoom):
+            if id == activeNodeID {
+                if let room = activeRoomID, changedRoom == nil || changedRoom == room { scheduleActiveRoomRefresh(room) }
+                scheduleRefresh(includeRemote: false, delayMs: changedRoom == nil ? 180 : 1500)
+            }
             else { scheduleRemoteRefresh(id) }
-        case .change:
-            scheduleRefresh()
         case .keepAlive: break
         }
     }
 
     private func scheduleActiveRoomRefresh(_ roomID: String, delayMs: Int = 120) {
-        guard foreground, protocolReady else { return }
+        guard foreground, protocolReady, activeRoomID == roomID else { return }
+        if activeRoomRefreshTask != nil && scheduledRoomID == roomID { return }
         activeRoomRefreshTask?.cancel()
+        scheduledRoomID = roomID
         let connection = connectionGeneration, node = nodeGeneration
         activeRoomRefreshTask = Task { [weak self] in
             if delayMs > 0 {
@@ -1633,6 +1671,7 @@ final class SummonStore {
             guard let self, self.foreground, connection == self.connectionGeneration else { return }
             guard node == self.nodeGeneration else { return }
             self.activeRoomRefreshTask = nil
+            guard self.activeRoomID == roomID else { return }
             await self.loadRoom(roomID)
         }
     }
@@ -1672,12 +1711,12 @@ final class SummonStore {
         }
     }
 
-    private func scheduleRefresh(includeRemote: Bool = true) {
+    private func scheduleRefresh(includeRemote: Bool = true, delayMs: Int = 180) {
         includeRemoteOnRefresh = includeRemoteOnRefresh || includeRemote
         guard foreground, refreshTask == nil else { return }
         let connection = connectionGeneration
         refreshTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(delayMs)) } catch { return }
             guard let self, connection == self.connectionGeneration else { return }
             self.refreshTask = nil
             let includeRemote = self.includeRemoteOnRefresh
@@ -1693,7 +1732,7 @@ final class SummonStore {
         bots = []; rooms = []; archivedRooms = []; messageHistory = [:]; deliveries = [:]; messageSummaries = [:]; cursors = [:]; roomExecutions = [:]
         roomActivities = [:]; roomTasks = [:]; draftTaskIDs = [:]; draftTaskTitles = [:]; optimisticRoomWork = [:]; roomSuspendedRuns = [:]; roomMessageStates = [:]
         pendingMessages = []; drafts = [:]; draftAttachments = [:]; draftMentions = [:]; draftReplies = [:]; draftReferences = [:]
-        selectedRoomID = nil; activeRoomID = nil; historyEpoch = nil; lastSyncAt = nil; modelSummary = .null
+        selectedRoomID = nil; activeRoomID = nil; historyEpoch = nil; roomVersions = [:]; taskSnapshots = [:]; lastSyncAt = nil; modelSummary = .null
         fieldSummary = SummonFieldSummary(); proactiveSettings = .null; fieldOverview = .null; summonDetail = .null
     }
 
@@ -1706,7 +1745,10 @@ final class SummonStore {
     private func upsertRoom(_ room: SummonRoom) {
         if let index = rooms.firstIndex(where: { $0.id == room.id }) {
             if (room.revision ?? 0) >= (rooms[index].revision ?? 0) { rooms[index] = room }
-        } else { rooms.append(room) }
+        } else if let index = archivedRooms.firstIndex(where: { $0.id == room.id }) {
+            if (room.revision ?? 0) >= (archivedRooms[index].revision ?? 0) { archivedRooms[index] = room }
+        } else if room.isArchived { archivedRooms.append(room) }
+        else { rooms.append(room) }
         schedulePersistence()
     }
 

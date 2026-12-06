@@ -72,6 +72,7 @@ export class RoomDreamer {
     this.inFlightRooms = new Set();
     this.controllers = new Map();
     this.backoffUntil = new Map();
+    this.quietRooms = new Map();
     this.initialTimer = null;
     this.interval = null;
     this.closed = false;
@@ -122,7 +123,7 @@ export class RoomDreamer {
       }));
 
     const activeSessions = [];
-    for (const session of this.platform.store.list('platform-sessions')) {
+    for (const session of this.platform.executions.liveSessions()) {
       if (session.authority_revoked || session.control?.state !== 'active') continue;
       if (!LIVE_SESSION_STATUSES.has(session.status)) continue;
       const inRoom = session.origin_room?.id === roomId
@@ -152,8 +153,17 @@ export class RoomDreamer {
       if (this.inFlightRooms.has(room.id)) continue;
       if (nowMs < (this.backoffUntil.get(room.id) || 0)) continue;
 
-      const snapshot = this.platform.room.publicHistoryForPlatform(room.id);
-      if (!snapshot || snapshot.messages.length <= KEEP_LIVE_TAIL_MESSAGES) continue;
+      const latest = this.platform.room.lastSavedMessage.get(room.id);
+      if (!latest) continue;
+      const summary = this.platform.store.get('room-public-history', room.id) || null;
+      const stamp = [latest.sequence, summary?.sequence ?? 0, this.platform.room.lastMessageChange.get(room.id)?.updated_at, userName].join('/');
+      const quiet = this.quietRooms.get(room.id);
+      if (quiet?.stamp === stamp && nowMs < quiet.until) continue;
+      const snapshot = this.platform.room.publicHistoryForPlatform(room.id, latest, summary);
+      if (!snapshot || snapshot.messages.length <= KEEP_LIVE_TAIL_MESSAGES) {
+        this.quietRooms.set(room.id, { stamp, until: Infinity });
+        continue;
+      }
 
       const candidates = snapshot.messages.slice(0, snapshot.messages.length - KEEP_LIVE_TAIL_MESSAGES);
       const lastMsgMs = Date.parse(snapshot.messages.at(-1)?.createdAt || 0) || 0;
@@ -166,8 +176,13 @@ export class RoomDreamer {
         candidates.length >= IDLE_MIN_MESSAGES || prefixTokenCost >= IDLE_MIN_TOKENS
       );
       const busyTriggered = prefixTokenCost >= BUSY_SOFT_WATERMARK_TOKENS;
-      if (!idleTriggered && !busyTriggered) continue;
+      if (!idleTriggered && !busyTriggered) {
+        const eligibleWhenIdle = lastMsgMs && (candidates.length >= IDLE_MIN_MESSAGES || prefixTokenCost >= IDLE_MIN_TOKENS);
+        this.quietRooms.set(room.id, { stamp, until: eligibleWhenIdle ? lastMsgMs + IDLE_THRESHOLD_MS : Infinity });
+        continue;
+      }
 
+      this.quietRooms.delete(room.id);
       void this.dreamRoom(room.id, snapshot, candidates, userName, busyTriggered ? 'busy_watermark' : 'idle');
     }
   }

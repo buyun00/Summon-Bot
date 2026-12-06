@@ -398,6 +398,8 @@ export class ChatroomService {
     Object.assign(this, { store, manager, attachments, platform, emit });
     store.db.exec(`
       CREATE INDEX IF NOT EXISTS records_room ON records(kind,json_extract(data,'$.roomId'),created_at);
+      CREATE INDEX IF NOT EXISTS room_message_sequence ON records(kind) WHERE kind='messages';
+      CREATE INDEX IF NOT EXISTS room_message_updated ON records(json_extract(data,'$.roomId'),updated_at) WHERE kind='messages';
       CREATE INDEX IF NOT EXISTS records_message_client ON records(
         json_extract(data,'$.roomId'),json_extract(data,'$.senderId'),json_extract(data,'$.clientId')
       ) WHERE kind='messages' AND json_extract(data,'$.clientId') IS NOT NULL;
@@ -450,7 +452,10 @@ export class ChatroomService {
     store.db.exec(`CREATE INDEX IF NOT EXISTS room_observation_activity ON records(json_extract(data,'$.roomId')) WHERE ${roomActivity}`);
     const roomRange = `FROM records WHERE ${roomActivity} AND json_extract(data,'$.roomId')=?`;
     this.lastActivity = store.db.prepare(`SELECT id,rowid AS sequence ${roomRange} ORDER BY rowid DESC LIMIT 1`);
-    this.lastSavedMessage = store.db.prepare(`SELECT id,rowid AS sequence ${roomRange} AND kind='messages' ORDER BY rowid DESC LIMIT 1`);
+    this.lastSavedMessage = store.db.prepare(`SELECT id,rowid AS sequence FROM records INDEXED BY room_observation_activity
+      WHERE ${roomActivity} AND json_extract(data,'$.roomId')=? AND kind='messages' ORDER BY rowid DESC LIMIT 1`);
+    this.lastMessageChange = store.db.prepare(`SELECT updated_at FROM records INDEXED BY room_message_updated WHERE kind='messages'
+      AND json_extract(data,'$.roomId')=? ORDER BY updated_at DESC LIMIT 1`);
     this.activityRange = store.db.prepare(`SELECT kind,rowid AS sequence,data ${roomRange}
       AND rowid>? AND rowid<=? AND (kind='messages' OR rowid>?) ORDER BY rowid`);
     this.countMessage = store.db.prepare(`SELECT rowid AS sequence,data ${roomRange}
@@ -705,12 +710,10 @@ export class ChatroomService {
     return { messages, end };
   }
 
-  publicHistoryForPlatform(roomId) {
+  publicHistoryForPlatform(roomId, latest = this.lastSavedMessage.get(roomId), summary = this.store.get('room-public-history', roomId) || null) {
     const room = this.store.get('rooms', roomId);
     if (!room) return null;
-    const latest = this.lastSavedMessage.get(roomId);
     const end = latest?.sequence ?? 0;
-    const summary = this.store.get('room-public-history', roomId) || null;
     const userName = this.currentUserName();
     const raw = end > (summary?.sequence ?? 0)
       ? this.publicMessages.all(roomId, summary?.sequence ?? 0, end).map(row => rowMessage(row, userName))

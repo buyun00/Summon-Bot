@@ -1,5 +1,4 @@
 import { executionRef as conversationRef, now, recordKey, runtimeRecords as R, sessionRef, activeRunStates, liveSessionStatuses } from '../storage/runtime-records.mjs';
-import { sessionRecords } from '../../../capabilities/platform/executions.mjs';
 import { compactActivityText, ensureDoingText } from './tool-activity.mjs';
 
 export function roomLivePresence(runtime, roomId) {
@@ -116,7 +115,7 @@ export function conversationLiveProgress(runtime, conversationId) {
   return runtime.conversationActivities.get(conversationId)?.text || null;
 }
 
-export function roomActivities(runtime, roomId) {
+export function roomActivities(runtime, roomId, sessions) {
   if (!roomId) return [];
   const byBot = new Map();
   const nowMs = Date.now();
@@ -131,7 +130,7 @@ export function roomActivities(runtime, roomId) {
   }
 
   // 1. Live active sessions in this room (Codex, CLI, MCP, Pi)
-  for (const session of runtime.platform.store.list(sessionRecords)) {
+  for (const session of sessions || runtime.platform.executions.liveSessions()) {
     if (session.authority_revoked || session.control?.state !== 'active') continue;
     if (!liveSessionStatuses.has(session.status)) continue;
     const matchRoom = session.origin_room?.id === roomId
@@ -214,12 +213,9 @@ export function roomHasActiveWork(runtime, roomId) {
     if (runtime.roomIdForConversation(job.conversation) === roomId) return true;
   }
   for (const inbox of runtime.inboxes.values()) {
-    for (const conv of inbox.store.listRecords(R.conversation)) {
-      if (runtime.roomIdForConversation(conv) !== roomId) continue;
-      if (runtime.starting.has(conv.id)) return true;
-      for (const run of inbox.runs(conv.id)) {
-        if (['pending', 'running', 'waiting', 'interrupted', 'retry'].includes(run.state)) return true;
-      }
+    const ids = new Set([...runtime.starting.keys(), ...inbox.runConversationIDs([...activeRunStates])]);
+    for (const id of ids) {
+      if (runtime.roomIdForConversation(inbox.conversation(id)) === roomId) return true;
     }
   }
   return false;
@@ -232,10 +228,10 @@ export function isSupersededSuspendedRun(runtime, inbox, runs, run) {
   if (!run || run.state !== 'suspended') return false;
   const runCreatedMs = Date.parse(run.created_at || 0);
   if (!Number.isFinite(runCreatedMs) || runCreatedMs <= 0) return false;
-  const newerCompleted = runs.filter(other =>
+  const newerCompleted = runs ? runs.filter(other =>
     other.id !== run.id && other.state === 'completed' && Date.parse(other.created_at || 0) > runCreatedMs,
-  );
-  if (!newerCompleted.length) return false;
+  ).length : inbox.newerCompletionCount(run, STALE_SUSPENDED_NEWER_COMPLETED);
+  if (!newerCompleted) return false;
   if (!inbox.hasOpenWaits(run.id)) return true;
   const hasLiveSession = inbox.waits(run.id).some(wait => {
     const target = wait.target;
@@ -244,18 +240,17 @@ export function isSupersededSuspendedRun(runtime, inbox, runs, run) {
     return Boolean(sess && runtime.platform.isActiveSession(sess));
   });
   if (hasLiveSession) return false;
-  return newerCompleted.length >= STALE_SUSPENDED_NEWER_COMPLETED || (Date.now() - runCreatedMs) >= STALE_SUSPENDED_AGE_MS;
+  return newerCompleted >= STALE_SUSPENDED_NEWER_COMPLETED || (Date.now() - runCreatedMs) >= STALE_SUSPENDED_AGE_MS;
 }
 
-export function botActivityState(runtime, bot) {
+export function botActivityState(runtime, bot, sessions) {
   if (!bot || bot.enabled === false) return 'paused';
   const botId = bot.id;
   for (const job of runtime.active.values()) {
     if (job.inbox?.botId === botId) return 'working';
   }
   if (runtime.fastRead?.isActiveBot?.(botId)) return 'working';
-  const sessions = runtime.platform.store.list(sessionRecords);
-  for (const session of sessions) {
+  for (const session of sessions || runtime.platform.activeSessionRecords()) {
     if (session.authority_revoked || session.control?.state !== 'active') continue;
     if ((session.bot_id === botId || session.execution_actor?.id === botId || session.owner?.id === botId) &&
         runtime.platform.isActiveSession(session)) {
@@ -264,15 +259,9 @@ export function botActivityState(runtime, bot) {
   }
   const inbox = runtime.inboxes.get(botId);
   if (inbox) {
-    let hasSuspended = false;
-    for (const conv of inbox.store.listRecords(R.conversation)) {
-      const convRuns = inbox.runs(conv.id);
-      for (const run of convRuns) {
-        if (['running', 'waiting', 'retry'].includes(run.state)) return 'working';
-        if (run.state === 'suspended' && !isSupersededSuspendedRun(runtime, inbox, convRuns, run)) hasSuspended = true;
-      }
-    }
-    if (hasSuspended) return 'error';
+    if (inbox.runConversationIDs(['running','waiting','retry']).some(id => inbox.conversation(id))) return 'working';
+    if (inbox.runsInStates(['suspended']).some(run => inbox.conversation(run.conversation_id) &&
+      !isSupersededSuspendedRun(runtime, inbox, null, run))) return 'error';
   }
   return 'idle';
 }
@@ -285,12 +274,10 @@ export function suspendedRunsForRoom(runtime, roomId) {
     if (member === 'user') continue;
     const inbox = runtime.inboxes.get(member);
     if (!inbox) continue;
-    const conversations = inbox.store.listRecords(R.conversation).filter(c => c.kind === 'room' && c.space?.id === roomId && !c.session_id);
+    const conversations = inbox.list(R.conversation, 'space.id', roomId).filter(c => c.kind === 'room' && !c.session_id);
     for (const conversation of conversations) {
-      const convRuns = inbox.runs(conversation.id);
-      for (const run of convRuns) {
-        if (run.state !== 'suspended') continue;
-        if (isSupersededSuspendedRun(runtime, inbox, convRuns, run)) continue;
+      for (const run of inbox.runsInStates(['suspended'], conversation.id)) {
+        if (isSupersededSuspendedRun(runtime, inbox, null, run)) continue;
         const eventIds = [...new Set([...(run.injected_event_ids || []), ...(run.pending_event_ids || [])])];
         results.push({
           run_id: run.id,

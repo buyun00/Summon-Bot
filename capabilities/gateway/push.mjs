@@ -224,7 +224,7 @@ export class PushService {
   }
   async drain() {
     const cursor = this.store.get('push-state', 'cursor');
-    const rows = this.messages.db.prepare("SELECT rowid AS seq,data FROM records WHERE kind='messages' AND rowid>? ORDER BY rowid LIMIT 100").all(cursor.seq);
+    const rows = this.messages.db.prepare("SELECT rowid AS seq,data FROM records INDEXED BY room_message_sequence WHERE kind='messages' AND rowid>? ORDER BY rowid LIMIT 100").all(cursor.seq);
     const notified = [];
     this.store.transaction(() => {
       const devices = this.store.list('push-devices');

@@ -53,6 +53,7 @@ struct SummonObjectList: View {
     @State private var loading = false
     @State private var error: String?
     @State private var editor: SummonEditorRoute?
+    @State private var nextCursor: String?
 
     private var path: String {
         guard let space else { return section.endpoint }
@@ -90,6 +91,9 @@ struct SummonObjectList: View {
                             }
                         }
                     }
+                }
+                if nextCursor != nil {
+                    Button("加载更多执行记录") { Task { await reload(more: true) } }.disabled(loading)
                 }
             case .files:
                 ForEach(items, id: \.prettyPrinted) { item in
@@ -204,13 +208,18 @@ struct SummonObjectList: View {
         }
     }
 
-    private func reload() async {
+    private func reload(more: Bool = false) async {
         guard store.protocolReady, !loading else { return }
         loading = true; error = nil
         defer { loading = false }
         do {
             if section == .bots { await store.refresh(); return }
-            if section == .connections {
+            if section == .executions {
+                let page = try await store.executionPage(path, cursor: more ? nextCursor : nil)
+                guard !Task.isCancelled else { return }
+                items = (more ? items : []) + (page["items"].array ?? [])
+                nextCursor = page["next_cursor"].string
+            } else if section == .connections {
                 async let enginesRes = store.request(path: "/api/engines")
                 async let workspaces = store.list("/api/workspaces")
                 let (e, w) = try await (enginesRes, workspaces)
@@ -1071,6 +1080,7 @@ private struct WorkspaceOverviewList: View {
     @Environment(SummonStore.self) private var store
     let onOpenRoom: (String) -> Void
     @State private var executions: [SummonJSONValue] = []
+    @State private var nextCursor: String?
     @State private var files: [SummonJSONValue] = []
     @State private var expandedRooms: Set<String> = []
     @State private var expandedBots: Set<String> = []
@@ -1166,6 +1176,9 @@ private struct WorkspaceOverviewList: View {
                         }
                     }
                 }
+            }
+            if nextCursor != nil {
+                Button("加载更多执行记录") { Task { await reload(more: true) } }.disabled(loading)
             }
         }
         .listStyle(.insetGrouped)
@@ -1368,16 +1381,16 @@ private struct WorkspaceOverviewList: View {
         }
     }
 
-    private func reload() async {
+    private func reload(more: Bool = false) async {
         guard store.protocolReady, !loading else { return }
         loading = true; error = nil
         defer { loading = false }
         do {
-            async let execList = store.list("/api/executions")
-            async let fileList = store.list("/api/files")
-            let (e, f) = try await (execList, fileList)
-            executions = e
-            files = f
+            let page = try await store.executionPage("/api/executions", cursor: more ? nextCursor : nil)
+            guard !Task.isCancelled else { return }
+            executions = (more ? executions : []) + (page["items"].array ?? [])
+            nextCursor = page["next_cursor"].string
+            if !more { files = try await store.list("/api/files") }
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
         }

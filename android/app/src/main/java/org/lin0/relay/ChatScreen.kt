@@ -295,6 +295,7 @@ fun ChatScreen(
     var activeExecutionRef by remember(roomID) { mutableStateOf<SummonReference?>(null) }
     var executionsExpanded by remember(roomID) { mutableStateOf(false) }
     var drawerShowsExecutions by remember(roomID) { mutableStateOf(false) }
+    var recentExecutions by remember(roomID) { mutableStateOf<List<SummonJson>>(emptyList()) }
     var activityTickerIndex by remember(roomID) { mutableIntStateOf(0) }
     var lastWorkingTickerItem by remember(roomID) { mutableStateOf<ActiveBotStatus?>(null) }
     val safeActivityIndex = if (activeBotItems.isEmpty()) 0 else activityTickerIndex % activeBotItems.size
@@ -691,7 +692,7 @@ fun ChatScreen(
                     )
                 }
                 val liveExecs = sortedExecs.filter { it["status"].stringValue in LIVE_EXECUTION_STATUSES }
-                val visibleExecs = liveExecs + sortedExecs.filter { it["status"].stringValue !in LIVE_EXECUTION_STATUSES }.take(3)
+                val visibleExecs = liveExecs + recentExecutions.filter { it["status"].stringValue !in LIVE_EXECUTION_STATUSES }.take(3)
                 val liveExecBots = liveExecs.mapNotNull { it["execution_actor"]["id"].string ?: it["bot_id"].string }.toSet()
                 val syntheticLive = activeBotItems.filter { it.key !in liveExecBots }
                 val activeCount = liveExecs.size + syntheticLive.size
@@ -788,17 +789,15 @@ fun ChatScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.textSecondary,
                                 )
-                                if (visibleExecs.isNotEmpty() || activeCount > 0) {
-                                    Text(
-                                        "明细",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.textSecondary,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .clickable { drawerShowsExecutions = true }
-                                            .padding(horizontal = 5.dp, vertical = 2.dp),
-                                    )
-                                }
+                                Text(
+                                    "明细",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { drawerShowsExecutions = true }
+                                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                                )
                                 IconButton(
                                     onClick = { executionsExpanded = false },
                                     modifier = Modifier.size(24.dp),
@@ -1242,6 +1241,14 @@ fun ChatScreen(
                         }
                     }
                 }
+                }
+            }
+            LaunchedEffect(roomID, executionsExpanded, drawerShowsExecutions, selectedTask?.id, store.protocolReady) {
+                if (executionsExpanded && (selectedTask == null || drawerShowsExecutions) && store.protocolReady) {
+                    try {
+                        recentExecutions = store.executionPage("/api/executions?room=" + SummonApiClient.component(roomID))["items"].array.orEmpty()
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (error: Exception) { localError = error.localizedMessage }
                 }
             }
             LaunchedEffect(activeBotItems.map { it.key }) {

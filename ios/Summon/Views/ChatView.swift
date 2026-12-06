@@ -20,6 +20,8 @@ struct ChatView: View {
     @State private var activeExecutionRef: SummonReference?
     @State private var executionsExpanded = false
     @State private var drawerShowsExecutions = false
+    @State private var showExecutionHistory = false
+    @State private var recentExecutions: [SummonJSONValue] = []
     @State private var selectedTaskID: String?
     @State private var activityTickerIndex = 0
     @State private var lastWorkingTickerItem: ActiveBotItem?
@@ -27,6 +29,7 @@ struct ChatView: View {
     @State private var quoteScrollID: String?
     @State private var nearBottom = true
     @State private var userScrolling = false
+    @State private var scrollGesture = 0
     @State private var sentRevision = 0
     @State private var confirmStopRoom = false
     @State private var confirmStopTask: SummonRoomTask?
@@ -334,28 +337,46 @@ struct ChatView: View {
                         }
                     }
                     if store.canLoadOlder(roomID) {
-                        Button("加载更早消息") { Task { await store.loadRoom(roomID, older: true) } }
+                        Button("加载更早消息") {
+                            let first = visibleMessages.first?.stableListID, gesture = scrollGesture
+                            nearBottom = false
+                            Task { @MainActor in
+                                await store.loadRoom(roomID, older: true)
+                                if let first, first != visibleMessages.first?.stableListID, gesture == scrollGesture, !nearBottom {
+                                    proxy.scrollTo(first, anchor: .top)
+                                }
+                            }
+                        }
                             .buttonStyle(.bordered).disabled(!store.protocolReady)
                             .padding(.bottom, 12)
                     }
                     timelineRows
-                    Color.clear.frame(height: 18).id("conversation-bottom")
+                    Color.clear.frame(height: 12).id("conversation-bottom").accessibilityHidden(true)
                 }
-                .padding(.horizontal, 18).padding(.top, 18).padding(.bottom, 8)
+                .padding(.horizontal, 18).padding(.top, 18)
             }
             .scrollDismissesKeyboard(.interactively)
             .scrollEdgeEffectStyle(.soft, for: .all)
-            .defaultScrollAnchor(.bottom)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.bottom, for: .alignment)
+            .defaultScrollAnchor(nearBottom && !userScrolling ? .bottom : nil, for: .sizeChanges)
             .onScrollPhaseChange { _, phase in
                 switch phase {
-                case .tracking, .interacting, .decelerating: userScrolling = true
+                case .tracking, .interacting, .decelerating:
+                    if !userScrolling { scrollGesture += 1 }
+                    userScrolling = true
                 default: userScrolling = false
                 }
             }
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentSize.height - geometry.visibleRect.maxY < 80
-            } action: { _, atBottom in
-                if userScrolling || atBottom { nearBottom = atBottom }
+            .onScrollGeometryChange(for: TimelineGeometry.self) { geometry in
+                TimelineGeometry(content: geometry.contentSize.height, viewport: geometry.containerSize.height,
+                                 inset: geometry.contentInsets.bottom,
+                                 atBottom: geometry.contentSize.height - geometry.visibleRect.maxY < 20)
+            } action: { previous, current in
+                if userScrolling { nearBottom = current.atBottom }
+                else if nearBottom && (previous.content != current.content || previous.viewport != current.viewport || previous.inset != current.inset) {
+                    proxy.scrollTo("conversation-bottom", anchor: .bottom)
+                }
             }
             .onChange(of: quoteScrollID) { _, id in
                 guard let id else { return }
@@ -364,21 +385,12 @@ struct ChatView: View {
                 quoteScrollID = nil
             }
             .onChange(of: sentRevision) { _, _ in
-                Task { @MainActor in
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { proxy.scrollTo("conversation-bottom", anchor: .bottom) }
-                }
-            }
-            .onChange(of: composing) { _, _ in
-                guard nearBottom else { return }
-                Task { @MainActor in
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { proxy.scrollTo("conversation-bottom", anchor: .bottom) }
-                }
+                nearBottom = true
+                proxy.scrollTo("conversation-bottom", anchor: .bottom)
             }
             .onChange(of: visibleMessages.last?.stableListID) { _, _ in
                 guard nearBottom && !userScrolling else { return }
-                Task { @MainActor in
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { proxy.scrollTo("conversation-bottom", anchor: .bottom) }
-                }
+                proxy.scrollTo("conversation-bottom", anchor: .bottom)
             }
             .overlay(alignment: .top) {
                 LinearGradient(
@@ -423,8 +435,18 @@ struct ChatView: View {
         }
     }
 
+    private struct TimelineGeometry: Equatable {
+        let content: CGFloat
+        let viewport: CGFloat
+        let inset: CGFloat
+        let atBottom: Bool
+    }
+
     var body: some View {
-        chatScrollTimeline
+        VStack(spacing: 0) {
+            chatScrollTimeline.id(roomID)
+            composer
+        }
         .background(SummonTheme.background)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
@@ -472,8 +494,10 @@ struct ChatView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { composer }
-        .task(id: roomID) { await store.selectRoom(roomID) }
+        .task(id: roomID) {
+            nearBottom = true; userScrolling = false
+            await store.selectRoom(roomID)
+        }
         .onAppear { store.ensureRoomActive(roomID) }
         .onDisappear { store.deactivateRoom(roomID) }
         .onChange(of: nextWorkingTickerItem, initial: true) { _, item in
@@ -498,6 +522,9 @@ struct ChatView: View {
         }
         .summonSheet(isPresented: $showDetails) { NavigationStack { RoomDetailsView(roomID: roomID) } }
         .summonSheet(isPresented: $showModels) { ModelSettingsView() }
+        .summonSheet(isPresented: $showExecutionHistory) {
+            NavigationStack { SummonObjectList(section: .executions, space: SummonReference(kind: "room", id: roomID)) }
+        }
         .summonSheet(item: $activeExecutionRef) { ref in
             NavigationStack {
                 SummonExecutionView(ref: ref)
@@ -594,7 +621,7 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    private func taskPlanDrawer(_ task: SummonRoomTask, liveExecs: [SummonJSONValue], activeCount: Int, hasExecutions: Bool) -> some View {
+    private func taskPlanDrawer(_ task: SummonRoomTask, liveExecs: [SummonJSONValue]) -> some View {
         let badge = taskBadgeInfo(task)
         let canStop = ["active", "waiting"].contains(task.status)
         let canResume = task.isStalled || task.status == "stopped" || task.isWaiting
@@ -641,14 +668,12 @@ struct ChatView: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                 Spacer(minLength: 4)
-                if hasExecutions || activeCount > 0 {
-                    Button("明细") {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { drawerShowsExecutions = true }
-                    }
-                    .summonFont(.caption2, weight: .medium)
-                    .foregroundStyle(.secondary)
-                    .buttonStyle(.plain)
+                Button("明细") {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { drawerShowsExecutions = true }
                 }
+                .summonFont(.caption2, weight: .medium)
+                .foregroundStyle(.secondary)
+                .buttonStyle(.plain)
                 Button {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { executionsExpanded = false }
                 } label: {
@@ -1045,14 +1070,14 @@ struct ChatView: View {
     private var executionDrawer: some View {
         let sorted = sortedRoomExecutions
         let liveExecs = sorted.filter { Self.liveExecutionStatuses.contains($0["status"].stringValue) }
-        let recentFinished = Array(sorted.filter { !Self.liveExecutionStatuses.contains($0["status"].stringValue) }.prefix(3))
+        let recentFinished = Array(recentExecutions.filter { !Self.liveExecutionStatuses.contains($0["status"].stringValue) }.prefix(3))
         let visibleExecs = liveExecs + recentFinished
         let activeExecBotIDs = Set(liveExecs.compactMap { $0["execution_actor"]["id"].string ?? $0["bot_id"].string })
         let syntheticLive = activeBotItems.filter { !activeExecBotIDs.contains($0.id) }
         let activeCount = liveExecs.count + syntheticLive.count
         let totalCount = visibleExecs.count + syntheticLive.count
         if let task = activeTask, !drawerShowsExecutions {
-            taskPlanDrawer(task, liveExecs: liveExecs, activeCount: activeCount, hasExecutions: !visibleExecs.isEmpty)
+            taskPlanDrawer(task, liveExecs: liveExecs)
         } else {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -1060,6 +1085,7 @@ struct ChatView: View {
                     .summonFont(.caption, weight: .semibold)
                     .foregroundStyle(.secondary)
                 Spacer()
+                Button("全部记录") { showExecutionHistory = true }.font(.caption2)
                 if activeTask != nil {
                     Button("返回任务") {
                         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { drawerShowsExecutions = false }
@@ -1175,6 +1201,13 @@ struct ChatView: View {
         .overlay { RoundedRectangle(cornerRadius: 16).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
         .padding(.horizontal, 14)
         .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 8)))
+        .task(id: roomID) {
+            recentExecutions = []
+            do {
+                let page = try await store.executionPage("/api/executions?room=" + SummonAPIClient.component(roomID))
+                if !Task.isCancelled { recentExecutions = page["items"].array ?? [] }
+            } catch { if !Task.isCancelled { localError = error.localizedDescription } }
+        }
         }
     }
 
