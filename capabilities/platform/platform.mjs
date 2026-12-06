@@ -167,8 +167,8 @@ export class SummonPlatform {
     return { engine, capability_profile: probed, room_id: targetRoom?.id || null, bot_id: leadBot?.id || null, bot_name: leadBot?.name || 'Summon', wake_message_id: wakeMessageId };
   }
 
-  onboardingState() {
-    return hostSettings.onboardingState(this);
+  onboardingState(catalog) {
+    return hostSettings.onboardingState(this, catalog);
   }
 
   startOnboarding(options = {}) {

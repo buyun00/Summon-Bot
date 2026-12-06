@@ -112,11 +112,11 @@ export class ModelConnections {
     try { return resolveBotModelSelection(this.catalog(), botModel, purpose); }
     catch { return null; }
   }
-  resolveAllForBot(botOrModel) {
+  resolveAllForBot(botOrModel, catalog) {
     const botModel = botOrModel && typeof botOrModel === 'object' && Object.hasOwn(botOrModel, 'model') ? botOrModel.model : botOrModel;
     if (!botModel) return { fast_read: null, conversation: null, pi_session: null };
     try {
-      const catalog = this.catalog();
+      catalog ??= this.catalog();
       return Object.fromEntries(modelPurposes.map(purpose => [purpose, resolveBotModelSelection(catalog, botModel, purpose)]));
     } catch {
       return { fast_read: null, conversation: null, pi_session: null };
@@ -252,8 +252,7 @@ export class ModelConnections {
       return entry.provider === 'deepseek' && host === 'api.deepseek.com' || entry.provider === 'openrouter' && host === 'openrouter.ai';
     } catch { return false; }
   }
-  resolveWorkEngine(catalog) {
-    const rawEnabled = this.engines?.available?.() || [];
+  resolveWorkEngine(catalog, rawEnabled = this.engines?.available?.() || []) {
     const shortLabels = { agy: 'AGY', codex: 'Codex', 'claude-code': 'Claude', 'grok-build': 'Grok', opencode: 'OpenCode' };
     if (!rawEnabled.length) {
       return {
@@ -344,12 +343,13 @@ export class ModelConnections {
       enabledEngines,
     };
   }
-  summary() {
+  summary(catalog, availableEngines) {
     try {
-      const catalog = this.catalog(), activeId = catalog.activeId ?? null;
+      catalog ??= this.catalog();
+      const activeId = catalog.activeId ?? null;
       const chatEntry = activeId ? this.publicEntry(this.requireConnection(catalog, activeId), activeId, catalog) : null;
       const chat = chatEntry || { name: '尚未选择模型', configured: false, usage: { status: 'unconfigured' } };
-      return { activeId, chat, work: this.resolveWorkEngine(catalog) };
+      return { activeId, chat, work: this.resolveWorkEngine(catalog, availableEngines) };
     } catch { return { activeId: null, chat: unavailable, work: null }; }
   }
   async cachedConnectionModels(entry, { fresh = false } = {}) {

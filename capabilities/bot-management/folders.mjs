@@ -161,7 +161,7 @@ export function readBotFolderFile(dataRoot, botId, relPath, { allowDirectory = f
       path: clean,
       kind: 'directory',
       entries,
-      ...(clean === '.local/memory' ? { memory_items: listBotMemoryItems(dataRoot, botId) } : {}),
+      ...(clean === '.local/memory' ? { memory_items: listBotMemoryItems(dataRoot, botId, entries) } : {}),
     };
   }
   if (!info.isFile()) reject('file_not_found', `Bot file not found: ${clean}`, 404);
@@ -182,32 +182,34 @@ export function writeBotFolderFile(dataRoot, botId, relPath, content) {
   return { path: clean, size: Buffer.byteLength(content, 'utf8') };
 }
 
+function directoryText(root, subDir, folderFiles) {
+  const files = folderFiles
+    ? folderFiles.filter(file => file.path.startsWith(subDir + '/'))
+    : walkRelativeFiles(join(root, subDir), subDir);
+  const items = [];
+  for (const file of files.slice(0, 20)) {
+    if (!textExts.has(extname(file.path).toLowerCase())) continue;
+    try {
+      const content = readFileSync(join(root, file.path), 'utf8').trim().slice(0, 24_000);
+      if (content) items.push({ path: file.path, content, updated_at: file.updated_at });
+    } catch {}
+  }
+  return items;
+}
+
 export function collectBotContextBundle(dataRoot, botId) {
   const root = botRootDir(dataRoot, botId);
-  const readDirText = (subDir, maxFiles = 20, maxBytesPerFile = 24_000) => {
-    const dir = join(root, subDir);
-    if (!existsSync(dir)) return [];
-    const items = [];
-    for (const file of walkRelativeFiles(dir).slice(0, maxFiles)) {
-      if (!textExts.has(extname(file.path).toLowerCase())) continue;
-      try {
-        const text = readFileSync(join(dir, file.path), 'utf8').trim();
-        if (text) items.push({ path: posix.join(subDir.replaceAll('\\', '/'), file.path), content: text.slice(0, maxBytesPerFile), updated_at: file.updated_at });
-      } catch {}
-    }
-    return items;
-  };
   const scriptsDir = join(root, 'scripts');
   const scripts = existsSync(scriptsDir) ? walkRelativeFiles(scriptsDir).map(f => posix.join('scripts', f.path)) : [];
   return {
-    skills: readDirText('skills'),
-    privateMemory: readDirText(join('.local', 'memory')),
+    skills: directoryText(root, 'skills'),
+    privateMemory: directoryText(root, '.local/memory'),
     scripts,
   };
 }
 
-export function listBotMemoryItems(dataRoot, botId) {
-  const { privateMemory } = collectBotContextBundle(dataRoot, botId);
+export function listBotMemoryItems(dataRoot, botId, folderFiles) {
+  const privateMemory = directoryText(botRootDir(dataRoot, botId), '.local/memory', folderFiles);
   return privateMemory.map(entry => ({
     id: entry.path,
     item_id: entry.path.replace(/^\.local\/memory\//, ''),

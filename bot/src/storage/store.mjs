@@ -35,8 +35,38 @@ export class BotStore {
           CREATE INDEX IF NOT EXISTS runtime_delivery_event ON records(json_extract(data,'$.event_id')) WHERE kind='inbox-delivery';
           CREATE INDEX IF NOT EXISTS runtime_input_pending ON records(json_extract(data,'$.receipt_pending')) WHERE kind='pi-input';
           PRAGMA user_version=1;`);
+        this.indexCompletedEvents();
       }
     } catch (error) { this.db.close(); throw error; }
+  }
+
+  indexCompletedEvents() {
+    this.transaction(() => {
+      if (this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='runtime_completed_events'").get()) return;
+      // One run can acknowledge several events, and more than one run can cover the same event.
+      const insertEvents = `INSERT OR IGNORE INTO runtime_completed_events(conversation_id,event_id,run_id)
+        SELECT json_extract(r.data,'$.conversation_id'),event.value,r.id
+        FROM records r, json_each(r.data,'$.processed_event_ids') event
+        WHERE r.kind='run' AND json_extract(r.data,'$.state')='completed' AND event.type='text'`;
+      this.db.exec(`CREATE TABLE runtime_completed_events(
+          conversation_id TEXT NOT NULL,event_id TEXT NOT NULL,run_id TEXT NOT NULL,
+          PRIMARY KEY(conversation_id,event_id,run_id)) WITHOUT ROWID;
+        CREATE INDEX runtime_completed_events_by_run ON runtime_completed_events(run_id);
+        ${insertEvents};
+        CREATE TRIGGER runtime_completed_events_insert AFTER INSERT ON records
+          WHEN NEW.kind='run' AND json_extract(NEW.data,'$.state')='completed' BEGIN
+          ${insertEvents} AND r.id=NEW.id;
+        END;
+        CREATE TRIGGER runtime_completed_events_update AFTER UPDATE OF data ON records
+          WHEN NEW.kind='run' AND (json_extract(NEW.data,'$.state')='completed' OR json_extract(OLD.data,'$.state')='completed') BEGIN
+          DELETE FROM runtime_completed_events WHERE run_id=OLD.id;
+          ${insertEvents} AND r.id=NEW.id;
+        END;
+        CREATE TRIGGER runtime_completed_events_delete AFTER DELETE ON records
+          WHEN OLD.kind='run' AND json_extract(OLD.data,'$.state')='completed' BEGIN
+          DELETE FROM runtime_completed_events WHERE run_id=OLD.id;
+        END;`);
+    });
   }
 
   transaction(work) {

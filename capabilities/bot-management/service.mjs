@@ -197,7 +197,7 @@ export class BotManager {
     return id == null ? id : { id };
   }
 
-  view(bot, actor, { details = true } = {}) {
+  view(bot, actor, { details = true, catalog } = {}) {
     const diskMeta = readBotFolderMeta(this.dataRoot, bot.id);
     const liveBot = diskMeta ? {
       ...bot,
@@ -225,7 +225,7 @@ export class BotManager {
       folder_files,
       model: liveBot.model,
       binding_source,
-      effective_models: this.models.resolveAllForBot(liveBot),
+      effective_models: this.models.resolveAllForBot(liveBot, catalog),
       owner: liveBot.owner || user,
       revision: liveBot.revision,
       control: liveBot.control,

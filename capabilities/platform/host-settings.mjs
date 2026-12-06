@@ -5,9 +5,8 @@ import { reject } from './contract.mjs';
 import { readUserProfile, writeUserProfile } from './user-profile.mjs';
 import { detectAvailableTools, quickPreview, readProjectDeep } from './local-history-scanner.mjs';
 
-export function onboardingState(platform) {
+export function onboardingState(platform, catalog = platform.models.catalog()) {
   const saved = platform.store.get('platform-settings', 'onboarding');
-  const catalog = platform.models.catalog();
   const hasActiveModel = Boolean(catalog.activeId && platform.models.isConfigured(
     catalog.connections.find(item => item.id === catalog.activeId),
   ));

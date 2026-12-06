@@ -154,7 +154,9 @@ export class IncrementalSync {
     this.writeScope = store.db.prepare(`INSERT INTO sync_scopes_v1(scope,epoch,revision,snapshot) VALUES(?,?,?,?)
       ON CONFLICT(scope) DO UPDATE SET epoch=excluded.epoch, revision=excluded.revision, snapshot=excluded.snapshot`);
     this.writePatch = store.db.prepare('INSERT INTO sync_journal_v1(scope,revision,patch) VALUES(?,?,?)');
-    this.readPatches = store.db.prepare('SELECT revision, patch FROM sync_journal_v1 WHERE scope = ? AND revision > ? ORDER BY revision');
+    this.readPatches = store.db.prepare(`SELECT revision,octet_length(patch) AS bytes,
+      CASE WHEN octet_length(patch)<=? THEN patch END AS patch FROM sync_journal_v1
+      WHERE scope=? AND revision>? AND revision<=? ORDER BY revision`);
     this.prunePatches = store.db.prepare('DELETE FROM sync_journal_v1 WHERE scope = ? AND revision <= ?');
   }
 
@@ -164,14 +166,15 @@ export class IncrementalSync {
     if (!collectionPaths) throw new TypeError('Unknown incremental sync scope');
     // Normalize once so undefined fields cannot differ from their persisted JSON.
     const serialized = JSON.stringify(snapshot);
-    const current = JSON.parse(serialized);
+    let normalized;
+    const current = () => normalized ??= JSON.parse(serialized);
     return this.store.transaction(() => {
       let state = this.readScope.get(scope);
       if (!state) {
         state = { epoch: randomUUID(), revision: 1, snapshot: serialized };
         this.writeScope.run(scope, state.epoch, state.revision, serialized);
       } else if (state.snapshot !== serialized) {
-        const patch = diffSnapshots(JSON.parse(state.snapshot), current, collectionPaths);
+        const patch = diffSnapshots(JSON.parse(state.snapshot), current(), collectionPaths);
         if (patch.taskPatches || Object.keys(patch.values).length || Object.keys(patch.collections).length) {
           state.revision++;
           this.writePatch.run(scope, state.revision, JSON.stringify(patch));
@@ -182,13 +185,21 @@ export class IncrementalSync {
       const cursor = Buffer.from(JSON.stringify({ v: 1, s: scope, e: state.epoch, r: state.revision })).toString('base64url');
       const sync = { version: 1, scope, cursor, reset: false };
       const requested = readCursor(since);
-      const reset = () => ({ sync: { ...sync, reset: true }, snapshot: current });
+      const reset = () => ({ sync: { ...sync, reset: true }, snapshot: current() });
       if (!requested || requested.s !== scope || requested.e !== state.epoch || requested.r > state.revision) return reset();
       if (requested.r === state.revision) return { sync, patch: emptyPatch() };
-      const rows = this.readPatches.all(scope, requested.r);
-      // A missing journal revision means this client's baseline has expired.
-      if (rows.length !== state.revision - requested.r || rows.some((row, index) => row.revision !== requested.r + index + 1)) return reset();
-      return { sync, patch: combinePatches(rows.map(row => JSON.parse(row.patch)), current, taskDeltas) };
+      // A reconnect can span many large revisions written by an older client.
+      // Stop reading as soon as the current snapshot costs less than the journal.
+      const budget = Buffer.byteLength(serialized), patches = [];
+      let bytes = 0, revision = requested.r;
+      for (const row of this.readPatches.iterate(budget, scope, requested.r, state.revision)) {
+        bytes += row.bytes;
+        revision++;
+        if (row.revision !== revision || bytes > budget) return reset();
+        patches.push(JSON.parse(row.patch));
+      }
+      if (revision !== state.revision) return reset();
+      return { sync, patch: combinePatches(patches, current(), taskDeltas) };
     });
   }
 }

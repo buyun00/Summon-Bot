@@ -75,14 +75,14 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       return platform.executeTool(match[1], args.arguments ?? {}, { ...userContext, clientId });
     }
     if (method === 'GET' && path === '/api/state') {
+      const catalog = models.catalog();
       const visible = platform.listBots().filter(bot => platform.visibleBot(bot, userContext));
       const activeSessions = platform.activeSessionRecords();
       const enrichBot = bot => {
-        const view = platform.manager.view(bot, user);
-        const memory_items = listBotMemoryItems(platform.dataRoot, bot.id);
-        const folder_files = listBotFolderFiles(platform.dataRoot, bot.id);
+        const view = platform.manager.view(bot, user, { catalog });
+        const memory_items = listBotMemoryItems(platform.dataRoot, bot.id, view.folder_files);
         const activity = platform.runtime?.botActivityState?.(bot, activeSessions) || (bot.enabled === false ? 'paused' : 'idle');
-        return { ...view, activity, memory_items, folder_files };
+        return { ...view, activity, memory_items };
       };
       const enrichRoom = roomItem => {
         const room_files = platform.files.list(userContext, { kind: 'room', id: roomItem.id });
@@ -91,11 +91,15 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         return { ...roomItem, room_files, activities, tasks };
       };
       const allRooms = room.rooms(user.id).map(enrichRoom);
-      const primaryEngineId = models.primaryEngineId?.() ?? null;
+      const engines = platform.engines.list();
+      const modelSettings = models.summary(catalog, engines.filter(item => item.available));
+      const primaryEngineId = modelSettings.work
+        ? modelSettings.work.engineId ?? catalog.primaryEngineId ?? null
+        : models.primaryEngineId(catalog);
       const state = {
         bots: visible.filter(bot => !bot.archivedAt).map(enrichBot),
         archivedBots: visible.filter(bot => Boolean(bot.archivedAt)).map(enrichBot),
-        engines: platform.engines.list().map(item => ({
+        engines: engines.map(item => ({
           ...item,
           primary: item.id === primaryEngineId,
           cooldown: exec.engineCooldown(item.id),
@@ -103,8 +107,8 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         roles: roleCatalog,
         rooms: allRooms.filter(item => !item.archived_at),
         archivedRooms: allRooms.filter(item => Boolean(item.archived_at)),
-        modelSettings: models.summary(),
-        onboarding: platform.onboardingState(),
+        modelSettings,
+        onboarding: platform.onboardingState(catalog),
         userProfile: readUserProfile(platform.dataRoot),
         uiPreferences: platform.readUiPreferences(),
         proactiveSettings: platform.nerves?.readProactiveSettings?.() || null,

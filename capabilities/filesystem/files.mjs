@@ -26,6 +26,13 @@ function filePath(value) {
 export class Files {
   constructor({ store, room, attachments, canReadSpace, canWriteSpace, canReadReference, assertShareable, notify }) {
     Object.assign(this, { store, room, attachments, canReadSpace, canWriteSpace, canReadReference, assertShareable, notify });
+    store.db.exec(`CREATE INDEX IF NOT EXISTS platform_files_by_space ON records(
+      json_extract(data,'$.space.kind'),json_extract(data,'$.space.id'),created_at) WHERE kind='platform-files'`);
+    const metadata = "json_remove(data,'$.blob','$.content') AS data";
+    this.fileMetadata = store.db.prepare(`SELECT ${metadata} FROM records WHERE kind='platform-files' ORDER BY created_at,rowid`);
+    this.spaceFileMetadata = store.db.prepare(`SELECT ${metadata} FROM records INDEXED BY platform_files_by_space
+      WHERE kind='platform-files' AND json_extract(data,'$.space.kind')=? AND json_extract(data,'$.space.id')=?
+      ORDER BY created_at,rowid`);
   }
 
   get(id) { return this.store.get(files, id); }
@@ -184,18 +191,20 @@ export class Files {
   }
 
   list(context, scope) {
-    return this.store.list(files).filter(file => (!scope || sameRef(file.space, scope)) && this.canRead(file.id, context)).map(file => this.view(file, context));
+    const rows = scope ? this.spaceFileMetadata.all(scope.kind, scope.id) : this.fileMetadata.all();
+    return rows.map(row => JSON.parse(row.data)).filter(file => this.canReadStored(file, context)).map(file => this.view(file, context));
+  }
+
+  canReadStored(file, context) {
+    if (context.actor?.kind === 'user' && file.space?.kind === 'room' && !this.store.get('rooms', file.space.id) &&
+        this.store.get('deleted-rooms', file.space.id)) return true;
+    if (this.canReadSpace(context.actor, file.space)) return true;
+    return Boolean(file.shared_rooms?.some(roomId => this.canReadSpace(context.actor, { kind: 'room', id: roomId })));
   }
 
   canRead(id, context) {
     const file = this.get(id);
-    if (file) {
-      if (context.actor?.kind === 'user' && file.space?.kind === 'room' && !this.store.get('rooms', file.space.id) &&
-          this.store.get('deleted-rooms', file.space.id)) return true;
-      if (this.canReadSpace(context.actor, file.space)) return true;
-      if (file.shared_rooms?.some(roomId => this.canReadSpace(context.actor, { kind: 'room', id: roomId }))) return true;
-      return false;
-    }
+    if (file) return this.canReadStored(file, context);
     try {
       this.room.attachment(id, context.actor.id);
       return true;

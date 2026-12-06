@@ -186,17 +186,10 @@ export async function dispatch(runtime, inbox, bot) {
         conversation.kind === 'room' && Array.isArray(run.pending_event_ids) && run.pending_event_ids.length) {
       const pendingRoutes = inbox.pending().filter(route => route.run_id === run.id);
       const messageOnly = pendingRoutes.length > 0 && pendingRoutes.every(route => !route.wait_id && inbox.event(route.event_id)?.type === 'message');
-      if (messageOnly) {
-        const completedProcessed = new Set(
-          inbox.runs(conversation.id)
-            .filter(other => other.state === 'completed' && other.id !== run.id)
-            .flatMap(other => other.processed_event_ids || [])
-        );
-        if (run.pending_event_ids.every(evId => completedProcessed.has(evId))) {
-          inbox.putRun({ id: run.id, state: 'cancelled' });
-          runtime.discard(inbox, pendingRoutes, 'processed');
-          continue;
-        }
+      if (messageOnly && inbox.alreadyProcessed(run)) {
+        inbox.putRun({ id: run.id, state: 'cancelled' });
+        runtime.discard(inbox, pendingRoutes, 'processed');
+        continue;
       }
     }
     if (!run) continue;

@@ -9,6 +9,8 @@ export class Inbox {
     this.store = store;
     this.botId = botId;
     this.changes = store.db.prepare('SELECT total_changes() AS local,data_version AS external FROM pragma_data_version');
+    this.processedByOtherRun = store.db.prepare(`SELECT 1 FROM runtime_completed_events
+      WHERE conversation_id=? AND event_id=? AND run_id!=? LIMIT 1`);
   }
 
   receive(delivery) {
@@ -81,6 +83,10 @@ export class Inbox {
   calls(runId) { return this.list(R.call, 'run_id', runId); }
   waits(runId) { return this.list(R.wait, 'run_id', runId); }
   runs(conversationId) { return this.list(R.run, 'conversation_id', conversationId); }
+
+  alreadyProcessed(run) {
+    return run.pending_event_ids.every(id => this.processedByOtherRun.get(run.conversation_id, id, run.id));
+  }
 
   latestRun(conversationId, excludeSuspended = false) {
     const row = this.store.db.prepare(`SELECT data FROM records WHERE kind='run' AND json_extract(data,'$.conversation_id')=?
