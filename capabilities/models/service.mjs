@@ -537,15 +537,123 @@ export class ModelConnections {
     }
     return { state: 'ready', text: 'ready' };
   }
+  recentEngineStats() {
+    const stats = new Map();
+    const db = this.platform?.store?.db;
+    if (!db) return stats;
+    try {
+      const since = new Date(Date.now() - 14 * 86_400_000).toISOString();
+      const rows = db.prepare(`
+        SELECT json_extract(data, '$.engine') AS engine,
+               json_extract(data, '$.work_engine.id') AS work_engine_id,
+               COUNT(*) AS cnt,
+               MAX(created_at) AS last_at
+        FROM records
+        WHERE kind = 'platform-sessions' AND created_at >= ?
+        GROUP BY engine, work_engine_id
+      `).all(since);
+      for (const row of rows) {
+        const engId = row.work_engine_id || (row.engine && row.engine !== 'exec' && row.engine !== 'pi' ? row.engine : null);
+        if (!engId) continue;
+        const prev = stats.get(engId) || { count: 0, lastAt: '' };
+        prev.count += Number(row.cnt || 0);
+        if (row.last_at && row.last_at > prev.lastAt) prev.lastAt = row.last_at;
+        stats.set(engId, prev);
+      }
+    } catch {}
+    return stats;
+  }
+  selectPrimaryEngineId(enginesList, tanks, recentStats) {
+    const engines = Array.isArray(enginesList) ? enginesList : [];
+    if (!engines.length) return null;
+    const activeSessions = this.platform?.activeSessionRecords?.() || [];
+    const activeEngineIds = new Set(activeSessions.filter(s => s.engine && s.engine !== 'pi' && s.engine !== 'exec').map(s => s.engine));
+    const tankEngineIds = new Set(tanks.flatMap(t => t.engineIds || []));
+    const preferredOrder = ['agy', 'codex', 'opencode', 'claude-code', 'grok-build'];
+    const rankOf = id => {
+      const i = preferredOrder.indexOf(id);
+      return i >= 0 ? i : preferredOrder.length;
+    };
+    const candidates = engines.filter(e => tankEngineIds.has(e.id));
+    const pool = candidates.length ? candidates : engines;
+    const sorted = [...pool].sort((a, b) => {
+      const ca = recentStats.get(a.id)?.count || 0;
+      const cb = recentStats.get(b.id)?.count || 0;
+      if (ca !== cb) return cb - ca;
+      const aa = activeEngineIds.has(a.id) ? 1 : 0;
+      const ab = activeEngineIds.has(b.id) ? 1 : 0;
+      if (aa !== ab) return ab - aa;
+      const la = recentStats.get(a.id)?.lastAt || '';
+      const lb = recentStats.get(b.id)?.lastAt || '';
+      if (la !== lb) return lb.localeCompare(la);
+      const ra = rankOf(a.id), rb = rankOf(b.id);
+      if (ra !== rb) return ra - rb;
+      return String(a.id).localeCompare(String(b.id));
+    });
+    return sorted[0]?.id || null;
+  }
+  selectSidebarSlots(tanks, catalog, primaryEngineId, recentStats) {
+    if (!tanks.length) return [];
+    const engineUsageOf = tank => (tank.engineIds || []).reduce((sum, id) => sum + (recentStats.get(id)?.count || 0), 0);
+    const chatTank = (catalog?.activeId ? tanks.find(t => (t.connectionIds || []).includes(catalog.activeId)) : null)
+      || tanks.find(t => (t.uses || []).some(u => u.kind === 'chat' && u.active))
+      || null;
+    const engineTank = (primaryEngineId ? tanks.find(t => (t.engineIds || []).includes(primaryEngineId)) : null)
+      || [...tanks].filter(t => (t.engineIds || []).length > 0).sort((a, b) => engineUsageOf(b) - engineUsageOf(a))[0]
+      || null;
+
+    const slots = [];
+    const usedIds = new Set();
+    const pushSlot = (tank, roleLabel) => {
+      if (!tank || usedIds.has(tank.id) || slots.length >= 2) return;
+      usedIds.add(tank.id);
+      slots.push({ tankId: tank.id, roleLabel });
+    };
+
+    if (chatTank && engineTank && chatTank.id === engineTank.id) {
+      pushSlot(chatTank, '聊天·引擎');
+    } else {
+      if (chatTank) pushSlot(chatTank, '聊天');
+      if (engineTank) pushSlot(engineTank, '主引擎');
+    }
+
+    if (slots.length < 2) {
+      const remaining = tanks.filter(t => !usedIds.has(t.id));
+      const pickNext = remaining.find(t => t.status === 'cooling_down')
+        || remaining.find(t => t.primaryPercent !== null && t.primaryPercent <= 15)
+        || [...remaining].filter(t => (t.engineIds || []).length > 0).sort((a, b) => engineUsageOf(b) - engineUsageOf(a))[0]
+        || remaining[0];
+      if (pickNext) {
+        const label = pickNext.status === 'cooling_down'
+          ? '冷却'
+          : (pickNext.primaryPercent !== null && pickNext.primaryPercent <= 15
+              ? '偏低'
+              : (pickNext.engineIds?.length ? '引擎' : (pickNext.kind === 'balance' ? '余额' : '路由')));
+        pushSlot(pickNext, label);
+      }
+    }
+
+    // Annotate featured role badges for the popover
+    for (const tank of tanks) {
+      const isChat = Boolean(chatTank && tank.id === chatTank.id);
+      const isEng = Boolean(engineTank && tank.id === engineTank.id);
+      tank.sidebarRole = isChat && isEng ? '聊天·引擎' : isChat ? '聊天' : isEng ? '主引擎' : null;
+    }
+    return slots;
+  }
   summary(catalog, availableEngines) {
     try {
       catalog ??= this.catalog();
+      const enginesList = Array.isArray(availableEngines) ? availableEngines : (this.engines?.available?.() || []);
       const activeId = catalog.activeId ?? null;
       const chatEntry = activeId ? this.publicEntry(this.requireConnection(catalog, activeId), activeId, catalog) : null;
       const chat = chatEntry || { name: '尚未选择模型', configured: false, usage: { status: 'unconfigured' } };
-      const tanks = this.buildQuotaTanks(catalog, availableEngines);
-      return { activeId, chat, tanks };
-    } catch { return { activeId: null, chat: unavailable, tanks: [] }; }
+      const tanks = this.buildQuotaTanks(catalog, enginesList);
+      const recentStats = this.recentEngineStats();
+      const primaryEngineId = this.selectPrimaryEngineId(enginesList, tanks, recentStats);
+      const sidebarSlots = this.selectSidebarSlots(tanks, catalog, primaryEngineId, recentStats);
+      return { activeId, primaryEngineId, sidebarSlots, chat, tanks };
+    } catch { return { activeId: null, primaryEngineId: null, sidebarSlots: [], chat: unavailable, tanks: [] }; }
   }
   async cachedConnectionModels(entry, { fresh = false } = {}) {
     const now = Date.now();

@@ -17,17 +17,19 @@ private enum ModelBrandLibrary {
         return value
     }()
     static func brand(_ item: SummonJSONValue) -> String {
-        if item["role"].stringValue == "executor" {
-            let hint = "\(item["brand"].stringValue) \(item["kind"].stringValue) \(item["id"].stringValue)".lowercased()
-            if hint.contains("agy") || hint.contains("antigravity") { return "gemini" }
-            if hint.contains("codex") { return "codex" }
-            if hint.contains("claude") { return "claudecode" }
-            if hint.contains("grok") { return "grok" }
-            if hint.contains("opencode") { return "opencode" }
+        let engineIDs = (item["engineIds"].array ?? []).map { $0.stringValue.lowercased() }
+        let brandHint = "\(item["brand"].stringValue) \(item["shortLabel"].stringValue) \(item["kind"].stringValue) \(item["id"].stringValue) \(engineIDs.joined(separator: " "))".lowercased()
+        if brandHint.contains("opencode") || item["brand"].stringValue.lowercased() == "go" || item["shortLabel"].stringValue.lowercased() == "go" { return "opencode" }
+        if brandHint.contains("agy") || brandHint.contains("antigravity") { return "gemini" }
+        if item["role"].stringValue == "executor" || (!engineIDs.isEmpty && (item["connectionIds"].array ?? []).isEmpty) {
+            if brandHint.contains("codex") { return "codex" }
+            if brandHint.contains("claude") { return "claudecode" }
+            if brandHint.contains("grok") { return "grok" }
+            if brandHint.contains("opencode") { return "opencode" }
         }
         let model = item["model"].stringValue.lowercased()
         for rule in catalog["models"].array ?? [] { let pair = rule.array ?? []; if pair.count == 2, model.range(of: pair[0].stringValue, options: .regularExpression) != nil { return pair[1].stringValue } }
-        for key in ["brand", "provider", "kind"] { if let id = catalog["aliases"][item[key].stringValue.lowercased()].string { return id } }
+        for key in ["brand", "shortLabel", "provider", "kind"] { if let id = catalog["aliases"][item[key].stringValue.lowercased()].string { return id } }
         let host = URL(string: item["baseUrl"].stringValue)?.host?.lowercased() ?? ""
         for rule in catalog["hosts"].array ?? [] { let pair = rule.array ?? []; if pair.count == 2, host == pair[0].stringValue || host.hasSuffix(".\(pair[0].stringValue)") { return pair[1].stringValue } }
         return "ai"
@@ -36,165 +38,329 @@ private enum ModelBrandLibrary {
 private struct ModelBrandImage: View {
     let item: SummonJSONValue
     var size: CGFloat = 24
-    var body: some View { Image("AI-\(ModelBrandLibrary.brand(item))").resizable().renderingMode(.template).scaledToFit().foregroundStyle(modelTint).frame(width: size, height: size) }
+    var tint: Color = modelTint
+    var body: some View { Image("AI-\(ModelBrandLibrary.brand(item))").resizable().renderingMode(.template).scaledToFit().foregroundStyle(tint).frame(width: size, height: size) }
 }
 private func modelWindowDuration(_ window: SummonJSONValue) -> Int? {
     if let minutes = window["durationMinutes"].int { return minutes }
     let name = window["name"].stringValue
     if name.range(of: "每周|周额|week", options: [.regularExpression, .caseInsensitive]) != nil { return 10080 }
     if name.range(of: "5\\s*小时|5\\s*hour", options: [.regularExpression, .caseInsensitive]) != nil { return 300 }
+    if name.range(of: "每日|day|daily", options: [.regularExpression, .caseInsensitive]) != nil { return 1440 }
+    if name.range(of: "每月|month", options: [.regularExpression, .caseInsensitive]) != nil { return 43200 }
     return nil
+}
+private func modelWindowShortTag(_ window: SummonJSONValue) -> String {
+    switch modelWindowDuration(window) {
+    case 300: return "5h"
+    case 10080: return "周"
+    case 1440: return "日"
+    case 43200: return "月"
+    default: return "余"
+    }
+}
+func modelTankDisplayLabel(_ tank: SummonJSONValue) -> String {
+    for key in ["shortLabel", "brand", "label", "name"] {
+        let value = tank[key].stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !value.isEmpty { return value }
+    }
+    return "额度"
 }
 func modelQuotaTanks(from summary: SummonJSONValue) -> [SummonJSONValue] {
     if let tanks = summary["tanks"].array, !tanks.isEmpty { return tanks }
     if summary["chat"].object != nil { return [summary["chat"]] }
     return []
 }
-
-private func modelCooldownShort(_ cooldown: SummonJSONValue) -> String {
-    guard let until = SummonDate.parse(cooldown["until"].string) else { return "冷却中" }
-    let mins = max(1, Int(ceil(until.timeIntervalSinceNow / 60)))
-    return mins >= 60 ? "\(mins / 60)h" : "\(mins)m"
+struct ModelSidebarSlot {
+    let tank: SummonJSONValue
+    let roleLabel: String
+}
+func modelQuotaSidebarSlots(from summary: SummonJSONValue) -> [ModelSidebarSlot] {
+    let tanks = modelQuotaTanks(from: summary)
+    guard !tanks.isEmpty else { return [] }
+    if let rawSlots = summary["sidebarSlots"].array, !rawSlots.isEmpty {
+        var resolved: [ModelSidebarSlot] = []
+        for entry in rawSlots {
+            let tid = entry["tankId"].stringValue
+            if let match = tanks.first(where: { $0["id"].stringValue == tid }) {
+                resolved.append(ModelSidebarSlot(tank: match, roleLabel: entry["roleLabel"].stringValue))
+            }
+            if resolved.count >= 2 { break }
+        }
+        if !resolved.isEmpty { return resolved }
+    }
+    return Array(tanks.prefix(2)).enumerated().map { idx, tank in
+        let role = !tank["sidebarRole"].stringValue.isEmpty
+            ? tank["sidebarRole"].stringValue
+            : (idx == 0 && !(tank["connectionIds"].array ?? []).isEmpty ? "聊天" : (!(tank["engineIds"].array ?? []).isEmpty ? "主引擎" : ""))
+        return ModelSidebarSlot(tank: tank, roleLabel: role)
+    }
 }
 
-private struct ModelGaugeData {
-    var ring: Double?
-    var dots: Int?
-    var value = "—"
-    var loading = false
-    var showsBrand = true
-    var isLow = false
+private func modelCooldownShort(_ cooldown: SummonJSONValue) -> String {
+    if let until = SummonDate.parse(cooldown["until"].string) {
+        let mins = max(1, Int(ceil(until.timeIntervalSinceNow / 60)))
+        if mins < 60 { return "\(mins)m" }
+        let h = mins / 60, m = mins % 60
+        return m > 0 ? "\(h)h\(m)m" : "\(h)h"
+    }
+    if let remMs = cooldown["remaining_ms"].modelNumber, remMs > 0 {
+        let mins = max(1, Int(ceil(remMs / 60000)))
+        if mins < 60 { return "\(mins)m" }
+        let h = mins / 60, m = mins % 60
+        return m > 0 ? "\(h)h\(m)m" : "\(h)h"
+    }
+    return "冷却中"
+}
+
+private struct ModelCardMetrics {
+    var isCooldown = false
+    var cooldownText = ""
     var isBalance = false
-    var isUnknown = false
+    var balanceText = ""
+    var isLoading = false
+    var isError = false
+    var fiveHourPercent: Double?
+    var weeklyPercent: Double?
+    var singlePercent: Double?
+    var singleTag = "余"
+    var isLow = false
+    var isStale = false
+
     init(_ item: SummonJSONValue) {
-        let executor = item["role"].stringValue == "executor"
         let usage = item["usage"]
-        let status = usage["status"].stringValue
-        let awaiting = executor
-            ? (item["enabled"].bool == false || item["configured"].bool == false)
-            : (item["configured"].bool == false || (item["id"].string == nil && item["tankId"].string == nil) || status == "unconfigured")
-        if awaiting {
-            let label = item["label"].stringValue
-            value = label.isEmpty ? (executor ? "未启用" : "待配置") : label
-            showsBrand = false
-            isUnknown = true
-            return
-        }
-        if status == "cooling_down" || (item["cooldown"]["until"].string != nil && (SummonDate.parse(item["cooldown"]["until"].string)?.timeIntervalSinceNow ?? 0) > 0) {
-            ring = 0
-            value = "冷却 \(modelCooldownShort(item["cooldown"]))"
+        let status = item["status"].stringValue.isEmpty ? usage["status"].stringValue : item["status"].stringValue
+        isStale = item["stale"].bool == true || usage["stale"].bool == true
+
+        let hasCooldown = status == "cooling_down"
+            || item["kind"].stringValue == "cooldown"
+            || ((SummonDate.parse(item["cooldown"]["until"].string)?.timeIntervalSinceNow ?? 0) > 0)
+        if hasCooldown {
+            isCooldown = true
             isLow = true
+            cooldownText = modelCooldownShort(item["cooldown"])
             return
         }
-        if usage["unsupported"].bool == true || status == "unsupported" {
-            isBalance = true
-            value = "已连接"
-            return
-        }
-        if usage.object == nil || status == "loading" { value = "读取中"; loading = true; isUnknown = true; return }
-        if status == "not_connected" { value = "未登录"; isUnknown = true; return }
+
         let windows = (usage["windows"].array ?? []).filter { $0["remainingPercent"].modelNumber != nil }
         let primaryPool = windows.filter { ["primary", "codex"].contains($0["limitId"].stringValue) }
         let primary = primaryPool.isEmpty ? windows : primaryPool
-        let main = primary.first { modelWindowDuration($0) == 10080 } ?? primary.first
-        let short = primary.first { modelWindowDuration($0) == 300 && $0 != main }
+        let weekly = primary.first { modelWindowDuration($0) == 10080 }
+        let fiveHour = primary.first { modelWindowDuration($0) == 300 }
         let money = (usage["balances"].array ?? []) + (usage["balance"].object != nil ? [usage["balance"]] : [])
-        if status == "error" && windows.isEmpty && money.isEmpty {
-            isUnknown = true
+        let balanceStr: String = {
+            if !item["balanceLabel"].stringValue.isEmpty { return item["balanceLabel"].stringValue }
+            if let preferred = money.first(where: { ($0["amount"].modelNumber ?? 0) > 0 }) ?? money.first { return modelMoney(preferred) }
+            return ""
+        }()
+
+        if status == "loading" && windows.isEmpty && balanceStr.isEmpty {
+            isLoading = true
+            return
+        }
+        if item["kind"].stringValue == "balance" || (windows.isEmpty && !balanceStr.isEmpty) {
+            isBalance = true
+            balanceText = balanceStr.isEmpty ? "余额" : balanceStr
+            return
+        }
+        if status == "error" && windows.isEmpty && balanceStr.isEmpty {
+            isError = true
             isLow = true
-            value = "暂不可读"
             return
         }
-        if item["kind"].stringValue == "api" && windows.isEmpty {
-            isBalance = true
-            value = (money.first(where: { $0["currency"].stringValue == "CNY" }) ?? money.first).map(modelMoney) ?? "按量计费"
-            return
-        }
-        if let main, let remaining = main["remainingPercent"].modelNumber {
-            let clamped = min(100, max(0, remaining))
-            ring = clamped
+        if let fiveHour, let val = fiveHour["remainingPercent"].modelNumber {
+            let clamped = min(100, max(0, val))
+            fiveHourPercent = clamped
             if clamped <= 15 { isLow = true }
         }
-        if let short, let remaining = short["remainingPercent"].modelNumber {
-            let clamped = min(100, max(0, remaining))
-            dots = Int(ceil(clamped / 25))
+        if let weekly, let val = weekly["remainingPercent"].modelNumber {
+            let clamped = min(100, max(0, val))
+            weeklyPercent = clamped
             if clamped <= 15 { isLow = true }
-            value = ""
-        } else if let ring {
-            value = "\(Int(ring.rounded()))%"
-        } else if !money.isEmpty {
-            isBalance = true
-            value = (money.first(where: { $0["currency"].stringValue == "CNY" }) ?? money.first).map(modelMoney) ?? "余额"
-        } else {
-            isUnknown = true
-            value = "未知"
+        }
+        if fiveHourPercent == nil && weeklyPercent == nil {
+            if let only = primary.first, let val = only["remainingPercent"].modelNumber {
+                let clamped = min(100, max(0, val))
+                singlePercent = clamped
+                singleTag = modelWindowShortTag(only)
+                if clamped <= 15 { isLow = true }
+            } else if let primaryPct = item["primaryPercent"].modelNumber {
+                let clamped = min(100, max(0, primaryPct))
+                singlePercent = clamped
+                singleTag = "余"
+                if clamped <= 15 { isLow = true }
+            } else if status == "loading" || usage.object == nil {
+                isLoading = true
+            } else {
+                isError = true
+            }
+        }
+        if item["alert"].bool == true { isLow = true }
+    }
+}
+
+private struct ModelMiniBar: View {
+    let label: String
+    let percent: Double
+    var isWeekly = false
+    var body: some View {
+        let clamped = min(100, max(0, percent))
+        let isLow = clamped <= 15
+        let fillColor: Color = isLow ? SummonTheme.warn : (isWeekly ? modelTint.opacity(0.76) : modelTint)
+        HStack(spacing: 4) {
+            Text(label)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 14, alignment: .leading)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.10))
+                    Capsule().fill(fillColor).frame(width: geo.size.width * CGFloat(clamped / 100))
+                }
+            }
+            .frame(height: 3.5)
+            Text("\(Int(clamped.rounded()))%")
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .foregroundStyle(isLow ? SummonTheme.warn : Color.primary.opacity(0.78))
+                .frame(width: 26, alignment: .trailing)
+                .lineLimit(1)
         }
     }
 }
-struct ModelQuotaSignal: View {
+
+struct ModelQuotaCard: View {
     @Environment(\.colorScheme) private var colorScheme
     let item: SummonJSONValue
-    let label: String
+    var roleLabel: String = ""
+    var isSelected: Bool = false
+    var showsRolePill: Bool = false
     let action: () -> Void
+
     var body: some View {
-        let gauge = ModelGaugeData(item)
-        let trackColor = colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
-        let accentColor = gauge.isLow ? SummonTheme.warn : modelTint
+        let m = ModelCardMetrics(item)
+        let title = modelTankDisplayLabel(item)
+        let cardBg = isSelected
+            ? Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08)
+            : (colorScheme == .dark ? Color.white.opacity(0.055) : Color.white.opacity(0.82))
+        let borderColor = isSelected
+            ? modelTint
+            : (colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.09))
+
         Button(action: action) {
-            VStack(spacing: 1) {
-                ZStack(alignment: .top) {
-                    Canvas { context, _ in
-                        var track = Path(); track.addArc(center: CGPoint(x: 32, y: 29), radius: 23, startAngle: .degrees(135), endAngle: .degrees(405), clockwise: false)
-                        let trackStyle = gauge.isUnknown
-                            ? StrokeStyle(lineWidth: 2.4, lineCap: .round, dash: [2, 5])
-                            : StrokeStyle(lineWidth: gauge.isBalance ? 2.6 : 3.2, lineCap: .round)
-                        context.stroke(track, with: .color(trackColor), style: trackStyle)
-                        if let remaining = gauge.ring, remaining > 0 {
-                            var progress = Path()
-                            progress.addArc(center: CGPoint(x: 32, y: 29), radius: 23, startAngle: .degrees(135), endAngle: .degrees(135 + 270 * remaining / 100), clockwise: false)
-                            context.stroke(progress, with: .color(accentColor), style: StrokeStyle(lineWidth: 3.2, lineCap: .round))
-                        }
-                        if let dots = gauge.dots {
-                            for (index, point) in [CGPoint(x: 21, y: 49), CGPoint(x: 28.5, y: 51.5), CGPoint(x: 35.5, y: 51.5), CGPoint(x: 43, y: 49)].enumerated() {
-                                context.fill(Path(ellipseIn: CGRect(x: point.x - 1.9, y: point.y - 1.9, width: 3.8, height: 3.8)), with: .color(index < dots ? accentColor : trackColor))
-                            }
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 4) {
+                    ModelBrandImage(item: item, size: 13, tint: Color.primary.opacity(0.78))
+                    Text(title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    if !roleLabel.isEmpty {
+                        if showsRolePill {
+                            Text(roleLabel)
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(modelTint)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(modelTint.opacity(0.14), in: Capsule())
+                                .lineLimit(1)
+                        } else {
+                            Text(roleLabel)
+                                .font(.system(size: 9, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                     }
-                    if gauge.loading { ProgressView().controlSize(.small).tint(accentColor).frame(width: 24, height: 24).padding(.top, 16) }
-                    else if gauge.showsBrand { ModelBrandImage(item: item).padding(.top, 16) }
-                    if !gauge.value.isEmpty { Text(gauge.value).font(.system(size: 10.5)).foregroundStyle(accentColor).lineLimit(1).padding(.top, 44) }
-                }.frame(width: 64, height: 59)
-                Text(label).font(.system(size: 10, weight: .semibold)).kerning(0.5).foregroundStyle(accentColor).lineLimit(1)
-            }.padding(.vertical, 3).frame(maxWidth: .infinity)
-        }.buttonStyle(SummonPressStyle()).accessibilityLabel("\(label) \(item["name"].stringValue)，\(gauge.value)，查看额度")
+                }
+
+                if m.isCooldown {
+                    Text("冷却 \(m.cooldownText)")
+                        .font(.system(size: 12, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.red)
+                        .lineLimit(1)
+                    Capsule().fill(Color.red.opacity(0.8)).frame(height: 3.5)
+                } else if m.isLoading {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini).tint(modelTint)
+                        Text("读取中…").font(.system(size: 10)).foregroundStyle(.secondary)
+                    }.frame(minHeight: 24, alignment: .leading)
+                } else if m.isBalance {
+                    Text(m.balanceText)
+                        .font(.system(size: 13.5, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text("API 余额")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else if m.isError {
+                    Text("暂不可用")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .frame(minHeight: 24, alignment: .leading)
+                } else if let h5 = m.fiveHourPercent, let wk = m.weeklyPercent {
+                    VStack(spacing: 3.5) {
+                        ModelMiniBar(label: "5h", percent: h5, isWeekly: false)
+                        ModelMiniBar(label: "周", percent: wk, isWeekly: true)
+                    }
+                } else if let pct = m.fiveHourPercent ?? m.weeklyPercent ?? m.singlePercent {
+                    let tag = m.fiveHourPercent != nil ? "5h" : (m.weeklyPercent != nil ? "周" : m.singleTag)
+                    let low = pct <= 15
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text("\(Int(pct.rounded()))%")
+                            .font(.system(size: 13.5, weight: .bold).monospacedDigit())
+                            .foregroundStyle(low ? SummonTheme.warn : .primary)
+                        Text(tag).font(.system(size: 9.5)).foregroundStyle(.secondary)
+                    }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.10))
+                            Capsule().fill(low ? SummonTheme.warn : modelTint).frame(width: geo.size.width * CGFloat(pct / 100))
+                        }
+                    }.frame(height: 3.5)
+                } else {
+                    Text("已连接")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .frame(minHeight: 24, alignment: .leading)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(cardBg, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(borderColor, lineWidth: isSelected ? 1.2 : 0.8))
+            .opacity(m.isStale ? 0.72 : 1)
+        }
+        .buttonStyle(SummonPressStyle())
     }
 }
+
 private struct ModelUsageDetails: View {
     let item: SummonJSONValue
     var body: some View {
         let usage = item["usage"]
-        let coveredTools: [String] = (item["coveredTools"].array ?? []).compactMap { $0["name"].string ?? $0["id"].string }
-        let coveredConns: [String] = (item["coveredConnections"].array ?? []).compactMap { $0["name"].string ?? $0["id"].string }
-        let titleText = item["name"].stringValue.isEmpty ? item["label"].stringValue : item["name"].stringValue
-        let subtitle = !item["subtitle"].stringValue.isEmpty
-            ? item["subtitle"].stringValue
-            : (!item["model"].stringValue.isEmpty ? item["model"].stringValue : item["roleLabel"].stringValue)
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                ModelBrandImage(item: item, size: 32)
-                VStack(alignment: .leading, spacing: 5) {
+        let usesLabels: [String] = (item["uses"].array ?? []).compactMap { $0["label"].string }.filter { !$0.isEmpty }
+        let titleText = item["name"].stringValue.isEmpty ? modelTankDisplayLabel(item) : item["name"].stringValue
+        let identity = item["identity"].stringValue
+        let subtitleParts = (usesLabels.isEmpty ? [] : [usesLabels.joined(separator: " · ")]) + (identity.isEmpty ? [] : [identity])
+        let subtitle = subtitleParts.isEmpty ? item["model"].stringValue : subtitleParts.joined(separator: " · ")
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 11) {
+                ModelBrandImage(item: item, size: 28)
+                VStack(alignment: .leading, spacing: 3) {
                     Text(titleText).summonFont(.headline)
                     if !subtitle.isEmpty { Text(subtitle).summonFont(.caption).foregroundStyle(.secondary) }
                 }
             }
             if let until = SummonDate.parse(item["cooldown"]["until"].string), until.timeIntervalSinceNow > 0 {
-                Text("配额冷却中（预计恢复：\(until.formatted(date: .abbreviated, time: .shortened))）")
+                Text("配额冷却中（剩余约 \(modelCooldownShort(item["cooldown"])) · 预计恢复：\(until.formatted(date: .abbreviated, time: .shortened))）")
                     .summonFont(.caption).foregroundStyle(.orange)
             }
             ForEach(Array(((usage["balances"].array ?? []) + (usage["balance"].object != nil ? [usage["balance"]] : [])).enumerated()), id: \.offset) { _, balance in Text(modelMoney(balance)).summonFont(.title2).foregroundStyle(modelTint) }
             ForEach(Array((usage["windows"].array ?? []).enumerated()), id: \.offset) { _, window in
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack { Text(window["name"].stringValue); Spacer(); Text(window["remainingPercent"].modelNumber.map { "\(Int($0.rounded()))% 剩余" } ?? "—").foregroundStyle(modelTint) }.summonFont(.subheadline)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack { Text(window["name"].stringValue); Spacer(); Text(window["remainingPercent"].modelNumber.map { "\(Int($0.rounded()))% 剩余" } ?? "—").foregroundStyle((window["remainingPercent"].modelNumber ?? 100) <= 15 ? SummonTheme.warn : modelTint) }.summonFont(.subheadline)
                     if let remaining = window["remainingPercent"].modelNumber { ProgressView(value: min(100, max(0, remaining)), total: 100).tint(remaining <= 15 ? SummonTheme.warn : modelTint) }
                     if let reset = SummonDate.parse(window["resetsAt"].string) { Text("重置：\(reset.formatted(date: .abbreviated, time: .shortened))").summonFont(.caption).foregroundStyle(.secondary) }
                 }
@@ -208,10 +374,6 @@ private struct ModelUsageDetails: View {
             else if usage["status"].stringValue == "shared" { Text(usage["note"].stringValue).summonFont(.caption).foregroundStyle(.secondary) }
             else if usage["status"].stringValue == "error" { Text(usage["stale"].bool == true ? "上次读取 · 当前暂未更新" : (usage["error"].stringValue.isEmpty ? "暂时无法读取" : usage["error"].stringValue)).summonFont(.caption).foregroundStyle(.orange) }
             else if (usage["windows"].array ?? []).isEmpty && (usage["balances"].array ?? []).isEmpty && usage["balance"].object == nil && usage["status"].stringValue != "cooling_down" { Text("供应商未返回额度数值").summonFont(.caption).foregroundStyle(.secondary) }
-            if !coveredTools.isEmpty || !coveredConns.isEmpty {
-                let parts = coveredConns + coveredTools
-                Text("共用此油箱：\(parts.joined(separator: " · "))").summonFont(.caption).foregroundStyle(.secondary)
-            }
             if let checked = SummonDate.parse(usage["checkedAt"].string) { Text("更新于 \(checked.formatted(date: .abbreviated, time: .shortened))").summonFont(.caption).foregroundStyle(.secondary) }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -223,12 +385,18 @@ struct ModelQuotaDetailsView: View {
     var allTanks: [SummonJSONValue] = []
     var embedded = false
     @State private var selectedID: String = ""
+    @State private var refreshing = false
+
+    private var liveTanks: [SummonJSONValue] {
+        let current = modelQuotaTanks(from: store.modelSummary)
+        return current.isEmpty ? allTanks : current
+    }
 
     private var activeTank: SummonJSONValue {
-        if !selectedID.isEmpty, let match = allTanks.first(where: { $0["id"].stringValue == selectedID }) {
+        if !selectedID.isEmpty, let match = liveTanks.first(where: { $0["id"].stringValue == selectedID }) {
             return match
         }
-        return item
+        return liveTanks.first(where: { $0["id"].stringValue == item["id"].stringValue }) ?? item
     }
 
     var body: some View {
@@ -237,7 +405,22 @@ struct ModelQuotaDetailsView: View {
         } else {
             NavigationStack {
                 quotaContent
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button {
+                                guard !refreshing else { return }
+                                refreshing = true
+                                Task {
+                                    try? await store.refreshModelUsage(force: true)
+                                    refreshing = false
+                                }
+                            } label: {
+                                if refreshing { ProgressView().controlSize(.small) }
+                                else { Image(systemName: "arrow.clockwise") }
+                            }.disabled(refreshing)
+                        }
+                        ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                    }
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
@@ -246,43 +429,52 @@ struct ModelQuotaDetailsView: View {
     }
 
     private var quotaContent: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                ModelUsageDetails(item: activeTank)
-                if allTanks.count > 1 {
-                    Divider()
+        let tanks = liveTanks
+        let columns = tanks.count <= 1
+            ? [GridItem(.flexible())]
+            : [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if !tanks.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("全部额度油箱（\(allTanks.count)）").summonFont(.caption).foregroundStyle(.secondary)
-                        ForEach(Array(allTanks.enumerated()), id: \.offset) { _, tank in
-                            let tid = tank["id"].stringValue
-                            let isCurrent = tid == activeTank["id"].stringValue
-                            let gauge = ModelGaugeData(tank)
-                            Button {
-                                selectedID = tid
-                            } label: {
-                                HStack {
-                                    Text(tank["label"].stringValue.isEmpty ? tank["name"].stringValue : tank["label"].stringValue)
-                                        .summonFont(.subheadline, weight: isCurrent ? .semibold : .regular)
-                                    Spacer()
-                                    Text(gauge.value.isEmpty ? (gauge.ring.map { "\(Int($0.rounded()))%" } ?? "—") : gauge.value)
-                                        .summonFont(.caption, weight: .medium)
-                                        .foregroundStyle(gauge.isLow ? SummonTheme.warn : modelTint)
-                                }
-                                .padding(.vertical, 6)
-                                .padding(.horizontal, 10)
-                                .background(isCurrent ? Color.primary.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+                        HStack {
+                            Text("全部额度（\(tanks.count)）").summonFont(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            if embedded {
+                                Button(refreshing ? "刷新中…" : "刷新") {
+                                    guard !refreshing else { return }
+                                    refreshing = true
+                                    Task {
+                                        try? await store.refreshModelUsage(force: true)
+                                        refreshing = false
+                                    }
+                                }.summonFont(.caption).disabled(refreshing)
                             }
-                            .buttonStyle(.plain)
+                        }
+                        LazyVGrid(columns: columns, spacing: 8) {
+                            ForEach(Array(tanks.enumerated()), id: \.offset) { _, tank in
+                                let tid = tank["id"].stringValue
+                                ModelQuotaCard(
+                                    item: tank,
+                                    roleLabel: tank["sidebarRole"].stringValue,
+                                    isSelected: tid == activeTank["id"].stringValue,
+                                    showsRolePill: true
+                                ) {
+                                    selectedID = tid
+                                }
+                            }
                         }
                     }
+                    Divider()
                 }
+                ModelUsageDetails(item: activeTank)
                 Divider()
                 NavigationLink("模型与本机工具") { ModelSettingsView(embedded: true) }
             }
-            .padding(24)
+            .padding(20)
         }
         .background(SummonTheme.background)
-        .navigationTitle("额度详情")
+        .navigationTitle("全部额度")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if selectedID.isEmpty { selectedID = item["id"].stringValue }
@@ -378,8 +570,7 @@ private func sortSwiftEngines(_ items: [SummonJSONValue]) -> [SummonJSONValue] {
             if let error { Section { Text(error).foregroundStyle(.orange) } }
             if let notice { Section { Text(notice).foregroundStyle(modelTint).summonFont(.caption) } }
             ForEach(Array(tanks.enumerated()), id: \.offset) { _, tank in
-                let title = tank["label"].stringValue.isEmpty ? tank["name"].stringValue : tank["label"].stringValue
-                Section(title.isEmpty ? "额度油箱" : title) { ModelUsageDetails(item: tank) }
+                Section(modelTankDisplayLabel(tank)) { ModelUsageDetails(item: tank) }
             }
             routingSection
             chatSourcesSection

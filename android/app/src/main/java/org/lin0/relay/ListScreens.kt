@@ -844,7 +844,7 @@ fun ConversationListScreen(
                         }
                     }
                 }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, modifier = Modifier.width(216.dp).heightIn(max = menuHeight)) {
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, modifier = Modifier.width(236.dp).heightIn(max = menuHeight)) {
                     val updateState = updater.state
                     if (updateState.downloaded != null) {
                         val ver = updateState.latest?.version?.takeIf { it.isNotBlank() }?.let { " v$it" }.orEmpty()
@@ -863,17 +863,41 @@ fun ConversationListScreen(
                         )
                         HorizontalDivider(Modifier.padding(vertical = 4.dp), color = palette.hairline)
                     }
-                    val visibleTanks = quotaTanks.take(4)
-                    if (visibleTanks.isNotEmpty()) {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            visibleTanks.chunked(2).forEach { rowTanks ->
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    rowTanks.forEach { tank ->
-                                        val tankId = tank["id"].stringValue.ifBlank { "chat" }
-                                        val label = tank["label"].stringValue.ifBlank { tank["name"].stringValue.ifBlank { "额度" } }
-                                        ModelQuotaSignal(tank, label, Modifier.weight(1f)) { menu = false; openSheet(HomeSheet.Quota(tankId)) }
+                    val slots = modelQuotaSidebarSlots(store.modelSummary)
+                    if (slots.isNotEmpty()) {
+                        val shownIds = slots.map { it.tank["id"].stringValue }.toSet()
+                        val hiddenTanks = quotaTanks.filter { it["id"].stringValue !in shownIds }
+                        val hiddenCool = hiddenTanks.any { it["status"].stringValue == "cooling_down" || it["kind"].stringValue == "cooldown" }
+                        val hiddenAlert = hiddenTanks.any { it["alert"].bool == true }
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                slots.forEach { slot ->
+                                    val tankId = slot.tank["id"].stringValue.ifBlank { "chat" }
+                                    ModelQuotaCard(slot.tank, slot.roleLabel, Modifier.weight(1f)) {
+                                        menu = false
+                                        openSheet(HomeSheet.Quota(tankId))
                                     }
                                 }
+                            }
+                            if (hiddenTanks.isNotEmpty()) {
+                                val badgeColor = when {
+                                    hiddenCool -> MaterialTheme.colorScheme.error
+                                    hiddenAlert -> palette.warn
+                                    else -> palette.textSecondary
+                                }
+                                Text(
+                                    "+${hiddenTanks.size}",
+                                    fontSize = 9.5.sp,
+                                    lineHeight = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = badgeColor,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = (-2).dp, y = (-7).dp)
+                                        .background(palette.surface, CircleShape)
+                                        .border(0.8.dp, badgeColor.copy(alpha = 0.45f), CircleShape)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
                             }
                         }
                     }

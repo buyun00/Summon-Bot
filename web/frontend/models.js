@@ -133,68 +133,107 @@ globalThis.SummonModels = (() => {
     return m ? `${h}h${m}m` : `${h}h`;
   }
 
-  function signal(tank, esc) {
+  function windowShortTag(window) {
+    const mins = duration(window);
+    if (mins === 300) return '5h';
+    if (mins === 10080) return '周';
+    if (mins === 1440) return '日';
+    if (mins === 43200) return '月';
+    return '余';
+  }
+
+  function tankMetrics(tank) {
     const usage = tank.usage;
     const windows = percents(usage);
     const isCooldown = tank.status === 'cooling_down' || tank.kind === 'cooldown';
     const isBalance = !isCooldown && tank.kind === 'balance';
     const isLoading = !isCooldown && tank.status === 'loading' && !windows.length && !tank.balanceLabel;
     const isErrorNoData = !isCooldown && tank.status === 'error' && !windows.length && !tank.balanceLabel;
-
     const primaryPoolWindows = windows.filter(window => window.limitId === 'primary' || window.limitId === 'codex');
     const primaryWindows = primaryPoolWindows.length ? primaryPoolWindows : windows;
-    const weekly = primaryWindows.find(window => duration(window) === 10080);
-    const fiveHours = primaryWindows.find(window => duration(window) === 300);
-    const main = weekly || primaryWindows[0] || null;
-    const short = fiveHours && main !== fiveHours ? fiveHours : null;
+    const weekly = primaryWindows.find(window => duration(window) === 10080) || null;
+    const fiveHours = primaryWindows.find(window => duration(window) === 300) || null;
+    const single = !weekly && !fiveHours ? (primaryWindows[0] || null) : null;
+    const hasLow = Boolean(
+      isCooldown
+      || tank.alert
+      || (fiveHours && fiveHours.remainingPercent <= 15)
+      || (weekly && weekly.remainingPercent <= 15)
+      || (single && single.remainingPercent <= 15)
+      || (!fiveHours && !weekly && !single && typeof tank.primaryPercent === 'number' && tank.primaryPercent <= 15)
+    );
+    return { isCooldown, isBalance, isLoading, isErrorNoData, weekly, fiveHours, single, hasLow };
+  }
 
-    // Never draw a fake 100% full ring for balance-only APIs, loading, or error states!
-    const ring = isCooldown
-      ? 100
-      : (isLoading || isBalance || isErrorNoData)
-        ? null
-        : (main ? Math.max(0, Math.min(100, main.remainingPercent)) : (typeof tank.primaryPercent === 'number' ? tank.primaryPercent : null));
-    const dots = !isLoading && !isBalance && !isCooldown && !isErrorNoData && short
-      ? Math.ceil(Math.max(0, Math.min(100, short.remainingPercent)) / 25)
-      : null;
-    const percentage = main
-      ? `${Math.round(Math.max(0, Math.min(100, main.remainingPercent)))}%`
-      : (typeof tank.primaryPercent === 'number' ? `${Math.round(tank.primaryPercent)}%` : '');
+  function renderCardMeters(tank, esc) {
+    const m = tankMetrics(tank);
+    if (m.isCooldown) {
+      return `<div class="quota-card-big is-cool">冷却 ${esc(formatCooldownShort(tank.cooldown))}</div><span class="quota-meter-track is-cool"><i style="width:100%"></i></span>`;
+    }
+    if (m.isLoading) {
+      return `<div class="quota-card-state"><i class="quota-mini-spinner" aria-hidden="true"></i><span>读取中…</span></div>`;
+    }
+    if (m.isBalance) {
+      return `<div class="quota-card-big is-money">${esc(tank.balanceLabel || '余额')}</div><div class="quota-card-sub">API 余额</div>`;
+    }
+    if (m.isErrorNoData) {
+      return `<div class="quota-card-state is-muted">暂不可用</div>`;
+    }
+    if (m.fiveHours && m.weekly) {
+      const h5 = Math.max(0, Math.min(100, m.fiveHours.remainingPercent));
+      const wk = Math.max(0, Math.min(100, m.weekly.remainingPercent));
+      const h5Low = h5 <= 15;
+      const wkLow = wk <= 15;
+      return `<div class="quota-meter-rows">
+        <div class="quota-meter-row"><span class="quota-meter-k">5h</span><span class="quota-meter-track ${h5Low ? 'is-low' : ''}"><i style="width:${h5}%"></i></span><span class="quota-meter-v ${h5Low ? 'is-low' : ''}">${Math.round(h5)}%</span></div>
+        <div class="quota-meter-row"><span class="quota-meter-k">周</span><span class="quota-meter-track is-wk ${wkLow ? 'is-low' : ''}"><i style="width:${wk}%"></i></span><span class="quota-meter-v ${wkLow ? 'is-low' : ''}">${Math.round(wk)}%</span></div>
+      </div>`;
+    }
+    const only = m.fiveHours || m.weekly || m.single;
+    if (only) {
+      const pct = Math.max(0, Math.min(100, only.remainingPercent));
+      const low = pct <= 15;
+      return `<div class="quota-card-big ${low ? 'is-low' : ''}">${Math.round(pct)}%<small>${esc(windowShortTag(only))}</small></div><span class="quota-meter-track ${low ? 'is-low' : ''}"><i style="width:${pct}%"></i></span>`;
+    }
+    if (typeof tank.primaryPercent === 'number') {
+      const pct = Math.max(0, Math.min(100, tank.primaryPercent));
+      const low = pct <= 15;
+      return `<div class="quota-card-big ${low ? 'is-low' : ''}">${Math.round(pct)}%</div><span class="quota-meter-track ${low ? 'is-low' : ''}"><i style="width:${pct}%"></i></span>`;
+    }
+    return `<div class="quota-card-state is-muted">已连接</div>`;
+  }
 
-    let value = '';
-    if (isCooldown) value = formatCooldownShort(tank.cooldown);
-    else if (isLoading) value = '读取中';
-    else if (isBalance) value = tank.balanceLabel || '余额';
-    else if (isErrorNoData) value = '暂不可用';
-    else if (dots === null) value = percentage || (tank.balanceLabel || '');
-
+  function tankDescription(tank, roleLabel) {
+    const m = tankMetrics(tank);
     const label = tank.shortLabel || tank.brand || tank.name || '账号';
     const useSummary = Array.isArray(tank.uses) && tank.uses.length ? tank.uses.map(u => u.label).join(' / ') : '';
-    const details = [label, tank.name !== label ? tank.name : '', useSummary];
-    if (isCooldown) details.push(`冷却中 · 剩 ${formatCooldownShort(tank.cooldown)}`);
-    if (short) details.push(`5 小时剩余 ${Math.round(short.remainingPercent)}%`);
-    if (main) details.push(`${main.name}剩余 ${Math.round(main.remainingPercent)}%`);
+    const details = [roleLabel ? `${label}（${roleLabel}）` : label, tank.name !== label ? tank.name : '', useSummary];
+    if (m.isCooldown) details.push(`冷却中 · 剩 ${formatCooldownShort(tank.cooldown)}`);
+    if (m.fiveHours) details.push(`5 小时剩余 ${Math.round(m.fiveHours.remainingPercent)}%`);
+    if (m.weekly) details.push(`每周剩余 ${Math.round(m.weekly.remainingPercent)}%`);
+    else if (m.single) details.push(`${m.single.name}剩余 ${Math.round(m.single.remainingPercent)}%`);
     else if (tank.balanceLabel) details.push(`余额 ${tank.balanceLabel}`);
-    else if (isErrorNoData) details.push('暂时无法读取额度');
-    const description = [...new Set(details.filter(Boolean))].join('\n');
+    else if (m.isErrorNoData) details.push('暂时无法读取额度');
+    return [...new Set(details.filter(Boolean))].join('\n');
+  }
 
-    const low = Boolean(isCooldown || tank.alert || (ring !== null && ring <= 15) || (short && short.remainingPercent <= 15));
-    const points = [[21, 49], [28.5, 51.5], [35.5, 51.5], [43, 49]];
-    const iconDesc = tankIconDescriptor(tank);
-    const brandSvg = isLoading ? '<i class="quota-signal-spinner" aria-hidden="true"></i>' : globalThis.SummonModelIcons.svg(iconDesc);
+  function quotaCard(tank, roleLabel, esc, isPopoverOpen) {
+    const m = tankMetrics(tank);
+    const label = tank.shortLabel || tank.brand || tank.name || '账号';
+    const brandSvg = globalThis.SummonModelIcons.svg(tankIconDescriptor(tank), 13);
     const classes = [
-      'quota-signal',
-      isCooldown ? 'is-cooldown is-low' : '',
-      isBalance ? 'is-balance' : '',
-      !isBalance && ring === null ? 'is-unknown' : '',
-      low ? 'is-low' : '',
+      'quota-card',
+      m.isCooldown ? 'is-cool' : '',
+      !m.isCooldown && m.hasLow ? 'is-low' : '',
+      m.isBalance ? 'is-balance' : '',
       tank.stale ? 'is-stale' : '',
+      isPopoverOpen ? 'is-open' : '',
     ].filter(Boolean).join(' ');
 
-    return `<button class="${classes}" data-action="models-quota" data-id="${esc(tank.id)}" aria-label="${esc(description)}" aria-busy="${Boolean(isLoading)}" aria-expanded="${view.quotaId === tank.id}" aria-controls="model-quota-popover">
-      <span class="quota-signal-visual"><svg class="quota-signal-face" viewBox="0 0 64 59" aria-hidden="true" focusable="false"><path class="quota-signal-track" d="M15.74 45.26 A23 23 0 1 1 48.26 45.26" pathLength="100"/><path class="quota-signal-progress" d="M15.74 45.26 A23 23 0 1 1 48.26 45.26" pathLength="100" stroke-dasharray="${ring === null ? 0 : Math.max(0, Math.min(100, ring))} 100"/>
-        ${dots === null ? '' : points.map(([x, y], index) => `<circle class="quota-signal-dot ${index < dots ? 'on' : ''}" cx="${x}" cy="${y}" r="1.9"/>`).join('')}</svg><span class="quota-signal-brand">${brandSvg}</span>${value ? `<span class="quota-signal-value ${isBalance && !isLoading ? 'is-money' : ''}" aria-hidden="true">${esc(value)}</span>` : ''}</span>
-      <span class="quota-signal-role">${esc(label)}</span></button>`;
+    return `<button type="button" class="${classes}" data-action="models-quota" data-id="${esc(tank.id)}" aria-label="${esc(tankDescription(tank, roleLabel))}" aria-busy="${Boolean(m.isLoading)}" aria-expanded="${Boolean(isPopoverOpen)}" aria-controls="model-quota-popover">
+      <div class="quota-card-top"><span class="quota-card-brand">${brandSvg}<span>${esc(label)}</span></span>${roleLabel ? `<span class="quota-card-role">${esc(roleLabel)}</span>` : ''}</div>
+      ${renderCardMeters(tank, esc)}
+    </button>`;
   }
 
   function sidebar({ esc, icon, invalidate }) {
@@ -202,25 +241,69 @@ globalThis.SummonModels = (() => {
     const current = view.summary;
     const allTanks = Array.isArray(current?.tanks) ? current.tanks : [];
     if (!allTanks.length) return '';
-    const shown = allTanks.slice(0, 4);
-    const selected = allTanks.find(item => item.id === view.quotaId) || null;
+
+    const tankById = new Map(allTanks.map(t => [t.id, t]));
+    const rawSlots = Array.isArray(current?.sidebarSlots) && current.sidebarSlots.length
+      ? current.sidebarSlots.map(s => ({ tank: tankById.get(s.tankId), roleLabel: s.roleLabel || '' })).filter(s => s.tank)
+      : [];
+    const shownSlots = rawSlots.length
+      ? rawSlots.slice(0, 2)
+      : allTanks.slice(0, 2).map((tank, idx) => ({
+          tank,
+          roleLabel: tank.sidebarRole || (idx === 0 && tank.connectionIds?.length ? '聊天' : (tank.engineIds?.length ? '主引擎' : '')),
+        }));
+
+    const shownIds = new Set(shownSlots.map(s => s.tank.id));
+    const hiddenTanks = allTanks.filter(t => !shownIds.has(t.id));
+    const hiddenCool = hiddenTanks.some(t => t.status === 'cooling_down' || t.kind === 'cooldown');
+    const hiddenAlert = hiddenTanks.some(t => t.alert);
+    const moreBadge = hiddenTanks.length > 0
+      ? `<span class="quota-more-badge ${hiddenCool ? 'is-cool' : hiddenAlert ? 'is-low' : ''}" aria-hidden="true">+${hiddenTanks.length}</span>`
+      : '';
+
+    const selected = view.quotaId ? (tankById.get(view.quotaId) || allTanks[0]) : null;
     const selectedUses = selected?.uses?.length ? selected.uses.map(u => u.label).join(' · ') : '已接入账号';
     const cooldownNote = selected?.cooldown
       ? `<p class="models-inline-error">配额冷却中 · 剩余约 ${esc(formatCooldownShort(selected.cooldown))}${selected.cooldown.reason ? `（${esc(selected.cooldown.reason)}）` : ''}</p>`
       : '';
-    const otherTanksList = selected && allTanks.length > 1
-      ? `<div class="quota-popover-all-tanks"><small class="quota-popover-subhead">全部油箱（${allTanks.length}）</small>${allTanks.map(t => {
-          const metric = t.status === 'cooling_down'
-            ? `冷却 ${formatCooldownShort(t.cooldown)}`
-            : (t.primaryPercent !== null && t.primaryPercent !== undefined
-                ? `余 ${Math.round(t.primaryPercent)}%`
-                : (t.balanceLabel || (t.status === 'loading' ? '读取中' : '暂不可用')));
-          return `<button type="button" class="quota-popover-tank-row ${t.id === selected.id ? 'is-current' : ''} ${t.alert ? 'is-alert' : ''}" data-action="models-quota-pick" data-id="${esc(t.id)}"><span>${esc(t.shortLabel)}${t.uses?.length ? ` · ${esc(t.uses.map(u => u.label).join('/'))}` : ''}</span><strong>${esc(metric)}</strong></button>`;
-        }).join('')}</div>`
-      : '';
-    const popover = selected ? `<aside class="quota-popover" id="model-quota-popover" role="dialog" aria-label="${esc(selected.shortLabel)} 额度"><header><span class="quota-popover-icon">${globalThis.SummonModelIcons.svg(tankIconDescriptor(selected), 28)}</span><div><small>${esc(selectedUses)}</small><strong>${esc(selected.name || selected.shortLabel)}</strong></div><button class="icon-button" data-action="models-quota-close" aria-label="关闭">${icon('close', 16)}</button></header>${selected.identity ? `<p class="quota-popover-model">${esc(selected.identity)}</p>` : ''}${cooldownNote}<div class="quota-popover-usage">${usageBody(selected.usage, esc)}</div>${otherTanksList}<footer><button data-action="open-settings" data-tab="models">模型与本机工具 ${icon('arrow', 14)}</button></footer></aside>` : '';
-    const multiCls = shown.length >= 3 ? ` is-multi count-${shown.length}` : ` count-${shown.length}`;
-    return `<section class="sidebar-models${multiCls}" aria-label="真实账号与订阅额度">${shown.map(item => signal(item, esc)).join('')}${popover}</section>`;
+
+    const popover = selected ? `<aside class="quota-popover" id="model-quota-popover" role="dialog" aria-label="全部订阅与 API 额度">
+      <header class="quota-popover-head">
+        <div class="quota-popover-title"><strong>全部额度</strong><small>${allTanks.length} 项</small></div>
+        <div class="quota-popover-head-actions">
+          <button type="button" class="icon-button" data-action="models-refresh-usage" title="刷新额度" aria-label="刷新额度" ${view.busy || view.refreshingUsage ? 'disabled' : ''}>${icon('refresh', 14)}</button>
+          <button type="button" class="icon-button" data-action="models-quota-close" aria-label="关闭">${icon('close', 16)}</button>
+        </div>
+      </header>
+      <div class="quota-popover-grid ${allTanks.length === 1 ? 'is-single' : ''}">
+        ${allTanks.map(t => {
+          const m = tankMetrics(t);
+          const isCur = t.id === selected.id;
+          const cardCls = [
+            'quota-popover-card',
+            isCur ? 'is-current' : '',
+            m.isCooldown ? 'is-cool' : '',
+            !m.isCooldown && m.hasLow ? 'is-low' : '',
+            t.stale ? 'is-stale' : '',
+          ].filter(Boolean).join(' ');
+          return `<button type="button" class="${cardCls}" data-action="models-quota-pick" data-id="${esc(t.id)}" aria-pressed="${isCur}">
+            <div class="quota-card-top"><span class="quota-card-brand">${globalThis.SummonModelIcons.svg(tankIconDescriptor(t), 13)}<span>${esc(t.shortLabel || t.brand || t.name)}</span></span>${t.sidebarRole ? `<span class="quota-popover-role-pill">${esc(t.sidebarRole)}</span>` : ''}</div>
+            ${renderCardMeters(t, esc)}
+          </button>`;
+        }).join('')}
+      </div>
+      <div class="quota-popover-detail">
+        <div class="quota-popover-detail-head">
+          <span class="quota-popover-icon">${globalThis.SummonModelIcons.svg(tankIconDescriptor(selected), 18)}</span>
+          <div><strong>${esc(selected.name || selected.shortLabel)}</strong><small>${esc(selectedUses)}${selected.identity ? ` · ${esc(selected.identity)}` : ''}</small></div>
+        </div>
+        ${cooldownNote}
+        <div class="quota-popover-usage">${usageBody(selected.usage, esc)}</div>
+      </div>
+      <footer><button type="button" data-action="open-settings" data-tab="models">模型与本机工具 ${icon('arrow', 14)}</button></footer>
+    </aside>` : '';
+
+    return `<section class="sidebar-models" aria-label="当前聊天与主工作引擎额度"><div class="quota-cards-wrap count-${shownSlots.length}">${moreBadge}${shownSlots.map(({ tank, roleLabel }) => quotaCard(tank, roleLabel, esc, Boolean(selected))).join('')}</div>${popover}</section>`;
   }
 
   function closeQuota() {
@@ -746,7 +829,7 @@ globalThis.SummonModels = (() => {
 
   async function updateUsage(force) {
     if (!bindings) return;
-    if (force) { view.refreshingUsage = true; notifyRender(false); }
+    if (force) { view.refreshingUsage = true; invalidateSidebar?.(); notifyRender(false); }
     try {
       const summary = await bindings.api('/api/model-settings/usage', 'POST', { force });
       view.summary = summary;
@@ -754,7 +837,7 @@ globalThis.SummonModels = (() => {
       notifyRender(false);
     } catch (error) { if (force) bindings.toast(error.message, true); }
     finally {
-      if (force) { view.refreshingUsage = false; notifyRender(false); }
+      if (force) { view.refreshingUsage = false; invalidateSidebar?.(); notifyRender(false); }
     }
   }
 
@@ -1321,7 +1404,11 @@ globalThis.SummonModels = (() => {
     finally { view.busy = false; notifyRender(true); }
   }
 
-  document.addEventListener('click', event => { if (view.quotaId && !event.target.closest('.quota-popover,.quota-signal')) closeQuota(); });
+  document.addEventListener('click', event => {
+    if (!view.quotaId) return;
+    if (event.target.closest('.quota-popover [data-action="open-settings"]')) { queueMicrotask(closeQuota); return; }
+    if (!event.target.closest('.quota-popover,.quota-card')) closeQuota();
+  });
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && view.quotaId) closeQuota(); });
   document.addEventListener('submit', event => {
     if (event.target.id === 'model-connection-form') { event.preventDefault(); void submit(event.target); }
@@ -1422,7 +1509,7 @@ globalThis.SummonModels = (() => {
     thinkingChoices,
     sync: summary => {
       if (!summary) return;
-      if (summary.activeId !== view.summary?.activeId || (summary.tanks?.length || 0) !== (view.summary?.tanks?.length || 0)) {
+      if (summary.activeId !== view.summary?.activeId || summary.primaryEngineId !== view.summary?.primaryEngineId || (summary.tanks?.length || 0) !== (view.summary?.tanks?.length || 0)) {
         view.loadedAt = 0;
       }
       view.summary = summary;

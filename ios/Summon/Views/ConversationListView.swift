@@ -1076,21 +1076,36 @@ struct ConversationListView: View {
 
     private var profileMenu: some View {
         let allTanks = modelQuotaTanks(from: store.modelSummary)
-        let visibleTanks = Array(allTanks.prefix(4))
-        let columns = visibleTanks.count > 2
-            ? [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
-            : Array(repeating: GridItem(.flexible(), spacing: 10), count: max(1, visibleTanks.count))
+        let slots = modelQuotaSidebarSlots(from: store.modelSummary)
+        let shownIDs = Set(slots.map { $0.tank["id"].stringValue })
+        let hiddenTanks = allTanks.filter { !shownIDs.contains($0["id"].stringValue) }
+        let hiddenCool = hiddenTanks.contains { $0["status"].stringValue == "cooling_down" || $0["kind"].stringValue == "cooldown" }
+        let hiddenAlert = hiddenTanks.contains { $0["alert"].bool == true }
+        let columns = slots.count <= 1
+            ? [GridItem(.flexible())]
+            : [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
         return VStack(spacing: 4) {
-            if !visibleTanks.isEmpty {
-                LazyVGrid(columns: columns, spacing: 8) {
-                    ForEach(Array(visibleTanks.enumerated()), id: \.offset) { _, tank in
-                        let tankID = tank["id"].stringValue.isEmpty ? "chat" : tank["id"].stringValue
-                        let label = !tank["label"].stringValue.isEmpty
-                            ? tank["label"].stringValue
-                            : (!tank["name"].stringValue.isEmpty ? tank["name"].stringValue : "额度")
-                        ModelQuotaSignal(item: tank, label: label) {
-                            openProfileSheet(.quota(tankID))
+            if !slots.isEmpty {
+                ZStack(alignment: .topTrailing) {
+                    LazyVGrid(columns: columns, spacing: 6) {
+                        ForEach(Array(slots.enumerated()), id: \.offset) { _, slot in
+                            let tankID = slot.tank["id"].stringValue.isEmpty ? "chat" : slot.tank["id"].stringValue
+                            ModelQuotaCard(item: slot.tank, roleLabel: slot.roleLabel) {
+                                openProfileSheet(.quota(tankID))
+                            }
                         }
+                    }
+                    if !hiddenTanks.isEmpty {
+                        let badgeColor: Color = hiddenCool ? .red : (hiddenAlert ? SummonTheme.warn : .secondary)
+                        Text("+\(hiddenTanks.count)")
+                            .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(badgeColor)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(SummonTheme.surface, in: Capsule())
+                            .overlay(Capsule().stroke(badgeColor.opacity(0.45), lineWidth: 0.8))
+                            .offset(x: -2, y: -7)
+                            .allowsHitTesting(false)
                     }
                 }.padding(.vertical, 6)
             }
@@ -1103,7 +1118,7 @@ struct ConversationListView: View {
             }
         }
         .padding(12)
-        .frame(width: 212)
+        .frame(width: 236)
     }
 
     private func profileMenuButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
