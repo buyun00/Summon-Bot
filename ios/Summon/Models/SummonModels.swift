@@ -408,6 +408,10 @@ struct SummonPendingPrompt: Codable, Equatable, Sendable {
     var sender_name: String?
     var title: String?
     var preview: String?
+    var content: String? = nil
+    var created_at: String? = nil
+    var task_id: String? = nil
+    var prompt: SummonJSONValue? = nil
     var count: Int?
 
     var isStrongConfirm: Bool { ["confirm", "permission", "secret"].contains(kind) }
@@ -425,6 +429,7 @@ struct SummonRoom: Codable, Identifiable, Equatable, Sendable {
     var proactivity_tier: String? = nil
     var auto_title_pending: Bool? = nil
     var pending_prompt: SummonPendingPrompt? = nil
+    var pending_prompts: [SummonPendingPrompt]? = nil
     var pins: [SummonReference]?
     var revision: Int?
     var lastMessage: SummonMessage?
@@ -522,6 +527,7 @@ struct SummonState: Decodable, Sendable {
     var modelSettings: SummonJSONValue?
     var userProfile: SummonUserProfile?
     var proactiveSettings: SummonJSONValue?
+    var openIdeas: [SummonJSONValue]?
     var fieldSummary: SummonFieldSummary?
 }
 

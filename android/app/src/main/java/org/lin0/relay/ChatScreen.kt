@@ -212,10 +212,26 @@ fun ChatScreen(
             }
         }
     }
+    val hubLiveQuestions = remember(isHub, store.rooms) {
+        if (!isHub) emptyList()
+        else store.rooms.filter { !it.isArchived && !it.isHub }.flatMap { r ->
+            val list = r.pendingPrompts.ifEmpty { listOfNotNull(r.pendingPrompt) }
+            list.map { p -> r to p }
+        }
+    }
+    val hubLiveIdeas = remember(isHub, store.openIdeas) {
+        if (!isHub) emptyList() else store.openIdeas
+    }
+    val showHubLiveQuestions = isHub && (hubFilter == "all" || hubFilter == "question") && hubLiveQuestions.isNotEmpty()
+    val showHubLiveIdeas = isHub && (hubFilter == "all" || hubFilter == "idea") && hubLiveIdeas.isNotEmpty()
     val visibleMessages = remember(messages, isHub, hubFilter) {
         messages.filter { msg ->
             if (msg.isInternalOnly) false
-            else if (isHub && hubFilter != "all") msg.card?.get("kind")?.string == hubFilter
+            else if (isHub && isLegacySupersededHubCard(msg)) false
+            else if (isHub && hubFilter != "all") {
+                if (hubFilter == "question" || hubFilter == "idea") false
+                else msg.card?.get("kind")?.string == hubFilter
+            }
             else true
         }
     }
@@ -463,7 +479,7 @@ fun ChatScreen(
                 },
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topBarClearance + 8.dp, bottom = bottomClearance),
         ) {
-            if (visibleMessages.isEmpty() && !store.isLoading) {
+            if (visibleMessages.isEmpty() && !showHubLiveQuestions && !showHubLiveIdeas && !store.isLoading) {
                 item {
                     if (isHub && hubFilter != "all") {
                         Column(Modifier.padding(top = 70.dp, start = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -522,6 +538,27 @@ fun ChatScreen(
                     )
                 } else {
                     MessageRow(store, roomID, message, previous?.id, grouped, attachedHandoffs) { store.setDraftReply(message.id, roomID) }
+                }
+            }
+            if (showHubLiveQuestions) {
+                items(hubLiveQuestions, key = { (r, p) -> "hub-q:${r.id}:${p.messageId}" }) { (sourceRoom, pending) ->
+                    Spacer(Modifier.height(14.dp))
+                    HubQuestionBubbleRow(
+                        store = store,
+                        sourceRoom = sourceRoom,
+                        pending = pending,
+                        onJumpRoom = onJumpRoom,
+                    )
+                }
+            }
+            if (showHubLiveIdeas) {
+                items(hubLiveIdeas, key = { idea -> "hub-idea:${idea["id"].string ?: idea.hashCode()}" }) { idea ->
+                    Spacer(Modifier.height(14.dp))
+                    HubIdeaBubbleRow(
+                        store = store,
+                        idea = idea,
+                        onJumpRoom = onJumpRoom,
+                    )
                 }
             }
         }
@@ -598,9 +635,10 @@ fun ChatScreen(
             }
             if (isHub) {
                 val filterLabel = when (hubFilter) {
+                    "question" -> "待处理"
+                    "idea" -> "建议"
                     "relay" -> "通知"
                     "reminder" -> "提醒"
-                    "idea" -> "建议"
                     else -> "全部"
                 }
                 Box(Modifier.align(Alignment.CenterEnd)) {
@@ -621,7 +659,7 @@ fun ChatScreen(
                         }
                     }
                     DropdownMenu(hubFilterMenu, { hubFilterMenu = false }) {
-                        listOf("all" to "全部", "relay" to "通知", "reminder" to "提醒", "idea" to "建议").forEach { (key, label) ->
+                        listOf("all" to "全部", "question" to "待处理", "idea" to "建议", "relay" to "通知", "reminder" to "提醒").forEach { (key, label) ->
                             DropdownMenuItem(
                                 text = { Text(label) },
                                 trailingIcon = if (hubFilter == key) ({ Icon(Icons.Filled.Check, null, modifier = Modifier.size(16.dp)) }) else null,
@@ -2138,6 +2176,17 @@ private fun CodeBlockCard(language: String, code: String) {
     }
 }
 
+private fun isLegacySupersededHubCard(message: SummonMessage): Boolean {
+    val card = message.card ?: return false
+    val kind = card["kind"].string ?: ""
+    if (kind == "idea") return true
+    if (kind == "relay") {
+        val badge = card["badge"].string ?: ""
+        if (badge == "待确认" || badge == "等你回复") return true
+    }
+    return false
+}
+
 @Composable
 private fun HubCardRow(
     store: SummonStore,
@@ -2157,37 +2206,297 @@ private fun HubCardRow(
     val status = card["status"].string ?: "open"
     val isActed = status != "open"
     val isUrgent = card["urgent"].bool == true
-    val sourceRoomId = card["source_room_id"].string?.takeIf { it.isNotBlank() && it != roomID && store.room(it) != null }
-    val sourceLabel = when (kind) {
-        "reminder" -> card["title"].string ?: "提醒"
-        "idea" -> card["source_bot_name"].string?.takeIf { it.isNotBlank() }?.let { "$it 建议" } ?: "EggBot 建议"
-        else -> card["source_room_name"].string ?: card["title"].string ?: "动态"
-    }
-    val badgeText = card["badge"].string?.takeIf { it.isNotBlank() && it != sourceLabel }
-    val accent = when {
-        isUrgent -> Color(0xFFD96B38)
-        kind == "reminder" -> Color(0xFFB67D2E)
-        kind == "idea" -> palette.ok
-        else -> Color(0xFF597C91)
+    val hubRoom = store.room(roomID)
+    val sourceRoom = card["source_room_id"].string?.takeIf { it.isNotBlank() && it != roomID }?.let { store.room(it) }
+    val sourceLabel = if (kind == "reminder") {
+        hubRoom?.leadBotId?.let { store.bot(it)?.name } ?: "Summon"
+    } else {
+        card["source_room_name"].string ?: card["title"].string ?: "动态"
     }
     val bodyText = (card["summary"].string ?: message.content).trim().ifEmpty { messageSummary(message) }
     val foldedItems = card["items"].array.orEmpty().takeIf { it.size > 1 }.orEmpty()
-    val statusLabel = card["status_label"].string?.takeIf { it.isNotBlank() }
-        ?: if (isActed) when (status) {
-            "adopted" -> "已采纳"
-            "acked" -> "知道了"
-            "snoozed" -> "已顺延"
-            else -> "已忽略"
-        } else null
+    val bubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp)
 
     fun runAction(action: String) {
         if (busy) return
         scope.launch {
             busy = true
             try {
-                val targetRoom = store.actOnMessageCard(message.id, action)
-                if (action == "adopt" && !targetRoom.isNullOrBlank() && targetRoom != roomID) {
-                    onJumpRoom?.invoke(targetRoom)
+                store.actOnMessageCard(message.id, action)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        val leadBot = hubRoom?.leadBotId?.let { store.bot(it) }
+        val sourceBot = card["source_bot_id"].string?.let { store.bot(it) }
+        when {
+            kind == "reminder" && leadBot != null -> MemberAvatar(leadBot, 28.dp)
+            sourceRoom != null -> RoomAvatar(sourceRoom, store.bots, 28.dp, showOutline = false)
+            sourceBot != null -> MemberAvatar(sourceBot, 28.dp)
+            hubRoom != null -> RoomAvatar(hubRoom, store.bots, 28.dp, showOutline = false)
+            else -> Icon(Icons.Filled.Info, null, Modifier.size(28.dp), tint = palette.textSecondary)
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(sourceLabel, style = MaterialTheme.typography.labelMedium, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (kind == "reminder") {
+                    Surface(shape = CircleShape, color = Color(0xFFB67D2E).copy(alpha = 0.14f)) {
+                        Text("提醒", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB67D2E), modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                    }
+                } else if (isUrgent) {
+                    Surface(shape = CircleShape, color = Color(0xFFD96B38).copy(alpha = 0.15f)) {
+                        Text(card["badge"].string ?: "告警", style = MaterialTheme.typography.labelSmall, color = Color(0xFFD96B38), modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                    }
+                }
+                val timeText = formatSummonTime(message.createdAt)
+                if (timeText.isNotEmpty()) {
+                    Text(timeText, style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                }
+                Spacer(Modifier.weight(1f))
+                Box {
+                    Text(
+                        "⋯",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.textTertiary,
+                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { menuOpen = true }.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                    DropdownMenu(menuOpen, { menuOpen = false }) {
+                        DropdownMenuItem(text = { Text("引用回复") }, onClick = { menuOpen = false; onReply() })
+                        if (kind == "relay" && !isActed) {
+                            DropdownMenuItem(text = { Text("少推这类") }, onClick = { menuOpen = false; runAction("less_like_this") })
+                        }
+                        if (sourceRoom != null && onJumpRoom != null) {
+                            DropdownMenuItem(text = { Text("去原群") }, onClick = { menuOpen = false; onJumpRoom(sourceRoom.id) })
+                        }
+                    }
+                }
+            }
+            Surface(
+                shape = bubbleShape,
+                color = palette.botBubble,
+                border = BorderStroke(0.7.dp, if (isUrgent) Color(0xFFD96B38).copy(alpha = 0.42f) else palette.bubbleStroke),
+            ) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (kind == "relay") {
+                        card["title"].string?.takeIf { it.isNotBlank() && it != sourceLabel }?.let {
+                            Text(it, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                        }
+                    }
+                    Text(bodyText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                    if (foldedItems.isNotEmpty()) {
+                        Text(
+                            (if (foldOpen) "▾ " else "▸ ") + "已合并近 20 分钟内 ${foldedItems.size} 条同类动态",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                            modifier = Modifier.clickable { foldOpen = !foldOpen }.padding(vertical = 2.dp),
+                        )
+                        if (foldOpen) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                foldedItems.forEach { it ->
+                                    Text(
+                                        "${formatSummonTime(it["at"].string)}  ${it["summary"].string.orEmpty()}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (kind == "relay" && sourceRoom != null && onJumpRoom != null) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            Text(
+                                "去「${sourceRoom.name}」↗",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary,
+                                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { onJumpRoom(sourceRoom.id) }.padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
+                    } else if (kind == "reminder") {
+                        if (!isActed) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                                OutlinedButton(enabled = !busy, onClick = { runAction("snooze_reminder") }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("1 小时后") }
+                                Button(enabled = !busy, onClick = { runAction("ack") }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)) { Text("知道了") }
+                            }
+                        } else {
+                            card["status_label"].string?.takeIf { it.isNotBlank() }?.let { label ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    Text(label, style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HubQuestionBubbleRow(
+    store: SummonStore,
+    sourceRoom: SummonRoom,
+    pending: SummonPendingPrompt,
+    onJumpRoom: ((String) -> Unit)? = null,
+) {
+    val palette = LocalSummonPalette.current
+    val scope = rememberCoroutineScope()
+    var replying by remember(sourceRoom.id, pending.messageId) { mutableStateOf(false) }
+    var replyText by remember(sourceRoom.id, pending.messageId) { mutableStateOf("") }
+    var busy by remember(sourceRoom.id, pending.messageId) { mutableStateOf(false) }
+    var feedback by remember(sourceRoom.id, pending.messageId) { mutableStateOf<String?>(null) }
+
+    val senderBot = (pending.senderId ?: sourceRoom.leadBotId)?.let { store.bot(it) }
+    val senderName = pending.senderName ?: senderBot?.name ?: sourceRoom.name
+    val bubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp)
+
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        if (senderBot != null) MemberAvatar(senderBot, 28.dp)
+        else RoomAvatar(sourceRoom, store.bots, 28.dp, showOutline = false)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(senderName, style = MaterialTheme.typography.labelMedium, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "来自「${sourceRoom.name}」↗",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textTertiary,
+                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { onJumpRoom?.invoke(sourceRoom.id) }.padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+                val timeText = formatSummonTime(pending.createdAt)
+                if (timeText.isNotEmpty()) {
+                    Text(timeText, style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                }
+            }
+            Surface(
+                shape = bubbleShape,
+                color = if (feedback != null) palette.ok.copy(alpha = 0.08f) else palette.botBubble,
+                border = BorderStroke(0.7.dp, if (feedback != null) palette.ok.copy(alpha = 0.30f) else palette.bubbleStroke),
+            ) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val fb = feedback
+                    val prompt = pending.prompt
+                    if (fb != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Filled.Check, null, tint = palette.ok, modifier = Modifier.size(15.dp))
+                            Text(fb, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium), color = palette.ok)
+                        }
+                    } else if (prompt != null && !prompt["questions"].array.isNullOrEmpty()) {
+                        val virtualMsg = SummonMessage(
+                            id = pending.messageId,
+                            roomId = sourceRoom.id,
+                            senderId = pending.senderId ?: sourceRoom.leadBotId ?: "system",
+                            content = pending.content ?: pending.preview.orEmpty(),
+                            createdAt = pending.createdAt,
+                            prompt = prompt,
+                            senderName = senderName,
+                        )
+                        val ctx = pending.content?.trim().orEmpty()
+                        if (ctx.isNotEmpty() && ctx != prompt["title"].string) {
+                            Text(ctx, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                        MessagePromptCard(store, sourceRoom.id, virtualMsg, prompt)
+                    } else {
+                        val bodyText = pending.content?.takeIf { it.isNotBlank() } ?: pending.preview ?: pending.title ?: "等待你的回复"
+                        Text(bodyText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                        if (replying) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = replyText,
+                                    onValueChange = { replyText = it },
+                                    singleLine = true,
+                                    placeholder = { Text("回复到「${sourceRoom.name}」…") },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Button(
+                                    enabled = !busy && replyText.isNotBlank(),
+                                    onClick = {
+                                        scope.launch {
+                                            busy = true
+                                            try {
+                                                store.sendCrossRoomReply(
+                                                    roomId = sourceRoom.id,
+                                                    text = replyText,
+                                                    replyTo = if (pending.kind == "reply") pending.messageId else null,
+                                                    taskId = pending.taskId,
+                                                    senderId = pending.senderId,
+                                                )
+                                                replyText = ""
+                                                replying = false
+                                                feedback = "已回复至「${sourceRoom.name}」"
+                                            } finally {
+                                                busy = false
+                                            }
+                                        }
+                                    },
+                                ) { Text("发送") }
+                            }
+                        } else {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    onClick = {
+                                        scope.launch {
+                                            busy = true
+                                            try {
+                                                store.dismissAwaitingReply(
+                                                    sourceRoom.id,
+                                                    taskId = pending.taskId,
+                                                    messageId = if (pending.kind == "reply") pending.messageId else null,
+                                                )
+                                                feedback = "已关闭等待 · 「${sourceRoom.name}」"
+                                            } finally {
+                                                busy = false
+                                            }
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                ) { Text("不用等") }
+                                Button(
+                                    enabled = !busy,
+                                    onClick = { replying = true },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                                ) { Text("回复到原群") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HubIdeaBubbleRow(
+    store: SummonStore,
+    idea: SummonJson,
+    onJumpRoom: ((String) -> Unit)? = null,
+) {
+    val palette = LocalSummonPalette.current
+    val scope = rememberCoroutineScope()
+    val ideaId = idea["id"].string.orEmpty()
+    var busy by remember(ideaId) { mutableStateOf(false) }
+    var feedback by remember(ideaId) { mutableStateOf<String?>(null) }
+
+    val senderBot = idea["source_bot_id"].string?.let { store.bot(it) } ?: store.bots.firstOrNull { it.roleId == "eggbot" }
+    val senderName = idea["source_bot_name"].string ?: senderBot?.name ?: "EggBot"
+    val sourceRoomId = idea["room_id"].string?.takeIf { it.isNotBlank() && store.room(it) != null }
+    val sourceRoomName = idea["source_room_name"].string ?: sourceRoomId?.let { store.room(it)?.name }
+    val bubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp)
+
+    fun runAction(action: String) {
+        if (busy || ideaId.isBlank()) return
+        scope.launch {
+            busy = true
+            try {
+                store.actOnFieldIdea(ideaId, action)
+                feedback = when (action) {
+                    "adopt" -> "已采纳建议"
+                    "snooze" -> "已延后 24 小时"
+                    else -> "已忽略"
                 }
             } finally {
                 busy = false
@@ -2195,107 +2504,53 @@ private fun HubCardRow(
         }
     }
 
-    Surface(
-        shape = RoundedCornerShape(13.dp),
-        color = if (isActed) palette.surface.copy(alpha = 0.72f) else palette.surface,
-        border = BorderStroke(0.8.dp, palette.hairline),
-        modifier = Modifier.fillMaxWidth().widthIn(max = 540.dp),
-    ) {
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-            Box(Modifier.width(3.dp).fillMaxHeight().background(accent))
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(sourceLabel, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (badgeText != null) {
-                        Surface(shape = CircleShape, color = accent.copy(alpha = 0.14f)) {
-                            Text(badgeText, style = MaterialTheme.typography.labelSmall, color = accent, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    val timeText = formatSummonTime(message.createdAt)
-                    if (timeText.isNotEmpty()) {
-                        Text(timeText, style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
-                    }
-                    if (kind == "relay") {
-                        Box {
-                            Text(
-                                "⋯",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = palette.textSecondary,
-                                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { menuOpen = true }.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                            DropdownMenu(menuOpen, { menuOpen = false }) {
-                                DropdownMenuItem(text = { Text("引用回复") }, onClick = { menuOpen = false; onReply() })
-                                if (!isActed) {
-                                    DropdownMenuItem(text = { Text("少推这类") }, onClick = { menuOpen = false; runAction("less_like_this") })
-                                }
-                            }
-                        }
-                    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        if (senderBot != null) MemberAvatar(senderBot, 28.dp)
+        else Icon(Icons.Filled.Info, null, Modifier.size(28.dp), tint = palette.ok)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(senderName, style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                Surface(shape = CircleShape, color = palette.ok.copy(alpha = 0.14f)) {
+                    Text("建议", style = MaterialTheme.typography.labelSmall, color = palette.ok, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                 }
-
-                if (kind == "idea") {
-                    card["title"].string?.takeIf { it.isNotBlank() }?.let {
-                        Text(it, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
-                    }
-                }
-
-                Text(bodyText, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
-
-                if (kind == "idea") {
-                    card["suggested_action"].string?.takeIf { it.isNotBlank() }?.let {
-                        Text("建议：$it", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
-                    }
-                }
-
-                if (foldedItems.isNotEmpty()) {
+                if (!sourceRoomName.isNullOrBlank()) {
                     Text(
-                        (if (foldOpen) "▾ " else "▸ ") + "已合并近 20 分钟内 ${foldedItems.size} 条同类动态",
+                        "关联「$sourceRoomName」" + if (sourceRoomId != null) "↗" else "",
                         style = MaterialTheme.typography.labelSmall,
-                        color = palette.textSecondary,
-                        modifier = Modifier.clickable { foldOpen = !foldOpen }.padding(vertical = 2.dp),
+                        color = palette.textTertiary,
+                        modifier = if (sourceRoomId != null && onJumpRoom != null) {
+                            Modifier.clip(RoundedCornerShape(6.dp)).clickable { onJumpRoom(sourceRoomId) }.padding(horizontal = 4.dp, vertical = 1.dp)
+                        } else Modifier,
                     )
-                    if (foldOpen) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            foldedItems.forEach { it ->
-                                Text(
-                                    "${formatSummonTime(it["at"].string)}  ${it["summary"].string.orEmpty()}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textSecondary,
-                                )
-                            }
-                        }
-                    }
                 }
-
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (statusLabel != null) {
-                        Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    when (kind) {
-                        "relay" -> {
-                            TextButton(onClick = onReply, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text("回复") }
-                            if (sourceRoomId != null && onJumpRoom != null) {
-                                OutlinedButton(onClick = { onJumpRoom(sourceRoomId) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("去原群 →") }
-                            }
+            }
+            Surface(
+                shape = bubbleShape,
+                color = palette.botBubble,
+                border = BorderStroke(0.7.dp, palette.bubbleStroke),
+            ) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val fb = feedback
+                    if (fb != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Filled.Check, null, tint = palette.ok, modifier = Modifier.size(15.dp))
+                            Text(fb, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium), color = palette.ok)
                         }
-                        "reminder" -> {
-                            if (!isActed) {
-                                OutlinedButton(enabled = !busy, onClick = { runAction("snooze_reminder") }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("1 小时后") }
-                                Button(enabled = !busy, onClick = { runAction("ack") }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)) { Text("知道了") }
-                            } else {
-                                TextButton(onClick = onReply, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text("回复") }
-                            }
+                    } else {
+                        idea["title"].string?.takeIf { it.isNotBlank() }?.let {
+                            Text(it, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
                         }
-                        "idea" -> {
-                            if (!isActed) {
-                                TextButton(enabled = !busy, onClick = { runAction("dismiss") }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text("不用了") }
-                                OutlinedButton(enabled = !busy, onClick = { runAction("snooze") }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("稍后") }
-                                Button(enabled = !busy, onClick = { runAction("adopt") }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)) { Text("采纳") }
-                            } else if (sourceRoomId != null && onJumpRoom != null) {
-                                OutlinedButton(onClick = { onJumpRoom(sourceRoomId) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("查看关联群 →") }
-                            }
+                        idea["summary"].string?.takeIf { it.isNotBlank() }?.let {
+                            Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                        idea["suggested_action"].string?.takeIf { it.isNotBlank() }?.let {
+                            Text("建议：$it", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
+                            TextButton(enabled = !busy, onClick = { runAction("dismiss") }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text("不用了") }
+                            OutlinedButton(enabled = !busy, onClick = { runAction("snooze") }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("稍后") }
+                            Button(enabled = !busy, onClick = { runAction("adopt") }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)) { Text("采纳") }
                         }
                     }
                 }
@@ -2705,14 +2960,20 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
     val scope = rememberCoroutineScope()
     val kind = prompt["kind"].string ?: "question"
     val questions = prompt["questions"].array.orEmpty()
+    val isClosed = remember(message.id, message.promptAnswer) {
+        message.promptAnswer?.get("closed")?.bool == true
+    }
+    val closedReason = remember(message.id, message.promptAnswer) {
+        message.promptAnswer?.get("reason")?.string?.takeIf { it.isNotBlank() } ?: "已随对话推进"
+    }
     val isSkipped = remember(message.id, message.promptAnswer, store.messagesForRoom(roomID, includePending = false)) {
         message.promptAnswer?.get("skipped")?.bool == true ||
             store.messagesForRoom(roomID, includePending = false)
                 .firstOrNull { it.promptResponse?.get("prompt_message_id")?.string == message.id }
                 ?.promptResponse?.get("skipped")?.bool == true
     }
-    val answeredItems = remember(message.id, message.promptAnswer, store.messagesForRoom(roomID, includePending = false), isSkipped) {
-        if (isSkipped) emptyList()
+    val answeredItems = remember(message.id, message.promptAnswer, store.messagesForRoom(roomID, includePending = false), isSkipped, isClosed) {
+        if (isClosed || isSkipped) emptyList()
         else message.promptAnswer?.get("answers")?.array?.takeIf { it.isNotEmpty() }
             ?: store.messagesForRoom(roomID, includePending = false)
                 .firstOrNull { it.promptResponse?.get("prompt_message_id")?.string == message.id }
@@ -2797,13 +3058,13 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
     }
 
     val borderColor = when {
-        isSkipped -> palette.bubbleStroke
+        isClosed || isSkipped -> palette.bubbleStroke
         answeredItems != null -> palette.ok.copy(alpha = 0.28f)
         kind == "permission" -> palette.warn.copy(alpha = 0.45f)
         else -> palette.bubbleStroke
     }
     val cardColor = when {
-        isSkipped -> palette.quoteBg
+        isClosed || isSkipped -> palette.quoteBg
         answeredItems != null -> palette.ok.copy(alpha = 0.07f)
         else -> palette.surface
     }
@@ -2817,18 +3078,19 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val badgeBg = when {
-                    isSkipped -> palette.bubbleStroke
+                    isClosed || isSkipped -> palette.bubbleStroke
                     answeredItems != null -> palette.ok.copy(alpha = 0.14f)
                     kind == "permission" -> palette.warn.copy(alpha = 0.14f)
                     else -> palette.quoteBg
                 }
                 val badgeFg = when {
-                    isSkipped -> palette.textSecondary
+                    isClosed || isSkipped -> palette.textSecondary
                     answeredItems != null -> palette.ok
                     kind == "permission" -> palette.warn
                     else -> palette.textSecondary
                 }
                 val badgeText = when {
+                    isClosed -> "已翻篇"
                     isSkipped -> "已跳过"
                     answeredItems != null -> when (kind) {
                         "secret" -> "已安全提交"
@@ -2843,17 +3105,23 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
                 }
                 Surface(shape = CircleShape, color = badgeBg) {
                     Row(Modifier.padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (answeredItems != null && !isSkipped) Icon(Icons.Filled.Check, null, tint = badgeFg, modifier = Modifier.size(12.dp))
+                        if (answeredItems != null && !isSkipped && !isClosed) Icon(Icons.Filled.Check, null, tint = badgeFg, modifier = Modifier.size(12.dp))
                         Text(badgeText, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = badgeFg)
                     }
                 }
-                prompt["title"].string?.takeIf { it.isNotEmpty() }?.let { title ->
-                    Text(title, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold))
+                if (isClosed) {
+                    Text(closedReason, style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                } else {
+                    prompt["title"].string?.takeIf { it.isNotEmpty() }?.let { title ->
+                        Text(title, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold))
+                    }
                 }
             }
 
             if (answeredItems != null) {
-                if (isSkipped) {
+                if (isClosed) {
+                    // Compact single-line closed state
+                } else if (isSkipped) {
                     Text("已跳过本次选择，由 Bot 自行处理", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

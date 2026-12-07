@@ -281,8 +281,8 @@ export class ActivationNerves {
         const watcher = watch(target.path, { recursive: Boolean(target.recursive), persistent: false }, (_eventType, filename) => {
           if (this.closed) return;
           const rel = typeof filename === 'string' ? filename.replace(/\\/g, '/') : '';
-          // Hard guard: never react to session/log/tmp writes even if OS emits parent events.
-          if (/(?:^|\/)(?:sessions|projects|logs|\.tmp|history\.jsonl|auth\.json)(?:\/|$)/i.test(rel)) return;
+          // Hard guard: never react to session/log/tmp/internal updater writes even if OS emits parent events.
+          if (/(?:^|\/)(?:sessions|projects|logs|\.tmp|\.system|\.git|cache|__pycache__|history\.jsonl|auth\.json)(?:\/|$)/i.test(rel)) return;
           if (!target.filter(rel)) return;
           const fullPath = rel ? join(target.path, rel) : target.path;
           if (this.isSelfWriteSuppressed(fullPath) || this.isSelfWriteSuppressed(target.path)) return;
@@ -313,7 +313,7 @@ export class ActivationNerves {
     try {
       const prevFp = this.platform.capabilityProfile?.fingerprint?.() || '';
       const refreshed = this.platform.capabilityProfile?.probeAll?.({ write: true }) || null;
-      const nextFp = refreshed?.fingerprint || `${watchKey}:${rel}`;
+      const nextFp = refreshed?.signature || this.platform.capabilityProfile?.fingerprint?.() || '';
       if (prevFp && nextFp && prevFp === nextFp) return;
 
       const subject = `env:declarations:${watchKey}`;
@@ -667,7 +667,7 @@ export class ActivationNerves {
     const tension = this.platform.field.postTension({
       domain: 'team.reflect',
       subject: `reflect:room:${task.room_id}`,
-      summary: `群「${roomName}」刚累计完成 ${items.length} 次真实任务交付：${summaryList}。请静默复盘近期执行轨迹：若发现重复出现多次的同类报错/环境踩坑、用户长期纠偏或新试通的工具路径，请直接提炼成 1–2 句极短活经验写回 host-experience.md（跨群本机经验，用 manage_settings({ action: "record_capability_memory", host_experience: { mode: "append", section: "工具实操与避坑经验", content: "..." } })）或对应项目知识文档（新覆旧，勿把实操教训埋进没人看的 platform-ideas）；仅当确需用户拍板新建专员/重大架构调整时才调用 record_idea，否则静默结束。`,
+      summary: `群「${roomName}」刚累计完成 ${items.length} 次真实任务交付：${summaryList}。请静默复盘近期执行轨迹，按决策权直接分类落地：(1) 团队内部可自主消化的改善——如交付前自检清单、视觉/构建 QA 约定、单项目避坑，请直接用 save_file 原地合并写进对应项目知识（knowledge/projects/...）或群成员技能/记忆即可，无需用户审批，严禁为此发 record_idea；(2) 跨群本机工具/环境实操避坑或用户长期取向，直接用 manage_settings({ action: "record_capability_memory", experience_text: "...", experience_section: "工具实操与避坑经验" }) 写入 host-experience.md；(3) 仅当确需用户拍板新建/停用长期专员、拆分独立群或改动付费/红线策略时，才调用 record_idea 递交决策卡，否则静默结案。`,
       visibility: 'domain_private',
       room_id: task.room_id,
       owner_hint: targetBotId,
@@ -704,7 +704,7 @@ export class ActivationNerves {
     const tension = this.platform.field.postTension({
       domain: 'team.reflect',
       subject: 'reflect:platform:memory',
-      summary: `${parts.join('，')}。请以全平台视角静默检查近期跨群是否出现重复工具踩坑、用户长期取向变化或新跑通的能力路径：有价值的实操经验直接增量融进 host-experience.md（新覆旧）或项目知识，不要烂在 platform-ideas 抽屉；仅在确需用户拍板新建专员或团队调整时再调用 record_idea 递交建议卡。`,
+      summary: `${parts.join('，')}。请以全平台视角静默复盘：团队内部规范、交付自检与跨群工具实操避坑请直接原地融进 host-experience.md（用 manage_settings({ action: "record_capability_memory", experience_text: "...", experience_section: "..." })）或对应项目知识文档，无需用户审批、不要发 record_idea；仅在确需用户拍板新建/停用长期专员、拆分独立群或改动账号/红线策略时，才调用 record_idea 递交决策卡。`,
       visibility: 'shared_signal',
       room_id: roomId,
       owner_hint: targetBotId,

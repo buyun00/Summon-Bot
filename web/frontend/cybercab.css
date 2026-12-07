@@ -2874,9 +2874,21 @@ html.dark .prompt-card.is-skipped {
   background: rgba(255, 255, 255, 0.03);
   border-color: rgba(255, 255, 255, 0.08);
 }
-.prompt-kind-badge.is-skipped {
+.prompt-kind-badge.is-skipped,
+.prompt-kind-badge.is-closed {
   color: var(--muted);
   background: var(--active);
+}
+.prompt-card.is-closed {
+  padding: 7px 11px;
+  gap: 0;
+  background: transparent;
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--line) 85%, transparent);
+}
+.prompt-closed-reason {
+  font-size: var(--text-caption);
+  color: var(--muted);
 }
 .prompt-answer-list {
   display: grid;
@@ -4978,181 +4990,112 @@ html.dark .summon-hub-row.selected {
   color: var(--ink);
 }
 
-.chat-message.hub-card-row {
-  display: flex;
-  justify-content: flex-start;
-  padding-inline: 2px;
-  margin-block: 6px;
-}
-.hub-card {
-  --card-accent: #597c91;
-  position: relative;
-  width: min(100%, 540px);
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--card-accent);
-  border-radius: 13px;
-  background: color-mix(in srgb, var(--surface) 92%, var(--bg));
-  padding: 11px 14px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
-  transition: opacity 160ms ease, border-color 160ms ease;
-}
-.hub-card.is-relay {
-  --card-accent: #597c91;
-}
-.hub-card.is-reminder {
-  --card-accent: #b67d2e;
-}
-.hub-card.is-idea {
-  --card-accent: #477a54;
-}
-.hub-card.is-urgent {
-  --card-accent: #d96b38;
-}
-.hub-card.is-acted {
-  opacity: 0.78;
-}
-.hub-card.is-acted:hover {
-  opacity: 0.96;
-}
-.hub-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-height: 20px;
-}
-.hub-card-head-left {
+/* Summon Main Group: Unified Native Bubbles & Ephemeral Transitions */
+.chat-message.hub-bubble .message-identity {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  min-width: 0;
 }
-.hub-card-source {
-  font-size: 12.5px;
-  font-weight: 650;
-  color: var(--ink);
-}
-.hub-card-badge {
+.bubble-inline-tag {
   display: inline-flex;
   align-items: center;
   padding: 1px 7px;
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
-  background: color-mix(in srgb, var(--card-accent) 14%, transparent);
-  color: var(--card-accent);
+  line-height: 1.45;
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink-2);
 }
-.hub-card-badge.is-urgent {
+.bubble-inline-tag.is-reminder {
+  background: color-mix(in srgb, #b67d2e 15%, transparent);
+  color: #9c6821;
+}
+.bubble-inline-tag.is-idea {
+  background: color-mix(in srgb, #477a54 14%, transparent);
+  color: #3d6d49;
+}
+.bubble-inline-tag.is-urgent {
   background: color-mix(in srgb, #d96b38 16%, transparent);
   color: #c2511f;
 }
-html.dark .hub-card-badge.is-urgent {
-  color: #fdba74;
+html.dark .bubble-inline-tag.is-reminder { color: #f4c67a; }
+html.dark .bubble-inline-tag.is-idea { color: #8ad19c; }
+html.dark .bubble-inline-tag.is-urgent { color: #fdba74; }
+
+.bubble-origin-pill {
+  border: 0;
+  background: transparent;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
 }
-.hub-card-submeta {
+.bubble-origin-pill:hover {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink);
+}
+.bubble-submeta {
   font-size: 11.5px;
   color: var(--muted);
 }
-.hub-card-head-right {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-.hub-card-head-right time {
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.hub-card-menu-anchor {
-  position: relative;
-}
-.hub-card-more {
-  width: 24px;
-  height: 22px;
-  border-radius: 6px;
+.bubble-hover-more {
   border: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 14px;
+  width: 22px;
+  height: 20px;
+  border-radius: 6px;
+  font-size: 13px;
   line-height: 1;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  opacity: 0;
+  transition: opacity 140ms ease, background 140ms ease, color 140ms ease;
 }
-.hub-card-more:hover {
-  background: color-mix(in srgb, var(--ink) 7%, transparent);
+.chat-message.hub-bubble:hover .bubble-hover-more,
+.chat-message.hub-bubble:focus-within .bubble-hover-more,
+.bubble-hover-more:focus-visible {
+  opacity: 1;
+}
+.bubble-hover-more:hover {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
   color: var(--ink);
 }
-.hub-card-menu {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 4px);
-  z-index: 40;
-  min-width: 116px;
-  padding: 4px;
-  border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.hub-card-menu button {
-  border: 0;
-  background: transparent;
+.bubble-card-title {
+  font-size: calc(14px * var(--ui-font-scale, 1));
+  font-weight: 630;
   color: var(--ink);
+  line-height: 1.42;
+  margin-bottom: 4px;
+}
+.bubble-action-hint {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed color-mix(in srgb, var(--line) 85%, transparent);
   font-size: 12.5px;
-  text-align: left;
-  padding: 6px 9px;
-  border-radius: 7px;
-  cursor: pointer;
-}
-.hub-card-menu button:hover {
-  background: color-mix(in srgb, var(--ink) 7%, transparent);
-}
-.hub-card-title {
-  font-size: 13.5px;
-  font-weight: 620;
-  color: var(--ink);
-  line-height: 1.4;
-}
-.hub-card-body {
-  font-size: 13.5px;
-  color: var(--ink-2);
-  line-height: 1.55;
-  word-break: break-word;
-}
-.hub-card-body p {
-  margin: 0;
-}
-.hub-card-body p + p {
-  margin-top: 4px;
-}
-.hub-card-action-hint {
-  font-size: 12px;
   color: var(--muted);
-  line-height: 1.45;
-  padding-top: 2px;
+  line-height: 1.48;
 }
-.hub-card-fold {
-  margin-top: 2px;
+.bubble-fold {
+  margin-top: 8px;
   border-top: 1px dashed color-mix(in srgb, var(--line) 85%, transparent);
   padding-top: 6px;
   font-size: 12px;
   color: var(--muted);
 }
-.hub-card-fold summary {
+.bubble-fold summary {
   cursor: pointer;
   user-select: none;
   font-weight: 520;
 }
-.hub-card-fold-list {
+.bubble-fold-list {
   list-style: none;
   margin: 6px 0 0;
   padding: 0;
@@ -5160,74 +5103,150 @@ html.dark .hub-card-badge.is-urgent {
   flex-direction: column;
   gap: 5px;
 }
-.hub-card-fold-list li {
+.bubble-fold-list li {
   display: flex;
   align-items: baseline;
   gap: 8px;
   font-size: 12px;
   color: var(--ink-2);
 }
-.hub-card-fold-time {
+.bubble-fold-time {
   color: var(--muted);
   font-size: 11px;
   flex-shrink: 0;
 }
-.hub-card-fold-text {
+.bubble-fold-text {
   flex: 1;
   min-width: 0;
 }
-.hub-card-foot {
+.bubble-source-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding-top: 3px;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 7px;
+  padding-top: 5px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
 }
-.hub-card-foot-left {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.bubble-source-link {
+  border: 0;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 7px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 540;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 130ms ease, color 130ms ease;
 }
-.hub-card-status {
+.bubble-source-link:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+.bubble-settled-note {
   font-size: 11.5px;
-  font-weight: 560;
   color: var(--muted);
 }
-.hub-card-actions {
+.bubble-action-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
+  margin-top: 9px;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
 }
-.hub-card-btn {
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: transparent;
+.bubble-action-btn {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--line) 95%, transparent);
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
   color: var(--ink-2);
-  font-size: 12px;
+  font: inherit;
+  font-size: 12.5px;
   font-weight: 550;
   cursor: pointer;
-  transition: background 130ms ease, color 130ms ease, border-color 130ms ease;
+  transition: background 130ms ease, color 130ms ease, border-color 130ms ease, filter 130ms ease;
 }
-.hub-card-btn:hover {
-  background: color-mix(in srgb, var(--ink) 6%, transparent);
+.bubble-action-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
   color: var(--ink);
 }
-.hub-card-btn.is-link {
-  border-color: color-mix(in srgb, var(--card-accent) 34%, transparent);
+.bubble-action-btn.is-active {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
   color: var(--ink);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
-.hub-card-btn.is-primary {
+.bubble-action-btn.is-primary {
   border-color: transparent;
-  background: var(--card-accent);
-  color: #fff;
+  background: var(--ink);
+  color: var(--bg);
 }
-.hub-card-btn.is-primary:hover {
-  filter: brightness(1.06);
-  color: #fff;
+.bubble-action-btn.is-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+  color: var(--bg);
+}
+.bubble-action-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.chat-message.hub-bubble.is-urgent .message-bubble {
+  border-color: color-mix(in srgb, #d96b38 38%, var(--bubble-bot-border));
+}
+.chat-message.is-ephemeral-bubble .message-bubble {
+  transition: opacity 240ms ease, transform 240ms ease, background 180ms ease, border-color 180ms ease;
+}
+.chat-message.is-hub-question .message-bubble {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--bubble-bot-border));
+}
+.chat-message.hub-bubble .prompt-card:first-child {
+  margin-top: 0;
+}
+.chat-message.is-settled-feedback .message-bubble {
+  padding: 10px 15px;
+  background: rgba(71, 122, 84, 0.08);
+  border-color: rgba(71, 122, 84, 0.24);
+}
+html.dark .chat-message.is-settled-feedback .message-bubble {
+  background: rgba(71, 122, 84, 0.16);
+  border-color: rgba(114, 196, 134, 0.28);
+}
+.chat-message.is-settled-feedback.is-tone-muted .message-bubble {
+  background: color-mix(in srgb, var(--ink) 5%, var(--bubble-bot));
+  border-color: var(--line);
+}
+.bubble-feedback-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--ok, #3d6d49);
+  line-height: 1.45;
+}
+.chat-message.is-settled-feedback.is-tone-muted .bubble-feedback-line {
+  color: var(--muted);
+}
+.chat-message.is-ephemeral-bubble.is-vanishing {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.98);
+  pointer-events: none;
+  transition: opacity 250ms ease, transform 250ms ease;
+}
+.composer-inline-quote.is-cross-room .task-anchor-badge {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--ink);
+}
+.composer-inline-quote.is-idea-tweak .task-anchor-badge {
+  background: color-mix(in srgb, #477a54 16%, transparent);
+  color: #3d6d49;
+}
+html.dark .composer-inline-quote.is-idea-tweak .task-anchor-badge {
+  color: #8ad19c;
 }
 
 /* Summon Hub Detail Drawer */

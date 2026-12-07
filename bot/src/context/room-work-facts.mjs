@@ -90,6 +90,24 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
   const actorBotRecord = actor.kind === 'bot' ? platform.store.get('platform-bots', actor.id) : null;
   const isEggBotActor = actorBotRecord?.built_in_role?.id === eggbotRole;
   const allRoomTasks = (!isEggBotActor && taskRoomId) ? (platform.tasks?.listForRoom(taskRoomId) || []) : [];
+  if (taskRoomId) {
+    const openPrompts = platform.room?.listOpenPrompts?.(taskRoomId) || [];
+    if (openPrompts.length) {
+      facts.push(textMessage({
+        type: 'room_open_prompts',
+        room: { kind: 'room', id: taskRoomId },
+        prompts: openPrompts.map(item => ({
+          message_id: item.message_id,
+          sender: item.sender_name,
+          kind: item.kind,
+          title: item.title,
+          summary: clipText(item.preview || '', 120),
+          ...(item.task_id ? { task_id: String(item.task_id).slice(0, 8) } : {}),
+        })),
+        note: '本群当前仍挂起的未答提问/选择框。若本轮用户已直接用文字回答、改主意或该问题已随对话翻篇，调 send 时在 close_prompts 中填入对应 message_id 顺手关闭；若仍在长期等待用户提供信息或拍板，则保持不动。',
+      }));
+    }
+  }
   if (allRoomTasks.length) {
     const activeTasks = allRoomTasks.filter(task => !TERMINAL_TASK_STATUSES.has(task.status));
     const recentTerminalTasks = allRoomTasks

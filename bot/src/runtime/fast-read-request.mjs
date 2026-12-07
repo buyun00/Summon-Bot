@@ -112,6 +112,11 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
     ? []
     : (intake.platform.tasks?.listForRoom(roomId) || [])
         .filter(t => ['active', 'waiting', 'cooling_down', 'awaiting_user'].includes(t.status));
+  const openPrompts = (intake.platform.room?.listOpenPrompts?.(roomId, currentUserName) || [])
+    .filter(item => !pendingSet.has(item.message_id))
+    .filter(item => selfRole === groupLeadRole || item.sender_id === bot.id)
+    .slice(0, 6);
+  const openPromptIds = new Set(openPrompts.map(item => item.message_id));
   const roomTensions = intake.platform.field
     ? intake.platform.field.listTensions({
         actor: botRef(bot.id),
@@ -211,6 +216,16 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
       })),
     } : {}),
     ...(roomTensions.length ? { active_tensions: roomTensions } : {}),
+    ...(openPrompts.length ? {
+      open_prompts: openPrompts.map(item => ({
+        message_id: item.message_id,
+        sender: item.sender_name,
+        kind: item.kind,
+        title: item.title,
+        summary: item.preview,
+        ...(item.task_id ? { task_id: String(item.task_id).slice(0, 8) } : {}),
+      })),
+    } : {}),
     ...(namingContext ? {
       auto_naming: {
         needs_room_title: needsRoomTitle,
@@ -253,5 +268,5 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
     return null;
   }
   const messages = [systemMessage, ...keptPrefix, ...keptPublic, tail];
-  return { messages, maxTokens, keptPublic, selfMainPresence };
+  return { messages, maxTokens, keptPublic, selfMainPresence, openPromptIds };
 }

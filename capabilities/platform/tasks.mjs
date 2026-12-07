@@ -542,6 +542,11 @@ export class TaskManager {
 
     if (status === 'completed' || status === 'stopped') {
       this.platform.runtime?.taskObserver?.destroyTrack?.(taskId);
+      try {
+        this.platform.room?.closeTaskPrompts?.(roomId, taskId, {
+          reason: status === 'completed' ? '任务已完成' : '任务已停止',
+        });
+      } catch {}
     }
     if (status === 'completed' && existing?.status !== 'completed') {
       try { this.platform.nerves?.noteTaskDelivered?.(saved); } catch {}
@@ -1106,6 +1111,9 @@ export class TaskManager {
         revision: (task.revision ?? 0) + 1,
       });
       this.platform.runtime?.taskObserver?.destroyTrack?.(task.id);
+      try {
+        this.platform.room?.closeTaskPrompts?.(roomId, task.id, { reason: '任务已停止' });
+      } catch {}
     }
     this.platform.emit('room', { id: roomId });
     this.platform.emit('execution', { room_id: roomId, ...(taskId ? { task_id: taskId } : {}) });
@@ -1312,7 +1320,12 @@ export class TaskManager {
           ...(hasWaitingStep && !task.status_label ? { status_label: '等待条件满足' } : {}),
           updated_at: nowIso,
         });
-        if (nextStatus === 'completed') this.platform.runtime?.taskObserver?.destroyTrack?.(task.id);
+        if (nextStatus === 'completed') {
+          this.platform.runtime?.taskObserver?.destroyTrack?.(task.id);
+          try {
+            this.platform.room?.closeTaskPrompts?.(room.id, task.id, { reason: '任务已完成' });
+          } catch {}
+        }
         this.platform.emit('room', { id: room.id });
         this.platform.emit('execution', { room_id: room.id, task_id: task.id });
         continue;
@@ -1344,6 +1357,9 @@ export class TaskManager {
           updated_at: nowIso,
         });
         this.platform.runtime?.taskObserver?.destroyTrack?.(task.id);
+        try {
+          this.platform.room?.closeTaskPrompts?.(room.id, task.id, { reason: '任务已完成' });
+        } catch {}
         this.platform.emit('room', { id: room.id });
         this.platform.emit('execution', { room_id: room.id, task_id: task.id });
         continue;

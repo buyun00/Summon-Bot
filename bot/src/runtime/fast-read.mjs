@@ -505,7 +505,7 @@ export class FastReadRuntime {
 
       const request = buildFastReadRequest(this, { bot, liveBot, room, roomId, batch: evalBatch, eventIds: evalEventIds, snapshot, namingContext, model });
       if (!request) return this.runBatch(inbox, bot, roomId, batch.slice(0, Math.ceil(batch.length / 2)), controller);
-      const { messages, maxTokens, keptPublic, selfMainPresence } = request;
+      const { messages, maxTokens, keptPublic, selfMainPresence, openPromptIds } = request;
       const mainRunId = selfMainPresence && this.runtime.activeRoomMainJob(bot.id, roomId)?.runId;
 
       const priorState = inbox.store.getRecord(R.fastRead, roomId);
@@ -625,9 +625,18 @@ export class FastReadRuntime {
         throw runtimeFailure('fast_read_model_error', answer?.errorMessage || 'Fast-read model did not finish cleanly', 503);
       }
 
-      const parsed = parseFastReadResponse(answer, evalEventIds, namingContext, fallbackRouteForId);
+      const parsed = parseFastReadResponse(answer, evalEventIds, namingContext, fallbackRouteForId, openPromptIds);
       const mergedDecisions = preResolvedDecisions ? new Map(preResolvedDecisions) : new Map();
       for (const [id, decision] of parsed.decisions.entries()) mergedDecisions.set(id, decision);
+      if (parsed.closePrompts?.length) {
+        try {
+          this.platform.room?.closePrompts?.(roomId, parsed.closePrompts, {
+            by: bot.id,
+            defaultReason: '已随对话翻篇',
+            allowedSenderId: isGroupLead ? null : bot.id,
+          });
+        } catch {}
+      }
       if (parsed.mainDirective && mainRunId && this.runtime.activeRoomMainJob(bot.id, roomId)?.runId === mainRunId) {
         for (const route of batch) {
           if (route.event?.author?.id === 'user' || route.event?.senderId === 'user') {

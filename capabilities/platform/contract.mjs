@@ -88,6 +88,12 @@ const messagePromptResponse = object({
   answers: array(promptAnswerItem),
   secret_delivery: secretDeliveryReceipt,
 }, ['prompt_message_id', 'answers']);
+const closePromptItem = {
+  anyOf: [
+    eventOrId,
+    object({ message_id: eventOrId, reason: text }, ['message_id']),
+  ],
+};
 const roomMessageFields = {
   text,
   details: text,
@@ -103,6 +109,7 @@ const roomMessageFields = {
   end_turn: flag,
   prompt: messagePrompt,
   prompt_response: messagePromptResponse,
+  close_prompts: array(closePromptItem),
 };
 const executionRef = object({ kind: oneOf('session', 'conversation'), id: text }, ['kind', 'id']);
 const executionRefOrId = { anyOf: [executionRef, text] };
@@ -290,8 +297,9 @@ const mSendMessage = mObj({
   mentions: array(text),
   reply_to: { type: 'string', description: 'Message #seq (e.g. "#8550") or id.' },
   task_id: { type: 'string', description: 'Optional 8-char task id (auto-bound when room has one active task).' },
-  awaiting_reply: { type: 'boolean', description: 'Set true on open-ended user questions when expecting a text reply (pins a non-blocking prompt bar above the composer).' },
-  surface_to_summon: { anyOf: [flag, text], description: 'Optional (non-Summon rooms): set true or a concise 1-sentence summary when this update is worth surfacing as a calm card in the main Summon room while the user is not viewing this room (e.g. external event/alert, completed long job, blocking prompt). Set false to explicitly suppress; omit for routine chat.' },
+  awaiting_reply: { type: 'boolean', description: 'Set true ONLY on genuine open-ended questions where you actually need the user’s reply to proceed (never on polite closings like "anything else?").' },
+  surface_to_summon: { anyOf: [flag, text], description: 'Optional (non-Summon rooms): set true or a concise 1-sentence summary when a notification update (external event/alert, completed long job) should surface as a calm bubble in the main Summon room while the user is away. Blocking prompts/awaiting_reply surface automatically as live bubbles; set false to explicitly suppress.' },
+  close_prompts: { type: 'array', items: { description: 'Message id/#seq or {message_id, reason?} of earlier open prompts in this room that have now been answered in prose or superseded.' }, description: 'Optional list of earlier open prompt message ids in this room to close cleanly as resolved/superseded.' },
   end_turn: { type: 'boolean', description: 'True to end turn after sending this non-empty message (never send an empty message for end_turn; default false).' },
   prompt: mMessagePrompt,
 });
@@ -476,7 +484,7 @@ const definitions = [
   ['read', 'Read an object, history/output (session defaults to latest tail without cursor), workspace file/dir (put path/directory at top level, not inside ref), knowledge, capability, Bot folder, host profile/experience ({kind:"user",id:"user"}, path:"host-profile.md"|"host-experience.md"), or engine file. Supports 8-char short ids and #seq.',
     mObj({ ref: mReadRef, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['ref']),
     object({ ref, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['ref'])],
-  ['send', 'Publish a non-empty Room message (`message:{text?,details?,...}`). Omit `to` to send to current Room. Put concise user text in `text` (1–3 sentences); `details` is COLLAPSED by default for technical/peer handoffs (omit `text` for silent peer handoffs; NEVER hide user decisions/questions inside `details`). When asking user to confirm/choose/approve, attach `prompt` (`confirm`/`permission`/`question`/`secret`) WITH 1–2 sentences of `text`; for open text questions set `awaiting_reply:true`. In non-Summon rooms, pass `surface_to_summon:true` (or a concise 1-sentence summary) when a milestone delivery, external event report, alert, or blocking prompt should surface as a card in the main Summon room while the user is away (pass `false` to explicitly suppress). Set `end_turn:true` when done with tools this turn.',
+  ['send', 'Publish a non-empty Room message (`message:{text?,details?,...}`). Omit `to` to send to current Room. Put concise user text in `text` (1–3 sentences); `details` is COLLAPSED by default for technical/peer handoffs (omit `text` for silent peer handoffs; NEVER hide user decisions/questions inside `details`). When genuinely waiting on the user to confirm/choose/approve, attach `prompt` (`confirm`/`permission`/`question`/`secret`) WITH 1–2 sentences of `text`; for genuine blocking open-text questions set `awaiting_reply:true` (never on polite closing remarks). Use `close_prompts` when earlier open prompts in this Room are already answered in prose or superseded. In non-Summon rooms, pass `surface_to_summon:true` (or a 1-sentence summary) for milestone deliveries, external event reports, or alerts while the user is away (pass `false` to suppress; blocking prompts/awaiting_reply surface automatically as live bubbles). Set `end_turn:true` when done with tools this turn.',
     mObj({ message: mSendMessage }, ['message']),
     object({ to: roomOrId, ...roomMessageFields }),
     args => (args?.message && typeof args.message === 'object' ? args.message : args)],

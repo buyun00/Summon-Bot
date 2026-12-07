@@ -383,7 +383,29 @@ export function write(platform, name, args, context, call, workspaceFile) {
         ownRunCallIds: context.origin.own_run_send_call_ids,
       } : {}),
     });
-    if (sendResult?.message && actor.kind === 'bot' && id !== summonHubRoomId && !sendResult.message.internalOnly && args.surface_to_summon !== false) {
+    if (sendResult?.message && Array.isArray(args.close_prompts) && args.close_prompts.length) {
+      const normalizedClosures = args.close_prompts.map(item => {
+        if (typeof item === 'string') {
+          const ref = normalize(item, 'event');
+          return ref?.id ? { message_id: ref.id } : null;
+        }
+        if (item && typeof item === 'object') {
+          const ref = normalize(item.message_id ?? item.id ?? item, 'event');
+          return ref?.id ? { message_id: ref.id, ...(item.reason ? { reason: item.reason } : {}) } : null;
+        }
+        return null;
+      }).filter(Boolean);
+      if (normalizedClosures.length) {
+        try {
+          platform.room.closePrompts(id, normalizedClosures, {
+            by: actor.id,
+            defaultReason: '已随对话推进',
+          });
+        } catch {}
+      }
+    }
+    const isLivePromptMsg = Boolean(args.prompt || args.awaiting_reply === true);
+    if (sendResult?.message && actor.kind === 'bot' && id !== summonHubRoomId && !sendResult.message.internalOnly && args.surface_to_summon !== false && !isLivePromptMsg) {
       const sourceExternalEvent = Array.isArray(context.origin?.event_ids)
         ? context.origin.event_ids
             .map(evId => platform.store.get('platform-events', evId))
@@ -393,16 +415,16 @@ export function write(platform, name, args, context, call, workspaceFile) {
       const explicitSurface = args.surface_to_summon === true || Boolean(explicitSummary);
       const autoSurface = args.surface_to_summon === undefined
         && !platform.nerves?.isQuietHours?.()
-        && Boolean(sourceExternalEvent || args.prompt);
+        && Boolean(sourceExternalEvent);
       if (explicitSurface || autoSurface) {
         const surfaceSummary = explicitSummary || String(sendResult.message.content || '').trim().slice(0, 320);
         if (surfaceSummary) {
-          const urgent = Boolean(args.prompt || args.awaiting_reply === true || /(告警|故障|掉线|报错|失败|异常|紧急)/u.test(surfaceSummary));
+          const urgent = Boolean(/(告警|故障|掉线|报错|失败|异常|紧急)/u.test(surfaceSummary));
           const sourceRoom = platform.store.get('rooms', id);
           const muteLabels = [sourceRoom?.name, sourceExternalEvent?.webhook_name, sendResult.message.senderName];
           const muted = platform.isSurfaceMuted?.(muteLabels, { urgent });
           if (!muted) {
-            const badge = args.prompt ? '待确认' : (args.awaiting_reply ? '等你回复' : (urgent ? '告警' : ''));
+            const badge = urgent ? '告警' : '';
             try {
               platform.surfaceToSummon({
                 kind: 'relay',

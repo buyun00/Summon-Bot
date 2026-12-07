@@ -55,7 +55,8 @@ export function buildFastReadSystemPrompt({ bot, role, duty, instructions, memor
     '你的三项职责：\n' +
       '1. 结合群公开聊天记录与尾部 `fast_read_batch`（含 `room`、`members`、`pending_message_ids`、`active_sessions`、`room_live_state`（全群当前谁正在主对话干活、全群在跑的工作会话及最近活动）、`self_main_active`（若你自己的主对话此刻正在运行）、`room_tasks`、`auto_naming`），对 `pending_message_ids` 中每条新消息做路由判断：`quiet`（静默旁听，不唤醒主对话）或 `main`（交由主对话处理）；\n' +
       '2. 仅当判 `main` 时，给出 6–24 字自然中文进度文案（`activity`，必须以「正在…」开头，供顶部状态栏展示），例如「正在核查告警渠道」「正在评估本群所需专业成员」「正在整理排查结论」；\n' +
-      '3. 当 `self_main_active` 存在（你自己主对话正在运行中）时，结合 `room_live_state` 与新消息判断要不要提醒或中断自己主对话：输出可选字段 `self_main_action`（`"continue"` 不打扰 | `"hint"` 软提醒主对话参考新信息 | `"interrupt"` 同伴已接走同一项活或用户叫停/改方向，立即优雅中断自己主对话）及简短 `self_main_reason`。一切具体执行、查工具和公开发言仍由主对话完成，本阶段绝不代答。',
+      '3. 当 `self_main_active` 存在（你自己主对话正在运行中）时，结合 `room_live_state` 与新消息判断要不要提醒或中断自己主对话：输出可选字段 `self_main_action`（`"continue"` 不打扰 | `"hint"` 软提醒主对话参考新信息 | `"interrupt"` 同伴已接走同一项活或用户叫停/改方向，立即优雅中断自己主对话）及简短 `self_main_reason`。一切具体执行、查工具和公开发言仍由主对话完成，本阶段绝不代答。\n' +
+      '4. 未关闭旧提问核查（仅当 `fast_read_batch` 含有 `open_prompts` 时）：结合新消息判断列表中挂着的旧提问/选择框是否**已经翻篇**——若用户已经直接用文字作答/拍板、明确取消或改主意、彻底切去无关新话题、或同伴已自行推进解决，在顶层附加 `"close_prompts":[{"message_id":"...","reason":"15字内原因"}]` 顺手关掉；若用户只是追问该问题的细节、表示“回头/有空再给”，或该事项是仍在等用户提供密钥/素材/拍板的长期阻塞项，**严禁误关**。',
     '一、消息来源、实时态与语义归属铁律：\n' +
       '- 严格区分发言者：用户（见 `members` 中 `kind:"user"` 的当前显示名或 `用户`）、群主控或其他同伴 Bot（`名字 (bot-...)`）、系统通知（`系统`），以及消息正文中的引用片段或贴出日志。\n' +
       `- 重点查看 \`room_live_state\`：若 \`active_bots\` 或 \`room_sessions\` 显示**已有同伴正在处理或已开会话承接这件同一事项**，未被 \`@\` 的成员应优先判 \`quiet\` 避免撞车抢跑${role === eggbotRole ? '（空白新群 `room.is_new_group === true` 的纯配人评估除外）' : ''}；若自己主对话也正在做同一件事，输出 \`self_main_action: "interrupt"\` 通知自己主对话及时收手。\n` +
@@ -70,7 +71,8 @@ export function buildFastReadSystemPrompt({ bot, role, duty, instructions, memor
     '严格输出格式（只输出单个合法 JSON 对象，不加 Markdown 代码块或任何解释文字）：\n' +
       '{"items":[{"message_id":"<pending_message_ids中的ID>","route":"quiet"|"main","activity":"正在...（仅route为main时填写，quiet省略）"}]}\n' +
       '- `items` 必须覆盖 `pending_message_ids` 中的全部 ID，顺序一一对应，不可遗漏。\n' +
-      '- 若 `fast_read_batch` 包含 `self_main_active` 且需要提醒或中断自己主对话，在顶层附加 `"self_main_action":"hint"|"interrupt"` 与 `"self_main_reason":"简短原因"`。' +
+      '- 若 `fast_read_batch` 包含 `self_main_active` 且需要提醒或中断自己主对话，在顶层附加 `"self_main_action":"hint"|"interrupt"` 与 `"self_main_reason":"简短原因"`。\n' +
+      '- 若 `fast_read_batch` 包含 `open_prompts` 且确认其中某条已经翻篇，在顶层附加 `"close_prompts":[{"message_id":"...","reason":"简短原因"}]`（未翻篇则省略）。' +
       (role === groupLeadRole ? '\n- 若 `fast_read_batch` 包含 `auto_naming`，在顶层同级附加 `"room_title"` 字段。' : ''),
   ].join('\n\n');
 }
@@ -147,18 +149,34 @@ export function fallbackDecisions(pendingIds, fallbackRouteForId = null) {
   }));
 }
 
-export function parseFastReadResponse(answer, pendingIds, namingContext = null, fallbackRouteForId = null) {
+export function parseFastReadResponse(answer, pendingIds, namingContext = null, fallbackRouteForId = null, openPromptIds = null) {
   const raw = (answer?.content || [])
     .filter(part => part?.type === 'text' && typeof part.text === 'string')
     .map(part => part.text)
     .join('\n');
   const parsed = extractJsonObject(raw);
-  if (!parsed) return { ok: false, reason: 'invalid_json', decisions: fallbackDecisions(pendingIds, fallbackRouteForId), naming: null };
+  if (!parsed) return { ok: false, reason: 'invalid_json', decisions: fallbackDecisions(pendingIds, fallbackRouteForId), naming: null, closePrompts: [] };
 
   const roomTitle = namingContext?.needsRoomTitle
     ? cleanGeneratedLabel(parsed.room_title ?? parsed.roomTitle, { maxLen: 32, forbidden: FORBIDDEN_ROOM_TITLES })
     : null;
   const naming = roomTitle ? { roomTitle } : null;
+
+  const closePrompts = [];
+  if (Array.isArray(parsed.close_prompts) && openPromptIds?.size) {
+    const seenClose = new Set();
+    for (const item of parsed.close_prompts) {
+      const msgId = typeof item === 'string'
+        ? item.trim()
+        : (typeof item?.message_id === 'string' ? item.message_id.trim() : typeof item?.id === 'string' ? item.id.trim() : '');
+      if (!msgId || !openPromptIds.has(msgId) || seenClose.has(msgId)) continue;
+      seenClose.add(msgId);
+      const reason = typeof item === 'object' && typeof item?.reason === 'string'
+        ? item.reason.replace(/\s+/g, ' ').trim().slice(0, 60)
+        : '';
+      closePrompts.push({ message_id: msgId, ...(reason ? { reason } : {}) });
+    }
+  }
 
   const rawMainAction = typeof (parsed.self_main_action ?? parsed.main_action) === 'string'
     ? String(parsed.self_main_action ?? parsed.main_action).trim().toLowerCase()
@@ -173,7 +191,7 @@ export function parseFastReadResponse(answer, pendingIds, namingContext = null, 
   if (!rawItems && pendingIds.length === 1 && (typeof parsed.route === 'string' || typeof parsed.activity === 'string')) {
     rawItems = [{ ...parsed, message_id: parsed.message_id || pendingIds[0] }];
   }
-  if (!rawItems) return { ok: false, reason: 'missing_items', decisions: fallbackDecisions(pendingIds, fallbackRouteForId), naming, mainDirective };
+  if (!rawItems) return { ok: false, reason: 'missing_items', decisions: fallbackDecisions(pendingIds, fallbackRouteForId), naming, mainDirective, closePrompts };
 
   const byId = new Map();
   for (const item of rawItems) {
@@ -202,5 +220,5 @@ export function parseFastReadResponse(answer, pendingIds, namingContext = null, 
     }
     decisions.set(id, { route, activity, fallback: false });
   }
-  return { ok: !hadFallback, reason: hadFallback ? 'incomplete_fields' : null, decisions, naming, mainDirective };
+  return { ok: !hadFallback, reason: hadFallback ? 'incomplete_fields' : null, decisions, naming, mainDirective, closePrompts };
 }

@@ -140,6 +140,15 @@ export function runtimeFactSignature(text) {
         group: `room_pins:${parsed.room?.id ?? ''}`,
         key: text,
       };
+    case 'room_open_prompts':
+      return {
+        group: `room_open_prompts:${parsed.room?.id ?? ''}`,
+        key: JSON.stringify({
+          type: 'room_open_prompts',
+          room: parsed.room?.id ?? null,
+          ids: (parsed.prompts || []).map(p => p.message_id),
+        }),
+      };
     default:
       return { group: null, key: text };
   }

@@ -87,6 +87,8 @@ class SummonStore(private val app: Context) {
         private set
     var fieldOpenIdeas by mutableStateOf(0)
         private set
+    var openIdeas by mutableStateOf<List<SummonJson>>(emptyList())
+        private set
     var proactiveSettings by mutableStateOf<SummonJson>(SummonJson.Null)
         private set
     var fieldOverview by mutableStateOf<SummonJson>(SummonJson.Null)
@@ -545,6 +547,7 @@ class SummonStore(private val app: Context) {
                 fieldActiveTensions = state["fieldSummary"]["active_tensions"].int ?: 0
                 fieldOpenIdeas = state["fieldSummary"]["open_ideas"].int ?: 0
             }
+            openIdeas = state["openIdeas"].array.orEmpty()
             if (state["proactiveSettings"].obj != null) proactiveSettings = state["proactiveSettings"]
             val stateProfile = SummonUserProfile.parse(state["userProfile"])
             if (stateProfile != null) {
@@ -1170,8 +1173,51 @@ class SummonStore(private val app: Context) {
             "POST",
             SummonJson.obj("action" to SummonJson.Str(action)),
         )
+        openIdeas = openIdeas.filterNot { it["id"].string == id }
+        fieldOpenIdeas = openIdeas.size
         runCatching { loadFieldOverview() }
+        scheduleRefresh()
         return res["dispatched_room_id"].string
+    }
+
+    suspend fun sendCrossRoomReply(
+        roomId: String,
+        text: String,
+        replyTo: String? = null,
+        taskId: String? = null,
+        senderId: String? = null,
+    ) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val targetRoom = room(roomId)
+        val body = SummonJson.Obj(buildMap {
+            put("text", SummonJson.Str(clean))
+            put("clientId", SummonJson.Str(newID()))
+            if (!replyTo.isNullOrBlank()) {
+                put("reply_to", SummonJson.obj("kind" to SummonJson.Str("event"), "id" to SummonJson.Str(replyTo)))
+            }
+            if (!taskId.isNullOrBlank()) {
+                put("task_id", SummonJson.Str(taskId))
+            }
+            if (!senderId.isNullOrBlank() && senderId != "user" && senderId != "system" && targetRoom?.members?.contains(senderId) == true) {
+                put("mentions", listOf(senderId).toJsonStrings())
+            }
+        })
+        request(roomPath(roomId) + "/messages", "POST", body)
+        rooms = rooms.map { r ->
+            if (r.id != roomId) r else {
+                val base = r.pendingPrompts.ifEmpty { listOfNotNull(r.pendingPrompt) }
+                val remaining = base.filter { p ->
+                    when {
+                        !replyTo.isNullOrBlank() && p.messageId == replyTo -> false
+                        !taskId.isNullOrBlank() && p.taskId == taskId -> false
+                        else -> p.kind != "reply"
+                    }
+                }
+                r.copy(pendingPrompt = remaining.firstOrNull(), pendingPrompts = remaining)
+            }
+        }
+        scheduleRefresh()
     }
 
     suspend fun updateProactiveSettings(patch: Map<String, SummonJson>) {
@@ -1332,6 +1378,14 @@ class SummonStore(private val app: Context) {
         pendingMessages = pendingMessages + item
         persistComposer()
         deliver(id, queryFirst = false)
+        rooms = rooms.map { r ->
+            if (r.id != roomID) r else {
+                val base = r.pendingPrompts.ifEmpty { listOfNotNull(r.pendingPrompt) }
+                val remaining = base.filter { it.messageId != message.id }
+                r.copy(pendingPrompt = remaining.firstOrNull(), pendingPrompts = remaining)
+            }
+        }
+        scheduleRefresh()
     }
 
     suspend fun submitSecretPrompt(message: SummonMessage, values: Map<String, String>, selections: Map<String, List<String>>,
@@ -1796,7 +1850,7 @@ class SummonStore(private val app: Context) {
         pendingMessages = emptyList(); drafts = emptyMap(); draftAttachments = emptyMap(); draftMentions = emptyMap()
         draftReplies = emptyMap(); draftReferences = emptyMap(); draftTaskIds = emptyMap(); draftTaskTitles = emptyMap(); activeRoomID = null; historyEpoch = null; lastSyncAt = null
         modelSummary = SummonJson.Null
-        fieldActiveTensions = 0; fieldOpenIdeas = 0; proactiveSettings = SummonJson.Null; fieldOverview = SummonJson.Null; summonDetail = SummonJson.Null
+        fieldActiveTensions = 0; fieldOpenIdeas = 0; openIdeas = emptyList(); proactiveSettings = SummonJson.Null; fieldOverview = SummonJson.Null; summonDetail = SummonJson.Null
     }
 
     private fun snapshotFile(): File? {

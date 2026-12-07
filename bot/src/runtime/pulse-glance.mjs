@@ -23,22 +23,22 @@ function buildGlanceSystemPrompt(bot) {
     ...(instructions ? [`你的风格边界：${instructions}`] : []),
     '',
     '你的任务：用极低成本扫一眼刚刚触发你的张力卡片（`tension`）、原群最新几条进展（`recent_room_tail`，用于核查是否已被用户或同伴解决/叫停）以及脱敏跨群近况（`recent_pulse`），只输出一个紧凑决策 JSON：',
-    '- `"action": "sleep"` — 无需行动（若原群已经解决、用户已改口或张力已过期，填写 `resolve_reason` 静默结案）；',
+    '- `"action": "sleep"` — 无需行动（若原群已经解决、用户已改口、张力已过期、或目录/能力变动无需人工干预，填写 `resolve_reason` 静默结案）；',
     '- `"action": "defer"` — 暂时不动，延后复查（填写 `next_check_minutes`，如 45 / 90）；',
-    '- `"action": "idea"` — 发现了值得沉淀但不必打扰聊天窗的建议/反思，填写 `idea: { title, summary, suggested_action }` 静默写入 `platform-ideas`；',
     '- `"action": "wake_main"` — 确有实质行动要做，指定 `mode` 与清晰的 `brief`：',
-    '  - `mode: "private"`：在私有后台空间执行查证（如 `web_search`）、引擎体检、读改能力档案或起草，不打扰群聊；',
+    '  - `mode: "private"`：在私有后台空间执行查证（如 `web_search`）、引擎体检、把实操避坑/项目自检清单直接写进 `host-experience.md` 或 `knowledge/`，或核实后对确需用户拍板的大事（新建/停用专员、拆新群、改付费/红线策略）调 `manage_field(action:"record_idea")` 递交建议卡；',
     '  - `mode: "room"`：需要直接进群面向用户自然说话（例如首次冷启动破冰、随身陪伴提醒、或已完成确认需直接回复原群）。',
     '',
     '判断原则：',
-    '1. 宁静优先：如果 `recent_pulse` 提示用户此刻不宜打扰（如 `prefer_quiet_non_urgent`），非紧急事项优先 `defer` 或 `idea`；',
+    '1. 宁静优先：如果 `recent_pulse` 提示用户此刻不宜打扰（如 `prefer_quiet_non_urgent`），非紧急事项优先 `defer` 或 `sleep`；',
     '2. 新鲜度第一：如果 `recent_room_tail` 显示用户或同伴已经解决、改主意或叫停，直接 `sleep` 并填 `resolve_reason` 静默消解；',
     '3. 对于 `host.onboarding` 首次破冰张力，若维护群尚无破冰欢迎消息，直接选 `wake_main` + `mode: "room"`；',
-    '4. 对于 `external.watch` 需查外部源的张力，优先选 `wake_main` + `mode: "private"` 去后台查证，切勿在未核实前直接进群打扰；',
-    '5. 对于 `team.reflect` 反思种子，优先 `wake_main` + `mode: "private"` 只读复盘并把可复用的实操避坑/纠偏直接融回 `host-experience.md` 或对应项目知识（不要把实操教训埋进没人看的 `platform-ideas`）；仅当确需用户拍板新建专员或重大调整时才用 `idea` 落盘。',
+    '4. 对于 `capability` 目录变动，若自动探测已完成且没有实际故障或值得立刻验证的新引擎/新技能，直接 `sleep` + `resolve_reason` 静默结案，绝不惊动用户；',
+    '5. 对于 `external.watch` 需查外部源的张力，优先选 `wake_main` + `mode: "private"` 去后台查证，切勿在未核实前直接进群打扰；',
+    '6. 对于 `team.reflect` 反思种子，若存在可沉淀的交付自检/项目约定/本机避坑，或可能确需用户拍板新建专员/拆新群/重大调整，选 `wake_main` + `mode: "private"` 让主对话查证后直接落盘或调 `record_idea` 递卡；若无可处理项，直接 `sleep` + `resolve_reason` 静默结案。',
     '',
     '严格只输出单个合法 JSON 对象（不要 Markdown 代码块或任何解释）：',
-    '{"action":"sleep"|"defer"|"idea"|"wake_main","mode":"private"|"room","next_check_minutes":45,"resolve_reason":"","idea":{"title":"","summary":"","suggested_action":""},"brief":""}',
+    '{"action":"sleep"|"defer"|"wake_main","mode":"private"|"room","next_check_minutes":45,"resolve_reason":"","brief":""}',
   ].join('\n');
 }
 
@@ -328,34 +328,16 @@ export class PulseGlanceRuntime {
       return;
     }
 
+    // PulseGlance (lightweight fast-read layer) must never fabricate user-facing approval cards.
     if (action === 'idea') {
       const idea = parsed.idea && typeof parsed.idea === 'object' ? parsed.idea : {};
-      if (idea.title && idea.summary) {
-        try {
-          const savedIdea = this.platform.field.recordIdea({
-            source_bot_id: bot.id,
-            domain: latestTension.domain === 'team.reflect' ? 'team.reflect' : 'personal.discovery',
-            visibility: latestTension.visibility || 'domain_private',
-            room_id: latestTension.room_id,
-            subject: latestTension.subject,
-            title: idea.title,
-            summary: idea.summary,
-            suggested_action: idea.suggested_action || '',
-            evidence_refs: latestTension.evidence_refs || [],
-          }, actor);
-          try { this.platform.surfaceIdeaToSummon?.(savedIdea); } catch {}
-          if (latestTension.domain === 'team.reflect') {
-            try {
-              this.platform.field.resolveTension(latestTension.id, readRevision, actor, `已沉淀想法：${idea.title}`);
-            } catch {}
-          }
-          this.platform.deliveries.recordAutonomousWake(bot.id, sourceKey, event.fingerprint || '', {
-            mode: 'glance',
-            progressed: true,
-          });
-        } catch {}
+      const reason = String(parsed.resolve_reason || idea.title || '快读层静默结案，不向主群发建议卡').trim().slice(0, 180);
+      if (!staleRevision && ['team.reflect', 'capability', 'personal.discovery'].includes(latestTension.domain)) {
+        try { this.platform.field.resolveTension(latestTension.id, readRevision, actor, reason); } catch {}
+      } else {
+        this.bumpNoProgress(latestTension, bot.id, sourceKey, event.fingerprint || '');
       }
-      finishRoute('processed', { pulse_glance_decision: 'idea' });
+      finishRoute('processed', { pulse_glance_decision: 'sleep' });
       return;
     }
 
@@ -386,24 +368,8 @@ export class PulseGlanceRuntime {
       if (effectiveMode === 'room') {
         const roomCheck = this.platform.nerves?.canSendProactiveRoomMessage?.(latestTension.room_id, latestTension);
         if (roomCheck && !roomCheck.allowed) {
-          if (roomCheck.downgrade === 'idea' && brief) {
-            try {
-              const savedIdea = this.platform.field.recordIdea({
-                source_bot_id: bot.id,
-                domain: latestTension.domain === 'team.reflect' ? 'team.reflect' : 'personal.discovery',
-                visibility: latestTension.visibility || 'domain_private',
-                room_id: latestTension.room_id,
-                subject: latestTension.subject,
-                title: latestTension.summary.slice(0, 80),
-                summary: brief,
-                evidence_refs: latestTension.evidence_refs || [],
-              }, actor);
-              try { this.platform.surfaceIdeaToSummon?.(savedIdea); } catch {}
-            } catch {}
-            finishRoute('processed', { pulse_glance_decision: 'idea' });
-            return;
-          }
           this.platform.field.updateCheckState(latestTension.id, {
+            last_checked_at: new Date().toISOString(),
             next_check_at: new Date(Date.now() + 60 * 60_000).toISOString(),
           });
           finishRoute('processed', { pulse_glance_decision: 'defer' });

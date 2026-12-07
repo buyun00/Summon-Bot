@@ -409,58 +409,6 @@ export class SummonPlatform {
     return { surfaced: true, folded: false, message: receipt.message };
   }
 
-  findSummonCardByIdeaId(ideaId) {
-    if (!ideaId) return null;
-    const rows = this.store.db.prepare(`
-      SELECT id FROM records
-      WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND json_extract(data,'$.card.idea_id')=?
-      ORDER BY rowid DESC LIMIT 1
-    `).all(summonHubRoomId, ideaId);
-    return rows[0]?.id ? this.room.getMessage(rows[0].id) : null;
-  }
-
-  surfaceIdeaToSummon(idea) {
-    if (!idea?.id || idea.status !== 'open') return null;
-    const existing = this.findSummonCardByIdeaId(idea.id);
-    if (existing) {
-      return this.room.updateMessageCard(existing.id, {
-        title: idea.title,
-        summary: idea.summary,
-        ...(idea.suggested_action ? { suggested_action: idea.suggested_action } : {}),
-        status: 'open',
-        status_label: undefined,
-      }, { content: idea.summary });
-    }
-    const sourceRoom = idea.room_id ? this.store.get('rooms', idea.room_id) : null;
-    const sourceBot = idea.source_bot_id ? this.store.get(botRecords, idea.source_bot_id) : null;
-    return this.surfaceToSummon({
-      kind: 'idea',
-      title: idea.title || '协作建议',
-      summary: idea.summary,
-      badge: '建议',
-      sourceRoomId: idea.room_id || null,
-      sourceRoomName: sourceRoom?.name || null,
-      sourceBotId: idea.source_bot_id || null,
-      sourceBotName: sourceBot?.name || 'EggBot',
-      ideaId: idea.id,
-      suggestedAction: idea.suggested_action || null,
-      respectPresence: false,
-      webhookNotify: false,
-    });
-  }
-
-  syncIdeaCard(idea) {
-    if (!idea?.id) return null;
-    const existing = this.findSummonCardByIdeaId(idea.id);
-    if (!existing) return null;
-    const labels = { adopted: '已采纳', dismissed: '已忽略', snoozed: '已延后 24 小时' };
-    return this.room.updateMessageCard(existing.id, {
-      status: idea.status === 'open' ? 'open' : idea.status,
-      ...(labels[idea.status] ? { status_label: labels[idea.status] } : { status_label: undefined }),
-      acted_at: idea.acted_at || idea.updated_at || new Date().toISOString(),
-    });
-  }
-
   readSurfacePreferences() {
     const { content } = readHostProfile(this.dataRoot);
     if (!content) return [];
@@ -789,7 +737,6 @@ export class SummonPlatform {
         suggested_action: args.suggested_action,
         evidence_refs: args.evidence_refs,
       }, actor);
-      try { this.surfaceIdeaToSummon(saved); } catch {}
       return saved;
     }
     if (action === 'signal') {

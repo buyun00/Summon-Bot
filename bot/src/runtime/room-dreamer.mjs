@@ -69,8 +69,13 @@ const DREAM_SYSTEM_PROMPT = [
   '- 仅当本段对话中出现**经实测确认的真实环境、服务、端口、项目规矩或架构变更**且值得跨群复查时输出，单次最多 2 篇；`path` 必须是 `knowledge/` 下的合法 `.md` 相对路径（禁止 `_index.md`）；若 `current_knowledge_index` 已有对应主题文档请复用其路径；',
   '- **优先原地融合（新覆旧）**：传 `section`（如 `## 部署与发布`）即可原地替换同名小节，或在传 `replaces` 时原地替换过时条目；仅新增全新主题小节时才追加；严禁写入私钥正文/Token/密码（统一引用 `{{vault:<id>.<key>}}`）。',
   '',
+  '## 任务五：`close_prompts` 与 `close_ideas`（未闭环提问与建议翻篇复核，默认 `[]`）',
+  '- 仅当输入包含 `open_prompts` 或 `open_ideas` 时核查：',
+  '  1. 对 `open_prompts`：若本段对话已用文字回答、改变方向、彻底翻篇或任务已结案，输出 `{"message_id":"...","reason":"15字内原因"}` 关闭；**若确实仍在等用户长期提供密钥/素材/拍板且未被取消，必须保留，绝不因放得久而误关**；',
+  '  2. 对 `open_ideas`：若该建议提议的约定、调整或问题在本群后续对话中已经落地或前提已过时失效，输出 `{"idea_id":"...","reason":"15字内原因"}` 退场；仍具价值待用户拍板则保留。',
+  '',
   '## 严格输出格式（只输出单个合法 JSON 对象，不加 Markdown 代码块或任何额外说明）',
-  '{"memory_ops":[{"op":"add","section":"open_loops","text":"..."},{"op":"update","id":"L1","text":"..."},{"op":"remove","id":"L2"}],"host_profile_append":[{"section":"类别","rule":"<=120字","replaces":"可选旧表述关键字"}],"host_experience_ops":[{"section":"用户取向与资源原则|工具实操与避坑经验","text":"<=140字","replaces":"可选旧表述关键字"}],"knowledge_updates":[{"path":"topic-name.md","mode":"merge","section":"可选小节标题(用于原地替换)","summary":"变更简述","content":"精简 Markdown 要点"}]}',
+  '{"memory_ops":[{"op":"add","section":"open_loops","text":"..."},{"op":"update","id":"L1","text":"..."},{"op":"remove","id":"L2"}],"host_profile_append":[{"section":"类别","rule":"<=120字","replaces":"可选旧表述关键字"}],"host_experience_ops":[{"section":"用户取向与资源原则|工具实操与避坑经验","text":"<=140字","replaces":"可选旧表述关键字"}],"knowledge_updates":[{"path":"topic-name.md","mode":"merge","section":"可选小节标题(用于原地替换)","summary":"变更简述","content":"精简 Markdown 要点"}],"close_prompts":[{"message_id":"...","reason":"15字内原因"}],"close_ideas":[{"idea_id":"...","reason":"15字内原因"}]}',
 ].join('\n');
 
 function formatDateTag(ts = Date.now()) {
@@ -283,12 +288,31 @@ export class RoomDreamer {
         .slice(0, 30)
         .map(({ path, title, summary }) => ({ path, title, summary }));
       const activeAnchors = this.collectActiveAnchors(roomId);
+      const openPrompts = (this.platform.room?.listOpenPrompts?.(roomId, userName) || []).map(item => ({
+        message_id: item.message_id,
+        sender: item.sender_name,
+        kind: item.kind,
+        title: item.title,
+        summary: item.preview,
+        ...(item.task_id ? { task_id: String(item.task_id).slice(0, 8) } : {}),
+      }));
+      const openIdeas = (this.platform.field?.listIdeas?.({ room_id: roomId }) || [])
+        .filter(item => item.status === 'open')
+        .slice(0, 8)
+        .map(item => ({
+          idea_id: item.id,
+          title: item.title,
+          summary: String(item.summary || '').slice(0, 220),
+          ...(item.suggested_action ? { suggested_action: String(item.suggested_action).slice(0, 160) } : {}),
+        }));
 
       const payload = {
         room: { id: roomId, name: snapshot.room?.name || roomId },
         trigger: triggerReason,
         previous_room_memory: formatLivingMemoryForPrompt(snapshot.summary?.summary),
         active_anchors: activeAnchors,
+        ...(openPrompts.length ? { open_prompts: openPrompts } : {}),
+        ...(openIdeas.length ? { open_ideas: openIdeas } : {}),
         current_host_profile: hostProfile || null,
         current_host_experience: hostExperience || null,
         current_knowledge_index: knowledgeIndex,
@@ -345,6 +369,38 @@ export class RoomDreamer {
       const updatedHostProfile = this.applyHostProfileAppends(parsed?.host_profile_append, hostProfileSnap.mtime_ms);
       const updatedHostExperience = this.applyHostExperienceOps(parsed?.host_experience_ops, hostExpSnap.mtime_ms);
       const updatedKnowledgePaths = this.applyKnowledgeUpdates(parsed?.knowledge_updates);
+      const openPromptIdSet = new Set(openPrompts.map(item => item.message_id));
+      const openIdeaIdSet = new Set(openIdeas.map(item => item.idea_id));
+      if (Array.isArray(parsed?.close_prompts) && openPromptIdSet.size) {
+        const validClosures = parsed.close_prompts
+          .map(item => {
+            const msgId = typeof item === 'string'
+              ? item.trim()
+              : (typeof item?.message_id === 'string' ? item.message_id.trim() : typeof item?.id === 'string' ? item.id.trim() : '');
+            if (!msgId || !openPromptIdSet.has(msgId)) return null;
+            const reason = typeof item === 'object' && typeof item?.reason === 'string'
+              ? item.reason.replace(/\s+/g, ' ').trim().slice(0, 60)
+              : '已随对话翻篇';
+            return { message_id: msgId, reason: reason || '已随对话翻篇' };
+          })
+          .filter(Boolean);
+        if (validClosures.length) {
+          try {
+            this.platform.room?.closePrompts?.(roomId, validClosures, { by: 'platform', defaultReason: '已随对话翻篇' });
+          } catch {}
+        }
+      }
+      if (Array.isArray(parsed?.close_ideas) && openIdeaIdSet.size) {
+        for (const item of parsed.close_ideas) {
+          const ideaId = typeof item === 'string'
+            ? item.trim()
+            : (typeof item?.idea_id === 'string' ? item.idea_id.trim() : typeof item?.id === 'string' ? item.id.trim() : '');
+          if (!ideaId || !openIdeaIdSet.has(ideaId)) continue;
+          try {
+            this.platform.field?.actOnIdea?.(ideaId, 'dismiss');
+          } catch {}
+        }
+      }
 
       const saved = this.platform.room.savePublicSummary(
         roomId,

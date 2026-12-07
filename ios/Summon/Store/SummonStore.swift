@@ -38,6 +38,7 @@ final class SummonStore {
     private(set) var lastSyncAt: Date?
     private(set) var modelSummary: SummonJSONValue = .null
     private(set) var fieldSummary = SummonFieldSummary()
+    private(set) var openIdeas: [SummonJSONValue] = []
     private(set) var proactiveSettings: SummonJSONValue = .null
     private(set) var fieldOverview: SummonJSONValue = .null
     private(set) var summonDetail: SummonJSONValue = .null
@@ -528,6 +529,7 @@ final class SummonStore {
             })
             if let model = state.modelSettings { modelSummary = model }
             if let summary = state.fieldSummary { fieldSummary = summary }
+            openIdeas = state.openIdeas ?? []
             if let proactive = state.proactiveSettings { proactiveSettings = proactive }
             if let profile = state.userProfile {
                 applyUserProfile(profile)
@@ -1144,8 +1146,44 @@ final class SummonStore {
             method: "POST",
             body: .object(["action": .string(action)])
         )
+        openIdeas.removeAll { $0["id"].string == id }
+        fieldSummary = SummonFieldSummary(
+            active_tensions: fieldSummary.active_tensions,
+            open_ideas: openIdeas.count
+        )
         _ = try? await loadFieldOverview()
+        scheduleRefresh()
         return res["dispatched_room_id"].string
+    }
+
+    func sendCrossRoomReply(roomID: String, text: String, replyTo: String? = nil, taskID: String? = nil, senderID: String? = nil) async throws {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        var body: [String: SummonJSONValue] = [
+            "text": .string(clean),
+            "clientId": .string(Self.newID()),
+        ]
+        if let replyTo, !replyTo.isEmpty {
+            body["reply_to"] = .object(["kind": .string("event"), "id": .string(replyTo)])
+        }
+        if let taskID, !taskID.isEmpty {
+            body["task_id"] = .string(taskID)
+        }
+        if let senderID, !senderID.isEmpty, senderID != "user", senderID != "system",
+           room(id: roomID)?.members.contains(senderID) == true {
+            body["mentions"] = .array([.string(senderID)])
+        }
+        _ = try await request(path: Self.roomPath(roomID) + "/messages", method: "POST", body: .object(body))
+        if let idx = rooms.firstIndex(where: { $0.id == roomID }) {
+            let remaining = (rooms[idx].pending_prompts ?? []).filter { p in
+                if let replyTo, p.message_id == replyTo { return false }
+                if let taskID, p.task_id == taskID { return false }
+                return p.kind != "reply"
+            }
+            rooms[idx].pending_prompts = remaining.isEmpty ? nil : remaining
+            rooms[idx].pending_prompt = remaining.first
+        }
+        scheduleRefresh()
     }
 
     func updateProactiveSettings(_ patch: [String: SummonJSONValue]) async throws {
@@ -1300,6 +1338,12 @@ final class SummonStore {
         pendingMessages.append(item)
         persistComposer()
         await deliver(id, queryFirst: false)
+        if let idx = rooms.firstIndex(where: { $0.id == roomID }) {
+            let remaining = (rooms[idx].pending_prompts ?? []).filter { $0.message_id != message.id }
+            rooms[idx].pending_prompts = remaining.isEmpty ? nil : remaining
+            rooms[idx].pending_prompt = remaining.first
+        }
+        scheduleRefresh()
     }
 
     func submitSecretPrompt(_ message: SummonMessage, values: [String: String], selections: [String: [String]],
@@ -1733,7 +1777,7 @@ final class SummonStore {
         roomActivities = [:]; roomTasks = [:]; draftTaskIDs = [:]; draftTaskTitles = [:]; optimisticRoomWork = [:]; roomSuspendedRuns = [:]; roomMessageStates = [:]
         pendingMessages = []; drafts = [:]; draftAttachments = [:]; draftMentions = [:]; draftReplies = [:]; draftReferences = [:]
         selectedRoomID = nil; activeRoomID = nil; historyEpoch = nil; roomVersions = [:]; taskSnapshots = [:]; lastSyncAt = nil; modelSummary = .null
-        fieldSummary = SummonFieldSummary(); proactiveSettings = .null; fieldOverview = .null; summonDetail = .null
+        fieldSummary = SummonFieldSummary(); openIdeas = []; proactiveSettings = .null; fieldOverview = .null; summonDetail = .null
     }
 
     private func upsertBot(_ bot: SummonBot) {

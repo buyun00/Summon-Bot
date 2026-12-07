@@ -445,6 +445,13 @@ export class ChatroomService {
       WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND ${visibleToUserMessage}
       ORDER BY created_at DESC,rowid DESC LIMIT 25
     `);
+    this.openPromptMessages = store.db.prepare(`
+      SELECT rowid AS sequence,data FROM records
+      WHERE kind='messages' AND json_extract(data,'$.roomId')=?
+        AND json_extract(data,'$.prompt') IS NOT NULL
+        AND json_extract(data,'$.promptAnswer') IS NULL
+      ORDER BY rowid DESC LIMIT 12
+    `);
     this.messageRow = store.db.prepare("SELECT rowid AS sequence,created_at,data FROM records WHERE kind='messages' AND id=?");
     this.sentReply = store.db.prepare(`SELECT rowid AS sequence,data FROM records WHERE kind='messages'
       AND json_extract(data,'$.roomId')=? AND json_extract(data,'$.senderId')=? AND json_extract(data,'$.replyTo')=?
@@ -500,54 +507,69 @@ export class ChatroomService {
     return Boolean(pending);
   }
 
-  pendingPromptForRoom(room, userName = this.currentUserName(), { includeTaskFallback = true } = {}) {
-    if (!room?.id || room.archivedAt) return null;
-    const rows = this.recentVisibleMessages.all(room.id);
-    const messages = rows.map(r => rowMessage(r, userName)).filter(Boolean);
+  listOpenPromptsForRoom(room, userName = this.currentUserName()) {
+    if (!room?.id || room.archivedAt) return [];
+    const recentRows = this.recentVisibleMessages.all(room.id);
+    const recentMessages = recentRows.map(r => rowMessage(r, userName)).filter(Boolean);
     const answeredIds = new Set();
     let latestUserSeq = 0;
-    for (const msg of messages) {
+    for (const msg of recentMessages) {
       if (msg.senderId === 'user') {
         if ((msg.sequence || 0) > latestUserSeq) latestUserSeq = msg.sequence || 0;
         const pid = msg.promptResponse?.prompt_message_id;
         if (pid) answeredIds.add(pid);
       }
     }
+    const promptRows = this.openPromptMessages.all(room.id);
+    const seenPromptIds = new Set();
     const unansweredPrompts = [];
+    for (const row of promptRows) {
+      const msg = rowMessage(row, userName);
+      if (!msg || msg.senderId === 'user' || msg.senderId === 'system') continue;
+      if (!msg.prompt?.questions?.length) continue;
+      if (msg.promptAnswer || answeredIds.has(msg.id)) continue;
+      if (seenPromptIds.has(msg.id)) continue;
+      seenPromptIds.add(msg.id);
+      unansweredPrompts.push(msg);
+    }
     let openReply = null;
-    for (const msg of messages) {
+    for (const msg of recentMessages) {
       if (msg.senderId === 'user' || msg.senderId === 'system') continue;
-      if (msg.prompt?.questions?.length) {
-        if (!msg.promptAnswer && !answeredIds.has(msg.id)) {
-          unansweredPrompts.push(msg);
-        }
-      } else if (msg.awaitingReply && (msg.sequence || 0) > latestUserSeq && !openReply) {
+      if (msg.prompt?.questions?.length) continue;
+      if (msg.awaitingReply && (msg.sequence || 0) > latestUserSeq && !openReply) {
         openReply = msg;
       }
     }
-    if (unansweredPrompts.length) {
-      const rank = kind => (kind === 'secret' || kind === 'permission' || kind === 'confirm' ? 0 : 1);
-      unansweredPrompts.sort((a, b) => rank(a.prompt?.kind) - rank(b.prompt?.kind));
-      const top = unansweredPrompts[0];
-      const kind = top.prompt?.kind || 'question';
-      const title = String(top.prompt?.title || top.prompt?.questions?.[0]?.label || '').trim().slice(0, 80);
-      const preview = String(top.prompt?.description || top.content || title).replace(/\s+/g, ' ').trim().slice(0, 140);
-      const senderName = top.senderName || this.store.get('platform-bots', top.senderId)?.name || top.senderId;
-      return {
+    const rank = kind => (kind === 'secret' || kind === 'permission' || kind === 'confirm' ? 0 : 1);
+    unansweredPrompts.sort((a, b) => {
+      const dr = rank(a.prompt?.kind) - rank(b.prompt?.kind);
+      if (dr !== 0) return dr;
+      return (b.sequence || 0) - (a.sequence || 0);
+    });
+    const out = [];
+    for (const msg of unansweredPrompts.slice(0, 6)) {
+      const kind = msg.prompt?.kind || 'question';
+      const title = String(msg.prompt?.title || msg.prompt?.questions?.[0]?.label || '').trim().slice(0, 80);
+      const preview = String(msg.prompt?.description || msg.content || title).replace(/\s+/g, ' ').trim().slice(0, 140);
+      const senderName = msg.senderName || this.store.get('platform-bots', msg.senderId)?.name || msg.senderId;
+      out.push({
         kind,
-        message_id: top.id,
-        sequence: top.sequence || null,
-        sender_id: top.senderId,
+        message_id: msg.id,
+        sequence: msg.sequence || null,
+        sender_id: msg.senderId,
         sender_name: senderName,
         title: title || (kind === 'confirm' ? '待你确认' : kind === 'permission' ? '权限确认' : kind === 'secret' ? '隐私输入' : '待你选择'),
         preview,
-        count: unansweredPrompts.length + (openReply ? 1 : 0),
-      };
+        content: String(msg.content || '').trim().slice(0, 1200),
+        created_at: msg.createdAt || null,
+        ...(msg.taskId ? { task_id: msg.taskId } : {}),
+        prompt: msg.prompt,
+      });
     }
     if (openReply) {
       const senderName = openReply.senderName || this.store.get('platform-bots', openReply.senderId)?.name || openReply.senderId;
       const preview = String(openReply.content || '').replace(/\s+/g, ' ').trim().slice(0, 140);
-      return {
+      out.push({
         kind: 'reply',
         message_id: openReply.id,
         sequence: openReply.sequence || null,
@@ -555,9 +577,25 @@ export class ChatroomService {
         sender_name: senderName,
         title: `${senderName} 等你回复`,
         preview,
-        count: 1,
-      };
+        content: String(openReply.content || '').trim().slice(0, 1200),
+        created_at: openReply.createdAt || null,
+        ...(openReply.taskId ? { task_id: openReply.taskId } : {}),
+      });
     }
+    return out;
+  }
+
+  listOpenPrompts(roomId, userName = this.currentUserName()) {
+    if (!roomId) return [];
+    const room = this.store.get('rooms', roomId);
+    if (!room || room.archivedAt) return [];
+    return this.listOpenPromptsForRoom(room, userName);
+  }
+
+  pendingPromptsForRoom(room, userName = this.currentUserName(), { includeTaskFallback = true } = {}) {
+    if (!room?.id || room.archivedAt) return [];
+    const openItems = this.listOpenPromptsForRoom(room, userName);
+    if (openItems.length) return openItems;
     if (includeTaskFallback && this.platform?.tasks?.rawForRoom) {
       const waitingTasks = this.platform.tasks.rawForRoom(room.id).filter(t => {
         if (!t || t.status !== 'waiting' || t.user_replied_at) return false;
@@ -569,7 +607,7 @@ export class ChatroomService {
         const top = waitingTasks[0];
         const senderId = top.owner_bot_id || room.lead_bot_id || null;
         const senderName = senderId ? (this.store.get('platform-bots', senderId)?.name || senderId) : null;
-        return {
+        return [{
           kind: 'task_waiting',
           message_id: top.origin_message_id || top.id,
           task_id: top.id,
@@ -578,16 +616,24 @@ export class ChatroomService {
           sender_name: senderName,
           title: String(top.status_label || top.title || '待你确认').trim().slice(0, 80),
           preview: String(top.waiting_reason || top.live_summary || top.title || '').replace(/\s+/g, ' ').trim().slice(0, 140),
-          count: waitingTasks.length,
-        };
+          content: String(top.waiting_reason || top.live_summary || top.title || '').trim().slice(0, 600),
+          created_at: top.updated_at || top.created_at || null,
+        }];
       }
     }
-    return null;
+    return [];
+  }
+
+  pendingPromptForRoom(room, userName = this.currentUserName(), { includeTaskFallback = true } = {}) {
+    const items = this.pendingPromptsForRoom(room, userName, { includeTaskFallback });
+    if (!items.length) return null;
+    return { ...items[0], count: items.length };
   }
 
   projectRoom(room, userName = this.currentUserName()) {
     const { id, name, members, mode, pins, revision, createdAt, updatedAt, lead_bot_id, archivedAt, auto_title_pending, origin_room, proactivity_tier } = room;
-    const pendingPrompt = this.pendingPromptForRoom(room, userName);
+    const pendingPrompts = this.pendingPromptsForRoom(room, userName);
+    const pendingPrompt = pendingPrompts.length ? { ...pendingPrompts[0], count: pendingPrompts.length } : null;
     return { id, ref: { kind: 'room', id }, name, members, mode, pins,
       is_hub: id === summonHubRoomId,
       is_maintenance: id === botMaintenanceRoomId,
@@ -599,6 +645,7 @@ export class ChatroomService {
       ...(origin_room ? { origin_room } : {}),
       ...(auto_title_pending ? { auto_title_pending: true } : {}),
       ...(pendingPrompt ? { pending_prompt: pendingPrompt } : {}),
+      ...(pendingPrompts.length ? { pending_prompts: pendingPrompts } : {}),
       workspace: room.workspace ?? null, revision, createdAt, updatedAt,
       lastMessage: rowMessage(this.latestMessage.get(id), userName) };
   }
@@ -1260,6 +1307,8 @@ export class ChatroomService {
     const callId = options.callId;
     let inserted = false;
     let updatedPromptMessage = null;
+    const supersededMessages = [];
+    let shouldEmitRoomState = false;
     const result = this.store.transaction(() => {
       const card = normalizeCard(input.card ?? options.card);
       const excludeFromContext = Boolean(options.excludeFromContext || input.exclude_from_context);
@@ -1388,6 +1437,7 @@ export class ChatroomService {
       if (promptRes) {
         this.store.save('messages', {
           id: promptRes.promptMsg.id,
+          awaitingReply: false,
           promptAnswer: {
             by: actor,
             messageId: eventId,
@@ -1398,6 +1448,41 @@ export class ChatroomService {
           },
         });
         updatedPromptMessage = this.projectMessage(this.messageRow.get(promptRes.promptMsg.id), userName);
+        shouldEmitRoomState = true;
+      }
+      if (actor !== 'user' && actor !== 'system' && prompt) {
+        const nowIso = new Date().toISOString();
+        for (const row of this.openPromptMessages.all(id)) {
+          const prev = rowMessage(row, userName);
+          if (!prev || prev.id === eventId || prev.promptAnswer) continue;
+          const sameSender = prev.senderId === actor;
+          const sameTask = Boolean(taskId && prev.taskId === taskId);
+          if (!sameSender && !sameTask) continue;
+          this.store.save('messages', {
+            id: prev.id,
+            awaitingReply: false,
+            promptAnswer: {
+              by: actor,
+              answeredAt: nowIso,
+              closed: true,
+              reason: '已由新提问替代',
+              answers: [],
+            },
+          });
+          const projected = this.projectMessage(this.messageRow.get(prev.id), userName);
+          if (projected) supersededMessages.push(projected);
+        }
+        for (const row of this.recentVisibleMessages.all(id)) {
+          const prev = rowMessage(row, userName);
+          if (!prev || prev.id === eventId || prev.prompt?.questions?.length || !prev.awaitingReply) continue;
+          if (prev.senderId !== actor && !(taskId && prev.taskId === taskId)) continue;
+          this.store.save('messages', { id: prev.id, awaitingReply: false });
+          const projected = this.projectMessage(this.messageRow.get(prev.id), userName);
+          if (projected) supersededMessages.push(projected);
+        }
+      }
+      if (actor === 'user' || prompt || awaitingReply || supersededMessages.length) {
+        shouldEmitRoomState = true;
       }
       const saved = rowMessage(this.messageRow.get(message.id), userName);
       if (!excludeFromContext) this.platform.recordRoomMessageActivity?.(saved);
@@ -1406,8 +1491,90 @@ export class ChatroomService {
       return this.messageReceipt(saved);
     });
     if (updatedPromptMessage) this.emit('message', updatedPromptMessage);
+    for (const msg of supersededMessages) {
+      if (!msg.internalOnly) this.emit('message', msg);
+    }
     if (inserted && !result.message.internalOnly) this.emit('message', result.message);
+    if (inserted && shouldEmitRoomState) this.emit('room', { id });
     return result;
+  }
+
+  closePrompts(roomId, items, { by = 'platform', defaultReason = '已随对话翻篇', allowedSenderId = null } = {}) {
+    if (!roomId || !Array.isArray(items) || !items.length) return [];
+    const room = this.store.get('rooms', roomId);
+    if (!room) return [];
+    const userName = this.currentUserName();
+    const nowIso = new Date().toISOString();
+    const closed = [];
+    const affectedTaskIds = new Set();
+    this.store.transaction(() => {
+      for (const raw of items) {
+        const msgId = typeof raw === 'string'
+          ? raw.trim()
+          : (typeof raw?.message_id === 'string' ? raw.message_id.trim() : typeof raw?.id === 'string' ? raw.id.trim() : '');
+        if (!msgId) continue;
+        const reason = (typeof raw === 'object' && typeof raw?.reason === 'string' && raw.reason.trim())
+          ? raw.reason.trim().slice(0, 60)
+          : defaultReason;
+        const row = this.messageRow.get(msgId);
+        if (!row) continue;
+        const msg = rowMessage(row, userName);
+        if (!msg || msg.roomId !== roomId || msg.senderId === 'user' || msg.senderId === 'system') continue;
+        if (allowedSenderId && msg.senderId !== allowedSenderId) continue;
+        if (msg.prompt?.questions?.length) {
+          if (msg.promptAnswer) continue;
+          this.store.save('messages', {
+            id: msg.id,
+            awaitingReply: false,
+            promptAnswer: {
+              by,
+              answeredAt: nowIso,
+              closed: true,
+              reason,
+              answers: [],
+            },
+          });
+          const projected = this.projectMessage(this.messageRow.get(msg.id), userName);
+          if (projected) closed.push(projected);
+          if (msg.taskId) affectedTaskIds.add(msg.taskId);
+        } else if (msg.awaitingReply) {
+          this.store.save('messages', { id: msg.id, awaitingReply: false });
+          const projected = this.projectMessage(this.messageRow.get(msg.id), userName);
+          if (projected) closed.push(projected);
+          if (msg.taskId) affectedTaskIds.add(msg.taskId);
+        }
+      }
+    });
+    if (!closed.length) return [];
+    if (affectedTaskIds.size && this.platform?.tasks?.rawForRoom) {
+      const remainingOpen = this.listOpenPromptsForRoom(room, userName);
+      for (const taskId of affectedTaskIds) {
+        if (remainingOpen.some(p => p.task_id === taskId)) continue;
+        const task = this.platform.tasks.get(taskId);
+        if (task && task.room_id === roomId && task.status === 'waiting' && task.has_prompt && !task.user_replied_at) {
+          this.store.save('room-tasks', {
+            id: task.id,
+            has_prompt: false,
+            updated_at: nowIso,
+          });
+        }
+      }
+    }
+    for (const msg of closed) {
+      if (!msg.internalOnly) this.emit('message', msg);
+    }
+    this.emit('room', { id: roomId });
+    return closed;
+  }
+
+  closeTaskPrompts(roomId, taskId, { reason = '任务已结束', by = 'platform' } = {}) {
+    if (!roomId || !taskId) return [];
+    const open = this.listOpenPrompts(roomId);
+    const matching = open
+      .filter(item => item.task_id === taskId)
+      .map(item => ({ message_id: item.message_id, reason }));
+    if (!matching.length) return [];
+    return this.closePrompts(roomId, matching, { by, defaultReason: reason });
   }
 
   latestVisibleMessage(roomId) {

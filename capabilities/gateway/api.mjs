@@ -93,6 +93,14 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       const allRooms = room.rooms(user.id).map(enrichRoom);
       const engines = platform.engines.list();
       const modelSettings = models.summary(catalog, engines.filter(item => item.available));
+      const rawOpenIdeas = platform.field?.listIdeas() || [];
+      const roomNameById = new Map(allRooms.map(item => [item.id, item.name]));
+      const botNameById = new Map(visible.map(bot => [bot.id, bot.name]));
+      const openIdeas = rawOpenIdeas.map(idea => ({
+        ...idea,
+        ...(idea.room_id && roomNameById.has(idea.room_id) ? { source_room_name: roomNameById.get(idea.room_id) } : {}),
+        ...(idea.source_bot_id && botNameById.has(idea.source_bot_id) ? { source_bot_name: botNameById.get(idea.source_bot_id) } : {}),
+      }));
       const state = {
         bots: visible.filter(bot => !bot.archivedAt).map(enrichBot),
         archivedBots: visible.filter(bot => Boolean(bot.archivedAt)).map(enrichBot),
@@ -110,9 +118,10 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         hostExperience: readHostExperience(platform.dataRoot),
         uiPreferences: platform.readUiPreferences(),
         proactiveSettings: platform.nerves?.readProactiveSettings?.() || null,
+        openIdeas,
         fieldSummary: {
           active_tensions: platform.field?.listTensions({ actor: user, platform }).length || 0,
-          open_ideas: platform.field?.listIdeas().length || 0,
+          open_ideas: openIdeas.length,
         },
         historyEpoch, protocolVersion,
       };
@@ -155,6 +164,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
           return { ...current, kind: 'idea', dispatched_room_id: current.dispatched_room_id || null, already_adopted: true };
         }
         let dispatchedRoomId = null;
+        let dispatchedRoomName = null;
         let dispatchedMessageId = null;
         if (dispatch !== false) {
           const allRooms = room.rooms(user.id);
@@ -177,15 +187,14 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
             ...(mentions.length ? { mentions } : {}),
           }, clientId);
           dispatchedRoomId = target.id;
+          dispatchedRoomName = target.name || null;
           dispatchedMessageId = sent?.message?.id || sent?.id || null;
         }
         const saved = platform.field.actOnIdea(ideaId, 'adopt', { dispatchedRoomId, dispatchedMessageId });
-        platform.syncIdeaCard?.(saved);
-        return { ...saved, dispatched_room_id: dispatchedRoomId };
+        return { ...saved, dispatched_room_id: dispatchedRoomId, dispatched_room_name: dispatchedRoomName };
       }
       const saved = platform.field.actOnIdea(ideaId, rawAction, { snoozeHours });
-      platform.syncIdeaCard?.(saved);
-      return { ...saved, dispatched_room_id: null };
+      return { ...saved, dispatched_room_id: null, dispatched_room_name: null };
     };
     if ((match = path.match(/^\/api\/field\/ideas\/([^/]+)\/action$/)) && method === 'POST') {
       const id = decodeURIComponent(match[1]);

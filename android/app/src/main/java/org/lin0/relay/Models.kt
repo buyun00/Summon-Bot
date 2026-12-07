@@ -644,6 +644,10 @@ data class SummonPendingPrompt(
     val senderName: String? = null,
     val title: String? = null,
     val preview: String? = null,
+    val content: String? = null,
+    val createdAt: String? = null,
+    val taskId: String? = null,
+    val prompt: SummonJson? = null,
     val count: Int = 1,
 ) {
     val isStrongConfirm: Boolean get() = kind in setOf("confirm", "permission", "secret")
@@ -656,6 +660,10 @@ data class SummonPendingPrompt(
         "sender_name" to senderName.strOrNull(),
         "title" to title.strOrNull(),
         "preview" to preview.strOrNull(),
+        "content" to content.strOrNull(),
+        "created_at" to createdAt.strOrNull(),
+        "task_id" to taskId.strOrNull(),
+        "prompt" to (prompt ?: SummonJson.Null),
         "count" to SummonJson.Num(count.toDouble()),
     )
 
@@ -672,6 +680,10 @@ data class SummonPendingPrompt(
                 senderName = json["sender_name"].string,
                 title = json["title"].string,
                 preview = json["preview"].string,
+                content = json["content"].string,
+                createdAt = json["created_at"].string,
+                taskId = json["task_id"].string,
+                prompt = json["prompt"].takeIf { it.obj != null },
                 count = json["count"].int ?: 1,
             )
         }
@@ -694,6 +706,7 @@ data class SummonRoom(
     val proactivityTier: String? = null,
     val autoTitlePending: Boolean = false,
     val pendingPrompt: SummonPendingPrompt? = null,
+    val pendingPrompts: List<SummonPendingPrompt> = emptyList(),
     val mode: String? = null,
     val tasks: List<SummonRoomTask> = emptyList(),
     val activities: List<SummonRoomActivity>? = null,
@@ -718,6 +731,7 @@ data class SummonRoom(
         "proactivity_tier" to proactivityTier.strOrNull(),
         "auto_title_pending" to SummonJson.Bool(autoTitlePending),
         "pending_prompt" to (pendingPrompt?.toJson() ?: SummonJson.Null),
+        "pending_prompts" to SummonJson.Arr(pendingPrompts.map(SummonPendingPrompt::toJson)),
         "pins" to SummonJson.Arr(pins.map(SummonReference::toJson)), "revision" to revision.numOrNull(),
         "lastMessage" to (lastMessage?.toJson() ?: SummonJson.Null),
         "tasks" to SummonJson.Arr(tasks.map(SummonRoomTask::toJson)),
@@ -744,6 +758,7 @@ data class SummonRoom(
             proactivityTier = json["proactivity_tier"].string,
             autoTitlePending = json["auto_title_pending"].bool == true,
             pendingPrompt = SummonPendingPrompt.parse(json["pending_prompt"]),
+            pendingPrompts = json["pending_prompts"].array.orEmpty().mapNotNull(SummonPendingPrompt::parse),
             mode = json["mode"].string,
             tasks = json["tasks"].array.orEmpty().mapNotNull(SummonRoomTask::parse),
             activities = json["activities"].array?.let { SummonRoomActivity.list(json["activities"]) },

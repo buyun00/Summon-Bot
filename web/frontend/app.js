@@ -935,10 +935,11 @@ const NEW_GROUP_SUGGESTIONS = [
     prompt: '我想建一个专题研究与方案写作群，用来收集资料、推演方案并长期维护专业文档。',
   },
 ];
-const state = { bots: [], archivedBots: [], engines: [], roles: [], rooms: [], archivedRooms: [], executions: [], files: [], wakeups: [], workspaces: [], hostProfile: { content: '', updated_at: null, loaded: false }, userProfile: null, proactiveSettings: null, fieldSummary: { active_tensions: 0, open_ideas: 0 }, fieldOverview: null };
+const state = { bots: [], archivedBots: [], engines: [], roles: [], rooms: [], archivedRooms: [], executions: [], files: [], wakeups: [], workspaces: [], hostProfile: { content: '', updated_at: null, loaded: false }, userProfile: null, proactiveSettings: null, openIdeas: [], fieldSummary: { active_tensions: 0, open_ideas: 0 }, fieldOverview: null };
 const ui = {
   view:'chat', lastPanelView:'overview', settingsTab:'general', returnToSettingsTab:null, hostProfileSaving:false, userProfileSaving:false, fieldModalLoading:false, fieldOverviewTab:'all', roomId:null, creatingRoom:false, creatingRoomBusy:false, draftWorkspaceId:'',
-  hubFilter:'all', summonDetail:null, summonDetailLoading:false, hubCardMenuId:null, hubShowWebhooks:false,
+  hubFilter:'all', summonDetail:null, summonDetailLoading:false, hubShowWebhooks:false,
+  exitingHubItems:new Map(), hubIdeaBusy:new Set(), hubCrossReply:null, draftIdeaTweak:null,
   messages:[], roomActivities:[], roomTasks:[], selectedTaskIdByRoom:{}, draftTaskByRoom:{}, roomDrawerMode:'plan', optimisticRoomWork:{}, roomWorkEpoch:{}, roomSuspendedRuns:[], activityTickerIndex:0, mobileRoom:false, draftReplies:{}, drafts:{}, draftTargets:{}, draftAttachments:{},
   draftReferences:{}, localMessages:{}, loading:true, refreshing:false, streamConnected:false, connectionNotice:'',
   detailOpen:false, detailTab:'details', profileBotId:null, avatarEditing:false, avatarDraft:null, avatarTab:'bot',
@@ -1761,14 +1762,18 @@ async function refresh(force = false, syncRoom = true) {
     const synced = await requestSyncedSnapshot('/api/state', { snapshot:ui.stateSnapshot, cursor:ui.stateCursor });
     if (!synced || generation !== ui.nodeGeneration) return;
     const prevUserProfile = state.userProfile ? JSON.stringify(state.userProfile) : '';
-    const prevFieldSig = JSON.stringify({ fieldSummary: state.fieldSummary, proactiveSettings: state.proactiveSettings });
+    const prevFieldSig = JSON.stringify({ fieldSummary: state.fieldSummary, openIdeas: state.openIdeas, proactiveSettings: state.proactiveSettings });
     const prevModelSig = JSON.stringify({ modelSettings: state.modelSettings, engines: state.engines, hostExperience: state.hostExperience?.updated_at });
     ui.stateSnapshot = synced.snapshot; ui.stateCursor = synced.cursor;
-    Object.assign(state, synced.snapshot, { rooms:[...synced.snapshot.rooms], archivedRooms:[...(synced.snapshot.archivedRooms || [])] });
+    Object.assign(state, synced.snapshot, {
+      rooms:[...synced.snapshot.rooms],
+      archivedRooms:[...(synced.snapshot.archivedRooms || [])],
+      openIdeas:[...(synced.snapshot.openIdeas || [])],
+    });
     const latestRoom = ui.messageCache.get(activeID);
     if (activeID === ui.roomId && latestRoom && latestRoom !== roomBeforeState) projectRoomSnapshot(latestRoom.snapshot);
     const nextUserProfile = state.userProfile ? JSON.stringify(state.userProfile) : '';
-    const nextFieldSig = JSON.stringify({ fieldSummary: state.fieldSummary, proactiveSettings: state.proactiveSettings });
+    const nextFieldSig = JSON.stringify({ fieldSummary: state.fieldSummary, openIdeas: state.openIdeas, proactiveSettings: state.proactiveSettings });
     if (prevUserProfile !== nextUserProfile) {
       ui.lastSidebarHtml = null;
       ui.lastMainHtml = null;
@@ -2326,7 +2331,7 @@ async function selectRoom(id, nodeId = null, { highlightMessageId = null } = {})
     if (!switched || nodeId !== hub.state.activeNodeId) return;
     resetNodeView(nodeId);
     ui.navigationSeq++; ui.creatingRoom = false; ui.roomId = id; ui.view = 'chat'; ui.mobileRoom = true;
-    ui.menu = null; ui.hubCardMenuId = null; ui.detailOpen = false; ui.profileBotId = null; ui.avatarEditing = false;
+    ui.menu = null; ui.hubCrossReply = null; ui.draftIdeaTweak = null; ui.detailOpen = false; ui.profileBotId = null; ui.avatarEditing = false;
     ui.roomSuspendedRuns = []; ui.roomActivities = []; ui.roomTasks = []; ui.roomDrawerMode = 'plan'; ui.openRoomExecution = null; ui.activityTickerIndex = 0;
     location.hash = 'chat';
     render();
@@ -2336,7 +2341,7 @@ async function selectRoom(id, nodeId = null, { highlightMessageId = null } = {})
     return;
   }
   ui.navigationSeq++; ui.creatingRoom = false; ui.roomId = id; ui.view = 'chat'; ui.mobileRoom = true;
-  ui.menu = null; ui.hubCardMenuId = null; ui.detailOpen = false; ui.profileBotId = null; ui.avatarEditing = false;
+  ui.menu = null; ui.hubCrossReply = null; ui.draftIdeaTweak = null; ui.detailOpen = false; ui.profileBotId = null; ui.avatarEditing = false;
   ui.roomSuspendedRuns = []; ui.roomActivities = []; ui.roomTasks = Array.isArray(roomById(id)?.tasks) ? roomById(id).tasks : []; ui.roomDrawerMode = 'plan';
   ui.openRoomExecution = null; ui.activityTickerIndex = 0;
   location.hash = 'chat';
@@ -3185,37 +3190,29 @@ async function act(action, element) {
     ui.menu = null;
     return render();
   }
-  if (action === 'hub-card-menu-toggle') {
+  if (action === 'open-bubble-menu') {
     const msgId = element.dataset.id;
-    ui.hubCardMenuId = ui.hubCardMenuId === msgId ? null : msgId;
-    return render();
+    if (!msgId) return;
+    const rect = element.getBoundingClientRect();
+    openMessageContextMenu(msgId, rect.right - 140, rect.bottom + 6);
+    return;
   }
   if (action === 'jump-card-source') {
     const targetRoomId = element.dataset.room;
     const targetMsgId = element.dataset.msgId || null;
     if (!targetRoomId) return;
-    ui.hubCardMenuId = null;
     return selectRoom(targetRoomId, null, { highlightMessageId: targetMsgId });
   }
   if (action === 'hub-card-action') {
     const msgId = element.dataset.id;
     const cardAction = element.dataset.cardAction;
     if (!msgId || !cardAction) return;
-    ui.hubCardMenuId = null;
     element.disabled = true;
     try {
-      const res = await api(`/api/messages/${encodeURIComponent(msgId)}/card-action`, 'POST', { action: cardAction });
+      await api(`/api/messages/${encodeURIComponent(msgId)}/card-action`, 'POST', { action: cardAction });
       if (cardAction === 'ack') toast('已标记知道了');
       else if (cardAction === 'snooze_reminder') toast('已顺延 1 小时后再提醒');
       else if (cardAction === 'less_like_this') toast('已记住：以后减少这类通知上浮');
-      else if (cardAction === 'adopt') {
-        toast('已采纳建议并交由团队执行');
-        if (res?.dispatched_room_id && res.dispatched_room_id !== ui.roomId) {
-          await selectRoom(res.dispatched_room_id);
-          return;
-        }
-      } else if (cardAction === 'snooze') toast('已延后 24 小时');
-      else if (cardAction === 'dismiss') toast('已忽略该建议');
       await loadCurrent();
       if (ui.detailOpen && isSummonHubRoom(ui.roomId)) void loadSummonDetail({ silent: true });
       render();
@@ -3225,6 +3222,88 @@ async function act(action, element) {
       element.disabled = false;
     }
     return;
+  }
+  if (action === 'hub-idea-action') {
+    const ideaId = element.dataset.ideaId;
+    const ideaAction = element.dataset.ideaAction;
+    if (!ideaId || !ideaAction || ui.hubIdeaBusy.has(ideaId)) return;
+    const idea = (state.openIdeas || []).find(item => item.id === ideaId);
+    if (!idea) return;
+    ui.hubIdeaBusy.add(ideaId);
+    render();
+    try {
+      const res = await api(`/api/field/ideas/${encodeURIComponent(ideaId)}/action`, 'POST', { action: ideaAction });
+      state.openIdeas = (state.openIdeas || []).filter(item => item.id !== ideaId);
+      if (state.fieldSummary) state.fieldSummary.open_ideas = state.openIdeas.length;
+      if (ui.draftIdeaTweak?.id === ideaId) ui.draftIdeaTweak = null;
+      const roomLabel = res?.dispatched_room_name || idea.source_room_name || (idea.room_id ? roomById(idea.room_id)?.name : '') || '团队';
+      const statusText = ideaAction === 'adopt'
+        ? `已采纳，交由「${roomLabel}」推进`
+        : ideaAction === 'snooze'
+          ? '已延后 24 小时再提醒'
+          : '已忽略这条建议';
+      scheduleHubItemExit(`idea:${ideaId}`, {
+        kind: 'idea',
+        item: buildHubIdeaVirtual(idea),
+        statusText,
+        tone: ideaAction === 'adopt' ? 'ok' : 'muted',
+        holdMs: ideaAction === 'adopt' ? 1250 : 900,
+      });
+      scheduleRefresh(200);
+    } catch (error) {
+      toast(error.message || '操作失败', true);
+    } finally {
+      ui.hubIdeaBusy.delete(ideaId);
+      render();
+    }
+    return;
+  }
+  if (action === 'hub-idea-tweak') {
+    const ideaId = element.dataset.ideaId;
+    const idea = (state.openIdeas || []).find(item => item.id === ideaId);
+    if (!idea || !isSummonHubRoom(ui.roomId)) return;
+    ui.draftIdeaTweak = idea;
+    ui.hubCrossReply = null;
+    delete ui.draftReplies[composerKey(ui.roomId)];
+    render();
+    $('#message-input')?.focus();
+    return;
+  }
+  if (action === 'cancel-idea-tweak') {
+    ui.draftIdeaTweak = null;
+    return render();
+  }
+  if (action === 'hub-cross-reply') {
+    const targetRoomId = element.dataset.targetRoom;
+    const msgId = element.dataset.msgId || null;
+    const taskId = element.dataset.taskId || null;
+    const hubKey = element.dataset.hubKey || null;
+    if (!targetRoomId || !isSummonHubRoom(ui.roomId)) return;
+    const targetRoom = roomById(targetRoomId);
+    const list = Array.isArray(targetRoom?.pending_prompts)
+      ? targetRoom.pending_prompts
+      : (targetRoom?.pending_prompt ? [targetRoom.pending_prompt] : []);
+    const hit = list.find(p => (msgId && p.message_id === msgId) || (taskId && p.task_id === taskId)) || list[0] || null;
+    ui.hubCrossReply = {
+      roomId: targetRoomId,
+      roomName: targetRoom?.name || '群聊',
+      messageId: hit?.message_id || msgId,
+      taskId: hit?.task_id || taskId,
+      senderId: hit?.sender_id || targetRoom?.lead_bot_id || null,
+      senderName: hit?.sender_name || nameOf(hit?.sender_id || targetRoom?.lead_bot_id) || targetRoom?.name || '伙伴',
+      preview: hit?.preview || hit?.title || '提问',
+      hubKey: hubKey || `q:${targetRoomId}:${hit?.message_id || msgId || taskId || 'pending'}`,
+      hubItem: hit ? buildHubQuestionVirtual(targetRoom, hit) : null,
+    };
+    ui.draftIdeaTweak = null;
+    delete ui.draftReplies[composerKey(ui.roomId)];
+    render();
+    $('#message-input')?.focus();
+    return;
+  }
+  if (action === 'cancel-hub-cross-reply') {
+    ui.hubCrossReply = null;
+    return render();
   }
   if (action === 'remove-surface-pref') {
     const rule = element.dataset.rule;
@@ -3591,19 +3670,43 @@ async function act(action, element) {
     return refresh();
   }
   if (action === 'dismiss-awaiting-reply') {
-    if (!ui.roomId) return;
-    const roomId = ui.roomId, key = composerKey(roomId);
+    const targetRoomId = element.dataset.targetRoom || ui.roomId;
+    if (!targetRoomId) return;
+    const isCrossRoom = targetRoomId !== ui.roomId;
+    const key = composerKey(targetRoomId);
     if (ui.dismissingRooms.has(key)) return;
     ui.dismissingRooms.add(key);
     const taskId = element.dataset.taskId || null;
     const msgId = element.dataset.msgId || null;
+    const hubKey = element.dataset.hubKey || (isCrossRoom ? `q:${targetRoomId}:${msgId || taskId || 'pending'}` : null);
+    const targetRoom = roomById(targetRoomId);
+    const prevHit = isCrossRoom && targetRoom
+      ? (Array.isArray(targetRoom.pending_prompts) ? targetRoom.pending_prompts : (targetRoom.pending_prompt ? [targetRoom.pending_prompt] : []))
+          .find(p => (msgId && p.message_id === msgId) || (taskId && p.task_id === taskId))
+      : null;
     render();
     try {
-      await api(roomPath(roomId) + '/dismiss-awaiting-reply', 'POST', {
+      await api(roomPath(targetRoomId) + '/dismiss-awaiting-reply', 'POST', {
         ...(taskId ? { task_id: taskId } : {}), ...(msgId ? { message_id: msgId } : {}),
       });
+      if (isCrossRoom) {
+        clearRoomPendingPromptOptimistic(targetRoomId, msgId, taskId);
+        if (ui.hubCrossReply?.roomId === targetRoomId && (!msgId || ui.hubCrossReply.messageId === msgId)) {
+          ui.hubCrossReply = null;
+        }
+        if (hubKey && targetRoom && prevHit) {
+          scheduleHubItemExit(hubKey, {
+            kind: 'question',
+            item: buildHubQuestionVirtual(targetRoom, prevHit),
+            statusText: `已关闭等待 · 「${targetRoom.name || '群聊'}」`,
+            tone: 'muted',
+            holdMs: 900,
+          });
+        }
+        scheduleRefresh(180);
+      }
     } finally {
-      if (key === composerKey(roomId)) await refresh();
+      if (!isCrossRoom && key === composerKey(ui.roomId)) await refresh();
       ui.dismissingRooms.delete(key);
       render();
     }
@@ -3668,9 +3771,10 @@ async function act(action, element) {
   }
   if (action === 'prompt-select-all') {
     const msgId = element.dataset.msgId, qid = element.dataset.qid;
+    const targetRoomId = element.dataset.targetRoom || null;
     if (!msgId || !qid) return;
-    const msg = ui.messages.find(item => item.id === msgId);
-    const q = msg?.prompt?.questions?.find(item => item.id === qid);
+    const resolved = resolvePromptTarget(msgId, targetRoomId);
+    const q = resolved?.message?.prompt?.questions?.find(item => item.id === qid);
     if (!q?.options?.length) return;
     const draft = getPromptDraft(msgId);
     const qDraft = draft[qid] || { selected: [], custom: '' };
@@ -3734,13 +3838,13 @@ async function act(action, element) {
     return;
   }
   if (action === 'prompt-secret-open') {
-    return openSecretPromptModal(element.dataset.msgId);
+    return openSecretPromptModal(element.dataset.msgId, element.dataset.targetRoom || null);
   }
   if (action === 'prompt-submit') {
-    return submitPromptCard(element.dataset.msgId);
+    return submitPromptCard(element.dataset.msgId, element.dataset.targetRoom || null);
   }
   if (action === 'prompt-skip') {
-    return skipPromptCard(element.dataset.msgId);
+    return skipPromptCard(element.dataset.msgId, element.dataset.targetRoom || null);
   }
   if (action === 'exec-prompt-toggle-secret') {
     const key = element.dataset.execKey;
@@ -3797,11 +3901,10 @@ function openModal(title, description, content, save, submitLabel = '保存') {
   showModal(modal);
 }
 function closeFloatingMenus() {
-  const hadMenu = Boolean(ui.menu || ui.hubCardMenuId);
+  const hadMenu = Boolean(ui.menu);
   ui.menu = null;
-  ui.hubCardMenuId = null;
   if (hadMenu) ui.lastSidebarHtml = null;
-  for (const menu of document.querySelectorAll('.context-menu,.floating-context-menu,.hub-card-menu')) menu.remove();
+  for (const menu of document.querySelectorAll('.context-menu,.floating-context-menu')) menu.remove();
   for (const button of document.querySelectorAll('[data-action="owner-click"],[data-action="toggle-apps"],[data-action="toggle-chat-menu"],[data-action="toggle-mention-menu"],[data-action="toggle-draft-workspace"],[data-action="hub-filter-toggle"]')) button.setAttribute('aria-expanded', 'false');
 }
 function openFloatingContextMenu(x, y, html, extraClass = '') {
@@ -3821,8 +3924,18 @@ function openMessageContextMenu(messageId, x, y) {
   if (!room || isArchivedRoom(room) || !messageId || messageId.startsWith('local-')) return;
   const message = mergedRoomMessages(room.id, ui.messages).find(item => item.id === messageId);
   if (!message || message._delivery) return;
+  const card = message.card;
+  const isRelay = card?.kind === 'relay';
+  const canJumpSource = Boolean(isRelay && card.source_room_id && card.source_room_id !== room.id && roomById(card.source_room_id));
+  const extraItems = [
+    canJumpSource ? `<button type="button" class="floating-menu-item" data-action="jump-card-source" data-room="${esc(card.source_room_id)}" data-msg-id="${esc(card.source_message_id || '')}">${icon('link', 15)}<span>去原群</span></button>` : '',
+    isRelay && (card.status || 'open') === 'open'
+      ? `<button type="button" class="floating-menu-item" data-action="hub-card-action" data-id="${esc(message.id)}" data-card-action="less_like_this">${icon('close', 15)}<span>少推这类</span></button>`
+      : '',
+  ].filter(Boolean).join('');
   openFloatingContextMenu(x, y, `
     <button type="button" class="floating-menu-item" data-action="reply-message" data-id="${esc(message.id)}" data-room="${esc(room.id)}">${icon('back', 15)}<span>回复</span></button>
+    ${extraItems}
   `, 'is-compact');
 }
 function openHomeEntryContextMenu(key, x, y) {
@@ -3897,7 +4010,7 @@ document.addEventListener('contextmenu', event => {
     openHomeFolderContextMenu(folderEl.dataset.folderId, event.clientX, event.clientY);
     return;
   }
-  const bubbleEl = event.target.closest('.chat-message[data-message-id] .message-bubble, .chat-message[data-message-id] .hub-card');
+  const bubbleEl = event.target.closest('.chat-message[data-message-id]:not([data-virtual="1"]) .message-bubble');
   if (bubbleEl) {
     const msgEl = bubbleEl.closest('.chat-message[data-message-id]');
     const room = roomById(ui.roomId);
@@ -3921,7 +4034,7 @@ document.addEventListener('click', event => {
     button.classList.toggle('expanded', !sub?.hidden);
     return;
   }
-  if (!event.target.closest('.menu-anchor,.context-menu,.floating-context-menu,.hub-card-menu-anchor,.hub-card-menu') || button?.closest('.context-menu,.floating-context-menu,.hub-card-menu')) closeFloatingMenus();
+  if (!event.target.closest('.menu-anchor,.context-menu,.floating-context-menu') || button?.closest('.context-menu,.floating-context-menu')) closeFloatingMenus();
   if (button && !button.disabled) act(button.dataset.action, button).catch(error => toast(error.message, true));
 });
 document.addEventListener('keydown', event => {
@@ -3956,7 +4069,7 @@ document.addEventListener('input', event => {
     }
     draft[qid] = qDraft;
     ui.activePromptMsgId = msgId;
-    syncPromptSubmitButton(msgId, event.target.closest('.prompt-card'));
+    syncPromptSubmitButton(msgId, event.target.closest('.prompt-card'), event.target.dataset.targetRoom || null);
   }
   if (event.target.matches('.exec-prompt-input')) {
     const key = event.target.dataset.execKey;
@@ -3983,7 +4096,7 @@ document.addEventListener('keydown', event => {
   }
   if (target.matches?.('.prompt-custom-input')) {
     event.preventDefault();
-    void submitPromptCard(target.dataset.msgId).catch(error => toast(error.message, true));
+    void submitPromptCard(target.dataset.msgId, target.dataset.targetRoom || null).catch(error => toast(error.message, true));
     return;
   }
   const execCard = target.closest?.('.exec-pending-card');
@@ -3998,21 +4111,22 @@ document.addEventListener('keydown', event => {
   const promptCard = target.closest?.('.prompt-card[data-prompt-msg]:not(.is-answered)');
   if (promptCard && !target.matches?.('[data-action="prompt-skip"]')) {
     const msgId = promptCard.dataset.promptMsg;
-    const msg = mergedRoomMessages(ui.roomId, ui.messages).find(item => item.id === msgId);
-    if (msg?.prompt && isPromptReady(msg.prompt, ui.promptDrafts.get(msgId))) {
+    const targetRoomId = promptCard.dataset.targetRoom || null;
+    const resolved = resolvePromptTarget(msgId, targetRoomId);
+    if (resolved?.message?.prompt && isPromptReady(resolved.message.prompt, ui.promptDrafts.get(msgId))) {
       event.preventDefault();
-      void submitPromptCard(msgId).catch(error => toast(error.message, true));
+      void submitPromptCard(msgId, targetRoomId).catch(error => toast(error.message, true));
       return;
     }
   }
   if (ui.activePromptMsgId && ui.view === 'chat' && !$('#modal')?.open &&
       (!target || target === document.body || target.matches?.('.messages, .message-bubble'))) {
     const msgId = ui.activePromptMsgId;
-    const timeline = mergedRoomMessages(ui.roomId, ui.messages);
-    const msg = timeline.find(item => item.id === msgId);
-    if (msg?.prompt && !findPromptAnswer(msg, timeline) && isPromptReady(msg.prompt, ui.promptDrafts.get(msgId))) {
+    const resolved = resolvePromptTarget(msgId, null);
+    const timeline = resolved && !resolved.crossRoom ? mergedRoomMessages(ui.roomId, ui.messages) : [];
+    if (resolved?.message?.prompt && (resolved.crossRoom || !findPromptAnswer(resolved.message, timeline)) && isPromptReady(resolved.message.prompt, ui.promptDrafts.get(msgId))) {
       event.preventDefault();
-      void submitPromptCard(msgId).catch(error => toast(error.message, true));
+      void submitPromptCard(msgId, resolved.crossRoom ? resolved.room.id : null).catch(error => toast(error.message, true));
     }
   }
 });
@@ -4156,7 +4270,62 @@ async function submitRoomMessage(form) {
   if (!room || sendBusy(room.id)) return;
   const text = form.elements.content.value, attachments = attachmentDrafts(room.id), references = ui.draftReferences[composerKey(room.id)] || [];
   if (!text.trim() && !attachments.length && !references.length) return;
-  const payload = { text, mentions:selectedMentions(room), references, attachments:attachments.map(item => ({ kind:'file',id:item.attachment.id })),
+  if (isSummonHubRoom(room) && ui.hubCrossReply) {
+    const target = ui.hubCrossReply;
+    const targetRoom = roomById(target.roomId);
+    const targetMembers = targetRoom?.members || [];
+    const mentions = target.senderId && target.senderId !== 'user' && target.senderId !== 'system' && targetMembers.includes(target.senderId)
+      ? [target.senderId]
+      : [];
+    const crossPayload = {
+      text,
+      mentions,
+      references,
+      attachments: attachments.map(item => ({ kind: 'file', id: item.attachment.id })),
+      ...(target.messageId ? { reply_to: messageRef(target.messageId) } : {}),
+      ...(target.taskId ? { task_id: target.taskId } : {}),
+      clientId: newClientId(),
+    };
+    const sendKey = composerKey(room.id);
+    ui.sendingRooms.add(sendKey);
+    render();
+    try {
+      await api(roomPath(target.roomId) + '/messages', 'POST', crossPayload);
+      for (const item of attachments) if (item.preview) URL.revokeObjectURL(item.preview);
+      ui.drafts[sendKey] = ''; ui.draftTargets[sendKey] = []; ui.draftAttachments[sendKey] = []; ui.draftReferences[sendKey] = [];
+      ui.hubCrossReply = null;
+      clearRoomPendingPromptOptimistic(target.roomId, target.messageId, target.taskId);
+      if (target.hubKey && target.hubItem) {
+        scheduleHubItemExit(target.hubKey, {
+          kind: 'question',
+          item: target.hubItem,
+          statusText: `已回复至「${target.roomName}」`,
+          tone: 'ok',
+          holdMs: 1200,
+        });
+      } else {
+        toast(`已回复至「${target.roomName}」`);
+      }
+      scheduleRefresh(180);
+    } finally {
+      ui.sendingRooms.delete(sendKey);
+      render();
+    }
+    return;
+  }
+  const tweakingIdea = isSummonHubRoom(room) ? ui.draftIdeaTweak : null;
+  let finalText = text;
+  let mentions = selectedMentions(room);
+  if (tweakingIdea) {
+    const eggId = tweakingIdea.source_bot_id || eggBotMember()?.id || null;
+    if (eggId && (room.members || []).includes(eggId) && !mentions.includes(eggId)) {
+      mentions = [...mentions, eggId];
+    }
+    const cleanBody = text.trim();
+    const prefix = `关于建议「${tweakingIdea.title || '协作建议'}」`;
+    finalText = cleanBody ? `${prefix}：${cleanBody}` : prefix;
+  }
+  const payload = { text: finalText, mentions, references, attachments:attachments.map(item => ({ kind:'file',id:item.attachment.id })),
     ...(ui.draftReplies[composerKey(room.id)] ? { reply_to:messageRef(ui.draftReplies[composerKey(room.id)].id) } : {}),
     ...(ui.draftTaskByRoom[composerKey(room.id)]?.id ? { task_id:ui.draftTaskByRoom[composerKey(room.id)].id } : {}) };
   const entry = queueLocalMessage(room.id,payload,attachments);
@@ -4164,6 +4333,19 @@ async function submitRoomMessage(form) {
   ui.drafts[composerKey(room.id)] = ''; ui.draftTargets[composerKey(room.id)] = []; ui.draftAttachments[composerKey(room.id)] = []; ui.draftReferences[composerKey(room.id)] = [];
   delete ui.draftReplies[composerKey(room.id)];
   delete ui.draftTaskByRoom[composerKey(room.id)];
+  if (tweakingIdea) {
+    ui.draftIdeaTweak = null;
+    state.openIdeas = (state.openIdeas || []).filter(item => item.id !== tweakingIdea.id);
+    if (state.fieldSummary) state.fieldSummary.open_ideas = state.openIdeas.length;
+    scheduleHubItemExit(`idea:${tweakingIdea.id}`, {
+      kind: 'idea',
+      item: buildHubIdeaVirtual(tweakingIdea),
+      statusText: '已交由 EggBot 微调',
+      tone: 'ok',
+      holdMs: 950,
+    });
+    void api(`/api/field/ideas/${encodeURIComponent(tweakingIdea.id)}/action`, 'POST', { action: 'dismiss', dispatch: false }).catch(() => {});
+  }
   await sendLocalMessage(entry,true);
   scheduleIdleGapPresence(room.id);
 }
@@ -4949,9 +5131,21 @@ function hubCardSpeech(entry) {
     }
   }
   const last = room.lastMessage;
-  if (!last) return { text: '随手问点什么、搜动态，或说“几天后提醒我…”', empty: true };
+  if (!last || isLegacySupersededHubCard(last)) {
+    const liveItems = collectHubLiveItems().filter(it => !it._exiting);
+    if (liveItems.length) {
+      const latest = liveItems.at(-1);
+      if (latest._hubVirtual === 'question') {
+        return { text: cleanHubSpeech(`${latest.roomName} · ${latest.preview || latest.title}`), empty: false };
+      }
+      if (latest._hubVirtual === 'idea') {
+        return { text: cleanHubSpeech(`建议 · ${latest.idea?.title || latest.idea?.summary || ''}`), empty: false };
+      }
+    }
+    return { text: '随手问点什么、搜动态，或说“几天后提醒我…”', empty: true };
+  }
   if (last.card) {
-    const label = last.card.source_room_name || last.card.title || (last.card.kind === 'reminder' ? '提醒' : last.card.kind === 'idea' ? '建议' : '动态');
+    const label = last.card.source_room_name || last.card.title || (last.card.kind === 'reminder' ? '提醒' : '动态');
     return { text: cleanHubSpeech(`${label} · ${messagePreview(last)}`), empty: false };
   }
   const body = cleanHubSpeech(messagePreview(last));
@@ -5287,17 +5481,103 @@ function isPromptReady(prompt, draft) {
   });
 }
 
-function syncPromptSubmitButton(msgId, cardEl) {
+function resolvePromptTarget(msgId, explicitRoomId = null) {
+  if (!msgId) return null;
+  const currentRoom = roomById(ui.roomId);
+  if (!explicitRoomId || explicitRoomId === ui.roomId) {
+    const timeline = mergedRoomMessages(ui.roomId, ui.messages);
+    const local = timeline.find(item => item.id === msgId);
+    if (local?.prompt) return { room: currentRoom, message: local, crossRoom: false };
+  }
+  for (const r of (state.rooms || [])) {
+    if (explicitRoomId && r.id !== explicitRoomId) continue;
+    const list = Array.isArray(r.pending_prompts) ? r.pending_prompts : (r.pending_prompt ? [r.pending_prompt] : []);
+    const hit = list.find(p => p.message_id === msgId && p.prompt?.questions?.length);
+    if (hit) {
+      return {
+        room: r,
+        crossRoom: r.id !== ui.roomId,
+        hubKey: `q:${r.id}:${hit.message_id}`,
+        hubItem: buildHubQuestionVirtual(r, hit),
+        message: {
+          id: hit.message_id,
+          roomId: r.id,
+          senderId: hit.sender_id || r.lead_bot_id || 'system',
+          senderName: hit.sender_name || nameOf(hit.sender_id || r.lead_bot_id),
+          content: hit.content || hit.preview || '',
+          prompt: hit.prompt,
+          createdAt: hit.created_at || r.updatedAt,
+        },
+      };
+    }
+  }
+  return null;
+}
+
+function clearRoomPendingPromptOptimistic(roomId, msgId = null, taskId = null) {
+  const targetRoom = roomById(roomId);
+  if (!targetRoom) return;
+  const currentList = Array.isArray(targetRoom.pending_prompts)
+    ? targetRoom.pending_prompts
+    : (targetRoom.pending_prompt ? [targetRoom.pending_prompt] : []);
+  const nextList = currentList.filter(p => {
+    if (msgId && p.message_id === msgId) return false;
+    if (taskId && p.task_id === taskId) return false;
+    if (!msgId && !taskId && p.kind === 'reply') return false;
+    return true;
+  });
+  if (nextList.length) {
+    targetRoom.pending_prompts = nextList;
+    targetRoom.pending_prompt = { ...nextList[0], count: nextList.length };
+  } else {
+    delete targetRoom.pending_prompts;
+    delete targetRoom.pending_prompt;
+  }
+}
+
+function scheduleHubItemExit(key, { kind, item, statusText, tone = 'ok', holdMs = 1150 } = {}) {
+  if (!key || !item) return;
+  const prev = ui.exitingHubItems.get(key);
+  if (prev?.timers) {
+    for (const t of prev.timers) clearTimeout(t);
+  }
+  const entry = {
+    key,
+    kind,
+    item,
+    statusText: statusText || '已完成',
+    tone,
+    vanishing: false,
+    timers: [],
+  };
+  ui.exitingHubItems.set(key, entry);
+  const t1 = setTimeout(() => {
+    const cur = ui.exitingHubItems.get(key);
+    if (!cur || cur !== entry) return;
+    cur.vanishing = true;
+    render();
+  }, Math.max(400, holdMs));
+  const t2 = setTimeout(() => {
+    const cur = ui.exitingHubItems.get(key);
+    if (!cur || cur !== entry) return;
+    ui.exitingHubItems.delete(key);
+    render();
+  }, Math.max(400, holdMs) + 280);
+  entry.timers.push(t1, t2);
+  render();
+}
+
+function syncPromptSubmitButton(msgId, cardEl, targetRoomId = null) {
   if (!cardEl) return;
-  const msg = mergedRoomMessages(ui.roomId, ui.messages).find(item => item.id === msgId);
+  const resolved = resolvePromptTarget(msgId, targetRoomId);
   const btn = cardEl.querySelector('[data-action="prompt-submit"]');
-  if (!btn || !msg?.prompt) return;
-  const ready = isPromptReady(msg.prompt, ui.promptDrafts.get(msgId));
+  if (!btn || !resolved?.message?.prompt) return;
+  const ready = isPromptReady(resolved.message.prompt, ui.promptDrafts.get(msgId));
   btn.disabled = !ui.protocolReady || ui.promptSubmitting.has(msgId) || !ready;
 }
 
 function findPromptAnswer(message, timeline) {
-  if (message.promptAnswer && (message.promptAnswer.skipped || message.promptAnswer.answers?.length)) return message.promptAnswer;
+  if (message.promptAnswer && (message.promptAnswer.skipped || message.promptAnswer.closed || message.promptAnswer.answers?.length)) return message.promptAnswer;
   const reply = (timeline || []).find(item => !item._delivery && item.promptResponse?.prompt_message_id === message.id);
   if (reply?.promptResponse && (reply.promptResponse.skipped || reply.promptResponse.answers?.length)) {
     return { by: reply.senderId, messageId: reply.id, answeredAt: reply.createdAt,
@@ -5308,14 +5588,20 @@ function findPromptAnswer(message, timeline) {
   return null;
 }
 
-function renderMessagePrompt(message, timeline) {
+function renderMessagePrompt(message, timeline, { targetRoomId = null } = {}) {
   const prompt = message?.prompt;
   if (!prompt?.questions?.length) return '';
   const kind = prompt.kind || 'question';
   const kindLabel = kind === 'secret' ? '隐私输入' : kind === 'permission' ? '权限确认' : kind === 'confirm' ? '操作确认' : '待你选择';
   const descHtml = prompt.description ? `<p class="prompt-description">${esc(prompt.description)}</p>` : '';
+  const targetRoomAttr = targetRoomId ? ` data-target-room="${esc(targetRoomId)}"` : '';
   const answered = findPromptAnswer(message, timeline);
   if (answered) {
+    if (answered.closed) {
+      return `<div class="prompt-card is-${esc(kind)} is-answered is-closed" data-prompt-msg="${esc(message.id)}">
+        <div class="prompt-card-head"><span class="prompt-kind-badge is-closed">已翻篇</span><span class="prompt-closed-reason">${esc(answered.reason || '已随对话推进')}</span></div>
+      </div>`;
+    }
     if (answered.skipped) {
       return `<div class="prompt-card is-${esc(kind)} is-answered is-skipped" data-prompt-msg="${esc(message.id)}">
         <div class="prompt-card-head"><span class="prompt-kind-badge is-skipped">${kind === 'secret' ? '已取消' : '已跳过'}</span>${prompt.title ? `<strong class="prompt-title">${esc(prompt.title)}</strong>` : ''}</div>
@@ -5341,15 +5627,15 @@ function renderMessagePrompt(message, timeline) {
   const busy = ui.promptSubmitting.has(message.id);
   if (kind === 'secret') {
     const openLabel = prompt.submit_label || (prompt.secret_target?.kind === 'hub_login' ? '登录' : '填写');
-    return `<div class="prompt-card is-secret" data-prompt-msg="${esc(message.id)}">
+    return `<div class="prompt-card is-secret" data-prompt-msg="${esc(message.id)}"${targetRoomAttr}>
       <div class="prompt-card-head">
         <span class="prompt-kind-badge">${icon('shield', 13)} 隐私输入</span>
         ${prompt.title ? `<strong class="prompt-title">${esc(prompt.title)}</strong>` : ''}
       </div>
       ${descHtml}
       <div class="prompt-card-foot">
-        <button type="button" class="secondary-button prompt-skip-btn" data-action="prompt-skip" data-msg-id="${esc(message.id)}" ${!ui.protocolReady || busy ? 'disabled' : ''}>取消</button>
-        <button type="button" class="primary-button prompt-submit-btn prompt-secret-open-btn" data-action="prompt-secret-open" data-msg-id="${esc(message.id)}" ${!ui.protocolReady || busy ? 'disabled' : ''}>${busy ? '提交中…' : esc(openLabel)}</button>
+        <button type="button" class="secondary-button prompt-skip-btn" data-action="prompt-skip" data-msg-id="${esc(message.id)}"${targetRoomAttr} ${!ui.protocolReady || busy ? 'disabled' : ''}>取消</button>
+        <button type="button" class="primary-button prompt-submit-btn prompt-secret-open-btn" data-action="prompt-secret-open" data-msg-id="${esc(message.id)}"${targetRoomAttr} ${!ui.protocolReady || busy ? 'disabled' : ''}>${busy ? '提交中…' : esc(openLabel)}</button>
       </div>
     </div>`;
   }
@@ -5364,7 +5650,7 @@ function renderMessagePrompt(message, timeline) {
       const toneClass = opt.tone === 'primary' ? 'tone-primary' : opt.tone === 'danger' ? 'tone-danger' : '';
       const optElId = `prompt-opt-${message.id}-${q.id}-${opt.id}`;
       return `<button type="button" id="${esc(optElId)}" class="prompt-option ${selected ? 'selected' : ''} ${toneClass}"
-        data-action="prompt-toggle" data-msg-id="${esc(message.id)}" data-qid="${esc(q.id)}" data-opt-id="${esc(opt.id)}" data-mode="${esc(q.mode)}"
+        data-action="prompt-toggle" data-msg-id="${esc(message.id)}" data-qid="${esc(q.id)}" data-opt-id="${esc(opt.id)}" data-mode="${esc(q.mode)}"${targetRoomAttr}
         aria-pressed="${selected}" ${busy ? 'disabled' : ''}>
         <span class="prompt-option-indicator ${q.mode === 'multi' ? 'is-checkbox' : 'is-radio'}" aria-hidden="true">${selected ? icon('check', 12) : ''}</span>
         <span class="prompt-option-copy">
@@ -5377,12 +5663,12 @@ function renderMessagePrompt(message, timeline) {
     const placeholder = q.custom_placeholder || (q.mode === 'text' ? '请输入回答，按 Enter 提交…' : q.mode === 'multi' ? '补充说明或自填其他选项（选填，Enter 提交）' : '或自定义填写其他想法（Enter 提交）…');
     const customHtml = (q.mode === 'text' || q.allow_custom)
       ? `<div class="prompt-custom-wrap"><input type="text" id="${esc(inputId)}" class="prompt-custom-input"
-          data-msg-id="${esc(message.id)}" data-qid="${esc(q.id)}" data-mode="${esc(q.mode)}"
+          data-msg-id="${esc(message.id)}" data-qid="${esc(q.id)}" data-mode="${esc(q.mode)}"${targetRoomAttr}
           value="${esc(qDraft.custom || '')}" placeholder="${esc(placeholder)}" ${busy ? 'disabled' : ''}></div>`
       : '';
     const allSelected = q.mode === 'multi' && (q.options || []).length > 0 && (q.options || []).every(opt => qDraft.selected.includes(opt.id));
     const selectAllBtn = q.mode === 'multi' && (q.options || []).length > 1
-      ? `<button type="button" class="text-button" style="font-size:12px;padding:0 4px" data-action="prompt-select-all" data-msg-id="${esc(message.id)}" data-qid="${esc(q.id)}" ${busy ? 'disabled' : ''}>${allSelected ? '取消全选' : '全选'}</button>`
+      ? `<button type="button" class="text-button" style="font-size:12px;padding:0 4px" data-action="prompt-select-all" data-msg-id="${esc(message.id)}" data-qid="${esc(q.id)}"${targetRoomAttr} ${busy ? 'disabled' : ''}>${allSelected ? '取消全选' : '全选'}</button>`
       : '';
     return `<div class="prompt-question" data-qid="${esc(q.id)}">
       <div class="prompt-question-head">
@@ -5392,27 +5678,27 @@ function renderMessagePrompt(message, timeline) {
       ${optionsHtml}${customHtml}
     </div>`;
   }).join('');
-  return `<div class="prompt-card is-${esc(kind)}" data-prompt-msg="${esc(message.id)}">
+  return `<div class="prompt-card is-${esc(kind)}" data-prompt-msg="${esc(message.id)}"${targetRoomAttr}>
     <div class="prompt-card-head"><span class="prompt-kind-badge">${esc(kindLabel)}</span>${prompt.title ? `<strong class="prompt-title">${esc(prompt.title)}</strong>` : ''}</div>
     ${descHtml}
     <div class="prompt-questions">${questionsHtml}</div>
     <div class="prompt-card-foot">
       <span class="prompt-enter-hint">Enter 提交</span>
-      <button type="button" class="secondary-button prompt-skip-btn" data-action="prompt-skip" data-msg-id="${esc(message.id)}" ${!ui.protocolReady || busy ? 'disabled' : ''}>跳过</button>
-      <button type="button" class="primary-button prompt-submit-btn" data-action="prompt-submit" data-msg-id="${esc(message.id)}" ${!ui.protocolReady || busy || !ready ? 'disabled' : ''}>${busy ? '提交中…' : esc(submitLabel)}</button>
+      <button type="button" class="secondary-button prompt-skip-btn" data-action="prompt-skip" data-msg-id="${esc(message.id)}"${targetRoomAttr} ${!ui.protocolReady || busy ? 'disabled' : ''}>跳过</button>
+      <button type="button" class="primary-button prompt-submit-btn" data-action="prompt-submit" data-msg-id="${esc(message.id)}"${targetRoomAttr} ${!ui.protocolReady || busy || !ready ? 'disabled' : ''}>${busy ? '提交中…' : esc(submitLabel)}</button>
     </div>
   </div>`;
 }
 
-function openSecretPromptModal(msgId) {
+function openSecretPromptModal(msgId, targetRoomId = null) {
   const nodeId = activeNodeId(), hubState = window.SummonHub?.state;
   const localPrompt = nodeId && hubState?.mode === 'local' && nodeId === hubState.localNodeId;
-  const room = roomById(ui.roomId);
-  if (!room || !msgId || ui.promptSubmitting.has(msgId) || !ui.protocolReady) return;
-  const timeline = mergedRoomMessages(room.id, ui.messages);
-  const message = timeline.find(item => item.id === msgId);
+  if (!msgId || ui.promptSubmitting.has(msgId) || !ui.protocolReady) return;
+  const resolved = resolvePromptTarget(msgId, targetRoomId);
+  const room = resolved?.room;
+  const message = resolved?.message;
   const prompt = message?.prompt;
-  if (!prompt || prompt.kind !== 'secret') return;
+  if (!room || !prompt || prompt.kind !== 'secret') return;
   window.SummonSecretInput?.openForPrompt?.(message, {
     onStart: () => {
       ui.promptSubmitting.add(msgId);
@@ -5423,7 +5709,7 @@ function openSecretPromptModal(msgId) {
       render();
     },
     onSubmitted: async ({ answers, secret_delivery, summaryText }) => {
-      const mentions = message.senderId && message.senderId !== 'user' && message.senderId !== 'system' && room.members.includes(message.senderId)
+      const mentions = message.senderId && message.senderId !== 'user' && message.senderId !== 'system' && (room.members || []).includes(message.senderId)
         ? [message.senderId] : [];
       const payload = {
         text: summaryText,
@@ -5437,8 +5723,23 @@ function openSecretPromptModal(msgId) {
       };
       try {
         const paired = localPrompt && ['hub_login', 'hub_register'].includes(secret_delivery?.target_kind);
-        const entry = queueLocalMessage(room.id, payload, [], paired ? hubState.localNodeId : nodeId);
-        await sendLocalMessage(entry, true);
+        if (resolved.crossRoom) {
+          await api(roomPath(room.id) + '/messages', 'POST', { ...payload, clientId: newClientId() }, { nodeId: paired ? hubState.localNodeId : nodeId });
+          clearRoomPendingPromptOptimistic(room.id, message.id);
+          if (resolved.hubKey && resolved.hubItem) {
+            scheduleHubItemExit(resolved.hubKey, {
+              kind: 'question',
+              item: resolved.hubItem,
+              statusText: `已安全提交至「${room.name || '群聊'}」`,
+              tone: 'ok',
+              holdMs: 1200,
+            });
+          }
+          scheduleRefresh(180);
+        } else {
+          const entry = queueLocalMessage(room.id, payload, [], paired ? hubState.localNodeId : nodeId);
+          await sendLocalMessage(entry, true);
+        }
       } finally {
         ui.promptSubmitting.delete(msgId);
         render();
@@ -5447,13 +5748,13 @@ function openSecretPromptModal(msgId) {
   });
 }
 
-async function submitPromptCard(msgId) {
-  const room = roomById(ui.roomId);
-  if (!room || !msgId || ui.promptSubmitting.has(msgId) || !ui.protocolReady) return;
-  const timeline = mergedRoomMessages(room.id, ui.messages);
-  const message = timeline.find(item => item.id === msgId);
+async function submitPromptCard(msgId, targetRoomId = null) {
+  if (!msgId || ui.promptSubmitting.has(msgId) || !ui.protocolReady) return;
+  const resolved = resolvePromptTarget(msgId, targetRoomId);
+  const room = resolved?.room;
+  const message = resolved?.message;
   const prompt = message?.prompt;
-  if (!prompt?.questions?.length) return;
+  if (!room || !prompt?.questions?.length) return;
   const draft = ui.promptDrafts.get(msgId) || {};
   if (!isPromptReady(prompt, draft)) {
     toast('请先完成必选项', true);
@@ -5461,6 +5762,7 @@ async function submitPromptCard(msgId) {
   }
   const answers = [];
   const summaryLines = [];
+  const shortParts = [];
   for (const q of prompt.questions) {
     const item = draft[q.id] || { selected: [], custom: '' };
     const optMap = new Map((q.options || []).map(o => [o.id, o.label]));
@@ -5477,10 +5779,11 @@ async function submitPromptCard(msgId) {
     });
     const parts = [...selected_labels];
     if (custom_text) parts.push(selected_labels.length ? `补充：${custom_text}` : custom_text);
+    shortParts.push(parts.join('、'));
     summaryLines.push(prompt.questions.length === 1 ? `已选择：${parts.join('、')}` : `${q.label}：${parts.join('、')}`);
   }
   if (!answers.length) return;
-  const mentions = message.senderId && message.senderId !== 'user' && message.senderId !== 'system' && room.members.includes(message.senderId)
+  const mentions = message.senderId && message.senderId !== 'user' && message.senderId !== 'system' && (room.members || []).includes(message.senderId)
     ? [message.senderId] : [];
   const payload = {
     text: summaryLines.join('\n'),
@@ -5491,26 +5794,44 @@ async function submitPromptCard(msgId) {
   ui.promptSubmitting.add(msgId);
   render();
   try {
-    const entry = queueLocalMessage(room.id, payload, []);
-    await sendLocalMessage(entry, true);
-    ui.promptDrafts.delete(msgId);
-    ui.collapsedPromptDocks.delete(msgId);
-    ui.expandedPromptDocks.delete(msgId);
-    if (ui.activePromptMsgId === msgId) ui.activePromptMsgId = null;
+    if (resolved.crossRoom) {
+      await api(roomPath(room.id) + '/messages', 'POST', { ...payload, clientId: newClientId() });
+      ui.promptDrafts.delete(msgId);
+      if (ui.activePromptMsgId === msgId) ui.activePromptMsgId = null;
+      clearRoomPendingPromptOptimistic(room.id, message.id);
+      const compactAns = shortParts.filter(Boolean).join(' · ').slice(0, 60);
+      if (resolved.hubKey && resolved.hubItem) {
+        scheduleHubItemExit(resolved.hubKey, {
+          kind: 'question',
+          item: resolved.hubItem,
+          statusText: compactAns ? `已提交至「${room.name || '群聊'}」：${compactAns}` : `已提交至「${room.name || '群聊'}」`,
+          tone: 'ok',
+          holdMs: 1200,
+        });
+      }
+      scheduleRefresh(180);
+    } else {
+      const entry = queueLocalMessage(room.id, payload, []);
+      await sendLocalMessage(entry, true);
+      ui.promptDrafts.delete(msgId);
+      ui.collapsedPromptDocks.delete(msgId);
+      ui.expandedPromptDocks.delete(msgId);
+      if (ui.activePromptMsgId === msgId) ui.activePromptMsgId = null;
+    }
   } finally {
     ui.promptSubmitting.delete(msgId);
     render();
   }
 }
 
-async function skipPromptCard(msgId) {
-  const room = roomById(ui.roomId);
-  if (!room || !msgId || ui.promptSubmitting.has(msgId) || !ui.protocolReady) return;
-  const timeline = mergedRoomMessages(room.id, ui.messages);
-  const message = timeline.find(item => item.id === msgId);
+async function skipPromptCard(msgId, targetRoomId = null) {
+  if (!msgId || ui.promptSubmitting.has(msgId) || !ui.protocolReady) return;
+  const resolved = resolvePromptTarget(msgId, targetRoomId);
+  const room = resolved?.room;
+  const message = resolved?.message;
   const prompt = message?.prompt;
-  if (!prompt?.questions?.length) return;
-  const mentions = message.senderId && message.senderId !== 'user' && message.senderId !== 'system' && room.members.includes(message.senderId)
+  if (!room || !prompt?.questions?.length) return;
+  const mentions = message.senderId && message.senderId !== 'user' && message.senderId !== 'system' && (room.members || []).includes(message.senderId)
     ? [message.senderId] : [];
   const kind = prompt.kind || 'question';
   const payload = {
@@ -5522,12 +5843,29 @@ async function skipPromptCard(msgId) {
   ui.promptSubmitting.add(msgId);
   render();
   try {
-    const entry = queueLocalMessage(room.id, payload, []);
-    await sendLocalMessage(entry, true);
-    ui.promptDrafts.delete(msgId);
-    ui.collapsedPromptDocks.delete(msgId);
-    ui.expandedPromptDocks.delete(msgId);
-    if (ui.activePromptMsgId === msgId) ui.activePromptMsgId = null;
+    if (resolved.crossRoom) {
+      await api(roomPath(room.id) + '/messages', 'POST', { ...payload, clientId: newClientId() });
+      ui.promptDrafts.delete(msgId);
+      if (ui.activePromptMsgId === msgId) ui.activePromptMsgId = null;
+      clearRoomPendingPromptOptimistic(room.id, message.id);
+      if (resolved.hubKey && resolved.hubItem) {
+        scheduleHubItemExit(resolved.hubKey, {
+          kind: 'question',
+          item: resolved.hubItem,
+          statusText: `${kind === 'secret' ? '已取消' : '已跳过'} · 「${room.name || '群聊'}」`,
+          tone: 'muted',
+          holdMs: 950,
+        });
+      }
+      scheduleRefresh(180);
+    } else {
+      const entry = queueLocalMessage(room.id, payload, []);
+      await sendLocalMessage(entry, true);
+      ui.promptDrafts.delete(msgId);
+      ui.collapsedPromptDocks.delete(msgId);
+      ui.expandedPromptDocks.delete(msgId);
+      if (ui.activePromptMsgId === msgId) ui.activePromptMsgId = null;
+    }
   } finally {
     ui.promptSubmitting.delete(msgId);
     render();
@@ -5912,113 +6250,296 @@ function renderTaskHandoffList(handoffs = []) {
   }).join('')}</div>`;
 }
 
-const HUB_FILTER_LABELS = { all: '全部', relay: '通知', reminder: '提醒', idea: '建议' };
+const HUB_FILTER_LABELS = { all: '全部', question: '待处理', idea: '建议', relay: '通知', reminder: '提醒' };
 
-function renderHubCardMessage(message, roomId) {
+function buildHubQuestionVirtual(room, pending) {
+  const senderId = pending.sender_id || room?.lead_bot_id || 'system';
+  return {
+    _hubVirtual: 'question',
+    _hubKey: `q:${room.id}:${pending.message_id || pending.task_id || 'pending'}`,
+    id: pending.message_id || `task-${pending.task_id}`,
+    roomId: room.id,
+    roomName: room.name || '群聊',
+    senderId,
+    senderName: pending.sender_name || nameOf(senderId) || room.name || '伙伴',
+    kind: pending.kind || 'question',
+    title: pending.title || '',
+    preview: pending.preview || '',
+    content: pending.content || pending.preview || pending.title || '',
+    taskId: pending.task_id || null,
+    prompt: pending.prompt || null,
+    createdAt: pending.created_at || room.updatedAt || new Date().toISOString(),
+  };
+}
+
+function buildHubIdeaVirtual(idea) {
+  const eggId = idea.source_bot_id || eggBotMember()?.id || 'system';
+  return {
+    _hubVirtual: 'idea',
+    _hubKey: `idea:${idea.id}`,
+    id: `idea:${idea.id}`,
+    ideaId: idea.id,
+    idea,
+    senderId: eggId,
+    senderName: idea.source_bot_name || nameOf(eggId) || 'EggBot',
+    sourceRoomId: idea.room_id || null,
+    sourceRoomName: idea.source_room_name || (idea.room_id ? roomById(idea.room_id)?.name : '') || '',
+    createdAt: idea.updated_at || idea.created_at || new Date().toISOString(),
+  };
+}
+
+function collectHubLiveItems() {
+  const items = [];
+  const exitingKeys = new Set(ui.exitingHubItems.keys());
+  for (const r of (state.rooms || [])) {
+    if (!r?.id || isArchivedRoom(r) || isSummonHubRoom(r)) continue;
+    const list = Array.isArray(r.pending_prompts) ? r.pending_prompts : (r.pending_prompt ? [r.pending_prompt] : []);
+    for (const pending of list) {
+      if (!pending) continue;
+      const virtual = buildHubQuestionVirtual(r, pending);
+      if (exitingKeys.has(virtual._hubKey)) continue;
+      items.push(virtual);
+    }
+  }
+  for (const idea of (state.openIdeas || [])) {
+    if (!idea?.id) continue;
+    const virtual = buildHubIdeaVirtual(idea);
+    if (exitingKeys.has(virtual._hubKey)) continue;
+    items.push(virtual);
+  }
+  for (const exiting of ui.exitingHubItems.values()) {
+    if (exiting?.item) items.push({ ...exiting.item, _exiting: exiting });
+  }
+  return items;
+}
+
+function isLegacySupersededHubCard(message) {
+  const card = message?.card;
+  if (!card) return false;
+  if (card.kind === 'idea') return true;
+  if (card.kind === 'relay' && ['待确认', '等你回复'].includes(card.badge)) return true;
+  return false;
+}
+
+function renderHubNotificationBubble(message, roomId) {
   const card = message.card;
   const kind = card.kind || 'relay';
   const status = card.status || 'open';
   const isActed = status !== 'open';
-  const sourceLabel = kind === 'reminder'
-    ? (card.title || '提醒')
-    : kind === 'idea'
-      ? (card.source_bot_name ? `${card.source_bot_name} 建议` : 'EggBot 建议')
-      : (card.source_room_name || card.title || '动态');
-  const badgeText = card.badge && card.badge !== sourceLabel ? card.badge : '';
+  const hubRoom = roomById(roomId);
+  const sourceRoom = card.source_room_id ? roomById(card.source_room_id) : null;
+  const canJumpSource = Boolean(card.source_room_id && card.source_room_id !== roomId && sourceRoom);
+
+  const senderLabel = kind === 'reminder'
+    ? (nameOf(hubRoom?.lead_bot_id) || 'Summon')
+    : (card.source_room_name || card.title || '动态');
+  const avatarSlot = kind === 'reminder'
+    ? (hubRoom?.lead_bot_id && botById(hubRoom.lead_bot_id)
+        ? `<button class="message-avatar-button" data-action="open-bot-details" data-id="${esc(hubRoom.lead_bot_id)}" aria-label="查看 ${esc(senderLabel)}">${avatar(hubRoom.lead_bot_id, 36, '')}</button>`
+        : `<span class="message-avatar">${groupAvatar(hubRoom, 36, '')}</span>`)
+    : sourceRoom
+      ? `<button class="message-avatar-button" data-action="jump-card-source" data-room="${esc(sourceRoom.id)}" data-msg-id="${esc(card.source_message_id || '')}" aria-label="打开 ${esc(sourceRoom.name)}">${groupAvatar(sourceRoom, 36, '')}</button>`
+      : (card.source_bot_id && botById(card.source_bot_id)
+          ? `<button class="message-avatar-button" data-action="open-bot-details" data-id="${esc(card.source_bot_id)}" aria-label="查看 ${esc(nameOf(card.source_bot_id))}">${avatar(card.source_bot_id, 36, '')}</button>`
+          : `<span class="message-avatar">${groupAvatar(hubRoom, 36, '')}</span>`);
+
+  const tagHtml = kind === 'reminder'
+    ? '<span class="bubble-inline-tag is-reminder">提醒</span>'
+    : card.urgent
+      ? `<span class="bubble-inline-tag is-urgent">${esc(card.badge || '告警')}</span>`
+      : '';
+  const createdHint = kind === 'reminder' && card.created_from_at
+    ? `<span class="bubble-submeta">设于 ${esc(formatTime(card.created_from_at, true))}</span>`
+    : '';
+  const moreBtn = `<button type="button" class="bubble-hover-more" data-action="open-bubble-menu" data-id="${esc(message.id)}" title="更多操作" aria-label="更多操作">⋯</button>`;
+
   const bodyText = card.summary || message.content || '';
   const foldedItems = Array.isArray(card.items) && card.items.length > 1 ? card.items : null;
-  const canJumpSource = Boolean(card.source_room_id && card.source_room_id !== roomId && roomById(card.source_room_id));
-  const menuOpen = ui.hubCardMenuId === message.id;
-
-  const menuBtn = kind === 'relay'
-    ? `<div class="hub-card-menu-anchor">
-        <button type="button" class="hub-card-more" data-action="hub-card-menu-toggle" data-id="${esc(message.id)}" title="更多操作" aria-label="更多操作" aria-expanded="${menuOpen}">⋯</button>
-        ${menuOpen ? `<div class="hub-card-menu">
-          <button type="button" data-action="reply-message" data-id="${esc(message.id)}" data-room="${esc(roomId)}">引用回复</button>
-          ${status === 'open' ? `<button type="button" data-action="hub-card-action" data-id="${esc(message.id)}" data-card-action="less_like_this">少推这类</button>` : ''}
-        </div>` : ''}
-      </div>`
+  const titleLine = kind === 'relay' && card.title && card.title !== senderLabel
+    ? `<div class="bubble-card-title">${esc(card.title)}</div>`
     : '';
-
-  let actionsHtml = '';
-  if (kind === 'relay') {
-    actionsHtml = `
-      <button type="button" class="hub-card-btn" data-action="reply-message" data-id="${esc(message.id)}" data-room="${esc(roomId)}">回复</button>
-      ${canJumpSource ? `<button type="button" class="hub-card-btn is-link" data-action="jump-card-source" data-room="${esc(card.source_room_id)}" data-msg-id="${esc(card.source_message_id || '')}">去原群 →</button>` : ''}`;
-  } else if (kind === 'reminder') {
-    if (!isActed) {
-      actionsHtml = `
-        <button type="button" class="hub-card-btn" data-action="reply-message" data-id="${esc(message.id)}" data-room="${esc(roomId)}">回复</button>
-        <button type="button" class="hub-card-btn" data-action="hub-card-action" data-id="${esc(message.id)}" data-card-action="snooze_reminder">1 小时后再提醒</button>
-        <button type="button" class="hub-card-btn is-primary" data-action="hub-card-action" data-id="${esc(message.id)}" data-card-action="ack">知道了</button>`;
-    } else {
-      actionsHtml = `<button type="button" class="hub-card-btn" data-action="reply-message" data-id="${esc(message.id)}" data-room="${esc(roomId)}">回复</button>`;
-    }
-  } else if (kind === 'idea') {
-    if (!isActed) {
-      actionsHtml = `
-        <button type="button" class="hub-card-btn" data-action="hub-card-action" data-id="${esc(message.id)}" data-card-action="dismiss">不用了</button>
-        <button type="button" class="hub-card-btn" data-action="hub-card-action" data-id="${esc(message.id)}" data-card-action="snooze">稍后</button>
-        <button type="button" class="hub-card-btn" data-action="reply-message" data-id="${esc(message.id)}" data-room="${esc(roomId)}">回复微调</button>
-        <button type="button" class="hub-card-btn is-primary" data-action="hub-card-action" data-id="${esc(message.id)}" data-card-action="adopt">采纳</button>`;
-    } else {
-      actionsHtml = `
-        ${canJumpSource ? `<button type="button" class="hub-card-btn is-link" data-action="jump-card-source" data-room="${esc(card.source_room_id)}">查看关联群 →</button>` : ''}
-        <button type="button" class="hub-card-btn" data-action="reply-message" data-id="${esc(message.id)}" data-room="${esc(roomId)}">回复</button>`;
-    }
-  }
-
-  const statusPill = (isActed || card.status_label)
-    ? `<span class="hub-card-status">${esc(card.status_label || (status === 'adopted' ? '已采纳' : status === 'acked' ? '知道了' : status === 'snoozed' ? '已顺延' : '已忽略'))}</span>`
-    : '';
-
   const foldHtml = foldedItems
-    ? `<details class="hub-card-fold">
+    ? `<details class="bubble-fold">
         <summary>已合并近 20 分钟内 ${foldedItems.length} 条同类动态</summary>
-        <ul class="hub-card-fold-list">${foldedItems.map(it => `<li>
-          <span class="hub-card-fold-time">${esc(it.at ? formatTime(it.at) : '')}</span>
-          <span class="hub-card-fold-text">${esc(it.summary || '')}</span>
+        <ul class="bubble-fold-list">${foldedItems.map(it => `<li>
+          <span class="bubble-fold-time">${esc(it.at ? formatTime(it.at) : '')}</span>
+          <span class="bubble-fold-text">${esc(it.summary || '')}</span>
           ${canJumpSource && it.source_message_id ? `<button type="button" class="text-button" data-action="jump-card-source" data-room="${esc(card.source_room_id)}" data-msg-id="${esc(it.source_message_id)}">定位</button>` : ''}
         </li>`).join('')}</ul>
       </details>`
     : '';
 
-  const titleLine = kind === 'idea' && card.title
-    ? `<div class="hub-card-title">${esc(card.title)}</div>`
-    : (kind === 'relay' && card.title && card.title !== sourceLabel ? `<div class="hub-card-title">${esc(card.title)}</div>` : '');
-
-  const createdHint = kind === 'reminder' && card.created_from_at
-    ? `<span class="hub-card-submeta">设于 ${esc(formatTime(card.created_from_at, true))}</span>`
-    : (kind === 'idea' && card.source_room_name ? `<span class="hub-card-submeta">关联「${esc(card.source_room_name)}」</span>` : '');
+  let footHtml = '';
+  if (kind === 'relay' && canJumpSource) {
+    footHtml = `<div class="bubble-source-foot">
+      <button type="button" class="bubble-source-link" data-action="jump-card-source" data-room="${esc(card.source_room_id)}" data-msg-id="${esc(card.source_message_id || '')}">去「${esc(sourceRoom.name)}」↗</button>
+    </div>`;
+  } else if (kind === 'reminder') {
+    if (!isActed) {
+      footHtml = `<div class="bubble-action-row">
+        <button type="button" class="bubble-action-btn" data-action="hub-card-action" data-id="${esc(message.id)}" data-card-action="snooze_reminder">1 小时后再提醒</button>
+        <button type="button" class="bubble-action-btn is-primary" data-action="hub-card-action" data-id="${esc(message.id)}" data-card-action="ack">知道了</button>
+      </div>`;
+    } else if (card.status_label) {
+      footHtml = `<div class="bubble-source-foot"><span class="bubble-settled-note">${esc(card.status_label)}</span></div>`;
+    }
+  }
 
   return `<article data-message-id="${esc(message.id)}" data-motion-key="message:${esc(message.clientId || message.id)}"
-      class="chat-message hub-card-row">
-    <div class="hub-card is-${esc(kind)} ${card.urgent ? 'is-urgent' : ''} ${isActed ? 'is-acted' : ''}">
-      <div class="hub-card-head">
-        <div class="hub-card-head-left">
-          <span class="hub-card-source">${esc(sourceLabel)}</span>
-          ${badgeText ? `<span class="hub-card-badge ${card.urgent ? 'is-urgent' : ''}">${esc(badgeText)}</span>` : ''}
-          ${createdHint}
+      class="chat-message incoming in-group hub-bubble is-${esc(kind)} ${card.urgent ? 'is-urgent' : ''}">
+    ${avatarSlot}
+    <div class="bubble-column">
+      <div class="message-identity">
+        <strong>${esc(senderLabel)}</strong>
+        ${tagHtml}
+        ${createdHint}
+        <time datetime="${esc(message.createdAt)}" title="${esc(formatTime(message.createdAt, true))}">${formatTime(message.createdAt)}</time>
+        ${moreBtn}
+      </div>
+      <div class="message-bubble" tabindex="0">
+        ${titleLine}
+        <div class="message-content">${richText(bodyText)}</div>
+        ${foldHtml}
+        ${footHtml}
+      </div>
+    </div>
+  </article>`;
+}
+
+function renderHubQuestionBubble(item) {
+  const exiting = item._exiting || null;
+  const senderId = item.senderId;
+  const sourceRoom = roomById(item.roomId);
+  const avatarSlot = botById(senderId)
+    ? `<button class="message-avatar-button" data-action="open-bot-details" data-id="${esc(senderId)}" aria-label="查看 ${esc(item.senderName)}">${avatar(senderId, 36, '')}</button>`
+    : sourceRoom
+      ? `<button class="message-avatar-button" data-action="jump-card-source" data-room="${esc(sourceRoom.id)}" data-msg-id="${esc(item.id || '')}" aria-label="打开 ${esc(sourceRoom.name)}">${groupAvatar(sourceRoom, 36, '')}</button>`
+      : `<span class="message-avatar">${avatar(senderId, 36, '')}</span>`;
+
+  const originBtn = `<button type="button" class="bubble-origin-pill" data-action="jump-card-source" data-room="${esc(item.roomId)}" data-msg-id="${esc(item.kind !== 'task_waiting' ? item.id : '')}">来自「${esc(item.roomName)}」↗</button>`;
+
+  if (exiting) {
+    return `<article data-message-id="${esc(item._hubKey)}" data-virtual="1" data-motion-key="hub:${esc(item._hubKey)}"
+        class="chat-message incoming in-group hub-bubble is-ephemeral-bubble is-settled-feedback is-tone-${esc(exiting.tone || 'ok')} ${exiting.vanishing ? 'is-vanishing' : ''}">
+      ${avatarSlot}
+      <div class="bubble-column">
+        <div class="message-identity">
+          <strong>${esc(item.senderName)}</strong>
+          ${originBtn}
+          <time datetime="${esc(item.createdAt)}" title="${esc(formatTime(item.createdAt, true))}">${formatTime(item.createdAt)}</time>
         </div>
-        <div class="hub-card-head-right">
-          <time datetime="${esc(message.createdAt)}" title="${esc(formatTime(message.createdAt, true))}">${formatTime(message.createdAt)}</time>
-          ${menuBtn}
+        <div class="message-bubble">
+          <div class="bubble-feedback-line">${exiting.tone === 'ok' ? icon('check', 14) : ''}<span>${esc(exiting.statusText)}</span></div>
         </div>
       </div>
-      ${titleLine}
-      <div class="hub-card-body">${richText(bodyText)}</div>
-      ${kind === 'idea' && card.suggested_action ? `<div class="hub-card-action-hint">建议：${esc(card.suggested_action)}</div>` : ''}
-      ${foldHtml}
-      <div class="hub-card-foot">
-        <div class="hub-card-foot-left">${statusPill}</div>
-        <div class="hub-card-actions">${actionsHtml}</div>
+    </article>`;
+  }
+
+  const hasStructuredPrompt = Boolean(item.prompt?.questions?.length);
+  let innerHtml = '';
+  if (hasStructuredPrompt) {
+    const virtualMsg = {
+      id: item.id,
+      roomId: item.roomId,
+      senderId: item.senderId,
+      senderName: item.senderName,
+      content: item.content,
+      prompt: item.prompt,
+      createdAt: item.createdAt,
+    };
+    const contextText = item.content && item.content !== item.prompt.title ? `<div class="message-content">${richText(item.content)}</div>` : '';
+    innerHtml = `${contextText}${renderMessagePrompt(virtualMsg, [], { targetRoomId: item.roomId })}`;
+  } else {
+    const bodyText = item.content || item.preview || item.title || '等待你的回复';
+    const busy = ui.dismissingRooms.has(composerKey(item.roomId));
+    const isTargetReplying = ui.hubCrossReply?.roomId === item.roomId && (!item.id || ui.hubCrossReply.messageId === item.id);
+    innerHtml = `
+      ${item.kind === 'task_waiting' && item.title && item.title !== bodyText ? `<div class="bubble-card-title">${esc(item.title)}</div>` : ''}
+      <div class="message-content">${richText(bodyText)}</div>
+      <div class="bubble-action-row">
+        <button type="button" class="bubble-action-btn" data-action="dismiss-awaiting-reply" data-target-room="${esc(item.roomId)}" data-hub-key="${esc(item._hubKey)}" ${item.taskId ? `data-task-id="${esc(item.taskId)}"` : ''} ${item.kind === 'reply' && item.id ? `data-msg-id="${esc(item.id)}"` : ''} ${busy ? 'disabled' : ''}>${busy ? '处理中…' : '不用等'}</button>
+        <button type="button" class="bubble-action-btn is-primary ${isTargetReplying ? 'is-active' : ''}" data-action="hub-cross-reply" data-target-room="${esc(item.roomId)}" data-hub-key="${esc(item._hubKey)}" ${item.taskId ? `data-task-id="${esc(item.taskId)}"` : ''} ${item.kind === 'reply' && item.id ? `data-msg-id="${esc(item.id)}"` : ''}>回复到原群</button>
+      </div>`;
+  }
+
+  return `<article data-message-id="${esc(item._hubKey)}" data-virtual="1" data-motion-key="hub:${esc(item._hubKey)}"
+      class="chat-message incoming in-group hub-bubble is-ephemeral-bubble is-hub-question"
+      style="--member-color:${esc(botAvatar(senderId).color)}">
+    ${avatarSlot}
+    <div class="bubble-column">
+      <div class="message-identity">
+        <strong>${esc(item.senderName)}</strong>
+        ${originBtn}
+        <time datetime="${esc(item.createdAt)}" title="${esc(formatTime(item.createdAt, true))}">${formatTime(item.createdAt)}</time>
+      </div>
+      <div class="message-bubble" tabindex="0">
+        ${innerHtml}
+      </div>
+    </div>
+  </article>`;
+}
+
+function renderHubIdeaBubble(item) {
+  const exiting = item._exiting || null;
+  const idea = item.idea;
+  const senderId = item.senderId;
+  const avatarSlot = botById(senderId)
+    ? `<button class="message-avatar-button" data-action="open-bot-details" data-id="${esc(senderId)}" aria-label="查看 ${esc(item.senderName)}">${avatar(senderId, 36, '')}</button>`
+    : `<span class="message-avatar">${avatar(senderId, 36, '')}</span>`;
+  const originBtn = item.sourceRoomId && roomById(item.sourceRoomId)
+    ? `<button type="button" class="bubble-origin-pill" data-action="jump-card-source" data-room="${esc(item.sourceRoomId)}">关联「${esc(item.sourceRoomName || roomById(item.sourceRoomId)?.name)}」↗</button>`
+    : (item.sourceRoomName ? `<span class="bubble-submeta">关联「${esc(item.sourceRoomName)}」</span>` : '');
+
+  if (exiting) {
+    return `<article data-message-id="${esc(item._hubKey)}" data-virtual="1" data-motion-key="hub:${esc(item._hubKey)}"
+        class="chat-message incoming in-group hub-bubble is-ephemeral-bubble is-settled-feedback is-tone-${esc(exiting.tone || 'ok')} ${exiting.vanishing ? 'is-vanishing' : ''}">
+      ${avatarSlot}
+      <div class="bubble-column">
+        <div class="message-identity">
+          <strong>${esc(item.senderName)}</strong>
+          <span class="bubble-inline-tag is-idea">建议</span>
+          ${originBtn}
+          <time datetime="${esc(item.createdAt)}" title="${esc(formatTime(item.createdAt, true))}">${formatTime(item.createdAt)}</time>
+        </div>
+        <div class="message-bubble">
+          <div class="bubble-feedback-line">${exiting.tone === 'ok' ? icon('check', 14) : ''}<span>${esc(exiting.statusText)}</span></div>
+        </div>
+      </div>
+    </article>`;
+  }
+
+  const busy = ui.hubIdeaBusy.has(idea.id);
+  const isTweaking = ui.draftIdeaTweak?.id === idea.id;
+  return `<article data-message-id="${esc(item._hubKey)}" data-virtual="1" data-motion-key="hub:${esc(item._hubKey)}"
+      class="chat-message incoming in-group hub-bubble is-ephemeral-bubble is-hub-idea"
+      style="--member-color:${esc(botAvatar(senderId).color)}">
+    ${avatarSlot}
+    <div class="bubble-column">
+      <div class="message-identity">
+        <strong>${esc(item.senderName)}</strong>
+        <span class="bubble-inline-tag is-idea">建议</span>
+        ${originBtn}
+        <time datetime="${esc(item.createdAt)}" title="${esc(formatTime(item.createdAt, true))}">${formatTime(item.createdAt)}</time>
+      </div>
+      <div class="message-bubble" tabindex="0">
+        ${idea.title ? `<div class="bubble-card-title">${esc(idea.title)}</div>` : ''}
+        <div class="message-content">${richText(idea.summary || '')}</div>
+        ${idea.suggested_action ? `<div class="bubble-action-hint">建议：${esc(idea.suggested_action)}</div>` : ''}
+        <div class="bubble-action-row">
+          <button type="button" class="bubble-action-btn" data-action="hub-idea-action" data-idea-id="${esc(idea.id)}" data-idea-action="dismiss" ${busy ? 'disabled' : ''}>不用了</button>
+          <button type="button" class="bubble-action-btn" data-action="hub-idea-action" data-idea-id="${esc(idea.id)}" data-idea-action="snooze" ${busy ? 'disabled' : ''}>稍后</button>
+          <button type="button" class="bubble-action-btn ${isTweaking ? 'is-active' : ''}" data-action="hub-idea-tweak" data-idea-id="${esc(idea.id)}" ${busy ? 'disabled' : ''}>微调</button>
+          <button type="button" class="bubble-action-btn is-primary" data-action="hub-idea-action" data-idea-id="${esc(idea.id)}" data-idea-action="adopt" ${busy ? 'disabled' : ''}>${busy ? '处理中…' : '采纳'}</button>
+        </div>
       </div>
     </div>
   </article>`;
 }
 
 function renderChatMessage(message, timeline, grouped, isGroup, previous = null, workingBotIds = null, roomId = ui.roomId, attachedHandoffs = []) {
-  if (message?.card) return renderHubCardMessage(message, roomId);
+  if (message?._hubVirtual === 'question') return renderHubQuestionBubble(message);
+  if (message?._hubVirtual === 'idea') return renderHubIdeaBubble(message);
+  if (message?.card) return renderHubNotificationBubble(message, roomId);
   const sender = message.senderId, own = sender === 'user', platform = ['system', 'platform'].includes(sender);
   const senderLabel = own ? (serverUserProfile()?.displayName || nameOf(sender)) : (message.senderName || nameOf(sender));
   const rawParent = message.replyTo ? timeline.find(item => item.id === message.replyTo) : null;
@@ -6159,12 +6680,21 @@ function renderChat() {
     }
   }
   const activeHubFilter = isHub ? (ui.hubFilter || 'all') : 'all';
-  const visibleTimeline = timeline
+  const baseVisible = timeline
     .filter(message => !message.promptResponse && !isInternalOnlyMessage(message))
-    .filter(message => activeHubFilter === 'all' || message.card?.kind === activeHubFilter);
+    .filter(message => !(isHub && isLegacySupersededHubCard(message)));
+  const mergedHubStream = isHub
+    ? [...baseVisible, ...collectHubLiveItems()].sort((a, b) => (parseTimestampMs(a.createdAt) || 0) - (parseTimestampMs(b.createdAt) || 0))
+    : baseVisible;
+  const visibleTimeline = mergedHubStream.filter(message => {
+    if (activeHubFilter === 'all') return true;
+    if (activeHubFilter === 'question') return message._hubVirtual === 'question';
+    if (activeHubFilter === 'idea') return message._hubVirtual === 'idea';
+    return message.card?.kind === activeHubFilter;
+  });
   const lastBotMsgIdByTask = new Map();
   for (const item of visibleTimeline) {
-    if (item.taskId && item.senderId !== 'user') lastBotMsgIdByTask.set(item.taskId, item.id);
+    if (item.taskId && item.senderId !== 'user' && !item._hubVirtual) lastBotMsgIdByTask.set(item.taskId, item.id);
   }
   let previousDay = '';
   const messages = visibleTimeline.map((message, index) => {
@@ -6172,9 +6702,9 @@ function renderChat() {
     const elapsed = Date.parse(message.createdAt) - Date.parse(previous?.createdAt);
     const day = formatDay(message.createdAt);
     const divider = day !== previousDay ? `<div class="date-divider">${esc(day)}</div>` : '';
-    const grouped = !message.card && !previous?.card && day === previousDay && previous?.senderId === message.senderId && !previous?.prompt && elapsed >= 0 && elapsed <= 120000;
+    const grouped = !message.card && !previous?.card && !message._hubVirtual && !previous?._hubVirtual && day === previousDay && previous?.senderId === message.senderId && !previous?.prompt && elapsed >= 0 && elapsed <= 120000;
     previousDay = day;
-    const attachedHandoffs = (message.taskId && lastBotMsgIdByTask.get(message.taskId) === message.id)
+    const attachedHandoffs = (!message._hubVirtual && message.taskId && lastBotMsgIdByTask.get(message.taskId) === message.id)
       ? (handoffsByTask.get(message.taskId) || [])
       : [];
     return divider + renderChatMessage(message, timeline, grouped, isGroup, previous, workingBotIds, room.id, attachedHandoffs);
@@ -6946,6 +7476,27 @@ function renderChatComposer(room, members, liveWorkItems, liveWork) {
       <button type="button" class="icon-button composer-quote-close" data-action="cancel-task-anchor" aria-label="取消任务关联">${icon('close', 14)}</button>
     </div>`);
   }
+  if (isSummonHubRoom(room) && ui.hubCrossReply) {
+    const cr = ui.hubCrossReply;
+    inlineQuoteItems.push(`<div class="composer-inline-quote is-reply is-cross-room">
+      <div class="composer-quote-body">
+        <span class="task-anchor-badge">回原群</span>
+        <span class="composer-quote-author">${esc(cr.roomName)} · ${esc(cr.senderName)}：</span>
+        <span class="composer-quote-text">${esc(cr.preview)}</span>
+      </div>
+      <button type="button" class="icon-button composer-quote-close" data-action="cancel-hub-cross-reply" aria-label="取消回复原群">${icon('close', 14)}</button>
+    </div>`);
+  }
+  if (isSummonHubRoom(room) && ui.draftIdeaTweak) {
+    const tw = ui.draftIdeaTweak;
+    inlineQuoteItems.push(`<div class="composer-inline-quote is-reply is-idea-tweak">
+      <div class="composer-quote-body">
+        <span class="task-anchor-badge">微调建议</span>
+        <span class="composer-quote-text">${esc(tw.title || tw.summary || 'EggBot 建议')}</span>
+      </div>
+      <button type="button" class="icon-button composer-quote-close" data-action="cancel-idea-tweak" aria-label="取消微调建议">${icon('close', 14)}</button>
+    </div>`);
+  }
   if (selectedReply) {
     const replyLabel = selectedReply.card
       ? (selectedReply.card.source_room_name || selectedReply.card.title || '动态卡片')
@@ -6983,15 +7534,19 @@ function renderChatComposer(room, members, liveWorkItems, liveWork) {
   const dismissWaitingBtn = awaitingReplyGlow && !hasWaitingTaskDismissBtn && Boolean(topPendingReply || hasTaskWaitingUser)
     ? `<button type="button" class="composer-dismiss-wait" data-action="dismiss-awaiting-reply" ${ui.dismissingRooms.has(composerKey(ui.roomId)) ? 'disabled' : ''} ${topPendingReply ? `data-msg-id="${esc(topPendingReply.message.id)}"` : ''} title="关闭等待回复（告诉 Bot 不用等）" aria-label="关闭等待回复"><span>不回复</span>${icon('close', 13)}</button>`
     : '';
-  const composerPlaceholder = selectedReply
-    ? `回复 ${selectedReply.card ? (selectedReply.card.source_room_name || selectedReply.card.title || '该动态') : nameOf(selectedReply.senderId)}…`
-    : topPendingReply
-      ? `回复 ${topPendingReply.message.senderName || nameOf(topPendingReply.message.senderId)}…`
-      : hasTaskWaitingUser
-        ? '输入回复以继续任务…'
-        : isSummonHubRoom(room)
-          ? '随手问点什么、搜动态，或说“几天后提醒我…”'
-          : `给 ${room.name} 发消息`;
+  const composerPlaceholder = isSummonHubRoom(room) && ui.hubCrossReply
+    ? `直接回复到「${ui.hubCrossReply.roomName}」…`
+    : isSummonHubRoom(room) && ui.draftIdeaTweak
+      ? '说说想怎么调整这条建议…'
+      : selectedReply
+        ? `回复 ${selectedReply.card ? (selectedReply.card.source_room_name || selectedReply.card.title || '该动态') : nameOf(selectedReply.senderId)}…`
+        : topPendingReply
+          ? `回复 ${topPendingReply.message.senderName || nameOf(topPendingReply.message.senderId)}…`
+          : hasTaskWaitingUser
+            ? '输入回复以继续任务…'
+            : isSummonHubRoom(room)
+              ? '随手问点什么、搜动态，或说“几天后提醒我…”'
+              : `给 ${room.name} 发消息`;
   return `<div class="composer-wrap">${suspendedBanner}${pendingPromptDock}${renderAttachmentDrafts()}
     ${references.length ? `<div class="reference-list draft-references">${references.map(ref => `<span>${renderReference(ref)}
       <button type="button" class="icon-button" aria-label="移除引用" data-action="remove-reference" data-kind="${esc(ref.kind)}" ${ref.kind === 'workspace_file' ? `data-workspace-id="${esc(ref.workspace_id)}" data-path="${esc(ref.path)}"` : `data-id="${esc(ref.id)}"`}>${icon('close',14)}</button></span>`).join('')}</div>` : ''}
