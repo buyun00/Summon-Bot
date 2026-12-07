@@ -173,6 +173,10 @@ export function guardRoomWriteActivity(platform, name, args, context, record) {
     }
   }
   const details = platform.describeRoomWriteActivity(name, args);
+  if (name === 'open_session' && !details.workspace) {
+    const roomWsId = platform.store.get('rooms', roomId)?.workspace?.id || null;
+    if (roomWsId) details.workspace = roomWsId;
+  }
   const activity = platform.recordRoomActivity(roomId, {
     actor_id: context.actor.id,
     tool: name,

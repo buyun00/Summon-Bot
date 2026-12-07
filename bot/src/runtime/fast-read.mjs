@@ -40,7 +40,7 @@ function isRetryableFastReadFailure({ answer = null, error = null, signal = null
     if (answer.providerFault?.code) return false;
     if (answer.transportFailure?.retryable) return true;
     const msg = String(answer.errorMessage || '');
-    if (/401|403|unauthorized|forbidden|invalid.?api.?key|quota/i.test(msg)) return false;
+    if (/400|401|403|404|422|bad.?request|invalid.?request|invalid.?api.?key|unauthorized|forbidden|context.?length|model.?not.?found|quota/i.test(msg)) return false;
     return true;
   }
   return false;
@@ -77,7 +77,7 @@ function buildTaskOwnershipMaps(roomTasks) {
   const taskOwnerById = new Map(list.map(t => [t.id, t.owner_bot_id]));
   const taskStepOwnersById = new Map(list.map(t => [
     t.id,
-    new Set((t.steps || []).filter(s => ['in_progress', 'pending', 'waiting', 'awaiting_user'].includes(s.status) && s.owner).map(s => s.owner)),
+    new Set((t.steps || []).filter(s => !['done', 'completed', 'skipped'].includes(s.status) && s.owner).map(s => s.owner)),
   ]));
   return { taskOwnerById, taskStepOwnersById };
 }
@@ -126,7 +126,7 @@ function classifyBatchTargets(batch, botId, msgById, roomTasks, { isGroupLead = 
     } else {
       needsEvalRoutes.push(route);
     }
-    const directedElsewhere = explicitMentionOthers || anchoredToOther;
+    const directedElsewhere = !anchoredToSelf && (explicitMentionOthers || anchoredToOther);
     if (!directedElsewhere) {
       allDirectedToOthers = false;
     }
@@ -444,12 +444,12 @@ export class FastReadRuntime {
           allExplicitlyMentionedOthersUnrelated,
         } = classifyBatchTargets(batch, bot.id, msgById, roomTasks, { isGroupLead });
 
-        if (allExplicitlyMentionedOthersUnrelated || (allDirectedToOthers && activeSessions.length === 0 && !selfMainJobEarly)) {
+        if (allExplicitlyMentionedOthersUnrelated) {
           const quietDecisions = new Map(eventIds.map(id => [id, { route: 'quiet', activity: null, fallback: false }]));
           await this.commitDecisions(inbox, bot, room, batch, quietDecisions, null, check);
           return;
         }
-        if (!selfMainJobEarly && (directMainIds.size > 0 || directQuietIds.size > 0)) {
+        if (!selfMainJobEarly && directMainIds.size > 0) {
           const activity = directFromUser ? '正在查看你的消息' : '正在承接同伴交接';
           const resolvedMap = new Map();
           for (const id of directMainIds) resolvedMap.set(id, { route: 'main', activity, fallback: false });
@@ -459,6 +459,16 @@ export class FastReadRuntime {
             return;
           }
           // Mixed batch: preserve directMain/directQuiet decisions and run fast_read only on remaining ambiguous items.
+          preResolvedDecisions = resolvedMap;
+          evalBatch = needsEvalRoutes;
+          evalEventIds = needsEvalRoutes.map(r => r.event_id);
+        } else if (allDirectedToOthers && activeSessions.length === 0 && !selfMainJobEarly) {
+          const quietDecisions = new Map(eventIds.map(id => [id, { route: 'quiet', activity: null, fallback: false }]));
+          await this.commitDecisions(inbox, bot, room, batch, quietDecisions, null, check);
+          return;
+        } else if (!selfMainJobEarly && activeSessions.length === 0 && directQuietIds.size > 0 && needsEvalRoutes.length > 0) {
+          const resolvedMap = new Map();
+          for (const id of directQuietIds) resolvedMap.set(id, { route: 'quiet', activity: null, fallback: false });
           preResolvedDecisions = resolvedMap;
           evalBatch = needsEvalRoutes;
           evalEventIds = needsEvalRoutes.map(r => r.event_id);

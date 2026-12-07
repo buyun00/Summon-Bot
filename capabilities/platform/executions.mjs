@@ -30,20 +30,17 @@ function deduplicateSessionOutput(output, outputPage) {
   if (output === undefined) return undefined;
   const pageText = typeof outputPage?.text === 'string' ? outputPage.text : null;
   if (pageText === null) return output;
-  if (typeof output === 'string') {
-    return output === pageText ? undefined : output;
-  }
+  if (typeof output === 'string') return output;
   if (output && typeof output === 'object' && !Array.isArray(output)) {
     const outText = typeof output.text === 'string' ? output.text : null;
     const textCovered = outText !== null && (
       outText === pageText
-      || (pageText.length > 0 && outText.includes(pageText))
       || (outText.length > 0 && pageText.includes(outText))
     );
     if (!textCovered) return output;
     const rest = { ...output };
     delete rest.text;
-    if (typeof rest.stderr === 'string' && (rest.stderr === pageText || (pageText.length > 0 && pageText.includes(rest.stderr)))) {
+    if (typeof rest.stderr === 'string' && (rest.stderr === '' || rest.stderr === pageText || (pageText.length > 0 && pageText.includes(rest.stderr)))) {
       delete rest.stderr;
     }
     return Object.keys(rest).length ? rest : undefined;
@@ -163,6 +160,7 @@ export class Executions {
       const wsRec = roomWsId ? this.platform.workspaceRecords?.().find(item => item.id === roomWsId) : null;
       roomWsPath = normalizeWorkspacePath(wsRec?.path || '');
     }
+    const readContext = botId ? { actor: { kind: 'bot', id: botId } } : null;
     const items = [];
     for (const s of this.liveSessions()) {
       if (excludeSessionId && s.id === excludeSessionId) continue;
@@ -183,6 +181,17 @@ export class Executions {
         matched = true;
       }
       if (!matched) continue;
+      const readable = !readContext || this.canRead({ kind: 'session', id: s.id }, s, readContext);
+      if (!readable) {
+        items.push({
+          engine: s.engine,
+          workspace: s.workspace?.path || sWsId,
+          ...(sWsId ? { workspace_id: sWsId } : {}),
+          status: s.status,
+          other_room_busy: true,
+        });
+        continue;
+      }
       const actorId = s.execution_actor?.id || s.owner?.id || s.bot_id || null;
       items.push({
         session_id: String(s.id).slice(0, 8),
@@ -523,13 +532,17 @@ export class Executions {
       if (activeWriters.length) {
         workspace_occupancy_notice = {
           workspace: updated.workspace?.path || updated.workspace_ref?.id,
-          active_writers: activeWriters.map(w => ({
-            session_id: w.session_id,
-            actor: w.actor_name,
-            ...(w.is_self ? { is_self: true } : {}),
-            engine: w.engine,
-            ...(w.work_summary ? { work_summary: w.work_summary } : {}),
-          })),
+          active_writers: activeWriters.map(w => (
+            w.other_room_busy
+              ? { engine: w.engine, status: w.status, other_room_busy: true }
+              : {
+                  session_id: w.session_id,
+                  actor: w.actor_name,
+                  ...(w.is_self ? { is_self: true } : {}),
+                  engine: w.engine,
+                  ...(w.work_summary ? { work_summary: w.work_summary } : {}),
+                }
+          )),
           note: '同工作区当前已有写型会话在跑，请确认未操作同一批文件、未在编码活跃期提前打包，且避免同 Bot 对同目标双开。',
         };
       }

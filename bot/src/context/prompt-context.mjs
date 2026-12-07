@@ -81,7 +81,7 @@ export function runtimeFactSignature(text) {
           room: parsed.room ?? null,
           files: (parsed.room_files || []).map(f => [f.id, f.revision]),
           sessions: (parsed.peer_completed_sessions || [])
-            .filter(s => s.engine !== 'exec')
+            .filter(s => s.engine !== 'exec' || Boolean(s.finding))
             .map(s => [s.id, s.updated_at]),
         }),
       };
@@ -91,7 +91,12 @@ export function runtimeFactSignature(text) {
         key: JSON.stringify({
           type: 'room_peer_activities',
           room: parsed.room ?? null,
-          active_workspace_sessions: (parsed.active_workspace_sessions || []).map(w => [w.session_id, w.status, w.workspace ?? null]),
+          active_workspace_sessions: (parsed.active_workspace_sessions || []).map(w => [
+            w.session_id ?? (w.other_room_busy ? 'other_room' : null),
+            w.status,
+            w.workspace ?? null,
+            w.engine ?? null,
+          ]),
           activities: (parsed.activities || []).map(a => [a.seq, a.status]),
         }),
       };
@@ -193,16 +198,23 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
       roomId,
       botId: conversation.bot_id,
     }) || [];
-    if (peerActivities.length || activeWorkspaceSessions.length) {
+    const hadActiveWorkspaceFact = sameRun.some(msg => {
+      if (!msg?.runtime_fact) return false;
+      const t = msg.content?.[0]?.text;
+      return typeof t === 'string' && t.startsWith('{"type":"room_peer_activities"') && t.includes('"active_workspace_sessions":[{');
+    });
+    if (peerActivities.length || activeWorkspaceSessions.length || hadActiveWorkspaceFact) {
       facts.push({
         ...textMessage({
           type: 'room_peer_activities',
           room: roomId,
           note: activeWorkspaceSessions.length
             ? 'active_workspace_sessions 列出当前同工作区在跑的写型会话（含你本人 is_self:true，发起写入或打包前请先避让同文件碰撞与同 Bot 双开）；activities 为同伴近期工具活动（非你本人），仅供协作参考。'
-            : '以下均为群内其他同伴（非你本人）的近期工具活动，仅供避让协作参考，绝非你本人发起的会话。',
+            : (hadActiveWorkspaceFact && !peerActivities.length
+                ? '当前同工作区已无运行中的写型会话。'
+                : '以下均为群内其他同伴（非你本人）的近期工具活动，仅供避让协作参考，绝非你本人发起的会话。'),
           latest_activity_seq: latestActivitySeq,
-          ...(activeWorkspaceSessions.length ? { active_workspace_sessions: activeWorkspaceSessions } : {}),
+          ...((activeWorkspaceSessions.length || hadActiveWorkspaceFact) ? { active_workspace_sessions: activeWorkspaceSessions } : {}),
           ...(peerActivities.length ? {
             activities: peerActivities.slice(-8).map(item => ({
               seq: item.seq,
@@ -262,7 +274,7 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
     if (shared.files.length || shared.sessions.length) {
       const sharedSig = JSON.stringify([
         shared.files.map(f => [f.id, f.revision]),
-        shared.sessions.filter(s => s.engine !== 'exec').map(s => [s.id, s.updated_at]),
+        shared.sessions.filter(s => s.engine !== 'exec' || Boolean(s.finding)).map(s => [s.id, s.updated_at]),
       ]);
       if (sharedSig !== (job.lastRoomSharedResultsSig ?? null)) {
         job.lastRoomSharedResultsSig = sharedSig;

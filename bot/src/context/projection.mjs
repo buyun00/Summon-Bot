@@ -296,21 +296,26 @@ function compactMiddleToolEntry(entry, maxTextChars = 1_600) {
   const msg = entry?.message;
   if (!msg || msg.role !== 'toolResult' || msg.isError) return entry;
   const rawText = msg.content?.[0]?.text;
-  if (typeof rawText !== 'string' || rawText.length <= maxTextChars) return entry;
+  const detailsSize = msg.details ? JSON.stringify(msg.details).length : 0;
+  if (typeof rawText !== 'string' || (rawText.length <= maxTextChars && detailsSize <= maxTextChars)) return entry;
   const preview = rawText.slice(0, Math.min(900, maxTextChars));
+  const compactDetails = msg.details?.result_ref ? { result_ref: msg.details.result_ref } : undefined;
   const summary = JSON.stringify({
     compacted_middle_tool_log: true,
     tool: msg.toolName,
     preview,
     characters: rawText.length,
-    ...(msg.details?.result_ref ? { result_ref: msg.details.result_ref } : {}),
+    ...(compactDetails ? compactDetails : {}),
   });
+  const nextMsg = {
+    ...msg,
+    content: [{ type: 'text', text: summary }],
+  };
+  if (compactDetails) nextMsg.details = compactDetails;
+  else delete nextMsg.details;
   return {
     ...entry,
-    message: {
-      ...msg,
-      content: [{ type: 'text', text: summary }],
-    },
+    message: nextMsg,
   };
 }
 

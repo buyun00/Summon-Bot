@@ -61,13 +61,34 @@ function findLocalReadCall(inbox, runId, rawId) {
   const trimmed = rawId.trim();
   if (!trimmed) return null;
   const exact = inbox.store.getRecord(R.call, trimmed);
-  if (exact && readTools.has(exact.tool) && Object.hasOwn(exact, 'result')) return exact;
+  if (exact && exact.run_id === runId && readTools.has(exact.tool) && Object.hasOwn(exact, 'result')) return exact;
   if (trimmed.length < 6) return null;
-  const inRun = inbox.calls(runId).filter(c => readTools.has(c.tool) && Object.hasOwn(c, 'result') && c.id.startsWith(trimmed));
-  if (inRun.length === 1) return inRun[0];
-  if (inRun.length > 1) return null;
-  const allLocal = inbox.store.listRecords(R.call).filter(c => readTools.has(c.tool) && Object.hasOwn(c, 'result') && c.id.startsWith(trimmed));
-  return allLocal.length === 1 ? allLocal[0] : null;
+  const inRun = inbox.calls(runId).filter(c => c.run_id === runId && readTools.has(c.tool) && Object.hasOwn(c, 'result') && c.id.startsWith(trimmed));
+  return inRun.length === 1 ? inRun[0] : null;
+}
+
+function canRestoreLocalReadCall(platform, inbox, job, context, localCall, currentViewRevision) {
+  if (!localCall || localCall.run_id !== job.runId) return false;
+  if (localCall.view_revision != null && currentViewRevision != null &&
+      typeof job.canRetainAuthorizationView === 'function' &&
+      !job.canRetainAuthorizationView(localCall.view_revision, currentViewRevision)) {
+    return false;
+  }
+  const origRef = localCall.args?.ref;
+  if (!origRef || typeof origRef !== 'object') return true;
+  const resolvedRef = localCall.result?.execution_ref
+    || localCall.result?.ref
+    || (origRef.kind && typeof localCall.result?.id === 'string' ? { kind: origRef.kind, id: localCall.result.id } : origRef);
+  if (resolvedRef?.kind === 'conversation' && resolvedRef.id) {
+    const cloneConv = inbox.conversation(resolvedRef.id);
+    if (cloneConv && cloneConv.bot_id === job.conversation.bot_id) {
+      return !cloneConv.space || cloneConv.space.kind !== 'room' || platform.canReadSpace(context.actor, cloneConv.space, context);
+    }
+  }
+  if (typeof platform.canReadReference === 'function' && resolvedRef?.kind && resolvedRef?.id) {
+    return platform.canReadReference(resolvedRef, context);
+  }
+  return true;
 }
 
 const NON_ROOM_SUMMARY_PROMPT = [
@@ -567,10 +588,11 @@ export class BotEngine {
     job.check();
     signal?.throwIfAborted();
     const context = job.context();
+    const currentViewRevision = job.view?.()?.view_revision ?? null;
     const id = randomUUID();
     const original = { id, model_call_id: modelCallId, tool: name, run_id: runId, conversation_id: context.origin.conversation_id,
       submitted_by: context.actor, execution_actor: context.execution_actor, source_event_ids: context.origin.event_ids,
-      controls: context.controls, state: 'prepared', args: this.clean(args), prepared_at: now() };
+      controls: context.controls, view_revision: currentViewRevision, state: 'prepared', args: this.clean(args), prepared_at: now() };
     inbox.store.putRecord(R.call, original);
     try {
       job.inToolCall = true;
@@ -600,7 +622,7 @@ export class BotEngine {
       }
       if (name === 'read' && args.ref?.kind === 'call' && typeof args.ref.id === 'string') {
         const localReadCall = findLocalReadCall(inbox, runId, args.ref.id);
-        if (localReadCall) {
+        if (localReadCall && canRestoreLocalReadCall(this.platform, inbox, job, context, localReadCall, currentViewRevision)) {
           const directResult = this.clean({
             kind: 'call',
             id: localReadCall.id,
