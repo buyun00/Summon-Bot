@@ -14,7 +14,7 @@ export function protectedRuntimeDirs(dataRoot, releaseRoot) {
     : basename(rel) === 'summon-runtime'
       ? dirname(rel)
       : rel;
-  const dataProtected = ['config', 'capabilities', 'bots', 'engines', 'skills', 'knowledge', 'web', 'connectors', 'client-releases', 'history.json', 'installation.json', 'host-profile.md']
+  const dataProtected = ['config', 'capabilities', 'bots', 'engines', 'skills', 'knowledge', 'web', 'connectors', 'client-releases', 'history.json', 'installation.json', 'host-profile.md', 'host-experience.md', 'capabilities-memory.json']
     .map(name => join(root, name));
   return [...dataProtected, installRoot];
 }
@@ -26,26 +26,71 @@ export function hostProfilePath(dataRoot) {
 export function readHostProfile(dataRoot) {
   const file = hostProfilePath(dataRoot);
   try {
-    if (!existsSync(file)) return { content: '', updated_at: null, size: 0 };
+    if (!existsSync(file)) return { content: '', updated_at: null, mtime_ms: 0, size: 0 };
     const info = statSync(file);
-    if (!info.isFile()) return { content: '', updated_at: null, size: 0 };
+    if (!info.isFile()) return { content: '', updated_at: null, mtime_ms: 0, size: 0 };
     const content = readFileSync(file, 'utf8');
-    return { content, updated_at: info.mtime.toISOString(), size: Buffer.byteLength(content, 'utf8') };
+    return { content, updated_at: info.mtime.toISOString(), mtime_ms: info.mtimeMs, size: Buffer.byteLength(content, 'utf8') };
   } catch {
-    return { content: '', updated_at: null, size: 0 };
+    return { content: '', updated_at: null, mtime_ms: 0, size: 0 };
   }
 }
 
-export function writeHostProfile(dataRoot, content) {
+export function writeHostProfile(dataRoot, content, { expectedMtimeMs = null } = {}) {
   if (typeof content !== 'string' || content.length > 8192 || content.includes('\0')) {
     reject('invalid_content', 'Host profile must be UTF-8 text of at most 8192 characters');
   }
   const normalized = content.replace(/\r\n/g, '\n').trim();
   const file = hostProfilePath(dataRoot);
+  if (expectedMtimeMs !== null && existsSync(file)) {
+    try {
+      const currentMtime = statSync(file).mtimeMs;
+      if (Math.abs(currentMtime - expectedMtimeMs) > 50) {
+        return { skipped: true, conflict: true, mtime_ms: currentMtime };
+      }
+    } catch {}
+  }
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, normalized ? `${normalized}\n` : '', 'utf8');
   const info = statSync(file);
-  return { content: normalized, updated_at: info.mtime.toISOString(), size: Buffer.byteLength(normalized, 'utf8') };
+  return { content: normalized, updated_at: info.mtime.toISOString(), mtime_ms: info.mtimeMs, size: Buffer.byteLength(normalized, 'utf8') };
+}
+
+export function hostExperiencePath(dataRoot) {
+  return join(resolve(dataRoot), 'host-experience.md');
+}
+
+export function readHostExperience(dataRoot) {
+  const file = hostExperiencePath(dataRoot);
+  try {
+    if (!existsSync(file)) return { content: '', updated_at: null, mtime_ms: 0, size: 0 };
+    const info = statSync(file);
+    if (!info.isFile()) return { content: '', updated_at: null, mtime_ms: 0, size: 0 };
+    const content = readFileSync(file, 'utf8');
+    return { content, updated_at: info.mtime.toISOString(), mtime_ms: info.mtimeMs, size: Buffer.byteLength(content, 'utf8') };
+  } catch {
+    return { content: '', updated_at: null, mtime_ms: 0, size: 0 };
+  }
+}
+
+export function writeHostExperience(dataRoot, content, { expectedMtimeMs = null } = {}) {
+  if (typeof content !== 'string' || content.length > 16_384 || content.includes('\0')) {
+    reject('invalid_content', 'Host experience must be UTF-8 text of at most 16384 characters');
+  }
+  const normalized = content.replace(/\r\n/g, '\n').trim();
+  const file = hostExperiencePath(dataRoot);
+  if (expectedMtimeMs !== null && existsSync(file)) {
+    try {
+      const currentMtime = statSync(file).mtimeMs;
+      if (Math.abs(currentMtime - expectedMtimeMs) > 50) {
+        return { skipped: true, conflict: true, mtime_ms: currentMtime };
+      }
+    } catch {}
+  }
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, normalized ? `${normalized}\n` : '', 'utf8');
+  const info = statSync(file);
+  return { content: normalized, updated_at: info.mtime.toISOString(), mtime_ms: info.mtimeMs, size: Buffer.byteLength(normalized, 'utf8') };
 }
 
 export function botRootDir(dataRoot, botId) {
@@ -183,14 +228,61 @@ export function writeBotFolderFile(dataRoot, botId, relPath, content) {
 }
 
 const directoryTextCache = new Map();
+const botMemoryAdoptions = new Map(); // `${botId}:${relPath}` -> { reads, lastReadMs }
 
-function directoryText(root, subDir, folderFiles) {
-  const files = folderFiles
+/** Record ONLY explicit active reads of Bot private memory (never automatic prompt injection). */
+export function recordBotMemoryAdoption(botId, relPath) {
+  if (!botId || !relPath) return;
+  const key = `${botId}:${relPath}`;
+  const prev = botMemoryAdoptions.get(key) || { reads: 0, lastReadMs: 0 };
+  botMemoryAdoptions.set(key, { reads: prev.reads + 1, lastReadMs: Date.now() });
+}
+
+export function rankBotMemoryItems(botId, items, { queryText = '', limit = 16 } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length <= limit && !queryText) return list;
+  const clean = String(queryText || '').toLowerCase();
+  const latin = clean.match(/[a-z0-9][a-z0-9_.-]{1,}/g) || [];
+  const cjkSeqs = clean.match(/[\u4e00-\u9fff]{2,}/g) || [];
+  const cjkBigrams = [];
+  for (const seq of cjkSeqs) {
+    for (let i = 0; i < seq.length - 1; i++) cjkBigrams.push(seq.slice(i, i + 2));
+  }
+  const terms = [...new Set([...latin, ...cjkBigrams])].slice(0, 64);
+  const nowMs = Date.now();
+  const scored = list.map(item => {
+    const pathLower = String(item.path || '').toLowerCase();
+    const bodyLower = String(item.content || '').slice(0, 1600).toLowerCase();
+    let relScore = 0;
+    for (const term of terms) {
+      if (pathLower.includes(term)) relScore += term.length >= 3 ? 4 : 2.5;
+      else if (bodyLower.includes(term)) relScore += term.length >= 3 ? 1.5 : 0.8;
+    }
+    const adopt = botMemoryAdoptions.get(`${botId}:${item.path}`);
+    let heatScore = 0;
+    if (adopt?.reads) {
+      const ageMs = Math.max(0, nowMs - adopt.lastReadMs);
+      const decay = Math.pow(0.5, ageMs / (30 * 24 * 3600 * 1000));
+      heatScore = Math.log2(1 + adopt.reads) * 3.5 * decay;
+    }
+    const updatedMs = Date.parse(item.updated_at || 0) || 0;
+    const ageDays = Math.max(0, (nowMs - updatedMs) / (24 * 3600 * 1000));
+    const freshnessScore = Math.max(0, 1.5 - ageDays * 0.05);
+    return { item, score: relScore + heatScore + freshnessScore, updatedMs };
+  });
+  scored.sort((a, b) => (b.score - a.score) || (b.updatedMs - a.updatedMs) || a.item.path.localeCompare(b.item.path));
+  return scored.slice(0, limit).map(s => s.item);
+}
+
+function directoryText(root, subDir, folderFiles, maxFiles = 250) {
+  const files = (folderFiles
     ? folderFiles.filter(file => file.path.startsWith(subDir + '/'))
-    : walkRelativeFiles(join(root, subDir), subDir);
+    : walkRelativeFiles(join(root, subDir), subDir)
+  ).filter(file => textExts.has(extname(file.path).toLowerCase()));
+  // Prefer most recently updated files before applying safety cap so active memories are never cut off alphabetically
+  files.sort((a, b) => (Date.parse(b.updated_at || 0) || 0) - (Date.parse(a.updated_at || 0) || 0) || a.path.localeCompare(b.path));
   const items = [];
-  for (const file of files.slice(0, 20)) {
-    if (!textExts.has(extname(file.path).toLowerCase())) continue;
+  for (const file of files.slice(0, maxFiles)) {
     try {
       const abs = join(root, file.path);
       const cached = directoryTextCache.get(abs);

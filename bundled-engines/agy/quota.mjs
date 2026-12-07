@@ -111,10 +111,12 @@ export async function readQuota({ model = '' } = {}) {
 
   const fetchedMs = Number(quotas.meta?.fetchedAtMs || snap.updatedAtMs || 0);
   const isStale = Boolean(quotas.meta?.isStale) || (fetchedMs > 0 && Date.now() - fetchedMs > STALE_AFTER_MS);
+  const identity = snap?.account?.email || snap?.user?.email || snap?.quotas?.meta?.accountEmail || null;
 
   return {
     source: 'Antigravity 订阅',
     windows,
+    ...(identity ? { identity: String(identity).trim() } : {}),
     ...(fetchedMs > 0 ? { checkedAt: new Date(fetchedMs).toISOString() } : {}),
     ...(isStale ? { stale: true } : {}),
   };

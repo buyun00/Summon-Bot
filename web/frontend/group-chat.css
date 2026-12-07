@@ -120,7 +120,7 @@ button:focus-visible, a:focus-visible, select:focus-visible { outline-color: #65
 .sidebar-shortcuts > button:hover, .sidebar-shortcuts > button.selected { border-color: #c6d2be; background: #e3eadc; color: #374831; }
 .sidebar-shortcuts > button:focus-visible { outline: 2px solid #8aa797; outline-offset: 2px; }
 .sidebar-shortcuts small { position: absolute; top: -4px; right: -3px; min-width: 14px; border-radius: 5px; background: #dfe7d8; color: #5f7355; padding: 0 3px; font-size:calc(10px * var(--ui-font-scale,1)); line-height: 14px; }
-.sidebar-footer { --sidebar-ring-diameter: 49.2px; position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; margin: 0; width: 100%; border: 0; height: auto; min-height: 0; padding: 0; gap: 4px; background: transparent; }
+.sidebar-footer { --sidebar-ring-diameter: 49.2px; position: relative; display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: center; margin: 0; width: 100%; border: 0; height: auto; min-height: 0; padding: 0; gap: 4px; background: transparent; }
 .sidebar-owner-anchor { position: static; min-width: 0; }
 .sidebar-owner { display: flex; align-items: center; flex-direction: column; gap: 1px; min-width: 0; width: 100%; padding: 3px 0 2px; border-radius: 12px; }
 .sidebar-owner:hover { background: #75877b0a; }

@@ -1,3 +1,4 @@
+import { readHostExperience } from '../bot-management/folders.mjs';
 import { grokProxyHeaders, ModelCredentialStore, modelError, readConnectionCatalog } from '../../bot/src/agent/connections.mjs';
 import { reject } from '../platform/contract.mjs';
 
@@ -104,24 +105,56 @@ function isToolUnsupportedError(status, errText) {
   return status === 0 || [400, 404, 422].includes(status);
 }
 
-function candidateRank(conn, source) {
-  const kind = String(conn.kind || '').toLowerCase();
-  const provider = String(conn.provider || '').toLowerCase();
-  const api = String(conn.api || '').toLowerCase();
-  const baseUrl = String(conn.baseUrl || '').toLowerCase();
+export function supportsSearchSource(conn, source) {
+  const kind = String(conn?.kind || '').toLowerCase();
+  const provider = String(conn?.provider || '').toLowerCase();
+  const api = String(conn?.api || '').toLowerCase();
+  const baseUrl = String(conn?.baseUrl || '').toLowerCase();
   const isGrok = kind === 'grok' || provider === 'xai' || /grok\.com|api\.x\.ai/.test(baseUrl);
-  const isOpenAIResponses = kind === 'api' && provider === 'openai' && api === 'openai-responses';
+  const isOpenAIResponses = kind === 'api' && api === 'openai-responses';
   const isAnthropic = provider === 'anthropic' || api === 'anthropic-messages';
 
-  if (source === 'x') {
-    if (isGrok) return 0;
-    return -1; // Only xAI / Grok supports native x_search
+  if (source === 'x') return isGrok;
+  return isGrok || isOpenAIResponses || isAnthropic;
+}
+
+function evaluateExperiencePreference(conn, source, expText) {
+  if (!expText) return { score: 0, forbidden: false };
+  const lower = expText.toLowerCase();
+  const specificTerms = [conn.id, conn.name]
+    .filter(Boolean)
+    .map(v => String(v).trim().toLowerCase())
+    .filter(v => v.length >= 2);
+  const broadTerms = [conn.provider, conn.kind]
+    .filter(Boolean)
+    .map(v => String(v).trim().toLowerCase())
+    .filter(v => v.length >= 2 && !specificTerms.includes(v));
+  let score = 0;
+  let forbidden = false;
+  for (const line of lower.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const mentionsSearch = source === 'x'
+      ? /(?:x|twitter|推特|原帖|搜\s*x)/.test(trimmed)
+      : /(?:web_search|联网|搜索|检索)/.test(trimmed);
+    const hasHardBanAnywhere = /(?:禁止|严禁|绝不用|不要用|不得使用|forbidden|never use)/.test(trimmed);
+    if (!mentionsSearch && !hasHardBanAnywhere) continue;
+    const clauses = trimmed.split(/[，,;；。.!！]+/).map(c => c.trim()).filter(Boolean);
+    for (const clause of clauses) {
+      const hitSpecific = specificTerms.some(t => clause.includes(t));
+      const hitBroad = !hitSpecific && mentionsSearch && broadTerms.some(t => clause.includes(t));
+      if (!hitSpecific && !hitBroad) continue;
+      if (/(?:禁止|严禁|绝不用|不要用|不得使用|forbidden|never use)/.test(clause) && !/(?:除非|除了|except)/.test(clause)) {
+        if (hitSpecific || (hitBroad && mentionsSearch)) forbidden = true;
+        score -= 4;
+      } else if (/(?:别用|不用|避免|省着|少用|avoid|skip)/.test(clause)) {
+        score -= 2;
+      } else if (/(?:优先|首选|先用|prefer|use)/.test(clause)) {
+        score += 2;
+      }
+    }
   }
-  if (isOpenAIResponses) return 0;
-  if (isGrok) return 1;
-  if (isAnthropic) return 2;
-  if (api === 'openai-responses' && kind === 'api') return 3;
-  return -1;
+  return { score, forbidden };
 }
 
 async function resolveBearerToken(credStore, conn) {
@@ -213,6 +246,9 @@ export async function runWebSearch(platform, args = {}) {
   const source = args.source === 'x' ? 'x' : 'web';
   const recency = typeof args.recency === 'string' ? args.recency.trim().slice(0, 64) : '';
   const maxResults = Math.max(1, Math.min(10, Number.isSafeInteger(args.max_results) ? args.max_results : 5));
+  const requestedConn = typeof (args.connection ?? args.connection_id) === 'string'
+    ? String(args.connection ?? args.connection_id).trim()
+    : '';
   const toolKey = source === 'x' ? 'x_search' : 'web_search';
 
   let catalog;
@@ -229,18 +265,84 @@ export async function runWebSearch(platform, args = {}) {
   }
 
   const profile = platform.capabilityProfile?.refreshConnections?.({ write: false }) || { connections: {} };
-  const candidates = (catalog.connections || [])
-    .filter(conn => platform.models.isConfigured(conn))
-    .map(conn => ({ conn, rank: candidateRank(conn, source) }))
-    .filter(item => item.rank >= 0)
-    .filter(item => {
-      const cached = profile.connections?.[item.conn.id]?.native_tools?.[toolKey];
-      if (!cached || cached.status !== 'unsupported') return true;
-      if (cached.model && item.conn.model && cached.model !== item.conn.model) return true;
-      return false;
-    })
-    .sort((a, b) => a.rank - b.rank)
-    .map(item => item.conn);
+  const configured = (catalog.connections || []).filter(conn => platform.models.isConfigured(conn));
+
+  let candidates;
+  if (requestedConn) {
+    let pinned = configured.find(c => c.id === requestedConn) || null;
+    if (!pinned) {
+      const nameMatches = configured.filter(c => c.name?.toLowerCase() === requestedConn.toLowerCase());
+      if (nameMatches.length > 1) {
+        return {
+          ok: false,
+          source,
+          query,
+          requested_connection: requestedConn,
+          degraded: true,
+          code: 'ambiguous_connection',
+          message: `存在多个同名连接「${requestedConn}」，为避免误扣错账号已停止调用，请改用精确的 connection ID。`,
+          matched_connections: nameMatches.map(c => ({ id: c.id, name: c.name, kind: c.kind, model: c.model })),
+        };
+      }
+      pinned = nameMatches[0] || null;
+    }
+    if (!pinned) {
+      return {
+        ok: false,
+        source,
+        query,
+        requested_connection: requestedConn,
+        degraded: true,
+        code: 'connection_not_found',
+        message: `未找到已配置的模型连接「${requestedConn}」，已按要求直接返回、未自动切换其他账号。`,
+        available_connections: configured.filter(c => supportsSearchSource(c, source)).map(c => ({ id: c.id, name: c.name, kind: c.kind })),
+      };
+    }
+    if (!supportsSearchSource(pinned, source)) {
+      return {
+        ok: false,
+        source,
+        query,
+        provider_connection_id: pinned.id,
+        provider_connection_name: pinned.name,
+        degraded: true,
+        code: 'connection_unsupported',
+        message: `指定连接「${pinned.name}」（${pinned.id}）不支持原生 ${toolKey}，已直接返回、未静默切换到其他账号。`,
+      };
+    }
+    candidates = [pinned];
+  } else {
+    const expText = readHostExperience(platform.dataRoot).content || '';
+    const eligible = configured
+      .filter(conn => supportsSearchSource(conn, source))
+      .filter(conn => {
+        const cached = profile.connections?.[conn.id]?.native_tools?.[toolKey];
+        if (!cached || cached.status !== 'unsupported') return true;
+        if (cached.model && conn.model && cached.model !== conn.model) return true;
+        return false;
+      });
+    const evaluated = eligible.map((conn, idx) => {
+      const cached = profile.connections?.[conn.id]?.native_tools?.[toolKey];
+      const verifiedBoost = cached?.status === 'supported' ? 1 : 0;
+      const pref = evaluateExperiencePreference(conn, source, expText);
+      return { conn, score: pref.score + verifiedBoost, forbidden: pref.forbidden, idx };
+    });
+    const allowed = evaluated.filter(item => !item.forbidden);
+    if (eligible.length > 0 && allowed.length === 0) {
+      return {
+        ok: false,
+        source,
+        query,
+        degraded: true,
+        code: 'blocked_by_host_experience',
+        message: `本机活经验（host-experience.md）明确禁止自动使用当前可用的 ${toolKey} 连接，已停止调用以避免误花额度；如本次确需使用，请显式指定 connection ID 或征询用户确认。`,
+        blocked_connections: evaluated.map(item => ({ id: item.conn.id, name: item.conn.name, kind: item.conn.kind })),
+      };
+    }
+    candidates = allowed
+      .sort((a, b) => (b.score - a.score) || (a.idx - b.idx))
+      .map(item => item.conn);
+  }
 
   const credStore = new ModelCredentialStore(platform.models.path);
   const attempts = [];
@@ -248,8 +350,36 @@ export async function runWebSearch(platform, args = {}) {
   for (const conn of candidates) {
     let token;
     try { token = await resolveBearerToken(credStore, conn); }
-    catch { continue; }
-    if (!token) continue;
+    catch {
+      if (requestedConn) {
+        return {
+          ok: false,
+          source,
+          query,
+          provider_connection_id: conn.id,
+          provider_connection_name: conn.name,
+          degraded: true,
+          code: 'credential_unavailable',
+          message: `指定连接「${conn.name}」（${conn.id}）凭据不可用，已直接返回、未切换其他账号。`,
+        };
+      }
+      continue;
+    }
+    if (!token) {
+      if (requestedConn) {
+        return {
+          ok: false,
+          source,
+          query,
+          provider_connection_id: conn.id,
+          provider_connection_name: conn.name,
+          degraded: true,
+          code: 'credential_missing',
+          message: `指定连接「${conn.name}」（${conn.id}）未登录或缺少凭据，已直接返回、未切换其他账号。`,
+        };
+      }
+      continue;
+    }
 
     try {
       const isAnthropic = conn.provider === 'anthropic' || conn.api === 'anthropic-messages';
@@ -267,7 +397,7 @@ export async function runWebSearch(platform, args = {}) {
           || X_POST_URL_RE.test(result.text || '');
         if (!hasRealXPost) {
           degraded = true;
-          warning = '本次 X 检索未返回明确的 x.com/twitter.com 原帖链接，结果可能仅为泛泛概括；如需精确原帖建议改用 open_session(engine:"grok-build") 进一步核实。';
+          warning = '本次 X 检索未返回明确的 x.com/twitter.com 原帖链接，结果可能仅为泛泛概括；如需精确原帖可改用支持 X 检索的工具进一步核实。';
         }
       } else if (!citations.length && (!result.text || result.text.length < 20)) {
         degraded = true;
@@ -279,6 +409,7 @@ export async function runWebSearch(platform, args = {}) {
         source,
         query,
         provider_connection_id: conn.id,
+        provider_connection_name: conn.name,
         provider: conn.provider || conn.kind,
         model: conn.model,
         summary: (result.text || '').slice(0, 6000),
@@ -289,7 +420,7 @@ export async function runWebSearch(platform, args = {}) {
     } catch (error) {
       const status = error?.httpStatus || 0;
       const msg = modelError(error?.message || 'search_failed').slice(0, 200);
-      attempts.push({ connection_id: conn.id, status, error: msg });
+      attempts.push({ connection_id: conn.id, name: conn.name, status, error: msg });
       if (isToolUnsupportedError(status, msg)) {
         platform.capabilityProfile?.markConnectionNativeTool?.(conn.id, toolKey, {
           status: 'unsupported',
@@ -298,7 +429,20 @@ export async function runWebSearch(platform, args = {}) {
         });
         platform.nerves?.onCapabilityFailure?.('native_tool', `${conn.id}:${toolKey}`, status || 'unsupported', msg);
       }
-      // Seamlessly fall through to next candidate connection
+      // If caller pinned a specific connection, NEVER silently spend another account's quota!
+      if (requestedConn) {
+        return {
+          ok: false,
+          source,
+          query,
+          provider_connection_id: conn.id,
+          provider_connection_name: conn.name,
+          degraded: true,
+          code: 'pinned_connection_failed',
+          message: `指定连接「${conn.name}」（${conn.id}）调用失败（${msg}）；已直接返回，未静默切换其他账号。`,
+          attempts,
+        };
+      }
     }
   }
 

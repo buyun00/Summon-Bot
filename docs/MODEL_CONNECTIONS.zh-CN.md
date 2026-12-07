@@ -20,9 +20,9 @@
 
 - `exec` 运行一项确定的本机命令或脚本，例如查一个版本号。
 - `pi` 启动一个独立、轻量的多步会话，例如综合多份日志后给负责人结论。
-- 外部工作引擎按 ID 选择，例如把涉及多个文件的开发任务交给 `codex` 或 `agy`。负责人通过 `open_session` 指定工作和工作区，需要纠偏时通过 `send_input` 向在途会话追加指令。引擎可分别配置 `standard`、`deep`、`fast` 三档模型与思考强度。[派工与追加输入](../capabilities/platform/contract.mjs) · [引擎分档](../capabilities/models/service.mjs#L125)
+- 外部工作引擎全部平等协作（不设全局主引擎），按 ID 选择，例如把涉及多个文件的开发任务交给 `codex`、`agy`、`claude-code`、`grok-build` 或 `opencode`。负责人通过 `open_session` 指定工具与工作区，或续接近期温热会话（`can_continue`），需要纠偏时通过 `send_input` 向在途会话追加指令；若某工具进入配额冷却，收到私密冷却提醒后可选择等待自动恢复，或先 `stop_session` 停掉冷却会话再交棒其他可用工具。引擎可分别配置 `standard`、`deep`、`fast` 三档模型与思考强度。[派工与追加输入](../capabilities/platform/contract.mjs) · [引擎分档](../capabilities/models/service.mjs#L125)
 
-仓库随附 `agy`、`claude-code`、`codex`、`grok-build` 和 `opencode` 的适配配置。主机上的引擎目录还记录命令是否检测到、启用状态、桥接程序是否就绪和已知运行故障。某次派工是否得到受理，要看该次调用的回执。[随附适配器](../bundled-engines/) · [本机发现与状态](../capabilities/engines/service.mjs#L312)
+仓库随附 `agy`、`claude-code`、`codex`、`grok-build` 和 `opencode` 的声明式适配清单（含技能目录、MCP 配置、监听路径与模型探测方式），开机时同步刷新本机客观能力档案（`capabilities-memory.json`）并做高信号本地 CLI 轻感知。用户的工具取向、套餐原则与本机实操避坑统一沉淀在 `host-experience.md`，由 Bot 与所有工作工具共同直读；工作工具亦可直接通过宿主原生搜索桥调用 `web_search` / `x_search`（支持精确指定 `connection`）。[随附适配器](../bundled-engines/) · [本机发现与状态](../capabilities/engines/service.mjs) · [能力档案](../capabilities/engines/capability-profile.mjs)
 
 ### 以 OpenCode 为例
 
@@ -32,7 +32,7 @@
 
 实例数据根里的 `config/model-connections.json`（schema 3）保存模型与路由设置，`config/model-credentials.json` 保存单独管理的凭据，`config/runtime.env` 可按显式环境变量名提供凭据。群对话使用配置好的连接引用。[模型配置与凭据](../bot/src/agent/connections.mjs) · [设置服务](../capabilities/models/service.mjs)
 
-`usage.sqlite` 按 Summon 自身发起的模型请求记录用途和可得的用量。供应商额度快照保存在 `config/model-usage.json`，支持查询额度的工作引擎也可提供自己的查询脚本。要回答“这个群用了多少”可看调用记录，“账号还剩多少”则取决于最近一次额度查询。[模型账本](../bot/src/agent/usage.mjs#L43) · [额度与配置服务](../capabilities/models/service.mjs) · [引擎额度脚本示例](../bundled-engines/agy/quota.mjs)
+`usage.sqlite` 按 Summon 自身发起的模型请求记录用途和可得的用量。供应商额度快照保存在 `config/model-usage.json`，支持查询额度的工作引擎通过各自 `quota.mjs` 或本地订阅接口统一刷新，并按真实账号/凭据去重合并为前端与移动端展示的真实油箱（`tanks`）。要回答“这个群用了多少”可看调用记录，“各账号还剩多少”则取决于最近一次全量油箱额度查询。[模型账本](../bot/src/agent/usage.mjs#L43) · [额度与配置服务](../capabilities/models/service.mjs) · [引擎额度脚本示例](../bundled-engines/agy/quota.mjs)
 
 比较快读的缓存表现时，选同一时段、连接和用途，再看有用量回执的调用数、已知缓存口径的输入量和缓存命中量。只有供应商给出相应计数的请求才进入命中率分母。[汇总口径](../bot/src/agent/usage.mjs#L95)
 

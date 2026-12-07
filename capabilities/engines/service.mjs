@@ -114,6 +114,30 @@ function walkRelativeFiles(baseDir, prefix = '', out = []) {
   return out;
 }
 
+export function expandHomePath(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return '';
+  const trimmed = rawPath.trim();
+  if (trimmed === '~') return homedir();
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return join(homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+const BUNDLED_SYNC_META_FIELDS = Object.freeze([
+  'short_label',
+  'runtime_shape',
+  'protocol',
+  'quota_script',
+  'quota_mode',
+  'model_provider',
+  'skill_dirs',
+  'mcp_configs',
+  'watch_paths',
+  'history_adapter',
+  'model_discovery',
+]);
+
 function readEngineMeta(dir, fallbackId) {
   const metaPath = join(dir, 'engine.json');
   if (!existsSync(metaPath)) return null;
@@ -121,6 +145,9 @@ function readEngineMeta(dir, fallbackId) {
     const raw = JSON.parse(readFileSync(metaPath, 'utf8'));
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const id = typeof raw.id === 'string' && safeId.test(raw.id.trim()) ? raw.id.trim() : fallbackId;
+    const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : id;
+    const shortLabel = typeof raw.short_label === 'string' && raw.short_label.trim() ? raw.short_label.trim() : name;
+    const runtimeShape = ['session', 'oneshot', 'discovered'].includes(raw.runtime_shape) ? raw.runtime_shape : 'session';
     const protocol = raw.protocol === 'acp' ? 'acp' : 'bridge';
     const rawScript = typeof raw.script === 'string' && raw.script.trim() ? validateEngineRelPath(raw.script) : null;
     const script = rawScript ?? (protocol === 'acp' ? null : 'bridge.mjs');
@@ -128,20 +155,52 @@ function readEngineMeta(dir, fallbackId) {
       ? raw.args.filter(v => typeof v === 'string' && v.length > 0 && !v.includes('\0')).map(v => v.trim()).filter(Boolean)
       : (protocol === 'acp' ? ['acp'] : []);
     const quotaScript = typeof raw.quota_script === 'string' && raw.quota_script.trim() ? validateEngineRelPath(raw.quota_script) : null;
+    const quotaMode = typeof raw.quota_mode === 'string' && raw.quota_mode.trim() ? raw.quota_mode.trim() : null;
     const envSlots = Array.isArray(raw.env_slots)
       ? [...new Set(raw.env_slots.filter(v => typeof v === 'string' && envNameRe.test(v)))]
       : [];
+    const skillDirs = Array.isArray(raw.skill_dirs)
+      ? [...new Set(raw.skill_dirs.filter(v => typeof v === 'string' && v.trim()).map(v => v.trim()))]
+      : [];
+    const mcpConfigs = Array.isArray(raw.mcp_configs)
+      ? raw.mcp_configs
+          .filter(v => v && typeof v === 'object' && typeof v.path === 'string' && v.path.trim())
+          .map(v => ({ path: v.path.trim(), format: typeof v.format === 'string' ? v.format.trim() : '' }))
+      : [];
+    const watchPaths = Array.isArray(raw.watch_paths)
+      ? raw.watch_paths
+          .filter(v => v && typeof v === 'object' && typeof v.path === 'string' && v.path.trim())
+          .map(v => ({
+            path: v.path.trim(),
+            recursive: Boolean(v.recursive),
+            ...(Array.isArray(v.files) ? { files: v.files.filter(f => typeof f === 'string' && f.trim()).map(f => f.trim()) } : {}),
+          }))
+      : [];
+    const historyAdapter = raw.history_adapter && typeof raw.history_adapter === 'object' && !Array.isArray(raw.history_adapter)
+      ? raw.history_adapter
+      : null;
+    const modelDiscovery = raw.model_discovery && typeof raw.model_discovery === 'object' && !Array.isArray(raw.model_discovery)
+      ? raw.model_discovery
+      : null;
     return {
       id,
-      name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : id,
+      name,
+      short_label: shortLabel,
+      runtime_shape: runtimeShape,
       summary: typeof raw.summary === 'string' ? raw.summary.trim() : '',
       protocol,
       command: typeof raw.command === 'string' && raw.command.trim() ? raw.command.trim() : null,
       args,
       script,
       quota_script: quotaScript,
+      quota_mode: quotaMode,
       model_provider: typeof raw.model_provider === 'string' && raw.model_provider.trim() ? raw.model_provider.trim() : null,
       env_slots: envSlots,
+      skill_dirs: skillDirs,
+      mcp_configs: mcpConfigs,
+      watch_paths: watchPaths,
+      history_adapter: historyAdapter,
+      model_discovery: modelDiscovery,
     };
   } catch {
     return null;
@@ -184,10 +243,36 @@ export class EngineManager {
       const destDir = join(destRoot, entry.name);
       mkdirSync(destDir, { recursive: true });
       for (const file of walkRelativeFiles(srcDir)) {
+        const srcFile = join(srcDir, ...file.path.split('/'));
         const destFile = join(destDir, ...file.path.split('/'));
         if (!existsSync(destFile)) {
           mkdirSync(dirname(destFile), { recursive: true });
-          cpSync(join(srcDir, ...file.path.split('/')), destFile, { force: false });
+          cpSync(srcFile, destFile, { force: false });
+          continue;
+        }
+        // Always sync bundled protocol & discovery declarations into existing engine.json
+        // while preserving user overrides (command/args/env_slots/name/summary/script).
+        if (file.path === 'engine.json') {
+          try {
+            const bundled = JSON.parse(readFileSync(srcFile, 'utf8'));
+            const existing = JSON.parse(readFileSync(destFile, 'utf8'));
+            if (bundled && typeof bundled === 'object' && existing && typeof existing === 'object') {
+              const merged = { ...bundled, ...existing };
+              for (const key of BUNDLED_SYNC_META_FIELDS) {
+                if (Object.hasOwn(bundled, key)) merged[key] = bundled[key];
+                else delete merged[key];
+              }
+              const nextText = JSON.stringify(merged, null, 2) + '\n';
+              const curText = readFileSync(destFile, 'utf8');
+              if (nextText !== curText) writeFileSync(destFile, nextText, 'utf8');
+            }
+          } catch {}
+        } else if (file.path === 'quota.mjs') {
+          try {
+            const srcText = readFileSync(srcFile, 'utf8');
+            const curText = readFileSync(destFile, 'utf8');
+            if (srcText !== curText) writeFileSync(destFile, srcText, 'utf8');
+          } catch {}
         }
       }
     }
@@ -332,14 +417,22 @@ export class EngineManager {
         kind: 'engine',
         id: meta.id,
         name: meta.name,
+        short_label: meta.short_label,
+        runtime_shape: meta.runtime_shape,
         summary: meta.summary,
         protocol: meta.protocol,
         command: meta.command,
         args: meta.args,
         script: meta.script,
         quota_script: meta.quota_script && this.hasScript(meta.id, meta.quota_script) ? meta.quota_script : null,
+        quota_mode: meta.quota_mode,
         model_provider: meta.model_provider,
         env_slots: meta.env_slots,
+        skill_dirs: meta.skill_dirs,
+        mcp_configs: meta.mcp_configs,
+        watch_paths: meta.watch_paths,
+        history_adapter: meta.history_adapter,
+        model_discovery: meta.model_discovery,
         custom: !this.isBundled(meta.id),
         installed: Boolean(detectedPath),
         detected_path: detectedPath,
@@ -410,18 +503,23 @@ export class EngineManager {
 
     let source = 'catalog';
     let models = [];
+    const md = engine.model_discovery || null;
+    const buildEnv = () => {
+      const env = { ...process.env };
+      const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'PATH';
+      const extras = extraToolDirs();
+      if (extras.length) env[pathKey] = [...extras, env[pathKey] || ''].filter(Boolean).join(delimiter);
+      return env;
+    };
 
-    if (engine.id === 'agy' && engine.detected_path) {
+    if (md?.kind === 'cli_tab_models' && engine.detected_path) {
       try {
-        const env = { ...process.env };
-        const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'PATH';
-        const extras = extraToolDirs();
-        if (extras.length) env[pathKey] = [...extras, env[pathKey] || ''].filter(Boolean).join(delimiter);
-        const { stdout } = await execFileAsync(engine.detected_path, ['models'], {
+        const cliArgs = Array.isArray(md.args) && md.args.length ? md.args.map(String) : ['models'];
+        const { stdout } = await execFileAsync(engine.detected_path, cliArgs, {
           timeout: 12_000,
           maxBuffer: 512_000,
           windowsHide: true,
-          env,
+          env: buildEnv(),
         });
         const EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/i;
         const EFFORT_LABEL_RE = /\s*\((low|medium|high|xhigh|max)\)\s*$/i;
@@ -454,34 +552,30 @@ export class EngineManager {
           models = dedupe(parsed);
         }
       } catch {}
-    } else if (engine.id === 'codex') {
-      models = dedupe(modelChoices('codex', 'openai-codex').map(m => ({
+    } else if (md?.kind === 'provider_catalog') {
+      const connKind = md.connection_kind || 'api';
+      const provider = md.provider || engine.model_provider || '';
+      const fixedEfforts = Array.isArray(md.efforts) && md.efforts.length ? md.efforts : null;
+      const defaultEfforts = Array.isArray(md.default_efforts) && md.default_efforts.length ? md.default_efforts : null;
+      const fromCatalog = modelChoices(connKind, provider).map(m => ({
         id: m.id,
         name: m.name || m.id,
-        efforts: (m.thinkingLevels || ['low', 'medium', 'high', 'xhigh', 'max']).filter(l => l !== 'off'),
-      })));
-    } else if (engine.id === 'grok-build') {
-      models = dedupe(modelChoices('grok', 'xai').map(m => ({
-        id: m.id,
-        name: m.name || m.id,
-        efforts: ['low', 'medium', 'high'],
-      })));
-    } else if (engine.id === 'claude-code') {
-      models = dedupe([
-        ...modelChoices('api', 'anthropic').map(m => ({ id: m.id, name: m.name || m.id, efforts: ['low', 'medium', 'high'] })),
-        { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', efforts: ['low', 'medium', 'high'] },
-        { id: 'claude-opus-4-1', name: 'Claude Opus 4.1', efforts: ['low', 'medium', 'high'] },
-        { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', efforts: ['low', 'medium', 'high'] },
-      ]);
-    } else if (engine.protocol === 'acp') {
-      const env = { ...process.env };
-      const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'PATH';
-      const extras = extraToolDirs();
-      if (extras.length) env[pathKey] = [...extras, env[pathKey] || ''].filter(Boolean).join(delimiter);
-
-      if (engine.id === 'opencode' && engine.detected_path) {
+        efforts: fixedEfforts || (m.thinkingLevels || defaultEfforts || []).filter(l => l !== 'off'),
+      }));
+      const extras = Array.isArray(md.extra_models)
+        ? md.extra_models.map(m => ({
+            id: m.id,
+            name: m.name || m.id,
+            efforts: fixedEfforts || defaultEfforts || [],
+          }))
+        : [];
+      models = dedupe([...fromCatalog, ...extras]);
+    } else if (md?.kind === 'cli_slash_models' || engine.protocol === 'acp') {
+      const env = buildEnv();
+      if (md?.kind === 'cli_slash_models' && engine.detected_path) {
         try {
-          const { stdout } = await execFileAsync(engine.detected_path, ['models'], {
+          const cliArgs = Array.isArray(md.args) && md.args.length ? md.args.map(String) : ['models'];
+          const { stdout } = await execFileAsync(engine.detected_path, cliArgs, {
             timeout: 12_000,
             maxBuffer: 1_024_000,
             windowsHide: true,
@@ -495,21 +589,23 @@ export class EngineManager {
             parsed.push({ id: line, name: line });
           }
           if (parsed.length) {
-            parsed.sort((a, b) => {
-              const rank = s => s.startsWith('opencode-go/deepseek-v4.1-flash') ? 0
-                : s.startsWith('opencode-go/deepseek-v4-pro') ? 1
-                : s.startsWith('opencode-go/') ? 2
-                : s.startsWith('opencode/') ? 3 : 4;
-              const diff = rank(a.id) - rank(b.id);
-              return diff !== 0 ? diff : a.id.localeCompare(b.id);
-            });
+            const prefixes = Array.isArray(md.preferred_prefixes) ? md.preferred_prefixes : [];
+            if (prefixes.length) {
+              const rank = s => {
+                const idx = prefixes.findIndex(p => s.startsWith(p));
+                return idx >= 0 ? idx : prefixes.length;
+              };
+              parsed.sort((a, b) => (rank(a.id) - rank(b.id)) || a.id.localeCompare(b.id));
+            } else {
+              parsed.sort((a, b) => a.id.localeCompare(b.id));
+            }
             source = 'cli';
             models = dedupe(parsed);
           }
         } catch {}
       }
 
-      if (!models.length && engine.detected_path) {
+      if (!models.length && engine.detected_path && (engine.protocol === 'acp' || md?.acp_fallback)) {
         try {
           const acpModels = await probeAcpModels({
             command: engine.detected_path,
@@ -525,23 +621,22 @@ export class EngineManager {
         } catch {}
       }
 
-      if (engine.id === 'opencode') {
-        const goCatalog = modelChoices('api', 'opencode-go').map(m => ({
-          id: `opencode-go/${m.id}`,
-          name: `${m.name || m.id} (OpenCode Go)`,
-          efforts: (m.thinkingLevels || ['low', 'high', 'max']).filter(l => l !== 'off'),
-        }));
-        const zenCatalog = modelChoices('api', 'opencode').map(m => ({
-          id: `opencode/${m.id}`,
-          name: `${m.name || m.id} (OpenCode Zen)`,
-          efforts: (m.thinkingLevels || ['low', 'high', 'max']).filter(l => l !== 'off'),
-        }));
+      if (Array.isArray(md?.provider_catalogs) && md.provider_catalogs.length) {
+        const catalogList = md.provider_catalogs.flatMap(pc => {
+          const prefix = pc.prefix || '';
+          const labelSuffix = pc.label ? ` (${pc.label})` : '';
+          return modelChoices(pc.connection_kind || 'api', pc.provider || '').map(m => ({
+            id: `${prefix}${m.id}`,
+            name: `${m.name || m.id}${labelSuffix}`,
+            efforts: (m.thinkingLevels || ['low', 'high', 'max']).filter(l => l !== 'off'),
+          }));
+        });
         if (models.length) {
-          const effortMap = new Map([...goCatalog, ...zenCatalog].map(m => [m.id, m.efforts]));
+          const effortMap = new Map(catalogList.map(m => [m.id, m.efforts]));
           models = models.map(m => (!m.efforts?.length && effortMap.has(m.id) ? { ...m, efforts: effortMap.get(m.id) } : m));
-        } else {
+        } else if (catalogList.length) {
           source = 'catalog';
-          models = dedupe([...goCatalog, ...zenCatalog]);
+          models = dedupe(catalogList);
         }
       }
     }

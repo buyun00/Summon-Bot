@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { listBotMemoryItems, readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
+import { listBotMemoryItems, readBotInstructions, readHostExperience } from '../../../capabilities/bot-management/folders.mjs';
 import { defaultPublicDuty, roleNames } from '../../../capabilities/bot-management/roles.mjs';
 import { backoffMinutesFor } from '../../../capabilities/platform/attention-field.mjs';
 import { keyOf } from '../../../capabilities/platform/contract.mjs';
@@ -35,7 +35,7 @@ function buildGlanceSystemPrompt(bot) {
     '2. 新鲜度第一：如果 `recent_room_tail` 显示用户或同伴已经解决、改主意或叫停，直接 `sleep` 并填 `resolve_reason` 静默消解；',
     '3. 对于 `host.onboarding` 首次破冰张力，若维护群尚无破冰欢迎消息，直接选 `wake_main` + `mode: "room"`；',
     '4. 对于 `external.watch` 需查外部源的张力，优先选 `wake_main` + `mode: "private"` 去后台查证，切勿在未核实前直接进群打扰；',
-    '5. 对于 `team.reflect` 反思种子，若当前信息已足够提炼出清晰改进建议直接 `idea` 落盘，否则 `wake_main` + `mode: "private"` 只读抽查后再写 `platform-ideas`。',
+    '5. 对于 `team.reflect` 反思种子，优先 `wake_main` + `mode: "private"` 只读复盘并把可复用的实操避坑/纠偏直接融回 `host-experience.md` 或对应项目知识（不要把实操教训埋进没人看的 `platform-ideas`）；仅当确需用户拍板新建专员或重大调整时才用 `idea` 落盘。',
     '',
     '严格只输出单个合法 JSON 对象（不要 Markdown 代码块或任何解释）：',
     '{"action":"sleep"|"defer"|"idea"|"wake_main","mode":"private"|"room","next_check_minutes":45,"resolve_reason":"","idea":{"title":"","summary":"","suggested_action":""},"brief":""}',
@@ -168,6 +168,7 @@ export class PulseGlanceRuntime {
     const freshnessTail = this.collectFreshnessTail(tension, bot.id);
     const recentPulse = this.platform.field?.readRecentPulse?.() || [];
     const capabilityMap = this.platform.capabilityProfile?.compactCapabilityMap?.(this.platform) || null;
+    const hostExperience = readHostExperience(this.platform.dataRoot).content.trim().slice(0, 800);
 
     const readRevision = tension.revision;
     const payload = {
@@ -200,6 +201,7 @@ export class PulseGlanceRuntime {
       ...(freshnessTail.length ? { recent_room_tail: freshnessTail } : {}),
       ...(recentPulse.length ? { recent_pulse: recentPulse } : {}),
       ...(capabilityMap ? { capabilities_summary: capabilityMap } : {}),
+      ...(hostExperience ? { host_experience: hostExperience } : {}),
     };
 
     const messages = [

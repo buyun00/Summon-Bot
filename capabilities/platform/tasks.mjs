@@ -260,6 +260,8 @@ export class TaskManager {
         id: s.id,
         engine: s.engine,
         status: s.status,
+        can_continue: Boolean(s.can_continue && !s.authority_revoked && s.control?.state === 'active'),
+        workspace: s.workspace?.path || null,
         work_summary: s.work_summary || null,
         live_progress: s.live_progress || null,
         cooldown_until: s.cooldown_until || null,
@@ -880,7 +882,7 @@ export class TaskManager {
       const isPiTarget = flaggedSession?.engine === 'pi' || suggestedAction === 'upgrade_engine';
       const sessionHint = resolvedSessionId ? `（目标会话 session:${resolvedSessionId}）` : '';
       const upgradeHint = isPiTarget && resolvedSessionId
-        ? `；若确凿超出轻量 Pi 能力圈或陷入死胡同/调用风暴，直接 stop_session(target:"${resolvedSessionId.slice(0, 8)}") 停掉 Pi 并把已探明线索整包升级派给首选工作引擎（work_engines）`
+        ? `；若确凿超出轻量 Pi 能力圈或陷入死胡同/调用风暴，直接 stop_session(target:"${resolvedSessionId.slice(0, 8)}") 停掉 Pi 并把已探明线索整包交给工作台中对口的可用工具继续推进`
         : '';
       const event = this.platform.store.save('platform-events', {
         id: keyOf('task.alert', task.id, alertRecord.id),

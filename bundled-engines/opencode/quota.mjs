@@ -22,33 +22,45 @@ function readJsonSafe(file) {
 }
 
 function resolveOpenCodeApiKey(dataRoot) {
+  let key = '';
+  let source = '';
   const fromEnv = String(process.env.OPENCODE_API_KEY || '').trim();
-  if (fromEnv) return fromEnv;
-
-  const home = homedir();
-  const xdgData = process.env.XDG_DATA_HOME || join(home, '.local', 'share');
-  const localAppData = process.env.LOCALAPPDATA || join(home, 'AppData', 'Local');
-  for (const authFile of [
-    join(xdgData, 'opencode', 'auth.json'),
-    join(localAppData, 'opencode', 'auth.json'),
-  ]) {
-    const auth = readJsonSafe(authFile);
-    const key = auth?.['opencode-go']?.key || auth?.opencode?.key || auth?.['opencode-go']?.apiKey || auth?.opencode?.apiKey;
-    if (typeof key === 'string' && key.trim()) return key.trim();
+  if (fromEnv) {
+    key = fromEnv;
+    source = 'env';
   }
 
-  if (dataRoot) {
+  if (!key) {
+    const home = homedir();
+    const xdgData = process.env.XDG_DATA_HOME || join(home, '.local', 'share');
+    const localAppData = process.env.LOCALAPPDATA || join(home, 'AppData', 'Local');
+    for (const authFile of [
+      join(xdgData, 'opencode', 'auth.json'),
+      join(localAppData, 'opencode', 'auth.json'),
+    ]) {
+      const auth = readJsonSafe(authFile);
+      const found = auth?.['opencode-go']?.key || auth?.opencode?.key || auth?.['opencode-go']?.apiKey || auth?.opencode?.apiKey;
+      if (typeof found === 'string' && found.trim()) {
+        key = found.trim();
+        source = 'auth_file';
+        break;
+      }
+    }
+  }
+
+  let matchedConnectionId = null;
+  if (key && dataRoot) {
     const catalog = readJsonSafe(join(dataRoot, 'config', 'model-connections.json'));
     const creds = readJsonSafe(join(dataRoot, 'config', 'model-credentials.json'));
     const conns = Array.isArray(catalog?.connections) ? catalog.connections : [];
-    const match = conns.find(c => c.provider === 'opencode-go')
-      || conns.find(c => c.provider === 'opencode' || /opencode\.ai/i.test(c.baseUrl || ''));
-    if (match) {
-      const stored = creds?.[match.credentialId ?? match.id]?.key;
-      if (typeof stored === 'string' && stored.trim()) return stored.trim();
-    }
+    const openCodeConns = conns.filter(c => c.provider === 'opencode-go' || c.provider === 'opencode' || /opencode\.ai/i.test(c.baseUrl || ''));
+    const sameKey = openCodeConns.find(c => {
+      const stored = creds?.[c.credentialId ?? c.id]?.key;
+      return typeof stored === 'string' && stored.trim() === key;
+    });
+    if (sameKey) matchedConnectionId = sameKey.id;
   }
-  return '';
+  return { key, source, matchedConnectionId };
 }
 
 async function fetchUsage(url, key, signal) {
@@ -63,7 +75,7 @@ async function fetchUsage(url, key, signal) {
 }
 
 export async function readQuota({ signal, dataRoot } = {}) {
-  const key = resolveOpenCodeApiKey(dataRoot);
+  const { key, matchedConnectionId } = resolveOpenCodeApiKey(dataRoot);
   if (!key) {
     return {
       source: 'OpenCode Go',
@@ -100,6 +112,7 @@ export async function readQuota({ signal, dataRoot } = {}) {
   return {
     source: 'OpenCode Go 订阅',
     windows,
+    ...(matchedConnectionId ? { matchedConnectionId } : {}),
     checkedAt: new Date().toISOString(),
   };
 }

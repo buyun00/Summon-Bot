@@ -1,11 +1,32 @@
 {
   "id": "opencode",
   "name": "OpenCode (ACP)",
+  "short_label": "OpenCode",
+  "runtime_shape": "session",
   "summary": "OpenCode CLI（ACP 标准协议）：支持 OpenCode Go / Zen 及多模型编码开发、工程重构与实机排障",
   "protocol": "acp",
   "command": "opencode",
   "args": ["acp"],
   "quota_script": "quota.mjs",
   "model_provider": "opencode-go",
-  "env_slots": ["OPENCODE_API_KEY"]
+  "env_slots": ["OPENCODE_API_KEY"],
+  "skill_dirs": ["~/.opencode/skills", "~/.agents/skills"],
+  "mcp_configs": [],
+  "watch_paths": [
+    { "path": "~/.opencode/skills", "recursive": true }
+  ],
+  "history_adapter": {
+    "kind": "opencode",
+    "home": "~/.opencode"
+  },
+  "model_discovery": {
+    "kind": "cli_slash_models",
+    "args": ["models"],
+    "acp_fallback": true,
+    "preferred_prefixes": ["opencode-go/deepseek-v4.1-flash", "opencode-go/deepseek-v4-pro", "opencode-go/", "opencode/"],
+    "provider_catalogs": [
+      { "connection_kind": "api", "provider": "opencode-go", "prefix": "opencode-go/", "label": "OpenCode Go" },
+      { "connection_kind": "api", "provider": "opencode", "prefix": "opencode/", "label": "OpenCode Zen" }
+    ]
+  }
 }

@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
@@ -48,18 +49,19 @@ private class ModelBrandCatalog(context: android.content.Context) {
     private val data = SummonJson.parse(context.assets.open("ai-brands.json").bufferedReader().use { it.readText() })
     fun brand(item: SummonJson): String {
         if (item["role"].stringValue == "executor") {
-            val hint = "${item["kind"].stringValue} ${item["id"].stringValue}".lowercase()
+            val hint = "${item["brand"].stringValue} ${item["kind"].stringValue} ${item["id"].stringValue}".lowercase()
             if ("agy" in hint || "antigravity" in hint) return "gemini"
             if ("codex" in hint) return "codex"
             if ("claude" in hint) return "claudecode"
             if ("grok" in hint) return "grok"
+            if ("opencode" in hint) return "opencode"
         }
         val model = item["model"].stringValue.lowercase()
         for (rule in data["models"].array.orEmpty()) {
             val pair = rule.array.orEmpty()
             if (pair.size == 2 && Regex(pair[0].stringValue).containsMatchIn(model)) return pair[1].stringValue
         }
-        for (key in listOf("provider", "kind")) data["aliases"][item[key].stringValue.lowercase()].string?.let { return it }
+        for (key in listOf("brand", "provider", "kind")) data["aliases"][item[key].stringValue.lowercase()].string?.let { return it }
         val host = runCatching { java.net.URI(item["baseUrl"].stringValue).host?.lowercase() }.getOrNull()
         for (entry in data["hosts"].array.orEmpty()) { val pair = entry.array.orEmpty(); if (pair.size == 2 && (host == pair[0].stringValue || host?.endsWith(".${pair[0].stringValue}") == true)) return pair[1].stringValue }
         return "ai"
@@ -87,7 +89,36 @@ private object ModelBrandCache {
     val resource = remember(brand) { ModelBrandCache.drawableId(context, brand) }
     Image(painterResource(if (resource != 0) resource else R.drawable.ai_ai), null, modifier, colorFilter = ColorFilter.tint(palette.ok))
 }
-private data class ModelGaugeData(val ring: Double?, val dots: Int?, val value: String, val loading: Boolean = false, val showsBrand: Boolean = true)
+fun modelQuotaTanks(summary: SummonJson): List<SummonJson> {
+    val tanks = summary["tanks"].array.orEmpty()
+    if (tanks.isNotEmpty()) return tanks
+    val chat = summary["chat"]
+    return if (chat is SummonJson.Obj) listOf(chat) else emptyList()
+}
+
+private fun parseIsoEpochMillis(raw: String?): Long? {
+    if (raw.isNullOrBlank()) return null
+    return runCatching { java.time.Instant.parse(raw).toEpochMilli() }.getOrNull()
+}
+
+private fun modelCooldownShort(cooldown: SummonJson): String {
+    val untilMs = parseIsoEpochMillis(cooldown["until"].string) ?: return "冷却中"
+    val diffMs = untilMs - System.currentTimeMillis()
+    if (diffMs <= 0) return ""
+    val mins = ceil(diffMs / 60_000.0).toInt().coerceAtLeast(1)
+    return if (mins >= 60) "${mins / 60}h" else "${mins}m"
+}
+
+private data class ModelGaugeData(
+    val ring: Double?,
+    val dots: Int?,
+    val value: String,
+    val loading: Boolean = false,
+    val showsBrand: Boolean = true,
+    val isLow: Boolean = false,
+    val isBalance: Boolean = false,
+    val isUnknown: Boolean = false,
+)
 private fun modelWindowDuration(window: SummonJson): Int? {
     window["durationMinutes"].int?.let { return it }
     val name = window["name"].stringValue
@@ -98,83 +129,123 @@ private fun modelWindowDuration(window: SummonJson): Int? {
 private fun modelGauge(item: SummonJson): ModelGaugeData {
     val executor = item["role"].stringValue == "executor"
     val usage = item["usage"]
+    val status = usage["status"].stringValue
     val awaiting = if (executor) {
         item["enabled"].bool == false || item["configured"].bool == false
     } else {
-        item["configured"].bool == false || item["id"].string == null || usage["status"].string == "unconfigured"
+        item["configured"].bool == false || (item["id"].string == null && item["tankId"].string == null) || status == "unconfigured"
     }
     if (awaiting) {
         val label = item["label"].stringValue.ifBlank { if (executor) "未启用" else "待配置" }
-        return ModelGaugeData(null, null, label, showsBrand = false)
+        return ModelGaugeData(null, null, label, showsBrand = false, isUnknown = true)
     }
-    if (usage["unsupported"].bool == true || usage["status"].string == "unsupported") {
-        return ModelGaugeData(100.0, null, "已连接")
+    val coolShort = modelCooldownShort(item["cooldown"])
+    if (status == "cooling_down" || coolShort.isNotEmpty()) {
+        return ModelGaugeData(0.0, null, if (coolShort.isNotEmpty()) "冷却 $coolShort" else "冷却中", isLow = true)
     }
-    if (usage !is SummonJson.Obj || usage["status"].string == "loading") return ModelGaugeData(null, null, "读取中", loading = true)
+    if (usage["unsupported"].bool == true || status == "unsupported") {
+        return ModelGaugeData(null, null, "已连接", isBalance = true)
+    }
+    if (usage !is SummonJson.Obj || status == "loading") return ModelGaugeData(null, null, "读取中", loading = true, isUnknown = true)
+    if (status == "not_connected") return ModelGaugeData(null, null, "未登录", isUnknown = true)
     val windows = usage["windows"].array.orEmpty().filter { it["remainingPercent"].modelNumber() != null }
     val primaryPool = windows.filter { it["limitId"].stringValue in setOf("primary", "codex") }
     val primary = primaryPool.ifEmpty { windows }
     val main = primary.firstOrNull { modelWindowDuration(it) == 10080 } ?: primary.firstOrNull()
     val short = primary.firstOrNull { modelWindowDuration(it) == 300 && it != main }
     val money = usage["balances"].array.orEmpty() + listOfNotNull(usage["balance"].takeIf { it is SummonJson.Obj })
-    if (item["kind"].stringValue == "api") return ModelGaugeData(100.0, null, money.firstOrNull { it["currency"].stringValue == "CNY" }?.let(::modelMoney) ?: money.firstOrNull()?.let(::modelMoney) ?: "暂无余额")
+    if (status == "error" && windows.isEmpty() && money.isEmpty()) {
+        return ModelGaugeData(null, null, "暂不可读", isLow = true, isUnknown = true)
+    }
+    if (item["kind"].stringValue == "api" && windows.isEmpty()) {
+        val text = money.firstOrNull { it["currency"].stringValue == "CNY" }?.let(::modelMoney)
+            ?: money.firstOrNull()?.let(::modelMoney)
+            ?: "按量计费"
+        return ModelGaugeData(null, null, text, isBalance = true)
+    }
     val percent = main?.get("remainingPercent")?.modelNumber()?.coerceIn(0.0, 100.0)
-    return ModelGaugeData(percent, short?.let { ceil((it["remainingPercent"].modelNumber() ?: 0.0).coerceIn(0.0, 100.0) / 25).toInt() }, if (short != null) "" else percent?.let { "${it.roundToInt()}%" } ?: "暂无额度")
+    val shortPct = short?.get("remainingPercent")?.modelNumber()?.coerceIn(0.0, 100.0)
+    val isLow = (percent != null && percent <= 15.0) || (shortPct != null && shortPct <= 15.0)
+    val dots = shortPct?.let { ceil(it / 25.0).toInt() }
+    val valueText = when {
+        short != null -> ""
+        percent != null -> "${percent.roundToInt()}%"
+        money.isNotEmpty() -> money.firstOrNull { it["currency"].stringValue == "CNY" }?.let(::modelMoney) ?: money.firstOrNull()?.let(::modelMoney) ?: "余额"
+        else -> "未知"
+    }
+    return ModelGaugeData(
+        ring = percent,
+        dots = dots,
+        value = valueText,
+        isLow = isLow,
+        isBalance = percent == null && money.isNotEmpty(),
+        isUnknown = percent == null && money.isEmpty(),
+    )
 }
 @Composable fun ModelQuotaSignal(item: SummonJson, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val palette = LocalSummonPalette.current
     val gauge = modelGauge(item)
+    val accent = if (gauge.isLow) palette.warn else palette.ok
     Column(modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(vertical = 3.dp).semantics { contentDescription = "$label ${item["name"].stringValue} ${gauge.value}，查看额度" }, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(64.dp, 59.dp)) {
             Canvas(Modifier.fillMaxSize()) {
                 val scale = size.width / 64f
+                val trackStroke = if (gauge.isUnknown) {
+                    Stroke(2.4f * scale, cap = StrokeCap.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(2f * scale, 5f * scale)))
+                } else {
+                    Stroke((if (gauge.isBalance) 2.6f else 3.2f) * scale, cap = StrokeCap.Round)
+                }
                 val stroke = Stroke(3.2f * scale, cap = StrokeCap.Round)
                 val top = androidx.compose.ui.geometry.Offset(9f * scale, 6f * scale)
                 val circle = androidx.compose.ui.geometry.Size(46f * scale, 46f * scale)
-                drawArc(palette.quotaTrack, 135f, 270f, false, top, circle, style = stroke)
-                gauge.ring?.let { drawArc(if (it < 10) palette.warn else palette.ok, 135f, (270 * it / 100).toFloat(), false, top, circle, style = stroke) }
-                gauge.dots?.let { dots -> listOf(21f to 49f, 28.5f to 51.5f, 35.5f to 51.5f, 43f to 49f).forEachIndexed { index, (x, y) -> drawCircle(if (index < dots) palette.ok else palette.quotaTrack, 1.9f * scale, androidx.compose.ui.geometry.Offset(x * scale, y * scale)) } }
+                drawArc(palette.quotaTrack, 135f, 270f, false, top, circle, style = trackStroke)
+                gauge.ring?.takeIf { it > 0 }?.let { drawArc(accent, 135f, (270 * it / 100).toFloat(), false, top, circle, style = stroke) }
+                gauge.dots?.let { dots -> listOf(21f to 49f, 28.5f to 51.5f, 35.5f to 51.5f, 43f to 49f).forEachIndexed { index, (x, y) -> drawCircle(if (index < dots) accent else palette.quotaTrack, 1.9f * scale, androidx.compose.ui.geometry.Offset(x * scale, y * scale)) } }
             }
-            if (gauge.loading) CircularProgressIndicator(Modifier.align(Alignment.TopCenter).padding(top = 18.dp).size(20.dp), color = palette.ok, strokeWidth = 2.dp)
+            if (gauge.loading) CircularProgressIndicator(Modifier.align(Alignment.TopCenter).padding(top = 18.dp).size(20.dp), color = accent, strokeWidth = 2.dp)
             else if (gauge.showsBrand) ModelBrand(item, Modifier.align(Alignment.TopCenter).padding(top = 16.dp).size(24.dp))
-            if (gauge.value.isNotEmpty()) Text(gauge.value, modifier = Modifier.align(Alignment.TopCenter).padding(top = 43.dp), color = palette.ok, fontSize = 11.sp)
+            if (gauge.value.isNotEmpty()) Text(gauge.value, modifier = Modifier.align(Alignment.TopCenter).padding(top = 43.dp), color = accent, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text(label, color = palette.ok, fontSize = 10.sp, letterSpacing = 1.sp)
+        Text(label, color = accent, fontSize = 10.sp, letterSpacing = 0.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 @Composable fun ModelUsageDetails(item: SummonJson) {
     val palette = LocalSummonPalette.current
     val usage = item["usage"]
-    val isExecutor = item["role"].stringValue == "executor"
-    val enabledEngines = item["enabledEngines"].array.orEmpty().mapNotNull { eng ->
-        val label = eng["shortLabel"].string?.takeIf { it.isNotBlank() } ?: eng["name"].string?.takeIf { it.isNotBlank() }
-        label?.let { if (eng["primary"].bool == true) "$it（默认）" else it }
-    }
-    val subtitle = item["model"].stringValue.ifBlank { if (isExecutor) item["roleLabel"].stringValue else "" }
+    val coveredTools = item["coveredTools"].array.orEmpty().mapNotNull { it["name"].string?.takeIf { s -> s.isNotBlank() } ?: it["id"].string }
+    val coveredConns = item["coveredConnections"].array.orEmpty().mapNotNull { it["name"].string?.takeIf { s -> s.isNotBlank() } ?: it["id"].string }
+    val titleText = item["name"].stringValue.ifBlank { item["label"].stringValue.ifBlank { "额度油箱" } }
+    val subtitle = item["subtitle"].stringValue.ifBlank { item["model"].stringValue.ifBlank { item["roleLabel"].stringValue } }
+    val coolShort = modelCooldownShort(item["cooldown"])
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         ModelBrand(item, Modifier.size(32.dp))
         Column {
-            Text(item["name"].stringValue.ifBlank { if (isExecutor) "工作引擎" else "模型与用量" }, style = MaterialTheme.typography.titleMedium)
+            Text(titleText, style = MaterialTheme.typography.titleMedium)
             if (subtitle.isNotBlank()) Text(subtitle, color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
         }
+    }
+    if (coolShort.isNotEmpty()) {
+        Text("配额冷却中（剩余约 $coolShort）", color = palette.warn, style = MaterialTheme.typography.bodySmall)
     }
     (usage["balances"].array.orEmpty() + listOfNotNull(usage["balance"].takeIf { it is SummonJson.Obj })).forEach { Text(modelMoney(it), style = MaterialTheme.typography.headlineSmall, color = palette.ok) }
     usage["windows"].array.orEmpty().forEach { window ->
         val remaining = window["remainingPercent"].modelNumber()
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(window["name"].stringValue); Text(remaining?.let { "${it.roundToInt()}% 剩余" } ?: "—", color = palette.ok) }
-        if (remaining != null) LinearProgressIndicator(progress = { (remaining / 100).coerceIn(0.0, 1.0).toFloat() }, modifier = Modifier.fillMaxWidth(), color = palette.ok)
+        val barColor = if (remaining != null && remaining <= 15.0) palette.warn else palette.ok
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(window["name"].stringValue); Text(remaining?.let { "${it.roundToInt()}% 剩余" } ?: "—", color = barColor) }
+        if (remaining != null) LinearProgressIndicator(progress = { (remaining / 100).coerceIn(0.0, 1.0).toFloat() }, modifier = Modifier.fillMaxWidth(), color = barColor)
         if (window["resetsAt"].stringValue.isNotBlank()) Text("重置：${window["resetsAt"].stringValue}", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
     }
     if (usage["credits"].modelNumber() != null) Text("附加点数 ${usage["credits"].stringValue} credits", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
     if (usage["unlimited"].bool == true) Text("额外额度不设限", color = palette.ok)
-    if (usage["status"].stringValue == "not_connected") Text(usage["note"].stringValue.ifBlank { "未启用" }, color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
-    else if (usage["status"].stringValue == "unconfigured") Text("选择默认模型后读取额度", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
+    if (usage["status"].stringValue == "not_connected") Text(usage["note"].stringValue.ifBlank { "未登录" }, color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
+    else if (usage["status"].stringValue == "unconfigured") Text("配置后自动读取额度", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
     else if (usage["status"].stringValue == "loading") Text("正在读取额度…", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
     else if (usage["unsupported"].bool == true || usage["status"].stringValue == "unsupported") Text(usage["note"].stringValue.ifBlank { "已连接 · 未提供额度接口" }, color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
     else if (usage["status"].stringValue == "shared") Text(usage["note"].stringValue, color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
     else if (usage["status"].stringValue == "error") Text(if (usage["stale"].bool == true) "上次读取 · 当前暂未更新" else usage["error"].stringValue.ifBlank { "暂时无法读取" }, color = palette.warn)
-    else if (usage["windows"].array.orEmpty().isEmpty() && usage["balances"].array.orEmpty().isEmpty() && usage["balance"] !is SummonJson.Obj) Text("供应商未返回额度数值", color = palette.textSecondary)
-    if (isExecutor && enabledEngines.size > 1) Text("已启用：${enabledEngines.joinToString(" · ")}", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
+    else if (usage["windows"].array.orEmpty().isEmpty() && usage["balances"].array.orEmpty().isEmpty() && usage["balance"] !is SummonJson.Obj && usage["status"].stringValue != "cooling_down") Text("供应商未返回额度数值", color = palette.textSecondary)
+    val covered = coveredConns + coveredTools
+    if (covered.isNotEmpty()) Text("共用此油箱：${covered.joinToString(" · ")}", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
     if (usage["checkedAt"].stringValue.isNotBlank()) Text("更新于 ${usage["checkedAt"].stringValue}", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
 }
 
@@ -186,17 +257,45 @@ private fun modelGauge(item: SummonJson): ModelGaugeData {
     embedded: Boolean = false,
 ) {
     val palette = LocalSummonPalette.current
-    val item = store.modelSummary[role]
-    val title = if (role == "work" || item["role"].stringValue == "executor") "工作引擎额度" else "聊天模型额度"
+    val allTanks = modelQuotaTanks(store.modelSummary)
+    var selectedId by remember(role) { mutableStateOf(role) }
+    val item = allTanks.firstOrNull { it["id"].stringValue == selectedId }
+        ?: allTanks.firstOrNull()
+        ?: store.modelSummary[role]
+    val title = "额度详情"
+    val renderBody: @Composable ColumnScope.() -> Unit = {
+        ModelUsageDetails(item)
+        if (allTanks.size > 1) {
+            HorizontalDivider(color = palette.hairline)
+            Text("全部额度油箱（${allTanks.size}）", color = palette.textSecondary, style = MaterialTheme.typography.labelMedium)
+            allTanks.forEach { tank ->
+                val tid = tank["id"].stringValue
+                val isCurrent = tid == item["id"].stringValue
+                val gauge = modelGauge(tank)
+                val label = tank["label"].stringValue.ifBlank { tank["name"].stringValue.ifBlank { tid } }
+                val metric = gauge.value.ifBlank { gauge.ring?.let { "${it.roundToInt()}%" } ?: "—" }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isCurrent) palette.surfaceElevated else androidx.compose.ui.graphics.Color.Transparent,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { selectedId = tid },
+                ) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(metric, color = if (gauge.isLow) palette.warn else palette.ok, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = palette.hairline)
+        TextButton(onClick = onOpenModels, modifier = Modifier.fillMaxWidth()) { Text("模型与本机工具") }
+    }
     if (embedded) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(title, style = MaterialTheme.typography.titleLarge)
-            ModelUsageDetails(item)
-            HorizontalDivider(color = palette.hairline)
-            TextButton(onClick = onOpenModels, modifier = Modifier.fillMaxWidth()) { Text("模型与引擎设置") }
+            renderBody()
             Spacer(Modifier.height(16.dp))
         }
     } else {
@@ -216,20 +315,17 @@ private fun modelGauge(item: SummonJson): ModelGaugeData {
                 Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                ModelUsageDetails(item)
-                HorizontalDivider(color = palette.hairline)
-                TextButton(onClick = onOpenModels, modifier = Modifier.fillMaxWidth()) { Text("模型与引擎设置") }
+                renderBody()
             }
         }
     }
 }
 
-private fun sortAndroidEngines(items: List<SummonJson>, primaryId: String?): List<SummonJson> {
-    val order = listOf("agy", "codex", "claude-code", "grok-build")
+private fun sortAndroidEngines(items: List<SummonJson>): List<SummonJson> {
+    val order = listOf("agy", "codex", "opencode", "claude-code", "grok-build")
     fun rank(id: String) = order.indexOf(id).let { if (it >= 0) it else order.size }
     return items.sortedWith(
-        compareByDescending<SummonJson> { it["primary"].bool == true || (primaryId != null && it["id"].string == primaryId) }
-            .thenByDescending { it["available"].bool == true }
+        compareByDescending<SummonJson> { it["available"].bool == true }
             .thenByDescending { it["installed"].bool == true }
             .thenBy { rank(it["id"].stringValue) }
             .thenBy { it["id"].stringValue }
@@ -251,6 +347,9 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
     val uriHandler = LocalUriHandler.current
     var data by remember { mutableStateOf<SummonJson>(SummonJson.Null) }
     var engines by remember { mutableStateOf<List<SummonJson>>(emptyList()) }
+    var discoveredTools by remember { mutableStateOf<List<SummonJson>>(emptyList()) }
+    var hostExperienceText by remember { mutableStateOf("") }
+    var hostExperienceLoaded by remember { mutableStateOf(false) }
     var chatTab by remember { mutableStateOf("codex") }
     var draft by remember { mutableStateOf<SummonJson>(SummonJson.Null) }
     var login by remember { mutableStateOf<SummonJson>(SummonJson.Null) }
@@ -266,9 +365,14 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
     }
 
     suspend fun reloadEnginesOnly() {
-        runCatching { store.request("/api/engines") }.getOrNull()?.get("items")?.array?.let {
-            engines = it
+        runCatching { store.request("/api/engines") }.getOrNull()?.let { res ->
+            res["items"].array?.let { engines = it }
+            res["discovered"].array?.let { discoveredTools = it }
         }
+        runCatching { store.request("/api/host-experience") }.getOrNull()?.let { exp ->
+            hostExperienceText = exp["content"].stringValue
+        }
+        hostExperienceLoaded = true
     }
 
     suspend fun reload() {
@@ -369,20 +473,14 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
             error?.let { Text(it, color = palette.warn, style = MaterialTheme.typography.bodySmall) }
             notice?.let { Text(it, color = palette.ok, style = MaterialTheme.typography.bodySmall) }
 
-            // 1. Quota Overview
-            if (store.modelSummary["chat"].obj != null) {
+            // 1. Quota Overview (Real deduplicated fuel tanks)
+            val quotaTanks = modelQuotaTanks(store.modelSummary)
+            quotaTanks.forEach { tank ->
+                val label = tank["label"].stringValue.ifBlank { tank["name"].stringValue.ifBlank { "额度油箱" } }
                 Surface(shape = RoundedCornerShape(18.dp), color = palette.surface) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("聊天模型", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
-                        ModelUsageDetails(store.modelSummary["chat"])
-                    }
-                }
-            }
-            if (store.modelSummary["work"].obj != null) {
-                Surface(shape = RoundedCornerShape(18.dp), color = palette.surface) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("工作引擎", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
-                        ModelUsageDetails(store.modelSummary["work"])
+                        Text(label, style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                        ModelUsageDetails(tank)
                     }
                 }
             }
@@ -742,29 +840,29 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                 }
             }
 
-            // 4. Work Engines (Local CLI)
+            // 4. Local Tools & Living Experience (Equal-rights workbench)
             Surface(shape = RoundedCornerShape(18.dp), color = palette.surface) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("工作引擎（本机 CLI）", style = MaterialTheme.typography.titleMedium)
-                        TextButton(enabled = !busy, onClick = { perform { reload(); notice = "已重新检测工作引擎" } }) { Text("重新检测") }
+                        Text("本机工具与活习惯", style = MaterialTheme.typography.titleMedium)
+                        TextButton(enabled = !busy, onClick = { perform { reload(); notice = "已重新检测本机工具" } }) { Text("重新检测") }
                     }
-                    Text("用于后台写代码、改文件与工程排障，与上方聊天来源独立。", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
-                    val primaryId = data["primaryEngineId"].string ?: store.modelSummary["work"]["engineId"].string
-                    val sortedEngines = sortAndroidEngines(engines, primaryId)
+                    Text("所有已启用的本机工具平等协作（不设固定主引擎），Summon 根据实时余量、能力与下方活习惯自然选工具与续接会话。", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
+                    val sortedEngines = sortAndroidEngines(engines)
                     if (sortedEngines.isEmpty()) {
-                        Text("暂未检测到工作引擎", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
+                        Text("暂未检测到本机工具", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
                     }
                     sortedEngines.forEach { eng ->
                         val engId = eng["id"].stringValue
                         val engName = eng["name"].stringValue
                         val isEnabled = eng["enabled"].bool == true
                         val isAvailable = eng["available"].bool == true
-                        val isPrimary = eng["primary"].bool == true || primaryId == engId
                         val runtimeError = eng["runtime_error"].stringValue
+                        val coolShort = modelCooldownShort(eng["cooldown"])
+                        val staminaText = eng["stamina"]["text"].stringValue
                         val statusText = when {
-                            isAvailable && isPrimary -> "默认引擎 · 已就绪"
-                            isAvailable -> "已就绪"
+                            coolShort.isNotEmpty() -> "冷却剩 $coolShort"
+                            isAvailable -> if (staminaText.isNotBlank() && staminaText != "ready") staminaText.removePrefix("ready · ") else "已就绪"
                             !isEnabled -> "已停用"
                             runtimeError.isNotBlank() -> "需重新认证"
                             else -> "未检测到 CLI"
@@ -772,14 +870,13 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = palette.surfaceElevated,
-                            border = if (isPrimary && isAvailable) BorderStroke(1.dp, palette.ok) else null,
                         ) {
                             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     ModelBrand(SummonJson.obj("role" to SummonJson.Str("executor"), "id" to SummonJson.Str(engId), "kind" to SummonJson.Str(engId)), Modifier.size(22.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(engName, style = MaterialTheme.typography.bodyMedium)
-                                        Text(statusText, color = if (isAvailable) palette.ok else palette.textSecondary, fontSize = 12.sp)
+                                        Text(statusText, color = if (coolShort.isNotEmpty()) palette.warn else if (isAvailable) palette.ok else palette.textSecondary, fontSize = 12.sp)
                                     }
                                     TextButton(enabled = !busy, onClick = {
                                         perform {
@@ -793,16 +890,6 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                                     Text(runtimeError, color = palette.warn, style = MaterialTheme.typography.bodySmall)
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (isAvailable && !isPrimary) {
-                                        OutlinedButton(enabled = !busy, onClick = {
-                                            perform {
-                                                data = store.request("/api/model-settings/primary-engine", "POST", SummonJson.obj("engineId" to SummonJson.Str(engId)))
-                                                reloadEnginesOnly()
-                                                store.refreshModelUsage(false)
-                                                notice = "已将 $engName 设为默认工作引擎"
-                                            }
-                                        }) { Text("设为默认", fontSize = 12.sp) }
-                                    }
                                     TextButton(enabled = !busy, onClick = {
                                         perform {
                                             store.request("/api/engines/${SummonApiClient.component(engId)}/check", "POST", SummonJson.obj("wake" to SummonJson.Bool(true)))
@@ -813,6 +900,34 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                             }
                         }
                     }
+                    if (discoveredTools.isNotEmpty()) {
+                        val names = discoveredTools.take(12).mapNotNull { it["name"].string?.takeIf { s -> s.isNotBlank() } ?: it["id"].string }.joinToString(" · ")
+                        if (names.isNotBlank()) {
+                            Text("本机轻感知入口：$names", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    HorizontalDivider(color = palette.hairline)
+                    Text("本机活习惯（host-experience.md）", style = MaterialTheme.typography.titleSmall)
+                    Text("用自然语言记录工具取向、套餐原则与本机实操避坑；Bot 与所有工作工具共读，随时可手改。", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(
+                        value = hostExperienceText,
+                        onValueChange = { hostExperienceText = it },
+                        enabled = !busy && hostExperienceLoaded,
+                        minLines = 4,
+                        maxLines = 10,
+                        placeholder = { Text("例如：Codex 是公司 Pro 随便用；搜 X 优先用 Grok") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        enabled = !busy && hostExperienceLoaded,
+                        onClick = {
+                            perform {
+                                val saved = store.request("/api/host-experience", "PUT", SummonJson.obj("content" to SummonJson.Str(hostExperienceText)))
+                                hostExperienceText = saved["content"].stringValue
+                                notice = if (hostExperienceText.isBlank()) "本机活习惯已清空" else "本机活习惯已保存（Bot 与工作工具同步生效）"
+                            }
+                        },
+                    ) { Text("保存活习惯") }
                 }
             }
         }
@@ -821,13 +936,13 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
         Column(Modifier.fillMaxWidth().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onBack) { Text("返回") }
-                Text("模型与引擎", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Text("模型与本机工具", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 TextButton(enabled = !busy && store.protocolReady, onClick = { perform { store.refreshModelUsage(true); reload() } }) { Text("刷新") }
             }
             bodyContent(Modifier.fillMaxWidth())
         }
     } else {
-        Scaffold(containerColor = palette.background, topBar = { Row(Modifier.fillMaxWidth().statusBarsPadding(), verticalAlignment = Alignment.CenterVertically) { TextButton(onClick = onBack) { Text("返回") }; Text("模型与引擎", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium); TextButton(enabled = !busy && store.protocolReady, onClick = { perform { store.refreshModelUsage(true); reload() } }) { Text("刷新") } } }) { padding ->
+        Scaffold(containerColor = palette.background, topBar = { Row(Modifier.fillMaxWidth().statusBarsPadding(), verticalAlignment = Alignment.CenterVertically) { TextButton(onClick = onBack) { Text("返回") }; Text("模型与本机工具", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium); TextButton(enabled = !busy && store.protocolReady, onClick = { perform { store.refreshModelUsage(true); reload() } }) { Text("刷新") } } }) { padding ->
             bodyContent(Modifier.fillMaxSize().padding(padding))
         }
     }

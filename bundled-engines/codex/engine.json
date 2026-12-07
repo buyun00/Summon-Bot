@@ -1,9 +1,32 @@
 {
   "id": "codex",
   "name": "Codex",
-  "summary": "OpenAI Codex CLI（app-server）：多文件编码、工程重构、构建排障与本机 ~/.codex/skills",
+  "short_label": "Codex",
+  "runtime_shape": "session",
+  "summary": "OpenAI Codex CLI（app-server）：多文件编码、工程重构、构建排障与本机技能",
   "command": "codex",
   "script": "bridge.mjs",
+  "quota_mode": "codex-local",
   "model_provider": "codex",
-  "env_slots": []
+  "env_slots": [],
+  "skill_dirs": ["~/.codex/skills", "~/.agents/skills"],
+  "mcp_configs": [
+    { "path": "~/.codex/config.toml", "format": "toml_mcp_servers" }
+  ],
+  "watch_paths": [
+    { "path": "~/.codex/skills", "recursive": true },
+    { "path": "~/.codex", "recursive": false, "files": ["config.toml", "AGENTS.md"] }
+  ],
+  "history_adapter": {
+    "kind": "codex",
+    "home": "~/.codex",
+    "env_home": "CODEX_HOME",
+    "rule_file": "AGENTS.md"
+  },
+  "model_discovery": {
+    "kind": "provider_catalog",
+    "connection_kind": "codex",
+    "provider": "openai-codex",
+    "default_efforts": ["low", "medium", "high", "xhigh", "max"]
+  }
 }

@@ -1,9 +1,28 @@
 {
   "id": "grok-build",
   "name": "Grok Build",
-  "summary": "xAI Grok Build CLI：代码开发、工程调研与自动化脚本任务",
+  "short_label": "Grok",
+  "runtime_shape": "session",
+  "summary": "xAI Grok Build CLI：代码开发、实时工程调研与自动化脚本任务",
   "command": "grok",
   "script": "bridge.mjs",
+  "quota_mode": "grok-local",
   "model_provider": "grok",
-  "env_slots": ["XAI_API_KEY"]
+  "env_slots": ["XAI_API_KEY"],
+  "skill_dirs": ["~/.grok/skills", "~/.agents/skills"],
+  "mcp_configs": [],
+  "watch_paths": [
+    { "path": "~/.grok/skills", "recursive": true }
+  ],
+  "history_adapter": {
+    "kind": "grok",
+    "home": "~/.grok",
+    "env_home": "GROK_HOME"
+  },
+  "model_discovery": {
+    "kind": "provider_catalog",
+    "connection_kind": "grok",
+    "provider": "xai",
+    "efforts": ["low", "medium", "high"]
+  }
 }

@@ -119,11 +119,11 @@ export function describeToolActivity(name, args = {}, platform = null) {
         case 'set_model_routing': return '正在更新模型与引擎分配';
         case 'auto_recommend_models': return '正在自动推荐模型配置';
         case 'set_engine_enabled': return args.enabled === false ? `正在停用工作引擎 ${args.engine_id || ''}`.trim() : `正在启用工作引擎 ${args.engine_id || ''}`.trim();
-        case 'set_primary_engine': return `正在切换默认工作引擎${args.engine_id ? ` ${args.engine_id}` : ''}`;
         case 'save_acp_engine': return `正在保存 ACP 工作引擎 ${args.name || args.engine_id || args.command || ''}`.trim();
         case 'remove_engine': return `正在移除工作引擎 ${args.engine_id || ''}`.trim();
         case 'discover_engine_models': return `正在刷新工作引擎模型列表`;
-        case 'check_work_engine': return `正在自检工作引擎 ${args.engine_id || ''}`.trim();
+        case 'check_work_engine': return `正在自检工作工具 ${args.engine_id || ''}`.trim();
+        case 'record_capability_memory': return args.discover ? '正在发现本机工具与能力' : '正在更新本机活经验与能力记录';
         case 'list_env_keys': return '正在查看本机凭据键名';
         case 'delete_env_key': return `正在删除凭据 ${args.env_name || ''}`.trim();
         default: return '正在调整系统设置';

@@ -3,7 +3,20 @@ import { dirname, extname, join, posix, resolve, sep } from 'node:path';
 import { reject } from '../platform/contract.mjs';
 
 const INDEX_FILE_NAME = '_index.md';
+const ADOPTION_FILE_NAME = '.adoption.json';
 const INDEXABLE_EXTS = new Set(['.md', '.txt', '.json', '.yaml', '.yml', '.toml']);
+const ADOPTION_HALF_LIFE_MS = 30 * 24 * 3600 * 1000;
+
+export function extractRelevanceTerms(text) {
+  const clean = String(text || '').toLowerCase();
+  const latin = clean.match(/[a-z0-9][a-z0-9_.-]{1,}/g) || [];
+  const cjkSeqs = clean.match(/[\u4e00-\u9fff]{2,}/g) || [];
+  const cjkBigrams = [];
+  for (const seq of cjkSeqs) {
+    for (let i = 0; i < seq.length - 1; i++) cjkBigrams.push(seq.slice(i, i + 2));
+  }
+  return [...new Set([...latin, ...cjkBigrams])].slice(0, 64);
+}
 
 export function knowledgeDataRoot(dataRoot) {
   return join(resolve(dataRoot), 'knowledge');
@@ -56,6 +69,84 @@ function summarizeFile(relPath, raw) {
 export class KnowledgeManager {
   constructor({ dataRoot }) {
     this.dataRoot = resolve(dataRoot);
+    this.adoptionCache = null;
+  }
+
+  adoptionPath() {
+    return join(this.dir(), ADOPTION_FILE_NAME);
+  }
+
+  readAdoptions() {
+    if (this.adoptionCache) return this.adoptionCache;
+    try {
+      const p = this.adoptionPath();
+      if (existsSync(p)) {
+        const parsed = JSON.parse(readFileSync(p, 'utf8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          this.adoptionCache = parsed;
+          return this.adoptionCache;
+        }
+      }
+    } catch {}
+    this.adoptionCache = {};
+    return this.adoptionCache;
+  }
+
+  /**
+   * Record ONLY explicit active adoption (e.g. Bot/user calling read/save).
+   * NEVER call this during automatic prompt injection.
+   */
+  recordAdoption(relPath) {
+    try {
+      const clean = validateKnowledgeRelPath(relPath);
+      if (clean === INDEX_FILE_NAME || clean === ADOPTION_FILE_NAME) return;
+      const map = this.readAdoptions();
+      const prev = map[clean] || { reads: 0, last_read_at: null };
+      map[clean] = {
+        reads: (Number(prev.reads) || 0) + 1,
+        last_read_at: new Date().toISOString(),
+      };
+      this.ensureRoot();
+      const p = this.adoptionPath();
+      const tmp = `${p}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify(map, null, 2) + '\n', 'utf8');
+      try { renameSync(tmp, p); } catch {
+        try { rmSync(p, { force: true }); renameSync(tmp, p); } catch {
+          try { rmSync(tmp, { force: true }); } catch {}
+          writeFileSync(p, JSON.stringify(map, null, 2) + '\n', 'utf8');
+        }
+      }
+    } catch {}
+  }
+
+  rankForContext(items, { queryText = '', limit = 14 } = {}) {
+    const list = Array.isArray(items) ? items : [];
+    if (list.length <= limit && !queryText) return list;
+    const terms = extractRelevanceTerms(queryText);
+    const adoptions = this.readAdoptions();
+    const nowMs = Date.now();
+    const scored = list.map(item => {
+      const pathLower = `${item.path || ''} ${item.title || ''}`.toLowerCase();
+      const summaryLower = `${item.summary || ''}`.toLowerCase();
+      let relScore = 0;
+      for (const term of terms) {
+        if (pathLower.includes(term)) relScore += term.length >= 3 ? 4 : 2.5;
+        else if (summaryLower.includes(term)) relScore += term.length >= 3 ? 1.5 : 0.8;
+      }
+      const adopt = adoptions[item.path];
+      let heatScore = 0;
+      if (adopt?.reads) {
+        const ageMs = Math.max(0, nowMs - (Date.parse(adopt.last_read_at || 0) || nowMs));
+        const decay = Math.pow(0.5, ageMs / ADOPTION_HALF_LIFE_MS);
+        heatScore = Math.log2(1 + Number(adopt.reads)) * 3.5 * decay;
+      }
+      const updatedMs = Date.parse(item.updated_at || 0) || 0;
+      const ageDays = Math.max(0, (nowMs - updatedMs) / (24 * 3600 * 1000));
+      const freshnessScore = Math.max(0, 1.5 - ageDays * 0.05);
+      return { item, score: relScore + heatScore + freshnessScore, relScore, heatScore, updatedMs };
+    });
+    scored.sort((a, b) => (b.score - a.score) || (b.updatedMs - a.updatedMs) || a.item.id.localeCompare(b.item.id));
+    return scored.slice(0, limit).map(s => s.item);
   }
 
   dir() {
@@ -82,7 +173,7 @@ export class KnowledgeManager {
     if (!existsSync(root)) return [];
     const items = [];
     for (const file of walkFiles(root)) {
-      if (file.path === INDEX_FILE_NAME) continue;
+      if (file.path === INDEX_FILE_NAME || file.path === ADOPTION_FILE_NAME) continue;
       let raw = '';
       try {
         raw = file.size <= 512_000 ? readFileSync(file.abs, 'utf8') : readFileSync(file.abs, 'utf8').slice(0, 16_384);
@@ -108,11 +199,11 @@ export class KnowledgeManager {
     return knowledgeIndexPath(this.dataRoot);
   }
 
-  rebuildIndex({ bots = [], capabilities = [], vaultItems = [] } = {}) {
+  rebuildIndex({ bots = [], capabilities = [], vaultItems = [], releaseRoot = null, searchConnections = [], knownTools = null } = {}) {
     this.ensureRoot();
     const cleanOneLine = text => String(text || '').replace(/\s+/g, ' ').replace(/\|/g, '｜').trim().slice(0, 140);
     const lines = [
-      '# Summon 知识薄索引（按需直读，勿全文背诵）',
+      '# Summon 知识与本机能力薄索引（Bot 与工作引擎共读，按需直读/直调）',
       '',
       '格式：`绝对路径 | 归属/主题 | 适用场景摘要`',
       '',
@@ -126,10 +217,50 @@ export class KnowledgeManager {
         const raw = readFileSync(hostProfile, 'utf8').trim();
         if (raw) {
           const { summary } = summarizeFile('host-profile.md', raw);
-          lines.push(`- \`${hostProfile}\` | 宿主画像与偏好红线 | ${cleanOneLine(summary)}`);
+          lines.push(`- \`${hostProfile}\` | 宿主画像与个人底线 | ${cleanOneLine(summary)}`);
           count++;
         }
       } catch {}
+    }
+
+    // 1b. Host living experience (shared preferences, billing principles & operational lessons)
+    const hostExp = join(this.dataRoot, 'host-experience.md');
+    if (existsSync(hostExp)) {
+      try {
+        const raw = readFileSync(hostExp, 'utf8').trim();
+        if (raw) {
+          const { summary } = summarizeFile('host-experience.md', raw);
+          lines.push(`- \`${hostExp}\` | 本机活经验（用户取向/套餐原则与工具实操避坑） | ${cleanOneLine(summary)}`);
+          count++;
+        }
+      } catch {}
+    }
+
+    // 1c. Capabilities objective memory
+    const capMemory = join(this.dataRoot, 'capabilities-memory.json');
+    if (existsSync(capMemory)) {
+      lines.push(`- \`${capMemory}\` | 本机工具客观档案 | 已装工作引擎、CLI 路径、MCP 与技能实测清单`);
+      count++;
+    }
+
+    // 1d. Native hosted search CLI entrypoint for running Work Engines
+    if (releaseRoot) {
+      const searchCli = join(resolve(releaseRoot), 'capabilities', 'services', 'summon-native-search.mjs');
+      if (existsSync(searchCli)) {
+        const connHints = Array.isArray(searchConnections) && searchConnections.length
+          ? searchConnections.map(c => `${c.id}(${[c.web_search ? 'web' : '', c.x_search ? 'x' : ''].filter(Boolean).join('/')})`).join('、')
+          : '自动匹配可用连接';
+        lines.push(`- \`node "${searchCli}" --source web|x --query "<关键词>" [--connection "<id>"]\` | 本机托管搜索直调入口（工作引擎可直接顺手用，无需经 Bot 绕路） | 可用连接：${cleanOneLine(connHints)}`);
+        count++;
+      }
+    }
+
+    if (knownTools && typeof knownTools === 'object') {
+      const entries = Object.entries(knownTools).filter(([, v]) => typeof v === 'string' && !v.startsWith('missing')).slice(0, 20);
+      if (entries.length) {
+        lines.push(`- 已记住本机 CLI：${entries.map(([k, v]) => `\`${k}\` (${cleanOneLine(v)})`).join('；')}`);
+        count++;
+      }
     }
 
     // 2. Shared knowledge markdown files

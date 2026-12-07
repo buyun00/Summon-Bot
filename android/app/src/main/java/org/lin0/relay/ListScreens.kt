@@ -431,8 +431,7 @@ fun ConversationListScreen(
         }
     }
 
-    val model = store.modelSummary["chat"]
-    val work = store.modelSummary["work"]
+    val quotaTanks = modelQuotaTanks(store.modelSummary)
     val menuHeight = (LocalConfiguration.current.screenHeightDp * 100f / LocalSummonDisplay.current.zoom * .7f).dp
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val topClearance = statusBarTop + 58.dp
@@ -864,11 +863,18 @@ fun ConversationListScreen(
                         )
                         HorizontalDivider(Modifier.padding(vertical = 4.dp), color = palette.hairline)
                     }
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        ModelQuotaSignal(model, "聊天模型", Modifier.weight(1f)) { menu = false; openSheet(HomeSheet.Quota("chat")) }
-                        if (work.obj != null) {
-                            val workLabel = work["roleLabel"].stringValue.ifBlank { "工作引擎" }
-                            ModelQuotaSignal(work, workLabel, Modifier.weight(1f)) { menu = false; openSheet(HomeSheet.Quota("work")) }
+                    val visibleTanks = quotaTanks.take(4)
+                    if (visibleTanks.isNotEmpty()) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            visibleTanks.chunked(2).forEach { rowTanks ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    rowTanks.forEach { tank ->
+                                        val tankId = tank["id"].stringValue.ifBlank { "chat" }
+                                        val label = tank["label"].stringValue.ifBlank { tank["name"].stringValue.ifBlank { "额度" } }
+                                        ModelQuotaSignal(tank, label, Modifier.weight(1f)) { menu = false; openSheet(HomeSheet.Quota(tankId)) }
+                                    }
+                                }
+                            }
                         }
                     }
                     HorizontalDivider(Modifier.padding(vertical = 4.dp), color = palette.hairline)

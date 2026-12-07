@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { idOf, reject } from '../platform/contract.mjs';
@@ -53,7 +53,7 @@ export class ModelConnections {
     } else {
       try {
         const raw = JSON.parse(await readFile(this.path, 'utf8'));
-        if (Array.isArray(raw?.connections) && (raw.schemaVersion !== 3 || !raw.roleRouting || Object.hasOwn(raw, 'purposeDefaults') || Object.hasOwn(raw, 'connectionPurposes') || Object.hasOwn(raw, 'externalEngines'))) {
+        if (Array.isArray(raw?.connections) && (raw.schemaVersion !== 3 || !raw.roleRouting || Object.hasOwn(raw, 'purposeDefaults') || Object.hasOwn(raw, 'connectionPurposes') || Object.hasOwn(raw, 'externalEngines') || Object.hasOwn(raw, 'primaryEngineId'))) {
           await saveModelJson(this.path, normalizeModelCatalog(raw));
         }
       } catch {}
@@ -252,96 +252,290 @@ export class ModelConnections {
       return entry.provider === 'deepseek' && host === 'api.deepseek.com' || entry.provider === 'openrouter' && host === 'openrouter.ai';
     } catch { return false; }
   }
-  resolveWorkEngine(catalog, rawEnabled = this.engines?.available?.() || []) {
-    const shortLabels = { agy: 'AGY', codex: 'Codex', 'claude-code': 'Claude', 'grok-build': 'Grok', opencode: 'OpenCode' };
-    if (!rawEnabled.length) {
-      return {
-        id: 'executor:none',
-        engineId: null,
-        kind: 'executor',
-        name: '工作引擎',
-        model: '',
-        enabled: false,
-        configured: false,
-        role: 'executor',
-        roleLabel: '工作引擎',
-        label: '未启用',
-        usage: { status: 'not_connected', note: '未启用工作引擎' },
-        enabledEngines: [],
-      };
+  engineUsageTarget(engine) {
+    if (!engine) return null;
+    const quotaMode = engine.quota_mode || (engine.id === 'codex' ? 'codex-local' : engine.id === 'grok-build' ? 'grok-local' : null);
+    if (quotaMode === 'codex-local') {
+      if (!existsSync(localCodexAuthPath())) return null;
+      return { id: 'executor:codex', engineId: engine.id, kind: 'codex', shortLabel: engine.short_label || 'Codex', name: engine.name };
     }
-    const preferredId = catalog?.primaryEngineId || null;
-    const primary = (preferredId && rawEnabled.find(eng => eng.id === preferredId)) || rawEnabled[0];
-    const enabled = [primary, ...rawEnabled.filter(eng => eng.id !== primary.id)];
-    const tiers = this.engineTiersFor(catalog, primary.id);
-    const defaultModel = tiers.standard?.model || Object.values(tiers)[0]?.model || '';
-    const enabledEngines = enabled.map(eng => ({
-      id: eng.id,
-      name: eng.name,
-      shortLabel: shortLabels[eng.id] || eng.name,
-      primary: eng.id === primary.id,
-    }));
-    const roleLabel = shortLabels[primary.id] || '工作引擎';
-    if (primary.id === 'codex' && existsSync(localCodexAuthPath())) {
-      return {
-        id: 'executor:codex',
-        engineId: 'codex',
-        kind: 'codex',
-        name: primary.name,
-        model: defaultModel,
-        enabled: true,
-        configured: true,
-        role: 'executor',
-        roleLabel,
-        usage: this.usageFor('executor:codex'),
-        enabledEngines,
-      };
+    if (quotaMode === 'grok-local') {
+      if (!existsSync(localGrokAuthPath())) return null;
+      return { id: 'executor:grok', engineId: engine.id, kind: 'grok', shortLabel: engine.short_label || 'Grok', name: engine.name };
     }
-    if (primary.id === 'grok-build' && existsSync(localGrokAuthPath())) {
-      return {
-        id: 'executor:grok',
-        engineId: 'grok-build',
-        kind: 'grok',
-        name: primary.name,
-        model: defaultModel,
-        enabled: true,
-        configured: true,
-        role: 'executor',
-        roleLabel,
-        usage: this.usageFor('executor:grok'),
-        enabledEngines,
-      };
+    if (engine.quota_script) {
+      return { id: `executor:${engine.id}`, engineId: engine.id, kind: engine.id, shortLabel: engine.short_label || engine.name, name: engine.name, hasQuotaScript: true };
     }
-    if (primary.quota_script) {
-      const usageId = `executor:${primary.id}`;
-      return {
-        id: usageId,
-        engineId: primary.id,
-        kind: primary.id,
-        name: primary.name,
-        model: defaultModel,
-        enabled: true,
-        configured: true,
-        hasQuotaScript: true,
-        role: 'executor',
-        roleLabel,
-        usage: this.usageFor(usageId),
-        enabledEngines,
-      };
-    }
-    return {
-      id: `executor:${primary.id}`,
-      engineId: primary.id,
-      kind: primary.id,
-      name: primary.name,
-      model: defaultModel,
-      enabled: true,
-      configured: true,
-      role: 'executor',
-      roleLabel,
-      usage: { status: 'unsupported', unsupported: true, source: primary.name },
-      enabledEngines,
+    return null;
+  }
+  shortBrandLabel(entry) {
+    if (!entry) return 'API';
+    if (isOpenCodeGoConnection(entry, entry.baseUrl)) return 'Go';
+    if (entry.provider === 'opencode') return 'OpenCode';
+    if (entry.kind === 'codex') return 'Codex';
+    if (entry.kind === 'grok') return 'Grok';
+    if (entry.provider === 'deepseek') return 'DeepSeek';
+    if (entry.provider === 'openrouter') return 'OpenRouter';
+    if (entry.provider === 'anthropic') return 'Claude';
+    if (entry.provider === 'openai') return 'OpenAI';
+    if (entry.provider === 'xai') return 'xAI';
+    return String(entry.name || entry.provider || 'API').trim().slice(0, 12);
+  }
+  formatBalanceLabel(usage) {
+    if (!usage) return null;
+    const fmt = item => {
+      if (!item || !Number.isFinite(Number(item.amount))) return null;
+      const val = Number(item.amount);
+      const cur = String(item.currency || 'USD').toUpperCase();
+      const sym = cur === 'USD' ? '$' : (cur === 'CNY' || cur === 'RMB' ? '¥' : cur === 'EUR' ? '€' : `${cur} `);
+      const text = Math.abs(val) >= 100 ? val.toFixed(0) : (Math.abs(val) >= 10 ? val.toFixed(1) : val.toFixed(2));
+      return `${sym}${text}`;
     };
+    if (Array.isArray(usage.balances) && usage.balances.length) {
+      const preferred = usage.balances.find(b => Number(b.amount) > 0) || usage.balances[0];
+      return fmt(preferred);
+    }
+    if (usage.balance) return fmt(usage.balance);
+    if (Number.isFinite(Number(usage.credits))) return fmt({ amount: usage.credits, currency: 'USD' });
+    return null;
+  }
+  buildQuotaTanks(catalog, availableEngines = this.engines?.available?.() || []) {
+    const enginesList = Array.isArray(availableEngines) ? availableEngines : (this.engines?.available?.() || []);
+    const activeSessions = this.platform?.activeSessionRecords?.() || [];
+    const activeEngineIds = new Set(activeSessions.filter(s => s.engine && s.engine !== 'pi' && s.engine !== 'exec').map(s => s.engine));
+    const roleConnIds = new Set();
+    if (catalog.activeId) roleConnIds.add(catalog.activeId);
+    for (const slot of Object.values(catalog.roleRouting || {})) {
+      if (slot?.connection_id) roleConnIds.add(slot.connection_id);
+    }
+
+    const tanksByKey = new Map();
+    const mergeTank = (dedupKey, candidate) => {
+      const existing = tanksByKey.get(dedupKey);
+      if (!existing) {
+        tanksByKey.set(dedupKey, {
+          dedupKey,
+          shortLabel: candidate.shortLabel,
+          name: candidate.name,
+          identity: candidate.identity || null,
+          uses: [...candidate.uses],
+          connectionIds: [...candidate.connectionIds],
+          engineIds: [...candidate.engineIds],
+          activeNow: Boolean(candidate.activeNow),
+          cooldown: candidate.cooldown || null,
+          usage: candidate.usage || null,
+          usageId: candidate.usageId || null,
+        });
+        return;
+      }
+      for (const u of candidate.uses) {
+        if (!existing.uses.some(x => x.kind === u.kind && x.id === u.id)) existing.uses.push(u);
+      }
+      for (const cid of candidate.connectionIds) {
+        if (!existing.connectionIds.includes(cid)) existing.connectionIds.push(cid);
+      }
+      for (const eid of candidate.engineIds) {
+        if (!existing.engineIds.includes(eid)) existing.engineIds.push(eid);
+      }
+      if (candidate.activeNow) existing.activeNow = true;
+      if (!existing.identity && candidate.identity) existing.identity = candidate.identity;
+      if (candidate.cooldown && (!existing.cooldown || (candidate.cooldown.remaining_ms || 0) > (existing.cooldown.remaining_ms || 0))) {
+        existing.cooldown = candidate.cooldown;
+      }
+      const rankUsage = u => !u ? 0 : u.status === 'ready' ? 3 : u.status === 'loading' ? 2 : u.checkedAt ? 1 : 0;
+      const curRank = rankUsage(existing.usage);
+      const nextRank = rankUsage(candidate.usage);
+      if (nextRank > curRank || (nextRank === curRank && (Date.parse(candidate.usage?.checkedAt || 0) || 0) > (Date.parse(existing.usage?.checkedAt || 0) || 0))) {
+        existing.usage = candidate.usage;
+        existing.usageId = candidate.usageId || existing.usageId;
+      }
+    };
+
+    const normalizePath = p => {
+      try { const r = resolve(p); return process.platform === 'win32' ? r.toLowerCase() : r; }
+      catch { return String(p || '').toLowerCase(); }
+    };
+
+    // 1. Quota-capable configured model connections
+    for (const entry of (catalog.connections || [])) {
+      if (!this.isConfigured(entry) || !this.supportsQuota(entry)) continue;
+      const usage = this.usageFor(entry.id);
+      if (usage?.status === 'unsupported') continue;
+      const identity = usage?.identity || entry.identity || null;
+      let dedupKey = `conn:${entry.id}`;
+      if (entry.kind === 'codex') {
+        if (usage?.accountId) dedupKey = `codex:acct:${usage.accountId}`;
+        else if (entry.authMode === 'codex-local') dedupKey = `codex:local:${normalizePath(entry.authFile || localCodexAuthPath())}`;
+      } else if (entry.kind === 'grok') {
+        if (identity) dedupKey = `grok:id:${String(identity).toLowerCase()}`;
+        else if (entry.authMode === 'grok-local') dedupKey = `grok:local:${normalizePath(entry.authFile || localGrokAuthPath())}`;
+      }
+      const isActiveChat = entry.id === catalog.activeId || roleConnIds.has(entry.id);
+      mergeTank(dedupKey, {
+        shortLabel: this.shortBrandLabel(entry),
+        name: entry.name || this.shortBrandLabel(entry),
+        identity,
+        uses: [{ kind: 'chat', id: entry.id, label: entry.id === catalog.activeId ? '聊天主脑' : (isActiveChat ? '聊天路由' : '模型连接'), active: isActiveChat }],
+        connectionIds: [entry.id],
+        engineIds: [],
+        activeNow: isActiveChat,
+        cooldown: null,
+        usage,
+        usageId: entry.id,
+      });
+    }
+
+    // 2. Enabled quota-capable or cooling-down work engines
+    for (const eng of enginesList) {
+      const target = this.engineUsageTarget(eng);
+      const cooldown = this.platform?.exec?.engineCooldown?.(eng.id) || null;
+      if (!target && !cooldown) continue;
+      const usage = target ? this.usageFor(target.id) : null;
+      if (usage?.status === 'unsupported' && !cooldown) continue;
+      const identity = usage?.identity || null;
+      let dedupKey = `engine:${eng.id}`;
+      if (target?.id === 'executor:codex') {
+        if (usage?.accountId) dedupKey = `codex:acct:${usage.accountId}`;
+        else dedupKey = `codex:local:${normalizePath(localCodexAuthPath())}`;
+      } else if (target?.id === 'executor:grok') {
+        if (identity) dedupKey = `grok:id:${String(identity).toLowerCase()}`;
+        else dedupKey = `grok:local:${normalizePath(localGrokAuthPath())}`;
+      } else if (usage?.matchedConnectionId) {
+        dedupKey = `conn:${usage.matchedConnectionId}`;
+      } else if (identity) {
+        dedupKey = `${eng.id}:id:${String(identity).toLowerCase()}`;
+      }
+      const isRunning = activeEngineIds.has(eng.id);
+      mergeTank(dedupKey, {
+        shortLabel: eng.short_label || target?.shortLabel || eng.name || eng.id,
+        name: eng.name || eng.id,
+        identity,
+        uses: [{ kind: 'engine', id: eng.id, label: eng.short_label || eng.name || eng.id, active: isRunning }],
+        connectionIds: [],
+        engineIds: [eng.id],
+        activeNow: isRunning,
+        cooldown,
+        usage,
+        usageId: target?.id || null,
+      });
+    }
+
+    // Disambiguate duplicate brand labels across distinct accounts (e.g. company vs personal Codex)
+    const labelCounts = new Map();
+    for (const t of tanksByKey.values()) {
+      labelCounts.set(t.shortLabel, (labelCounts.get(t.shortLabel) || 0) + 1);
+    }
+
+    const tanks = [];
+    for (const t of tanksByKey.values()) {
+      const usage = t.usage;
+      const windows = Array.isArray(usage?.windows) ? usage.windows : [];
+      const hasWindows = windows.length > 0;
+      const balanceLabel = this.formatBalanceLabel(usage);
+      const primaryPercent = hasWindows
+        ? Math.round(Math.min(...windows.map(w => clamp(Number(w.remainingPercent ?? 0)))))
+        : null;
+      const status = t.cooldown
+        ? 'cooling_down'
+        : (usage?.status || (t.usageId ? 'loading' : 'ready'));
+      const stale = Boolean(usage?.stale || (usage?.status === 'error' && usage?.checkedAt));
+      const kind = t.cooldown
+        ? 'cooldown'
+        : (hasWindows ? 'window' : (balanceLabel ? 'balance' : (status === 'loading' ? 'loading' : 'error')));
+      const alert = Boolean(t.cooldown || (primaryPercent !== null && primaryPercent <= 15) || usage?.status === 'error');
+      let displayLabel = t.shortLabel;
+      if ((labelCounts.get(t.shortLabel) || 0) > 1) {
+        const tag = t.identity
+          ? String(t.identity).split('@')[0].slice(0, 8)
+          : (t.name && t.name !== t.shortLabel ? t.name.slice(0, 8) : '');
+        if (tag) displayLabel = `${t.shortLabel}·${tag}`;
+      }
+      tanks.push({
+        id: t.dedupKey,
+        shortLabel: displayLabel,
+        brand: t.shortLabel,
+        name: t.name,
+        identity: t.identity,
+        kind,
+        status,
+        stale,
+        alert,
+        activeNow: t.activeNow,
+        primaryPercent,
+        balanceLabel,
+        checkedAt: usage?.checkedAt || null,
+        error: usage?.error || null,
+        cooldown: t.cooldown,
+        uses: t.uses,
+        connectionIds: t.connectionIds,
+        engineIds: t.engineIds,
+        usage: usage || null,
+      });
+    }
+
+    const priorityOf = tank => {
+      if (tank.status === 'cooling_down') return 0;
+      if (tank.primaryPercent !== null && tank.primaryPercent <= 15) return 1;
+      if (tank.activeNow) return 2;
+      if (tank.status === 'error') return 3;
+      return 4;
+    };
+    tanks.sort((a, b) => {
+      const pa = priorityOf(a);
+      const pb = priorityOf(b);
+      if (pa !== pb) return pa - pb;
+      if (a.primaryPercent !== null && b.primaryPercent !== null && a.primaryPercent !== b.primaryPercent) {
+        return a.primaryPercent - b.primaryPercent;
+      }
+      return a.shortLabel.localeCompare(b.shortLabel) || a.id.localeCompare(b.id);
+    });
+    return tanks;
+  }
+  engineStaminaSummary(engine, catalog = null) {
+    if (!engine) return null;
+    if (engine.runtime_error) {
+      return { state: 'needs_auth', text: `needs_auth (${String(engine.runtime_error).slice(0, 80)})` };
+    }
+    const cooldown = this.platform?.exec?.engineCooldown?.(engine.id) || null;
+    if (cooldown) {
+      const mins = Math.max(1, Math.ceil((cooldown.remaining_ms || 0) / 60_000));
+      const dur = mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60 ? `${mins % 60}m` : ''}` : `${mins}m`;
+      return { state: 'cooling_down', text: `cooling_down 剩 ${dur}`, cooldown };
+    }
+    if (!engine.available) {
+      return { state: engine.installed ? 'disabled' : 'missing', text: engine.installed ? 'disabled' : 'not_installed' };
+    }
+    const cat = catalog || this.catalog();
+    const tanks = this.buildQuotaTanks(cat, [engine]);
+    const tank = tanks.find(t => t.engineIds.includes(engine.id)) || null;
+    if (!tank) return { state: 'ready', text: 'ready' };
+    const windows = Array.isArray(tank.usage?.windows) ? tank.usage.windows : [];
+    if (windows.length) {
+      const fmtReset = iso => {
+        if (!iso) return '';
+        const diffMs = Date.parse(iso) - Date.now();
+        if (!Number.isFinite(diffMs) || diffMs <= 0) return '';
+        const mins = Math.ceil(diffMs / 60_000);
+        if (mins < 60) return `${mins}m后重置`;
+        const h = Math.round(mins / 60);
+        return h < 48 ? `${h}h后重置` : `${Math.round(h / 24)}d后重置`;
+      };
+      const parts = windows.slice(0, 2).map(w => {
+        const pct = Math.round(clamp(Number(w.remainingPercent ?? 0)));
+        const tag = w.durationMinutes === 300 ? '5h余' : w.durationMinutes === 10080 ? '周余' : w.durationMinutes === 43200 ? '月余' : '余';
+        const reset = pct <= 20 ? fmtReset(w.resetsAt) : '';
+        return reset ? `${tag} ${pct}%（${reset}）` : `${tag} ${pct}%`;
+      });
+      const staleMark = tank.stale ? ' · 缓存' : '';
+      return { state: 'ready', text: `ready · ${parts.join(' / ')}${staleMark}`, primaryPercent: tank.primaryPercent };
+    }
+    if (tank.balanceLabel) {
+      return { state: 'ready', text: `ready · 余额 ${tank.balanceLabel}${tank.stale ? ' · 缓存' : ''}` };
+    }
+    if (tank.status === 'error') {
+      return { state: 'ready', text: 'ready · 额度查询暂不可用' };
+    }
+    return { state: 'ready', text: 'ready' };
   }
   summary(catalog, availableEngines) {
     try {
@@ -349,8 +543,9 @@ export class ModelConnections {
       const activeId = catalog.activeId ?? null;
       const chatEntry = activeId ? this.publicEntry(this.requireConnection(catalog, activeId), activeId, catalog) : null;
       const chat = chatEntry || { name: '尚未选择模型', configured: false, usage: { status: 'unconfigured' } };
-      return { activeId, chat, work: this.resolveWorkEngine(catalog, availableEngines) };
-    } catch { return { activeId: null, chat: unavailable, work: null }; }
+      const tanks = this.buildQuotaTanks(catalog, availableEngines);
+      return { activeId, chat, tanks };
+    } catch { return { activeId: null, chat: unavailable, tanks: [] }; }
   }
   async cachedConnectionModels(entry, { fresh = false } = {}) {
     const now = Date.now();
@@ -373,23 +568,6 @@ export class ModelConnections {
     this.connModelsCache.set(entry.id, { at: now, models: clean });
     return clean;
   }
-  primaryEngineId(catalog = null) {
-    try {
-      const cat = catalog || this.catalog();
-      return this.resolveWorkEngine(cat)?.engineId ?? cat.primaryEngineId ?? null;
-    } catch { return null; }
-  }
-  async setPrimaryEngine(engineId) {
-    const cleanId = engineId === null || engineId === undefined || engineId === '' ? null : String(engineId).trim();
-    if (cleanId !== null && this.engines?.get) {
-      this.engines.get(cleanId, { fresh: true });
-    }
-    await this.mutate(catalog => {
-      catalog.primaryEngineId = cleanId;
-    });
-    if (!this.closing) void this.refreshUsage(false).catch(() => {});
-    return this.snapshot();
-  }
   async snapshot() {
     const catalog = this.catalog(), activeId = catalog.activeId;
     const connections = await Promise.all(catalog.connections.map(async entry => {
@@ -403,24 +581,22 @@ export class ModelConnections {
       const availableModels = ok ? await this.cachedConnectionModels(entry).catch(() => []) : [];
       return { ...summary, configured: ok, availableModels };
     }));
-    const summary = this.summary();
-    const primaryEngineId = summary.work?.engineId || catalog.primaryEngineId || null;
-    const mapChoice = ({ id, name, contextWindow, maxTokens, thinkingLevels }) => ({ id, name, contextWindow, maxTokens, thinkingLevels });
     const rawEnabled = this.engines?.available?.() || [];
-    const enabledList = primaryEngineId
-      ? [...rawEnabled.filter(eng => eng.id === primaryEngineId), ...rawEnabled.filter(eng => eng.id !== primaryEngineId)]
-      : rawEnabled;
+    const summary = this.summary(catalog, rawEnabled);
+    const mapChoice = ({ id, name, contextWindow, maxTokens, thinkingLevels }) => ({ id, name, contextWindow, maxTokens, thinkingLevels });
     const [enabledEngines, localSubscriptions] = await Promise.all([
-      Promise.all(enabledList.map(async eng => {
+      Promise.all(rawEnabled.map(async eng => {
         let discovered = { source: 'preset', models: [] };
         try { discovered = await this.engines.discoverModels(eng.id, { fresh: false }); } catch {}
         return {
           id: eng.id,
           name: eng.name,
+          short_label: eng.short_label || eng.name,
+          runtime_shape: eng.runtime_shape || 'session',
           summary: eng.summary,
           installed: eng.installed,
           available: eng.available,
-          primary: eng.id === primaryEngineId,
+          stamina: this.engineStaminaSummary(eng, catalog),
           tiers: this.engineTiersFor(catalog, eng.id),
           modelSource: discovered.source,
           models: discovered.models,
@@ -433,7 +609,6 @@ export class ModelConnections {
       chat: { ...summary.chat, configured: connections.some(entry => entry.active && entry.configured) },
       connections,
       localSubscriptions,
-      primaryEngineId,
       roleRouting: catalog.roleRouting,
       engineRouting: catalog.engineRouting,
       enabledEngines,
@@ -457,11 +632,6 @@ export class ModelConnections {
     await this.mutate(catalog => {
       if (input.autoGrantPurposeConnections !== undefined) {
         catalog.autoGrantPurposeConnections = input.autoGrantPurposeConnections !== false;
-      }
-      if (input.primaryEngineId !== undefined) {
-        const cleanPrimary = input.primaryEngineId === null || input.primaryEngineId === '' ? null : String(input.primaryEngineId).trim();
-        if (cleanPrimary !== null && this.engines?.get) this.engines.get(cleanPrimary);
-        catalog.primaryEngineId = cleanPrimary;
       }
       if (input.roleRouting !== undefined) {
         if (!input.roleRouting || typeof input.roleRouting !== 'object' || Array.isArray(input.roleRouting)) {
@@ -1140,6 +1310,7 @@ export class ModelConnections {
     const key = resolved.auth.apiKey;
     if (connection.kind === 'codex') {
       const claims = decodeModelToken(key), accountId = claims['https://api.openai.com/auth']?.chatgpt_account_id;
+      const identity = claims.email || claims['https://api.openai.com/profile']?.email || connection.identity || null;
       const usage = await this.fetchJson('https://chatgpt.com/backend-api/wham/usage', { Authorization: `Bearer ${key}`, ...(accountId ? { 'ChatGPT-Account-Id': accountId } : {}) }, signal);
       const buckets = [{ name: 'Codex', limitId: 'codex', value: usage.rate_limit }, ...(usage.additional_rate_limits || []).map(value => ({ name: value.limit_name || value.metered_feature || '模型', limitId: value.limit_name || value.metered_feature || 'extra', value: value.rate_limit }))];
       const windows = buckets.flatMap(bucket => ['primary_window', 'secondary_window'].flatMap(field => {
@@ -1149,7 +1320,7 @@ export class ModelConnections {
           remainingPercent: clamp(100 - used), resetsAt: date(value.reset_at) }];
       }));
       return { source: 'ChatGPT 订阅', plan: usage.plan_type || null, windows, credits: usage.credits?.has_credits ? number(usage.credits.balance) : null,
-        unlimited: usage.credits?.unlimited === true, accountId };
+        unlimited: usage.credits?.unlimited === true, accountId, ...(identity ? { identity } : {}) };
     }
     if (connection.kind === 'grok') {
       const headers = { Authorization: `Bearer ${key}`, ...grokProxyHeaders(connection) };
@@ -1159,9 +1330,13 @@ export class ModelConnections {
       const used = number(config.creditUsagePercent), resetsAt = date(period?.end || config.billingPeriodEnd);
       const prepaid = number(config.prepaidBalance?.val ?? config.prepaidBalance);
       const weekly = period?.type === 'USAGE_PERIOD_TYPE_WEEKLY' || period?.periodType === 'USAGE_PERIOD_TYPE_WEEKLY';
+      let identity = settings?.email || settings?.user_email || connection.identity || null;
+      if (!identity && connection.authMode === 'grok-local' && connection.authFile) {
+        try { identity = localGrokLogin(JSON.parse(readFileSync(connection.authFile, 'utf8'))).identity || null; } catch {}
+      }
       return { source: 'Grok 订阅', plan: settings?.subscription_tier_display || null,
         windows: used === null ? [] : [{ name: weekly ? '每周共享额度' : '共享额度', durationMinutes: weekly ? 10080 : null, remainingPercent: clamp(100 - used), resetsAt }],
-        balance: prepaid === null ? null : amount(prepaid / 100, 'USD'), note: used === null ? '供应商未返回已用比例' : null };
+        balance: prepaid === null ? null : amount(prepaid / 100, 'USD'), ...(identity ? { identity } : {}), note: used === null ? '供应商未返回已用比例' : null };
     }
     const headers = { Authorization: `Bearer ${key}` };
     if (isOpenCodeGoConnection(connection, connection.baseUrl)) {
@@ -1230,15 +1405,20 @@ export class ModelConnections {
     const catalog = this.catalog();
     await this.syncConfigured(catalog).catch(() => {});
     const ids = new Set();
-    if (catalog.activeId) ids.add(catalog.activeId);
-    const work = this.resolveWorkEngine(catalog);
-    if (work?.id && (['executor:codex', 'executor:grok'].includes(work.id) || work.hasQuotaScript) && work.configured !== false) ids.add(work.id);
-    if (!ids.size) return this.summary();
+    for (const entry of (catalog.connections || [])) {
+      if (this.isConfigured(entry) && this.supportsQuota(entry)) ids.add(entry.id);
+    }
+    const availableEngines = this.engines?.available?.() || [];
+    for (const eng of availableEngines) {
+      const target = this.engineUsageTarget(eng);
+      if (target?.id) ids.add(target.id);
+    }
+    if (!ids.size) return this.summary(catalog, availableEngines);
     await Promise.allSettled([...ids].map(id => this.refreshOne(id, force)));
     const commit = (this.usageWrite || Promise.resolve()).catch(() => {}).then(() => saveModelJson(this.usagePath, this.usage));
     this.usageWrite = commit;
     await commit.catch(() => {});
-    return this.summary();
+    return this.summary(catalog, availableEngines);
   }
   async close() {
     this.closing = true;

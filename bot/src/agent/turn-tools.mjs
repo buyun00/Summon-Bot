@@ -242,7 +242,7 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
   const piWatch = isPiSession ? engine.getPiWatch(conversation.session_id) : null;
   let cycleExecCount = 0;
   const piDisallowedTools = new Set(['send', 'create_bot', 'create_room', 'configure_room', 'configure_bot', 'set_wakeup', 'manage_settings', 'manage_update', 'manage_hub', 'manage_webhooks']);
-  const eggbotAllowedTools = new Set(['find', 'read', 'send', 'create_bot', 'configure_bot', 'create_room', 'configure_room', 'save_file', 'manage_field']);
+  const eggbotAllowedTools = new Set(['find', 'read', 'send', 'create_bot', 'configure_bot', 'create_room', 'configure_room', 'save_file', 'manage_field', 'manage_settings']);
   const specs = isPiSession
     ? engine.toolSpecs.filter(spec => !piDisallowedTools.has(spec.name))
     : (isRoomConversation && isEggBot)
@@ -259,7 +259,7 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
             code: 'main_exec_budget_exceeded',
             cycle_exec_count: cycleExecCount,
             hard_limit: MAIN_EXEC_HARD_LIMIT,
-            message: `本唤醒周期内主对话已连续执行 ${cycleExecCount} 次 exec（达到第 ${MAIN_EXEC_HARD_LIMIT} 次硬截断阈值），禁止继续把主对话当交互终端。请立即收口并把当前已核实线索整包派给 pi（轻量多步小任务/核查/脚本）或首选工作引擎（读改源码/复杂排障），派发时带 end_turn:true 等待异步回执。`,
+            message: `本唤醒周期内主对话已连续执行 ${cycleExecCount} 次 exec（达到第 ${MAIN_EXEC_HARD_LIMIT} 次硬截断阈值），禁止继续把主对话当交互终端。请立即收口并把当前已核实线索整包派给 pi（轻量多步小任务/核查/脚本）或工作台中对口的可用工具（读改源码/复杂排障），派发时带 end_turn:true 等待异步回执。`,
           }) }],
           details: { code: 'main_exec_budget_exceeded', cycle_exec_count: cycleExecCount },
           isError: true,
@@ -287,7 +287,7 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
             observation = appendToolNotice(
               observation,
               'main_exec_notice',
-              `软提醒（${cycleExecCount}/${MAIN_EXEC_HARD_LIMIT}）：本唤醒周期内主对话已连续执行 ${cycleExecCount} 次 exec（第 ${MAIN_EXEC_HARD_LIMIT} 次将硬截断）。若仅剩收尾步骤请尽快完成；若已进入多步排查、反复试错或写临时脚本，请把当前线索整包转交 pi（轻量多步小任务）或首选工作引擎（读改源码/复杂排障）。`,
+              `软提醒（${cycleExecCount}/${MAIN_EXEC_HARD_LIMIT}）：本唤醒周期内主对话已连续执行 ${cycleExecCount} 次 exec（第 ${MAIN_EXEC_HARD_LIMIT} 次将硬截断）。若仅剩收尾步骤请尽快完成；若已进入多步排查、反复试错或写临时脚本，请把当前线索整包转交 pi（轻量多步小任务）或工作台中对口的可用工具（读改源码/复杂排障）。`,
             );
           }
         } else if (targetEngine) {

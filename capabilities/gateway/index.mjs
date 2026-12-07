@@ -14,6 +14,7 @@ import { ModelConnections } from '../models/service.mjs';
 import { protocolVersion, reject, user } from '../platform/contract.mjs';
 import { SummonPlatform } from '../platform/platform.mjs';
 import { ExecRunner } from '../services/exec-runner.mjs';
+import { runWebSearch } from '../services/web-search.mjs';
 import { SecretService } from '../services/secrets.mjs';
 import { RecordStore } from '../shared/store.mjs';
 import { IncrementalSync, syncPages } from '../shared/sync.mjs';
@@ -244,14 +245,21 @@ export async function startGateway(options = {}) {
       if (!roomIds.size) emit('execution');
       else for (const room_id of roomIds) emit('execution', { room_id });
     };
+    const nativeSearchToken = randomBytes(24).toString('hex');
     exec = new ExecRunner({ store: records, dataRoot, releaseRoot, workspace: options.defaultCwd || join(dataRoot, 'workspace'),
       redact: clean,
       secrets,
       ensureKnowledgeIndex: () => platform.rebuildKnowledgeIndex(),
+      getNativeSearchConfig: () => (url ? { url: `${url}/api/internal/native-search`, token: nativeSearchToken } : null),
       onWorkEvent: (sessionId, callId, position, facts) => platform.roomWork.publish(sessionId, callId, position, facts),
       onProgressChange: sessionId => emitSessionExecution(sessionId),
       onObserverSignal: (sessionId, signal) => runtime?.taskObserver?.onSignal(sessionId, signal),
-      onSessionStateChange: (sessionId, status, meta) => platform.tasks?.onSessionStateChange(sessionId, status, meta),
+      onSessionStateChange: (sessionId, status, meta) => {
+        platform.tasks?.onSessionStateChange(sessionId, status, meta);
+        if (status === 'cooling_down') {
+          platform.notifySessionCooldown?.(sessionId, meta);
+        }
+      },
       onShellSuccess: shellCommand => platform.capabilityProfile?.observeShellCommand?.(shellCommand),
       onEngineHealth: (engineId, status) => {
         if (!status?.cooldownUntil) platform.engines.recordRuntimeHealth(engineId, status);
@@ -323,6 +331,13 @@ export async function startGateway(options = {}) {
               source,
               queuedAt,
             });
+            return json(res, 200, result);
+          }
+          if (path === '/api/internal/native-search' && req.method === 'POST') {
+            if (closing) reject('updating', 'Summon Bot is stopping', 503);
+            if (!same(req.headers.authorization, `Bearer ${nativeSearchToken}`)) reject('unauthorized', 'Authorization required', 401);
+            const body = await requestBody(req, 64 * 1024);
+            const result = await runWebSearch(platform, body || {});
             return json(res, 200, result);
           }
           const authorization = req.headers.authorization;

@@ -1,9 +1,24 @@
 {
   "id": "agy",
   "name": "Antigravity (AGY)",
-  "summary": "Google Antigravity CLI（agy）：支持 Gemini 4 Neon (XHigh) / Gemini 4 Hydrogen (High) 多步工程开发、实机排障与调研",
+  "short_label": "AGY",
+  "runtime_shape": "session",
+  "summary": "Google Antigravity CLI（agy）：支持多步工程开发、实机排障与多模态调研",
   "command": "agy",
   "script": "bridge.mjs",
   "quota_script": "quota.mjs",
-  "env_slots": []
+  "env_slots": [],
+  "skill_dirs": ["~/.gemini/antigravity/skills", "~/.agents/skills"],
+  "mcp_configs": [],
+  "watch_paths": [
+    { "path": "~/.gemini/antigravity/skills", "recursive": true }
+  ],
+  "history_adapter": {
+    "kind": "agy",
+    "home": "~/.gemini/antigravity"
+  },
+  "model_discovery": {
+    "kind": "cli_tab_models",
+    "args": ["models"]
+  }
 }

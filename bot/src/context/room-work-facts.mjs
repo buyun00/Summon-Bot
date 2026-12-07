@@ -8,17 +8,18 @@ const MAX_RECENT_TERMINAL_TASKS = 4;
 
 function selectCompactTaskSessions(sessions) {
   const list = Array.isArray(sessions) ? sessions : [];
-  if (list.length <= 4) return list;
+  if (list.length <= 5) return list;
   const live = list.filter(s => LIVE_TASK_SESSION_STATUSES.has(s.status));
-  const nonExec = list.filter(s => !LIVE_TASK_SESSION_STATUSES.has(s.status) && s.engine !== 'exec');
+  const warm = list.filter(s => !LIVE_TASK_SESSION_STATUSES.has(s.status) && s.can_continue && s.engine !== 'exec');
+  const nonExec = list.filter(s => !LIVE_TASK_SESSION_STATUSES.has(s.status) && !s.can_continue && s.engine !== 'exec');
   const execDone = list.filter(s => !LIVE_TASK_SESSION_STATUSES.has(s.status) && s.engine === 'exec');
   const picked = [];
   const seen = new Set();
-  for (const s of [...live.slice(-4), ...nonExec.slice(-4), ...execDone.slice(-2)]) {
+  for (const s of [...live.slice(-4), ...warm.slice(-3), ...nonExec.slice(-2), ...execDone.slice(-2)]) {
     if (seen.has(s.id)) continue;
     seen.add(s.id);
     picked.push(s);
-    if (picked.length >= 4) break;
+    if (picked.length >= 5) break;
   }
   return picked;
 }
@@ -56,6 +57,7 @@ function compactActiveTask(task) {
       id: String(s.id).slice(0, 8),
       engine: s.engine,
       status: s.status,
+      ...(s.can_continue ? { can_continue: true } : {}),
       ...(s.work_summary ? { work_summary: clipText(s.work_summary, 100) } : {}),
       ...(s.cooldown_until ? { cooldown_until: s.cooldown_until } : {}),
       ...(s.waiting_reason ? { waiting_reason: clipText(s.waiting_reason, 120) } : {}),
@@ -106,32 +108,124 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
       }));
     }
   }
-  const workEngines = isEggBotActor ? [] : (platform.workEngines?.() || []);
-  const hostCaps = !isEggBotActor && (platform.capabilityProfile?.hostCapabilities || platform.capabilityProfile?.hostSearchCapabilities)
-    ? (platform.capabilityProfile.hostCapabilities
-        ? platform.capabilityProfile.hostCapabilities()
-        : platform.capabilityProfile.hostSearchCapabilities())
-    : null;
-  if (workEngines.length || hostCaps) {
-    facts.push(textMessage({
-      type: 'work_engines',
-      ...(hostCaps ? { host_capabilities: hostCaps } : {}),
-      engines: workEngines.map(({ id, name, protocol, primary, tiers, cooldown }) => {
-        const cap = platform.capabilityProfile?.engineSummary?.(id) || null;
+  if (!isEggBotActor) {
+    const allEngines = platform.engines?.list?.() || [];
+    const catalog = (() => { try { return platform.models?.catalog?.(); } catch { return null; } })();
+    const tools = allEngines
+      .filter(eng => eng.available || (eng.enabled && eng.runtime_error))
+      .map(eng => {
+        const cap = platform.capabilityProfile?.engineSummary?.(eng.id) || null;
+        const tiers = platform.models?.engineTiersFor?.(catalog, eng.id) || null;
+        const cooldown = platform.exec?.engineCooldown?.(eng.id) || null;
+        const stamina = platform.models?.engineStaminaSummary?.(eng, catalog) || null;
         return {
-          id,
-          name,
-          ...(protocol === 'acp' ? { protocol: 'acp' } : {}),
-          ...(primary ? { primary: true } : {}),
+          id: eng.id,
+          name: eng.name,
+          runtime_shape: eng.runtime_shape || 'session',
+          status: stamina?.text || (eng.available ? 'ready' : 'unavailable'),
+          ...(eng.protocol === 'acp' ? { protocol: 'acp' } : {}),
           ...(cap?.capabilities?.length ? { capabilities: cap.capabilities } : {}),
           ...(cap?.input_modalities?.length ? { input_modalities: cap.input_modalities } : {}),
           ...(cap?.best_for ? { best_for: cap.best_for } : {}),
           ...(cap?.skills?.length ? { skills: cap.skills } : {}),
+          ...(cap?.mcp_servers?.length ? { mcp_servers: cap.mcp_servers } : {}),
           ...(tiers && Object.keys(tiers).length ? { tiers } : {}),
           ...(cooldown ? { cooldown } : {}),
         };
-      }),
-    }));
+      });
+
+    const discoveredTools = (platform.capabilityProfile?.discoveredTools?.() || [])
+      .slice(0, 10)
+      .map(t => ({
+        id: t.id,
+        name: t.name,
+        runtime_shape: 'discovered',
+        status: 'discovered',
+        ...(t.path ? { path: t.path } : {}),
+        ...(t.note ? { note: t.note } : {}),
+      }));
+
+    const hostCaps = platform.capabilityProfile?.hostCapabilities
+      ? platform.capabilityProfile.hostCapabilities()
+      : (platform.capabilityProfile?.hostSearchCapabilities?.() || null);
+    const searchConnections = (() => {
+      if (!catalog?.connections?.length) return [];
+      const profileConns = platform.capabilityProfile?.refreshConnections?.({ write: false })?.connections || {};
+      return catalog.connections
+        .filter(c => platform.models?.isConfigured?.(c))
+        .map(c => {
+          const p = profileConns[c.id];
+          const webOk = platform.capabilityProfile?.connectionSupportsSearch
+            ? platform.capabilityProfile.connectionSupportsSearch(c, 'web')
+            : p?.native_tools?.web_search?.status !== 'unsupported';
+          const xOk = platform.capabilityProfile?.connectionSupportsSearch
+            ? platform.capabilityProfile.connectionSupportsSearch(c, 'x')
+            : p?.native_tools?.x_search?.status !== 'unsupported';
+          if (!webOk && !xOk) return null;
+          return {
+            id: c.id,
+            name: c.name,
+            kind: c.kind,
+            web_search: webOk,
+            x_search: xOk,
+          };
+        })
+        .filter(Boolean);
+    })();
+
+    // Collect warm resumable sessions (can_continue: true or cooling_down) in this room/space so Bot never loses warm context
+    const warmSessions = [];
+    const warmCutoffMs = Date.now() - 24 * 3_600_000;
+    try {
+      const targetSpaceId = taskRoomId || (conversation.space?.kind === 'room' ? conversation.space.id : null);
+      const rawCandidates = targetSpaceId
+        ? platform.store.db.prepare(`SELECT data FROM records WHERE kind='platform-sessions'
+            AND (json_extract(data,'$.origin_room.id')=? OR json_extract(data,'$.project_room.id')=? OR json_extract(data,'$.space.id')=?)
+            ORDER BY COALESCE(json_extract(data,'$.updated_at'), created_at) DESC LIMIT 20`)
+            .all(targetSpaceId, targetSpaceId, targetSpaceId)
+            .map(row => JSON.parse(row.data))
+        : (actor.kind === 'bot' ? (platform.executions?.botWork?.(actor.id) || []).slice(-20) : []);
+      const seenWarm = new Set();
+      for (const s of rawCandidates) {
+        if (!s || seenWarm.has(s.id) || s.authority_revoked || s.control?.state !== 'active') continue;
+        if (s.engine === 'exec') continue;
+        const isResumable = Boolean(s.can_continue) || s.status === 'cooling_down';
+        if (!isResumable) continue;
+        const updatedMs = Date.parse(s.updated_at || s.created_at || 0) || 0;
+        if (s.status !== 'cooling_down' && updatedMs && updatedMs < warmCutoffMs) continue;
+        if (actor.kind === 'bot' && platform.executions && !platform.executions.permission({ kind: 'session', id: s.id }, s, { actor })) {
+          continue;
+        }
+        seenWarm.add(s.id);
+        warmSessions.push({
+          id: String(s.id).slice(0, 8),
+          engine: s.engine,
+          status: s.status,
+          ...(s.can_continue ? { can_continue: true } : {}),
+          ...(s.workspace?.path ? { workspace: clipText(s.workspace.path, 120) } : {}),
+          ...(s.work_summary ? { work_summary: clipText(s.work_summary, 90) } : {}),
+          ...(s.task_id ? { task_id: String(s.task_id).slice(0, 8) } : {}),
+          ...(s.cooldown_until ? { cooldown_until: s.cooldown_until } : {}),
+          ...(s.updated_at ? { updated_at: s.updated_at } : {}),
+        });
+        if (warmSessions.length >= 6) break;
+      }
+    } catch {}
+
+    if (tools.length || discoveredTools.length || hostCaps || warmSessions.length) {
+      facts.push(textMessage({
+        type: 'workbench',
+        ...(warmSessions.length ? { warm_sessions: warmSessions } : {}),
+        tools,
+        ...(discoveredTools.length ? { discovered_tools: discoveredTools } : {}),
+        ...(hostCaps ? {
+          host_capabilities: {
+            ...hostCaps,
+            ...(searchConnections.length ? { search_connections: searchConnections } : {}),
+          },
+        } : {}),
+      }));
+    }
   }
   if (!conversation.session_id && room && room.mode === 'group' && room.id !== botMaintenanceRoomId) {
     const leadBot = platform.store.get('platform-bots', actor.id);

@@ -7,7 +7,8 @@ import { delimiter, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPathAccess, pathWithin } from '../../bot/src/capabilities/file-policy.mjs';
 import { attachWindowsJob, cleanEnvironment, terminateTree } from '../../bot/src/runtime/process-tools.mjs';
-import { botRootDir, hostProfilePath, protectedRuntimeDirs, validateBotRelPath } from '../bot-management/folders.mjs';
+import { botRootDir, hostExperiencePath, hostProfilePath, protectedRuntimeDirs, validateBotRelPath } from '../bot-management/folders.mjs';
+import { capabilitiesMemoryPath } from '../engines/capability-profile.mjs';
 import { acpBridgeScriptPath, detectHostCommand, engineRootDir, extraToolDirs, validateEngineRelPath } from '../engines/service.mjs';
 import { capabilitiesDataRoot } from '../skills/service.mjs';
 import { knowledgeDataRoot, knowledgeIndexPath } from '../knowledge/service.mjs';
@@ -192,23 +193,34 @@ function formatCooldownLabel(untilMs) {
   return m > 0 ? `引擎配额冷却中，约 ${h} 小时 ${m} 分钟后自动续跑` : `引擎配额冷却中，约 ${h} 小时后自动续跑`;
 }
 
-function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId = null) {
+function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId = null, releaseRoot = null, nativeSearch = null) {
   const env = cleanEnvironment();
   for (const key of ['CODEX_HOME', 'GROK_HOME', 'GROK_AUTH_PATH', 'CLAUDE_CONFIG_DIR', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) {
     if (process.env[key]) env[key] = process.env[key];
   }
+  const secrets = [];
   if (dataRoot) {
     env.SUMMON_CAPABILITIES_DIR = capabilitiesDataRoot(dataRoot);
     env.SUMMON_KNOWLEDGE_DIR = knowledgeDataRoot(dataRoot);
     env.SUMMON_KNOWLEDGE_INDEX_FILE = knowledgeIndexPath(dataRoot);
     env.SUMMON_HOST_PROFILE_FILE = hostProfilePath(dataRoot);
+    env.SUMMON_HOST_EXPERIENCE_FILE = hostExperiencePath(dataRoot);
+    env.SUMMON_CAPABILITIES_MEMORY_FILE = capabilitiesMemoryPath(dataRoot);
     if (botId) env.SUMMON_BOT_DIR = botRootDir(dataRoot, botId);
+  }
+  if (releaseRoot) {
+    const cliPath = join(resolve(releaseRoot), 'capabilities', 'services', 'summon-native-search.mjs');
+    if (existsSync(cliPath)) env.SUMMON_NATIVE_SEARCH_CLI = cliPath;
+  }
+  if (nativeSearch?.url && nativeSearch?.token) {
+    env.SUMMON_NATIVE_SEARCH_URL = nativeSearch.url;
+    env.SUMMON_NATIVE_SEARCH_TOKEN = nativeSearch.token;
+    secrets.push(nativeSearch.token);
   }
   const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'PATH';
   const existing = (env[pathKey] || '').split(delimiter).filter(Boolean);
   env[pathKey] = [...new Set([...existing, ...extraToolDirs()])].join(delimiter);
 
-  const secrets = [];
   if (Array.isArray(optionalEnv)) {
     for (const rawName of optionalEnv) {
       const name = String(rawName || '').trim();
@@ -328,7 +340,7 @@ async function readLogTail(filePath, maxBytes = 12_288, maxLines = null) {
  * Two modes only: Bot `scripts/*.mjs` (via Summon's built-in Node) or native `shell`.
  */
 export class ExecRunner {
-  constructor({ store, dataRoot, releaseRoot = programRoot, workspace, onEvent, onWorkEvent, onProgressChange, onEngineHealth, onObserverSignal, onSessionStateChange, onShellSuccess, ensureKnowledgeIndex, redact, secrets = null }) {
+  constructor({ store, dataRoot, releaseRoot = programRoot, workspace, onEvent, onWorkEvent, onProgressChange, onEngineHealth, onObserverSignal, onSessionStateChange, onShellSuccess, ensureKnowledgeIndex, getNativeSearchConfig = null, redact, secrets = null }) {
     Object.assign(this, {
       store,
       dataRoot: resolve(dataRoot),
@@ -342,6 +354,7 @@ export class ExecRunner {
       onSessionStateChange,
       onShellSuccess,
       ensureKnowledgeIndex,
+      getNativeSearchConfig,
       secrets,
       redact: typeof redact === 'function' ? redact : (v => v),
     });
@@ -470,6 +483,7 @@ export class ExecRunner {
     this.onProgressChange?.(entry.session.id);
     this.onSessionStateChange?.(entry.session.id, mode, {
       cooldown_until: entry.cooldownUntil,
+      remaining_ms: entry.cooldownUntil ? Math.max(0, (Date.parse(entry.cooldownUntil) || Date.now()) - Date.now()) : null,
       waiting_reason: entry.waitingReason,
       live_progress: liveProgress,
       engine_id: entry.engineId,
@@ -640,7 +654,8 @@ export class ExecRunner {
       }
       const actorBotId = session.execution_actor?.kind === 'bot' ? session.execution_actor.id : null;
       const optionalSlots = Array.isArray(meta.env_slots) ? meta.env_slots : [];
-      const { env, secrets } = buildSafeEnv(data.env, optionalSlots, this.dataRoot, actorBotId);
+      const nativeSearch = this.getNativeSearchConfig?.() || null;
+      const { env, secrets } = buildSafeEnv(data.env, optionalSlots, this.dataRoot, actorBotId, this.releaseRoot, nativeSearch);
       const rejectInlineSecrets = values => {
         if (secrets.length && values.some(v => typeof v === 'string' && secrets.some(s => v.includes(s)))) {
           reject('inline_credential_forbidden', 'Pass secret env var names via env instead of inline values');
@@ -656,7 +671,7 @@ export class ExecRunner {
             try { this.ensureKnowledgeIndex?.(); } catch {}
           }
           if (existsSync(indexFile) && !basePayload.text.includes(indexFile)) {
-            basePayload.text = `${basePayload.text}\n\n[知识索引] 团队基线、宿主偏好与领域文档薄索引位于 ${indexFile}（按需直读相关文件，无需全文背诵）。`;
+            basePayload.text = `${basePayload.text}\n\n[共享知识与本机能力索引] 宿主画像、本机活经验（偏好与避坑）、领域文档及本机托管搜索直调入口均列于 ${indexFile}（按需直读/直调，无需退回 Bot 绕路）。`;
           }
         }
         if (Array.isArray(basePayload.materialized_resources) && basePayload.materialized_resources.length) {
@@ -699,7 +714,7 @@ export class ExecRunner {
     }
 
     const actorBotId = session.execution_actor?.kind === 'bot' ? session.execution_actor.id : null;
-    const { env, secrets } = buildSafeEnv(data.env, null, this.dataRoot, actorBotId);
+    const { env, secrets } = buildSafeEnv(data.env, null, this.dataRoot, actorBotId, this.releaseRoot, this.getNativeSearchConfig?.() || null);
     const placeholderMap = new Map();
     const resolveVault = value => this.resolveVaultText(value, secrets, placeholderMap);
     const rejectInlineSecrets = values => {

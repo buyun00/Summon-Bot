@@ -1,4 +1,4 @@
-import { collectBotContextBundle, readHostProfile } from '../../../capabilities/bot-management/folders.mjs';
+import { collectBotContextBundle, rankBotMemoryItems, readHostExperience, readHostProfile } from '../../../capabilities/bot-management/folders.mjs';
 import { builtInInstructions } from '../../../capabilities/bot-management/roles.mjs';
 import { runtimeRecords as R } from '../storage/runtime-records.mjs';
 import { textMessage } from './projection.mjs';
@@ -33,6 +33,7 @@ export function runtimeFactSignature(text) {
               .map(s => [
                 s.id,
                 ['opening', 'submitted', 'queued'].includes(s.status) ? 'running' : s.status,
+                Boolean(s.can_continue),
                 s.cooldown_until ?? null,
               ]),
             steps: (task.steps || []).map(step => [step.id, step.title, step.status, step.owner?.id ?? step.owner ?? null]),
@@ -129,9 +130,9 @@ export function runtimeFactSignature(text) {
         group: 'self_clones',
         key: text,
       };
-    case 'work_engines':
+    case 'workbench':
       return {
-        group: 'work_engines',
+        group: 'workbench',
         key: text,
       };
     case 'room_pins':
@@ -239,31 +240,65 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
   const roomId = conversation.space?.kind === 'room' ? conversation.space.id : null;
   const duty = builtInInstructions(binding.built_in_role, conversation.bot_id, roomId);
   const currentFolderBundle = collectBotContextBundle(platform.dataRoot, conversation.bot_id);
+  const roomForRank = roomId ? platform.store.get('rooms', roomId) : null;
+  const boundWs = roomForRank?.workspace?.id
+    ? platform.workspaceRecords?.().find(w => w.id === roomForRank.workspace.id)
+    : null;
+  const activeTaskTitles = roomId
+    ? (platform.tasks?.listForRoom?.(roomId) || []).filter(t => !['completed', 'stopped'].includes(t.status)).map(t => t.title).slice(0, 4)
+    : [];
+  const recentPromptSnippet = sameRun
+    .slice(-4)
+    .filter(m => !m?.runtime_fact && m?.role === 'user')
+    .map(m => (Array.isArray(m.content) ? m.content.map(c => c?.text || '').join(' ') : ''))
+    .join(' ')
+    .slice(0, 500);
+  const relevanceQuery = [
+    roomForRank?.name || '',
+    boundWs?.name || '',
+    boundWs?.path || '',
+    ...activeTaskTitles,
+    recentPromptSnippet,
+  ].filter(Boolean).join(' ');
+
   const alreadyHasMemoryFact = sameRun.some(message => message.runtime_fact && message.content[0]?.text?.startsWith('{"type":"bot_memory"'));
   if (!alreadyHasMemoryFact && currentFolderBundle?.privateMemory?.length) {
+    const rankedMemory = rankBotMemoryItems(conversation.bot_id, currentFolderBundle.privateMemory, {
+      queryText: relevanceQuery,
+      limit: 16,
+    });
+    const omittedCount = Math.max(0, currentFolderBundle.privateMemory.length - rankedMemory.length);
     facts.push({
       ...textMessage({
         type: 'bot_memory',
-        files: currentFolderBundle.privateMemory.map(item => (
+        files: rankedMemory.map(item => (
           item.content.length <= 1600
             ? { path: item.path, content: item.content }
             : { path: item.path, summary: `${item.content.slice(0, 260)}…`, size: item.content.length, read_hint: '用 read({ref:{kind:"bot",id},path}) 读取全文' }
         )),
+        ...(omittedCount > 0 ? { more_files_hint: `另有 ${omittedCount} 份历史私有笔记未全量展开，可按需 read({ref:{kind:"bot",id:"${conversation.bot_id}"},directory:".local/memory"}) 检索。` } : {}),
       }),
       view_revision: authorizedView,
     });
   }
   if (platform.knowledge) {
-    const knowledgeItems = platform.knowledge.list();
-    const knowledgePayload = knowledgeItems.slice(0, 14).map(({ path, title, summary, size }) => ({ path, title, summary, size }));
+    const allKnowledge = platform.knowledge.list();
+    // Rank by relevance + explicit active adoption heat (automatic prompt injection NEVER increments adoption).
+    const rankedKnowledge = platform.knowledge.rankForContext(allKnowledge, {
+      queryText: relevanceQuery,
+      limit: 14,
+    });
+    const knowledgePayload = rankedKnowledge.map(({ path, title, summary, size }) => ({ path, title, summary, size }));
     const knowledgeSig = JSON.stringify(knowledgePayload.map(k => [k.path, k.size]));
     const lastKnowledgeSig = job.lastSharedKnowledgeSig ?? null;
     if (knowledgePayload.length && knowledgeSig !== lastKnowledgeSig) {
       job.lastSharedKnowledgeSig = knowledgeSig;
+      const omittedKnowledge = Math.max(0, allKnowledge.length - knowledgePayload.length);
       facts.push({
         ...textMessage({
           type: 'shared_knowledge_index',
           items: knowledgePayload,
+          ...(omittedKnowledge > 0 ? { more_hint: `共 ${allKnowledge.length} 份共享知识，以上按相关度与真实采用热度优先呈现，其余可按需 find({kind:"knowledge",query})。` } : {}),
         }),
         view_revision: authorizedView,
       });
@@ -334,7 +369,22 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
           type: 'host_profile',
           path: 'host-profile.md',
           content: currentHostProfile || null,
-          ...(!currentHostProfile && isRoomConversation ? { hint: '暂无记录；若已摸清用户擅长/不熟领域或长期偏好，可顺手用 save_file({ space:{kind:"user",id:"user"}, path:"host-profile.md", content_or_source:"..." }) 精简记下（严禁密钥/隐私）。' } : {}),
+          ...(!currentHostProfile && isRoomConversation ? { hint: '暂无记录；若已摸清用户擅长/不熟领域或跨项目个人底线，可顺手用 save_file({ space:{kind:"user",id:"user"}, path:"host-profile.md", content_or_source:"..." }) 精简记下（严禁密钥/隐私）。' } : {}),
+        }),
+        view_revision: authorizedView,
+      });
+    }
+  }
+  const alreadyHasHostExpFact = sameRun.some(message => message.runtime_fact && message.content[0]?.text?.startsWith('{"type":"host_experience"'));
+  if ((isRoomConversation || isPiSession) && !alreadyHasHostExpFact) {
+    const currentHostExp = readHostExperience(platform.dataRoot).content.trim();
+    if (currentHostExp) {
+      facts.push({
+        ...textMessage({
+          type: 'host_experience',
+          path: 'host-experience.md',
+          note: '本机活经验（用户工具取向/套餐原则与本机实操避坑，Bot 与工作引擎共读；用户新表态或纠偏时用 manage_settings({ action: "record_capability_memory", host_experience: { mode: "append", section: "...", content: "..." } }) 增量新覆旧更新）。',
+          content: currentHostExp,
         }),
         view_revision: authorizedView,
       });
@@ -374,7 +424,7 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
           type: 'activation_brief',
           mode: isPrivateSpace ? 'private' : 'room',
           guidance: isPrivateSpace
-            ? '当前处于 Bot 私有后台空间（不会污染任何群聊上下文）。请专注执行 brief 指定的查证、体检、档案更新、子步贡献或静默记录 platform-ideas；默认无需向群聊发言，仅当完成核实且确有高价值结果需要通知原群（并确认原群未自行解决）时，才显式传 to 发一条极简人话并结案张力。'
+            ? '当前处于 Bot 私有后台空间（不会污染任何群聊上下文）。请专注执行 brief 指定的查证、体检、子步贡献或经验沉淀（反复踩坑/纠偏/新工具路径请直接增量融进 host-experience.md 或对应项目知识，不要烂在 platform-ideas；仅确需用户拍板新建专员/重大调整时才 record_idea）；默认无需向群聊发言，仅当完成核实且确有高价值结果需要通知原群（并确认原群未自行解决）时，才显式传 to 发一条极简人话并结案张力。'
             : '本次唤醒来自平台活体激活（PulseGlance）。请结合原群最新上下文复核新鲜度：若用户或同伴已解决则静默结案张力不打扰；若确需发言，自然简洁地开口并在完成后更新或结案对应张力。',
           items: briefs,
         }),

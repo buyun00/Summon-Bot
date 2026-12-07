@@ -203,10 +203,11 @@ export class CapabilityManager {
       ...(parsed.env_slots.length ? { env_slots: parsed.env_slots } : {}),
       files: files.map(f => f.path),
       ...(includeContent ? { content: raw } : {}),
+      ...(includeContent ? {} : { _body: parsed.body.slice(0, 8192) }),
     };
   }
 
-  list({ lookupBot = null } = {}) {
+  list({ lookupBot = null, includeBody = false } = {}) {
     const root = capabilitiesDataRoot(this.dataRoot);
     if (!existsSync(root)) return [];
     const bundledSet = this.bundledIds();
@@ -214,7 +215,10 @@ export class CapabilityManager {
     for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       if (!entry.isDirectory() || !safeId.test(entry.name)) continue;
       const item = this.readEntry(entry.name, { includeContent: false, lookupBot, bundledSet });
-      if (item) items.push(item);
+      if (item) {
+        if (!includeBody) delete item._body;
+        items.push(item);
+      }
     }
     return items.sort((a, b) => a.id.localeCompare(b.id));
   }

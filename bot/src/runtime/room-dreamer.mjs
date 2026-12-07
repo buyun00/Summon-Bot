@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
-import { readHostProfile, writeHostProfile } from '../../../capabilities/bot-management/folders.mjs';
+import { readHostExperience, readHostProfile, writeHostExperience, writeHostProfile } from '../../../capabilities/bot-management/folders.mjs';
 import { validateKnowledgeRelPath } from '../../../capabilities/knowledge/service.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
 import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
@@ -24,6 +24,7 @@ const DREAM_TIMEOUT_MS = 90_000;
 const MAX_DREAM_CHUNK_TOKENS = 120_000;
 const MAX_SINGLE_DETAILS_CHARS = 12_000;
 const MAX_HOST_PROFILE_APPENDS = 2;
+const MAX_HOST_EXPERIENCE_OPS = 3;
 const MAX_KNOWLEDGE_UPDATES = 2;
 const RETRY_BACKOFF_MS = 5 * 60_000;
 
@@ -46,22 +47,30 @@ const TRANSIENT_HOST_PROFILE_PATTERNS = [
 ];
 
 const DREAM_SYSTEM_PROMPT = [
-  '你是 Summon Bot 的后台异步记忆整理器（RoomDreamer）。你只负责把新增群对话提纯为精炼的增量记忆变更，并按需把已确认的长期规矩或实测环境变更沉淀到共享文档。',
+  '你是 Summon Bot 的后台异步记忆与活经验整理器（RoomDreamer）。你只负责把新增群对话提纯为精炼的增量记忆变更，并按需把已确认的长期取向、重复踩坑、新探通工具路径或实测环境变更增量融回活经验与共享文档（新覆旧、不堆废话）。',
   '',
   '## 任务一：`memory_ops`（四区群活体记忆增量编辑操作，总字数由宿主硬控 ≤2500 字）',
   LIVING_ROOM_MEMORY_RULES,
   LIVING_MEMORY_PATCH_SPEC,
-  '- 凡 `active_anchors`（当前未结案任务或在途活跃工作会话）列出的事项，必须保留或写入 `open_loops` 区，绝不能提前删除。',
+  '- 凡 `active_anchors`（当前未结案任务或在途活跃工作会话）列出的事项，必须保留或写入 `open_loops` 区，绝不能提前删除；若 `active_anchors` 为空且对话已给出明确终局（如问题已解决/已发布），请及时清理旧的失败断点与过时 `open_loops`。',
   '',
-  '## 任务二：`host_profile_append`（跨群永久用户画像，默认必须为 `[]`）',
-  '- 仅当本段对话中出现**用户明确拍板、明确可跨群长期复用的通用偏好或硬红线**且 `current_host_profile` 尚未记录（或需要替换旧表述）时输出，单次最多 2 条，每条 `rule` ≤120 字；',
-  '- **严格排除（严禁写入 `host_profile_append`）**：群内阶段结论、单项目目录/构建规矩（单项目规矩应写知识库）、临时调试端口或本地调试地址（如 `localhost:9444`/CDP 端口）、一次性或限时临时授权、以及任何密钥/密码/Token。',
+  '## 任务二：`host_profile_append`（跨群永久个人画像与底线，默认 `[]`）',
+  '- 仅当本段对话中出现**用户明确拍板、可跨群长期复用的身份背景/沟通偏好/硬红线**且 `current_host_profile` 尚未记录（或需替换旧表述）时输出，单次最多 2 条，每条 `rule` ≤120 字；',
+  '- **严格排除**：单项目目录/构建规矩（写项目知识库）、工具/套餐取向与 CLI 踩坑（写任务三 `host_experience_ops`）、临时调试端口、一次性授权、任何密钥/密码/Token。',
   '',
-  '## 任务三：`knowledge_updates`（共享知识库更新，默认必须为 `[]`）',
-  '- 仅当本段对话中出现**经实测确认的真实环境、服务、端口、机器或架构变更**且值得跨群复查时输出，单次最多 2 篇；`path` 必须是 `knowledge/` 下的合法 `.md` 相对路径（如 `teslamate-setup.md`，禁止 `_index.md`）；若 `current_knowledge_index` 已有对应主题文档请复用其路径；严禁写入私钥正文、Token、密码等真密文（统一存入保险箱并引用 `{{vault:<id>.<key>}}`），但主机地址、登录用户名、SSH 别名、保险箱占位符引用与服务路径属于连接元数据，应准确保留避免后续盲猜。',
+  '## 任务三：`host_experience_ops`（本机活经验 `host-experience.md`，Bot 与工作引擎共读，默认 `[]`）',
+  '- 容忍偶发单次试错，只提炼真正值得记住的 3 类短句（单次最多 3 条，每条 `text` ≤140 字）：',
+  '  1. **用户工具取向与套餐/资源原则**（`section: "用户取向与资源原则"`）：用户随口表达的账号用途、额度省用原则、工具偏好或长期纠偏；',
+  '  2. **重复出现的同类环境/CLI 踩坑（2次+或确认的宿主机怪癖）**（`section: "工具实操与避坑经验"`）；',
+  '  3. **新探通并跑成功的本机工具路径或调用套路**（`section: "工具实操与避坑经验"`）。',
+  '- 用 `replaces` 关键词直接覆盖过时旧条，保持极薄可读；严禁密钥/密码/Token 或单项目私有琐事。',
+  '',
+  '## 任务四：`knowledge_updates`（共享/项目知识文档原地融合更新，默认 `[]`）',
+  '- 仅当本段对话中出现**经实测确认的真实环境、服务、端口、项目规矩或架构变更**且值得跨群复查时输出，单次最多 2 篇；`path` 必须是 `knowledge/` 下的合法 `.md` 相对路径（禁止 `_index.md`）；若 `current_knowledge_index` 已有对应主题文档请复用其路径；',
+  '- **优先原地融合（新覆旧）**：传 `section`（如 `## 部署与发布`）即可原地替换同名小节，或在传 `replaces` 时原地替换过时条目；仅新增全新主题小节时才追加；严禁写入私钥正文/Token/密码（统一引用 `{{vault:<id>.<key>}}`）。',
   '',
   '## 严格输出格式（只输出单个合法 JSON 对象，不加 Markdown 代码块或任何额外说明）',
-  '{"memory_ops":[{"op":"add","section":"open_loops","text":"..."},{"op":"update","id":"L1","text":"..."},{"op":"remove","id":"L2"}],"host_profile_append":[{"section":"偏好/红线类别","rule":"<=120字","replaces":"可选旧表述关键字"}],"knowledge_updates":[{"path":"topic-name.md","mode":"merge","summary":"变更简述","content":"精简 Markdown 要点"}]}',
+  '{"memory_ops":[{"op":"add","section":"open_loops","text":"..."},{"op":"update","id":"L1","text":"..."},{"op":"remove","id":"L2"}],"host_profile_append":[{"section":"类别","rule":"<=120字","replaces":"可选旧表述关键字"}],"host_experience_ops":[{"section":"用户取向与资源原则|工具实操与避坑经验","text":"<=140字","replaces":"可选旧表述关键字"}],"knowledge_updates":[{"path":"topic-name.md","mode":"merge","section":"可选小节标题(用于原地替换)","summary":"变更简述","content":"精简 Markdown 要点"}]}',
 ].join('\n');
 
 function formatDateTag(ts = Date.now()) {
@@ -167,30 +176,58 @@ export class RoomDreamer {
       const quiet = this.quietRooms.get(room.id);
       if (quiet?.stamp === stamp && nowMs < quiet.until) continue;
       const snapshot = this.platform.room.publicHistoryForPlatform(room.id, latest, summary);
-      if (!snapshot || snapshot.messages.length <= KEEP_LIVE_TAIL_MESSAGES) {
+      if (!snapshot || !snapshot.messages.length) {
         this.quietRooms.set(room.id, { stamp, until: Infinity });
         continue;
       }
 
-      const candidates = snapshot.messages.slice(0, snapshot.messages.length - KEEP_LIVE_TAIL_MESSAGES);
       const lastMsgMs = Date.parse(snapshot.messages.at(-1)?.createdAt || 0) || 0;
       const idleMs = lastMsgMs > 0 ? Math.max(0, nowMs - lastMsgMs) : 0;
+      const anchors = this.collectActiveAnchors(room.id);
+      const roomIsSettledIdle = idleMs >= IDLE_THRESHOLD_MS
+        && anchors.active_tasks.length === 0
+        && anchors.active_sessions.length === 0;
+
+      // When settled idle with no active tasks/sessions, digest the final tail too so stale failure loops close cleanly.
+      if (snapshot.messages.length <= KEEP_LIVE_TAIL_MESSAGES) {
+        const worthFinalizingTail = Boolean(snapshot.summary?.summary) || snapshot.messages.length >= 4;
+        if (!worthFinalizingTail) {
+          this.quietRooms.set(room.id, { stamp, until: Infinity });
+          continue;
+        }
+        if (!roomIsSettledIdle) {
+          this.quietRooms.set(room.id, { stamp, until: lastMsgMs ? lastMsgMs + IDLE_THRESHOLD_MS : Infinity });
+          continue;
+        }
+        this.quietRooms.delete(room.id);
+        void this.dreamRoom(room.id, snapshot, snapshot.messages, userName, 'idle_finalize');
+        continue;
+      }
+
+      const candidates = roomIsSettledIdle
+        ? snapshot.messages
+        : snapshot.messages.slice(0, snapshot.messages.length - KEEP_LIVE_TAIL_MESSAGES);
 
       const prefixTokenCost = contextTokens(
         candidates.map(msg => roomChatMessage(this.platform.room.messageEventFor(msg), userName)),
       );
       const idleTriggered = idleMs >= IDLE_THRESHOLD_MS && (
-        candidates.length >= IDLE_MIN_MESSAGES || prefixTokenCost >= IDLE_MIN_TOKENS
+        roomIsSettledIdle || candidates.length >= IDLE_MIN_MESSAGES || prefixTokenCost >= IDLE_MIN_TOKENS
       );
       const busyTriggered = prefixTokenCost >= BUSY_SOFT_WATERMARK_TOKENS;
       if (!idleTriggered && !busyTriggered) {
-        const eligibleWhenIdle = lastMsgMs && (candidates.length >= IDLE_MIN_MESSAGES || prefixTokenCost >= IDLE_MIN_TOKENS);
+        const eligibleWhenIdle = lastMsgMs && (
+          snapshot.messages.length >= 4
+          || candidates.length >= IDLE_MIN_MESSAGES
+          || prefixTokenCost >= IDLE_MIN_TOKENS
+          || Boolean(snapshot.summary?.summary)
+        );
         this.quietRooms.set(room.id, { stamp, until: eligibleWhenIdle ? lastMsgMs + IDLE_THRESHOLD_MS : Infinity });
         continue;
       }
 
       this.quietRooms.delete(room.id);
-      void this.dreamRoom(room.id, snapshot, candidates, userName, busyTriggered ? 'busy_watermark' : 'idle');
+      void this.dreamRoom(room.id, snapshot, candidates, userName, busyTriggered ? 'busy_watermark' : (roomIsSettledIdle ? 'idle_finalize' : 'idle'));
     }
   }
 
@@ -238,7 +275,10 @@ export class RoomDreamer {
       if (!chunkCount) return;
 
       const throughMessage = candidates[chunkCount - 1];
-      const hostProfile = readHostProfile(this.platform.dataRoot).content.trim();
+      const hostProfileSnap = readHostProfile(this.platform.dataRoot);
+      const hostProfile = hostProfileSnap.content.trim();
+      const hostExpSnap = readHostExperience(this.platform.dataRoot);
+      const hostExperience = hostExpSnap.content.trim();
       const knowledgeIndex = (this.platform.knowledge?.list?.() || [])
         .slice(0, 30)
         .map(({ path, title, summary }) => ({ path, title, summary }));
@@ -250,6 +290,7 @@ export class RoomDreamer {
         previous_room_memory: formatLivingMemoryForPrompt(snapshot.summary?.summary),
         active_anchors: activeAnchors,
         current_host_profile: hostProfile || null,
+        current_host_experience: hostExperience || null,
         current_knowledge_index: knowledgeIndex,
         new_messages: formattedChunk,
       };
@@ -301,7 +342,8 @@ export class RoomDreamer {
       const latestStored = this.platform.store.get('room-public-history', roomId);
       if ((latestStored?.through ?? null) !== (snapshot.summary?.through ?? null)) return;
 
-      const updatedHostProfile = this.applyHostProfileAppends(parsed?.host_profile_append);
+      const updatedHostProfile = this.applyHostProfileAppends(parsed?.host_profile_append, hostProfileSnap.mtime_ms);
+      const updatedHostExperience = this.applyHostExperienceOps(parsed?.host_experience_ops, hostExpSnap.mtime_ms);
       const updatedKnowledgePaths = this.applyKnowledgeUpdates(parsed?.knowledge_updates);
 
       const saved = this.platform.room.savePublicSummary(
@@ -323,6 +365,7 @@ export class RoomDreamer {
         this.platform.nerves?.noteMemoryConsolidated?.(roomId, {
           through: saved?.through || throughMessage.id,
           updatedHostProfile,
+          updatedHostExperience,
           updatedKnowledgePaths,
         });
       } catch {}
@@ -332,6 +375,7 @@ export class RoomDreamer {
         digested_messages: chunkCount,
         through: saved?.through || throughMessage.id,
         updated_host_profile: updatedHostProfile,
+        updated_host_experience: updatedHostExperience,
         updated_knowledge_paths: updatedKnowledgePaths,
       });
     } catch {
@@ -342,7 +386,7 @@ export class RoomDreamer {
     }
   }
 
-  applyHostProfileAppends(items) {
+  applyHostProfileAppends(items, expectedMtimeMs = null) {
     if (!Array.isArray(items) || !items.length) return false;
     const valid = [];
     for (const item of items) {
@@ -359,7 +403,11 @@ export class RoomDreamer {
     if (!valid.length) return false;
 
     try {
-      const currentRaw = readHostProfile(this.platform.dataRoot).content.replace(/\r\n/g, '\n').trim();
+      const snap = readHostProfile(this.platform.dataRoot);
+      if (expectedMtimeMs !== null && snap.mtime_ms && Math.abs(snap.mtime_ms - expectedMtimeMs) > 50) {
+        return false; // Respect newer manual edit made while dreaming
+      }
+      const currentRaw = snap.content.replace(/\r\n/g, '\n').trim();
       const lines = currentRaw ? currentRaw.split('\n') : [];
       let changed = false;
       for (const { section, rule, replaces } of valid) {
@@ -383,8 +431,87 @@ export class RoomDreamer {
       if (!changed) return false;
       const nextContent = lines.join('\n').trim();
       if (nextContent.length > 8000) return false;
-      writeHostProfile(this.platform.dataRoot, nextContent);
-      try { this.platform.knowledge?.rebuildIndex?.(); } catch {}
+      const res = writeHostProfile(this.platform.dataRoot, nextContent, { expectedMtimeMs: expectedMtimeMs !== null ? snap.mtime_ms : null });
+      if (res?.skipped) return false;
+      try { this.platform.rebuildKnowledgeIndex?.(); } catch {}
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  applyHostExperienceOps(items, expectedMtimeMs = null) {
+    if (!Array.isArray(items) || !items.length) return false;
+    const valid = [];
+    for (const item of items) {
+      if (valid.length >= MAX_HOST_EXPERIENCE_OPS) break;
+      if (!item || typeof item !== 'object') continue;
+      const text = typeof item.text === 'string' ? item.text.replace(/\s+/g, ' ').trim() : '';
+      const rawSection = typeof item.section === 'string' ? item.section.replace(/\s+/g, ' ').trim() : '';
+      const section = /取向|偏好|套餐|额度|资源/.test(rawSection) ? '用户取向与资源原则' : '工具实操与避坑经验';
+      const replaces = typeof item.replaces === 'string' ? item.replaces.replace(/\s+/g, ' ').trim() : '';
+      if (!text || text.length > 180) continue;
+      if (this.hasSecret(text) || this.hasSecret(replaces)) continue;
+      if (TRANSIENT_HOST_PROFILE_PATTERNS.some(re => re.test(text))) continue;
+      valid.push({ section, text: text.slice(0, 140), replaces });
+    }
+    if (!valid.length) return false;
+
+    try {
+      const snap = readHostExperience(this.platform.dataRoot);
+      if (expectedMtimeMs !== null && snap.mtime_ms && Math.abs(snap.mtime_ms - expectedMtimeMs) > 50) {
+        return false; // Never overwrite fresher manual Settings edit
+      }
+      const sections = new Map([
+        ['用户取向与资源原则', []],
+        ['工具实操与避坑经验', []],
+      ]);
+      let activeSec = '工具实操与避坑经验';
+      for (const rawLine of snap.content.replace(/\r\n/g, '\n').split('\n')) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        if (line.startsWith('##')) {
+          const title = line.replace(/^#+\s*/, '').trim();
+          activeSec = /取向|偏好|套餐|额度|资源/.test(title) ? '用户取向与资源原则' : '工具实操与避坑经验';
+          continue;
+        }
+        if (line.startsWith('#')) continue;
+        sections.get(activeSec).push(line.startsWith('-') ? line : `- ${line}`);
+      }
+
+      let changed = false;
+      for (const { section, text, replaces } of valid) {
+        const list = sections.get(section);
+        const entry = `- ${text}`;
+        const lower = text.toLowerCase();
+        if (list.some(l => l.toLowerCase().includes(lower))) continue;
+        let idx = -1;
+        if (replaces && replaces.length >= 2) {
+          const needle = replaces.toLowerCase();
+          idx = list.findIndex(l => l.toLowerCase().includes(needle));
+        }
+        if (idx >= 0) {
+          list[idx] = entry;
+        } else {
+          list.push(entry);
+          if (list.length > 24) list.splice(0, list.length - 24);
+        }
+        changed = true;
+      }
+      if (!changed) return false;
+      const out = [];
+      for (const [title, list] of sections.entries()) {
+        if (!list.length) continue;
+        out.push(`## ${title}`, ...list, '');
+      }
+      const nextContent = out.join('\n').trim();
+      if (nextContent.length > 15_000) return false;
+      const res = writeHostExperience(this.platform.dataRoot, nextContent, { expectedMtimeMs: expectedMtimeMs !== null ? snap.mtime_ms : null });
+      if (res?.skipped) return false;
+      try {
+        this.platform.rebuildKnowledgeIndex?.();
+        this.platform.emit?.('host_experience');
+      } catch {}
       return true;
     } catch {
       return false;
@@ -396,12 +523,74 @@ export class RoomDreamer {
     if (!Array.isArray(items) || !items.length || !this.platform.knowledge) return updated;
     const dateTag = formatDateTag();
 
+    const mergeMarkdownSection = (existing, sectionHeading, newBody, replaces = '') => {
+      const cleanHeading = sectionHeading.replace(/^#+\s*/, '').trim();
+      const lines = existing.split('\n');
+      const headingRe = /^##\s+(.+?)\s*$/;
+      let startIdx = -1;
+      let endIdx = lines.length;
+      for (let i = 0; i < lines.length; i++) {
+        const m = lines[i].match(headingRe);
+        if (!m) continue;
+        if (startIdx >= 0) {
+          endIdx = i;
+          break;
+        }
+        if (m[1].trim().toLowerCase() === cleanHeading.toLowerCase()) {
+          startIdx = i;
+        }
+      }
+      // Strip redundant leading ## heading from newBody so we merge entries cleanly inside the matched section
+      const newEntriesRaw = newBody.replace(/^##\s+[^\n]+\n*/m, '').trim();
+      const newEntryLines = newEntriesRaw ? newEntriesRaw.split('\n') : [];
+      if (startIdx >= 0) {
+        const sectionHeader = lines[startIdx];
+        const existingSectionLines = lines.slice(startIdx + 1, endIdx);
+        const replaceNeedle = String(replaces || '').trim().toLowerCase();
+        let mergedSection;
+        if (replaceNeedle) {
+          let replaced = false;
+          const out = [];
+          for (const line of existingSectionLines) {
+            if (!replaced && line.toLowerCase().includes(replaceNeedle)) {
+              out.push(...newEntryLines);
+              replaced = true;
+            } else {
+              out.push(line);
+            }
+          }
+          if (!replaced) out.push('', ...newEntryLines);
+          mergedSection = out;
+        } else {
+          // Entry-level deduplicated append: preserve all unrelated lines in the same section!
+          const existingSet = new Set(existingSectionLines.map(l => l.trim().toLowerCase()).filter(Boolean));
+          const toAdd = newEntryLines.filter(l => {
+            const t = l.trim().toLowerCase();
+            return !t || !existingSet.has(t);
+          });
+          if (!toAdd.some(l => l.trim())) return existing + '\n';
+          const trimmedExisting = [...existingSectionLines];
+          while (trimmedExisting.length && !trimmedExisting.at(-1).trim()) trimmedExisting.pop();
+          mergedSection = [...trimmedExisting, ...(trimmedExisting.length ? [''] : []), ...toAdd];
+        }
+        return [...lines.slice(0, startIdx), sectionHeader, '', ...mergedSection, '', ...lines.slice(endIdx)]
+          .join('\n')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim() + '\n';
+      }
+      const bodyLines = newBody.startsWith('## ') ? newBody.split('\n') : [`## ${cleanHeading}`, '', ...newBody.split('\n')];
+      return `${existing}\n\n${bodyLines.join('\n')}\n`.replace(/\n{3,}/g, '\n\n');
+    };
+
     for (const item of items) {
       if (updated.length >= MAX_KNOWLEDGE_UPDATES) break;
       if (!item || typeof item !== 'object') continue;
       const rawPath = typeof item.path === 'string' ? item.path.trim() : '';
       const rawContent = typeof item.content === 'string' ? item.content.replace(/\r\n/g, '\n').trim() : '';
       const summary = typeof item.summary === 'string' ? item.summary.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+      const section = typeof item.section === 'string' ? item.section.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+      const replaces = typeof item.replaces === 'string' ? item.replaces.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+      const mode = item.mode === 'replace' ? 'replace' : 'merge';
       if (!rawPath || !rawContent || rawContent.length > 16_000) continue;
 
       let relPath;
@@ -418,14 +607,26 @@ export class RoomDreamer {
         if (this.platform.knowledge.exists(relPath)) {
           const existing = this.platform.knowledge.read(relPath).content.replace(/\r\n/g, '\n').trim();
           if (existing.includes(rawContent)) continue;
-          const heading = summary ? `## 更新（${dateTag} · ${summary}）` : `## 更新（${dateTag}）`;
-          nextDoc = `${existing}\n\n${heading}\n\n${rawContent}\n`;
+          if (mode === 'replace') {
+            nextDoc = rawContent.startsWith('#') ? `${rawContent}\n` : `# ${summary || posix.basename(relPath, '.md')}\n\n${rawContent}\n`;
+          } else if (section) {
+            nextDoc = mergeMarkdownSection(existing, section, rawContent, replaces);
+          } else {
+            const firstH2 = rawContent.match(/^##\s+(.+)$/m)?.[1]?.trim();
+            if (firstH2) {
+              nextDoc = mergeMarkdownSection(existing, firstH2, rawContent, replaces);
+            } else {
+              const heading = summary ? `## ${summary}（${dateTag}）` : `## 补充记录（${dateTag}）`;
+              nextDoc = mergeMarkdownSection(existing, heading, rawContent, replaces);
+            }
+          }
         } else {
           const title = summary || posix.basename(relPath, '.md');
           nextDoc = rawContent.startsWith('#') ? `${rawContent}\n` : `# ${title}\n\n${rawContent}\n`;
         }
         if (nextDoc.length > 500_000) continue;
         this.platform.knowledge.write(relPath, nextDoc);
+        this.platform.rebuildKnowledgeIndex?.();
         updated.push(relPath);
       } catch {
         // Non-fatal: skip failed knowledge write

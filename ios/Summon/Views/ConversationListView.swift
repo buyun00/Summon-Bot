@@ -624,9 +624,13 @@ struct ConversationListView: View {
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
                     .presentationCornerRadius(28)
-                case .quota(let role):
+                case .quota(let tankID):
+                    let allTanks = modelQuotaTanks(from: store.modelSummary)
+                    let selectedTank = allTanks.first(where: { $0["id"].stringValue == tankID })
+                        ?? allTanks.first
+                        ?? store.modelSummary[tankID]
                     NavigationStack {
-                        ModelQuotaDetailsView(item: store.modelSummary[role], embedded: true)
+                        ModelQuotaDetailsView(item: selectedTank, allTanks: allTanks, embedded: true)
                     }
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
@@ -1071,20 +1075,25 @@ struct ConversationListView: View {
     }
 
     private var profileMenu: some View {
-        let chat = store.modelSummary["chat"]
-        let work = store.modelSummary["work"]
+        let allTanks = modelQuotaTanks(from: store.modelSummary)
+        let visibleTanks = Array(allTanks.prefix(4))
+        let columns = visibleTanks.count > 2
+            ? [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+            : Array(repeating: GridItem(.flexible(), spacing: 10), count: max(1, visibleTanks.count))
         return VStack(spacing: 4) {
-            HStack(spacing: 12) {
-                ModelQuotaSignal(item: chat, label: "聊天模型") {
-                    openProfileSheet(.quota("chat"))
-                }
-                if work.object != nil {
-                    let workLabel = work["roleLabel"].stringValue.isEmpty ? "工作引擎" : work["roleLabel"].stringValue
-                    ModelQuotaSignal(item: work, label: workLabel) {
-                        openProfileSheet(.quota("work"))
+            if !visibleTanks.isEmpty {
+                LazyVGrid(columns: columns, spacing: 8) {
+                    ForEach(Array(visibleTanks.enumerated()), id: \.offset) { _, tank in
+                        let tankID = tank["id"].stringValue.isEmpty ? "chat" : tank["id"].stringValue
+                        let label = !tank["label"].stringValue.isEmpty
+                            ? tank["label"].stringValue
+                            : (!tank["name"].stringValue.isEmpty ? tank["name"].stringValue : "额度")
+                        ModelQuotaSignal(item: tank, label: label) {
+                            openProfileSheet(.quota(tankID))
+                        }
                     }
-                }
-            }.padding(.vertical, 6)
+                }.padding(.vertical, 6)
+            }
             Divider().padding(.vertical, 4)
             profileMenuButton("面板", symbol: "square.stack.3d.up") { openProfileSheet(.panel) }
             profileMenuButton("设置", symbol: "gearshape") { openProfileSheet(.settings) }

@@ -1,12 +1,84 @@
+import { readHostExperience, writeHostExperience } from '../bot-management/folders.mjs';
+import { discoverLocalTools } from './local-history-scanner.mjs';
 import { reject } from './contract.mjs';
+
+function mutateHostExperience(dataRoot, { text = '', section = '', replaces = '', remove = false } = {}) {
+  const cleanText = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+  const cleanReplaces = String(replaces || '').replace(/\s+/g, ' ').trim();
+  const snap = readHostExperience(dataRoot);
+  const sections = new Map([
+    ['用户取向与资源原则', []],
+    ['工具实操与避坑经验', []],
+  ]);
+  let activeSec = '工具实操与避坑经验';
+  for (const rawLine of snap.content.replace(/\r\n/g, '\n').split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('##')) {
+      const title = line.replace(/^#+\s*/, '').trim();
+      activeSec = /取向|偏好|套餐|额度|资源|pref/i.test(title) ? '用户取向与资源原则' : '工具实操与避坑经验';
+      continue;
+    }
+    if (line.startsWith('#')) continue;
+    sections.get(activeSec).push(line.startsWith('-') ? line : `- ${line}`);
+  }
+
+  if (remove) {
+    const needle = (cleanReplaces || cleanText).toLowerCase();
+    if (!needle) reject('invalid_arguments', '删除本机活经验时请提供 replaces 或 experience_text 关键字');
+    let removed = 0;
+    for (const [k, list] of sections.entries()) {
+      const kept = list.filter(l => !l.toLowerCase().includes(needle));
+      removed += list.length - kept.length;
+      sections.set(k, kept);
+    }
+    const out = [];
+    for (const [title, list] of sections.entries()) {
+      if (list.length) out.push(`## ${title}`, ...list, '');
+    }
+    const saved = writeHostExperience(dataRoot, out.join('\n').trim());
+    return { removed, ...saved };
+  }
+
+  if (!cleanText) reject('invalid_arguments', '请提供 experience_text 内容');
+  const targetSec = /取向|偏好|套餐|额度|资源|pref/i.test(String(section || ''))
+    ? '用户取向与资源原则'
+    : '工具实操与避坑经验';
+  const list = sections.get(targetSec);
+  const entry = `- ${cleanText}`;
+  let replaced = false;
+  if (cleanReplaces && cleanReplaces.length >= 2) {
+    const needle = cleanReplaces.toLowerCase();
+    for (const [secKey, secList] of sections.entries()) {
+      const idx = secList.findIndex(l => l.toLowerCase().includes(needle));
+      if (idx >= 0) {
+        if (secKey === targetSec) secList[idx] = entry;
+        else {
+          secList.splice(idx, 1);
+          list.push(entry);
+        }
+        replaced = true;
+        break;
+      }
+    }
+  }
+  if (!replaced && !list.some(l => l.toLowerCase().includes(cleanText.toLowerCase()))) {
+    list.push(entry);
+    if (list.length > 24) list.splice(0, list.length - 24);
+  }
+  const out = [];
+  for (const [title, items] of sections.entries()) {
+    if (items.length) out.push(`## ${title}`, ...items, '');
+  }
+  return writeHostExperience(dataRoot, out.join('\n').trim());
+}
 
 export async function compactModelsSettingsSnapshot(models) {
   const snap = await models.snapshot();
   return {
     active_id: snap.activeId ?? null,
-    primary_engine_id: snap.primaryEngineId ?? null,
     chat: snap.chat,
-    work: snap.work,
+    tanks: snap.tanks || [],
     connections: (snap.connections || []).map(conn => ({
       id: conn.id,
       kind: conn.kind,
@@ -35,9 +107,10 @@ export async function compactModelsSettingsSnapshot(models) {
     enabled_engines: (snap.enabledEngines || []).map(eng => ({
       id: eng.id,
       name: eng.name,
-      primary: Boolean(eng.primary),
+      runtime_shape: eng.runtime_shape || 'session',
       installed: Boolean(eng.installed),
       available: Boolean(eng.available),
+      ...(eng.stamina ? { stamina: eng.stamina.text } : {}),
       tiers: eng.tiers,
       model_source: eng.modelSource,
       models: (eng.models || []).slice(0, 40),
@@ -49,14 +122,11 @@ export async function compactModelsSettingsSnapshot(models) {
 
 export async function compactEnginesSnapshot(platform, { fresh = false } = {}) {
   const catalog = platform.models.catalog();
-  const primaryId = platform.models.primaryEngineId(catalog);
   const list = platform.engines.list({ fresh });
-  const ordered = primaryId
-    ? [...list.filter(item => item.id === primaryId), ...list.filter(item => item.id !== primaryId)]
-    : list;
-  return Promise.all(ordered.map(async item => {
+  return Promise.all(list.map(async item => {
     const tiers = platform.models.engineTiersFor(catalog, item.id);
     const cooldown = platform.exec?.engineCooldown?.(item.id) || null;
+    const stamina = platform.models.engineStaminaSummary?.(item, catalog) || null;
     let discovered = { source: 'preset', models: [] };
     if (item.available || item.installed) {
       try { discovered = await platform.engines.discoverModels(item.id, { fresh: false }); } catch {}
@@ -64,6 +134,8 @@ export async function compactEnginesSnapshot(platform, { fresh = false } = {}) {
     return {
       id: item.id,
       name: item.name,
+      short_label: item.short_label || item.name,
+      runtime_shape: item.runtime_shape || 'session',
       summary: item.summary,
       protocol: item.protocol,
       command: item.command,
@@ -74,10 +146,10 @@ export async function compactEnginesSnapshot(platform, { fresh = false } = {}) {
       enabled: item.enabled,
       enabled_override: item.enabled_override,
       available: item.available,
-      primary: item.id === primaryId,
       env_slots: item.env_slots,
       ...(item.runtime_error ? { runtime_error: item.runtime_error } : {}),
       ...(cooldown ? { cooldown } : {}),
+      ...(stamina ? { stamina } : {}),
       tiers,
       model_source: discovered.source,
       models: (discovered.models || []).slice(0, 40),
@@ -210,24 +282,17 @@ export const modelEngineSettingActions = new Map(Object.entries({
   },
 
   async set_model_routing(platform, args) {
-    if (args.role_routing === undefined && args.engine_routing === undefined && args.primary_engine_id === undefined) {
-      reject('invalid_arguments', '请至少提供 role_routing、engine_routing 或 primary_engine_id 之一');
-    }
-    if (args.primary_engine_id) {
-      const eng = platform.engines.get(args.primary_engine_id, { fresh: true });
-      if (!eng.enabled) platform.engines.setEnabled(args.primary_engine_id, true);
+    if (args.role_routing === undefined && args.engine_routing === undefined) {
+      reject('invalid_arguments', '请至少提供 role_routing 或 engine_routing 之一');
     }
     const result = await platform.models.saveRouting({
       ...(args.role_routing !== undefined ? { roleRouting: args.role_routing } : {}),
       ...(args.engine_routing !== undefined ? { engineRouting: args.engine_routing } : {}),
-      ...(args.primary_engine_id !== undefined ? { primaryEngineId: args.primary_engine_id } : {}),
       merge: args.merge !== false,
     });
-    if (args.primary_engine_id !== undefined) platform.emit('engine');
     platform.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: null });
     return {
       active_id: result.activeId ?? null,
-      primary_engine_id: result.primaryEngineId ?? null,
       role_routing: result.roleRouting,
       engine_routing: result.engineRouting,
     };
@@ -252,28 +317,8 @@ export const modelEngineSettingActions = new Map(Object.entries({
     platform.nerves?.onEngineChanged?.(args.engine_id, { reason: updated.enabled ? 'enabled' : 'disabled', enabled: Boolean(updated.enabled) });
     if (updated?.available) platform.models.ensureEngineRouting(args.engine_id);
     if (!platform.models.closing) void platform.models.refreshUsage(false).catch(() => {});
-    const primaryId = platform.models.primaryEngineId?.() ?? null;
     return {
-      engine: { ...updated, primary: updated.id === primaryId, cooldown: platform.exec?.engineCooldown?.(updated.id) || null },
-      primary_engine_id: primaryId,
-    };
-  },
-
-  async set_primary_engine(platform, args) {
-    const engineId = args.engine_id === undefined ? null : args.engine_id;
-    if (engineId) {
-      const eng = platform.engines.get(engineId, { fresh: true });
-      if (!eng.enabled) platform.engines.setEnabled(engineId, true);
-    }
-    const result = await platform.models.setPrimaryEngine(engineId);
-    if (engineId) {
-      const current = platform.engines.get(engineId, { fresh: true });
-      if (current?.available) platform.models.ensureEngineRouting(engineId);
-    }
-    platform.emit('engine');
-    return {
-      primary_engine_id: result.primaryEngineId ?? null,
-      work: result.work,
+      engine: { ...updated, cooldown: platform.exec?.engineCooldown?.(updated.id) || null },
     };
   },
 
@@ -291,19 +336,14 @@ export const modelEngineSettingActions = new Map(Object.entries({
     platform.emit('models.changed');
     platform.nerves?.onEngineChanged?.(saved.id, { reason: 'acp_saved', enabled: Boolean(saved.enabled) });
     if (saved?.available) platform.models.ensureEngineRouting(saved.id);
-    const primaryId = platform.models.primaryEngineId?.() ?? null;
     return {
-      engine: { ...saved, primary: saved.id === primaryId, cooldown: platform.exec?.engineCooldown?.(saved.id) || null },
-      primary_engine_id: primaryId,
+      engine: { ...saved, cooldown: platform.exec?.engineCooldown?.(saved.id) || null },
     };
   },
 
   async remove_engine(platform, args) {
     if (!args.engine_id) reject('invalid_arguments', '请提供要移除的工作引擎 engine_id');
     const result = platform.engines.removeEngine(args.engine_id);
-    if (platform.models.primaryEngineId?.() === args.engine_id) {
-      await platform.models.setPrimaryEngine(null);
-    }
     platform.emit('engine');
     platform.emit('models.changed');
     return result;
@@ -324,39 +364,71 @@ export const modelEngineSettingActions = new Map(Object.entries({
     if (args.engine_id) {
       return { engine_id: args.engine_id, profile: platform.capabilityProfile.probeEngine(args.engine_id, { write: true }) };
     }
-    return { profile: platform.capabilityProfile.probeAll({ write: true }) };
+    const discoveredTools = discoverLocalTools({ registeredEngines: platform.engines.list({ fresh: true }) });
+    const profile = platform.capabilityProfile.probeAll({ write: true, discoveredTools });
+    platform.nerves?.setupDeclarationWatchers?.();
+    platform.rebuildKnowledgeIndex();
+    return { profile };
   },
 
-  save_engine_capabilities(platform, args) {
-    if (!args.engine_id) reject('invalid_arguments', '请提供工作引擎 engine_id');
-    platform.nerves?.suppressSelfWrite?.(`engine:${args.engine_id}`, 30_000);
-    const saved = platform.capabilityProfile.recordVerifiedEngineCheck(args.engine_id, {
-      ...(Array.isArray(args.capabilities) ? { capabilities: args.capabilities } : {}),
-      ...(Array.isArray(args.input_modalities) ? { input_modalities: args.input_modalities } : {}),
-      ...(typeof args.best_for === 'string' ? { best_for: args.best_for } : {}),
-      ...(Array.isArray(args.mcp_servers) ? { mcp_servers: args.mcp_servers } : {}),
-      check: { capability: 'onboarding_interview', ok: true },
-    });
-    platform.emit('engine');
-    return { engine_id: args.engine_id, profile: saved };
-  },
+  record_capability_memory(platform, args) {
+    const out = {};
+    let didWork = false;
 
-  record_host_tool(platform, args) {
+    if (args.discover === true) {
+      const discoveredTools = discoverLocalTools({ registeredEngines: platform.engines.list({ fresh: true }) });
+      const profile = platform.capabilityProfile.probeAll({ write: true, discoveredTools });
+      platform.nerves?.setupDeclarationWatchers?.();
+      out.discovered_tools = profile.discovered_tools || [];
+      didWork = true;
+    }
+
+    if (args.experience_text !== undefined || args.remove === true) {
+      out.host_experience = mutateHostExperience(platform.dataRoot, {
+        text: args.experience_text || '',
+        section: args.experience_section || '',
+        replaces: args.replaces || '',
+        remove: args.remove === true,
+      });
+      platform.emit('host_experience');
+      didWork = true;
+    }
+
     const toolName = args.tool_name || args.name || args.command;
-    if (!toolName || typeof toolName !== 'string' || !toolName.trim()) {
-      reject('invalid_arguments', '请提供工具名 tool_name（如 git、ffmpeg、godot）');
+    if (toolName && typeof toolName === 'string' && toolName.trim()) {
+      const savedTool = platform.capabilityProfile.recordHostTool({
+        name: toolName,
+        path: args.tool_path || args.path || '',
+        version: args.tool_version || '',
+        status: args.tool_status || 'available',
+        note: args.tool_note || args.summary || '',
+        source: 'bot_recorded',
+      });
+      if (!savedTool) {
+        reject('invalid_arguments', '无效的本机工具记录参数（路径不存在或工具名不合法）');
+      }
+      out.tool = savedTool;
+      out.known_tools = platform.capabilityProfile.knownHostTools();
+      didWork = true;
     }
-    const saved = platform.capabilityProfile.recordHostTool({
-      name: toolName,
-      path: args.tool_path || args.path || '',
-      version: args.tool_version || '',
-      status: args.tool_status || 'available',
-      note: args.tool_note || args.summary || '',
-      source: 'bot_recorded',
-    });
-    if (!saved) {
-      reject('invalid_arguments', '无效的本机工具记录参数（路径不存在或工具名不合法）');
+
+    if (args.engine_id) {
+      platform.nerves?.suppressSelfWrite?.(`engine:${args.engine_id}`, 30_000);
+      out.engine_profile = platform.capabilityProfile.recordVerifiedEngineCheck(args.engine_id, {
+        ...(Array.isArray(args.capabilities) ? { capabilities: args.capabilities } : {}),
+        ...(Array.isArray(args.input_modalities) ? { input_modalities: args.input_modalities } : {}),
+        ...(typeof args.best_for === 'string' ? { best_for: args.best_for } : {}),
+        ...(Array.isArray(args.mcp_servers) ? { mcp_servers: args.mcp_servers } : {}),
+        check: { capability: 'verified_check', ok: true },
+      });
+      platform.emit('engine');
+      didWork = true;
     }
-    return { tool: saved, known_tools: platform.capabilityProfile.knownHostTools() };
+
+    if (!didWork) {
+      reject('invalid_arguments', '请至少提供 experience_text、tool_name、engine_id 或 discover:true 之一');
+    }
+    platform.rebuildKnowledgeIndex();
+    return out;
   },
 }));

@@ -1709,7 +1709,7 @@ async function handshake() {
       }
     };
     stream.onmessage = onStream;
-    for (const type of ['change', 'state', 'message', 'room', 'delivery', 'execution', 'onboarding', 'workspace', 'engine', 'user_profile', 'host_profile', 'ui_preferences', 'field', 'proactive_settings']) stream.addEventListener(type, onStream);
+    for (const type of ['change', 'state', 'message', 'room', 'delivery', 'execution', 'onboarding', 'workspace', 'engine', 'user_profile', 'host_profile', 'host_experience', 'ui_preferences', 'field', 'proactive_settings']) stream.addEventListener(type, onStream);
     stream.onerror = () => { ui.streamConnected = false; scheduleRefresh(); };
   }
   return true;
@@ -1762,7 +1762,7 @@ async function refresh(force = false, syncRoom = true) {
     if (!synced || generation !== ui.nodeGeneration) return;
     const prevUserProfile = state.userProfile ? JSON.stringify(state.userProfile) : '';
     const prevFieldSig = JSON.stringify({ fieldSummary: state.fieldSummary, proactiveSettings: state.proactiveSettings });
-    const prevModelSig = JSON.stringify({ modelSettings: state.modelSettings, engines: state.engines });
+    const prevModelSig = JSON.stringify({ modelSettings: state.modelSettings, engines: state.engines, hostExperience: state.hostExperience?.updated_at });
     ui.stateSnapshot = synced.snapshot; ui.stateCursor = synced.cursor;
     Object.assign(state, synced.snapshot, { rooms:[...synced.snapshot.rooms], archivedRooms:[...(synced.snapshot.archivedRooms || [])] });
     const latestRoom = ui.messageCache.get(activeID);
@@ -1787,8 +1787,9 @@ async function refresh(force = false, syncRoom = true) {
     }
     globalThis.SummonModels.sync(state.modelSettings);
     globalThis.SummonModels.syncEngines?.(state.engines);
+    if (state.hostExperience) globalThis.SummonModels.syncHostExperience?.(state.hostExperience);
     globalThis.SummonModels.start({ api, render: renderModelsView, toast, refresh });
-    const nextModelSig = JSON.stringify({ modelSettings: state.modelSettings, engines: state.engines });
+    const nextModelSig = JSON.stringify({ modelSettings: state.modelSettings, engines: state.engines, hostExperience: state.hostExperience?.updated_at });
     if (prevModelSig !== nextModelSig) {
       globalThis.SummonModels.invalidate?.();
       const settingsModal = $('#modal');
@@ -2115,6 +2116,7 @@ async function restoreCachedState() {
       if (state.uiPreferences) applyServerUiPreferences(state.uiPreferences);
       globalThis.SummonModels.sync(state.modelSettings);
       globalThis.SummonModels.syncEngines?.(state.engines);
+      if (state.hostExperience) globalThis.SummonModels.syncHostExperience?.(state.hostExperience);
       if (!ui.creatingRoom && (!roomById(ui.roomId) || directRoom(roomById(ui.roomId)))) {
         ui.roomId = defaultGroupRoom()?.id ?? null;
         if (!ui.roomId) ui.creatingRoom = true;

@@ -1,5 +1,5 @@
 import { eggbotRole, summonHubRoomId } from '../bot-management/roles.mjs';
-import { validateBotRelPath, writeBotFolderFile, writeHostProfile } from '../bot-management/folders.mjs';
+import { validateBotRelPath, writeBotFolderFile, writeHostExperience, writeHostProfile } from '../bot-management/folders.mjs';
 import { botRecords } from '../bot-management/service.mjs';
 import { waitRecords } from './calls.mjs';
 import { idOf, identity, readTools, reject, validateTool } from './contract.mjs';
@@ -140,18 +140,20 @@ export async function executeTool(platform, name, rawArgs, input) {
       platform.emit('bot', result);
       return { result, call_id: record.id };
     }
-    if (name === 'save_file' && args.space.kind === 'user' && args.space.id === 'user' && String(args.path || '').trim() === 'host-profile.md') {
+    if (name === 'save_file' && args.space.kind === 'user' && args.space.id === 'user' && ['host-profile.md', 'host-experience.md'].includes(String(args.path || '').trim())) {
+      const targetName = String(args.path || '').trim();
       if (context.session) {
-        reject('configuration_forbidden', 'Work Sessions cannot directly modify host-profile.md; return insights to the Room conversation', 403);
+        reject('configuration_forbidden', `Work Sessions cannot directly modify ${targetName}; return insights to the Room conversation`, 403);
       }
       const content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
-      if (typeof content !== 'string') reject('invalid_content', 'Provide text content when updating host-profile.md');
-      const written = writeHostProfile(platform.dataRoot, content);
+      if (typeof content !== 'string') reject('invalid_content', `Provide text content when updating ${targetName}`);
+      const isExp = targetName === 'host-experience.md';
+      const written = isExp ? writeHostExperience(platform.dataRoot, content) : writeHostProfile(platform.dataRoot, content);
       platform.rebuildKnowledgeIndex();
-      platform.emit('host_profile');
+      platform.emit(isExp ? 'host_experience' : 'host_profile');
       const result = platform.store.transaction(() => {
         platform.calls.bind(record.id, { target: args.space });
-        return platform.calls.finish(record.id, 'completed', { kind: 'host_profile', path: 'host-profile.md', ...written });
+        return platform.calls.finish(record.id, 'completed', { kind: isExp ? 'host_experience' : 'host_profile', path: targetName, ...written });
       });
       return { result, call_id: record.id };
     }

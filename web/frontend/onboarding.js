@@ -15,12 +15,9 @@
     { id: 'openai-compatible', kind: 'api', name: '自定义 API', subtitle: 'Token Plan / 本机', provider: 'openai-compatible', api: 'openai-completions', baseUrl: '', defaultModel: '' },
   ];
 
-  const ENGINE_ORDER = ['agy', 'codex', 'opencode', 'claude-code', 'grok-build'];
-
   const ob = {
     open: false,
     preview: false,
-    stage: 'model', // 'model' | 'engine'
     morphing: false,
     selectedProvider: 'codex',
     userPickedProvider: false,
@@ -36,12 +33,6 @@
     oauthConnId: null,
     oauthState: null,
     oauthTimer: null,
-    engines: [],
-    enginesLoaded: false,
-    enginesLoading: false,
-    suggestedEngineId: null,
-    selectedEngineId: 'none',
-    userPickedEngine: false,
     callbacks: null,
   };
 
@@ -90,94 +81,6 @@
       : '';
   }
 
-  function renderEngineIcon(engine) {
-    if (!window.SummonModelIcons?.svg) return '';
-    const provider = engine.id === 'grok-build' ? 'grok' : engine.id;
-    return window.SummonModelIcons.svg({ role: 'executor', id: engine.id, provider }, 17);
-  }
-
-  function sortEngines(items, suggestedId = null) {
-    const rankOf = id => {
-      const idx = ENGINE_ORDER.indexOf(id);
-      return idx >= 0 ? idx : ENGINE_ORDER.length;
-    };
-    return [...(items || [])].sort((a, b) => {
-      if (suggestedId && a.id === suggestedId && b.id !== suggestedId) return -1;
-      if (suggestedId && b.id === suggestedId && a.id !== suggestedId) return 1;
-      if (Boolean(a.installed) !== Boolean(b.installed)) return a.installed ? -1 : 1;
-      const ra = rankOf(a.id);
-      const rb = rankOf(b.id);
-      if (ra !== rb) return ra - rb;
-      return String(a.id).localeCompare(String(b.id));
-    });
-  }
-
-  function defaultSelectedEngine(engines, suggestedId) {
-    if (suggestedId) {
-      const matched = engines.find(item => item.id === suggestedId);
-      if (matched && (suggestedId === 'codex' || suggestedId === 'grok-build' || matched.installed)) {
-        return matched.id;
-      }
-    }
-    const installed = engines.find(item => item.installed);
-    return installed ? installed.id : 'none';
-  }
-
-  function selectEngine(id) {
-    ob.userPickedEngine = true;
-    ob.selectedEngineId = id || 'none';
-    ob.phase = 'idle';
-    ob.statusText = '';
-    render();
-  }
-
-  async function loadEngines({ force = false } = {}) {
-    const api = ob.callbacks?.api;
-    if (ob.enginesLoading) return;
-    if (ob.enginesLoaded && !force) return;
-    ob.enginesLoading = true;
-    if (force && ob.open && ob.stage === 'engine') render();
-    try {
-      const tasks = api
-        ? [
-            api('/api/engines'),
-            !ob.activeModelLabel ? api('/api/model-settings') : Promise.resolve(null),
-          ]
-        : [];
-      const [enginesRes, catalogRes] = tasks.length
-        ? await Promise.allSettled(tasks)
-        : [{ status: 'rejected' }, { status: 'rejected' }];
-
-      let items = [];
-      if (enginesRes.status === 'fulfilled' && Array.isArray(enginesRes.value?.items)) {
-        items = enginesRes.value.items;
-      } else if (ob.preview) {
-        items = [
-          { id: 'agy', name: 'Antigravity (AGY)', summary: 'Google Antigravity CLI（agy）：支持多步工程开发与排障', command: 'agy', installed: false },
-          { id: 'codex', name: 'Codex', summary: 'OpenAI Codex CLI：多文件编码、工程重构与构建排障', command: 'codex', installed: false },
-          { id: 'opencode', name: 'OpenCode (ACP)', summary: 'OpenCode CLI（ACP 标准协议）：支持多模型编码开发与排障', command: 'opencode', installed: false },
-          { id: 'claude-code', name: 'Claude Code', summary: 'Anthropic Claude Code CLI：多文件代码实现、架构重构与深度排障', command: 'claude', installed: false },
-          { id: 'grok-build', name: 'Grok Build', summary: 'xAI Grok Build CLI：代码开发、工程调研与自动化脚本任务', command: 'grok', installed: false },
-        ];
-      }
-      if (catalogRes.status === 'fulfilled' && catalogRes.value) {
-        ob.catalog = catalogRes.value;
-        const active = catalogRes.value.connections?.find(c => c.id === catalogRes.value.activeId && c.configured);
-        if (active && !ob.activeModelLabel) {
-          ob.activeModelLabel = active.model ? `${active.name}（${active.model}）` : active.name;
-        }
-      }
-      ob.engines = sortEngines(items, ob.suggestedEngineId);
-      ob.enginesLoaded = true;
-      if (!ob.userPickedEngine) {
-        ob.selectedEngineId = defaultSelectedEngine(ob.engines, ob.suggestedEngineId);
-      }
-    } finally {
-      ob.enginesLoading = false;
-      if (ob.open && ob.stage === 'engine') render();
-    }
-  }
-
   function selectProvider(id, { userInitiated = true } = {}) {
     stopOAuthPoll();
     if (userInitiated) ob.userPickedProvider = true;
@@ -204,7 +107,7 @@
     if (!api || ob.localLoading) return;
     if (ob.localLoaded && !force) return;
     ob.localLoading = true;
-    if (force && ob.open && ob.stage === 'model') render();
+    if (force && ob.open) render();
     try {
       const [catalogRes, localRes] = await Promise.allSettled([
         api('/api/model-settings'),
@@ -239,7 +142,7 @@
       if (!ob.draft.model && models[0]?.id) ob.draft.model = models[0].id;
     } finally {
       ob.localLoading = false;
-      if (ob.open && ob.stage === 'model') render();
+      if (ob.open) render();
     }
   }
 
@@ -267,7 +170,7 @@
     const previewActiveBanner = ob.preview && activeExisting
       ? `<div class="ob-preview-existing">
           <span>当前已接入 <strong>${esc(activeExisting.name)}</strong>（${esc(activeExisting.model)}）</span>
-          <button type="button" class="ob-primary-btn" data-ob-action="preview-next" ${ob.busy ? 'disabled' : ''}>预览下一步 →</button>
+          <button type="button" class="ob-primary-btn" data-ob-action="close-preview" ${ob.busy ? 'disabled' : ''}>进入工作台 →</button>
         </div>`
       : '';
 
@@ -302,7 +205,7 @@
         formBody = `<div class="ob-oauth-box is-detected">
           <div class="ob-oauth-detected-head">
             <strong>检测到本机已有 ${subLabel} 订阅</strong>
-            <small>直接复用本机登录态，下一步可按需启用工作引擎</small>
+            <small>直接复用本机登录态，接通后即可直接进入维护群（本机工具将后台自动感知）</small>
           </div>
           <div class="ob-oauth-actions">
             <button type="button" class="ob-primary-btn" data-ob-action="import-local" data-kind="${esc(def.kind)}" ${ob.busy ? 'disabled' : ''}>
@@ -372,90 +275,19 @@
 
     return `
       <div class="ob-window-bar">
-        <span class="ob-window-brand"><span data-ob-brand-text>Summon Bot</span> <span class="ob-step-dots"><span class="ob-step-dot is-active"></span><span class="ob-step-dot"></span></span></span>
+        <span class="ob-window-brand"><span data-ob-brand-text>Summon Bot</span></span>
         <div class="ob-window-controls">${ob.preview ? '<button type="button" class="ob-ghost-pill" data-ob-action="close-preview">退出预览</button>' : ''}</div>
       </div>
       <div class="ob-model-scroll">
         <header class="ob-hero">
           <div class="ob-hero-face ${faceClass}">${avatarSvg('bot-default-eggbot-local', 60, faceState)}</div>
           <h1>点亮你的第一个 AI</h1>
-          <p>选择本机订阅或任意模型 API，接通后即可直接进入维护群开始个性化配置。</p>
+          <p>选择本机订阅或任意模型 API，接通后即可直接进入维护群；本机已安装的工具会平等自动感知，无需预设主引擎。</p>
         </header>
         ${previewActiveBanner}
         ${providerGrid}
         ${formBody}
         ${statusBar}
-      </div>
-    `;
-  }
-
-  function renderEngineStage() {
-    const faceState = ob.busy ? 'work' : 'idle';
-    const selectedEngine = ob.engines.find(item => item.id === ob.selectedEngineId) || null;
-    const modelHint = ob.activeModelLabel ? `已接通 ${ob.activeModelLabel}。` : '';
-    const statusBar = ob.statusText
-      ? `<div class="ob-status ${ob.phase === 'error' ? 'is-error' : 'is-info'}" role="status">
-          ${ob.busy ? '<span class="ob-spinner"></span>' : ''}
-          <span>${esc(ob.statusText)}</span>
-        </div>`
-      : '';
-
-    const engineCards = !ob.enginesLoaded
-      ? `<div class="ob-oauth-box"><small class="ob-detecting"><span class="ob-spinner"></span>正在探测本机工作引擎…</small></div>`
-      : `<div class="ob-engine-list" role="radiogroup" aria-label="选择工作引擎">
-          ${ob.engines.map(engine => {
-            const selected = ob.selectedEngineId === engine.id;
-            const isMatched = Boolean(ob.suggestedEngineId && ob.suggestedEngineId === engine.id);
-            return `<button type="button" role="radio" aria-checked="${selected}" class="ob-engine-card ${selected ? 'is-selected' : ''}" data-ob-action="pick-engine" data-engine="${esc(engine.id)}" ${ob.busy ? 'disabled' : ''}>
-              <span class="ob-engine-radio" aria-hidden="true"></span>
-              <span class="ob-engine-body">
-                <span class="ob-engine-head">
-                  <span class="ob-engine-title">${renderEngineIcon(engine)}<strong>${esc(engine.name)}</strong></span>
-                  <span class="ob-engine-tags">
-                    ${isMatched ? '<span class="ob-engine-tag is-match">与当前模型匹配</span>' : ''}
-                    <span class="ob-engine-tag ${engine.installed ? 'is-detected' : ''}">${engine.installed ? '本机已检测到' : '未检测到 CLI'}</span>
-                  </span>
-                </span>
-                ${engine.summary ? `<p class="ob-engine-summary">${esc(engine.summary)}</p>` : ''}
-                ${engine.command ? `<span class="ob-engine-cmd">命令：<code>${esc(engine.command)}</code>${engine.detected_path ? ` · ${esc(engine.detected_path)}` : ''}</span>` : ''}
-              </span>
-            </button>`;
-          }).join('')}
-          <button type="button" role="radio" aria-checked="${ob.selectedEngineId === 'none'}" class="ob-engine-card is-skip ${ob.selectedEngineId === 'none' ? 'is-selected' : ''}" data-ob-action="pick-engine" data-engine="none" ${ob.busy ? 'disabled' : ''}>
-            <span class="ob-engine-radio" aria-hidden="true"></span>
-            <span class="ob-engine-body">
-              <span class="ob-engine-head">
-                <span class="ob-engine-title"><strong>暂不接入工作引擎</strong></span>
-                <span class="ob-engine-tags"><span class="ob-engine-tag">仅使用对话模型</span></span>
-              </span>
-              <p class="ob-engine-summary">直接进入工作台；后续随时可在「设置 → 模型与引擎」中启用与体检。</p>
-            </span>
-          </button>
-        </div>`;
-
-    const ctaLabel = ob.busy
-      ? `<span class="ob-spinner"></span>正在进入工作台…`
-      : selectedEngine
-        ? `启用 ${esc(selectedEngine.name)} 并进入 →`
-        : '直接进入工作台 →';
-
-    return `
-      <div class="ob-window-bar">
-        <span class="ob-window-brand"><span data-ob-brand-text>Summon Bot · 选择工作引擎</span> <span class="ob-step-dots"><span class="ob-step-dot is-done"></span><span class="ob-step-dot is-active"></span></span></span>
-        <div class="ob-window-controls">${ob.preview ? '<button type="button" class="ob-ghost-pill" data-ob-action="close-preview">退出预览</button>' : ''}</div>
-      </div>
-      <div class="ob-model-scroll">
-        <header class="ob-hero">
-          <div class="ob-hero-face">${avatarSvg('bot-default-eggbot-local', 56, faceState)}</div>
-          <h1>选择要对接的工作引擎</h1>
-          <p>${esc(modelHint)}选定后将直接进入维护群，引擎能力体检会在后台自动完成，不阻塞开始。</p>
-        </header>
-        ${engineCards}
-        ${statusBar}
-        <div class="ob-actions">
-          <button type="button" class="ob-secondary-btn" data-ob-action="redetect-engines" ${ob.busy || ob.enginesLoading ? 'disabled' : ''}>重新检测</button>
-          <button type="button" class="ob-primary-btn" data-ob-action="confirm-engine" ${ob.busy || !ob.enginesLoaded ? 'disabled' : ''}>${ctaLabel}</button>
-        </div>
       </div>
     `;
   }
@@ -466,34 +298,9 @@
     const stage = root.querySelector('#ob-stage');
     if (!stage) return;
     root.classList.remove('is-stage-bot');
-    if (ob.stage === 'engine') {
-      stage.dataset.mountedStage = 'engine';
-      stage.innerHTML = renderEngineStage();
-      window.SummonAvatars?.hydrate?.(stage);
-      return;
-    }
     stage.dataset.mountedStage = 'model';
     stage.innerHTML = renderModelStage();
     window.SummonAvatars?.hydrate?.(stage);
-  }
-
-  async function morphToEngineStage({ suggestedEngineId = null, preview = false } = {}) {
-    stopOAuthPoll();
-    ob.stage = 'engine';
-    ob.busy = false;
-    ob.phase = 'idle';
-    ob.statusText = '';
-    ob.suggestedEngineId = suggestedEngineId || null;
-    ob.userPickedEngine = false;
-    ob.enginesLoaded = false;
-    const stageEl = document.querySelector('#ob-stage');
-    if (stageEl) delete stageEl.dataset.mountedStage;
-    if (window.SummonDesktop && !preview) {
-      try { history.replaceState(null, '', '/?onboarding_window=engine'); } catch {}
-    }
-    render();
-    void window.SummonDesktop?.morphWindow?.('model', { duration: 360 });
-    await loadEngines({ force: true });
   }
 
   async function transitionToMaintenanceRoom({ preview = false, skipFinish = false } = {}) {
@@ -526,39 +333,12 @@
     root?.remove();
     ob.open = false;
     ob.preview = false;
-    ob.stage = 'model';
     ob.busy = false;
     ob.morphing = false;
-    ob.enginesLoaded = false;
-    ob.userPickedEngine = false;
     setTimeout(() => document.body.classList.remove('ob-revealing-main'), 480);
   }
 
-  async function handleConfirmEngine() {
-    if (ob.busy || !ob.enginesLoaded) return;
-    const chosenId = ob.selectedEngineId && ob.selectedEngineId !== 'none' ? ob.selectedEngineId : null;
-    if (ob.preview) {
-      await transitionToMaintenanceRoom({ preview: true });
-      return;
-    }
-    const api = ob.callbacks?.api;
-    if (!api) return;
-    ob.busy = true;
-    ob.phase = 'saving';
-    ob.statusText = '正在进入维护群…';
-    render();
-    try {
-      await api('/api/onboarding/start', 'POST', chosenId ? { checkEngine: chosenId } : { skipEngine: true });
-      await transitionToMaintenanceRoom({ preview: false, skipFinish: true });
-    } catch (error) {
-      ob.busy = false;
-      ob.phase = 'error';
-      ob.statusText = error.message || '无法进入工作台，请重试。';
-      render();
-    }
-  }
-
-  async function verifyAndContinue(connId, label, { suggestedEngine = null } = {}) {
+  async function verifyAndContinue(connId, label) {
     const api = ob.callbacks?.api;
     if (!api) return;
     ob.busy = true;
@@ -573,17 +353,14 @@
       render();
       if (ob.preview) {
         await new Promise(r => setTimeout(r, 320));
-        await morphToEngineStage({ suggestedEngineId: suggestedEngine, preview: true });
+        await transitionToMaintenanceRoom({ preview: true });
         return;
       }
-      const started = await api('/api/onboarding/start', 'POST', {
+      await api('/api/onboarding/start', 'POST', {
         connectionId: connId,
-        chooseEngine: true,
+        skipEngine: true,
       });
-      await morphToEngineStage({
-        suggestedEngineId: started?.suggestedEngineId ?? suggestedEngine,
-        preview: false,
-      });
+      await transitionToMaintenanceRoom({ preview: false, skipFinish: true });
     } catch (error) {
       ob.busy = false;
       ob.phase = 'error';
@@ -603,8 +380,7 @@
     try {
       const res = await api('/api/model-settings/local/import', 'POST', { kind, activate: false });
       const connId = res.importedId || `${kind}-local`;
-      const suggestedEngine = kind === 'codex' ? 'codex' : kind === 'grok' ? 'grok-build' : null;
-      await verifyAndContinue(connId, `本机 ${kind === 'codex' ? 'Codex' : 'Grok'} 订阅`, { suggestedEngine });
+      await verifyAndContinue(connId, `本机 ${kind === 'codex' ? 'Codex' : 'Grok'} 订阅`);
     } catch (error) {
       ob.busy = false;
       ob.phase = 'error';
@@ -657,8 +433,7 @@
         return;
       }
       if (status.status === 'completed') {
-        const suggestedEngine = kind === 'codex' ? 'codex' : kind === 'grok' ? 'grok-build' : null;
-        await verifyAndContinue(connId, `${subLabel} 订阅`, { suggestedEngine });
+        await verifyAndContinue(connId, `${subLabel} 订阅`);
         return;
       }
       ob.phase = status.status === 'failed' ? 'error' : 'idle';
@@ -709,10 +484,7 @@
       });
       const connId = saved.savedId || saved.activeId || saved.connections?.at(-1)?.id;
       if (!connId) throw new Error('未能保存模型配置');
-      const suggestedEngine = (def.provider === 'opencode-go' || def.provider === 'opencode')
-        ? 'opencode'
-        : def.provider === 'anthropic' ? 'claude-code' : null;
-      await verifyAndContinue(connId, def.name, { suggestedEngine });
+      await verifyAndContinue(connId, def.name);
     } catch (error) {
       ob.busy = false;
       ob.phase = 'error';
@@ -721,12 +493,10 @@
     }
   }
 
-  async function openOverlay({ stage = 'model', preview = false, onboarding = null } = {}) {
-    const normalizedStage = stage === 'engine' ? 'engine' : 'model';
-    if (ob.open && ob.stage === normalizedStage && ob.preview === preview) return;
+  async function openOverlay({ preview = false } = {}) {
+    if (ob.open && ob.preview === preview) return;
     ob.open = true;
     ob.preview = preview;
-    ob.stage = normalizedStage;
     ob.busy = false;
     ob.phase = 'idle';
     ob.statusText = '';
@@ -736,13 +506,6 @@
       document.documentElement.classList.add('desktop-onboarding-window');
     }
     ensureOverlayElement();
-    if (normalizedStage === 'engine') {
-      await morphToEngineStage({
-        suggestedEngineId: onboarding?.suggestedEngineId ?? ob.suggestedEngineId,
-        preview,
-      });
-      return;
-    }
     render();
     await loadCatalogAndLocal({ force: true });
   }
@@ -764,18 +527,10 @@
     }
     if (ob.preview || ob.morphing || ob.busy || !onboarding) return;
     if (onboarding.status === 'awaiting_model' && !onboarding.hasActiveModel) {
-      if (!ob.open || ob.stage !== 'model') {
-        void openOverlay({ stage: 'model', preview: false, onboarding });
+      if (!ob.open) {
+        void openOverlay({ preview: false });
       } else if (!ob.localLoaded && !ob.localLoading) {
         void loadCatalogAndLocal();
-      }
-      return;
-    }
-    if (onboarding.status === 'choosing_engine') {
-      if (!ob.open || ob.stage !== 'engine') {
-        void openOverlay({ stage: 'engine', preview: false, onboarding });
-      } else if (!ob.enginesLoaded && !ob.enginesLoading) {
-        void loadEngines();
       }
       return;
     }
@@ -793,15 +548,11 @@
     if (!btn) return;
     const action = btn.dataset.obAction;
     if (action === 'pick-provider') return selectProvider(btn.dataset.provider);
-    if (action === 'pick-engine') return selectEngine(btn.dataset.engine);
-    if (action === 'redetect-engines') { ob.enginesLoaded = false; return void loadEngines({ force: true }); }
-    if (action === 'confirm-engine') return void handleConfirmEngine();
     if (action === 'import-local') return void handleImportLocal(btn.dataset.kind);
     if (action === 'redetect-local') { ob.localLoaded = false; return void loadCatalogAndLocal({ force: true }); }
     if (action === 'start-sub-oauth' || action === 'start-codex-oauth') return void handleStartSubOAuth(btn.dataset.kind || 'codex');
     if (action === 'cancel-oauth') return void handleCancelOAuth();
     if (action === 'close-preview') return void closePreview();
-    if (action === 'preview-next') return void morphToEngineStage({ suggestedEngineId: null, preview: true });
   });
 
   document.addEventListener('input', event => {
@@ -820,10 +571,10 @@
 
   window.SummonOnboarding = Object.freeze({
     bind(callbacks) { ob.callbacks = callbacks; },
-    preopen(stage = 'model') { void openOverlay({ stage: stage === 'engine' ? 'engine' : 'model', preview: false }); },
+    preopen() { void openOverlay({ preview: false }); },
     syncState,
     notifyUpdate,
-    startPreview() { void openOverlay({ stage: 'model', preview: true }); },
+    startPreview() { void openOverlay({ preview: true }); },
     isActive: () => ob.open,
     SUMMON_ROOM_ID,
   });

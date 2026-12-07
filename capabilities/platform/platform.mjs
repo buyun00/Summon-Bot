@@ -10,6 +10,7 @@ import { KnowledgeManager } from '../knowledge/service.mjs';
 import { Files } from '../filesystem/files.mjs';
 import { runWebSearch } from '../services/web-search.mjs';
 import { localWebBridge, manageHub } from './hub-settings.mjs';
+import { discoverLocalTools } from './local-history-scanner.mjs';
 import { compactEnginesSnapshot, compactModelsSettingsSnapshot } from './model-engine-settings.mjs';
 import { Calls } from './calls.mjs';
 import { assertRevision, idOf, identity, keyOf, reject, sameIdentity, sameRef, user } from './contract.mjs';
@@ -105,10 +106,24 @@ export class SummonPlatform {
 
   rebuildKnowledgeIndex() {
     try {
+      const catalog = (() => { try { return this.models?.catalog?.(); } catch { return null; } })();
+      const profileConns = this.capabilityProfile?.refreshConnections?.({ write: false })?.connections || {};
+      const searchConnections = (catalog?.connections || [])
+        .filter(c => this.models?.isConfigured?.(c))
+        .map(c => {
+          const p = profileConns[c.id];
+          const webOk = p?.native_tools?.web_search?.status !== 'unsupported';
+          const xOk = p?.native_tools?.x_search?.status !== 'unsupported';
+          return (webOk || xOk) ? { id: c.id, name: c.name, web_search: webOk, x_search: xOk } : null;
+        })
+        .filter(Boolean);
       return this.knowledge.rebuildIndex({
         bots: this.manager?.list?.() || [],
         capabilities: this.capabilities?.list?.() || [],
         vaultItems: this.secrets?.listVaultCatalog?.().items || [],
+        releaseRoot: this.releaseRoot,
+        searchConnections,
+        knownTools: this.capabilityProfile?.knownHostTools?.() || null,
       });
     } catch {
       return null;
@@ -126,8 +141,12 @@ export class SummonPlatform {
     this.store.transaction(() => {
       this.deliveries.syncObserverMemberships();
     });
+    try {
+      const discoveredTools = discoverLocalTools({ registeredEngines: this.engines.list({ fresh: false }) });
+      this.capabilityProfile.probeAll({ write: true, discoveredTools });
+      this.nerves?.setupDeclarationWatchers?.();
+    } catch {}
     this.rebuildKnowledgeIndex();
-    try { this.capabilityProfile.probeAll({ write: true }); } catch {}
     if (changed) this.emit('bot');
   }
 
@@ -158,7 +177,7 @@ export class SummonPlatform {
         ? `（硬探测已记录 skills: ${(probed.skills || []).map(s => s.name).slice(0, 6).join(', ') || '无'}；modalities: ${(probed.input_modalities || []).join(', ')}）`
         : '';
       const sent = this.room.send(targetRoom.id, {
-        text: `@${leadBot.name} 请在后台对工作引擎 ${engine.name}（id: ${engine.id}）执行入职体检${probeNote}：先读其 guide.md，检查本机 CLI 安装、登录态与${bridgeHint}（缺凭据用隐私输入窗向我获取），再开一次只读体检会话面试其实际挂载工具/MCP/输入模态并按需抽测特色能力（如 grok-build 的 x_search），最后调用 manage_settings({ action: "save_engine_capabilities", engine_id: "${engine.id}", ... }) 写回能力档案。全部验证正常时只用一两句简洁自然的话告知已就绪，不要提及退出码或内部脚本细节；若存在无法自愈的问题再明确报错并说明原因。`,
+        text: `@${leadBot.name} 请在后台对工作工具 ${engine.name}（id: ${engine.id}）执行按需体检${probeNote}：先读其 guide.md，检查本机 CLI 安装、登录态与${bridgeHint}（缺凭据用隐私输入窗向我获取），再开一次只读体检会话实测其实际挂载工具/MCP/输入模态，最后调用 manage_settings({ action: "record_capability_memory", engine_id: "${engine.id}", ... }) 写回能力档案。全部验证正常时只用一两句简洁自然的话告知已就绪，不要提及退出码或内部脚本细节；若存在无法自愈的问题再明确报错并说明原因。`,
         mentions: [{ kind: 'bot', id: leadBot.id }],
       }, 'user');
       wakeMessageId = sent?.message?.id || sent?.id || null;
@@ -230,18 +249,16 @@ export class SummonPlatform {
 
   workEngines(options = {}) {
     const available = this.engines.available(options);
-    const primaryId = this.models.primaryEngineId?.() ?? available[0]?.id ?? null;
-    const ordered = primaryId
-      ? [...available.filter(e => e.id === primaryId), ...available.filter(e => e.id !== primaryId)]
-      : available;
-    return ordered.map(engine => {
+    const catalog = (() => { try { return this.models.catalog(); } catch { return null; } })();
+    return available.map(engine => {
       const tiers = this.models.engineTiers?.(engine.id) || null;
       const cooldown = this.exec?.engineCooldown?.(engine.id) || null;
+      const stamina = this.models.engineStaminaSummary?.(engine, catalog) || null;
       return {
         ...engine,
-        primary: engine.id === primaryId,
         ...(tiers && Object.keys(tiers).length ? { tiers } : {}),
         ...(cooldown ? { cooldown } : {}),
+        ...(stamina ? { stamina } : {}),
       };
     });
   }
@@ -1254,7 +1271,7 @@ export class SummonPlatform {
       engine: session.engine || 'pi',
       ...(session.work_summary ? { work_summary: session.work_summary } : {}),
       alert: alertRecord,
-      guidance: `平台哨兵在监控轻量 Pi 会话 session:${shortSid}${titleHint} 时发现异常（${kind} / ${severity}）：${summary}。此预警仅私下投递给你（群聊不可见）。请立即复核进展并自行裁决：1) 属正常试错可静默忽略；2) 方向小偏用 send_input(target:"${shortSid}", kind:"steer") 给 Pi 纠偏；3) 确凿陷入死胡同、调用风暴或超出轻量 Pi 能力圈，立即 stop_session(target:"${shortSid}") 停掉 Pi，把已探明线索整包升级派给首选工作引擎（work_engines），群内保持静默待办妥后一次交付。`,
+      guidance: `平台哨兵在监控轻量 Pi 会话 session:${shortSid}${titleHint} 时发现异常（${kind} / ${severity}）：${summary}。此预警仅私下投递给你（群聊不可见）。请立即复核进展并自行裁决：1) 属正常试错可静默忽略；2) 方向小偏用 send_input(target:"${shortSid}", kind:"steer") 给 Pi 纠偏；3) 确凿陷入死胡同、调用风暴或超出轻量 Pi 能力圈，立即 stop_session(target:"${shortSid}") 停掉 Pi，把已探明线索整包交给工作台中对口的可用工具继续推进，群内保持静默待办妥后一次交付。`,
     });
     this.deliveries.enqueue(
       ownerBot.id,
@@ -1263,6 +1280,74 @@ export class SummonPlatform {
       [],
     );
     this.emit('execution', { session_id: sessionId, ...(canRouteToRoom ? { room_id: originRoom.id } : {}) });
+    return alertRecord;
+  }
+
+  notifySessionCooldown(sessionId, meta = {}) {
+    if (!sessionId) return null;
+    const session = this.executions.record({ kind: 'session', id: sessionId });
+    if (!session || session.authority_revoked) return null;
+    const cooldownUntil = meta.cooldown_until || session.cooldown_until || null;
+    if (cooldownUntil && session.last_cooldown_notified_until === cooldownUntil) return null;
+    const ownerBotId = session.owner?.kind === 'bot'
+      ? session.owner.id
+      : (session.execution_actor?.kind === 'bot' ? session.execution_actor.id : null);
+    const ownerBot = ownerBotId ? this.store.get(botRecords, ownerBotId) : null;
+    if (!ownerBot || ownerBot.enabled === false || ownerBot.archivedAt) return null;
+    const originRoomId = session.origin_room?.id || null;
+    const originRoom = originRoomId ? this.store.get('rooms', originRoomId) : null;
+    const canRouteToRoom = Boolean(originRoom && !originRoom.archivedAt && originRoom.members?.includes(ownerBot.id));
+    const space = canRouteToRoom ? { kind: 'room', id: originRoom.id } : { kind: 'bot', id: ownerBot.id };
+    const nowIso = new Date().toISOString();
+    const shortSid = String(sessionId).slice(0, 8);
+    const engineId = meta.engine_id || session.engine || 'engine';
+    const remainingMs = Number.isFinite(Number(meta.remaining_ms))
+      ? Math.max(0, Number(meta.remaining_ms))
+      : (cooldownUntil ? Math.max(0, (Date.parse(cooldownUntil) || Date.now()) - Date.now()) : 0);
+    const remainMins = Math.max(1, Math.ceil(remainingMs / 60_000));
+    const remainText = remainMins >= 60
+      ? `约 ${Math.floor(remainMins / 60)} 小时${remainMins % 60 ? ` ${remainMins % 60} 分钟` : ''}`
+      : `约 ${remainMins} 分钟`;
+    const reasonText = String(meta.waiting_reason || session.waiting_reason || '配额限流').replace(/\s+/g, ' ').trim().slice(0, 180);
+    const titleHint = session.work_summary ? `（${session.work_summary}）` : '';
+    const alertId = randomUUID().slice(0, 8);
+    const alertRecord = {
+      id: alertId,
+      severity: 'warn',
+      kind: 'cooldown',
+      engine_id: engineId,
+      cooldown_until: cooldownUntil,
+      remaining_minutes: remainMins,
+      summary: `${engineId} 会话 session:${shortSid}${titleHint} 触发限流/冷却（剩余${remainText}）：${reasonText}`,
+      target_session_id: sessionId,
+      at: nowIso,
+    };
+    this.store.save(sessionRecords, { id: sessionId, last_cooldown_notified_until: cooldownUntil || nowIso });
+    const event = this.store.save('platform-events', {
+      id: keyOf('session.alert', sessionId, 'cooldown', alertId),
+      kind: 'event',
+      type: 'session.alert',
+      author: { kind: 'platform', id: 'platform' },
+      bot_id: ownerBot.id,
+      space,
+      ...(canRouteToRoom ? { roomId: originRoom.id } : {}),
+      time: nowIso,
+      session_id: sessionId,
+      target_session_id: sessionId,
+      engine: engineId,
+      ...(session.task_id ? { task_id: session.task_id } : {}),
+      ...(session.work_summary ? { work_summary: session.work_summary } : {}),
+      alert: alertRecord,
+      guidance: `工作会话 session:${shortSid}（${engineId}${titleHint}）已进入配额冷却（剩余${remainText}，至 ${cooldownUntil || '未知'}），原因：${reasonText}。请结合工作台其他可用工具的实时体力与用户活经验自行决定：① 若选择等待原会话恢复，保持不动即可（到点会自动续跑）；② 若决定改由其他可用工具接棒，请务必先调用 stop_session({ target: "${shortSid}" }) 停掉该冷却挂起会话（将其移出自动续跑队列），确认停会话成功后再开新会话交接，严禁不停旧会话直接换工具导致到期醒来重复写入或提交。`,
+    });
+    this.deliveries.enqueue(
+      ownerBot.id,
+      event,
+      [{ id: keyOf('session_cooldown', sessionId), revision: 1, kind: 'session_alert' }],
+      [],
+    );
+    this.emit('execution', { session_id: sessionId, ...(canRouteToRoom ? { room_id: originRoom.id } : {}) });
+    this.runtime?.wake?.();
     return alertRecord;
   }
 

@@ -3,6 +3,10 @@ globalThis.SummonModels = (() => {
   const view = {
     data: null,
     engines: [],
+    discoveredTools: [],
+    knownTools: {},
+    hostExperience: { content: '', updated_at: null, loaded: false },
+    savingExperience: false,
     summary: null,
     chatTab: null, // 'codex' | 'grok' | 'api'
     editor: null,
@@ -68,15 +72,12 @@ globalThis.SummonModels = (() => {
     bindings?.render?.(forceSettings);
   }
 
-  function sortEngineList(items, primaryId = null) {
+  function sortEngineList(items) {
     const rankOf = id => {
       const idx = ENGINE_ORDER.indexOf(id);
       return idx >= 0 ? idx : ENGINE_ORDER.length;
     };
     return [...(items || [])].sort((a, b) => {
-      const aPrimary = Boolean(a.primary || (primaryId && a.id === primaryId));
-      const bPrimary = Boolean(b.primary || (primaryId && b.id === primaryId));
-      if (aPrimary !== bPrimary) return aPrimary ? -1 : 1;
       if (Boolean(a.available) !== Boolean(b.available)) return a.available ? -1 : 1;
       if (Boolean(a.installed) !== Boolean(b.installed)) return a.installed ? -1 : 1;
       const ra = rankOf(a.id), rb = rankOf(b.id);
@@ -107,62 +108,119 @@ globalThis.SummonModels = (() => {
   const duration = window => Number.isFinite(window.durationMinutes) ? window.durationMinutes
     : /每周|周额|week/i.test(window.name || '') ? 10080 : /(?:5\s*小时|5\s*hour)/i.test(window.name || '') ? 300 : null;
 
-  function signal(item, esc) {
-    const executor = item.role === 'executor';
-    const awaiting = executor ? (item.enabled === false || item.configured === false) : item.configured === false;
-    const usage = awaiting ? null : item.usage;
-    const windows = percents(usage), money = balances(usage);
-    const unsupported = !awaiting && Boolean(usage?.unsupported || usage?.status === 'unsupported');
-    const loading = item.connecting || (!awaiting && !unsupported && (!usage || usage.status === 'loading'));
+  function tankIconDescriptor(tank) {
+    const brandLower = String(tank?.brand || tank?.shortLabel || '').toLowerCase();
+    const firstEng = tank?.engineIds?.[0] || '';
+    const hasEngineOnly = Boolean(firstEng && !(tank?.connectionIds?.length));
+    if (brandLower === 'go' || brandLower.includes('opencode')) return { provider: 'opencode-go', kind: 'api' };
+    if (brandLower === 'agy' || firstEng === 'agy') return { role: 'executor', id: 'agy', kind: 'agy' };
+    if (brandLower.includes('codex') || firstEng === 'codex') return { role: hasEngineOnly ? 'executor' : 'model', id: firstEng || 'codex', kind: 'codex', provider: 'openai-codex' };
+    if (brandLower.includes('grok') || firstEng === 'grok-build') return { role: hasEngineOnly ? 'executor' : 'model', id: firstEng || 'grok', kind: 'grok', provider: 'xai' };
+    if (brandLower.includes('claude') || firstEng === 'claude-code') return { role: hasEngineOnly ? 'executor' : 'model', id: firstEng || 'claude-code', kind: 'claude', provider: 'anthropic' };
+    if (brandLower.includes('deepseek')) return { provider: 'deepseek', kind: 'api' };
+    if (brandLower.includes('openrouter')) return { provider: 'openrouter', kind: 'api' };
+    return { role: hasEngineOnly ? 'executor' : 'model', id: firstEng || tank?.id || '', provider: brandLower, kind: brandLower };
+  }
+
+  function formatCooldownShort(cooldown) {
+    const remMs = cooldown?.until
+      ? Math.max(0, Date.parse(cooldown.until) - Date.now())
+      : Math.max(0, Number(cooldown?.remaining_ms || 0));
+    const mins = Math.max(1, Math.ceil(remMs / 60000));
+    if (mins < 60) return `${mins}m`;
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return m ? `${h}h${m}m` : `${h}h`;
+  }
+
+  function signal(tank, esc) {
+    const usage = tank.usage;
+    const windows = percents(usage);
+    const isCooldown = tank.status === 'cooling_down' || tank.kind === 'cooldown';
+    const isBalance = !isCooldown && tank.kind === 'balance';
+    const isLoading = !isCooldown && tank.status === 'loading' && !windows.length && !tank.balanceLabel;
+    const isErrorNoData = !isCooldown && tank.status === 'error' && !windows.length && !tank.balanceLabel;
+
     const primaryPoolWindows = windows.filter(window => window.limitId === 'primary' || window.limitId === 'codex');
     const primaryWindows = primaryPoolWindows.length ? primaryPoolWindows : windows;
-    const isApi = item.kind === 'api' && !windows.length;
     const weekly = primaryWindows.find(window => duration(window) === 10080);
     const fiveHours = primaryWindows.find(window => duration(window) === 300);
     const main = weekly || primaryWindows[0] || null;
     const short = fiveHours && main !== fiveHours ? fiveHours : null;
-    const balance = money.find(value => value.currency === 'CNY') || money[0] || null;
-    const ring = awaiting || loading ? null : (isApi || unsupported) ? 100 : main?.remainingPercent ?? null;
-    const dots = !loading && !isApi && !unsupported && short ? Math.ceil(Math.max(0, Math.min(100, short.remainingPercent)) / 25) : null;
-    const percentage = main ? `${Math.round(Math.max(0, Math.min(100, main.remainingPercent)))}%` : '';
-    let value = '';
-    if (loading) value = item.connecting ? '配置中' : '读取中';
-    else if (awaiting) value = item.label || (executor ? '未启用' : '待配置');
-    else if (isApi) value = balance ? formatMoney(balance) : '暂无余额';
-    else if (dots === null) value = percentage || (unsupported ? '已连接' : '暂无额度');
 
-    const roleShort = executor ? (item.roleLabel || '工作引擎') : '聊天模型';
-    const details = [roleShort, item.name];
+    // Never draw a fake 100% full ring for balance-only APIs, loading, or error states!
+    const ring = isCooldown
+      ? 100
+      : (isLoading || isBalance || isErrorNoData)
+        ? null
+        : (main ? Math.max(0, Math.min(100, main.remainingPercent)) : (typeof tank.primaryPercent === 'number' ? tank.primaryPercent : null));
+    const dots = !isLoading && !isBalance && !isCooldown && !isErrorNoData && short
+      ? Math.ceil(Math.max(0, Math.min(100, short.remainingPercent)) / 25)
+      : null;
+    const percentage = main
+      ? `${Math.round(Math.max(0, Math.min(100, main.remainingPercent)))}%`
+      : (typeof tank.primaryPercent === 'number' ? `${Math.round(tank.primaryPercent)}%` : '');
+
+    let value = '';
+    if (isCooldown) value = formatCooldownShort(tank.cooldown);
+    else if (isLoading) value = '读取中';
+    else if (isBalance) value = tank.balanceLabel || '余额';
+    else if (isErrorNoData) value = '暂不可用';
+    else if (dots === null) value = percentage || (tank.balanceLabel || '');
+
+    const label = tank.shortLabel || tank.brand || tank.name || '账号';
+    const useSummary = Array.isArray(tank.uses) && tank.uses.length ? tank.uses.map(u => u.label).join(' / ') : '';
+    const details = [label, tank.name !== label ? tank.name : '', useSummary];
+    if (isCooldown) details.push(`冷却中 · 剩 ${formatCooldownShort(tank.cooldown)}`);
     if (short) details.push(`5 小时剩余 ${Math.round(short.remainingPercent)}%`);
     if (main) details.push(`${main.name}剩余 ${Math.round(main.remainingPercent)}%`);
-    else if (isApi && balance) details.push(`余额 ${formatMoney(balance)}`);
-    else if (unsupported) details.push('已连接 · 未提供额度接口');
+    else if (tank.balanceLabel) details.push(`余额 ${tank.balanceLabel}`);
+    else if (isErrorNoData) details.push('暂时无法读取额度');
     const description = [...new Set(details.filter(Boolean))].join('\n');
-    const low = isApi ? balance?.amount <= 0 : (!unsupported && (ring !== null && ring < 10 || short?.remainingPercent < 10));
+
+    const low = Boolean(isCooldown || tank.alert || (ring !== null && ring <= 15) || (short && short.remainingPercent <= 15));
     const points = [[21, 49], [28.5, 51.5], [35.5, 51.5], [43, 49]];
-    const brand = loading ? '<i class="quota-signal-spinner" aria-hidden="true"></i>' : awaiting ? '' : globalThis.SummonModelIcons.svg(item);
-    return `<button class="quota-signal ${executor ? 'executor' : ''} ${ring === null ? 'is-unknown' : ''} ${low ? 'is-low' : ''} ${usage?.status === 'error' ? 'is-stale' : ''}" data-action="models-quota" data-id="${esc(item.id || item.role)}" aria-label="${esc(description)}" aria-busy="${Boolean(loading)}" aria-expanded="${view.quotaId === (item.id || item.role)}" aria-controls="model-quota-popover">
+    const iconDesc = tankIconDescriptor(tank);
+    const brandSvg = isLoading ? '<i class="quota-signal-spinner" aria-hidden="true"></i>' : globalThis.SummonModelIcons.svg(iconDesc);
+    const classes = [
+      'quota-signal',
+      isCooldown ? 'is-cooldown is-low' : '',
+      isBalance ? 'is-balance' : '',
+      !isBalance && ring === null ? 'is-unknown' : '',
+      low ? 'is-low' : '',
+      tank.stale ? 'is-stale' : '',
+    ].filter(Boolean).join(' ');
+
+    return `<button class="${classes}" data-action="models-quota" data-id="${esc(tank.id)}" aria-label="${esc(description)}" aria-busy="${Boolean(isLoading)}" aria-expanded="${view.quotaId === tank.id}" aria-controls="model-quota-popover">
       <span class="quota-signal-visual"><svg class="quota-signal-face" viewBox="0 0 64 59" aria-hidden="true" focusable="false"><path class="quota-signal-track" d="M15.74 45.26 A23 23 0 1 1 48.26 45.26" pathLength="100"/><path class="quota-signal-progress" d="M15.74 45.26 A23 23 0 1 1 48.26 45.26" pathLength="100" stroke-dasharray="${ring === null ? 0 : Math.max(0, Math.min(100, ring))} 100"/>
-        ${dots === null ? '' : points.map(([x, y], index) => `<circle class="quota-signal-dot ${index < dots ? 'on' : ''}" cx="${x}" cy="${y}" r="1.9"/>`).join('')}</svg><span class="quota-signal-brand">${brand}</span>${value ? `<span class="quota-signal-value ${balance && !loading ? 'is-money' : ''}" aria-hidden="true">${esc(value)}</span>` : ''}</span>
-      <span class="quota-signal-role">${esc(roleShort)}</span></button>`;
+        ${dots === null ? '' : points.map(([x, y], index) => `<circle class="quota-signal-dot ${index < dots ? 'on' : ''}" cx="${x}" cy="${y}" r="1.9"/>`).join('')}</svg><span class="quota-signal-brand">${brandSvg}</span>${value ? `<span class="quota-signal-value ${isBalance && !isLoading ? 'is-money' : ''}" aria-hidden="true">${esc(value)}</span>` : ''}</span>
+      <span class="quota-signal-role">${esc(label)}</span></button>`;
   }
 
   function sidebar({ esc, icon, invalidate }) {
     invalidateSidebar = invalidate;
     const current = view.summary;
-    const active = current?.chat;
-    const work = current?.work;
-    const rows = [];
-    if (active && current.activeId) rows.push({ ...active, role: 'model' });
-    if (work) rows.push({ ...work, role: 'executor' });
-    if (!rows.length) return '';
-    const selected = rows.find(item => (item.id || item.role) === view.quotaId);
-    const popoverEyebrow = selected?.role === 'executor' ? '工作引擎' : '聊天模型';
-    const otherEngines = selected?.role === 'executor' && Array.isArray(selected.enabledEngines) && selected.enabledEngines.length > 1
-      ? `<small class="model-usage-note">已启用：${esc(selected.enabledEngines.map(e => e.primary ? `${e.shortLabel}（默认）` : e.shortLabel).join(' · '))}</small>`
+    const allTanks = Array.isArray(current?.tanks) ? current.tanks : [];
+    if (!allTanks.length) return '';
+    const shown = allTanks.slice(0, 4);
+    const selected = allTanks.find(item => item.id === view.quotaId) || null;
+    const selectedUses = selected?.uses?.length ? selected.uses.map(u => u.label).join(' · ') : '已接入账号';
+    const cooldownNote = selected?.cooldown
+      ? `<p class="models-inline-error">配额冷却中 · 剩余约 ${esc(formatCooldownShort(selected.cooldown))}${selected.cooldown.reason ? `（${esc(selected.cooldown.reason)}）` : ''}</p>`
       : '';
-    const popover = selected ? `<aside class="quota-popover" id="model-quota-popover" role="dialog" aria-label="${esc(selected.name || '模型')}额度"><header><span class="quota-popover-icon">${globalThis.SummonModelIcons.svg(selected, 28)}</span><div><small>${esc(popoverEyebrow)}</small><strong>${esc(selected.name || '正在读取')}</strong></div><button class="icon-button" data-action="models-quota-close" aria-label="关闭">${icon('close', 16)}</button></header>${selected.identity ? `<p class="quota-popover-model">${esc(selected.identity)}</p>` : ''}<div class="quota-popover-usage">${usageBody(selected.usage, esc)}${otherEngines}</div><footer><button data-action="open-settings" data-tab="models">模型与引擎设置 ${icon('arrow', 14)}</button></footer></aside>` : '';
-    return `<section class="sidebar-models" aria-label="模型与工作引擎额度">${rows.map(item => signal(item, esc)).join('')}${popover}</section>`;
+    const otherTanksList = selected && allTanks.length > 1
+      ? `<div class="quota-popover-all-tanks"><small class="quota-popover-subhead">全部油箱（${allTanks.length}）</small>${allTanks.map(t => {
+          const metric = t.status === 'cooling_down'
+            ? `冷却 ${formatCooldownShort(t.cooldown)}`
+            : (t.primaryPercent !== null && t.primaryPercent !== undefined
+                ? `余 ${Math.round(t.primaryPercent)}%`
+                : (t.balanceLabel || (t.status === 'loading' ? '读取中' : '暂不可用')));
+          return `<button type="button" class="quota-popover-tank-row ${t.id === selected.id ? 'is-current' : ''} ${t.alert ? 'is-alert' : ''}" data-action="models-quota-pick" data-id="${esc(t.id)}"><span>${esc(t.shortLabel)}${t.uses?.length ? ` · ${esc(t.uses.map(u => u.label).join('/'))}` : ''}</span><strong>${esc(metric)}</strong></button>`;
+        }).join('')}</div>`
+      : '';
+    const popover = selected ? `<aside class="quota-popover" id="model-quota-popover" role="dialog" aria-label="${esc(selected.shortLabel)} 额度"><header><span class="quota-popover-icon">${globalThis.SummonModelIcons.svg(tankIconDescriptor(selected), 28)}</span><div><small>${esc(selectedUses)}</small><strong>${esc(selected.name || selected.shortLabel)}</strong></div><button class="icon-button" data-action="models-quota-close" aria-label="关闭">${icon('close', 16)}</button></header>${selected.identity ? `<p class="quota-popover-model">${esc(selected.identity)}</p>` : ''}${cooldownNote}<div class="quota-popover-usage">${usageBody(selected.usage, esc)}</div>${otherTanksList}<footer><button data-action="open-settings" data-tab="models">模型与本机工具 ${icon('arrow', 14)}</button></footer></aside>` : '';
+    const multiCls = shown.length >= 3 ? ` is-multi count-${shown.length}` : ` count-${shown.length}`;
+    return `<section class="sidebar-models${multiCls}" aria-label="真实账号与订阅额度">${shown.map(item => signal(item, esc)).join('')}${popover}</section>`;
   }
 
   function closeQuota() {
@@ -330,13 +388,19 @@ globalThis.SummonModels = (() => {
     loading = Promise.all([
       api('/api/model-settings'),
       api('/api/engines').catch(() => null),
-    ]).then(([data, engRes]) => {
+      api('/api/host-experience').catch(() => null),
+    ]).then(([data, engRes, expRes]) => {
       view.data = data;
       view.loadedAt = Date.now();
       view.summary = data;
       view.error = '';
       if (Array.isArray(engRes?.items)) {
-        view.engines = sortEngineList(engRes.items, engRes.primaryEngineId || data.primaryEngineId);
+        view.engines = sortEngineList(engRes.items);
+      }
+      if (Array.isArray(engRes?.discovered)) view.discoveredTools = engRes.discovered;
+      if (engRes?.known_tools && typeof engRes.known_tools === 'object') view.knownTools = engRes.known_tools;
+      if (expRes) {
+        view.hostExperience = { content: String(expRes.content || ''), updated_at: expRes.updated_at || null, loaded: true };
       }
       syncRoutingDraft(data);
       reconcileEditor(data);
@@ -563,12 +627,23 @@ globalThis.SummonModels = (() => {
     const configuredConns = (data.connections || []).filter(c => c.configured === true);
     const enabledEngines = data.enabledEngines || [];
 
-    // 1. Overview cards (Chat Model + Primary Work Engine quota/balance)
-    const work = summary.work;
-    const workEnabledSummary = Array.isArray(work?.enabledEngines) && work.enabledEngines.length > 1
-      ? `<small class="model-usage-note">已启用：${esc(work.enabledEngines.map(e => e.primary ? `${e.shortLabel}（默认）` : e.shortLabel).join(' · '))}</small>`
-      : '';
-    const workCard = work ? `<section class="models-engine-card"><div class="models-engine-title"><span class="model-source-dot executor"></span><h2>工作引擎</h2><span>${esc(work.roleLabel || '')}</span></div><strong>${esc(work.name || '未启用')}</strong>${work.configured === false ? '<small class="model-usage-note">未启用 · 可在下方一键开启</small>' : usageBody(work.usage, esc)}${workEnabledSummary}</section>` : '';
+    // 1. Overview cards: Real deduplicated quota/balance fuel tanks
+    const tanks = Array.isArray(summary?.tanks) ? summary.tanks : [];
+    const overviewCards = tanks.length
+      ? tanks.map(tank => {
+          const usesText = (tank.uses || []).map(u => u.label).join(' · ') || '已接入';
+          const cooldownHtml = tank.cooldown
+            ? `<p class="models-inline-error">配额冷却中 · 剩 ${esc(formatCooldownShort(tank.cooldown))}</p>`
+            : '';
+          return `<section class="models-engine-card">
+            <div class="models-engine-title"><span class="model-source-dot ${tank.engineIds?.length && !tank.connectionIds?.length ? 'executor' : ''}"></span><h2>${esc(tank.shortLabel)}</h2><span>${esc(usesText)}</span></div>
+            <strong>${esc(tank.name || tank.shortLabel)}</strong>
+            ${tank.identity ? `<small class="model-usage-note">${esc(tank.identity)}</small>` : ''}
+            ${cooldownHtml}
+            ${usageBody(tank.usage, esc)}
+          </section>`;
+        }).join('')
+      : `<section class="models-engine-card"><div class="models-engine-title"><span class="model-source-dot"></span><h2>聊天模型</h2><span>${esc(kinds[active?.kind] || '')}</span></div><strong>${esc(active?.name || '未连接')}</strong>${active?.configured === false ? '<small class="model-usage-note">待连接</small>' : '<small class="model-usage-note">已连接 · 当前账号无独立额度接口</small>'}</section>`;
 
     // 2. Model Routing (Chat roles + Enabled Work Engines tiers)
     const chatRoleRows = configuredConns.length ? roleMeta.map(({ key, title, optionalFollowFast }) => {
@@ -596,7 +671,7 @@ globalThis.SummonModels = (() => {
       return `<div class="models-engine-role-block">
         <div class="models-engine-role-head">
           <span class="models-provider-monogram executor">${globalThis.SummonModelIcons.svg({ role: 'executor', id: eng.id, kind: eng.id }, 18)}</span>
-          <strong>${esc(eng.name)}${eng.primary ? ' <span class="models-badge is-primary">默认</span>' : ''}</strong>
+          <strong>${esc(eng.name)}</strong>
           <button type="button" class="text-button" data-action="models-refresh-engine-models" data-id="${esc(eng.id)}" ${isRefreshing || view.busy ? 'disabled' : ''}>${icon('refresh', 13)} ${isRefreshing ? '刷新中…' : '刷新列表'}</button>
         </div>
         ${tierMeta.map(({ key, title, required }) => {
@@ -660,9 +735,9 @@ globalThis.SummonModels = (() => {
     // 4. Work Engines section
     const workEnginesSection = renderWorkEnginesSection(data, esc, icon);
 
-    return `<div class="${embedded ? 'models-embedded' : 'page models-page'}">${embedded ? `<div class="settings-inline-toolbar"><div class="models-legend"><span><i class="model-source-dot"></i>聊天模型</span><span><i class="model-source-dot executor"></i>工作引擎</span></div><button type="button" class="secondary-button small-button" data-action="models-refresh-usage" ${view.busy || view.refreshingUsage ? 'disabled' : ''}>${icon('refresh', 14)}${view.refreshingUsage ? '刷新中…' : '刷新额度'}</button></div>` : `${globalThis.SummonPageNav?.('models') || ''}<header class="models-header"><h1>模型与引擎</h1><button class="secondary-button" data-action="models-refresh-usage" ${view.busy || view.refreshingUsage ? 'disabled' : ''}>${icon('refresh', 15)}${view.refreshingUsage ? '刷新中…' : '刷新额度'}</button></header>`}
+    return `<div class="${embedded ? 'models-embedded' : 'page models-page'}">${embedded ? `<div class="settings-inline-toolbar"><div class="models-legend"><span><i class="model-source-dot"></i>聊天与订阅</span><span><i class="model-source-dot executor"></i>本机工具</span></div><button type="button" class="secondary-button small-button" data-action="models-refresh-usage" ${view.busy || view.refreshingUsage ? 'disabled' : ''}>${icon('refresh', 14)}${view.refreshingUsage ? '刷新中…' : '刷新额度'}</button></div>` : `${globalThis.SummonPageNav?.('models') || ''}<header class="models-header"><h1>模型与本机工具</h1><button class="secondary-button" data-action="models-refresh-usage" ${view.busy || view.refreshingUsage ? 'disabled' : ''}>${icon('refresh', 15)}${view.refreshingUsage ? '刷新中…' : '刷新额度'}</button></header>`}
       ${view.error ? `<p class="models-inline-error" role="alert">${esc(view.error)}</p>` : ''}
-      <div class="models-engine-overview"><section class="models-engine-card"><div class="models-engine-title"><span class="model-source-dot"></span><h2>聊天模型</h2><span>${esc(kinds[active?.kind] || '')}</span></div><strong>${esc(active?.name || '未连接')}</strong>${active?.configured === false ? '<small class="model-usage-note">待连接</small>' : usageBody(summary.chat?.usage, esc)}</section>${workCard}</div>
+      <div class="models-engine-overview">${overviewCards}</div>
       ${routingSection}
       ${chatSourcesSection}
       ${workEnginesSection}
@@ -857,21 +932,45 @@ globalThis.SummonModels = (() => {
     if (view.refreshingEngines) return;
     view.refreshingEngines = true; notifyRender(true);
     try {
-      const [engRes, data] = await Promise.all([
+      const [engRes, data, expRes] = await Promise.all([
         bindings.api('/api/engines'),
         bindings.api('/api/model-settings'),
+        bindings.api('/api/host-experience').catch(() => null),
       ]);
       view.data = data;
       view.summary = data;
       view.loadedAt = Date.now();
       if (Array.isArray(engRes?.items)) {
-        view.engines = sortEngineList(engRes.items, engRes.primaryEngineId || data.primaryEngineId);
+        view.engines = sortEngineList(engRes.items);
+      }
+      if (Array.isArray(engRes?.discovered)) view.discoveredTools = engRes.discovered;
+      if (engRes?.known_tools && typeof engRes.known_tools === 'object') view.knownTools = engRes.known_tools;
+      if (expRes) {
+        view.hostExperience = { content: String(expRes.content || ''), updated_at: expRes.updated_at || null, loaded: true };
       }
       syncRoutingDraft(data);
       invalidateSidebar?.();
-      bindings.toast('已重新检测本机工作引擎');
+      bindings.toast('已重新检测本机工具与能力');
     } catch (error) { bindings.toast(error.message, true); }
     finally { view.refreshingEngines = false; notifyRender(true); }
+  }
+
+  async function saveHostExperience(form) {
+    if (view.savingExperience || !bindings) return;
+    const content = String(form.elements.content?.value || '').slice(0, 16384);
+    view.savingExperience = true;
+    notifyRender(true);
+    try {
+      const saved = await bindings.api('/api/host-experience', 'PUT', { content });
+      view.hostExperienceDraft = null;
+      view.hostExperience = { content: String(saved?.content || ''), updated_at: saved?.updated_at || null, loaded: true };
+      bindings.toast(view.hostExperience.content ? '本机活习惯已保存（Bot 与工作工具同步生效）' : '本机活习惯已清空');
+    } catch (error) {
+      bindings.toast(error.message || '保存失败', true);
+    } finally {
+      view.savingExperience = false;
+      notifyRender(true);
+    }
   }
 
   async function testConnection(id) {
@@ -893,20 +992,24 @@ globalThis.SummonModels = (() => {
   }
 
   function renderWorkEnginesSection(data, esc, icon) {
-    const primaryId = data.primaryEngineId || data.work?.engineId || null;
-    const engines = sortEngineList(view.engines || [], primaryId);
+    const engines = sortEngineList(view.engines || []);
     const rows = engines.length ? engines.map(eng => {
-      const isPrimary = Boolean(eng.primary || (primaryId && eng.id === primaryId));
       const isToggling = view.togglingEngineId === eng.id;
       const badges = [];
-      if (isPrimary && eng.available) badges.push('<span class="models-badge is-primary">默认引擎</span>');
       if (eng.protocol === 'acp') badges.push('<span class="models-badge is-acp">ACP</span>');
-      if (eng.available) badges.push('<span class="models-badge is-ok">已就绪</span>');
-      else if (!eng.enabled) badges.push('<span class="models-badge">已停用</span>');
-      else if (eng.runtime_error) badges.push('<span class="models-badge is-warn">需重新认证</span>');
-      else badges.push('<span class="models-badge">未检测到 CLI</span>');
       if (eng.cooldown?.until && Date.parse(eng.cooldown.until) > Date.now()) {
-        badges.push('<span class="models-badge is-warn">配额冷却中</span>');
+        badges.push(`<span class="models-badge is-warn">冷却剩 ${esc(formatCooldownShort(eng.cooldown))}</span>`);
+      } else if (eng.available) {
+        const staminaBadge = eng.stamina?.text && eng.stamina.text !== 'ready'
+          ? eng.stamina.text.replace(/^ready\s*·\s*/, '')
+          : '已就绪';
+        badges.push(`<span class="models-badge is-ok">${esc(staminaBadge)}</span>`);
+      } else if (!eng.enabled) {
+        badges.push('<span class="models-badge">已停用</span>');
+      } else if (eng.runtime_error) {
+        badges.push('<span class="models-badge is-warn">需重新认证</span>');
+      } else {
+        badges.push('<span class="models-badge">未检测到 CLI</span>');
       }
       const metaParts = [];
       if (eng.summary) metaParts.push(eng.summary);
@@ -916,7 +1019,7 @@ globalThis.SummonModels = (() => {
       }
       if (eng.env_slots?.length) metaParts.push(`可选凭据: ${eng.env_slots.join(', ')}`);
       const envAttr = eng.env_slots?.length ? `data-env-names="${esc(eng.env_slots.join(','))}"` : '';
-      return `<div class="models-engine-item ${isPrimary && eng.available ? 'is-primary' : ''} ${!eng.enabled ? 'is-disabled' : ''}">
+      return `<div class="models-engine-item ${!eng.enabled ? 'is-disabled' : ''}">
         <span class="models-provider-monogram executor">${globalThis.SummonModelIcons.svg({ role: 'executor', id: eng.id, kind: eng.id }, 20)}</span>
         <div class="models-engine-copy">
           <div class="models-engine-name-row">
@@ -927,7 +1030,6 @@ globalThis.SummonModels = (() => {
           ${eng.runtime_error ? `<p class="models-engine-fault">${esc(eng.runtime_error)}</p>` : ''}
         </div>
         <div class="models-engine-actions">
-          ${eng.available && !isPrimary ? `<button type="button" class="secondary-button small-button" data-action="models-engine-primary" data-id="${esc(eng.id)}" ${isToggling || view.busy ? 'disabled' : ''}>设为默认</button>` : ''}
           <button type="button" class="${eng.enabled ? 'secondary-button' : 'primary-button'} small-button" data-action="models-engine-toggle" data-id="${esc(eng.id)}" data-enabled="${eng.enabled ? '0' : '1'}" ${isToggling || view.busy ? 'disabled' : ''}>${isToggling ? '处理中…' : eng.enabled ? '停用' : '启用'}</button>
           ${eng.env_slots?.length ? `<button type="button" class="secondary-button small-button" data-action="open-secret-input" data-secret-tab="env" ${envAttr}>配置凭据</button>` : ''}
           <button type="button" class="secondary-button small-button" data-action="check-work-engine" data-id="${esc(eng.id)}">自检</button>
@@ -935,7 +1037,34 @@ globalThis.SummonModels = (() => {
           ${eng.custom ? `<button type="button" class="text-button models-remove" data-action="models-engine-remove" data-id="${esc(eng.id)}" ${isToggling || view.busy ? 'disabled' : ''}>移除</button>` : ''}
         </div>
       </div>`;
-    }).join('') : '<p class="models-empty-note">暂未检测到工作引擎定义</p>';
+    }).join('') : '<p class="models-empty-note">暂未检测到本机工具定义</p>';
+
+    const discovered = Array.isArray(view.discoveredTools) ? view.discoveredTools : [];
+    const knownEntries = Object.entries(view.knownTools || {}).filter(([, v]) => typeof v === 'string' && !v.startsWith('missing'));
+    const discoveredStrip = (discovered.length || knownEntries.length) ? `<div class="models-discovered-strip">
+      ${discovered.length ? `<div class="models-discovered-row"><small>本机轻感知入口（待按需确认）：</small><div class="models-badge-group">${discovered.slice(0, 12).map(t => `<span class="models-badge" title="${esc(t.path || t.note || '')}">${esc(t.name)}</span>`).join('')}</div></div>` : ''}
+      ${knownEntries.length ? `<div class="models-discovered-row"><small>已记住本机 CLI：</small><div class="models-badge-group">${knownEntries.slice(0, 16).map(([k, v]) => `<span class="models-badge is-ok" title="${esc(v)}">${esc(k)}</span>`).join('')}</div></div>` : ''}
+    </div>` : '';
+
+    const exp = view.hostExperience || { content: '', updated_at: null, loaded: false };
+    const expMeta = exp.loaded
+      ? (exp.updated_at ? `最近更新：${new Date(exp.updated_at).toLocaleString('zh-CN')}` : '尚未记录（对话中随口表达习惯或踩坑后会自动沉淀，也可在此直接编辑）')
+      : '正在读取…';
+    const experienceBlock = `<div class="models-experience-card">
+      <div class="models-section-heading">
+        <div>
+          <h3>Summon 记住的活习惯与避坑经验（host-experience.md）</h3>
+          <p class="models-section-desc">纯人话记录你的工具取向、套餐原则与本机实操避坑——Bot 与所有工作工具共同直读，随时可手改，后台反思不会覆盖你的最新手改。</p>
+        </div>
+      </div>
+      <form id="host-experience-form" class="settings-host-profile-form">
+        <textarea name="content" rows="5" maxlength="16384" placeholder="例如：&#10;## 用户取向与资源原则&#10;- Codex 是公司 Pro 随便用；AGY / Grok 自费 Plus 省着用，非多模态或查 X 别轻易动&#10;- 搜 X 实时动态优先用 Grok&#10;&#10;## 工具实操与避坑经验&#10;- Windows PowerShell 5.1 用分号不认 &&" ${view.savingExperience ? 'disabled' : ''}>${esc(view.hostExperienceDraft !== undefined && view.hostExperienceDraft !== null ? view.hostExperienceDraft : (exp.content || ''))}</textarea>
+        <div class="settings-host-profile-foot">
+          <span class="settings-host-profile-meta">${esc(expMeta)}</span>
+          <button type="submit" class="primary-button small-button" ${view.savingExperience ? 'disabled' : ''}>${view.savingExperience ? '保存中…' : '保存活习惯'}</button>
+        </div>
+      </form>
+    </div>`;
 
     const acp = view.acpEditor;
     const acpPanel = acp ? `<div class="models-chat-panel models-acp-panel">
@@ -946,7 +1075,7 @@ globalThis.SummonModels = (() => {
       <form id="acp-engine-form" class="models-compact-form">
         <div class="models-form-grid">
           <label class="models-field"><span>显示名称</span><input name="name" value="${esc(acp.name)}" required placeholder="例如 Gemini CLI (ACP)"></label>
-          <label class="models-field"><span>引擎 ID（可选，自动生成）</span><input name="id" value="${esc(acp.id)}" placeholder="例如 gemini"></label>
+          <label class="models-field"><span>工具 ID（可选，自动生成）</span><input name="id" value="${esc(acp.id)}" placeholder="例如 gemini"></label>
         </div>
         <div class="models-form-grid">
           <label class="models-field"><span>可执行命令</span><input name="command" value="${esc(acp.command)}" required placeholder="例如 gemini / goose / 绝对路径"></label>
@@ -957,7 +1086,7 @@ globalThis.SummonModels = (() => {
           <label class="models-field"><span>简介（可选）</span><input name="summary" value="${esc(acp.summary)}" placeholder="支持 ACP 标准协议的编码 Agent"></label>
         </div>
         <div class="models-form-actions">
-          <button type="submit" class="primary-button small-button" ${view.busy ? 'disabled' : ''}>${view.busy ? '保存中…' : '保存 ACP 引擎'}</button>
+          <button type="submit" class="primary-button small-button" ${view.busy ? 'disabled' : ''}>${view.busy ? '保存中…' : '保存 ACP 工具'}</button>
           <button type="button" class="text-button" data-action="models-acp-close" ${view.busy ? 'disabled' : ''}>取消</button>
         </div>
       </form>
@@ -968,18 +1097,20 @@ globalThis.SummonModels = (() => {
         <div class="models-section-head-main">
           <div class="models-section-title-row">
             <span class="model-source-dot executor"></span>
-            <h2>工作引擎（本机 CLI / ACP）</h2>
-            <span class="models-scope-pill executor">用于写代码 · 改文件 · 工程排障</span>
+            <h2>本机工具与活习惯</h2>
+            <span class="models-scope-pill executor">全工具平权 · 实时体力 · 人话偏好</span>
           </div>
-          <p class="models-section-desc">支持内置引擎与任意兼容标准 ACP 协议的编码 Agent（如 OpenCode、Gemini CLI、Goose、Kiro），与上方聊天模型完全独立。</p>
+          <p class="models-section-desc">所有已启用的本机工具平等协作（不设固定主引擎），Summon 根据实时余量、能力与下方活习惯自然选工具与续接会话。</p>
         </div>
         <div class="models-section-head-actions">
-          <button type="button" class="secondary-button small-button" data-action="${acp ? 'models-acp-close' : 'models-acp-open'}" ${view.busy ? 'disabled' : ''}>${icon('plus', 13)} 添加 ACP 引擎</button>
+          <button type="button" class="secondary-button small-button" data-action="${acp ? 'models-acp-close' : 'models-acp-open'}" ${view.busy ? 'disabled' : ''}>${icon('plus', 13)} 添加 ACP 工具</button>
           <button type="button" class="secondary-button small-button" data-action="models-refresh-engines" ${view.busy || view.refreshingEngines ? 'disabled' : ''}>${icon('refresh', 13)} ${view.refreshingEngines ? '检测中…' : '重新检测'}</button>
         </div>
       </div>
       ${acpPanel}
       <div class="models-engine-list">${rows}</div>
+      ${discoveredStrip}
+      ${experienceBlock}
     </section>`;
   }
 
@@ -997,38 +1128,11 @@ globalThis.SummonModels = (() => {
       view.summary = data;
       view.loadedAt = Date.now();
       if (Array.isArray(engRes?.items)) {
-        view.engines = sortEngineList(engRes.items, engRes.primaryEngineId || data.primaryEngineId);
+        view.engines = sortEngineList(engRes.items);
       }
       syncRoutingDraft(data);
       invalidateSidebar?.();
-      bindings.toast(updated.enabled ? `已启用工作引擎「${updated.name}」` : `已停用工作引擎「${updated.name}」`);
-      await bindings.refresh?.();
-    } catch (error) {
-      view.error = error.message;
-      bindings.toast(error.message, true);
-    } finally {
-      view.togglingEngineId = null;
-      notifyRender(true);
-    }
-  }
-
-  async function setPrimaryEngine(engineId) {
-    if (!engineId || view.togglingEngineId) return;
-    view.togglingEngineId = engineId;
-    notifyRender(true);
-    try {
-      const data = await bindings.api('/api/model-settings/primary-engine', 'POST', { engineId });
-      const engRes = await bindings.api('/api/engines');
-      view.data = data;
-      view.summary = data;
-      view.loadedAt = Date.now();
-      if (Array.isArray(engRes?.items)) {
-        view.engines = sortEngineList(engRes.items, engRes.primaryEngineId || data.primaryEngineId);
-      }
-      syncRoutingDraft(data);
-      invalidateSidebar?.();
-      const target = view.engines.find(e => e.id === engineId);
-      bindings.toast(`已将「${target?.name || engineId}」设为默认工作引擎`);
+      bindings.toast(updated.enabled ? `已启用「${updated.name}」` : `已停用「${updated.name}」`);
       await bindings.refresh?.();
     } catch (error) {
       view.error = error.message;
@@ -1061,12 +1165,12 @@ globalThis.SummonModels = (() => {
       view.summary = data;
       view.loadedAt = Date.now();
       if (Array.isArray(engRes?.items)) {
-        view.engines = sortEngineList(engRes.items, engRes.primaryEngineId || data.primaryEngineId);
+        view.engines = sortEngineList(engRes.items);
       }
       view.acpEditor = null;
       syncRoutingDraft(data);
       invalidateSidebar?.();
-      bindings.toast(saved.installed ? `已接入 ACP 引擎「${saved.name}」` : `已保存 ACP 引擎「${saved.name}」（暂未检测到本机 CLI）`);
+      bindings.toast(saved.installed ? `已接入 ACP 工具「${saved.name}」` : `已保存 ACP 工具「${saved.name}」（暂未检测到本机 CLI）`);
       await bindings.refresh?.();
     } catch (error) {
       view.error = error.message;
@@ -1080,7 +1184,7 @@ globalThis.SummonModels = (() => {
   async function removeEngine(engineId) {
     if (!engineId || view.togglingEngineId || view.busy) return;
     const target = view.engines.find(e => e.id === engineId);
-    if (!globalThis.confirm?.(`确定移除自定义工作引擎「${target?.name || engineId}」吗？`)) return;
+    if (!globalThis.confirm?.(`确定移除自定义工具「${target?.name || engineId}」吗？`)) return;
     view.togglingEngineId = engineId;
     notifyRender(true);
     try {
@@ -1093,11 +1197,11 @@ globalThis.SummonModels = (() => {
       view.summary = data;
       view.loadedAt = Date.now();
       if (Array.isArray(engRes?.items)) {
-        view.engines = sortEngineList(engRes.items, engRes.primaryEngineId || data.primaryEngineId);
+        view.engines = sortEngineList(engRes.items);
       }
       syncRoutingDraft(data);
       invalidateSidebar?.();
-      bindings.toast(`已移除工作引擎「${target?.name || engineId}」`);
+      bindings.toast(`已移除工具「${target?.name || engineId}」`);
       await bindings.refresh?.();
     } catch (error) {
       view.error = error.message;
@@ -1111,6 +1215,7 @@ globalThis.SummonModels = (() => {
   async function act(action, element, provided) {
     bindings = provided;
     if (action === 'models-quota') { view.quotaId = view.quotaId === element.dataset.id ? null : element.dataset.id; return provided.render(); }
+    if (action === 'models-quota-pick') { view.quotaId = element.dataset.id; return provided.render(); }
     if (action === 'models-quota-close') return closeQuota();
     if (action === 'models-refresh-usage') return updateUsage(true);
     if (action === 'models-auto-recommend') return runAutoRecommend();
@@ -1119,7 +1224,6 @@ globalThis.SummonModels = (() => {
     if (action === 'models-refresh-engines') return refreshEnginesList();
     if (action === 'models-test') return testConnection(element.dataset.id);
     if (action === 'models-engine-toggle') return toggleEngine(element.dataset.id, element.dataset.enabled === '1');
-    if (action === 'models-engine-primary') return setPrimaryEngine(element.dataset.id);
     if (action === 'models-engine-remove') return removeEngine(element.dataset.id);
     if (action === 'models-acp-open') { view.acpEditor = { _preset: 'custom', id: '', name: '', command: '', args: 'acp', env_slots: '', summary: '' }; return notifyRender(true); }
     if (action === 'models-acp-close') { view.acpEditor = null; return notifyRender(true); }
@@ -1223,8 +1327,13 @@ globalThis.SummonModels = (() => {
     if (event.target.id === 'model-connection-form') { event.preventDefault(); void submit(event.target); }
     if (event.target.id === 'model-routing-form') { event.preventDefault(); void submitRouting(); }
     if (event.target.id === 'acp-engine-form') { event.preventDefault(); void saveAcpEngine(event.target); }
+    if (event.target.id === 'host-experience-form') { event.preventDefault(); void saveHostExperience(event.target); }
   });
   document.addEventListener('input', event => {
+    if (event.target.closest('#host-experience-form') && event.target.name === 'content') {
+      view.hostExperienceDraft = event.target.value;
+      return;
+    }
     if (event.target.closest('#acp-engine-form') && event.target.name && view.acpEditor) {
       view.acpEditor[event.target.name] = event.target.value;
       return;
@@ -1313,7 +1422,7 @@ globalThis.SummonModels = (() => {
     thinkingChoices,
     sync: summary => {
       if (!summary) return;
-      if (summary.work?.engineId !== view.summary?.work?.engineId || summary.activeId !== view.summary?.activeId) {
+      if (summary.activeId !== view.summary?.activeId || (summary.tanks?.length || 0) !== (view.summary?.tanks?.length || 0)) {
         view.loadedAt = 0;
       }
       view.summary = summary;
@@ -1321,8 +1430,11 @@ globalThis.SummonModels = (() => {
     },
     syncEngines: engines => {
       if (!Array.isArray(engines)) return;
-      const primaryId = view.data?.primaryEngineId || view.summary?.work?.engineId || null;
-      view.engines = sortEngineList(engines, primaryId);
+      view.engines = sortEngineList(engines);
+    },
+    syncHostExperience: exp => {
+      if (!exp || typeof exp !== 'object') return;
+      view.hostExperience = { content: String(exp.content || ''), updated_at: exp.updated_at || null, loaded: true };
     },
     invalidate: () => { view.loadedAt = 0; },
     current: () => view.summary,

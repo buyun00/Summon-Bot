@@ -1,9 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
-import { detectHostCommand, extraToolDirs } from './service.mjs';
+import { detectHostCommand, expandHomePath, extraToolDirs } from './service.mjs';
 import { probeAcpCapabilities } from './acp-bridge.mjs';
+import { supportsSearchSource } from '../services/web-search.mjs';
 
 const MAX_HOST_TOOLS = 48;
 const HOST_TOOL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/;
@@ -104,61 +105,35 @@ function tokenizeSegmentHead(seg, maxTokens = 3) {
   return tokens;
 }
 
-const ENGINE_BASELINES = Object.freeze({
-  agy: {
-    capabilities: ['coding', 'multi_file_refactor', 'browser_automation', 'visual_docs', 'pdf_video_audio'],
-    input_modalities: ['text', 'image', 'pdf', 'audio', 'video'],
-    best_for: '多模态（音视频/PDF/截图）解析、视觉文档/PPT/交互网页制作、跨文件复杂工程',
-  },
-  codex: {
-    capabilities: ['coding', 'multi_file_refactor', 'shell_automation', 'testing', 'long_horizon_engineering'],
-    input_modalities: ['text', 'image'],
-    best_for: '中大型源码读改、工程重构、构建排障与自动化脚本',
-  },
-  'claude-code': {
-    capabilities: ['coding', 'architecture_review', 'multi_file_refactor', 'doc_synthesis'],
-    input_modalities: ['text', 'image', 'pdf'],
-    best_for: '复杂架构梳理、精准源码修改与长文档综合',
-  },
-  'grok-build': {
-    capabilities: ['x_search', 'web_search', 'coding', 'realtime_research'],
-    input_modalities: ['text', 'image'],
-    best_for: 'X (Twitter) 原帖实时检索、实时热点查证与轻量工程开发',
-  },
-  opencode: {
-    capabilities: ['coding', 'multi_model_acp', 'shell_automation'],
-    input_modalities: ['text', 'image'],
-    best_for: '多模型灵活切换的编码开发与日常脚本排查',
-  },
-});
+const LEGACY_BASELINE_BEST_FOR = new Set([
+  '多模态（音视频/PDF/截图）解析、视觉文档/PPT/交互网页制作、跨文件复杂工程',
+  '中大型源码读改、工程重构、构建排障与自动化脚本',
+  '复杂架构梳理、精准源码修改与长文档综合',
+  'X (Twitter) 原帖实时检索、实时热点查证与轻量工程开发',
+  '多模型灵活切换的编码开发与日常脚本排查',
+]);
 
-const ENGINE_SKILL_DIRS = engineId => {
+function resolveEngineSkillDirs(engine) {
   const home = homedir();
-  switch (engineId) {
-    case 'codex':
-      return [
-        { dir: join(home, '.codex', 'skills'), source: 'codex' },
-        { dir: join(home, '.agents', 'skills'), source: 'agents' },
-      ];
-    case 'claude-code':
-      return [
-        { dir: join(home, '.claude', 'skills'), source: 'claude' },
-        { dir: join(home, '.agents', 'skills'), source: 'agents' },
-      ];
-    case 'agy':
-      return [
-        { dir: join(home, '.gemini', 'antigravity', 'skills'), source: 'agy' },
-        { dir: join(home, '.agents', 'skills'), source: 'agents' },
-      ];
-    case 'grok-build':
-      return [
-        { dir: join(home, '.grok', 'skills'), source: 'grok' },
-        { dir: join(home, '.agents', 'skills'), source: 'agents' },
-      ];
-    default:
-      return [{ dir: join(home, '.agents', 'skills'), source: 'agents' }];
+  const seen = new Set();
+  const dirs = [];
+  const add = (rawDir, source) => {
+    const abs = expandHomePath(rawDir);
+    if (!abs) return;
+    const key = process.platform === 'win32' ? abs.toLowerCase() : abs;
+    if (seen.has(key)) return;
+    seen.add(key);
+    dirs.push({ dir: abs, source });
+  };
+  const declared = Array.isArray(engine?.skill_dirs) ? engine.skill_dirs : [];
+  for (const rawDir of declared) {
+    const lower = String(rawDir).toLowerCase();
+    const source = lower.includes('.agents') ? 'agents' : (engine?.id || 'engine');
+    add(rawDir, source);
   }
-};
+  add(join(home, '.agents', 'skills'), 'agents');
+  return dirs;
+}
 
 function parseSkillFrontmatter(raw, fallbackName) {
   const text = String(raw || '').replace(/\r\n/g, '\n');
@@ -207,27 +182,27 @@ export function scanSkillsDirectory(dirPath, source, maxSkills = 24) {
   return results;
 }
 
-function scanMcpServersForEngine(engineId) {
-  const home = homedir();
+function scanMcpServersForEngine(engine) {
   const servers = new Set();
-  try {
-    if (engineId === 'codex') {
-      const cfg = join(home, '.codex', 'config.toml');
-      if (existsSync(cfg)) {
-        const raw = readFileSync(cfg, 'utf8');
+  const configs = Array.isArray(engine?.mcp_configs) ? engine.mcp_configs : [];
+  for (const cfgEntry of configs) {
+    const cfgPath = expandHomePath(cfgEntry?.path || '');
+    if (!cfgPath || !existsSync(cfgPath)) continue;
+    try {
+      const format = String(cfgEntry?.format || '').toLowerCase();
+      if (format === 'toml_mcp_servers' || cfgPath.toLowerCase().endsWith('.toml')) {
+        const raw = readFileSync(cfgPath, 'utf8');
         for (const m of raw.matchAll(/^\s*\[mcp_servers\.([^\]]+)\]/gm)) {
           if (m[1]) servers.add(m[1].trim().replace(/["']/g, ''));
         }
+      } else if (format === 'json_mcpservers' || cfgPath.toLowerCase().endsWith('.json')) {
+        const parsed = JSON.parse(readFileSync(cfgPath, 'utf8'));
+        const map = parsed?.mcpServers || parsed?.mcp_servers || {};
+        for (const k of Object.keys(map)) servers.add(k);
       }
-    } else if (engineId === 'claude-code') {
-      const cfg = join(home, '.claude', 'settings.json');
-      if (existsSync(cfg)) {
-        const parsed = JSON.parse(readFileSync(cfg, 'utf8'));
-        for (const k of Object.keys(parsed?.mcpServers || {})) servers.add(k);
-      }
-    }
-  } catch {}
-  return [...servers].slice(0, 16);
+    } catch {}
+  }
+  return [...servers].sort((a, b) => a.localeCompare(b)).slice(0, 16);
 }
 
 function defaultConnectionProfile(conn) {
@@ -238,8 +213,8 @@ function defaultConnectionProfile(conn) {
   const isOpenAI = (kind === 'api' && provider === 'openai' && api === 'openai-responses') || /api\.openai\.com/i.test(conn?.baseUrl || '');
   const isAnthropic = provider === 'anthropic' || api === 'anthropic-messages';
   const isGemini = provider === 'google' || provider === 'gemini' || /generativelanguage\.googleapis\.com/i.test(conn?.baseUrl || '');
-  const webStatus = (isGrok || isOpenAI || isAnthropic || isGemini) ? 'unknown' : 'unsupported';
-  const xStatus = isGrok ? 'unknown' : 'unsupported';
+  const webStatus = supportsSearchSource(conn, 'web') ? 'unknown' : 'unsupported';
+  const xStatus = supportsSearchSource(conn, 'x') ? 'unknown' : 'unsupported';
   const modalities = ['text'];
   if (isOpenAI || isAnthropic || isGrok || isGemini || kind === 'codex') modalities.push('image');
   if (isGemini) modalities.push('pdf', 'audio', 'video');
@@ -263,60 +238,122 @@ function atomicWriteJson(filePath, value) {
   renameSync(tmp, filePath);
 }
 
-export function capabilityProfilePath(dataRoot) {
+export function capabilitiesMemoryPath(dataRoot) {
+  return join(resolve(dataRoot), 'capabilities-memory.json');
+}
+
+function legacyCapabilityProfilePath(dataRoot) {
   return join(resolve(dataRoot), 'capabilities-profile.json');
+}
+
+function buildCapabilitySignature(next) {
+  const engineSig = Object.entries(next.engines || {})
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([k, v]) => `${k}:${v.installed ? 1 : 0}:${v.available ? 1 : 0}:${(v.capabilities || []).join(',')}:${(v.input_modalities || []).join(',')}:${(v.skills || []).map(s => s.name).join(',')}:${(v.mcp_servers || []).join(',')}`)
+    .join('|');
+  const skillSig = (next.platform_skills || []).map(s => s.name).join(',');
+  const hostSig = Object.entries(next.host_tools || {})
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([k, v]) => `${k}:${v.status}:${v.path || ''}`)
+    .join('|');
+  const discSig = (next.discovered_tools || []).map(t => `${t.id}:${t.path || ''}`).join(',');
+  return `${engineSig}||${skillSig}||${hostSig}||${discSig}`;
 }
 
 export class CapabilityProfile {
   constructor(platform) {
     this.platform = platform;
     this.dataRoot = resolve(platform.dataRoot);
-    this.filePath = capabilityProfilePath(this.dataRoot);
+    this.filePath = capabilitiesMemoryPath(this.dataRoot);
+    this.legacyFilePath = legacyCapabilityProfilePath(this.dataRoot);
     this.cache = null;
+  }
+
+  migrateLegacyIfNeeded() {
+    if (existsSync(this.filePath) || !existsSync(this.legacyFilePath)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync(this.legacyFilePath, 'utf8'));
+      if (!parsed || typeof parsed !== 'object') return null;
+      const cleanedEngines = {};
+      for (const [id, entry] of Object.entries(parsed.engines || {})) {
+        if (!entry || typeof entry !== 'object') continue;
+        const verifiedChecks = Array.isArray(entry.verified_checks) ? entry.verified_checks.slice(-12) : [];
+        const hasInterview = verifiedChecks.some(c => c?.ok);
+        const bestFor = typeof entry.best_for === 'string' && entry.best_for.trim() && !LEGACY_BASELINE_BEST_FOR.has(entry.best_for.trim())
+          ? entry.best_for.trim().slice(0, 200)
+          : '';
+        cleanedEngines[id] = {
+          probed_at: null,
+          protocol: entry.protocol || 'bridge',
+          runtime_shape: 'session',
+          installed: Boolean(entry.installed),
+          available: Boolean(entry.available),
+          capabilities: [],
+          input_modalities: ['text'],
+          ...(hasInterview && bestFor ? { verified_best_for: bestFor, best_for: bestFor } : {}),
+          ...(entry.acp_capabilities ? { acp_capabilities: entry.acp_capabilities } : {}),
+          skills: [],
+          mcp_servers: [],
+          verified_checks: verifiedChecks,
+        };
+      }
+      const migrated = {
+        version: 2,
+        updated_at: null,
+        signature: '',
+        engines: cleanedEngines,
+        connections: parsed.connections && typeof parsed.connections === 'object' ? parsed.connections : {},
+        platform_skills: Array.isArray(parsed.platform_skills) ? parsed.platform_skills : [],
+        host_tools: parsed.host_tools && typeof parsed.host_tools === 'object' ? parsed.host_tools : {},
+        discovered_tools: [],
+      };
+      this.write(migrated);
+      try { rmSync(this.legacyFilePath, { force: true }); } catch {}
+      return this.cache;
+    } catch {
+      return null;
+    }
   }
 
   read({ fresh = false } = {}) {
     if (this.cache && !fresh) return this.cache;
+    if (!existsSync(this.filePath) && existsSync(this.legacyFilePath)) {
+      const migrated = this.migrateLegacyIfNeeded();
+      if (migrated) return migrated;
+    }
     if (existsSync(this.filePath)) {
       try {
         const parsed = JSON.parse(readFileSync(this.filePath, 'utf8'));
         if (parsed && typeof parsed === 'object') {
           this.cache = {
-            version: 1,
+            version: 2,
             updated_at: parsed.updated_at || null,
-            fingerprint: parsed.fingerprint || '',
+            signature: parsed.signature || '',
             engines: parsed.engines && typeof parsed.engines === 'object' ? parsed.engines : {},
             connections: parsed.connections && typeof parsed.connections === 'object' ? parsed.connections : {},
             platform_skills: Array.isArray(parsed.platform_skills) ? parsed.platform_skills : [],
             host_tools: parsed.host_tools && typeof parsed.host_tools === 'object' ? parsed.host_tools : {},
+            discovered_tools: Array.isArray(parsed.discovered_tools) ? parsed.discovered_tools : [],
           };
           return this.cache;
         }
       } catch {}
     }
-    this.cache = { version: 1, updated_at: null, fingerprint: '', engines: {}, connections: {}, platform_skills: [], host_tools: {} };
+    this.cache = { version: 2, updated_at: null, signature: '', engines: {}, connections: {}, platform_skills: [], host_tools: {}, discovered_tools: [] };
     return this.cache;
   }
 
   write(profile) {
     const next = {
-      version: 1,
+      version: 2,
       updated_at: new Date().toISOString(),
       engines: profile.engines || {},
       connections: profile.connections || {},
       platform_skills: profile.platform_skills || [],
       host_tools: profile.host_tools && typeof profile.host_tools === 'object' ? profile.host_tools : {},
+      discovered_tools: Array.isArray(profile.discovered_tools) ? profile.discovered_tools : [],
     };
-    next.fingerprint = createHash('sha1').update(JSON.stringify({
-      engines: Object.fromEntries(Object.entries(next.engines).map(([k, v]) => [k, {
-        capabilities: v.capabilities,
-        input_modalities: v.input_modalities,
-        skills: (v.skills || []).map(s => s.name),
-        mcp_servers: v.mcp_servers || [],
-      }])),
-      platform_skills: next.platform_skills.map(s => s.name),
-      host_tools: Object.fromEntries(Object.entries(next.host_tools).map(([k, v]) => [k, [v.status, v.path || '', v.version || '']])),
-    })).digest('hex').slice(0, 16);
+    next.signature = buildCapabilitySignature(next);
     this.platform.nerves?.suppressSelfWrite?.(this.filePath, 15_000);
     atomicWriteJson(this.filePath, next);
     this.cache = next;
@@ -324,38 +361,48 @@ export class CapabilityProfile {
   }
 
   fingerprint() {
-    return this.read().fingerprint || '';
+    return this.read().signature || '';
   }
 
   probeEngineSync(engine) {
     const existing = this.read().engines?.[engine.id] || {};
-    const baseline = ENGINE_BASELINES[engine.id] || {
-      capabilities: engine.protocol === 'acp' ? ['coding', 'acp_agent'] : ['coding'],
-      input_modalities: ['text'],
-      best_for: engine.summary || `${engine.name} 工作引擎`,
-    };
     const skillMap = new Map();
-    for (const { dir, source } of ENGINE_SKILL_DIRS(engine.id)) {
+    for (const { dir, source } of resolveEngineSkillDirs(engine)) {
       for (const skill of scanSkillsDirectory(dir, source)) {
         if (!skillMap.has(skill.name)) skillMap.set(skill.name, skill);
       }
     }
     const skills = [...skillMap.values()].slice(0, 24);
-    const mcpServers = [...new Set([...(existing.mcp_servers || []), ...scanMcpServersForEngine(engine.id)])].slice(0, 16);
-    const mergedCaps = [...new Set([...(baseline.capabilities || []), ...(existing.capabilities || [])])];
-    const mergedModalities = [...new Set([...(baseline.input_modalities || []), ...(existing.input_modalities || [])])];
+    // Replace objective probed state directly (never dead-union stale MCPs or fake baseline tags).
+    const mcpServers = engine.installed ? scanMcpServersForEngine(engine) : [];
+    const acpCaps = engine.protocol === 'acp' && engine.installed ? (existing.acp_capabilities || null) : null;
+    const verifiedCaps = Array.isArray(existing.verified_capabilities) ? existing.verified_capabilities : [];
+    const caps = new Set(verifiedCaps);
+    if (acpCaps?.mcpCapabilities?.http || acpCaps?.mcpCapabilities?.sse) caps.add('mcp');
+    const verifiedMods = Array.isArray(existing.verified_modalities) ? existing.verified_modalities : [];
+    const modalities = new Set(verifiedMods);
+    if (acpCaps?.promptCapabilities?.image) modalities.add('image');
+    if (acpCaps?.promptCapabilities?.audio) modalities.add('audio');
+    if (!modalities.size) modalities.add('text');
+    const bestFor = typeof existing.verified_best_for === 'string' && existing.verified_best_for.trim()
+      ? existing.verified_best_for.trim()
+      : '';
     return {
       probed_at: new Date().toISOString(),
       protocol: engine.protocol || 'bridge',
+      runtime_shape: engine.runtime_shape || 'session',
       installed: Boolean(engine.installed),
       available: Boolean(engine.available),
-      capabilities: mergedCaps,
-      input_modalities: mergedModalities,
-      best_for: existing.best_for || baseline.best_for,
+      ...(engine.detected_path ? { detected_path: engine.detected_path } : {}),
+      capabilities: [...caps],
+      input_modalities: [...modalities],
+      ...(verifiedCaps.length ? { verified_capabilities: verifiedCaps } : {}),
+      ...(verifiedMods.length ? { verified_modalities: verifiedMods } : {}),
+      ...(bestFor ? { verified_best_for: bestFor, best_for: bestFor } : {}),
+      ...(acpCaps ? { acp_capabilities: acpCaps } : {}),
       skills,
       mcp_servers: mcpServers,
       verified_checks: Array.isArray(existing.verified_checks) ? existing.verified_checks.slice(-12) : [],
-      fingerprint: createHash('sha1').update(JSON.stringify([mergedCaps, mergedModalities, skills.map(s => s.name), mcpServers])).digest('hex').slice(0, 12),
     };
   }
 
@@ -423,10 +470,16 @@ export class CapabilityProfile {
     if (engine.protocol === 'acp' && engine.detected_path) {
       void this.probeAcpEngineCapabilities(engine).then(acpCaps => {
         if (!acpCaps) return;
-        const modalities = new Set(entry.input_modalities || ['text']);
+        const latest = this.read().engines?.[engine.id] || entry;
+        // Recompute objective ACP-derived modalities & capabilities from fresh handshake (so revoked capabilities expire cleanly)
+        const baseMods = (Array.isArray(latest.verified_modalities) ? latest.verified_modalities : [])
+          .filter(m => m !== 'image' && m !== 'audio');
+        const modalities = new Set(['text', ...baseMods]);
         if (acpCaps.promptCapabilities?.image) modalities.add('image');
         if (acpCaps.promptCapabilities?.audio) modalities.add('audio');
-        const caps = new Set(entry.capabilities || []);
+        const baseCaps = (Array.isArray(latest.verified_capabilities) ? latest.verified_capabilities : [])
+          .filter(c => c !== 'mcp');
+        const caps = new Set(baseCaps);
         if (acpCaps.mcpCapabilities?.http || acpCaps.mcpCapabilities?.sse) caps.add('mcp');
         this.recordVerifiedEngineCheck(engine.id, {
           capabilities: [...caps],
@@ -438,9 +491,9 @@ export class CapabilityProfile {
     return saved.engines[engine.id];
   }
 
-  probeAll({ write = true } = {}) {
+  probeAll({ write = true, discoveredTools = null } = {}) {
     const current = this.read();
-    const engines = { ...current.engines };
+    const engines = {};
     const list = this.platform.engines?.list?.({ fresh: false }) || [];
     for (const eng of list) {
       engines[eng.id] = this.probeEngineSync(eng);
@@ -451,8 +504,32 @@ export class CapabilityProfile {
       ...withConns,
       engines,
       platform_skills: platformSkills,
+      discovered_tools: Array.isArray(discoveredTools) ? discoveredTools : (current.discovered_tools || []),
     };
     return write ? this.write(next) : next;
+  }
+
+  setDiscoveredTools(tools = []) {
+    const current = this.read();
+    const clean = Array.isArray(tools)
+      ? tools
+          .filter(item => item && typeof item === 'object' && item.id)
+          .slice(0, 32)
+          .map(item => ({
+            id: String(item.id).slice(0, 64),
+            name: String(item.name || item.id).slice(0, 80),
+            runtime_shape: 'discovered',
+            ...(item.path ? { path: String(item.path).slice(0, 320) } : {}),
+            ...(item.category ? { category: String(item.category).slice(0, 32) } : {}),
+            ...(item.note ? { note: String(item.note).slice(0, 160) } : {}),
+            ...(Array.isArray(item.watch_paths) && item.watch_paths.length ? { watch_paths: item.watch_paths } : {}),
+          }))
+      : [];
+    return this.write({ ...current, discovered_tools: clean });
+  }
+
+  discoveredTools() {
+    return this.read().discovered_tools || [];
   }
 
   markConnectionNativeTool(connectionId, toolName, { status, error_code = null, model = null } = {}) {
@@ -488,11 +565,18 @@ export class CapabilityProfile {
         at: new Date().toISOString(),
       });
     }
+    const cleanCaps = Array.isArray(patch.capabilities)
+      ? [...new Set(patch.capabilities.map(v => String(v || '').trim()).filter(Boolean))]
+      : null;
+    const cleanMods = Array.isArray(patch.input_modalities)
+      ? [...new Set(patch.input_modalities.map(v => String(v || '').trim()).filter(Boolean))]
+      : null;
+    const cleanBestFor = typeof patch.best_for === 'string' ? patch.best_for.trim().slice(0, 200) : null;
     const nextEntry = {
       ...prev,
-      ...(Array.isArray(patch.capabilities) ? { capabilities: [...new Set(patch.capabilities.map(String))] } : {}),
-      ...(Array.isArray(patch.input_modalities) ? { input_modalities: [...new Set(patch.input_modalities.map(String))] } : {}),
-      ...(typeof patch.best_for === 'string' && patch.best_for.trim() ? { best_for: patch.best_for.trim().slice(0, 200) } : {}),
+      ...(cleanCaps !== null ? { capabilities: cleanCaps, verified_capabilities: cleanCaps } : {}),
+      ...(cleanMods !== null ? { input_modalities: cleanMods.length ? cleanMods : ['text'], verified_modalities: cleanMods } : {}),
+      ...(cleanBestFor !== null ? { best_for: cleanBestFor, verified_best_for: cleanBestFor } : {}),
       ...(Array.isArray(patch.mcp_servers) ? { mcp_servers: [...new Set(patch.mcp_servers.map(String))] } : {}),
       ...(patch.acp_capabilities ? { acp_capabilities: patch.acp_capabilities } : {}),
       verified_checks: verifiedChecks.slice(-12),
@@ -516,6 +600,7 @@ export class CapabilityProfile {
       input_modalities: (item.input_modalities || ['text']).slice(0, 6),
       best_for: item.best_for || '',
       skills: (item.skills || []).slice(0, 6).map(s => s.name),
+      mcp_servers: (item.mcp_servers || []).slice(0, 8),
     };
   }
 
@@ -662,6 +747,17 @@ export class CapabilityProfile {
     return out;
   }
 
+  connectionSupportsSearch(conn, source = 'web') {
+    if (!conn || !supportsSearchSource(conn, source)) return false;
+    const toolKey = source === 'x' ? 'x_search' : 'web_search';
+    const profile = this.refreshConnections({ write: false });
+    const cached = profile.connections?.[conn.id]?.native_tools?.[toolKey];
+    if (cached?.status === 'unsupported') {
+      if (!cached.model || !conn.model || cached.model === conn.model) return false;
+    }
+    return true;
+  }
+
   hostSearchCapabilities() {
     const profile = this.refreshConnections({ write: false });
     const conns = Object.entries(profile.connections || {}).filter(([, c]) => c.configured !== false);
@@ -690,16 +786,18 @@ export class CapabilityProfile {
       const p = profile.engines?.[eng.id] || this.probeEngineSync(eng);
       return {
         id: eng.id,
-        ...(eng.primary ? { primary: true } : {}),
-        capabilities: (p.capabilities || []).slice(0, 6),
+        runtime_shape: eng.runtime_shape || 'session',
+        ...(p.capabilities?.length ? { capabilities: p.capabilities.slice(0, 6) } : {}),
         modalities: (p.input_modalities || ['text']).slice(0, 5),
         ...(p.best_for ? { best_for: p.best_for.slice(0, 90) } : {}),
         ...(p.skills?.length ? { skills: p.skills.slice(0, 5).map(s => s.name) } : {}),
+        ...(p.mcp_servers?.length ? { mcp_servers: p.mcp_servers.slice(0, 5) } : {}),
       };
     });
     return {
       host_search: this.hostSearchCapabilities(),
       engines,
+      ...(profile.discovered_tools?.length ? { discovered_tools: profile.discovered_tools.slice(0, 8).map(t => ({ id: t.id, name: t.name, runtime_shape: 'discovered' })) } : {}),
     };
   }
 }

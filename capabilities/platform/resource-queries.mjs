@@ -1,8 +1,208 @@
 import { basename, resolve } from 'node:path';
-import { listBotMemoryItems, readBotFolderFile, readHostProfile, validateBotRelPath } from '../bot-management/folders.mjs';
+import { listBotMemoryItems, readBotFolderFile, readHostExperience, readHostProfile, recordBotMemoryAdoption, validateBotRelPath } from '../bot-management/folders.mjs';
+import { extractRelevanceTerms } from '../knowledge/service.mjs';
 import { botRecords, directoryEntry } from '../bot-management/service.mjs';
+import { supportsSearchSource } from '../services/web-search.mjs';
 import { waitRecords } from './calls.mjs';
 import { page, reject, sameRef } from './contract.mjs';
+
+function goalDrivenCapabilitySearch(platform, rawQuery) {
+  const query = String(rawQuery || '').trim();
+  const terms = extractRelevanceTerms(query);
+  const rawTokens = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const allTerms = [...new Set([...rawTokens, ...terms])];
+  if (!allTerms.length) return [];
+
+  const scoreText = (primaryText, secondaryText = '') => {
+    const p = String(primaryText || '').toLowerCase();
+    const s = String(secondaryText || '').toLowerCase();
+    let score = 0;
+    let matchedTerm = '';
+    for (const t of allTerms) {
+      if (!t) continue;
+      if (p.includes(t)) {
+        score += t.length >= 3 ? 4 : 2.5;
+        if (!matchedTerm) matchedTerm = t;
+      } else if (s.includes(t)) {
+        score += t.length >= 3 ? 1.8 : 1.0;
+        if (!matchedTerm) matchedTerm = t;
+      }
+    }
+    return { score, matchedTerm };
+  };
+
+  const excerptFor = (text, needle) => {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return '';
+    if (!needle) return clean.slice(0, 140);
+    const idx = clean.toLowerCase().indexOf(needle.toLowerCase());
+    if (idx < 0) return clean.slice(0, 140);
+    const start = Math.max(0, idx - 40);
+    return (start > 0 ? '…' : '') + clean.slice(start, start + 140) + (start + 140 < clean.length ? '…' : '');
+  };
+
+  const candidates = [];
+  const profile = platform.capabilityProfile?.read?.() || {};
+  const catalog = (() => { try { return platform.models?.catalog?.(); } catch { return null; } })();
+
+  // 1. Session work engines + skills + MCPs + live stamina
+  for (const eng of (platform.engines?.list?.({ fresh: false }) || [])) {
+    const prof = profile.engines?.[eng.id] || {};
+    const stamina = platform.models?.engineStaminaSummary?.(eng, catalog) || null;
+    const skillText = (prof.skills || []).map(sk => `${sk.name} ${sk.summary || ''}`).join(' ');
+    const mcpText = (prof.mcp_servers || []).join(' ');
+    const primary = `${eng.id} ${eng.name} ${eng.short_label || ''} ${(prof.capabilities || []).join(' ')} ${(prof.input_modalities || []).join(' ')} ${mcpText}`;
+    const secondary = `${eng.summary || ''} ${prof.best_for || ''} ${skillText}`;
+    const { score, matchedTerm } = scoreText(primary, secondary);
+    if (score > 0) {
+      const availBoost = eng.available ? 1.5 : 0;
+      candidates.push({
+        kind: 'capability',
+        source: 'work_engine',
+        id: `engine:${eng.id}`,
+        name: eng.name,
+        runtime_shape: eng.runtime_shape || 'session',
+        status: stamina?.text || (eng.available ? 'ready' : 'unavailable'),
+        invoke: `open_session({ engine: "${eng.id}", ... })`,
+        evidence: excerptFor(`${eng.summary || ''} ${prof.best_for || ''} ${skillText ? `skills: ${skillText}` : ''} ${mcpText ? `mcp: ${mcpText}` : ''}`, matchedTerm),
+        ...(prof.skills?.length ? { skills: prof.skills.slice(0, 6).map(s => s.name) } : {}),
+        ...(prof.mcp_servers?.length ? { mcp_servers: prof.mcp_servers.slice(0, 6) } : {}),
+        _score: score + availBoost,
+      });
+    }
+  }
+
+  // 2. Native hosted capabilities (web_search / x_search) with concrete connection IDs
+  const profileConns = platform.capabilityProfile?.refreshConnections?.({ write: false })?.connections || {};
+  for (const conn of (catalog?.connections || [])) {
+    if (!platform.models?.isConfigured?.(conn)) continue;
+    const cp = profileConns[conn.id];
+    const webOk = supportsSearchSource(conn, 'web') && cp?.native_tools?.web_search?.status !== 'unsupported';
+    const xOk = supportsSearchSource(conn, 'x') && cp?.native_tools?.x_search?.status !== 'unsupported';
+    if (webOk) {
+      const { score, matchedTerm } = scoreText(`web_search 联网 搜索 网页 检索 ${conn.id} ${conn.name} ${conn.provider || ''}`, `${conn.model || ''} search web news realtime`);
+      if (score > 0) {
+        candidates.push({
+          kind: 'capability',
+          source: 'native_capability',
+          id: `native:web_search:${conn.id}`,
+          name: `web_search (${conn.name})`,
+          runtime_shape: 'oneshot',
+          status: cp?.native_tools?.web_search?.status === 'supported' ? 'verified' : 'ready',
+          connection_id: conn.id,
+          invoke: `web_search({ query: "...", source: "web", connection: "${conn.id}" })`,
+          evidence: excerptFor(`直连网页检索，连接 ${conn.id}（${conn.name} / ${conn.model}）`, matchedTerm),
+          _score: score + 1.5,
+        });
+      }
+    }
+    if (xOk) {
+      const { score, matchedTerm } = scoreText(`x_search twitter x 推特 推文 原帖 实时 动态 grok ${conn.id} ${conn.name}`, `${conn.model || ''} x.com tweets posts`);
+      if (score > 0) {
+        candidates.push({
+          kind: 'capability',
+          source: 'native_capability',
+          id: `native:x_search:${conn.id}`,
+          name: `x_search (${conn.name})`,
+          runtime_shape: 'oneshot',
+          status: cp?.native_tools?.x_search?.status === 'supported' ? 'verified' : 'ready',
+          connection_id: conn.id,
+          invoke: `web_search({ query: "...", source: "x", connection: "${conn.id}" })`,
+          evidence: excerptFor(`直连 X (Twitter) 原帖检索，连接 ${conn.id}（${conn.name} / ${conn.model}）`, matchedTerm),
+          _score: score + 2.0,
+        });
+      }
+    }
+  }
+
+  // 3. Platform Skills (searching full SKILL.md body!)
+  const lookupBot = id => platform.store.get(botRecords, id);
+  for (const sk of (platform.capabilities?.list?.({ lookupBot, includeBody: true }) || [])) {
+    if (sk.enabled === false) continue;
+    const primary = `${sk.id} ${sk.name} ${sk.description || ''}`;
+    const secondary = sk._body || '';
+    const { score, matchedTerm } = scoreText(primary, secondary);
+    if (score > 0) {
+      candidates.push({
+        kind: 'capability',
+        source: 'platform_skill',
+        id: sk.id,
+        name: sk.name,
+        runtime_shape: 'oneshot',
+        status: 'ready',
+        invoke: `read({ ref: { kind: "capability", id: "${sk.id}" }, path: "SKILL.md" })`,
+        evidence: excerptFor(`${sk.description || ''} ${secondary}`, matchedTerm),
+        _score: score + 1.0,
+      });
+    }
+  }
+
+  // 4. Remembered Host CLIs
+  const knownTools = platform.capabilityProfile?.knownHostTools?.() || {};
+  for (const [name, desc] of Object.entries(knownTools)) {
+    const isMissing = String(desc).startsWith('missing');
+    const { score, matchedTerm } = scoreText(`${name} cli tool`, String(desc));
+    if (score > 0) {
+      candidates.push({
+        kind: 'capability',
+        source: 'host_cli',
+        id: `cli:${name}`,
+        name,
+        runtime_shape: 'oneshot',
+        status: isMissing ? 'missing' : 'ready',
+        invoke: isMissing ? '本机未安装，需先安装或寻找替代方案' : `open_session({ engine: "exec", input: "${name} ..." })`,
+        evidence: excerptFor(`${name}: ${desc}`, matchedTerm),
+        _score: score + (isMissing ? -1 : 1.2),
+      });
+    }
+  }
+
+  // 5. Discovered Local Tools (unregistered AI/dev/media entries)
+  for (const disc of (profile.discovered_tools || [])) {
+    const primary = `${disc.id} ${disc.name} ${disc.category || ''}`;
+    const secondary = `${disc.path || ''} ${disc.note || ''}`;
+    const { score, matchedTerm } = scoreText(primary, secondary);
+    if (score > 0) {
+      candidates.push({
+        kind: 'capability',
+        source: 'discovered_tool',
+        id: `discovered:${disc.id}`,
+        name: disc.name,
+        runtime_shape: 'discovered',
+        status: 'discovered',
+        ...(disc.path ? { path: disc.path } : {}),
+        invoke: disc.path ? `按需先只读验证用法：exec("${disc.path} --help")` : '按需确认安装路径与用法',
+        evidence: excerptFor(`${disc.name} (${disc.category || 'tool'}): ${disc.path || ''} ${disc.note || ''}`, matchedTerm),
+        _score: score + 0.5,
+      });
+    }
+  }
+
+  // 6. Host Living Experience (preferences & operational lessons)
+  const expText = readHostExperience(platform.dataRoot).content.trim();
+  if (expText) {
+    for (const line of expText.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'))) {
+      const { score, matchedTerm } = scoreText(line);
+      if (score >= 2.5) {
+        candidates.push({
+          kind: 'capability',
+          source: 'host_experience',
+          id: 'host-experience.md',
+          name: '本机活经验',
+          runtime_shape: 'knowledge',
+          status: 'active',
+          invoke: 'read({ ref: { kind: "user", id: "user" }, path: "host-experience.md" })',
+          evidence: excerptFor(line, matchedTerm),
+          _score: score + 0.6,
+        });
+        break;
+      }
+    }
+  }
+
+  candidates.sort((a, b) => b._score - a._score || a.id.localeCompare(b.id));
+  return candidates.slice(0, 8).map(({ _score, ...rest }) => rest);
+}
 
 export function sessionReceiptPreview(platform, session, context) {
   if (!session?.latest_call_id) return '';
@@ -140,6 +340,14 @@ export async function find(platform, { kind, scope, query, cursor }, context) {
       break;
     }
     case 'capability': {
+      if (hasQuery) {
+        const unified = goalDrivenCapabilitySearch(platform, query);
+        return {
+          items: unified,
+          next_cursor: null,
+          ...(unified.length ? {} : { hint: '当前本机能力与活经验中未命中该目标；可按需用 exec 只读探测本机 PATH/环境，或告知用户具体缺失环节。' }),
+        };
+      }
       items = platform.capabilities.list({ lookupBot: id => platform.store.get(botRecords, id) });
       break;
     }
@@ -417,8 +625,14 @@ export async function read(platform, args, context) {
     }
     return { ...wait, kind: 'wait' };
   }
-  if (ref.kind === 'user' && ref.id === 'user' && String(args.path || '').trim() === 'host-profile.md') {
-    return { ref, kind: 'host_profile', path: 'host-profile.md', ...readHostProfile(platform.dataRoot) };
+  if (ref.kind === 'user' && ref.id === 'user') {
+    const cleanUserPath = String(args.path || '').trim();
+    if (cleanUserPath === 'host-profile.md') {
+      return { ref, kind: 'host_profile', path: 'host-profile.md', ...readHostProfile(platform.dataRoot) };
+    }
+    if (cleanUserPath === 'host-experience.md') {
+      return { ref, kind: 'host_experience', path: 'host-experience.md', ...readHostExperience(platform.dataRoot) };
+    }
   }
   if (ref.kind === 'file' && !platform.canReadReference(ref, context) && platform.capabilities) {
     const candidateRaw = String(args.path || args.directory || ref.id || '').trim().replace(/\\/g, '/');
@@ -465,6 +679,9 @@ export async function read(platform, args, context) {
         if (!platform.manager.canConfigure(context.actor, bot) && (cleanTarget === '.local' || cleanTarget.startsWith('.local/'))) {
           reject('file_forbidden', 'Cannot read another Bot’s private local files', 403);
         }
+        if (cleanTarget.startsWith('.local/memory/') && context.actor?.kind === 'bot') {
+          recordBotMemoryAdoption(bot.id, cleanTarget);
+        }
         return { ref, ...readBotFolderFile(platform.dataRoot, bot.id, cleanTarget, { allowDirectory: true }) };
       }
       if (!platform.visibleBot(bot, context)) return directoryEntry(bot);
@@ -490,6 +707,7 @@ export async function read(platform, args, context) {
         return { ref, kind: 'knowledge', id: 'shared', dir: platform.knowledge.dir(), items: platform.knowledge.list() };
       }
       const doc = platform.knowledge.read(targetPath);
+      platform.knowledge.recordAdoption(doc.path);
       if (context.actor.kind === 'bot' || args.cursor != null || args.limit != null) {
         const { content, ...meta } = doc;
         return platform.files.pageText({ ref, ...meta }, content, args.cursor, args.limit);

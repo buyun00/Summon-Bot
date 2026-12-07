@@ -119,12 +119,9 @@ async function main() {
   } catch {}
 
   const needsIntro = Boolean(onboarding && (
-    onboarding.status === 'choosing_engine' ||
-    (onboarding.status === 'awaiting_model' && !onboarding.hasActiveModel)
+    onboarding.status === 'awaiting_model' && !onboarding.hasActiveModel
   ));
-  const onboardingStage = onboarding?.status === 'choosing_engine'
-    ? 'engine'
-    : (needsIntro ? 'model' : 'main');
+  const onboardingStage = needsIntro ? 'model' : 'main';
 
   emit({
     event: 'ready',

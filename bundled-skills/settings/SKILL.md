@@ -11,7 +11,7 @@ env_slots: []
 
 ## 资料与显示
 
-`manage_settings` 的 `update_profile` 用 `display_name` 改昵称，`update_ui_preferences` 调整主题、桌面及手机的缩放和字号，实时同步在线前端。用户画像用 `save_file({space:{kind:"user",id:"user"},path:"host-profile.md",content_or_source:content})` 更新。
+`manage_settings` 的 `update_profile` 用 `display_name` 改昵称，`update_ui_preferences` 调整主题、桌面及手机的缩放和字号，实时同步在线前端。用户画像用 `save_file({space:{kind:"user",id:"user"},path:"host-profile.md",content_or_source:content})` 更新；本机活经验（用户工具取向、套餐原则与实操避坑）用 `manage_settings({action:"record_capability_memory",experience_text:"...",experience_section?:"preferences"|"lessons",replaces?:"..."})` 或 `save_file({space:{kind:"user",id:"user"},path:"host-experience.md",content_or_source:content})` 增量更新。
 
 ## 聊天模型连接与 OAuth
 
@@ -24,12 +24,12 @@ env_slots: []
 ## 模型路由与工作引擎
 
 - `manage_settings` 的 `set_model_routing` 默认合并指定项。`role_routing` 配聊天角色，`engine_routing` 配各引擎的 `standard`、`deep`、`fast` 档位。只问建议用 `manage_settings({action:"auto_recommend_models",apply:false})`，说明推荐理由，返回的路由是当前快照。要求自动分配时传 `apply:true`（省略也会应用），按 `recommendation.applied` 报告结果。Claude Code 与 Grok Build 可以保存档位配置，两者的桥接均不会把 `model` 或 `effort` 传给 CLI。
-- `find({kind:"engine"})` 列出引擎 ID，含 OpenCode 和已登记的自定义 ACP。用目录中的 ID 调 `manage_settings({action:"set_engine_enabled",engine_id:id,enabled:true})` 启用，`enabled:false` 停用，`enabled:null` 恢复自动检测。同一工具的 `set_primary_engine` 选主引擎，`discover_engine_models` 加 `fresh:true` 刷新模型目录，两者均传 `engine_id`。`save_acp_engine` 登记自定义 ACP 引擎，`remove_engine` 移除自定义项。
+- `find({kind:"engine"})` 列出所有平权工作工具 ID，含 OpenCode 和已登记的自定义 ACP。用目录中的 ID 调 `manage_settings({action:"set_engine_enabled",engine_id:id,enabled:true})` 启用，`enabled:false` 停用，`enabled:null` 恢复自动检测。`discover_engine_models` 加 `fresh:true` 刷新模型目录（传 `engine_id`）。`save_acp_engine` 登记自定义 ACP 工具，`remove_engine` 移除自定义项。
 - `check_work_engine` 默认只刷新检测。派发自检用 `manage_settings({action:"check_work_engine",engine_id:id,wake:true})`。非空 `wake_message_id` 表示已派发，自检结论看任务实际响应。
-- 现场发现新的本机命令行或桌面软件（如 `git`、`ffmpeg`、`godot`）或确认某工具缺失时，用 `manage_settings({action:"record_host_tool",tool_name:"...",tool_path?:"...",tool_version?:"...",tool_status?:"available"|"missing"|"remove",tool_note?:"..."})` 记入本机工具库，后续跨群直接从 `host_capabilities.known_tools` 复用。
+- 记录用户工具偏好/套餐原则、本机实操避坑、新发现的本机命令行/软件（如 `git`、`ffmpeg`）、实测确认的工具能力，或按需触发一次轻量本机工具发现，统一调用 `manage_settings({action:"record_capability_memory", ...})`（支持 `experience_text` / `experience_section` / `replaces` / `remove`、`tool_name` / `tool_path` / `tool_status` / `tool_note`、`engine_id` / `capabilities` / `input_modalities` / `best_for`、`discover:true`）。
 
 ## 凭据与其他设置
 
 - `manage_settings` 的 `list_env_keys` 列出变量名，`delete_env_key` 按 `env_name` 删除。只通过 `send` 的 `message.prompt` 隐私窗收集密码、API Key 和令牌（`kind:"secret"`），敏感字段用 `mode:"secret"`。先保存模型连接的非敏感配置，再用 `secret_target:{kind:"model_api_key",connection_id:id}` 把 Key 存入宿主的对应连接。`env` 按问题字段的 `env_name` 写本机环境变量。`hub_login` 将凭据提交给中枢登录。
 - `set_wakeup` 管理提醒和订阅，删除传 `remove:true` 和 `subscription:id`。`configure_workspace` 管理执行目录。`manage_hub` 管理中枢和登录设备（`list_devices`、`revoke_device`）。`manage_update` 管理客户端和本机更新。
-- 仅在用户要求时移除已有模型连接、停用当前主引擎或撤销凭据。
+- 仅在用户要求时移除已有模型连接、停用工作工具或撤销凭据。

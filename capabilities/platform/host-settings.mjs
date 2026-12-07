@@ -1,5 +1,5 @@
 import { botMaintenanceRoomId } from '../bot-management/roles.mjs';
-import { readHostProfile } from '../bot-management/folders.mjs';
+import { readHostExperience, readHostProfile } from '../bot-management/folders.mjs';
 import { modelEngineSettingActions } from './model-engine-settings.mjs';
 import { reject } from './contract.mjs';
 import { readUserProfile, writeUserProfile } from './user-profile.mjs';
@@ -19,8 +19,7 @@ export function onboardingState(platform, catalog = platform.models.catalog()) {
     };
   }
   if (saved) {
-    const status = saved.status === 'choosing_engine' ? 'choosing_engine' : 'completed';
-    return { ...saved, status, roomId: saved.roomId || botMaintenanceRoomId, hasActiveModel: true };
+    return { ...saved, status: 'completed', roomId: saved.roomId || botMaintenanceRoomId, hasActiveModel: true };
   }
   return {
     id: 'onboarding',
@@ -30,7 +29,7 @@ export function onboardingState(platform, catalog = platform.models.catalog()) {
   };
 }
 
-export function startOnboarding(platform, { checkEngine = null, skipEngine = false, chooseEngine = false } = {}) {
+export function startOnboarding(platform, { checkEngine = null, skipEngine = false } = {}) {
   platform.initializeDefaults();
   const catalog = platform.models.catalog();
   const activeConn = catalog.connections.find(item => item.id === catalog.activeId);
@@ -40,29 +39,6 @@ export function startOnboarding(platform, { checkEngine = null, skipEngine = fal
   const previous = platform.store.get('platform-settings', 'onboarding');
   const nowIso = new Date().toISOString();
 
-  if (chooseEngine && !skipEngine && !checkEngine) {
-    const suggestedEngineId = activeConn?.kind === 'codex'
-      ? 'codex'
-      : activeConn?.kind === 'grok'
-        ? 'grok-build'
-        : activeConn?.provider === 'opencode-go' || activeConn?.provider === 'opencode'
-          ? 'opencode'
-          : activeConn?.provider === 'anthropic'
-            ? 'claude-code'
-            : null;
-    const next = {
-      ...(previous || {}),
-      id: 'onboarding',
-      status: 'choosing_engine',
-      roomId: botMaintenanceRoomId,
-      suggestedEngineId,
-      startedAt: previous?.startedAt || nowIso,
-    };
-    platform.store.save('platform-settings', next);
-    platform.emit('onboarding', next);
-    return { ...next, hasActiveModel, engine: null };
-  }
-
   let selectedEngine = null;
   if (!skipEngine && checkEngine) {
     try {
@@ -71,11 +47,7 @@ export function startOnboarding(platform, { checkEngine = null, skipEngine = fal
         platform.engines.setEnabled(checkEngine, true);
         platform.emit('engine');
       }
-      if (!platform.models.primaryEngineId?.()) {
-        void Promise.resolve(platform.models.setPrimaryEngine?.(checkEngine)).catch(() => {});
-      }
       selectedEngine = targetEngine;
-      // Trigger non-blocking background capability inspection instead of freezing onboarding.
       Promise.resolve().then(() => {
         try {
           platform.checkWorkEngine(checkEngine, { roomId: botMaintenanceRoomId, wake: false, background: true });
@@ -89,8 +61,7 @@ export function startOnboarding(platform, { checkEngine = null, skipEngine = fal
   const hostProfile = readHostProfile(platform.dataRoot);
   if (!hostProfile?.content?.trim() && !livingTriggeredAt) {
     try {
-      // Pre-consent onboarding only checks which tool folders exist on disk (0 session/project reads).
-      localPreview = detectAvailableTools();
+      localPreview = detectAvailableTools({ engines: platform.engines.list({ fresh: false }) });
       livingTriggeredAt = nowIso;
       platform.nerves?.onHostInitialized?.({
         preview: localPreview,
@@ -226,6 +197,7 @@ export async function manageSettings(platform, args, context) {
       out.general = {
         user_profile: readUserProfile(platform.dataRoot),
         host_profile: readHostProfile(platform.dataRoot),
+        host_experience: readHostExperience(platform.dataRoot),
         ui_preferences: platform.readUiPreferences(),
         onboarding: platform.onboardingState(),
       };
@@ -235,8 +207,9 @@ export async function manageSettings(platform, args, context) {
     }
     if (want('engines')) {
       out.engines = {
-        primary_engine_id: platform.models.primaryEngineId?.() ?? null,
         items: await platform.compactEnginesSnapshot({ fresh: args.fresh === true }),
+        discovered_tools: platform.capabilityProfile?.discoveredTools?.() || [],
+        known_tools: platform.capabilityProfile?.knownHostTools?.() || {},
       };
     }
     if (want('secrets')) {

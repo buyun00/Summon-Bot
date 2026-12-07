@@ -18,15 +18,16 @@ private enum ModelBrandLibrary {
     }()
     static func brand(_ item: SummonJSONValue) -> String {
         if item["role"].stringValue == "executor" {
-            let hint = "\(item["kind"].stringValue) \(item["id"].stringValue)".lowercased()
+            let hint = "\(item["brand"].stringValue) \(item["kind"].stringValue) \(item["id"].stringValue)".lowercased()
             if hint.contains("agy") || hint.contains("antigravity") { return "gemini" }
             if hint.contains("codex") { return "codex" }
             if hint.contains("claude") { return "claudecode" }
             if hint.contains("grok") { return "grok" }
+            if hint.contains("opencode") { return "opencode" }
         }
         let model = item["model"].stringValue.lowercased()
         for rule in catalog["models"].array ?? [] { let pair = rule.array ?? []; if pair.count == 2, model.range(of: pair[0].stringValue, options: .regularExpression) != nil { return pair[1].stringValue } }
-        for key in ["provider", "kind"] { if let id = catalog["aliases"][item[key].stringValue.lowercased()].string { return id } }
+        for key in ["brand", "provider", "kind"] { if let id = catalog["aliases"][item[key].stringValue.lowercased()].string { return id } }
         let host = URL(string: item["baseUrl"].stringValue)?.host?.lowercased() ?? ""
         for rule in catalog["hosts"].array ?? [] { let pair = rule.array ?? []; if pair.count == 2, host == pair[0].stringValue || host.hasSuffix(".\(pair[0].stringValue)") { return pair[1].stringValue } }
         return "ai"
@@ -44,41 +45,90 @@ private func modelWindowDuration(_ window: SummonJSONValue) -> Int? {
     if name.range(of: "5\\s*小时|5\\s*hour", options: [.regularExpression, .caseInsensitive]) != nil { return 300 }
     return nil
 }
+func modelQuotaTanks(from summary: SummonJSONValue) -> [SummonJSONValue] {
+    if let tanks = summary["tanks"].array, !tanks.isEmpty { return tanks }
+    if summary["chat"].object != nil { return [summary["chat"]] }
+    return []
+}
+
+private func modelCooldownShort(_ cooldown: SummonJSONValue) -> String {
+    guard let until = SummonDate.parse(cooldown["until"].string) else { return "冷却中" }
+    let mins = max(1, Int(ceil(until.timeIntervalSinceNow / 60)))
+    return mins >= 60 ? "\(mins / 60)h" : "\(mins)m"
+}
+
 private struct ModelGaugeData {
     var ring: Double?
     var dots: Int?
     var value = "—"
     var loading = false
     var showsBrand = true
+    var isLow = false
+    var isBalance = false
+    var isUnknown = false
     init(_ item: SummonJSONValue) {
         let executor = item["role"].stringValue == "executor"
         let usage = item["usage"]
+        let status = usage["status"].stringValue
         let awaiting = executor
             ? (item["enabled"].bool == false || item["configured"].bool == false)
-            : (item["configured"].bool == false || item["id"].string == nil || usage["status"].string == "unconfigured")
+            : (item["configured"].bool == false || (item["id"].string == nil && item["tankId"].string == nil) || status == "unconfigured")
         if awaiting {
             let label = item["label"].stringValue
             value = label.isEmpty ? (executor ? "未启用" : "待配置") : label
             showsBrand = false
+            isUnknown = true
             return
         }
-        if usage["unsupported"].bool == true || usage["status"].string == "unsupported" {
-            ring = 100
+        if status == "cooling_down" || (item["cooldown"]["until"].string != nil && (SummonDate.parse(item["cooldown"]["until"].string)?.timeIntervalSinceNow ?? 0) > 0) {
+            ring = 0
+            value = "冷却 \(modelCooldownShort(item["cooldown"]))"
+            isLow = true
+            return
+        }
+        if usage["unsupported"].bool == true || status == "unsupported" {
+            isBalance = true
             value = "已连接"
             return
         }
-        if usage.object == nil || usage["status"].string == "loading" { value = "读取中"; loading = true; return }
+        if usage.object == nil || status == "loading" { value = "读取中"; loading = true; isUnknown = true; return }
+        if status == "not_connected" { value = "未登录"; isUnknown = true; return }
         let windows = (usage["windows"].array ?? []).filter { $0["remainingPercent"].modelNumber != nil }
         let primaryPool = windows.filter { ["primary", "codex"].contains($0["limitId"].stringValue) }
         let primary = primaryPool.isEmpty ? windows : primaryPool
         let main = primary.first { modelWindowDuration($0) == 10080 } ?? primary.first
         let short = primary.first { modelWindowDuration($0) == 300 && $0 != main }
         let money = (usage["balances"].array ?? []) + (usage["balance"].object != nil ? [usage["balance"]] : [])
-        if item["kind"].stringValue == "api" { ring = 100; value = (money.first(where: { $0["currency"].stringValue == "CNY" }) ?? money.first).map(modelMoney) ?? "暂无余额"; return }
-        if let main, let remaining = main["remainingPercent"].modelNumber { ring = min(100, max(0, remaining)) }
-        if let short, let remaining = short["remainingPercent"].modelNumber { dots = Int(ceil(min(100, max(0, remaining)) / 25)); value = "" }
-        else if let ring { value = "\(Int(ring.rounded()))%" }
-        else { value = "暂无额度" }
+        if status == "error" && windows.isEmpty && money.isEmpty {
+            isUnknown = true
+            isLow = true
+            value = "暂不可读"
+            return
+        }
+        if item["kind"].stringValue == "api" && windows.isEmpty {
+            isBalance = true
+            value = (money.first(where: { $0["currency"].stringValue == "CNY" }) ?? money.first).map(modelMoney) ?? "按量计费"
+            return
+        }
+        if let main, let remaining = main["remainingPercent"].modelNumber {
+            let clamped = min(100, max(0, remaining))
+            ring = clamped
+            if clamped <= 15 { isLow = true }
+        }
+        if let short, let remaining = short["remainingPercent"].modelNumber {
+            let clamped = min(100, max(0, remaining))
+            dots = Int(ceil(clamped / 25))
+            if clamped <= 15 { isLow = true }
+            value = ""
+        } else if let ring {
+            value = "\(Int(ring.rounded()))%"
+        } else if !money.isEmpty {
+            isBalance = true
+            value = (money.first(where: { $0["currency"].stringValue == "CNY" }) ?? money.first).map(modelMoney) ?? "余额"
+        } else {
+            isUnknown = true
+            value = "未知"
+        }
     }
 }
 struct ModelQuotaSignal: View {
@@ -89,20 +139,32 @@ struct ModelQuotaSignal: View {
     var body: some View {
         let gauge = ModelGaugeData(item)
         let trackColor = colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
+        let accentColor = gauge.isLow ? SummonTheme.warn : modelTint
         Button(action: action) {
             VStack(spacing: 1) {
                 ZStack(alignment: .top) {
                     Canvas { context, _ in
                         var track = Path(); track.addArc(center: CGPoint(x: 32, y: 29), radius: 23, startAngle: .degrees(135), endAngle: .degrees(405), clockwise: false)
-                        context.stroke(track, with: .color(trackColor), style: StrokeStyle(lineWidth: 3.2, lineCap: .round))
-                        if let remaining = gauge.ring, remaining > 0 { var progress = Path(); progress.addArc(center: CGPoint(x: 32, y: 29), radius: 23, startAngle: .degrees(135), endAngle: .degrees(135 + 270 * remaining / 100), clockwise: false); context.stroke(progress, with: .color(remaining < 10 ? SummonTheme.warn : modelTint), style: StrokeStyle(lineWidth: 3.2, lineCap: .round)) }
-                        if let dots = gauge.dots { for (index, point) in [CGPoint(x: 21, y: 49), CGPoint(x: 28.5, y: 51.5), CGPoint(x: 35.5, y: 51.5), CGPoint(x: 43, y: 49)].enumerated() { context.fill(Path(ellipseIn: CGRect(x: point.x - 1.9, y: point.y - 1.9, width: 3.8, height: 3.8)), with: .color(index < dots ? modelTint : trackColor)) } }
+                        let trackStyle = gauge.isUnknown
+                            ? StrokeStyle(lineWidth: 2.4, lineCap: .round, dash: [2, 5])
+                            : StrokeStyle(lineWidth: gauge.isBalance ? 2.6 : 3.2, lineCap: .round)
+                        context.stroke(track, with: .color(trackColor), style: trackStyle)
+                        if let remaining = gauge.ring, remaining > 0 {
+                            var progress = Path()
+                            progress.addArc(center: CGPoint(x: 32, y: 29), radius: 23, startAngle: .degrees(135), endAngle: .degrees(135 + 270 * remaining / 100), clockwise: false)
+                            context.stroke(progress, with: .color(accentColor), style: StrokeStyle(lineWidth: 3.2, lineCap: .round))
+                        }
+                        if let dots = gauge.dots {
+                            for (index, point) in [CGPoint(x: 21, y: 49), CGPoint(x: 28.5, y: 51.5), CGPoint(x: 35.5, y: 51.5), CGPoint(x: 43, y: 49)].enumerated() {
+                                context.fill(Path(ellipseIn: CGRect(x: point.x - 1.9, y: point.y - 1.9, width: 3.8, height: 3.8)), with: .color(index < dots ? accentColor : trackColor))
+                            }
+                        }
                     }
-                    if gauge.loading { ProgressView().controlSize(.small).tint(modelTint).frame(width: 24, height: 24).padding(.top, 16) }
+                    if gauge.loading { ProgressView().controlSize(.small).tint(accentColor).frame(width: 24, height: 24).padding(.top, 16) }
                     else if gauge.showsBrand { ModelBrandImage(item: item).padding(.top, 16) }
-                    if !gauge.value.isEmpty { Text(gauge.value).font(.system(size: 11)).foregroundStyle(modelTint).padding(.top, 44) }
+                    if !gauge.value.isEmpty { Text(gauge.value).font(.system(size: 10.5)).foregroundStyle(accentColor).lineLimit(1).padding(.top, 44) }
                 }.frame(width: 64, height: 59)
-                Text(label).font(.system(size: 10, weight: .semibold)).kerning(1).foregroundStyle(modelTint)
+                Text(label).font(.system(size: 10, weight: .semibold)).kerning(0.5).foregroundStyle(accentColor).lineLimit(1)
             }.padding(.vertical, 3).frame(maxWidth: .infinity)
         }.buttonStyle(SummonPressStyle()).accessibilityLabel("\(label) \(item["name"].stringValue)，\(gauge.value)，查看额度")
     }
@@ -111,39 +173,45 @@ private struct ModelUsageDetails: View {
     let item: SummonJSONValue
     var body: some View {
         let usage = item["usage"]
-        let isExecutor = item["role"].stringValue == "executor"
-        let enabledEngines: [String] = (item["enabledEngines"].array ?? []).compactMap { eng in
-            let label = eng["shortLabel"].string ?? eng["name"].string ?? ""
-            guard !label.isEmpty else { return nil }
-            return eng["primary"].bool == true ? "\(label)（默认）" : label
-        }
-        let subtitle = item["model"].stringValue.isEmpty ? (isExecutor ? item["roleLabel"].stringValue : "") : item["model"].stringValue
+        let coveredTools: [String] = (item["coveredTools"].array ?? []).compactMap { $0["name"].string ?? $0["id"].string }
+        let coveredConns: [String] = (item["coveredConnections"].array ?? []).compactMap { $0["name"].string ?? $0["id"].string }
+        let titleText = item["name"].stringValue.isEmpty ? item["label"].stringValue : item["name"].stringValue
+        let subtitle = !item["subtitle"].stringValue.isEmpty
+            ? item["subtitle"].stringValue
+            : (!item["model"].stringValue.isEmpty ? item["model"].stringValue : item["roleLabel"].stringValue)
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 ModelBrandImage(item: item, size: 32)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(item["name"].stringValue).summonFont(.headline)
+                    Text(titleText).summonFont(.headline)
                     if !subtitle.isEmpty { Text(subtitle).summonFont(.caption).foregroundStyle(.secondary) }
                 }
+            }
+            if let until = SummonDate.parse(item["cooldown"]["until"].string), until.timeIntervalSinceNow > 0 {
+                Text("配额冷却中（预计恢复：\(until.formatted(date: .abbreviated, time: .shortened))）")
+                    .summonFont(.caption).foregroundStyle(.orange)
             }
             ForEach(Array(((usage["balances"].array ?? []) + (usage["balance"].object != nil ? [usage["balance"]] : [])).enumerated()), id: \.offset) { _, balance in Text(modelMoney(balance)).summonFont(.title2).foregroundStyle(modelTint) }
             ForEach(Array((usage["windows"].array ?? []).enumerated()), id: \.offset) { _, window in
                 VStack(alignment: .leading, spacing: 8) {
                     HStack { Text(window["name"].stringValue); Spacer(); Text(window["remainingPercent"].modelNumber.map { "\(Int($0.rounded()))% 剩余" } ?? "—").foregroundStyle(modelTint) }.summonFont(.subheadline)
-                    if let remaining = window["remainingPercent"].modelNumber { ProgressView(value: min(100, max(0, remaining)), total: 100).tint(modelTint) }
+                    if let remaining = window["remainingPercent"].modelNumber { ProgressView(value: min(100, max(0, remaining)), total: 100).tint(remaining <= 15 ? SummonTheme.warn : modelTint) }
                     if let reset = SummonDate.parse(window["resetsAt"].string) { Text("重置：\(reset.formatted(date: .abbreviated, time: .shortened))").summonFont(.caption).foregroundStyle(.secondary) }
                 }
             }
             if usage["credits"].modelNumber != nil { Text("附加点数 \(usage["credits"].stringValue) credits").summonFont(.caption).foregroundStyle(.secondary) }
             if usage["unlimited"].bool == true { Text("额外额度不设限").foregroundStyle(modelTint) }
-            if usage["status"].stringValue == "not_connected" { Text(usage["note"].stringValue.isEmpty ? "未启用" : usage["note"].stringValue).summonFont(.caption).foregroundStyle(.secondary) }
-            else if usage["status"].stringValue == "unconfigured" { Text("选择默认模型后读取额度").summonFont(.caption).foregroundStyle(.secondary) }
+            if usage["status"].stringValue == "not_connected" { Text(usage["note"].stringValue.isEmpty ? "未登录" : usage["note"].stringValue).summonFont(.caption).foregroundStyle(.secondary) }
+            else if usage["status"].stringValue == "unconfigured" { Text("配置后自动读取额度").summonFont(.caption).foregroundStyle(.secondary) }
             else if usage["status"].stringValue == "loading" { Text("正在读取额度…").summonFont(.caption).foregroundStyle(.secondary) }
             else if usage["unsupported"].bool == true || usage["status"].stringValue == "unsupported" { Text(usage["note"].stringValue.isEmpty ? "已连接 · 未提供额度接口" : usage["note"].stringValue).summonFont(.caption).foregroundStyle(.secondary) }
             else if usage["status"].stringValue == "shared" { Text(usage["note"].stringValue).summonFont(.caption).foregroundStyle(.secondary) }
             else if usage["status"].stringValue == "error" { Text(usage["stale"].bool == true ? "上次读取 · 当前暂未更新" : (usage["error"].stringValue.isEmpty ? "暂时无法读取" : usage["error"].stringValue)).summonFont(.caption).foregroundStyle(.orange) }
-            else if (usage["windows"].array ?? []).isEmpty && (usage["balances"].array ?? []).isEmpty && usage["balance"].object == nil { Text("供应商未返回额度数值").summonFont(.caption).foregroundStyle(.secondary) }
-            if isExecutor && enabledEngines.count > 1 { Text("已启用：\(enabledEngines.joined(separator: " · "))").summonFont(.caption).foregroundStyle(.secondary) }
+            else if (usage["windows"].array ?? []).isEmpty && (usage["balances"].array ?? []).isEmpty && usage["balance"].object == nil && usage["status"].stringValue != "cooling_down" { Text("供应商未返回额度数值").summonFont(.caption).foregroundStyle(.secondary) }
+            if !coveredTools.isEmpty || !coveredConns.isEmpty {
+                let parts = coveredConns + coveredTools
+                Text("共用此油箱：\(parts.joined(separator: " · "))").summonFont(.caption).foregroundStyle(.secondary)
+            }
             if let checked = SummonDate.parse(usage["checkedAt"].string) { Text("更新于 \(checked.formatted(date: .abbreviated, time: .shortened))").summonFont(.caption).foregroundStyle(.secondary) }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -152,7 +220,17 @@ struct ModelQuotaDetailsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(SummonStore.self) private var store
     let item: SummonJSONValue
+    var allTanks: [SummonJSONValue] = []
     var embedded = false
+    @State private var selectedID: String = ""
+
+    private var activeTank: SummonJSONValue {
+        if !selectedID.isEmpty, let match = allTanks.first(where: { $0["id"].stringValue == selectedID }) {
+            return match
+        }
+        return item
+    }
+
     var body: some View {
         if embedded {
             quotaContent
@@ -170,15 +248,45 @@ struct ModelQuotaDetailsView: View {
     private var quotaContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                ModelUsageDetails(item: item)
+                ModelUsageDetails(item: activeTank)
+                if allTanks.count > 1 {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("全部额度油箱（\(allTanks.count)）").summonFont(.caption).foregroundStyle(.secondary)
+                        ForEach(Array(allTanks.enumerated()), id: \.offset) { _, tank in
+                            let tid = tank["id"].stringValue
+                            let isCurrent = tid == activeTank["id"].stringValue
+                            let gauge = ModelGaugeData(tank)
+                            Button {
+                                selectedID = tid
+                            } label: {
+                                HStack {
+                                    Text(tank["label"].stringValue.isEmpty ? tank["name"].stringValue : tank["label"].stringValue)
+                                        .summonFont(.subheadline, weight: isCurrent ? .semibold : .regular)
+                                    Spacer()
+                                    Text(gauge.value.isEmpty ? (gauge.ring.map { "\(Int($0.rounded()))%" } ?? "—") : gauge.value)
+                                        .summonFont(.caption, weight: .medium)
+                                        .foregroundStyle(gauge.isLow ? SummonTheme.warn : modelTint)
+                                }
+                                .padding(.vertical, 6)
+                                .padding(.horizontal, 10)
+                                .background(isCurrent ? Color.primary.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
                 Divider()
-                NavigationLink("模型与引擎设置") { ModelSettingsView(embedded: true) }
+                NavigationLink("模型与本机工具") { ModelSettingsView(embedded: true) }
             }
             .padding(24)
         }
         .background(SummonTheme.background)
-        .navigationTitle(item["role"].stringValue == "executor" ? "工作引擎额度" : "聊天模型额度")
+        .navigationTitle("额度详情")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if selectedID.isEmpty { selectedID = item["id"].stringValue }
+        }
     }
 }
 
@@ -207,13 +315,10 @@ private let modelEngineTierDefs: [ModelEngineTierDef] = [
     ModelEngineTierDef(id: "fast", title: "轻量", required: false),
 ]
 
-private func sortSwiftEngines(_ items: [SummonJSONValue], primaryID: String?) -> [SummonJSONValue] {
-    let order = ["agy", "codex", "claude-code", "grok-build"]
+private func sortSwiftEngines(_ items: [SummonJSONValue]) -> [SummonJSONValue] {
+    let order = ["agy", "codex", "opencode", "claude-code", "grok-build"]
     func rank(_ id: String) -> Int { order.firstIndex(of: id) ?? order.count }
     return items.sorted { a, b in
-        let aPrimary = a["primary"].bool == true || (primaryID != nil && a["id"].string == primaryID)
-        let bPrimary = b["primary"].bool == true || (primaryID != nil && b["id"].string == primaryID)
-        if aPrimary != bPrimary { return aPrimary }
         let aAvail = a["available"].bool == true
         let bAvail = b["available"].bool == true
         if aAvail != bAvail { return aAvail }
@@ -232,6 +337,9 @@ private func sortSwiftEngines(_ items: [SummonJSONValue], primaryID: String?) ->
     @Environment(\.dismiss) private var dismiss
     @State private var data: SummonJSONValue = .null
     @State private var engines: [SummonJSONValue] = []
+    @State private var discoveredTools: [SummonJSONValue] = []
+    @State private var hostExperienceText = ""
+    @State private var hostExperienceLoaded = false
     @State private var chatTab: String = "codex"
     @State private var draft: SummonJSONValue = .null
     @State private var login: SummonJSONValue = .null
@@ -242,14 +350,11 @@ private func sortSwiftEngines(_ items: [SummonJSONValue], primaryID: String?) ->
     private var entries: [SummonJSONValue] { data["connections"].array ?? [] }
     private var selected: SummonJSONValue { entries.first { $0["id"] == draft["id"] } ?? .null }
     private var enabledEngines: [SummonJSONValue] { data["enabledEngines"].array ?? [] }
-    private var primaryEngineID: String? {
-        data["primaryEngineId"].string ?? store.modelSummary["work"]["engineId"].string
-    }
 
     var body: some View {
         if embedded {
             formContent
-                .navigationTitle("模型与引擎")
+                .navigationTitle("模型与本机工具")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) { Button("刷新") { run { try await store.refreshModelUsage(force: true); try await reload() } }.disabled(busy) }
@@ -257,7 +362,7 @@ private func sortSwiftEngines(_ items: [SummonJSONValue], primaryID: String?) ->
         } else {
             NavigationStack {
                 formContent
-                    .navigationTitle("模型与引擎")
+                    .navigationTitle("模型与本机工具")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } }
@@ -268,12 +373,13 @@ private func sortSwiftEngines(_ items: [SummonJSONValue], primaryID: String?) ->
     }
 
     private var formContent: some View {
-        Form {
+        let tanks = modelQuotaTanks(from: store.modelSummary)
+        return Form {
             if let error { Section { Text(error).foregroundStyle(.orange) } }
             if let notice { Section { Text(notice).foregroundStyle(modelTint).summonFont(.caption) } }
-            Section("聊天模型") { ModelUsageDetails(item: store.modelSummary["chat"]) }
-            if store.modelSummary["work"].object != nil {
-                Section("工作引擎") { ModelUsageDetails(item: store.modelSummary["work"]) }
+            ForEach(Array(tanks.enumerated()), id: \.offset) { _, tank in
+                let title = tank["label"].stringValue.isEmpty ? tank["name"].stringValue : tank["label"].stringValue
+                Section(title.isEmpty ? "额度油箱" : title) { ModelUsageDetails(item: tank) }
             }
             routingSection
             chatSourcesSection
@@ -292,6 +398,7 @@ private func sortSwiftEngines(_ items: [SummonJSONValue], primaryID: String?) ->
                 Section { Text(login["error"].stringValue).foregroundStyle(.orange) }
             }
             workEnginesSection
+            hostExperienceSection
         }
         .scrollContentBackground(.hidden)
         .task(id: store.protocolReady) {
@@ -641,37 +748,38 @@ private func sortSwiftEngines(_ items: [SummonJSONValue], primaryID: String?) ->
 
     private var workEnginesSection: some View {
         Section {
-            let sorted = sortSwiftEngines(engines, primaryID: primaryEngineID)
+            let sorted = sortSwiftEngines(engines)
             if sorted.isEmpty {
-                Text("暂未检测到工作引擎").foregroundStyle(.secondary).summonFont(.caption)
+                Text("暂未检测到本机工具").foregroundStyle(.secondary).summonFont(.caption)
             }
             ForEach(Array(sorted.enumerated()), id: \.offset) { _, eng in
                 let engID = eng["id"].stringValue
                 let engName = eng["name"].stringValue
                 let isEnabled = eng["enabled"].bool == true
                 let isAvailable = eng["available"].bool == true
-                let isPrimary = eng["primary"].bool == true || (primaryEngineID == engID)
                 let runtimeError = eng["runtime_error"].stringValue
-                let statusText = isAvailable ? (isPrimary ? "默认 · 已就绪" : "已就绪") : (!isEnabled ? "已停用" : (!runtimeError.isEmpty ? "需重新认证" : "未检测到 CLI"))
+                let staminaText = eng["stamina"]["text"].stringValue
+                let isCooling = eng["cooldown"]["until"].string != nil && (SummonDate.parse(eng["cooldown"]["until"].string)?.timeIntervalSinceNow ?? 0) > 0
+                let statusText: String = {
+                    if isCooling { return "冷却剩 \(modelCooldownShort(eng["cooldown"]))" }
+                    if isAvailable {
+                        if !staminaText.isEmpty && staminaText != "ready" {
+                            return staminaText.replacingOccurrences(of: "ready · ", with: "")
+                        }
+                        return "已就绪"
+                    }
+                    if !isEnabled { return "已停用" }
+                    return !runtimeError.isEmpty ? "需重新认证" : "未检测到 CLI"
+                }()
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 10) {
                         ModelBrandImage(item: .object(["role": .string("executor"), "id": .string(engID), "kind": .string(engID)]), size: 22)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(engName).summonFont(.subheadline)
-                            Text(statusText).summonFont(.caption).foregroundStyle(isAvailable ? modelTint : .secondary)
+                            Text(statusText).summonFont(.caption).foregroundStyle(isCooling ? SummonTheme.warn : (isAvailable ? modelTint : .secondary))
                         }
                         Spacer()
                         Menu("操作") {
-                            if isAvailable && !isPrimary {
-                                Button("设为默认引擎") {
-                                    run {
-                                        data = try await store.request(path: "/api/model-settings/primary-engine", method: "POST", body: .object(["engineId": .string(engID)]))
-                                        try await reloadEnginesOnly()
-                                        try await store.refreshModelUsage(force: false)
-                                        notice = "已将 \(engName) 设为默认工作引擎"
-                                    }
-                                }
-                            }
                             Button(isEnabled ? "停用" : "启用") {
                                 run {
                                     _ = try await store.request(path: "/api/engines/\(SummonAPIClient.component(engID))", method: "PATCH", body: .object(["enabled": .bool(!isEnabled)]))
@@ -694,14 +802,44 @@ private func sortSwiftEngines(_ items: [SummonJSONValue], primaryID: String?) ->
                 }
                 .padding(.vertical, 2)
             }
-            Button("重新检测本机工作引擎") {
-                run { try await reload(); notice = "已重新检测工作引擎" }
+            if !discoveredTools.isEmpty {
+                let names = discoveredTools.prefix(12).compactMap { $0["name"].string ?? $0["id"].string }.joined(separator: " · ")
+                if !names.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("本机轻感知入口").summonFont(.caption).foregroundStyle(.secondary)
+                        Text(names).summonFont(.caption).foregroundStyle(.primary)
+                    }
+                }
+            }
+            Button("重新检测本机工具") {
+                run { try await reload(); notice = "已重新检测本机工具" }
             }
             .disabled(busy)
         } header: {
-            Text("工作引擎（本机 CLI）")
+            Text("本机工具（全工具平权）")
         } footer: {
-            Text("用于后台写代码、改文件与工程排障，使用本机 CLI 登录态或环境变量，与上方聊天来源独立。")
+            Text("所有已启用的本机工具平等协作（不设固定主引擎），Summon 根据实时余量、能力与下方活习惯自然选工具与续接会话。")
+        }
+    }
+
+    private var hostExperienceSection: some View {
+        Section {
+            TextEditor(text: $hostExperienceText)
+                .frame(minHeight: 110)
+                .summonFont(.footnote)
+                .disabled(busy || !hostExperienceLoaded)
+            Button("保存本机活习惯") {
+                run {
+                    let saved = try await store.request(path: "/api/host-experience", method: "PUT", body: .object(["content": .string(hostExperienceText)]))
+                    hostExperienceText = saved["content"].stringValue
+                    notice = hostExperienceText.isEmpty ? "本机活习惯已清空" : "本机活习惯已保存（Bot 与工作工具同步生效）"
+                }
+            }
+            .disabled(busy || !hostExperienceLoaded)
+        } header: {
+            Text("本机活习惯（host-experience.md）")
+        } footer: {
+            Text("用自然语言记录工具取向、套餐原则与本机实操避坑；Bot 与所有工作工具共读，随时可手改。")
         }
     }
 
@@ -728,8 +866,15 @@ private func sortSwiftEngines(_ items: [SummonJSONValue], primaryID: String?) ->
     }
 
     private func reloadEnginesOnly() async throws {
-        if let res = try? await store.request(path: "/api/engines"), let items = res["items"].array {
-            engines = items
+        if let res = try? await store.request(path: "/api/engines") {
+            if let items = res["items"].array { engines = items }
+            if let discovered = res["discovered"].array { discoveredTools = discovered }
+        }
+        if let exp = try? await store.request(path: "/api/host-experience") {
+            hostExperienceText = exp["content"].stringValue
+            hostExperienceLoaded = true
+        } else {
+            hostExperienceLoaded = true
         }
     }
 

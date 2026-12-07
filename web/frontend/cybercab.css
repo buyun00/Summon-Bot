@@ -345,6 +345,8 @@ html.dark .quota-signal-dot.on { fill: #7fc2a0; }
 html.dark .quota-signal.is-low .quota-signal-progress { stroke: #e3a764; }
 html.dark .quota-signal.is-low .quota-signal-dot.on { fill: #e3a764; }
 html.dark .quota-signal.is-low .quota-signal-value { color: #e3a764; }
+html.dark .quota-signal.is-balance .quota-signal-track { stroke: rgba(255, 255, 255, 0.20); }
+html.dark .quota-signal.is-unknown .quota-signal-track { stroke: rgba(255, 255, 255, 0.18); }
 html.dark .quota-signal-value { color: var(--ink-2); }
 
 /* Frosted Menus & Quota Popover */
@@ -367,7 +369,12 @@ html.dark .quota-signal-value { color: var(--ink-2); }
 }
 .context-menu > button:hover { background: var(--hover); color: var(--ink); }
 .quota-popover-icon { background: var(--hover); color: var(--ink); }
-.quota-popover header small, .quota-popover-model, .model-usage-note { color: var(--muted); }
+.quota-popover header small, .quota-popover-model, .model-usage-note, .quota-popover-subhead { color: var(--muted); }
+.quota-popover-all-tanks { border-top-color: var(--line); }
+.quota-popover-tank-row { color: var(--ink-2); }
+.quota-popover-tank-row:hover { background: var(--hover); color: var(--ink); }
+.quota-popover-tank-row.is-current { background: var(--active); color: var(--ink); }
+.quota-popover-tank-row.is-alert strong { color: var(--warn); }
 .quota-popover footer { border-top-color: var(--line); }
 .quota-popover footer button { color: var(--ink-2); }
 .quota-popover footer button:hover { color: var(--ink); }

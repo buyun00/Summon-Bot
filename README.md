@@ -67,7 +67,7 @@
 
 - **直接下载安装包**：从 [GitHub Releases](https://github.com/buyun00/Summon-Bot/releases) 获取 Windows（x64）或 macOS（Apple Silicon）桌面端安装包，以及 Android APK；iOS 可加入 [TestFlight](https://testflight.apple.com/join/quWXakuV)。
 - **开箱自动初始化**：桌面端内嵌本机运行时（本机入口 `http://127.0.0.1:8787`），新电脑首次安装自动将数据存放在系统用户目录（Windows：`%APPDATA%\Relay\data`，macOS：`~/Library/Application Support/Relay/data`）；如需自定义数据目录或默认中转 Hub，可在本地 `.env`（参考 [.env.example](.env.example)）中设置 `SUMMON_DATA_ROOT` 与 `SUMMON_HUB_URL`。
-- **三步引导启用**：打开客户端后按引导配置至少一个聊天模型（支持 Codex/Grok 订阅导入，以及 OpenAI、Anthropic、DeepSeek、OpenRouter 或兼容接口）并探测本机已装工作引擎（内置支持 Codex、Claude Code、Antigravity、Grok Build、OpenCode 与进程内 Pi），即可开始在群里派活。
+- **一步接通启用**：打开客户端后配置至少一个聊天模型（支持 Codex/Grok 订阅导入，以及 OpenAI、Anthropic、DeepSeek、OpenRouter 或兼容接口）即可直接进入维护群；本机已装工具（内置支持 Codex、Claude Code、Antigravity、Grok Build、OpenCode 与进程内 Pi，以及高信号本机 CLI 轻感知）后台平等自动发现，无需预设主引擎。
 
 ---
 
@@ -96,7 +96,7 @@
 - **长期盯死一个领域，而不是用完即丢**：无论是负责项目代码与容器的 `@openGym 工程维护`、把关视觉规范的 `@前端视觉`、守着线上节点的 `@运维工程师`，还是长期跟踪恢复指标的 `@健康与训练分析师`，每位 Bot 都拥有独立、干净、不被其他杂事污染的领域上下文，跨天跨周持续对这一摊事负责。
 - **独立视角及时纠错，而不是一味顺着你说**：单对话大模型最容易越聊越顺从、陪着你一起掉进盲区；但在 Summon 群里，不同岗位各自守着自己的边界——工程专员能用实测代码推翻主控的错误假设，主控能用实测数据反证分析师的误读，同伴间的审活与对账通过静默 `details` 在幕后完成，不刷屏却把关到位。
 - **该出手时主动参与，无关时静默不抢话**：依托默认关闭思考（可按需配置）的快读旁听层（输出 `quiet`/`main` 路由，并支持运行中协同提示/新群命名），Bot 既不是必须手动 `@` 才动一下的提线木偶，也不是每句话都要插嘴刷屏的复读机——无关讨论自动安静旁听，触及自身领域或发现队友走弯路时再切入主对话接手或救场。
-- **当轮写盘 + 后台整理的持续记忆**：你在群里拍板的偏好红线、规范口径与排障结论，主对话当轮即可通过 `save_file` 实时写入用户画像（`host-profile.md`）、Bot 文件夹私有记忆（`bots/<id>/.local/memory/`）或跨群共享知识库（`knowledge/`）。主对话系统提示置顶不可突破的硬边界，规则遵循“本轮明确纠正 > 本群约定 > 个人指令/记忆 > 角色默认 > 通用默认”；同时后台 `RoomDreamer` 在群空闲或高水位时整理四区活体群摘要，整理提示以未完成任务和在途会话为参照。
+- **当轮写盘 + 后台整理的持续记忆**：你在群里拍板的偏好红线、工具取向与排障结论，主对话当轮即可实时写入用户画像（`host-profile.md`）、Bot 与工作工具共同直读的活经验（`host-experience.md`）、Bot 文件夹私有记忆（`bots/<id>/.local/memory/`）或跨群共享知识库（`knowledge/`）。主对话系统提示置顶不可突破的硬边界，规则遵循“本轮明确纠正 > 本群约定 > 个人指令/记忆 > 角色默认 > 通用默认”；同时后台 `RoomDreamer` 在群空闲或高水位时整理四区活体群摘要并增量沉淀经验，整理提示以未完成任务和在途会话为参照。
 - **长期维护本领域的专业文档与资产**：真实岗位的价值不止于聊天，更在于把零散讨论沉淀成可复用的活资产——接口规范、运维排障手册、个人技能脚本（`skills/` / `scripts/`），以及系统维护群里对工作引擎桥接脚本（`engines/<id>/bridge.mjs`）的自检与热修复，越用越像一支磨合已久的真团队。
 
 > 也正因为每个 Bot 都是真实岗位而非固定剧本，你**不需要**开局手写一堆繁琐的角色模板——只管在群里聊目标，EggBot 会优先从已有团队目录中复用对口成员，真正出现长期职责缺口时才自动招进新专员。
@@ -296,7 +296,7 @@ Aggregated from the same host's `usage.sqlite` (2026-11-27 to 2026-12-02 11:30 U
 
 - **Install a prebuilt client**: Download the standalone Windows (x64) or macOS (Apple Silicon) desktop installer or Android APK from [GitHub Releases](https://github.com/buyun00/Summon-Bot/releases), or join iOS via [TestFlight](https://testflight.apple.com/join/quWXakuV).
 - **Zero manual path setup on fresh machines**: The desktop app embeds the local runtime (`http://127.0.0.1:8787`) and automatically stores data in your standard user profile directory (`%APPDATA%\Relay\data` on Windows, `~/Library/Application Support/Relay/data` on macOS). Custom data roots or default Relay Hub URLs can be configured via `.env` (see [.env.example](.env.example)).
-- **3-step onboarding**: Configure at least one chat model (Codex/Grok subscription import or OpenAI, Anthropic, DeepSeek, OpenRouter, or custom endpoints) and detect your installed work engines (built-in support for Codex, Claude Code, Antigravity, Grok Build, OpenCode, and in-process Pi), then start delegating in group chat.
+- **Single-step onboarding**: Configure at least one chat model (Codex/Grok subscription import or OpenAI, Anthropic, DeepSeek, OpenRouter, or custom endpoints) to enter the workspace directly; installed local tools (built-in support for Codex, Claude Code, Antigravity, Grok Build, OpenCode, in-process Pi, plus lightweight local CLI discovery) are discovered equally in the background without locking in a primary work engine.
 
 ---
 
@@ -325,7 +325,7 @@ Many "multi-agent" setups feel gimmicky because they are just **cyber cosplay**�
 - **Long-term ownership of a real domain**: Whether it is `@openGym Engineering` owning backend code and containers, `@UIDesigner` guarding design tokens and mobile grids, `@Ops Bot` watching production nodes, or `@Health Analyst` tracking recovery trends, every Bot keeps a clean, role-isolated context focused on its area—never discarded after a single prompt.
 - **Timely error-catching instead of yes-man echoing**: A single overloaded chat thread easily drifts into blind agreement. With independent domain perspectives, specialists catch blind spots early—correcting wrong assumptions with live code or JSON snapshots, and exchanging verification details via silent `details` handoffs so chat stays focused.
 - **Proactive participation without chatter spam**: Powered by the Fast-Read triage layer (thinking off by default and configurable; outputs `quiet` or `main` plus active-run coordination hints and auto-titling), Bots are neither passive puppets waiting to be `@`-mentioned nor noisy chatbots replying to everything. They stay silent on unrelated turns and step into main chat when a teammate takes a detour or touches their domain.
-- **Live persistence + background memory consolidation**: Conventions, preferences, and hard-won lessons can be written immediately via `save_file` into `host-profile.md`, per-Bot private memory (`bots/<id>/.local/memory/`), or shared `knowledge/`. Main-chat prompts pin non-overridable hard guardrails at the top and follow the priority order `turn correction > room conventions > personal instructions/memory > role defaults > general defaults`; in the background, `RoomDreamer` consolidates older room turns into a four-section summary while referencing open tasks and active sessions.
+- **Live persistence + background memory consolidation**: Conventions, tool preferences, and hard-won lessons can be persisted immediately into `host-profile.md`, the shared living experience file (`host-experience.md`, read directly by both Bots and work tools), per-Bot private memory (`bots/<id>/.local/memory/`), or shared `knowledge/`. Main-chat prompts pin non-overridable hard guardrails at the top and follow the priority order `turn correction > room conventions > personal instructions/memory > role defaults > general defaults`; in the background, `RoomDreamer` consolidates older room turns into a four-section summary and distills durable lessons while referencing open tasks and active sessions.
 - **Maintaining living domain documentation & assets**: Real teammates leave behind durable artifacts, not just chat logs. Each specialist maintains runbooks, specs, skills, and scripts (`skills/` / `scripts/`), while the built-in Maintenance Room checks and repairs engine bridge scripts (`engines/<id>/bridge.mjs`) as upstream CLIs evolve.
 
 > Because these are real roles rather than static roleplay scripts, you **never** have to pre-author a YAML org chart upfront—just talk through your goal in chat, and let EggBot reuse existing teammates first or recruit a new specialist only when a genuine long-term ownership gap emerges.

@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import { defaultPaperAvatar } from '../shared/avatar-style.mjs';
 import { avatarOf } from '../shared/validation.mjs';
 import { botRecords } from '../bot-management/service.mjs';
-import { listBotFolderFiles, listBotMemoryItems, readBotFolderFile, readHostProfile, writeBotFolderFile, writeHostProfile } from '../bot-management/folders.mjs';
+import { listBotFolderFiles, listBotMemoryItems, readBotFolderFile, readHostExperience, readHostProfile, writeBotFolderFile, writeHostExperience, writeHostProfile } from '../bot-management/folders.mjs';
 import { roleCatalog, botMaintenanceRoomId, summonHubRoomId } from '../bot-management/roles.mjs';
 import { assertRevision, protocolVersion, reject, user } from '../platform/contract.mjs';
 import { readUserProfile, writeUserProfile } from '../platform/user-profile.mjs';
@@ -93,16 +93,13 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       const allRooms = room.rooms(user.id).map(enrichRoom);
       const engines = platform.engines.list();
       const modelSettings = models.summary(catalog, engines.filter(item => item.available));
-      const primaryEngineId = modelSettings.work
-        ? modelSettings.work.engineId ?? catalog.primaryEngineId ?? null
-        : models.primaryEngineId(catalog);
       const state = {
         bots: visible.filter(bot => !bot.archivedAt).map(enrichBot),
         archivedBots: visible.filter(bot => Boolean(bot.archivedAt)).map(enrichBot),
         engines: engines.map(item => ({
           ...item,
-          primary: item.id === primaryEngineId,
           cooldown: exec.engineCooldown(item.id),
+          stamina: models.engineStaminaSummary?.(item, catalog) || null,
         })),
         roles: roleCatalog,
         rooms: allRooms.filter(item => !item.archived_at),
@@ -110,6 +107,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         modelSettings,
         onboarding: platform.onboardingState(catalog),
         userProfile: readUserProfile(platform.dataRoot),
+        hostExperience: readHostExperience(platform.dataRoot),
         uiPreferences: platform.readUiPreferences(),
         proactiveSettings: platform.nerves?.readProactiveSettings?.() || null,
         fieldSummary: {
@@ -416,14 +414,15 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     }
     if (path === '/api/engines') {
       if (method === 'GET') {
-        const primaryEngineId = models.primaryEngineId?.() ?? null;
+        const catalog = models.catalog();
         return {
-          primaryEngineId,
           items: platform.engines.list({ fresh: true }).map(item => ({
             ...item,
-            primary: item.id === primaryEngineId,
             cooldown: exec.engineCooldown(item.id),
+            stamina: models.engineStaminaSummary?.(item, catalog) || null,
           })),
+          discovered: platform.capabilityProfile?.discoveredTools?.() || [],
+          known_tools: platform.capabilityProfile?.knownHostTools?.() || {},
         };
       }
       if (method === 'POST') {
@@ -432,8 +431,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         emit('models.changed');
         platform.nerves?.onEngineChanged?.(saved.id, { reason: 'acp_saved', enabled: Boolean(saved.enabled) });
         if (saved?.available) models.ensureEngineRouting(saved.id);
-        const primaryEngineId = models.primaryEngineId?.() ?? null;
-        return { ...saved, primary: saved.id === primaryEngineId, cooldown: exec.engineCooldown(saved.id) };
+        return { ...saved, cooldown: exec.engineCooldown(saved.id), stamina: models.engineStaminaSummary?.(saved) || null };
       }
     }
     if (path === '/api/capabilities' && method === 'GET') {
@@ -474,8 +472,8 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     if ((match = path.match(/^\/api\/engines\/([^/]+)$/))) {
       const id = decodeURIComponent(match[1]);
       if (method === 'GET') {
-        const primaryEngineId = models.primaryEngineId?.() ?? null;
-        return { ...platform.engines.get(id, { fresh: true }), primary: id === primaryEngineId, cooldown: exec.engineCooldown(id) };
+        const item = platform.engines.get(id, { fresh: true });
+        return { ...item, cooldown: exec.engineCooldown(id), stamina: models.engineStaminaSummary?.(item) || null };
       }
       if (method === 'PATCH') {
         let updated = platform.engines.get(id, { fresh: true });
@@ -483,26 +481,16 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         if (Object.hasOwn(args, 'enabled')) {
           updated = platform.engines.setEnabled(id, args.enabled === undefined ? null : args.enabled);
         }
-        if (args.primary === true) {
-          if (!updated.enabled) updated = platform.engines.setEnabled(id, true);
-          await models.setPrimaryEngine(id);
-        } else if (args.primary === false && models.primaryEngineId?.() === id) {
-          await models.setPrimaryEngine(null);
-        }
         emit('engine');
         emit('models.changed');
         if (Object.hasOwn(args, 'enabled') && Boolean(updated.enabled) !== wasEnabled) {
           platform.nerves?.onEngineChanged?.(id, { reason: updated.enabled ? 'enabled' : 'disabled', enabled: Boolean(updated.enabled) });
         }
         if (updated?.available) models.ensureEngineRouting(id);
-        const primaryEngineId = models.primaryEngineId?.() ?? null;
-        return { ...updated, primary: updated.id === primaryEngineId, cooldown: exec.engineCooldown(id) };
+        return { ...updated, cooldown: exec.engineCooldown(id), stamina: models.engineStaminaSummary?.(updated) || null };
       }
       if (method === 'DELETE') {
         const result = platform.engines.removeEngine(id);
-        if (models.primaryEngineId?.() === id) {
-          await models.setPrimaryEngine(null);
-        }
         emit('engine');
         emit('models.changed');
         return result;
@@ -816,16 +804,6 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       platform.runtime.resumeRecoveredRuns({ kind: 'model', id: args.id || null });
       return result;
     }
-    if (path === preservedModelSettings + '/primary-engine' && method === 'POST') {
-      const engineId = args.engineId ?? args.engine_id ?? null;
-      if (engineId) {
-        const eng = platform.engines.get(engineId, { fresh: true });
-        if (!eng.enabled) platform.engines.setEnabled(engineId, true);
-      }
-      const result = await models.setPrimaryEngine(engineId);
-      emit('engine');
-      return result;
-    }
     if (path === preservedModelSettings + '/usage' && method === 'POST') return models.refreshUsage(args.force === true);
     if (path === preservedModelSettings + '/usage' && method === 'GET') return models.summary();
     if ((match = path.match(/^\/api\/model-settings\/connections\/([^/]+)(?:\/(login|models|test))?$/))) {
@@ -849,6 +827,15 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         const saved = writeHostProfile(platform.dataRoot, String(args.content ?? ''));
         platform.rebuildKnowledgeIndex();
         emit('host_profile');
+        return saved;
+      }
+    }
+    if (path === '/api/host-experience') {
+      if (method === 'GET') return readHostExperience(platform.dataRoot);
+      if (method === 'PUT' || method === 'POST') {
+        const saved = writeHostExperience(platform.dataRoot, String(args.content ?? ''));
+        platform.rebuildKnowledgeIndex();
+        emit('host_experience');
         return saved;
       }
     }

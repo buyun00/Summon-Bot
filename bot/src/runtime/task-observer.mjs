@@ -111,11 +111,33 @@ export class TaskObserver {
     const room = this.platform.store.get('rooms', task.room_id);
     const ownerBot = task.owner_bot_id ? this.platform.store.get('platform-bots', task.owner_bot_id) : null;
     const hostProfile = readHostProfile(this.platform.dataRoot).content.trim().slice(0, 1200);
+    const wsRecord = room?.workspace?.id
+      ? this.platform.workspaceRecords?.().find(w => w.id === room.workspace.id)
+      : null;
+    let projectDocExcerpt = '';
+    try {
+      const candidates = (this.platform.knowledge?.list?.() || []).filter(item => item.path.startsWith('projects/'));
+      const norm = v => String(v || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+      const wsNorm = norm(wsRecord?.name);
+      const roomNorm = norm(room?.name);
+      const exactMatches = candidates.filter(doc => {
+        const stem = norm(doc.path.replace(/^projects\//, '').replace(/\.[^.]+$/, ''));
+        const title = norm(doc.title);
+        return (wsNorm.length >= 2 && (stem === wsNorm || title === wsNorm))
+          || (roomNorm.length >= 2 && (stem === roomNorm || title === roomNorm));
+      });
+      // Only attach project_context when there is an unambiguous exact match (never bleed sibling project rules like Relay -> Relay-Mobile)
+      if (exactMatches.length === 1) {
+        projectDocExcerpt = this.platform.knowledge.read(exactMatches[0].path).content.trim().slice(0, 800);
+      }
+    } catch {}
     const anchor = {
       type: 'task_anchor',
       task_id: task.id,
       room_id: task.room_id,
       room_name: room?.name || task.room_id,
+      ...(wsRecord ? { project_workspace: { id: wsRecord.id, name: wsRecord.name, path: wsRecord.path } } : {}),
+      ...(projectDocExcerpt ? { project_context: projectDocExcerpt } : {}),
       title: task.title,
       intent: task.intent || 'inquiry',
       done_criteria: task.done_criteria || '',

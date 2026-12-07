@@ -3,6 +3,7 @@ import { existsSync, watch } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { botMaintenanceLeadId, botMaintenanceRoomId, eggbotRole } from '../bot-management/roles.mjs';
+import { expandHomePath } from '../engines/service.mjs';
 import { backoffMinutesFor, effectiveEnergy } from './attention-field.mjs';
 import { keyOf, reject } from './contract.mjs';
 
@@ -229,21 +230,53 @@ export class ActivationNerves {
   // --- Nerve A: Environment Reflex (strictly declaration/config paths, NEVER sessions/) ---
 
   setupDeclarationWatchers() {
+    for (const w of this.watchers) {
+      try { w.close(); } catch {}
+    }
+    this.watchers = [];
+
     const home = homedir();
     const dataRoot = resolve(this.platform.dataRoot);
+    const targets = [];
+    const seen = new Set();
+    const addTarget = (key, rawPath, { recursive = true, files = null, filter = null } = {}) => {
+      const abs = expandHomePath(rawPath);
+      if (!abs || !existsSync(abs)) return;
+      const norm = normalizeKey(`${abs}|${recursive ? '1' : '0'}`);
+      if (seen.has(norm)) return;
+      seen.add(norm);
+      const fileSet = Array.isArray(files) && files.length ? new Set(files.map(f => f.toLowerCase())) : null;
+      const matcher = filter || (name => {
+        if (!name) return !fileSet;
+        if (/\.tmp|node_modules/i.test(name)) return false;
+        if (fileSet) return fileSet.has(name.split('/').pop().toLowerCase());
+        return true;
+      });
+      targets.push({ key, path: abs, recursive: Boolean(recursive), filter: matcher });
+    };
 
-    const targets = [
-      { key: 'codex-skills', path: join(home, '.codex', 'skills'), recursive: true, filter: name => !name || /skill\.md$/i.test(name) || !/sessions|tmp|log/i.test(name) },
-      { key: 'codex-config', path: join(home, '.codex'), recursive: false, filter: name => Boolean(name && /^(?:config\.toml|AGENTS\.md)$/i.test(name)) },
-      { key: 'agents-skills', path: join(home, '.agents', 'skills'), recursive: true, filter: name => !name || !/\.tmp|node_modules/i.test(name) },
-      { key: 'claude-skills', path: join(home, '.claude', 'skills'), recursive: true, filter: name => !name || !/\.tmp/i.test(name) },
-      { key: 'claude-config', path: join(home, '.claude'), recursive: false, filter: name => Boolean(name && /^(?:CLAUDE\.md|settings\.json)$/i.test(name)) },
-      { key: 'summon-skills', path: join(dataRoot, 'skills'), recursive: true, filter: name => !name || !/\.tmp/i.test(name) },
-      { key: 'summon-engines', path: join(dataRoot, 'engines'), recursive: true, filter: name => Boolean(name && /(?:engine\.json|bridge\.mjs|guide\.md)$/i.test(name)) },
-    ];
+    // Dynamically driven by registered engines' declared watch_paths
+    for (const eng of (this.platform.engines?.list?.({ fresh: false }) || [])) {
+      for (const wp of (eng.watch_paths || [])) {
+        addTarget(`${eng.id}-watch`, wp.path, { recursive: wp.recursive, files: wp.files || null });
+      }
+    }
+    // Also watch any discovered tools' declared watch_paths
+    for (const disc of (this.platform.capabilityProfile?.discoveredTools?.() || [])) {
+      for (const wp of (disc.watch_paths || [])) {
+        addTarget(`${disc.id}-watch`, wp.path, { recursive: wp.recursive, files: wp.files || null });
+      }
+    }
+
+    // Shared universal capability roots
+    addTarget('agents-skills', join(home, '.agents', 'skills'), { recursive: true });
+    addTarget('summon-skills', join(dataRoot, 'skills'), { recursive: true });
+    addTarget('summon-engines', join(dataRoot, 'engines'), {
+      recursive: true,
+      filter: name => Boolean(name && /(?:engine\.json|bridge\.mjs|guide\.md)$/i.test(name)),
+    });
 
     for (const target of targets) {
-      if (!existsSync(target.path)) continue;
       try {
         const watcher = watch(target.path, { recursive: Boolean(target.recursive), persistent: false }, (_eventType, filename) => {
           if (this.closed) return;
@@ -634,7 +667,7 @@ export class ActivationNerves {
     const tension = this.platform.field.postTension({
       domain: 'team.reflect',
       subject: `reflect:room:${task.room_id}`,
-      summary: `群「${roomName}」刚累计完成 ${items.length} 次真实任务交付：${summaryList}。请静默复盘是否存在用户反复补要材料、重复纠偏或可沉淀为群约定/技能的共性缺口；仅当确有高价值、值得用户拍板的改进时才调用 record_idea（会以建议卡呈现在 Summon 主群），否则静默结束勿刷屏。`,
+      summary: `群「${roomName}」刚累计完成 ${items.length} 次真实任务交付：${summaryList}。请静默复盘近期执行轨迹：若发现重复出现多次的同类报错/环境踩坑、用户长期纠偏或新试通的工具路径，请直接提炼成 1–2 句极短活经验写回 host-experience.md（跨群本机经验，用 manage_settings({ action: "record_capability_memory", host_experience: { mode: "append", section: "工具实操与避坑经验", content: "..." } })）或对应项目知识文档（新覆旧，勿把实操教训埋进没人看的 platform-ideas）；仅当确需用户拍板新建专员/重大架构调整时才调用 record_idea，否则静默结束。`,
       visibility: 'domain_private',
       room_id: task.room_id,
       owner_hint: targetBotId,
@@ -671,7 +704,7 @@ export class ActivationNerves {
     const tension = this.platform.field.postTension({
       domain: 'team.reflect',
       subject: 'reflect:platform:memory',
-      summary: `${parts.join('，')}。请以全平台视角静默检查近期是否出现跨群重复摩擦、或在 Summon 日常入口里长期高频且确需独立记忆/偏好的新专业领域缺口；宁缺毋滥，仅在确有充分证据且值得用户拍板时调用 record_idea 递交建议卡。`,
+      summary: `${parts.join('，')}。请以全平台视角静默检查近期跨群是否出现重复工具踩坑、用户长期取向变化或新跑通的能力路径：有价值的实操经验直接增量融进 host-experience.md（新覆旧）或项目知识，不要烂在 platform-ideas 抽屉；仅在确需用户拍板新建专员或团队调整时再调用 record_idea 递交建议卡。`,
       visibility: 'shared_signal',
       room_id: roomId,
       owner_hint: targetBotId,

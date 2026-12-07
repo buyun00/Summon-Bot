@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { detectHostCommand, expandHomePath } from '../engines/service.mjs';
 
 const BLACKLIST_DIRS = new Set([
   'node_modules', '.tmp', 'tmp', 'cache', 'Cache', 'GPUCache', 'Code Cache',
@@ -264,22 +265,125 @@ function extractTurnsFromJsonl(filePath, maxTurns = 12) {
   return [...picked.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
 }
 
+const HIGH_SIGNAL_LOCAL_TOOLS = Object.freeze([
+  // AI / Agent CLIs & coding companions (not yet registered as engines)
+  { id: 'cursor', name: 'Cursor', category: 'ai', commands: ['cursor'], dirs: ['~/.cursor'], watch: [{ path: '~/.cursor/skills', recursive: true }] },
+  { id: 'windsurf', name: 'Windsurf', category: 'ai', commands: ['windsurf'], dirs: ['~/.windsurf', '~/.codeium/windsurf'] },
+  { id: 'gemini-cli', name: 'Gemini CLI', category: 'ai', commands: ['gemini'], dirs: ['~/.gemini'] },
+  { id: 'aider', name: 'Aider', category: 'ai', commands: ['aider'] },
+  { id: 'goose', name: 'Goose', category: 'ai', commands: ['goose'], dirs: ['~/.config/goose'] },
+  { id: 'qwen-code', name: 'Qwen Code', category: 'ai', commands: ['qwen'], dirs: ['~/.qwen'] },
+  { id: 'copilot-cli', name: 'GitHub Copilot CLI', category: 'ai', commands: ['gh-copilot', 'copilot'] },
+  { id: 'ollama', name: 'Ollama', category: 'ai', commands: ['ollama'], dirs: ['~/.ollama'] },
+  { id: 'lmstudio', name: 'LM Studio', category: 'ai', commands: ['lms'], dirs: ['~/.lmstudio'] },
+  { id: 'trae', name: 'Trae', category: 'ai', commands: ['trae'], dirs: ['~/.trae'] },
+  { id: 'kiro', name: 'Kiro', category: 'ai', commands: ['kiro'], dirs: ['~/.kiro'] },
+  { id: 'workbuddy', name: 'WorkBuddy', category: 'ai', commands: ['workbuddy'], dirs: ['~/.workbuddy'] },
+  // Media / Audio / Video / Doc / Creative high-signal CLIs
+  { id: 'ffmpeg', name: 'FFmpeg', category: 'media', commands: ['ffmpeg'], hint: '音视频剪辑、转码、抽帧与合并处理' },
+  { id: 'whisper', name: 'Whisper', category: 'media', commands: ['whisper', 'faster-whisper', 'whisper-cli'], hint: '本地语音转文字、音视频字幕与带时间码中文纪要转录' },
+  { id: 'yt-dlp', name: 'yt-dlp', category: 'media', commands: ['yt-dlp'], hint: '在线视频与音频下载、字幕提取' },
+  { id: 'pandoc', name: 'Pandoc', category: 'doc', commands: ['pandoc'], hint: 'Markdown/Word/PDF/HTML 文档格式转换' },
+  { id: 'libreoffice', name: 'LibreOffice', category: 'doc', commands: ['soffice', 'libreoffice'], hint: 'Office 文档/表格/PPT 批量转换与导出 PDF' },
+  { id: 'imagemagick', name: 'ImageMagick', category: 'media', commands: ['magick'], hint: '图片批量缩放、格式转换与合成处理' },
+  { id: 'playwright', name: 'Playwright', category: 'dev', commands: ['playwright'], hint: '浏览器自动化、网页截图与端到端交互' },
+  { id: 'blender', name: 'Blender', category: 'creative', commands: ['blender'], hint: '3D 建模、渲染与脚本批处理' },
+  { id: 'godot', name: 'Godot', category: 'creative', commands: ['godot', 'godot4'], hint: 'Godot 游戏引擎命令行构建与导出' },
+  { id: 'gh', name: 'GitHub CLI', category: 'dev', commands: ['gh'], hint: 'GitHub PR、Issue、Actions 与 Release 管理' },
+  { id: 'docker', name: 'Docker', category: 'dev', commands: ['docker'], hint: '容器镜像构建与本地服务编排' },
+]);
+
 /**
- * Lightweight pre-consent presence check: ONLY checks which local AI tool folders exist (0 session/project reads).
+ * High-signal light discovery of local AI/dev/media tools (never dumps hundreds of OS binaries).
+ * Returns tools not already registered in engines/ with honest runtime_shape: "discovered".
  */
-export function detectAvailableTools() {
-  const home = homedir();
-  const candidates = [
-    ['codex', 'Codex', process.env.CODEX_HOME || join(home, '.codex')],
-    ['claude-code', 'Claude Code', process.env.CLAUDE_CONFIG_DIR || join(home, '.claude')],
-    ['agy', 'Antigravity (AGY)', join(home, '.gemini', 'antigravity')],
-    ['opencode', 'OpenCode', join(home, '.opencode')],
-    ['grok', 'Grok', process.env.GROK_HOME || join(home, '.grok')],
-  ];
-  const tools = [];
-  for (const [id, name, dir] of candidates) {
-    if (existsSync(dir)) tools.push({ id, name, available: true });
+export function discoverLocalTools({ registeredEngines = [] } = {}) {
+  const registeredIds = new Set();
+  const registeredCmds = new Set();
+  for (const eng of (Array.isArray(registeredEngines) ? registeredEngines : [])) {
+    if (eng?.id) registeredIds.add(String(eng.id).toLowerCase());
+    if (eng?.command) registeredCmds.add(String(eng.command).toLowerCase().replace(/\.(?:exe|cmd|bat)$/i, ''));
   }
+
+  const found = [];
+  for (const spec of HIGH_SIGNAL_LOCAL_TOOLS) {
+    if (registeredIds.has(spec.id)) continue;
+    if ((spec.commands || []).some(c => registeredCmds.has(c.toLowerCase()))) continue;
+    let detectedPath = '';
+    for (const cmd of (spec.commands || [])) {
+      const p = detectHostCommand(cmd);
+      if (p) {
+        detectedPath = p;
+        break;
+      }
+    }
+    let detectedDir = '';
+    if (!detectedPath && Array.isArray(spec.dirs)) {
+      for (const rawDir of spec.dirs) {
+        const abs = expandHomePath(rawDir);
+        if (abs && existsSync(abs)) {
+          detectedDir = abs;
+          break;
+        }
+      }
+    }
+    // Avoid false-positive for ~/.gemini when only antigravity is registered
+    if (spec.id === 'gemini-cli' && !detectedPath) continue;
+    if (!detectedPath && !detectedDir) continue;
+    found.push({
+      id: spec.id,
+      name: spec.name,
+      category: spec.category,
+      runtime_shape: 'discovered',
+      ...(detectedPath ? { path: detectedPath } : { path: detectedDir }),
+      note: spec.hint
+        ? `${spec.hint}（${detectedPath ? '本机已发现可执行入口，调用前按需只读确认用法' : '本机发现工具目录，调用前按需确认入口'}）`
+        : (detectedPath ? '本机已发现可执行入口，调用前请按需只读确认用法' : '本机发现工具目录，调用前请按需确认入口'),
+      ...(Array.isArray(spec.watch) ? { watch_paths: spec.watch } : {}),
+    });
+  }
+  return found;
+}
+
+/**
+ * Lightweight pre-consent presence check: ONLY checks which local AI tool folders/commands exist (0 session/project reads).
+ */
+export function detectAvailableTools({ engines = [] } = {}) {
+  const home = homedir();
+  const seen = new Set();
+  const tools = [];
+  const addTool = (id, name, pathOrDir) => {
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    tools.push({ id, name, available: true, ...(pathOrDir ? { path: pathOrDir } : {}) });
+  };
+
+  if (Array.isArray(engines) && engines.length) {
+    for (const eng of engines) {
+      const ha = eng.history_adapter;
+      const envDir = ha?.env_home && process.env[ha.env_home] ? process.env[ha.env_home] : '';
+      const dir = envDir || (ha?.home ? expandHomePath(ha.home) : '');
+      if ((dir && existsSync(dir)) || eng.installed) {
+        addTool(eng.id, eng.name || eng.id, eng.detected_path || dir);
+      }
+    }
+  } else {
+    const fallbackCandidates = [
+      ['codex', 'Codex', process.env.CODEX_HOME || join(home, '.codex')],
+      ['claude-code', 'Claude Code', process.env.CLAUDE_CONFIG_DIR || join(home, '.claude')],
+      ['agy', 'Antigravity (AGY)', join(home, '.gemini', 'antigravity')],
+      ['opencode', 'OpenCode', join(home, '.opencode')],
+      ['grok', 'Grok', process.env.GROK_HOME || join(home, '.grok')],
+    ];
+    for (const [id, name, dir] of fallbackCandidates) {
+      if (existsSync(dir)) addTool(id, name, dir);
+    }
+  }
+
+  for (const disc of discoverLocalTools({ registeredEngines: engines })) {
+    if (disc.category === 'ai') addTool(disc.id, disc.name, disc.path);
+  }
+
   return {
     scanned_at: new Date().toISOString(),
     tools,
