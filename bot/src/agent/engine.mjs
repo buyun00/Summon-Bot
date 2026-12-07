@@ -9,12 +9,66 @@ import { collectPromptContext } from '../context/prompt-context.mjs';
 import { auxiliaryOutputBudget, boundModel, lowestThinkingLevel } from './model.mjs';
 import { ModelProvider } from './provider.mjs';
 import { contextTokens, eventInput, projectRoomInputs, repairRun, roomChatMessage, textMessage, toolObservation, toolObservationLimitFor } from '../context/projection.mjs';
-import { fitRoomHistory, pruneOversizedTranscript, splitOversizedCompressionRecord } from '../context/room-history.mjs';
+import { compactResumedTranscript, fitRoomHistory, pruneOversizedTranscript, splitOversizedCompressionRecord, supersededGroupedFactChars } from '../context/room-history.mjs';
 import { now, runtimeFailure, runtimeRecords as R } from '../storage/runtime-records.mjs';
 import { createTurnTools, getPiWatch } from './turn-tools.mjs';
 
 const readTools = new Set(['find', 'read']);
 const asError = error => ({ code: error.code || 'operation_failed', message: error.message, status: error.status, details: error.details });
+const SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS = 24_000;
+
+function compactUpdateTaskModelResult(result) {
+  if (!result || typeof result !== 'object') return result;
+  if (result.cleared === true) {
+    return {
+      room_id: result.room_id,
+      cleared: true,
+      ...(result.task_id ? { task_id: result.task_id } : {}),
+      ...(result.cleared_count !== undefined ? { cleared_count: result.cleared_count } : {}),
+    };
+  }
+  if (result.kind !== 'task' || !result.id) return result;
+  return {
+    kind: 'task',
+    id: result.id,
+    title: result.title,
+    intent: result.intent,
+    status: result.status,
+    ...(result.status_label ? { status_label: result.status_label } : {}),
+    ...(result.runtime_status ? { runtime_status: result.runtime_status } : {}),
+    ...(result.waiting_reason ? { waiting_reason: result.waiting_reason } : {}),
+    owner_bot_id: result.owner_bot_id,
+    revision: result.revision,
+    progress: result.progress,
+    ...(Array.isArray(result.steps) ? {
+      steps: result.steps.map(step => ({
+        id: step.id,
+        title: typeof step.title === 'string' ? step.title.slice(0, 80) : step.title,
+        status: step.status,
+        ...(step.owner ? { owner: step.owner } : {}),
+        ...(typeof step.note === 'string' && step.note && step.status !== 'done' && step.status !== 'skipped'
+          ? { note: step.note.slice(0, 120) }
+          : {}),
+      })),
+    } : {}),
+    ...(result.alert && !result.alert.resolved ? { alert: result.alert } : {}),
+    ...(result.prompt_warning ? { prompt_warning: result.prompt_warning } : {}),
+  };
+}
+
+function findLocalReadCall(inbox, runId, rawId) {
+  if (typeof rawId !== 'string') return null;
+  const trimmed = rawId.trim();
+  if (!trimmed) return null;
+  const exact = inbox.store.getRecord(R.call, trimmed);
+  if (exact && readTools.has(exact.tool) && Object.hasOwn(exact, 'result')) return exact;
+  if (trimmed.length < 6) return null;
+  const inRun = inbox.calls(runId).filter(c => readTools.has(c.tool) && Object.hasOwn(c, 'result') && c.id.startsWith(trimmed));
+  if (inRun.length === 1) return inRun[0];
+  if (inRun.length > 1) return null;
+  const allLocal = inbox.store.listRecords(R.call).filter(c => readTools.has(c.tool) && Object.hasOwn(c, 'result') && c.id.startsWith(trimmed));
+  return allLocal.length === 1 ? allLocal[0] : null;
+}
 
 const NON_ROOM_SUMMARY_PROMPT = [
   'Summarize these authorized historical records for a later model request.',
@@ -64,6 +118,7 @@ export class BotEngine {
     let cycleClosedTask = false;
     let nudgedUnsentCycleKey = null;
     let pendingUnsentCheckMessage = null;
+    let compactPlan = null;
     const completedEvents = new Set();
     const inject = () => {
       inbox.store.transaction(() => {
@@ -81,6 +136,7 @@ export class BotEngine {
         for (const message of appendAtFetch) inbox.append(runId, message);
         inbox.recordInjection(runId, modelEventIds);
       });
+      if (compactPlan) compactPlan.committed = true;
       appendAtFetch = [];
     };
     const requestPurpose = conversation.kind === 'fast_read' ? 'fast_read'
@@ -259,10 +315,30 @@ export class BotEngine {
           ...fresh,
           ...(unsentReminder ? [unsentReminder] : []),
         ];
+        let promptTranscript = sameRun;
+        if (isRoomConversation && sameRun.length) {
+          const runStartCount = inbox.run(runId)?.start_count ?? 1;
+          const planValid = Boolean(compactPlan && compactPlan.authorizedView === authorizedView && sameRun.length >= compactPlan.prefixLen);
+          const needsResumeCompact = runStartCount > 1 && (!planValid || (!compactPlan.committed && compactPlan.prefixLen === sameRun.length));
+          const activeSuffix = planValid ? sameRun.slice(compactPlan.prefixLen) : sameRun;
+          const needsBloatCompact = !needsResumeCompact && supersededGroupedFactChars(activeSuffix, tail) >= SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS;
+          if (needsResumeCompact || needsBloatCompact) {
+            const compacted = compactResumedTranscript(sameRun, tail, { callByModelId, keepRecentReads: 3 });
+            compactPlan = {
+              prefixLen: sameRun.length,
+              authorizedView,
+              prefixMessages: compacted.messages,
+              committed: false,
+            };
+          }
+          if (compactPlan && compactPlan.authorizedView === authorizedView && sameRun.length >= compactPlan.prefixLen) {
+            promptTranscript = [...compactPlan.prefixMessages, ...sameRun.slice(compactPlan.prefixLen)];
+          }
+        }
         const system = { ...systemBase, content: buildSystemContent({ isRoomConversation, binding, duty, botId: conversation.bot_id, folderBundle: currentFolderBundle }) };
         let prompt = boundary.publicRoom
-          ? await fitRoomHistory(job, compress, system, sameRun, tail, inputBudget, boundary, calibrationRatio, currentUserName)
-          : await this.fit(job, compress, system, history, sameRun, tail, inputBudget, boundary, calibrationRatio);
+          ? await fitRoomHistory(job, compress, system, promptTranscript, tail, inputBudget, boundary, calibrationRatio, currentUserName, callByModelId)
+          : await this.fit(job, compress, system, history, promptTranscript, tail, inputBudget, boundary, calibrationRatio, callByModelId);
         lastRawEstimate = contextTokens(prompt, 1);
         check();
         const sharedPrefix = isRoomConversation ? prompt.filter(message => message.public_event_id && !message.fork_public_event) : [];
@@ -520,7 +596,22 @@ export class BotEngine {
       if (selfCloneConv && selfCloneConv.bot_id === job.conversation.bot_id && this.platform.runtime?.inspectCloneInternal) {
         const directResult = this.clean(this.platform.runtime.inspectCloneInternal(inbox, selfCloneConv, args));
         inbox.store.putRecord(R.call, { ...persisted, state: 'completed', result: directResult, finished_at: now() });
-        return toolObservation(null, directResult, false, toolObservationLimitFor(model?.contextWindow));
+        return toolObservation(id, directResult, false, toolObservationLimitFor(model?.contextWindow));
+      }
+      if (name === 'read' && args.ref?.kind === 'call' && typeof args.ref.id === 'string') {
+        const localReadCall = findLocalReadCall(inbox, runId, args.ref.id);
+        if (localReadCall) {
+          const directResult = this.clean({
+            kind: 'call',
+            id: localReadCall.id,
+            tool: localReadCall.tool,
+            state: localReadCall.state,
+            ...(localReadCall.args ? { args: localReadCall.args } : {}),
+            result: localReadCall.result,
+          });
+          inbox.store.putRecord(R.call, { ...persisted, state: 'completed', result: directResult, finished_at: now() });
+          return toolObservation(id, directResult, false, toolObservationLimitFor(model?.contextWindow));
+        }
       }
       const imageInput = name === 'read' && args.ref?.kind === 'file' && { supported: model.input.includes('image'),
         maxBytes: model.inputLimits?.images?.resize?.maxBytes };
@@ -569,23 +660,26 @@ export class BotEngine {
           can_steer: result.can_steer,
           can_continue: result.can_continue,
           ...(result.wait_guidance ? { wait_guidance: result.wait_guidance } : {}),
+          ...(result.workspace_occupancy_notice ? { workspace_occupancy_notice: result.workspace_occupancy_notice } : {}),
           ...(result.next_step ? { next_step: result.next_step } : {}),
           ...(result.output !== undefined ? { output: result.output } : {}),
           ...(result.error ? { error: result.error } : {}),
         };
+      } else if (name === 'update_task' && result && typeof result === 'object') {
+        modelResult = compactUpdateTaskModelResult(result);
       }
-      return toolObservation(readTools.has(name) ? null : id, modelResult, false, toolObservationLimitFor(model?.contextWindow));
+      return toolObservation(id, modelResult, false, toolObservationLimitFor(model?.contextWindow));
     } catch (error) {
       const code = error.status && error.status < 500 ? 'failed' : 'unknown';
       const result = { ...this.clean.error(asError(error)), state: code, result_ref: { kind: 'call', id } };
       inbox.store.putRecord(R.call, { ...original, state: code, result, finished_at: now() });
-      return toolObservation(readTools.has(name) ? null : id, result, true, toolObservationLimitFor(model?.contextWindow));
+      return toolObservation(id, result, true, toolObservationLimitFor(model?.contextWindow));
     } finally {
       job.inToolCall = false;
     }
   }
 
-  async fit(job, compress, system, history, transcript, tail, budget, boundary, calibrationRatio = 1) {
+  async fit(job, compress, system, history, transcript, tail, budget, boundary, calibrationRatio = 1, callByModelId = null) {
     const currentTime = Date.now();
     let currentTranscript = transcript;
     let current = [...currentTranscript, ...tail];
@@ -670,7 +764,7 @@ export class BotEngine {
     // progressively deduplicate superseded runtime_fact snapshots, fold oversized tool/call outputs, and finally collapse.
     let pruneStage = 0;
     while (currentTranscript.length && pruneStage <= 3 && contextTokens(messages, calibrationRatio) > budget) {
-      const pruned = pruneOversizedTranscript(job, currentTranscript, tail, pruneStage);
+      const pruned = pruneOversizedTranscript(job, currentTranscript, tail, pruneStage, callByModelId);
       pruneStage = pruned.nextStage;
       currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
       current = pruned.privateTurn;

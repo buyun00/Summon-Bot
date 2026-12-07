@@ -317,7 +317,16 @@ export function connectionModel(connection) {
   const maxTokens = Math.min(customOutput ?? nativeDefault, outputTokenLimit);
   const budgetSource = { contextWindow: connection.contextWindow != null ? 'configured' : nativeWindow ? 'catalog' : 'default',
     maxTokens: customOutput != null ? 'configured' : nativeOutput ? 'catalog' : 'default' };
-  const resolvedThinkingMap = known?.thinkingLevelMap ?? (terraResponses(connection, api) ? terraThinkingMap : undefined);
+  const rawThinkingMap = known?.thinkingLevelMap ?? (terraResponses(connection, api) ? terraThinkingMap : undefined);
+  const overrideDeepSeekFlashOff = Boolean(
+    rawThinkingMap
+    && rawThinkingMap.off === null
+    && known?.compat?.thinkingFormat === 'deepseek'
+    && /^deepseek-v4(?:\.\d+)?-flash$/i.test(connection.model || ''),
+  );
+  const resolvedThinkingMap = overrideDeepSeekFlashOff
+    ? (({ off: _removedOff, ...rest }) => rest)(rawThinkingMap)
+    : rawThinkingMap;
   const probe = known ? { ...known, ...(resolvedThinkingMap ? { thinkingLevelMap: resolvedThinkingMap } : {}) } : null;
   return { ...known, id: connection.model, name: known?.name || connection.model, type: 'chat', api,
     provider: connection.id || connection.provider, baseUrl,

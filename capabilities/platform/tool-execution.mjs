@@ -90,6 +90,11 @@ export async function executeTool(platform, name, rawArgs, input) {
       if (trackedActivity) {
         trackedActivity.status = result?.status === 'completed' ? 'completed' : 'running';
         if (result?.target) trackedActivity.target = result.target;
+        if (name === 'open_session' && result?.target?.kind === 'session') {
+          const openedSess = platform.executions.record(result.target);
+          if (openedSess?.workspace?.path) trackedActivity.workspace = openedSess.workspace.path;
+          if (openedSess?.access) trackedActivity.access = openedSess.access;
+        }
       }
       if (name === 'open_session' && result?.target && context.actor.kind === 'bot' && Array.isArray(context.origin?.event_ids)) {
         for (const sourceEventId of context.origin.event_ids) {

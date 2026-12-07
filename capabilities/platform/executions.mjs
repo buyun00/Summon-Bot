@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { activeControl } from '../bot-management/service.mjs';
 import { modelError } from '../../bot/src/agent/connections.mjs';
 import { idOf, keyOf, reject, sameIdentity, sameRef } from './contract.mjs';
@@ -11,6 +12,44 @@ export const sessionRecords = 'platform-sessions';
 export const conversationRecords = 'platform-conversations';
 const terminal = new Set(['completed', 'failed', 'stopped', 'unknown', 'unsupported', 'idle', 'cancelled', 'not_submitted']);
 const settledStop = (status, safe) => status === 'idle' || ['completed', 'failed', 'stopped', 'not_submitted'].includes(status) && safe === true;
+
+function normalizeWorkspacePath(value) {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  const resolved = resolve(value.trim());
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isWriteCapableSession(session) {
+  if (!session || session.access === 'read') return false;
+  if (session.work_engine) return true;
+  if (session.engine && session.engine !== 'exec' && session.engine !== 'pi') return true;
+  return session.access === 'write';
+}
+
+function deduplicateSessionOutput(output, outputPage) {
+  if (output === undefined) return undefined;
+  const pageText = typeof outputPage?.text === 'string' ? outputPage.text : null;
+  if (pageText === null) return output;
+  if (typeof output === 'string') {
+    return output === pageText ? undefined : output;
+  }
+  if (output && typeof output === 'object' && !Array.isArray(output)) {
+    const outText = typeof output.text === 'string' ? output.text : null;
+    const textCovered = outText !== null && (
+      outText === pageText
+      || (pageText.length > 0 && outText.includes(pageText))
+      || (outText.length > 0 && pageText.includes(outText))
+    );
+    if (!textCovered) return output;
+    const rest = { ...output };
+    delete rest.text;
+    if (typeof rest.stderr === 'string' && (rest.stderr === pageText || (pageText.length > 0 && pageText.includes(rest.stderr)))) {
+      delete rest.stderr;
+    }
+    return Object.keys(rest).length ? rest : undefined;
+  }
+  return output;
+}
 
 function compactPendingInput(pending) {
   if (!Array.isArray(pending) || !pending.length) return [];
@@ -111,6 +150,54 @@ export class Executions {
       .all(roomId, ...terminal)
       .map(row => JSON.parse(row.data))
       .filter(s => !s.authority_revoked && s.control?.state === 'active' && !terminal.has(s.status));
+  }
+
+  activeWorkspaceWriteSessions({ roomId = null, workspacePath = null, workspaceId = null, botId = null, excludeSessionId = null } = {}) {
+    let targetWsPath = normalizeWorkspacePath(workspacePath || '');
+    let targetWsId = typeof workspaceId === 'string' && workspaceId.trim() ? workspaceId.trim() : null;
+    let roomWsPath = '';
+    let roomWsId = null;
+    if (roomId && !targetWsPath && !targetWsId) {
+      const room = this.store.get('rooms', roomId);
+      roomWsId = room?.workspace?.id || null;
+      const wsRec = roomWsId ? this.platform.workspaceRecords?.().find(item => item.id === roomWsId) : null;
+      roomWsPath = normalizeWorkspacePath(wsRec?.path || '');
+    }
+    const items = [];
+    for (const s of this.liveSessions()) {
+      if (excludeSessionId && s.id === excludeSessionId) continue;
+      if (s.authority_revoked || s.control?.state !== 'active' || terminal.has(s.status)) continue;
+      if (!isWriteCapableSession(s)) continue;
+      const sWsPath = normalizeWorkspacePath(s.workspace?.path || '');
+      const sWsId = s.workspace_ref?.id || null;
+      if (!sWsPath && !sWsId) continue;
+      let matched = false;
+      if (targetWsPath || targetWsId) {
+        matched = Boolean((targetWsPath && sWsPath && targetWsPath === sWsPath) || (targetWsId && sWsId && targetWsId === sWsId));
+      } else if (roomId) {
+        matched = s.origin_room?.id === roomId
+          || s.project_room?.id === roomId
+          || Boolean(roomWsId && sWsId && roomWsId === sWsId)
+          || Boolean(roomWsPath && sWsPath && roomWsPath === sWsPath);
+      } else {
+        matched = true;
+      }
+      if (!matched) continue;
+      const actorId = s.execution_actor?.id || s.owner?.id || s.bot_id || null;
+      items.push({
+        session_id: String(s.id).slice(0, 8),
+        actor_id: actorId,
+        actor_name: actorId ? this.platform.actorLabel(actorId) : '未知',
+        ...(botId ? { is_self: actorId === botId } : {}),
+        engine: s.engine,
+        workspace: s.workspace?.path || sWsId,
+        ...(sWsId ? { workspace_id: sWsId } : {}),
+        status: s.status,
+        ...(s.work_summary ? { work_summary: String(s.work_summary).slice(0, 80) } : {}),
+        ...(s.task_id ? { task_id: String(s.task_id).slice(0, 8) } : {}),
+      });
+    }
+    return items.slice(0, 8);
   }
 
   directWork(conversationId) {
@@ -363,7 +450,7 @@ export class Executions {
         base.last_error = { code: error.code || 'session_authority_revoked', message: 'Session authority was revoked' };
       }
     }
-    const output = observation.output !== undefined && observation.output !== observation.output_page?.text ? observation.output : undefined;
+    const output = deduplicateSessionOutput(observation.output, observation.output_page);
     const view = { ...observation, ...base, input_revision: observation.input_revision ?? base.input_revision };
     if (output !== undefined) view.output = output;
     else delete view.output;
@@ -425,11 +512,34 @@ export class Executions {
     }
     const updated = this.record(target);
     const isAsyncActive = ['running', 'submitted', 'cooling_down', 'opening'].includes(facts.status);
+    let workspace_occupancy_notice = null;
+    if (context.actor.kind === 'bot' && updated?.access !== 'read' && (updated?.workspace?.path || updated?.workspace_ref?.id)) {
+      const activeWriters = this.activeWorkspaceWriteSessions({
+        workspacePath: updated.workspace?.path || null,
+        workspaceId: updated.workspace_ref?.id || null,
+        botId: context.actor.id,
+        excludeSessionId: updated.id,
+      });
+      if (activeWriters.length) {
+        workspace_occupancy_notice = {
+          workspace: updated.workspace?.path || updated.workspace_ref?.id,
+          active_writers: activeWriters.map(w => ({
+            session_id: w.session_id,
+            actor: w.actor_name,
+            ...(w.is_self ? { is_self: true } : {}),
+            engine: w.engine,
+            ...(w.work_summary ? { work_summary: w.work_summary } : {}),
+          })),
+          note: '同工作区当前已有写型会话在跑，请确认未操作同一批文件、未在编码活跃期提前打包，且避免同 Bot 对同目标双开。',
+        };
+      }
+    }
     return {
       ...this.baseView(target, updated, context),
       status: facts.status,
       target,
       call_id: call.id,
+      ...(workspace_occupancy_notice ? { workspace_occupancy_notice } : {}),
       ...(isAsyncActive && context.actor.kind === 'bot' ? {
         next_step: '后台会话已启动，完成会自动唤醒并推回执；若本轮无其他消息或派单动作，勿调 read(session) 轮询，直接结束本轮等待（下次派单可直接带 end_turn:true 省一轮）。',
       } : {}),

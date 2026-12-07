@@ -75,6 +75,33 @@ export function splitOversizedCompressionRecord(record, maxPayloadTokens, calibr
   return slices.map((slice, idx) => makePart(slice, idx + 1, slices.length));
 }
 
+export function supersededGroupedFactChars(transcript, tail) {
+  const tailGroups = new Set();
+  for (const msg of tail || []) {
+    if (!msg?.runtime_fact) continue;
+    const sig = runtimeFactSignature(msg.content?.[0]?.text);
+    if (sig.group) tailGroups.add(sig.group);
+  }
+  const lastIndexByGroup = new Map();
+  for (let i = 0; i < transcript.length; i++) {
+    const msg = transcript[i];
+    if (!msg?.runtime_fact) continue;
+    const sig = runtimeFactSignature(msg.content?.[0]?.text);
+    if (sig.group) lastIndexByGroup.set(sig.group, i);
+  }
+  let chars = 0;
+  for (let i = 0; i < transcript.length; i++) {
+    const msg = transcript[i];
+    if (!msg?.runtime_fact) continue;
+    const text = msg.content?.[0]?.text || '';
+    const sig = runtimeFactSignature(text);
+    if (sig.group && (tailGroups.has(sig.group) || lastIndexByGroup.get(sig.group) !== i)) {
+      chars += text.length;
+    }
+  }
+  return chars;
+}
+
 function deduplicateGroupedFacts(transcript, tail) {
   const tailGroups = new Set();
   for (const msg of tail || []) {
@@ -131,7 +158,60 @@ function foldOversizedCallResultFact(msg) {
   }
 }
 
-function foldOversizedToolAndCallResults(messages, keepRecent = 4) {
+function extractCompactReadArgs(args) {
+  if (!args || typeof args !== 'object') return null;
+  const compact = {};
+  if (args.ref) compact.ref = args.ref;
+  if (typeof args.path === 'string' && args.path) compact.path = args.path;
+  if (args.cursor !== undefined && args.cursor !== null) compact.cursor = args.cursor;
+  if (args.limit !== undefined && args.limit !== null) compact.limit = args.limit;
+  if (typeof args.stream === 'string' && args.stream) compact.stream = args.stream;
+  return Object.keys(compact).length ? compact : null;
+}
+
+function buildFoldedToolSummary(msg, raw, callByModelId = null) {
+  const callRec = callByModelId?.get?.(msg.toolCallId) || null;
+  const callId = callRec?.id || msg.details?.result_ref?.id || null;
+  const readArgs = msg.toolName === 'read' ? extractCompactReadArgs(callRec?.args) : null;
+  return JSON.stringify({
+    compacted_tool_result: true,
+    tool: msg.toolName,
+    ...(callId ? { call_id: callId, result_ref: { kind: 'call', id: callId } } : {}),
+    ...(readArgs ? { read_args: readArgs } : {}),
+    preview: raw.slice(0, 600),
+    characters: raw.length,
+    ...(msg.toolName === 'read' && (callId || readArgs) ? {
+      restore_hint: callId
+        ? '完整读取结果已留存，排障如需回读可调 read({ref:{kind:"call",id:call_id}}) 或按 read_args 重读。'
+        : '排障如需回读可按 read_args 重新调用 read。',
+    } : {}),
+  });
+}
+
+export function compactResumedTranscript(transcript, tail, { callByModelId = null, keepRecentReads = 3, readFoldThreshold = 2_400 } = {}) {
+  const deduped = deduplicateGroupedFacts(transcript, tail);
+  const readIndices = [];
+  for (let i = 0; i < deduped.messages.length; i++) {
+    const msg = deduped.messages[i];
+    if (msg?.role === 'toolResult' && msg.toolName === 'read') readIndices.push(i);
+  }
+  const protectedReads = keepRecentReads > 0 ? new Set(readIndices.slice(-keepRecentReads)) : new Set();
+  let foldedReads = 0;
+  const messages = deduped.messages.map((msg, idx) => {
+    if (msg?.role === 'toolResult' && msg.toolName === 'read' && !protectedReads.has(idx)) {
+      const raw = msg.content?.[0]?.text || '';
+      if (raw.length > readFoldThreshold && !raw.startsWith('{"compacted_tool_result":true')) {
+        foldedReads++;
+        const summary = buildFoldedToolSummary(msg, raw, callByModelId);
+        return { ...msg, content: [{ type: 'text', text: summary }] };
+      }
+    }
+    return msg;
+  });
+  return { messages, removedFacts: deduped.removed, foldedReads };
+}
+
+function foldOversizedToolAndCallResults(messages, keepRecent = 4, callByModelId = null) {
   const toolIndices = [];
   const callFactIndices = [];
   for (let i = 0; i < messages.length; i++) {
@@ -145,15 +225,9 @@ function foldOversizedToolAndCallResults(messages, keepRecent = 4) {
   const next = messages.map((msg, idx) => {
     if (msg?.role === 'toolResult' && !protectedTools.has(idx)) {
       const raw = msg.content?.[0]?.text || '';
-      if (raw.length > 1200) {
+      if (raw.length > 1200 && !raw.startsWith('{"compacted_tool_result":true')) {
         foldedAny = true;
-        const summary = JSON.stringify({
-          compacted_tool_result: true,
-          tool: msg.toolName,
-          preview: raw.slice(0, 600),
-          characters: raw.length,
-          ...(msg.details?.result_ref ? { result_ref: msg.details.result_ref } : {}),
-        });
+        const summary = buildFoldedToolSummary(msg, raw, callByModelId);
         return { ...msg, content: [{ type: 'text', text: summary }] };
       }
     }
@@ -169,7 +243,7 @@ function foldOversizedToolAndCallResults(messages, keepRecent = 4) {
   return { messages: next, foldedAny };
 }
 
-export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0) {
+export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0, callByModelId = null) {
   // Progressive pruning stages (0 -> 1 -> 2 -> 3):
   // 0: Deduplicate superseded grouped runtime_fact snapshots only (preserves all tool results & narrative).
   // 1: Fold oversized older toolResult & call_result facts while keeping the most recent 4 of each.
@@ -187,21 +261,21 @@ export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0)
   const base = deduplicateGroupedFacts(transcript, tail).messages;
 
   if (stage <= 1) {
-    const folded = foldOversizedToolAndCallResults(base, 4);
+    const folded = foldOversizedToolAndCallResults(base, 4, callByModelId);
     if (folded.foldedAny || base.length < transcript.length) {
       return { transcript: folded.messages, privateTurn: [...folded.messages, ...tail], collapsedAll: false, nextStage: 2 };
     }
   }
 
   if (stage <= 2) {
-    const foldedAll = foldOversizedToolAndCallResults(base, 0);
+    const foldedAll = foldOversizedToolAndCallResults(base, 0, callByModelId);
     if (foldedAll.foldedAny) {
       return { transcript: foldedAll.messages, privateTurn: [...foldedAll.messages, ...tail], collapsedAll: false, nextStage: 3 };
     }
   }
 
   const calls = job.inbox.calls(job.runId).map(call => ({ ref: { kind: 'call', id: call.id }, state: call.state, tool: call.tool }));
-  const compactedBase = foldOversizedToolAndCallResults(base, 0).messages;
+  const compactedBase = foldOversizedToolAndCallResults(base, 0, callByModelId).messages;
   const minimal = [
     ...compactedBase.filter(msg => msg.origin_event_ids?.length || msg.runtime_fact || msg.fork_public_event),
     ...tail,
@@ -228,7 +302,7 @@ function extractCompressedRoomMemory(answer, previousSummary) {
 
 // Only public Room messages and the previous public summary enter compression.
 // Long-term user rules (selected_material_revisions) are preserved and never stripped first.
-export async function fitRoomHistory(job, compress, system, transcript, tail, budget, boundary, calibrationRatio = 1, userName) {
+export async function fitRoomHistory(job, compress, system, transcript, tail, budget, boundary, calibrationRatio = 1, userName, callByModelId = null) {
   const effectiveBudget = Math.min(budget, SYNC_ROOM_HISTORY_CAP_TOKENS);
   const { publicRoom, history } = boundary;
   const room = publicRoom.room_id ?? job.conversation.space.id;
@@ -281,7 +355,7 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
     // prune the oversized tool transcript first instead of wiping the fresh room tail.
     if (currentTranscript.length && pruneStage <= 3 && (suffix.length <= 15 || suffixTokens <= 12_000) &&
         contextTokens(currentTranscript, calibrationRatio) > suffixTokens) {
-      const pruned = pruneOversizedTranscript(job, currentTranscript, tail, pruneStage);
+      const pruned = pruneOversizedTranscript(job, currentTranscript, tail, pruneStage, callByModelId);
       pruneStage = pruned.nextStage;
       currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
       privateTurn = pruned.privateTurn;
@@ -358,7 +432,7 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
     // 2) Only if public history is fully compacted and the active turn's own transcript still exceeds the physical ceiling,
     // progressively prune older oversized tool outputs / call results and finally collapse narrative turns.
     if (currentTranscript.length && pruneStage <= 3) {
-      const pruned = pruneOversizedTranscript(job, currentTranscript, tail, pruneStage);
+      const pruned = pruneOversizedTranscript(job, currentTranscript, tail, pruneStage, callByModelId);
       pruneStage = pruned.nextStage;
       currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
       privateTurn = pruned.privateTurn;

@@ -66,6 +66,8 @@ export function recordRoomActivity(platform, roomId, entry) {
     ...(entry.target ? { target: entry.target } : {}),
     ...(entry.engine ? { engine: entry.engine } : {}),
     ...(entry.method ? { method: entry.method } : {}),
+    ...(entry.access ? { access: entry.access } : {}),
+    ...(entry.workspace ? { workspace: entry.workspace } : {}),
     time: entry.time || new Date().toISOString(),
   };
   const log = platform.roomActivityLog.get(roomId) || [];
@@ -100,8 +102,14 @@ export function describeRoomWriteActivity(name, args) {
       ? (args.input?.script || 'exec')
       : engineId;
     const summary = args.work_summary ? `（${String(args.work_summary).slice(0, 60)}）` : '';
+    const workspaceHint = typeof args.workspace === 'string'
+      ? args.workspace.trim()
+      : (typeof args.workspace?.id === 'string' ? args.workspace.id.trim() : '');
+    const access = args.access === 'read' || args.access === 'write' ? args.access : null;
     return {
       engine: engineId,
+      ...(access ? { access } : {}),
+      ...(workspaceHint ? { workspace: workspaceHint } : {}),
       summary: `发起 ${label} 任务${summary}`,
     };
   }

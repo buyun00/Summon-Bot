@@ -292,9 +292,36 @@ export function eventInput(event, current = true) {
     ref: event.history_ref || { kind: 'event', id: event.id } };
 }
 
+function compactMiddleToolEntry(entry, maxTextChars = 1_600) {
+  const msg = entry?.message;
+  if (!msg || msg.role !== 'toolResult' || msg.isError) return entry;
+  const rawText = msg.content?.[0]?.text;
+  if (typeof rawText !== 'string' || rawText.length <= maxTextChars) return entry;
+  const preview = rawText.slice(0, Math.min(900, maxTextChars));
+  const summary = JSON.stringify({
+    compacted_middle_tool_log: true,
+    tool: msg.toolName,
+    preview,
+    characters: rawText.length,
+    ...(msg.details?.result_ref ? { result_ref: msg.details.result_ref } : {}),
+  });
+  return {
+    ...entry,
+    message: {
+      ...msg,
+      content: [{ type: 'text', text: summary }],
+    },
+  };
+}
+
 // A whole-entry cursor points past the named entry. A fragment cursor points
 // inside its serialized message, so even a single large tool result is pageable.
-export function transcriptPage(entries, cursor, limit, following = null) {
+export function transcriptPage(entries, cursor, limit, following = null, options = {}) {
+  const maxChars = Number.isSafeInteger(options.maxChars) && options.maxChars >= 1024 ? options.maxChars : 65_536;
+  const fragmentChars = Number.isSafeInteger(options.fragmentChars) && options.fragmentChars >= 1024
+    ? Math.min(options.fragmentChars, maxChars)
+    : Math.min(16_000, maxChars);
+  const compactMiddleTools = Boolean(options.compactMiddleTools);
   let id = cursor, offset = 0;
   if (typeof cursor === 'string' && cursor.startsWith('fragment:')) {
     try { [id, offset] = JSON.parse(cursor.slice(9)); } catch { offset = -1; }
@@ -304,10 +331,18 @@ export function transcriptPage(entries, cursor, limit, following = null) {
   if (cursor != null && position === -1) throw runtimeFailure('cursor_expired', 'The transcript cursor is not available');
   let index = offset ? position : position + 1;
   const messages = [];
-  let remaining = 65_536;
+  let remaining = maxChars;
   while (index < entries.length && messages.length < limit) {
-    const entry = entries[index];
-    const size = JSON.stringify(entry).length + 1;
+    const rawEntry = entries[index];
+    let entry = rawEntry;
+    let size = JSON.stringify(entry).length + 1;
+    if (!offset && compactMiddleTools && size > remaining && entries.length > 1) {
+      const compacted = compactMiddleToolEntry(rawEntry);
+      if (compacted !== rawEntry) {
+        entry = compacted;
+        size = JSON.stringify(entry).length + 1;
+      }
+    }
     if (!offset && size <= remaining) {
       messages.push(entry);
       remaining -= size;
@@ -315,13 +350,13 @@ export function transcriptPage(entries, cursor, limit, following = null) {
       continue;
     }
     if (messages.length) break;
-    const source = JSON.stringify(entry.message);
+    const source = JSON.stringify(rawEntry.message);
     if (offset >= source.length) throw runtimeFailure('cursor_expired', 'The transcript entry has changed');
-    let end = Math.min(source.length, offset + 16_000);
+    let end = Math.min(source.length, offset + fragmentChars);
     if (end < source.length && /[\uD800-\uDBFF]/.test(source[end - 1])) end--;
-    messages.push({ id: entry.id, run_id: entry.run_id, message_fragment: source.slice(offset, end),
+    messages.push({ id: rawEntry.id, run_id: rawEntry.run_id, message_fragment: source.slice(offset, end),
       encoding: 'json', offset, total_characters: source.length });
-    if (end < source.length) return { messages, next_cursor: 'fragment:' + JSON.stringify([entry.id, end]) };
+    if (end < source.length) return { messages, next_cursor: 'fragment:' + JSON.stringify([rawEntry.id, end]) };
     index++;
     break;
   }

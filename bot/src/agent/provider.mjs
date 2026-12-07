@@ -214,6 +214,7 @@ export class ModelProvider {
         const effectiveRequestedReasoning = unsupportedLevel ? null : requestedReasoning;
         failureTag = `${connection.name || connection.id} · ${model.id}${effectiveRequestedReasoning !== null ? ` · effort=${effectiveRequestedReasoning}` : ''}`;
         const deepseek = officialDeepSeekCompletions({ ...connection, model: model.id }, model.api, model.baseUrl);
+        const deepseekThinking = deepseek || (model.api === 'openai-completions' && model.compat?.thinkingFormat === 'deepseek');
         const openCodeGo = isOpenCodeGoConnection(connection, model.baseUrl);
         const responses = model.api === 'openai-responses';
         const codex = model.api === 'openai-codex-responses';
@@ -315,7 +316,7 @@ export class ModelProvider {
             let withReasoning = original;
             if (effectiveRequestedReasoning === null) withReasoning = providerDefaults(original);
             else if (responsesProtocol) withReasoning = { ...original, reasoning: { ...original.reasoning, effort } };
-            else if (deepseek) {
+            else if (deepseekThinking) {
               const { reasoning_effort, ...body } = original;
               withReasoning = { ...body, thinking: { ...body.thinking, type: thinking ? 'enabled' : 'disabled' },
                 ...(thinking ? { reasoning_effort: effort } : {}) };

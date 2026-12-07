@@ -4,7 +4,7 @@ import { knowledgeIndexPath } from '../../../capabilities/knowledge/service.mjs'
 import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
 import { textMessage } from '../context/projection.mjs';
 
-const OBSERVER_TIMEOUT_MS = 25_000;
+const OBSERVER_TIMEOUT_MS = 30_000;
 const SHORT_RUN_BYPASS_MS = 20_000;
 const MIN_FLUSH_GAP_MS = 12_000;
 const HEARTBEAT_FLUSH_MS = 30_000;
@@ -15,6 +15,8 @@ const SILENCE_CHECK_MS = 30_000;
 const SILENCE_WARN_MS = 180_000;
 const SILENCE_CRITICAL_MS = 360_000;
 const MAX_HISTORY_PAIRS = 24;
+const MAX_PENDING_DELTA = 24;
+const LIVE_SESSION_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'needs_input', 'awaiting_input']);
 
 // Immutable platform-shared system prompt across all active Task Observers for maximum KV-Cache hit.
 const observerSystemPrompt = [
@@ -27,9 +29,9 @@ const observerSystemPrompt = [
   '2. `alert`（私有吹哨警报，仅投递给本任务主责 Bot，默认必须为 null）：',
   '   - **极度克制，宁缺毋滥**：正常试错、单次命令报错随即自修、合理重构均不得触发 alert。',
   '   - 仅在发现以下确凿问题时才输出 alert 对象：',
-  '     a) `drift`: 明显偏离原始目标或触碰宿主红线（如 `intent:"inquiry"` 阶段动生产配置、擅自修改无关项目）；',
+  '     a) `drift`: 明显偏离原始目标、触碰宿主红线（如 `intent:"inquiry"` 阶段动生产配置、擅自修改无关项目）或出现确凿的配置/证书指纹不一致等发布校验错误；',
   '     b) `stall`: 同一错误反复重试 3+ 次原地打转或陷入死循环/无意义等待；',
-  '     c) `conflict`: 同任务下多个并行子会话修改同一批文件发生冲突；',
+  '     c) `conflict`: 仅用于**操作时间窗重叠（多个写型会话同时处于运行态）且指向同一工作区、同一文件、同一交付包或独占外部会话**的真实碰撞；前序会话已结束后的串行修复、补改或回滚不得报 `conflict`（配置/证书指纹等发布校验异常请归入 `drift`）；',
   '     d) `scope_violation`: 未经确认擅自缩水需求核心部分或绕过用户明确要求。',
   '   - 格式：`{"severity":"warn"|"critical","kind":"drift"|"stall"|"conflict"|"scope_violation","summary":"具体证据与问题（<=120字）","suggested_action":"steer"|"hard_redirect"|"ask_user"|"inspect"}`',
   '严格只输出单个合法 JSON 对象，不加 Markdown 代码块或任何额外解释：',
@@ -63,6 +65,36 @@ function isMutationTool(toolName = '', command = '') {
     return true;
   }
   return /\b(edit|write|patch|commit|deploy|release|build)\b/i.test(String(command || ''));
+}
+
+function compactWorkspaceLabel(session) {
+  const raw = session?.workspace?.path || session?.workspace_ref?.id || '';
+  if (!raw) return '';
+  const parts = String(raw).replace(/\\/g, '/').split('/').filter(Boolean);
+  return parts.length ? parts.slice(-2).join('/') : '';
+}
+
+function trimPendingDelta(items) {
+  while (items.length > MAX_PENDING_DELTA) {
+    const nonCriticalIdx = items.findIndex(item => !item?.critical);
+    if (nonCriticalIdx >= 0) items.splice(nonCriticalIdx, 1);
+    else items.splice(0, 1);
+  }
+}
+
+function pushPendingDelta(track, text, critical = false) {
+  track.pendingDelta.push({ text, critical: Boolean(critical), retries: 0 });
+  trimPendingDelta(track.pendingDelta);
+}
+
+function requeueCriticalDelta(track, batch) {
+  const critical = batch
+    .filter(item => item?.critical && (item.retries || 0) < 2)
+    .map(item => ({ ...item, retries: (item.retries || 0) + 1 }));
+  if (!critical.length) return;
+  const capped = critical.length > 10 ? critical.slice(-10) : critical;
+  track.pendingDelta.unshift(...capped);
+  trimPendingDelta(track.pendingDelta);
 }
 
 export class TaskObserver {
@@ -124,7 +156,10 @@ export class TaskObserver {
     const shortSid = String(sessionId).slice(0, 8);
     const engine = session?.engine || signal.engine || 'exec';
     const actorName = session?.bot_id ? this.platform.actorLabel?.(session.bot_id) : '';
-    const sessionTag = `${actorName ? `${actorName}:` : ''}${engine}/${shortSid}${session?.work_summary ? `(${String(session.work_summary).slice(0, 24)})` : ''}`;
+    const wsLabel = compactWorkspaceLabel(session);
+    const accessTag = session?.access === 'read' ? '[只读]' : '';
+    const wsTag = wsLabel ? ` @${wsLabel}` : '';
+    const sessionTag = `${actorName ? `${actorName}:` : ''}${engine}/${shortSid}${accessTag}${wsTag}${session?.work_summary ? `(${String(session.work_summary).slice(0, 32)})` : ''}`;
     const track = this.getOrCreateTrack(task);
     track.lastSignalSessionId = sessionId;
     const nowMs = Date.now();
@@ -133,18 +168,18 @@ export class TaskObserver {
     const elapsedSec = Math.max(0, Math.round((nowMs - track.createdAtMs) / 1000));
 
     if (signal.type === 'started') {
-      track.pendingDelta.push(`[+${elapsedSec}s ${sessionTag}] 启动：${signal.program || engine}`);
+      pushPendingDelta(track, `[+${elapsedSec}s ${sessionTag}] [状态:启动] ${signal.program || engine}`, false);
       this.armHeartbeat(track);
       this.armSilenceWatchdog(track);
       return;
     }
 
     if (signal.type === 'progress' && signal.text) {
-      track.pendingDelta.push(`[+${elapsedSec}s ${sessionTag}] 进展：${signal.text.slice(0, 260)}`);
+      pushPendingDelta(track, `[+${elapsedSec}s ${sessionTag}] 进展：${signal.text.slice(0, 260)}`, false);
     } else if (signal.type === 'tool') {
       const failed = signal.status === 'failed';
       const detail = failed ? (signal.text || signal.command || '') : (signal.command || '');
-      track.pendingDelta.push(`[+${elapsedSec}s ${sessionTag}] ${failed ? '报错' : '工具'}[${signal.tool}/${signal.phase}]: ${String(detail).slice(0, 220)}`);
+      pushPendingDelta(track, `[+${elapsedSec}s ${sessionTag}] ${failed ? '报错' : '工具'}[${signal.tool}/${signal.phase}]: ${String(detail).slice(0, 220)}`, failed);
       if (failed) track.errorCountInBatch++;
       if (!track.sawFirstMutation && isMutationTool(signal.tool, signal.command)) {
         track.sawFirstMutation = true;
@@ -156,21 +191,22 @@ export class TaskObserver {
     } else if (signal.type === 'finished') {
       // Deterministic 0-token bypass for short, clean runs
       const durationMs = Number(signal.duration_ms || 0);
-      if (durationMs < SHORT_RUN_BYPASS_MS && !track.everEvaluated && signal.status === 'completed') {
+      if (durationMs < SHORT_RUN_BYPASS_MS && !track.everEvaluated && signal.status === 'completed' && !track.pendingDelta.some(item => item?.critical)) {
         clearTimeout(track.heartbeatTimer);
         track.heartbeatTimer = null;
         track.pendingDelta.length = 0;
         track.errorCountInBatch = 0;
         return;
       }
+      const stateTag = signal.error || signal.status === 'failed'
+        ? '状态:失败'
+        : signal.status === 'completed'
+          ? '状态:完成'
+          : `状态:${signal.status || '结束'}`;
       const preview = signal.error ? `失败：${signal.error.slice(0, 240)}` : (signal.resultPreview ? `完成摘要：${signal.resultPreview.slice(0, 260)}` : `结束(${signal.status})`);
-      track.pendingDelta.push(`[+${elapsedSec}s ${sessionTag}] ${preview}`);
+      pushPendingDelta(track, `[+${elapsedSec}s ${sessionTag}] [${stateTag}] ${preview}`, true);
       this.scheduleFlush(track, true);
       return;
-    }
-
-    if (track.pendingDelta.length > 24) {
-      track.pendingDelta.splice(0, track.pendingDelta.length - 24);
     }
 
     const sinceLast = nowMs - (track.lastFlushMs || track.createdAtMs);
@@ -196,10 +232,7 @@ export class TaskObserver {
     const speaker = message.senderName || message.senderId || '成员';
     const body = String(message.content || message.details || '').replace(/\s+/g, ' ').trim().slice(0, 260);
     if (!body) return;
-    track.pendingDelta.push(`[+${elapsedSec}s 团队交接/${speaker}] ${body}`);
-    if (track.pendingDelta.length > 24) {
-      track.pendingDelta.splice(0, track.pendingDelta.length - 24);
-    }
+    pushPendingDelta(track, `[+${elapsedSec}s 团队交接/${speaker}] ${body}`, false);
     const sinceLast = Date.now() - (track.lastFlushMs || track.createdAtMs);
     if (sinceLast >= MIN_FLUSH_GAP_MS) {
       this.scheduleFlush(track, false);
@@ -254,8 +287,7 @@ export class TaskObserver {
       const severity = nextLevel >= 2 ? 'critical' : 'warn';
       const lastAct = (info.lastActivity || '未知').slice(0, 80);
       const summary = `会话 ${info.engine}/${shortSid} 已连续 ${silentSec} 秒（约 ${silentMin} 分钟）无任何输出或工具信号，疑似子命令挂起或静默卡死（最后动作：${lastAct}）。`;
-      track.pendingDelta.push(`[+${elapsedSec}s ${info.engine}/${shortSid}] 静默看门狗(${severity})：${summary}`);
-      if (track.pendingDelta.length > 24) track.pendingDelta.splice(0, track.pendingDelta.length - 24);
+      pushPendingDelta(track, `[+${elapsedSec}s ${info.engine}/${shortSid}] 静默看门狗(${severity})：${summary}`, true);
       this.platform.tasks.recordObserverPanel(track.taskId, {
         live_summary: `疑似静默卡滞（${silentSec}s 无输出）：${lastAct}`,
       });
@@ -302,7 +334,8 @@ export class TaskObserver {
       return;
     }
 
-    const lines = track.pendingDelta.splice(0, track.pendingDelta.length);
+    const batch = track.pendingDelta.splice(0, track.pendingDelta.length);
+    const lines = batch.map(item => (typeof item === 'string' ? item : item.text));
     const sessionId = track.lastSignalSessionId;
     track.errorCountInBatch = 0;
     if (!lines.length) return;
@@ -311,6 +344,7 @@ export class TaskObserver {
     track.lastFlushMs = Date.now();
     const controller = new AbortController();
     track.controller = controller;
+    let evaluated = false;
 
     try {
       // Keep bounded append-only history so cache stays hot while preventing unbounded growth
@@ -325,7 +359,20 @@ export class TaskObserver {
         .filter(s => s.status === 'in_progress')
         .map(s => `${s.id}:${s.title}`)
         .join('；');
-      const deltaPrefix = activeStepsText ? `[当前活跃步骤：${activeStepsText}]\n` : '';
+      const liveSessionsText = (task.session_ids || [])
+        .map(sid => this.platform.store.get('platform-sessions', sid))
+        .filter(s => s && !s.authority_revoked && LIVE_SESSION_STATUSES.has(s.status))
+        .map(s => {
+          const actor = s.bot_id ? this.platform.actorLabel?.(s.bot_id) : '';
+          const ws = compactWorkspaceLabel(s);
+          const ro = s.access === 'read' ? '[只读]' : '';
+          return `${actor ? `${actor}:` : ''}${s.engine}/${String(s.id).slice(0, 8)}${ro}${ws ? `@${ws}` : ''}(${s.status})`;
+        })
+        .join('；');
+      const headerParts = [];
+      if (activeStepsText) headerParts.push(`[当前活跃步骤：${activeStepsText}]`);
+      headerParts.push(`[当前活跃会话：${liveSessionsText || '无'}]`);
+      const deltaPrefix = `${headerParts.join('\n')}\n`;
       const deltaMsg = {
         role: 'user',
         timestamp: Date.now(),
@@ -369,6 +416,7 @@ export class TaskObserver {
       const parsed = extractJson(raw);
       if (!parsed) return;
 
+      evaluated = true;
       track.everEvaluated = true;
       const fallbackUsage = {
         input: 0,
@@ -413,6 +461,9 @@ export class TaskObserver {
     } catch {
       // Observer errors are strictly non-fatal and never disrupt work sessions.
     } finally {
+      if (!evaluated && !this.closed && this.tracks.has(track.taskId)) {
+        requeueCriticalDelta(track, batch);
+      }
       track.inFlight = false;
       if (track.controller === controller) track.controller = null;
       if (!this.closed && this.tracks.has(track.taskId) && track.pendingDelta.length > 0) {

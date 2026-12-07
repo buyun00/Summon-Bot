@@ -205,7 +205,9 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
         ...(task.runtime_status ? { runtime_status: task.runtime_status } : {}),
         owner_bot_id: task.owner_bot_id,
         progress: task.progress,
-        steps: task.steps.map(s => ({ id: s.id, title: s.title, owner: s.owner, status: s.status })),
+        steps: (task.steps || [])
+          .filter(s => !['done', 'completed', 'skipped'].includes(s.status))
+          .map(s => ({ id: s.id, title: s.title, owner: s.owner, status: s.status })),
       })),
     } : {}),
     ...(roomTensions.length ? { active_tensions: roomTensions } : {}),

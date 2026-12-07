@@ -3,7 +3,25 @@ import { refKey } from '../storage/runtime-records.mjs';
 import { textMessage } from './projection.mjs';
 
 const TERMINAL_TASK_STATUSES = new Set(['completed', 'stopped']);
+const LIVE_TASK_SESSION_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'needs_input', 'awaiting_input']);
 const MAX_RECENT_TERMINAL_TASKS = 4;
+
+function selectCompactTaskSessions(sessions) {
+  const list = Array.isArray(sessions) ? sessions : [];
+  if (list.length <= 4) return list;
+  const live = list.filter(s => LIVE_TASK_SESSION_STATUSES.has(s.status));
+  const nonExec = list.filter(s => !LIVE_TASK_SESSION_STATUSES.has(s.status) && s.engine !== 'exec');
+  const execDone = list.filter(s => !LIVE_TASK_SESSION_STATUSES.has(s.status) && s.engine === 'exec');
+  const picked = [];
+  const seen = new Set();
+  for (const s of [...live.slice(-4), ...nonExec.slice(-4), ...execDone.slice(-2)]) {
+    if (seen.has(s.id)) continue;
+    seen.add(s.id);
+    picked.push(s);
+    if (picked.length >= 4) break;
+  }
+  return picked;
+}
 
 function clipText(value, limit) {
   if (typeof value !== 'string') return '';
@@ -34,7 +52,7 @@ function compactActiveTask(task) {
       ...(typeof step.title === 'string' ? { title: clipText(step.title, 120) } : {}),
       ...(typeof step.note === 'string' ? { note: clipText(step.note, 200) } : {}),
     })),
-    sessions: (task.sessions || []).slice(-4).map(s => ({
+    sessions: selectCompactTaskSessions(task.sessions).map(s => ({
       id: String(s.id).slice(0, 8),
       engine: s.engine,
       status: s.status,

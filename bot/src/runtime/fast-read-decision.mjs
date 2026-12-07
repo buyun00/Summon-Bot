@@ -7,7 +7,8 @@ function buildFastReadRoleRules(role) {
       '- 判 `quiet` 让专员直认领的场景（优先让专员自己听见、自己推进）：',
       '  a) 用户发出的新消息明显命中群内某位在线领域专员（见 `members` 中 `role: "default"` 的专员及其职责）的专业范畴，此时主控**不要抢先接话包揽拆解**，让专员直接认领（若全员静默，平台会自动触发兜底唤醒你）；',
       '  b) 用户或同伴明确 `@` 了特定专员，或已有明确主责在执行中；',
-      '  c) 纯礼貌致谢、收到、自然收尾且无未闭环事项。',
+      '  c) 纯礼貌致谢、收到、自然收尾且无未闭环事项；',
+      '  d) 专员间纯 `details` 内部交接同时抄送了你（多人 `@`），若同伴规格已对齐、无需你拍板仲裁或收口，直接判 `quiet` 保持静默，不发复读裁决单。',
       '- 判 `main` 的典型场景：',
       '  a) 用户发出通用需求、跨多领域需要统筹拍板、开场提问（且群内无明确对口专员）、回复你的消息或提交面向你的交互卡片；',
       '  b) 领域专员刚汇报完跨线结果或局部贡献、需要主控综合拍板或收口交付；',
@@ -116,17 +117,43 @@ export function extractJsonObject(raw) {
   return null;
 }
 
-export function fallbackDecisions(pendingIds) {
-  return new Map(pendingIds.map(id => [id, { route: 'main', activity: null, fallback: true }]));
+export function classifyFallbackRoute(route, { botId, msgById = null, store = null, taskOwnerById = null, taskStepOwnersById = null } = {}) {
+  const ev = route?.event;
+  const stored = msgById?.get?.(route?.event_id) || (store && route?.event_id ? store.get('messages', route.event_id) : null);
+  const authorKind = ev?.author?.kind
+    || (stored?.senderId === 'user' ? 'user' : stored?.senderId === 'system' ? 'platform' : 'bot');
+  if (authorKind === 'user') return 'main';
+  const mentions = ev?.mentions || stored?.mentions || [];
+  if (botId && mentions.includes(botId)) return 'main';
+  const replyToId = typeof ev?.reply_to === 'string' ? ev.reply_to : (ev?.reply_to?.id || stored?.replyTo || null);
+  const repliedMsg = replyToId ? (msgById?.get?.(replyToId) || (store ? store.get('messages', replyToId) : null)) : null;
+  const repliedAuthor = repliedMsg?.senderId || repliedMsg?.author?.id || null;
+  const promptTargetId = ev?.prompt_response?.prompt_message_id || stored?.promptResponse?.prompt_message_id || null;
+  const promptMsg = promptTargetId ? (msgById?.get?.(promptTargetId) || (store ? store.get('messages', promptTargetId) : null)) : null;
+  const promptAuthor = promptMsg?.senderId || promptMsg?.author?.id || null;
+  if (botId && (repliedAuthor === botId || promptAuthor === botId)) return 'main';
+  if (authorKind === 'bot' && mentions.length > 0 && (!botId || !mentions.includes(botId))) return 'quiet';
+  const taskId = ev?.task_id || stored?.taskId || null;
+  const taskOwner = taskId ? taskOwnerById?.get?.(taskId) : null;
+  const stepOwners = taskId ? taskStepOwnersById?.get?.(taskId) : null;
+  if (botId && (taskOwner === botId || stepOwners?.has?.(botId))) return 'main';
+  return 'quiet';
 }
 
-export function parseFastReadResponse(answer, pendingIds, namingContext = null) {
+export function fallbackDecisions(pendingIds, fallbackRouteForId = null) {
+  return new Map(pendingIds.map(id => {
+    const route = typeof fallbackRouteForId === 'function' ? fallbackRouteForId(id) : 'main';
+    return [id, { route: route === 'quiet' ? 'quiet' : 'main', activity: null, fallback: true }];
+  }));
+}
+
+export function parseFastReadResponse(answer, pendingIds, namingContext = null, fallbackRouteForId = null) {
   const raw = (answer?.content || [])
     .filter(part => part?.type === 'text' && typeof part.text === 'string')
     .map(part => part.text)
     .join('\n');
   const parsed = extractJsonObject(raw);
-  if (!parsed) return { ok: false, reason: 'invalid_json', decisions: fallbackDecisions(pendingIds), naming: null };
+  if (!parsed) return { ok: false, reason: 'invalid_json', decisions: fallbackDecisions(pendingIds, fallbackRouteForId), naming: null };
 
   const roomTitle = namingContext?.needsRoomTitle
     ? cleanGeneratedLabel(parsed.room_title ?? parsed.roomTitle, { maxLen: 32, forbidden: FORBIDDEN_ROOM_TITLES })
@@ -146,7 +173,7 @@ export function parseFastReadResponse(answer, pendingIds, namingContext = null) 
   if (!rawItems && pendingIds.length === 1 && (typeof parsed.route === 'string' || typeof parsed.activity === 'string')) {
     rawItems = [{ ...parsed, message_id: parsed.message_id || pendingIds[0] }];
   }
-  if (!rawItems) return { ok: false, reason: 'missing_items', decisions: fallbackDecisions(pendingIds), naming, mainDirective };
+  if (!rawItems) return { ok: false, reason: 'missing_items', decisions: fallbackDecisions(pendingIds, fallbackRouteForId), naming, mainDirective };
 
   const byId = new Map();
   for (const item of rawItems) {
@@ -165,7 +192,12 @@ export function parseFastReadResponse(answer, pendingIds, namingContext = null) 
     const activity = route === 'main' ? cleanActivity(item?.activity ?? item?.status) : null;
     if (!route) {
       hadFallback = true;
-      decisions.set(id, { route: 'main', activity, fallback: true });
+      const fallbackRoute = typeof fallbackRouteForId === 'function' ? fallbackRouteForId(id) : 'main';
+      decisions.set(id, {
+        route: fallbackRoute === 'quiet' ? 'quiet' : 'main',
+        activity: fallbackRoute === 'quiet' ? null : activity,
+        fallback: true,
+      });
       continue;
     }
     decisions.set(id, { route, activity, fallback: false });

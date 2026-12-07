@@ -15,10 +15,10 @@ import { contextTokens, formatRoomMessage, roomChatMessage, textMessage } from '
 
 const SCAN_INTERVAL_MS = 60_000;
 const INITIAL_SCAN_DELAY_MS = 15_000;
-const IDLE_THRESHOLD_MS = 120 * 60_000;
+const IDLE_THRESHOLD_MS = 30 * 60_000;
 const IDLE_MIN_MESSAGES = 20;
 const IDLE_MIN_TOKENS = 12_000;
-const BUSY_SOFT_WATERMARK_TOKENS = 100_000;
+const BUSY_SOFT_WATERMARK_TOKENS = 45_000;
 const KEEP_LIVE_TAIL_MESSAGES = 15;
 const DREAM_TIMEOUT_MS = 90_000;
 const MAX_DREAM_CHUNK_TOKENS = 120_000;
@@ -39,6 +39,12 @@ const SECRET_PATTERNS = [
   /(?:["']?(?:access_token|refresh_token|api_key|apiKey|password|passwd|secret|cookie|private_key|authorization)["']?\s*[:=]\s*["']?)(?!\[redacted\]|null|none|false|true|\*+)[^\s,"'\\}]{6,}/i,
 ];
 
+const TRANSIENT_HOST_PROFILE_PATTERNS = [
+  /\b(?:127\.0\.0\.1|localhost|0\.0\.0\.0):\d{2,5}\b/i,
+  /\b(?:remote-debugging-port|cdp)\b/i,
+  /(?:调试端口|临时端口|临时授权|一次性授权|单次授权|本次允许|此次允许|本轮|当前阶段|仅限本群|仅限此群|当前群|本群结论|阶段结论)/,
+];
+
 const DREAM_SYSTEM_PROMPT = [
   '你是 Summon Bot 的后台异步记忆整理器（RoomDreamer）。你只负责把新增群对话提纯为精炼的增量记忆变更，并按需把已确认的长期规矩或实测环境变更沉淀到共享文档。',
   '',
@@ -47,8 +53,9 @@ const DREAM_SYSTEM_PROMPT = [
   LIVING_MEMORY_PATCH_SPEC,
   '- 凡 `active_anchors`（当前未结案任务或在途活跃工作会话）列出的事项，必须保留或写入 `open_loops` 区，绝不能提前删除。',
   '',
-  '## 任务二：`host_profile_append`（长期用户偏好与红线，默认必须为 `[]`）',
-  '- 仅当本段对话中出现**用户明确拍板的跨群长期规矩/偏好**且 `current_host_profile` 尚未记录（或需要替换旧表述）时输出，单次最多 2 条，每条 `rule` ≤120 字；严禁写入密钥、密码、Token 或一次性临时要求。',
+  '## 任务二：`host_profile_append`（跨群永久用户画像，默认必须为 `[]`）',
+  '- 仅当本段对话中出现**用户明确拍板、明确可跨群长期复用的通用偏好或硬红线**且 `current_host_profile` 尚未记录（或需要替换旧表述）时输出，单次最多 2 条，每条 `rule` ≤120 字；',
+  '- **严格排除（严禁写入 `host_profile_append`）**：群内阶段结论、单项目目录/构建规矩（单项目规矩应写知识库）、临时调试端口或本地调试地址（如 `localhost:9444`/CDP 端口）、一次性或限时临时授权、以及任何密钥/密码/Token。',
   '',
   '## 任务三：`knowledge_updates`（共享知识库更新，默认必须为 `[]`）',
   '- 仅当本段对话中出现**经实测确认的真实环境、服务、端口、机器或架构变更**且值得跨群复查时输出，单次最多 2 篇；`path` 必须是 `knowledge/` 下的合法 `.md` 相对路径（如 `teslamate-setup.md`，禁止 `_index.md`）；若 `current_knowledge_index` 已有对应主题文档请复用其路径；严禁写入私钥正文、Token、密码等真密文（统一存入保险箱并引用 `{{vault:<id>.<key>}}`），但主机地址、登录用户名、SSH 别名、保险箱占位符引用与服务路径属于连接元数据，应准确保留避免后续盲猜。',
@@ -346,6 +353,7 @@ export class RoomDreamer {
       const replaces = typeof item.replaces === 'string' ? item.replaces.replace(/\s+/g, ' ').trim() : '';
       if (!rule || rule.length > 160) continue;
       if (this.hasSecret(rule) || this.hasSecret(section) || this.hasSecret(replaces)) continue;
+      if (TRANSIENT_HOST_PROFILE_PATTERNS.some(re => re.test(rule) || re.test(section))) continue;
       valid.push({ section, rule: rule.slice(0, 120), replaces });
     }
     if (!valid.length) return false;
