@@ -16,6 +16,8 @@
 [![Source and docs checks](https://github.com/buyun00/Summon-Bot/actions/workflows/source-checks.yml/badge.svg?branch=main)](https://github.com/buyun00/Summon-Bot/actions/workflows/source-checks.yml)
 [![End-to-end replay](https://github.com/buyun00/Summon-Bot/actions/workflows/replay.yml/badge.svg?branch=main)](https://github.com/buyun00/Summon-Bot/actions/workflows/replay.yml)
 
+[反馈问题 / Report an issue](https://github.com/buyun00/Summon-Bot/issues/new/choose) · [参与贡献](.github/CONTRIBUTING.zh-CN.md) / [Contribute](.github/CONTRIBUTING.md) · [私密安全报告 / Report a vulnerability](https://github.com/buyun00/Summon-Bot/security/advisories/new)
+
 </div>
 
 ---

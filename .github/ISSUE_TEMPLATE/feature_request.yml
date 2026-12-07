@@ -1,0 +1,16 @@
+name: 功能建议 / Feature request
+description: 分享一个想用 Summon Bot 完成的任务。 / Share a task you would like Summon Bot to help with.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: 使用场景 / What are you trying to do?
+      description: 你在哪个客户端上做什么？目前哪一步最费力？ / Which client are you using, and which part of your task is difficult today?
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 期望的改进 / What would help?
+      description: 可以描述理想结果、举一个例子，或说说你现在怎么解决。 / Describe the outcome you would like, give an example, or share your current workaround.

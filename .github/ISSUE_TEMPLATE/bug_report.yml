@@ -1,0 +1,45 @@
+name: 故障反馈 / Bug report
+description: 告诉我们哪个操作出了问题。 / Tell us which action went wrong.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这份反馈会公开显示，请隐去令牌、配对码和私人对话。
+
+        This report will be public. Remove tokens, pairing codes and private chats.
+
+        [私下报告安全漏洞 / Report a vulnerability privately](https://github.com/buyun00/Summon-Bot/security/advisories/new)
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 问题现象 / What happened?
+      description: 你想完成什么？预期和实际结果分别是什么？ / What were you trying to do, what did you expect, and what happened?
+    validations:
+      required: true
+  - type: dropdown
+    id: client
+    attributes:
+      label: 使用的客户端或组件 / Client or component
+      multiple: true
+      options:
+        - 网页 / Web
+        - Windows 桌面端 / Windows desktop
+        - macOS 桌面端 / macOS desktop
+        - iOS
+        - Android
+        - 本机运行时 / Local runtime
+        - 中转服务 / Relay Hub
+        - 不确定 / Unsure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本与环境 / Version and environment
+      description: 可填写 Summon Bot 版本、系统或浏览器。TestFlight 用户也可填构建号。 / Include the Summon Bot version, OS or browser if known. A TestFlight build number also helps.
+  - type: textarea
+    id: steps
+    attributes:
+      label: 触发经过 / Steps leading up to the problem
+      description: 如果记得，写下出问题前的操作，或贴一小段已脱敏的错误信息。 / If you remember, list the actions you took or paste a short, redacted error message.
