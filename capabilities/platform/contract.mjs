@@ -136,6 +136,86 @@ const timeFields = {
 };
 const interval = { type: 'integer', minimum: 1000 };
 
+function parseJsonIfString(val) {
+  if (typeof val !== 'string') return val;
+  const trimmed = val.trim();
+  if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return val;
+  try { return JSON.parse(trimmed); } catch { return val; }
+}
+
+function coerceBoolIfString(val) {
+  if (val === 'true') return true;
+  if (val === 'false') return false;
+  return val;
+}
+
+function normalizePromptInput(raw) {
+  const parsed = parseJsonIfString(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return parsed;
+  const out = { ...parsed };
+  if (out.secret_target !== undefined) out.secret_target = parseJsonIfString(out.secret_target);
+  if (out.questions !== undefined) {
+    const qs = parseJsonIfString(out.questions);
+    out.questions = Array.isArray(qs) ? qs.map(rawQ => {
+      const q = parseJsonIfString(rawQ);
+      if (!q || typeof q !== 'object' || Array.isArray(q)) return q;
+      const nq = { ...q };
+      if (nq.required !== undefined) nq.required = coerceBoolIfString(nq.required);
+      if (nq.allow_custom !== undefined) nq.allow_custom = coerceBoolIfString(nq.allow_custom);
+      if (nq.secret !== undefined) nq.secret = coerceBoolIfString(nq.secret);
+      if (nq.options !== undefined) {
+        const opts = parseJsonIfString(nq.options);
+        nq.options = Array.isArray(opts) ? opts.map(rawOpt => {
+          const opt = parseJsonIfString(rawOpt);
+          if (!opt || typeof opt !== 'object' || Array.isArray(opt)) return opt;
+          return opt.recommended !== undefined ? { ...opt, recommended: coerceBoolIfString(opt.recommended) } : opt;
+        }) : opts;
+      }
+      return nq;
+    }) : qs;
+  }
+  return out;
+}
+
+function sendPlatformArgs(args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
+  const rawMessage = parseJsonIfString(args.message);
+  let flat;
+  if (rawMessage && typeof rawMessage === 'object' && !Array.isArray(rawMessage)) {
+    const { message: _ignored, ...rest } = args;
+    // Preserve sibling fields (e.g. prompt, surface_to_summon, mentions, to) placed alongside `message`
+    // instead of silently discarding them; explicit keys inside `message` take precedence.
+    flat = { ...rest, ...rawMessage };
+  } else {
+    flat = { ...args };
+  }
+  if (flat.prompt !== undefined) flat.prompt = normalizePromptInput(flat.prompt);
+  if (flat.prompt_response !== undefined) flat.prompt_response = parseJsonIfString(flat.prompt_response);
+  if (flat.attachments !== undefined) flat.attachments = parseJsonIfString(flat.attachments);
+  if (flat.references !== undefined) flat.references = parseJsonIfString(flat.references);
+  if (flat.mentions !== undefined) flat.mentions = parseJsonIfString(flat.mentions);
+  if (flat.close_prompts !== undefined) flat.close_prompts = parseJsonIfString(flat.close_prompts);
+  if (flat.awaiting_reply !== undefined) flat.awaiting_reply = coerceBoolIfString(flat.awaiting_reply);
+  if (flat.end_turn !== undefined) flat.end_turn = coerceBoolIfString(flat.end_turn);
+  if (flat.surface_to_summon !== undefined) flat.surface_to_summon = coerceBoolIfString(flat.surface_to_summon);
+  return flat;
+}
+
+function updateTaskPlatformArgs(args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
+  const out = { ...args };
+  if (out.gate !== undefined) {
+    const g = parseJsonIfString(out.gate);
+    out.gate = (g && typeof g === 'object' && !Array.isArray(g))
+      ? { ...g, ...(g.locked !== undefined ? { locked: coerceBoolIfString(g.locked) } : {}) }
+      : g;
+  }
+  if (out.steps !== undefined) out.steps = parseJsonIfString(out.steps);
+  if (out.step_updates !== undefined) out.step_updates = parseJsonIfString(out.step_updates);
+  if (out.clear !== undefined) out.clear = coerceBoolIfString(out.clear);
+  return out;
+}
+
 function wakeupPlatformArgs({ subscription, ...args }) {
   if (args.event_or_time?.kind === 'recurring_time') args.event_or_time = { ...args.event_or_time, kind: 'time' };
   if (subscription === 'new' || subscription === undefined) return args;
@@ -504,7 +584,7 @@ const definitions = [
   ['send', 'Publish a non-empty Room message (`message:{text?,details?,...}`). Omit `to` to send to current Room. Put concise user text in `text` (1–3 sentences); `details` is COLLAPSED by default for technical/peer handoffs (omit `text` for silent peer handoffs; NEVER hide user decisions/questions inside `details`). When genuinely waiting on the user to confirm/choose/approve, attach `prompt` (`confirm`/`permission`/`question`/`secret`) WITH 1–2 sentences of `text`; for genuine blocking open-text questions set `awaiting_reply:true` (never on polite closing remarks). Use `close_prompts` when earlier open prompts in this Room are already answered in prose or superseded. In non-Summon rooms, pass `surface_to_summon:true` (or a 1-sentence summary) for milestone deliveries, external event reports, or alerts while the user is away (pass `false` to suppress; blocking prompts/awaiting_reply surface automatically as live bubbles). Set `end_turn:true` when done with tools this turn.',
     mObj({ message: mSendMessage }, ['message']),
     object({ to: roomOrId, ...roomMessageFields }),
-    args => (args?.message && typeof args.message === 'object' ? args.message : args)],
+    sendPlatformArgs],
   ['save_file', 'Save UTF-8 text or copy a File/Workspace source into a Room, Workspace, knowledge ({kind:"knowledge",id:"shared"}), Bot/capability/engine folder, or host profile/experience ({kind:"user",id:"user"}, path:"host-profile.md"|"host-experience.md"). Never write secrets.',
     mObj({
       space: mRef,
@@ -606,7 +686,7 @@ const definitions = [
   ['configure_session', 'Update work_summary on a Session.',
     mObj({ target: text, work_summary: text }, ['target']),
     configureSessionInput],
-  ['update_task', 'Create or update a Room Task (omit room for current Room). Supports optional parent_id (attach subtasks under a parent goal without ever overwriting the parent) and optional gate ({total?, current?, every_n?, next_at?, label?, reason?, locked?}) for platform-enforced user checkpoints. Wide-in / strict-out: specialists can start work, propose tasks, and update their assigned steps or submit status:"pending_verify"; only the Room Lead (Steward) or User may reorganize the task tree, edit parent goals/gates, lock a checkpoint gate (gate:{locked:true, reason:"..."}), or formally mark tasks completed/cleared. Once gate.locked=true, only the User can unlock it. Core statuses: active | pending_verify | waiting | completed | cancelled. Never set cooling_down manually.',
+  ['update_task', 'Create or update a Room Task (omit room for current Room). Supports optional parent_id (attach subtasks under a parent goal without ever overwriting the parent) and optional gate ({total?, current?, every_n?, next_at?, label?, reason?, locked?}) for platform-enforced user checkpoints. Wide-in / strict-out: specialists can start work, propose tasks, and update their assigned steps or submit status:"pending_verify"; only the Room Lead (Steward) or User may reorganize the task tree, edit parent goals/gates, lock a checkpoint gate (gate:{locked:true, reason:"..."}), or formally mark tasks completed/cleared. Once gate.locked=true, bots cannot unlock until the User clicks "继续下一阶段" or replies/confirms in chat (after which Steward may unlock via gate:{locked:false}). Core statuses: active | pending_verify | waiting | completed | cancelled. Never set cooling_down manually.',
     mObj({
       room: { type: 'string', description: 'Optional Room id/name (omit for current Room).' },
       task_id: { type: 'string', description: 'Optional 8-char task id (omit to update sole active task or create new with title).' },
@@ -617,14 +697,15 @@ const definitions = [
       status: { type: 'string', description: '"active" | "pending_verify" | "waiting" | "completed" | "cancelled" (or a short waiting phrase).' },
       status_label: { type: 'string', description: 'Optional short badge label (2–24 chars).' },
       waiting_reason: { type: 'string', description: 'Optional concise reason for waiting.' },
-      gate: { anyOf: [{ type: 'null' }, mObj({ kind: oneOf('user_approval'), total: integer, current: integer, every_n: integer, next_at: integer, label: text, reason: text, locked: flag })], description: 'Optional platform-enforced user confirmation gate on a goal (Steward/User only: pass {total, every_n} for auto-lock checkpoints or {locked:true, reason} to lock a stage checkpoint immediately; once locked, only the User can unlock; pass null to clear when unlocked).' },
+      gate: { anyOf: [{ type: 'null' }, mObj({ kind: oneOf('user_approval'), total: integer, current: integer, every_n: integer, next_at: integer, label: text, reason: text, locked: flag })], description: 'Optional platform-enforced user confirmation gate on a goal (Steward/User only: pass {total, every_n} for auto-lock checkpoints or {locked:true, reason} to lock a stage checkpoint immediately; once locked, bots cannot unlock until the User clicks Continue or replies/confirms in chat; pass null to clear when unlocked).' },
       owner: text,
       live_summary: text,
       steps: array(mStep),
       step_updates: array(mStep),
       clear: flag,
     }),
-    updateTaskInput],
+    updateTaskInput,
+    updateTaskPlatformArgs],
   ['send_input', 'Send reply, steer (mid-turn course correction; pass interrupt:true only to immediately abort and redirect a wrong-direction turn), or next to a Session or Conversation. Omit target to act on your sole active session in this room; pass end_turn:true when done dispatching.',
     mObj({ target: mExecRef, kind: oneOf('reply', 'steer', 'next'), input: value, request_id: text, interrupt: flag, control_version: integer, end_turn: { type: 'boolean', description: 'True to end turn immediately and wait for async receipt (default false).' } }, ['kind']),
     object({ target: executionRefOrId, kind: oneOf('reply', 'steer', 'next'), input: value, request_id: text, interrupt: flag, control_version: integer, end_turn: flag }, ['kind'])],

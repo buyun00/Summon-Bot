@@ -120,7 +120,10 @@ function normalizeGate(raw, prior = null) {
     ...(label ? { label } : {}),
     ...(reason ? { reason } : {}),
     locked,
-    ...(locked ? { locked_at: prior?.locked_at || new Date().toISOString() } : {}),
+    ...(locked ? {
+      locked_at: prior?.locked ? (prior.locked_at || new Date().toISOString()) : new Date().toISOString(),
+      ...(prior?.locked && prior.user_replied_at ? { user_replied_at: prior.user_replied_at } : {}),
+    } : {}),
     counted_children: Array.isArray(prior?.counted_children) ? [...prior.counted_children] : [],
   };
 }
@@ -881,11 +884,16 @@ export class TaskManager {
       : (existing?.origin_message_id ?? null);
 
     let gate = existing?.gate ?? null;
+    const userRepliedAfterLock = Boolean(
+      existing?.gate?.locked &&
+      existing.gate.user_replied_at &&
+      (!existing.gate.locked_at || existing.gate.user_replied_at >= existing.gate.locked_at)
+    );
     const gateNewlyLocked = Boolean(isSteward && args.gate && typeof args.gate === 'object' && args.gate.locked === true && !existing?.gate?.locked);
     if (isSteward && args.gate !== undefined) {
-      // Locked user gates can ONLY be unlocked or removed by the User (via approveGate / user action), never bypassed by a Bot!
-      if (existing?.gate?.locked && context.actor.kind === 'bot' && (args.gate === null || args.gate?.locked === false)) {
-        reject('gate_locked', `目标「${existing.title}」的阶段门禁已锁定，仅可由用户批准放行或手动取消，Bot 不可自行解锁。`, 403);
+      // Locked user gates can ONLY be unlocked by the User (via approveGate) OR by Steward strictly after a verified User reply/prompt selection since lock.
+      if (existing?.gate?.locked && context.actor.kind === 'bot' && (args.gate === null || args.gate?.locked === false) && !userRepliedAfterLock) {
+        reject('gate_locked', `目标「${existing.title}」的阶段门禁已锁定，仅可由用户点「继续下一阶段」或在群内答复/选卡确认后由群主解锁，Bot 不可在用户回复前自行解锁。`, 403);
       }
       gate = normalizeGate(args.gate, existing?.gate ?? null);
     }
@@ -975,7 +983,14 @@ export class TaskManager {
       }) || (existing?.status === 'waiting' && effectiveExplicitStatus === undefined && this.taskHasLiveSessions(existing) && steps.some(s => s.status === 'in_progress'))
     );
 
+    if (isSteward && args.gate === undefined && existing?.gate?.locked && userRepliedAfterLock && effectiveExplicitStatus === 'completed') {
+      gate = normalizeGate({ ...existing.gate, locked: false }, existing.gate);
+    }
+    const gateNewlyUnlocked = Boolean(existing?.gate?.locked && !gate?.locked);
     let status = deriveStatus(effectiveExplicitStatus, steps, existing?.status ?? null, stepsChangedToActive);
+    if (gateNewlyUnlocked && effectiveExplicitStatus === undefined && status === 'waiting') {
+      status = 'active';
+    }
     if (gate?.locked && status !== 'cancelled') {
       status = 'waiting';
     }
@@ -1506,22 +1521,34 @@ export class TaskManager {
     };
     if (taskId) {
       const target = roomTasks.find(t => t.id === taskId);
-      if (!target) return;
-      const markReplied = target.status === 'waiting' && !target.gate?.locked;
-      this.platform.store.save(taskRecords, {
-        id: target.id,
-        audit_count: 0,
-        last_audit_at: null,
-        stalled: false,
-        stall_reason: null,
-        ...(target.alert ? { alert: { ...target.alert, resolved: true } } : {}),
-        ...(markReplied ? { user_replied_at: nowIso, status_label: '已收到回复' } : {}),
-        last_progress_at: nowIso,
-        updated_at: nowIso,
-      });
-      this.platform.emit('room', { id: roomId });
-      this.platform.emit('execution', { room_id: roomId, task_id: target.id });
-      return;
+      if (target) {
+        const markReplied = target.status === 'waiting' && !target.gate?.locked;
+        const nextGate = target.gate?.locked ? { ...target.gate, user_replied_at: nowIso } : undefined;
+        this.platform.store.save(taskRecords, {
+          id: target.id,
+          audit_count: 0,
+          last_audit_at: null,
+          stalled: false,
+          stall_reason: null,
+          ...(target.alert ? { alert: { ...target.alert, resolved: true } } : {}),
+          ...(markReplied ? { user_replied_at: nowIso, status_label: '已收到回复' } : {}),
+          ...(nextGate ? { gate: nextGate } : {}),
+          last_progress_at: nowIso,
+          updated_at: nowIso,
+        });
+        for (const other of roomTasks) {
+          if (other.id !== target.id && other.gate?.locked) {
+            this.platform.store.save(taskRecords, {
+              id: other.id,
+              gate: { ...other.gate, user_replied_at: nowIso },
+              updated_at: nowIso,
+            });
+          }
+        }
+        this.platform.emit('room', { id: roomId });
+        this.platform.emit('execution', { room_id: roomId, task_id: target.id });
+        return;
+      }
     }
 
     let changed = false;
@@ -1532,7 +1559,19 @@ export class TaskManager {
         changed = true;
         continue;
       }
-      if (isUserWaitingTask(task) && waitingUserTasks.length === 1) {
+      if (task.gate?.locked) {
+        this.platform.store.save(taskRecords, {
+          id: task.id,
+          audit_count: 0,
+          last_audit_at: null,
+          stalled: false,
+          stall_reason: null,
+          gate: { ...task.gate, user_replied_at: nowIso },
+          last_progress_at: nowIso,
+          updated_at: nowIso,
+        });
+        changed = true;
+      } else if (isUserWaitingTask(task) && waitingUserTasks.length === 1) {
         this.platform.store.save(taskRecords, {
           id: task.id,
           audit_count: 0,
