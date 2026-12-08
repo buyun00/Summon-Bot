@@ -57,8 +57,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -94,12 +92,14 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -121,6 +121,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -194,6 +195,7 @@ fun ChatScreen(
     val directBot = room?.takeIf { !it.isGroup }?.members?.firstNotNullOfOrNull { store.bot(it) }
     val title = room?.name ?: "聊天"
     val messages = store.messagesForRoom(roomID)
+    val roomWorkState = if (room?.isCompanion == true) null else store.workStateForRoom(roomID)
     val roomTasks = if (room?.isCompanion == true) emptyList() else store.tasksForRoom(roomID)
     val handoffsByTask = remember(roomTasks, messages) {
         buildMap<String, List<SummonTaskHandoff>> {
@@ -248,14 +250,6 @@ fun ChatScreen(
     val optimisticWork = store.optimisticWorkForRoom(roomID)
     val workingBotIDs = if (store.isRoomOpen(roomID)) store.workingBotIDsForRoom(roomID) else null
     fun workMotion(botId: String): String? = workingBotIDs?.let { if (botId in it) "work" else "idle" }
-    var selectedTaskId by remember(roomID) { mutableStateOf<String?>(null) }
-    val selectedTask = remember(roomTasks, selectedTaskId) {
-        roomTasks.firstOrNull { it.id == selectedTaskId } ?: roomTasks.firstOrNull()
-    }
-    LaunchedEffect(roomTasks.map { it.id }) {
-        if (roomTasks.isEmpty()) selectedTaskId = null
-        else if (selectedTaskId == null || roomTasks.none { it.id == selectedTaskId }) selectedTaskId = roomTasks.first().id
-    }
     val activeBotItems = remember(roomActivities, roomExecutions, store.bots, room?.members, room?.autoTitlePending, optimisticWork) {
         val seen = mutableSetOf<String>()
         val items = mutableListOf<ActiveBotStatus>()
@@ -310,16 +304,14 @@ fun ChatScreen(
     var showDetails by remember(roomID) { mutableStateOf(false) }
     var activeExecutionRef by remember(roomID) { mutableStateOf<SummonReference?>(null) }
     var executionsExpanded by remember(roomID) { mutableStateOf(false) }
-    var drawerShowsExecutions by remember(roomID) { mutableStateOf(false) }
-    var recentExecutions by remember(roomID) { mutableStateOf<List<SummonJson>>(emptyList()) }
     var activityTickerIndex by remember(roomID) { mutableIntStateOf(0) }
     var lastWorkingTickerItem by remember(roomID) { mutableStateOf<ActiveBotStatus?>(null) }
     val safeActivityIndex = if (activeBotItems.isEmpty()) 0 else activityTickerIndex % activeBotItems.size
-    val nextTickerItem = activeBotItems.getOrNull(safeActivityIndex).takeIf { roomTasks.isEmpty() && workingBotIDs != null }
+    val nextTickerItem = activeBotItems.getOrNull(safeActivityIndex).takeIf { roomTasks.isEmpty() && roomWorkState == null && workingBotIDs != null }
     val nextWorkingTickerItem = nextTickerItem?.takeIf { workingBotIDs?.contains(it.key) == true }
     val latestWorkingTickerItem by rememberUpdatedState(nextWorkingTickerItem)
     val finishingCandidate = lastWorkingTickerItem?.takeIf {
-        roomTasks.isEmpty() && workingBotIDs?.contains(it.key) == false && it.bot != null
+        roomTasks.isEmpty() && roomWorkState == null && workingBotIDs?.contains(it.key) == false && it.bot != null
     }
     val avatarContext = LocalContext.current
     val tickerMotionEnabled = workingBotIDs != null && paperAnimationEnabled()
@@ -344,7 +336,11 @@ fun ChatScreen(
     val dragging by listState.interactionSource.collectIsDraggedAsState()
     var sentRevision by remember(roomID) { mutableIntStateOf(0) }
     var confirmStopRoom by remember(roomID) { mutableStateOf(false) }
+    var stopRoomPauseWakeups by remember(roomID) { mutableStateOf(true) }
     var confirmStopTask by remember(roomID) { mutableStateOf<SummonRoomTask?>(null) }
+    LaunchedEffect(roomWorkState?.summary?.visible) {
+        if (roomWorkState?.summary?.visible == false) executionsExpanded = false
+    }
     var collapsedPromptDockKeys by remember(roomID) { mutableStateOf(setOf<String>()) }
 
     val unansweredStructuredPrompts = remember(messages, visibleMessages, room?.isArchived) {
@@ -370,7 +366,7 @@ fun ChatScreen(
     val waitingUserTask = remember(roomTasks, room?.isArchived) {
         if (room?.isArchived == true) null
         else roomTasks.firstOrNull { t ->
-            t.isWaiting && t.userRepliedAt.isNullOrBlank() && t.effectiveRuntimeStatus == null && (
+            t.isWaiting && !t.isGateLocked && t.userRepliedAt.isNullOrBlank() && t.effectiveRuntimeStatus == null && (
                 t.status == "awaiting_user" ||
                     t.hasPrompt ||
                     t.steps.any { it.status == "awaiting_user" } ||
@@ -381,8 +377,7 @@ fun ChatScreen(
     }
     val isAwaitingReply = unansweredStructuredPrompts.isEmpty() && pendingInputExecutions.isEmpty() &&
         (unansweredOpenReply != null || waitingUserTask != null)
-    val hasWaitingTaskDismiss = selectedTask != null && selectedTask.isWaiting &&
-        selectedTask.userRepliedAt.isNullOrBlank() && selectedTask.effectiveRuntimeStatus == null && !selectedTask.hasPrompt
+    val hasWaitingTaskDismiss = false
 
     fun stage(uris: List<Uri>) {
         if (staging || uris.isEmpty()) return
@@ -723,571 +718,37 @@ fun ChatScreen(
                 enter = fadeIn() + slideInVertically { it / 2 },
                 exit = fadeOut(),
             ) {
-                val sortedExecs = remember(roomExecutions) {
-                    roomExecutions.sortedWith(
-                        compareBy<SummonJson> { if (it["status"].stringValue in LIVE_EXECUTION_STATUSES) 0 else 1 }
-                            .thenByDescending { it["updated_at"].string ?: it["created_at"].string.orEmpty() }
-                    )
-                }
-                val liveExecs = sortedExecs.filter { it["status"].stringValue in LIVE_EXECUTION_STATUSES }
-                val visibleExecs = liveExecs + recentExecutions.filter { it["status"].stringValue !in LIVE_EXECUTION_STATUSES }.take(3)
-                val liveExecBots = liveExecs.mapNotNull { it["execution_actor"]["id"].string ?: it["bot_id"].string }.toSet()
-                val syntheticLive = activeBotItems.filter { it.key !in liveExecBots }
-                val activeCount = liveExecs.size + syntheticLive.size
-                val totalCount = visibleExecs.size + syntheticLive.size
-                if (selectedTask != null && !drawerShowsExecutions) {
-                    val task = selectedTask
-                    val rtStatus = task.effectiveRuntimeStatus
-                    val badgeLabel = when {
-                        !task.statusLabel.isNullOrBlank() -> task.statusLabel
-                        task.status == "completed" -> "已完成"
-                        task.status == "stopped" -> "已停止"
-                        task.isWaiting -> "等待中"
-                        rtStatus == "cooling_down" -> "冷却中"
-                        else -> if (task.stalled) "已暂停" else "进行中"
-                    }
-                    val badgeColor = when {
-                        task.status == "completed" -> palette.ok
-                        task.status == "stopped" -> palette.textSecondary
-                        task.isWaiting || rtStatus == "cooling_down" || task.stalled -> palette.warn
-                        else -> palette.ok
-                    }
-                    val canStop = task.status == "active" || task.isWaiting
-                    val canResume = task.stalled || task.status == "stopped" || task.isWaiting
-                    val canClear = task.status == "completed" || task.status == "stopped" || task.isWaiting || task.stalled
-                    val coolingExec = liveExecs.firstOrNull { it["status"].stringValue == "cooling_down" }
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = palette.glassPill,
-                        border = BorderStroke(0.7.dp, palette.bubbleStroke),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                    ) {
-                        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (roomTasks.size > 1) {
-                                Row(
-                                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    roomTasks.forEachIndexed { idx, item ->
-                                        val isCurrent = item.id == task.id
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = if (isCurrent) palette.ok.copy(alpha = 0.16f) else palette.surface,
-                                            border = BorderStroke(0.6.dp, if (isCurrent) palette.ok else palette.bubbleStroke),
-                                            modifier = Modifier.clip(CircleShape).clickable { selectedTaskId = item.id },
-                                        ) {
-                                            Row(
-                                                Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            ) {
-                                                if (item.observerAlert != null) {
-                                                    Box(Modifier.size(6.dp).clip(CircleShape).background(palette.warn))
-                                                }
-                                                Text(
-                                                    "${idx + 1}. ${item.title}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (isCurrent) palette.ok else palette.textSecondary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.widthIn(max = 120.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    badgeLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = badgeColor,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(badgeColor.copy(alpha = 0.14f))
-                                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                                )
-                                Text(
-                                    task.title,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    "${task.doneCount}/${task.totalCount} 步",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textSecondary,
-                                )
-                                Text(
-                                    "明细",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textSecondary,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable { drawerShowsExecutions = true }
-                                        .padding(horizontal = 5.dp, vertical = 2.dp),
-                                )
-                                IconButton(
-                                    onClick = { executionsExpanded = false },
-                                    modifier = Modifier.size(24.dp),
-                                ) {
-                                    Icon(Icons.Filled.Close, "收起任务", tint = palette.textSecondary, modifier = Modifier.size(15.dp))
-                                }
-                            }
-                            if (!task.liveSummary.isNullOrBlank()) {
-                                Text(
-                                    task.liveSummary,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(palette.ok.copy(alpha = 0.08f))
-                                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                                )
-                            }
-                            if (task.milestones.isNotEmpty()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    task.milestones.takeLast(3).forEach { m ->
-                                        Text(
-                                            "• ${m.text}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = palette.textSecondary,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                            task.observerAlert?.let { alert ->
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(palette.warn.copy(alpha = 0.14f))
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.Top,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(Icons.Filled.Warning, null, tint = palette.warn, modifier = Modifier.padding(top = 1.dp).size(14.dp))
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(alert.summary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = palette.warn)
-                                        if (!alert.suggestion.isNullOrBlank()) {
-                                            Text(alert.suggestion, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
-                                        }
-                                    }
-                                    Text(
-                                        "忽略",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.warn,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .clickable {
-                                                scope.launch {
-                                                    runCatching { store.dismissTaskAlert(roomID, task.id) }
-                                                        .onFailure { localError = it.localizedMessage }
-                                                }
-                                            }
-                                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
-                                }
-                            }
-                            if (coolingExec != null || rtStatus == "cooling_down") {
-                                Text(
-                                    coolingExec?.get("live_progress")?.string?.takeIf { it.isNotBlank() }
-                                        ?: task.runtimeReason?.takeIf { it.isNotBlank() }
-                                        ?: "引擎额度冷却中，冷却结束后将自动恢复执行。",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.warn,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(palette.warn.copy(alpha = 0.10f))
-                                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                                )
-                            } else if (task.isWaiting && (!task.waitingReason.isNullOrBlank() || !task.statusLabel.isNullOrBlank())) {
-                                Text(
-                                    task.waitingReason?.takeIf { it.isNotBlank() } ?: task.statusLabel.orEmpty(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.warn,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(palette.warn.copy(alpha = 0.10f))
-                                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                                )
-                            }
-                            if (!task.doneCriteria.isNullOrBlank()) {
-                                Text(
-                                    "验收：${task.doneCriteria}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textSecondary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (task.stalled && !task.stallReason.isNullOrBlank()) {
-                                Text(
-                                    task.stallReason,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.warn,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(palette.warn.copy(alpha = 0.12f))
-                                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                                )
-                            }
-                            Column(
-                                Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                task.steps.forEachIndexed { idx, step ->
-                                    val ownerId = step.owner
-                                    val ownerLabel = when {
-                                        ownerId.isNullOrBlank() -> ""
-                                        ownerId == "user" -> store.userDisplayName
-                                        else -> store.name(ownerId)
-                                    }
-                                    val ownerBot = ownerId?.takeIf { it != "user" }?.let { store.bot(it) }
-                                    val matchedLive = if (step.status == "in_progress") {
-                                        activeBotItems.firstOrNull { it.key == ownerId }
-                                            ?: if (task.currentStep?.id == step.id) activeBotItems.firstOrNull() else null
-                                    } else null
-                                    val matchedExec = if (step.status == "in_progress") {
-                                        val refId = matchedLive?.ref?.takeIf { it.kind == "session" }?.id
-                                        if (refId != null) liveExecs.firstOrNull { it["execution_ref"]["id"].string == refId }
-                                        else ownerId?.let { oid -> liveExecs.firstOrNull { (it["execution_actor"]["id"].string ?: it["bot_id"].string) == oid } }
-                                    } else null
-                                    val liveRef = matchedExec?.let { SummonReference.parse(it["execution_ref"]) } ?: matchedLive?.ref
-                                    val liveHint = when {
-                                        matchedExec != null -> {
-                                            val engine = if (matchedExec["kind"].string == "conversation") "内部对话" else matchedExec["engine"].string ?: "执行"
-                                            val progress = matchedExec["live_progress"].string ?: matchedExec["work_summary"].string ?: "执行中"
-                                            "$engine · $progress"
-                                        }
-                                        matchedLive != null -> matchedLive.status
-                                        else -> ""
-                                    }
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.Top,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Box(
-                                            Modifier.padding(top = 1.dp).size(18.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            when (step.status) {
-                                                "done" -> Box(
-                                                    Modifier.size(16.dp).clip(CircleShape).background(palette.ok.copy(alpha = 0.16f)),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Icon(Icons.Filled.Check, null, tint = palette.ok, modifier = Modifier.size(11.dp))
-                                                }
-                                                "in_progress" -> Box(Modifier.size(9.dp).clip(CircleShape).background(palette.ok))
-                                                "waiting", "awaiting_user", "blocked" -> Box(
-                                                    Modifier.size(16.dp).clip(CircleShape).background(palette.warn.copy(alpha = 0.16f)),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Text(if (step.status == "waiting" || step.status == "awaiting_user") "…" else "!", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = palette.warn)
-                                                }
-                                                "skipped" -> Text("—", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
-                                                else -> Box(
-                                                    Modifier.size(16.dp).clip(CircleShape).background(palette.surface),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Text("${idx + 1}", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
-                                                }
-                                            }
-                                        }
-                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Row(
-                                                Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                Text(
-                                                    step.title,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    fontWeight = if (step.status == "in_progress") FontWeight.SemiBold else FontWeight.Normal,
-                                                    color = if (step.status == "done" || step.status == "skipped") palette.textSecondary else MaterialTheme.colorScheme.onSurface,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                if (ownerLabel.isNotEmpty()) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                                    ) {
-                                                        ownerBot?.let { MemberAvatar(it, 14.dp, motion = "idle") }
-                                                        Text(ownerLabel, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary, maxLines = 1)
-                                                    }
-                                                }
-                                            }
-                                            if (!step.note.isNullOrBlank()) {
-                                                Text(step.note, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
-                                            }
-                                            if (liveHint.isNotBlank()) {
-                                                Row(
-                                                    modifier = if (liveRef != null) Modifier.clip(RoundedCornerShape(6.dp)).clickable { activeExecutionRef = liveRef }.padding(vertical = 2.dp) else Modifier.padding(vertical = 2.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                                ) {
-                                                    Box(Modifier.size(5.dp).clip(CircleShape).background(palette.ok))
-                                                    Text(
-                                                        liveHint,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = if (liveRef != null) palette.ok else palette.textSecondary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if (task.handoffs.isNotEmpty()) {
-                                var showTaskHandoffs by remember(task.id) { mutableStateOf(false) }
-                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Text(
-                                        (if (showTaskHandoffs) "▾ 收起" else "▸ 展开") + "团队交接记录（${task.handoffs.size} 条）",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.textSecondary,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .clickable { showTaskHandoffs = !showTaskHandoffs }
-                                            .padding(vertical = 2.dp),
-                                    )
-                                    if (showTaskHandoffs) {
-                                        Column(
-                                            Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            task.handoffs.forEach { handoff ->
-                                                Surface(
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    color = palette.surface,
-                                                    border = BorderStroke(0.6.dp, palette.bubbleStroke),
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                ) {
-                                                    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                        Text(
-                                                            handoff.senderName?.takeIf { it.isNotBlank() } ?: store.name(handoff.senderId),
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            color = palette.textSecondary,
-                                                        )
-                                                        Text(handoff.details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Row(
-                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Text(
-                                    "针对此任务补充/纠偏",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.ok,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            store.setDraftTask(task.id, task.title, roomID)
-                                            executionsExpanded = false
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                                if (canResume) {
-                                    Text(
-                                        "继续推进",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.ok,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .clickable {
-                                                scope.launch {
-                                                    runCatching { store.resumeRoomTask(roomID, task.id) }
-                                                        .onFailure { localError = it.localizedMessage }
-                                                }
-                                            }
-                                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
-                                }
-                                if (canStop) {
-                                    Text(
-                                        "停止任务…",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = palette.warn,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .clickable { confirmStopTask = task }
-                                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
-                                }
-                                if (canClear) {
-                                    Text(
-                                        "清除",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = palette.textSecondary,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .clickable {
-                                                scope.launch {
-                                                    runCatching {
-                                                        store.clearRoomTask(roomID, task.id)
-                                                        if (roomTasks.size <= 1) executionsExpanded = false
-                                                    }.onFailure { localError = it.localizedMessage }
-                                                }
-                                            }
-                                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
-                                }
-                            }
+                WorkPanelDrawer(
+                    store = store,
+                    roomTasks = roomTasks,
+                    workState = roomWorkState,
+                    roomExecutions = roomExecutions,
+                    activeBotItems = activeBotItems,
+                    onOpenExecution = { ref -> activeExecutionRef = ref },
+                    onCancelTask = { task -> confirmStopTask = task },
+                    onStopRoom = {
+                        stopRoomPauseWakeups = true
+                        confirmStopRoom = true
+                    },
+                    onApproveGate = { task ->
+                        scope.launch {
+                            runCatching { store.approveRoomGate(roomID, task.id) }
+                                .onFailure { localError = it.localizedMessage }
                         }
-                    }
-                } else {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = palette.glassPill,
-                    border = BorderStroke(0.7.dp, palette.bubbleStroke),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                ) {
-                    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(Icons.Filled.Terminal, null, tint = palette.textSecondary, modifier = Modifier.size(15.dp))
-                            Text(
-                                if (activeCount > 0) "进行中（$activeCount）" else "最近执行",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.textSecondary,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (roomTasks.isNotEmpty()) {
-                                Text(
-                                    "返回任务",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.ok,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable { drawerShowsExecutions = false }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
-                            IconButton(
-                                onClick = { executionsExpanded = false },
-                                modifier = Modifier.size(24.dp),
-                            ) {
-                                Icon(Icons.Filled.Close, "收起执行过程", tint = palette.textSecondary, modifier = Modifier.size(15.dp))
-                            }
+                    },
+                    onResumeTask = { task ->
+                        scope.launch {
+                            runCatching { store.resumeRoomTask(roomID, task.id) }
+                                .onFailure { localError = it.localizedMessage }
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Column(
-                            Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            syntheticLive.forEach { item ->
-                                Row(
-                                    Modifier.fillMaxWidth().padding(vertical = 5.dp, horizontal = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    item.bot?.let { MemberAvatar(it, 22.dp, motion = workMotion(it.id)) }
-                                    Column(Modifier.weight(1f)) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Text(item.name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text("进行中", style = MaterialTheme.typography.labelSmall, color = palette.ok)
-                                        }
-                                        Text(item.status, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                            }
-                            visibleExecs.forEach { exec ->
-                                val ref = SummonReference.parse(exec["execution_ref"]) ?: return@forEach
-                                val status = exec["status"].stringValue
-                                val isLive = status in LIVE_EXECUTION_STATUSES
-                                val actorId = exec["execution_actor"]["id"].string ?: exec["bot_id"].string
-                                val actorName = actorId?.let { store.name(it) } ?: "执行会话"
-                                val engineName = if (exec["kind"].string == "conversation") "内部对话" else exec["engine"].string ?: "执行"
-                                val progress = exec["live_progress"].string ?: exec["work_summary"].string ?: exec["waiting_summary"].string
-                                Row(
-                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                        .clickable { activeExecutionRef = ref }
-                                        .padding(vertical = 6.dp, horizontal = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    actorId?.let { store.bot(it) }?.let { bot ->
-                                        val motion = workMotion(bot.id)
-                                        MemberAvatar(bot, 22.dp, motion = if (isLive || motion == "idle") motion else null)
-                                    }
-                                    Column(Modifier.weight(1f)) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Text("$actorName · $engineName", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                            Text(
-                                                if (isLive) "进行中" else summonStatus(status),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = when {
-                                                    isLive || status == "completed" -> palette.ok
-                                                    status == "needs_input" || status == "awaiting_input" -> palette.warn
-                                                    else -> palette.textSecondary
-                                                },
-                                            )
-                                        }
-                                        if (!progress.isNullOrBlank()) {
-                                            Text(progress, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                    }
-                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = palette.textTertiary, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                            if (totalCount == 0) {
-                                Text("当前暂无执行记录", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
-                            } else {
-                                HorizontalDivider(color = palette.hairline, modifier = Modifier.padding(top = 6.dp, bottom = 4.dp))
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                    Text(
-                                        "停止本群全部在途工作…",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = palette.warn,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .clickable { confirmStopRoom = true }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    )
-                                }
-                            }
+                    },
+                    onPauseWakeup = { wakeup ->
+                        scope.launch {
+                            runCatching { store.pauseRoomWakeup(roomID, wakeup) }
+                                .onFailure { localError = it.localizedMessage }
                         }
-                    }
-                }
-                }
-            }
-            LaunchedEffect(roomID, executionsExpanded, drawerShowsExecutions, selectedTask?.id, store.protocolReady) {
-                if (executionsExpanded && (selectedTask == null || drawerShowsExecutions) && store.protocolReady) {
-                    try {
-                        recentExecutions = store.executionPage("/api/executions?room=" + SummonApiClient.component(roomID))["items"].array.orEmpty()
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (error: Exception) { localError = error.localizedMessage }
-                }
+                    },
+                )
             }
             LaunchedEffect(activeBotItems.map { it.key }) {
                 if (activeBotItems.isEmpty()) {
@@ -1302,189 +763,18 @@ fun ChatScreen(
                     }
                 }
             }
+            val workSummary = roomWorkState?.summary
             AnimatedVisibility(
-                visible = roomTasks.isNotEmpty() || displayedTickerItem != null,
+                visible = workSummary?.visible == true || (roomWorkState == null && displayedTickerItem != null),
                 enter = fadeIn() + slideInVertically { it / 2 },
                 exit = fadeOut(),
             ) {
-                if (roomTasks.isNotEmpty()) {
-                    val pagerState = rememberPagerState(pageCount = { roomTasks.size })
-                    LaunchedEffect(pagerState.currentPage, roomTasks) {
-                        val pageTask = roomTasks.getOrNull(pagerState.currentPage)
-                        if (pageTask != null && pageTask.id != selectedTaskId) {
-                            selectedTaskId = pageTask.id
-                        }
-                    }
-                    LaunchedEffect(selectedTaskId, roomTasks) {
-                        val idx = roomTasks.indexOfFirst { it.id == selectedTaskId }
-                        if (idx >= 0 && idx != pagerState.currentPage && !pagerState.isScrollInProgress) {
-                            pagerState.animateScrollToPage(idx)
-                        }
-                    }
-                    Column(
-                        Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        HorizontalPager(
-                            state = pagerState,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { pageIndex ->
-                            val task = roomTasks[pageIndex]
-                            val active = task.currentStep
-                            val primaryLive = activeBotItems.firstOrNull { it.key == active?.owner || it.key == task.ownerBotId }
-                                ?: activeBotItems.firstOrNull()
-                            val ownerBot = primaryLive?.bot
-                                ?: active?.owner?.takeIf { it != "user" }?.let { store.bot(it) }
-                                ?: task.ownerBotId?.let { store.bot(it) }
-                            val rtStatus = task.effectiveRuntimeStatus
-                            val labelText = when {
-                                !task.statusLabel.isNullOrBlank() -> "${task.statusLabel} · ${task.currentStepIndex}/${task.totalCount}"
-                                task.status == "completed" -> "已完成"
-                                task.status == "stopped" -> "已停止"
-                                task.isWaiting -> "等待中 · ${task.currentStepIndex}/${task.totalCount}"
-                                rtStatus == "cooling_down" -> "冷却中 · ${task.currentStepIndex}/${task.totalCount}"
-                                else -> if (task.stalled) "已暂停 · ${task.currentStepIndex}/${task.totalCount}" else "第 ${task.currentStepIndex}/${task.totalCount} 步"
-                            }
-                            val stepText = when {
-                                task.observerAlert != null -> "⚠ ${task.observerAlert.summary}"
-                                task.status == "completed" || task.status == "stopped" -> task.title
-                                rtStatus == "cooling_down" -> "${task.title} · ${task.runtimeReason?.takeIf { it.isNotBlank() } ?: "配额冷却中，到点自动续跑"}"
-                                task.isWaiting && !task.waitingReason.isNullOrBlank() -> "${task.title} · ${task.waitingReason}"
-                                !task.liveSummary.isNullOrBlank() -> "${task.title} · ${task.liveSummary}"
-                                task.stalled -> "${active?.title ?: task.title}（点击查看或继续）"
-                                else -> {
-                                    val base = active?.title ?: task.title
-                                    val hint = primaryLive?.status?.takeIf { task.status == "active" && it !in setOf("正在处理中", "正在查看消息", "正在工作") }
-                                    if (hint != null) "$base · $hint" else base
-                                }
-                            }
-                            val isWarnState = task.observerAlert != null || task.isWaiting || rtStatus == "cooling_down" || task.stalled
-                            val accentColor = if (isWarnState) palette.warn else palette.ok
-                            val progress = when {
-                                task.status == "completed" -> 1f
-                                task.totalCount > 0 -> (task.doneCount.toFloat() / task.totalCount.toFloat()).coerceIn(0.08f, 1f)
-                                else -> 0f
-                            }
-                            val canDismissWaiting = task.isWaiting && task.userRepliedAt.isNullOrBlank() && rtStatus == null && !task.hasPrompt
-                            val showTaskGlow = isAwaitingReply && canDismissWaiting
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = palette.glassPill,
-                                border = if (showTaskGlow) null else BorderStroke(0.7.dp, if (task.observerAlert != null) palette.warn.copy(alpha = 0.55f) else palette.bubbleStroke),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp)
-                                    .awaitingReplyGlowBorder(active = showTaskGlow, cornerRadius = 14.dp, isDark = palette.isDark)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable {
-                                        selectedTaskId = task.id
-                                        if (!executionsExpanded) drawerShowsExecutions = false
-                                        executionsExpanded = !executionsExpanded
-                                    },
-                            ) {
-                                Column(
-                                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        ownerBot?.let {
-                                            val motion = workMotion(it.id)
-                                            val live = task.status == "active" && !task.stalled && rtStatus == null
-                                            MemberAvatar(it, 20.dp, motion = if (live || motion == "idle") motion else null)
-                                        }
-                                        Text(
-                                            labelText,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (isWarnState) palette.warn else if (task.status == "completed") palette.ok else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                        )
-                                        Text("·", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
-                                        Text(
-                                            stepText,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (task.observerAlert != null) palette.warn else palette.textSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (roomTasks.size > 1) {
-                                            Text(
-                                                "${pageIndex + 1}/${roomTasks.size}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = palette.textTertiary,
-                                            )
-                                        } else {
-                                            Text(
-                                                "${task.doneCount}/${task.totalCount} 步",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = palette.textSecondary,
-                                            )
-                                        }
-                                        Icon(
-                                            if (executionsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                            if (executionsExpanded) "收起任务" else "展开任务",
-                                            tint = palette.textSecondary,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        if (canDismissWaiting) {
-                                            IconButton(
-                                                enabled = roomID !in store.dismissingRoomIDs,
-                                                onClick = {
-                                                    scope.launch {
-                                                        runCatching {
-                                                            store.dismissAwaitingReply(roomID, taskId = task.id)
-                                                        }.onFailure { localError = it.localizedMessage }
-                                                    }
-                                                },
-                                                modifier = Modifier.size(22.dp),
-                                            ) {
-                                                Icon(Icons.Filled.Close, "关闭等待回复", tint = palette.textSecondary, modifier = Modifier.size(14.dp))
-                                            }
-                                        }
-                                    }
-                                    LinearProgressIndicator(
-                                        progress = { progress },
-                                        modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(CircleShape),
-                                        color = accentColor,
-                                        trackColor = palette.quotaTrack,
-                                    )
-                                }
-                            }
-                        }
-                        if (roomTasks.size > 1) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                roomTasks.forEachIndexed { idx, item ->
-                                    val activeDot = idx == pagerState.currentPage
-                                    Box(
-                                        Modifier
-                                            .height(5.dp)
-                                            .width(if (activeDot) 16.dp else 5.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                when {
-                                                    item.observerAlert != null -> palette.warn
-                                                    activeDot -> palette.ok
-                                                    else -> palette.textTertiary.copy(alpha = 0.45f)
-                                                }
-                                            )
-                                            .clickable {
-                                                selectedTaskId = item.id
-                                                scope.launch { pagerState.animateScrollToPage(idx) }
-                                            },
-                                    )
-                                }
-                            }
-                        }
-                    }
+                if (workSummary?.visible == true) {
+                    WorkStatusBand(
+                        summary = workSummary,
+                        expanded = executionsExpanded,
+                        onToggle = { executionsExpanded = !executionsExpanded },
+                    )
                 } else if (displayedTickerItem != null) {
                     Row(
                         Modifier
@@ -1968,18 +1258,41 @@ fun ChatScreen(
     }, onDismiss = { showReferences = false })
 
     if (confirmStopRoom) {
+        val hasWakeups = roomWorkState?.activeWakeups?.isNotEmpty() == true
         AlertDialog(
             onDismissRequest = { confirmStopRoom = false },
-            title = { Text("确认停止本群工作") },
-            text = { Text("将立即打断本群所有在途 Bot 对话、运行中的工作会话，并将当前活跃任务标记为已停止。") },
+            title = { Text("停止本群全部工作？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("在途任务和工作进程会立即结束。")
+                    if (hasWakeups) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { stopRoomPauseWakeups = !stopRoomPauseWakeups }
+                                .padding(vertical = 2.dp),
+                        ) {
+                            Checkbox(
+                                checked = stopRoomPauseWakeups,
+                                onCheckedChange = { stopRoomPauseWakeups = it },
+                            )
+                            Text("同时暂停本群定时提醒", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
+                    val pause = if (hasWakeups) stopRoomPauseWakeups else true
                     confirmStopRoom = false
+                    executionsExpanded = false
                     scope.launch {
-                        runCatching { store.stopRoom(roomID) }
+                        runCatching { store.stopRoom(roomID, pauseWakeups = pause) }
                             .onFailure { localError = it.localizedMessage }
                     }
-                }) { Text("确认停止", color = Color(0xFFE53935)) }
+                }) { Text("停止全部", color = Color(0xFFE53935)) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmStopRoom = false }) { Text("取消") }
@@ -1990,8 +1303,8 @@ fun ChatScreen(
     confirmStopTask?.let { taskToStop ->
         AlertDialog(
             onDismissRequest = { confirmStopTask = null },
-            title = { Text("确认停止任务") },
-            text = { Text("将停止「${taskToStop.title}」及其关联的运行中工作会话，停止后可随时点击「继续推进」恢复。") },
+            title = { Text("取消此项任务？") },
+            text = { Text("将取消「${taskToStop.title}」并立即结束关联的工作进程。") },
             confirmButton = {
                 TextButton(onClick = {
                     val target = taskToStop
@@ -2000,12 +1313,566 @@ fun ChatScreen(
                         runCatching { store.stopRoomTask(roomID, target.id) }
                             .onFailure { localError = it.localizedMessage }
                     }
-                }) { Text("确认停止", color = Color(0xFFE53935)) }
+                }) { Text("取消此项", color = Color(0xFFE53935)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmStopTask = null }) { Text("取消") }
+                TextButton(onClick = { confirmStopTask = null }) { Text("返回") }
             },
         )
+    }
+}
+
+private enum class AndroidWorkRowKind { TASK, EXECUTION, LIVE }
+
+private data class AndroidWorkDrawerRow(
+    val id: String,
+    val kind: AndroidWorkRowKind,
+    val task: SummonRoomTask? = null,
+    val title: String,
+    val owner: String,
+    val isWarn: Boolean,
+    val isLive: Boolean,
+    val activity: String,
+    val startedAtMs: Long? = null,
+    val execRef: SummonReference? = null,
+    val steps: List<SummonTaskStep> = emptyList(),
+)
+
+private fun parseWorkIsoMillis(raw: String?): Long? {
+    if (raw.isNullOrBlank()) return null
+    return runCatching { java.time.Instant.parse(raw).toEpochMilli() }.getOrNull()
+}
+
+private fun formatWorkEngineLabel(exec: SummonJson): String {
+    if (exec["kind"].string == "conversation") return "内部对话"
+    return exec["engine"].string?.trim()?.takeIf { it.isNotEmpty() } ?: "执行"
+}
+
+private fun formatWorkNextDue(ms: Long?): String {
+    if (ms == null || ms <= 0L) return ""
+    val diffSec = maxOf(0L, (ms - System.currentTimeMillis()) / 1000L)
+    if (diffSec < 60L) return "即将执行"
+    val min = ((diffSec + 30L) / 60L).toInt()
+    if (min < 60) return "${min}m 后"
+    val h = min / 60
+    val rem = min % 60
+    return if (rem > 0) "${h}h ${rem}m 后" else "${h}h 后"
+}
+
+@Composable
+private fun WorkStatusDot(isWarn: Boolean, isLive: Boolean) {
+    val palette = LocalSummonPalette.current
+    val color = if (isWarn) palette.warn else palette.ok
+    Box(Modifier.size(10.dp), contentAlignment = Alignment.Center) {
+        if (isLive) {
+            val transition = rememberInfiniteTransition(label = "workDotPulse")
+            val progress by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1400, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "workDotHalo",
+            )
+            Box(
+                Modifier
+                    .size((7f + 6f * progress).dp)
+                    .clip(CircleShape)
+                    .background(color.copy(alpha = 0.35f * (1f - progress))),
+            )
+        }
+        Box(Modifier.size(7.dp).clip(CircleShape).background(color))
+    }
+}
+
+@Composable
+private fun WorkElapsedClockText(startedAtMs: Long) {
+    val palette = LocalSummonPalette.current
+    var nowMs by remember(startedAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(startedAtMs) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+    val sec = maxOf(0L, (nowMs - startedAtMs) / 1000L)
+    val label = if (sec >= 3600L) {
+        String.format(java.util.Locale.US, "%d:%02d:%02d", sec / 3600L, (sec % 3600L) / 60L, sec % 60L)
+    } else {
+        String.format(java.util.Locale.US, "%d:%02d", sec / 60L, sec % 60L)
+    }
+    Text(label, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+}
+
+@Composable
+private fun WorkStatusBand(
+    summary: SummonRoomWorkSummary,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val palette = LocalSummonPalette.current
+    val isWarn = summary.isWarn
+    val railProgress = summary.railPct?.let { (it.toFloat().coerceIn(4f, 100f)) / 100f }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = palette.glassPill,
+        border = BorderStroke(0.7.dp, if (isWarn) palette.warn.copy(alpha = 0.4f) else palette.bubbleStroke),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onToggle),
+    ) {
+        Column(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                WorkStatusDot(isWarn = isWarn, isLive = summary.live)
+                Text(
+                    summary.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!summary.progress.isNullOrBlank()) {
+                    Text(
+                        summary.progress,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                    )
+                }
+                if (!summary.detail.isNullOrBlank()) {
+                    Text("·", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                    Text(
+                        summary.detail,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isWarn) palette.warn else palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                if (summary.live && summary.startedAt != null && summary.startedAt > 0L) {
+                    WorkElapsedClockText(summary.startedAt)
+                }
+                Icon(
+                    if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    if (expanded) "收起任务" else "展开任务",
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            if (railProgress != null) {
+                LinearProgressIndicator(
+                    progress = { railProgress },
+                    modifier = Modifier.fillMaxWidth().height(2.dp).clip(CircleShape),
+                    color = if (isWarn) palette.warn else palette.ok,
+                    trackColor = palette.quotaTrack,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkOverflowMenuButton(
+    singleTask: SummonRoomTask?,
+    hasMoreThanOne: Boolean,
+    isGateLocked: Boolean,
+    onCancelTask: (SummonRoomTask) -> Unit,
+    onStopRoom: () -> Unit,
+) {
+    val palette = LocalSummonPalette.current
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
+        IconButton(
+            onClick = { menuOpen = true },
+            modifier = Modifier.size(26.dp),
+        ) {
+            Icon(Icons.Filled.MoreHoriz, "更多操作", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            if (singleTask != null && hasMoreThanOne) {
+                DropdownMenuItem(
+                    text = { Text("取消当前项", color = Color(0xFFE53935)) },
+                    onClick = {
+                        menuOpen = false
+                        onCancelTask(singleTask)
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        if (isGateLocked) "结束任务" else if (hasMoreThanOne) "停止全部" else "停止任务",
+                        color = Color(0xFFE53935),
+                    )
+                },
+                onClick = {
+                    menuOpen = false
+                    onStopRoom()
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun WorkPanelDrawer(
+    store: SummonStore,
+    roomTasks: List<SummonRoomTask>,
+    workState: SummonRoomWorkState?,
+    roomExecutions: List<SummonJson>,
+    activeBotItems: List<ActiveBotStatus>,
+    onOpenExecution: (SummonReference) -> Unit,
+    onCancelTask: (SummonRoomTask) -> Unit,
+    onStopRoom: () -> Unit,
+    onApproveGate: (SummonRoomTask) -> Unit,
+    onResumeTask: (SummonRoomTask) -> Unit,
+    onPauseWakeup: (SummonRoomWorkWakeup) -> Unit,
+) {
+    val palette = LocalSummonPalette.current
+    val liveExecs = (workState?.liveExecutions ?: roomExecutions)
+        .filter { it["status"].stringValue in LIVE_EXECUTION_STATUSES }
+        .sortedByDescending { it["updated_at"].string ?: it["created_at"].string.orEmpty() }
+    val wakeups = workState?.activeWakeups.orEmpty()
+
+    val parentIds = roomTasks.mapNotNull { it.parentId?.takeIf(String::isNotBlank) }.toSet()
+    val roots = roomTasks.filter { it.parentId.isNullOrBlank() }
+    val leaves = roomTasks.filter { it.id !in parentIds }
+    val displayTasks = leaves.ifEmpty { roomTasks }
+    val parentGoal = if (roots.size == 1 && leaves.any { it.parentId == roots[0].id }) roots[0] else null
+    val lockedTask = roomTasks.firstOrNull { it.isGateLocked }
+    val stalledTask = if (lockedTask == null) displayTasks.firstOrNull { it.stalled } else null
+
+    val boundSessionIds = mutableSetOf<String>()
+    val rows = mutableListOf<AndroidWorkDrawerRow>()
+
+    for (task in displayTasks) {
+        val sessionSet = task.sessionIds.toSet()
+        val liveExec = liveExecs.firstOrNull { ex ->
+            ex["task_id"].string == task.id || ex["execution_ref"]["id"].string?.let { it in sessionSet } == true
+        }
+        liveExec?.get("execution_ref")?.get("id")?.string?.let(boundSessionIds::add)
+        val activeOwner = task.currentStep?.owner?.takeIf { it.isNotBlank() && it != "user" } ?: task.ownerBotId
+        val ownerName = when {
+            task.status == "completed" -> "已完成"
+            activeOwner.isNullOrBlank() -> ""
+            activeOwner == "user" -> "你"
+            else -> store.name(activeOwner)
+        }
+        val livenessState = task.liveness?.state ?: if (liveExec != null) "working" else if (task.isWaiting) "waiting" else "idle"
+        val isLive = livenessState == "working" && !task.isGateLocked && task.status != "completed"
+        val isWarn = task.status != "completed" && !isLive
+        val activity = when {
+            task.status == "completed" -> task.liveSummary?.takeIf(String::isNotBlank) ?: "已完成"
+            task.isGateLocked -> task.gate?.reason?.takeIf(String::isNotBlank) ?: "等你确认"
+            task.status == "pending_verify" -> "已交差 · 待核实"
+            task.isWaiting -> task.waitingReason?.takeIf(String::isNotBlank) ?: task.statusLabel?.takeIf(String::isNotBlank) ?: "等待中"
+            liveExec != null -> {
+                val eng = formatWorkEngineLabel(liveExec)
+                val prog = liveExec["live_progress"].string ?: task.liveSummary ?: liveExec["work_summary"].string ?: "运行中"
+                "$eng · $prog"
+            }
+            livenessState == "stalled" || livenessState == "quiet" -> {
+                val mins = maxOf(1, ((task.liveness?.silentMs ?: 120_000L) / 60_000L).toInt())
+                "无运行进程 · $mins 分钟没动静"
+            }
+            !task.liveSummary.isNullOrBlank() -> task.liveSummary
+            else -> task.currentStep?.title ?: "推进中"
+        }
+        val startedMs = parseWorkIsoMillis(liveExec?.get("created_at")?.string ?: task.createdAt)
+        val execRef = liveExec?.let { SummonReference.parse(it["execution_ref"]) }
+        rows += AndroidWorkDrawerRow(
+            id = "task:${task.id}",
+            kind = AndroidWorkRowKind.TASK,
+            task = task,
+            title = task.title,
+            owner = ownerName,
+            isWarn = isWarn,
+            isLive = isLive,
+            activity = activity,
+            startedAtMs = if (isLive) startedMs else null,
+            execRef = execRef,
+            steps = task.steps,
+        )
+    }
+
+    for (ex in liveExecs) {
+        if (ex["execution_ref"]["kind"].string != "session") continue
+        val exId = ex["execution_ref"]["id"].string ?: continue
+        if (exId in boundSessionIds) continue
+        val botId = ex["execution_actor"]["id"].string ?: ex["bot_id"].string
+        val isWait = ex["status"].stringValue in setOf("cooling_down", "needs_input", "awaiting_input")
+        val startedMs = parseWorkIsoMillis(ex["created_at"].string)
+        val eng = formatWorkEngineLabel(ex)
+        val activity = if (isWait) {
+            ex["waiting_reason"].string ?: ex["pending_requests"].array?.firstOrNull()?.get("question")?.string ?: "等待中"
+        } else {
+            "$eng · ${ex["live_progress"].string ?: "运行中"}"
+        }
+        rows += AndroidWorkDrawerRow(
+            id = "exec:$exId",
+            kind = AndroidWorkRowKind.EXECUTION,
+            title = ex["work_summary"].string ?: eng,
+            owner = botId?.let { store.name(it) } ?: eng,
+            isWarn = isWait,
+            isLive = !isWait,
+            activity = activity,
+            startedAtMs = if (!isWait) startedMs else null,
+            execRef = SummonReference.parse(ex["execution_ref"]),
+        )
+    }
+
+    if (rows.isEmpty()) {
+        for (item in activeBotItems) {
+            rows += AndroidWorkDrawerRow(
+                id = "live:${item.key}",
+                kind = AndroidWorkRowKind.LIVE,
+                title = item.status,
+                owner = item.name,
+                isWarn = false,
+                isLive = true,
+                activity = "思考中",
+                execRef = item.ref,
+            )
+        }
+    }
+
+    if (rows.isEmpty() && parentGoal == null && wakeups.isEmpty()) return
+
+    val isMulti = rows.size > 1
+    val singleTask = if (!isMulti) rows.firstOrNull()?.task else null
+    val hasMoreThanOne = isMulti || parentGoal != null || wakeups.isNotEmpty()
+    val parentProgress = parentGoal?.gate?.total?.takeIf { it > 0 }?.let { total ->
+        val cur = minOf(total, (parentGoal.gate.current ?: 0) + if (rows.any { it.kind == AndroidWorkRowKind.TASK && it.owner != "已完成" }) 1 else 0)
+        "$cur/$total"
+    }.orEmpty()
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = palette.glassPill,
+        border = BorderStroke(0.7.dp, palette.bubbleStroke),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+    ) {
+        Column(
+            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (parentGoal != null) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        parentGoal.title,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (parentProgress.isNotEmpty()) {
+                        Text(parentProgress, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    WorkOverflowMenuButton(
+                        singleTask = singleTask,
+                        hasMoreThanOne = hasMoreThanOne,
+                        isGateLocked = lockedTask != null,
+                        onCancelTask = onCancelTask,
+                        onStopRoom = onStopRoom,
+                    )
+                }
+                HorizontalDivider(color = palette.hairline)
+            }
+
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                rows.forEachIndexed { idx, row ->
+                    if (idx > 0) HorizontalDivider(color = palette.hairline.copy(alpha = 0.55f))
+                    Column(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = if (row.execRef != null) {
+                                    Modifier.weight(1f).clip(RoundedCornerShape(6.dp)).clickable { onOpenExecution(row.execRef) }
+                                } else {
+                                    Modifier.weight(1f)
+                                },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                WorkStatusDot(isWarn = row.isWarn, isLive = row.isLive)
+                                Text(
+                                    row.title,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (row.owner.isNotEmpty()) {
+                                    Text(row.owner, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary, maxLines = 1)
+                                }
+                            }
+                            if (row.isLive && row.startedAtMs != null && row.startedAtMs > 0L) {
+                                WorkElapsedClockText(row.startedAtMs)
+                            }
+                            if (isMulti && row.task != null) {
+                                Text(
+                                    "取消",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { onCancelTask(row.task) }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                            if (parentGoal == null && idx == 0) {
+                                WorkOverflowMenuButton(
+                                    singleTask = singleTask,
+                                    hasMoreThanOne = hasMoreThanOne,
+                                    isGateLocked = lockedTask != null,
+                                    onCancelTask = onCancelTask,
+                                    onStopRoom = onStopRoom,
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = (if (row.execRef != null) {
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { onOpenExecution(row.execRef) }
+                            } else {
+                                Modifier.fillMaxWidth()
+                            }).padding(start = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                row.activity,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (row.isWarn) palette.warn else palette.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (row.execRef != null) {
+                                Text("日志 ›", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                            }
+                        }
+                        if (row.steps.size > 1) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp)
+                                    .horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                row.steps.forEachIndexed { sIdx, step ->
+                                    val marker = when (step.status) {
+                                        "done" -> "✓"
+                                        "in_progress" -> "●"
+                                        else -> "○"
+                                    }
+                                    Text(
+                                        "$marker ${step.title}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (step.status == "in_progress") FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (step.status == "in_progress") MaterialTheme.colorScheme.onSurface else palette.textSecondary,
+                                        maxLines = 1,
+                                    )
+                                    if (sIdx < row.steps.size - 1) {
+                                        Text("›", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (wakeups.isNotEmpty()) {
+                HorizontalDivider(color = palette.hairline)
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    wakeups.forEach { w ->
+                        val label = w.note?.takeIf(String::isNotBlank) ?: "${w.botName.orEmpty()} 定时提醒"
+                        val due = formatWorkNextDue(w.nextDue)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                if (due.isNotEmpty()) "⏰ $label · $due" else "⏰ $label",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "关闭",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { onPauseWakeup(w) }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (lockedTask != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.ok,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onApproveGate(lockedTask) },
+                ) {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                        Text("继续下一阶段", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    }
+                }
+            } else if (stalledTask != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.ok,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onResumeTask(stalledTask) },
+                ) {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                        Text("继续", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    }
+                }
+            }
+        }
     }
 }
 

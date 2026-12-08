@@ -4,15 +4,16 @@ import { sessionRecords } from './executions.mjs';
 
 export const taskRecords = 'room-tasks';
 
-const TASK_STATUSES = new Set(['active', 'waiting', 'completed', 'stopped']);
+const TASK_STATUSES = new Set(['active', 'pending_verify', 'waiting', 'completed', 'cancelled']);
 const TASK_INTENTS = new Set(['inquiry', 'execute']);
-const STEP_STATUSES = new Set(['pending', 'in_progress', 'waiting', 'awaiting_user', 'done', 'blocked', 'skipped']);
+const STEP_STATUSES = new Set(['pending', 'in_progress', 'pending_verify', 'waiting', 'awaiting_user', 'done', 'blocked', 'skipped']);
 const LIVE_SESSION_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'awaiting_input', 'needs_input', 'stopping']);
-const TASK_IDLE_DEBOUNCE_MS = 12_000;
-const DEFAULT_MAX_CONTINUATIONS = 3;
-const COMPLETED_CLEAR_MS = 5 * 60_000;
-const REPLIED_AWAITING_CLEAR_MS = 8_000;
-const STALLED_CLEAR_MS = 15 * 60_000;
+const WORK_QUIET_THRESHOLD_MS = 120_000;
+const TASK_AUDIT_IDLE_MS = 120_000;
+const TASK_AUDIT_REPEAT_MS = 180_000;
+const MAX_TASK_AUDITS = 2;
+const COMPLETED_CLEAR_MS = 20_000;
+const REPLIED_AWAITING_CLEAR_MS = 6_000;
 const MAX_MILESTONES = 12;
 
 function normalizeIntent(value, fallback = 'inquiry') {
@@ -77,38 +78,61 @@ function normalizeStep(raw, index, roomMembers, nowIso, priorStep = null) {
   };
 }
 
+function normalizeGate(raw, prior = null) {
+  if (raw === null) return null;
+  if (raw === undefined) return prior || null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) reject('invalid_task', 'Invalid gate specification');
+  const total = Number.isSafeInteger(raw.total) && raw.total > 0 ? raw.total : (prior?.total ?? null);
+  const current = Number.isSafeInteger(raw.current) && raw.current >= 0 ? raw.current : (prior?.current ?? 0);
+  const every_n = Number.isSafeInteger(raw.every_n) && raw.every_n > 0 ? raw.every_n : (prior?.every_n ?? null);
+  let next_at = Number.isSafeInteger(raw.next_at) && raw.next_at > 0 ? raw.next_at : (prior?.next_at ?? null);
+  if (next_at == null && every_n != null) {
+    next_at = Math.floor(current / every_n) * every_n + every_n;
+  }
+  const label = raw.label !== undefined ? cleanText(raw.label, 48) : (prior?.label || '');
+  const reason = raw.reason !== undefined ? cleanText(raw.reason, 180) : (prior?.reason || '');
+  const locked = raw.locked !== undefined ? Boolean(raw.locked) : Boolean(prior?.locked);
+  return {
+    kind: 'user_approval',
+    ...(total != null ? { total } : {}),
+    current,
+    ...(every_n != null ? { every_n } : {}),
+    ...(next_at != null ? { next_at } : {}),
+    ...(label ? { label } : {}),
+    ...(reason ? { reason } : {}),
+    locked,
+    ...(locked ? { locked_at: prior?.locked_at || new Date().toISOString() } : {}),
+    counted_children: Array.isArray(prior?.counted_children) ? [...prior.counted_children] : [],
+  };
+}
+
 function normalizeBusinessStatusInput(rawStatus, rawLabel, rawReason, existing = null) {
-  let explicitLabel = rawLabel !== undefined ? cleanText(rawLabel, 24) : undefined;
-  let explicitReason = rawReason !== undefined ? cleanText(rawReason, 260) : undefined;
+  const explicitLabel = rawLabel !== undefined ? cleanText(rawLabel, 24) : undefined;
+  const explicitReason = rawReason !== undefined ? cleanText(rawReason, 260) : undefined;
   if (rawStatus === undefined || rawStatus === null || String(rawStatus).trim() === '') {
-    // Explicit waiting_reason with no status pushes into waiting; otherwise preserve existing status on metadata-only edits
-    const implicitStatus = explicitReason && (!existing || existing.status !== 'completed' && existing.status !== 'stopped')
+    const implicitStatus = explicitReason && (!existing || !['completed', 'cancelled'].includes(existing.status))
       ? 'waiting'
       : undefined;
     return { status: implicitStatus, status_label: explicitLabel, waiting_reason: explicitReason };
   }
   const text = String(rawStatus).trim();
   const lower = text.toLowerCase();
+  if (lower === 'stopped') {
+    return { status: 'cancelled', status_label: explicitLabel, waiting_reason: explicitReason };
+  }
   if (TASK_STATUSES.has(lower)) {
     return { status: lower, status_label: explicitLabel, waiting_reason: explicitReason };
   }
   if (lower === 'awaiting_user') {
-    return {
-      status: 'waiting',
-      status_label: explicitLabel || '等待确认',
-      waiting_reason: explicitReason,
-    };
+    return { status: 'waiting', status_label: explicitLabel || '等你确认', waiting_reason: explicitReason };
   }
-  // Kernel-only runtime token (cooling_down) cannot be forged manually:
-  // gracefully park as ordinary business waiting instead of hard-failing or faking engine cooldown.
   if (lower === 'cooling_down') {
     return {
       status: 'waiting',
-      status_label: explicitLabel || (explicitReason ? cleanText(explicitReason, 20) : '等待条件满足'),
+      status_label: explicitLabel || (explicitReason ? cleanText(explicitReason, 20) : '等待中'),
       waiting_reason: explicitReason,
     };
   }
-  // Any free-form waiting phrase (e.g. "待实车验证", "等发版完成") is welcomed as waiting + status_label!
   return {
     status: 'waiting',
     status_label: explicitLabel || cleanText(text, 24),
@@ -117,20 +141,21 @@ function normalizeBusinessStatusInput(rawStatus, rawLabel, rawReason, existing =
 }
 
 function deriveStatus(explicitStatus, steps, existingStatus = null, stepsChangedToActive = false) {
-  if (explicitStatus === 'stopped') return 'stopped';
+  if (explicitStatus === 'cancelled') return 'cancelled';
   if (explicitStatus === 'completed') return 'completed';
+  if (explicitStatus === 'pending_verify') return 'pending_verify';
   if (explicitStatus === 'waiting') return 'waiting';
   const hasActionable = steps.some(s => s.status === 'in_progress' || s.status === 'pending');
+  const hasVerify = steps.some(s => s.status === 'pending_verify');
   const hasWaiting = steps.some(s => s.status === 'waiting' || s.status === 'awaiting_user' || s.status === 'blocked');
   const allClosed = steps.length > 0 && steps.every(s => s.status === 'done' || s.status === 'skipped');
   if (allClosed) return 'completed';
   if (explicitStatus === 'active') {
-    if (!hasActionable) return hasWaiting ? 'waiting' : 'completed';
+    if (!hasActionable) return hasVerify ? 'pending_verify' : hasWaiting ? 'waiting' : 'completed';
     return 'active';
   }
-  if (existingStatus === 'waiting' && !stepsChangedToActive) {
-    return 'waiting';
-  }
+  if (existingStatus === 'waiting' && !stepsChangedToActive) return 'waiting';
+  if (hasVerify && !hasActionable) return 'pending_verify';
   if (hasWaiting && !steps.some(s => s.status === 'in_progress')) return 'waiting';
   if (hasActionable) return 'active';
   return hasWaiting ? 'waiting' : 'completed';
@@ -138,6 +163,7 @@ function deriveStatus(explicitStatus, steps, existingStatus = null, stepsChanged
 
 function currentActionableStep(steps = []) {
   return steps.find(s => s.status === 'in_progress')
+    || steps.find(s => s.status === 'pending_verify')
     || steps.find(s => s.status === 'pending')
     || steps.find(s => s.status === 'waiting' || s.status === 'awaiting_user')
     || steps.find(s => s.status === 'blocked')
@@ -145,12 +171,20 @@ function currentActionableStep(steps = []) {
 }
 
 function taskPriority(task) {
-  const hasAlert = Boolean(task.alert && !task.alert.resolved);
-  if ((task.status === 'waiting' && task.has_prompt && !task.user_replied_at) || task.stalled || hasAlert) return 0;
+  if (task.gate?.locked || (task.status === 'waiting' && task.has_prompt && !task.user_replied_at) || task.stalled) return 0;
   if (task.status === 'active' && !task.runtime_status) return 1;
-  if (task.status === 'active' && task.runtime_status) return 2;
-  if (task.status === 'waiting') return 3;
-  return 4; // completed / stopped
+  if (task.status === 'pending_verify') return 2;
+  if (task.status === 'active' && task.runtime_status) return 3;
+  if (task.status === 'waiting') return 4;
+  return 5;
+}
+
+function formatShortQuiet(ms) {
+  const min = Math.max(1, Math.floor(ms / 60_000));
+  if (min < 60) return `${min} 分钟没动静`;
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return m ? `${h} 小时 ${m} 分没动静` : `${h} 小时没动静`;
 }
 
 export class TaskManager {
@@ -172,7 +206,7 @@ export class TaskManager {
       WHERE kind='platform-sessions' AND json_extract(data,'$.task_id')=?
       UNION ALL SELECT ${times} FROM json_each(?) AS linked JOIN records ON records.kind='platform-sessions' AND records.id=linked.value`);
     this.watchdogTasks = platform.store.db.prepare(`SELECT data FROM records WHERE kind='room-tasks'
-      AND (json_extract(data,'$.status') IN ('active','completed','stopped') OR json_extract(data,'$.stalled')
+      AND (json_extract(data,'$.status') IN ('active','pending_verify','completed','cancelled') OR json_extract(data,'$.stalled')
         OR (json_extract(data,'$.status')='waiting' AND json_extract(data,'$.has_prompt') AND json_extract(data,'$.user_replied_at') IS NOT NULL))
       ORDER BY created_at,rowid`);
   }
@@ -183,40 +217,42 @@ export class TaskManager {
     try {
       const nowIso = new Date().toISOString();
       for (const task of this.platform.store.list(taskRecords)) {
-        if (task.status === 'awaiting_user') {
-          const steps = (task.steps || []).map(s => (s.status === 'awaiting_user' ? { ...s, status: 'waiting' } : s));
-          this.platform.store.save(taskRecords, {
-            id: task.id,
-            status: 'waiting',
-            status_label: task.status_label || (task.has_prompt ? '待你确认' : '等待回复'),
-            steps,
-            updated_at: task.updated_at || nowIso,
-          });
-        } else if (task.status === 'cooling_down') {
-          const linked = (task.session_ids || [])
-            .map(sid => this.platform.store.get(sessionRecords, sid))
-            .filter(Boolean);
-          const hasRealRuntimeWait = linked.some(s =>
-            !s.authority_revoked && s.control?.state === 'active' &&
-            s.status === 'cooling_down');
-          if (hasRealRuntimeWait) {
-            this.platform.store.save(taskRecords, {
-              id: task.id,
-              status: 'active',
-              updated_at: task.updated_at || nowIso,
-            });
-          } else {
-            this.platform.store.save(taskRecords, {
-              id: task.id,
-              status: 'waiting',
-              status_label: task.status_label || cleanText(task.waiting_reason || '', 20) || '等待条件满足',
-              cooldown_until: null,
-              updated_at: task.updated_at || nowIso,
-            });
-          }
+        if (task.status === 'stopped' || task.status === 'cancelled' || task.auto_created === true) {
+          this.platform.store.remove(taskRecords, task.id);
+          continue;
         }
+        const patch = { id: task.id };
+        let dirty = false;
+        if (task.status === 'awaiting_user') {
+          patch.status = 'waiting';
+          patch.status_label = task.status_label || '等你确认';
+          patch.steps = (task.steps || []).map(s => (s.status === 'awaiting_user' ? { ...s, status: 'waiting' } : s));
+          dirty = true;
+        } else if (task.status === 'cooling_down') {
+          patch.status = 'active';
+          dirty = true;
+        } else if (task.status === 'completed' && Array.isArray(task.steps) && task.steps.some(s => ['in_progress', 'pending', 'pending_verify'].includes(s.status))) {
+          patch.steps = task.steps.map(s => (['in_progress', 'pending', 'pending_verify'].includes(s.status) ? { ...s, status: 'done', updated_at: nowIso } : s));
+          dirty = true;
+        }
+        if (task.parent_id === undefined) { patch.parent_id = null; dirty = true; }
+        if (task.gate === undefined) { patch.gate = null; dirty = true; }
+        if (dirty) this.platform.store.save(taskRecords, patch);
       }
     } catch {}
+  }
+
+  stewardBotId(room, task = null) {
+    if (room?.lead_bot_id && room.members?.includes(room.lead_bot_id)) return room.lead_bot_id;
+    return task?.owner_bot_id || null;
+  }
+
+  isStewardActor(room, actor, task = null) {
+    if (!actor || actor.kind === 'user' || actor.kind === 'platform') return true;
+    if (actor.kind !== 'bot') return false;
+    const steward = this.stewardBotId(room, task);
+    if (!steward) return true;
+    return actor.id === steward;
   }
 
   get(taskId) {
@@ -232,9 +268,130 @@ export class TaskManager {
       AND json_extract(data,'$.room_id')=? ORDER BY created_at,rowid`).all(roomId).map(row => JSON.parse(row.data));
   }
 
+  descendantIds(roomId, rootId) {
+    const all = this.rawForRoom(roomId);
+    const byParent = new Map();
+    for (const item of all) {
+      if (!item.parent_id) continue;
+      const list = byParent.get(item.parent_id) || [];
+      list.push(item.id);
+      byParent.set(item.parent_id, list);
+    }
+    const result = [rootId];
+    const visited = new Set(result);
+    for (let i = 0; i < result.length; i++) {
+      for (const childId of byParent.get(result[i]) || []) {
+        if (visited.has(childId)) continue;
+        visited.add(childId);
+        result.push(childId);
+      }
+    }
+    return result;
+  }
+
+  liveSessionsForTask(task) {
+    const linked = Array.isArray(task.session_ids) ? task.session_ids : [];
+    const rows = this.platform.store.db.prepare(`SELECT data FROM records INDEXED BY session_status WHERE kind='platform-sessions'
+      AND json_extract(data,'$.status') IN (${[...LIVE_SESSION_STATUSES].map(() => '?').join(',')})
+      AND NOT COALESCE(json_extract(data,'$.authority_revoked'),0) AND json_extract(data,'$.control.state')='active'
+      AND (json_extract(data,'$.task_id')=? OR id IN (SELECT value FROM json_each(?)))`)
+      .all(...LIVE_SESSION_STATUSES, task.id, JSON.stringify(linked));
+    const seen = new Set();
+    const out = [];
+    for (const row of rows) {
+      const s = JSON.parse(row.data);
+      if (seen.has(s.id)) continue;
+      seen.add(s.id);
+      out.push(s);
+    }
+    return out;
+  }
+
+  computeTaskLiveness(task, roomActivities = [], activeLeafTasks = null) {
+    const nowMs = Date.now();
+    const liveSessions = this.liveSessionsForTask(task);
+    const stepOwners = new Set((task.steps || []).filter(s => s.status === 'in_progress' && s.owner && s.owner !== 'user').map(s => s.owner));
+    const taskActorIds = new Set([...stepOwners, ...(task.owner_bot_id ? [task.owner_bot_id] : [])]);
+    const botTaskCount = new Map();
+    if (Array.isArray(activeLeafTasks)) {
+      for (const t of activeLeafTasks) {
+        const ids = new Set([
+          ...(t.owner_bot_id && t.owner_bot_id !== 'user' ? [t.owner_bot_id] : []),
+          ...(t.steps || []).filter(s => s.status === 'in_progress' && s.owner && s.owner !== 'user').map(s => s.owner),
+        ]);
+        for (const id of ids) botTaskCount.set(id, (botTaskCount.get(id) || 0) + 1);
+      }
+    }
+    const activeBotActivities = (roomActivities || []).filter(act =>
+      act.phase !== 'fast_read' && (
+        (act.task_id && act.task_id === task.id)
+        || (!act.task_id && act.bot_id && taskActorIds.has(act.bot_id) && (botTaskCount.get(act.bot_id) || 1) <= 1)
+      ));
+
+    let bestSilentMs = Infinity;
+    let bestActivityText = '';
+    const sessionSummaries = liveSessions.map(s => {
+      const silence = this.platform.exec?.liveSilenceInfo?.(s.id) || null;
+      const updatedMs = Date.parse(s.updated_at || s.created_at || 0) || nowMs;
+      const silentMs = silence ? silence.silentMs : Math.max(0, nowMs - updatedMs);
+      if (silentMs < bestSilentMs) {
+        bestSilentMs = silentMs;
+        bestActivityText = s.live_progress || silence?.lastActivity || s.work_summary || '';
+      }
+      return {
+        id: s.id,
+        engine: s.engine,
+        status: s.status,
+        bot_id: s.execution_actor?.id || s.owner?.id || s.bot_id || null,
+        work_summary: s.work_summary || null,
+        live_progress: s.live_progress || silence?.lastActivity || null,
+        silent_ms: silentMs,
+        started_at: s.created_at || null,
+      };
+    });
+
+    const hasCooling = liveSessions.some(s => s.status === 'cooling_down');
+    const hasNeedsInput = liveSessions.some(s => ['needs_input', 'awaiting_input'].includes(s.status));
+    const hasLiveProcess = liveSessions.length > 0;
+    const hasLiveBot = activeBotActivities.length > 0;
+    const hasLiveWork = hasLiveProcess || hasLiveBot;
+
+    if (!hasLiveProcess && hasLiveBot) {
+      bestSilentMs = 0;
+      bestActivityText = activeBotActivities[0]?.text || '';
+    }
+    const lastProgressMs = Date.parse(task.last_progress_at || task.updated_at || task.created_at || 0) || nowMs;
+    const silentMs = Number.isFinite(bestSilentMs) ? bestSilentMs : Math.max(0, nowMs - lastProgressMs);
+
+    let state = 'working';
+    if (task.status === 'completed') state = 'done';
+    else if (task.status === 'cancelled') state = 'cancelled';
+    else if (task.gate?.locked || task.status === 'waiting' || hasCooling || hasNeedsInput) state = 'waiting';
+    else if (task.status === 'pending_verify') state = hasLiveWork ? 'working' : 'waiting';
+    else if (hasLiveWork) state = silentMs >= WORK_QUIET_THRESHOLD_MS ? 'quiet' : 'working';
+    else state = (task.stalled || silentMs >= WORK_QUIET_THRESHOLD_MS) ? 'stalled' : 'idle';
+
+    return {
+      state,
+      has_live_work: hasLiveWork,
+      live_session_count: liveSessions.length,
+      silent_ms: silentMs,
+      activity_text: bestActivityText || task.live_summary || '',
+      live_sessions: sessionSummaries,
+      active_bot_ids: [...new Set([
+        ...sessionSummaries.map(s => s.bot_id).filter(Boolean),
+        ...activeBotActivities.map(a => a.bot_id).filter(Boolean),
+      ])],
+    };
+  }
+
   listForRoom(roomId) {
-    return this.rawForRoom(roomId)
-      .map(task => this.view(task))
+    const raw = this.rawForRoom(roomId);
+    if (!raw.length) return [];
+    const activities = this.platform.runtime?.roomActivities?.(roomId) || [];
+    const activeLeaves = this.activeLeafTasksOf(raw);
+    return raw
+      .map(task => this.view(task, activities, activeLeaves))
       .filter(Boolean)
       .sort((a, b) => {
         const pa = taskPriority(a);
@@ -244,7 +401,14 @@ export class TaskManager {
       });
   }
 
-  view(taskOrId) {
+  activeLeafTasksOf(rawTasks) {
+    const active = (rawTasks || []).filter(t => ['active', 'pending_verify'].includes(t.status));
+    const parentIds = new Set(active.map(t => t.parent_id).filter(Boolean));
+    const leaves = active.filter(t => !parentIds.has(t.id));
+    return leaves.length ? leaves : active;
+  }
+
+  view(taskOrId, roomActivities = null, activeLeafTasks = null) {
     const task = typeof taskOrId === 'string' ? this.get(taskOrId) : taskOrId;
     if (!task) return null;
     const steps = Array.isArray(task.steps) ? task.steps : [];
@@ -273,14 +437,23 @@ export class TaskManager {
     const runtime_status = liveCooling ? 'cooling_down' : null;
     const cooldown_until = liveCooling?.cooldown_until || null;
     const runtime_reason = liveCooling?.waiting_reason || null;
-    const status_label = task.status_label || (task.status === 'waiting' && task.has_prompt ? '待你确认' : null);
+    const activities = roomActivities ?? (this.platform.runtime?.roomActivities?.(task.room_id) || []);
+    const liveness = this.computeTaskLiveness(task, activities, activeLeafTasks);
+    const status_label = task.gate?.locked
+      ? '等你确认'
+      : task.status === 'pending_verify'
+        ? '待核实'
+        : (task.status_label || (task.status === 'waiting' && task.has_prompt ? '等你确认' : null));
     return {
       ...task,
       kind: 'task',
+      parent_id: task.parent_id ?? null,
+      gate: task.gate ?? null,
       intent: normalizeIntent(task.intent),
       status_label,
       runtime_status,
       runtime_reason,
+      liveness,
       session_ids: sessionIds,
       sessions,
       handoffs: this.listHandoffs(task.id, task.room_id),
@@ -288,7 +461,7 @@ export class TaskManager {
       live_summary: task.live_summary || '',
       alert: task.alert || null,
       cooldown_until,
-      waiting_reason: task.waiting_reason || runtime_reason || null,
+      waiting_reason: task.gate?.locked ? (task.gate.reason || task.waiting_reason || '已到达阶段确认点') : (task.waiting_reason || runtime_reason || null),
       progress: {
         done,
         total,
@@ -298,6 +471,164 @@ export class TaskManager {
         current_step_owner: active?.owner || task.owner_bot_id || null,
         current_step_status: active?.status || task.status,
       },
+    };
+  }
+
+  buildWorkState(roomId, context = { actor: { kind: 'user', id: 'user' } }) {
+    const room = this.platform.store.get('rooms', roomId);
+    const stop_epoch = this.platform.deliveries?.roomStopEpoch?.(roomId) ?? 0;
+    if (!room || room.archivedAt) {
+      return { stop_epoch, tasks: [], live_executions: [], active_wakeups: [], summary: { visible: false, tone: 'idle', live: false, title: '', progress: '', detail: '', started_at: null, silent_ms: 0, rail_pct: null } };
+    }
+    const activities = this.platform.runtime?.roomActivities?.(roomId) || [];
+    const raw = this.rawForRoom(roomId).filter(t => t.status !== 'cancelled');
+    const activeLeaves = this.activeLeafTasksOf(raw);
+    const tasks = raw
+      .map(t => this.view(t, activities, activeLeaves))
+      .filter(Boolean)
+      .sort((a, b) => {
+        const pa = taskPriority(a);
+        const pb = taskPriority(b);
+        if (pa !== pb) return pa - pb;
+        return String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || ''));
+      });
+
+    const live_executions = this.platform.executions?.roomLiveViews?.({ kind: 'room', id: roomId }, context) || [];
+    const active_wakeups = (this.platform.deliveries?.listRoomTimeWakeups?.(roomId) || []).map(w => ({
+      ...w,
+      bot_name: this.platform.actorLabel?.(w.bot_id) || w.bot_id,
+    }));
+
+    const summary = this.deriveWorkSummary(room, tasks, live_executions, activities);
+    return {
+      stop_epoch,
+      tasks,
+      live_executions,
+      active_wakeups,
+      summary,
+    };
+  }
+
+  deriveWorkSummary(room, tasks, liveExecutions, activities) {
+    const visibleTasks = tasks.filter(t => !(t.status === 'waiting' && t.has_prompt && t.user_replied_at));
+    const substantiveActs = (activities || []).filter(a => a.phase !== 'fast_read');
+    if (!visibleTasks.length && !liveExecutions.length && !substantiveActs.length) {
+      return { visible: false, tone: 'idle', live: false, title: '', progress: '', detail: '', started_at: null, silent_ms: 0, rail_pct: null };
+    }
+
+    if (!visibleTasks.length) {
+      const sessionExecs = liveExecutions.filter(e => e.execution_ref?.kind === 'session');
+      const primaryExec = sessionExecs[0] || liveExecutions[0] || null;
+      const primaryAct = substantiveActs[0] || null;
+      const botId = primaryExec?.execution_actor?.id || primaryExec?.bot_id || primaryAct?.bot_id || null;
+      const botName = botId ? (this.platform.actorLabel?.(botId) || botId) : '执行中';
+      const silence = primaryExec?.execution_ref?.id ? this.platform.exec?.liveSilenceInfo?.(primaryExec.execution_ref.id) : null;
+      const silentMs = silence?.silentMs ?? 0;
+      const isQuiet = Boolean(primaryExec && silentMs >= WORK_QUIET_THRESHOLD_MS);
+      const isWaiting = Boolean(primaryExec && ['cooling_down', 'needs_input', 'awaiting_input'].includes(primaryExec.status));
+      const detail = isWaiting
+        ? (primaryExec.waiting_reason || '等待处理')
+        : isQuiet
+          ? formatShortQuiet(silentMs)
+          : (primaryExec?.live_progress || primaryExec?.work_summary || primaryAct?.text || '处理中');
+      const startedAt = Date.parse(primaryExec?.created_at || primaryAct?.started_at || 0) || Date.now();
+      return {
+        visible: true,
+        tone: (isWaiting || isQuiet) ? 'warn' : 'ok',
+        live: !isWaiting && !isQuiet,
+        title: liveExecutions.length > 1 ? `${liveExecutions.length} 项进行中` : botName,
+        progress: '',
+        detail: cleanText(detail, 80),
+        started_at: startedAt,
+        silent_ms: silentMs,
+        rail_pct: null,
+      };
+    }
+
+    const parentIds = new Set(visibleTasks.map(t => t.parent_id).filter(Boolean));
+    const roots = visibleTasks.filter(t => !t.parent_id);
+    const leaves = visibleTasks.filter(t => !parentIds.has(t.id));
+    const displayLeaves = leaves.length ? leaves : visibleTasks;
+    const lockedParent = roots.find(r => r.gate?.locked) || visibleTasks.find(t => t.gate?.locked) || null;
+    const primaryLeaf = displayLeaves[0];
+    const primaryParent = primaryLeaf?.parent_id ? visibleTasks.find(t => t.id === primaryLeaf.parent_id) : (roots.length === 1 ? roots[0] : null);
+
+    if (lockedParent) {
+      const g = lockedParent.gate;
+      const prog = g?.total ? `${g.current ?? 0}/${g.total}` : '';
+      const pct = g?.total ? Math.min(100, Math.round(((g.current ?? 0) / g.total) * 100)) : null;
+      return {
+        visible: true,
+        tone: 'warn',
+        live: false,
+        title: lockedParent.title,
+        progress: prog,
+        detail: cleanText(g.reason || lockedParent.waiting_reason || '已完成当前阶段，等你确认', 80),
+        started_at: null,
+        silent_ms: 0,
+        rail_pct: pct,
+      };
+    }
+
+    const boundSessionIds = new Set(displayLeaves.flatMap(t => t.session_ids || []));
+    const unboundLiveSessionWorking = liveExecutions.some(e => {
+      if (e.execution_ref?.kind !== 'session') return false;
+      if (e.task_id || boundSessionIds.has(e.execution_ref.id)) return false;
+      if (['cooling_down', 'needs_input', 'awaiting_input'].includes(e.status)) return false;
+      const silence = this.platform.exec?.liveSilenceInfo?.(e.execution_ref.id);
+      return !silence || silence.silentMs < WORK_QUIET_THRESHOLD_MS;
+    });
+    const anyLive = displayLeaves.some(t => t.liveness?.state === 'working') || unboundLiveSessionWorking;
+    const anyWaiting = displayLeaves.some(t => t.liveness?.state === 'waiting' || t.status === 'waiting' || t.status === 'pending_verify');
+    const anyQuietOrStalled = displayLeaves.some(t => ['quiet', 'stalled'].includes(t.liveness?.state));
+    const tone = anyLive ? 'ok' : (anyWaiting || anyQuietOrStalled) ? 'warn' : (primaryLeaf?.status === 'completed' ? 'ok' : 'warn');
+
+    let title = primaryParent ? primaryParent.title : primaryLeaf.title;
+    let progress = '';
+    let railPct = null;
+    if (primaryParent?.gate?.total) {
+      const cur = Math.min(primaryParent.gate.total, (primaryParent.gate.current ?? 0) + (primaryLeaf && primaryLeaf.id !== primaryParent.id && primaryLeaf.status !== 'completed' ? 1 : 0));
+      progress = `${cur}/${primaryParent.gate.total}`;
+      railPct = Math.max(6, Math.round((cur / primaryParent.gate.total) * 100));
+    } else if (displayLeaves.length > 1 && !primaryParent) {
+      title = `${displayLeaves.length} 项进行中`;
+    } else if (primaryLeaf?.progress?.total > 1) {
+      progress = `${primaryLeaf.progress.done}/${primaryLeaf.progress.total}`;
+      railPct = primaryLeaf.status === 'completed' ? 100 : Math.max(8, Math.round((primaryLeaf.progress.done / primaryLeaf.progress.total) * 100));
+    }
+
+    let detail = '';
+    if (displayLeaves.length > 1 && !primaryParent) {
+      detail = displayLeaves.slice(0, 3).map(t => t.title).join(' · ');
+    } else if (primaryLeaf.status === 'completed') {
+      detail = '已完成';
+      railPct = 100;
+    } else if (primaryLeaf.status === 'pending_verify') {
+      detail = `${primaryLeaf.title} · 待核实`;
+    } else if (primaryLeaf.status === 'waiting') {
+      detail = primaryLeaf.waiting_reason || primaryLeaf.status_label || '等待中';
+    } else if (primaryLeaf.liveness?.state === 'stalled' || primaryLeaf.liveness?.state === 'quiet') {
+      const quietText = formatShortQuiet(primaryLeaf.liveness.silent_ms || WORK_QUIET_THRESHOLD_MS);
+      detail = primaryLeaf.audit_count > 0 ? `${quietText} · 核实中` : quietText;
+    } else {
+      const ownerId = primaryLeaf.progress?.current_step_owner || primaryLeaf.owner_bot_id;
+      const ownerName = ownerId && ownerId !== 'user' ? this.platform.actorLabel?.(ownerId) : '';
+      const act = primaryLeaf.liveness?.activity_text || primaryLeaf.live_summary || primaryLeaf.progress?.current_step_title || primaryLeaf.title;
+      detail = ownerName && !act.startsWith(ownerName) ? `${ownerName} · ${act}` : act;
+    }
+
+    const startedMs = Date.parse(primaryLeaf.created_at || 0) || null;
+    const minSilentMs = Math.min(...displayLeaves.map(t => t.liveness?.silent_ms ?? 0));
+    return {
+      visible: true,
+      tone,
+      live: anyLive,
+      title: cleanText(title, 60),
+      progress,
+      detail: cleanText(detail, 90),
+      started_at: anyLive ? startedMs : null,
+      silent_ms: Number.isFinite(minSilentMs) ? minSilentMs : 0,
+      rail_pct: railPct,
     };
   }
 
@@ -343,6 +674,24 @@ export class TaskManager {
     ) || null;
   }
 
+  findLockedGateForRoom(roomId, taskId = null) {
+    if (!roomId) return null;
+    const all = this.rawForRoom(roomId);
+    if (!all.length) return null;
+    if (taskId) {
+      const byId = new Map(all.map(t => [t.id, t]));
+      let cur = byId.get(taskId) || null;
+      const seen = new Set();
+      while (cur && !seen.has(cur.id)) {
+        seen.add(cur.id);
+        if (cur.gate?.locked) return cur;
+        cur = cur.parent_id ? byId.get(cur.parent_id) : null;
+      }
+      return null;
+    }
+    return all.find(t => t.gate?.locked) || null;
+  }
+
   appendMilestone(task, text, kind = 'progress') {
     const cleaned = cleanText(text, 120);
     if (!cleaned) return Array.isArray(task.milestones) ? task.milestones : [];
@@ -351,6 +700,29 @@ export class TaskManager {
     list.push({ id: randomUUID().slice(0, 8), text: cleaned, kind, at: new Date().toISOString() });
     if (list.length > MAX_MILESTONES) list.splice(0, list.length - MAX_MILESTONES);
     return list;
+  }
+
+  enqueueStewardEvent(room, stewardId, payload) {
+    if (!room || !stewardId) return null;
+    const bot = this.platform.store.get('platform-bots', stewardId);
+    if (!bot || bot.enabled === false || bot.archivedAt) return null;
+    const nowIso = new Date().toISOString();
+    const event = this.platform.store.save('platform-events', {
+      ...payload,
+      kind: 'event',
+      author: { kind: 'platform', id: 'platform' },
+      bot_id: stewardId,
+      space: { kind: 'room', id: room.id },
+      roomId: room.id,
+      time: nowIso,
+    });
+    this.platform.deliveries.enqueue(
+      stewardId,
+      event,
+      [{ id: keyOf('task_steward', payload.task_id || room.id, payload.type), revision: payload.revision || 1, kind: payload.type }],
+      [],
+    );
+    return event;
   }
 
   update(args, context) {
@@ -368,33 +740,42 @@ export class TaskManager {
       reject('task_not_found', `Task not found in this Room: ${explicitId}`, 404);
     }
 
+    const isSteward = this.isStewardActor(room, context.actor, existing);
+
     if (args.clear === true) {
+      if (!isSteward) {
+        reject('task_clear_forbidden', '仅群主（任务树总控）或用户可清除任务；若你已完成负责部分，请调用 update_task(task_id, status:"pending_verify") 提交交差由群主核实结案。', 403);
+      }
       if (existing) {
         if (context.actor.kind === 'bot' && this.taskHasLiveSessions(existing)) {
-          reject('task_has_live_sessions', 'Cannot clear a task that still has live running sessions; update or reuse this task_id instead.', 409);
+          reject('task_has_live_sessions', 'Cannot clear a task that still has live running sessions.', 409);
         }
-        this.remove(roomId, existing.id);
+        const ids = this.descendantIds(roomId, existing.id);
+        for (const id of ids) this.remove(roomId, id);
         return { room_id: roomId, task_id: existing.id, cleared: true, task: null };
       }
-      const clearable = this.rawForRoom(roomId).filter(t => (['completed', 'stopped', 'waiting'].includes(t.status) || t.stalled) && !this.taskHasLiveSessions(t));
+      const clearable = this.rawForRoom(roomId).filter(t => (['completed', 'cancelled', 'waiting'].includes(t.status) || t.stalled) && !this.taskHasLiveSessions(t));
       for (const item of clearable) this.remove(roomId, item.id);
       return { room_id: roomId, cleared: true, cleared_count: clearable.length, task: null };
     }
 
-    // Prevent simultaneous duplicate task cards (or upgrade an auto-created task seamlessly)
     if (!existing && context.actor.kind === 'bot') {
-      const liveStatuses = new Set(['active', 'waiting']);
+      const liveStatuses = new Set(['active', 'pending_verify', 'waiting']);
       const liveRoomTasks = this.rawForRoom(roomId).filter(t => liveStatuses.has(t.status));
       const reqOriginId = args.origin_message_id ? idOf(args.origin_message_id, 'event') : null;
-      const nowMs = Date.now();
-      const newRequest = Boolean(reqOriginId && args.title);
-      existing = (reqOriginId && liveRoomTasks.find(t => t.origin_message_id === reqOriginId))
-        || liveRoomTasks.find(t => t.auto_created && (!newRequest || !t.origin_message_id) && t.owner_bot_id === context.actor.id)
-        || liveRoomTasks.find(t => t.auto_created && (!newRequest || !t.origin_message_id) && liveRoomTasks.length === 1)
-        || (!newRequest && liveRoomTasks.find(t => (nowMs - (Date.parse(t.created_at || 0) || 0)) < 30_000))
-        || (!args.title && liveRoomTasks.length === 1 ? liveRoomTasks[0] : null)
-        || (!args.title ? liveRoomTasks.find(t => t.owner_bot_id === context.actor.id) : null)
-        || null;
+      const normTitle = args.title ? cleanText(args.title, 100).toLowerCase() : '';
+      if (normTitle) {
+        existing = liveRoomTasks.find(t => t.title.toLowerCase() === normTitle)
+          || (reqOriginId ? liveRoomTasks.find(t => t.origin_message_id === reqOriginId && (isSteward || t.owner_bot_id === context.actor.id)) : null)
+          || null;
+      } else {
+        const owned = liveRoomTasks.filter(t => t.owner_bot_id === context.actor.id);
+        const byStep = liveRoomTasks.filter(t => (t.steps || []).some(s => s.owner === context.actor.id && !['done', 'skipped'].includes(s.status)));
+        existing = (owned.length === 1 ? owned[0] : null)
+          || (byStep.length === 1 ? byStep[0] : null)
+          || (liveRoomTasks.length === 1 ? liveRoomTasks[0] : null)
+          || null;
+      }
     }
 
     const nowIso = new Date().toISOString();
@@ -403,23 +784,58 @@ export class TaskManager {
       reject('invalid_task', 'Creating a Room task requires a non-empty title');
     }
 
-    const title = args.title !== undefined ? cleanText(args.title, 100) : (existing?.title || '');
+    // Validate optional parent_id
+    let parent_id = existing?.parent_id ?? null;
+    if (args.parent_id !== undefined) {
+      if (args.parent_id === null || args.parent_id === '') {
+        if (isSteward || isCreating) parent_id = null;
+      } else {
+        const parentTask = this.get(args.parent_id);
+        if (!parentTask || parentTask.room_id !== roomId) reject('task_not_found', `Parent task not found in this Room: ${args.parent_id}`, 404);
+        if (existing && (parentTask.id === existing.id || this.descendantIds(roomId, existing.id).includes(parentTask.id))) {
+          reject('invalid_task', 'Circular parent_id is not allowed');
+        }
+        if (isSteward || isCreating) parent_id = parentTask.id;
+      }
+    }
+
+    // Physical gate enforcement when creating a new execute subtask under a locked gate
+    if (isCreating && context.actor.kind === 'bot' && args.intent !== 'inquiry') {
+      const locked = this.findLockedGateForRoom(roomId, parent_id);
+      if (locked) {
+        reject('gate_locked', `父目标「${locked.title}」已命中用户确认门禁，正在等待用户验收放行，暂不可开启下一阶段执行任务。`, 409);
+      }
+    }
+
+    const canEditHeader = isSteward || isCreating;
+    const title = (canEditHeader && args.title !== undefined)
+      ? cleanText(args.title, 100)
+      : (existing?.title || '');
     if (!title) reject('invalid_task', 'Task title cannot be empty');
 
-    const done_criteria = args.done_criteria !== undefined
+    const done_criteria = (canEditHeader && args.done_criteria !== undefined)
       ? cleanText(args.done_criteria, 400)
       : (existing?.done_criteria || '');
 
-    const owner_bot_id = args.owner !== undefined
-      ? (normalizeOwner(args.owner, room.members) || room.lead_bot_id || (context.actor.kind === 'bot' ? context.actor.id : null))
-      : (existing?.owner_bot_id || room.lead_bot_id || (context.actor.kind === 'bot' ? context.actor.id : null));
+    const owner_bot_id = (canEditHeader && args.owner !== undefined)
+      ? (normalizeOwner(args.owner, room.members) || (context.actor.kind === 'bot' ? context.actor.id : room.lead_bot_id || null))
+      : (existing?.owner_bot_id || (context.actor.kind === 'bot' ? context.actor.id : room.lead_bot_id || null));
 
     const origin_message_id = args.origin_message_id !== undefined
       ? (args.origin_message_id ? idOf(args.origin_message_id, 'event') : null)
       : (existing?.origin_message_id ?? null);
 
+    let gate = existing?.gate ?? null;
+    if (isSteward && args.gate !== undefined) {
+      // Locked user gates can ONLY be unlocked or removed by the User (via approveGate / user action), never bypassed by a Bot!
+      if (existing?.gate?.locked && context.actor.kind === 'bot' && (args.gate === null || args.gate?.locked === false)) {
+        reject('gate_locked', `目标「${existing.title}」的阶段门禁已锁定，仅可由用户批准放行或手动取消，Bot 不可自行解锁。`, 403);
+      }
+      gate = normalizeGate(args.gate, existing?.gate ?? null);
+    }
+
     let steps;
-    if (Array.isArray(args.steps)) {
+    if (Array.isArray(args.steps) && canEditHeader) {
       if (!args.steps.length || args.steps.length > 10) {
         reject('invalid_task', 'Task steps must contain 1 to 10 items');
       }
@@ -437,50 +853,98 @@ export class TaskManager {
       steps = [normalizeStep({ id: 's1', title, owner: owner_bot_id, status: 'in_progress' }, 0, room.members, nowIso, null)];
     }
 
+    let stepSubmittedVerify = false;
     if (Array.isArray(args.step_updates) && args.step_updates.length) {
       const byId = new Map(steps.map((s, idx) => [s.id, idx]));
       for (const patch of args.step_updates) {
         const idx = byId.get(patch.id);
         if (idx === undefined) {
           if (patch.title && steps.length < 10) {
-            const added = normalizeStep(patch, steps.length, room.members, nowIso, null);
+            const added = normalizeStep({ ...patch, owner: patch.owner ?? (context.actor.kind === 'bot' ? context.actor.id : null) }, steps.length, room.members, nowIso, null);
             byId.set(added.id, steps.length);
             steps.push(added);
+            if (added.status === 'pending_verify') stepSubmittedVerify = true;
             continue;
           }
           reject('invalid_task', `Step not found: ${patch.id}`, 404);
         }
-        steps[idx] = normalizeStep(patch, idx, room.members, nowIso, steps[idx]);
+        const prev = steps[idx];
+        // Non-stewards may only update steps assigned to themselves or unassigned
+        if (!isSteward && prev.owner && context.actor.kind === 'bot' && prev.owner !== context.actor.id) {
+          continue;
+        }
+        const effectivePatch = (!isSteward && patch.status === 'done')
+          ? { ...patch, status: 'pending_verify' }
+          : patch;
+        const nextStep = normalizeStep(effectivePatch, idx, room.members, nowIso, prev);
+        if (nextStep.status === 'pending_verify' && prev.status !== 'pending_verify') {
+          stepSubmittedVerify = true;
+        }
+        steps[idx] = nextStep;
       }
     }
 
     if (args.intent !== undefined && !TASK_INTENTS.has(args.intent)) {
       reject('invalid_task', `Invalid task intent: ${args.intent}`);
     }
-    const intent = args.intent !== undefined
+    const intent = (canEditHeader && args.intent !== undefined)
       ? args.intent
       : normalizeIntent(existing?.intent, 'inquiry');
 
     const normalizedInput = normalizeBusinessStatusInput(args.status, args.status_label, args.waiting_reason, existing);
+    let verificationRequested = stepSubmittedVerify;
+    let effectiveExplicitStatus = normalizedInput.status;
+
+    // Strict-out: Non-steward cannot formally close or cancel a task; convert to pending_verify & notify Steward!
+    if (!isSteward && (effectiveExplicitStatus === 'completed' || effectiveExplicitStatus === 'cancelled')) {
+      effectiveExplicitStatus = 'pending_verify';
+      verificationRequested = true;
+      steps = steps.map(s => (
+        context.actor.kind === 'bot' && (!s.owner || s.owner === context.actor.id) && ['in_progress', 'pending'].includes(s.status)
+          ? { ...s, status: 'pending_verify', updated_at: nowIso }
+          : s
+      ));
+    }
+
     const priorByIdMap = new Map((existing?.steps || []).map(s => [s.id, s]));
     const stepsChangedToActive = Boolean(existing?.steps) && (
       steps.some(step => {
         const prev = priorByIdMap.get(step.id);
         return step.status === 'in_progress' && (!prev || prev.status !== 'in_progress');
-      }) || (existing?.status === 'waiting' && normalizedInput.status === undefined && this.taskHasLiveSessions(existing) && steps.some(s => s.status === 'in_progress'))
+      }) || (existing?.status === 'waiting' && effectiveExplicitStatus === undefined && this.taskHasLiveSessions(existing) && steps.some(s => s.status === 'in_progress'))
     );
-    const status = deriveStatus(normalizedInput.status, steps, existing?.status ?? null, stepsChangedToActive);
+
+    let status = deriveStatus(effectiveExplicitStatus, steps, existing?.status ?? null, stepsChangedToActive);
+    if (!isSteward && status === 'completed') {
+      status = 'pending_verify';
+      verificationRequested = true;
+    }
+    if (status === 'pending_verify' && existing?.status !== 'pending_verify') {
+      verificationRequested = true;
+    }
+
+    // Strict step closure on completed (BUG-08 root fix)
+    if (status === 'completed') {
+      steps = steps.map(s => (['in_progress', 'pending', 'pending_verify', 'waiting', 'awaiting_user'].includes(s.status)
+        ? { ...s, status: 'done', updated_at: nowIso }
+        : s));
+    }
+
+    // Steward/User explicit cancel triggers full async termination (sessions + bots + deliveries)
+    if (status === 'cancelled' && existing) {
+      void this.cancel(roomId, existing.id, context.actor).catch(() => {});
+      return { room_id: roomId, task_id: existing.id, cancelled: true, task: null };
+    }
+
     const status_label = status === 'waiting'
-      ? (normalizedInput.status_label !== undefined
-          ? (normalizedInput.status_label || null)
-          : (existing?.status_label || null))
-      : (normalizedInput.status_label !== undefined
-          ? (normalizedInput.status_label || null)
-          : (status === 'active' ? (existing?.status === 'active' ? (existing?.status_label || null) : null) : null));
+      ? (normalizedInput.status_label !== undefined ? (normalizedInput.status_label || null) : (existing?.status_label || null))
+      : status === 'pending_verify'
+        ? '待核实'
+        : (normalizedInput.status_label !== undefined
+            ? (normalizedInput.status_label || null)
+            : (status === 'active' ? (existing?.status === 'active' ? (existing?.status_label || null) : null) : null));
     const waiting_reason = status === 'waiting'
-      ? (normalizedInput.waiting_reason !== undefined
-          ? (normalizedInput.waiting_reason || null)
-          : (existing?.waiting_reason || null))
+      ? (normalizedInput.waiting_reason !== undefined ? (normalizedInput.waiting_reason || null) : (existing?.waiting_reason || null))
       : null;
     const live_summary = args.live_summary !== undefined
       ? cleanText(args.live_summary, 140)
@@ -505,11 +969,13 @@ export class TaskManager {
     const saved = this.platform.store.save(taskRecords, {
       id: taskId,
       room_id: roomId,
+      parent_id,
       title,
       intent,
       done_criteria,
       status,
       status_label,
+      gate,
       auto_created: false,
       owner_bot_id,
       origin_message_id,
@@ -517,19 +983,18 @@ export class TaskManager {
       steps,
       live_summary,
       milestones,
-      alert: (status === 'completed' || status === 'stopped')
+      alert: status === 'completed'
         ? null
         : (existing?.alert && !existing.alert.resolved
             ? { ...existing.alert, resolved: true, resolved_at: nowIso }
             : (existing?.alert ?? null)),
       cooldown_until: null,
       waiting_reason,
-      continuation_count: substantiveChange ? 0 : (existing?.continuation_count ?? 0),
-      max_continuations: existing?.max_continuations ?? DEFAULT_MAX_CONTINUATIONS,
+      audit_count: substantiveChange ? 0 : (existing?.audit_count ?? 0),
+      last_audit_at: substantiveChange ? null : (existing?.last_audit_at ?? null),
       stalled: substantiveChange ? false : (existing?.stalled ?? false),
       stall_reason: substantiveChange ? null : (existing?.stall_reason ?? null),
       last_progress_at: substantiveChange ? nowIso : (existing?.last_progress_at || nowIso),
-      last_continued_at: substantiveChange ? null : (existing?.last_continued_at ?? null),
       user_replied_at: null,
       has_prompt: status === 'waiting'
         ? Boolean(!isCreating && existing?.status === 'waiting' && existing?.has_prompt)
@@ -540,21 +1005,155 @@ export class TaskManager {
       updated_by: context.actor,
     });
 
-    if (status === 'completed' || status === 'stopped') {
+    if (status === 'completed') {
       this.platform.runtime?.taskObserver?.destroyTrack?.(taskId);
-      try {
-        this.platform.room?.closeTaskPrompts?.(roomId, taskId, {
-          reason: status === 'completed' ? '任务已完成' : '任务已停止',
-        });
-      } catch {}
+      try { this.platform.room?.closeTaskPrompts?.(roomId, taskId, { reason: '任务已完成' }); } catch {}
+      if (existing?.status !== 'completed') {
+        try { this.platform.nerves?.noteTaskDelivered?.(saved); } catch {}
+        this.onChildCompletedCheckParentGate(room, saved, nowIso);
+      }
     }
-    if (status === 'completed' && existing?.status !== 'completed') {
-      try { this.platform.nerves?.noteTaskDelivered?.(saved); } catch {}
+
+    // Wake Steward deterministically when a specialist submits pending_verify
+    if (verificationRequested && context.actor.kind === 'bot') {
+      const stewardId = this.stewardBotId(room, saved);
+      if (stewardId && stewardId !== context.actor.id) {
+        const actorName = this.platform.actorLabel?.(context.actor.id) || context.actor.id;
+        this.enqueueStewardEvent(room, stewardId, {
+          id: keyOf('task.verify_request', saved.id, saved.revision),
+          type: 'task.verify_request',
+          task_id: saved.id,
+          parent_task_id: saved.parent_id,
+          task_title: saved.title,
+          submitted_by: context.actor.id,
+          revision: saved.revision,
+          guidance: `${actorName} 已提交任务「${saved.title}」（task_id: ${saved.id.slice(0, 8)}）的完成交差（pending_verify）。请核对交付质量、验收标准及是否命中阶段确认门禁：达标则调 update_task(task_id:"${saved.id.slice(0, 8)}", status:"completed") 正式结案（并按需开启下一项）；未达标则打回继续推进。`,
+        });
+      }
     }
 
     this.platform.emit('room', { id: roomId });
     this.platform.emit('execution', { room_id: roomId, task_id: taskId });
-    return this.view(saved);
+    const view = this.view(saved);
+    if (verificationRequested && !isSteward) {
+      return {
+        ...view,
+        verification_requested: true,
+        steward_note: '已提交交差（pending_verify），已通知群主核实并正式结案。',
+      };
+    }
+    if (!canEditHeader && (args.title !== undefined || args.done_criteria !== undefined || args.gate !== undefined)) {
+      return {
+        ...view,
+        steward_note: '仅群主可修改总目标标题、验收标准或门禁；你的步骤进展已正常保存。',
+      };
+    }
+    return view;
+  }
+
+  onChildCompletedCheckParentGate(room, childTask, nowIso) {
+    if (!childTask?.parent_id) return;
+    const parent = this.get(childTask.parent_id);
+    if (!parent || !parent.gate || ['completed', 'cancelled'].includes(parent.status)) return;
+    const counted = Array.isArray(parent.gate.counted_children) ? [...parent.gate.counted_children] : [];
+    if (counted.includes(childTask.id)) return;
+    counted.push(childTask.id);
+    const nextCurrent = (parent.gate.current ?? 0) + 1;
+    const hitGate = Boolean(parent.gate.next_at && nextCurrent >= parent.gate.next_at);
+    const nextGate = {
+      ...parent.gate,
+      current: nextCurrent,
+      counted_children: counted.slice(-100),
+      ...(hitGate ? {
+        locked: true,
+        locked_at: nowIso,
+        reason: parent.gate.label
+          ? `已达成「${parent.gate.label}」（${nextCurrent}${parent.gate.total ? `/${parent.gate.total}` : ''}），等你确认后继续`
+          : `已完成第 ${nextCurrent}${parent.gate.total ? `/${parent.gate.total}` : ''} 阶段，等你验收确认后继续`,
+      } : {}),
+    };
+    const savedParent = this.platform.store.save(taskRecords, {
+      id: parent.id,
+      gate: nextGate,
+      ...(hitGate ? {
+        status: 'waiting',
+        status_label: '等你确认',
+        waiting_reason: nextGate.reason,
+      } : {}),
+      last_progress_at: nowIso,
+      updated_at: nowIso,
+      revision: (parent.revision ?? 0) + 1,
+    });
+    if (hitGate) {
+      const stewardId = this.stewardBotId(room, savedParent);
+      if (stewardId) {
+        this.enqueueStewardEvent(room, stewardId, {
+          id: keyOf('goal.gate_reached', savedParent.id, nextCurrent),
+          type: 'goal.gate_reached',
+          task_id: savedParent.id,
+          child_task_id: childTask.id,
+          task_title: savedParent.title,
+          gate: nextGate,
+          revision: savedParent.revision,
+          guidance: `目标「${savedParent.title}」已达成第 ${nextCurrent}${nextGate.total ? `/${nextGate.total}` : ''} 阶段门禁，平台内核已物理锁定下一阶段写操作。请立刻向用户发一条简洁验收汇报（说明刚完成的内容与体验入口），并等用户在面板点击继续或明确答复放行后再开启下一阶段。`,
+        });
+      }
+    }
+  }
+
+  approveGate(roomId, taskId, actor = { kind: 'user', id: 'user' }) {
+    const room = this.platform.store.get('rooms', roomId);
+    if (!room) reject('room_not_found', 'Room not found', 404);
+    const task = taskId ? this.get(taskId) : this.rawForRoom(roomId).find(t => t.gate?.locked);
+    if (!task || task.room_id !== roomId) reject('task_not_found', 'Task not found in this Room', 404);
+    if (!task.gate) reject('invalid_task', 'Task does not have an active gate', 409);
+    const nowIso = new Date().toISOString();
+    const cur = task.gate.current ?? 0;
+    const nextAt = task.gate.every_n
+      ? (task.gate.total ? Math.min(task.gate.total, cur + task.gate.every_n) : cur + task.gate.every_n)
+      : null;
+    const nextGate = {
+      ...task.gate,
+      locked: false,
+      locked_at: null,
+      next_at: nextAt,
+      reason: '',
+    };
+    const saved = this.platform.store.save(taskRecords, {
+      id: task.id,
+      status: 'active',
+      status_label: null,
+      waiting_reason: null,
+      gate: nextGate,
+      stalled: false,
+      stall_reason: null,
+      audit_count: 0,
+      last_audit_at: null,
+      last_progress_at: nowIso,
+      updated_at: nowIso,
+      updated_by: actor,
+      revision: (task.revision ?? 0) + 1,
+    });
+    const stewardId = this.stewardBotId(room, saved);
+    if (stewardId) {
+      this.enqueueStewardEvent(room, stewardId, {
+        id: keyOf('goal.gate_approved', saved.id, saved.revision),
+        type: 'goal.gate_approved',
+        task_id: saved.id,
+        task_title: saved.title,
+        gate: nextGate,
+        revision: saved.revision,
+        guidance: `用户已在面板批准放行目标「${saved.title}」的阶段门禁（当前进度 ${cur}${nextGate.total ? `/${nextGate.total}` : ''}${nextAt ? `，下次确认点 ${nextAt}` : ''}）。请立即规划并推进下一阶段工作。`,
+      });
+      this.platform.runtime?.wake?.();
+    }
+    this.platform.emit('room', { id: roomId });
+    this.platform.emit('execution', { room_id: roomId, task_id: saved.id });
+    return {
+      room_id: roomId,
+      task: this.view(saved),
+      work_state: this.buildWorkState(roomId, { actor }),
+    };
   }
 
   bindSession(session, explicitTaskId = null) {
@@ -567,71 +1166,40 @@ export class TaskManager {
     let task = explicitTaskId ? this.get(explicitTaskId) : null;
     if (task && task.room_id !== roomId) task = null;
 
-    const liveStatuses = new Set(['active', 'waiting']);
     if (!task) {
-      const roomTasks = this.rawForRoom(roomId).filter(t => liveStatuses.has(t.status));
+      // Only consider active / pending_verify tasks — waiting tasks never block binding!
+      const activeTasks = this.rawForRoom(roomId).filter(t => ['active', 'pending_verify'].includes(t.status));
+      const parentIds = new Set(activeTasks.map(t => t.parent_id).filter(Boolean));
+      const leafTasks = activeTasks.filter(t => !parentIds.has(t.id));
+      const pool = leafTasks.length ? leafTasks : activeTasks;
+
       if (session.origin_message_id) {
-        task = roomTasks.find(t => t.origin_message_id === session.origin_message_id) || null;
+        task = pool.find(t => t.origin_message_id === session.origin_message_id) || null;
       }
       if (!task && session.owner?.kind === 'bot') {
-        const owned = roomTasks.filter(t => t.owner_bot_id === session.owner.id);
+        const owned = pool.filter(t => t.owner_bot_id === session.owner.id);
         if (owned.length === 1) task = owned[0];
       }
-      if (!task && roomTasks.length === 1) {
-        const sole = roomTasks[0];
-        if (!session.work_engine || sole.owner_bot_id === session.owner?.id || (Date.now() - (Date.parse(sole.created_at || 0) || 0)) < 120_000) {
-          task = sole;
-        }
+      if (!task && session.owner?.kind === 'bot') {
+        const byStep = pool.filter(t => (t.steps || []).some(s => s.owner === session.owner.id && !['done', 'skipped'].includes(s.status)));
+        if (byStep.length === 1) task = byStep[0];
+      }
+      if (!task && pool.length === 1) {
+        task = pool[0];
       }
     }
 
-    const nowIso = new Date().toISOString();
-    if (!task && session.work_engine) {
-      const taskId = randomUUID();
-      const title = cleanText(session.work_summary || `${session.work_engine.id} 后台任务`, 100);
-      const ownerId = session.owner?.kind === 'bot' ? session.owner.id : (room.lead_bot_id || null);
-      task = this.platform.store.save(taskRecords, {
-        id: taskId,
-        room_id: roomId,
-        title,
-        intent: session.access === 'read' ? 'inquiry' : 'execute',
-        done_criteria: '',
-        status: 'active',
-        auto_created: true,
-        owner_bot_id: ownerId,
-        origin_message_id: session.origin_message_id || null,
-        session_ids: [session.id],
-        steps: [normalizeStep({ id: 's1', title, owner: ownerId, status: 'in_progress' }, 0, room.members, nowIso, null)],
-        live_summary: cleanText(session.work_summary || '正在启动工作引擎…', 140),
-        milestones: [],
-        alert: null,
-        cooldown_until: null,
-        waiting_reason: null,
-        continuation_count: 0,
-        max_continuations: DEFAULT_MAX_CONTINUATIONS,
-        stalled: false,
-        stall_reason: null,
-        last_progress_at: nowIso,
-        last_continued_at: null,
-        user_replied_at: null,
-        has_prompt: false,
-        revision: 1,
-        created_at: nowIso,
-        updated_at: nowIso,
-        updated_by: session.owner || { kind: 'platform', id: 'platform' },
-      });
-      this.platform.emit('room', { id: roomId });
-      this.platform.emit('execution', { room_id: roomId, task_id: taskId });
-      return task.id;
-    }
-
+    // Never auto-create phantom "后台任务" cards!
     if (!task) return null;
+
+    const nowIso = new Date().toISOString();
     const sessionIds = Array.isArray(task.session_ids) ? [...task.session_ids] : [];
     if (!sessionIds.includes(session.id)) sessionIds.push(session.id);
     this.platform.store.save(taskRecords, {
       id: task.id,
       session_ids: sessionIds,
-      continuation_count: 0,
+      audit_count: 0,
+      last_audit_at: null,
       stalled: false,
       stall_reason: null,
       last_progress_at: nowIso,
@@ -642,106 +1210,50 @@ export class TaskManager {
     return task.id;
   }
 
-  resolveMessageTask(roomId, botId, { explicitTaskId = null, isInternalOnly = false, originMessageId = null, details = '', mentions = [] } = {}) {
+  resolveMessageTask(roomId, botId, { explicitTaskId = null, originMessageId = null, mentions = [] } = {}) {
     if (!roomId) return null;
     if (explicitTaskId) {
       const direct = this.get(explicitTaskId);
       if (direct && direct.room_id === roomId) return direct.id;
     }
     const byLatest = (a, b) => (Date.parse(b.updated_at || b.created_at || 0) || 0) - (Date.parse(a.updated_at || a.created_at || 0) || 0);
-    const liveStatuses = new Set(['active', 'waiting']);
-    const liveTasks = this.rawForRoom(roomId).filter(t => liveStatuses.has(t.status)).sort(byLatest);
+    const liveTasks = this.rawForRoom(roomId).filter(t => ['active', 'pending_verify', 'waiting'].includes(t.status)).sort(byLatest);
+    const parentIds = new Set(liveTasks.map(t => t.parent_id).filter(Boolean));
+    const leafTasks = liveTasks.filter(t => !parentIds.has(t.id));
+    const pool = leafTasks.length ? leafTasks : liveTasks;
     const mentionSet = new Set((Array.isArray(mentions) ? mentions : []).filter(Boolean));
+
     if (originMessageId) {
-      const byOrigin = liveTasks.find(t => t.origin_message_id === originMessageId);
+      const byOrigin = pool.find(t => t.origin_message_id === originMessageId);
       if (byOrigin) return byOrigin.id;
     }
     if (botId) {
-      const owned = liveTasks.filter(t => t.owner_bot_id === botId);
+      const owned = pool.filter(t => t.owner_bot_id === botId);
       if (owned.length === 1) return owned[0].id;
     }
-    if (liveTasks.length === 1) return liveTasks[0].id;
-    if (liveTasks.length > 1) {
+    if (pool.length === 1) return pool[0].id;
+    if (pool.length > 1) {
       if (mentionSet.size) {
-        const byMentionOwner = liveTasks.find(t => mentionSet.has(t.owner_bot_id));
+        const byMentionOwner = pool.find(t => mentionSet.has(t.owner_bot_id));
         if (byMentionOwner) return byMentionOwner.id;
-        const byMentionStep = liveTasks.find(t => (t.steps || []).some(s => mentionSet.has(s.owner?.id || s.owner) && !['done', 'skipped'].includes(s.status)));
+        const byMentionStep = pool.find(t => (t.steps || []).some(s => mentionSet.has(s.owner?.id || s.owner) && !['done', 'skipped'].includes(s.status)));
         if (byMentionStep) return byMentionStep.id;
       }
       if (botId) {
-        const byStepOwner = liveTasks.find(t => (t.steps || []).some(s => (s.owner?.id || s.owner) === botId && !['done', 'skipped'].includes(s.status)));
+        const byStepOwner = pool.find(t => (t.steps || []).some(s => (s.owner?.id || s.owner) === botId && !['done', 'skipped'].includes(s.status)));
         if (byStepOwner) return byStepOwner.id;
-        const byOwnerLatest = liveTasks.find(t => t.owner_bot_id === botId);
+        const byOwnerLatest = pool.find(t => t.owner_bot_id === botId);
         if (byOwnerLatest) return byOwnerLatest.id;
       }
-      if (isInternalOnly) return liveTasks[0].id;
     }
-
-    const recentWindowMs = isInternalOnly ? 600_000 : 180_000;
-    const recentDone = this.rawForRoom(roomId)
-      .filter(t => ['completed', 'stopped'].includes(t.status) && (Date.now() - (Date.parse(t.updated_at || 0) || 0)) < recentWindowMs)
-      .filter(t => !(originMessageId && t.origin_message_id && t.origin_message_id !== originMessageId))
-      .sort(byLatest);
-    if (originMessageId) {
-      const byOriginDone = recentDone.find(t => t.origin_message_id === originMessageId);
-      if (byOriginDone) return byOriginDone.id;
-    }
-    if (mentionSet.size) {
-      const byMentionDone = recentDone.find(t => mentionSet.has(t.owner_bot_id));
-      if (byMentionDone) return byMentionDone.id;
-    }
-    if (botId) {
-      const ownedDone = recentDone.find(t => t.owner_bot_id === botId);
-      if (ownedDone) return ownedDone.id;
-    }
-    if (recentDone.length === 1 || (isInternalOnly && recentDone.length > 0)) return recentDone[0].id;
-    if (!isInternalOnly) return null;
-    const room = this.platform.store.get('rooms', roomId);
-    if (!room || room.mode !== 'group') return null;
-    const nowIso = new Date().toISOString();
-    const taskId = randomUUID();
-    const firstLine = String(details || '').split(/\r?\n/).map(s => s.trim()).find(Boolean) || '';
-    const title = cleanText(firstLine.replace(/^[#*\-\s]+/, ''), 48) || '团队内部协作';
-    const ownerId = botId || room.lead_bot_id || null;
-    this.platform.store.save(taskRecords, {
-      id: taskId,
-      room_id: roomId,
-      title,
-      intent: 'inquiry',
-      done_criteria: '',
-      status: 'active',
-      auto_created: true,
-      owner_bot_id: ownerId,
-      origin_message_id: originMessageId || null,
-      session_ids: [],
-      steps: [normalizeStep({ id: 's1', title, owner: ownerId, status: 'in_progress' }, 0, room.members, nowIso, null)],
-      live_summary: cleanText(`正在协作：${title}`, 140),
-      milestones: [],
-      alert: null,
-      cooldown_until: null,
-      waiting_reason: null,
-      continuation_count: 0,
-      max_continuations: DEFAULT_MAX_CONTINUATIONS,
-      stalled: false,
-      stall_reason: null,
-      last_progress_at: nowIso,
-      last_continued_at: null,
-      user_replied_at: null,
-      has_prompt: false,
-      revision: 1,
-      created_at: nowIso,
-      updated_at: nowIso,
-      updated_by: botId ? { kind: 'bot', id: botId } : { kind: 'platform', id: 'platform' },
-    });
-    this.platform.emit('room', { id: roomId });
-    this.platform.emit('execution', { room_id: roomId, task_id: taskId });
-    return taskId;
+    // Never auto-create phantom "团队内部协作" cards!
+    return null;
   }
 
   recordHandoffActivity(taskId, message) {
     const task = this.get(taskId);
     if (!task) return;
-    if (task.status === 'completed' || task.status === 'stopped') {
+    if (['completed', 'cancelled'].includes(task.status)) {
       this.platform.emit('room', { id: task.room_id });
       return;
     }
@@ -759,7 +1271,7 @@ export class TaskManager {
   onSessionStateChange(sessionId, status, meta = {}) {
     const task = this.findBySession(sessionId);
     if (!task) return;
-    if (task.status === 'completed' || task.status === 'stopped') return;
+    if (['completed', 'cancelled'].includes(task.status)) return;
     const nowIso = new Date().toISOString();
     const patch = {
       id: task.id,
@@ -767,16 +1279,14 @@ export class TaskManager {
       updated_at: nowIso,
     };
 
-    // Session runtime transitions NEVER overwrite business task.status (e.g. a read-only exec
-    // reporting 'running' must never resurrect a 'waiting' task back to 'active').
-    // Runtime indicator (cooling_down) is derived live in view().
     if (status === 'cooling_down') {
       const summary = cleanText(meta.live_progress || '引擎配额冷却中，到点自动续跑', 140);
       if (task.status === 'active') patch.live_summary = summary;
       patch.milestones = this.appendMilestone(task, summary, 'cooldown');
     } else if (status === 'running') {
       if (task.status === 'active') {
-        patch.continuation_count = 0;
+        patch.audit_count = 0;
+        patch.last_audit_at = null;
         patch.stalled = false;
         patch.stall_reason = null;
       }
@@ -804,7 +1314,7 @@ export class TaskManager {
 
   recordObserverPanel(taskId, { live_summary = null, milestone = null } = {}) {
     const task = this.get(taskId);
-    if (!task || task.status === 'completed' || task.status === 'stopped') return null;
+    if (!task || ['completed', 'cancelled'].includes(task.status)) return null;
     const nowIso = new Date().toISOString();
     const cleanedSummary = cleanText(live_summary, 140);
     const cleanedMilestone = cleanText(milestone, 120);
@@ -817,7 +1327,6 @@ export class TaskManager {
     if (cleanedSummary) patch.live_summary = cleanedSummary;
     if (cleanedMilestone) patch.milestones = this.appendMilestone(task, cleanedMilestone, 'progress');
     const saved = this.platform.store.save(taskRecords, patch);
-    // Pure UI update via SSE: never generates a chat message and never wakes any Bot.
     this.platform.emit('room', { id: task.room_id });
     this.platform.emit('execution', { room_id: task.room_id, task_id: task.id });
     return saved;
@@ -825,7 +1334,7 @@ export class TaskManager {
 
   deliverTaskAlert(taskId, alert, { sessionId = null } = {}) {
     const task = this.get(taskId);
-    if (!task || task.status === 'completed' || task.status === 'stopped') return null;
+    if (!task || ['completed', 'cancelled'].includes(task.status)) return null;
     const room = this.platform.store.get('rooms', task.room_id);
     if (!room || room.archivedAt) return null;
     const nowIso = new Date().toISOString();
@@ -834,7 +1343,6 @@ export class TaskManager {
     const severity = alert?.severity === 'critical' ? 'critical' : 'warn';
     const kind = cleanText(alert?.kind || 'drift', 32) || 'drift';
     const suggestedAction = cleanText(alert?.suggested_action || 'inspect', 32) || 'inspect';
-    const liveStatuses = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'needs_input', 'awaiting_input']);
     const resolveActiveBot = botId => {
       if (!botId || botId === 'user' || !room.members.includes(botId)) return null;
       const bot = this.platform.store.get('platform-bots', botId);
@@ -843,28 +1351,14 @@ export class TaskManager {
     let resolvedSessionId = null;
     let ownerBot = null;
     if (sessionId) {
-      const flagged = this.platform.store.get('platform-sessions', sessionId);
+      const flagged = this.platform.store.get(sessionRecords, sessionId);
       const actorBot = resolveActiveBot(flagged?.execution_actor?.id || flagged?.owner?.id);
       if (actorBot) {
         ownerBot = actorBot;
         resolvedSessionId = flagged.id;
       }
     }
-    if (!ownerBot && Array.isArray(task.session_ids) && task.session_ids.length) {
-      for (const sid of [...task.session_ids].reverse()) {
-        const sess = this.platform.store.get('platform-sessions', sid);
-        if (!sess || sess.authority_revoked || !liveStatuses.has(sess.status)) continue;
-        const actorBot = resolveActiveBot(sess.execution_actor?.id || sess.owner?.id);
-        if (actorBot) {
-          ownerBot = actorBot;
-          resolvedSessionId = sess.id;
-          break;
-        }
-      }
-    }
-    if (!ownerBot) {
-      ownerBot = this.resolveTargetBot(room, task, null);
-    }
+    if (!ownerBot) ownerBot = this.resolveTargetBot(room, task, null);
     const alertRecord = {
       id: randomUUID().slice(0, 8),
       severity,
@@ -883,12 +1377,7 @@ export class TaskManager {
       updated_at: nowIso,
     });
     if (ownerBot) {
-      const flaggedSession = resolvedSessionId ? this.platform.store.get('platform-sessions', resolvedSessionId) : null;
-      const isPiTarget = flaggedSession?.engine === 'pi' || suggestedAction === 'upgrade_engine';
       const sessionHint = resolvedSessionId ? `（目标会话 session:${resolvedSessionId}）` : '';
-      const upgradeHint = isPiTarget && resolvedSessionId
-        ? `；若确凿超出轻量 Pi 能力圈或陷入死胡同/调用风暴，直接 stop_session(target:"${resolvedSessionId.slice(0, 8)}") 停掉 Pi 并把已探明线索整包交给工作台中对口的可用工具继续推进`
-        : '';
       const event = this.platform.store.save('platform-events', {
         id: keyOf('task.alert', task.id, alertRecord.id),
         kind: 'event',
@@ -904,7 +1393,7 @@ export class TaskManager {
         ...(resolvedSessionId ? { target_session_id: resolvedSessionId } : {}),
         session_ids: task.session_ids || [],
         alert: alertRecord,
-        guidance: `平台 Task Observer 在监控任务「${task.title}」${sessionHint}时发现异常（${kind} / ${severity}）：${summary}。此警报仅私下投递给你（群聊不可见）。请先核实该会话最新进展，再自行裁决：1) 属正常试错或误报则直接忽略；2) 轻偏航或需补充约束则用 send_input(kind:"steer") 轮内软引导（默认不打断当前轮次），把要求一次说准；3) 确凿原地打转、硬跑偏或触红线需立刻止损时才用 send_input(kind:"steer", interrupt:true) 原地硬中断改道${upgradeHint}；4) 若需用户做范围/取舍拍板，用 send（带 task_id:"${task.id}"）询问用户并更新 update_task。`,
+        guidance: `平台监控在任务「${task.title}」${sessionHint}中发现异常（${kind}/${severity}）：${summary}。此警报仅私下投递给你。请核实该会话最新进展后自行裁决：误报则忽略；轻偏航用 send_input(kind:"steer") 纠偏；确凿死循环或跑偏用 send_input(kind:"steer", interrupt:true) 或 stop_session 止损。`,
       });
       this.platform.deliveries.enqueue(
         ownerBot.id,
@@ -913,7 +1402,6 @@ export class TaskManager {
         [],
       );
     }
-
     this.platform.emit('room', { id: room.id });
     this.platform.emit('execution', { room_id: room.id, task_id: task.id });
     return alertRecord;
@@ -936,7 +1424,7 @@ export class TaskManager {
     const roomTasks = this.rawForRoom(roomId);
     if (!roomTasks.length) return;
     const isUserWaitingTask = task => {
-      if (!task || task.status !== 'waiting' || task.user_replied_at) return false;
+      if (!task || task.status !== 'waiting' || task.user_replied_at || task.gate?.locked) return false;
       if (task.has_prompt) return true;
       if (Array.isArray(task.steps) && task.steps.some(s => s.status === 'awaiting_user')) return true;
       return /(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|意见|决定)/i.test(`${task.status_label || ''} ${task.waiting_reason || ''}`);
@@ -944,10 +1432,11 @@ export class TaskManager {
     if (taskId) {
       const target = roomTasks.find(t => t.id === taskId);
       if (!target) return;
-      const markReplied = target.status === 'waiting';
+      const markReplied = target.status === 'waiting' && !target.gate?.locked;
       this.platform.store.save(taskRecords, {
         id: target.id,
-        continuation_count: 0,
+        audit_count: 0,
+        last_audit_at: null,
         stalled: false,
         stall_reason: null,
         ...(target.alert ? { alert: { ...target.alert, resolved: true } } : {}),
@@ -963,18 +1452,16 @@ export class TaskManager {
     let changed = false;
     const waitingUserTasks = roomTasks.filter(isUserWaitingTask);
     for (const task of roomTasks) {
-      if (task.status === 'completed' || task.status === 'stopped') {
-        const ageMs = Date.now() - (Date.parse(task.updated_at || 0) || 0);
-        if (ageMs >= 30_000) {
-          this.remove(roomId, task.id);
-          changed = true;
-        }
+      if (task.status === 'completed' || task.status === 'cancelled') {
+        this.remove(roomId, task.id);
+        changed = true;
         continue;
       }
       if (isUserWaitingTask(task) && waitingUserTasks.length === 1) {
         this.platform.store.save(taskRecords, {
           id: task.id,
-          continuation_count: 0,
+          audit_count: 0,
+          last_audit_at: null,
           stalled: false,
           stall_reason: null,
           user_replied_at: nowIso,
@@ -986,7 +1473,8 @@ export class TaskManager {
       } else if (task.stalled) {
         this.platform.store.save(taskRecords, {
           id: task.id,
-          continuation_count: 0,
+          audit_count: 0,
+          last_audit_at: null,
           stalled: false,
           stall_reason: null,
           last_progress_at: nowIso,
@@ -1002,10 +1490,13 @@ export class TaskManager {
   }
 
   onAwaitingUser(roomId, reason = '', { hasPrompt = false, taskId = null } = {}) {
-    const roomTasks = this.rawForRoom(roomId).filter(t => ['active', 'waiting'].includes(t.status));
+    const roomTasks = this.rawForRoom(roomId).filter(t => ['active', 'waiting', 'pending_verify'].includes(t.status));
+    const parentIds = new Set(roomTasks.map(t => t.parent_id).filter(Boolean));
+    const leaves = roomTasks.filter(t => !parentIds.has(t.id));
+    const pool = leaves.length ? leaves : roomTasks;
     const task = taskId
       ? roomTasks.find(t => t.id === taskId)
-      : (roomTasks.length === 1 ? roomTasks[0] : null);
+      : (pool.length === 1 ? pool[0] : null);
     if (!task) return;
     const nowIso = new Date().toISOString();
     const steps = (task.steps || []).map(s => ({ ...s }));
@@ -1015,11 +1506,11 @@ export class TaskManager {
     const hasLiveWork = this.taskHasLiveSessions(task) || steps.filter(s => s.status === 'in_progress').length > 1;
     const note = cleanText(reason, 260);
     if (hasLiveWork) {
-      // Non-blocking prompt: keep active work moving while surfacing the user prompt!
       this.platform.store.save(taskRecords, {
         id: task.id,
         waiting_reason: note || task.waiting_reason || null,
-        continuation_count: 0,
+        audit_count: 0,
+        last_audit_at: null,
         stalled: false,
         stall_reason: null,
         user_replied_at: null,
@@ -1039,11 +1530,12 @@ export class TaskManager {
     this.platform.store.save(taskRecords, {
       id: task.id,
       status: 'waiting',
-      status_label: hasPrompt ? '待你确认' : '等待回复',
+      status_label: hasPrompt ? '等你确认' : '等待回复',
       waiting_reason: note || task.waiting_reason || null,
       steps,
-      live_summary: note ? `等待确认：${note.slice(0, 120)}` : task.live_summary,
-      continuation_count: 0,
+      live_summary: note ? `等你确认：${note.slice(0, 120)}` : task.live_summary,
+      audit_count: 0,
+      last_audit_at: null,
       stalled: false,
       stall_reason: null,
       user_replied_at: null,
@@ -1063,7 +1555,8 @@ export class TaskManager {
     for (const task of targets) {
       const patch = { id: task.id, last_progress_at: nowIso };
       if (kind === 'session') {
-        patch.continuation_count = 0;
+        patch.audit_count = 0;
+        patch.last_audit_at = null;
         patch.stalled = false;
         patch.stall_reason = null;
       }
@@ -1071,53 +1564,127 @@ export class TaskManager {
     }
   }
 
-  async stop(roomId, taskId = null, actor = { kind: 'user', id: 'user' }) {
-    const targets = taskId
-      ? [this.get(taskId)].filter(t => t && t.room_id === roomId)
-      : this.rawForRoom(roomId);
-    const nowIso = new Date().toISOString();
+  // Synchronous phase of cancel: immediately deletes subtree tasks, closes prompts, destroys observer,
+  // purges task deliveries & pauses task-bound wakeups, and returns the live sessions/bots to terminate in parallel.
+  cancelSyncSubtree(roomId, taskId = null, _actor = { kind: 'user', id: 'user' }, { pauseWakeups = true, includeAllRoomSessions = false } = {}) {
+    const all = this.rawForRoom(roomId);
+    const targetIds = taskId ? this.descendantIds(roomId, taskId) : all.map(t => t.id);
+    const targetSet = new Set(targetIds);
+    const targets = all.filter(t => targetSet.has(t.id));
+    if (!targets.length) {
+      return { cancelledIds: [], sessionIds: [], affectedBotIds: [], roomNowEmptyOfActiveTasks: all.every(t => ['completed', 'cancelled'].includes(t.status)) };
+    }
+
+    const sessionIdSet = new Set();
+    const affectedBotSet = new Set();
     for (const task of targets) {
-      if (!['active', 'waiting'].includes(task.status)) continue;
-      // Stop linked live sessions for this task only when stopping a specific task
-      if (taskId) {
-        for (const sid of task.session_ids || []) {
-          const session = this.platform.store.get(sessionRecords, sid);
-          if (!session || session.authority_revoked || !this.platform.isActiveSession(session)) continue;
-          const target = { kind: 'session', id: sid };
-          const { record } = this.platform.calls.begin('stop_session', { actor });
-          try {
-            await this.platform.executions.stop(
-              { target, scope: 'target_and_owned_calls' },
-              { actor },
-              record,
-              actor?.kind === 'user' ? { suppressReceipt: true, suppressWake: true } : {},
-            );
-          } catch (error) {
-            this.platform.calls.fail(record.id, error);
-          }
+      if (task.owner_bot_id && task.owner_bot_id !== 'user') affectedBotSet.add(task.owner_bot_id);
+      for (const s of task.steps || []) {
+        if (s.owner && s.owner !== 'user' && !['done', 'skipped'].includes(s.status)) affectedBotSet.add(s.owner);
+      }
+      for (const sid of task.session_ids || []) sessionIdSet.add(sid);
+      for (const sess of this.liveSessionsForTask(task)) sessionIdSet.add(sess.id);
+    }
+
+    const remainingActive = all.filter(t => !targetSet.has(t.id) && !['completed', 'cancelled'].includes(t.status));
+    const roomNowEmptyOfActiveTasks = remainingActive.length === 0;
+    // Only whole-room stop sweeps unbound room sessions; single-task cancel strictly scopes to this subtree's owned sessions.
+    if (includeAllRoomSessions) {
+      for (const sess of this.platform.activeSessionRecords?.() || []) {
+        if (sess.authority_revoked) continue;
+        if (sess.origin_room?.id === roomId || (sess.space?.kind === 'room' && sess.space.id === roomId)) {
+          sessionIdSet.add(sess.id);
         }
       }
-      this.platform.store.save(taskRecords, {
-        id: task.id,
-        status: 'stopped',
-        status_label: null,
-        cooldown_until: null,
-        waiting_reason: null,
-        alert: null,
-        stalled: false,
-        stall_reason: null,
-        updated_at: nowIso,
-        updated_by: actor,
-        revision: (task.revision ?? 0) + 1,
-      });
+    }
+
+    // Bots that still own or work on ANOTHER remaining active task (or an unbound live session) stay alive
+    const busyElsewhereBots = new Set();
+    for (const rem of remainingActive) {
+      if (rem.owner_bot_id && rem.owner_bot_id !== 'user') busyElsewhereBots.add(rem.owner_bot_id);
+      for (const s of rem.steps || []) {
+        if (s.owner && s.owner !== 'user' && !['done', 'skipped'].includes(s.status)) busyElsewhereBots.add(s.owner);
+      }
+    }
+    if (!includeAllRoomSessions) {
+      for (const sess of this.platform.activeSessionRecords?.() || []) {
+        if (sess.authority_revoked || sessionIdSet.has(sess.id)) continue;
+        const inRoom = sess.origin_room?.id === roomId || (sess.space?.kind === 'room' && sess.space.id === roomId);
+        if (!inRoom) continue;
+        const botId = sess.execution_actor?.id || sess.owner?.id || sess.bot_id;
+        if (botId) busyElsewhereBots.add(botId);
+      }
+    }
+    const stopBotIds = [...affectedBotSet].filter(id => !busyElsewhereBots.has(id));
+
+    for (const task of targets) {
       this.platform.runtime?.taskObserver?.destroyTrack?.(task.id);
-      try {
-        this.platform.room?.closeTaskPrompts?.(roomId, task.id, { reason: '任务已停止' });
-      } catch {}
+      try { this.platform.room?.closeTaskPrompts?.(roomId, task.id, { reason: '任务已取消' }); } catch {}
+      this.platform.store.remove(taskRecords, task.id);
+    }
+    this.platform.deliveries?.purgeTaskDeliveries?.(roomId, targetIds, [...sessionIdSet]);
+    if (pauseWakeups) {
+      this.platform.deliveries?.pauseRoomTimeWakeups?.(roomId, { taskIds: targetIds, reason: 'task_cancelled' });
     }
     this.platform.emit('room', { id: roomId });
     this.platform.emit('execution', { room_id: roomId, ...(taskId ? { task_id: taskId } : {}) });
-    return taskId ? this.view(taskId) : this.listForRoom(roomId);
+
+    return {
+      cancelledIds: targetIds,
+      sessionIds: [...sessionIdSet],
+      affectedBotIds: stopBotIds,
+      roomNowEmptyOfActiveTasks,
+    };
+  }
+
+  cancelAllForRoomSync(roomId, actor = { kind: 'user', id: 'user' }, options = {}) {
+    return this.cancelSyncSubtree(roomId, null, actor, {
+      pauseWakeups: options.pauseWakeups !== false,
+      includeAllRoomSessions: true,
+    });
+  }
+
+  async cancel(roomId, taskId = null, actor = { kind: 'user', id: 'user' }) {
+    const syncResult = this.cancelSyncSubtree(roomId, taskId, actor);
+    const liveSessionsToStop = syncResult.sessionIds
+      .map(sid => this.platform.store.get(sessionRecords, sid))
+      .filter(s => s && !s.authority_revoked && this.platform.isActiveSession(s));
+
+    const stopPromises = liveSessionsToStop.map(async session => {
+      const target = { kind: 'session', id: session.id };
+      const { record } = this.platform.calls.begin('stop_session', { actor });
+      try {
+        await this.platform.executions.stop(
+          { target, scope: 'target_and_owned_calls' },
+          { actor },
+          record,
+          { suppressReceipt: true, suppressWake: true },
+        );
+      } catch (error) {
+        this.platform.calls.fail(record.id, error);
+      }
+    });
+
+    if (syncResult.affectedBotIds.length && this.platform.runtime?.stopRoomBots) {
+      stopPromises.push(this.platform.runtime.stopRoomBots(roomId, syncResult.affectedBotIds).catch(() => {}));
+    }
+
+    await Promise.allSettled(stopPromises);
+    // Final sweep & forced reconciliation so no zombie running session survives
+    this.platform.deliveries?.purgeTaskDeliveries?.(roomId, syncResult.cancelledIds, syncResult.sessionIds);
+    this.platform.executions?.forceStopStaleRoomSessions?.(roomId, syncResult.sessionIds);
+    this.platform.emit('room', { id: roomId });
+    this.platform.emit('execution', { room_id: roomId, ...(taskId ? { task_id: taskId } : {}) });
+    return {
+      room_id: roomId,
+      cancelled_task_ids: syncResult.cancelledIds,
+      stopped_sessions: liveSessionsToStop.length,
+      work_state: this.buildWorkState(roomId, { actor }),
+    };
+  }
+
+  async stop(roomId, taskId = null, actor = { kind: 'user', id: 'user' }) {
+    return this.cancel(roomId, taskId, actor);
   }
 
   resume(roomId, taskId, actor = { kind: 'user', id: 'user' }) {
@@ -1125,14 +1692,15 @@ export class TaskManager {
     if (!room) reject('room_not_found', 'Room not found', 404);
     const task = this.get(taskId);
     if (!task || task.room_id !== roomId) reject('task_not_found', 'Task not found in this Room', 404);
+    if (task.gate?.locked) {
+      return this.approveGate(roomId, taskId, actor);
+    }
     const nowIso = new Date().toISOString();
     const steps = (task.steps || []).map(step => (
       ['waiting', 'awaiting_user', 'blocked'].includes(step.status)
         ? { ...step, status: 'in_progress', updated_at: nowIso }
         : step
     ));
-    const hasActionable = steps.some(s => s.status === 'in_progress' || s.status === 'pending');
-    if (!hasActionable) reject('task_completed', 'All steps in this task are already complete', 409);
     const saved = this.platform.store.save(taskRecords, {
       id: task.id,
       status: 'active',
@@ -1141,21 +1709,32 @@ export class TaskManager {
       alert: null,
       cooldown_until: null,
       waiting_reason: null,
-      continuation_count: 0,
+      audit_count: 0,
+      last_audit_at: null,
       stalled: false,
       stall_reason: null,
       user_replied_at: null,
       has_prompt: false,
-      last_progress_at: new Date(Date.now() - TASK_IDLE_DEBOUNCE_MS).toISOString(),
-      last_continued_at: null,
+      last_progress_at: nowIso,
       updated_at: nowIso,
       updated_by: actor,
       revision: (task.revision ?? 0) + 1,
     });
+    const stewardId = this.stewardBotId(room, saved);
+    if (stewardId) {
+      this.enqueueStewardEvent(room, stewardId, {
+        id: keyOf('task.resume', saved.id, saved.revision),
+        type: 'task.audit',
+        task_id: saved.id,
+        task_title: saved.title,
+        revision: saved.revision,
+        guidance: `用户点击了继续推进任务「${saved.title}」（task_id: ${saved.id.slice(0, 8)}），请立即恢复推进或分配对应成员继续执行。`,
+      });
+      this.platform.runtime?.wake?.();
+    }
     this.platform.emit('room', { id: roomId });
     this.platform.emit('execution', { room_id: roomId, task_id: task.id });
-    this.tick();
-    return this.view(saved);
+    return { task: this.view(saved), work_state: this.buildWorkState(roomId, { actor }) };
   }
 
   remove(roomId, taskId = null) {
@@ -1174,13 +1753,16 @@ export class TaskManager {
   dismissWaiting(roomId, taskId = null) {
     const nowIso = new Date().toISOString();
     const isWaitingForUser = task => {
-      if (!task || !['waiting', 'awaiting_user'].includes(task.status) || task.user_replied_at || task.runtime_status) return false;
+      // Locked milestone gates must never be silently dismissed/unlocked by dismissing an ordinary waiting reply!
+      if (!task || task.status !== 'waiting' || task.user_replied_at || task.runtime_status || task.gate?.locked) return false;
       const hasAwaitingStep = Array.isArray(task.steps) && task.steps.some(s => s.status === 'awaiting_user');
       const text = `${task.status_label || ''} ${task.waiting_reason || ''}`;
-      return Boolean(task.status === 'awaiting_user' || task.has_prompt || hasAwaitingStep || /(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|决定|意见)/i.test(text));
+      return Boolean(task.has_prompt || hasAwaitingStep || /(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|决定|意见)/i.test(text));
     };
     const all = this.rawForRoom(roomId);
-    const targets = all.filter(task => (taskId && task.id === taskId && ['waiting', 'awaiting_user'].includes(task.status)) || isWaitingForUser(task));
+    const targets = taskId
+      ? all.filter(task => task.id === taskId && task.status === 'waiting' && !task.gate?.locked)
+      : all.filter(isWaitingForUser);
     const botIds = new Set();
     const removedTaskIds = [];
     let mutated = false;
@@ -1214,14 +1796,7 @@ export class TaskManager {
   }
 
   taskHasLiveSessions(task) {
-    const linked = task.session_ids || [];
-    return Boolean(this.platform.store.db.prepare(`SELECT 1 FROM records INDEXED BY session_status WHERE kind='platform-sessions'
-      AND json_extract(data,'$.status') IN (${[...LIVE_SESSION_STATUSES].map(() => '?').join(',')})
-      AND NOT COALESCE(json_extract(data,'$.authority_revoked'),0) AND json_extract(data,'$.control.state')='active'
-      AND (json_extract(data,'$.task_id')=? OR id IN (SELECT value FROM json_each(?))
-        OR (? AND json_extract(data,'$.origin_room.id')=? AND (json_extract(data,'$.owner.id')=? OR json_extract(data,'$.execution_actor.id')=?)))
-      LIMIT 1`).get(...LIVE_SESSION_STATUSES, task.id, JSON.stringify(linked), !linked.length && task.owner_bot_id ? 1 : 0,
-      task.room_id, task.owner_bot_id ?? null, task.owner_bot_id ?? null));
+    return this.liveSessionsForTask(task).length > 0;
   }
 
   roomHasPendingDeliveries(roomId) {
@@ -1229,25 +1804,11 @@ export class TaskManager {
   }
 
   roomHasPendingTimeWakeup(roomId, task, nowMs) {
-    const taskCreatedMs = Date.parse(task.created_at || 0) || 0;
-    const room = this.platform.store.get('rooms', roomId);
-    const members = new Set(room?.members || []);
-    const wakeups = this.platform.store.db.prepare(`SELECT data FROM records WHERE kind='platform-wakeups'
-      AND json_extract(data,'$.rule.kind')='time' AND json_extract(data,'$.enabled')
-      AND json_extract(data,'$.archived') IS NOT 1 AND json_extract(data,'$.member_active') IS NOT 0
-      AND CAST(json_extract(data,'$.next_due') AS REAL)>?`).all(nowMs);
-    for (const row of wakeups) {
-      const wakeup = JSON.parse(row.data);
-      const nextDue = Number(wakeup.next_due);
-      if (!Number.isFinite(nextDue) || nextDue <= nowMs) continue;
-      const scopeRoom = wakeup.rule.room || (wakeup.rule.scope?.kind === 'room' ? wakeup.rule.scope.id : null);
-      if (scopeRoom && scopeRoom !== roomId) continue;
-      if (!scopeRoom && !members.has(wakeup.bot_id)) continue;
-      const isOneShot = !wakeup.rule.interval_ms;
-      const createdMs = Date.parse(wakeup.createdAt || wakeup.created_at || 0) || 0;
-      const updatedMs = Date.parse(wakeup.updatedAt || wakeup.updated_at || 0) || 0;
-      const awaitingFirstRun = !wakeup.last_event_id && Math.max(createdMs, updatedMs) >= taskCreatedMs;
-      if (isOneShot || awaitingFirstRun) return true;
+    const wakeups = this.platform.deliveries?.listRoomTimeWakeups?.(roomId) || [];
+    for (const w of wakeups) {
+      if (w.next_due <= nowMs) continue;
+      if (w.task_id && w.task_id === task.id) return true;
+      if (!w.interval_ms) return true;
     }
     return false;
   }
@@ -1271,185 +1832,124 @@ export class TaskManager {
     return null;
   }
 
+  taskHasPendingDeliveries(roomId, task) {
+    const sessionSet = new Set(task.session_ids || []);
+    const pendingRows = this.platform.store.db.prepare(`SELECT data FROM records WHERE kind='platform-deliveries'
+      AND json_extract(data,'$.status') IN ('pending','received','unknown')`).all();
+    for (const row of pendingRows) {
+      const item = JSON.parse(row.data);
+      const ev = item.event;
+      const evRoom = ev?.space?.kind === 'room' ? ev.space.id : ev?.roomId;
+      if (evRoom !== roomId) continue;
+      if (ev?.task_id === task.id || ev?.parent_task_id === task.id) return true;
+      if (ev?.target?.kind === 'session' && sessionSet.has(ev.target.id)) return true;
+      if (ev?.session_id && sessionSet.has(ev.session_id)) return true;
+    }
+    return false;
+  }
+
   tick() {
     if (this.platform.draining || !this.platform.runtime) return;
     this.ensureMigrated();
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
-    for (const row of this.watchdogTasks.all()) {
-      const task = JSON.parse(row.data);
+    const rows = this.watchdogTasks.all().map(r => JSON.parse(r.data));
+    const activeParentIds = new Set(rows.filter(t => ['active', 'pending_verify'].includes(t.status) && t.parent_id).map(t => t.parent_id));
+    const roomActivitiesCache = new Map();
+    const roomTasksCache = new Map();
+
+    for (const task of rows) {
       const room = this.platform.store.get('rooms', task.room_id);
       if (!room || room.mode !== 'group' || room.archivedAt) continue;
 
-      if (task.status !== 'active' || task.stalled) {
-        const clearAfterMs = task.status === 'waiting' && task.has_prompt && task.user_replied_at ? REPLIED_AWAITING_CLEAR_MS
-          : ['completed','stopped'].includes(task.status) ? COMPLETED_CLEAR_MS : task.stalled ? STALLED_CLEAR_MS : null;
-        if (clearAfterMs == null || nowMs - (Date.parse(task.updated_at || 0) || 0) < clearAfterMs) continue;
-        if (this.taskHasLiveSessions(task)) continue;
-        if (this.roomHasPendingDeliveries(room.id)) continue;
-        if (this.platform.runtime.roomHasActiveWork?.(room.id)) continue;
-        const lastActivityMs = Math.max(
+      // Clean out cancelled tasks immediately and completed tasks after 20s
+      if (task.status === 'cancelled') {
+        this.remove(room.id, task.id);
+        continue;
+      }
+      if (task.status === 'completed' || (task.status === 'waiting' && task.has_prompt && task.user_replied_at)) {
+        const clearAfterMs = task.status === 'completed' ? COMPLETED_CLEAR_MS : REPLIED_AWAITING_CLEAR_MS;
+        const lastMs = Math.max(
           Date.parse(task.user_replied_at || 0) || 0,
-          Date.parse(task.last_progress_at || 0) || 0,
           Date.parse(task.updated_at || 0) || 0,
           this.latestTaskSessionFinishMs(task),
         );
-        // General 'waiting' tasks stay alive until satisfied or closed (never 10-min auto-purged).
-        // Only interactive prompt cards already answered by the user settle cleanly after 8s.
-        if (nowMs - lastActivityMs >= clearAfterMs) {
+        if (nowMs - lastMs >= clearAfterMs && !this.taskHasLiveSessions(task)) {
           this.remove(room.id, task.id);
         }
         continue;
       }
+
+      if (task.stalled || task.status === 'waiting' || task.gate?.locked) continue;
+      // Skip parent container if an active child task is currently running under it
+      if (activeParentIds.has(task.id)) continue;
       if (this.platform.deliveries.roomChainState(room.id)?.paused) continue;
+      if ((task.session_ids || []).some(id => this.platform.store.get(sessionRecords, id)?.status === 'cooling_down')) continue;
 
-      // Skip continuation watchdog when an attached live session is kernel-parked (cooling_down)
-      if ((task.session_ids || []).some(id => this.platform.store.get(sessionRecords, id)?.status === 'cooling_down')) {
-        continue;
-      }
-
-      const steps = Array.isArray(task.steps) ? task.steps : [];
-      const currentStep = steps.find(s => s.status === 'in_progress') || steps.find(s => s.status === 'pending');
-      if (!currentStep) {
-        const hasWaitingStep = steps.some(s => ['waiting', 'awaiting_user', 'blocked'].includes(s.status));
-        const nextStatus = hasWaitingStep ? 'waiting' : 'completed';
-        this.platform.store.save(taskRecords, {
-          id: task.id,
-          status: nextStatus,
-          ...(hasWaitingStep && !task.status_label ? { status_label: '等待条件满足' } : {}),
-          updated_at: nowIso,
-        });
-        if (nextStatus === 'completed') {
-          this.platform.runtime?.taskObserver?.destroyTrack?.(task.id);
-          try {
-            this.platform.room?.closeTaskPrompts?.(room.id, task.id, { reason: '任务已完成' });
-          } catch {}
-        }
-        this.platform.emit('room', { id: room.id });
-        this.platform.emit('execution', { room_id: room.id, task_id: task.id });
-        continue;
-      }
-
-      if (this.taskHasLiveSessions(task)) continue;
-      if (this.roomHasPendingDeliveries(room.id)) continue;
-      if (this.platform.runtime.roomHasActiveWork?.(room.id)) continue;
+      // Per-task scoped liveness check so parallel work in the same room never indefinitely defers auditing an abandoned sibling card!
+      if (!roomActivitiesCache.has(room.id)) roomActivitiesCache.set(room.id, this.platform.runtime.roomActivities?.(room.id) || []);
+      if (!roomTasksCache.has(room.id)) roomTasksCache.set(room.id, this.activeLeafTasksOf(this.rawForRoom(room.id)));
+      const liveness = this.computeTaskLiveness(task, roomActivitiesCache.get(room.id), roomTasksCache.get(room.id));
+      if (liveness.has_live_work) continue;
+      if (this.taskHasPendingDeliveries(room.id, task)) continue;
       if (this.roomHasPendingTimeWakeup(room.id, task, nowMs)) continue;
 
-      const latestMsg = this.platform.room.latestMessage.get(room.id);
-      const latestMsgMs = latestMsg ? (Date.parse(JSON.parse(latestMsg.data).createdAt || 0) || 0) : 0;
+      const lastAuditMs = Date.parse(task.last_audit_at || 0) || 0;
       const lastActivityMs = Math.max(
         Date.parse(task.last_progress_at || 0) || 0,
-        Date.parse(task.last_continued_at || 0) || 0,
         Date.parse(task.updated_at || 0) || 0,
-        latestMsgMs,
         this.latestTaskSessionFinishMs(task),
       );
-      if (nowMs - lastActivityMs < TASK_IDLE_DEBOUNCE_MS) continue;
+      const auditCount = task.audit_count || 0;
+      const requiredGapMs = auditCount === 0 ? TASK_AUDIT_IDLE_MS : TASK_AUDIT_REPEAT_MS;
+      if (nowMs - Math.max(lastActivityMs, lastAuditMs) < requiredGapMs) continue;
 
-      // Auto-created implicit tasks cleanly auto-complete once all sessions and deliveries settle
-      if (task.auto_created) {
-        const doneSteps = steps.map(s => (['in_progress', 'pending'].includes(s.status) ? { ...s, status: 'done', updated_at: nowIso } : s));
-        this.platform.store.save(taskRecords, {
-          id: task.id,
-          status: 'completed',
-          steps: doneSteps,
-          updated_at: nowIso,
-        });
-        this.platform.runtime?.taskObserver?.destroyTrack?.(task.id);
-        try {
-          this.platform.room?.closeTaskPrompts?.(room.id, task.id, { reason: '任务已完成' });
-        } catch {}
-        this.platform.emit('room', { id: room.id });
-        this.platform.emit('execution', { room_id: room.id, task_id: task.id });
-        continue;
-      }
+      const stewardId = this.stewardBotId(room, task);
+      if (!stewardId) continue;
 
-      const taskIntent = normalizeIntent(task.intent);
-      const maxAttempts = Number.isSafeInteger(task.max_continuations) && task.max_continuations > 0
-        ? task.max_continuations
-        : DEFAULT_MAX_CONTINUATIONS;
-      const nextCount = (task.continuation_count || 0) + 1;
+      const steps = Array.isArray(task.steps) ? task.steps : [];
+      const currentStep = currentActionableStep(steps);
+      const assigneeId = currentStep?.owner || task.owner_bot_id || null;
+      const assigneeName = assigneeId && assigneeId !== 'user' ? (this.platform.actorLabel?.(assigneeId) || assigneeId) : '相关成员';
 
-      if (nextCount > maxAttempts) {
-        const targetBot = this.resolveTargetBot(room, task, null);
+      if (auditCount >= MAX_TASK_AUDITS) {
         this.platform.store.save(taskRecords, {
           id: task.id,
           stalled: true,
-          stall_reason: `步骤「${currentStep.title}」连续 ${maxAttempts} 次自动续推后仍无实际进展，已暂停等待处理`,
-          continuation_count: maxAttempts,
-          last_continued_at: nowIso,
+          stall_reason: '无运行进程且长时间未更新',
           updated_at: nowIso,
         });
-        if (targetBot) {
-          const event = this.platform.store.save('platform-events', {
-            id: keyOf('task.stalled', task.id, task.revision, nowMs),
-            kind: 'event',
-            type: 'task.stalled',
-            author: { kind: 'platform', id: 'platform' },
-            bot_id: targetBot.id,
-            space: { kind: 'room', id: room.id },
-            roomId: room.id,
-            time: nowIso,
-            task_id: task.id,
-            task_title: task.title,
-            task_intent: taskIntent,
-            done_criteria: task.done_criteria || '',
-            current_step: currentStep,
-            steps,
-            guidance: `任务「${task.title}」（task_id: ${task.id.slice(0, 8)}）在连续自动续推后仍无实际工具进展，已触发防空转熔断。请向用户坦诚复盘当前真实卡点并调用 update_task(task_id:"${task.id.slice(0, 8)}") 标记 waiting（附 status_label）/ completed / stopped。`,
-          });
-          this.platform.deliveries.enqueue(
-            targetBot.id,
-            event,
-            [{ id: keyOf('task_loop', task.id), revision: task.revision, kind: 'task_loop' }],
-            [],
-          );
-        }
         this.platform.emit('room', { id: room.id });
         this.platform.emit('execution', { room_id: room.id, task_id: task.id });
         continue;
       }
 
-      const targetBot = this.resolveTargetBot(room, task, currentStep);
-      if (!targetBot) continue;
-
+      const nextAudit = auditCount + 1;
+      const silentMin = Math.max(1, Math.round((nowMs - lastActivityMs) / 60_000));
       this.platform.store.save(taskRecords, {
         id: task.id,
-        continuation_count: nextCount,
-        last_continued_at: nowIso,
+        audit_count: nextAudit,
+        last_audit_at: nowIso,
         updated_at: nowIso,
       });
 
-      const continueGuidance = taskIntent === 'inquiry'
-        ? `任务「${task.title}」（task_id: ${task.id.slice(0, 8)}，调研探讨 inquiry）步骤 [${currentStep.id}]「${currentStep.title}」尚未完结但关联工作会话已空闲（自动续推 ${nextCount}/${maxAttempts}）。严禁改线上或设周期提醒：若需继续只读查证请立刻调工具；若已查清需等待用户或外部条件，调 update_task(task_id:"${task.id.slice(0, 8)}", status:"waiting", status_label:"等待确认")；若已答复完结，标 completed。`
-        : `任务「${task.title}」（task_id: ${task.id.slice(0, 8)}，施工执行 execute）步骤 [${currentStep.id}]「${currentStep.title}」尚未完结但关联工作会话已空闲（自动续推 ${nextCount}/${maxAttempts}）。请按已授权范围调工具/续跑原会话推进；若需等待外部条件或用户拍板请标 waiting（附自由 status_label 与 waiting_reason）或 stopped；若全部完成请标 completed 并向用户交付。`;
+      const guidance = task.status === 'pending_verify'
+        ? `任务「${task.title}」（task_id: ${task.id.slice(0, 8)}）处于待核实（pending_verify）状态已 ${silentMin} 分钟。请核查交付结果：达标请调 update_task(task_id:"${task.id.slice(0, 8)}", status:"completed") 正式结案；未达标请打回 ${assigneeName} 继续完成。`
+        : `定时活性巡检（${nextAudit}/${MAX_TASK_AUDITS}）：任务「${task.title}」（task_id: ${task.id.slice(0, 8)}，当前负责：${assigneeName}）名下已无任何活进程且静默 ${silentMin} 分钟。请核实进展：若尚未完成请 @${assigneeName} 确认是否遇到卡点或推进执行；若已实际完成请核实后调 update_task(task_id:"${task.id.slice(0, 8)}", status:"completed") 结案；若需等待用户/外部条件请标 status:"waiting"。`;
 
-      const event = this.platform.store.save('platform-events', {
-        id: keyOf('task.continue', task.id, task.revision, nextCount, nowMs),
-        kind: 'event',
-        type: 'task.continue',
-        author: { kind: 'platform', id: 'platform' },
-        bot_id: targetBot.id,
-        space: { kind: 'room', id: room.id },
-        roomId: room.id,
-        time: nowIso,
+      this.enqueueStewardEvent(room, stewardId, {
+        id: keyOf('task.audit', task.id, task.revision, nextAudit, nowMs),
+        type: 'task.audit',
         task_id: task.id,
+        parent_task_id: task.parent_id,
         task_title: task.title,
-        task_intent: taskIntent,
-        done_criteria: task.done_criteria || '',
-        current_step: currentStep,
-        steps,
-        attempt: nextCount,
-        max_attempts: maxAttempts,
-        guidance: continueGuidance,
+        assignee_id: assigneeId,
+        audit_attempt: nextAudit,
+        max_audits: MAX_TASK_AUDITS,
+        revision: task.revision,
+        guidance,
       });
-      this.platform.deliveries.enqueue(
-        targetBot.id,
-        event,
-        [{ id: keyOf('task_loop', task.id), revision: task.revision, kind: 'task_loop' }],
-        [],
-      );
       this.platform.emit('room', { id: room.id });
       this.platform.emit('execution', { room_id: room.id, task_id: task.id });
     }

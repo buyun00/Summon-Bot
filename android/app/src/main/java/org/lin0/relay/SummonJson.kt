@@ -43,6 +43,14 @@ sealed class SummonJson {
     val array: List<SummonJson>? get() = (this as? Arr)?.value
     val obj: Map<String, SummonJson>? get() = (this as? Obj)?.value
     val bool: Boolean? get() = (this as? Bool)?.value
+    val double: Double?
+        get() = (this as? Num)?.value?.takeIf { it.isFinite() }
+    val long: Long?
+        get() {
+            val number = (this as? Num)?.value ?: return null
+            if (!number.isFinite() || number < Long.MIN_VALUE.toDouble() || number > Long.MAX_VALUE.toDouble()) return null
+            return number.toLong()
+        }
     val int: Int?
         get() {
             val number = (this as? Num)?.value ?: return null

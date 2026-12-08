@@ -828,6 +828,12 @@ export class FastReadRuntime {
     return Promise.allSettled(entries.map(entry => entry.done));
   }
 
+  stopBotInRoom(botId, roomId) {
+    const entries = [...this.active.values(), ...this.watching.values()].filter(entry => entry.botId === botId && entry.roomId === roomId);
+    for (const entry of entries) entry.controller.abort(runtimeFailure('execution_interrupted', 'Task was explicitly cancelled', 409));
+    return Promise.allSettled(entries.map(entry => entry.done));
+  }
+
   stopRoom(roomId) {
     const entries = [...this.active.values(), ...this.watching.values()].filter(entry => entry.roomId === roomId);
     for (const entry of entries) entry.controller.abort(runtimeFailure('execution_interrupted', 'Room was archived or stopped', 409));

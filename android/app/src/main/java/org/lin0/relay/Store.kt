@@ -102,6 +102,8 @@ class SummonStore(private val app: Context) {
         private set
     var roomTasks by mutableStateOf<Map<String, List<SummonRoomTask>>>(emptyMap())
         private set
+    var roomWorkStates by mutableStateOf<Map<String, SummonRoomWorkState>>(emptyMap())
+        private set
     var optimisticRoomWork by mutableStateOf<Map<String, SummonOptimisticWork>>(emptyMap())
         private set
     var roomSuspendedRuns by mutableStateOf<Map<String, List<SummonJson>>>(emptyMap())
@@ -129,6 +131,7 @@ class SummonStore(private val app: Context) {
     private val olderReads = mutableSetOf<String>()
     private var scheduledRoomID: String? = null
     private val roomVersions = mutableMapOf<String, Int>()
+    private val roomStopEpochs = mutableMapOf<String, Int>()
     private data class TaskSnapshot(val cursor: String, val records: List<SummonJson>, val tasks: List<SummonRoomTask>)
     private val taskSnapshots = mutableMapOf<String, TaskSnapshot>()
     private var nodeGeneration = 0
@@ -541,7 +544,35 @@ class SummonStore(private val app: Context) {
             rooms = (state["rooms"].array ?: throw SummonApiException.invalidResponse).map { SummonRoom.parse(it) }
             archivedRooms = state["archivedRooms"].array.orEmpty().map { SummonRoom.parse(it) }
             newerRooms.filter { room(it.id) != null }.forEach(::upsertRoom)
-            roomTasks = (rooms + archivedRooms).associate { it.id to it.tasks }.filterValues { it.isNotEmpty() }
+            val updatedWorkStates = roomWorkStates.toMutableMap()
+            rooms = rooms.map { r ->
+                val ws = r.workState ?: return@map r
+                val known = roomStopEpochs[r.id] ?: 0
+                if (ws.stopEpoch >= known) {
+                    roomStopEpochs[r.id] = ws.stopEpoch
+                    updatedWorkStates[r.id] = ws
+                    r.copy(tasks = ws.tasks)
+                } else {
+                    val kept = updatedWorkStates[r.id]
+                    if (kept != null) r.copy(workState = kept, tasks = kept.tasks) else r
+                }
+            }
+            archivedRooms = archivedRooms.map { r ->
+                val ws = r.workState ?: return@map r
+                val known = roomStopEpochs[r.id] ?: 0
+                if (ws.stopEpoch >= known) {
+                    roomStopEpochs[r.id] = ws.stopEpoch
+                    updatedWorkStates[r.id] = ws
+                    r.copy(tasks = ws.tasks)
+                } else {
+                    val kept = updatedWorkStates[r.id]
+                    if (kept != null) r.copy(workState = kept, tasks = kept.tasks) else r
+                }
+            }
+            roomWorkStates = updatedWorkStates
+            roomTasks = (rooms + archivedRooms).associate { r ->
+                r.id to (updatedWorkStates[r.id]?.tasks ?: r.tasks)
+            }.filterValues { it.isNotEmpty() }
             if (state["modelSettings"].obj != null) modelSummary = state["modelSettings"]
             if (state["fieldSummary"].obj != null) {
                 fieldActiveTensions = state["fieldSummary"]["active_tensions"].int ?: 0
@@ -665,12 +696,25 @@ class SummonStore(private val app: Context) {
     }
 
     fun activitiesForRoom(id: String): List<SummonRoomActivity> = room(id)?.activities ?: roomActivities[id].orEmpty()
+    fun workStateForRoom(id: String): SummonRoomWorkState? = roomWorkStates[id] ?: room(id)?.workState
     fun tasksForRoom(id: String): List<SummonRoomTask> {
-        val list = roomTasks[id] ?: room(id)?.tasks.orEmpty()
+        val list = workStateForRoom(id)?.tasks ?: roomTasks[id] ?: room(id)?.tasks.orEmpty()
         return list.filterNot { task ->
-            (task.status == "waiting" && task.hasPrompt && !task.userRepliedAt.isNullOrBlank())
+            task.status == "cancelled"
+                || (task.status == "waiting" && task.hasPrompt && !task.userRepliedAt.isNullOrBlank())
                 || (task.status == "awaiting_user" && !task.userRepliedAt.isNullOrBlank())
         }
+    }
+
+    private fun applyWorkState(roomId: String, workState: SummonRoomWorkState) {
+        val known = roomStopEpochs[roomId] ?: 0
+        if (workState.stopEpoch < known) return
+        roomStopEpochs[roomId] = workState.stopEpoch
+        roomWorkStates = roomWorkStates + (roomId to workState)
+        roomTasks = if (workState.tasks.isNotEmpty()) roomTasks + (roomId to workState.tasks) else roomTasks - roomId
+        roomExecutions = roomExecutions + (roomId to workState.liveExecutions)
+        rooms = rooms.map { if (it.id == roomId) it.copy(workState = workState, tasks = workState.tasks) else it }
+        archivedRooms = archivedRooms.map { if (it.id == roomId) it.copy(workState = workState, tasks = workState.tasks) else it }
     }
     suspend fun fetchVaultItems(): List<SummonVaultItem> {
         val data = request("/api/vault")
@@ -697,12 +741,47 @@ class SummonStore(private val app: Context) {
         request("/api/vault/${SummonApiClient.component(id)}", "DELETE")
     }
     suspend fun resumeRoomTask(roomId: String, taskId: String) {
-        request(roomPath(roomId) + "/tasks/" + SummonApiClient.component(taskId), "POST", SummonJson.obj("action" to SummonJson.Str("resume")))
+        val res = request(roomPath(roomId) + "/tasks/" + SummonApiClient.component(taskId), "POST", SummonJson.obj("action" to SummonJson.Str("resume")))
+        SummonRoomWorkState.parse(res["work_state"])?.let { applyWorkState(roomId, it) }
         scheduleActiveRoomRefresh(roomId, 80L)
         scheduleRefresh()
     }
-    suspend fun stopRoomTask(roomId: String, taskId: String) {
-        request(roomPath(roomId) + "/tasks/" + SummonApiClient.component(taskId), "POST", SummonJson.obj("action" to SummonJson.Str("stop")))
+    suspend fun stopRoomTask(roomId: String, taskId: String, pauseWakeups: Boolean = true) {
+        val res = request(
+            roomPath(roomId) + "/tasks/" + SummonApiClient.component(taskId),
+            "POST",
+            SummonJson.obj("action" to SummonJson.Str("cancel"), "pause_wakeups" to SummonJson.Bool(pauseWakeups)),
+        )
+        SummonRoomWorkState.parse(res["work_state"])?.let { applyWorkState(roomId, it) }
+        scheduleActiveRoomRefresh(roomId, 80L)
+        scheduleRefresh()
+    }
+    suspend fun approveRoomGate(roomId: String, taskId: String) {
+        val res = request(
+            roomPath(roomId) + "/tasks/" + SummonApiClient.component(taskId),
+            "POST",
+            SummonJson.obj("action" to SummonJson.Str("approve_gate")),
+        )
+        SummonRoomWorkState.parse(res["work_state"])?.let { applyWorkState(roomId, it) }
+        scheduleActiveRoomRefresh(roomId, 80L)
+        scheduleRefresh()
+    }
+    suspend fun pauseRoomWakeup(roomId: String, wakeup: SummonRoomWorkWakeup) {
+        request(
+            "/api/wakeups",
+            "POST",
+            SummonJson.obj(
+                "bot" to SummonJson.Str(wakeup.botId),
+                "id" to SummonJson.Str(wakeup.id),
+                "revision" to SummonJson.Num((wakeup.revision ?: 1).toDouble()),
+                "enabled" to SummonJson.Bool(false),
+            ),
+        )
+        roomWorkStates[roomId]?.let { ws ->
+            val updated = ws.copy(activeWakeups = ws.activeWakeups.filterNot { it.id == wakeup.id })
+            roomWorkStates = roomWorkStates + (roomId to updated)
+            rooms = rooms.map { if (it.id == roomId) it.copy(workState = updated) else it }
+        }
         scheduleActiveRoomRefresh(roomId, 80L)
         scheduleRefresh()
     }
@@ -860,10 +939,25 @@ class SummonStore(private val app: Context) {
         scheduleActiveRoomRefresh(roomId, 80L)
         scheduleRefresh()
     }
-    suspend fun stopRoom(roomId: String) {
+    suspend fun stopRoom(roomId: String, pauseWakeups: Boolean = true) {
         optimisticRoomWork = optimisticRoomWork - roomId
-        request(roomPath(roomId) + "/stop", "POST", SummonJson.obj())
-        scheduleActiveRoomRefresh(roomId, 80L)
+        val res = request(
+            roomPath(roomId) + "/stop",
+            "POST",
+            SummonJson.obj("pause_wakeups" to SummonJson.Bool(pauseWakeups)),
+        )
+        res["stop_epoch"].int?.let { epoch ->
+            roomStopEpochs[roomId] = maxOf(roomStopEpochs[roomId] ?: 0, epoch)
+        }
+        roomActivities = roomActivities + (roomId to emptyList())
+        val ws = SummonRoomWorkState.parse(res["work_state"])
+        if (ws != null) {
+            applyWorkState(roomId, ws)
+        } else {
+            roomTasks = roomTasks - roomId
+            roomExecutions = roomExecutions + (roomId to emptyList())
+        }
+        scheduleActiveRoomRefresh(roomId, 120L)
         scheduleRefresh()
     }
     fun pendingMessage(message: SummonMessage): SummonPendingMessage? =
@@ -892,8 +986,8 @@ class SummonStore(private val app: Context) {
     private fun resetRoomHistory(epoch: String?) {
         historyEpoch = epoch
         messageHistory = emptyMap(); deliveries = emptyMap(); messageSummaries = emptyMap(); cursors = emptyMap()
-        roomActivities = emptyMap(); roomSuspendedRuns = emptyMap(); roomMessageStates = emptyMap(); roomExecutions = emptyMap(); roomTasks = emptyMap()
-        roomVersions.clear(); taskSnapshots.clear()
+        roomActivities = emptyMap(); roomSuspendedRuns = emptyMap(); roomMessageStates = emptyMap(); roomExecutions = emptyMap(); roomTasks = emptyMap(); roomWorkStates = emptyMap()
+        roomVersions.clear(); roomStopEpochs.clear(); taskSnapshots.clear()
     }
 
     suspend fun loadRoom(id: String, older: Boolean = false) {
@@ -940,29 +1034,50 @@ class SummonStore(private val app: Context) {
             val baseStates = if (retainCache) roomMessageStates[id].orEmpty() else emptyMap()
             roomMessageStates = roomMessageStates + (id to (baseStates + pageStates))
             if (!older) {
-                val nextActivities = SummonRoomActivity.list(snapshot["activities"])
+                val incomingWorkState = SummonRoomWorkState.parse(snapshot["work_state"])
+                val knownEpoch = roomStopEpochs[id] ?: 0
+                val isStaleWorkState = incomingWorkState != null && incomingWorkState.stopEpoch < knownEpoch
+                val nextActivities = if (isStaleWorkState) roomActivities[id].orEmpty() else SummonRoomActivity.list(snapshot["activities"])
                 val nextSuspended = snapshot["suspendedRuns"].array.orEmpty()
-                val full = snapshot["tasks"].array
-                val taskCursor = snapshot["taskCursor"].string
-                val patches = snapshot["taskPatches"].array
-                val nextTasks = try {
-                    val records = full ?: patches.orEmpty().fold(previousTasks?.records.orEmpty(), ::applyTaskPatch)
-                    val tasks = if (previousTasks != null && full == null && patches.isNullOrEmpty()) previousTasks.tasks
-                        else records.mapNotNull(SummonRoomTask::parse)
-                    if (taskCursor != null) taskSnapshots[id] = TaskSnapshot(taskCursor, records, tasks)
-                    else taskSnapshots.remove(id)
-                    tasks
-                } catch (_: IllegalArgumentException) {
-                    taskSnapshots.remove(id)
-                    if (previousTasks != null) latestReadsWaiting.add(id)
+                val nextTasks = if (isStaleWorkState) {
                     roomTasks[id].orEmpty()
+                } else {
+                    if (incomingWorkState != null) {
+                        roomStopEpochs[id] = maxOf(knownEpoch, incomingWorkState.stopEpoch)
+                        roomWorkStates = roomWorkStates + (id to incomingWorkState)
+                    }
+                    val full = snapshot["tasks"].array
+                    val taskCursor = snapshot["taskCursor"].string
+                    val patches = snapshot["taskPatches"].array
+                    try {
+                        if (incomingWorkState != null) {
+                            if (full != null && taskCursor != null) {
+                                taskSnapshots[id] = TaskSnapshot(taskCursor, full, incomingWorkState.tasks)
+                            }
+                            incomingWorkState.tasks
+                        } else {
+                            val records = full ?: patches.orEmpty().fold(previousTasks?.records.orEmpty(), ::applyTaskPatch)
+                            val tasks = if (previousTasks != null && full == null && patches.isNullOrEmpty()) previousTasks.tasks
+                                else records.mapNotNull(SummonRoomTask::parse)
+                            if (taskCursor != null) taskSnapshots[id] = TaskSnapshot(taskCursor, records, tasks)
+                            else taskSnapshots.remove(id)
+                            tasks
+                        }
+                    } catch (_: IllegalArgumentException) {
+                        taskSnapshots.remove(id)
+                        if (previousTasks != null) latestReadsWaiting.add(id)
+                        roomTasks[id].orEmpty()
+                    }
                 }
-                roomActivities = roomActivities + (id to nextActivities)
+                if (!isStaleWorkState) {
+                    roomActivities = roomActivities + (id to nextActivities)
+                    roomTasks = if (nextTasks.isNotEmpty()) roomTasks + (id to nextTasks) else roomTasks - id
+                    roomExecutions = roomExecutions + (id to (incomingWorkState?.liveExecutions ?: snapshot["activeExecutions"].array.orEmpty()))
+                }
                 roomSuspendedRuns = roomSuspendedRuns + (id to nextSuspended)
-                roomTasks = if (nextTasks.isNotEmpty()) roomTasks + (id to nextTasks) else roomTasks - id
-                upsertRoom(room.copy(tasks = nextTasks, activities = nextActivities))
+                val resolvedWorkState = if (isStaleWorkState) roomWorkStates[id] else (incomingWorkState ?: room.workState)
+                upsertRoom(room.copy(tasks = nextTasks, workState = resolvedWorkState, activities = nextActivities))
                 roomVersions[id] = (roomVersions[id] ?: 0) + 1
-                roomExecutions = roomExecutions + (id to snapshot["activeExecutions"].array.orEmpty())
                 reconcileOptimisticWork(id, all, nextActivities, nextSuspended)
             }
             val confirmed = page.filter(SummonMessage::isOwn).mapNotNull(SummonMessage::clientId).toSet()
@@ -1841,12 +1956,12 @@ class SummonStore(private val app: Context) {
     }
 
     private fun clearServerState() {
-        roomVersions.clear(); taskSnapshots.clear()
+        roomVersions.clear(); roomStopEpochs.clear(); taskSnapshots.clear()
         avatarFetchInFlight.values.forEach { it.cancel() }
         avatarFetchInFlight.clear()
         userProfile = null; userAvatarBitmaps = emptyMap()
         bots = emptyList(); rooms = emptyList(); archivedRooms = emptyList(); messageHistory = emptyMap(); deliveries = emptyMap(); messageSummaries = emptyMap(); cursors = emptyMap(); roomExecutions = emptyMap()
-        roomActivities = emptyMap(); roomTasks = emptyMap(); optimisticRoomWork = emptyMap(); roomSuspendedRuns = emptyMap(); roomMessageStates = emptyMap()
+        roomActivities = emptyMap(); roomTasks = emptyMap(); roomWorkStates = emptyMap(); optimisticRoomWork = emptyMap(); roomSuspendedRuns = emptyMap(); roomMessageStates = emptyMap()
         pendingMessages = emptyList(); drafts = emptyMap(); draftAttachments = emptyMap(); draftMentions = emptyMap()
         draftReplies = emptyMap(); draftReferences = emptyMap(); draftTaskIds = emptyMap(); draftTaskTitles = emptyMap(); activeRoomID = null; historyEpoch = null; lastSyncAt = null
         modelSummary = SummonJson.Null

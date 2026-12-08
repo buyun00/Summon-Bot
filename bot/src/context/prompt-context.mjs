@@ -16,11 +16,13 @@ export function runtimeFactSignature(text) {
           room: parsed.room?.id ?? null,
           tasks: (parsed.tasks || []).map(task => ({
             id: task.id,
+            parent_id: task.parent_id ?? null,
             title: task.title,
             done_criteria: task.done_criteria,
             status: task.status,
             status_label: task.status_label ?? null,
             runtime_status: task.runtime_status ?? null,
+            gate: task.gate ? [task.gate.current ?? 0, task.gate.total ?? null, task.gate.next_at ?? null, Boolean(task.gate.locked)] : null,
             intent: task.intent || 'inquiry',
             owner_bot_id: task.owner_bot_id || null,
             alert_id: task.alert?.id ?? null,
@@ -392,7 +394,7 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
         ...textMessage({
           type: 'host_experience',
           path: 'host-experience.md',
-          note: '本机活经验（用户工具取向/套餐原则与本机实操避坑，Bot 与工作引擎共读；用户新表态或纠偏时用 manage_settings({ action: "record_capability_memory", host_experience: { mode: "append", section: "...", content: "..." } }) 增量新覆旧更新）。',
+          note: '本机活经验（用户工具取向/套餐原则与本机实操避坑，Bot 与工作引擎共读；用户新表态或纠偏时用 manage_settings({ action: "record_capability_memory", experience_text: "...", experience_section: "...", replaces: "..." }) 增量新覆旧更新）。',
           content: currentHostExp,
         }),
         view_revision: authorizedView,

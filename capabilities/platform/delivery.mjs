@@ -7,6 +7,7 @@ export const wakeupRecords = 'platform-wakeups';
 export const wakeupRunRecords = 'platform-wakeup-runs';
 export const deliveryRecords = 'platform-deliveries';
 export const roomChainRecords = 'room-chain-state';
+export const roomControlRecords = 'room-control';
 export const autonomousWakeGuardRecords = 'autonomous-wake-guard';
 
 const AUTONOMOUS_GLOBAL_KEY = '__global__';
@@ -414,8 +415,21 @@ export class Deliveries {
     const enabled = args.enabled ?? current?.enabled ?? true;
     if (rule.kind === 'time' && enabled && next_due === null) reject('wakeup_time_required', 'Set the next time for an expired Wakeup', 409);
     const restart = current?.observation && !current.enabled && args.enabled === true;
+    const scopeRoomId = rule.room || (rule.scope?.kind === 'room' ? rule.scope.id : null);
+    let taskId = current?.task_id ?? null;
+    if (args.task_id !== undefined) {
+      taskId = typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : null;
+    } else if (!current && rule.kind === 'time' && scopeRoomId && context.actor?.kind === 'bot') {
+      const activeTasks = this.store.db.prepare(`SELECT data FROM records WHERE kind='room-tasks'
+        AND json_extract(data,'$.room_id')=? AND json_extract(data,'$.status') IN ('active','pending_verify')
+        ORDER BY created_at DESC, rowid DESC`).all(scopeRoomId).map(row => JSON.parse(row.data));
+      const owned = activeTasks.filter(t => t.owner_bot_id === botId);
+      if (owned.length === 1) taskId = owned[0].id;
+      else if (activeTasks.length === 1) taskId = activeTasks[0].id;
+    }
     const saved = this.store.save(wakeupRecords, {
       id, bot_id: botId, rule, dedupe_key, next_due,
+      ...(taskId ? { task_id: taskId } : {}),
       ...(restart && { observation: { generation: randomUUID(), ...this.chatroom().observationStart(rule.room, botId) } }),
       enabled,
       archived: false,
@@ -430,6 +444,7 @@ export class Deliveries {
       this.cancelRulePendingDeliveries(saved.id, botId, !saved.enabled ? 'wakeup_disabled' : 'wakeup_updated');
     }
     if (saved.observation && saved.enabled) this.queueDueObservation(saved);
+    if (rule.kind === 'time' && scopeRoomId) this.emit('room', { id: scopeRoomId });
     return publicWakeup(saved, saved.rule.kind === 'room_base' ? undefined : this.recentRunsFor(saved.id));
   }
 
@@ -444,6 +459,8 @@ export class Deliveries {
       this.store.remove(wakeupRecords, current.id);
     });
     this.emit('wakeup', { id: current.id, deleted: true });
+    const removedRoomId = current.rule?.room || (current.rule?.scope?.kind === 'room' ? current.rule.scope.id : null);
+    if (removedRoomId) this.emit('room', { id: removedRoomId });
     return { id: current.id, deleted: true };
   }
 
@@ -781,6 +798,114 @@ export class Deliveries {
           || (ev?.target?.kind === 'session' && roomSessionIds.has(ev.target.id));
         if (!inRoom) continue;
         this.store.save(deliveryRecords, { id: item.id, status: 'cancelled', processed_at: now, retry_at: null });
+        purged++;
+      }
+    });
+    if (purged) this.emit('delivery');
+    return purged;
+  }
+
+  roomStopEpoch(roomId) {
+    if (!roomId) return 0;
+    const rec = this.store.get(roomControlRecords, roomId);
+    return Number.isSafeInteger(rec?.stop_epoch) ? rec.stop_epoch : 0;
+  }
+
+  bumpRoomStopEpoch(roomId) {
+    if (!roomId) return 0;
+    const next = this.roomStopEpoch(roomId) + 1;
+    this.store.save(roomControlRecords, {
+      id: roomId,
+      stop_epoch: next,
+      updated_at: new Date().toISOString(),
+    });
+    return next;
+  }
+
+  listRoomTimeWakeups(roomId) {
+    if (!roomId) return [];
+    const nowMs = Date.now();
+    const rows = this.store.db.prepare(`SELECT data FROM records WHERE kind='platform-wakeups'
+      AND json_extract(data,'$.rule.kind')='time'
+      AND json_extract(data,'$.enabled')=1
+      AND COALESCE(json_extract(data,'$.archived'),0)=0
+      AND COALESCE(json_extract(data,'$.member_active'),1)!=0
+      ORDER BY CAST(json_extract(data,'$.next_due') AS REAL) ASC`).all();
+    const out = [];
+    for (const row of rows) {
+      const w = JSON.parse(row.data);
+      const scopeRoom = w.rule?.room || (w.rule?.scope?.kind === 'room' ? w.rule.scope.id : null);
+      if (scopeRoom !== roomId) continue;
+      const nextDue = Number(w.next_due);
+      if (!Number.isFinite(nextDue)) continue;
+      if (!w.rule?.interval_ms && nextDue < nowMs - 60_000) continue;
+      out.push({
+        id: w.id,
+        bot_id: w.bot_id,
+        task_id: w.task_id || null,
+        note: typeof w.rule?.note === 'string' ? w.rule.note.trim() : '',
+        interval_ms: w.rule?.interval_ms || null,
+        next_due: nextDue,
+        revision: w.revision ?? 1,
+      });
+    }
+    return out;
+  }
+
+  pauseRoomTimeWakeups(roomId, { taskId = null, taskIds = null, reason = 'stopped_by_user' } = {}) {
+    if (!roomId) return [];
+    const targetIds = taskIds ? new Set(taskIds) : (taskId ? new Set([taskId]) : null);
+    const active = this.listRoomTimeWakeups(roomId);
+    const paused = [];
+    this.store.transaction(() => {
+      for (const item of active) {
+        if (targetIds && !targetIds.has(item.task_id)) continue;
+        const current = this.store.get(wakeupRecords, item.id);
+        if (!current || !current.enabled) continue;
+        this.store.save(wakeupRecords, {
+          id: current.id,
+          enabled: false,
+          disabled_reason: reason,
+          revision: (current.revision ?? 0) + 1,
+        });
+        this.cancelRulePendingDeliveries(current.id, current.bot_id, reason);
+        paused.push({ id: current.id, bot_id: current.bot_id, note: item.note });
+      }
+    });
+    if (paused.length) {
+      this.emit('wakeup', { room_id: roomId, paused_count: paused.length });
+      this.emit('room', { id: roomId });
+    }
+    return paused;
+  }
+
+  purgeTaskDeliveries(roomId, taskIds = [], sessionIds = []) {
+    const taskSet = new Set(Array.isArray(taskIds) ? taskIds : [taskIds].filter(Boolean));
+    const sessionSet = new Set(Array.isArray(sessionIds) ? sessionIds : []);
+    if (!taskSet.size && !sessionSet.size) return 0;
+    const nowIso = new Date().toISOString();
+    let purged = 0;
+    this.store.transaction(() => {
+      if (sessionSet.size) {
+        for (const row of this.store.db.prepare(`SELECT data FROM records INDEXED BY platform_active_waits WHERE kind='platform-waits'
+            AND json_extract(data,'$.status') IN ('waiting','pending_delivery','received') ORDER BY created_at,rowid`).all()) {
+          const wait = JSON.parse(row.data);
+          if (wait.target?.kind === 'session' && sessionSet.has(wait.target.id)) {
+            this.store.save(waitRecords, { id: wait.id, status: 'cancelled', updated_at: nowIso });
+            purged++;
+          }
+        }
+      }
+      for (const row of this.activeDeliveries.all()) {
+        const item = JSON.parse(row.data);
+        const ev = item.event;
+        const matchesTask = Boolean(ev?.task_id && taskSet.has(ev.task_id))
+          || Boolean(ev?.parent_task_id && taskSet.has(ev.parent_task_id));
+        const matchesSession = Boolean(ev?.target?.kind === 'session' && sessionSet.has(ev.target.id))
+          || Boolean(ev?.session_id && sessionSet.has(ev.session_id));
+        if (!matchesTask && !matchesSession) continue;
+        if (roomId && ev?.roomId && ev.roomId !== roomId && ev?.space?.id !== roomId) continue;
+        this.store.save(deliveryRecords, { id: item.id, status: 'cancelled', processed_at: nowIso, retry_at: null });
         purged++;
       }
     });

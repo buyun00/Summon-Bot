@@ -907,12 +907,20 @@ export class SummonPlatform {
     const work_summary = args.work_summary?.trim() || null;
     const access = args.access === 'read' || args.access === 'write' ? args.access : null;
     const explicitTaskId = typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : (context.session?.task_id || null);
+    if (actor.kind === 'bot' && origin_room?.id && access !== 'read') {
+      const lockedGate = this.tasks?.findLockedGateForRoom?.(origin_room.id, explicitTaskId);
+      if (lockedGate) {
+        reject('gate_locked', `目标「${lockedGate.title}」已命中用户确认门禁，正在等待用户验收放行，暂不可发起下一阶段写型会话（只读排查请传 access:"read"）。`, 409);
+      }
+    }
+    const stop_epoch = origin_room?.id ? this.deliveries.roomStopEpoch(origin_room.id) : 0;
     if (origin_room?.id) this.deliveries.noteRoomActivity(origin_room.id, 'tool_progress');
     const nowIso = new Date().toISOString();
     const created = this.store.transaction(() => {
       const session = this.store.save(sessionRecords, { id: call.id, engine, space, owner: actor, bot_id: bot?.id ?? null,
         source_space: project_room || context.conversation?.space || null, project_room,
         origin_room, origin_message_id, owner_conversation_id, owner_run_id: context.origin?.run_id ?? null, work_summary,
+        stop_epoch,
         ...(access ? { access } : {}),
         ...(explicitTaskId ? { task_id: explicitTaskId } : {}),
         pending_input: [],
@@ -928,7 +936,7 @@ export class SummonPlatform {
         ...(group_work ? { group_work } : {}),
         control: activeControl(), origin_execution: context.session ? { kind: 'session', id: context.session.id } :
           context.origin?.conversation_id ? { kind: 'conversation', id: context.origin.conversation_id } : null, latest_call_id: call.id });
-      this.calls.bind(call.id, { target: { kind: 'session', id: session.id }, session_id: session.id, execution_actor: actor });
+      this.calls.bind(call.id, { target: { kind: 'session', id: session.id }, session_id: session.id, execution_actor: actor, stop_epoch });
       return session;
     });
     const boundTaskId = this.tasks.bindSession(created, explicitTaskId);
@@ -1140,8 +1148,8 @@ export class SummonPlatform {
     return executionLifecycle.restoreRoom(this, roomId, revision, actor);
   }
 
-  async stopRoom(roomId, actor = user) {
-    return executionLifecycle.stopRoom(this, roomId, actor);
+  async stopRoom(roomId, actor = user, options = {}) {
+    return executionLifecycle.stopRoom(this, roomId, actor, options);
   }
 
   retryExecution(request, actor = user) {

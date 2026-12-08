@@ -913,6 +913,7 @@ export class ExecRunner {
       nativeOutcome: null, finalResult: null,
       firstCodexTurn: launch.waitForCodexTurn ? Promise.withResolvers() : null,
       stdoutTail: '', stderrTail: '', pending: [], drainTimer: null, timeoutTimer: null,
+      exitGraceTimer: null, timeoutForceTimer: null, forceFinalize: null,
       hasReadableProgress: false,
       recentProgress: [],
       startedMs: Date.now(),
@@ -921,12 +922,24 @@ export class ExecRunner {
       engineId, cooldownCycles,
       launch, call, input, prior, inputRevision, startedAt,
     };
+    const destroyPipes = () => {
+      try { child.stdout?.destroy(); } catch {}
+      try { child.stderr?.destroy(); } catch {}
+      try { child.stdin?.destroy(); } catch {}
+    };
     if (live.timeoutMs > 0) {
       live.timeoutTimer = setTimeout(() => {
         if (live.settled || live.stopping) return;
         live.timedOut = true;
         live.childJob?.kill();
         void terminateTree(child).catch(() => {});
+        // BUG-13 root fix: force-finalize after short grace even if an orphan grandchild holds stdio open
+        live.timeoutForceTimer = setTimeout(() => {
+          if (live.settled) return;
+          destroyPipes();
+          live.forceFinalize?.(null, 'SIGKILL', null);
+        }, 2000);
+        live.timeoutForceTimer.unref?.();
       }, live.timeoutMs);
       live.timeoutTimer.unref?.();
     }
@@ -1091,6 +1104,8 @@ export class ExecRunner {
       live.firstCodexTurn?.resolve(false);
       clearTimeout(live.drainTimer);
       clearTimeout(live.timeoutTimer);
+      clearTimeout(live.exitGraceTimer);
+      clearTimeout(live.timeoutForceTimer);
       if (stdoutBuf.trim()) handleEvent(stdoutBuf);
       if (live.stopping || live.interruptedByRestart || live.timedOut) live.childJob?.kill();
       else live.childJob?.release();
@@ -1191,7 +1206,19 @@ export class ExecRunner {
       }
     };
 
+    live.forceFinalize = (code = null, sig = null, err = null) => finalize(code, sig, err);
     child.once('error', err => finalize(null, null, err));
+    // BUG-13 root fix: if child exits yet an orphan grandchild holds stdout/stderr open,
+    // destroy stdio pipes after 1500ms grace and finalize instead of hanging indefinitely.
+    child.once('exit', (code, sig) => {
+      if (live.settled || live.exitGraceTimer) return;
+      live.exitGraceTimer = setTimeout(() => {
+        if (live.settled) return;
+        destroyPipes();
+        finalize(code, sig, null);
+      }, 1500);
+      live.exitGraceTimer.unref?.();
+    });
     child.once('close', (code, sig) => finalize(code, sig, null));
 
     return this.factsFor(this.store.get(operationRecords, opId) || op);
@@ -1421,6 +1448,10 @@ export class ExecRunner {
     if (!live.settled) {
       live.childJob?.kill();
       await terminateTree(live.child).catch(() => {});
+      try { live.child.stdout?.destroy(); } catch {}
+      try { live.child.stderr?.destroy(); } catch {}
+      try { live.child.stdin?.destroy(); } catch {}
+      live.forceFinalize?.(null, 'SIGTERM', null);
     }
     return { status: 'stopped' };
   }
@@ -1447,6 +1478,20 @@ export class ExecRunner {
       if (session.engine === 'pi' || !activeStatuses.has(session.status) || this.running.has(session.id) || this.parked.has(session.id)) continue;
       recoveredSessions.add(session.id);
       const op = this.operations(session.id).at(-1) || (session.latest_call_id ? this.store.get(operationRecords, session.latest_call_id) : null);
+      if (op?.status === 'stopped' || session.control?.stop_status === 'stopped') {
+        this.store.save(executionRecords, {
+          id: session.id,
+          status: 'stopped',
+          live_progress: null,
+          pending_input: [],
+          cooldown_until: null,
+          waiting_reason: null,
+          can_steer: false,
+          safe_to_disconnect: true,
+          updated_at: nowIso,
+        });
+        continue;
+      }
       const sessionIdNative = op?.native_session_id || session.native?.session_id || null;
       const canContinue = Boolean(op?.resumable && op?.origin_exec_input && sessionIdNative);
       const reason = op?.interrupted_by_restart

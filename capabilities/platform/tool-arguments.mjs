@@ -262,6 +262,9 @@ export function normalizeToolArgs(platform, name, rawArgs, context) {
       }
       const targetRoomId = typeof args.room === 'string' ? args.room : args.room?.id;
       if (args.task_id != null) args.task_id = platform.resolveHandle(args.task_id, 'task', context, { roomId: targetRoomId });
+      if (typeof args.parent_id === 'string' && args.parent_id.trim()) {
+        args.parent_id = platform.resolveHandle(args.parent_id, 'task', context, { roomId: targetRoomId });
+      }
       if (typeof args.owner === 'string') args.owner = platform.resolveHandle(args.owner, 'bot', context);
       if (args.origin_message_id != null) args.origin_message_id = platform.resolveHandle(args.origin_message_id, 'event', context, { roomId: targetRoomId });
       break;
@@ -334,15 +337,18 @@ export function normalizeToolArgs(platform, name, rawArgs, context) {
       if (args.space && typeof args.space === 'object' && typeof args.space.id === 'string') {
         args.space = { ...args.space, id: platform.resolveHandle(args.space.id, args.space.kind, context, { roomId: currentRoomId }) };
       }
-      // Unwrap accidental JSON-stringified `{"text": "..."}` payloads emitted by some models on non-JSON files
+      // Unwrap accidental JSON-stringified `{"text": "..."}` or structured source payloads on non-JSON files
       if (typeof args.content_or_source === 'string' && !/\.json$/i.test(String(args.path || '').trim())) {
         const trimmed = args.content_or_source.trim();
         if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
           try {
             const parsed = JSON.parse(trimmed);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-              && typeof parsed.text === 'string' && Object.keys(parsed).length === 1) {
-              args.content_or_source = parsed.text;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              if (typeof parsed.text === 'string' && Object.keys(parsed).length === 1) {
+                args.content_or_source = parsed.text;
+              } else if ((parsed.source && typeof parsed.source === 'object') || (typeof parsed.kind === 'string' && typeof parsed.id === 'string' && !('text' in parsed))) {
+                args.content_or_source = parsed.source || parsed;
+              }
             }
           } catch {}
         }

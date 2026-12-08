@@ -512,8 +512,15 @@ export function write(platform, name, args, context, call, workspaceFile) {
     return platform.executions.configure(args, context, call);
   }
   if (name === 'update_task') {
-    const value = platform.tasks.update(args, context);
     const roomId = idOf(args.room, 'room');
+    const rawStatus = typeof args.status === 'string' ? args.status.trim().toLowerCase() : '';
+    const roomRec = platform.store.get('rooms', roomId);
+    const explicitTask = args.task_id ? platform.tasks.get(args.task_id) : null;
+    if ((rawStatus === 'cancelled' || rawStatus === 'stopped') && explicitTask && explicitTask.room_id === roomId && platform.tasks.isStewardActor(roomRec, context.actor, explicitTask)) {
+      platform.calls.bind(call.id, { target: { kind: 'room', id: roomId } });
+      return platform.tasks.cancel(roomId, explicitTask.id, context.actor);
+    }
+    const value = platform.tasks.update(args, context);
     platform.calls.bind(call.id, { target: { kind: 'room', id: roomId } });
     if (context.actor.kind === 'bot' && value?.status === 'waiting') {
       const hasAwaitingStep = Array.isArray(value.steps) && value.steps.some(s => s.status === 'awaiting_user');

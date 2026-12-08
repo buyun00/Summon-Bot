@@ -45,6 +45,7 @@ final class SummonStore {
     private(set) var roomExecutions: [String: [SummonJSONValue]] = [:]
     private(set) var roomActivities: [String: [SummonRoomActivity]] = [:]
     private(set) var roomTasks: [String: [SummonRoomTask]] = [:]
+    private(set) var roomWorkStates: [String: SummonRoomWorkState] = [:]
     private(set) var optimisticRoomWork: [String: SummonOptimisticWork] = [:]
     private(set) var roomSuspendedRuns: [String: [SummonJSONValue]] = [:]
     private(set) var roomMessageStates: [String: [String: SummonJSONValue]] = [:]
@@ -67,6 +68,7 @@ final class SummonStore {
     @ObservationIgnored private var latestReadsWaiting: Set<String> = []
     @ObservationIgnored private var olderReads: Set<String> = []
     @ObservationIgnored private var roomVersions: [String: Int] = [:]
+    @ObservationIgnored private var roomStopEpochs: [String: Int] = [:]
     @ObservationIgnored private var taskSnapshots: [String: (cursor: String, records: [SummonJSONValue], tasks: [SummonRoomTask])] = [:]
     @ObservationIgnored private var scheduledRoomID: String?
     @ObservationIgnored private var nodeGeneration = 0
@@ -523,8 +525,39 @@ final class SummonStore {
             rooms = state.rooms
             archivedRooms = state.archivedRooms ?? []
             for newer in newerRooms where room(id: newer.id) != nil { upsertRoom(newer) }
+            for idx in rooms.indices {
+                let rid = rooms[idx].id
+                if let ws = rooms[idx].work_state {
+                    let incoming = ws.stop_epoch ?? 0
+                    let known = roomStopEpochs[rid] ?? 0
+                    if incoming >= known {
+                        roomStopEpochs[rid] = incoming
+                        roomWorkStates[rid] = ws
+                        if let wsTasks = ws.tasks { rooms[idx].tasks = wsTasks }
+                    } else if let kept = roomWorkStates[rid] {
+                        rooms[idx].work_state = kept
+                        rooms[idx].tasks = kept.tasks ?? []
+                    }
+                }
+            }
+            for idx in archivedRooms.indices {
+                let rid = archivedRooms[idx].id
+                if let ws = archivedRooms[idx].work_state {
+                    let incoming = ws.stop_epoch ?? 0
+                    let known = roomStopEpochs[rid] ?? 0
+                    if incoming >= known {
+                        roomStopEpochs[rid] = incoming
+                        roomWorkStates[rid] = ws
+                        if let wsTasks = ws.tasks { archivedRooms[idx].tasks = wsTasks }
+                    } else if let kept = roomWorkStates[rid] {
+                        archivedRooms[idx].work_state = kept
+                        archivedRooms[idx].tasks = kept.tasks ?? []
+                    }
+                }
+            }
             roomTasks = Dictionary(uniqueKeysWithValues: (rooms + archivedRooms).compactMap { r in
-                guard let list = r.tasks, !list.isEmpty else { return nil }
+                let list = roomWorkStates[r.id]?.tasks ?? r.tasks ?? []
+                guard !list.isEmpty else { return nil }
                 return (r.id, list)
             })
             if let model = state.modelSettings { modelSummary = model }
@@ -652,12 +685,39 @@ final class SummonStore {
     }
 
     func activitiesForRoom(_ id: String) -> [SummonRoomActivity] { room(id: id)?.activities ?? roomActivities[id] ?? [] }
+    func workStateForRoom(_ id: String) -> SummonRoomWorkState? { roomWorkStates[id] ?? room(id: id)?.work_state }
     func tasksForRoom(_ id: String) -> [SummonRoomTask] {
-        let list = roomTasks[id] ?? room(id: id)?.tasks ?? []
+        let list = workStateForRoom(id)?.tasks ?? roomTasks[id] ?? room(id: id)?.tasks ?? []
         return list.filter { task in
+            if task.status == "cancelled" { return false }
             let answeredPrompt = (task.status == "waiting" && task.has_prompt == true && !(task.user_replied_at ?? "").isEmpty)
                 || (task.status == "awaiting_user" && !(task.user_replied_at ?? "").isEmpty)
             return !answeredPrompt
+        }
+    }
+
+    private func decodeWorkState(from value: SummonJSONValue) -> SummonRoomWorkState? {
+        guard case .object = value, let data = try? JSONEncoder().encode(value) else { return nil }
+        return try? JSONDecoder().decode(SummonRoomWorkState.self, from: data)
+    }
+
+    private func applyWorkState(_ workState: SummonRoomWorkState, for roomID: String) {
+        let incoming = workState.stop_epoch ?? 0
+        let known = roomStopEpochs[roomID] ?? 0
+        guard incoming >= known else { return }
+        roomStopEpochs[roomID] = incoming
+        roomWorkStates[roomID] = workState
+        let tasks = workState.tasks ?? []
+        if !tasks.isEmpty { roomTasks[roomID] = tasks }
+        else { roomTasks.removeValue(forKey: roomID) }
+        if let execs = workState.live_executions { roomExecutions[roomID] = execs }
+        if let idx = rooms.firstIndex(where: { $0.id == roomID }) {
+            rooms[idx].work_state = workState
+            rooms[idx].tasks = tasks
+        }
+        if let idx = archivedRooms.firstIndex(where: { $0.id == roomID }) {
+            archivedRooms[idx].work_state = workState
+            archivedRooms[idx].tasks = tasks
         }
     }
     func fetchVaultItems() async throws -> [SummonVaultItem] {
@@ -693,12 +753,35 @@ final class SummonStore {
         _ = try await request(path: "/api/vault/\(SummonAPIClient.component(id))", method: "DELETE", body: nil)
     }
     func resumeRoomTask(_ roomID: String, taskID: String) async throws {
-        _ = try await request(path: Self.roomPath(roomID) + "/tasks/\(SummonAPIClient.component(taskID))", method: "POST", body: .object(["action": .string("resume")]))
+        let res = try await request(path: Self.roomPath(roomID) + "/tasks/\(SummonAPIClient.component(taskID))", method: "POST", body: .object(["action": .string("resume")]))
+        if let ws = decodeWorkState(from: res["work_state"]) { applyWorkState(ws, for: roomID) }
         scheduleActiveRoomRefresh(roomID, delayMs: 80)
         scheduleRefresh()
     }
-    func stopRoomTask(_ roomID: String, taskID: String) async throws {
-        _ = try await request(path: Self.roomPath(roomID) + "/tasks/\(SummonAPIClient.component(taskID))", method: "POST", body: .object(["action": .string("stop")]))
+    func stopRoomTask(_ roomID: String, taskID: String, pauseWakeups: Bool = true) async throws {
+        let res = try await request(path: Self.roomPath(roomID) + "/tasks/\(SummonAPIClient.component(taskID))", method: "POST", body: .object(["action": .string("cancel"), "pause_wakeups": .bool(pauseWakeups)]))
+        if let ws = decodeWorkState(from: res["work_state"]) { applyWorkState(ws, for: roomID) }
+        scheduleActiveRoomRefresh(roomID, delayMs: 80)
+        scheduleRefresh()
+    }
+    func approveRoomGate(_ roomID: String, taskID: String) async throws {
+        let res = try await request(path: Self.roomPath(roomID) + "/tasks/\(SummonAPIClient.component(taskID))", method: "POST", body: .object(["action": .string("approve_gate")]))
+        if let ws = decodeWorkState(from: res["work_state"]) { applyWorkState(ws, for: roomID) }
+        scheduleActiveRoomRefresh(roomID, delayMs: 80)
+        scheduleRefresh()
+    }
+    func pauseRoomWakeup(_ roomID: String, wakeup: SummonRoomWorkWakeup) async throws {
+        _ = try await request(path: "/api/wakeups", method: "POST", body: .object([
+            "bot": .string(wakeup.bot_id),
+            "id": .string(wakeup.id),
+            "revision": .number(Double(wakeup.revision ?? 1)),
+            "enabled": .bool(false),
+        ]))
+        if var ws = roomWorkStates[roomID] {
+            ws.active_wakeups = (ws.active_wakeups ?? []).filter { $0.id != wakeup.id }
+            roomWorkStates[roomID] = ws
+            if let idx = rooms.firstIndex(where: { $0.id == roomID }) { rooms[idx].work_state = ws }
+        }
         scheduleActiveRoomRefresh(roomID, delayMs: 80)
         scheduleRefresh()
     }
@@ -822,10 +905,20 @@ final class SummonStore {
         scheduleActiveRoomRefresh(roomID, delayMs: 80)
         scheduleRefresh()
     }
-    func stopRoom(_ roomID: String) async throws {
+    func stopRoom(_ roomID: String, pauseWakeups: Bool = true) async throws {
         optimisticRoomWork.removeValue(forKey: roomID)
-        _ = try await request(path: Self.roomPath(roomID) + "/stop", method: "POST", body: .object([:]))
-        scheduleActiveRoomRefresh(roomID, delayMs: 80)
+        let res = try await request(path: Self.roomPath(roomID) + "/stop", method: "POST", body: .object(["pause_wakeups": .bool(pauseWakeups)]))
+        if let epoch = res["stop_epoch"].int {
+            roomStopEpochs[roomID] = max(roomStopEpochs[roomID] ?? 0, epoch)
+        }
+        roomActivities[roomID] = []
+        if let ws = decodeWorkState(from: res["work_state"]) {
+            applyWorkState(ws, for: roomID)
+        } else {
+            roomTasks.removeValue(forKey: roomID)
+            roomExecutions[roomID] = []
+        }
+        scheduleActiveRoomRefresh(roomID, delayMs: 120)
         scheduleRefresh()
     }
     func pendingMessage(for message: SummonMessage) -> SummonPendingMessage? {
@@ -837,8 +930,8 @@ final class SummonStore {
     private func resetRoomHistory(to epoch: String?) {
         historyEpoch = epoch
         messageHistory = [:]; deliveries = [:]; messageSummaries = [:]; cursors = [:]
-        roomActivities = [:]; roomSuspendedRuns = [:]; roomMessageStates = [:]; roomExecutions = [:]; roomTasks = [:]
-        roomVersions = [:]; taskSnapshots = [:]
+        roomActivities = [:]; roomSuspendedRuns = [:]; roomMessageStates = [:]; roomExecutions = [:]; roomTasks = [:]; roomWorkStates = [:]
+        roomVersions = [:]; roomStopEpochs = [:]; taskSnapshots = [:]
     }
 
     func loadRoom(_ id: String, older: Bool = false) async {
@@ -894,40 +987,57 @@ final class SummonStore {
                 roomMessageStates[id] = [:]
             }
             if !older {
-                let nextActivities = snapshot.activities ?? []
+                let incomingEpoch = snapshot.work_state?.stop_epoch
+                let knownEpoch = roomStopEpochs[id] ?? 0
+                let isStaleWorkState = incomingEpoch != nil && incomingEpoch! < knownEpoch
+                let nextActivities = isStaleWorkState ? (roomActivities[id] ?? []) : (snapshot.activities ?? [])
                 let nextSuspended = snapshot.suspendedRuns ?? []
-                roomActivities[id] = nextActivities
+                if !isStaleWorkState {
+                    roomActivities[id] = nextActivities
+                }
                 roomSuspendedRuns[id] = nextSuspended
                 var nextTasks = roomTasks[id] ?? []
-                do {
-                    if let full = snapshot.tasks {
-                        nextTasks = try JSONDecoder().decode([SummonRoomTask].self, from: JSONEncoder().encode(full))
-                        taskSnapshots[id] = snapshot.taskCursor.map { ($0, full, nextTasks) }
-                    } else if let previousTasks, let patches = snapshot.taskPatches, let cursor = snapshot.taskCursor {
-                        if patches.isEmpty {
-                            nextTasks = previousTasks.tasks
-                            taskSnapshots[id] = (cursor, previousTasks.records, nextTasks)
-                        } else {
-                            let records = try patches.reduce(previousTasks.records) { try $1.apply(to: $0) }
-                            nextTasks = try JSONDecoder().decode([SummonRoomTask].self, from: JSONEncoder().encode(records))
-                            taskSnapshots[id] = (cursor, records, nextTasks)
-                        }
+                if !isStaleWorkState {
+                    if let ws = snapshot.work_state {
+                        roomStopEpochs[id] = max(knownEpoch, ws.stop_epoch ?? 0)
+                        roomWorkStates[id] = ws
                     }
-                } catch {
-                    taskSnapshots[id] = nil
-                    if previousTasks != nil { latestReadsWaiting.insert(id) }
-                }
-                if !nextTasks.isEmpty {
-                    roomTasks[id] = nextTasks
-                } else {
-                    roomTasks.removeValue(forKey: id)
+                    do {
+                        if let wsTasks = snapshot.work_state?.tasks {
+                            nextTasks = wsTasks
+                            if let full = snapshot.tasks, let cursor = snapshot.taskCursor {
+                                taskSnapshots[id] = (cursor, full, nextTasks)
+                            }
+                        } else if let full = snapshot.tasks {
+                            nextTasks = try JSONDecoder().decode([SummonRoomTask].self, from: JSONEncoder().encode(full))
+                            taskSnapshots[id] = snapshot.taskCursor.map { ($0, full, nextTasks) }
+                        } else if let previousTasks, let patches = snapshot.taskPatches, let cursor = snapshot.taskCursor {
+                            if patches.isEmpty {
+                                nextTasks = previousTasks.tasks
+                                taskSnapshots[id] = (cursor, previousTasks.records, nextTasks)
+                            } else {
+                                let records = try patches.reduce(previousTasks.records) { try $1.apply(to: $0) }
+                                nextTasks = try JSONDecoder().decode([SummonRoomTask].self, from: JSONEncoder().encode(records))
+                                taskSnapshots[id] = (cursor, records, nextTasks)
+                            }
+                        }
+                    } catch {
+                        taskSnapshots[id] = nil
+                        if previousTasks != nil { latestReadsWaiting.insert(id) }
+                    }
+                    if !nextTasks.isEmpty {
+                        roomTasks[id] = nextTasks
+                    } else {
+                        roomTasks.removeValue(forKey: id)
+                    }
+                    roomExecutions[id] = snapshot.work_state?.live_executions ?? snapshot.activeExecutions ?? []
                 }
                 var updatedRoom = snapshot.room
                 updatedRoom.tasks = nextTasks
                 updatedRoom.activities = nextActivities
+                updatedRoom.work_state = isStaleWorkState ? roomWorkStates[id] : (snapshot.work_state ?? updatedRoom.work_state)
                 upsertRoom(updatedRoom)
                 roomVersions[id, default: 0] += 1
-                roomExecutions[id] = snapshot.activeExecutions ?? []
                 reconcileOptimisticWork(roomID: id, messages: sortedMessages, activities: nextActivities, suspendedRuns: nextSuspended)
             }
             let confirmed = Set(snapshot.messages.filter(\.isOwn).compactMap(\.clientId))
@@ -1774,9 +1884,9 @@ final class SummonStore {
         avatarFetchTasks.removeAll()
         userProfile = nil; userAvatarImages = [:]
         bots = []; rooms = []; archivedRooms = []; messageHistory = [:]; deliveries = [:]; messageSummaries = [:]; cursors = [:]; roomExecutions = [:]
-        roomActivities = [:]; roomTasks = [:]; draftTaskIDs = [:]; draftTaskTitles = [:]; optimisticRoomWork = [:]; roomSuspendedRuns = [:]; roomMessageStates = [:]
+        roomActivities = [:]; roomTasks = [:]; roomWorkStates = [:]; draftTaskIDs = [:]; draftTaskTitles = [:]; optimisticRoomWork = [:]; roomSuspendedRuns = [:]; roomMessageStates = [:]
         pendingMessages = []; drafts = [:]; draftAttachments = [:]; draftMentions = [:]; draftReplies = [:]; draftReferences = [:]
-        selectedRoomID = nil; activeRoomID = nil; historyEpoch = nil; roomVersions = [:]; taskSnapshots = [:]; lastSyncAt = nil; modelSummary = .null
+        selectedRoomID = nil; activeRoomID = nil; historyEpoch = nil; roomVersions = [:]; roomStopEpochs = [:]; taskSnapshots = [:]; lastSyncAt = nil; modelSummary = .null
         fieldSummary = SummonFieldSummary(); openIdeas = []; proactiveSettings = .null; fieldOverview = .null; summonDetail = .null
     }
 
@@ -1931,6 +2041,7 @@ final class SummonStore {
         let cachedRooms = rooms.map { room in
             var cached = room
             cached.activities = nil
+            cached.work_state = nil
             return cached
         }
         let saved = LocalSnapshot(endpoint: settings.storageKey, nodeID: activeNodeID, historyEpoch: historyEpoch, bots: bots, rooms: cachedRooms,

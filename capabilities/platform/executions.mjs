@@ -22,6 +22,7 @@ function normalizeWorkspacePath(value) {
 function isWriteCapableSession(session) {
   if (!session || session.access === 'read') return false;
   if (session.work_engine) return true;
+  if (session.workspace?.path || session.workspace_ref?.id) return true;
   if (session.engine && session.engine !== 'exec' && session.engine !== 'pi') return true;
   return session.access === 'write';
 }
@@ -617,7 +618,21 @@ export class Executions {
     this.active(current);
     this.checkSubmitResources(target, current, context);
     if (this.platform.draining && kind !== 'reply') reject('updating', 'New execution input is temporarily paused', 503);
-    this.calls.bind(call.id, { target, execution_actor: current.execution_actor || { kind: 'bot', id: current.bot_id } });
+    const sessionRoomId = target.kind === 'session'
+      ? (current.origin_room?.id || (current.space?.kind === 'room' ? current.space.id : null))
+      : null;
+    if (target.kind === 'session' && kind === 'next' && context.actor.kind === 'bot' && sessionRoomId && current.access !== 'read') {
+      const lockedGate = this.platform.tasks?.findLockedGateForRoom?.(sessionRoomId, current.task_id || null);
+      if (lockedGate) {
+        reject('gate_locked', `目标「${lockedGate.title}」已命中用户确认门禁，正在等待用户验收放行，暂不可继续下一阶段写型执行。`, 409);
+      }
+    }
+    const callStopEpoch = sessionRoomId ? (this.platform.deliveries?.roomStopEpoch?.(sessionRoomId) ?? 0) : 0;
+    this.calls.bind(call.id, {
+      target,
+      execution_actor: current.execution_actor || { kind: 'bot', id: current.bot_id },
+      ...(sessionRoomId ? { stop_epoch: callStopEpoch } : {}),
+    });
 
     const beforeSubmit = () => {
       this.store.transaction(() => {
@@ -626,7 +641,9 @@ export class Executions {
         this.checkSubmitResources(target, latest, context);
         this.platform.assertRunAllowed(context, { allowUser: true });
         if (target.kind === 'session' && kind === 'next' && !this.platform.isActiveSession(latest)) {
-          this.store.save(sessionRecords, { id: target.id, status: 'submitted', latest_call_id: call.id });
+          this.store.save(sessionRecords, { id: target.id, status: 'submitted', latest_call_id: call.id, stop_epoch: callStopEpoch });
+        } else if (target.kind === 'session' && sessionRoomId && (latest.stop_epoch ?? 0) < callStopEpoch) {
+          this.store.save(sessionRecords, { id: target.id, stop_epoch: callStopEpoch });
         }
         this.bindSubmission(call.id, target.kind === 'session' ? latest : null, context);
       });
@@ -746,10 +763,21 @@ export class Executions {
       const control = latest.control.stop_id === call.id
         ? this.saveControl(target, { ...latest.control, state: 'active', stop_status: stopStatus }).control
         : latest.control;
-      if (target.kind === 'session' && latest.latest_call_id) {
-        const latestCall = this.store.get(callRecords, latest.latest_call_id);
+      if (target.kind === 'session') {
+        const latestCall = latest.latest_call_id ? this.store.get(callRecords, latest.latest_call_id) : null;
+        // BUG-14 root fix: unconditionally settle platform-sessions to 'stopped' whenever it is still non-terminal,
+        // regardless of suppressReceipt or whether latestCall was already terminal.
+        if (!terminal.has(latest.status)) {
+          this.saveFacts(latest.id, latest.latest_call_id || call.id, {
+            status: 'stopped',
+            session_status: 'stopped',
+            code: 'interrupted_by_user',
+            safe_to_disconnect: true,
+            live_progress: null,
+            pending_input: [],
+          });
+        }
         if (latestCall && !terminal.has(latestCall.status)) {
-          this.saveFacts(latest.id, latest.latest_call_id, { status: 'stopped', code: 'interrupted_by_user', safe_to_disconnect: true });
           if (suppressReceipt) {
             const stoppedResult = {
               status: 'stopped',
@@ -774,6 +802,9 @@ export class Executions {
             }, target);
           }
         }
+        const roomId = latest.origin_room?.id || (latest.space?.kind === 'room' ? latest.space.id : null);
+        this.platform.emit('execution', { ...(roomId ? { room_id: roomId } : {}), session_id: latest.id });
+        if (roomId) this.platform.emit('room', { id: roomId });
       }
       results.push({ target, status: stopStatus, control });
     }
@@ -835,12 +866,12 @@ export class Executions {
     const ended = settledStop(status, session.engine === 'pi' || facts.safe_to_disconnect === true);
     const stop_status = ended ? 'stopped' : status === 'unknown' && session.control.stop_status === 'pending' ? 'unknown' : session.control.stop_status;
     const control = session.control.state === 'paused' ? { ...session.control, stop_status } : session.control;
-    const call = this.calls.get(callId);
+    const call = callId ? this.store.get(callRecords, callId) : null;
     const pendingInput = facts.pending_input !== undefined ? compactPendingInput(facts.pending_input) : (ended ? [] : session.pending_input || []);
     const nextError = extractSessionError(facts, status);
     const clearError = ['completed', 'running', 'submitted', 'idle'].includes(status) && !nextError;
     const updated = this.store.save(sessionRecords, {
-      id: sessionId, status, control, submitted_by: call.submitted_by,
+      id: sessionId, status, control, submitted_by: call?.submitted_by ?? session.submitted_by ?? null,
       native: facts.native ? { ...session.native, ...facts.native } : session.native,
       pending_input: pendingInput,
       can_steer: facts.can_steer ?? (ended ? false : session.can_steer ?? false),
@@ -854,10 +885,48 @@ export class Executions {
       ...(session.authority_revoked && ended ? { revocation_stop: 'stopped' } : {}),
       updated_at: new Date().toISOString(),
       input_revision: facts.input_revision ?? session.input_revision,
-      latest_call_id: callId,
+      latest_call_id: callId || session.latest_call_id || null,
     });
     if (control.stop_status !== session.control.stop_status) this.projectStop({ kind: 'session', id: sessionId }, control);
     return updated;
+  }
+
+  forceStopStaleRoomSessions(roomId, sessionIds = null) {
+    if (!roomId) return 0;
+    const filterSet = Array.isArray(sessionIds) ? new Set(sessionIds) : null;
+    const nowIso = new Date().toISOString();
+    let count = 0;
+    for (const s of this.liveSessions()) {
+      if (filterSet && !filterSet.has(s.id)) continue;
+      const inRoom = s.origin_room?.id === roomId || (s.space?.kind === 'room' && s.space.id === roomId);
+      if (!inRoom) continue;
+      if (terminal.has(s.status)) continue;
+      this.store.save(sessionRecords, {
+        id: s.id,
+        status: 'stopped',
+        live_progress: null,
+        pending_input: [],
+        cooldown_until: null,
+        waiting_reason: null,
+        can_steer: false,
+        safe_to_disconnect: true,
+        control: { ...(s.control || {}), stop_status: 'stopped' },
+        updated_at: nowIso,
+      });
+      if (s.latest_call_id) {
+        const c = this.store.get(callRecords, s.latest_call_id);
+        if (c && !terminal.has(c.status)) {
+          this.store.save(callRecords, { id: c.id, status: 'stopped', safe_to_disconnect: true });
+          if (c.lease_id) this.resources.finish(c.lease_id, { outcome: 'stopped' });
+        }
+      }
+      count++;
+    }
+    if (count) {
+      this.platform.emit('execution', { room_id: roomId });
+      this.platform.emit('room', { id: roomId });
+    }
+    return count;
   }
 
   receipt(sessionId, callId, facts) {
@@ -873,6 +942,21 @@ export class Executions {
       if (existing) return existing;
       if (call.status === 'not_submitted' || call.status === 'stopped') {
         return this.calls.saveReceiptEvent(call, facts, target, facts.position ?? facts.id);
+      }
+      // stop_epoch fence: compare this call's own submission epoch (falling back to session epoch)
+      // so resuming an existing session after a room stop still delivers new receipts while old pre-stop receipts stay fenced.
+      const currentSession = target?.kind === 'session' ? this.record(target) : null;
+      const sessionRoomId = currentSession?.origin_room?.id || (currentSession?.space?.kind === 'room' ? currentSession.space.id : null);
+      const effectiveEpoch = Number.isSafeInteger(call.stop_epoch) ? call.stop_epoch : currentSession?.stop_epoch;
+      if (currentSession && sessionRoomId && Number.isSafeInteger(effectiveEpoch)) {
+        const roomEpoch = this.platform.deliveries?.roomStopEpoch?.(sessionRoomId) ?? 0;
+        if (effectiveEpoch < roomEpoch) {
+          if (!terminal.has(currentSession.status) && currentSession.latest_call_id === callId) {
+            this.saveFacts(currentSession.id, callId, { status: 'stopped', session_status: 'stopped', safe_to_disconnect: true, live_progress: null, pending_input: [] });
+          }
+          if (call.lease_id) this.resources.finish(call.lease_id, { outcome: 'stopped' });
+          return this.calls.saveReceiptEvent(call, { ...facts, status: 'stopped', stale_stop_epoch: true }, target, facts.position ?? facts.id);
+        }
       }
       const advances = mayAdvanceReceipt(call, facts.status);
       const session = advances && target?.kind === 'session' ? this.saveFacts(target.id, callId, facts) : null;

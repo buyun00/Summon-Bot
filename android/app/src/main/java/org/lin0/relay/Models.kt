@@ -377,9 +377,151 @@ data class SummonTaskAlert(
     }
 }
 
+data class SummonTaskGate(
+    val total: Int? = null,
+    val current: Int? = null,
+    val everyN: Int? = null,
+    val nextAt: Int? = null,
+    val label: String? = null,
+    val reason: String? = null,
+    val locked: Boolean = false,
+) {
+    fun toJson(): SummonJson = SummonJson.obj(
+        "total" to total.numOrNull(),
+        "current" to current.numOrNull(),
+        "every_n" to everyN.numOrNull(),
+        "next_at" to nextAt.numOrNull(),
+        "label" to label.strOrNull(),
+        "reason" to reason.strOrNull(),
+        "locked" to SummonJson.Bool(locked),
+    )
+
+    companion object {
+        fun parse(json: SummonJson): SummonTaskGate? {
+            if (json.obj == null) return null
+            return SummonTaskGate(
+                total = json["total"].int,
+                current = json["current"].int,
+                everyN = json["every_n"].int,
+                nextAt = json["next_at"].int,
+                label = json["label"].string,
+                reason = json["reason"].string,
+                locked = json["locked"].bool == true,
+            )
+        }
+    }
+}
+
+data class SummonTaskLiveness(
+    val state: String? = null,
+    val hasLiveWork: Boolean = false,
+    val silentMs: Long? = null,
+    val activityText: String? = null,
+) {
+    fun toJson(): SummonJson = SummonJson.obj(
+        "state" to state.strOrNull(),
+        "has_live_work" to SummonJson.Bool(hasLiveWork),
+        "silent_ms" to (silentMs?.let { SummonJson.Num(it.toDouble()) } ?: SummonJson.Null),
+        "activity_text" to activityText.strOrNull(),
+    )
+
+    companion object {
+        fun parse(json: SummonJson): SummonTaskLiveness? {
+            if (json.obj == null) return null
+            return SummonTaskLiveness(
+                state = json["state"].string,
+                hasLiveWork = json["has_live_work"].bool == true,
+                silentMs = json["silent_ms"].long,
+                activityText = json["activity_text"].string,
+            )
+        }
+    }
+}
+
+data class SummonRoomWorkWakeup(
+    val id: String,
+    val botId: String,
+    val botName: String? = null,
+    val taskId: String? = null,
+    val note: String? = null,
+    val intervalMs: Long? = null,
+    val nextDue: Long? = null,
+    val revision: Int? = null,
+) {
+    companion object {
+        fun parse(json: SummonJson): SummonRoomWorkWakeup? {
+            val id = json["id"].string ?: return null
+            val botId = json["bot_id"].string ?: return null
+            return SummonRoomWorkWakeup(
+                id = id,
+                botId = botId,
+                botName = json["bot_name"].string,
+                taskId = json["task_id"].string,
+                note = json["note"].string,
+                intervalMs = json["interval_ms"].long,
+                nextDue = json["next_due"].long,
+                revision = json["revision"].int,
+            )
+        }
+    }
+}
+
+data class SummonRoomWorkSummary(
+    val visible: Boolean = false,
+    val tone: String = "idle",
+    val live: Boolean = false,
+    val title: String = "",
+    val progress: String? = null,
+    val detail: String? = null,
+    val startedAt: Long? = null,
+    val silentMs: Long? = null,
+    val railPct: Double? = null,
+) {
+    val isWarn: Boolean get() = tone == "warn"
+
+    companion object {
+        fun parse(json: SummonJson): SummonRoomWorkSummary? {
+            if (json.obj == null) return null
+            return SummonRoomWorkSummary(
+                visible = json["visible"].bool == true,
+                tone = json["tone"].string ?: "idle",
+                live = json["live"].bool == true,
+                title = json["title"].string.orEmpty(),
+                progress = json["progress"].string,
+                detail = json["detail"].string,
+                startedAt = json["started_at"].long,
+                silentMs = json["silent_ms"].long,
+                railPct = json["rail_pct"].double,
+            )
+        }
+    }
+}
+
+data class SummonRoomWorkState(
+    val stopEpoch: Int = 0,
+    val tasks: List<SummonRoomTask> = emptyList(),
+    val liveExecutions: List<SummonJson> = emptyList(),
+    val activeWakeups: List<SummonRoomWorkWakeup> = emptyList(),
+    val summary: SummonRoomWorkSummary? = null,
+) {
+    companion object {
+        fun parse(json: SummonJson): SummonRoomWorkState? {
+            if (json.obj == null) return null
+            return SummonRoomWorkState(
+                stopEpoch = json["stop_epoch"].int ?: 0,
+                tasks = json["tasks"].array.orEmpty().mapNotNull(SummonRoomTask::parse),
+                liveExecutions = json["live_executions"].array.orEmpty(),
+                activeWakeups = json["active_wakeups"].array.orEmpty().mapNotNull(SummonRoomWorkWakeup::parse),
+                summary = SummonRoomWorkSummary.parse(json["summary"]),
+            )
+        }
+    }
+}
+
 data class SummonRoomTask(
     val id: String,
     val roomId: String,
+    val parentId: String? = null,
     val title: String,
     val doneCriteria: String? = null,
     val status: String = "active",
@@ -391,6 +533,9 @@ data class SummonRoomTask(
     val hasPrompt: Boolean = false,
     val userRepliedAt: String? = null,
     val ownerBotId: String? = null,
+    val gate: SummonTaskGate? = null,
+    val liveness: SummonTaskLiveness? = null,
+    val sessionIds: List<String> = emptyList(),
     val steps: List<SummonTaskStep> = emptyList(),
     val stalled: Boolean = false,
     val stallReason: String? = null,
@@ -403,6 +548,7 @@ data class SummonRoomTask(
     val updatedAt: String? = null,
 ) {
     val isWaiting: Boolean get() = status == "waiting" || status == "awaiting_user"
+    val isGateLocked: Boolean get() = gate?.locked == true
     val effectiveRuntimeStatus: String?
         get() = runtimeStatus?.takeIf { it.isNotBlank() }
             ?: status.takeIf { it == "cooling_down" }
@@ -410,6 +556,7 @@ data class SummonRoomTask(
     val totalCount: Int get() = steps.size
     val currentStep: SummonTaskStep?
         get() = steps.firstOrNull { it.status == "in_progress" }
+            ?: steps.firstOrNull { it.status == "pending_verify" }
             ?: steps.firstOrNull { it.status == "waiting" || it.status == "awaiting_user" }
             ?: steps.firstOrNull { it.status == "blocked" }
             ?: steps.firstOrNull { it.status == "pending" }
@@ -424,6 +571,7 @@ data class SummonRoomTask(
     fun toJson(): SummonJson = SummonJson.obj(
         "id" to SummonJson.Str(id),
         "room_id" to SummonJson.Str(roomId),
+        "parent_id" to parentId.strOrNull(),
         "title" to SummonJson.Str(title),
         "done_criteria" to doneCriteria.strOrNull(),
         "status" to SummonJson.Str(status),
@@ -435,6 +583,9 @@ data class SummonRoomTask(
         "has_prompt" to SummonJson.Bool(hasPrompt),
         "user_replied_at" to userRepliedAt.strOrNull(),
         "owner_bot_id" to ownerBotId.strOrNull(),
+        "gate" to (gate?.toJson() ?: SummonJson.Null),
+        "liveness" to (liveness?.toJson() ?: SummonJson.Null),
+        "session_ids" to sessionIds.toJsonStrings(),
         "steps" to SummonJson.Arr(steps.map(SummonTaskStep::toJson)),
         "stalled" to SummonJson.Bool(stalled),
         "stall_reason" to stallReason.strOrNull(),
@@ -455,6 +606,7 @@ data class SummonRoomTask(
             return SummonRoomTask(
                 id = id,
                 roomId = json["room_id"].string ?: id,
+                parentId = json["parent_id"].string,
                 title = title,
                 doneCriteria = json["done_criteria"].string,
                 status = json["status"].string ?: "active",
@@ -466,6 +618,9 @@ data class SummonRoomTask(
                 hasPrompt = json["has_prompt"].bool == true,
                 userRepliedAt = json["user_replied_at"].string,
                 ownerBotId = json["owner_bot_id"].string,
+                gate = SummonTaskGate.parse(json["gate"]),
+                liveness = SummonTaskLiveness.parse(json["liveness"]),
+                sessionIds = json["session_ids"].array.orEmpty().mapNotNull { it.string },
                 steps = json["steps"].array.orEmpty().mapNotNull(SummonTaskStep::parse),
                 stalled = json["stalled"].bool == true,
                 stallReason = json["stall_reason"].string,
@@ -709,6 +864,7 @@ data class SummonRoom(
     val pendingPrompts: List<SummonPendingPrompt> = emptyList(),
     val mode: String? = null,
     val tasks: List<SummonRoomTask> = emptyList(),
+    val workState: SummonRoomWorkState? = null,
     val activities: List<SummonRoomActivity>? = null,
 ) {
     val isHub: Boolean get() = id == SUMMON_HUB_ROOM_ID
@@ -761,6 +917,7 @@ data class SummonRoom(
             pendingPrompts = json["pending_prompts"].array.orEmpty().mapNotNull(SummonPendingPrompt::parse),
             mode = json["mode"].string,
             tasks = json["tasks"].array.orEmpty().mapNotNull(SummonRoomTask::parse),
+            workState = SummonRoomWorkState.parse(json["work_state"]),
             activities = json["activities"].array?.let { SummonRoomActivity.list(json["activities"]) },
         )
     }

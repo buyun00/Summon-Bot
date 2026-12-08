@@ -86,9 +86,9 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       };
       const enrichRoom = roomItem => {
         const room_files = platform.files.list(userContext, { kind: 'room', id: roomItem.id });
-        const tasks = platform.tasks.listForRoom(roomItem.id);
+        const work_state = platform.tasks.buildWorkState(roomItem.id, userContext);
         const activities = platform.runtime?.roomActivities?.(roomItem.id, activeSessions) || [];
-        return { ...roomItem, room_files, activities, tasks };
+        return { ...roomItem, room_files, activities, tasks: work_state.tasks, work_state };
       };
       const allRooms = room.rooms(user.id).map(enrichRoom);
       const engines = platform.engines.list();
@@ -592,7 +592,9 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       }
     }
     if ((match = path.match(/^\/api\/rooms\/([^/]+)\/stop$/)) && method === 'POST') {
-      return platform.stopRoom(decodeURIComponent(match[1]), user);
+      return platform.stopRoom(decodeURIComponent(match[1]), user, {
+        pauseWakeups: args.pause_wakeups !== false,
+      });
     }
     if ((match = path.match(/^\/api\/rooms\/([^/]+)\/suspended\/dismiss$/)) && method === 'POST') {
       const id = decodeURIComponent(match[1]);
@@ -612,10 +614,11 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     if ((match = path.match(/^\/api\/rooms\/([^/]+)\/tasks(?:\/([^/]+))?$/)) && method === 'POST') {
       const id = decodeURIComponent(match[1]);
       const taskId = match[2] ? decodeURIComponent(match[2]) : (typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : null);
-      if (platform.draining && !['stop', 'clear', 'dismiss_alert'].includes(args.action)) {
+      if (platform.draining && !['stop', 'cancel', 'clear', 'dismiss_alert', 'approve_gate'].includes(args.action)) {
         reject('updating', 'Summon Bot is being updated', 503);
       }
-      if (args.action === 'stop') return platform.tasks.stop(id, taskId, user);
+      if (args.action === 'stop' || args.action === 'cancel') return platform.tasks.cancel(id, taskId, user);
+      if (args.action === 'approve_gate') return platform.tasks.approveGate(id, taskId, user);
       if (args.action === 'resume') return platform.tasks.resume(id, taskId, user);
       if (args.action === 'clear') {
         const targetTask = taskId ? platform.tasks.get(taskId) : null;
@@ -625,7 +628,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         if (clearingWaiting) {
           return room.dismissAwaitingReply(id, user.id, { taskId });
         }
-        return platform.tasks.update({ room: id, ...(taskId ? { task_id: taskId } : {}), clear: true }, userContext);
+        return platform.tasks.cancel(id, taskId, user);
       }
       if (args.action === 'dismiss_alert' && taskId) {
         platform.tasks.resolveAlert(taskId);
@@ -656,8 +659,9 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         if (nativeTasks && params.has('cursor')) return { ...result, historyEpoch };
         const activities = platform.runtime?.roomActivities?.(ref.id) || [];
         const suspendedRuns = platform.runtime.suspendedRunsForRoom(ref.id);
-        const tasks = platform.tasks.listForRoom(ref.id);
-        const value = { ...result, activities, suspendedRuns, tasks, historyEpoch };
+        const work_state = platform.tasks.buildWorkState(ref.id, userContext);
+        const tasks = work_state.tasks;
+        const value = { ...result, activities, suspendedRuns, tasks, work_state, historyEpoch };
         const resultPage = match[2] ? snapshot('room:' + ref.id, value, params) : value;
         if (nativeTasks && params.get('sync') !== '1') {
           const response = sync.respond('room:' + ref.id, value, params.get('sinceTask'), { taskDeltas: true });

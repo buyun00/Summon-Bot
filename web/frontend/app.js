@@ -940,7 +940,7 @@ const ui = {
   view:'chat', lastPanelView:'overview', settingsTab:'general', returnToSettingsTab:null, hostProfileSaving:false, userProfileSaving:false, fieldModalLoading:false, fieldOverviewTab:'all', roomId:null, creatingRoom:false, creatingRoomBusy:false, draftWorkspaceId:'',
   hubFilter:'all', summonDetail:null, summonDetailLoading:false, hubShowWebhooks:false,
   exitingHubItems:new Map(), hubIdeaBusy:new Set(), hubCrossReply:null, draftIdeaTweak:null,
-  messages:[], roomActivities:[], roomTasks:[], selectedTaskIdByRoom:{}, draftTaskByRoom:{}, roomDrawerMode:'plan', optimisticRoomWork:{}, roomWorkEpoch:{}, roomSuspendedRuns:[], activityTickerIndex:0, mobileRoom:false, draftReplies:{}, drafts:{}, draftTargets:{}, draftAttachments:{},
+  messages:[], roomActivities:[], roomTasks:[], roomWorkState:null, roomStopEpochByRoom:{}, workMenuOpen:false, selectedTaskIdByRoom:{}, draftTaskByRoom:{}, roomDrawerMode:'plan', optimisticRoomWork:{}, roomWorkEpoch:{}, roomSuspendedRuns:[], activityTickerIndex:0, mobileRoom:false, draftReplies:{}, drafts:{}, draftTargets:{}, draftAttachments:{},
   draftReferences:{}, localMessages:{}, loading:true, refreshing:false, streamConnected:false, connectionNotice:'',
   detailOpen:false, detailTab:'details', profileBotId:null, avatarEditing:false, avatarDraft:null, avatarTab:'bot',
   avatarSelectionRevision:0, searchOpen:false, roomQuery:'', archiveDrawerOpen:false, menu:null, sendingRooms:new Set(), navigationSeq:0,
@@ -1224,7 +1224,7 @@ async function sendLocalMessage(entry, scrollToEnd = false) {
     if (activeNodeId() !== entry.nodeId) return;
     const currentRoom = roomById(entry.roomId);
     const anchoredTaskId = entry.payload?.task_id || null;
-    const rawTasks = (ui.roomId === entry.roomId && ui.roomTasks.length ? ui.roomTasks : (currentRoom?.tasks || []));
+    const rawTasks = (ui.roomId === entry.roomId && Array.isArray(ui.roomTasks) ? ui.roomTasks : (currentRoom?.tasks || []));
     if (rawTasks.length) {
       const repliedAt = new Date().toISOString();
       const promptWaitingOnlyOne = rawTasks.filter(t => t.status === 'waiting' && t.has_prompt && !t.user_replied_at).length === 1;
@@ -1883,7 +1883,7 @@ async function readRoomMessages(id) {
   const baseline = ui.messageCache.get(id);
   const synced = await requestSyncedSnapshot(roomPath(id) + '/messages', baseline);
   if (generation !== ui.nodeGeneration || !synced || (!roomById(id) && ui.roomId !== id)) return;
-  const { messages, activities = [], suspendedRuns = [], tasks = [], cursor } = synced.snapshot;
+  const { messages, activities = [], suspendedRuns = [], tasks = [], work_state = null, cursor } = synced.snapshot;
   const previous = ui.messageCache.get(id) || baseline;
   const boundary = messages.length ? previous?.messages?.findIndex(item => item.id === messages[0].id) : -1;
   const earlier = boundary > 0 ? previous.messages.slice(0, boundary) : [];
@@ -1893,26 +1893,76 @@ async function readRoomMessages(id) {
   void globalThis.SummonCache?.writeRoom(id, synced);
   reconcileRoomMessages(id, messages);
   if (ui.roomId !== id || nav !== ui.navigationSeq || ui.view !== 'chat') return;
-  ui.roomExecutions = synced.activeExecutions || [];
+  const knownEpoch = ui.roomStopEpochByRoom[id] ?? 0;
+  const incomingEpoch = Number.isSafeInteger(work_state?.stop_epoch) ? work_state.stop_epoch : null;
+  const staleWorkState = incomingEpoch !== null && incomingEpoch < knownEpoch;
+  if (incomingEpoch !== null && incomingEpoch > knownEpoch) {
+    ui.roomStopEpochByRoom[id] = incomingEpoch;
+  }
   ui.messagesRoomId = id; ui.messages = cached.messages; ui.historyCursor = cached.historyCursor;
-  ui.roomActivities = Array.isArray(activities) ? activities : [];
   ui.roomSuspendedRuns = Array.isArray(suspendedRuns) ? suspendedRuns : [];
-  ui.roomTasks = Array.isArray(tasks) ? tasks : [];
-  projectRoomSnapshot(synced.snapshot);
+  if (!staleWorkState) {
+    const nextTasks = Array.isArray(work_state?.tasks) ? work_state.tasks : (Array.isArray(tasks) ? tasks : []);
+    const nextExecs = Array.isArray(work_state?.live_executions) ? work_state.live_executions : (synced.activeExecutions || []);
+    ui.roomExecutions = nextExecs;
+    ui.roomActivities = Array.isArray(activities) ? activities : [];
+    ui.roomTasks = nextTasks;
+    ui.roomWorkState = work_state ? { ...work_state, _roomId: id } : null;
+    if (ui.openRoomExecution === id && work_state && !work_state.summary?.visible) {
+      ui.openRoomExecution = null;
+      ui.workMenuOpen = false;
+    }
+    projectRoomSnapshot(synced.snapshot);
+  }
   reconcileOptimisticRoomWork(id, cached.messages, ui.roomActivities, ui.roomSuspendedRuns);
   render();
 }
 
-function projectRoomSnapshot({ room, activities, tasks }) {
+function applyRoomWorkState(roomId, workState) {
+  if (!roomId || !workState) return;
+  if (Number.isSafeInteger(workState.stop_epoch)) {
+    const prevEpoch = ui.roomStopEpochByRoom[roomId] ?? 0;
+    if (workState.stop_epoch < prevEpoch) return;
+    ui.roomStopEpochByRoom[roomId] = workState.stop_epoch;
+  }
+  const tagged = { ...workState, _roomId: roomId };
+  if (ui.roomId === roomId) {
+    ui.roomWorkState = tagged;
+    ui.roomTasks = Array.isArray(workState.tasks) ? workState.tasks : [];
+    ui.roomExecutions = Array.isArray(workState.live_executions) ? workState.live_executions : [];
+    if (!workState.summary?.visible) {
+      ui.openRoomExecution = null;
+      ui.workMenuOpen = false;
+      ui.roomActivities = [];
+    }
+  }
+  const activeIdx = state.rooms.findIndex(item => item.id === roomId);
+  if (activeIdx >= 0) {
+    state.rooms[activeIdx] = {
+      ...state.rooms[activeIdx],
+      tasks: Array.isArray(workState.tasks) ? workState.tasks : [],
+      work_state: workState,
+      ...(!workState.summary?.visible ? { activities: [] } : {}),
+    };
+  }
+  const cached = ui.messageCache.get(roomId);
+  if (cached?.snapshot) {
+    cached.snapshot = { ...cached.snapshot, tasks: Array.isArray(workState.tasks) ? workState.tasks : [], work_state: workState };
+    cached.activeExecutions = Array.isArray(workState.live_executions) ? workState.live_executions : [];
+  }
+}
+
+function projectRoomSnapshot({ room, activities, tasks, work_state }) {
   if (!room) return;
   const id = room.id;
+  const nextTasks = Array.isArray(work_state?.tasks) ? work_state.tasks : tasks;
   const activeIndex = state.rooms.findIndex(item => item.id === id);
   if (room && activeIndex >= 0 && room.revision >= state.rooms[activeIndex].revision) {
-    state.rooms[activeIndex] = { ...state.rooms[activeIndex], ...room, activities, tasks };
+    state.rooms[activeIndex] = { ...state.rooms[activeIndex], ...room, activities, tasks: nextTasks, ...(work_state ? { work_state } : {}) };
   }
   const archivedIndex = (state.archivedRooms || []).findIndex(item => item.id === id);
   if (room && archivedIndex >= 0 && room.revision >= state.archivedRooms[archivedIndex].revision) {
-    state.archivedRooms[archivedIndex] = { ...state.archivedRooms[archivedIndex], ...room, activities, tasks };
+    state.archivedRooms[archivedIndex] = { ...state.archivedRooms[archivedIndex], ...room, activities, tasks: nextTasks, ...(work_state ? { work_state } : {}) };
   }
 }
 
@@ -1996,10 +2046,12 @@ async function restoreRoomMessages(id) {
   if (cached) ui.messageCache.set(id, cached);
   ui.messages = cached?.messages || []; ui.historyCursor = cached?.historyCursor; ui.messagesRoomId = cached ? id : null;
   ui.roomActivities = Array.isArray(cached?.snapshot.activities) ? cached.snapshot.activities : [];
-  ui.roomTasks = Array.isArray(cached?.snapshot.tasks) ? cached.snapshot.tasks : (Array.isArray(roomById(id)?.tasks) ? roomById(id).tasks : []);
+  const cachedWs = cached?.snapshot?.work_state || roomById(id)?.work_state || null;
+  ui.roomWorkState = cachedWs ? { ...cachedWs, _roomId: id } : null;
+  ui.roomTasks = Array.isArray(cachedWs?.tasks) ? cachedWs.tasks : (Array.isArray(cached?.snapshot.tasks) ? cached.snapshot.tasks : (Array.isArray(roomById(id)?.tasks) ? roomById(id).tasks : []));
   ui.roomSuspendedRuns = cached?.snapshot.suspendedRuns || [];
-  ui.roomDrawerMode = 'plan'; ui.roomHistoryPage = null;
-  ui.roomExecutions = cached?.activeExecutions || []; ui.roomWakeups = []; ui.roomWebhooks = []; ui.roomFiles = [];
+  ui.roomDrawerMode = 'plan'; ui.roomHistoryPage = null; ui.workMenuOpen = false;
+  ui.roomExecutions = Array.isArray(cachedWs?.live_executions) ? cachedWs.live_executions : (cached?.activeExecutions || []); ui.roomWakeups = []; ui.roomWebhooks = []; ui.roomFiles = [];
 }
 
 async function acceptHistoryEpoch(response, generation) {
@@ -2010,7 +2062,7 @@ async function acceptHistoryEpoch(response, generation) {
   if (epoch === ui.historyEpoch) return true;
   if (ui.retiredHistoryEpochs.has(epoch)) { scheduleRefresh(); return false; }
   ui.retiredHistoryEpochs.add(ui.historyEpoch); ui.historyEpoch = epoch; ui.historyGeneration++;
-  ui.messages = []; ui.roomActivities = []; ui.roomTasks = []; ui.roomSuspendedRuns = []; ui.messagesRoomId = null;
+  ui.messages = []; ui.roomActivities = []; ui.roomTasks = []; ui.roomWorkState = null; ui.workMenuOpen = false; ui.roomSuspendedRuns = []; ui.messagesRoomId = null;
   ui.roomHistoryPage = null; ui.roomExecutions = [];
   ui.messageCache.clear(); ui.stateSnapshot = null; ui.stateCursor = null;
   await globalThis.SummonCache?.resetHistory(epoch, clientSessionSnapshot());
@@ -2298,7 +2350,7 @@ function resetNodeView(nodeId) {
   ui.historyEpoch = undefined; ui.retiredHistoryEpochs.clear();
   ui.stateSnapshot = null; ui.stateCursor = null; ui.messageCache.clear(); ui.roomReads = new Map(); ui.roomHistoryPage = null;
   ui.messagesRoomId = null; ui.messages = []; ui.historyCursor = null; ui.listPages = {};
-  ui.roomTasks = []; ui.roomActivities = []; ui.roomSuspendedRuns = []; ui.roomExecutions = [];
+  ui.roomTasks = []; ui.roomWorkState = null; ui.roomStopEpochByRoom = {}; ui.workMenuOpen = false; ui.roomActivities = []; ui.roomSuspendedRuns = []; ui.roomExecutions = [];
   ui.roomWakeups = []; ui.roomWebhooks = []; ui.roomFiles = [];
   ui.optimisticRoomWork = {}; ui.roomWorkEpoch = {}; ui.protocolReady = false; ui.draftWorkspaceId = '';
   ui.creatingRoomBusy = false;
@@ -2332,7 +2384,7 @@ async function selectRoom(id, nodeId = null, { highlightMessageId = null } = {})
     resetNodeView(nodeId);
     ui.navigationSeq++; ui.creatingRoom = false; ui.roomId = id; ui.view = 'chat'; ui.mobileRoom = true;
     ui.menu = null; ui.hubCrossReply = null; ui.draftIdeaTweak = null; ui.detailOpen = false; ui.profileBotId = null; ui.avatarEditing = false;
-    ui.roomSuspendedRuns = []; ui.roomActivities = []; ui.roomTasks = []; ui.roomDrawerMode = 'plan'; ui.openRoomExecution = null; ui.activityTickerIndex = 0;
+    ui.roomSuspendedRuns = []; ui.roomActivities = []; ui.roomTasks = []; ui.roomWorkState = null; ui.workMenuOpen = false; ui.roomDrawerMode = 'plan'; ui.openRoomExecution = null; ui.activityTickerIndex = 0;
     location.hash = 'chat';
     render();
     await refresh(true);
@@ -2342,8 +2394,9 @@ async function selectRoom(id, nodeId = null, { highlightMessageId = null } = {})
   }
   ui.navigationSeq++; ui.creatingRoom = false; ui.roomId = id; ui.view = 'chat'; ui.mobileRoom = true;
   ui.menu = null; ui.hubCrossReply = null; ui.draftIdeaTweak = null; ui.detailOpen = false; ui.profileBotId = null; ui.avatarEditing = false;
-  ui.roomSuspendedRuns = []; ui.roomActivities = []; ui.roomTasks = Array.isArray(roomById(id)?.tasks) ? roomById(id).tasks : []; ui.roomDrawerMode = 'plan';
-  ui.openRoomExecution = null; ui.activityTickerIndex = 0;
+  const targetWs = roomById(id)?.work_state || null;
+  ui.roomSuspendedRuns = []; ui.roomActivities = []; ui.roomWorkState = targetWs ? { ...targetWs, _roomId: id } : null; ui.roomTasks = Array.isArray(targetWs?.tasks) ? targetWs.tasks : (Array.isArray(roomById(id)?.tasks) ? roomById(id).tasks : []); ui.roomDrawerMode = 'plan';
+  ui.openRoomExecution = null; ui.workMenuOpen = false; ui.activityTickerIndex = 0;
   location.hash = 'chat';
   recordRoomOpenedPresence(id);
   const fresh = ui.protocolReady ? loadRoomMessages(id) : null;
@@ -2444,19 +2497,29 @@ async function restoreRoom(roomId) {
 function stopCurrentRoom() {
   const room = roomById(ui.roomId);
   if (!room) return;
+  const ws = currentRoomWorkState(room);
+  const wakeupsCount = ws?.active_wakeups?.length || 0;
+  const wakeupOption = wakeupsCount
+    ? `<label class="modal-check-row"><input type="checkbox" id="stop-room-pause-wakeups" checked /><span>同时关闭 ${wakeupsCount} 条定时提醒</span></label>`
+    : '';
   openModal(
-    '确认停止本群工作',
+    '停止本群全部工作？',
     room.name,
-    '<p class="modal-danger-note">将立即打断本群所有在途 Bot 对话、运行中的编码/命令会话，并把当前活跃任务标记为已停止。</p><p>历史记录和已写盘文件不会丢失，随时可以重新发消息继续。</p>',
+    `<p>将立刻中止运行中的对话和进程，已保存文件不受影响。</p>${wakeupOption}`,
     async () => {
+      const pauseWakeups = $('#stop-room-pause-wakeups') ? Boolean($('#stop-room-pause-wakeups').checked) : true;
       delete ui.optimisticRoomWork[room.id];
-      const result = await api(roomPath(room.id) + '/stop', 'POST', {});
-      const convCount = result.conversations?.length || 0;
-      const sessCount = result.sessions?.length || 0;
-      const detachedCount = result.detached?.length || 0;
-      toast(`已打断本群在途工作：对话 ${convCount}、子执行 ${sessCount}${detachedCount ? `（后台脱钩 ${detachedCount}）` : ''}`);
+      ui.openRoomExecution = null;
+      ui.workMenuOpen = false;
+      const result = await api(roomPath(room.id) + '/stop', 'POST', { pause_wakeups: pauseWakeups });
+      if (result?.work_state) {
+        applyRoomWorkState(room.id, result.work_state);
+      }
+      render();
+      const pausedCount = result?.paused_wakeups?.length || 0;
+      toast(pausedCount ? `已全部停止，并关闭 ${pausedCount} 条定时提醒` : '已全部停止');
     },
-    '确认停止',
+    '停止',
   );
 }
 
@@ -3621,45 +3684,78 @@ async function act(action, element) {
   if (action === 'toggle-room-executions') {
     if (!ui.roomId) return;
     ui.openRoomExecution = ui.openRoomExecution === ui.roomId ? null : ui.roomId;
-    if (ui.openRoomExecution) {
-      ui.roomDrawerMode = 'plan';
-      if (!selectedRoomTask(roomById(ui.roomId))) void loadRoomExecutionPage(ui.roomId);
-    }
+    ui.workMenuOpen = false;
     return render();
   }
   if (action === 'close-room-executions') {
     ui.openRoomExecution = null;
+    ui.workMenuOpen = false;
     return render();
   }
-  if (action === 'toggle-drawer-mode') {
-    ui.roomDrawerMode = ui.roomDrawerMode === 'executions' ? 'plan' : 'executions';
-    if (ui.roomDrawerMode === 'executions') void loadRoomExecutionPage(ui.roomId);
+  if (action === 'toggle-work-menu') {
+    ui.workMenuOpen = !ui.workMenuOpen;
     return render();
+  }
+  if (action === 'approve-room-gate') {
+    if (!ui.roomId) return;
+    const taskId = element.dataset.taskId || null;
+    const targetRoomId = ui.roomId;
+    const result = await api(roomPath(targetRoomId) + '/tasks' + (taskId ? '/' + encodeURIComponent(taskId) : ''), 'POST', { action: 'approve_gate' });
+    if (result?.work_state) applyRoomWorkState(targetRoomId, result.work_state);
+    ui.workMenuOpen = false;
+    toast('已继续下一阶段');
+    return render();
+  }
+  if (action === 'pause-room-wakeup') {
+    const wakeupId = element.dataset.wakeupId;
+    const botId = element.dataset.botId;
+    const revision = Number(element.dataset.revision || 1);
+    const targetRoomId = ui.roomId;
+    if (!wakeupId || !botId || !targetRoomId) return;
+    await api('/api/wakeups', 'POST', { bot: botId, id: wakeupId, revision, enabled: false });
+    if (ui.roomWorkState && ui.roomWorkState._roomId === targetRoomId) {
+      ui.roomWorkState = {
+        ...ui.roomWorkState,
+        active_wakeups: (ui.roomWorkState.active_wakeups || []).filter(w => w.id !== wakeupId),
+      };
+    }
+    toast('已关闭定时提醒');
+    render();
+    return refresh();
   }
   if (action === 'resume-room-task') {
     if (!ui.roomId) return;
-    const taskId = element.dataset.taskId || selectedRoomTask(roomById(ui.roomId))?.id;
+    const targetRoomId = ui.roomId;
+    const taskId = element.dataset.taskId || selectedRoomTask(roomById(targetRoomId))?.id;
     if (!taskId) return;
-    await api(roomPath(ui.roomId) + '/tasks/' + encodeURIComponent(taskId), 'POST', { action: 'resume' });
-    toast('已继续推进此任务');
-    return refresh();
+    const result = await api(roomPath(targetRoomId) + '/tasks/' + encodeURIComponent(taskId), 'POST', { action: 'resume' });
+    if (result?.work_state) applyRoomWorkState(targetRoomId, result.work_state);
+    ui.workMenuOpen = false;
+    toast('已继续推进');
+    return render();
   }
-  if (action === 'stop-room-task') {
+  if (action === 'stop-room-task' || action === 'cancel-room-task') {
     if (!ui.roomId) return;
     const room = roomById(ui.roomId);
     const taskId = element.dataset.taskId || selectedRoomTask(room)?.id;
     if (!taskId) return;
     const targetTask = currentRoomTasks(room).find(t => t.id === taskId);
     const targetRoomId = ui.roomId;
+    ui.workMenuOpen = false;
     return openModal(
-      '确认停止任务',
-      targetTask?.title || '当前任务',
-      '<p class="modal-danger-note">将立即停止该任务及其关联的运行中工作会话（如 Codex / Pi / 命令执行）。</p><p>停止后可随时点击「继续」恢复推进。</p>',
+      `取消「${targetTask?.title || '此任务'}」？`,
+      '',
+      '<p>将立刻停止关联进程并移除此任务。</p>',
       async () => {
-        await api(roomPath(targetRoomId) + '/tasks/' + encodeURIComponent(taskId), 'POST', { action: 'stop' });
-        toast('已停止此任务');
+        const result = await api(roomPath(targetRoomId) + '/tasks/' + encodeURIComponent(taskId), 'POST', { action: 'cancel' });
+        const key = composerKey(targetRoomId);
+        if (ui.selectedTaskIdByRoom[key] === taskId) delete ui.selectedTaskIdByRoom[key];
+        if (ui.draftTaskByRoom[key]?.id === taskId) delete ui.draftTaskByRoom[key];
+        if (result?.work_state) applyRoomWorkState(targetRoomId, result.work_state);
+        render();
+        toast(`已取消「${targetTask?.title || '任务'}」`);
       },
-      '确认停止',
+      '停止',
     );
   }
   if (action === 'dismiss-task-alert') {
@@ -4034,6 +4130,10 @@ document.addEventListener('click', event => {
     button.classList.toggle('expanded', !sub?.hidden);
     return;
   }
+  if (ui.workMenuOpen && !event.target.closest('.work-menu-wrap')) {
+    ui.workMenuOpen = false;
+    render();
+  }
   if (!event.target.closest('.menu-anchor,.context-menu,.floating-context-menu') || button?.closest('.context-menu,.floating-context-menu')) closeFloatingMenus();
   if (button && !button.disabled) act(button.dataset.action, button).catch(error => toast(error.message, true));
 });
@@ -4041,6 +4141,7 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
     if (window.SummonSecretInput?.isOpen?.()) return;
     if (ui.searchOpen && event.target?.id === 'room-search') { ui.searchOpen = false; ui.roomQuery = ''; renderTopbar(); return; }
+    if (ui.workMenuOpen) { ui.workMenuOpen = false; render(); return; }
     closeFloatingMenus();
     const lb = $('#lightbox'); if (lb && !lb.hidden) { lb.hidden = true; lb.innerHTML = ''; }
     if (ui.view === 'overview' && !$('#modal')?.open && globalThis.SummonCanvasOverview?.closeInspectorIfOpen()) return;
@@ -6950,12 +7051,22 @@ function summarizeRoomWork(room, items) {
   };
 }
 
+function currentRoomWorkState(room) {
+  if (!room?.id) return null;
+  if (ui.roomId === room.id && ui.roomWorkState && ui.roomWorkState._roomId === room.id) return ui.roomWorkState;
+  return room.work_state || null;
+}
+
 function currentRoomTasks(room) {
   if (!room?.id) return [];
-  const raw = (ui.roomId === room.id && Array.isArray(ui.roomTasks) && ui.roomTasks.length)
+  const ws = currentRoomWorkState(room);
+  if (ws && Array.isArray(ws.tasks)) {
+    return ws.tasks.filter(task => task && task.status !== 'cancelled' && !((task.status === 'waiting' && task.has_prompt && task.user_replied_at) || (task.status === 'awaiting_user' && task.user_replied_at)));
+  }
+  const raw = (ui.roomId === room.id && Array.isArray(ui.roomTasks))
     ? ui.roomTasks
     : (Array.isArray(room.tasks) ? room.tasks : []);
-  return raw.filter(task => task && !((task.status === 'waiting' && task.has_prompt && task.user_replied_at) || (task.status === 'awaiting_user' && task.user_replied_at)));
+  return raw.filter(task => task && task.status !== 'cancelled' && !((task.status === 'waiting' && task.has_prompt && task.user_replied_at) || (task.status === 'awaiting_user' && task.user_replied_at)));
 }
 
 function selectedRoomTask(room) {
@@ -7062,281 +7173,247 @@ async function loadRoomExecutionPage(id, more = false) {
   } finally { page.loading = false; if (ui.roomHistoryPage === page) render(); }
 }
 
+function formatCompactNextDue(ms) {
+  const diff = Math.max(0, Number(ms || 0) - Date.now());
+  if (diff < 60_000) return '即将执行';
+  const min = Math.round(diff / 60_000);
+  if (min < 60) return `${min}m 后`;
+  const h = Math.floor(min / 60);
+  const rem = min % 60;
+  return rem ? `${h}h ${rem}m 后` : `${h}h 后`;
+}
+
 function renderRoomExecutionDrawer(room, liveItems) {
   if (ui.openRoomExecution !== room.id) return '';
+  const ws = currentRoomWorkState(room);
   const tasks = currentRoomTasks(room);
-  const task = selectedRoomTask(room);
-  const allExecutions = [...(ui.roomExecutions || [])].sort((a, b) => {
-    const aLive = LIVE_EXEC_STATUSES.has(a.status) ? 0 : 1;
-    const bLive = LIVE_EXEC_STATUSES.has(b.status) ? 0 : 1;
-    if (aLive !== bLive) return aLive - bLive;
-    return String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || ''));
-  });
-  const liveExecutions = allExecutions.filter(e => LIVE_EXEC_STATUSES.has(e.status));
-  const recentFinished = (ui.roomHistoryPage?.items || []).filter(e => !LIVE_EXEC_STATUSES.has(e.status)).slice(0, 3);
-  const executions = [...liveExecutions, ...recentFinished];
-  const liveBotsInExec = new Set(liveExecutions.map(e => e.execution_actor?.id || e.bot_id));
-  const liveBotIds = new Set([...liveBotsInExec, ...liveItems.map(item => item.botId)]);
-  const activeCount = liveExecutions.length + liveItems.filter(item => !liveBotsInExec.has(item.botId)).length;
+  const liveExecutions = (Array.isArray(ws?.live_executions) ? ws.live_executions : (ui.roomExecutions || []))
+    .filter(e => LIVE_EXEC_STATUSES.has(e.status))
+    .sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')));
+  const wakeups = Array.isArray(ws?.active_wakeups) ? ws.active_wakeups : [];
 
-  if (task && ui.roomDrawerMode !== 'executions') {
-    const snap = goalStepSnapshot(task);
-    const intentBadge = goalIntentBadge(task);
-    const isWaiting = task.status === 'waiting' || task.status === 'awaiting_user';
-    const runtimeStatus = task.runtime_status || (task.status === 'cooling_down' ? task.status : null);
-    const awaiting = isWaiting ? goalAwaitingContext(room, task, snap) : null;
-    const hasAlert = taskHasAlert(task);
-    const badge = task.status === 'completed'
-      ? { text: '已完成', cls: 'done' }
-      : task.status === 'stopped'
-        ? { text: '已停止', cls: '' }
-        : isWaiting
-          ? { text: task.status_label || awaiting?.badgeText || '等待中', cls: 'warn' }
-          : task.stalled
-            ? { text: '已暂停', cls: 'warn' }
-            : runtimeStatus === 'cooling_down'
-              ? { text: '配额冷却中', cls: 'warn' }
-              : { text: task.status_label || '进行中', cls: 'live' };
-    const runtimePillHtml = isWaiting && runtimeStatus === 'cooling_down'
-      ? '<span class="bot-execution-status warn">引擎冷却中</span>'
-      : '';
-    const canStop = ['active', 'waiting'].includes(task.status);
-    const canResume = Boolean(task.stalled || task.status === 'stopped' || isWaiting);
-    const canClear = Boolean(['completed', 'stopped', 'waiting', 'awaiting_user'].includes(task.status) || task.stalled || activeCount === 0);
-    const switcherHtml = tasks.length > 1
-      ? `<div class="task-switcher-bar" data-task-swipe-band>
-          <button type="button" class="cwb-nav-btn" data-action="prev-room-task" aria-label="上一个任务">‹</button>
-          <div class="task-switcher-pills">${tasks.map((t, i) => `
-            <button type="button" class="task-switcher-pill ${t.id === task.id ? 'is-active' : ''} ${taskHasAlert(t) ? 'has-alert' : ''}" data-action="select-room-task" data-task-id="${esc(t.id)}" title="${esc(t.title)}">
-              <span class="goal-band-dot is-${esc(t.stalled ? 'warn' : (t.runtime_status || t.status))}"></span>
-              <span>${i + 1}. ${esc(t.title)}</span>
-            </button>`).join('')}</div>
-          <button type="button" class="cwb-nav-btn" data-action="next-room-task" aria-label="下一个任务">›</button>
-        </div>`
-      : '';
-    const alertBannerHtml = hasAlert
-      ? `<div class="task-alert-banner is-${esc(task.alert.severity || 'warn')}">
-          <div class="task-alert-copy"><strong>观察提示</strong><span>${esc(task.alert.summary)}</span></div>
-          <button type="button" class="text-button" data-action="dismiss-task-alert" data-task-id="${esc(task.id)}">忽略</button>
-        </div>`
-      : '';
-    const cooldownMs = task.cooldown_until ? Date.parse(task.cooldown_until) : NaN;
-    const parkedBannerHtml = runtimeStatus === 'cooling_down'
-      ? `<div class="goal-stall-banner">引擎配额冷却中${Number.isFinite(cooldownMs) ? `（剩余 <strong data-live-cooldown data-until="${cooldownMs}">${esc(formatCooldownCountdown(cooldownMs))}</strong>）` : ''}，到点后将自动原会话断点续跑。</div>`
-      : '';
-    const awaitingBannerHtml = isWaiting
-      ? `<div class="goal-stall-banner">${esc(
-          awaiting?.detail
-            ? `${task.status_label ? `${task.status_label}：` : '等待中：'}${awaiting.detail}`
-            : `${task.status_label || '等待条件满足'}（${snap.active?.title || task.title}）。可点击「继续」手动推进或「清除」关闭。`
-        )}</div>`
-      : '';
-    const milestones = Array.isArray(task.milestones) ? task.milestones.slice(-5).reverse() : [];
-    const observerHtml = (task.live_summary || milestones.length)
-      ? `<div class="task-observer-block">
-          ${task.live_summary ? `<div class="task-observer-summary"><span class="task-observer-tag">进展</span><span>${esc(task.live_summary)}</span></div>` : ''}
-          ${milestones.length ? `<div class="task-milestone-list">${milestones.map(m => `<div class="task-milestone-item is-${esc(m.kind || 'progress')}"><span class="task-milestone-dot"></span><span class="task-milestone-text">${esc(m.text)}</span><time>${esc(formatTime(m.at))}</time></div>`).join('')}</div>` : ''}
-        </div>`
-      : '';
+  const parentIds = new Set(tasks.map(t => t.parent_id).filter(Boolean));
+  const roots = tasks.filter(t => !t.parent_id);
+  const leaves = tasks.filter(t => !parentIds.has(t.id));
+  const displayTasks = leaves.length ? leaves : tasks;
+  const parentGoal = (roots.length === 1 && leaves.some(l => l.parent_id === roots[0].id)) ? roots[0] : null;
+  const lockedTask = tasks.find(t => t.gate?.locked) || null;
+  const stalledTask = !lockedTask ? displayTasks.find(t => t.stalled) : null;
+
+  // Build unified item list: fuse task + its live process into one clean row; add loose live executions not tied to any task
+  const boundSessionIds = new Set();
+  const rows = displayTasks.map(task => {
     const taskSessionSet = new Set(task.session_ids || []);
-    const taskExecutions = liveExecutions.filter(e => taskSessionSet.has(e.execution_ref?.id) || e.task_id === task.id);
-    const stepRows = snap.steps.map((step, idx) => {
-      const ownerId = step.owner || task.owner_bot_id || null;
-      const ownerLabel = ownerId === 'user' ? '你' : (ownerId ? nameOf(ownerId) : '');
-      const ownerIsBot = Boolean(ownerId && ownerId !== 'user' && botById(ownerId));
-      const matchedLive = step.status === 'in_progress'
-        ? (liveItems.find(it => it.botId === ownerId) || (snap.active?.id === step.id ? liveItems[0] : null))
-        : null;
-      const liveExec = taskExecutions.find(e => !ownerId || (e.execution_actor?.id || e.bot_id) === ownerId)
-        || (matchedLive?.ref?.kind === 'session' ? liveExecutions.find(e => e.execution_ref?.id === matchedLive.ref.id) : null);
-      const liveRef = liveExec?.execution_ref || matchedLive?.ref || null;
-      const liveLabel = liveExec
-        ? `${executionLabel(liveExec)} · ${liveExec.live_progress || liveExec.work_summary || '执行中'}`
-        : (matchedLive ? matchedLive.text : '');
-      const ownerWorking = Boolean(ownerIsBot && liveBotIds.has(ownerId));
-      const ownerAvatarKey = ownerWorking ? `drawer-step:${room.id}:${task.id}:${step.id}:${ownerId}` : '';
-      return `<div class="goal-step-item is-${esc(step.status)}">
-        ${renderGoalStepMarker(step, idx)}
-        <div class="goal-step-body">
-          <div class="goal-step-top">
-            <span class="goal-step-title">${esc(step.title)}</span>
-            ${ownerLabel ? `<span class="goal-step-owner">${ownerIsBot ? avatar(ownerId, 16, ownerAvatarKey, ownerWorking ? 'work' : 'idle') : ''}${esc(ownerLabel)}</span>` : ''}
-          </div>
-          ${step.note ? `<div class="goal-step-note">${esc(step.note)}</div>` : ''}
-          ${liveLabel ? (liveRef
-            ? `<button type="button" class="goal-step-live" data-action="open-execution" data-kind="${esc(liveRef.kind)}" data-id="${esc(liveRef.id)}"><span class="goal-step-live-dot"></span><span>${esc(liveLabel)}</span></button>`
-            : `<div class="goal-step-live"><span class="goal-step-live-dot"></span><span>${esc(liveLabel)}</span></div>`) : ''}
-        </div>
-      </div>`;
-    }).join('');
-    return `<section class="bot-execution-drawer goal-plan-drawer" role="region" aria-label="任务进度卡片" data-task-swipe-band>
-      ${switcherHtml}
-      <div class="bot-execution-drawer-head">
-        <div class="goal-drawer-heading">
-          <span class="goal-intent-pill ${esc(intentBadge.cls)}" title="${esc(intentBadge.title)}">${esc(intentBadge.text)}</span>
-          <span class="bot-execution-status ${esc(badge.cls)}">${esc(badge.text)}</span>
-          ${runtimePillHtml}
-          <strong class="goal-drawer-title">${esc(task.title)}</strong>
-          <span class="goal-drawer-count">${snap.done}/${snap.total} 步</span>
-        </div>
-        <div class="bot-execution-drawer-actions">
-          <button type="button" class="drawer-reply-btn" data-action="anchor-task-reply" data-task-id="${esc(task.id)}" title="在输入框中针对此任务补充说明或纠偏">补充/纠偏</button>
-          ${canResume ? `<button type="button" class="drawer-resume-btn" data-action="resume-room-task" data-task-id="${esc(task.id)}">继续</button>` : ''}
-          ${canClear ? `<button type="button" class="text-button" data-action="clear-room-task" data-task-id="${esc(task.id)}">清除</button>` : ''}
-          <button type="button" class="text-button" data-action="toggle-drawer-mode">执行明细${activeCount ? ` (${activeCount})` : ''}</button>
-          <button type="button" class="icon-button" data-action="close-room-executions" aria-label="收起任务卡片">${icon('close', 15)}</button>
-        </div>
-      </div>
-      ${task.done_criteria ? `<div class="goal-criteria">验收：${esc(task.done_criteria)}</div>` : ''}
-      ${alertBannerHtml}
-      ${parkedBannerHtml}
-      ${task.stalled && task.stall_reason ? `<div class="goal-stall-banner">${esc(task.stall_reason)}</div>` : awaitingBannerHtml}
-      ${observerHtml}
-      <div class="goal-plan-list">${stepRows}</div>
-      ${Array.isArray(task.handoffs) && task.handoffs.length ? `<details class="task-handoffs-box"><summary>团队交接记录（${task.handoffs.length} 条）</summary>${renderTaskHandoffList(task.handoffs)}</details>` : ''}
-      ${canStop ? `<div class="bot-execution-drawer-foot"><button type="button" class="drawer-stop-btn" data-action="stop-room-task" data-task-id="${esc(task.id)}" title="停止此任务及其工作会话">停止此任务…</button></div>` : ''}
-    </section>`;
+    const liveExec = liveExecutions.find(e => e.task_id === task.id || taskSessionSet.has(e.execution_ref?.id)) || null;
+    if (liveExec?.execution_ref?.id) boundSessionIds.add(liveExec.execution_ref.id);
+    const snap = goalStepSnapshot(task);
+    const ownerId = snap?.active?.owner && snap.active.owner !== 'user' ? snap.active.owner : task.owner_bot_id;
+    const ownerName = ownerId === 'user' ? '你' : (ownerId ? nameOf(ownerId) : '');
+    const livenessState = task.liveness?.state || (liveExec ? 'working' : (task.status === 'waiting' ? 'waiting' : 'idle'));
+    const isLive = livenessState === 'working' && !task.gate?.locked && task.status !== 'completed';
+    const tone = task.status === 'completed'
+      ? 'ok'
+      : (isLive ? 'ok' : 'warn');
+    let activity = '';
+    if (task.status === 'completed') {
+      activity = task.live_summary || '已完成';
+    } else if (task.gate?.locked) {
+      activity = task.gate.reason || '等你确认';
+    } else if (task.status === 'pending_verify') {
+      activity = '已交差 · 待核实';
+    } else if (task.status === 'waiting') {
+      activity = task.waiting_reason || task.status_label || '等待中';
+    } else if (liveExec) {
+      const eng = executionLabel(liveExec);
+      const prog = liveExec.live_progress || task.live_summary || liveExec.work_summary || '运行中';
+      activity = `${eng} · ${prog}`;
+    } else if (livenessState === 'stalled' || livenessState === 'quiet') {
+      const min = Math.max(1, Math.floor((task.liveness?.silent_ms || 120_000) / 60_000));
+      activity = `无运行进程 · ${min} 分钟没动静`;
+    } else {
+      activity = task.live_summary || snap?.active?.title || '推进中';
+    }
+    const startedMs = parseTimestampMs(liveExec?.created_at || task.created_at) || 0;
+    const elapsed = isLive && startedMs ? formatElapsedClock(Date.now() - startedMs) : '';
+    const steps = Array.isArray(task.steps) && task.steps.length > 1 ? task.steps : [];
+    return {
+      kind: 'task',
+      id: task.id,
+      title: task.title,
+      owner: task.status === 'completed' ? '已完成' : ownerName,
+      tone,
+      live: isLive,
+      activity,
+      elapsed,
+      startedMs: isLive ? startedMs : 0,
+      execRef: liveExec?.execution_ref || null,
+      steps,
+    };
+  });
+
+  // Loose live session executions (ad-hoc runs without a formal task card; avoid duplicating main conversation rows)
+  for (const ex of liveExecutions) {
+    if (ex.execution_ref?.kind !== 'session') continue;
+    if (boundSessionIds.has(ex.execution_ref?.id)) continue;
+    const botId = ex.execution_actor?.id || ex.bot_id;
+    const isWait = ['cooling_down', 'needs_input', 'awaiting_input'].includes(ex.status);
+    const startedMs = parseTimestampMs(ex.created_at) || 0;
+    rows.push({
+      kind: 'execution',
+      id: ex.execution_ref?.id || ex.id,
+      title: ex.work_summary || executionLabel(ex),
+      owner: botId ? nameOf(botId) : executionLabel(ex),
+      tone: isWait ? 'warn' : 'ok',
+      live: !isWait,
+      activity: isWait
+        ? (ex.waiting_reason || ex.pending_requests?.[0]?.question || '等待中')
+        : `${executionLabel(ex)} · ${ex.live_progress || '运行中'}`,
+      elapsed: !isWait && startedMs ? formatElapsedClock(Date.now() - startedMs) : '',
+      startedMs: !isWait ? startedMs : 0,
+      execRef: ex.execution_ref || null,
+      steps: [],
+    });
   }
 
-  const syntheticLiveRows = liveItems.filter(item => !liveBotsInExec.has(item.botId)).map(item => `
-    <div class="bot-execution-item is-live">
-      ${face(botAvatar(item.botId), 24, { key: `drawer-live:${room.id}:${item.botId}`, identity: `bot:${item.botId}`, state: 'work' })}
-      <div class="bot-execution-copy">
-        <div class="bot-execution-top"><strong>${esc(item.name)}</strong><span class="bot-execution-status live">进行中</span></div>
-        <div class="bot-execution-summary">${esc(item.text)}</div>
-      </div>
-    </div>`).join('');
-  const execRows = executions.map(item => {
-    const ref = item.execution_ref;
-    const botId = item.execution_actor?.id || item.bot_id;
-    const isLive = LIVE_EXEC_STATUSES.has(item.status);
-    const needsInput = ['needs_input', 'awaiting_input'].includes(item.status);
-    const isParked = item.status === 'cooling_down';
-    const statusLabel = needsInput ? '等待输入' : item.status === 'cooling_down' ? '冷却中' : isLive ? '进行中' : (labels[item.status] || item.status || '未知');
-    const summary = needsInput
-      ? (item.pending_requests?.[0]?.question || '等待确认或输入')
-      : (item.live_progress || item.waiting_reason || item.work_summary || '');
-    const error = executionError(item);
-    return `<button type="button" class="bot-execution-item ${isLive ? 'is-live' : ''}" data-action="open-execution" data-kind="${esc(ref.kind)}" data-id="${esc(ref.id)}">
-      ${botId && botById(botId) ? avatar(botId, 24, isLive ? `drawer-exec:${room.id}:${ref.id}:${botId}` : '', isLive ? 'work' : 'idle') : `<span class="bot-execution-dot ${isLive ? 'live' : ''}"></span>`}
-      <div class="bot-execution-copy">
-        <div class="bot-execution-top">
-          <strong>${esc(botId ? nameOf(botId) : executionLabel(item))}</strong>
-          <span class="bot-execution-engine">${esc(executionLabel(item))}</span>
-          <span class="bot-execution-status ${needsInput || isParked ? 'warn' : isLive ? 'live' : item.status === 'failed' ? 'error' : ''}">${esc(statusLabel)}</span>
-        </div>
-        ${summary ? `<div class="bot-execution-summary">${esc(summary)}</div>` : ''}
-        ${error ? `<div class="bot-execution-error">${esc(error)}</div>` : ''}
-      </div>
-    </button>`;
-  }).join('');
-  return `<section class="bot-execution-drawer" role="region" aria-label="执行过程">
-    <div class="bot-execution-drawer-head">
-      <strong>${activeCount ? `执行明细 · 进行中（${activeCount}）` : '最近执行明细'}</strong>
-      <div class="bot-execution-drawer-actions">
-        ${task ? '<button type="button" class="text-button" data-action="toggle-drawer-mode">返回任务卡片</button>' : ''}
-        <button type="button" class="text-button" data-action="room-execution-history">全部记录</button>
-        <button type="button" class="icon-button" data-action="close-room-executions" aria-label="收起执行过程">${icon('close', 15)}</button>
-      </div>
+  // Fallback synthetic live items if a bot is thinking with no task & no session yet
+  if (!rows.length && Array.isArray(liveItems) && liveItems.length) {
+    for (const it of liveItems) {
+      rows.push({
+        kind: 'live',
+        id: it.botId,
+        title: it.text || '处理中',
+        owner: it.name,
+        tone: 'ok',
+        live: true,
+        activity: '思考中',
+        elapsed: '',
+        startedMs: 0,
+        execRef: it.ref || null,
+        steps: [],
+      });
+    }
+  }
+
+  if (!rows.length && !parentGoal && !wakeups.length) return '';
+
+  const isMulti = rows.length > 1;
+  const singleTaskRow = !isMulti && rows[0]?.kind === 'task' ? rows[0] : null;
+  const hasMoreThanOne = isMulti || Boolean(parentGoal) || wakeups.length > 0;
+  const menuHtml = `
+    <div class="work-menu-wrap">
+      <button type="button" class="work-menu-trigger" data-action="toggle-work-menu" aria-label="更多操作" aria-expanded="${Boolean(ui.workMenuOpen)}">⋯</button>
+      ${ui.workMenuOpen ? `<div class="work-menu-pop" role="menu">
+        ${singleTaskRow && hasMoreThanOne ? `<button type="button" class="work-menu-item is-danger" data-action="cancel-room-task" data-task-id="${esc(singleTaskRow.id)}">取消当前项</button>` : ''}
+        <button type="button" class="work-menu-item is-danger" data-action="stop-room">${lockedTask ? '结束任务' : hasMoreThanOne ? '停止全部' : '停止任务'}</button>
+      </div>` : ''}
     </div>
-    <div class="bot-execution-list">${syntheticLiveRows}${execRows || '<p class="bot-execution-empty">当前暂无执行记录</p>'}</div>
-    ${activeCount ? '<div class="bot-execution-drawer-foot"><button type="button" class="drawer-stop-btn" data-action="stop-room" title="停止本群全部在途工作">停止本群全部在途工作…</button></div>' : ''}
+  `;
+
+  let parentProg = '';
+  if (parentGoal?.gate?.total) {
+    const cur = Math.min(parentGoal.gate.total, (parentGoal.gate.current ?? 0) + (rows.some(r => r.kind === 'task' && r.owner !== '已完成') ? 1 : 0));
+    parentProg = `${cur}/${parentGoal.gate.total}`;
+  }
+  const parentHtml = parentGoal ? `
+    <div class="work-parent-head">
+      <div class="work-parent-title-wrap">
+        <span class="work-parent-title">${esc(parentGoal.title)}</span>
+        ${parentProg ? `<span class="work-parent-prog">${esc(parentProg)}</span>` : ''}
+      </div>
+      ${menuHtml}
+    </div>
+  ` : '';
+
+  const rowsHtml = rows.map((row, idx) => {
+    const openAttrs = row.execRef
+      ? `data-action="open-execution" data-kind="${esc(row.execRef.kind)}" data-id="${esc(row.execRef.id)}"`
+      : '';
+    const stepsHtml = row.steps.length ? `
+      <div class="work-steps-inline">
+        ${row.steps.map((s, i) => `
+          <span class="work-step-chip ${s.status === 'in_progress' ? 'is-active' : s.status === 'done' ? 'is-done' : ''}">
+            ${s.status === 'done' ? '✓' : s.status === 'in_progress' ? '●' : '○'} ${esc(s.title)}
+          </span>
+          ${i < row.steps.length - 1 ? '<span class="work-step-sep">›</span>' : ''}
+        `).join('')}
+      </div>
+    ` : '';
+    return `
+      <div class="work-row ${row.execRef ? 'is-clickable' : ''}" ${openAttrs}>
+        <div class="work-row-top">
+          <div class="work-row-left">
+            <span class="work-dot is-${esc(row.tone)} ${row.live ? 'is-live' : ''}"></span>
+            <span class="work-row-title">${esc(row.title)}</span>
+            ${row.owner ? `<span class="work-row-owner">${esc(row.owner)}</span>` : ''}
+          </div>
+          <div class="work-row-right">
+            ${row.elapsed ? `<span class="work-row-time" ${row.startedMs ? `data-live-timer data-started-at="${row.startedMs}"` : ''}>${esc(row.elapsed)}</span>` : ''}
+            ${isMulti && row.kind === 'task' ? `<button type="button" class="work-row-cancel" data-action="cancel-room-task" data-task-id="${esc(row.id)}">取消</button>` : ''}
+            ${!parentGoal && idx === 0 ? menuHtml : ''}
+          </div>
+        </div>
+        <div class="work-row-sub">
+          <span class="work-row-activity is-${esc(row.tone)}">${esc(row.activity)}</span>
+          ${row.execRef ? '<span class="work-row-log-hint">日志 ›</span>' : ''}
+        </div>
+        ${stepsHtml}
+      </div>
+    `;
+  }).join('');
+
+  const wakeupsHtml = wakeups.length ? `
+    <div class="work-wakeups-list">
+      ${wakeups.map(w => `
+        <div class="work-wakeup-row">
+          <span class="work-wakeup-text">⏰ ${esc(w.note || `${w.bot_name || ''} 定时提醒`)} · <span class="work-wakeup-due">${esc(formatCompactNextDue(w.next_due))}</span></span>
+          <button type="button" class="work-wakeup-close" data-action="pause-room-wakeup" data-wakeup-id="${esc(w.id)}" data-bot-id="${esc(w.bot_id)}" data-revision="${esc(w.revision || 1)}">关闭</button>
+        </div>
+      `).join('')}
+    </div>
+  ` : '';
+
+  const gateActionHtml = lockedTask ? `
+    <div class="work-gate-action">
+      <button type="button" class="work-gate-approve-btn" data-action="approve-room-gate" data-task-id="${esc(lockedTask.id)}">继续下一阶段</button>
+    </div>
+  ` : stalledTask ? `
+    <div class="work-gate-action">
+      <button type="button" class="work-gate-approve-btn" data-action="resume-room-task" data-task-id="${esc(stalledTask.id)}">继续</button>
+    </div>
+  ` : '';
+
+  return `<section class="bot-execution-drawer work-panel-drawer" role="region" aria-label="任务进度">
+    ${parentHtml}
+    <div class="work-rows-list">${rowsHtml}</div>
+    ${wakeupsHtml}
+    ${gateActionHtml}
   </section>`;
 }
 
 function renderUnifiedWorkBand(room, items, work, drawerOpen) {
   const isCompanion = roomProactivityTier(room) === 'companion';
-  const tasks = isCompanion ? [] : currentRoomTasks(room);
-  const task = isCompanion ? null : selectedRoomTask(room);
-  if (task) {
-    const taskIdx = Math.max(0, tasks.findIndex(t => t.id === task.id));
-    const snap = goalStepSnapshot(task);
-    const intentBadge = goalIntentBadge(task);
-    const active = snap.active;
-    const hasAlert = taskHasAlert(task);
-    const isWaiting = task.status === 'waiting' || task.status === 'awaiting_user';
-    const runtimeStatus = task.runtime_status || (task.status === 'cooling_down' ? task.status : null);
-    const displayItems = work?.items || items || [];
-    const ownerBotId = active?.owner && active.owner !== 'user' && botById(active.owner)
-      ? active.owner
-      : (task.owner_bot_id && botById(task.owner_bot_id) ? task.owner_bot_id : null);
-    const ownerLive = displayItems.find(it => it.botId === ownerBotId) || (tasks.length === 1 ? displayItems[0] : null);
-    const avatarHtml = ownerLive
-      ? `<div class="cwb-avatars">${face(botAvatar(ownerLive.botId), 24, { key: `composer-work:${room.id}:${ownerLive.botId}`, identity: `bot:${ownerLive.botId}`, state: 'work' })}</div>`
-      : ownerBotId
-        ? `<div class="cwb-avatars">${face(botAvatar(ownerBotId), 24, { key: `composer-task:${room.id}:${ownerBotId}`, identity: `bot:${ownerBotId}`, state: task.status === 'active' && !runtimeStatus ? 'work' : 'idle' })}</div>`
-        : `<span class="goal-band-dot is-${esc(task.stalled ? 'warn' : (runtimeStatus || task.status))}"></span>`;
+  const ws = isCompanion ? null : currentRoomWorkState(room);
+  const summary = ws?.summary || null;
 
-    const awaiting = isWaiting ? goalAwaitingContext(room, task, snap) : null;
-    const cooldownMs = task.cooldown_until ? Date.parse(task.cooldown_until) : NaN;
-    let labelText = '';
-    let stepHtml = '';
-    if (task.status === 'completed') {
-      labelText = '已完成';
-      stepHtml = `<span class="cwb-step is-done">${esc(task.title)}</span>`;
-    } else if (task.status === 'stopped') {
-      labelText = '已停止';
-      stepHtml = `<span class="cwb-step is-muted">${esc(task.title)}</span>`;
-    } else if (isWaiting) {
-      labelText = task.status_label || awaiting?.badgeText || '等待中';
-      const detailText = awaiting?.detail || active?.title || task.title;
-      stepHtml = `<span class="cwb-waiting">${esc(task.title)}${detailText && detailText !== task.title ? ` · ${esc(detailText)}` : ''}</span>`;
-    } else if (runtimeStatus === 'cooling_down') {
-      labelText = '冷却中';
-      const cd = Number.isFinite(cooldownMs)
-        ? `剩余 <span data-live-cooldown data-until="${cooldownMs}">${esc(formatCooldownCountdown(cooldownMs))}</span> 后自动续跑`
-        : '配额冷却中，到点自动续跑';
-      stepHtml = `<span class="cwb-waiting">${esc(task.title)} · ${cd}</span>`;
-    } else if (task.stalled) {
-      labelText = '已暂停';
-      stepHtml = `<span class="cwb-quiet">${esc(active?.title || task.title)}（点击查看或继续）</span>`;
-    } else {
-      labelText = task.status_label || (tasks.length > 1 ? `${taskIdx + 1}/${tasks.length}` : `第 ${snap.activeIdx}/${snap.total} 步`);
-      const observerLine = task.live_summary || '';
-      const fallbackStep = active?.title || task.title;
-      const liveHint = !observerLine && ownerLive?.text && !['正在处理中', '正在查看消息', '正在工作'].includes(ownerLive.text)
-        ? ` · ${ownerLive.text}`
-        : '';
-      const displayLine = observerLine ? `${task.title} · ${observerLine}` : `${fallbackStep}${liveHint}`;
-      stepHtml = `<span class="shimmer-status cwb-step">${esc(displayLine)}</span>`;
-    }
+  if (summary?.visible) {
+    const tone = summary.tone === 'warn' ? 'warn' : 'ok';
+    const isLive = Boolean(summary.live);
+    const startedMs = summary.started_at || 0;
+    const elapsed = isLive && startedMs > 0 ? formatElapsedClock(Date.now() - startedMs) : '';
+    const railDeterminate = summary.rail_pct != null;
+    const railPct = railDeterminate ? Math.max(4, Math.min(100, summary.rail_pct)) : 0;
 
-    const startedMs = parseTimestampMs(task.created_at) || work?.startedAt || 0;
-    const showTimer = task.status === 'active' && !runtimeStatus && !task.stalled && startedMs > 0;
-    const elapsedLabel = showTimer ? formatElapsedClock(Date.now() - startedMs) : '';
-    const railDeterminate = task.status === 'completed' || task.status === 'stopped' || isWaiting || Boolean(runtimeStatus) || task.stalled || snap.done > 0;
-    const railPct = task.status === 'completed' ? 100 : (snap.total > 0 ? Math.max(snap.done > 0 ? Math.round((snap.done / snap.total) * 100) : 8, 8) : 0);
-    const canQuickClear = ['completed', 'stopped'].includes(task.status);
-    const multiNavLeft = tasks.length > 1 ? `<button type="button" class="cwb-nav-btn" data-action="prev-room-task" title="上一个任务（支持左右滑动）" aria-label="上一个任务">‹</button>` : '';
-    const multiNavRight = tasks.length > 1 ? `<button type="button" class="cwb-nav-btn" data-action="next-room-task" title="下一个任务（支持左右滑动）" aria-label="下一个任务">›</button>` : '';
-    const multiDots = tasks.length > 1
-      ? `<span class="cwb-dots" aria-hidden="true">${tasks.slice(0, 6).map(t => `<i class="cwb-dot ${t.id === task.id ? 'is-active' : ''} ${taskHasAlert(t) ? 'is-alert' : ''}"></i>`).join('')}</span>`
-      : '';
-
-    return `<div class="composer-work-band ${drawerOpen ? 'drawer-open' : ''} ${tasks.length > 1 ? 'is-multi-task' : ''} ${hasAlert ? 'has-alert' : ''}" data-task-swipe-band>
-      ${multiNavLeft}
-      <button type="button" class="cwb-main"
-          data-action="toggle-room-executions" aria-expanded="${drawerOpen}"
-          title="${esc(intentBadge.text + ' · ' + task.title)}（点击${drawerOpen ? '收起' : '展开'}任务卡片${tasks.length > 1 ? '，左右滑动可切换任务' : ''}）">
+    return `<div class="composer-work-band ${drawerOpen ? 'drawer-open' : ''}">
+      <button type="button" class="cwb-main" data-action="toggle-room-executions" aria-expanded="${drawerOpen}">
         <div class="cwb-row">
-          ${avatarHtml}
-          <span class="goal-intent-pill ${esc(intentBadge.cls)}" title="${esc(intentBadge.title)}">${esc(intentBadge.text)}</span>
-          ${hasAlert ? '<span class="cwb-alert-badge" title="Task Observer 观察提示">!</span>' : ''}
-          <span class="cwb-name">${esc(labelText)}</span>
-          <span class="cwb-sep">·</span>
-          ${stepHtml}
-          ${multiDots}
-          <span class="cwb-batch">${snap.done}/${snap.total} 步</span>
-          ${showTimer ? `<span class="cwb-timer" data-live-timer data-started-at="${startedMs}">${esc(elapsedLabel)}</span>` : ''}
+          <span class="work-dot is-${esc(tone)} ${isLive ? 'is-live' : ''}"></span>
+          <span class="cwb-name">${esc(summary.title)}</span>
+          ${summary.progress ? `<span class="cwb-batch">${esc(summary.progress)}</span>` : ''}
+          ${summary.detail ? `<span class="cwb-sep">·</span><span class="${tone === 'warn' ? 'cwb-waiting' : 'cwb-step'}">${esc(summary.detail)}</span>` : ''}
+          ${elapsed ? `<span class="cwb-timer" data-live-timer data-started-at="${startedMs}">${esc(elapsed)}</span>` : ''}
           <span class="cwb-chevron" aria-hidden="true">${drawerOpen ? '▴' : '▾'}</span>
         </div>
       </button>
-      ${multiNavRight}
-      ${isWaiting && !task.has_prompt
-        ? `<button type="button" class="cwb-dismiss" data-action="dismiss-awaiting-reply" ${ui.dismissingRooms.has(composerKey(ui.roomId)) ? 'disabled' : ''} data-task-id="${esc(task.id)}" title="关闭等待回复（告诉 Bot 不用等）" aria-label="关闭等待回复">${icon('close', 14)}</button>`
-        : canQuickClear
-          ? `<button type="button" class="cwb-dismiss" data-action="clear-room-task" data-task-id="${esc(task.id)}" title="清除此任务" aria-label="清除此任务">${icon('close', 14)}</button>`
-          : ''}
       <div class="cwb-rail ${railDeterminate ? 'is-determinate' : ''}" aria-hidden="true">
         <span class="cwb-rail-fill" ${railDeterminate ? `style="width:${railPct}%"` : ''}></span>
       </div>
@@ -7345,25 +7422,20 @@ function renderUnifiedWorkBand(room, items, work, drawerOpen) {
 
   if (!work || !items.length) return '';
   const { primary } = work;
-  const displayItems = work.items || items;
-  const stepHtml = work.isQuiet
-    ? `<span class="cwb-quiet">等待响应（已静默 <span data-live-quiet-duration data-updated-at="${work.lastUpdateAt}">${esc(formatQuietDuration(work.quietMs))}</span>）</span>`
-    : `<span class="${work.hasWaitingInput ? 'cwb-waiting' : 'shimmer-status'} cwb-step">${esc(primary.text)}</span>`;
-  const elapsedLabel = formatElapsedClock(work.elapsedMs);
+  const isWarn = Boolean(work.hasWaitingInput || work.isQuiet);
+  const detailText = work.isQuiet
+    ? `等待响应（${formatQuietDuration(work.quietMs)}）`
+    : primary.text;
+  const elapsedLabel = !isWarn ? formatElapsedClock(work.elapsedMs) : '';
 
   return `<div class="composer-work-band ${drawerOpen ? 'drawer-open' : ''}">
-    <button type="button" class="cwb-main"
-        data-action="toggle-room-executions" aria-expanded="${drawerOpen}"
-        title="${esc(work.actorLabel + ' · ' + primary.text)}（点击${drawerOpen ? '收起' : '查看'}执行过程）">
+    <button type="button" class="cwb-main" data-action="toggle-room-executions" aria-expanded="${drawerOpen}">
       <div class="cwb-row">
-        <div class="cwb-avatars ${displayItems.length > 1 ? 'is-multi' : ''}">
-          ${displayItems.slice(0, 3).map(item => face(botAvatar(item.botId), 24, { key: `composer-work:${room.id}:${item.botId}`, identity: `bot:${item.botId}`, state: 'work' })).join('')}
-        </div>
+        <span class="work-dot is-${isWarn ? 'warn' : 'ok'} ${isWarn ? '' : 'is-live'}"></span>
         <span class="cwb-name">${esc(work.actorLabel)}</span>
         <span class="cwb-sep">·</span>
-        ${stepHtml}
-        ${work.batchText ? `<span class="cwb-batch">${esc(work.batchText)}</span>` : ''}
-        <span class="cwb-timer" data-live-timer data-started-at="${work.startedAt}">${esc(elapsedLabel)}</span>
+        <span class="${isWarn ? 'cwb-waiting' : 'cwb-step'}">${esc(detailText)}</span>
+        ${elapsedLabel ? `<span class="cwb-timer" data-live-timer data-started-at="${work.startedAt}">${esc(elapsedLabel)}</span>` : ''}
         <span class="cwb-chevron" aria-hidden="true">${drawerOpen ? '▴' : '▾'}</span>
       </div>
     </button>
@@ -7454,11 +7526,8 @@ function renderChatComposer(room, members, liveWorkItems, liveWork) {
   const drawer = drawerOpen ? renderRoomExecutionDrawer(room, items) : '';
   const workBand = renderUnifiedWorkBand(room, items, work, drawerOpen);
   const hasWorkShell = Boolean(workBand || drawer);
-  const task = selectedRoomTask(room);
-  const workStateClass = (work?.hasWaitingInput || (task && (['waiting', 'awaiting_user', 'cooling_down'].includes(task.status) || Boolean(task.runtime_status))) || taskHasAlert(task)) ? 'is-waiting'
-    : (work?.isQuiet || task?.stalled) ? 'is-quiet'
-    : (task?.status === 'completed') ? 'is-completed'
-    : '';
+  const wsSummary = currentRoomWorkState(room)?.summary || null;
+  const workStateClass = (wsSummary?.visible ? (wsSummary.tone === 'warn' ? 'is-waiting' : '') : (work?.hasWaitingInput ? 'is-waiting' : work?.isQuiet ? 'is-quiet' : ''));
 
   const mentions = selectedMentions(room), references = ui.draftReferences[composerKey(room.id)] || [];
   const menu = ui.menu === 'mentions' ? `<div class="mention-menu context-menu" aria-label="@ 成员">${members.map(member => `<button type="button"

@@ -19,10 +19,7 @@ struct ChatView: View {
     @State private var showModels = false
     @State private var activeExecutionRef: SummonReference?
     @State private var executionsExpanded = false
-    @State private var drawerShowsExecutions = false
     @State private var showExecutionHistory = false
-    @State private var recentExecutions: [SummonJSONValue] = []
-    @State private var selectedTaskID: String?
     @State private var activityTickerIndex = 0
     @State private var lastWorkingTickerItem: ActiveBotItem?
     @State private var localError: String?
@@ -71,11 +68,9 @@ struct ChatView: View {
         default: return "全部"
         }
     }
+    private var roomWorkState: SummonRoomWorkState? { room?.isCompanion == true ? nil : store.workStateForRoom(roomID) }
     private var roomTasks: [SummonRoomTask] { room?.isCompanion == true ? [] : store.tasksForRoom(roomID) }
-    private var activeTask: SummonRoomTask? {
-        if let selectedTaskID, let match = roomTasks.first(where: { $0.id == selectedTaskID }) { return match }
-        return roomTasks.first
-    }
+    private var activeTask: SummonRoomTask? { roomTasks.first }
     private var roomExecutions: [SummonJSONValue] { store.executionsForRoom(roomID) }
     private static let liveExecutionStatuses: Set<String> = ["opening", "running", "submitted", "waiting", "queued", "cooling_down", "needs_input", "awaiting_input"]
     private var workingBotIDs: Set<String>? {
@@ -142,13 +137,13 @@ struct ChatView: View {
     }
 
     private var nextTickerItem: ActiveBotItem? {
-        guard roomTasks.isEmpty, workingBotIDs != nil else { return nil }
+        guard roomTasks.isEmpty, roomWorkState == nil, workingBotIDs != nil else { return nil }
         let items = activeBotItems
         return items.isEmpty ? nil : items[activityTickerIndex % items.count]
     }
 
     private var completingTickerItem: ActiveBotItem? {
-        guard !reduceMotion, roomTasks.isEmpty, let workingBotIDs, let item = lastWorkingTickerItem,
+        guard !reduceMotion, roomTasks.isEmpty, roomWorkState == nil, let workingBotIDs, let item = lastWorkingTickerItem,
               !workingBotIDs.contains(item.id), let bot = item.bot,
               PaperLibrary.completionDuration(for: bot.resolvedAvatar.shape) != nil else { return nil }
         return item
@@ -251,7 +246,7 @@ struct ChatView: View {
     private var waitingUserTask: SummonRoomTask? {
         guard room?.isArchived != true else { return nil }
         return roomTasks.first { task in
-            guard task.isWaiting, (task.user_replied_at ?? "").isEmpty, task.effectiveRuntimeStatus == nil else { return false }
+            guard task.isWaiting, !task.isGateLocked, (task.user_replied_at ?? "").isEmpty, task.effectiveRuntimeStatus == nil else { return false }
             if task.status == "awaiting_user" || task.has_prompt == true { return true }
             if task.steps.contains(where: { $0.status == "awaiting_user" }) { return true }
             let combined = "\(task.status_label ?? "") \(task.waiting_reason ?? "")"
@@ -264,10 +259,7 @@ struct ChatView: View {
     private var isAwaitingReply: Bool {
         unansweredStructuredPrompts.isEmpty && pendingInputExecutions.isEmpty && (unansweredOpenReply != nil || waitingUserTask != nil)
     }
-    private var hasWaitingTaskDismiss: Bool {
-        guard let task = activeTask else { return false }
-        return task.isWaiting && (task.user_replied_at ?? "").isEmpty && task.effectiveRuntimeStatus == nil && task.has_prompt != true
-    }
+    private var hasWaitingTaskDismiss: Bool { false }
     private var handoffsByTask: [String: [SummonTaskHandoff]] {
         var map: [String: [SummonTaskHandoff]] = [:]
         for task in roomTasks {
@@ -488,16 +480,41 @@ struct ChatView: View {
                 }
             }
         }
-        .alert("确认停止本群工作", isPresented: $confirmStopRoom) {
-            Button("确认停止", role: .destructive) {
-                Task {
-                    do { try await store.stopRoom(roomID); localError = nil }
-                    catch { localError = error.localizedDescription }
+        .alert("停止本群全部工作？", isPresented: $confirmStopRoom) {
+            let hasWakeups = !(roomWorkState?.active_wakeups ?? []).isEmpty
+            if hasWakeups {
+                Button("停止并暂停定时提醒", role: .destructive) {
+                    Task {
+                        do {
+                            try await store.stopRoom(roomID, pauseWakeups: true)
+                            executionsExpanded = false
+                            localError = nil
+                        } catch { localError = error.localizedDescription }
+                    }
+                }
+                Button("仅停止当前工作", role: .destructive) {
+                    Task {
+                        do {
+                            try await store.stopRoom(roomID, pauseWakeups: false)
+                            executionsExpanded = false
+                            localError = nil
+                        } catch { localError = error.localizedDescription }
+                    }
+                }
+            } else {
+                Button("停止全部", role: .destructive) {
+                    Task {
+                        do {
+                            try await store.stopRoom(roomID, pauseWakeups: true)
+                            executionsExpanded = false
+                            localError = nil
+                        } catch { localError = error.localizedDescription }
+                    }
                 }
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将立即打断本群所有在途 Bot 对话、运行中的工作会话，并将当前活跃任务标记为已停止。")
+            Text("在途任务和工作进程会立即结束。")
         }
     }
 
@@ -607,8 +624,11 @@ struct ChatView: View {
                 if !references.contains(ref) { store.setDraftReferences(references + [ref], for: roomID) }
             }
         }
-        .alert("确认停止任务", isPresented: $showStopTaskConfirm) {
-            Button("确认停止", role: .destructive) {
+        .onChange(of: roomWorkState?.summary?.isVisible) { _, visible in
+            if visible == false { executionsExpanded = false }
+        }
+        .alert("取消此项任务？", isPresented: $showStopTaskConfirm) {
+            Button("取消此项", role: .destructive) {
                 let target = confirmStopTask
                 confirmStopTask = nil
                 if let target {
@@ -618,664 +638,459 @@ struct ChatView: View {
                     }
                 }
             }
-            Button("取消", role: .cancel) { confirmStopTask = nil }
+            Button("返回", role: .cancel) { confirmStopTask = nil }
         } message: {
             if let task = confirmStopTask {
-                Text("将停止「\(task.title)」及其关联的运行中工作会话，停止后可随时点击「继续」恢复。")
+                Text("将取消「\(task.title)」并立即结束关联的工作进程。")
             }
         }
     }
 
-    private var sortedRoomExecutions: [SummonJSONValue] {
-        roomExecutions.sorted { lhs, rhs in
-            let lLive = Self.liveExecutionStatuses.contains(lhs["status"].stringValue)
-            let rLive = Self.liveExecutionStatuses.contains(rhs["status"].stringValue)
-            if lLive != rLive { return lLive }
+    private struct WorkDrawerRow: Identifiable {
+        enum Kind { case task, execution, live }
+        let id: String
+        let kind: Kind
+        let task: SummonRoomTask?
+        let title: String
+        let owner: String
+        let isWarn: Bool
+        let isLive: Bool
+        let activity: String
+        let startedAtMs: Double?
+        let execRef: SummonReference?
+        let steps: [SummonTaskStep]
+    }
+
+    private static func executionEngineLabel(_ exec: SummonJSONValue) -> String {
+        if exec["kind"].string == "conversation" { return "内部对话" }
+        let engine = (exec["engine"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return engine.isEmpty ? "执行" : engine
+    }
+
+    private static func formatCompactNextDue(_ ms: Double?) -> String {
+        guard let ms, ms > 0 else { return "" }
+        let diffSec = max(0, (ms - Date().timeIntervalSince1970 * 1000) / 1000)
+        if diffSec < 60 { return "即将执行" }
+        let min = Int((diffSec / 60).rounded())
+        if min < 60 { return "\(min)m 后" }
+        let h = min / 60
+        let rem = min % 60
+        return rem > 0 ? "\(h)h \(rem)m 后" : "\(h)h 后"
+    }
+
+    @ViewBuilder
+    private func workOverflowMenu(singleTask: SummonRoomTask?, hasMoreThanOne: Bool, isGateLocked: Bool) -> some View {
+        Menu {
+            if let singleTask, hasMoreThanOne {
+                Button("取消当前项", role: .destructive) {
+                    confirmStopTask = singleTask
+                    showStopTaskConfirm = true
+                }
+            }
+            Button(isGateLocked ? "结束任务" : (hasMoreThanOne ? "停止全部" : "停止任务"), role: .destructive) {
+                confirmStopRoom = true
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 26, height: 24)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("更多操作")
+    }
+
+    @ViewBuilder
+    private func workDrawerRowView(_ row: WorkDrawerRow, isMulti: Bool, showTopMenu: Bool,
+                                   singleTask: SummonRoomTask?, hasMoreThanOne: Bool, isGateLocked: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                let headerLeft = HStack(spacing: 6) {
+                    WorkStatusDot(isWarn: row.isWarn, isLive: row.isLive, reduceMotion: reduceMotion)
+                    Text(row.title)
+                        .summonFont(.footnote, weight: .semibold)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if !row.owner.isEmpty {
+                        Text(row.owner)
+                            .summonFont(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+                if let ref = row.execRef {
+                    Button { activeExecutionRef = ref } label: { headerLeft }
+                        .buttonStyle(.plain)
+                } else {
+                    headerLeft
+                }
+                if row.isLive, let startedAt = row.startedAtMs, startedAt > 0 {
+                    WorkElapsedClockText(startedAtMs: startedAt)
+                }
+                if isMulti, let task = row.task {
+                    Button("取消") {
+                        confirmStopTask = task
+                        showStopTaskConfirm = true
+                    }
+                    .summonFont(.caption2, weight: .medium)
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                }
+                if showTopMenu {
+                    workOverflowMenu(singleTask: singleTask, hasMoreThanOne: hasMoreThanOne, isGateLocked: isGateLocked)
+                }
+            }
+            let subLine = HStack(spacing: 6) {
+                Text(row.activity)
+                    .summonFont(.caption)
+                    .foregroundStyle(row.isWarn ? SummonTheme.warn : .secondary)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                if row.execRef != nil {
+                    Text("日志 ›")
+                        .summonFont(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.leading, 13)
+            .contentShape(Rectangle())
+            if let ref = row.execRef {
+                Button { activeExecutionRef = ref } label: { subLine }
+                    .buttonStyle(.plain)
+            } else {
+                subLine
+            }
+            if row.steps.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(Array(row.steps.enumerated()), id: \.element.id) { idx, step in
+                            let marker = step.status == "done" ? "✓" : (step.status == "in_progress" ? "●" : "○")
+                            Text("\(marker) \(step.title)")
+                                .summonFont(.caption2, weight: step.status == "in_progress" ? .semibold : .regular)
+                                .foregroundStyle(step.status == "in_progress" ? .primary : .secondary)
+                                .lineLimit(1)
+                            if idx < row.steps.count - 1 {
+                                Text("›")
+                                    .summonFont(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                }
+                .padding(.leading, 13)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func buildWorkDrawerData() -> (parentGoal: SummonRoomTask?, parentProgress: String, rows: [WorkDrawerRow], wakeups: [SummonRoomWorkWakeup], lockedTask: SummonRoomTask?, stalledTask: SummonRoomTask?) {
+        let tasks = roomTasks
+        let rawLive = (roomWorkState?.live_executions ?? roomExecutions).filter {
+            Self.liveExecutionStatuses.contains($0["status"].stringValue)
+        }
+        let liveExecs = rawLive.sorted { lhs, rhs in
             let lTime = lhs["updated_at"].string ?? lhs["created_at"].string ?? ""
             let rTime = rhs["updated_at"].string ?? rhs["created_at"].string ?? ""
             return lTime > rTime
         }
+        let wakeups = roomWorkState?.active_wakeups ?? []
+
+        let parentIDs = Set(tasks.compactMap(\.parent_id).filter { !$0.isEmpty })
+        let roots = tasks.filter { ($0.parent_id ?? "").isEmpty }
+        let leaves = tasks.filter { !parentIDs.contains($0.id) }
+        let displayTasks = leaves.isEmpty ? tasks : leaves
+        let parentGoal: SummonRoomTask? = (roots.count == 1 && leaves.contains(where: { $0.parent_id == roots[0].id })) ? roots[0] : nil
+        let lockedTask = tasks.first(where: { $0.isGateLocked })
+        let stalledTask = lockedTask == nil ? displayTasks.first(where: { $0.isStalled }) : nil
+
+        var boundSessionIDs = Set<String>()
+        var rows: [WorkDrawerRow] = []
+
+        for task in displayTasks {
+            let taskSessionSet = Set(task.session_ids ?? [])
+            let liveExec = liveExecs.first { ex in
+                if ex["task_id"].string == task.id { return true }
+                if let rid = ex["execution_ref"]["id"].string, taskSessionSet.contains(rid) { return true }
+                return false
+            }
+            if let rid = liveExec?["execution_ref"]["id"].string { boundSessionIDs.insert(rid) }
+            let activeOwner = (task.currentStep?.owner != nil && task.currentStep?.owner != "user") ? task.currentStep?.owner : task.owner_bot_id
+            let ownerName: String = {
+                if task.status == "completed" { return "已完成" }
+                guard let activeOwner, !activeOwner.isEmpty else { return "" }
+                return activeOwner == "user" ? "你" : store.name(for: activeOwner)
+            }()
+            let livenessState = task.liveness?.state ?? (liveExec != nil ? "working" : (task.status == "waiting" ? "waiting" : "idle"))
+            let isLive = livenessState == "working" && !task.isGateLocked && task.status != "completed"
+            let isWarn = task.status != "completed" && !isLive
+
+            let activity: String = {
+                if task.status == "completed" { return task.live_summary?.isEmpty == false ? task.live_summary! : "已完成" }
+                if task.isGateLocked { return task.gate?.reason?.isEmpty == false ? task.gate!.reason! : "等你确认" }
+                if task.status == "pending_verify" { return "已交差 · 待核实" }
+                if task.status == "waiting" {
+                    if let r = task.waiting_reason, !r.isEmpty { return r }
+                    if let l = task.status_label, !l.isEmpty { return l }
+                    return "等待中"
+                }
+                if let liveExec {
+                    let eng = Self.executionEngineLabel(liveExec)
+                    let prog = liveExec["live_progress"].string ?? task.live_summary ?? liveExec["work_summary"].string ?? "运行中"
+                    return "\(eng) · \(prog)"
+                }
+                if livenessState == "stalled" || livenessState == "quiet" {
+                    let mins = max(1, Int((task.liveness?.silent_ms ?? 120_000) / 60_000))
+                    return "无运行进程 · \(mins) 分钟没动静"
+                }
+                if let s = task.live_summary, !s.isEmpty { return s }
+                return task.currentStep?.title ?? "推进中"
+            }()
+
+            let createdStr = liveExec?["created_at"].string ?? task.created_at
+            let startedAtMs = SummonDate.parse(createdStr).map { $0.timeIntervalSince1970 * 1000 }
+            let execRef = liveExec.flatMap { SummonReference($0["execution_ref"]) }
+            rows.append(WorkDrawerRow(
+                id: "task:\(task.id)",
+                kind: .task,
+                task: task,
+                title: task.title,
+                owner: ownerName,
+                isWarn: isWarn,
+                isLive: isLive,
+                activity: activity,
+                startedAtMs: isLive ? startedAtMs : nil,
+                execRef: execRef,
+                steps: task.steps
+            ))
+        }
+
+        for ex in liveExecs {
+            guard ex["execution_ref"]["kind"].string == "session" else { continue }
+            guard let exID = ex["execution_ref"]["id"].string, !boundSessionIDs.contains(exID) else { continue }
+            let botID = ex["execution_actor"]["id"].string ?? ex["bot_id"].string
+            let isWait = ["cooling_down", "needs_input", "awaiting_input"].contains(ex["status"].stringValue)
+            let startedAtMs = SummonDate.parse(ex["created_at"].string).map { $0.timeIntervalSince1970 * 1000 }
+            let eng = Self.executionEngineLabel(ex)
+            let activity: String = isWait
+                ? (ex["waiting_reason"].string ?? ex["pending_requests"].array?.first?["question"].string ?? "等待中")
+                : "\(eng) · \(ex["live_progress"].string ?? "运行中")"
+            rows.append(WorkDrawerRow(
+                id: "exec:\(exID)",
+                kind: .execution,
+                task: nil,
+                title: ex["work_summary"].string ?? eng,
+                owner: botID.map { store.name(for: $0) } ?? eng,
+                isWarn: isWait,
+                isLive: !isWait,
+                activity: activity,
+                startedAtMs: !isWait ? startedAtMs : nil,
+                execRef: SummonReference(ex["execution_ref"]),
+                steps: []
+            ))
+        }
+
+        if rows.isEmpty {
+            for item in activeBotItems {
+                rows.append(WorkDrawerRow(
+                    id: "live:\(item.id)",
+                    kind: .live,
+                    task: nil,
+                    title: item.status,
+                    owner: item.name,
+                    isWarn: false,
+                    isLive: true,
+                    activity: "思考中",
+                    startedAtMs: nil,
+                    execRef: item.ref,
+                    steps: []
+                ))
+            }
+        }
+
+        var parentProgress = ""
+        if let total = parentGoal?.gate?.total, total > 0 {
+            let base = parentGoal?.gate?.current ?? 0
+            let runningExtra = rows.contains(where: { $0.kind == .task && $0.owner != "已完成" }) ? 1 : 0
+            parentProgress = "\(min(total, base + runningExtra))/\(total)"
+        }
+
+        return (parentGoal, parentProgress, rows, wakeups, lockedTask, stalledTask)
     }
 
     @ViewBuilder
-    private func taskStepMarker(_ step: SummonTaskStep, index: Int) -> some View {
-        switch step.status {
-        case "done":
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(SummonTheme.ok)
-                .frame(width: 18, height: 18)
-        case "in_progress":
-            Circle()
-                .fill(SummonTheme.tint)
-                .frame(width: 9, height: 9)
-                .frame(width: 18, height: 18)
-        case "waiting", "awaiting_user":
-            Image(systemName: "clock.badge.questionmark")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(SummonTheme.warn)
-                .frame(width: 18, height: 18)
-        case "blocked":
-            Image(systemName: "exclamationmark.circle.fill")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(SummonTheme.warn)
-                .frame(width: 18, height: 18)
-        case "skipped":
-            Image(systemName: "minus.circle")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 18, height: 18)
-        default:
-            Text("\(index + 1)")
-                .summonFont(.caption2, weight: .semibold)
-                .foregroundStyle(.secondary)
-                .frame(width: 18, height: 18)
-                .background(Circle().stroke(SummonTheme.bubbleStroke, lineWidth: 1))
-        }
-    }
-
-    private func taskBadgeInfo(_ task: SummonRoomTask) -> (text: String, color: Color) {
-        if task.status == "completed" { return ("已完成", SummonTheme.ok) }
-        if task.status == "stopped" { return ("已停止", .secondary) }
-        if task.isWaiting {
-            let label = task.status_label?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return ((label?.isEmpty == false ? label! : "等待中"), SummonTheme.warn)
-        }
-        if task.isStalled { return ("已暂停", SummonTheme.warn) }
-        if task.effectiveRuntimeStatus == "cooling_down" { return ("冷却中", SummonTheme.warn) }
-        let label = task.status_label?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (label?.isEmpty == false ? label! : "进行中", SummonTheme.ok)
-    }
-
-    @ViewBuilder
-    private func taskPlanDrawer(_ task: SummonRoomTask, liveExecs: [SummonJSONValue]) -> some View {
-        let badge = taskBadgeInfo(task)
-        let canStop = ["active", "waiting"].contains(task.status)
-        let canResume = task.isStalled || task.status == "stopped" || task.isWaiting
-        let canClear = ["completed", "stopped", "waiting", "awaiting_user"].contains(task.status) || task.isStalled
-        VStack(alignment: .leading, spacing: 8) {
-            if roomTasks.count > 1 {
-                ScrollView(.horizontal, showsIndicators: false) {
+    private var workPanelDrawer: some View {
+        let data = buildWorkDrawerData()
+        if !data.rows.isEmpty || data.parentGoal != nil || !data.wakeups.isEmpty {
+            let isMulti = data.rows.count > 1
+            let singleTask = (!isMulti ? data.rows.first?.task : nil)
+            let hasMoreThanOne = isMulti || data.parentGoal != nil || !data.wakeups.isEmpty
+            VStack(alignment: .leading, spacing: 8) {
+                if let parent = data.parentGoal {
                     HStack(spacing: 6) {
-                        ForEach(Array(roomTasks.enumerated()), id: \.element.id) { idx, item in
-                            Button {
-                                selectedTaskID = item.id
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Circle()
-                                        .fill(item.hasUnresolvedAlert || item.isWaiting || item.effectiveRuntimeStatus != nil || item.isStalled ? SummonTheme.warn : SummonTheme.ok)
-                                        .frame(width: 6, height: 6)
-                                    Text("\(idx + 1). \(item.title)")
-                                        .summonFont(.caption2, weight: item.id == task.id ? .semibold : .regular)
-                                        .lineLimit(1)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(item.id == task.id ? SummonTheme.tint.opacity(0.14) : Color.clear, in: Capsule())
-                                .overlay { Capsule().stroke(item.id == task.id ? SummonTheme.tint.opacity(0.4) : SummonTheme.bubbleStroke, lineWidth: 0.7) }
-                            }
-                            .buttonStyle(.plain)
+                        Text(parent.title)
+                            .summonFont(.caption, weight: .semibold)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if !data.parentProgress.isEmpty {
+                            Text(data.parentProgress)
+                                .summonFont(.caption2, weight: .medium)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Spacer(minLength: 4)
+                        workOverflowMenu(singleTask: singleTask, hasMoreThanOne: hasMoreThanOne, isGateLocked: data.lockedTask != nil)
+                    }
+                    Divider()
+                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(data.rows.enumerated()), id: \.element.id) { idx, row in
+                            if idx > 0 { Divider().opacity(0.5) }
+                            workDrawerRowView(
+                                row,
+                                isMulti: isMulti,
+                                showTopMenu: data.parentGoal == nil && idx == 0,
+                                singleTask: singleTask,
+                                hasMoreThanOne: hasMoreThanOne,
+                                isGateLocked: data.lockedTask != nil
+                            )
                         }
                     }
                 }
-            }
-            HStack(spacing: 6) {
-                Text(badge.text)
-                    .summonFont(.caption2, weight: .semibold)
-                    .foregroundStyle(badge.color)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(badge.color.opacity(0.14), in: Capsule())
-                Text(task.title)
-                    .summonFont(.caption, weight: .semibold)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text("\(task.doneCount)/\(task.totalCount) 步")
-                    .summonFont(.caption2, weight: .medium)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                Spacer(minLength: 4)
-                Button("明细") {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { drawerShowsExecutions = true }
-                }
-                .summonFont(.caption2, weight: .medium)
-                .foregroundStyle(.secondary)
-                .buttonStyle(.plain)
-                Button {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { executionsExpanded = false }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("收起任务")
-            }
-            if let criteria = task.done_criteria, !criteria.isEmpty {
-                Text("验收：\(criteria)")
-                    .summonFont(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            if task.hasUnresolvedAlert, let alert = task.alert {
-                HStack(alignment: .top, spacing: 6) {
-                    Text("观察提示：\(alert.summary)")
-                        .summonFont(.caption2, weight: .medium)
-                        .foregroundStyle(SummonTheme.warn)
-                    Spacer(minLength: 4)
-                    Button("忽略") {
-                        Task { try? await store.dismissTaskAlert(roomID, taskID: task.id) }
-                    }
-                    .summonFont(.caption2, weight: .semibold)
-                    .foregroundStyle(SummonTheme.warn)
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(SummonTheme.warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-            }
-            if let rt = task.effectiveRuntimeStatus {
-                Text(task.runtime_reason?.isEmpty == false ? task.runtime_reason! : (rt == "cooling_down" ? "引擎配额冷却中，到点自动续跑" : "等待同工作区前序写任务完成"))
-                    .summonFont(.caption2, weight: .medium)
-                    .foregroundStyle(SummonTheme.warn)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(SummonTheme.warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-            }
-            if task.isWaiting {
-                let waitTitle = task.status_label?.isEmpty == false ? task.status_label! : "等待中"
-                let waitDetail = task.waiting_reason?.isEmpty == false ? "\(waitTitle)：\(task.waiting_reason!)" : waitTitle
-                Text(waitDetail)
-                    .summonFont(.caption2, weight: .medium)
-                    .foregroundStyle(SummonTheme.warn)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(SummonTheme.warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-            }
-            if task.isStalled, let reason = task.stall_reason, !reason.isEmpty {
-                Text(reason)
-                    .summonFont(.caption2, weight: .medium)
-                    .foregroundStyle(SummonTheme.warn)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(SummonTheme.warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-            }
-            if let summary = task.live_summary, !summary.isEmpty {
-                HStack(alignment: .top, spacing: 6) {
-                    Text("进展")
-                        .summonFont(.caption2, weight: .semibold)
-                        .foregroundStyle(SummonTheme.ok)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(SummonTheme.ok.opacity(0.14), in: Capsule())
-                    Text(summary)
-                        .summonFont(.caption2)
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            if let milestones = task.milestones, !milestones.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(Array(milestones.suffix(4).reversed())) { item in
-                        HStack(spacing: 5) {
-                            Circle().fill(item.kind == "alert" ? SummonTheme.warn : SummonTheme.ok).frame(width: 4, height: 4)
-                            Text(item.text).summonFont(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                    }
-                }
-            }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(task.steps.enumerated()), id: \.element.id) { idx, step in
-                        let ownerID = step.owner ?? task.owner_bot_id
-                        let ownerLabel: String = {
-                            guard let ownerID, !ownerID.isEmpty else { return "" }
-                            return ownerID == "user" ? store.userDisplayName : store.name(for: ownerID)
-                        }()
-                        let ownerBot = ownerID.flatMap { $0 == "user" ? nil : store.bot(id: $0) }
-                        let matchedLive: ActiveBotItem? = step.status == "in_progress"
-                            ? (activeBotItems.first { $0.id == ownerID } ?? (task.currentStep?.id == step.id ? activeBotItems.first : nil))
-                            : nil
-                        let matchedExec: SummonJSONValue? = {
-                            guard step.status == "in_progress" else { return nil }
-                            if let refID = matchedLive?.ref?.id, matchedLive?.ref?.kind == "session" {
-                                return liveExecs.first { $0["execution_ref"]["id"].string == refID }
-                            }
-                            if let ownerID {
-                                return liveExecs.first { ($0["execution_actor"]["id"].string ?? $0["bot_id"].string) == ownerID }
-                            }
-                            return nil
-                        }()
-                        let liveRef = matchedExec.flatMap { SummonReference($0["execution_ref"]) } ?? matchedLive?.ref
-                        let liveHint: String = {
-                            if let matchedExec {
-                                let engine = matchedExec["kind"].string == "conversation" ? "内部对话" : (matchedExec["engine"].string ?? "执行")
-                                let text = matchedExec["live_progress"].string ?? matchedExec["work_summary"].string ?? "执行中"
-                                return "\(engine) · \(text)"
-                            }
-                            return matchedLive?.status ?? ""
-                        }()
-                        HStack(alignment: .top, spacing: 8) {
-                            taskStepMarker(step, index: idx)
-                                .padding(.top, 1)
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(step.title)
-                                        .summonFont(.footnote, weight: step.status == "in_progress" ? .semibold : .regular)
-                                        .foregroundStyle(step.status == "done" || step.status == "skipped" ? .secondary : .primary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    Spacer(minLength: 4)
-                                    if !ownerLabel.isEmpty {
-                                        HStack(spacing: 3) {
-                                            if let ownerBot { MemberAvatar(bot: ownerBot, size: 14, motion: "idle") }
-                                            Text(ownerLabel)
-                                                .summonFont(.caption2)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
+                .frame(maxHeight: 240)
+
+                if !data.wakeups.isEmpty {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(data.wakeups) { w in
+                            let label = (w.note?.isEmpty == false ? w.note! : "\(w.bot_name ?? "") 定时提醒")
+                            let due = Self.formatCompactNextDue(w.next_due)
+                            HStack(spacing: 8) {
+                                Text(due.isEmpty ? "⏰ \(label)" : "⏰ \(label) · \(due)")
+                                    .summonFont(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Button("关闭") {
+                                    Task {
+                                        do { try await store.pauseRoomWakeup(roomID, wakeup: w); localError = nil }
+                                        catch { localError = error.localizedDescription }
                                     }
                                 }
-                                if let note = step.note, !note.isEmpty {
-                                    Text(note)
-                                        .summonFont(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                if !liveHint.isEmpty {
-                                    if let liveRef {
-                                        Button { activeExecutionRef = liveRef } label: {
-                                            HStack(spacing: 4) {
-                                                Circle().fill(SummonTheme.ok).frame(width: 5, height: 5)
-                                                Text(liveHint)
-                                                    .summonFont(.caption2, weight: .medium)
-                                                    .foregroundStyle(SummonTheme.tint)
-                                                    .lineLimit(1)
-                                            }
-                                        }
-                                        .buttonStyle(.plain)
-                                    } else {
-                                        HStack(spacing: 4) {
-                                            Circle().fill(SummonTheme.ok).frame(width: 5, height: 5)
-                                            Text(liveHint)
-                                                .summonFont(.caption2)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                }
+                                .summonFont(.caption2, weight: .medium)
+                                .foregroundStyle(.secondary)
+                                .buttonStyle(.plain)
                             }
                         }
                     }
                 }
-            }
-            .frame(maxHeight: 220)
-            if let handoffs = task.handoffs, !handoffs.isEmpty {
-                TaskHandoffsDisclosure(handoffs: handoffs)
-            }
-            HStack(spacing: 12) {
-                Button("针对此任务补充/纠偏") {
-                    store.setDraftTask(task, for: roomID)
-                    executionsExpanded = false
-                    composing = true
-                }
-                .summonFont(.caption, weight: .semibold)
-                .foregroundStyle(SummonTheme.tint)
-                .buttonStyle(.plain)
-                if canResume {
-                    Button("继续") {
+
+                if let locked = data.lockedTask {
+                    Button {
                         Task {
-                            do { try await store.resumeRoomTask(roomID, taskID: task.id); localError = nil }
+                            do { try await store.approveRoomGate(roomID, taskID: locked.id); localError = nil }
                             catch { localError = error.localizedDescription }
                         }
+                    } label: {
+                        Text("继续下一阶段")
+                            .summonFont(.caption, weight: .semibold)
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(SummonTheme.ok, in: RoundedRectangle(cornerRadius: 10))
                     }
-                    .summonFont(.caption, weight: .semibold)
-                    .foregroundStyle(SummonTheme.ok)
                     .buttonStyle(.plain)
-                }
-                if canClear {
-                    Button("清除") {
+                } else if let stalled = data.stalledTask {
+                    Button {
                         Task {
-                            do {
-                                try await store.clearRoomTask(roomID, taskID: task.id)
-                                if roomTasks.count <= 1 { executionsExpanded = false }
-                                localError = nil
-                            } catch { localError = error.localizedDescription }
+                            do { try await store.resumeRoomTask(roomID, taskID: stalled.id); localError = nil }
+                            catch { localError = error.localizedDescription }
                         }
+                    } label: {
+                        Text("继续")
+                            .summonFont(.caption, weight: .semibold)
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(SummonTheme.ok, in: RoundedRectangle(cornerRadius: 10))
                     }
-                    .summonFont(.caption, weight: .medium)
-                    .foregroundStyle(.secondary)
-                    .buttonStyle(.plain)
-                }
-                Spacer()
-                if canStop {
-                    Button("停止任务…") {
-                        confirmStopTask = task
-                        showStopTaskConfirm = true
-                    }
-                    .summonFont(.caption, weight: .medium)
-                    .foregroundStyle(SummonTheme.warn)
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.top, 2)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+            .overlay { RoundedRectangle(cornerRadius: 16).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
+            .padding(.horizontal, 14)
+            .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 8)))
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
-        .padding(.horizontal, 14)
-        .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 8)))
     }
 
     @ViewBuilder
-    private func taskSummaryCard(_ task: SummonRoomTask, index: Int, total: Int) -> some View {
-        let active = task.currentStep
-        let items = activeBotItems
-        let ownerBotID: String? = {
-            if let owner = active?.owner, owner != "user", store.bot(id: owner) != nil { return owner }
-            if let lead = task.owner_bot_id, store.bot(id: lead) != nil { return lead }
-            return items.first?.bot?.id
-        }()
-        let ownerBot = ownerBotID.flatMap { store.bot(id: $0) }
-        let labelText: String = {
-            if task.status == "completed" { return "已完成" }
-            if task.status == "stopped" { return "已停止" }
-            if task.isWaiting {
-                let custom = task.status_label?.trimmingCharacters(in: .whitespacesAndNewlines)
-                return custom?.isEmpty == false ? custom! : "等待中"
+    private func workStatusBand(_ summary: SummonRoomWorkSummary) -> some View {
+        let isWarn = summary.isWarn
+        let isLive = summary.isLive
+        let railPct: Double? = summary.rail_pct.map { max(4, min(100, $0)) / 100.0 }
+        Button {
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                executionsExpanded.toggle()
             }
-            if task.effectiveRuntimeStatus == "cooling_down" { return "冷却中" }
-            if task.isStalled { return "已暂停" }
-            let custom = task.status_label?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let custom, !custom.isEmpty { return custom }
-            return total > 1 ? "\(index + 1)/\(total)" : "第 \(task.currentStepIndex)/\(task.totalCount) 步"
-        }()
-        let stepText: String = {
-            if task.status == "completed" || task.status == "stopped" { return task.title }
-            if task.isWaiting {
-                if let reason = task.waiting_reason, !reason.isEmpty { return "\(task.title) · \(reason)" }
-                return task.title
-            }
-            if task.effectiveRuntimeStatus == "cooling_down" { return "\(task.title) · 配额冷却中，到点自动续跑" }
-            if let summary = task.live_summary, !summary.isEmpty { return "\(task.title) · \(summary)" }
-            let base = active?.title ?? task.title
-            if task.isStalled { return "\(base)（点击查看或继续）" }
-            return base
-        }()
-        let progressRatio: Double = {
-            if task.status == "completed" { return 1.0 }
-            guard task.totalCount > 0 else { return 0.1 }
-            return max(0.08, Double(task.doneCount) / Double(task.totalCount))
-        }()
-        let isWarn = task.hasUnresolvedAlert || task.isWaiting || task.effectiveRuntimeStatus != nil || task.isStalled
-        let canDismissWaiting = task.isWaiting && (task.user_replied_at ?? "").isEmpty && task.effectiveRuntimeStatus == nil && task.has_prompt != true
-        let showGlow = isAwaitingReply && canDismissWaiting
-        HStack(spacing: 4) {
-            Button {
-                selectedTaskID = task.id
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                    if !executionsExpanded { drawerShowsExecutions = false }
-                    executionsExpanded.toggle()
-                }
-            } label: {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        if let ownerBot {
-                            let motion = workMotion(for: ownerBot.id)
-                            let live = task.status == "active" && !task.isStalled
-                            MemberAvatar(bot: ownerBot, size: 20, motion: live || motion == "idle" ? motion : nil)
-                        }
-                        if task.hasUnresolvedAlert {
-                            Image(systemName: "exclamationmark.circle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(SummonTheme.warn)
-                        }
-                        Text(labelText)
-                            .summonFont(.caption, weight: .semibold)
-                            .foregroundStyle(isWarn ? SummonTheme.warn : (task.status == "completed" ? SummonTheme.ok : .primary))
-                            .lineLimit(1)
-                        Text("·")
-                            .summonFont(.caption)
-                            .foregroundStyle(.tertiary)
-                        Text(stepText)
-                            .summonFont(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Text("\(task.doneCount)/\(task.totalCount) 步")
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    WorkStatusDot(isWarn: isWarn, isLive: isLive, reduceMotion: reduceMotion)
+                    Text(summary.title ?? "")
+                        .summonFont(.caption, weight: .semibold)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if let progress = summary.progress, !progress.isEmpty {
+                        Text(progress)
                             .summonFont(.caption2, weight: .medium)
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
-                        Image(systemName: executionsExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
                     }
+                    if let detail = summary.detail, !detail.isEmpty {
+                        Text("·")
+                            .summonFont(.caption)
+                            .foregroundStyle(.tertiary)
+                        Text(detail)
+                            .summonFont(.caption)
+                            .foregroundStyle(isWarn ? SummonTheme.warn : .secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    if isLive, let startedAt = summary.started_at, startedAt > 0 {
+                        WorkElapsedClockText(startedAtMs: startedAt)
+                    }
+                    Image(systemName: executionsExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                if let railPct {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
                             Capsule().fill(SummonTheme.bubbleStroke)
                             Capsule()
                                 .fill(isWarn ? SummonTheme.warn : SummonTheme.ok)
-                                .frame(width: max(8, geo.size.width * progressRatio))
+                                .frame(width: max(8, geo.size.width * railPct))
                         }
                     }
-                    .frame(height: 2.5)
+                    .frame(height: 2)
                 }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            if canDismissWaiting {
-                Button {
-                    Task {
-                        do {
-                            try await store.dismissAwaitingReply(roomID, taskID: task.id)
-                            localError = nil
-                        } catch { localError = error.localizedDescription }
-                    }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(store.dismissingRoomIDs.contains(roomID))
-                .accessibilityLabel("关闭等待回复")
-            }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 14))
         .overlay {
-            if showGlow {
-                AwaitingReplyGlowOverlay(cornerRadius: 14, isDark: colorScheme == .dark, reduceMotion: reduceMotion)
-            } else {
-                RoundedRectangle(cornerRadius: 14).stroke(isWarn ? SummonTheme.warn.opacity(0.45) : SummonTheme.bubbleStroke, lineWidth: 0.7)
-            }
+            RoundedRectangle(cornerRadius: 14).stroke(isWarn ? SummonTheme.warn.opacity(0.4) : SummonTheme.bubbleStroke, lineWidth: 0.7)
         }
         .padding(.horizontal, 14)
-    }
-
-    @ViewBuilder
-    private var taskSummaryDeck: some View {
-        let tasks = roomTasks
-        if tasks.count == 1, let only = tasks.first {
-            taskSummaryCard(only, index: 0, total: 1)
-                .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 6)))
-        } else if tasks.count > 1 {
-            let selectionBinding = Binding<String>(
-                get: { activeTask?.id ?? tasks[0].id },
-                set: { selectedTaskID = $0 }
-            )
-            VStack(spacing: 4) {
-                TabView(selection: selectionBinding) {
-                    ForEach(Array(tasks.enumerated()), id: \.element.id) { idx, task in
-                        taskSummaryCard(task, index: idx, total: tasks.count)
-                            .tag(task.id)
-                    }
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-                .frame(height: 48)
-                HStack(spacing: 5) {
-                    ForEach(tasks) { t in
-                        Circle()
-                            .fill(t.id == selectionBinding.wrappedValue ? SummonTheme.tint : SummonTheme.bubbleStroke)
-                            .frame(width: t.id == selectionBinding.wrappedValue ? 6 : 4.5, height: t.id == selectionBinding.wrappedValue ? 6 : 4.5)
-                    }
-                }
-            }
-            .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 6)))
-        }
-    }
-
-    @ViewBuilder
-    private var executionDrawer: some View {
-        let sorted = sortedRoomExecutions
-        let liveExecs = sorted.filter { Self.liveExecutionStatuses.contains($0["status"].stringValue) }
-        let recentFinished = Array(recentExecutions.filter { !Self.liveExecutionStatuses.contains($0["status"].stringValue) }.prefix(3))
-        let visibleExecs = liveExecs + recentFinished
-        let activeExecBotIDs = Set(liveExecs.compactMap { $0["execution_actor"]["id"].string ?? $0["bot_id"].string })
-        let syntheticLive = activeBotItems.filter { !activeExecBotIDs.contains($0.id) }
-        let activeCount = liveExecs.count + syntheticLive.count
-        let totalCount = visibleExecs.count + syntheticLive.count
-        if let task = activeTask, !drawerShowsExecutions {
-            taskPlanDrawer(task, liveExecs: liveExecs)
-        } else {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Label(activeCount > 0 ? "进行中（\(activeCount)）" : "最近执行", systemImage: "terminal")
-                    .summonFont(.caption, weight: .semibold)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("全部记录") { showExecutionHistory = true }.font(.caption2)
-                if activeTask != nil {
-                    Button("返回任务") {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { drawerShowsExecutions = false }
-                    }
-                    .summonFont(.caption2, weight: .medium)
-                    .foregroundStyle(SummonTheme.tint)
-                    .buttonStyle(.plain)
-                }
-                Button {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { executionsExpanded = false }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("收起执行过程")
-            }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(syntheticLive) { item in
-                        HStack(spacing: 10) {
-                            if let bot = item.bot {
-                                MemberAvatar(bot: bot, size: 22, motion: workMotion(for: bot.id))
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(item.name)
-                                        .summonFont(.footnote, weight: .medium)
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    Text("进行中")
-                                        .summonFont(.caption2, weight: .medium)
-                                        .foregroundStyle(SummonTheme.ok)
-                                }
-                                Text(item.status)
-                                    .summonFont(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer()
-                        }
-                        .padding(.vertical, 4)
-                    }
-                    ForEach(Array(visibleExecs.enumerated()), id: \.offset) { _, exec in
-                        if let ref = SummonReference(exec["execution_ref"]) {
-                            let status = exec["status"].stringValue
-                            let isLive = Self.liveExecutionStatuses.contains(status)
-                            let actorID = exec["execution_actor"]["id"].string ?? exec["bot_id"].string
-                            let actorName = actorID.map { store.name(for: $0) } ?? "执行会话"
-                            let engineName = exec["kind"].string == "conversation" ? "内部对话" : (exec["engine"].string ?? "执行")
-                            let progress = exec["live_progress"].string ?? exec["work_summary"].string ?? exec["waiting_summary"].string ?? ""
-                            Button { activeExecutionRef = ref } label: {
-                                HStack(spacing: 10) {
-                                    if let actorID, let bot = store.bot(id: actorID) {
-                                        let motion = workMotion(for: bot.id)
-                                        MemberAvatar(bot: bot, size: 22, motion: isLive || motion == "idle" ? motion : nil)
-                                    }
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text("\(actorName) · \(engineName)")
-                                                .summonFont(.footnote, weight: .medium)
-                                                .foregroundStyle(.primary)
-                                                .lineLimit(1)
-                                            Text(isLive ? "进行中" : SummonFormat.status(status))
-                                                .summonFont(.caption2, weight: .medium)
-                                                .foregroundStyle(isLive || status == "completed" ? SummonTheme.ok : (status == "needs_input" || status == "awaiting_input") ? SummonTheme.warn : .secondary)
-                                        }
-                                        if !progress.isEmpty {
-                                            Text(progress)
-                                                .summonFont(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(.tertiary)
-                                }
-                                .padding(.vertical, 5)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    if totalCount == 0 {
-                        Text("当前暂无执行记录")
-                            .summonFont(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .frame(maxHeight: 200)
-            if totalCount > 0 {
-                Divider()
-                HStack {
-                    Spacer()
-                    Button("停止本群全部在途工作…") {
-                        confirmStopRoom = true
-                    }
-                    .summonFont(.caption, weight: .medium)
-                    .foregroundStyle(SummonTheme.warn)
-                    .buttonStyle(.plain)
-                }
-                .padding(.top, 2)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
-        .padding(.horizontal, 14)
-        .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 8)))
-        .task(id: roomID) {
-            recentExecutions = []
-            do {
-                let page = try await store.executionPage("/api/executions?room=" + SummonAPIClient.component(roomID))
-                if !Task.isCancelled { recentExecutions = page["items"].array ?? [] }
-            } catch { if !Task.isCancelled { localError = error.localizedDescription } }
-        }
-        }
+        .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 6)))
     }
 
     @ViewBuilder
@@ -1361,11 +1176,11 @@ struct ChatView: View {
                 }
                 pendingPromptDock
                 if executionsExpanded {
-                    executionDrawer
+                    workPanelDrawer
                 }
             }
-            if !roomTasks.isEmpty {
-                taskSummaryDeck
+            if let summary = roomWorkState?.summary, summary.isVisible {
+                workStatusBand(summary)
             } else if let current = completingTickerItem ?? nextTickerItem {
                 let items = activeBotItems
                 let safeIndex = items.isEmpty ? 0 : (activityTickerIndex % items.count)
@@ -1777,44 +1592,48 @@ private struct ComposerActionButtonStyle: ButtonStyle {
     }
 }
 
-private struct TaskHandoffsDisclosure: View {
-    @Environment(SummonStore.self) private var store
-    let handoffs: [SummonTaskHandoff]
-    @State private var expanded = false
+private struct WorkStatusDot: View {
+    let isWarn: Bool
+    let isLive: Bool
+    let reduceMotion: Bool
+    @State private var pulse = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button { expanded.toggle() } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text("团队交接记录（\(handoffs.count) 条）")
-                        .summonFont(.caption2)
-                }
+        let color = isWarn ? SummonTheme.warn : SummonTheme.ok
+        ZStack {
+            if isLive && !reduceMotion {
+                Circle()
+                    .fill(color.opacity(pulse ? 0.0 : 0.35))
+                    .frame(width: pulse ? 13 : 7, height: pulse ? 13 : 7)
+                    .animation(.easeOut(duration: 1.4).repeatForever(autoreverses: false), value: pulse)
+            }
+            Circle()
+                .fill(color)
+                .frame(width: 7, height: 7)
+        }
+        .frame(width: 10, height: 10)
+        .onAppear {
+            if isLive && !reduceMotion { pulse = true }
+        }
+        .onChange(of: isLive) { _, live in
+            pulse = live && !reduceMotion
+        }
+    }
+}
+
+private struct WorkElapsedClockText: View {
+    let startedAtMs: Double
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let sec = max(0, Int((context.date.timeIntervalSince1970 * 1000 - startedAtMs) / 1000))
+            let text: String = sec >= 3600
+                ? String(format: "%d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60)
+                : String(format: "%d:%02d", sec / 60, sec % 60)
+            Text(text)
+                .summonFont(.caption2, weight: .medium)
                 .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            if expanded {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(handoffs) { item in
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(item.sender_name ?? store.name(for: item.sender_id))
-                                    .summonFont(.caption2, weight: .semibold)
-                                    .foregroundStyle(.secondary)
-                                Text(item.details)
-                                    .summonFont(.caption)
-                                    .foregroundStyle(.primary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .padding(8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 8))
-                        }
-                    }
-                }
-                .frame(maxHeight: 160)
-            }
+                .monospacedDigit()
         }
     }
 }

@@ -104,12 +104,24 @@ export async function restoreRoom(platform, roomId, revision, actor = user) {
   return result;
 }
 
-export async function stopRoom(platform, roomId, actor = user) {
+export async function stopRoom(platform, roomId, actor = user, options = {}) {
   const room = platform.room.room(roomId, actor.id);
-  // 1. Immediately abort in-flight fast-reads and cancel pending room deliveries so no late event races in
-  await platform.runtime?.fastRead?.stopRoom?.(room.id);
+  const pauseWakeups = options.pauseWakeups !== false;
+
+  // 0. Synchronous fence & immediate state wipe (<10ms): bump stop_epoch, pause time wakeups,
+  // clear active tasks & pending deliveries, and emit SSE immediately so UI clears without lag.
+  const stopEpoch = platform.deliveries.bumpRoomStopEpoch(room.id);
+  const pausedWakeups = pauseWakeups
+    ? platform.deliveries.pauseRoomTimeWakeups(room.id, { reason: 'room_stopped_by_user' })
+    : [];
+  platform.tasks.cancelAllForRoomSync(room.id, actor, { pauseWakeups });
   platform.deliveries.purgeStoppedRoomDeliveries(room.id);
   platform.deliveries.resumeRoomChain?.(room.id);
+  platform.emit('room', { id: room.id });
+  platform.emit('execution', { room_id: room.id });
+
+  // 1. Parallel shutdown of fast-read, all room conversations, and all active room sessions (~1.5s bounded)
+  await platform.runtime?.fastRead?.stopRoom?.(room.id);
 
   const conversations = platform.store.db.prepare(`SELECT data FROM records WHERE kind='platform-conversations'
     AND json_extract(data,'$.space.kind')='room' AND json_extract(data,'$.space.id')=? ORDER BY created_at,rowid`)
@@ -117,8 +129,9 @@ export async function stopRoom(platform, roomId, actor = user) {
   const sessions = platform.activeSessionRecords().filter(s =>
     !s.authority_revoked &&
     (s.origin_room?.id === room.id || (s.space?.kind === 'room' && s.space.id === room.id)));
+
   const convResults = [];
-  for (const conv of conversations) {
+  await Promise.allSettled(conversations.map(async conv => {
     const target = { kind: 'conversation', id: conv.id };
     const { record } = platform.calls.begin('stop_session', { actor });
     try {
@@ -130,12 +143,13 @@ export async function stopRoom(platform, roomId, actor = user) {
     } catch (error) {
       platform.calls.fail(record.id, error);
     }
-  }
+  }));
+
   const covered = new Set(convResults.flatMap(r => (r.targets || []).map(t => keyOf(t.target.kind, t.target.id))));
   const sessionResults = [];
-  for (const session of sessions) {
+  await Promise.allSettled(sessions.map(async session => {
     const target = { kind: 'session', id: session.id };
-    if (covered.has(keyOf(target.kind, target.id))) continue;
+    if (covered.has(keyOf(target.kind, target.id))) return;
     const { record } = platform.calls.begin('stop_session', { actor });
     try {
       const res = await platform.executions.stop({ target, scope: 'target_and_owned_calls' }, { actor }, record, {
@@ -146,18 +160,22 @@ export async function stopRoom(platform, roomId, actor = user) {
     } catch (error) {
       platform.calls.fail(record.id, error);
     }
-  }
-  await platform.tasks.stop(room.id, null, actor);
+  }));
+
   // 2. Atomically stop any residual runs/suspended states, cancel inbox routes, and advance stop watermark
   await platform.runtime?.stopRoom?.(room.id, room.members || []);
-  // 3. Final sweep for any delivery emitted while sessions were winding down
+  // 3. Final sweep + unconditional session reconciliation (double guard against BUG-14)
   platform.deliveries.purgeStoppedRoomDeliveries(room.id);
+  platform.executions.forceStopStaleRoomSessions(room.id);
   platform.emit('room', { id: room.id });
   platform.emit('execution', { room_id: room.id });
   return {
     room_id: room.id,
+    stop_epoch: stopEpoch,
     conversations: convResults,
     sessions: sessionResults,
+    paused_wakeups: pausedWakeups,
+    work_state: platform.tasks.buildWorkState(room.id, { actor }),
   };
 }
 

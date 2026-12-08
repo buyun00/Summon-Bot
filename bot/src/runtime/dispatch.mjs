@@ -130,6 +130,20 @@ export async function dispatch(runtime, inbox, bot) {
     if (!handlingWork && running?.accepting && !running.signal.aborted && inbox.run(running.runId).pending_event_ids.length < 64)
       inbox.associate(running.runId, newRoutes);
     else if (!running && !runtime.starting.has(conversation.id) && !inbox.runsInStates(['pending','interrupted','retry'], conversation.id).length) {
+      // BUG-12 guard: when a room conversation already has an open 'waiting' run, avoid spawning
+      // duplicate concurrent runs for non-user/automated events (defer until the waiting run settles),
+      // and never fan out beyond 1 side-turn while waiting on an async work session.
+      const waitingRuns = conversation.kind === 'room'
+        ? inbox.runsInStates(['waiting'], conversation.id).filter(r => inbox.hasOpenWaits(r.id))
+        : [];
+      const hasUrgentUserOrGovernance = newRoutes.some(route => {
+        const ev = route.event || inbox.event(route.event_id);
+        return (ev?.type === 'message' && ev.author?.kind === 'user')
+          || ['goal.gate_reached', 'goal.gate_approved', 'task.verify_request'].includes(ev?.type);
+      });
+      if (waitingRuns.length >= 2 || (waitingRuns.length === 1 && !hasUrgentUserOrGovernance)) {
+        continue;
+      }
       if (retainedRun) {
         inbox.associate(retainedRun.id, newRoutes);
         inbox.putRun({ id: retainedRun.id, state: 'pending' });

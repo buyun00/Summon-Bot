@@ -185,7 +185,7 @@ const openSessionInput = object({
 }, ['engine', 'input']);
 const publicOpenSessionInput = { ...openSessionInput, properties: { ...openSessionInput.properties, workspace: { anyOf: [ref, text] } } };
 const configureSessionInput = object({ target: refOrId, work_summary: text }, ['target']);
-const taskStepStatus = oneOf('pending', 'in_progress', 'waiting', 'awaiting_user', 'done', 'blocked', 'skipped');
+const taskStepStatus = oneOf('pending', 'in_progress', 'pending_verify', 'waiting', 'awaiting_user', 'done', 'blocked', 'skipped');
 const taskStepInput = object({
   id: text,
   title: text,
@@ -200,15 +200,32 @@ const taskStepUpdate = object({
   status: taskStepStatus,
   note: text,
 }, ['id']);
+const taskGateInput = {
+  anyOf: [
+    { type: 'null' },
+    object({
+      kind: oneOf('user_approval'),
+      total: { type: 'integer', minimum: 1 },
+      current: { type: 'integer', minimum: 0 },
+      every_n: { type: 'integer', minimum: 1 },
+      next_at: { type: 'integer', minimum: 1 },
+      label: text,
+      reason: text,
+      locked: flag,
+    }),
+  ],
+};
 const updateTaskInput = object({
   room: roomOrId,
   task_id: text,
+  parent_id: { anyOf: [text, { type: 'null' }] },
   title: text,
   intent: oneOf('inquiry', 'execute'),
   done_criteria: text,
   status: text,
   status_label: text,
   waiting_reason: text,
+  gate: taskGateInput,
   owner: principal,
   origin_message_id: eventOrId,
   live_summary: text,
@@ -589,16 +606,18 @@ const definitions = [
   ['configure_session', 'Update work_summary on a Session.',
     mObj({ target: text, work_summary: text }, ['target']),
     configureSessionInput],
-  ['update_task', 'Create or update a Room Task (omit room for current Room; omit task_id+title to update sole active task, or pass title without task_id to create). Core statuses are active | waiting | completed | stopped; use status:"waiting" with a free short status_label (e.g. "待实车验证", "等用户确认", "等 CI 发版") and optional waiting_reason whenever waiting for any external event or user reply. Never use cooling_down manually—runtime engine cooldown is derived automatically.',
+  ['update_task', 'Create or update a Room Task (omit room for current Room). Supports optional parent_id (attach subtasks under a parent goal without ever overwriting the parent) and optional gate ({total?, current?, every_n?, next_at?, label?, reason?}) for platform-enforced user checkpoints. Wide-in / strict-out: specialists can start work, propose tasks, and update their assigned steps or submit status:"pending_verify"; only the Room Lead (Steward) or User may reorganize the task tree, edit parent goals/gates, or formally mark tasks completed/cleared. Core statuses: active | pending_verify | waiting | completed | cancelled. Never set cooling_down manually.',
     mObj({
       room: { type: 'string', description: 'Optional Room id/name (omit for current Room).' },
       task_id: { type: 'string', description: 'Optional 8-char task id (omit to update sole active task or create new with title).' },
+      parent_id: { anyOf: [{ type: 'string' }, { type: 'null' }], description: 'Optional 8-char parent task id to attach a subtask/round under a parent goal (null for top-level).' },
       title: text,
       intent: oneOf('inquiry', 'execute'),
       done_criteria: text,
-      status: { type: 'string', description: '"active" | "waiting" | "completed" | "stopped" (or any short custom waiting phrase, which automatically becomes waiting + status_label).' },
-      status_label: { type: 'string', description: 'Optional free short badge label (2–24 chars, e.g. "待实车验证", "等用户拍板").' },
-      waiting_reason: { type: 'string', description: 'Optional human-readable explanation of what condition or reply is being waited on.' },
+      status: { type: 'string', description: '"active" | "pending_verify" | "waiting" | "completed" | "cancelled" (or a short waiting phrase).' },
+      status_label: { type: 'string', description: 'Optional short badge label (2–24 chars).' },
+      waiting_reason: { type: 'string', description: 'Optional concise reason for waiting.' },
+      gate: { anyOf: [{ type: 'null' }, mObj({ kind: oneOf('user_approval'), total: integer, current: integer, every_n: integer, next_at: integer, label: text, reason: text })], description: 'Optional platform-enforced user confirmation gate on a goal (Steward/User only; pass null to clear).' },
       owner: text,
       live_summary: text,
       steps: array(mStep),

@@ -1058,7 +1058,7 @@ fun ConversationListScreen(
     }
 
     archiveTargetRoom?.let { targetRoom ->
-        val activeTasks = targetRoom.tasks.count { it.status in setOf("active", "waiting") }
+        val activeTasks = targetRoom.tasks.count { it.status in setOf("active", "waiting", "pending_verify") }
         AlertDialog(
             onDismissRequest = { archiveTargetRoom = null },
             title = { Text("确认归档群聊") },

@@ -3,7 +3,7 @@ import { discoverLocalTools } from './local-history-scanner.mjs';
 import { reject } from './contract.mjs';
 
 function mutateHostExperience(dataRoot, { text = '', section = '', replaces = '', remove = false } = {}) {
-  const cleanText = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+  const cleanText = String(text || '').replace(/\s+/g, ' ').trim().replace(/^(?:[-*•]\s*)+/, '').trim().slice(0, 240);
   const cleanReplaces = String(replaces || '').replace(/\s+/g, ' ').trim();
   const snap = readHostExperience(dataRoot);
   const sections = new Map([
@@ -20,7 +20,11 @@ function mutateHostExperience(dataRoot, { text = '', section = '', replaces = ''
       continue;
     }
     if (line.startsWith('#')) continue;
-    sections.get(activeSec).push(line.startsWith('-') ? line : `- ${line}`);
+    const normalized = line.replace(/^(?:[-*•]\s*)+/, '').trim();
+    if (!normalized) continue;
+    const entryLine = `- ${normalized}`;
+    const list = sections.get(activeSec);
+    if (!list.some(l => l.toLowerCase() === entryLine.toLowerCase())) list.push(entryLine);
   }
 
   if (remove) {
@@ -64,13 +68,24 @@ function mutateHostExperience(dataRoot, { text = '', section = '', replaces = ''
   }
   if (!replaced && !list.some(l => l.toLowerCase().includes(cleanText.toLowerCase()))) {
     list.push(entry);
-    if (list.length > 24) list.splice(0, list.length - 24);
   }
-  const out = [];
-  for (const [title, items] of sections.entries()) {
-    if (items.length) out.push(`## ${title}`, ...items, '');
+  const renderSections = () => {
+    const out = [];
+    for (const [title, items] of sections.entries()) {
+      if (items.length) out.push(`## ${title}`, ...items, '');
+    }
+    return out.join('\n').trim();
+  };
+  for (const [, items] of sections.entries()) {
+    if (items.length > 16) items.splice(0, items.length - 16);
   }
-  return writeHostExperience(dataRoot, out.join('\n').trim());
+  // Trim whole oldest bullets (never slice mid-sentence!) until within 3200 chars
+  while (renderSections().length > 3200) {
+    const longest = [...sections.values()].sort((a, b) => b.length - a.length)[0];
+    if (!longest || longest.length <= 1) break;
+    longest.shift();
+  }
+  return writeHostExperience(dataRoot, renderSections());
 }
 
 export async function compactModelsSettingsSnapshot(models) {

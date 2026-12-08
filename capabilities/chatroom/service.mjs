@@ -1106,7 +1106,20 @@ export class ChatroomService {
       });
       for (const member of included) if (member !== 'user') this.platform.ensureRoomBase(member, id);
       if (opening_message !== undefined && opening_message !== null) {
-        const rawOpening = typeof opening_message === 'string' ? { text: opening_message } : opening_message;
+        let rawOpening = opening_message;
+        if (typeof opening_message === 'string') {
+          const trimmedOpening = opening_message.trim();
+          let unwrapped = null;
+          if (trimmedOpening.startsWith('{') && trimmedOpening.endsWith('}')) {
+            try {
+              const parsed = JSON.parse(trimmedOpening);
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.text === 'string') {
+                unwrapped = parsed;
+              }
+            } catch {}
+          }
+          rawOpening = unwrapped || { text: opening_message };
+        }
         const openingText = typeof rawOpening?.text === 'string' ? rawOpening.text : '';
         if (!openingText.trim() || openingText.length > 16000) fail('开场交接消息须为 1 至 16000 个字符的文本');
         const openingMentions = [...new Set(list(rawOpening.mentions, '@成员').map(member => identity(member).id))];

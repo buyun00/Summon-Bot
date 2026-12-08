@@ -19,10 +19,10 @@ const SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS = 24_000;
 
 function compactUpdateTaskModelResult(result) {
   if (!result || typeof result !== 'object') return result;
-  if (result.cleared === true) {
+  if (result.cleared === true || result.cancelled === true) {
     return {
       room_id: result.room_id,
-      cleared: true,
+      ...(result.cleared ? { cleared: true } : { cancelled: true }),
       ...(result.task_id ? { task_id: result.task_id } : {}),
       ...(result.cleared_count !== undefined ? { cleared_count: result.cleared_count } : {}),
     };
@@ -31,12 +31,15 @@ function compactUpdateTaskModelResult(result) {
   return {
     kind: 'task',
     id: result.id,
+    ...(result.parent_id ? { parent_id: result.parent_id } : {}),
     title: result.title,
     intent: result.intent,
+    ...(result.done_criteria ? { done_criteria: String(result.done_criteria).slice(0, 220) } : {}),
     status: result.status,
     ...(result.status_label ? { status_label: result.status_label } : {}),
     ...(result.runtime_status ? { runtime_status: result.runtime_status } : {}),
     ...(result.waiting_reason ? { waiting_reason: result.waiting_reason } : {}),
+    ...(result.gate ? { gate: result.gate } : {}),
     owner_bot_id: result.owner_bot_id,
     revision: result.revision,
     progress: result.progress,
@@ -52,6 +55,8 @@ function compactUpdateTaskModelResult(result) {
       })),
     } : {}),
     ...(result.alert && !result.alert.resolved ? { alert: result.alert } : {}),
+    ...(result.verification_requested ? { verification_requested: true } : {}),
+    ...(result.steward_note ? { steward_note: result.steward_note } : {}),
     ...(result.prompt_warning ? { prompt_warning: result.prompt_warning } : {}),
   };
 }
@@ -402,9 +407,22 @@ export class BotEngine {
             .join('')
             .trim();
           const looksIntentionalSilence = !plainText || /^(?:静默|保持静默|无需发言|无需回复|不打扰|已处理|跳过|silent|no reply)[\s。！.!]*$/i.test(plainText);
+          const claimsAsyncWaitWithoutWait = Boolean(plainText) && /(?:等待.{0,12}(?:回执|完成|跑完|结果)|已启动.{0,12}(?:后台|会话|执行)|waiting for.{0,20}(?:receipt|session|result))/i.test(plainText);
           const wokenByUserOrReceipt = (boundary?.current || []).some(event =>
             (event?.type === 'message' && event.author?.kind === 'user') ||
             (event?.type === 'call.receipt' && event.status === 'completed'));
+          if (claimsAsyncWaitWithoutWait) {
+            nudgedUnsentCycleKey = currentCycleKey;
+            pendingUnsentCheckMessage = {
+              ...textMessage({
+                type: 'empty_wait_check',
+                note: '你刚才提到正在等待后台会话/回执，但平台核查到你当前并没有任何在途异步等待（open_waits = 0）。若遗漏了派工请立即调用 open_session 启动，若任务已结束请直接通过 send 汇报结果或结束。',
+              }),
+              view_revision: authorizedView,
+              unsent_check: true,
+            };
+            return { action: 'continue' };
+          }
           if (!looksIntentionalSilence && (cycleClosedTask || (wokenByUserOrReceipt && plainText.length >= 40))) {
             nudgedUnsentCycleKey = currentCycleKey;
             pendingUnsentCheckMessage = {
@@ -450,7 +468,11 @@ export class BotEngine {
                 const rec = callRecordsByModelId.get(part.id);
                 return ['completed', 'submitted'].includes(rec?.state) && rec.result?.executed !== false && rec.result?.status !== 'room_activity_changed';
               });
-              if (endTurnCandidates.length > 0 && requestedEndTurn && allSendsDelivered && allDispatchesAccepted) {
+              const emptyWaitClaim = dispatchCalls.length === 0 && !inbox.hasOpenWaits(runId) && sendCalls.some(part => {
+                const txt = String(part.arguments?.message?.text || part.arguments?.text || '');
+                return /(?:等待.{0,12}(?:回执|完成|跑完|结果)|已启动.{0,12}(?:后台|会话|执行)|waiting for.{0,20}(?:receipt|session|result))/i.test(txt);
+              });
+              if (endTurnCandidates.length > 0 && requestedEndTurn && allSendsDelivered && allDispatchesAccepted && !emptyWaitClaim) {
                 outcome = responseResult(message, completedEvents);
                 inbox.putRun({ id: runId, model_outcome: outcome, model_outcome_uses_view: authorizedView });
                 job.finishInput();

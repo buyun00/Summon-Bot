@@ -973,6 +973,49 @@ export class BotRuntime {
     return { status: 'stopped' };
   }
 
+  async stopRoomBots(roomId, botIds = []) {
+    if (!roomId || !Array.isArray(botIds) || !botIds.length) return;
+    const uniqueBots = [...new Set(botIds.filter(id => id && id !== 'user'))];
+    if (!uniqueBots.length) return;
+    await Promise.allSettled(uniqueBots.map(async botId => {
+      await this.fastRead?.stopBotInRoom?.(botId, roomId).catch(() => {});
+      const inbox = await this.inbox(botId, { create: false }).catch(() => null);
+      if (!inbox) return;
+      const roomConvIds = new Set(
+        inbox.list(R.conversation, 'space.id', roomId)
+          .filter(conv => conv.kind === 'room' && conv.space?.id === roomId)
+          .map(conv => conv.id),
+      );
+      const activeJobs = [];
+      for (const convId of roomConvIds) {
+        const job = this.active.get(convId);
+        if (job) {
+          const reason = runtimeFailure('execution_interrupted', 'Task was explicitly cancelled');
+          reason.suppressReceipt = true;
+          job.controller.abort(reason);
+          activeJobs.push(job);
+        }
+      }
+      if (activeJobs.length) {
+        await Promise.allSettled(activeJobs.map(job => Promise.race([job.done, new Promise(done => setTimeout(done, 1200))])));
+      }
+      inbox.store.transaction(() => {
+        for (const convId of roomConvIds) {
+          for (const run of inbox.runs(convId)) {
+            if (activeRunStates.has(run.state) || run.state === 'suspended') {
+              inbox.putRun({
+                id: run.id,
+                state: 'stopped',
+                retry_at: null,
+                error: { code: 'execution_interrupted', message: 'Task was explicitly cancelled' },
+              });
+            }
+          }
+        }
+      });
+    }));
+  }
+
   async stopRoom(roomId, memberIds = []) {
     if (!roomId) return;
     await this.fastRead?.stopRoom?.(roomId);

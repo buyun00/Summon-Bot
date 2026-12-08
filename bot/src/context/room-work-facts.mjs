@@ -2,7 +2,7 @@ import { botMaintenanceRoomId, eggbotRole, groupLeadRole } from '../../../capabi
 import { refKey } from '../storage/runtime-records.mjs';
 import { textMessage } from './projection.mjs';
 
-const TERMINAL_TASK_STATUSES = new Set(['completed', 'stopped']);
+const TERMINAL_TASK_STATUSES = new Set(['completed', 'cancelled']);
 const LIVE_TASK_SESSION_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'needs_input', 'awaiting_input']);
 const MAX_RECENT_TERMINAL_TASKS = 4;
 
@@ -33,12 +33,15 @@ function clipText(value, limit) {
 function compactActiveTask(task) {
   return {
     id: String(task.id).slice(0, 8),
+    ...(task.parent_id ? { parent_id: String(task.parent_id).slice(0, 8) } : {}),
     title: clipText(task.title, 120),
     intent: task.intent || 'inquiry',
     done_criteria: clipText(task.done_criteria || '', 280),
     status: task.status,
     ...(task.status_label ? { status_label: task.status_label } : {}),
     ...(task.runtime_status ? { runtime_status: task.runtime_status } : {}),
+    ...(task.gate ? { gate: { total: task.gate.total ?? null, current: task.gate.current ?? 0, every_n: task.gate.every_n ?? null, next_at: task.gate.next_at ?? null, locked: Boolean(task.gate.locked), ...(task.gate.reason ? { reason: clipText(task.gate.reason, 120) } : {}) } } : {}),
+    ...(task.liveness ? { liveness: { state: task.liveness.state, live_session_count: task.liveness.live_session_count, silent_ms: task.liveness.silent_ms } } : {}),
     owner_bot_id: task.owner_bot_id,
     live_summary: clipText(task.live_summary || '', 200),
     ...(task.milestones?.length ? { recent_milestones: task.milestones.slice(-2).map(m => clipText(m.text, 120)) } : {}),
@@ -122,7 +125,7 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
         type: 'room_tasks',
         room: { kind: 'room', id: taskRoomId },
         tasks: projectedTasks,
-        note: '本群支持多任务并行独立管理（使用 8 位短 task_id 即可）。推进某任务时请在 update_task / open_session / send 中携带对应的 task_id；若处于 waiting 等待外部条件且刚到达的新事件已满足等待条件，请在回复同时将对应任务标为 completed。已结案任务仅保留简报，按需可 read。',
+        note: '本群任务树支持扁平并行与父子结构（使用 8 位短 task_id / parent_id）。宽进严出：专员可直接开工并在 update_task / open_session 中带 task_id，做完负责部分后将步骤或子任务标为 status:"pending_verify" 提交交差；整棵任务树的重整、父目标/门禁（gate）修改与正式标 completed/clear 统一由群主（Steward）核实后执行。若父目标 gate.locked=true 表示已命中用户确认门禁，等待用户放行前勿开启下一阶段写操作。',
       }));
     }
   }
