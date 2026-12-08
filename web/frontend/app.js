@@ -3885,18 +3885,25 @@ async function act(action, element) {
   if (action === 'prompt-toggle') {
     const msgId = element.dataset.msgId, qid = element.dataset.qid, optId = element.dataset.optId, mode = element.dataset.mode;
     if (!msgId || !qid || !optId) return;
+    const instant = element.dataset.instant === '1' && mode !== 'multi';
     const draft = getPromptDraft(msgId);
     const qDraft = draft[qid] || { selected: [], custom: '' };
     if (mode === 'multi') {
       const idx = qDraft.selected.indexOf(optId);
       if (idx >= 0) qDraft.selected.splice(idx, 1);
       else qDraft.selected.push(optId);
+    } else if (instant) {
+      qDraft.selected = [optId];
+      qDraft.custom = '';
     } else {
       qDraft.selected = qDraft.selected[0] === optId ? [] : [optId];
       if (qDraft.selected.length) qDraft.custom = '';
     }
     draft[qid] = qDraft;
     ui.activePromptMsgId = msgId;
+    if (instant) {
+      return submitPromptCard(msgId, element.dataset.targetRoom || null);
+    }
     render();
     return;
   }
@@ -3953,7 +3960,7 @@ async function act(action, element) {
     const key = element.dataset.execKey, choiceId = element.dataset.choiceId;
     if (!key || !choiceId) return;
     ui.execPromptDrafts.set(key, choiceId);
-    return render();
+    return submitExecPromptCard(key, choiceId);
   }
   if (action === 'exec-prompt-submit') {
     return submitExecPromptCard(element.dataset.execKey);
@@ -5668,12 +5675,32 @@ function scheduleHubItemExit(key, { kind, item, statusText, tone = 'ok', holdMs 
   render();
 }
 
+function isInstantSingleChoicePrompt(prompt) {
+  return Boolean(
+    prompt &&
+    (prompt.kind || 'question') !== 'secret' &&
+    prompt.questions?.length === 1 &&
+    prompt.questions[0].mode === 'single' &&
+    (prompt.questions[0].options?.length || 0) > 0
+  );
+}
+
 function syncPromptSubmitButton(msgId, cardEl, targetRoomId = null) {
   if (!cardEl) return;
   const resolved = resolvePromptTarget(msgId, targetRoomId);
   const btn = cardEl.querySelector('[data-action="prompt-submit"]');
   if (!btn || !resolved?.message?.prompt) return;
-  const ready = isPromptReady(resolved.message.prompt, ui.promptDrafts.get(msgId));
+  const prompt = resolved.message.prompt;
+  const draft = ui.promptDrafts.get(msgId) || {};
+  if (isInstantSingleChoicePrompt(prompt)) {
+    const q = prompt.questions[0];
+    const hasCustom = Boolean((draft[q.id]?.custom || '').trim());
+    btn.hidden = !hasCustom;
+    btn.disabled = !ui.protocolReady || ui.promptSubmitting.has(msgId) || !hasCustom;
+    return;
+  }
+  const ready = isPromptReady(prompt, draft);
+  btn.hidden = false;
   btn.disabled = !ui.protocolReady || ui.promptSubmitting.has(msgId) || !ready;
 }
 
@@ -5742,6 +5769,9 @@ function renderMessagePrompt(message, timeline, { targetRoomId = null } = {}) {
   }
   const draft = ui.promptDrafts.get(message.id) || {};
   const ready = isPromptReady(prompt, draft);
+  const instantSingle = isInstantSingleChoicePrompt(prompt);
+  const instantCustom = instantSingle && Boolean(prompt.questions[0].allow_custom);
+  const hasInstantCustomText = instantCustom && Boolean((draft[prompt.questions[0].id]?.custom || '').trim());
   const submitLabel = prompt.submit_label || (kind === 'permission' ? '确认授权' : kind === 'confirm' ? '确认' : '提交选择');
   const questionsHtml = prompt.questions.map((q, qIndex) => {
     const qDraft = draft[q.id] || { selected: [], custom: '' };
@@ -5751,11 +5781,11 @@ function renderMessagePrompt(message, timeline, { targetRoomId = null } = {}) {
       const toneClass = opt.tone === 'primary' ? 'tone-primary' : opt.tone === 'danger' ? 'tone-danger' : '';
       const optElId = `prompt-opt-${message.id}-${q.id}-${opt.id}`;
       return `<button type="button" id="${esc(optElId)}" class="prompt-option ${selected ? 'selected' : ''} ${toneClass}"
-        data-action="prompt-toggle" data-msg-id="${esc(message.id)}" data-qid="${esc(q.id)}" data-opt-id="${esc(opt.id)}" data-mode="${esc(q.mode)}"${targetRoomAttr}
-        aria-pressed="${selected}" ${busy ? 'disabled' : ''}>
+        data-action="prompt-toggle" data-msg-id="${esc(message.id)}" data-qid="${esc(q.id)}" data-opt-id="${esc(opt.id)}" data-mode="${esc(q.mode)}"${instantSingle ? ' data-instant="1"' : ''}${targetRoomAttr}
+        aria-pressed="${selected}" ${!ui.protocolReady || busy ? 'disabled' : ''}>
         <span class="prompt-option-indicator ${q.mode === 'multi' ? 'is-checkbox' : 'is-radio'}" aria-hidden="true">${selected ? icon('check', 12) : ''}</span>
         <span class="prompt-option-copy">
-          <span class="prompt-option-label">${esc(opt.label)}${opt.recommended ? '<em class="prompt-rec-badge">推荐</em>' : ''}</span>
+          <span class="prompt-option-label">${esc(opt.label)}${busy && selected && instantSingle ? '<em class="prompt-rec-badge">提交中…</em>' : opt.recommended ? '<em class="prompt-rec-badge">推荐</em>' : ''}</span>
           ${opt.description ? `<small class="prompt-option-desc">${esc(opt.description)}</small>` : ''}
         </span>
       </button>`;
@@ -5779,14 +5809,19 @@ function renderMessagePrompt(message, timeline, { targetRoomId = null } = {}) {
       ${optionsHtml}${customHtml}
     </div>`;
   }).join('');
+  const submitBtnHtml = !instantSingle
+    ? `<button type="button" class="primary-button prompt-submit-btn" data-action="prompt-submit" data-msg-id="${esc(message.id)}"${targetRoomAttr} ${!ui.protocolReady || busy || !ready ? 'disabled' : ''}>${busy ? '提交中…' : esc(submitLabel)}</button>`
+    : instantCustom
+      ? `<button type="button" class="primary-button prompt-submit-btn" data-action="prompt-submit" data-msg-id="${esc(message.id)}"${targetRoomAttr} ${hasInstantCustomText ? '' : 'hidden'} ${!ui.protocolReady || busy || !hasInstantCustomText ? 'disabled' : ''}>${busy ? '提交中…' : esc(submitLabel)}</button>`
+      : '';
   return `<div class="prompt-card is-${esc(kind)}" data-prompt-msg="${esc(message.id)}"${targetRoomAttr}>
     <div class="prompt-card-head"><span class="prompt-kind-badge">${esc(kindLabel)}</span>${prompt.title ? `<strong class="prompt-title">${esc(prompt.title)}</strong>` : ''}</div>
     ${descHtml}
     <div class="prompt-questions">${questionsHtml}</div>
     <div class="prompt-card-foot">
-      <span class="prompt-enter-hint">Enter 提交</span>
+      ${!instantSingle || instantCustom ? '<span class="prompt-enter-hint">Enter 提交</span>' : ''}
       <button type="button" class="secondary-button prompt-skip-btn" data-action="prompt-skip" data-msg-id="${esc(message.id)}"${targetRoomAttr} ${!ui.protocolReady || busy ? 'disabled' : ''}>跳过</button>
-      <button type="button" class="primary-button prompt-submit-btn" data-action="prompt-submit" data-msg-id="${esc(message.id)}"${targetRoomAttr} ${!ui.protocolReady || busy || !ready ? 'disabled' : ''}>${busy ? '提交中…' : esc(submitLabel)}</button>
+      ${submitBtnHtml}
     </div>
   </div>`;
 }
@@ -6014,6 +6049,9 @@ function renderDockInlinePromptForm(message) {
   const draft = ui.promptDrafts.get(message.id) || {};
   const busy = ui.promptSubmitting.has(message.id);
   const ready = isPromptReady(prompt, draft);
+  const instantSingle = isInstantSingleChoicePrompt(prompt);
+  const instantCustom = instantSingle && Boolean(prompt.questions[0].allow_custom);
+  const hasInstantCustomText = instantCustom && Boolean((draft[prompt.questions[0].id]?.custom || '').trim());
   const submitLabel = prompt.submit_label || (kind === 'permission' ? '确认授权' : kind === 'confirm' ? '确认' : '提交选择');
   const questionsHtml = prompt.questions.map((q, qIndex) => {
     const qDraft = draft[q.id] || { selected: [], custom: '' };
@@ -6022,11 +6060,11 @@ function renderDockInlinePromptForm(message) {
       const selected = qDraft.selected.includes(opt.id);
       const toneClass = opt.tone === 'primary' ? 'tone-primary' : opt.tone === 'danger' ? 'tone-danger' : '';
       return `<button type="button" class="prompt-option ${selected ? 'selected' : ''} ${toneClass}"
-        data-action="prompt-toggle" data-msg-id="${esc(message.id)}" data-qid="${esc(q.id)}" data-opt-id="${esc(opt.id)}" data-mode="${esc(q.mode)}"
-        aria-pressed="${selected}" ${busy ? 'disabled' : ''}>
+        data-action="prompt-toggle" data-msg-id="${esc(message.id)}" data-qid="${esc(q.id)}" data-opt-id="${esc(opt.id)}" data-mode="${esc(q.mode)}"${instantSingle ? ' data-instant="1"' : ''}
+        aria-pressed="${selected}" ${!ui.protocolReady || busy ? 'disabled' : ''}>
         <span class="prompt-option-indicator ${q.mode === 'multi' ? 'is-checkbox' : 'is-radio'}" aria-hidden="true">${selected ? icon('check', 12) : ''}</span>
         <span class="prompt-option-copy">
-          <span class="prompt-option-label">${esc(opt.label)}${opt.recommended ? '<em class="prompt-rec-badge">推荐</em>' : ''}</span>
+          <span class="prompt-option-label">${esc(opt.label)}${busy && selected && instantSingle ? '<em class="prompt-rec-badge">提交中…</em>' : opt.recommended ? '<em class="prompt-rec-badge">推荐</em>' : ''}</span>
           ${opt.description ? `<small class="prompt-option-desc">${esc(opt.description)}</small>` : ''}
         </span>
       </button>`;
@@ -6049,13 +6087,18 @@ function renderDockInlinePromptForm(message) {
       ${optionsHtml}${customHtml}
     </div>`;
   }).join('');
+  const submitBtnHtml = !instantSingle
+    ? `<button type="button" class="primary-button prompt-submit-btn" data-action="prompt-submit" data-msg-id="${esc(message.id)}" ${!ui.protocolReady || busy || !ready ? 'disabled' : ''}>${busy ? '提交中…' : esc(submitLabel)}</button>`
+    : instantCustom
+      ? `<button type="button" class="primary-button prompt-submit-btn" data-action="prompt-submit" data-msg-id="${esc(message.id)}" ${hasInstantCustomText ? '' : 'hidden'} ${!ui.protocolReady || busy || !hasInstantCustomText ? 'disabled' : ''}>${busy ? '提交中…' : esc(submitLabel)}</button>`
+      : '';
   return `<div class="pending-dock-inline-form">
     <div class="prompt-card is-${esc(kind)}" data-prompt-msg="${esc(message.id)}">
       <div class="prompt-questions">${questionsHtml}</div>
       <div class="prompt-card-foot">
-        <span class="prompt-enter-hint">Enter 提交</span>
+        ${!instantSingle || instantCustom ? '<span class="prompt-enter-hint">Enter 提交</span>' : ''}
         <button type="button" class="secondary-button prompt-skip-btn" data-action="prompt-skip" data-msg-id="${esc(message.id)}" ${!ui.protocolReady || busy ? 'disabled' : ''}>跳过</button>
-        <button type="button" class="primary-button prompt-submit-btn" data-action="prompt-submit" data-msg-id="${esc(message.id)}" ${!ui.protocolReady || busy || !ready ? 'disabled' : ''}>${busy ? '提交中…' : esc(submitLabel)}</button>
+        ${submitBtnHtml}
       </div>
     </div>
   </div>`;
@@ -6094,13 +6137,11 @@ function renderPendingPromptDock(room) {
   const formExpanded = kind !== 'secret' && (autoExpandForm || ui.expandedPromptDocks.has(dockKey));
   const draft = ui.promptDrafts.get(msg.id) || {};
   const qDraft = singleChoiceQ ? (draft[singleChoiceQ.id] || { selected: [], custom: '' }) : null;
-  const ready = singleChoiceQ ? isPromptReady(prompt, draft) : false;
-  const submitLabel = prompt.submit_label || (kind === 'permission' ? '确认授权' : kind === 'confirm' ? '确认' : '提交');
   const quickChoicesHtml = singleChoiceQ && !formExpanded
     ? `<div class="pending-dock-choices">${singleChoiceQ.options.map(opt => {
         const sel = qDraft.selected.includes(opt.id);
-        return `<button type="button" class="pending-dock-chip ${sel ? 'is-selected' : ''}" data-action="prompt-toggle" data-msg-id="${esc(msg.id)}" data-qid="${esc(singleChoiceQ.id)}" data-opt-id="${esc(opt.id)}" data-mode="single" title="${esc(opt.description || opt.label)}" ${busy ? 'disabled' : ''}>${esc(opt.label)}${opt.recommended ? ' · 推荐' : ''}</button>`;
-      }).join('')}${ready ? `<button type="button" class="primary-button small-button" data-action="prompt-submit" data-msg-id="${esc(msg.id)}" ${busy ? 'disabled' : ''}>${busy ? '提交中…' : esc(submitLabel)}</button>` : ''}</div>`
+        return `<button type="button" class="pending-dock-chip ${sel ? 'is-selected' : ''} ${opt.recommended ? 'is-recommended' : ''}" data-action="prompt-toggle" data-instant="1" data-msg-id="${esc(msg.id)}" data-qid="${esc(singleChoiceQ.id)}" data-opt-id="${esc(opt.id)}" data-mode="single" title="${esc(opt.description || opt.label)}" ${!ui.protocolReady || busy ? 'disabled' : ''}>${esc(opt.label)}${busy && sel ? ' · 提交中…' : opt.recommended ? ' · 推荐' : ''}</button>`;
+      }).join('')}</div>`
     : '';
   const inlineFormHtml = formExpanded ? renderDockInlinePromptForm(msg) : '';
   const toggleDetailBtn = kind === 'secret'
@@ -6182,9 +6223,9 @@ function renderRoomPendingPrompts() {
           const selected = currentVal === cid;
           const toneClass = cid === 'accept' ? 'tone-primary' : ['deny', 'decline', 'cancel'].includes(cid) ? 'tone-danger' : '';
           return `<button type="button" id="${esc('exec-opt-' + keySlug + '-' + cid)}" class="prompt-option ${selected ? 'selected' : ''} ${toneClass}"
-            data-action="exec-prompt-select" data-exec-key="${esc(key)}" data-choice-id="${esc(cid)}" aria-pressed="${selected}" ${busy ? 'disabled' : ''}>
+            data-action="exec-prompt-select" data-exec-key="${esc(key)}" data-choice-id="${esc(cid)}" aria-pressed="${selected}" ${!ui.protocolReady || busy ? 'disabled' : ''}>
             <span class="prompt-option-indicator is-radio" aria-hidden="true">${selected ? icon('check', 12) : ''}</span>
-            <span class="prompt-option-copy"><span class="prompt-option-label">${esc(choice.label || cid)}</span></span>
+            <span class="prompt-option-copy"><span class="prompt-option-label">${esc(choice.label || cid)}${busy && selected ? '<em class="prompt-rec-badge">提交中…</em>' : ''}</span></span>
           </button>`;
         }).join('')}</div>`
       : `<div class="prompt-custom-wrap"><input type="${isSecretText ? 'password' : 'text'}" id="${esc(inputId)}" class="exec-prompt-input prompt-custom-input"
@@ -6193,6 +6234,16 @@ function renderRoomPendingPrompts() {
     const secretToggleBtn = !choices.length
       ? `<button type="button" class="exec-secret-toggle ${isSecretText ? 'active' : ''}" data-action="exec-prompt-toggle-secret" data-exec-key="${esc(key)}" data-question="${esc(req.question || '')}" ${busy ? 'disabled' : ''}>${icon('lock', 12)} 隐私</button>`
       : '';
+    const footHtml = !choices.length
+      ? `<div class="prompt-card-foot">
+          <span class="prompt-enter-hint">Enter 提交</span>
+          <button type="button" class="primary-button prompt-submit-btn ${isSecretText ? 'prompt-secret-open-btn' : ''}" data-action="exec-prompt-submit" data-exec-key="${esc(key)}" ${!ui.protocolReady || busy || !String(currentVal).trim() ? 'disabled' : ''}>${busy ? '提交中…' : isSecretText ? '提交' : isApproval ? '确认审批' : '提交回答'}</button>
+        </div>`
+      : skipId
+        ? `<div class="prompt-card-foot">
+            <button type="button" class="secondary-button prompt-skip-btn" data-action="exec-prompt-skip" data-exec-key="${esc(key)}" ${!ui.protocolReady || busy ? 'disabled' : ''}>跳过</button>
+          </div>`
+        : '';
     return `<div class="prompt-card exec-pending-card ${isSecretText ? 'is-secret' : isApproval ? 'is-permission' : 'is-question'}" data-exec-key="${esc(key)}">
       <div class="prompt-card-head">
         <span class="prompt-kind-badge">${isSecretText ? `${icon('shield', 12)} 隐私输入` : isApproval ? '执行权限审批' : '执行会话提问'}</span>
@@ -6201,11 +6252,7 @@ function renderRoomPendingPrompts() {
       </div>
       ${req.question ? `<p class="exec-pending-question">${esc(req.question)}</p>` : ''}
       ${body}
-      <div class="prompt-card-foot">
-        <span class="prompt-enter-hint">Enter 提交</span>
-        ${skipId ? `<button type="button" class="secondary-button prompt-skip-btn" data-action="exec-prompt-skip" data-exec-key="${esc(key)}" ${!ui.protocolReady || busy ? 'disabled' : ''}>跳过</button>` : ''}
-        <button type="button" class="primary-button prompt-submit-btn ${isSecretText ? 'prompt-secret-open-btn' : ''}" data-action="exec-prompt-submit" data-exec-key="${esc(key)}" ${!ui.protocolReady || busy || !String(currentVal).trim() ? 'disabled' : ''}>${busy ? '提交中…' : isSecretText ? '提交' : isApproval ? '确认审批' : '提交回答'}</button>
-      </div>
+      ${footHtml}
     </div>`;
   }).join('')}</div>`;
 }
@@ -7353,7 +7400,7 @@ function renderRoomExecutionDrawer(room, liveItems) {
           </div>
         </div>
         <div class="work-row-sub">
-          <span class="work-row-activity is-${esc(row.tone)}">${esc(row.activity)}</span>
+          <span class="work-row-activity is-${esc(row.tone)} ${row.live ? 'shimmer-status' : ''}">${esc(row.activity)}</span>
           ${row.execRef ? '<span class="work-row-log-hint">日志 ›</span>' : ''}
         </div>
         ${stepsHtml}
@@ -7409,7 +7456,7 @@ function renderUnifiedWorkBand(room, items, work, drawerOpen) {
           <span class="work-dot is-${esc(tone)} ${isLive ? 'is-live' : ''}"></span>
           <span class="cwb-name">${esc(summary.title)}</span>
           ${summary.progress ? `<span class="cwb-batch">${esc(summary.progress)}</span>` : ''}
-          ${summary.detail ? `<span class="cwb-sep">·</span><span class="${tone === 'warn' ? 'cwb-waiting' : 'cwb-step'}">${esc(summary.detail)}</span>` : ''}
+          ${summary.detail ? `<span class="cwb-sep">·</span><span class="${tone === 'warn' ? 'cwb-waiting' : (isLive ? 'shimmer-status cwb-step' : 'cwb-step')}">${esc(summary.detail)}</span>` : ''}
           ${elapsed ? `<span class="cwb-timer" data-live-timer data-started-at="${startedMs}">${esc(elapsed)}</span>` : ''}
           <span class="cwb-chevron" aria-hidden="true">${drawerOpen ? '▴' : '▾'}</span>
         </div>
@@ -7434,7 +7481,7 @@ function renderUnifiedWorkBand(room, items, work, drawerOpen) {
         <span class="work-dot is-${isWarn ? 'warn' : 'ok'} ${isWarn ? '' : 'is-live'}"></span>
         <span class="cwb-name">${esc(work.actorLabel)}</span>
         <span class="cwb-sep">·</span>
-        <span class="${isWarn ? 'cwb-waiting' : 'cwb-step'}">${esc(detailText)}</span>
+        <span class="${isWarn ? 'cwb-waiting' : 'shimmer-status cwb-step'}">${esc(detailText)}</span>
         ${elapsedLabel ? `<span class="cwb-timer" data-live-timer data-started-at="${work.startedAt}">${esc(elapsedLabel)}</span>` : ''}
         <span class="cwb-chevron" aria-hidden="true">${drawerOpen ? '▴' : '▾'}</span>
       </div>

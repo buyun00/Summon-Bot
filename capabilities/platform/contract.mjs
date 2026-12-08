@@ -606,7 +606,7 @@ const definitions = [
   ['configure_session', 'Update work_summary on a Session.',
     mObj({ target: text, work_summary: text }, ['target']),
     configureSessionInput],
-  ['update_task', 'Create or update a Room Task (omit room for current Room). Supports optional parent_id (attach subtasks under a parent goal without ever overwriting the parent) and optional gate ({total?, current?, every_n?, next_at?, label?, reason?}) for platform-enforced user checkpoints. Wide-in / strict-out: specialists can start work, propose tasks, and update their assigned steps or submit status:"pending_verify"; only the Room Lead (Steward) or User may reorganize the task tree, edit parent goals/gates, or formally mark tasks completed/cleared. Core statuses: active | pending_verify | waiting | completed | cancelled. Never set cooling_down manually.',
+  ['update_task', 'Create or update a Room Task (omit room for current Room). Supports optional parent_id (attach subtasks under a parent goal without ever overwriting the parent) and optional gate ({total?, current?, every_n?, next_at?, label?, reason?, locked?}) for platform-enforced user checkpoints. Wide-in / strict-out: specialists can start work, propose tasks, and update their assigned steps or submit status:"pending_verify"; only the Room Lead (Steward) or User may reorganize the task tree, edit parent goals/gates, lock a checkpoint gate (gate:{locked:true, reason:"..."}), or formally mark tasks completed/cleared. Once gate.locked=true, only the User can unlock it. Core statuses: active | pending_verify | waiting | completed | cancelled. Never set cooling_down manually.',
     mObj({
       room: { type: 'string', description: 'Optional Room id/name (omit for current Room).' },
       task_id: { type: 'string', description: 'Optional 8-char task id (omit to update sole active task or create new with title).' },
@@ -617,7 +617,7 @@ const definitions = [
       status: { type: 'string', description: '"active" | "pending_verify" | "waiting" | "completed" | "cancelled" (or a short waiting phrase).' },
       status_label: { type: 'string', description: 'Optional short badge label (2–24 chars).' },
       waiting_reason: { type: 'string', description: 'Optional concise reason for waiting.' },
-      gate: { anyOf: [{ type: 'null' }, mObj({ kind: oneOf('user_approval'), total: integer, current: integer, every_n: integer, next_at: integer, label: text, reason: text })], description: 'Optional platform-enforced user confirmation gate on a goal (Steward/User only; pass null to clear).' },
+      gate: { anyOf: [{ type: 'null' }, mObj({ kind: oneOf('user_approval'), total: integer, current: integer, every_n: integer, next_at: integer, label: text, reason: text, locked: flag })], description: 'Optional platform-enforced user confirmation gate on a goal (Steward/User only: pass {total, every_n} for auto-lock checkpoints or {locked:true, reason} to lock a stage checkpoint immediately; once locked, only the User can unlock; pass null to clear when unlocked).' },
       owner: text,
       live_summary: text,
       steps: array(mStep),

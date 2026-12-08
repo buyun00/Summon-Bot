@@ -4562,12 +4562,25 @@ html.dark .pending-dock-count {
   background: var(--panel, var(--surface));
   border: 1px solid var(--line);
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease;
+  transition: border-color 140ms ease, background 140ms ease, transform 120ms ease;
+}
+.pending-dock-chip:hover:not(:disabled) {
+  border-color: color-mix(in srgb, #d97706 60%, var(--line));
+  background: color-mix(in srgb, #f59e0b 10%, var(--panel, var(--surface)));
+}
+.pending-dock-chip.is-recommended {
+  border-color: color-mix(in srgb, #d97706 48%, var(--line));
+  background: color-mix(in srgb, #f59e0b 10%, var(--panel, var(--surface)));
+  font-weight: 600;
 }
 .pending-dock-chip.is-selected {
   border-color: #d97706;
-  background: color-mix(in srgb, #f59e0b 18%, var(--panel, var(--surface)));
+  background: color-mix(in srgb, #f59e0b 20%, var(--panel, var(--surface)));
   font-weight: 600;
+}
+.pending-dock-chip:disabled {
+  opacity: 0.65;
+  cursor: default;
 }
 .composer-shell.has-pending-prompt {
   border-color: color-mix(in srgb, #d97706 48%, transparent);
@@ -5555,6 +5568,10 @@ html.dark .composer-inline-quote.is-idea-tweak .task-anchor-badge {
 }
 .work-row-activity.is-warn {
   color: var(--warn);
+}
+.work-row-activity.shimmer-status {
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  font-weight: 450;
 }
 .work-row-log-hint {
   flex: none;

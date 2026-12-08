@@ -1,6 +1,14 @@
 export function compactActivityText(value, maxLen = 44) {
   if (typeof value !== 'string') return null;
-  const text = value.replace(/\s+/g, ' ').trim().replace(/[。！？!?,，；;…\.]+$/u, '');
+  const text = value
+    .replace(/\[([^\]\r\n]+)\]\([^)\r\n]*\)/g, '$1')
+    .replace(/\[([^\]\r\n]{1,40})$/g, '$1')
+    .replace(/(?:^|\s)#{1,6}\s+/g, ' ')
+    .replace(/(?:^|\s)[-*•]\s+/g, ' ')
+    .replace(/(\*\*|__|~~|`)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[。！？!?,，；;…\.]+$/u, '');
   if (!text) return null;
   return text.length > maxLen ? `${text.slice(0, maxLen - 1)}…` : text;
 }

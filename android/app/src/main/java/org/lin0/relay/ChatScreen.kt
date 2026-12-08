@@ -2876,16 +2876,22 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
             if (mode == "text") hasCustom else (hasSelected || hasCustom)
         }
     }
+    val isInstantSingle = kind != "secret" && questions.size == 1 &&
+        (questions[0]["mode"].string ?: "single") == "single" &&
+        questions[0]["options"].array.orEmpty().isNotEmpty()
+    val instantHasCustomText = isInstantSingle && !customByQ[questions[0]["id"].stringValue].isNullOrBlank()
 
-    val doSubmit: () -> Unit = {
-        if (!submitting && store.protocolReady && isReady) {
+    fun doSubmit(overrideSelected: Map<String, List<String>>? = null, overrideCustom: Map<String, String>? = null) {
+        if (!submitting && store.protocolReady && (overrideSelected != null || isReady)) {
+            val activeSelected = overrideSelected ?: selectedByQ
+            val activeCustom = overrideCustom ?: customByQ
             localSubmitting = true
             scope.launch {
                 try {
                     if (kind == "secret") {
-                        val values = customByQ
+                        val values = activeCustom
                         customByQ = emptyMap()
-                        store.submitSecretPrompt(message, values, selectedByQ, saveToVault && targetKind != "model_api_key", vaultName)
+                        store.submitSecretPrompt(message, values, activeSelected, saveToVault && targetKind != "model_api_key", vaultName)
                         deliveryError = null
                         return@launch
                     }
@@ -2895,9 +2901,9 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
                         val qid = q["id"].stringValue
                         val label = q["label"].stringValue
                         val optMap = q["options"].array.orEmpty().associate { it["id"].stringValue to it["label"].stringValue }
-                        val selIds = selectedByQ[qid].orEmpty().filter { it in optMap }
+                        val selIds = activeSelected[qid].orEmpty().filter { it in optMap }
                         val selLabels = selIds.mapNotNull { optMap[it] }
-                        val customText = customByQ[qid].orEmpty().trim()
+                        val customText = activeCustom[qid].orEmpty().trim()
                         if (selIds.isEmpty() && customText.isEmpty()) continue
                         answers += SummonJson.Obj(buildMap {
                             put("question_id", SummonJson.Str(qid))
@@ -3037,15 +3043,21 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (selected) accent.copy(alpha = 0.10f) else Color.Transparent,
                                     border = BorderStroke(if (selected) 1.2.dp else 0.7.dp, if (selected) accent.copy(alpha = 0.65f) else palette.bubbleStroke),
-                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = !submitting) {
-                                        val current = selectedByQ[qid].orEmpty()
-                                        val next = if (mode == "multi") {
-                                            if (oid in current) current - oid else current + oid
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = !submitting && (!isInstantSingle || store.protocolReady)) {
+                                        if (isInstantSingle) {
+                                            selectedByQ = selectedByQ + (qid to listOf(oid))
+                                            customByQ = customByQ + (qid to "")
+                                            doSubmit(overrideSelected = mapOf(qid to listOf(oid)), overrideCustom = mapOf(qid to ""))
                                         } else {
-                                            if (current == listOf(oid)) emptyList() else listOf(oid)
+                                            val current = selectedByQ[qid].orEmpty()
+                                            val next = if (mode == "multi") {
+                                                if (oid in current) current - oid else current + oid
+                                            } else {
+                                                if (current == listOf(oid)) emptyList() else listOf(oid)
+                                            }
+                                            selectedByQ = selectedByQ + (qid to next)
+                                            if (mode != "multi" && next.isNotEmpty()) customByQ = customByQ + (qid to "")
                                         }
-                                        selectedByQ = selectedByQ + (qid to next)
-                                        if (mode != "multi" && next.isNotEmpty()) customByQ = customByQ + (qid to "")
                                     },
                                 ) {
                                     Row(Modifier.padding(horizontal = 10.dp, vertical = 9.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -3065,7 +3077,11 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
                                                     opt["label"].stringValue,
                                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
                                                 )
-                                                if (opt["recommended"].bool == true) {
+                                                if (submitting && selected && isInstantSingle) {
+                                                    Surface(shape = CircleShape, color = palette.ok.copy(alpha = 0.14f)) {
+                                                        Text("提交中…", style = MaterialTheme.typography.labelSmall, color = palette.ok, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+                                                    }
+                                                } else if (opt["recommended"].bool == true) {
                                                     Surface(shape = CircleShape, color = palette.ok.copy(alpha = 0.14f)) {
                                                         Text("推荐", style = MaterialTheme.typography.labelSmall, color = palette.ok, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
                                                     }
@@ -3123,11 +3139,13 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
                             }
                         },
                     ) { Text("跳过") }
-                    Button(
-                        enabled = !submitting && store.protocolReady && isReady,
-                        onClick = doSubmit,
-                    ) {
-                        Text(if (submitting) "提交中…" else prompt["submit_label"].string ?: if (kind == "permission") "确认授权" else if (kind == "confirm") "确认" else "提交选择")
+                    if (!isInstantSingle || instantHasCustomText) {
+                        Button(
+                            enabled = !submitting && store.protocolReady && isReady,
+                            onClick = { doSubmit() },
+                        ) {
+                            Text(if (submitting) "提交中…" else prompt["submit_label"].string ?: if (kind == "permission") "确认授权" else if (kind == "confirm") "确认" else "提交选择")
+                        }
                     }
                 }
             }
@@ -3147,6 +3165,24 @@ private fun ExecutionPendingPromptCard(store: SummonStore, exec: SummonJson, req
     var freeText by remember(requestId) { mutableStateOf("") }
     var busy by remember(requestId) { mutableStateOf(false) }
     val currentVal = if (choices.isEmpty()) freeText.trim() else selectedChoice
+    fun submitExecInput(value: String) {
+        val trimmed = value.trim()
+        if (busy || !store.protocolReady || trimmed.isEmpty()) return
+        busy = true
+        scope.launch {
+            try {
+                store.submitPendingExecutionInput(
+                    target = exec["execution_ref"],
+                    controlVersion = exec["control_version"].int ?: 1,
+                    requestId = requestId,
+                    input = trimmed,
+                )
+                selectedChoice = ""; freeText = ""
+            } catch (failure: Exception) {
+                onError(failure.localizedMessage ?: "提交失败")
+            } finally { busy = false }
+        }
+    }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -3191,10 +3227,13 @@ private fun ExecutionPendingPromptCard(store: SummonStore, exec: SummonJson, req
                             shape = CircleShape,
                             color = if (selected) accent.copy(alpha = 0.14f) else Color.Transparent,
                             border = BorderStroke(if (selected) 1.2.dp else 0.7.dp, if (selected) accent else palette.bubbleStroke),
-                            modifier = Modifier.clip(CircleShape).clickable(enabled = !busy) { selectedChoice = cid },
+                            modifier = Modifier.clip(CircleShape).clickable(enabled = !busy && store.protocolReady) {
+                                selectedChoice = cid
+                                submitExecInput(cid)
+                            },
                         ) {
                             Text(
-                                label,
+                                if (busy && selected) "$label · 提交中…" else label,
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                             )
@@ -3209,70 +3248,27 @@ private fun ExecutionPendingPromptCard(store: SummonStore, exec: SummonJson, req
                     enabled = !busy,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = {
-                        if (!busy && store.protocolReady && currentVal.isNotEmpty()) {
-                            busy = true
-                            scope.launch {
-                                try {
-                                    store.submitPendingExecutionInput(
-                                        target = exec["execution_ref"],
-                                        controlVersion = exec["control_version"].int ?: 1,
-                                        requestId = requestId,
-                                        input = currentVal,
-                                    )
-                                    selectedChoice = ""; freeText = ""
-                                } catch (failure: Exception) {
-                                    onError(failure.localizedMessage ?: "提交失败")
-                                } finally { busy = false }
-                            }
-                        }
-                    }),
+                    keyboardActions = KeyboardActions(onSend = { submitExecInput(currentVal) }),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
             val skipChoiceId = choices.firstOrNull { it["id"].stringValue in listOf("cancel", "decline", "deny") }?.get("id")?.string
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                if (skipChoiceId != null) {
-                    TextButton(
-                        enabled = !busy && store.protocolReady,
-                        onClick = {
-                            busy = true
-                            scope.launch {
-                                try {
-                                    store.submitPendingExecutionInput(
-                                        target = exec["execution_ref"],
-                                        controlVersion = exec["control_version"].int ?: 1,
-                                        requestId = requestId,
-                                        input = skipChoiceId,
-                                    )
-                                    selectedChoice = ""; freeText = ""
-                                } catch (failure: Exception) {
-                                    onError(failure.localizedMessage ?: "提交失败")
-                                } finally { busy = false }
-                            }
-                        },
-                    ) { Text("跳过") }
-                }
-                Button(
-                    enabled = !busy && store.protocolReady && currentVal.isNotEmpty(),
-                    onClick = {
-                        busy = true
-                        scope.launch {
-                            try {
-                                store.submitPendingExecutionInput(
-                                    target = exec["execution_ref"],
-                                    controlVersion = exec["control_version"].int ?: 1,
-                                    requestId = requestId,
-                                    input = currentVal,
-                                )
-                                selectedChoice = ""; freeText = ""
-                            } catch (failure: Exception) {
-                                onError(failure.localizedMessage ?: "提交失败")
-                            } finally { busy = false }
+            if (choices.isEmpty() || skipChoiceId != null) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                    if (skipChoiceId != null) {
+                        TextButton(
+                            enabled = !busy && store.protocolReady,
+                            onClick = { submitExecInput(skipChoiceId) },
+                        ) { Text("跳过") }
+                    }
+                    if (choices.isEmpty()) {
+                        Button(
+                            enabled = !busy && store.protocolReady && currentVal.isNotEmpty(),
+                            onClick = { submitExecInput(currentVal) },
+                        ) {
+                            Text(if (busy) "提交中…" else if (isApproval) "确认审批" else "提交回答")
                         }
-                    },
-                ) {
-                    Text(if (busy) "提交中…" else if (isApproval) "确认审批" else "提交回答")
+                    }
                 }
             }
         }

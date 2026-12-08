@@ -180,6 +180,29 @@ export function roomActivities(runtime, roomId, sessions) {
     });
   }
 
+  // 2b. Queued / backing-off runs in this room (avoid brief false-idle flicker between exec receipt and model response/retry)
+  const room = runtime.platform.store.get('rooms', roomId);
+  for (const member of room?.members || []) {
+    if (!member || member === 'user' || byBot.has(member)) continue;
+    const inbox = runtime.inboxes.get(member);
+    if (!inbox) continue;
+    const conversations = inbox.list(R.conversation, 'space.id', roomId).filter(c => c.kind === 'room' && !c.session_id);
+    for (const conversation of conversations) {
+      const queuedRun = inbox.runsInStates(['retry', 'pending', 'running'], conversation.id)[0];
+      if (!queuedRun) continue;
+      byBot.set(member, {
+        bot_id: member,
+        phase: 'thinking',
+        text: queuedRun.state === 'retry' ? '模型繁忙，正在自动重试' : '正在处理回执',
+        work_summary: null,
+        execution_ref: conversationRef(conversation.id),
+        started_at: queuedRun.created_at || queuedRun.updated_at || now(),
+        updated_at: queuedRun.updated_at || now(),
+      });
+      break;
+    }
+  }
+
   for (const [key, entry] of runtime.liveActivities.entries()) {
     if (entry.room_id !== roomId) continue;
     if (entry.phase === 'planned') {

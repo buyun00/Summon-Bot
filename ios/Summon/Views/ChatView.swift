@@ -2647,6 +2647,18 @@ private struct MessagePromptCardView: View {
         }
     }
 
+    private var isInstantSingle: Bool {
+        guard kind != "secret", questions.count == 1, let q = questions.first else { return false }
+        let mode = q["mode"].string ?? "single"
+        return mode == "single" && !(q["options"].array ?? []).isEmpty
+    }
+
+    private var instantHasCustomText: Bool {
+        guard isInstantSingle, let q = questions.first else { return false }
+        let qid = q["id"].stringValue
+        return !(customByQuestion[qid] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
@@ -2730,7 +2742,13 @@ private struct MessagePromptCardView: View {
                                 let tone = opt["tone"].string ?? "default"
                                 let accentColor: Color = tone == "primary" ? SummonTheme.ok : tone == "danger" ? .red : .primary
                                 Button {
-                                    toggleOption(qid: qid, oid: oid, mode: mode)
+                                    if isInstantSingle {
+                                        selectedByQuestion[qid] = [oid]
+                                        customByQuestion[qid] = ""
+                                        Task { await submit(overrideSelected: [qid: [oid]], overrideCustom: [qid: ""]) }
+                                    } else {
+                                        toggleOption(qid: qid, oid: oid, mode: mode)
+                                    }
                                 } label: {
                                     HStack(alignment: .top, spacing: 9) {
                                         Image(systemName: mode == "multi"
@@ -2743,7 +2761,13 @@ private struct MessagePromptCardView: View {
                                                 Text(opt["label"].stringValue)
                                                     .summonFont(.footnote, weight: selected ? .semibold : .regular)
                                                     .foregroundStyle(.primary)
-                                                if opt["recommended"].bool == true {
+                                                if submitting && selected && isInstantSingle {
+                                                    Text("提交中…")
+                                                        .summonFont(.caption2, weight: .semibold)
+                                                        .foregroundStyle(SummonTheme.ok)
+                                                        .padding(.horizontal, 6).padding(.vertical, 1)
+                                                        .background(SummonTheme.ok.opacity(0.14), in: Capsule())
+                                                } else if opt["recommended"].bool == true {
                                                     Text("推荐")
                                                         .summonFont(.caption2, weight: .semibold)
                                                         .foregroundStyle(SummonTheme.ok)
@@ -2765,7 +2789,7 @@ private struct MessagePromptCardView: View {
                                     }
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(submitting)
+                                .disabled(submitting || (isInstantSingle && !store.protocolReady))
                             }
                         }
                         if mode == "secret" || q["secret"].bool == true {
@@ -2811,15 +2835,17 @@ private struct MessagePromptCardView: View {
                     .summonFont(.footnote, weight: .medium)
                     .buttonStyle(.bordered)
                     .disabled(submitting || !store.protocolReady)
-                    Button {
-                        Task { await submit() }
-                    } label: {
-                        Text(submitting ? "提交中…" : (prompt["submit_label"].string ?? (kind == "permission" ? "确认授权" : kind == "confirm" ? "确认" : "提交选择")))
-                            .summonFont(.footnote, weight: .semibold)
-                            .padding(.horizontal, 14).padding(.vertical, 7)
+                    if !isInstantSingle || instantHasCustomText {
+                        Button {
+                            Task { await submit() }
+                        } label: {
+                            Text(submitting ? "提交中…" : (prompt["submit_label"].string ?? (kind == "permission" ? "确认授权" : kind == "confirm" ? "确认" : "提交选择")))
+                                .summonFont(.footnote, weight: .semibold)
+                                .padding(.horizontal, 14).padding(.vertical, 7)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(submitting || !store.protocolReady || !isReady)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(submitting || !store.protocolReady || !isReady)
                 }
             }
         }
@@ -2855,16 +2881,18 @@ private struct MessagePromptCardView: View {
         selectedByQuestion[qid] = current
     }
 
-    private func submit() async {
-        guard isReady, !submitting else { return }
+    private func submit(overrideSelected: [String: [String]]? = nil, overrideCustom: [String: String]? = nil) async {
+        guard (overrideSelected != nil || isReady), !submitting, store.protocolReady else { return }
+        let activeSelected = overrideSelected ?? selectedByQuestion
+        let activeCustom = overrideCustom ?? customByQuestion
         localSubmitting = true
         defer { localSubmitting = false }
         if kind == "secret" {
-            let values = customByQuestion
+            let values = activeCustom
             customByQuestion.removeAll()
             let target = prompt["secret_target"]["kind"].string ?? "vault"
             do {
-                try await store.submitSecretPrompt(message, values: values, selections: selectedByQuestion,
+                try await store.submitSecretPrompt(message, values: values, selections: activeSelected,
                     saveToVault: saveToVault && target != "model_api_key", vaultName: vaultName)
                 deliveryError = nil
             } catch { deliveryError = error.localizedDescription }
@@ -2877,9 +2905,9 @@ private struct MessagePromptCardView: View {
             let label = q["label"].stringValue
             let options = q["options"].array ?? []
             let optMap = Dictionary(uniqueKeysWithValues: options.map { ($0["id"].stringValue, $0["label"].stringValue) })
-            let selectedIds = (selectedByQuestion[qid] ?? []).filter { optMap[$0] != nil }
+            let selectedIds = (activeSelected[qid] ?? []).filter { optMap[$0] != nil }
             let selectedLabels = selectedIds.compactMap { optMap[$0] }
-            let customText = (customByQuestion[qid] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let customText = (activeCustom[qid] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if selectedIds.isEmpty && customText.isEmpty { continue }
             var item: [String: SummonJSONValue] = [
                 "question_id": .string(qid),
@@ -2957,15 +2985,16 @@ private struct ExecutionPendingPromptCard: View {
                         let accent: Color = cid == "accept" ? SummonTheme.ok : ["deny", "decline", "cancel"].contains(cid) ? .red : .primary
                         Button {
                             selectedChoice = cid
+                            Task { await submitValue(cid) }
                         } label: {
-                            Text(label)
+                            Text(busy && selected ? "\(label) · 提交中…" : label)
                                 .summonFont(.footnote, weight: selected ? .semibold : .regular)
                                 .padding(.horizontal, 12).padding(.vertical, 7)
                                 .background(selected ? accent.opacity(0.14) : Color.clear, in: Capsule())
                                 .overlay { Capsule().stroke(selected ? accent : SummonTheme.bubbleStroke, lineWidth: selected ? 1.2 : 0.7) }
                         }
                         .buttonStyle(.plain)
-                        .disabled(busy)
+                        .disabled(busy || !store.protocolReady)
                     }
                 }
             } else {
@@ -2978,24 +3007,29 @@ private struct ExecutionPendingPromptCard: View {
                     .onSubmit { if !currentValue.isEmpty { Task { await submit() } } }
                     .disabled(busy)
             }
-            HStack(spacing: 8) {
-                Spacer()
-                if let skipId = choices.first(where: { ["cancel", "decline", "deny"].contains($0["id"].stringValue) })?["id"].string {
-                    Button("跳过") {
-                        Task { await submitValue(skipId) }
+            let skipId = choices.first(where: { ["cancel", "decline", "deny"].contains($0["id"].stringValue) })?["id"].string
+            if choices.isEmpty || skipId != nil {
+                HStack(spacing: 8) {
+                    Spacer()
+                    if let skipId {
+                        Button("跳过") {
+                            Task { await submitValue(skipId) }
+                        }
+                        .summonFont(.footnote, weight: .medium)
+                        .buttonStyle(.bordered)
+                        .disabled(busy || !store.protocolReady)
                     }
-                    .summonFont(.footnote, weight: .medium)
-                    .buttonStyle(.bordered)
-                    .disabled(busy || !store.protocolReady)
+                    if choices.isEmpty {
+                        Button {
+                            Task { await submit() }
+                        } label: {
+                            Text(busy ? "提交中…" : isApproval ? "确认审批" : "提交回答")
+                                .summonFont(.footnote, weight: .semibold)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(busy || !store.protocolReady || currentValue.isEmpty)
+                    }
                 }
-                Button {
-                    Task { await submit() }
-                } label: {
-                    Text(busy ? "提交中…" : isApproval ? "确认审批" : "提交回答")
-                        .summonFont(.footnote, weight: .semibold)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(busy || !store.protocolReady || currentValue.isEmpty)
             }
         }
         .padding(12)

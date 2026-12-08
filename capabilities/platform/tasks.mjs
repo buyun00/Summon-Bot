@@ -25,6 +25,19 @@ function cleanText(value, maxLen = 200) {
   return value.replace(/\s+/g, ' ').trim().slice(0, maxLen);
 }
 
+function cleanDisplayText(value, maxLen = 90) {
+  if (typeof value !== 'string') return '';
+  const stripped = value
+    .replace(/\[([^\]\r\n]+)\]\([^)\r\n]*\)/g, '$1')
+    .replace(/\[([^\]\r\n]{1,40})$/g, '$1')
+    .replace(/(?:^|\s)#{1,6}\s+/g, ' ')
+    .replace(/(?:^|\s)[-*•]\s+/g, ' ')
+    .replace(/(\*\*|__|~~|`)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return stripped.slice(0, maxLen);
+}
+
 function cleanErrorSummary(value, maxLen = 80) {
   if (typeof value !== 'string') return '';
   let text = value;
@@ -39,9 +52,9 @@ function cleanErrorSummary(value, maxLen = 80) {
   return cleanText(text, maxLen) || '命令执行异常';
 }
 
-function normalizeOwner(owner, roomMembers) {
+function normalizeOwner(owner, roomMembers, memberNameMap = null) {
   if (owner == null || owner === '') return null;
-  const resolved = typeof owner === 'string'
+  let resolved = typeof owner === 'string'
     ? (owner.trim() === 'user' ? 'user' : owner.trim())
     : owner?.kind === 'user'
       ? 'user'
@@ -50,19 +63,25 @@ function normalizeOwner(owner, roomMembers) {
         : null;
   if (!resolved) return null;
   if (Array.isArray(roomMembers) && roomMembers.length && !roomMembers.includes(resolved)) {
-    return null;
+    const key = resolved.replace(/^@+/, '').trim().toLowerCase();
+    const mapped = memberNameMap?.get(key) || null;
+    if (mapped && roomMembers.includes(mapped)) {
+      resolved = mapped;
+    } else {
+      return null;
+    }
   }
   return resolved;
 }
 
-function normalizeStep(raw, index, roomMembers, nowIso, priorStep = null) {
+function normalizeStep(raw, index, roomMembers, nowIso, priorStep = null, memberNameMap = null) {
   const id = cleanText(raw?.id || priorStep?.id || `s${index + 1}`, 48) || `s${index + 1}`;
   const title = cleanText(raw?.title ?? priorStep?.title ?? '', 140);
   if (!title) reject('invalid_task', `Step ${id} requires a non-empty title`);
   const status = raw?.status ?? priorStep?.status ?? 'pending';
   if (!STEP_STATUSES.has(status)) reject('invalid_task', `Invalid step status: ${status}`);
   const owner = raw?.owner !== undefined
-    ? normalizeOwner(raw.owner, roomMembers)
+    ? normalizeOwner(raw.owner, roomMembers, memberNameMap)
     : (priorStep?.owner ?? null);
   const note = raw?.note !== undefined
     ? cleanText(raw.note, 260)
@@ -307,11 +326,33 @@ export class TaskManager {
     return out;
   }
 
+  memberNameMapForRoom(room) {
+    const map = new Map();
+    for (const memberId of room?.members || []) {
+      if (!memberId || memberId === 'user') continue;
+      const label = this.platform.actorLabel?.(memberId);
+      if (label && typeof label === 'string') {
+        const key = label.trim().toLowerCase();
+        if (key && !map.has(key)) map.set(key, memberId);
+      }
+      const shortKey = memberId.slice(0, 8).toLowerCase();
+      if (!map.has(shortKey)) map.set(shortKey, memberId);
+    }
+    return map;
+  }
+
   computeTaskLiveness(task, roomActivities = [], activeLeafTasks = null) {
     const nowMs = Date.now();
     const liveSessions = this.liveSessionsForTask(task);
+    const room = this.platform.store.get('rooms', task.room_id);
+    const stewardId = this.stewardBotId(room, task);
+    const hasPendingVerify = task.status === 'pending_verify' || (task.steps || []).some(s => s.status === 'pending_verify');
     const stepOwners = new Set((task.steps || []).filter(s => s.status === 'in_progress' && s.owner && s.owner !== 'user').map(s => s.owner));
-    const taskActorIds = new Set([...stepOwners, ...(task.owner_bot_id ? [task.owner_bot_id] : [])]);
+    const taskActorIds = new Set([
+      ...stepOwners,
+      ...(task.owner_bot_id ? [task.owner_bot_id] : []),
+      ...(hasPendingVerify && stewardId ? [stewardId] : []),
+    ]);
     const botTaskCount = new Map();
     if (Array.isArray(activeLeafTasks)) {
       for (const t of activeLeafTasks) {
@@ -330,21 +371,24 @@ export class TaskManager {
 
     let bestSilentMs = Infinity;
     let bestActivityText = '';
+    let bestActorId = null;
     const sessionSummaries = liveSessions.map(s => {
       const silence = this.platform.exec?.liveSilenceInfo?.(s.id) || null;
       const updatedMs = Date.parse(s.updated_at || s.created_at || 0) || nowMs;
       const silentMs = silence ? silence.silentMs : Math.max(0, nowMs - updatedMs);
+      const botId = s.execution_actor?.id || s.owner?.id || s.bot_id || null;
       if (silentMs < bestSilentMs) {
         bestSilentMs = silentMs;
-        bestActivityText = s.live_progress || silence?.lastActivity || s.work_summary || '';
+        bestActivityText = cleanDisplayText(s.live_progress || silence?.lastActivity || s.work_summary || '', 110);
+        bestActorId = botId;
       }
       return {
         id: s.id,
         engine: s.engine,
         status: s.status,
-        bot_id: s.execution_actor?.id || s.owner?.id || s.bot_id || null,
+        bot_id: botId,
         work_summary: s.work_summary || null,
-        live_progress: s.live_progress || silence?.lastActivity || null,
+        live_progress: cleanDisplayText(s.live_progress || silence?.lastActivity || '', 110) || null,
         silent_ms: silentMs,
         started_at: s.created_at || null,
       };
@@ -358,7 +402,11 @@ export class TaskManager {
 
     if (!hasLiveProcess && hasLiveBot) {
       bestSilentMs = 0;
-      bestActivityText = activeBotActivities[0]?.text || '';
+      const preferredAct = (hasPendingVerify && stewardId
+        ? activeBotActivities.find(a => a.bot_id === stewardId)
+        : null) || activeBotActivities[0];
+      bestActivityText = cleanDisplayText(preferredAct?.text || '', 110);
+      bestActorId = preferredAct?.bot_id || null;
     }
     const lastProgressMs = Date.parse(task.last_progress_at || task.updated_at || task.created_at || 0) || nowMs;
     const silentMs = Number.isFinite(bestSilentMs) ? bestSilentMs : Math.max(0, nowMs - lastProgressMs);
@@ -376,7 +424,8 @@ export class TaskManager {
       has_live_work: hasLiveWork,
       live_session_count: liveSessions.length,
       silent_ms: silentMs,
-      activity_text: bestActivityText || task.live_summary || '',
+      activity_text: bestActivityText || cleanDisplayText(task.live_summary || '', 110),
+      active_bot_id: bestActorId,
       live_sessions: sessionSummaries,
       active_bot_ids: [...new Set([
         ...sessionSummaries.map(s => s.bot_id).filter(Boolean),
@@ -538,7 +587,7 @@ export class TaskManager {
         live: !isWaiting && !isQuiet,
         title: liveExecutions.length > 1 ? `${liveExecutions.length} 项进行中` : botName,
         progress: '',
-        detail: cleanText(detail, 80),
+        detail: cleanDisplayText(detail, 80),
         started_at: startedAt,
         silent_ms: silentMs,
         rail_pct: null,
@@ -611,9 +660,14 @@ export class TaskManager {
       const quietText = formatShortQuiet(primaryLeaf.liveness.silent_ms || WORK_QUIET_THRESHOLD_MS);
       detail = primaryLeaf.audit_count > 0 ? `${quietText} · 核实中` : quietText;
     } else {
-      const ownerId = primaryLeaf.progress?.current_step_owner || primaryLeaf.owner_bot_id;
+      const currentStepPendingVerify = primaryLeaf.progress?.current_step_status === 'pending_verify';
+      const ownerId = primaryLeaf.liveness?.active_bot_id
+        || (currentStepPendingVerify ? this.stewardBotId(room, primaryLeaf) : null)
+        || primaryLeaf.progress?.current_step_owner
+        || primaryLeaf.owner_bot_id;
       const ownerName = ownerId && ownerId !== 'user' ? this.platform.actorLabel?.(ownerId) : '';
-      const act = primaryLeaf.liveness?.activity_text || primaryLeaf.live_summary || primaryLeaf.progress?.current_step_title || primaryLeaf.title;
+      const rawAct = primaryLeaf.liveness?.activity_text || primaryLeaf.live_summary || primaryLeaf.progress?.current_step_title || primaryLeaf.title;
+      const act = cleanDisplayText(rawAct, 80);
       detail = ownerName && !act.startsWith(ownerName) ? `${ownerName} · ${act}` : act;
     }
 
@@ -625,7 +679,7 @@ export class TaskManager {
       live: anyLive,
       title: cleanText(title, 60),
       progress,
-      detail: cleanText(detail, 90),
+      detail: cleanDisplayText(detail, 90),
       started_at: anyLive ? startedMs : null,
       silent_ms: Number.isFinite(minSilentMs) ? minSilentMs : 0,
       rail_pct: railPct,
@@ -817,8 +871,9 @@ export class TaskManager {
       ? cleanText(args.done_criteria, 400)
       : (existing?.done_criteria || '');
 
+    const memberNameMap = this.memberNameMapForRoom(room);
     const owner_bot_id = (canEditHeader && args.owner !== undefined)
-      ? (normalizeOwner(args.owner, room.members) || (context.actor.kind === 'bot' ? context.actor.id : room.lead_bot_id || null))
+      ? (normalizeOwner(args.owner, room.members, memberNameMap) || (context.actor.kind === 'bot' ? context.actor.id : room.lead_bot_id || null))
       : (existing?.owner_bot_id || (context.actor.kind === 'bot' ? context.actor.id : room.lead_bot_id || null));
 
     const origin_message_id = args.origin_message_id !== undefined
@@ -826,6 +881,7 @@ export class TaskManager {
       : (existing?.origin_message_id ?? null);
 
     let gate = existing?.gate ?? null;
+    const gateNewlyLocked = Boolean(isSteward && args.gate && typeof args.gate === 'object' && args.gate.locked === true && !existing?.gate?.locked);
     if (isSteward && args.gate !== undefined) {
       // Locked user gates can ONLY be unlocked or removed by the User (via approveGate / user action), never bypassed by a Bot!
       if (existing?.gate?.locked && context.actor.kind === 'bot' && (args.gate === null || args.gate?.locked === false)) {
@@ -842,7 +898,7 @@ export class TaskManager {
       const priorById = new Map((existing?.steps || []).map(s => [s.id, s]));
       const seenIds = new Set();
       steps = args.steps.map((raw, idx) => {
-        const step = normalizeStep(raw, idx, room.members, nowIso, raw?.id ? priorById.get(raw.id) : null);
+        const step = normalizeStep(raw, idx, room.members, nowIso, raw?.id ? priorById.get(raw.id) : null, memberNameMap);
         if (seenIds.has(step.id)) step.id = `${step.id}-${idx + 1}`;
         seenIds.add(step.id);
         return step;
@@ -850,17 +906,18 @@ export class TaskManager {
     } else if (existing?.steps?.length) {
       steps = existing.steps.map(s => ({ ...s }));
     } else {
-      steps = [normalizeStep({ id: 's1', title, owner: owner_bot_id, status: 'in_progress' }, 0, room.members, nowIso, null)];
+      steps = [normalizeStep({ id: 's1', title, owner: owner_bot_id, status: 'in_progress' }, 0, room.members, nowIso, null, memberNameMap)];
     }
 
     let stepSubmittedVerify = false;
+    const verifiedBotIds = new Set();
     if (Array.isArray(args.step_updates) && args.step_updates.length) {
       const byId = new Map(steps.map((s, idx) => [s.id, idx]));
       for (const patch of args.step_updates) {
         const idx = byId.get(patch.id);
         if (idx === undefined) {
           if (patch.title && steps.length < 10) {
-            const added = normalizeStep({ ...patch, owner: patch.owner ?? (context.actor.kind === 'bot' ? context.actor.id : null) }, steps.length, room.members, nowIso, null);
+            const added = normalizeStep({ ...patch, owner: patch.owner ?? (context.actor.kind === 'bot' ? context.actor.id : null) }, steps.length, room.members, nowIso, null, memberNameMap);
             byId.set(added.id, steps.length);
             steps.push(added);
             if (added.status === 'pending_verify') stepSubmittedVerify = true;
@@ -876,9 +933,13 @@ export class TaskManager {
         const effectivePatch = (!isSteward && patch.status === 'done')
           ? { ...patch, status: 'pending_verify' }
           : patch;
-        const nextStep = normalizeStep(effectivePatch, idx, room.members, nowIso, prev);
+        const nextStep = normalizeStep(effectivePatch, idx, room.members, nowIso, prev, memberNameMap);
         if (nextStep.status === 'pending_verify' && prev.status !== 'pending_verify') {
           stepSubmittedVerify = true;
+        }
+        if (isSteward && ['done', 'skipped'].includes(nextStep.status) && !['done', 'skipped'].includes(prev.status)) {
+          const stepBot = nextStep.owner || prev.owner;
+          if (stepBot && stepBot !== 'user') verifiedBotIds.add(stepBot);
         }
         steps[idx] = nextStep;
       }
@@ -915,6 +976,9 @@ export class TaskManager {
     );
 
     let status = deriveStatus(effectiveExplicitStatus, steps, existing?.status ?? null, stepsChangedToActive);
+    if (gate?.locked && status !== 'cancelled') {
+      status = 'waiting';
+    }
     if (!isSteward && status === 'completed') {
       status = 'pending_verify';
       verificationRequested = true;
@@ -937,14 +1001,14 @@ export class TaskManager {
     }
 
     const status_label = status === 'waiting'
-      ? (normalizedInput.status_label !== undefined ? (normalizedInput.status_label || null) : (existing?.status_label || null))
+      ? (normalizedInput.status_label !== undefined ? (normalizedInput.status_label || null) : (gateNewlyLocked ? '等你确认' : (existing?.status_label || null)))
       : status === 'pending_verify'
         ? '待核实'
         : (normalizedInput.status_label !== undefined
             ? (normalizedInput.status_label || null)
             : (status === 'active' ? (existing?.status === 'active' ? (existing?.status_label || null) : null) : null));
     const waiting_reason = status === 'waiting'
-      ? (normalizedInput.waiting_reason !== undefined ? (normalizedInput.waiting_reason || null) : (existing?.waiting_reason || null))
+      ? (normalizedInput.waiting_reason !== undefined ? (normalizedInput.waiting_reason || null) : (gateNewlyLocked ? (gate?.reason || '已到达阶段确认点，等待你的确认') : (existing?.waiting_reason || null)))
       : null;
     const live_summary = args.live_summary !== undefined
       ? cleanText(args.live_summary, 140)
@@ -1006,11 +1070,21 @@ export class TaskManager {
     });
 
     if (status === 'completed') {
+      if (saved.owner_bot_id && saved.owner_bot_id !== 'user') verifiedBotIds.add(saved.owner_bot_id);
+      for (const s of steps) {
+        if (s.owner && s.owner !== 'user') verifiedBotIds.add(s.owner);
+      }
       this.platform.runtime?.taskObserver?.destroyTrack?.(taskId);
       try { this.platform.room?.closeTaskPrompts?.(roomId, taskId, { reason: '任务已完成' }); } catch {}
       if (existing?.status !== 'completed') {
         try { this.platform.nerves?.noteTaskDelivered?.(saved); } catch {}
         this.onChildCompletedCheckParentGate(room, saved, nowIso);
+      }
+    }
+
+    if (isSteward && verifiedBotIds.size) {
+      for (const botId of verifiedBotIds) {
+        void this.platform.runtime?.dismissSuspendedRuns?.(roomId, { botId }).catch(() => {});
       }
     }
 
@@ -1134,6 +1208,7 @@ export class TaskManager {
       updated_by: actor,
       revision: (task.revision ?? 0) + 1,
     });
+    try { this.platform.room?.closeTaskPrompts?.(roomId, task.id, { reason: '用户已批准放行下一阶段' }); } catch {}
     const stewardId = this.stewardBotId(room, saved);
     if (stewardId) {
       this.enqueueStewardEvent(room, stewardId, {
@@ -1497,7 +1572,7 @@ export class TaskManager {
     const task = taskId
       ? roomTasks.find(t => t.id === taskId)
       : (pool.length === 1 ? pool[0] : null);
-    if (!task) return;
+    if (!task || task.gate?.locked) return;
     const nowIso = new Date().toISOString();
     const steps = (task.steps || []).map(s => ({ ...s }));
     const active = steps.find(s => s.status === 'in_progress')
@@ -1868,7 +1943,7 @@ export class TaskManager {
         this.remove(room.id, task.id);
         continue;
       }
-      if (task.status === 'completed' || (task.status === 'waiting' && task.has_prompt && task.user_replied_at)) {
+      if (task.status === 'completed' || (task.status === 'waiting' && !task.gate?.locked && task.has_prompt && task.user_replied_at)) {
         const clearAfterMs = task.status === 'completed' ? COMPLETED_CLEAR_MS : REPLIED_AWAITING_CLEAR_MS;
         const lastMs = Math.max(
           Date.parse(task.user_replied_at || 0) || 0,
