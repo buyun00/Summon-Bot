@@ -5995,7 +5995,7 @@ function collectRoomPendingActions(room) {
   const items = openReply ? [...structured, openReply] : structured;
   if (!items.length) {
     const waitingTasks = (ui.roomTasks || []).filter(t => {
-      if (!t || !['waiting', 'awaiting_user'].includes(t.status) || t.user_replied_at || t.runtime_status) return false;
+      if (!t || !['waiting', 'awaiting_user'].includes(t.status) || t.gate?.locked || t.user_replied_at || t.runtime_status) return false;
       const hasAwaitingStep = Array.isArray(t.steps) && t.steps.some(s => s.status === 'awaiting_user');
       const text = `${t.status_label || ''} ${t.waiting_reason || ''}`;
       return Boolean(t.status === 'awaiting_user' || t.has_prompt || hasAwaitingStep || /(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|决定|意见)/i.test(text));
@@ -7586,8 +7586,9 @@ function renderChatComposer(room, members, liveWorkItems, liveWork) {
   const hasStructuredPrompt = pendingItems.some(it => it.type === 'prompt');
   const pendingPromptDock = hasStructuredPrompt ? renderPendingPromptDock(room) : '';
   const topPendingReply = pendingItems.find(it => it.type === 'reply');
+  const task = roomProactivityTier(room) === 'companion' ? null : selectedRoomTask(room);
   const hasTaskWaitingUser = pendingItems.some(it => it.type === 'task_waiting') || Boolean(
-    task && !task.user_replied_at && !task.runtime_status &&
+    task && !task.gate?.locked && !task.user_replied_at && !task.runtime_status &&
     (task.status === 'awaiting_user' || (task.status === 'waiting' && (
       task.has_prompt ||
       (Array.isArray(task.steps) && task.steps.some(s => s.status === 'awaiting_user')) ||
@@ -7597,9 +7598,7 @@ function renderChatComposer(room, members, liveWorkItems, liveWork) {
   const awaitingReplyGlow = !hasStructuredPrompt && !activeRoomPendingRequests().length && Boolean(
     topPendingReply || hasTaskWaitingUser || work?.hasWaitingInput
   );
-  const hasWaitingTaskDismissBtn = Boolean(
-    task && ['waiting', 'awaiting_user'].includes(task.status) && !task.user_replied_at && !task.runtime_status && !task.has_prompt
-  );
+  const hasWaitingTaskDismissBtn = false;
   const dismissWaitingBtn = awaitingReplyGlow && !hasWaitingTaskDismissBtn && Boolean(topPendingReply || hasTaskWaitingUser)
     ? `<button type="button" class="composer-dismiss-wait" data-action="dismiss-awaiting-reply" ${ui.dismissingRooms.has(composerKey(ui.roomId)) ? 'disabled' : ''} ${topPendingReply ? `data-msg-id="${esc(topPendingReply.message.id)}"` : ''} title="关闭等待回复（告诉 Bot 不用等）" aria-label="关闭等待回复"><span>不回复</span>${icon('close', 13)}</button>`
     : '';
