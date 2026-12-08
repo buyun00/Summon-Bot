@@ -334,24 +334,54 @@ export function normalizeToolArgs(platform, name, rawArgs, context) {
       break;
     }
     case 'save_file': {
+      if (typeof args.space === 'string') {
+        const trimmedSpace = args.space.trim();
+        if (trimmedSpace.startsWith('{') && trimmedSpace.endsWith('}')) {
+          try {
+            const parsedSpace = JSON.parse(trimmedSpace);
+            if (parsedSpace && typeof parsedSpace === 'object' && !Array.isArray(parsedSpace)) args.space = parsedSpace;
+          } catch {}
+        }
+      }
       if (args.space && typeof args.space === 'object' && typeof args.space.id === 'string') {
         args.space = { ...args.space, id: platform.resolveHandle(args.space.id, args.space.kind, context, { roomId: currentRoomId }) };
       }
+      const normalizeSourcePayload = candidate => {
+        if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return null;
+        if (typeof candidate.text === 'string' && Object.keys(candidate).length === 1) {
+          return candidate.text;
+        }
+        const rawSrc = candidate.source && typeof candidate.source === 'object' && !Array.isArray(candidate.source)
+          ? candidate.source
+          : (typeof candidate.kind === 'string' && !('text' in candidate) ? candidate : null);
+        if (!rawSrc || typeof rawSrc.kind !== 'string') return null;
+        if (rawSrc.kind === 'file' && typeof rawSrc.id === 'string') {
+          const resolvedId = platform.resolveHandle(rawSrc.id, 'file', context, { roomId: currentRoomId });
+          return { source: { kind: 'file', id: resolvedId } };
+        }
+        if (rawSrc.kind === 'workspace' || rawSrc.kind === 'workspace_file') {
+          const wsId = typeof rawSrc.id === 'string' ? rawSrc.id : (typeof rawSrc.workspace_id === 'string' ? rawSrc.workspace_id : '');
+          const relPath = typeof candidate.path === 'string' ? candidate.path : (typeof rawSrc.path === 'string' ? rawSrc.path : '');
+          if (wsId && relPath) {
+            const resolvedId = platform.resolveHandle(wsId, 'workspace', context, { roomId: currentRoomId });
+            return { source: { kind: 'workspace', id: resolvedId }, path: relPath };
+          }
+        }
+        return null;
+      };
       // Unwrap accidental JSON-stringified `{"text": "..."}` or structured source payloads on non-JSON files
       if (typeof args.content_or_source === 'string' && !/\.json$/i.test(String(args.path || '').trim())) {
         const trimmed = args.content_or_source.trim();
         if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
           try {
             const parsed = JSON.parse(trimmed);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              if (typeof parsed.text === 'string' && Object.keys(parsed).length === 1) {
-                args.content_or_source = parsed.text;
-              } else if ((parsed.source && typeof parsed.source === 'object') || (typeof parsed.kind === 'string' && typeof parsed.id === 'string' && !('text' in parsed))) {
-                args.content_or_source = parsed.source || parsed;
-              }
-            }
+            const normalized = normalizeSourcePayload(parsed);
+            if (normalized !== null) args.content_or_source = normalized;
           } catch {}
         }
+      } else if (args.content_or_source && typeof args.content_or_source === 'object' && !Array.isArray(args.content_or_source)) {
+        const normalized = normalizeSourcePayload(args.content_or_source);
+        if (normalized !== null) args.content_or_source = normalized;
       }
       break;
     }
