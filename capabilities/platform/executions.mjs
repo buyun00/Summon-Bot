@@ -96,7 +96,13 @@ export class Executions {
     store.db.exec(`CREATE INDEX IF NOT EXISTS session_status ON records(json_extract(data,'$.status'),created_at) WHERE kind='platform-sessions';
       CREATE INDEX IF NOT EXISTS session_origin_owner ON records(json_extract(data,'$.origin_room.id'),json_extract(data,'$.owner.id')) WHERE kind='platform-sessions';
       CREATE INDEX IF NOT EXISTS session_origin_message ON records(json_extract(data,'$.origin_message_id'),json_extract(data,'$.origin_room.id'),created_at) WHERE kind='platform-sessions';
-      CREATE INDEX IF NOT EXISTS session_project_room ON records(json_extract(data,'$.project_room.id')) WHERE kind='platform-sessions'`);
+      CREATE INDEX IF NOT EXISTS session_project_room ON records(json_extract(data,'$.project_room.id')) WHERE kind='platform-sessions';
+      CREATE INDEX IF NOT EXISTS session_owner_conversation ON records(json_extract(data,'$.owner_conversation_id')) WHERE kind='platform-sessions';
+      CREATE INDEX IF NOT EXISTS session_origin_exec ON records(json_extract(data,'$.origin_execution.id')) WHERE kind='platform-sessions' AND json_extract(data,'$.origin_execution.kind')='session';
+      CREATE INDEX IF NOT EXISTS session_owner_id ON records(json_extract(data,'$.owner.id')) WHERE kind='platform-sessions';
+      CREATE INDEX IF NOT EXISTS session_exec_actor_id ON records(json_extract(data,'$.execution_actor.id')) WHERE kind='platform-sessions';
+      CREATE INDEX IF NOT EXISTS session_origin_room_id ON records(json_extract(data,'$.origin_room.id')) WHERE kind='platform-sessions';
+      CREATE INDEX IF NOT EXISTS session_shared_room ON records(json_extract(data,'$.space.id')) WHERE kind='platform-sessions' AND json_extract(data,'$.sharing') IS NOT NULL AND json_extract(data,'$.space.kind')='room'`);
   }
 
   liveSessions() {
@@ -105,17 +111,23 @@ export class Executions {
       ORDER BY created_at,rowid`).all(...liveSessionStatuses).map(row => JSON.parse(row.data));
   }
 
-  roomLiveViews(scope, context) {
-    const items = [];
-    for (const record of this.liveSessions()) {
-      const target = { kind: 'session', id: record.id };
-      if (matchesExecutionScope(record, scope) && this.canRead(target, record, context)) items.push(this.baseView(target, record, context));
-    }
+  liveConversationIds() {
     const runtime = this.platform.runtime;
     const ids = new Set(runtime.active.keys());
     for (const inbox of runtime.inboxes.values()) {
       for (const id of inbox.runConversationIDs([...liveSessionStatuses])) ids.add(id);
     }
+    return ids;
+  }
+
+  roomLiveViews(scope, context, precomputed = null) {
+    const items = [];
+    const sessions = Array.isArray(precomputed?.activeSessions) ? precomputed.activeSessions : this.liveSessions();
+    for (const record of sessions) {
+      const target = { kind: 'session', id: record.id };
+      if (matchesExecutionScope(record, scope) && this.canRead(target, record, context)) items.push(this.baseView(target, record, context));
+    }
+    const ids = precomputed?.liveConvIds instanceof Set ? precomputed.liveConvIds : this.liveConversationIds();
     for (const id of ids) {
       const target = { kind: 'conversation', id }, record = this.record(target);
       if (!record || !matchesExecutionScope(record, scope) || !this.canRead(target, record, context)) continue;
@@ -130,24 +142,24 @@ export class Executions {
   }
 
   activeRoomSessions(botId, roomId) {
-    return this.store.db.prepare(`SELECT data FROM records WHERE kind='platform-sessions'
-      AND json_extract(data,'$.owner.id')=? AND json_extract(data,'$.origin_room.id')=?
-      AND json_extract(data,'$.origin_execution.kind')='conversation'
-      AND json_extract(data,'$.control.state')='active' AND COALESCE(json_extract(data,'$.status'),'') NOT IN (${[...terminal].map(() => '?')})`)
-      .all(botId, roomId, ...terminal)
-      .map(row => JSON.parse(row.data))
-      .filter(s => !s.authority_revoked && s.control?.state === 'active' && !terminal.has(s.status));
+    if (!botId || !roomId) return [];
+    return this.platform.activeSessionRecords().filter(s =>
+      !s.authority_revoked &&
+      s.owner?.id === botId &&
+      s.origin_room?.id === roomId &&
+      s.origin_execution?.kind === 'conversation' &&
+      s.control?.state === 'active' &&
+      !terminal.has(s.status));
   }
 
   activeAllRoomSessions(roomId) {
     if (!roomId) return [];
-    return this.store.db.prepare(`SELECT data FROM records WHERE kind='platform-sessions'
-      AND json_extract(data,'$.origin_room.id')=?
-      AND json_extract(data,'$.origin_execution.kind')='conversation'
-      AND json_extract(data,'$.control.state')='active' AND COALESCE(json_extract(data,'$.status'),'') NOT IN (${[...terminal].map(() => '?')})`)
-      .all(roomId, ...terminal)
-      .map(row => JSON.parse(row.data))
-      .filter(s => !s.authority_revoked && s.control?.state === 'active' && !terminal.has(s.status));
+    return this.platform.activeSessionRecords().filter(s =>
+      !s.authority_revoked &&
+      s.origin_room?.id === roomId &&
+      s.origin_execution?.kind === 'conversation' &&
+      s.control?.state === 'active' &&
+      !terminal.has(s.status));
   }
 
   activeWorkspaceWriteSessions({ roomId = null, workspacePath = null, workspaceId = null, botId = null, excludeSessionId = null } = {}) {
@@ -211,13 +223,17 @@ export class Executions {
   }
 
   directWork(conversationId) {
-    return this.store.db.prepare(`SELECT data FROM records WHERE kind='platform-sessions'
+    return this.store.db.prepare(`SELECT data FROM records INDEXED BY session_owner_conversation WHERE kind='platform-sessions'
       AND json_extract(data,'$.owner_conversation_id')=?`).all(conversationId).map(row => JSON.parse(row.data));
   }
 
   botWork(botId) {
-    return this.store.db.prepare(`SELECT data FROM records WHERE kind='platform-sessions'
-      AND (json_extract(data,'$.owner.id')=? OR json_extract(data,'$.execution_actor.id')=? OR json_extract(data,'$.bot_id')=?)`)
+    return this.store.db.prepare(`WITH matched AS (
+        SELECT rowid AS pos FROM records INDEXED BY session_owner_id WHERE kind='platform-sessions' AND json_extract(data,'$.owner.id')=?
+        UNION SELECT rowid FROM records INDEXED BY session_exec_actor_id WHERE kind='platform-sessions' AND json_extract(data,'$.execution_actor.id')=?
+        UNION SELECT rowid FROM records INDEXED BY page_sessions_bot WHERE kind='platform-sessions' AND json_extract(data,'$.bot_id')=?
+      )
+      SELECT records.data FROM matched JOIN records ON records.rowid=matched.pos ORDER BY records.rowid`)
       .all(botId, botId, botId)
       .map(row => JSON.parse(row.data));
   }
@@ -242,14 +258,24 @@ export class Executions {
       !child.authority_revoked && !terminal.has(child.status) && sameRef(child.origin_execution, { kind: 'session', id: session.id }));
   }
 
-  descendantSessions(sessionId) {
+  childSessionIndex() {
     const byParent = new Map();
-    for (const item of this.store.list(sessionRecords)) {
-      if (item.origin_execution?.kind !== 'session') continue;
-      const list = byParent.get(item.origin_execution.id) || [];
+    const rows = this.store.db.prepare(`SELECT data FROM records INDEXED BY session_origin_exec
+      WHERE kind='platform-sessions' AND json_extract(data,'$.origin_execution.kind')='session'`).all();
+    for (const row of rows) {
+      const item = JSON.parse(row.data);
+      const parentId = item.origin_execution?.id;
+      if (!parentId) continue;
+      const list = byParent.get(parentId) || [];
       list.push(item);
-      byParent.set(item.origin_execution.id, list);
+      byParent.set(parentId, list);
     }
+    return byParent;
+  }
+
+  descendantSessions(sessionId, precomputedByParent = null) {
+    const byParent = precomputedByParent ?? this.childSessionIndex();
+    if (!byParent.has(sessionId)) return [];
     const result = [];
     const visited = new Set([sessionId]);
     const queue = [sessionId];
@@ -278,7 +304,10 @@ export class Executions {
   }
 
   retainRoomResults(roomId) {
-    for (const session of this.store.list(sessionRecords)) {
+    const rows = this.store.db.prepare(`SELECT data FROM records INDEXED BY session_origin_room_id
+      WHERE kind='platform-sessions' AND json_extract(data,'$.origin_room.id')=?`).all(roomId);
+    for (const row of rows) {
+      const session = JSON.parse(row.data);
       if (session.origin_room?.id !== roomId || session.origin_execution?.kind !== 'conversation') continue;
       if (this.platform.isActiveSession(session)) continue;
       const call = session.latest_call_id && this.store.get(callRecords, session.latest_call_id);

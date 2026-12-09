@@ -311,6 +311,7 @@ export async function contextBoundary(runtime, job) {
       }
     }
     const groups = new Map();
+    const childSessionsByParent = runtime.platform.executions.childSessionIndex?.() ?? null;
     for (const work of owned) {
       const key = workGroup(work);
       if (!relevantGroups.has(key)) continue;
@@ -322,7 +323,7 @@ export async function contextBoundary(runtime, job) {
           origin_message_id: work.origin_message_id, ...(question && { original_question: question.content.slice(0, 200) }),
           sessions: [] });
       }
-      const descendants = runtime.platform.executions.descendantSessions(work.id);
+      const descendants = runtime.platform.executions.descendantSessions(work.id, childSessionsByParent);
       const isLiveWork = liveSessionStatuses.has(work.status);
       const isFinishedExec = !isLiveWork && work.engine === 'exec';
       groups.get(key).sessions.push(isFinishedExec ? {

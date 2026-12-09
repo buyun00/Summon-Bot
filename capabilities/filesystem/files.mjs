@@ -29,7 +29,9 @@ export class Files {
     store.db.exec(`CREATE INDEX IF NOT EXISTS platform_files_by_space ON records(
       json_extract(data,'$.space.kind'),json_extract(data,'$.space.id'),created_at) WHERE kind='platform-files';
       CREATE INDEX IF NOT EXISTS platform_files_shared ON records(created_at)
-      WHERE kind='platform-files' AND json_array_length(json_extract(data,'$.shared_rooms'))>0`);
+      WHERE kind='platform-files' AND json_array_length(json_extract(data,'$.shared_rooms'))>0;
+      CREATE INDEX IF NOT EXISTS platform_file_revisions_by_file ON records(
+      json_extract(data,'$.file_id'),created_at) WHERE kind='platform-file-revisions'`);
     const metadata = "json_remove(data,'$.blob','$.content') AS data";
     this.fileMetadata = store.db.prepare(`SELECT ${metadata} FROM records WHERE kind='platform-files' ORDER BY created_at,rowid`);
     this.spaceFileMetadata = store.db.prepare(`SELECT ${metadata} FROM records
@@ -37,6 +39,30 @@ export class Files {
       ORDER BY created_at,rowid`);
     this.sharedFileMetadata = store.db.prepare(`SELECT ${metadata} FROM records INDEXED BY platform_files_shared
       WHERE kind='platform-files' AND json_array_length(json_extract(data,'$.shared_rooms'))>0 ORDER BY created_at,rowid`);
+    this.fileStamp = store.db.prepare(`SELECT COUNT(*) AS cnt, COALESCE(MAX(updated_at),'') AS max_updated FROM records WHERE kind='platform-files'`);
+    this.fileRevisionsByFile = store.db.prepare(`SELECT ${metadata} FROM records
+      WHERE kind='platform-file-revisions' AND json_extract(data,'$.file_id')=? ORDER BY created_at DESC,rowid DESC`);
+    this._metaCache = null;
+  }
+
+  _cachedMetadata() {
+    const row = this.fileStamp.get();
+    const stamp = `${row?.cnt ?? 0}:${row?.max_updated ?? ''}`;
+    if (this._metaCache && this._metaCache.stamp === stamp) return this._metaCache;
+    const all = this.fileMetadata.all().map(r => JSON.parse(r.data));
+    const bySpace = new Map();
+    const shared = [];
+    for (const file of all) {
+      if (file.space?.kind && file.space?.id) {
+        const key = `${file.space.kind}:${file.space.id}`;
+        let list = bySpace.get(key);
+        if (!list) { list = []; bySpace.set(key, list); }
+        list.push(file);
+      }
+      if (Array.isArray(file.shared_rooms) && file.shared_rooms.length > 0) shared.push(file);
+    }
+    this._metaCache = { stamp, all, bySpace, shared };
+    return this._metaCache;
   }
 
   get(id) { return this.store.get(files, id); }
@@ -195,18 +221,18 @@ export class Files {
   }
 
   list(context, scope) {
-    const rows = scope ? this.spaceFileMetadata.all(scope.kind, scope.id) : this.fileMetadata.all();
-    return rows.map(row => JSON.parse(row.data)).filter(file => this.canReadStored(file, context)).map(file => this.view(file, context));
+    const cache = this._cachedMetadata();
+    const items = scope ? (cache.bySpace.get(`${scope.kind}:${scope.id}`) || []) : cache.all;
+    return items.filter(file => this.canReadStored(file, context)).map(file => this.view(file, context));
   }
 
   listRoomMetadata(roomId) {
+    const cache = this._cachedMetadata();
     const byId = new Map();
-    for (const row of this.spaceFileMetadata.all('room', roomId)) {
-      const file = JSON.parse(row.data);
+    for (const file of cache.bySpace.get(`room:${roomId}`) || []) {
       byId.set(file.id, file);
     }
-    for (const row of this.sharedFileMetadata.all()) {
-      const file = JSON.parse(row.data);
+    for (const file of cache.shared) {
       if (file.shared_rooms?.includes(roomId)) byId.set(file.id, file);
     }
     return [...byId.values()];
@@ -244,8 +270,11 @@ export class Files {
   }
 
   listRevisions(id, context) {
-    return this.store.list(fileRevisions)
-      .filter(rev => (rev.file_id === id || rev.id?.startsWith(JSON.stringify([id]).slice(0, -1))) && Number.isSafeInteger(rev.revision))
+    const byFile = this.fileRevisionsByFile.all(id).map(r => JSON.parse(r.data));
+    const legacyPrefix = JSON.stringify([id]).slice(0, -1);
+    const matches = byFile.length ? byFile : this.store.listByIdPrefix(fileRevisions, legacyPrefix, 200);
+    return matches
+      .filter(rev => (rev.file_id === id || rev.id?.startsWith(legacyPrefix)) && Number.isSafeInteger(rev.revision))
       .sort((a, b) => b.revision - a.revision)
       .map(rev => ({
         revision: rev.revision,
@@ -394,7 +423,7 @@ export class Files {
     const { space } = args;
     const path = filePath(args.path);
     if (!this.canWriteSpace(context.actor, space, context)) reject('file_write_forbidden', 'File space is unavailable for writing', 403);
-    const before = this.store.list(files).find(file => sameRef(file.space, space) && file.path === path);
+    const before = (this._cachedMetadata().bySpace.get(`${space.kind}:${space.id}`) || []).find(file => file.path === path);
     if (before) {
       if (!this.canRead(before.id, context)) reject('file_write_forbidden', 'File is outside the execution’s resource scope', 403);
       assertRevision(before.revision, args.revision);
@@ -438,6 +467,7 @@ export class Files {
     const saved = this.store.save(files, { id, space, path, revision, size, author: context.actor, sources, content, attachment_id, blob,
       created_in: before?.created_in ?? (context.session ? { kind: 'session', id: context.session.id } : null), call_id: callId });
     this.store.save(fileRevisions, { ...saved, id: keyOf(id, revision), file_id: id });
+    this._metaCache = null;
     this.notify({ id: keyOf('file', id, revision), kind: 'event', type: 'file.revised', space, ref: { kind: 'file', id }, author: context.actor,
       previous_revision: before?.revision ?? null, revision, call_id: callId, time: new Date().toISOString() });
     return this.view(saved);

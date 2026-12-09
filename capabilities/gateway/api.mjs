@@ -78,16 +78,22 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       const catalog = models.catalog();
       const visible = platform.listBots().filter(bot => platform.visibleBot(bot, userContext));
       const activeSessions = platform.activeSessionRecords();
+      const liveConvIds = platform.executions?.liveConversationIds?.() || new Set();
       const enrichBot = bot => {
         const view = platform.manager.view(bot, user, { catalog });
         const memory_items = listBotMemoryItems(platform.dataRoot, bot.id, view.folder_files);
         const activity = platform.runtime?.botActivityState?.(bot, activeSessions) || (bot.enabled === false ? 'paused' : 'idle');
         return { ...view, activity, memory_items };
       };
+      const emptyWorkState = () => ({ stop_epoch: 0, tasks: [], live_executions: [], active_wakeups: [], summary: { visible: false, tone: 'idle', live: false, title: '', progress: '', detail: '', started_at: null, silent_ms: 0, rail_pct: null } });
       const enrichRoom = roomItem => {
         const room_files = platform.files.list(userContext, { kind: 'room', id: roomItem.id });
-        const work_state = platform.tasks.buildWorkState(roomItem.id, userContext);
+        if (roomItem.archived_at) {
+          const work_state = emptyWorkState();
+          return { ...roomItem, room_files, activities: [], tasks: [], work_state };
+        }
         const activities = platform.runtime?.roomActivities?.(roomItem.id, activeSessions) || [];
+        const work_state = platform.tasks.buildWorkState(roomItem.id, userContext, { activeSessions, liveConvIds, activities });
         return { ...roomItem, room_files, activities, tasks: work_state.tasks, work_state };
       };
       const allRooms = room.rooms(user.id).map(enrichRoom);
@@ -107,7 +113,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         engines: engines.map(item => ({
           ...item,
           cooldown: exec.engineCooldown(item.id),
-          stamina: models.engineStaminaSummary?.(item, catalog) || null,
+          stamina: models.engineStaminaSummary?.(item, catalog, modelSettings?.tanks) || null,
         })),
         roles: roleCatalog,
         rooms: allRooms.filter(item => !item.archived_at),
@@ -659,7 +665,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         if (nativeTasks && params.has('cursor')) return { ...result, historyEpoch };
         const activities = platform.runtime?.roomActivities?.(ref.id) || [];
         const suspendedRuns = platform.runtime.suspendedRunsForRoom(ref.id);
-        const work_state = platform.tasks.buildWorkState(ref.id, userContext);
+        const work_state = platform.tasks.buildWorkState(ref.id, userContext, { activities });
         const tasks = work_state.tasks;
         const value = { ...result, activities, suspendedRuns, tasks, work_state, historyEpoch };
         const resultPage = match[2] ? snapshot('room:' + ref.id, value, params) : value;
@@ -671,7 +677,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
             resultPage.taskPatches = response.patch.taskPatches || [];
           }
         }
-        if (params.get('active') === '1' && !params.has('cursor')) resultPage.activeExecutions = platform.executions.roomLiveViews(ref, userContext);
+        if (params.get('active') === '1' && !params.has('cursor')) resultPage.activeExecutions = work_state.live_executions;
         return resultPage;
       }
       if (method === 'POST' && match[2] && !match[3]) {

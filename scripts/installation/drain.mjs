@@ -19,7 +19,7 @@ export async function installationRequest(config, service, method = 'GET', signa
   if (!service.releaseRoot || resolve(service.releaseRoot) !== resolve(config.releaseRoot)) {
     throw failure(`Gateway PID ${service.pid} belongs to release ${service.releaseRoot || 'unknown'}; expected ${config.releaseRoot}`);
   }
-  const timeout = AbortSignal.timeout(10000);
+  const timeout = AbortSignal.timeout(45000);
   const response = await fetch(new URL('/installation', service.controlUrl), {
     method,
     redirect: 'error',

@@ -143,6 +143,7 @@ export class IncrementalSync {
     this.historyLimit = Math.max(1, Math.min(4096, Math.floor(Number(historyLimit) || 1024)));
     this.maxScopeBytes = Math.max(256 * 1024, Math.floor(Number(maxScopeBytes) || 4 * 1024 * 1024));
     this.scopeBytes = new Map();
+    this.scopeCache = new Map();
     store.db.exec(`
       CREATE TABLE IF NOT EXISTS sync_scopes_v1 (
         scope TEXT PRIMARY KEY, epoch TEXT NOT NULL, revision INTEGER NOT NULL, snapshot TEXT NOT NULL
@@ -189,14 +190,15 @@ export class IncrementalSync {
     let normalized;
     const current = () => normalized ??= JSON.parse(serialized);
     return this.store.transaction(() => {
-      let state = this.readScope.get(scope);
+      let state = this.scopeCache.get(scope) || this.readScope.get(scope);
       if (!state) {
         state = { epoch: randomUUID(), revision: 1, snapshot: serialized };
         this.writeScope.run(scope, state.epoch, state.revision, serialized);
+        this.scopeCache.set(scope, state);
       } else if (state.snapshot !== serialized) {
         const patch = diffSnapshots(JSON.parse(state.snapshot), current(), collectionPaths);
         if (patch.taskPatches || Object.keys(patch.values).length || Object.keys(patch.collections).length) {
-          state.revision++;
+          state = { epoch: state.epoch, revision: state.revision + 1, snapshot: serialized };
           const patchJson = JSON.stringify(patch);
           this.writePatch.run(scope, state.revision, patchJson);
           this.prunePatches.run(scope, state.revision - this.historyLimit);
@@ -204,8 +206,17 @@ export class IncrementalSync {
           const nextBytes = tracked === undefined ? Infinity : tracked + Buffer.byteLength(patchJson);
           if (nextBytes > this.maxScopeBytes) this.pruneScopeBudget(scope);
           else this.scopeBytes.set(scope, nextBytes);
+        } else {
+          state = { epoch: state.epoch, revision: state.revision, snapshot: serialized };
         }
         this.writeScope.run(scope, state.epoch, state.revision, serialized);
+        this.scopeCache.set(scope, state);
+      } else if (!this.scopeCache.has(scope)) {
+        this.scopeCache.set(scope, state);
+      }
+      if (this.scopeCache.size > 32) {
+        const oldest = this.scopeCache.keys().next().value;
+        if (oldest && oldest !== 'state') this.scopeCache.delete(oldest);
       }
       const cursor = Buffer.from(JSON.stringify({ v: 1, s: scope, e: state.epoch, r: state.revision })).toString('base64url');
       const sync = { version: 1, scope, cursor, reset: false };

@@ -25,7 +25,11 @@ export async function stopBotExternalSessions(platform, botId, actor = user) {
 
 export function stripRemovedFromSharedSessions(platform, roomId, removedIds) {
   const removedSet = new Set(removedIds);
-  for (const session of platform.store.list(sessionRecords)) {
+  const rows = platform.store.db.prepare(`SELECT data FROM records INDEXED BY session_shared_room
+    WHERE kind='platform-sessions' AND json_extract(data,'$.sharing') IS NOT NULL
+      AND json_extract(data,'$.space.kind')='room' AND json_extract(data,'$.space.id')=?`).all(roomId);
+  for (const row of rows) {
+    const session = JSON.parse(row.data);
     if (!session.sharing || session.space?.kind !== 'room' || session.space.id !== roomId) continue;
     const filterPrincipals = list => (list || []).filter(p => {
       if (!p || typeof p !== 'object') return false;

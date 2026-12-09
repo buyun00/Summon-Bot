@@ -608,11 +608,19 @@ export class BotRuntime {
           const attempts = latestRun.transient_retry?.code === code ? latestRun.transient_retry.attempts + 1 : 1;
           transientRetry = { code, attempts };
         }
+        const isRateLimited = code === 'model_transport_interrupted' && (
+          error.details?.phase === 'rate-limited' ||
+          /\b429\b|overloaded|rate.?limit/i.test(String(error.message || ''))
+        );
+        const maxTransportAttempts = isRateLimited ? 5 : 2;
         const maxTransientAttempts = 5;
         const retry = !controller.signal.aborted &&
-          (transportRetry?.attempts <= 2 || (transientRetry && transientRetry.attempts <= maxTransientAttempts));
+          (transportRetry?.attempts <= maxTransportAttempts || (transientRetry && transientRetry.attempts <= maxTransientAttempts));
+        const rateLimitDelays = [5000, 15000, 30000, 60000, 120000];
         const retryDelayMs = transportRetry
-          ? (transportRetry.attempts === 2 ? 15000 : 5000)
+          ? (isRateLimited
+              ? (rateLimitDelays[Math.min(rateLimitDelays.length - 1, Math.max(0, transportRetry.attempts - 1))])
+              : (transportRetry.attempts === 2 ? 15000 : 5000))
           : transientRetry
             ? Math.min(160000, 10000 * (2 ** (transientRetry.attempts - 1)))
             : 10000;

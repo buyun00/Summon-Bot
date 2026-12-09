@@ -200,9 +200,15 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
     try {
       const targetSpaceId = taskRoomId || (conversation.space?.kind === 'room' ? conversation.space.id : null);
       const rawCandidates = targetSpaceId
-        ? platform.store.db.prepare(`SELECT data FROM records WHERE kind='platform-sessions'
-            AND (json_extract(data,'$.origin_room.id')=? OR json_extract(data,'$.project_room.id')=? OR json_extract(data,'$.space.id')=?)
-            ORDER BY COALESCE(json_extract(data,'$.updated_at'), created_at) DESC LIMIT 20`)
+        ? platform.store.db.prepare(`WITH matched AS (
+              SELECT rowid AS pos FROM records WHERE kind='platform-sessions' AND json_extract(data,'$.origin_room.id')=?
+              UNION
+              SELECT rowid AS pos FROM records WHERE kind='platform-sessions' AND json_extract(data,'$.project_room.id')=?
+              UNION
+              SELECT rowid AS pos FROM records WHERE kind='platform-sessions' AND json_extract(data,'$.space.kind')='room' AND json_extract(data,'$.space.id')=?
+            )
+            SELECT records.data FROM matched JOIN records ON records.rowid=matched.pos
+            ORDER BY COALESCE(json_extract(records.data,'$.updated_at'), records.created_at) DESC LIMIT 20`)
             .all(targetSpaceId, targetSpaceId, targetSpaceId)
             .map(row => JSON.parse(row.data))
         : (actor.kind === 'bot' ? (platform.executions?.botWork?.(actor.id) || []).slice(-20) : []);

@@ -105,10 +105,16 @@ export async function startWeb({ host = '127.0.0.1', port = 8787, dataRoot, getR
       incoming.on('error', () => res.destroy());
       incoming.pipe(res);
     });
+    let timedOut = false;
     active.add(outgoing);
     outgoing.once('close', () => active.delete(outgoing));
-    outgoing.once('error', error => { if (!res.headersSent) json(res, 502, { error: '实例暂不可达', code: error?.code || 'upstream_unreachable' }); else res.destroy(); });
-    if (!apiPathAndSearch.startsWith('/api/stream')) outgoing.setTimeout(requestTimeoutMs, () => outgoing.destroy(new Error('Gateway request timed out')));
+    outgoing.once('error', error => {
+      if (!res.headersSent) {
+        if (timedOut) json(res, 504, { error: '网关响应超时，正在重试同步', code: 'gateway_timeout' });
+        else json(res, 502, { error: '实例暂不可达', code: error?.code || 'upstream_unreachable' });
+      } else res.destroy();
+    });
+    if (!apiPathAndSearch.startsWith('/api/stream')) outgoing.setTimeout(requestTimeoutMs, () => { timedOut = true; outgoing.destroy(new Error('Gateway request timed out')); });
     req.once('error', error => outgoing.destroy(error));
     res.once('close', () => outgoing.destroy());
     if (writes) req.pipe(outgoing);

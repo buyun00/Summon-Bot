@@ -209,6 +209,11 @@ function formatShortQuiet(ms) {
   return m ? `${h} 小时 ${m} 分没动静` : `${h} 小时没动静`;
 }
 
+function quantizeSilentMs(ms) {
+  if (!Number.isFinite(ms) || ms < 60_000) return 0;
+  return Math.floor(ms / 60_000) * 60_000;
+}
+
 export class TaskManager {
   constructor(platform) {
     this.platform = platform;
@@ -221,8 +226,12 @@ export class TaskManager {
         AND json_extract(data,'$.status') IN ('pending','received','unknown');
       CREATE INDEX IF NOT EXISTS task_handoffs ON records(json_extract(data,'$.taskId'),json_extract(data,'$.roomId'),created_at)
         WHERE kind='messages' AND json_extract(data,'$.taskId') IS NOT NULL`);
-    this.pendingDelivery = platform.store.db.prepare(`SELECT 1 FROM records WHERE kind='platform-deliveries'
+    this.pendingDelivery = platform.store.db.prepare(`SELECT 1 FROM records INDEXED BY task_room_delivery WHERE kind='platform-deliveries'
       AND json_extract(data,'$.status') IN ('pending','received','unknown') AND (${pendingRoom})=? LIMIT 1`);
+    this.roomPendingDeliveries = platform.store.db.prepare(`SELECT data FROM records INDEXED BY task_room_delivery
+      WHERE kind='platform-deliveries' AND json_extract(data,'$.status') IN ('pending','received','unknown') AND (${pendingRoom})=?`);
+    this.coolingSessions = platform.store.db.prepare(`SELECT id FROM records INDEXED BY session_status
+      WHERE kind='platform-sessions' AND json_extract(data,'$.status')='cooling_down'`);
     const times = "json_extract(data,'$.updated_at') AS updated,json_extract(data,'$.created_at') AS created";
     this.taskSessionTimes = platform.store.db.prepare(`SELECT ${times} FROM records
       WHERE kind='platform-sessions' AND json_extract(data,'$.task_id')=?
@@ -311,8 +320,21 @@ export class TaskManager {
     return result;
   }
 
-  liveSessionsForTask(task) {
+  liveSessionsForTask(task, activeSessions = null) {
     const linked = Array.isArray(task.session_ids) ? task.session_ids : [];
+    if (Array.isArray(activeSessions)) {
+      const linkedSet = linked.length ? new Set(linked) : null;
+      const seen = new Set();
+      const out = [];
+      for (const s of activeSessions) {
+        if (!s || seen.has(s.id)) continue;
+        if (!LIVE_SESSION_STATUSES.has(s.status) || s.authority_revoked || s.control?.state !== 'active') continue;
+        if (s.task_id !== task.id && !(linkedSet && linkedSet.has(s.id))) continue;
+        seen.add(s.id);
+        out.push(s);
+      }
+      return out;
+    }
     const rows = this.platform.store.db.prepare(`SELECT data FROM records INDEXED BY session_status WHERE kind='platform-sessions'
       AND json_extract(data,'$.status') IN (${[...LIVE_SESSION_STATUSES].map(() => '?').join(',')})
       AND NOT COALESCE(json_extract(data,'$.authority_revoked'),0) AND json_extract(data,'$.control.state')='active'
@@ -344,9 +366,9 @@ export class TaskManager {
     return map;
   }
 
-  computeTaskLiveness(task, roomActivities = [], activeLeafTasks = null) {
+  computeTaskLiveness(task, roomActivities = [], activeLeafTasks = null, precomputedLive = null) {
     const nowMs = Date.now();
-    const liveSessions = this.liveSessionsForTask(task);
+    const liveSessions = Array.isArray(precomputedLive) ? precomputedLive : this.liveSessionsForTask(task);
     const room = this.platform.store.get('rooms', task.room_id);
     const stewardId = this.stewardBotId(room, task);
     const hasPendingVerify = task.status === 'pending_verify' || (task.steps || []).some(s => s.status === 'pending_verify');
@@ -392,7 +414,7 @@ export class TaskManager {
         bot_id: botId,
         work_summary: s.work_summary || null,
         live_progress: cleanDisplayText(s.live_progress || silence?.lastActivity || '', 110) || null,
-        silent_ms: silentMs,
+        silent_ms: quantizeSilentMs(silentMs),
         started_at: s.created_at || null,
       };
     });
@@ -426,7 +448,7 @@ export class TaskManager {
       state,
       has_live_work: hasLiveWork,
       live_session_count: liveSessions.length,
-      silent_ms: silentMs,
+      silent_ms: quantizeSilentMs(silentMs),
       activity_text: bestActivityText || cleanDisplayText(task.live_summary || '', 110),
       active_bot_id: bestActorId,
       live_sessions: sessionSummaries,
@@ -460,7 +482,7 @@ export class TaskManager {
     return leaves.length ? leaves : active;
   }
 
-  view(taskOrId, roomActivities = null, activeLeafTasks = null) {
+  view(taskOrId, roomActivities = null, activeLeafTasks = null, activeSessions = null) {
     const task = typeof taskOrId === 'string' ? this.get(taskOrId) : taskOrId;
     if (!task) return null;
     const steps = Array.isArray(task.steps) ? task.steps : [];
@@ -469,8 +491,18 @@ export class TaskManager {
     const active = currentActionableStep(steps);
     const activeIndex = active ? steps.findIndex(s => s.id === active.id) + 1 : total;
     const sessionIds = Array.isArray(task.session_ids) ? task.session_ids : [];
-    const sessions = sessionIds
-      .map(sid => this.platform.store.get(sessionRecords, sid))
+    const liveForTask = this.liveSessionsForTask(task, activeSessions);
+    const recentIds = sessionIds.length > 24 ? sessionIds.slice(-24) : sessionIds;
+    const sessionMap = new Map();
+    for (const s of liveForTask) sessionMap.set(s.id, s);
+    for (const sid of recentIds) {
+      if (sessionMap.has(sid)) continue;
+      const s = this.platform.store.get(sessionRecords, sid);
+      if (s) sessionMap.set(s.id, s);
+    }
+    const orderedIds = [...new Set([...liveForTask.map(s => s.id), ...recentIds])];
+    const sessions = orderedIds
+      .map(sid => sessionMap.get(sid))
       .filter(Boolean)
       .map(s => ({
         id: s.id,
@@ -489,8 +521,8 @@ export class TaskManager {
     const runtime_status = liveCooling ? 'cooling_down' : null;
     const cooldown_until = liveCooling?.cooldown_until || null;
     const runtime_reason = liveCooling?.waiting_reason || null;
-    const activities = roomActivities ?? (this.platform.runtime?.roomActivities?.(task.room_id) || []);
-    const liveness = this.computeTaskLiveness(task, activities, activeLeafTasks);
+    const activities = roomActivities ?? (this.platform.runtime?.roomActivities?.(task.room_id, activeSessions) || []);
+    const liveness = this.computeTaskLiveness(task, activities, activeLeafTasks, liveForTask);
     const status_label = task.gate?.locked
       ? '等你确认'
       : task.status === 'pending_verify'
@@ -526,17 +558,18 @@ export class TaskManager {
     };
   }
 
-  buildWorkState(roomId, context = { actor: { kind: 'user', id: 'user' } }) {
+  buildWorkState(roomId, context = { actor: { kind: 'user', id: 'user' } }, shared = null) {
     const room = this.platform.store.get('rooms', roomId);
     const stop_epoch = this.platform.deliveries?.roomStopEpoch?.(roomId) ?? 0;
     if (!room || room.archivedAt) {
       return { stop_epoch, tasks: [], live_executions: [], active_wakeups: [], summary: { visible: false, tone: 'idle', live: false, title: '', progress: '', detail: '', started_at: null, silent_ms: 0, rail_pct: null } };
     }
-    const activities = this.platform.runtime?.roomActivities?.(roomId) || [];
+    const activeSessions = shared?.activeSessions || null;
+    const activities = shared?.activities || this.platform.runtime?.roomActivities?.(roomId, activeSessions) || [];
     const raw = this.rawForRoom(roomId).filter(t => t.status !== 'cancelled');
     const activeLeaves = this.activeLeafTasksOf(raw);
     const tasks = raw
-      .map(t => this.view(t, activities, activeLeaves))
+      .map(t => this.view(t, activities, activeLeaves, activeSessions))
       .filter(Boolean)
       .sort((a, b) => {
         const pa = taskPriority(a);
@@ -545,7 +578,7 @@ export class TaskManager {
         return String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || ''));
       });
 
-    const live_executions = this.platform.executions?.roomLiveViews?.({ kind: 'room', id: roomId }, context) || [];
+    const live_executions = this.platform.executions?.roomLiveViews?.({ kind: 'room', id: roomId }, context, shared) || [];
     const active_wakeups = (this.platform.deliveries?.listRoomTimeWakeups?.(roomId) || []).map(w => ({
       ...w,
       bot_name: this.platform.actorLabel?.(w.bot_id) || w.bot_id,
@@ -592,7 +625,7 @@ export class TaskManager {
         progress: '',
         detail: cleanDisplayText(detail, 80),
         started_at: startedAt,
-        silent_ms: silentMs,
+        silent_ms: quantizeSilentMs(silentMs),
         rail_pct: null,
       };
     }
@@ -1481,7 +1514,7 @@ export class TaskManager {
         task_title: task.title,
         task_intent: normalizeIntent(task.intent),
         ...(resolvedSessionId ? { target_session_id: resolvedSessionId } : {}),
-        session_ids: task.session_ids || [],
+        session_count: Array.isArray(task.session_ids) ? task.session_ids.length : 0,
         alert: alertRecord,
         guidance: `平台监控在任务「${task.title}」${sessionHint}中发现异常（${kind}/${severity}）：${summary}。此警报仅私下投递给你。请核实该会话最新进展后自行裁决：误报则忽略；轻偏航用 send_input(kind:"steer") 纠偏；确凿死循环或跑偏用 send_input(kind:"steer", interrupt:true) 或 stop_session 止损。`,
       });
@@ -1948,8 +1981,7 @@ export class TaskManager {
 
   taskHasPendingDeliveries(roomId, task) {
     const sessionSet = new Set(task.session_ids || []);
-    const pendingRows = this.platform.store.db.prepare(`SELECT data FROM records WHERE kind='platform-deliveries'
-      AND json_extract(data,'$.status') IN ('pending','received','unknown')`).all();
+    const pendingRows = this.roomPendingDeliveries.all(roomId);
     for (const row of pendingRows) {
       const item = JSON.parse(row.data);
       const ev = item.event;
@@ -1969,6 +2001,8 @@ export class TaskManager {
     const nowIso = new Date(nowMs).toISOString();
 
     const rows = this.watchdogTasks.all().map(r => JSON.parse(r.data));
+    if (!rows.length) return;
+    const coolingSet = new Set(this.coolingSessions.all().map(r => r.id));
     const activeParentIds = new Set(rows.filter(t => ['active', 'pending_verify'].includes(t.status) && t.parent_id).map(t => t.parent_id));
     const roomActivitiesCache = new Map();
     const roomTasksCache = new Map();
@@ -1999,7 +2033,7 @@ export class TaskManager {
       // Skip parent container if an active child task is currently running under it
       if (activeParentIds.has(task.id)) continue;
       if (this.platform.deliveries.roomChainState(room.id)?.paused) continue;
-      if ((task.session_ids || []).some(id => this.platform.store.get(sessionRecords, id)?.status === 'cooling_down')) continue;
+      if (coolingSet.size && (task.session_ids || []).some(id => coolingSet.has(id))) continue;
 
       // Per-task scoped liveness check so parallel work in the same room never indefinitely defers auditing an abandoned sibling card!
       if (!roomActivitiesCache.has(room.id)) roomActivitiesCache.set(room.id, this.platform.runtime.roomActivities?.(room.id) || []);

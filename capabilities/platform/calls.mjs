@@ -45,8 +45,10 @@ export class Calls {
     store.db.exec(`CREATE INDEX IF NOT EXISTS platform_unfinished_calls ON records(json_extract(data,'$.origin.conversation_id'),created_at)
       WHERE kind='platform-calls' AND json_extract(data,'$.status') IN ('prepared','submitted','unknown');
       CREATE INDEX IF NOT EXISTS platform_active_waits ON records(created_at)
-      WHERE kind='platform-waits' AND json_extract(data,'$.status') IN ('waiting','pending_delivery','received')`);
-    this.linkedWaits = store.db.prepare(`SELECT data FROM records WHERE kind='platform-waits'
+      WHERE kind='platform-waits' AND json_extract(data,'$.status') IN ('waiting','pending_delivery','received');
+      CREATE INDEX IF NOT EXISTS platform_waits_linked_run ON records(json_extract(data,'$.run_id'))
+      WHERE kind='platform-waits' AND json_extract(data,'$.input_call_id') IS NOT NULL`);
+    this.linkedWaits = store.db.prepare(`SELECT data FROM records INDEXED BY platform_waits_linked_run WHERE kind='platform-waits'
       AND json_extract(data,'$.run_id')=? AND json_extract(data,'$.input_call_id') IS NOT NULL`);
     this.activeWaits = store.db.prepare(`SELECT data FROM records INDEXED BY platform_active_waits WHERE kind='platform-waits'
       AND json_extract(data,'$.status') IN ('waiting','pending_delivery','received') ORDER BY created_at,rowid`);

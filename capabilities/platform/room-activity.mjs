@@ -31,8 +31,8 @@ export function roomSharedResults(platform, roomId, { excludeBotId = null, limit
       read_ref: { kind: 'file', id: file.id },
     }));
   const sessions = platform.store.db.prepare(`WITH scoped AS (
-      SELECT rowid AS pos FROM records WHERE kind='platform-sessions' AND json_extract(data,'$.origin_room.id')=?
-      UNION SELECT rowid FROM records WHERE kind='platform-sessions' AND json_extract(data,'$.project_room.id')=?)
+      SELECT rowid AS pos FROM records INDEXED BY session_origin_room_id WHERE kind='platform-sessions' AND json_extract(data,'$.origin_room.id')=?
+      UNION SELECT rowid FROM records INDEXED BY session_project_room WHERE kind='platform-sessions' AND json_extract(data,'$.project_room.id')=?)
     SELECT data FROM scoped JOIN records ON records.rowid=scoped.pos WHERE json_extract(data,'$.status')='completed'
       AND NOT COALESCE(json_extract(data,'$.private_work'),0) AND (? IS NULL OR json_extract(data,'$.bot_id') IS NOT ?)
       AND (NULLIF(json_extract(data,'$.work_summary'),'') IS NOT NULL OR NULLIF(json_extract(data,'$.live_progress'),'') IS NOT NULL)

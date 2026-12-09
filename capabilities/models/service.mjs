@@ -33,11 +33,27 @@ export class ModelConnections {
     this.getUsageDb = null;
     this.connModelsCache = new Map();
     this.autoRecommendInFlight = null;
+    this._recentEngineStatsCache = null;
+    this._engineStatsIndexed = false;
   }
   attach({ engines = null, platform = null, getUsageDb = null } = {}) {
     if (engines) this.engines = engines;
-    if (platform) this.platform = platform;
+    if (platform) {
+      this.platform = platform;
+      this.ensureEngineStatsIndex();
+    }
     if (getUsageDb) this.getUsageDb = getUsageDb;
+  }
+  ensureEngineStatsIndex() {
+    if (this._engineStatsIndexed) return;
+    const db = this.platform?.store?.db;
+    if (!db) return;
+    try {
+      db.exec(`CREATE INDEX IF NOT EXISTS platform_sessions_engine_stats ON records(
+        created_at, json_extract(data,'$.engine'), json_extract(data,'$.work_engine.id')
+      ) WHERE kind='platform-sessions'`);
+      this._engineStatsIndexed = true;
+    } catch {}
   }
   async initialize() {
     if (!existsSync(this.path)) {
@@ -491,7 +507,7 @@ export class ModelConnections {
     });
     return tanks;
   }
-  engineStaminaSummary(engine, catalog = null) {
+  engineStaminaSummary(engine, catalog = null, precomputedTanks = null) {
     if (!engine) return null;
     if (engine.runtime_error) {
       return { state: 'needs_auth', text: `needs_auth (${String(engine.runtime_error).slice(0, 80)})` };
@@ -506,7 +522,7 @@ export class ModelConnections {
       return { state: engine.installed ? 'disabled' : 'missing', text: engine.installed ? 'disabled' : 'not_installed' };
     }
     const cat = catalog || this.catalog();
-    const tanks = this.buildQuotaTanks(cat, [engine]);
+    const tanks = Array.isArray(precomputedTanks) ? precomputedTanks : this.buildQuotaTanks(cat, [engine]);
     const tank = tanks.find(t => t.engineIds.includes(engine.id)) || null;
     if (!tank) return { state: 'ready', text: 'ready' };
     const windows = Array.isArray(tank.usage?.windows) ? tank.usage.windows : [];
@@ -538,19 +554,24 @@ export class ModelConnections {
     return { state: 'ready', text: 'ready' };
   }
   recentEngineStats() {
+    const nowMs = Date.now();
+    if (this._recentEngineStatsCache && nowMs - this._recentEngineStatsCache.at < 30_000) {
+      return this._recentEngineStatsCache.stats;
+    }
     const stats = new Map();
     const db = this.platform?.store?.db;
     if (!db) return stats;
     try {
-      const since = new Date(Date.now() - 14 * 86_400_000).toISOString();
+      this.ensureEngineStatsIndex();
+      const since = new Date(nowMs - 14 * 86_400_000).toISOString();
       const rows = db.prepare(`
-        SELECT json_extract(data, '$.engine') AS engine,
-               json_extract(data, '$.work_engine.id') AS work_engine_id,
+        SELECT json_extract(data,'$.engine') AS engine,
+               json_extract(data,'$.work_engine.id') AS work_engine_id,
                COUNT(*) AS cnt,
                MAX(created_at) AS last_at
-        FROM records
-        WHERE kind = 'platform-sessions' AND created_at >= ?
-        GROUP BY engine, work_engine_id
+        FROM records ${this._engineStatsIndexed ? 'INDEXED BY platform_sessions_engine_stats' : ''}
+        WHERE kind='platform-sessions' AND created_at>=?
+        GROUP BY json_extract(data,'$.engine'), json_extract(data,'$.work_engine.id')
       `).all(since);
       for (const row of rows) {
         const engId = row.work_engine_id || (row.engine && row.engine !== 'exec' && row.engine !== 'pi' ? row.engine : null);
@@ -560,6 +581,7 @@ export class ModelConnections {
         if (row.last_at && row.last_at > prev.lastAt) prev.lastAt = row.last_at;
         stats.set(engId, prev);
       }
+      this._recentEngineStatsCache = { at: nowMs, stats };
     } catch {}
     return stats;
   }

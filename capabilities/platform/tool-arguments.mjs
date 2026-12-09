@@ -56,7 +56,7 @@ export function resolveHandle(platform, value, kind, context, { roomId = null } 
       if (platform.store.get(sessionRecords, exact)) return wrap(exact);
       if (cleaned && platform.store.get(sessionRecords, cleaned)) return wrap(cleaned);
       if (cleaned.length >= 6) {
-        const readable = platform.store.list(sessionRecords).filter(session =>
+        const readable = platform.store.listByIdPrefix(sessionRecords, cleaned, 32).filter(session =>
           session.id.startsWith(cleaned) && platform.executions.canRead({ kind: 'session', id: session.id }, session, context));
         const byPrefix = pickUnique(readable, 'session');
         if (byPrefix) return byPrefix;
@@ -67,7 +67,7 @@ export function resolveHandle(platform, value, kind, context, { roomId = null } 
       if (platform.store.get(conversationRecords, exact)) return wrap(exact);
       if (cleaned && platform.store.get(conversationRecords, cleaned)) return wrap(cleaned);
       if (cleaned.length >= 6) {
-        const readable = platform.store.list(conversationRecords).filter(conv =>
+        const readable = platform.store.listByIdPrefix(conversationRecords, cleaned, 32).filter(conv =>
           conv.id.startsWith(cleaned) && platform.executions.canRead({ kind: 'conversation', id: conv.id }, conv, context));
         const byPrefix = pickUnique(readable, 'conversation');
         if (byPrefix) return byPrefix;
@@ -89,15 +89,15 @@ export function resolveHandle(platform, value, kind, context, { roomId = null } 
         }
       }
       if (cleaned.length >= 6) {
-        const allMsgs = platform.store.list('messages');
-        const scoped = roomId ? allMsgs.filter(msg => msg.roomId === roomId) : allMsgs;
-        const byScoped = pickUnique(scoped.filter(msg => msg.id.startsWith(cleaned)), 'event');
+        const matchedMsgs = platform.store.listByIdPrefix('messages', cleaned, 32);
+        const scoped = roomId ? matchedMsgs.filter(msg => msg.roomId === roomId) : matchedMsgs;
+        const byScoped = pickUnique(scoped, 'event');
         if (byScoped) return byScoped;
         if (roomId) {
-          const byAll = pickUnique(allMsgs.filter(msg => msg.id.startsWith(cleaned)), 'event');
+          const byAll = pickUnique(matchedMsgs, 'event');
           if (byAll) return byAll;
         }
-        const readableEvents = platform.store.list('platform-events').filter(ev =>
+        const readableEvents = platform.store.listByIdPrefix('platform-events', cleaned, 32).filter(ev =>
           ev.id.startsWith(cleaned) && platform.canReadEvent(ev, context));
         const byEventPrefix = pickUnique(readableEvents, 'event');
         if (byEventPrefix) return byEventPrefix;
@@ -108,7 +108,7 @@ export function resolveHandle(platform, value, kind, context, { roomId = null } 
       if (platform.store.get('platform-calls', exact)) return wrap(exact);
       if (cleaned && platform.store.get('platform-calls', cleaned)) return wrap(cleaned);
       if (cleaned.length >= 6) {
-        const readable = platform.store.list('platform-calls').filter(call =>
+        const readable = platform.store.listByIdPrefix('platform-calls', cleaned, 32).filter(call =>
           call.id.startsWith(cleaned) && platform.calls.canRead(context.actor, call, context));
         const byPrefix = pickUnique(readable, 'call');
         if (byPrefix) return byPrefix;
@@ -119,7 +119,7 @@ export function resolveHandle(platform, value, kind, context, { roomId = null } 
       if (platform.store.get(waitRecords, exact)) return wrap(exact);
       if (cleaned && platform.store.get(waitRecords, cleaned)) return wrap(cleaned);
       if (cleaned.length >= 6) {
-        const readable = platform.store.list(waitRecords).filter(item =>
+        const readable = platform.store.listByIdPrefix(waitRecords, cleaned, 32).filter(item =>
           item.id.startsWith(cleaned) && (context.actor.kind === 'user' || context.actor.id === item.bot_id));
         const byPrefix = pickUnique(readable, 'wait');
         if (byPrefix) return byPrefix;
@@ -156,7 +156,7 @@ export function resolveHandle(platform, value, kind, context, { roomId = null } 
       if (platform.store.get(recordKind, exact)) return wrap(exact);
       if (cleaned && platform.store.get(recordKind, cleaned)) return wrap(cleaned);
       if (cleaned.length >= 6) {
-        const byPrefix = pickUnique(platform.store.list(recordKind).filter(item => item.id.startsWith(cleaned)), kind);
+        const byPrefix = pickUnique(platform.store.listByIdPrefix(recordKind, cleaned, 32), kind);
         if (byPrefix) return byPrefix;
       }
       return wrap(cleaned || exact);
@@ -171,7 +171,10 @@ export function resolveExecutionTarget(platform, rawTarget, actionKind, context,
     if (context.actor.kind !== 'bot') {
       reject('invalid_arguments', `Missing target execution for ${actionKind}`);
     }
-    const owned = platform.store.list(sessionRecords).filter(session =>
+    const candidates = currentRoomId
+      ? platform.store.db.prepare(`SELECT data FROM records WHERE kind='platform-sessions' AND json_extract(data,'$.origin_room.id')=? ORDER BY created_at DESC LIMIT 200`).all(currentRoomId).map(r => JSON.parse(r.data))
+      : platform.store.db.prepare(`SELECT data FROM records WHERE kind='platform-sessions' AND json_extract(data,'$.bot_id')=? ORDER BY created_at DESC LIMIT 200`).all(context.actor.id).map(r => JSON.parse(r.data));
+    const owned = candidates.filter(session =>
       !session.authority_revoked &&
       (!context.session?.id || session.id !== context.session.id) &&
       (session.execution_actor?.id === context.actor.id || session.owner?.id === context.actor.id) &&

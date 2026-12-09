@@ -3,7 +3,7 @@ import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 const handshakeError = (message, code) => Object.assign(new Error(message), { code });
-const retryableHandshake = new Set(['SERVICE_HANDSHAKE_INCOMPLETE', 'ECONNRESET', 'EPIPE']);
+const retryableHandshake = new Set(['SERVICE_HANDSHAKE_INCOMPLETE', 'SERVICE_HANDSHAKE_TIMEOUT', 'ECONNRESET', 'EPIPE', 'EBUSY']);
 
 async function address(dataRoot,type) {
   const root = await stat(resolve(dataRoot), { bigint: true });
@@ -44,14 +44,14 @@ function queryIdentity(endpoint,type,timeoutMs) {
 }
 export async function inspectServiceLock(dataRoot,type) {
   // Missing deployment data is not proof that its previous OS owner stopped.
-  const endpoint=await address(dataRoot,type),deadline=Date.now()+2000;
+  const endpoint=await address(dataRoot,type),deadline=Date.now()+45000;
   for(let attempt=0;;attempt++) {
-    try{return await queryIdentity(endpoint,type,Math.max(1,deadline-Date.now()));}
+    try{return await queryIdentity(endpoint,type,Math.min(10000,Math.max(1,deadline-Date.now())));}
     catch(error){
       // An EOF/reset during shutdown is inconclusive. Only a fresh OS refusal
       // proves absence, and a replacement owner's identity must be preserved.
-      if(attempt>=2||!retryableHandshake.has(error.cause?.code)||Date.now()+25>=deadline)throw error;
-      await new Promise(accept=>setTimeout(accept,25));
+      if(attempt>=6||!retryableHandshake.has(error.cause?.code)||Date.now()+100>=deadline)throw error;
+      await new Promise(accept=>setTimeout(accept,100));
     }
   }
 }

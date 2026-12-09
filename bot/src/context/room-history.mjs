@@ -300,10 +300,75 @@ function extractCompressedRoomMemory(answer, previousSummary) {
   return applied?.text || null;
 }
 
+const DEDUP_ALERT_EVENT_TYPES = new Set(['task.alert', 'session.alert', 'task.audit']);
+
+function compactTailAlerts(tail) {
+  if (!Array.isArray(tail) || !tail.length) return tail;
+  const parsedAlerts = new Array(tail.length).fill(null);
+  const lastIndexByKey = new Map();
+  let changed = false;
+
+  for (let i = 0; i < tail.length; i++) {
+    const msg = tail[i];
+    const text = msg?.role === 'user' && Array.isArray(msg.content) ? msg.content[0]?.text : null;
+    if (typeof text !== 'string' || !text.startsWith('{"type":"current_event"')) continue;
+    let parsed;
+    try { parsed = JSON.parse(text); } catch { continue; }
+    const ev = parsed?.event;
+    if (!ev || !DEDUP_ALERT_EVENT_TYPES.has(ev.type)) continue;
+    if (Array.isArray(ev.session_ids)) {
+      ev.session_count = ev.session_ids.length;
+      delete ev.session_ids;
+      changed = true;
+    }
+    const key = `${ev.type}:${ev.task_id || ''}:${ev.target_session_id || ev.session_id || ''}`;
+    if (lastIndexByKey.has(key)) changed = true;
+    lastIndexByKey.set(key, i);
+    parsedAlerts[i] = { key, parsed };
+  }
+  if (!changed) return tail;
+
+  const mergedOriginIdsByWinner = new Map();
+  const droppedCountByWinner = new Map();
+  for (let i = 0; i < tail.length; i++) {
+    const info = parsedAlerts[i];
+    if (!info) continue;
+    const winner = lastIndexByKey.get(info.key);
+    if (winner === i) continue;
+    const ids = mergedOriginIdsByWinner.get(winner) || [];
+    if (Array.isArray(tail[i].origin_event_ids)) ids.push(...tail[i].origin_event_ids);
+    mergedOriginIdsByWinner.set(winner, ids);
+    droppedCountByWinner.set(winner, (droppedCountByWinner.get(winner) || 0) + 1);
+  }
+
+  const result = [];
+  for (let i = 0; i < tail.length; i++) {
+    const info = parsedAlerts[i];
+    if (!info) {
+      result.push(tail[i]);
+      continue;
+    }
+    if (lastIndexByKey.get(info.key) !== i) continue;
+    const dropped = droppedCountByWinner.get(i) || 0;
+    if (dropped > 0) info.parsed.superseded_duplicate_alerts = dropped;
+    const extraOriginIds = mergedOriginIdsByWinner.get(i) || [];
+    const originIds = extraOriginIds.length
+      ? [...new Set([...extraOriginIds, ...(tail[i].origin_event_ids || [])])]
+      : tail[i].origin_event_ids;
+    result.push({
+      ...tail[i],
+      ...(originIds ? { origin_event_ids: originIds } : {}),
+      content: [{ type: 'text', text: JSON.stringify(info.parsed) }],
+    });
+  }
+  return result;
+}
+
 // Only public Room messages and the previous public summary enter compression.
 // Long-term user rules (selected_material_revisions) are preserved and never stripped first.
 export async function fitRoomHistory(job, compress, system, transcript, tail, budget, boundary, calibrationRatio = 1, userName, callByModelId = null) {
   const effectiveBudget = Math.min(budget, SYNC_ROOM_HISTORY_CAP_TOKENS);
+  const normalizedTail = compactTailAlerts(tail);
   const { publicRoom, history } = boundary;
   const room = publicRoom.room_id ?? job.conversation.space.id;
   const active = new Set(boundary.current.filter(e => e.type === 'message' && e.space?.id === room).map(e => e.id));
@@ -312,7 +377,7 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
     public_event_id: event.id,
   }));
   let currentTranscript = transcript;
-  let privateTurn = [...currentTranscript, ...tail];
+  let privateTurn = [...currentTranscript, ...normalizedTail];
   let summary = publicRoom.summary;
   let start = 0;
   let pruneStage = 0;
@@ -341,10 +406,10 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
     const suffixTokens = contextTokens(suffix, calibrationRatio);
     // 0a) First, if superseded grouped runtime_fact snapshots exist inside currentTranscript, deduplicate them before triggering any LLM compression.
     if (currentTranscript.length && pruneStage === 0) {
-      const deduped = deduplicateGroupedFacts(currentTranscript, tail);
+      const deduped = deduplicateGroupedFacts(currentTranscript, normalizedTail);
       if (deduped.removed > 0) {
         currentTranscript = deduped.messages;
-        privateTurn = [...currentTranscript, ...tail];
+        privateTurn = [...currentTranscript, ...normalizedTail];
         pruneStage = 1;
         continue;
       }
@@ -355,7 +420,7 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
     // prune the oversized tool transcript first instead of wiping the fresh room tail.
     if (currentTranscript.length && pruneStage <= 3 && (suffix.length <= 15 || suffixTokens <= 12_000) &&
         contextTokens(currentTranscript, calibrationRatio) > suffixTokens) {
-      const pruned = pruneOversizedTranscript(job, currentTranscript, tail, pruneStage, callByModelId);
+      const pruned = pruneOversizedTranscript(job, currentTranscript, normalizedTail, pruneStage, callByModelId);
       pruneStage = pruned.nextStage;
       currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
       privateTurn = pruned.privateTurn;
@@ -432,11 +497,18 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
     // 2) Only if public history is fully compacted and the active turn's own transcript still exceeds the physical ceiling,
     // progressively prune older oversized tool outputs / call results and finally collapse narrative turns.
     if (currentTranscript.length && pruneStage <= 3) {
-      const pruned = pruneOversizedTranscript(job, currentTranscript, tail, pruneStage, callByModelId);
+      const pruned = pruneOversizedTranscript(job, currentTranscript, normalizedTail, pruneStage, callByModelId);
       pruneStage = pruned.nextStage;
       currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
       privateTurn = pruned.privateTurn;
       continue;
+    }
+
+    // 3) Safety valve: if the soft sync cap (SYNC_ROOM_HISTORY_CAP_TOKENS) is smaller than the model's real input window
+    // and we have already compacted history and pruned the transcript, allow fitting within the true physical budget.
+    if (effectiveBudget < budget && contextTokens(fixed, calibrationRatio) + contextTokens(suffix, calibrationRatio) <= budget) {
+      publicRoom.usedSummary = summary ?? null;
+      return [system, ...prefix, ...suffix, ...privateTurn, ...coveredNotice];
     }
 
     throw runtimeFailure('context_limit', 'The active turn and Room summary exceed the model window', 413);

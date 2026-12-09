@@ -381,10 +381,11 @@ export class ExecRunner {
       this.releaseEngineCooldown(engineId);
       return null;
     }
+    const remainingMs = Math.max(0, cd.untilMs - Date.now());
     return {
       engine_id: engineId,
       until: cd.untilIso,
-      remaining_ms: Math.max(0, cd.untilMs - Date.now()),
+      remaining_ms: Math.ceil(remainingMs / 30_000) * 30_000,
       reason: cd.reason,
       queued_sessions: cd.waiters.length,
     };

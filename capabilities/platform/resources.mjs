@@ -8,8 +8,11 @@ export class HostResources {
     this.store = store;
     this.periodMs = Number.isSafeInteger(period_ms) && period_ms >= 1000 ? period_ms : defaultPeriodMs;
     this.store.db.exec(`CREATE INDEX IF NOT EXISTS platform_usage_end ON records (json_extract(data,'$.ended_at')) WHERE kind='platform-usage'`);
-    this.currentUsage = this.store.db.prepare(`SELECT data FROM records WHERE kind='platform-usage' AND
-      (json_extract(data,'$.ended_at') IS NULL OR json_extract(data,'$.ended_at')>=?)`);
+    this.currentUsage = this.store.db.prepare(`SELECT data FROM records INDEXED BY platform_usage_end
+      WHERE kind='platform-usage' AND json_extract(data,'$.ended_at') IS NULL
+      UNION ALL
+      SELECT data FROM records INDEXED BY platform_usage_end
+      WHERE kind='platform-usage' AND json_extract(data,'$.ended_at')>=?`);
   }
 
   bounds(time = Date.now()) {
