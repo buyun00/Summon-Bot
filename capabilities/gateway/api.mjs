@@ -747,7 +747,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     if (path === '/api/runtime/activity' && method === 'GET') {
       const activeSessions = platform.activeSessionRecords();
       const liveConvIds = platform.executions?.liveConversationIds?.() || new Set();
-      const allRooms = room.listRooms(user.id) || [];
+      const allRooms = room.rooms(user.id) || [];
       const activeRooms = [];
       let activeExecutions = 0;
       for (const roomItem of allRooms) {
@@ -774,7 +774,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       };
     }
     if (path === '/api/runtime/stop-all' && method === 'POST') {
-      const allRooms = room.listRooms(user.id) || [];
+      const allRooms = room.rooms(user.id) || [];
       const stoppedRoomIds = [];
       for (const roomItem of allRooms) {
         if (roomItem.archived_at) continue;
