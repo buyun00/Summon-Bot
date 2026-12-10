@@ -2531,20 +2531,6 @@ html.dark .folder-action-btn.selected {
   contain-intrinsic-size: auto 96px;
 }
 
-/* Pause infinite decorative animations when desktop window is unfocused/backgrounded */
-html.summon-inactive .composer-glow-halo::before,
-html.summon-inactive .composer-glow-ring::before,
-html.summon-inactive .shimmer-status::after,
-html.summon-inactive .work-dot.is-live::after,
-html.summon-inactive .chat-title-live-dot,
-html.summon-inactive .cv-live-dot,
-html.summon-inactive .cv-edge.is-live,
-html.summon-inactive .goal-step-pulse,
-html.summon-inactive .cwb-rail-fill,
-html.summon-inactive .sending-progress-bar {
-  animation-play-state: paused !important;
-}
-
 /* Outgoing message timestamp: hidden by default, softly revealed on hover */
 .outgoing-time {
   position: absolute;

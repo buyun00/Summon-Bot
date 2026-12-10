@@ -1376,7 +1376,7 @@
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   let pointerPos = null;
   let lastPointerMove = 0;
-  let windowActive = typeof document !== 'undefined' ? !document.hidden && !document.documentElement.classList.contains('summon-inactive') : true;
+  let windowActive = typeof document !== 'undefined' ? !document.hidden : true;
   let rafId = 0;
   let lastTickMs = 0;
   let sleepTimer = 0;
@@ -2119,8 +2119,8 @@
         pointerPos = null;
         stopLoop();
       } else {
-        windowActive = !document.documentElement.classList.contains('summon-inactive');
-        if (windowActive) scheduleTick();
+        windowActive = true;
+        scheduleTick();
       }
     });
 

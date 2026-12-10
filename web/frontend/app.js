@@ -8314,7 +8314,7 @@ function ensureLiveWorkClock() {
   tickLiveWorkTimers();
   if (!liveWorkClockTimer) {
     liveWorkClockTimer = setInterval(() => {
-      if (!isPresenceWindowFocused()) return;
+      if (document.hidden) return;
       if (!$('[data-live-timer],[data-live-cooldown]')) { stopLiveWorkClock(); return; }
       tickLiveWorkTimers();
     }, 1000);
@@ -9152,7 +9152,7 @@ let lastPresenceActive = isPresenceWindowFocused();
 function syncWindowActivity() {
   const focusedNow = isPresenceWindowFocused();
   document.documentElement.classList.toggle('summon-inactive', !focusedNow);
-  window.SummonAvatars?.setActive?.(focusedNow);
+  window.SummonAvatars?.setActive?.(!document.hidden);
   if (focusedNow !== lastPresenceActive) {
     lastPresenceActive = focusedNow;
     if (focusedNow) {
