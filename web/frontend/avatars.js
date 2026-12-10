@@ -1,456 +1,2152 @@
-(function(){var e=[[`cercle`,`圆形`],[`galet`,`卵石`],[`squircle`,`圆角方形`],[`capsule`,`胶囊`],[`triangle`,`三角形`],[`hexagone`,`六边形`],[`nuage`,`云朵`],[`goutte`,`水滴`]].map(([e,t])=>({id:e,label:t})),t=[[`olive`,`橄榄绿`,`#7D824B`],[`sage`,`鼠尾草`,`#648468`],[`clay`,`陶土红`,`#B2634F`],[`apricot`,`杏褐色`,`#BC8053`],[`ochre`,`赭石黄`,`#A87932`],[`mist`,`雾蓝`,`#597C91`],[`violet`,`灰紫`,`#867399`],[`rose`,`豆沙粉`,`#AF7286`],[`graphite`,`石墨蓝`,`#4D5C69`],[`kraft`,`牛皮棕`,`#927057`],[`stone`,`暖石灰`,`#898B80`],[`natural`,`原色纸`,`#DED1B2`]].map(([e,t,n])=>({id:e,name:t,color:n,secondary:`#E6DDC8`,ink:`#414A3C`,paper:`#FFFBF0`})),i=(e,t)=>typeof e==`string`&&/^#[\da-f]{6}$/i.test(e)?e.toUpperCase():t;
-function a(shape) {
-  return e.some(item => item.id === shape) ? shape : 'cercle';
-}
-function o(value = {}) {
-  return {
-    shape: a(value.shape),
-    color: i(value.color, '#7D824B'),
-    secondary: i(value.secondary, '#E6DDC8'),
-    ink: i(value.ink, '#414A3C'),
-    paper: i(value.paper, '#FFFBF0'),
-    image: typeof value.image === 'string' && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value.image) ? value.image : null,
+(() => {
+  'use strict';
+
+  const shapes = [
+    ['cercle', '圆形'], ['galet', '卵石'], ['squircle', '圆角方形'], ['capsule', '胶囊'],
+    ['triangle', '三角形'], ['hexagone', '六边形'], ['nuage', '云朵'], ['goutte', '水滴'],
+  ].map(([id, label]) => ({ id, label }));
+
+  const templates = [
+    ['olive', '橄榄绿', '#7D824B'], ['sage', '鼠尾草', '#648468'], ['clay', '陶土红', '#B2634F'],
+    ['apricot', '杏褐色', '#BC8053'], ['ochre', '赭石黄', '#A87932'], ['mist', '雾蓝', '#597C91'],
+    ['violet', '灰紫', '#867399'], ['rose', '豆沙粉', '#AF7286'], ['graphite', '石墨蓝', '#4D5C69'],
+    ['kraft', '牛皮棕', '#927057'], ['stone', '暖石灰', '#898B80'], ['natural', '原色纸', '#DED1B2'],
+  ].map(([id, name, color]) => ({ id, name, color, secondary: '#E6DDC8', ink: '#414A3C', paper: '#FFFBF0' }));
+
+  const DARK_GLASS_PRESETS = new Map([
+    ['#867399', { top: '#9a80c6', bottom: '#604b88', edge: 'rgba(220, 202, 252, 0.58)', arc: 'rgba(196, 174, 242, 0.88)' }],
+    ['#7D824B', { top: '#969e5a', bottom: '#5e6635', edge: 'rgba(216, 226, 168, 0.52)', arc: 'rgba(194, 206, 138, 0.86)' }],
+    ['#597C91', { top: '#6ca0c2', bottom: '#3f6985', edge: 'rgba(182, 224, 248, 0.56)', arc: 'rgba(154, 204, 236, 0.88)' }],
+    ['#B2634F', { top: '#cf755e', bottom: '#8c4837', edge: 'rgba(248, 186, 168, 0.56)', arc: 'rgba(235, 160, 140, 0.88)' }],
+    ['#648468', { top: '#6ba17a', bottom: '#416b4d', edge: 'rgba(180, 226, 194, 0.54)', arc: 'rgba(154, 208, 170, 0.86)' }],
+    ['#4D5C69', { top: '#70889e', bottom: '#46596b', edge: 'rgba(192, 212, 232, 0.52)', arc: 'rgba(164, 188, 212, 0.84)' }],
+    ['#898B80', { top: '#989b8e', bottom: '#64675d', edge: 'rgba(218, 220, 212, 0.50)', arc: 'rgba(196, 198, 190, 0.84)' }],
+    ['#BC8053', { top: '#d69564', bottom: '#94603a', edge: 'rgba(250, 206, 170, 0.54)', arc: 'rgba(235, 176, 128, 0.86)' }],
+    ['#A87932', { top: '#cca04e', bottom: '#8a6523', edge: 'rgba(246, 216, 148, 0.54)', arc: 'rgba(226, 186, 102, 0.86)' }],
+    ['#AF7286', { top: '#cb88a0', bottom: '#8a5266', edge: 'rgba(244, 194, 212, 0.56)', arc: 'rgba(224, 162, 184, 0.86)' }],
+    ['#927057', { top: '#b28c6e', bottom: '#745740', edge: 'rgba(224, 196, 174, 0.52)', arc: 'rgba(198, 162, 134, 0.84)' }],
+    ['#DED1B2', { top: '#d6c8a8', bottom: '#9c8f73', edge: 'rgba(248, 238, 214, 0.54)', arc: 'rgba(226, 212, 180, 0.84)' }],
+  ]);
+
+  const DEFAULT_VIEW_SPAN = 210.666;
+  const TAU = Math.PI * 2;
+  const clamp = (v, min = 0, max = 1) => (v < min ? min : v > max ? max : v);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const ease = {
+    easeOutCubic: t => 1 - (1 - t) ** 3,
+    easeInOutCubic: t => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2),
+    easeOutQuint: t => 1 - (1 - t) ** 5,
   };
-}
-function s(n,r=0){let i={"bot-engineer":[`squircle`,5],"bot-components":[`hexagone`,0],"bot-qa":[`nuage`,6],lumi:[`cercle`,0],"bot-lumi":[`cercle`,0],"bot-entry":[`cercle`,0],"bot-chatroom":[`capsule`,1],"bot-manager":[`hexagone`,8],"bot-memory":[`galet`,1]},a=5381;for(let e of String(n||`bot-${r}`))a=(Math.imul(a,33)^e.codePointAt(0))>>>0;let[s,c]=i[n]||[e[a%e.length].id,a%t.length];return o({shape:s,...t[c],image:null})}var c=Math.PI*2,l=(e,t=0,n=1)=>e<t?t:e>n?n:e,u=(e,t,n)=>e+(t-e)*n,d={easeOutCubic:e=>1-(1-e)**3,easeInOutCubic:e=>e<.5?4*e**3:1-(-2*e+2)**3/2,easeOutQuint:e=>1-(1-e)**5};function f(e,t,n=0){let r=e/t*c;return .55*Math.sin(r+n)+.3*Math.sin(2*r+n*1.7+1.1)+.15*Math.sin(3*r+n*2.3+2.4)}function p(e){let t=e>>>0;return()=>{t=t+1831565813>>>0;let e=Math.imul(t^t>>>15,1|t);return e=e+Math.imul(e^e>>>7,61|e)^e,((e^e>>>14)>>>0)/4294967296}}var m=e=>Math.round(e*100)/100;function h(e,t=.55,n=.62){let r=(e%360+360)%360,i=(1-Math.abs(2*n-1))*t,a=i*(1-Math.abs(r/60%2-1)),o=n-i/2,[s,c,l]=r<60?[i,a,0]:r<120?[a,i,0]:r<180?[0,i,a]:r<240?[0,a,i]:r<300?[a,0,i]:[i,0,a],u=e=>Math.round((e+o)*255).toString(16).padStart(2,`0`);return`#${u(s)}${u(c)}${u(l)}`}function g(e,t,n,r,i=1){let a=e.phase+t*e.speed*c,o=Math.cos(e.tilt),s=Math.sin(e.tilt),l=Math.sqrt(Math.max(0,1-e.k*e.k)),u=e.sweep*c,d=``,f=``,p=null;for(let t=0;t<=64;t++){let r=a+t/64*u,i=Math.cos(r),c=Math.sin(r),h=e.a*(i*o+c*-s*e.k)+e.cx,g=e.a*(i*s+c*o*e.k)+e.cy,_=e.a*c*l<0,v=m(h*n),y=m(g*n),b=_===p?`L`:`M`;_?f+=`${b}${v} ${y}`:d+=`${b}${v} ${y}`,p=_}let g=Math.cos(e.tilt)*e.a*n,_=Math.sin(e.tilt)*e.a*n;return{id:r,front:d,back:f,width:e.width*n,opacity:i,grad:{x1:m(e.cx*n-g),y1:m(e.cy*n-_),x2:m(e.cx*n+g),y2:m(e.cy*n+_),stops:[h(e.hue),h(e.hue+e.hueSpan*.5),h(e.hue+e.hueSpan)]}}}var _=p(659918),v=Array.from({length:6},(e,t)=>({a:1.3+_()*.1,k:.05+_()*.4,tilt:t/6*Math.PI+_()*.5,speed:3+_()*.7,phase:_()*c,sweep:.6+_()*.25,hue:t*360/6+_()*30,hueSpan:60+_()*60,width:.05+_()*.012,cx:0,cy:.1})),y=Array.from({length:4},(e,t)=>({a:.78+t*.2,k:.05+t*.02,tilt:-.62+t*.05,speed:.3,phase:.06*t,sweep:.4,hue:95+t*62,hueSpan:100,width:.05,cx:0,cy:-.12})),b=[-.557,-.013,.532],x=.165,S=1.25,ee=p(48879),te=Array.from({length:5},(e,t)=>({birth:t*.2,angle:ee()*c,rho:.58+ee()*.18}));function ne(e,t){let n=[];for(let r of te){let i=e-r.birth;if(i<0||i>.62)continue;let a=r.rho*.75**(i*10),o=r.angle+i*100*Math.PI/180;n.push({x:Math.cos(o)*a*t,y:Math.sin(o)*a*t,r:(.04+.028*l(i/.55))*t,depth:l(1-a/.8),opacity:l(i/.06)*l((.62-i)/.08)})}return n}var re=p(49383),C=Array.from({length:4},(e,t)=>{let n=t-1.5;return{a:.85*(1+n*.03),k:.15/.85*(1+n*.16),tilt:34*Math.PI/180+n*.035,speed:210/360,phase:-t*.045+re()*.012,sweep:.34,hue:t*85+re()*20,hueSpan:80,width:.095,cx:0,cy:0}}),w=.129,T=1.003,ie=.15,ae=1.14,oe=.054,se=15.46,E=.186,D=.412,O={yaw:28.49,pitch:28.62,roll:-13},k=e=>e*Math.PI/180;function A(e,t,n){let r=Math.cos(n),i=Math.sin(n);return[[e[0]*r+t[0]*i,e[1]*r+t[1]*i,e[2]*r+t[2]*i],[t[0]*r-e[0]*i,t[1]*r-e[1]*i,t[2]*r-e[2]*i]]}function ce(e,t,n=se){let r=[0,0,1],i=[1,0,0],a=[0,1,0];[r,i]=A(r,i,k(e.yaw)),[a,r]=A(a,r,k(e.pitch)),[i,a]=A(i,a,k(e.roll));let o=e=>{let[o,s]=A(r,i,k(n*e));return{x:o[0]*t,y:o[1]*t,a:s[0],b:s[1],c:a[0],d:a[1],depth:o[2]}};return[o(-1),o(1)]}var le=p(24301),ue=(()=>{let e=[],t=1.4;for(;t<900;)e.push(t),t+=1.9+le()*2.7,le()<.18&&(e.push(t),t+=.24);return e})(),de=.18;function fe(e){for(let t=0;t<ue.length;t++){let n=ue[t];if(e<n)break;let r=(e-n)/de;if(r>=0&&r<=1)return r<.45?1-r/.45:(r-.45)/.55}return 1}function pe(e,t={}){let{wander:n=1,blink:r=!0,float:i=!0}=t;return{dYaw:(f(e,11.3,.4)*5.5+f(e,3.7,2.1)*1.6)*n,dPitch:(f(e,9.1,1.3)*4.2+f(e,4.3,.7)*1.3)*n,dRoll:f(e,13.7,3.2)*2.2*n,lid:r?fe(e):1,driftX:i?f(e,7.9,1.9)*.006:0,driftY:i?f(e,5.3,.3)*.007:0,breath:i?1+Math.sin(e/3.4*Math.PI*2)*.005:1}}function me(e){return .06+.94*l(e)}var j=(e,t,n=0,r=1)=>({w:e,h:t,tilt:n,open:r}),M=(e,t,n=0,r=1)=>[j(e,t,n,r),j(e,t,-n,r)],he=[{id:`neutre`,gaze:{...O},split:se,eyes:[j(E,D),j(E,D)]},{id:`attentif`,gaze:{yaw:4,pitch:5,roll:-4},split:16,eyes:M(.21,.44)},{id:`surpris`,gaze:{yaw:3,pitch:-3,roll:0},split:19,eyes:M(.45,.47)},{id:`excite`,gaze:{yaw:6,pitch:-14,roll:0},split:19.5,eyes:M(.4,.56,-10)},{id:`heureux`,gaze:{yaw:5,pitch:9,roll:0},split:17,eyes:M(.27,.17,14)},{id:`hilare`,gaze:{yaw:4,pitch:14,roll:0},split:18,eyes:M(.34,.13,20)},{id:`colere`,gaze:{yaw:3,pitch:7,roll:0},split:17,eyes:M(.34,.15,30)},{id:`triste`,gaze:{yaw:3,pitch:-13,roll:0},split:16,eyes:M(.22,.4,-28)},{id:`effraye`,gaze:{yaw:2,pitch:-20,roll:0},split:20.5,eyes:M(.4,.6)},{id:`mefiant`,gaze:{yaw:12,pitch:6,roll:-6},split:16,eyes:[j(.21,.4),j(.22,.15)]},{id:`confus`,gaze:{yaw:-14,pitch:3,roll:8},split:16.5,eyes:[j(.2,.44,-18),j(.28,.17,14)]},{id:`curieux`,gaze:{yaw:16,pitch:-9,roll:-15},split:16.5,eyes:[j(.24,.46,-8),j(.2,.38,-8)]},{id:`fier`,gaze:{yaw:5,pitch:17,roll:0},split:17,eyes:M(.3,.15,18)},{id:`timide`,gaze:{yaw:-19,pitch:-14,roll:-7},split:14,eyes:M(.17,.3)},{id:`blase`,gaze:{yaw:-22,pitch:2,roll:0},split:16,eyes:M(.3,.12)},{id:`somnolent`,gaze:{yaw:6,pitch:-9,roll:-3},split:16,eyes:M(.2,.42,0,.42)}],ge=new Map(he.map(e=>[e.id,e])),_e=(e,t,n)=>({w:u(e.w,t.w,n),h:u(e.h,t.h,n),tilt:u(e.tilt??0,t.tilt??0,n),open:u(e.open,t.open,n)});function ve(e,t,n){return{id:t.id,gaze:{yaw:u(e.gaze.yaw,t.gaze.yaw,n),pitch:u(e.gaze.pitch,t.gaze.pitch,n),roll:u(e.gaze.roll,t.gaze.roll,n)},split:u(e.split,t.split,n),eyes:[_e(e.eyes[0],t.eyes[0],n),_e(e.eyes[1],t.eyes[1],n)]}}var ye={egg:[.8369,.8424,.8497,.8585,.8674,.8775,.8878,.8983,.9089,.9185,.9288,.9374,.9445,.9504,.9543,.9559,.9555,.9519,.9466,.9389,.9302,.9193,.9085,.8969,.8852,.8734,.8625,.8513,.8411,.8325,.8243,.8179,.8137,.8112,.8102,.8128,.8178,.8262,.8374,.8518,.8702,.8922,.9169,.9446,.9741,1.0023,1.0267,1.0433,1.0481,1.0393,1.0216,.997,.9697,.9418,.9169,.8949,.876,.8604,.849,.8394,.8337,.8314,.8305,.8326],hexagon:[.921,.9282,.9441,.9706,.9984,1.0059,.9896,.9562,.929,.9124,.9047,.9058,.9157,.9349,.9642,.9873,.9882,.9665,.9336,.9105,.8968,.8918,.8955,.908,.9293,.9611,.982,.9812,.959,.9282,.9089,.8978,.8964,.9026,.9189,.9439,.9778,.999,.9964,.9713,.9439,.9274,.9196,.9206,.9308,.9502,.9799,1.0121,1.0226,1.0071,.9752,.951,.9366,.9316,.9351,.9485,.9711,1.0026,1.0213,1.0155,.9863,.9547,.9347,.9232],triangle:[.7819,.8211,.8747,.944,1.0223,1.096,1.1401,1.134,1.0808,1.0047,.9265,.8603,.8104,.773,.745,.7273,.7151,.7118,.7148,.7245,.7427,.768,.8037,.8518,.9148,.9876,1.0583,1.1073,1.1109,1.0667,.994,.9164,.8482,.7948,.7555,.7261,.7056,.6925,.6859,.6869,.6938,.7084,.7305,.7615,.804,.8595,.9311,1.0092,1.0791,1.1171,1.1054,1.0501,.9779,.905,.845,.799,.7656,.7413,.7258,.716,.7146,.7204,.733,.7528]},be=Array.from({length:64},(e,t)=>t/64*c),N=be.map(Math.cos),P=be.map(Math.sin);function xe(e,t={}){return{radii:[...ye[e]],rot:0,cx:0,cy:0,sx:1,sy:1,...t}}function F(e,t={}){return{radii:Array(64).fill(e),rot:0,cx:0,cy:0,sx:1,sy:1,...t}}function Se(e,t,n,r){let i=r??{radii:Array(64),rot:0,cx:0,cy:0,sx:1,sy:1};for(let r=0;r<64;r++)i.radii[r]=u(e.radii[r]??1,t.radii[r]??1,n);let a=t.rot-e.rot;for(;a>Math.PI;)a-=c;for(;a<-Math.PI;)a+=c;return i.rot=e.rot+a*n,i.cx=u(e.cx,t.cx,n),i.cy=u(e.cy,t.cy,n),i.sx=u(e.sx,t.sx,n),i.sy=u(e.sy,t.sy,n),i}function I(e,t,n=[]){let r=Math.cos(e.rot),i=Math.sin(e.rot);for(let a=0;a<64;a++){let o=e.radii[a]??1,s=o*(N[a]??0),c=o*(P[a]??0),l=s*r-c*i,u=s*i+c*r,d=n[a]??{x:0,y:0};d.x=(l*e.sx+e.cx)*t,d.y=(u*e.sy+e.cy)*t,n[a]=d}return n.length=64,n}function Ce(e,t=1/6){let n=e.length;if(n<3)return``;let r=e[0],i=`M${m(r.x)} ${m(r.y)}`;for(let r=0;r<n;r++){let a=e[(r-1+n)%n],o=e[r],s=e[(r+1)%n],c=e[(r+2)%n],l=o.x+(s.x-a.x)*t,u=o.y+(s.y-a.y)*t,d=s.x-(c.x-o.x)*t,f=s.y-(c.y-o.y)*t;i+=`C${m(l)} ${m(u)} ${m(d)} ${m(f)} ${m(s.x)} ${m(s.y)}`}return`${i}Z`}function L(e,t,n){let r=Array(64).fill(0),i=e.length;for(let a=0;a<64;a++){let o=N[a]??0,s=P[a]??0,c=0;for(let r=0;r<i;r++){let a=e[r],l=e[(r+1)%i],u=l.x-a.x,d=l.y-a.y,f=o*d-s*u;if(Math.abs(f)<1e-9)continue;let p=a.x-t,m=a.y-n,h=(p*d-m*u)/f,g=(p*s-m*o)/f;h>c&&g>=0&&g<=1&&(c=h)}r[a]=c}return r}function R(e,t,n,r,i,a,o=96){let s=r-e,l=i-t,u=Math.hypot(s,l)||1e-6,d=Math.atan2(l,s),f=Math.acos(Math.max(-1,Math.min(1,(n-a)/u))),p=[];for(let r=0;r<=o/2;r++){let i=d+f+(c-2*f)*r/(o/2);p.push({x:e+Math.cos(i)*n,y:t+Math.sin(i)*n})}for(let e=0;e<=o/2;e++){let t=d-f+2*f*e/(o/2);p.push({x:r+Math.cos(t)*a,y:i+Math.sin(t)*a})}return p}function we(e,t){let n=e.length,r=(t/c%1+1)%1*n,i=Math.floor(r);return u(e[i%n]??1,e[(i+1)%n]??1,r-i)}function Te(e,t=1,n=1){return be.map((r,i)=>(Math.abs((N[i]??0)/t)**e+Math.abs((P[i]??0)/n)**e)**(-1/e))}function Ee(e){let t=Array(64).fill(0);for(let n=0;n<64;n++){let r=N[n]??0,i=P[n]??0,a=0;for(let t of e){let e=r*t.x+i*t.y,n=e*e-(t.x*t.x+t.y*t.y-t.r*t.r);if(n<0)continue;let o=e+Math.sqrt(n);o>a&&(a=o)}t[n]=a}return t}function De(e,t,n=10){let r=e.length,i=[],a=(e,t)=>{let n=t.x-e.x,r=t.y-e.y,i=Math.hypot(n,r)||1;return Math.atan2(-n/i,r/i)};for(let o=0;o<r;o++){let s=e[(o-1+r)%r],l=e[o],u=e[(o+1)%r],d=a(s,l),f=a(l,u)-d;for(;f>Math.PI;)f-=c;for(;f<-Math.PI;)f+=c;for(let e=0;e<=n;e++){let r=d+f*e/n;i.push({x:l.x+Math.cos(r)*t,y:l.y+Math.sin(r)*t})}}return i}function Oe(e,t,n,r=0){let i=r*Math.PI/180;return L(De(Array.from({length:e},(r,a)=>{let o=i+a/e*c;return{x:Math.cos(o)*(t-n),y:Math.sin(o)*(t-n)}}),n),0,0)}function ke(e,t=1){if(e.length<3)return``;let n=``;for(let r=0;r<e.length;r++){let i=e[r];n+=`${r===0?`M`:`L`}${m(i.x*t)} ${m(i.y*t)}`}return`${n}Z`}function Ae(e,t){let n=Math.max(e,.01)/2,r=Math.max(t,.01)/2,i=Math.min(n,r);return`M${m(-n)} ${m(-r+i)}A${m(i)} ${m(i)} 0 0 1 ${m(-n+i)} ${m(-r)}L${m(n-i)} ${m(-r)}A${m(i)} ${m(i)} 0 0 1 ${m(n)} ${m(-r+i)}L${m(n)} ${m(r-i)}A${m(i)} ${m(i)} 0 0 1 ${m(n-i)} ${m(r)}L${m(-n+i)} ${m(r)}A${m(i)} ${m(i)} 0 0 1 ${m(-n)} ${m(r-i)}Z`}function z(e,t=1){let n=Math.max(...e);if(n<=0)return e;let r=t/n;return e.map(e=>e*r)}var je=z(Array.from({length:64},(e,t)=>t/64*Math.PI*2).map(e=>1+.075*Math.cos(2*e+.5)+.035*Math.cos(3*e+2.1)),1.02),Me=z(Ee([{x:-.44,y:.2,r:.54},{x:.46,y:.2,r:.5},{x:.02,y:.3,r:.6},{x:-.24,y:-.3,r:.48},{x:.3,y:-.24,r:.44}]),1.02),Ne=z(L(R(0,.28,.66,0,-.96,.05),0,0),1.04),Pe=L(R(-.42,0,.62,.42,0,.62),0,0),Fe=[{id:`cercle`,radii:Array(64).fill(1)},{id:`galet`,radii:je},{id:`squircle`,radii:z(Te(4.2),1.15)},{id:`capsule`,radii:Pe},{id:`triangle`,radii:Oe(3,1.12,.34,-90)},{id:`hexagone`,radii:Oe(6,1.04,.26,0)},{id:`nuage`,radii:Me},{id:`goutte`,radii:Ne}],Ie=new Map(Fe.map(e=>[e.id,e]));new Map([{id:`encre`,hex:`#4D5C69`},{id:`brun`,hex:`#927057`},{id:`rouge`,hex:`#B2634F`},{id:`orange`,hex:`#BC8053`},{id:`ambre`,hex:`#A87932`},{id:`vert`,hex:`#7D824B`},{id:`turquoise`,hex:`#648468`},{id:`bleu`,hex:`#597C91`},{id:`violet`,hex:`#867399`},{id:`rose`,hex:`#AF7286`},{id:`gris`,hex:`#898B80`},{id:`creme`,hex:`#DED1B2`}].map(e=>[e.id,e]));var B=(e,t)=>[{w:e,h:t,open:1},{w:e,h:t,open:1}];function V(e={}){return{sil:F(1),offX:0,offY:0,gaze:{...O},split:se,eyes:B(E,D),eyeAlpha:1,bodyAlpha:1,dots:[],arcs:[],notif:null,dotsBehind:!1,...e}}var Le=-.1875,Re=L(R(0,-.505,.132,0,.13,.075),0,Le),ze=L(R(0,-.2535,.1345,0,.2535,.1345),0,0),Be=(e={})=>({radii:[...Re],rot:0,cx:0,cy:Le,sx:1,sy:1,...e}),Ve=(e={})=>({radii:[...ze],rot:0,cx:0,cy:0,sx:1,sy:1,...e}),He=ke(R(0,0,.118,0,.172,.012)),Ue=.213;function We(e){return xe(`triangle`,{rot:e,cx:-.213*Math.sin(e),cy:Ue*Math.cos(e)})}function Ge(e,t){let n=((e-t*.5)/1.5%1+1)%1;return l((n<.5?.5-.5*Math.cos(n*c):0)*2)}var Ke=[{id:`idle`,duration:2.4,morph:.45,blinkIn:!1,baseFace:!0,baseBody:!0,pose:()=>V()},{id:`thinking`,duration:2.6,morph:.4,baseFace:!1,baseBody:!1,blinkIn:!0,pose:e=>{let t=Ge(e,1),n=.3+.7*d.easeOutCubic(l(e/.3));return V({sil:F(x*(1+(S-1)*t),{cx:b[1]}),eyeAlpha:0,dots:[0,2].map(t=>{let r=Ge(e,t);return{x:b[t]*n,y:0,r:x*(1+(S-1)*r),opacity:.55+.45*r}})})}},{id:`wink`,duration:1.6,morph:.3,blinkIn:!0,baseFace:!1,baseBody:!0,pose:()=>V({gaze:{yaw:-5.37,pitch:4.55,roll:6.7},split:16.25,eyes:[{w:.236,h:.464,open:1},{w:.447,h:.089,open:1}]})},{id:`wide`,duration:1.8,morph:.55,blinkIn:!0,baseFace:!1,baseBody:!0,pose:()=>V({gaze:{yaw:6.92,pitch:-21.96,roll:11.6},split:18.43,eyes:B(.356,.875)})},{id:`alert`,duration:2.4,minDuration:2,morph:.45,baseFace:!1,baseBody:!1,blinkIn:!1,pose:e=>{let t=l(e/1.5),n=d.easeInOutCubic(t)*.82-.087,r=e>1.6?l((e-1.6)/.4):0,i=n*(1-r)+.1*r,a=Math.sin(e*2.5*c)*.005,o=17.7*Math.PI/180;return V({sil:Ve({rot:o,cx:i,cy:-.325-a}),eyeAlpha:0,dots:[{x:i-Math.sin(o)*.58,y:-.325+Math.cos(o)*.58+a*2.8,r:.118,d:He,rot:o*180/Math.PI,opacity:1}]})}},{id:`notify`,duration:2.2,morph:.5,blinkIn:!0,baseFace:!1,baseBody:!0,pose:e=>{let t=l(e/.45),n=1+(ae-1)*Math.sin(t*Math.PI)*(1-t*.35),r=ie*(t<1?n:1),i=-42*Math.PI/180;return V({gaze:{yaw:-21.94,pitch:-5.82,roll:-12.2},split:18.89,eyes:B(.505,.498),notif:{x:Math.cos(i)*T,y:Math.sin(i)*T,r,notch:r+oe}})}},{id:`exclaim`,duration:2,morph:.45,baseFace:!1,baseBody:!1,blinkIn:!1,pose:()=>V({sil:Be(),eyeAlpha:0,dots:[{x:-.012,y:.526,r:.113,opacity:1}]})},{id:`sleep`,duration:2.4,morph:.5,baseFace:!1,baseBody:!1,blinkIn:!1,pose:e=>V({sil:F(.1585,{cy:.11+Math.sin(c/.6*e)*.19}),eyeAlpha:0})},{id:`egg`,duration:1.8,morph:.4,baseFace:!1,baseBody:!1,blinkIn:!0,pose:()=>V({sil:xe(`egg`),gaze:{yaw:19.97,pitch:26.01,roll:-17.1},split:11.07,eyes:B(.164,.385)})},{id:`hexagon`,duration:1.6,morph:.4,baseFace:!1,baseBody:!1,blinkIn:!0,pose:()=>V({sil:xe(`hexagon`),gaze:{yaw:23.11,pitch:24.42,roll:-13.3},split:13.37,eyes:B(.177,.411)})},{id:`play`,duration:2,morph:.5,baseFace:!1,baseBody:!1,blinkIn:!0,pose:e=>{let t=l(e/.35)*l((2.2-e)/.5);return V({sil:We(0),gaze:{yaw:12,pitch:-8,roll:-6},split:15,eyes:B(.18,.34),arcs:y.map((n,r)=>({id:`sw${r}`,seed:{...n,cx:.45-e*.42},t:e,opacity:t}))})}},{id:`orbit`,duration:3.4,minDuration:2.5,morph:.6,baseFace:!1,baseBody:!1,blinkIn:!1,pose:e=>{let t=d.easeInOutCubic(l(e/.35)),n=-c*1.25*e*t,r=d.easeInOutCubic(l((e-1.6)/.9)),i=We(n),a=F(1,{rot:n}),o={radii:i.radii.map((e,t)=>e+(a.radii[t]-e)*r),rot:n,cx:i.cx*(1-r),cy:i.cy*(1-r),sx:1,sy:1},s=l(e/.8)*l((3.6-e)/.9);return V({sil:o,gaze:{yaw:O.yaw+Math.sin(e*6.5)*65*(1-r),pitch:-4+r*32,roll:-13},eyes:B(.18,.34+r*.07),arcs:v.map((t,n)=>({id:`rg${n}`,seed:t,t:e,opacity:s*l((e-n*.13)/.3)}))})}},{id:`swirl`,duration:1.3,minDuration:1.3,morph:.3,baseFace:!0,baseBody:!0,blinkIn:!0,pose:e=>V({arcs:v.slice(0,3).map((t,n)=>({id:`sw${n}`,seed:t,t:e,opacity:l((e-n*.06)/.14)*l((1.22-e)/.34)}))})},{id:`burst`,duration:2.6,minDuration:2.4,morph:.4,baseFace:!1,baseBody:!1,blinkIn:!1,pose:e=>{let t=1-.834*d.easeOutQuint(l(e/.7)),n=d.easeOutQuint(l((e-1.7)/.7));return V({sil:F(t+(1-t)*n),eyeAlpha:l((e-1.85)/.4),dots:ne(e,1),dotsBehind:!0})}},{id:`comet`,duration:2.4,minDuration:2.4,morph:.45,baseFace:!1,baseBody:!1,blinkIn:!1,pose:e=>{let t=1-(1-w)*d.easeOutQuint(l(e/.55)),n=d.easeOutQuint(l((e-1.85)/.6)),r=l((e-.15)/.25)*l((1.95-e)/.3);return V({sil:F(t+(1-t)*n,{cy:Math.sin(l(e/1.7)*Math.PI)*.035}),eyeAlpha:l((e-2)/.35),arcs:C.map((t,n)=>({id:`cm${n}`,seed:t,t:e,opacity:r}))})}},{id:`work`,duration:7.2,morph:.34,baseFace:!1,baseBody:!0,blinkIn:!0,samples:[0,.95,1.95,3.1,4.2,5.25,6.25],pose:e=>{let D=7.2,t=(e%D+D)%D,B=[{t:0,yaw:-25,pitch:14,roll:-9,split:16.5,lw:.215,lh:.44,lt:-4,rw:.195,rh:.39,rt:-4,rot:-.075,ox:-.032,oy:-.024,sx:.985,sy:1.02},{t:1.05,yaw:27,pitch:9,roll:7,split:17,lw:.21,lh:.45,lt:3,rw:.22,rh:.46,rt:3,rot:.075,ox:.036,oy:-.015,sx:1.015,sy:.99},{t:2.1,yaw:18,pitch:-18,roll:4,split:15.8,lw:.225,lh:.34,lt:5,rw:.225,rh:.34,rt:-5,rot:.045,ox:.022,oy:.038,sx:1.032,sy:.968,nod:1},{t:3.3,yaw:-22,pitch:-15,roll:-7,split:16,lw:.21,lh:.39,lt:-5,rw:.21,rh:.39,rt:5,rot:-.065,ox:-.03,oy:.028,sx:1.02,sy:.98,blink:1},{t:4.35,yaw:3,pitch:22,roll:-4,split:18,lw:.24,lh:.48,lt:0,rw:.24,rh:.48,rt:0,rot:-.025,ox:0,oy:-.042,sx:.972,sy:1.035},{t:5.35,yaw:-27,pitch:-2,roll:-6,split:16.2,lw:.2,lh:.43,lt:0,rw:.215,rh:.45,rt:0,rot:-.06,ox:-.034,oy:0,sx:.99,sy:1.01},{t:6.25,yaw:20,pitch:-8,roll:6,split:16.6,lw:.215,lh:.41,lt:6,rw:.215,rh:.41,rt:-6,rot:.055,ox:.024,oy:.02,sx:1.018,sy:.984,blink:1}],idx=B.length-1;for(let i=0;i<B.length;i++)if(t>=B[i].t)idx=i;let cur=B[idx],prev=B[(idx-1+B.length)%B.length],lt=t-cur.t,eg=d.easeOutCubic(l(lt/.26)),eb=d.easeInOutCubic(l(lt/.44)),hold=l((lt-.24)/.35),microY=Math.sin(t*5.4)*2.1*hold,microP=Math.cos(t*4.1)*1.4*hold,nod=cur.nod?Math.sin(l((lt-.25)/.85)*c*2)*hold:0,open=1;if(cur.blink&&lt>=.03&&lt<=.19){let bp=(lt-.03)/.16;open=.08+.92*Math.abs(bp*2-1);}let rot=u(prev.rot,cur.rot,eb)+Math.sin(t*2.9)*.014*hold,ox=u(prev.ox,cur.ox,eb),oy=u(prev.oy,cur.oy,eb)+Math.sin(t*3.8)*.01*hold+nod*.014,sx=u(prev.sx,cur.sx,eb)+nod*.014,sy=u(prev.sy,cur.sy,eb)-nod*.014;return V({sil:F(1,{rot,sx,sy}),offX:ox,offY:oy,gaze:{yaw:u(prev.yaw,cur.yaw,eg)+microY,pitch:u(prev.pitch,cur.pitch,eg)+microP-nod*3.2,roll:u(prev.roll,cur.roll,eb)},split:u(prev.split,cur.split,eg),eyes:[{w:u(prev.lw,cur.lw,eg),h:u(prev.lh,cur.lh,eg),tilt:u(prev.lt,cur.lt,eg),open},{w:u(prev.rw,cur.rw,eg),h:u(prev.rh,cur.rh,eg),tilt:u(prev.rt,cur.rt,eg),open}]})}}],H=new Map(Ke.map(e=>[e.id,e])),U=100,qe=7.1,Je=5.5,Ye=.006,Xe=.007;function Ze(e,t,n){let r=[],i=ce(e.gaze,U,e.split);for(let a=0;a<2;a++){let o=i[a];if(o.depth<=.02)continue;let s=e.eyes[a],c=(s.tilt??0)*Math.PI/180,l=Math.cos(c),u=Math.sin(c),d=o.a*l+o.c*u,f=o.b*l+o.d*u,p=-o.a*u+o.c*l,m=-o.b*u+o.d*l,h=Math.max(s.w*U,.01)/2,g=Math.max(s.h*U,.01)/2,_=Math.min(h,g),v=g>h,y=v?g-_:h-_,b=we(n,Math.atan2(o.y,o.x)-t.rot);r.push({x:o.x*b,y:o.y*b,ax:(v?p:d)*y,ay:(v?m:f)*y,r:_,m:[d,f,p,m]})}return r}function Qe(e,t,n,r,i){let a=r-t,o=i-n,s=a*a+o*o,c=1/0,l=0,u=0;for(let r=0;r<e.length;r++){let i=e[r],d=s>0?((i.x-t)*a+(i.y-n)*o)/s:0;d=d<0?0:d>1?1:d;let f=t+d*a-i.x,p=n+d*o-i.y,m=f*f+p*p;m<c&&(c=m,l=f,u=p)}let d=Math.sqrt(c);return{d,ux:d>1e-9?l/d:0,uy:d>1e-9?u/d:0}}var $e=Math.hypot(Ye,Xe)*U;function et(e,t,n,r){let i=1/0,a=0,o=0;for(let s of t){let t=s.x+n,c=s.y+r,l=Qe(e,t-s.ax,c-s.ay,t+s.ax,c+s.ay),[u,d,f,p]=s.m,m=s.r*Math.hypot(u*l.ux+d*l.uy,f*l.ux+p*l.uy)+$e;l.d-m<i&&(i=l.d-m,a=l.ux,o=l.uy)}return{marge:i,ux:a,uy:o}}var tt=12,nt=8;function rt(e){if(!e.length)return{x:0,y:0};let t=(t,n)=>{let r=1/0;for(let i of e)r=Math.min(r,et(i.contour,i.empreintes,t,n).marge);return r},n=1/0;for(let t of e)n=Math.min(n,et(t.calContour,t.reference,0,0).marge);let r=0,i=0,a=e[0].empreintes;for(let e of a)r-=e.x/a.length,i-=e.y/a.length;let o=Math.max(.35*U,Math.hypot(r,i)*1.25);n=Math.min(n,t(r,i));let s=t(0,0);if(s>=n&&s>=0)return{x:0,y:0};let c=Math.max(n,0),l=0,u=0,d=1/0,f=0,p=0,m=s;for(let e=0;e<tt;e++){let n=e/tt*Math.PI*2,r=Math.cos(n),i=Math.sin(n);if(t(r*o,i*o)<c){for(let e of[.3,.6,1]){let n=t(r*o*e,i*o*e);n>m&&(m=n,f=r*o*e,p=i*o*e)}continue}let a=0,s=o;for(let e=0;e<nt;e++){let e=(a+s)/2;t(r*e,i*e)>=c?s=e:a=e}s<d&&(d=s,l=r*s,u=i*s)}let h=d===1/0?f:l,g=d===1/0?p:u;return{x:+(h/U).toFixed(6),y:+(g/U).toFixed(6)}}function it(e,t,n){return e.baseFace&&n?{gaze:n.gaze,split:n.split,eyes:n.eyes}:{gaze:t.gaze,split:t.split,eyes:t.eyes}}function at(e){if(e.samples)return e.samples;let t=e=>JSON.stringify([e.gaze,e.split,e.eyes,e.sil.rot,e.sil.cx,e.sil.cy,e.sil.sx,e.sil.sy]);return t(e.pose(0))===t(e.pose(e.duration))?[0]:Array.from({length:3},(t,n)=>n/2*e.duration)}function ot(e,t,n){let r=[];for(let i of at(e)){let a=e.pose(i),o=I({...a.sil,radii:t},U),s=I(a.sil,U),c=it(e,a,n),l=[];for(let e of[-7.1,qe])for(let t of[-5.5,Je])l.push({...c,gaze:{yaw:c.gaze.yaw+e,pitch:c.gaze.pitch+t,roll:c.gaze.roll}});for(let e of l)r.push({empreintes:Ze(e,a.sil,t),reference:Ze(e,a.sil,a.sil.radii),contour:o,calContour:s})}return rt(r)}var st={x:0,y:0},ct=(e,t)=>`${e}|${t??``}`;function lt(){return new Map(Fe.map(e=>{let t=new Map;for(let n of Ke){if(!n.baseBody)continue;let r=n.baseFace?[null,...he]:[null];for(let i of r)t.set(ct(n.id,i?.id??null),ot(n,e.radii,i))}return[e.radii,t]}))}var ut=lt();function dt(e,t,n){if(!e)return st;let r=ut.get(e);return r?r.get(ct(t,n))??r.get(ct(t,null))??st:st}var ft={yaw:0,pitch:0,mix:0,spin:0,wander:1},pt=(e,t,n)=>({yaw:u(e.yaw,t.yaw,n),pitch:u(e.pitch,t.pitch,n),mix:u(e.mix,t.mix,n),spin:u(e.spin,t.spin,n),wander:u(e.wander,t.wander,n)}),mt=(e,t,n)=>({w:u(e.w,t.w,n),h:u(e.h,t.h,n),open:u(e.open,t.open,n),tilt:u(e.tilt??0,t.tilt??0,n)});function ht(e,t,n){let r=1-n;return{sil:Se(e.sil,t.sil,n),offX:u(e.offX,t.offX,n),offY:u(e.offY,t.offY,n),gaze:{yaw:u(e.gaze.yaw,t.gaze.yaw,n),pitch:u(e.gaze.pitch,t.gaze.pitch,n),roll:u(e.gaze.roll,t.gaze.roll,n)},split:u(e.split,t.split,n),eyes:[mt(e.eyes[0],t.eyes[0],n),mt(e.eyes[1],t.eyes[1],n)],eyeAlpha:u(e.eyeAlpha,t.eyeAlpha,n),bodyAlpha:u(e.bodyAlpha,t.bodyAlpha,n),dots:[...e.dots.map(e=>({...e,opacity:e.opacity*r})),...t.dots.map(e=>({...e,opacity:e.opacity*n}))],arcs:[...e.arcs.map(e=>({...e,id:`a${e.id}`,opacity:e.opacity*r})),...t.arcs.map(e=>({...e,id:`b${e.id}`,opacity:e.opacity*n}))],notif:n<.5?e.notif:t.notif,dotsBehind:n<.5?e.dotsBehind:t.dotsBehind}}var WORK_SCHEDULE=Object.freeze({rollPeriod:7.2,gestureChance:.6,morph:.34,gestures:Object.freeze([`wink`,`wide`,`notify`,`thinking`,`swirl`,`orbit`,`burst`]),completion:Object.freeze({clip:`wink`,morph:.3,duration:1.6}),fps:20});var gt=class e{scale;cur;prev=null;departFige=null;tCur=0;tPrev=0;posePhase=0;previousPosePhase=0;curMorph=null;lastClock=null;blinkAt=-10;pts=[];shape=null;shapePrev=null;shapeAt=-10;expr=null;exprPrev=null;exprAt=-10;look=ft;lookPrev=ft;lookAt=-10;lookMorph=.24;static SHAPE_MORPH=.45;static LOOK_MORPH=.24;constructor(e=100,t=`idle`,n=null,r=null){this.scale=e,this.cur=t,this.shape=n,this.expr=r}setExpression(e,t=0){e!==this.expr&&(this.exprPrev=this.expr,this.expr=e,this.exprAt=t)}exprAtTime(t){let n=this.expr,r=this.exprPrev;if(!n||!r)return n;let i=(t-this.exprAt)/e.SHAPE_MORPH;return i>=1?n:ve(r,n,d.easeOutQuint(l(i)))}setShape(e,t=0){e!==this.shape&&(this.shapePrev=this.shape,this.shape=e,this.shapeAt=t)}shapeAtTime(t){let n=this.shape,r=this.shapePrev;if(!n||!r)return n;let i=(t-this.shapeAt)/e.SHAPE_MORPH;if(i>=1)return n;let a=d.easeOutQuint(l(i));return n.map((e,t)=>u(r[t]??e,e,a))}setLook(t,n,r=e.LOOK_MORPH){(!t||Number.isFinite(t.yaw+t.pitch+t.mix+t.spin+t.wander))&&(this.lookPrev=this.lookAtTime(n),this.look=t??ft,this.lookAt=n,this.lookMorph=r)}holdLook(e){this.setLook(this.lookAtTime(e),e)}lookAtTime(e){let t=(e-this.lookAt)/this.lookMorph;return t>=1?this.look:pt(this.lookPrev,this.look,d.easeOutQuint(l(t)))}posed(e,t,n,r){let i=e.pose(t);return e.baseBody&&n&&(i={...i,sil:{...i.sil,radii:n}}),e.baseFace&&r&&(i={...i,gaze:r.gaze,split:r.split,eyes:r.eyes}),i}decalageAtTime(t,n){let r=(e,n,r,i)=>{if(r===i)return i;let a=(t-e)/n;if(a>=1)return i;let o=d.easeOutQuint(l(a));return{x:u(r.x,i.x,o),y:u(r.y,i.y,o)}},i=t=>r(this.exprAt,e.SHAPE_MORPH,dt(t,n,this.exprPrev?.id??null),dt(t,n,this.expr?.id??null));return r(this.shapeAt,e.SHAPE_MORPH,i(this.shapePrev),i(this.shape))}get state(){return this.cur}reset(e,t){this.cur=e,this.prev=null,this.departFige=null,this.tCur=t,this.tPrev=t,this.posePhase=0,this.previousPosePhase=0,this.curMorph=null,this.blinkAt=-10}origine(e,t,n,clock=null){if(this.departFige)return this.departFige;if(!this.prev)return null;let r=H.get(this.prev),clk=clock??this.lastClock,prevT=this.prev===`work`&&clk!=null?clk+this.previousPosePhase:Math.max(0,e-this.tPrev+this.previousPosePhase);return this.posed(r,prevT,t,n)}poseComposee(e,clock=null){let t=H.get(this.cur),n=this.shapeAtTime(e),r=this.exprAtTime(e),clk=clock??this.lastClock,curT=this.cur===`work`&&clk!=null?clk+this.posePhase:Math.max(0,e-this.tCur+this.posePhase),i=this.posed(t,curT,n,r),a=e-this.tCur,morph=this.curMorph??t.morph;if(a>=morph)return i;let o=this.origine(e,n,r,clk);return o?ht(o,i,d.easeOutQuint(l(a/morph))):i}setState(e,t,n=0,morphOverride=null,clock=null){if(e===this.cur)return;let r=this.curMorph??H.get(this.cur).morph,i=this.prev!==null&&t-this.tCur<r;this.departFige=i?this.poseComposee(t,clock):null,this.prev=this.cur,this.tPrev=this.tCur,this.previousPosePhase=this.posePhase,this.posePhase=n,this.cur=e,this.tCur=t,this.curMorph=morphOverride,H.get(e)?.blinkIn&&(this.blinkAt=t)}sample(e,clock=null){if(clock!=null)this.lastClock=clock;let t=this.scale,n=H.get(this.cur),r=this.shapeAtTime(e),i=this.exprAtTime(e),clk=clock??this.lastClock,curT=this.cur===`work`&&clk!=null?clk+this.posePhase:Math.max(0,e-this.tCur+this.posePhase),a=this.posed(n,curT,r,i),o=this.decalageAtTime(e,this.cur),morph=this.curMorph??n.morph,s=e-this.tCur,c=s<morph?this.origine(e,r,i,clk):null;if(c){let t=d.easeOutQuint(l(s/morph));a=ht(c,a,t);let r=this.prev;if(r){let n=this.decalageAtTime(e,r);o={x:u(n.x,o.x,t),y:u(n.y,o.y,t)}}}let f=a.eyeAlpha>.01,p=this.lookAtTime(e),h=pe(e,{wander:f?(this.cur===`work`?.16:p.wander):0,blink:f}),_={yaw:u(a.gaze.yaw,p.yaw,p.mix)+h.dYaw-p.spin,pitch:u(a.gaze.pitch,p.pitch,p.mix)+h.dPitch,roll:a.gaze.roll+h.dRoll},v=l((e-this.blinkAt)/.2),y=v<1?Math.abs(v*2-1):1,b=Math.min(h.lid,y),x=a.offX+h.driftX,S=a.offY+h.driftY,ee=Ce(I({...a.sil,cx:a.sil.cx+x,cy:a.sil.cy+S,sy:a.sil.sy*h.breath},t,this.pts)),te=(e,t)=>we(a.sil.radii,Math.atan2(t,e)-a.sil.rot),ne=[];if(a.eyeAlpha>.01){let e=ce(_,t,a.split);for(let n=0;n<2;n++){let r=e[n];if(r.depth<=.02)continue;let i=a.eyes[n],s=te(r.x,r.y),c=(i.tilt??0)*Math.PI/180,u=Math.cos(c),d=Math.sin(c),f=r.a*u+r.c*d,p=r.b*u+r.d*d,h=-r.a*d+r.c*u,g=-r.b*d+r.d*u,_=me(Math.min(b,i.open));ne.push({d:Ae(i.w*t,i.h*t),matrix:`matrix(${m(f)},${m(p*_)},${m(h)},${m(g*_)},${m(r.x*s+(x+o.x)*t)},${m(r.y*s+(S+o.y)*t)})`,alpha:a.eyeAlpha*l(r.depth/.12)})}}let re=a.dots.filter(e=>e.opacity>.01&&e.r>5e-4).map(e=>({...e,x:(e.x+x)*t,y:(e.y+S)*t,r:e.r*t})),C=a.notif?te(a.notif.x,a.notif.y):1,w=a.notif?(a.notif.x*C+x)*t:0,T=a.notif?(a.notif.y*C+S)*t:0,ie=a.notif?{x:w,y:T,r:a.notif.r*t}:null,ae=a.notif?{x:w,y:T,r:a.notif.notch*t}:null;return{bodyPath:ee,bodyAlpha:a.bodyAlpha,eyes:ne,dots:re,dotsBehind:a.dotsBehind,arcs:a.arcs.filter(e=>e.opacity>.01).map(e=>g(e.seed,e.t,t,e.id,e.opacity)),notif:ie,notch:ae}}},W={idle:{duration:6.4,expression:`neutre`,pose:`idle`},think:{duration:6.4,expression:`attentif`,pose:`idle`},work:{duration:WORK_SCHEDULE.rollPeriod,expression:`attentif`,pose:`work`},done:{duration:WORK_SCHEDULE.completion.duration,expression:`neutre`,pose:WORK_SCHEDULE.completion.clip},wait:{duration:6.4,expression:`curieux`,pose:`idle`},confused:{duration:6.4,expression:`confus`,pose:`idle`},failed:{duration:6.4,expression:`triste`,pose:`idle`},asleep:{duration:6.4,expression:`somnolent`,pose:`idle`}};for(let e of Ke)e.id!==`idle`&&!W[e.id]&&(W[e.id]={duration:Math.max(e.duration,e.minDuration||0),expression:`neutre`,pose:e.id,once:[`wink`,`alert`,`exclaim`,`burst`,`swirl`].includes(e.id),fullBody:!e.baseBody});for(let e of ge.keys())W[`expression:`+e]={duration:6.4,expression:e,pose:`idle`};function workPhaseOf(seed){let h=2166136261;for(let ch of String(seed||``))h=Math.imul(h^ch.codePointAt(0),16777619)>>>0;return(h%720)/100}var _t=class{engine;motion=`idle`;changed=0;finished=!1;phase=0;constructor(e,t=`idle`,seed=``){let n=W[t]||W.idle;this.motion=W[t]?t:`idle`,this.phase=workPhaseOf(seed||e),this.engine=new gt(100,n.pose,Ie.get(a(e)).radii,ge.get(n.expression)),this.engine.posePhase=this.motion===`work`?this.phase:0}setSeed(seed){this.phase=workPhaseOf(seed);if(this.motion===`work`)this.engine.posePhase=this.phase}setShape(e,t){this.engine.setShape(Ie.get(a(e)).radii,t)}setMotion(e,t,morphOverride=null,clock=null){let n=W[e]?e:`idle`;if(n===this.motion)return;this.motion=n,this.changed=t,this.finished=!1;let r=W[n],morph=morphOverride??(n===`done`?WORK_SCHEDULE.completion.morph:n===`work`?WORK_SCHEDULE.morph:null);this.engine.setState(r.pose,t,n===`work`?this.phase:0,morph,clock),this.engine.setExpression(ge.get(r.expression),t)}sample(e,clock=null){let doneOutAt=Math.max(0,WORK_SCHEDULE.completion.duration-WORK_SCHEDULE.completion.morph);this.motion===`done`&&!this.finished&&e-this.changed>=doneOutAt&&(this.finished=!0,this.engine.setState(`idle`,e,0,WORK_SCHEDULE.completion.morph,clock));return this.engine.sample(e,clock)}},vt=`http://www.w3.org/2000/svg`,yt=0,G=(e,t={})=>{let n=document.createElementNS(vt,e);for(let[e,r]of Object.entries(t))n.setAttribute(e,String(r));return n};function bt(e,t){let n=[1,3,5].map(t=>parseInt(e.slice(t,t+2),16)/255);return n[0]*.2126+n[1]*.7152+n[2]*.0722>.69?`#485346`:t}var paperGrainReady=false;
-function ensurePaperGrain(){
-  if(paperGrainReady||typeof document===`undefined`)return;
-  if(document.getElementById(`summon-paper-grain-defs`)){paperGrainReady=true;return;}
-  let href=``;
-  try{
-    let cv=document.createElement(`canvas`);
-    cv.width=cv.height=64;
-    let ctx=cv.getContext(`2d`);
-    if(ctx){
-      let img=ctx.createImageData(64,64),d=img.data,rnd=p(12);
-      for(let i=0;i<d.length;i+=4){
-        let v=rnd();
-        let shade=v>.5?255:24;
-        let alpha=Math.round(Math.abs(v-.5)*2*180);
-        d[i]=shade;d[i+1]=shade;d[i+2]=shade;d[i+3]=alpha;
+
+  const normalizeHex = (v, fallback) => (typeof v === 'string' && /^#[\da-f]{6}$/i.test(v) ? v.toUpperCase() : fallback);
+  function normalizeShape(shape) {
+    return shapes.some(item => item.id === shape) ? shape : 'cercle';
+  }
+  function normalize(value = {}) {
+    return {
+      shape: normalizeShape(value.shape),
+      color: normalizeHex(value.color, '#7D824B'),
+      secondary: normalizeHex(value.secondary, '#E6DDC8'),
+      ink: normalizeHex(value.ink, '#414A3C'),
+      paper: normalizeHex(value.paper, '#FFFBF0'),
+      image: typeof value.image === 'string' && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value.image) ? value.image : null,
+    };
+  }
+  function defaults(id, index = 0) {
+    const presets = {
+      'bot-engineer': ['squircle', 5], 'bot-components': ['hexagone', 0], 'bot-qa': ['nuage', 6],
+      lumi: ['cercle', 0], 'bot-lumi': ['cercle', 0], 'bot-entry': ['cercle', 0],
+      'bot-chatroom': ['capsule', 1], 'bot-manager': ['hexagone', 8], 'bot-memory': ['galet', 1],
+    };
+    let h = 5381;
+    for (const ch of String(id || `bot-${index}`)) h = (Math.imul(h, 33) ^ ch.codePointAt(0)) >>> 0;
+    const [shape, colorIdx] = presets[id] || [shapes[h % shapes.length].id, h % templates.length];
+    return normalize({ shape, ...templates[colorIdx], image: null });
+  }
+
+  function parseHexRgb(hex) {
+    return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+  }
+  function mixHex(a, b, t) {
+    if (t <= 0) return a;
+    if (t >= 1) return b;
+    const ar = parseInt(a.slice(1, 3), 16), ag = parseInt(a.slice(3, 5), 16), ab = parseInt(a.slice(5, 7), 16);
+    const br = parseInt(b.slice(1, 3), 16), bg = parseInt(b.slice(3, 5), 16), bb = parseInt(b.slice(5, 7), 16);
+    const h = v => Math.round(v).toString(16).padStart(2, '0');
+    return `#${h(ar + (br - ar) * t)}${h(ag + (bg - ag) * t)}${h(ab + (bb - ab) * t)}`;
+  }
+  function eyeColorFor(fillHex, paperHex) {
+    const [r, g, b] = parseHexRgb(fillHex).map(v => v / 255);
+    return r * 0.2126 + g * 0.7152 + b * 0.0722 > 0.69 ? '#485346' : paperHex;
+  }
+  function glassForColor(hex) {
+    const key = normalizeHex(hex, '#597C91');
+    const preset = DARK_GLASS_PRESETS.get(key);
+    if (preset) return preset;
+    const [r, g, b] = parseHexRgb(key);
+    const top = mixHex(key, '#FFFFFF', 0.16);
+    const bottom = mixHex(key, '#141820', 0.34);
+    const er = Math.min(255, Math.round(r + (255 - r) * 0.48));
+    const eg = Math.min(255, Math.round(g + (255 - g) * 0.48));
+    const eb = Math.min(255, Math.round(b + (255 - b) * 0.48));
+    return {
+      top,
+      bottom,
+      edge: `rgba(${er}, ${eg}, ${eb}, 0.54)`,
+      arc: `rgba(${er}, ${eg}, ${eb}, 0.84)`,
+    };
+  }
+
+  function wave(t, period, phase = 0) {
+    const r = (t / period) * TAU;
+    return 0.55 * Math.sin(r + phase) + 0.3 * Math.sin(2 * r + phase * 1.7 + 1.1) + 0.15 * Math.sin(3 * r + phase * 2.3 + 2.4);
+  }
+  function mulberry32(seed) {
+    let s = seed >>> 0;
+    return () => {
+      s = (s + 1831565813) >>> 0;
+      let t = Math.imul(s ^ (s >>> 15), 1 | s);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function computeArc(seed, t, scale, id, opacity = 1) {
+    const start = seed.phase + t * seed.speed * TAU;
+    const cosT = Math.cos(seed.tilt), sinT = Math.sin(seed.tilt);
+    const depthScale = Math.sqrt(Math.max(0, 1 - seed.k * seed.k));
+    const sweep = seed.sweep * TAU;
+    const front = [];
+    const back = [];
+    let curFront = null;
+    let curBack = null;
+    let prevIsBack = null;
+    for (let i = 0; i <= 64; i++) {
+      const ang = start + (i / 64) * sweep;
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      const x = (seed.a * (ca * cosT + sa * -sinT * seed.k) + seed.cx) * scale;
+      const y = (seed.a * (ca * sinT + sa * cosT * seed.k) + seed.cy) * scale;
+      const isBack = seed.a * sa * depthScale < 0;
+      if (isBack) {
+        if (prevIsBack !== true) { curBack = []; back.push(curBack); }
+        curBack.push(x, y);
+      } else {
+        if (prevIsBack !== false) { curFront = []; front.push(curFront); }
+        curFront.push(x, y);
       }
-      ctx.putImageData(img,0,0);
-      href=cv.toDataURL(`image/png`);
+      prevIsBack = isBack;
     }
-  }catch{}
-  if(!href)return;
-  let host=document.body||document.documentElement;
-  if(!host)return;
-  let svg=G(`svg`,{id:`summon-paper-grain-defs`,"aria-hidden":`true`,focusable:`false`,style:`position:absolute;width:0;height:0;overflow:hidden;pointer-events:none`});
-  let defs=G(`defs`);
-  let pat=G(`pattern`,{id:`summon-paper-grain`,patternUnits:`userSpaceOnUse`,width:64,height:64});
-  pat.append(G(`image`,{href,width:64,height:64}));
-  defs.append(pat);
-  svg.append(defs);
-  host.append(svg);
-  paperGrainReady=true;
-}
-var staticHtmlCache=new Map;
-var xt=class{
-  svg;rig;appearance;time=0;seen=0;requested=`idle`;completedUntil=0;preview=!1;nextExpression=0;
-  workRollAt=0;activeGesture=null;gestureUntil=0;lastGesture=null;
-  followPointer=!1;aiming=!1;tracking=!1;
-  body;backing;edge;maskBody;eyes;groupOutline;groupBackingOutline;
-  backArcs;frontArcs;backDots;frontDots;material;notification;notch;paperFill;
-  palette={};paletteFrom={};paletteTarget={};paletteChanged=0;paletteSettled=!0;
-  lastBodyPath=``;lastBodyAlpha=``;lastEyes=[``,``];hadDots=!1;lastNotif=``;lastNotch=``;
-  lastAimKey=``;lastWallMs=0;
-  constructor(e,t,n,rOverride,identity=``){
-    ensurePaperGrain();
-    this.appearance=e,this.rig=new _t(e.shape,n,identity||`${e.shape}|${e.color}`),this.requested=n;
-    if(n===`work`)this.workRollAt=WORK_SCHEDULE.rollPeriod;
-    let r=rOverride||`paper-avatar-${++yt}`;
-    this.svg=G(`svg`,{xmlns:vt,viewBox:`-105.333 -105.333 210.666 210.666`,width:t,height:t,"aria-hidden":`true`,class:`summon-bot-face`,style:`display:block;flex:none;overflow:visible`});
-    let i=G(`defs`),a=G(`mask`,{id:`${r}-mask`,maskUnits:`userSpaceOnUse`,x:-158,y:-158,width:316,height:316});
-    this.maskBody=G(`path`,{fill:`#fff`}),a.append(this.maskBody);
-    this.eyes=[G(`path`,{fill:`#000`}),G(`path`,{fill:`#000`})];
-    this.notch=G(`circle`,{fill:`#000`});
-    a.append(...this.eyes,this.notch),i.append(a);
-    this.backArcs=G(`g`),this.frontArcs=G(`g`),this.backDots=G(`g`),this.frontDots=G(`g`);
-    this.notification=G(`circle`,{fill:`#6A92BA`,display:`none`});
-    this.groupOutline=G(`path`,{class:`paper-avatar-outline`,display:`none`});
-    this.groupBackingOutline=G(`path`,{class:`paper-avatar-outline`,display:`none`,transform:`translate(4.5 5.5) rotate(-3)`});
-    this.backing=G(`path`,{transform:`translate(4.5 5.5) rotate(-3)`,stroke:`#CFC4AB`,"stroke-width":.65});
-    this.body=G(`path`);
-    this.edge=G(`path`,{fill:`none`,"stroke-opacity":.16,"stroke-width":.75});
-    let s=G(`g`,{mask:`url(#${r}-mask)`});
-    this.paperFill=G(`rect`,{x:-158,y:-158,width:316,height:316,"data-paper-fill":``});
-    s.append(this.paperFill,G(`rect`,{x:-158,y:-158,width:316,height:316,fill:`url(#summon-paper-grain)`,opacity:.16}));
-    this.material=G(`g`);
-    this.material.append(this.groupBackingOutline,this.groupOutline,this.backing,this.body,s,this.edge);
-    this.svg.append(i,this.backArcs,this.backDots,this.material,this.frontDots,this.notification,this.frontArcs);
-    this.setAppearance(e),this.draw(this.rig.sample(0,0));
+    return { id, front, back, width: seed.width * scale, opacity };
   }
-  setAppearance(e){
-    e.shape!==this.appearance.shape&&this.rig.setShape(e.shape,this.time);
-    let t={paint:e.color,back:e.secondary,eyes:bt(e.color,e.paper),edge:e.ink};
-    if(t.paint!==this.paletteTarget.paint||t.back!==this.paletteTarget.back||t.eyes!==this.paletteTarget.eyes||t.edge!==this.paletteTarget.edge){
-      this.paletteFrom={...this.palette};
-      this.paletteTarget=t;
-      this.paletteChanged=this.time;
-      let instant=!this.palette.paint||q.matches;
-      if(instant)this.palette={...t};
-      this.paletteSettled=!1;
+
+  const rndOrbit = mulberry32(659918);
+  const orbitSeeds = Array.from({ length: 6 }, (_, i) => ({
+    a: 1.3 + rndOrbit() * 0.1, k: 0.05 + rndOrbit() * 0.4,
+    tilt: (i / 6) * Math.PI + rndOrbit() * 0.5, speed: 3 + rndOrbit() * 0.7,
+    phase: rndOrbit() * TAU, sweep: 0.6 + rndOrbit() * 0.25,
+    hue: (i * 360) / 6 + rndOrbit() * 30, hueSpan: 60 + rndOrbit() * 60,
+    width: 0.05 + rndOrbit() * 0.012, cx: 0, cy: 0.1,
+  }));
+  const playSeeds = Array.from({ length: 4 }, (_, i) => ({
+    a: 0.78 + i * 0.2, k: 0.05 + i * 0.02, tilt: -0.62 + i * 0.05,
+    speed: 0.3, phase: 0.06 * i, sweep: 0.4, hue: 95 + i * 62, hueSpan: 100,
+    width: 0.05, cx: 0, cy: -0.12,
+  }));
+  const thinkXs = [-0.557, -0.013, 0.532], thinkBaseR = 0.165, thinkPeak = 1.25;
+  const rndBurst = mulberry32(48879);
+  const burstSeeds = Array.from({ length: 5 }, (_, i) => ({ birth: i * 0.2, angle: rndBurst() * TAU, rho: 0.58 + rndBurst() * 0.18 }));
+  function sampleBurstDots(t, scale) {
+    const out = [];
+    for (const s of burstSeeds) {
+      const age = t - s.birth;
+      if (age < 0 || age > 0.62) continue;
+      const r = s.rho * 0.75 ** (age * 10);
+      const ang = s.angle + (age * 100 * Math.PI) / 180;
+      out.push({
+        x: Math.cos(ang) * r * scale,
+        y: Math.sin(ang) * r * scale,
+        r: (0.04 + 0.028 * clamp(age / 0.55)) * scale,
+        depth: clamp(1 - r / 0.8),
+        opacity: clamp(age / 0.06) * clamp((0.62 - age) / 0.08),
+      });
     }
-    this.appearance=e;
-    if(!this.paletteSettled)this.paintPalette();
+    return out;
   }
-  paintPalette(){
-    if(this.paletteSettled)return;
-    let raw=q.matches?1:Math.min(1,(this.time-this.paletteChanged)/.42);
-    let e=1-(1-raw)**3;
-    for(let[t,n]of Object.entries(this.paletteTarget)){
-      let r=this.paletteFrom[t]||n;
-      this.palette[t]=raw>=1?n:`#`+[1,3,5].map(t=>Math.round(parseInt(r.slice(t,t+2),16)+(parseInt(n.slice(t,t+2),16)-parseInt(r.slice(t,t+2),16))*e).toString(16).padStart(2,`0`)).join(``);
-    }
-    this.backing.setAttribute(`fill`,this.palette.back);
-    this.body.setAttribute(`fill`,this.palette.eyes);
-    this.edge.setAttribute(`stroke`,this.palette.edge);
-    this.paperFill.setAttribute(`fill`,this.palette.paint);
-    if(raw>=1)this.paletteSettled=!0;
+  const rndComet = mulberry32(49383);
+  const cometSeeds = Array.from({ length: 4 }, (_, i) => {
+    const n = i - 1.5;
+    return {
+      a: 0.85 * (1 + n * 0.03), k: (0.15 / 0.85) * (1 + n * 0.16),
+      tilt: (34 * Math.PI) / 180 + n * 0.035, speed: 210 / 360,
+      phase: -i * 0.045 + rndComet() * 0.012, sweep: 0.34,
+      hue: i * 85 + rndComet() * 20, hueSpan: 80, width: 0.095, cx: 0, cy: 0,
+    };
+  });
+
+  const cometMinScale = 0.129, notifDist = 1.003, notifBaseR = 0.15, notifPop = 1.14, notifNotchGap = 0.054;
+  const BASE_SPLIT = 15.46, EYE_W = 0.186, EYE_H = 0.412, BASE_GAZE = { yaw: 28.49, pitch: 28.62, roll: -13 };
+  const deg2rad = d => (d * Math.PI) / 180;
+  function rotBasis(a, b, rad) {
+    const c = Math.cos(rad), s = Math.sin(rad);
+    return [
+      [a[0] * c + b[0] * s, a[1] * c + b[1] * s, a[2] * c + b[2] * s],
+      [b[0] * c - a[0] * s, b[1] * c - a[1] * s, b[2] * c - a[2] * s],
+    ];
   }
-  arcs(e,t,n){
-    for(;e.children.length>t.length;)e.lastElementChild.remove();
-    for(let r=0;r<t.length;r++){
-      let item=t[r],i=e.children[r];
-      if(!i){i=G(`path`,{fill:`none`,"stroke-linecap":`round`});e.append(i);}
-      i.setAttribute(`d`,item[n]);
-      i.setAttribute(`stroke`,this.appearance.color);
-      i.setAttribute(`stroke-width`,String(item.width));
-      i.setAttribute(`opacity`,String(item.opacity*.8));
-    }
+  function projectEyes(gaze, scale, split = BASE_SPLIT) {
+    let fwd = [0, 0, 1], right = [1, 0, 0], up = [0, 1, 0];
+    [fwd, right] = rotBasis(fwd, right, deg2rad(gaze.yaw));
+    [up, fwd] = rotBasis(up, fwd, deg2rad(gaze.pitch));
+    [right, up] = rotBasis(right, up, deg2rad(gaze.roll));
+    const side = sign => {
+      const [p, ax] = rotBasis(fwd, right, deg2rad(split * sign));
+      return { x: p[0] * scale, y: p[1] * scale, a: ax[0], b: ax[1], c: up[0], d: up[1], depth: p[2] };
+    };
+    return [side(-1), side(1)];
   }
-  draw(e){
-    if(e.bodyPath!==this.lastBodyPath){
-      this.lastBodyPath=e.bodyPath;
-      this.body.setAttribute(`d`,e.bodyPath);
-      this.backing.setAttribute(`d`,e.bodyPath);
-      this.edge.setAttribute(`d`,e.bodyPath);
-      this.maskBody.setAttribute(`d`,e.bodyPath);
-      this.groupOutline.setAttribute(`d`,e.bodyPath);
-      this.groupBackingOutline.setAttribute(`d`,e.bodyPath);
+
+  const rndBlink = mulberry32(24301);
+  const blinkTimes = (() => {
+    const out = [];
+    let t = 1.4;
+    while (t < 900) {
+      out.push(t);
+      t += 1.9 + rndBlink() * 2.7;
+      if (rndBlink() < 0.18) { out.push(t); t += 0.24; }
     }
-    for(let t=0;t<2;t++){
-      let eye=e.eyes[t],n=this.eyes[t];
-      if(!eye){
-        if(this.lastEyes[t]!==`none`){this.lastEyes[t]=`none`;n.setAttribute(`opacity`,`0`);}
+    return out;
+  })();
+  const BLINK_DUR = 0.18;
+  function sampleBlink(t) {
+    for (let i = 0; i < blinkTimes.length; i++) {
+      const start = blinkTimes[i];
+      if (t < start) break;
+      const p = (t - start) / BLINK_DUR;
+      if (p >= 0 && p <= 1) return p < 0.45 ? 1 - p / 0.45 : (p - 0.45) / 0.55;
+    }
+    return 1;
+  }
+  function sampleAmbient(t, opts = {}) {
+    const { wander = 1, blink = true, float = true } = opts;
+    return {
+      dYaw: (wave(t, 11.3, 0.4) * 5.5 + wave(t, 3.7, 2.1) * 1.6) * wander,
+      dPitch: (wave(t, 9.1, 1.3) * 4.2 + wave(t, 4.3, 0.7) * 1.3) * wander,
+      dRoll: wave(t, 13.7, 3.2) * 2.2 * wander,
+      lid: blink ? sampleBlink(t) : 1,
+      driftX: float ? wave(t, 7.9, 1.9) * 0.006 : 0,
+      driftY: float ? wave(t, 5.3, 0.3) * 0.007 : 0,
+      breath: float ? 1 + Math.sin((t / 3.4) * TAU) * 0.005 : 1,
+    };
+  }
+  const lidScale = v => 0.06 + 0.94 * clamp(v);
+
+  const eyeSpec = (w, h, tilt = 0, open = 1) => ({ w, h, tilt, open });
+  const symEyes = (w, h, tilt = 0, open = 1) => [eyeSpec(w, h, tilt, open), eyeSpec(w, h, -tilt, open)];
+  const expressionsList = [
+    { id: 'neutre', gaze: { ...BASE_GAZE }, split: BASE_SPLIT, eyes: [eyeSpec(EYE_W, EYE_H), eyeSpec(EYE_W, EYE_H)] },
+    { id: 'attentif', gaze: { yaw: 4, pitch: 5, roll: -4 }, split: 16, eyes: symEyes(0.21, 0.44) },
+    { id: 'surpris', gaze: { yaw: 3, pitch: -3, roll: 0 }, split: 19, eyes: symEyes(0.45, 0.47) },
+    { id: 'excite', gaze: { yaw: 6, pitch: -14, roll: 0 }, split: 19.5, eyes: symEyes(0.4, 0.56, -10) },
+    { id: 'heureux', gaze: { yaw: 5, pitch: 9, roll: 0 }, split: 17, eyes: symEyes(0.27, 0.17, 14) },
+    { id: 'hilare', gaze: { yaw: 4, pitch: 14, roll: 0 }, split: 18, eyes: symEyes(0.34, 0.13, 20) },
+    { id: 'colere', gaze: { yaw: 3, pitch: 7, roll: 0 }, split: 17, eyes: symEyes(0.34, 0.15, 30) },
+    { id: 'triste', gaze: { yaw: 3, pitch: -13, roll: 0 }, split: 16, eyes: symEyes(0.22, 0.4, -28) },
+    { id: 'effraye', gaze: { yaw: 2, pitch: -20, roll: 0 }, split: 20.5, eyes: symEyes(0.4, 0.6) },
+    { id: 'mefiant', gaze: { yaw: 12, pitch: 6, roll: -6 }, split: 16, eyes: [eyeSpec(0.21, 0.4), eyeSpec(0.22, 0.15)] },
+    { id: 'confus', gaze: { yaw: -14, pitch: 3, roll: 8 }, split: 16.5, eyes: [eyeSpec(0.2, 0.44, -18), eyeSpec(0.28, 0.17, 14)] },
+    { id: 'curieux', gaze: { yaw: 16, pitch: -9, roll: -15 }, split: 16.5, eyes: [eyeSpec(0.24, 0.46, -8), eyeSpec(0.2, 0.38, -8)] },
+    { id: 'fier', gaze: { yaw: 5, pitch: 17, roll: 0 }, split: 17, eyes: symEyes(0.3, 0.15, 18) },
+    { id: 'timide', gaze: { yaw: -19, pitch: -14, roll: -7 }, split: 14, eyes: symEyes(0.17, 0.3) },
+    { id: 'blase', gaze: { yaw: -22, pitch: 2, roll: 0 }, split: 16, eyes: symEyes(0.3, 0.12) },
+    { id: 'somnolent', gaze: { yaw: 6, pitch: -9, roll: -3 }, split: 16, eyes: symEyes(0.2, 0.42, 0, 0.42) },
+  ];
+  const expressionsMap = new Map(expressionsList.map(item => [item.id, item]));
+  const lerpEye = (a, b, t) => ({ w: lerp(a.w, b.w, t), h: lerp(a.h, b.h, t), tilt: lerp(a.tilt ?? 0, b.tilt ?? 0, t), open: lerp(a.open, b.open, t) });
+  function lerpExpr(a, b, t) {
+    return {
+      id: b.id,
+      gaze: { yaw: lerp(a.gaze.yaw, b.gaze.yaw, t), pitch: lerp(a.gaze.pitch, b.gaze.pitch, t), roll: lerp(a.gaze.roll, b.gaze.roll, t) },
+      split: lerp(a.split, b.split, t),
+      eyes: [lerpEye(a.eyes[0], b.eyes[0], t), lerpEye(a.eyes[1], b.eyes[1], t)],
+    };
+  }
+
+  const presetRadii = {
+    egg: [0.8369, 0.8424, 0.8497, 0.8585, 0.8674, 0.8775, 0.8878, 0.8983, 0.9089, 0.9185, 0.9288, 0.9374, 0.9445, 0.9504, 0.9543, 0.9559, 0.9555, 0.9519, 0.9466, 0.9389, 0.9302, 0.9193, 0.9085, 0.8969, 0.8852, 0.8734, 0.8625, 0.8513, 0.8411, 0.8325, 0.8243, 0.8179, 0.8137, 0.8112, 0.8102, 0.8128, 0.8178, 0.8262, 0.8374, 0.8518, 0.8702, 0.8922, 0.9169, 0.9446, 0.9741, 1.0023, 1.0267, 1.0433, 1.0481, 1.0393, 1.0216, 0.997, 0.9697, 0.9418, 0.9169, 0.8949, 0.876, 0.8604, 0.849, 0.8394, 0.8337, 0.8314, 0.8305, 0.8326],
+    hexagon: [0.921, 0.9282, 0.9441, 0.9706, 0.9984, 1.0059, 0.9896, 0.9562, 0.929, 0.9124, 0.9047, 0.9058, 0.9157, 0.9349, 0.9642, 0.9873, 0.9882, 0.9665, 0.9336, 0.9105, 0.8968, 0.8918, 0.8955, 0.908, 0.9293, 0.9611, 0.982, 0.9812, 0.959, 0.9282, 0.9089, 0.8978, 0.8964, 0.9026, 0.9189, 0.9439, 0.9778, 0.999, 0.9964, 0.9713, 0.9439, 0.9274, 0.9196, 0.9206, 0.9308, 0.9502, 0.9799, 1.0121, 1.0226, 1.0071, 0.9752, 0.951, 0.9366, 0.9316, 0.9351, 0.9485, 0.9711, 1.0026, 1.0213, 1.0155, 0.9863, 0.9547, 0.9347, 0.9232],
+    triangle: [0.7819, 0.8211, 0.8747, 0.944, 1.0223, 1.096, 1.1401, 1.134, 1.0808, 1.0047, 0.9265, 0.8603, 0.8104, 0.773, 0.745, 0.7273, 0.7151, 0.7118, 0.7148, 0.7245, 0.7427, 0.768, 0.8037, 0.8518, 0.9148, 0.9876, 1.0583, 1.1073, 1.1109, 1.0667, 0.994, 0.9164, 0.8482, 0.7948, 0.7555, 0.7261, 0.7056, 0.6925, 0.6859, 0.6869, 0.6938, 0.7084, 0.7305, 0.7615, 0.804, 0.8595, 0.9311, 1.0092, 1.0791, 1.1171, 1.1054, 1.0501, 0.9779, 0.905, 0.845, 0.799, 0.7656, 0.7413, 0.7258, 0.716, 0.7146, 0.7204, 0.733, 0.7528],
+  };
+
+  const angles64 = Array.from({ length: 64 }, (_, i) => (i / 64) * TAU);
+  const cos64 = angles64.map(Math.cos);
+  const sin64 = angles64.map(Math.sin);
+  const silFromPreset = (name, overrides = {}) => ({ radii: [...presetRadii[name]], rot: 0, cx: 0, cy: 0, sx: 1, sy: 1, ...overrides });
+  const circleSil = (r, overrides = {}) => ({ radii: Array(64).fill(r), rot: 0, cx: 0, cy: 0, sx: 1, sy: 1, ...overrides });
+
+  function lerpSil(a, b, t, out) {
+    const res = out ?? { radii: Array(64), rot: 0, cx: 0, cy: 0, sx: 1, sy: 1 };
+    for (let i = 0; i < 64; i++) res.radii[i] = lerp(a.radii[i] ?? 1, b.radii[i] ?? 1, t);
+    let dr = b.rot - a.rot;
+    while (dr > Math.PI) dr -= TAU;
+    while (dr < -Math.PI) dr += TAU;
+    res.rot = a.rot + dr * t;
+    res.cx = lerp(a.cx, b.cx, t);
+    res.cy = lerp(a.cy, b.cy, t);
+    res.sx = lerp(a.sx, b.sx, t);
+    res.sy = lerp(a.sy, b.sy, t);
+    return res;
+  }
+
+  function silPoints(sil, scale, out = []) {
+    const cr = Math.cos(sil.rot), sr = Math.sin(sil.rot);
+    for (let i = 0; i < 64; i++) {
+      const r = sil.radii[i] ?? 1;
+      const vx = r * cos64[i], vy = r * sin64[i];
+      const rx = vx * cr - vy * sr, ry = vx * sr + vy * cr;
+      const pt = out[i] ?? { x: 0, y: 0 };
+      pt.x = (rx * sil.sx + sil.cx) * scale;
+      pt.y = (ry * sil.sy + sil.cy) * scale;
+      out[i] = pt;
+    }
+    out.length = 64;
+    return out;
+  }
+
+  function buildBodyPath2D(pts, tension = 1 / 6) {
+    const n = pts.length;
+    const path = new Path2D();
+    if (n < 3) return path;
+    path.moveTo(pts[0].x, pts[0].y);
+    for (let i = 0; i < n; i++) {
+      const p0 = pts[(i - 1 + n) % n];
+      const p1 = pts[i];
+      const p2 = pts[(i + 1) % n];
+      const p3 = pts[(i + 2) % n];
+      path.bezierCurveTo(
+        p1.x + (p2.x - p0.x) * tension,
+        p1.y + (p2.y - p0.y) * tension,
+        p2.x - (p3.x - p1.x) * tension,
+        p2.y - (p3.y - p1.y) * tension,
+        p2.x,
+        p2.y,
+      );
+    }
+    path.closePath();
+    return path;
+  }
+
+  function raycastPoly(poly, ox, oy) {
+    const out = Array(64).fill(0);
+    const n = poly.length;
+    for (let i = 0; i < 64; i++) {
+      const dx = cos64[i], dy = sin64[i];
+      let best = 0;
+      for (let j = 0; j < n; j++) {
+        const a = poly[j], b = poly[(j + 1) % n];
+        const ex = b.x - a.x, ey = b.y - a.y;
+        const det = dx * ey - dy * ex;
+        if (Math.abs(det) < 1e-9) continue;
+        const px = a.x - ox, py = a.y - oy;
+        const t = (px * ey - py * ex) / det;
+        const u = (px * dy - py * dx) / det;
+        if (t > best && u >= 0 && u <= 1) best = t;
+      }
+      out[i] = best;
+    }
+    return out;
+  }
+
+  function capsulePoly(x1, y1, r1, x2, y2, r2, steps = 96) {
+    const dx = x2 - x1, dy = y2 - y1;
+    const dist = Math.hypot(dx, dy) || 1e-6;
+    const ang = Math.atan2(dy, dx);
+    const phi = Math.acos(Math.max(-1, Math.min(1, (r1 - r2) / dist)));
+    const pts = [];
+    for (let i = 0; i <= steps / 2; i++) {
+      const a = ang + phi + ((TAU - 2 * phi) * i) / (steps / 2);
+      pts.push({ x: x1 + Math.cos(a) * r1, y: y1 + Math.sin(a) * r1 });
+    }
+    for (let i = 0; i <= steps / 2; i++) {
+      const a = ang - phi + (2 * phi * i) / (steps / 2);
+      pts.push({ x: x2 + Math.cos(a) * r2, y: y2 + Math.sin(a) * r2 });
+    }
+    return pts;
+  }
+
+  function sampleRadius(radii, angle) {
+    const n = radii.length;
+    const idx = ((((angle / TAU) % 1) + 1) % 1) * n;
+    const i = Math.floor(idx);
+    return lerp(radii[i % n] ?? 1, radii[(i + 1) % n] ?? 1, idx - i);
+  }
+
+  function superellipseRadii(p, rx = 1, ry = 1) {
+    return angles64.map((_, i) => (Math.abs(cos64[i] / rx) ** p + Math.abs(sin64[i] / ry) ** p) ** (-1 / p));
+  }
+  function unionCirclesRadii(circles) {
+    const out = Array(64).fill(0);
+    for (let i = 0; i < 64; i++) {
+      const dx = cos64[i], dy = sin64[i];
+      let best = 0;
+      for (const c of circles) {
+        const b = dx * c.x + dy * c.y;
+        const disc = b * b - (c.x * c.x + c.y * c.y - c.r * c.r);
+        if (disc < 0) continue;
+        const t = b + Math.sqrt(disc);
+        if (t > best) best = t;
+      }
+      out[i] = best;
+    }
+    return out;
+  }
+  function roundPoly(verts, radius, segs = 10) {
+    const n = verts.length, pts = [];
+    const normAng = (a, b) => {
+      const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
+      return Math.atan2(-dx / len, dy / len);
+    };
+    for (let i = 0; i < n; i++) {
+      const prev = verts[(i - 1 + n) % n], cur = verts[i], next = verts[(i + 1) % n];
+      const a0 = normAng(prev, cur);
+      let da = normAng(cur, next) - a0;
+      while (da > Math.PI) da -= TAU;
+      while (da < -Math.PI) da += TAU;
+      for (let j = 0; j <= segs; j++) {
+        const a = a0 + (da * j) / segs;
+        pts.push({ x: cur.x + Math.cos(a) * radius, y: cur.y + Math.sin(a) * radius });
+      }
+    }
+    return pts;
+  }
+  function regularRoundedRadii(sides, r, corner, rotDeg = 0) {
+    const r0 = deg2rad(rotDeg);
+    return raycastPoly(
+      roundPoly(
+        Array.from({ length: sides }, (_, i) => {
+          const a = r0 + (i / sides) * TAU;
+          return { x: Math.cos(a) * (r - corner), y: Math.sin(a) * (r - corner) };
+        }),
+        corner,
+      ),
+      0,
+      0,
+    );
+  }
+  function normalizeRadii(arr, targetMax = 1) {
+    const mx = Math.max(...arr);
+    if (mx <= 0) return arr;
+    const f = targetMax / mx;
+    return arr.map(v => v * f);
+  }
+
+  const shapeCatalog = [
+    { id: 'cercle', radii: Array(64).fill(1) },
+    { id: 'galet', radii: normalizeRadii(angles64.map(a => 1 + 0.075 * Math.cos(2 * a + 0.5) + 0.035 * Math.cos(3 * a + 2.1)), 1.02) },
+    { id: 'squircle', radii: normalizeRadii(superellipseRadii(4.2), 1.15) },
+    { id: 'capsule', radii: raycastPoly(capsulePoly(-0.42, 0, 0.62, 0.42, 0, 0.62), 0, 0) },
+    { id: 'triangle', radii: regularRoundedRadii(3, 1.12, 0.34, -90) },
+    { id: 'hexagone', radii: regularRoundedRadii(6, 1.04, 0.26, 0) },
+    { id: 'nuage', radii: normalizeRadii(unionCirclesRadii([{ x: -0.44, y: 0.2, r: 0.54 }, { x: 0.46, y: 0.2, r: 0.5 }, { x: 0.02, y: 0.3, r: 0.6 }, { x: -0.24, y: -0.3, r: 0.48 }, { x: 0.3, y: -0.24, r: 0.44 }]), 1.02) },
+    { id: 'goutte', radii: normalizeRadii(raycastPoly(capsulePoly(0, 0.28, 0.66, 0, -0.96, 0.05), 0, 0), 1.04) },
+  ];
+  const shapeMap = new Map(shapeCatalog.map(item => [item.id, item]));
+
+  const pairEyes = (w, h) => [{ w, h, open: 1 }, { w, h, open: 1 }];
+  function makePose(overrides = {}) {
+    return {
+      sil: circleSil(1), offX: 0, offY: 0, gaze: { ...BASE_GAZE }, split: BASE_SPLIT,
+      eyes: pairEyes(EYE_W, EYE_H), eyeAlpha: 1, bodyAlpha: 1, dots: [], arcs: [],
+      notif: null, dotsBehind: false, ...overrides,
+    };
+  }
+
+  const exclaimCy = -0.1875;
+  const exclaimRadii = raycastPoly(capsulePoly(0, -0.505, 0.132, 0, 0.13, 0.075), 0, exclaimCy);
+  const alertBarRadii = raycastPoly(capsulePoly(0, -0.2535, 0.1345, 0, 0.2535, 0.1345), 0, 0);
+  const exclaimSil = (ov = {}) => ({ radii: [...exclaimRadii], rot: 0, cx: 0, cy: exclaimCy, sx: 1, sy: 1, ...ov });
+  const alertBarSil = (ov = {}) => ({ radii: [...alertBarRadii], rot: 0, cx: 0, cy: 0, sx: 1, sy: 1, ...ov });
+  const alertDotPts = capsulePoly(0, 0, 0.118, 0, 0.172, 0.012);
+  const alertDotPath2D = (() => {
+    const path = new Path2D();
+    for (let i = 0; i < alertDotPts.length; i++) {
+      const pt = alertDotPts[i];
+      if (i === 0) path.moveTo(pt.x * 100, pt.y * 100);
+      else path.lineTo(pt.x * 100, pt.y * 100);
+    }
+    path.closePath();
+    return path;
+  })();
+  const triOrbit = rot => silFromPreset('triangle', { rot, cx: -0.213 * Math.sin(rot), cy: 0.213 * Math.cos(rot) });
+  const thinkPulse = (t, i) => {
+    const p = ((((t - i * 0.5) / 1.5) % 1) + 1) % 1;
+    return clamp((p < 0.5 ? 0.5 - 0.5 * Math.cos(p * TAU) : 0) * 2);
+  };
+
+  const posesList = [
+    { id: 'idle', duration: 2.4, morph: 0.45, blinkIn: false, baseFace: true, baseBody: true, pose: () => makePose() },
+    {
+      id: 'thinking', duration: 2.6, morph: 0.4, baseFace: false, baseBody: false, blinkIn: true,
+      pose: t => {
+        const mid = thinkPulse(t, 1);
+        const spread = 0.3 + 0.7 * ease.easeOutCubic(clamp(t / 0.3));
+        return makePose({
+          sil: circleSil(thinkBaseR * (1 + (thinkPeak - 1) * mid), { cx: thinkXs[1] }),
+          eyeAlpha: 0,
+          dots: [0, 2].map(idx => {
+            const k = thinkPulse(t, idx);
+            return { x: thinkXs[idx] * spread, y: 0, r: thinkBaseR * (1 + (thinkPeak - 1) * k), opacity: 0.55 + 0.45 * k };
+          }),
+        });
+      },
+    },
+    {
+      id: 'wink', duration: 1.6, morph: 0.3, blinkIn: true, baseFace: false, baseBody: true,
+      pose: () => makePose({ gaze: { yaw: -5.37, pitch: 4.55, roll: 6.7 }, split: 16.25, eyes: [{ w: 0.236, h: 0.464, open: 1 }, { w: 0.447, h: 0.089, open: 1 }] }),
+    },
+    {
+      id: 'wide', duration: 1.8, morph: 0.55, blinkIn: true, baseFace: false, baseBody: true,
+      pose: () => makePose({ gaze: { yaw: 6.92, pitch: -21.96, roll: 11.6 }, split: 18.43, eyes: pairEyes(0.356, 0.875) }),
+    },
+    {
+      id: 'alert', duration: 2.4, minDuration: 2, morph: 0.45, baseFace: false, baseBody: false, blinkIn: false,
+      pose: t => {
+        const p = clamp(t / 1.5);
+        const slide = ease.easeInOutCubic(p) * 0.82 - 0.087;
+        const settle = t > 1.6 ? clamp((t - 1.6) / 0.4) : 0;
+        const cx = slide * (1 - settle) + 0.1 * settle;
+        const bob = Math.sin(t * 2.5 * TAU) * 0.005;
+        const rot = deg2rad(17.7);
+        return makePose({
+          sil: alertBarSil({ rot, cx, cy: -0.325 - bob }),
+          eyeAlpha: 0,
+          dots: [{ x: cx - Math.sin(rot) * 0.58, y: -0.325 + Math.cos(rot) * 0.58 + bob * 2.8, r: 0.118, path2d: alertDotPath2D, rot: 17.7, opacity: 1 }],
+        });
+      },
+    },
+    {
+      id: 'notify', duration: 2.2, morph: 0.5, blinkIn: true, baseFace: false, baseBody: true,
+      pose: t => {
+        const p = clamp(t / 0.45);
+        const pop = 1 + (notifPop - 1) * Math.sin(p * Math.PI) * (1 - p * 0.35);
+        const r = notifBaseR * (p < 1 ? pop : 1);
+        const ang = deg2rad(-42);
+        return makePose({
+          gaze: { yaw: -21.94, pitch: -5.82, roll: -12.2 }, split: 18.89, eyes: pairEyes(0.505, 0.498),
+          notif: { x: Math.cos(ang) * notifDist, y: Math.sin(ang) * notifDist, r, notch: r + notifNotchGap },
+        });
+      },
+    },
+    {
+      id: 'exclaim', duration: 2, morph: 0.45, baseFace: false, baseBody: false, blinkIn: false,
+      pose: () => makePose({ sil: exclaimSil(), eyeAlpha: 0, dots: [{ x: -0.012, y: 0.526, r: 0.113, opacity: 1 }] }),
+    },
+    {
+      id: 'sleep', duration: 2.4, morph: 0.5, baseFace: false, baseBody: false, blinkIn: false,
+      pose: t => makePose({ sil: circleSil(0.1585, { cy: 0.11 + Math.sin((TAU / 0.6) * t) * 0.19 }), eyeAlpha: 0 }),
+    },
+    {
+      id: 'egg', duration: 1.8, morph: 0.4, baseFace: false, baseBody: false, blinkIn: true,
+      pose: () => makePose({ sil: silFromPreset('egg'), gaze: { yaw: 19.97, pitch: 26.01, roll: -17.1 }, split: 11.07, eyes: pairEyes(0.164, 0.385) }),
+    },
+    {
+      id: 'hexagon', duration: 1.6, morph: 0.4, baseFace: false, baseBody: false, blinkIn: true,
+      pose: () => makePose({ sil: silFromPreset('hexagon'), gaze: { yaw: 23.11, pitch: 24.42, roll: -13.3 }, split: 13.37, eyes: pairEyes(0.177, 0.411) }),
+    },
+    {
+      id: 'play', duration: 2, morph: 0.5, baseFace: false, baseBody: false, blinkIn: true,
+      pose: t => {
+        const alpha = clamp(t / 0.35) * clamp((2.2 - t) / 0.5);
+        return makePose({
+          sil: triOrbit(0), gaze: { yaw: 12, pitch: -8, roll: -6 }, split: 15, eyes: pairEyes(0.18, 0.34),
+          arcs: playSeeds.map((seed, i) => ({ id: `sw${i}`, seed: { ...seed, cx: 0.45 - t * 0.42 }, t, opacity: alpha })),
+        });
+      },
+    },
+    {
+      id: 'orbit', duration: 3.4, minDuration: 2.5, morph: 0.6, baseFace: false, baseBody: false, blinkIn: false,
+      pose: t => {
+        const spinRamp = ease.easeInOutCubic(clamp(t / 0.35));
+        const rot = -TAU * 1.25 * t * spinRamp;
+        const backToCircle = ease.easeInOutCubic(clamp((t - 1.6) / 0.9));
+        const tri = triOrbit(rot), cir = circleSil(1, { rot });
+        const sil = {
+          radii: tri.radii.map((r, i) => r + (cir.radii[i] - r) * backToCircle),
+          rot, cx: tri.cx * (1 - backToCircle), cy: tri.cy * (1 - backToCircle), sx: 1, sy: 1,
+        };
+        const env = clamp(t / 0.8) * clamp((3.6 - t) / 0.9);
+        return makePose({
+          sil,
+          gaze: { yaw: BASE_GAZE.yaw + Math.sin(t * 6.5) * 65 * (1 - backToCircle), pitch: -4 + backToCircle * 32, roll: -13 },
+          eyes: pairEyes(0.18, 0.34 + backToCircle * 0.07),
+          arcs: orbitSeeds.map((seed, i) => ({ id: `rg${i}`, seed, t, opacity: env * clamp((t - i * 0.13) / 0.3) })),
+        });
+      },
+    },
+    {
+      id: 'swirl', duration: 1.3, minDuration: 1.3, morph: 0.3, baseFace: true, baseBody: true, blinkIn: true,
+      pose: t => makePose({
+        arcs: orbitSeeds.slice(0, 3).map((seed, i) => ({ id: `sw${i}`, seed, t, opacity: clamp((t - i * 0.06) / 0.14) * clamp((1.22 - t) / 0.34) })),
+      }),
+    },
+    {
+      id: 'burst', duration: 2.6, minDuration: 2.4, morph: 0.4, baseFace: false, baseBody: false, blinkIn: false,
+      pose: t => {
+        const shrink = 1 - 0.834 * ease.easeOutQuint(clamp(t / 0.7));
+        const expand = ease.easeOutQuint(clamp((t - 1.7) / 0.7));
+        return makePose({ sil: circleSil(shrink + (1 - shrink) * expand), eyeAlpha: clamp((t - 1.85) / 0.4), dots: sampleBurstDots(t, 1), dotsBehind: true });
+      },
+    },
+    {
+      id: 'comet', duration: 2.4, minDuration: 2.4, morph: 0.45, baseFace: false, baseBody: false, blinkIn: false,
+      pose: t => {
+        const shrink = 1 - (1 - cometMinScale) * ease.easeOutQuint(clamp(t / 0.55));
+        const expand = ease.easeOutQuint(clamp((t - 1.85) / 0.6));
+        const alpha = clamp((t - 0.15) / 0.25) * clamp((1.95 - t) / 0.3);
+        return makePose({
+          sil: circleSil(shrink + (1 - shrink) * expand, { cy: Math.sin(clamp(t / 1.7) * Math.PI) * 0.035 }),
+          eyeAlpha: clamp((t - 2) / 0.35),
+          arcs: cometSeeds.map((seed, i) => ({ id: `cm${i}`, seed, t, opacity: alpha })),
+        });
+      },
+    },
+    {
+      id: 'work', duration: 7.2, morph: 0.34, baseFace: false, baseBody: true, blinkIn: true,
+      samples: [0, 0.95, 1.95, 3.1, 4.2, 5.25, 6.25],
+      pose: rawT => {
+        const D = 7.2, t = ((rawT % D) + D) % D;
+        const beats = [
+          { t: 0, yaw: -25, pitch: 14, roll: -9, split: 16.5, lw: 0.215, lh: 0.44, lt: -4, rw: 0.195, rh: 0.39, rt: -4, rot: -0.075, ox: -0.032, oy: -0.024, sx: 0.985, sy: 1.02 },
+          { t: 1.05, yaw: 27, pitch: 9, roll: 7, split: 17, lw: 0.21, lh: 0.45, lt: 3, rw: 0.22, rh: 0.46, rt: 3, rot: 0.075, ox: 0.036, oy: -0.015, sx: 1.015, sy: 0.99 },
+          { t: 2.1, yaw: 18, pitch: -18, roll: 4, split: 15.8, lw: 0.225, lh: 0.34, lt: 5, rw: 0.225, rh: 0.34, rt: -5, rot: 0.045, ox: 0.022, oy: 0.038, sx: 1.032, sy: 0.968, nod: 1 },
+          { t: 3.3, yaw: -22, pitch: -15, roll: -7, split: 16, lw: 0.21, lh: 0.39, lt: -5, rw: 0.21, rh: 0.39, rt: 5, rot: -0.065, ox: -0.03, oy: 0.028, sx: 1.02, sy: 0.98, blink: 1 },
+          { t: 4.35, yaw: 3, pitch: 22, roll: -4, split: 18, lw: 0.24, lh: 0.48, lt: 0, rw: 0.24, rh: 0.48, rt: 0, rot: -0.025, ox: 0, oy: -0.042, sx: 0.972, sy: 1.035 },
+          { t: 5.35, yaw: -27, pitch: -2, roll: -6, split: 16.2, lw: 0.2, lh: 0.43, lt: 0, rw: 0.215, rh: 0.45, rt: 0, rot: -0.06, ox: -0.034, oy: 0, sx: 0.99, sy: 1.01 },
+          { t: 6.25, yaw: 20, pitch: -8, roll: 6, split: 16.6, lw: 0.215, lh: 0.41, lt: 6, rw: 0.215, rh: 0.41, rt: -6, rot: 0.055, ox: 0.024, oy: 0.02, sx: 1.018, sy: 0.984, blink: 1 },
+        ];
+        let idx = beats.length - 1;
+        for (let i = 0; i < beats.length; i++) if (t >= beats[i].t) idx = i;
+        const cur = beats[idx], prev = beats[(idx - 1 + beats.length) % beats.length];
+        const lt = t - cur.t;
+        const eg = ease.easeOutCubic(clamp(lt / 0.26));
+        const eb = ease.easeInOutCubic(clamp(lt / 0.44));
+        const hold = clamp((lt - 0.24) / 0.35);
+        const microY = Math.sin(t * 5.4) * 2.1 * hold;
+        const microP = Math.cos(t * 4.1) * 1.4 * hold;
+        const nod = cur.nod ? Math.sin(clamp((lt - 0.25) / 0.85) * TAU * 2) * hold : 0;
+        let open = 1;
+        if (cur.blink && lt >= 0.03 && lt <= 0.19) {
+          const bp = (lt - 0.03) / 0.16;
+          open = 0.08 + 0.92 * Math.abs(bp * 2 - 1);
+        }
+        const rot = lerp(prev.rot, cur.rot, eb) + Math.sin(t * 2.9) * 0.014 * hold;
+        const ox = lerp(prev.ox, cur.ox, eb);
+        const oy = lerp(prev.oy, cur.oy, eb) + Math.sin(t * 3.8) * 0.01 * hold + nod * 0.014;
+        const sx = lerp(prev.sx, cur.sx, eb) + nod * 0.014;
+        const sy = lerp(prev.sy, cur.sy, eb) - nod * 0.014;
+        return makePose({
+          sil: circleSil(1, { rot, sx, sy }),
+          offX: ox, offY: oy,
+          gaze: { yaw: lerp(prev.yaw, cur.yaw, eg) + microY, pitch: lerp(prev.pitch, cur.pitch, eg) + microP - nod * 3.2, roll: lerp(prev.roll, cur.roll, eb) },
+          split: lerp(prev.split, cur.split, eg),
+          eyes: [
+            { w: lerp(prev.lw, cur.lw, eg), h: lerp(prev.lh, cur.lh, eg), tilt: lerp(prev.lt, cur.lt, eg), open },
+            { w: lerp(prev.rw, cur.rw, eg), h: lerp(prev.rh, cur.rh, eg), tilt: lerp(prev.rt, cur.rt, eg), open },
+          ],
+        });
+      },
+    },
+  ];
+  const posesMap = new Map(posesList.map(p => [p.id, p]));
+
+  // Lazy-memoized eye safe-margin offset calculation (zero startup freeze)
+  const UNIT = 100, WANDER_YAW = 7.1, WANDER_PITCH = 5.5, DRIFT_PAD = Math.hypot(0.006, 0.007) * UNIT;
+  const ZERO_OFFSET = { x: 0, y: 0 };
+  const offsetMemo = new WeakMap();
+  function eyeFootprints(face, sil, radii) {
+    const out = [];
+    const proj = projectEyes(face.gaze, UNIT, face.split);
+    for (let i = 0; i < 2; i++) {
+      const o = proj[i];
+      if (o.depth <= 0.02) continue;
+      const eye = face.eyes[i];
+      const rad = deg2rad(eye.tilt ?? 0), ct = Math.cos(rad), st = Math.sin(rad);
+      const a = o.a * ct + o.c * st, b = o.b * ct + o.d * st;
+      const c = -o.a * st + o.c * ct, d = -o.b * st + o.d * ct;
+      const hw = Math.max(eye.w * UNIT, 0.01) / 2, hh = Math.max(eye.h * UNIT, 0.01) / 2;
+      const r = Math.min(hw, hh), tall = hh > hw, seg = tall ? hh - r : hw - r;
+      const radScale = sampleRadius(radii, Math.atan2(o.y, o.x) - sil.rot);
+      out.push({ x: o.x * radScale, y: o.y * radScale, ax: (tall ? c : a) * seg, ay: (tall ? d : b) * seg, r, m: [a, b, c, d] });
+    }
+    return out;
+  }
+  function segDist(contour, x1, y1, x2, y2) {
+    const dx = x2 - x1, dy = y2 - y1, len2 = dx * dx + dy * dy;
+    let best2 = Infinity, bx = 0, by = 0;
+    for (let i = 0; i < contour.length; i++) {
+      const pt = contour[i];
+      let t = len2 > 0 ? ((pt.x - x1) * dx + (pt.y - y1) * dy) / len2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const fx = x1 + t * dx - pt.x, fy = y1 + t * dy - pt.y;
+      const d2 = fx * fx + fy * fy;
+      if (d2 < best2) { best2 = d2; bx = fx; by = fy; }
+    }
+    const d = Math.sqrt(best2);
+    return { d, ux: d > 1e-9 ? bx / d : 0, uy: d > 1e-9 ? by / d : 0 };
+  }
+  function evalMargin(contour, prints, ox, oy) {
+    let minM = Infinity;
+    for (const s of prints) {
+      const x = s.x + ox, y = s.y + oy;
+      const q = segDist(contour, x - s.ax, y - s.ay, x + s.ax, y + s.ay);
+      const [a, b, c, d] = s.m;
+      const m = s.r * Math.hypot(a * q.ux + b * q.uy, c * q.ux + d * q.uy) + DRIFT_PAD;
+      if (q.d - m < minM) minM = q.d - m;
+    }
+    return minM;
+  }
+  function computeFaceOffset(poseDef, radii, expr) {
+    if (!poseDef?.baseBody) return ZERO_OFFSET;
+    const sampleTimes = poseDef.samples || (() => {
+      const p0 = poseDef.pose(0), p1 = poseDef.pose(poseDef.duration);
+      const sig = p => JSON.stringify([p.gaze, p.split, p.eyes, p.sil.rot, p.sil.cx, p.sil.cy, p.sil.sx, p.sil.sy]);
+      return sig(p0) === sig(p1) ? [0] : [0, poseDef.duration * 0.5, poseDef.duration];
+    })();
+    const cases = [];
+    for (const t of sampleTimes) {
+      const p = poseDef.pose(t);
+      const contour = silPoints({ ...p.sil, radii }, UNIT);
+      const calContour = silPoints(p.sil, UNIT);
+      const face = poseDef.baseFace && expr ? { gaze: expr.gaze, split: expr.split, eyes: expr.eyes } : { gaze: p.gaze, split: p.split, eyes: p.eyes };
+      for (const dy of [-WANDER_YAW, WANDER_YAW]) {
+        for (const dp of [-WANDER_PITCH, WANDER_PITCH]) {
+          const f = { ...face, gaze: { yaw: face.gaze.yaw + dy, pitch: face.gaze.pitch + dp, roll: face.gaze.roll } };
+          cases.push({ prints: eyeFootprints(f, p.sil, radii), ref: eyeFootprints(f, p.sil, p.sil.radii), contour, calContour });
+        }
+      }
+    }
+    if (!cases.length) return ZERO_OFFSET;
+    const score = (x, y) => { let m = Infinity; for (const item of cases) m = Math.min(m, evalMargin(item.contour, item.prints, x, y)); return m; };
+    let target = Infinity;
+    for (const item of cases) target = Math.min(target, evalMargin(item.calContour, item.ref, 0, 0));
+    let cx = 0, cy = 0;
+    for (const p of cases[0].prints) { cx -= p.x / cases[0].prints.length; cy -= p.y / cases[0].prints.length; }
+    const maxR = Math.max(0.35 * UNIT, Math.hypot(cx, cy) * 1.25);
+    target = Math.min(target, score(cx, cy));
+    const s0 = score(0, 0);
+    if (s0 >= target && s0 >= 0) return ZERO_OFFSET;
+    const goal = Math.max(target, 0);
+    let bestD = Infinity, bestX = 0, bestY = 0, fbScore = s0, fbX = 0, fbY = 0;
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * TAU, dx = Math.cos(a), dy = Math.sin(a);
+      if (score(dx * maxR, dy * maxR) < goal) {
+        for (const k of [0.3, 0.6, 1]) {
+          const sc = score(dx * maxR * k, dy * maxR * k);
+          if (sc > fbScore) { fbScore = sc; fbX = dx * maxR * k; fbY = dy * maxR * k; }
+        }
         continue;
       }
-      let sig=`${eye.d}|${eye.matrix}|${eye.alpha}`;
-      if(sig!==this.lastEyes[t]){
-        this.lastEyes[t]=sig;
-        n.setAttribute(`d`,eye.d);
-        n.setAttribute(`transform`,eye.matrix);
-        n.setAttribute(`opacity`,String(eye.alpha));
+      let lo = 0, hi = maxR;
+      for (let j = 0; j < 8; j++) {
+        const mid = (lo + hi) * 0.5;
+        if (score(dx * mid, dy * mid) >= goal) hi = mid; else lo = mid;
+      }
+      if (hi < bestD) { bestD = hi; bestX = dx * hi; bestY = dy * hi; }
+    }
+    const rx = bestD === Infinity ? fbX : bestX;
+    const ry = bestD === Infinity ? fbY : bestY;
+    return { x: +(rx / UNIT).toFixed(6), y: +(ry / UNIT).toFixed(6) };
+  }
+  function getFaceOffset(radii, poseId, exprId) {
+    if (!radii) return ZERO_OFFSET;
+    let map = offsetMemo.get(radii);
+    if (!map) { map = new Map(); offsetMemo.set(radii, map); }
+    const poseDef = posesMap.get(poseId);
+    if (!poseDef?.baseBody) return ZERO_OFFSET;
+    const effectiveExprId = poseDef.baseFace ? (exprId || '') : '';
+    const key = `${poseId}|${effectiveExprId}`;
+    let cached = map.get(key);
+    if (!cached) {
+      cached = computeFaceOffset(poseDef, radii, effectiveExprId ? expressionsMap.get(effectiveExprId) : null);
+      map.set(key, cached);
+    }
+    return cached;
+  }
+
+  const NEUTRAL_LOOK = { yaw: 0, pitch: 0, mix: 0, spin: 0, wander: 1 };
+  const lerpLook = (a, b, t) => ({
+    yaw: lerp(a.yaw, b.yaw, t), pitch: lerp(a.pitch, b.pitch, t),
+    mix: lerp(a.mix, b.mix, t), spin: lerp(a.spin, b.spin, t), wander: lerp(a.wander, b.wander, t),
+  });
+  function lerpPose(a, b, t) {
+    const r = 1 - t;
+    return {
+      sil: lerpSil(a.sil, b.sil, t),
+      offX: lerp(a.offX, b.offX, t), offY: lerp(a.offY, b.offY, t),
+      gaze: { yaw: lerp(a.gaze.yaw, b.gaze.yaw, t), pitch: lerp(a.gaze.pitch, b.gaze.pitch, t), roll: lerp(a.gaze.roll, b.gaze.roll, t) },
+      split: lerp(a.split, b.split, t),
+      eyes: [lerpEye(a.eyes[0], b.eyes[0], t), lerpEye(a.eyes[1], b.eyes[1], t)],
+      eyeAlpha: lerp(a.eyeAlpha, b.eyeAlpha, t),
+      bodyAlpha: lerp(a.bodyAlpha, b.bodyAlpha, t),
+      dots: [...a.dots.map(d => ({ ...d, opacity: d.opacity * r })), ...b.dots.map(d => ({ ...d, opacity: d.opacity * t }))],
+      arcs: [...a.arcs.map(d => ({ ...d, id: `a${d.id}`, opacity: d.opacity * r })), ...b.arcs.map(d => ({ ...d, id: `b${d.id}`, opacity: d.opacity * t }))],
+      notif: t < 0.5 ? a.notif : b.notif,
+      dotsBehind: t < 0.5 ? a.dotsBehind : b.dotsBehind,
+    };
+  }
+
+  const WORK_SCHEDULE = Object.freeze({
+    rollPeriod: 7.2,
+    gestureChance: 0.6,
+    morph: 0.34,
+    gestures: Object.freeze(['wink', 'wide', 'notify', 'thinking', 'swirl', 'orbit', 'burst']),
+    completion: Object.freeze({ clip: 'wink', morph: 0.3, duration: 1.6 }),
+    fps: 30,
+  });
+
+  const STATES = {
+    idle: { duration: 6.4, expression: 'neutre', pose: 'idle' },
+    think: { duration: 6.4, expression: 'attentif', pose: 'idle' },
+    work: { duration: WORK_SCHEDULE.rollPeriod, expression: 'attentif', pose: 'work' },
+    done: { duration: WORK_SCHEDULE.completion.duration, expression: 'neutre', pose: WORK_SCHEDULE.completion.clip },
+    wait: { duration: 6.4, expression: 'curieux', pose: 'idle' },
+    confused: { duration: 6.4, expression: 'confus', pose: 'idle' },
+    failed: { duration: 6.4, expression: 'triste', pose: 'idle' },
+    asleep: { duration: 6.4, expression: 'somnolent', pose: 'idle' },
+  };
+  for (const p of posesList) {
+    if (p.id !== 'idle' && !STATES[p.id]) {
+      STATES[p.id] = {
+        duration: Math.max(p.duration, p.minDuration || 0),
+        expression: 'neutre',
+        pose: p.id,
+        once: ['wink', 'alert', 'exclaim', 'burst', 'swirl'].includes(p.id),
+        fullBody: !p.baseBody,
+      };
+    }
+  }
+  for (const exprId of expressionsMap.keys()) {
+    STATES[`expression:${exprId}`] = { duration: 6.4, expression: exprId, pose: 'idle' };
+  }
+
+  function workPhaseOf(seed) {
+    let h = 2166136261;
+    for (const ch of String(seed || '')) h = Math.imul(h ^ ch.codePointAt(0), 16777619) >>> 0;
+    return (h % 720) / 100;
+  }
+
+  class PaperEngine {
+    static SHAPE_MORPH = 0.45;
+    static LOOK_MORPH = 0.24;
+    constructor(scale = 100, cur = 'idle', shape = null, expr = null) {
+      this.scale = scale;
+      this.cur = cur;
+      this.prev = null;
+      this.frozenStart = null;
+      this.tCur = 0;
+      this.tPrev = 0;
+      this.posePhase = 0;
+      this.previousPosePhase = 0;
+      this.curMorph = null;
+      this.lastClock = null;
+      this.blinkAt = -10;
+      this.pts = [];
+      this.shape = shape;
+      this.shapePrev = null;
+      this.shapeAt = -10;
+      this.expr = expr;
+      this.exprPrev = null;
+      this.exprAt = -10;
+      this.look = NEUTRAL_LOOK;
+      this.lookPrev = NEUTRAL_LOOK;
+      this.lookAt = -10;
+      this.lookMorph = 0.24;
+    }
+    setExpression(expr, t = 0) {
+      if (expr !== this.expr) { this.exprPrev = this.expr; this.expr = expr; this.exprAt = t; }
+    }
+    exprAtTime(t) {
+      if (!this.expr || !this.exprPrev) return this.expr;
+      const p = (t - this.exprAt) / PaperEngine.SHAPE_MORPH;
+      return p >= 1 ? this.expr : lerpExpr(this.exprPrev, this.expr, ease.easeOutQuint(clamp(p)));
+    }
+    setShape(radii, t = 0) {
+      if (radii !== this.shape) { this.shapePrev = this.shape; this.shape = radii; this.shapeAt = t; }
+    }
+    shapeAtTime(t) {
+      if (!this.shape || !this.shapePrev) return this.shape;
+      const p = (t - this.shapeAt) / PaperEngine.SHAPE_MORPH;
+      if (p >= 1) return this.shape;
+      const k = ease.easeOutQuint(clamp(p));
+      return this.shape.map((v, i) => lerp(this.shapePrev[i] ?? v, v, k));
+    }
+    setLook(look, t, morph = PaperEngine.LOOK_MORPH) {
+      if (!look || Number.isFinite(look.yaw + look.pitch + look.mix + look.spin + look.wander)) {
+        this.lookPrev = this.lookAtTime(t);
+        this.look = look ?? NEUTRAL_LOOK;
+        this.lookAt = t;
+        this.lookMorph = morph;
       }
     }
-    if(e.arcs.length||this.backArcs.children.length)this.arcs(this.backArcs,e.arcs,`back`);
-    if(e.arcs.length||this.frontArcs.children.length)this.arcs(this.frontArcs,e.arcs,`front`);
-    let alphaStr=String(e.bodyAlpha);
-    if(alphaStr!==this.lastBodyAlpha){this.lastBodyAlpha=alphaStr;this.material.setAttribute(`opacity`,alphaStr);}
-    if(e.dots.length||this.hadDots){
-      this.backDots.replaceChildren();
-      this.frontDots.replaceChildren();
-      this.hadDots=e.dots.length>0;
-      if(this.hadDots){
-        let t=e.dotsBehind?this.backDots:this.frontDots;
-        for(let n of e.dots){
-          let attrs=n.d?{d:n.d,transform:`translate(${n.x} ${n.y}) rotate(${n.rot||0})`}:{cx:n.x,cy:n.y,r:n.r};
-          t.append(G(n.d?`path`:`circle`,{...attrs,fill:n.color||this.appearance.color,opacity:n.opacity,stroke:this.appearance.ink,"stroke-width":.5,"stroke-opacity":.12}));
+    holdLook(t) { this.setLook(this.lookAtTime(t), t); }
+    lookAtTime(t) {
+      const p = (t - this.lookAt) / this.lookMorph;
+      return p >= 1 ? this.look : lerpLook(this.lookPrev, this.look, ease.easeOutQuint(clamp(p)));
+    }
+    posed(poseDef, t, radii, expr) {
+      let p = poseDef.pose(t);
+      if (poseDef.baseBody && radii) p = { ...p, sil: { ...p.sil, radii } };
+      if (poseDef.baseFace && expr) p = { ...p, gaze: expr.gaze, split: expr.split, eyes: expr.eyes };
+      return p;
+    }
+    offsetAtTime(t, poseId) {
+      const blend = (at, dur, a, b) => {
+        if (a === b) return b;
+        const p = (t - at) / dur;
+        if (p >= 1) return b;
+        const k = ease.easeOutQuint(clamp(p));
+        return { x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k) };
+      };
+      const forRadii = radii => blend(
+        this.exprAt, PaperEngine.SHAPE_MORPH,
+        getFaceOffset(radii, poseId, this.exprPrev?.id ?? null),
+        getFaceOffset(radii, poseId, this.expr?.id ?? null),
+      );
+      return blend(this.shapeAt, PaperEngine.SHAPE_MORPH, forRadii(this.shapePrev), forRadii(this.shape));
+    }
+    originPose(t, radii, expr, clock = null) {
+      if (this.frozenStart) return this.frozenStart;
+      if (!this.prev) return null;
+      const prevDef = posesMap.get(this.prev);
+      const clk = clock ?? this.lastClock;
+      const prevT = this.prev === 'work' && clk != null ? clk + this.previousPosePhase : Math.max(0, t - this.tPrev + this.previousPosePhase);
+      return this.posed(prevDef, prevT, radii, expr);
+    }
+    composedPose(t, clock = null) {
+      const curDef = posesMap.get(this.cur);
+      const radii = this.shapeAtTime(t), expr = this.exprAtTime(t);
+      const clk = clock ?? this.lastClock;
+      const curT = this.cur === 'work' && clk != null ? clk + this.posePhase : Math.max(0, t - this.tCur + this.posePhase);
+      const curPose = this.posed(curDef, curT, radii, expr);
+      const morph = this.curMorph ?? curDef.morph;
+      const dt = t - this.tCur;
+      if (dt >= morph) return curPose;
+      const orig = this.originPose(t, radii, expr, clk);
+      return orig ? lerpPose(orig, curPose, ease.easeOutQuint(clamp(dt / morph))) : curPose;
+    }
+    setState(next, t, phase = 0, morphOverride = null, clock = null) {
+      if (next === this.cur) return;
+      const curMorph = this.curMorph ?? posesMap.get(this.cur).morph;
+      const midMorph = this.prev !== null && t - this.tCur < curMorph;
+      this.frozenStart = midMorph ? this.composedPose(t, clock) : null;
+      this.prev = this.cur;
+      this.tPrev = this.tCur;
+      this.previousPosePhase = this.posePhase;
+      this.posePhase = phase;
+      this.cur = next;
+      this.tCur = t;
+      this.curMorph = morphOverride;
+      if (posesMap.get(next)?.blinkIn) this.blinkAt = t;
+    }
+    sample(t, clock = null) {
+      if (clock != null) this.lastClock = clock;
+      const sc = this.scale;
+      const curDef = posesMap.get(this.cur);
+      const radii = this.shapeAtTime(t), expr = this.exprAtTime(t);
+      const clk = clock ?? this.lastClock;
+      const curT = this.cur === 'work' && clk != null ? clk + this.posePhase : Math.max(0, t - this.tCur + this.posePhase);
+      let pose = this.posed(curDef, curT, radii, expr);
+      let off = this.offsetAtTime(t, this.cur);
+      const morph = this.curMorph ?? curDef.morph;
+      const dt = t - this.tCur;
+      const orig = dt < morph ? this.originPose(t, radii, expr, clk) : null;
+      if (orig) {
+        const k = ease.easeOutQuint(clamp(dt / morph));
+        pose = lerpPose(orig, pose, k);
+        if (this.prev) {
+          const po = this.offsetAtTime(t, this.prev);
+          off = { x: lerp(po.x, off.x, k), y: lerp(po.y, off.y, k) };
+        }
+      }
+      const hasEyes = pose.eyeAlpha > 0.01;
+      const look = this.lookAtTime(t);
+      const amb = sampleAmbient(t, { wander: hasEyes ? (this.cur === 'work' ? 0.16 : look.wander) : 0, blink: hasEyes });
+      const gaze = {
+        yaw: lerp(pose.gaze.yaw, look.yaw, look.mix) + amb.dYaw - look.spin,
+        pitch: lerp(pose.gaze.pitch, look.pitch, look.mix) + amb.dPitch,
+        roll: pose.gaze.roll + amb.dRoll,
+      };
+      const blinkProg = clamp((t - this.blinkAt) / 0.2);
+      const forcedLid = blinkProg < 1 ? Math.abs(blinkProg * 2 - 1) : 1;
+      const lid = Math.min(amb.lid, forcedLid);
+      const ox = pose.offX + amb.driftX;
+      const oy = pose.offY + amb.driftY;
+      const bodyPts = silPoints({ ...pose.sil, cx: pose.sil.cx + ox, cy: pose.sil.cy + oy, sy: pose.sil.sy * amb.breath }, sc, this.pts);
+      const bodyPath2D = buildBodyPath2D(bodyPts);
+      const radAt = (px, py) => sampleRadius(pose.sil.radii, Math.atan2(py, px) - pose.sil.rot);
+      const eyes = [];
+      if (hasEyes) {
+        const proj = projectEyes(gaze, sc, pose.split);
+        for (let i = 0; i < 2; i++) {
+          const o = proj[i];
+          if (o.depth <= 0.02) continue;
+          const eye = pose.eyes[i];
+          const rs = radAt(o.x, o.y);
+          const rad = deg2rad(eye.tilt ?? 0), ct = Math.cos(rad), st = Math.sin(rad);
+          const a = o.a * ct + o.c * st, b = o.b * ct + o.d * st;
+          const c = -o.a * st + o.c * ct, d = -o.b * st + o.d * ct;
+          const open = lidScale(Math.min(lid, eye.open));
+          eyes.push({
+            w: Math.max(eye.w * sc, 0.01),
+            h: Math.max(eye.h * sc, 0.01),
+            a, b: b * open, c, d: d * open,
+            tx: o.x * rs + (ox + off.x) * sc,
+            ty: o.y * rs + (oy + off.y) * sc,
+            alpha: pose.eyeAlpha * clamp(o.depth / 0.12),
+          });
+        }
+      }
+      const dots = [];
+      for (const dot of pose.dots) {
+        if (dot.opacity > 0.01 && dot.r > 5e-4) {
+          dots.push({ ...dot, x: (dot.x + ox) * sc, y: (dot.y + oy) * sc, r: dot.r * sc });
+        }
+      }
+      const nScale = pose.notif ? radAt(pose.notif.x, pose.notif.y) : 1;
+      const nx = pose.notif ? (pose.notif.x * nScale + ox) * sc : 0;
+      const ny = pose.notif ? (pose.notif.y * nScale + oy) * sc : 0;
+      const notif = pose.notif ? { x: nx, y: ny, r: pose.notif.r * sc } : null;
+      const notch = pose.notif ? { x: nx, y: ny, r: pose.notif.notch * sc } : null;
+      const arcs = [];
+      for (const arc of pose.arcs) {
+        if (arc.opacity > 0.01) arcs.push(computeArc(arc.seed, arc.t, sc, arc.id, arc.opacity));
+      }
+      return { bodyPath2D, bodyAlpha: pose.bodyAlpha, eyes, dots, dotsBehind: pose.dotsBehind, arcs, notif, notch };
+    }
+  }
+
+  class PaperRig {
+    constructor(shapeId, motion = 'idle', seed = '') {
+      const def = STATES[motion] || STATES.idle;
+      this.motion = STATES[motion] ? motion : 'idle';
+      this.changed = 0;
+      this.finished = false;
+      this.phase = workPhaseOf(seed || shapeId);
+      this.engine = new PaperEngine(100, def.pose, shapeMap.get(normalizeShape(shapeId)).radii, expressionsMap.get(def.expression));
+      this.engine.posePhase = this.motion === 'work' ? this.phase : 0;
+    }
+    setSeed(seed) {
+      this.phase = workPhaseOf(seed);
+      if (this.motion === 'work') this.engine.posePhase = this.phase;
+    }
+    setShape(shapeId, t) {
+      this.engine.setShape(shapeMap.get(normalizeShape(shapeId)).radii, t);
+    }
+    setMotion(motion, t, morphOverride = null, clock = null) {
+      const next = STATES[motion] ? motion : 'idle';
+      if (next === this.motion) return;
+      this.motion = next;
+      this.changed = t;
+      this.finished = false;
+      const def = STATES[next];
+      const morph = morphOverride ?? (next === 'done' ? WORK_SCHEDULE.completion.morph : next === 'work' ? WORK_SCHEDULE.morph : null);
+      this.engine.setState(def.pose, t, next === 'work' ? this.phase : 0, morph, clock);
+      this.engine.setExpression(expressionsMap.get(def.expression), t);
+    }
+    sample(t, clock = null) {
+      const doneOutAt = Math.max(0, WORK_SCHEDULE.completion.duration - WORK_SCHEDULE.completion.morph);
+      if (this.motion === 'done' && !this.finished && t - this.changed >= doneOutAt) {
+        this.finished = true;
+        this.engine.setState('idle', t, 0, WORK_SCHEDULE.completion.morph, clock);
+      }
+      return this.engine.sample(t, clock);
+    }
+  }
+
+  // ==================== SHARED 2D CANVAS RENDERER ====================
+  let grainCanvas = null;
+  const grainPatternCache = new WeakMap();
+  function getPaperGrainPattern(ctx) {
+    let pat = grainPatternCache.get(ctx);
+    if (pat !== undefined) return pat;
+    if (!grainCanvas && typeof document !== 'undefined') {
+      try {
+        const cv = document.createElement('canvas');
+        cv.width = cv.height = 64;
+        const gctx = cv.getContext('2d');
+        if (gctx) {
+          const img = gctx.createImageData(64, 64), data = img.data, rnd = mulberry32(12);
+          for (let i = 0; i < data.length; i += 4) {
+            const v = rnd();
+            const shade = v > 0.5 ? 255 : 24;
+            const alpha = Math.round(Math.abs(v - 0.5) * 2 * 180);
+            data[i] = shade; data[i + 1] = shade; data[i + 2] = shade; data[i + 3] = alpha;
+          }
+          gctx.putImageData(img, 0, 0);
+          grainCanvas = cv;
+        }
+      } catch {}
+    }
+    pat = grainCanvas ? ctx.createPattern(grainCanvas, 'repeat') : null;
+    grainPatternCache.set(ctx, pat);
+    return pat;
+  }
+
+  function fillRoundedPill(ctx, w, h) {
+    const hw = w * 0.5, hh = h * 0.5, r = Math.min(hw, hh);
+    ctx.beginPath();
+    ctx.moveTo(-hw + r, -hh);
+    ctx.lineTo(hw - r, -hh);
+    ctx.arcTo(hw, -hh, hw, -hh + r, r);
+    ctx.lineTo(hw, hh - r);
+    ctx.arcTo(hw, hh, hw - r, hh, r);
+    ctx.lineTo(-hw + r, hh);
+    ctx.arcTo(-hw, hh, -hw, hh - r, r);
+    ctx.lineTo(-hw, -hh + r);
+    ctx.arcTo(-hw, -hh, -hw + r, -hh, r);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function strokeArcs(ctx, arcs, key, strokeColor) {
+    if (!arcs.length) return;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = strokeColor;
+    for (const item of arcs) {
+      const segs = item[key];
+      if (!segs || !segs.length) continue;
+      ctx.globalAlpha = item.opacity * 0.8;
+      ctx.lineWidth = item.width;
+      ctx.beginPath();
+      for (const pts of segs) {
+        if (pts.length < 4) continue;
+        ctx.moveTo(pts[0], pts[1]);
+        for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawDots(ctx, dots, fillColor, inkColor, isDark) {
+    if (!dots.length) return;
+    ctx.save();
+    for (const dot of dots) {
+      ctx.save();
+      ctx.globalAlpha = dot.opacity;
+      ctx.fillStyle = dot.color || fillColor;
+      if (dot.path2d) {
+        ctx.translate(dot.x, dot.y);
+        if (dot.rot) ctx.rotate(deg2rad(dot.rot));
+        ctx.fill(dot.path2d);
+        if (!isDark) {
+          ctx.globalAlpha = dot.opacity * 0.12;
+          ctx.strokeStyle = inkColor;
+          ctx.lineWidth = 0.5;
+          ctx.stroke(dot.path2d);
+        }
+      } else {
+        ctx.beginPath();
+        ctx.arc(dot.x, dot.y, dot.r, 0, TAU);
+        ctx.fill();
+        if (!isDark) {
+          ctx.globalAlpha = dot.opacity * 0.12;
+          ctx.strokeStyle = inkColor;
+          ctx.lineWidth = 0.5;
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function renderFrameToCanvas(ctx, px, viewSpan, frame, palette, isDark) {
+    ctx.clearRect(0, 0, px, px);
+    const unitScale = px / (viewSpan * 1.5);
+    ctx.save();
+    ctx.translate(px * 0.5, px * 0.5);
+    ctx.scale(unitScale, unitScale);
+
+    const glass = isDark ? glassForColor(palette.paint) : null;
+    const decoColor = isDark ? glass.arc : palette.paint;
+
+    strokeArcs(ctx, frame.arcs, 'back', decoColor);
+    if (frame.dotsBehind) drawDots(ctx, frame.dots, decoColor, palette.edge, isDark);
+
+    // Material layer (backing + body + texture/glass + eyes + edge + notch)
+    if (frame.bodyAlpha > 0.005) {
+      ctx.save();
+      ctx.globalAlpha = frame.bodyAlpha;
+
+      if (!isDark) {
+        ctx.save();
+        ctx.translate(4.5, 5.5);
+        ctx.rotate(deg2rad(-3));
+        ctx.fillStyle = palette.back;
+        ctx.fill(frame.bodyPath2D);
+        ctx.strokeStyle = '#CFC4AB';
+        ctx.lineWidth = 0.65;
+        ctx.stroke(frame.bodyPath2D);
+        ctx.restore();
+      }
+
+      ctx.save();
+      ctx.clip(frame.bodyPath2D);
+      if (isDark) {
+        const grad = ctx.createLinearGradient(0, -100, 0, 100);
+        grad.addColorStop(0, glass.top);
+        grad.addColorStop(1, glass.bottom);
+        ctx.fillStyle = grad;
+        ctx.fill(frame.bodyPath2D);
+      } else {
+        ctx.fillStyle = palette.paint;
+        ctx.fill(frame.bodyPath2D);
+        const pat = getPaperGrainPattern(ctx);
+        if (pat) {
+          ctx.save();
+          ctx.globalAlpha = frame.bodyAlpha * 0.16;
+          ctx.fillStyle = pat;
+          ctx.fillRect(-158, -158, 316, 316);
+          ctx.restore();
+        }
+      }
+
+      if (frame.eyes.length) {
+        ctx.fillStyle = isDark ? '#ffffff' : palette.eyes;
+        for (const eye of frame.eyes) {
+          ctx.save();
+          ctx.globalAlpha = frame.bodyAlpha * eye.alpha;
+          ctx.transform(eye.a, eye.b, eye.c, eye.d, eye.tx, eye.ty);
+          fillRoundedPill(ctx, eye.w, eye.h);
+          ctx.restore();
+        }
+      }
+      ctx.restore();
+
+      if (isDark) {
+        ctx.strokeStyle = glass.edge;
+        ctx.lineWidth = 2;
+        ctx.stroke(frame.bodyPath2D);
+      } else {
+        ctx.save();
+        ctx.globalAlpha = frame.bodyAlpha * 0.16;
+        ctx.strokeStyle = palette.edge;
+        ctx.lineWidth = 0.75;
+        ctx.stroke(frame.bodyPath2D);
+        ctx.restore();
+      }
+
+      if (frame.notch) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.beginPath();
+        ctx.arc(frame.notch.x, frame.notch.y, frame.notch.r, 0, TAU);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+
+    if (!frame.dotsBehind) drawDots(ctx, frame.dots, decoColor, palette.edge, isDark);
+
+    if (frame.notif) {
+      ctx.save();
+      ctx.fillStyle = '#6A92BA';
+      ctx.beginPath();
+      ctx.arc(frame.notif.x, frame.notif.y, frame.notif.r, 0, TAU);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    strokeArcs(ctx, frame.arcs, 'front', decoColor);
+    ctx.restore();
+  }
+
+  // ==================== THEME + GROUP RING CACHE (ZERO PER-FRAME getComputedStyle) ====================
+  let currentDark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+  let ringColors = { base: '#f1eee7', active: '#e4e0d6', pill: '#fffdf8' };
+  function refreshThemeTokens() {
+    if (typeof document === 'undefined') return;
+    currentDark = document.documentElement.classList.contains('dark');
+    try {
+      const cs = getComputedStyle(document.documentElement);
+      ringColors = {
+        base: cs.getPropertyValue('--group-ring').trim() || (currentDark ? '#12141a' : '#f1eee7'),
+        active: cs.getPropertyValue('--group-ring-active').trim() || (currentDark ? '#252832' : '#e4e0d6'),
+        pill: cs.getPropertyValue('--group-ring-pill').trim() || (currentDark ? '#1b1e28' : '#fffdf8'),
+      };
+    } catch {}
+  }
+
+  function detectRingKind(el) {
+    if (!el.closest('.group-face')) return '';
+    if (el.closest('.chat-title-pill')) return 'pill';
+    if (el.closest('.group-tile.selected')) return 'active';
+    return 'base';
+  }
+
+  function quantizePx(px) {
+    if (px <= 64) return 64;
+    if (px <= 96) return 96;
+    if (px <= 128) return 128;
+    if (px <= 192) return 192;
+    if (px <= 256) return 256;
+    return 320;
+  }
+
+  function blitToSlot(slot, srcCanvas, frame, isDark) {
+    const canvas = slot.canvas;
+    if (!canvas) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const targetPx = Math.max(24, Math.min(320, Math.round(slot.cssSize * 1.5 * dpr)));
+    if (canvas.width !== targetPx || canvas.height !== targetPx) {
+      canvas.width = targetPx;
+      canvas.height = targetPx;
+    }
+    const ctx = slot.ctx || (slot.ctx = canvas.getContext('2d'));
+    if (!ctx) return;
+    ctx.clearRect(0, 0, targetPx, targetPx);
+
+    if (slot.ringKind && frame?.bodyPath2D && frame.bodyAlpha > 0.005) {
+      const ringColor = ringColors[slot.ringKind] || ringColors.base;
+      const unitScale = targetPx / (slot.viewSpan * 1.5);
+      const strokeCss = Math.min(8, Math.max(3, slot.cssSize * 0.28));
+      ctx.save();
+      ctx.translate(targetPx * 0.5, targetPx * 0.5);
+      ctx.scale(unitScale, unitScale);
+      ctx.globalAlpha = frame.bodyAlpha;
+      ctx.fillStyle = ringColor;
+      ctx.strokeStyle = ringColor;
+      ctx.lineWidth = (strokeCss * dpr) / unitScale;
+      ctx.lineJoin = 'round';
+      if (!isDark) {
+        ctx.save();
+        ctx.translate(4.5, 5.5);
+        ctx.rotate(deg2rad(-3));
+        ctx.fill(frame.bodyPath2D);
+        ctx.stroke(frame.bodyPath2D);
+        ctx.restore();
+      }
+      ctx.fill(frame.bodyPath2D);
+      ctx.stroke(frame.bodyPath2D);
+      ctx.restore();
+    }
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(srcCanvas, 0, 0, targetPx, targetPx);
+  }
+
+  // ==================== STATIC BITMAP CACHE (SHARED ACROSS ALL IDLE SLOTS) ====================
+  const staticBitmapCache = new Map();
+  function getStaticBitmap(appearance, state, isDark, bucketPx, viewSpan) {
+    const key = `${appearance.shape}|${appearance.color}|${appearance.secondary}|${appearance.ink}|${appearance.paper}|${state}|${isDark ? 1 : 0}|${bucketPx}|${viewSpan}`;
+    let entry = staticBitmapCache.get(key);
+    if (entry) return entry;
+    const rig = new PaperRig(appearance.shape, state, `${appearance.shape}|${appearance.color}`);
+    const frame = rig.sample(0, 0);
+    const palette = {
+      paint: appearance.color,
+      back: appearance.secondary,
+      eyes: eyeColorFor(appearance.color, appearance.paper),
+      edge: appearance.ink,
+    };
+    const canvas = document.createElement('canvas');
+    canvas.width = bucketPx;
+    canvas.height = bucketPx;
+    const ctx = canvas.getContext('2d');
+    if (ctx) renderFrameToCanvas(ctx, bucketPx, viewSpan, frame, palette, isDark);
+    entry = { canvas, frame };
+    if (staticBitmapCache.size >= 160) {
+      const firstKey = staticBitmapCache.keys().next().value;
+      if (firstKey !== undefined) {
+        const old = staticBitmapCache.get(firstKey);
+        if (old?.canvas) old.canvas.width = old.canvas.height = 0;
+        staticBitmapCache.delete(firstKey);
+      }
+    }
+    staticBitmapCache.set(key, entry);
+    return entry;
+  }
+
+  // ==================== SHARED LIVE ACTOR ENGINE ====================
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  let pointerPos = null;
+  let lastPointerMove = 0;
+  let windowActive = typeof document !== 'undefined' ? !document.hidden && !document.documentElement.classList.contains('summon-inactive') : true;
+  let rafId = 0;
+  let lastTickMs = 0;
+  let sleepTimer = 0;
+
+  const actors = new Map(); // actorId -> AvatarActor
+  const slotKeyIndex = new Map(); // slotKey -> actorId
+  const slotRecords = new WeakMap(); // span.summon-bot-face -> SlotRecord
+  const visibleSlots = new Set(); // Set<SlotRecord>
+
+  function canRun() {
+    return windowActive && !document.hidden && !reducedMotion.matches;
+  }
+  function stopLoop() {
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    if (sleepTimer) { clearTimeout(sleepTimer); sleepTimer = 0; }
+    lastTickMs = 0;
+  }
+
+  let io = null;
+  function getObserver() {
+    if (io || typeof IntersectionObserver === 'undefined') return io;
+    io = new IntersectionObserver(entries => {
+      let becameVisible = false;
+      for (const entry of entries) {
+        const slot = slotRecords.get(entry.target);
+        if (!slot) continue;
+        if (entry.isIntersecting) {
+          slot.rect = entry.boundingClientRect;
+          if (!visibleSlots.has(slot)) {
+            visibleSlots.add(slot);
+            becameVisible = true;
+            if (slot.actor) {
+              slot.actor.needsDraw = true;
+              if (slot.actor.lastCanvas && slot.actor.lastFrame) {
+                blitToSlot(slot, slot.actor.lastCanvas, slot.actor.lastFrame, currentDark);
+              }
+            }
+          }
+        } else {
+          visibleSlots.delete(slot);
+        }
+      }
+      if (becameVisible) scheduleTick();
+    }, { root: null, rootMargin: '80px', threshold: 0 });
+    return io;
+  }
+
+  class AvatarActor {
+    constructor(actorId, appearance, state, identity, viewSpan) {
+      this.id = actorId;
+      this.appearance = appearance;
+      this.rig = new PaperRig(appearance.shape, state, identity || `${appearance.shape}|${appearance.color}`);
+      this.requested = state;
+      this.viewSpan = viewSpan || DEFAULT_VIEW_SPAN;
+      this.time = 0;
+      this.seen = performance.now();
+      this.lastWallMs = this.seen;
+      this.nextWakeAt = 0;
+      this.completedUntil = 0;
+      this.preview = false;
+      this.nextExpression = 0;
+      this.workRollAt = state === 'work' ? WORK_SCHEDULE.rollPeriod : 0;
+      this.activeGesture = null;
+      this.gestureUntil = 0;
+      this.lastGesture = null;
+      this.followPointer = false;
+      this.aiming = false;
+      this.tracking = false;
+      this.lastAimKey = '';
+      this.palette = {};
+      this.paletteFrom = {};
+      this.paletteTarget = {};
+      this.paletteChanged = 0;
+      this.paletteSettled = true;
+      this.slots = new Set();
+      this.slotKeys = new Set();
+      this.offscreen = document.createElement('canvas');
+      this.offCtx = this.offscreen.getContext('2d');
+      this.lastFrame = null;
+      this.lastCanvas = this.offscreen;
+      this.lastThemeDark = currentDark;
+      this.needsDraw = true;
+      this.setAppearance(appearance);
+    }
+
+    setAppearance(next) {
+      if (next.shape !== this.appearance.shape) {
+        this.rig.setShape(next.shape, this.time);
+        this.needsDraw = true;
+      }
+      const target = { paint: next.color, back: next.secondary, eyes: eyeColorFor(next.color, next.paper), edge: next.ink };
+      if (
+        target.paint !== this.paletteTarget.paint ||
+        target.back !== this.paletteTarget.back ||
+        target.eyes !== this.paletteTarget.eyes ||
+        target.edge !== this.paletteTarget.edge
+      ) {
+        this.paletteFrom = { ...this.palette };
+        this.paletteTarget = target;
+        this.paletteChanged = this.time;
+        const instant = !this.palette.paint || reducedMotion.matches;
+        if (instant) this.palette = { ...target };
+        this.paletteSettled = instant;
+        this.needsDraw = true;
+      }
+      this.appearance = next;
+      if (!this.paletteSettled) this.paintPalette();
+    }
+
+    paintPalette() {
+      if (this.paletteSettled) return;
+      const raw = reducedMotion.matches ? 1 : Math.min(1, (this.time - this.paletteChanged) / 0.42);
+      const k = 1 - (1 - raw) ** 3;
+      for (const [prop, targetHex] of Object.entries(this.paletteTarget)) {
+        const fromHex = this.paletteFrom[prop] || targetHex;
+        this.palette[prop] = raw >= 1 ? targetHex : mixHex(fromHex, targetHex, k);
+      }
+      if (raw >= 1) this.paletteSettled = true;
+    }
+
+    clearWorkGesture() {
+      this.workRollAt = 0;
+      this.activeGesture = null;
+      this.gestureUntil = 0;
+    }
+
+    pickWorkGesture() {
+      let pool = WORK_SCHEDULE.gestures.filter(id => id !== this.lastGesture && posesMap.has(id));
+      if (!pool.length) pool = WORK_SCHEDULE.gestures.filter(id => posesMap.has(id));
+      if (!pool.length) return null;
+      const chosen = pool[Math.floor(Math.random() * pool.length)];
+      this.lastGesture = chosen;
+      return chosen;
+    }
+
+    resetAim() {
+      if (!this.aiming) return;
+      this.rig.engine.setLook(null, this.time - (reducedMotion.matches ? 0.45 : 0), 0.45);
+      for (const slot of this.slots) {
+        slot.el.style.removeProperty('--paper-look-x');
+        slot.el.style.removeProperty('--paper-look-y');
+        slot.el.style.removeProperty('--paper-look-tilt');
+      }
+      this.aiming = false;
+      this.tracking = false;
+      this.lastAimKey = '';
+      this.needsDraw = true;
+    }
+
+    changeMotion(motion, morphOverride = null, clock = null) {
+      if (motion !== this.rig.motion && !(pointerPos && this.tracking)) this.resetAim();
+      this.rig.setMotion(motion, this.time, morphOverride, clock);
+      this.needsDraw = true;
+    }
+
+    setMotion(next) {
+      if (next === this.requested) return;
+      const completed = !reducedMotion.matches && next === 'idle' && (this.requested === 'work' || this.requested === 'think');
+      this.requested = next;
+      this.clearWorkGesture();
+      if (completed) {
+        this.completedUntil = this.time + WORK_SCHEDULE.completion.duration;
+        this.changeMotion('done', WORK_SCHEDULE.completion.morph);
+        return;
+      }
+      this.completedUntil = 0;
+      if (next === 'work') {
+        this.workRollAt = this.time + WORK_SCHEDULE.rollPeriod;
+        this.changeMotion('work', WORK_SCHEDULE.morph);
+      } else {
+        this.changeMotion(next);
+      }
+    }
+
+    syncRequestedFromSlots() {
+      let desired = 'idle';
+      let anyPreview = false;
+      let anyFollow = false;
+      for (const slot of this.slots) {
+        if (!slot.el.isConnected) continue;
+        if (slot.preview) anyPreview = true;
+        if (slot.followPointer) anyFollow = true;
+        if (slot.requestedState && slot.requestedState !== 'idle') desired = slot.requestedState;
+      }
+      this.preview = anyPreview;
+      this.followPointer = anyFollow;
+      this.setMotion(desired);
+    }
+
+    greet(intro = false, targetEl = null) {
+      if (reducedMotion.matches) return;
+      this.changeMotion('expression:heureux');
+      this.completedUntil = this.time + 1.8;
+      this.nextExpression = this.time + 5;
+      this.needsDraw = true;
+      if (intro) {
+        const el = targetEl || this.slots.values().next().value?.el;
+        if (el?.animate) {
+          const anim = el.animate(
+            [
+              { opacity: 0, transform: 'translateY(18px) scale(.08)' },
+              { opacity: 1, transform: 'translateY(-5px) scale(1.08)', offset: 0.65 },
+              { opacity: 1, transform: 'none' },
+            ],
+            { duration: 820, delay: 120, easing: 'cubic-bezier(.22,.8,.22,1)', fill: 'both' },
+          );
+          anim.finished.then(() => anim.cancel()).catch(() => {});
         }
       }
     }
-    let notifSig=e.notif?`${e.notif.x},${e.notif.y},${e.notif.r}`:`none`;
-    if(notifSig!==this.lastNotif){
-      this.lastNotif=notifSig;
-      this.notification.setAttribute(`display`,e.notif?`inline`:`none`);
-      if(e.notif){this.notification.setAttribute(`cx`,String(e.notif.x));this.notification.setAttribute(`cy`,String(e.notif.y));this.notification.setAttribute(`r`,String(e.notif.r));}
+
+    aim(primarySlot) {
+      if (!this.followPointer || reducedMotion.matches) {
+        this.resetAim();
+        return;
+      }
+      let rect = primarySlot?.rect;
+      if ((!rect || !rect.width) && primarySlot?.el?.isConnected) {
+        rect = primarySlot.el.getBoundingClientRect();
+        primarySlot.rect = rect;
+      }
+      if (pointerPos && canRun() && rect && rect.width > 0 && rect.height > 0) {
+        const aimKey = `${Math.round(pointerPos.x)},${Math.round(pointerPos.y)},${Math.round(rect.left)},${Math.round(rect.top)}`;
+        if (aimKey === this.lastAimKey && this.tracking) return;
+        this.lastAimKey = aimKey;
+        const tx = Math.tanh((pointerPos.x - rect.left - rect.width * 0.5) / Math.max(180, innerWidth * 0.35));
+        const ty = Math.tanh((pointerPos.y - rect.top - rect.height * 0.5) / Math.max(140, innerHeight * 0.35));
+        this.rig.engine.setLook({ yaw: tx * 32, pitch: -ty * 25, mix: 1, spin: 0, wander: 0 }, this.time, 0.22);
+        for (const slot of this.slots) {
+          if (!slot.followPointer) continue;
+          slot.el.style.setProperty('--paper-look-x', `${(tx * 1.6).toFixed(2)}px`);
+          slot.el.style.setProperty('--paper-look-y', `${(ty * 1.25).toFixed(2)}px`);
+          slot.el.style.setProperty('--paper-look-tilt', `${(tx * 4).toFixed(2)}deg`);
+        }
+        this.aiming = true;
+        this.tracking = true;
+        this.needsDraw = true;
+      } else if (this.tracking) {
+        this.rig.engine.holdLook(this.time);
+        this.tracking = false;
+        this.lastAimKey = '';
+      }
     }
-    let notchSig=e.notch?`${e.notch.x},${e.notch.y},${e.notch.r}`:`none`;
-    if(notchSig!==this.lastNotch){
-      this.lastNotch=notchSig;
-      this.notch.setAttribute(`display`,e.notch?`inline`:`none`);
-      if(e.notch){this.notch.setAttribute(`cx`,String(e.notch.x));this.notch.setAttribute(`cy`,String(e.notch.y));this.notch.setAttribute(`r`,String(e.notch.r));}
+
+    isTransitioning() {
+      if (this.rig.motion !== 'idle') return true;
+      if (this.completedUntil > 0 && this.time < this.completedUntil) return true;
+      if (!this.paletteSettled) return true;
+      const eng = this.rig.engine;
+      const curMorph = (eng.curMorph ?? posesMap.get(eng.cur)?.morph ?? 0.5) + 0.06;
+      if (eng.prev !== null && this.time - eng.tCur < curMorph) return true;
+      if (this.time - eng.shapeAt < 0.5 || this.time - eng.exprAt < 0.5 || this.time - eng.lookAt < eng.lookMorph + 0.06) return true;
+      return false;
+    }
+
+    isActive(now) {
+      if (this.isTransitioning()) return true;
+      if (this.time - this.rig.engine.blinkAt < 0.24) return true;
+      if (sampleBlink(this.time) < 0.999) return true;
+      if (this.followPointer && pointerPos && now - lastPointerMove < 700) return true;
+      return false;
+    }
+
+    nextWakeMs() {
+      let waitSec = 4;
+      if (this.time > 890) this.time = this.time % 880;
+      for (let i = 0; i < blinkTimes.length; i++) {
+        if (blinkTimes[i] > this.time) { waitSec = Math.min(waitSec, blinkTimes[i] - this.time); break; }
+      }
+      if (this.preview && this.requested === 'idle' && this.nextExpression > this.time) {
+        waitSec = Math.min(waitSec, this.nextExpression - this.time);
+      }
+      return Math.max(80, Math.min(5000, Math.round(waitSec * 1000)));
+    }
+
+    drawAndBlit(clock, targetSlots) {
+      let maxCss = 40;
+      for (const slot of targetSlots) {
+        if (slot.cssSize > maxCss) maxCss = slot.cssSize;
+      }
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const px = quantizePx(Math.ceil(maxCss * 1.5 * dpr));
+      if (this.offscreen.width !== px || this.offscreen.height !== px) {
+        this.offscreen.width = px;
+        this.offscreen.height = px;
+      }
+      const frame = this.rig.sample(this.time, clock);
+      this.lastFrame = frame;
+      this.lastThemeDark = currentDark;
+      if (this.offCtx) {
+        renderFrameToCanvas(this.offCtx, px, this.viewSpan, frame, this.palette, currentDark);
+      }
+      this.needsDraw = false;
+      for (const slot of targetSlots) {
+        blitToSlot(slot, this.offscreen, frame, currentDark);
+      }
+    }
+
+    step(dt, clock, targetSlots) {
+      if (this.time > 895 && this.rig.motion === 'idle' && !this.completedUntil) this.time = this.time % 880;
+      this.time += dt;
+      if (!this.paletteSettled) this.paintPalette();
+      if (this.completedUntil && this.time >= this.completedUntil) {
+        this.completedUntil = 0;
+        this.changeMotion(this.requested, this.requested === 'work' ? WORK_SCHEDULE.morph : null, clock);
+      }
+      if (this.requested === 'work' && !this.completedUntil) {
+        if (this.activeGesture) {
+          if (this.time >= this.gestureUntil) {
+            this.activeGesture = null;
+            this.gestureUntil = 0;
+            this.workRollAt = this.time + WORK_SCHEDULE.rollPeriod;
+            this.changeMotion('work', WORK_SCHEDULE.morph, clock);
+          }
+        } else if (this.workRollAt && this.time >= this.workRollAt) {
+          if (Math.random() < WORK_SCHEDULE.gestureChance) {
+            const gesture = this.pickWorkGesture();
+            if (gesture) {
+              const dur = STATES[gesture]?.duration || posesMap.get(gesture)?.duration || 1.8;
+              this.activeGesture = gesture;
+              this.gestureUntil = this.time + dur;
+              this.workRollAt = 0;
+              this.changeMotion(gesture, WORK_SCHEDULE.morph, clock);
+            } else {
+              this.workRollAt = this.time + WORK_SCHEDULE.rollPeriod;
+            }
+          } else {
+            this.workRollAt = this.time + WORK_SCHEDULE.rollPeriod;
+          }
+        }
+      }
+      if (this.preview && this.requested === 'idle' && !this.completedUntil && this.time >= this.nextExpression) {
+        const exprs = ['curieux', 'heureux', 'attentif', 'timide'];
+        this.changeMotion('expression:' + exprs[Math.floor(Math.random() * exprs.length)]);
+        this.completedUntil = this.time + 1.8;
+        this.nextExpression = this.time + 5 + Math.random() * 3;
+      }
+      this.drawAndBlit(clock, targetSlots);
+    }
+
+    dispose() {
+      this.offscreen.width = 0;
+      this.offscreen.height = 0;
+      this.slots.clear();
+      for (const k of this.slotKeys) {
+        if (slotKeyIndex.get(k) === this.id) slotKeyIndex.delete(k);
+      }
+      this.slotKeys.clear();
     }
   }
-  resetAim(){
-    if(this.aiming){
-      this.rig.engine.setLook(null,this.time-(q.matches?.45:0),.45);
-      for(let e of[`--paper-look-x`,`--paper-look-y`,`--paper-look-tilt`])this.svg.style.removeProperty(e);
-      this.aiming=!1,this.tracking=!1,this.lastAimKey=``;
-    }
-  }
-  clearWorkGesture(){
-    this.workRollAt=0;
-    this.activeGesture=null;
-    this.gestureUntil=0;
-  }
-  pickWorkGesture(){
-    let pool=WORK_SCHEDULE.gestures.filter(id=>id!==this.lastGesture&&H.has(id));
-    if(!pool.length)pool=WORK_SCHEDULE.gestures.filter(id=>H.has(id));
-    if(!pool.length)return null;
-    let chosen=pool[Math.floor(Math.random()*pool.length)];
-    this.lastGesture=chosen;
-    return chosen;
-  }
-  changeMotion(e,morphOverride=null,clock=null){e===this.rig.motion||J&&this.tracking||this.resetAim(),this.rig.setMotion(e,this.time,morphOverride,clock);}
-  setMotion(e){
-    if(e===this.requested)return;
-    let completed=!q.matches&&e===`idle`&&[`work`,`think`].includes(this.requested);
-    this.requested=e;
-    this.clearWorkGesture();
-    if(completed){
-      this.completedUntil=this.time+WORK_SCHEDULE.completion.duration;
-      this.changeMotion(`done`,WORK_SCHEDULE.completion.morph);
+
+  // ==================== MAIN ANIMATION LOOP (PER-ACTOR SLEEP, ZERO CONTAGION) ====================
+  const FRAME_INTERVAL_MS = 1000 / WORK_SCHEDULE.fps;
+
+  function tickLoop(now) {
+    rafId = 0;
+    if (!canRun() || !actors.size) return;
+    if (lastTickMs && now - lastTickMs < FRAME_INTERVAL_MS) {
+      rafId = requestAnimationFrame(tickLoop);
       return;
     }
-    this.completedUntil=0;
-    if(e===`work`){
-      this.workRollAt=this.time+WORK_SCHEDULE.rollPeriod;
-      this.changeMotion(`work`,WORK_SCHEDULE.morph);
-    }else{
-      this.changeMotion(e);
-    }
-  }
-  greet(e=!1){
-    if(!q.matches&&(this.changeMotion(`expression:heureux`),this.completedUntil=this.time+1.8,this.nextExpression=this.time+5,e)){
-      let anim=this.svg.animate([{opacity:0,transform:`translateY(18px) scale(.08)`},{opacity:1,transform:`translateY(-5px) scale(1.08)`,offset:.65},{opacity:1,transform:`none`}],{duration:820,delay:120,easing:`cubic-bezier(.22,.8,.22,1)`,fill:`both`});
-      anim.finished.then(()=>anim.cancel()).catch(()=>{});
-    }
-  }
-  aim(e){
-    if(!this.followPointer||q.matches)this.resetAim();
-    else if(J&&canRun()&&e&&e.width>0&&e.height>0){
-      let aimKey=`${Math.round(J.x)},${Math.round(J.y)},${Math.round(e.left)},${Math.round(e.top)}`;
-      if(aimKey===this.lastAimKey&&this.tracking)return;
-      this.lastAimKey=aimKey;
-      let t=Math.tanh((J.x-e.left-e.width/2)/Math.max(180,innerWidth*.35)),n=Math.tanh((J.y-e.top-e.height/2)/Math.max(140,innerHeight*.35));
-      this.rig.engine.setLook({yaw:t*32,pitch:-n*25,mix:1,spin:0,wander:0},this.time,.22);
-      this.svg.style.setProperty(`--paper-look-x`,`${(t*1.6).toFixed(2)}px`);
-      this.svg.style.setProperty(`--paper-look-y`,`${(n*1.25).toFixed(2)}px`);
-      this.svg.style.setProperty(`--paper-look-tilt`,`${(t*4).toFixed(2)}deg`);
-      this.aiming=!0,this.tracking=!0;
-    }else if(this.tracking){
-      this.rig.engine.holdLook(this.time);
-      this.tracking=!1;
-      this.lastAimKey=``;
-    }
-  }
-  isActive(now){
-    if(this.rig.motion!==`idle`)return!0;
-    if(this.completedUntil>0&&this.time<this.completedUntil)return!0;
-    if(!this.paletteSettled)return!0;
-    let eng=this.rig.engine;
-    let curMorph=(eng.curMorph??H.get(eng.cur)?.morph??.5)+.06;
-    if(eng.prev!==null&&this.time-eng.tCur<curMorph)return!0;
-    if(this.time-eng.shapeAt<.5||this.time-eng.exprAt<.5||this.time-eng.lookAt<eng.lookMorph+.06)return!0;
-    if(this.time-eng.blinkAt<.24)return!0;
-    if(fe(this.time)<.999)return!0;
-    if(this.followPointer&&J&&now-lastPointerMove<700)return!0;
-    return!1;
-  }
-  nextWakeMs(){
-    let waitSec=4;
-    if(this.time>890)this.time=this.time%880;
-    for(let i=0;i<ue.length;i++){
-      if(ue[i]>this.time){waitSec=Math.min(waitSec,ue[i]-this.time);break;}
-    }
-    if(this.preview&&this.requested===`idle`&&this.nextExpression>this.time){
-      waitSec=Math.min(waitSec,this.nextExpression-this.time);
-    }
-    return Math.max(80,Math.min(5000,Math.round(waitSec*1e3)));
-  }
-  tick(e,clock=null){
-    if(this.time>895&&this.rig.motion===`idle`&&!this.completedUntil)this.time=this.time%880;
-    this.time+=e;
-    if(!this.paletteSettled)this.paintPalette();
-    if(this.completedUntil&&this.time>=this.completedUntil){
-      this.completedUntil=0;
-      this.changeMotion(this.requested,this.requested===`work`?WORK_SCHEDULE.morph:null,clock);
-    }
-    if(this.requested===`work`&&!this.completedUntil){
-      if(this.activeGesture){
-        if(this.time>=this.gestureUntil){
-          this.activeGesture=null;
-          this.gestureUntil=0;
-          this.workRollAt=this.time+WORK_SCHEDULE.rollPeriod;
-          this.changeMotion(`work`,WORK_SCHEDULE.morph,clock);
+    const baseDt = lastTickMs ? Math.min((now - lastTickMs) / 1000, 0.064) : 0;
+    lastTickMs = now;
+    const clock = now / 1000;
+
+    let anyActive = false;
+    let minWakeDelay = 5000;
+    let hasVisibleActors = false;
+
+    for (const [actorId, actor] of actors) {
+      const targetSlots = [];
+      let connectedCount = 0;
+      for (const slot of actor.slots) {
+        if (!slot.el.isConnected) {
+          actor.slots.delete(slot);
+          visibleSlots.delete(slot);
+          io?.unobserve(slot.el);
+          continue;
         }
-      }else if(this.workRollAt&&this.time>=this.workRollAt){
-        if(Math.random()<WORK_SCHEDULE.gestureChance){
-          let gesture=this.pickWorkGesture();
-          if(gesture){
-            let dur=W[gesture]?.duration||H.get(gesture)?.duration||1.8;
-            this.activeGesture=gesture;
-            this.gestureUntil=this.time+dur;
-            this.workRollAt=0;
-            this.changeMotion(gesture,WORK_SCHEDULE.morph,clock);
-          }else{
-            this.workRollAt=this.time+WORK_SCHEDULE.rollPeriod;
-          }
-        }else{
-          this.workRollAt=this.time+WORK_SCHEDULE.rollPeriod;
+        connectedCount++;
+        if (visibleSlots.has(slot)) targetSlots.push(slot);
+      }
+      if (!connectedCount) {
+        if (now - actor.seen > 5000) {
+          actor.dispose();
+          actors.delete(actorId);
         }
+        continue;
+      }
+      if (!targetSlots.length) continue;
+      hasVisibleActors = true;
+
+      if (actor.followPointer || actor.aiming) {
+        actor.aim(targetSlots[0]);
+      }
+
+      const activeNow = actor.isActive(now);
+      const dueWake = actor.nextWakeAt > 0 && now >= actor.nextWakeAt;
+      const themeDirty = actor.lastThemeDark !== currentDark;
+
+      if (!activeNow && !dueWake && !actor.needsDraw && !themeDirty) {
+        const rem = actor.nextWakeAt > now ? actor.nextWakeAt - now : actor.nextWakeMs();
+        if (actor.nextWakeAt <= now) actor.nextWakeAt = now + rem;
+        minWakeDelay = Math.min(minWakeDelay, rem);
+        continue;
+      }
+
+      let stepDt = baseDt;
+      if (actor.lastWallMs && now - actor.lastWallMs > 150) {
+        stepDt = Math.min((now - actor.lastWallMs) / 1000, 5);
+      }
+      actor.seen = now;
+      actor.lastWallMs = now;
+      actor.step(stepDt, clock, targetSlots);
+
+      if (actor.isActive(now)) {
+        anyActive = true;
+        actor.nextWakeAt = 0;
+      } else {
+        const waitMs = actor.nextWakeMs();
+        actor.nextWakeAt = now + waitMs;
+        minWakeDelay = Math.min(minWakeDelay, waitMs);
       }
     }
-    if(this.preview&&this.requested===`idle`&&!this.completedUntil&&this.time>=this.nextExpression){
-      let exprs=[`curieux`,`heureux`,`attentif`,`timide`];
-      this.changeMotion(`expression:`+exprs[Math.floor(Math.random()*exprs.length)]);
-      this.completedUntil=this.time+1.8;
-      this.nextExpression=this.time+5+Math.random()*3;
+
+    if (anyActive) {
+      rafId = requestAnimationFrame(tickLoop);
+    } else if (hasVisibleActors && canRun()) {
+      lastTickMs = 0;
+      if (!sleepTimer) {
+        sleepTimer = setTimeout(() => { sleepTimer = 0; scheduleTick(); }, Math.max(80, Math.min(5000, Math.round(minWakeDelay))));
+      }
+    } else {
+      lastTickMs = 0;
     }
-    this.draw(this.rig.sample(this.time,clock));
   }
-},K=new Map,q=matchMedia(`(prefers-reduced-motion: reduce)`),J=null,Y=0,X=0,Z=0,sleepTimer=0,lastPointerMove=0,windowActive=!document.hidden;
-function canRun(){
-  return windowActive&&!document.hidden&&!q.matches&&!document.documentElement.classList.contains(`summon-resizing`);
-}
-function stopLoop(){
-  if(Y){cancelAnimationFrame(Y);Y=0;}
-  if(sleepTimer){clearTimeout(sleepTimer);sleepTimer=0;}
-  X=0;Z=0;
-}
-function St(e={},t=40,n={}){
-  let r=o(e),i=Math.max(8,Math.min(512,Number(t)||40));
-  if(r.image)return`<img class="summon-bot-face" src="${r.image}" width="${i}" height="${i}" alt="" style="object-fit:cover;border-radius:22%;flex:none">`;
-  let state=n.state||`idle`,isStatic=!(!n.static&&n.key);
-  if(isStatic&&!n.preview&&!n.intro&&!n.followPointer){
-    let cacheKey=`${r.shape}|${r.color}|${r.secondary}|${r.ink}|${r.paper}|${i}|${state}`;
-    let tpl=staticHtmlCache.get(cacheKey);
-    if(!tpl){
-      let a=new xt(r,i,state,`__MASK_ID__`);
-      a.svg.dataset.paperAvatar=JSON.stringify(r);
-      a.svg.dataset.avatarKey=``;
-      a.svg.dataset.paperState=state;
-      a.svg.dataset.paperStatic=`true`;
-      a.svg.dataset.paperPreview=`false`;
-      a.svg.dataset.paperIntro=`false`;
-      a.svg.dataset.paperFollowPointer=`false`;
-      tpl=a.svg.outerHTML;
-      if(staticHtmlCache.size>=256)staticHtmlCache.clear();
-      staticHtmlCache.set(cacheKey,tpl);
+
+  function scheduleTick() {
+    if (!canRun() || !actors.size) return;
+    if (sleepTimer) { clearTimeout(sleepTimer); sleepTimer = 0; }
+    if (!rafId) {
+      lastTickMs = 0;
+      rafId = requestAnimationFrame(tickLoop);
     }
-    return tpl.replaceAll(`__MASK_ID__`,`paper-avatar-${++yt}`);
   }
-  let a=new xt(r,i,state,null,n.identity||``);
-  return a.svg.dataset.paperAvatar=JSON.stringify(r),a.svg.dataset.avatarKey=n.key||``,a.svg.dataset.paperIdentity=n.identity||``,a.svg.dataset.paperState=state,a.svg.dataset.paperStatic=String(isStatic),a.svg.dataset.paperPreview=String(!!n.preview),a.svg.dataset.paperIntro=String(!!n.intro),a.svg.dataset.paperFollowPointer=String(!!n.followPointer),a.svg.outerHTML;
-}
-function Ct(e=document){
-  ensurePaperGrain();
-  let t=[...e.matches?.(`[data-paper-avatar]`)?[e]:[],...e.querySelectorAll(`[data-paper-avatar]`)];
-  let now=performance.now();
-  for(let node of t){
-    if(node.dataset.paperStatic===`true`||node.closest(`[data-motion-ghost]`))continue;
-    let key=node.dataset.avatarKey;
-    if(!key)continue;
-    let n;
-    try{n=o(JSON.parse(node.dataset.paperAvatar));}catch{continue;}
-    let identity=node.dataset.paperIdentity||``;
-    let r=K.get(key),isNew=!r,a=node.dataset.paperPreview===`true`,s=node.dataset.paperIntro===`true`;
-    if(!r){r=new xt(n,Number(node.getAttribute(`width`)),node.dataset.paperState||`idle`,null,identity);K.set(key,r);}
-    else if(identity)r.rig.setSeed(identity);
-    r.preview=a;
-    r.followPointer=node.dataset.paperFollowPointer===`true`;
-    r.setAppearance(n);
-    r.setMotion(node.dataset.paperState||`idle`);
-    if(node!==r.svg){
-      r.svg.dataset.paperAvatar=JSON.stringify(n);
-      r.svg.dataset.avatarKey=key;
-      r.svg.dataset.paperIdentity=identity;
-      r.svg.dataset.paperState=node.dataset.paperState||`idle`;
-      r.svg.dataset.paperStatic=`false`;
-      r.svg.setAttribute(`width`,node.getAttribute(`width`)||`40`);
-      r.svg.setAttribute(`height`,node.getAttribute(`height`)||`40`);
-      node.replaceWith(r.svg);
+
+  // ==================== PUBLIC RENDER / HYDRATE / UPDATE API ====================
+  function escAttr(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  }
+
+  function render(config = {}, size = 40, options = {}) {
+    const r = normalize(config);
+    const px = Math.max(8, Math.min(512, Number(size) || 40));
+    if (r.image) {
+      return `<img class="summon-bot-face" src="${r.image}" width="${px}" height="${px}" alt="" style="object-fit:cover;border-radius:22%;flex:none">`;
     }
-    r.seen=now;
-    r.lastWallMs=now;
-    if(isNew||q.matches)r.draw(r.rig.sample(r.time,now/1e3));
-    r.svg.dataset.paperPreview=String(a);
-    r.svg.dataset.paperIntro=String(s);
-    r.svg.dataset.paperFollowPointer=String(r.followPointer);
-    if(isNew&&s)r.greet(!0);
+    const state = options.state || 'idle';
+    const isStatic = !(!options.static && options.key);
+    const viewSpan = Number(options.viewSpan) > 0 ? Number(options.viewSpan) : DEFAULT_VIEW_SPAN;
+    const avatarJson = escAttr(JSON.stringify(r));
+    return `<span class="summon-bot-face" aria-hidden="true" data-paper-avatar="${avatarJson}" data-avatar-key="${escAttr(options.key || '')}" data-paper-identity="${escAttr(options.identity || '')}" data-paper-state="${escAttr(state)}" data-paper-static="${isStatic}" data-paper-preview="${Boolean(options.preview)}" data-paper-intro="${Boolean(options.intro)}" data-paper-follow-pointer="${Boolean(options.followPointer)}" data-paper-size="${px}"${viewSpan !== DEFAULT_VIEW_SPAN ? ` data-paper-view-span="${viewSpan}"` : ''} style="width:${px}px;height:${px}px"><canvas class="summon-bot-canvas" aria-hidden="true"></canvas></span>`;
   }
-  Q();
-}
-function wt(e){
-  Y=0;
-  if(!canRun()||!K.size)return;
-  let t=X?Math.min((e-X)/1e3,.064):0;
-  X=e;
-  if(Z&&e-Z<1e3/34){Y=requestAnimationFrame(wt);return;}
-  let n=Z?Math.min((e-Z)/1e3,.064):t;
-  Z=e;
-  let clock=e/1e3;
-  // Pass 1 (READ ONLY): measure visible avatars to avoid layout thrashing.
-  let visible=[];
-  for(let[key,i]of K){
-    if(!i.svg.isConnected){if(e-i.seen>5e3)K.delete(key);continue;}
-    let a=i.svg.getBoundingClientRect();
-    if(!a.width||!a.height||a.bottom<0||a.top>innerHeight||a.right<0||a.left>innerWidth)continue;
-    visible.push({i,a});
-  }
-  // Pass 2 (WRITE ONLY): apply aim and sample poses.
-  let anyActive=!1,minWake=5000;
-  for(let{i,a}of visible){
-    let step=n;
-    if(i.lastWallMs&&e-i.lastWallMs>150){
-      // Woke from idle sleep: advance clock cleanly by elapsed wall time so blinks/expressions stay on schedule.
-      step=Math.min((e-i.lastWallMs)/1e3,5);
+
+  function attachSlot(node, now) {
+    let appearance;
+    try { appearance = normalize(JSON.parse(node.dataset.paperAvatar || '{}')); } catch { return; }
+    let canvas = node.firstElementChild;
+    if (!canvas || canvas.tagName !== 'CANVAS') {
+      canvas = document.createElement('canvas');
+      canvas.className = 'summon-bot-canvas';
+      canvas.setAttribute('aria-hidden', 'true');
+      node.replaceChildren(canvas);
     }
-    i.seen=e;
-    i.lastWallMs=e;
-    if(i.followPointer||i.aiming)i.aim(a);
-    i.tick(step,clock);
-    if(i.isActive(e))anyActive=!0;
-    else minWake=Math.min(minWake,i.nextWakeMs());
+
+    const cssSize = Math.max(8, Math.min(512, Number(node.dataset.paperSize) || parseFloat(node.style.width) || 40));
+    const viewSpan = Number(node.dataset.paperViewSpan) > 0 ? Number(node.dataset.paperViewSpan) : DEFAULT_VIEW_SPAN;
+    const isStatic = node.dataset.paperStatic === 'true';
+    const slotKey = node.dataset.avatarKey || '';
+    const identity = node.dataset.paperIdentity || '';
+    const state = node.dataset.paperState || 'idle';
+    const preview = node.dataset.paperPreview === 'true';
+    const intro = node.dataset.paperIntro === 'true';
+    const followPointer = node.dataset.paperFollowPointer === 'true';
+    const ringKind = detectRingKind(node);
+
+    let ringChanged = false;
+    let slot = slotRecords.get(node);
+    if (!slot) {
+      slot = { el: node, canvas, ctx: null, cssSize, viewSpan, ringKind, actor: null, rect: null, staticSig: '' };
+      slotRecords.set(node, slot);
+    } else {
+      ringChanged = slot.ringKind !== ringKind || slot.cssSize !== cssSize;
+      slot.canvas = canvas;
+      slot.cssSize = cssSize;
+      slot.viewSpan = viewSpan;
+      slot.ringKind = ringKind;
+    }
+
+    if (isStatic || !slotKey) {
+      // Detach from any previous live actor
+      if (slot.actor) {
+        slot.actor.slots.delete(slot);
+        slot.actor = null;
+        visibleSlots.delete(slot);
+        io?.unobserve(node);
+      }
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const bucketPx = quantizePx(Math.ceil(cssSize * 1.5 * dpr));
+      const sig = `${appearance.shape}|${appearance.color}|${appearance.secondary}|${appearance.ink}|${appearance.paper}|${state}|${currentDark ? 1 : 0}|${bucketPx}|${viewSpan}|${ringKind}|${cssSize}`;
+      if (slot.staticSig === sig && canvas.width > 0) return;
+      slot.staticSig = sig;
+      const bmp = getStaticBitmap(appearance, state, currentDark, bucketPx, viewSpan);
+      blitToSlot(slot, bmp.canvas, bmp.frame, currentDark);
+      return;
+    }
+
+    slot.staticSig = '';
+    slot.slotKey = slotKey;
+    slot.requestedState = state;
+    slot.preview = preview;
+    slot.followPointer = followPointer;
+
+    // Shared actor for regular bot slots; dedicated actor for preview / followPointer / intro / non-bot slots
+    const isShared = Boolean(identity && !preview && !followPointer && !intro);
+    const actorId = isShared ? `shared:${identity}|${viewSpan}` : `slot:${slotKey}`;
+
+    if (slot.actor && slot.actor.id !== actorId) {
+      slot.actor.slots.delete(slot);
+      slot.actor = null;
+    }
+
+    let actor = actors.get(actorId);
+    const isNew = !actor;
+    if (!actor) {
+      actor = new AvatarActor(actorId, appearance, state, identity || slotKey, viewSpan);
+      actors.set(actorId, actor);
+    } else if (identity) {
+      actor.rig.setSeed(identity);
+    }
+
+    slot.actor = actor;
+    actor.slots.add(slot);
+    actor.slotKeys.add(slotKey);
+    slotKeyIndex.set(slotKey, actorId);
+    actor.setAppearance(appearance);
+    actor.syncRequestedFromSlots();
+    actor.seen = now;
+    actor.lastWallMs = now;
+
+    const obs = getObserver();
+    if (obs) {
+      obs.observe(node);
+    } else {
+      visibleSlots.add(slot);
+    }
+
+    if (ringChanged) actor.needsDraw = true;
+    // Immediate first paint so the slot is never blank before IntersectionObserver fires
+    if (isNew || actor.needsDraw || canvas.width === 0 || reducedMotion.matches) {
+      actor.drawAndBlit(now / 1000, [slot]);
+    } else if (actor.lastFrame && actor.lastCanvas) {
+      blitToSlot(slot, actor.lastCanvas, actor.lastFrame, currentDark);
+    }
+
+    if (isNew && intro) actor.greet(true, node);
   }
-  if(anyActive){
-    Y=requestAnimationFrame(wt);
-  }else if(visible.length&&canRun()){
-    X=0;Z=0;
-    if(!sleepTimer)sleepTimer=setTimeout(()=>{sleepTimer=0;Q();},minWake);
+
+  function hydrate(root = document) {
+    if (!root) return;
+    const now = performance.now();
+    const list = [];
+    if (root.matches?.('[data-paper-avatar]')) list.push(root);
+    if (root.querySelectorAll) {
+      for (const el of root.querySelectorAll('[data-paper-avatar]')) list.push(el);
+    }
+    for (const node of list) {
+      if (node.tagName === 'IMG') continue;
+      attachSlot(node, now);
+    }
+    scheduleTick();
   }
-}
-function Q(){
-  if(!canRun()||!K.size)return;
-  if(sleepTimer){clearTimeout(sleepTimer);sleepTimer=0;}
-  if(!Y){X=0;Z=0;Y=requestAnimationFrame(wt);}
-}
-function hasPointerFollower(){
-  for(let i of K.values())if(i.followPointer&&i.svg.isConnected)return!0;
-  return!1;
-}
-function $(){J=null;if(hasPointerFollower()&&canRun())Q();}
-function setActive(active){
-  windowActive=Boolean(active);
-  if(!windowActive){J=null;stopLoop();}
-  else Q();
-}
-window.addEventListener(`pointermove`,e=>{
-  if(e.pointerType===`touch`){J=null;return;}
-  if(!canRun()||!hasPointerFollower())return;
-  J={x:e.clientX,y:e.clientY};
-  lastPointerMove=performance.now();
-  Q();
-},{passive:!0,capture:!0});
-window.addEventListener(`pointerdown`,e=>{e.pointerType===`touch`&&$();},{passive:!0});
-document.addEventListener(`pointerleave`,$);
-window.addEventListener(`pointercancel`,$);
-window.addEventListener(`blur`,()=>{J=null;});
-window.addEventListener(`focus`,()=>{windowActive=!0;Q();});
-document.addEventListener(`visibilitychange`,()=>{
-  if(document.hidden){windowActive=!1;J=null;stopLoop();}
-  else{windowActive=!0;Q();}
-});
-document.addEventListener(`scroll`,()=>{if(K.size&&!Y&&canRun())Q();},{passive:!0,capture:!0});
-q.addEventListener(`change`,()=>{
-  if(q.matches){
-    J=null;stopLoop();
-    for(let i of K.values())i.aim(),i.draw(i.rig.sample(i.time));
-  }else Q();
-});
-function Tt(e){for(let t of e.querySelectorAll(`[data-avatar-key]`))K.get(t.dataset.avatarKey||``)?.greet();Q();}
-function Et(e){K.delete(e);}
-function hasKey(e){return K.has(e);}
-Object.assign(window,{SummonAvatars:Object.freeze({shapes:e,colors:t.map(e=>e.color),templates:t,normalize:o,defaults:s,render:St,hydrate:Ct,greet:Tt,release:Et,has:hasKey,setActive,capture(){},states:Object.keys(W)})});})();
+
+  function update(elOrRoot, config, options = {}) {
+    const node = elOrRoot?.matches?.('[data-paper-avatar]') ? elOrRoot : elOrRoot?.querySelector?.('[data-paper-avatar]');
+    if (!node || node.tagName === 'IMG') return false;
+    const r = normalize(config);
+    if (r.image) return false;
+    node.dataset.paperAvatar = JSON.stringify(r);
+    if (options.state !== undefined) node.dataset.paperState = options.state || 'idle';
+    if (options.key !== undefined) node.dataset.avatarKey = options.key || '';
+    if (options.identity !== undefined) node.dataset.paperIdentity = options.identity || '';
+    if (options.static !== undefined) node.dataset.paperStatic = String(Boolean(options.static));
+    if (options.preview !== undefined) node.dataset.paperPreview = String(Boolean(options.preview));
+    if (options.followPointer !== undefined) node.dataset.paperFollowPointer = String(Boolean(options.followPointer));
+    if (options.size !== undefined) {
+      const px = Math.max(8, Math.min(512, Number(options.size) || 40));
+      node.dataset.paperSize = String(px);
+      node.style.width = `${px}px`;
+      node.style.height = `${px}px`;
+    }
+    if (options.viewSpan !== undefined) node.dataset.paperViewSpan = String(options.viewSpan);
+    attachSlot(node, performance.now());
+    scheduleTick();
+    return true;
+  }
+
+  function greet(root) {
+    if (!root) return;
+    const nodes = root.matches?.('[data-avatar-key]') ? [root] : [...root.querySelectorAll('[data-avatar-key]')];
+    for (const node of nodes) {
+      const key = node.dataset.avatarKey || '';
+      const actorId = slotKeyIndex.get(key);
+      const actor = actorId ? actors.get(actorId) : null;
+      actor?.greet(false, node);
+    }
+    scheduleTick();
+  }
+
+  function release(key) {
+    if (!key) return;
+    const actorId = slotKeyIndex.get(key);
+    slotKeyIndex.delete(key);
+    if (!actorId) return;
+    const actor = actors.get(actorId);
+    if (!actor) return;
+    actor.slotKeys.delete(key);
+    for (const slot of actor.slots) {
+      if (slot.slotKey === key) {
+        actor.slots.delete(slot);
+        visibleSlots.delete(slot);
+        io?.unobserve(slot.el);
+      }
+    }
+    if (!actor.slots.size) {
+      actor.dispose();
+      actors.delete(actorId);
+    }
+  }
+
+  function hasKey(key) {
+    if (!key) return false;
+    const actorId = slotKeyIndex.get(key);
+    if (!actorId) return false;
+    const actor = actors.get(actorId);
+    if (!actor) return false;
+    return actor.requested !== 'idle' || actor.isTransitioning();
+  }
+
+  function setActive(active) {
+    windowActive = Boolean(active);
+    if (!windowActive) {
+      pointerPos = null;
+      stopLoop();
+    } else {
+      scheduleTick();
+    }
+  }
+
+  function redrawAllForTheme() {
+    refreshThemeTokens();
+    staticBitmapCache.clear();
+    const now = performance.now();
+    for (const actor of actors.values()) {
+      actor.needsDraw = true;
+      actor.lastThemeDark = currentDark;
+    }
+    if (typeof document !== 'undefined') {
+      for (const node of document.querySelectorAll('.summon-bot-face[data-paper-avatar]')) {
+        attachSlot(node, now);
+      }
+    }
+    scheduleTick();
+  }
+
+  // ==================== POINTER & LIFECYCLE LISTENERS (TARGETED, ZERO CONTAGION) ====================
+  function hasVisiblePointerFollower() {
+    for (const slot of visibleSlots) {
+      if (slot.followPointer && slot.actor && slot.el.isConnected) return true;
+    }
+    return false;
+  }
+
+  function refreshPointerSlotRects() {
+    for (const slot of visibleSlots) {
+      if (slot.followPointer && slot.el.isConnected) {
+        slot.rect = slot.el.getBoundingClientRect();
+      }
+    }
+  }
+
+  function clearPointer() {
+    pointerPos = null;
+    if (hasVisiblePointerFollower() && canRun()) {
+      for (const slot of visibleSlots) {
+        if (slot.followPointer && slot.actor) slot.actor.needsDraw = true;
+      }
+      scheduleTick();
+    }
+  }
+
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    refreshThemeTokens();
+
+    const themeObs = new MutationObserver(() => {
+      const darkNow = document.documentElement.classList.contains('dark');
+      if (darkNow !== currentDark) redrawAllForTheme();
+    });
+    themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+
+    window.addEventListener('pointermove', e => {
+      if (e.pointerType === 'touch') { pointerPos = null; return; }
+      if (!canRun() || !hasVisiblePointerFollower()) return;
+      pointerPos = { x: e.clientX, y: e.clientY };
+      lastPointerMove = performance.now();
+      for (const slot of visibleSlots) {
+        if (slot.followPointer && slot.actor) slot.actor.needsDraw = true;
+      }
+      scheduleTick();
+    }, { passive: true, capture: true });
+
+    window.addEventListener('pointerdown', e => { if (e.pointerType === 'touch') clearPointer(); }, { passive: true });
+    document.addEventListener('pointerleave', clearPointer);
+    window.addEventListener('pointercancel', clearPointer);
+    window.addEventListener('blur', () => { pointerPos = null; });
+    window.addEventListener('resize', () => { refreshPointerSlotRects(); }, { passive: true });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        windowActive = false;
+        pointerPos = null;
+        stopLoop();
+      } else {
+        windowActive = !document.documentElement.classList.contains('summon-inactive');
+        if (windowActive) scheduleTick();
+      }
+    });
+
+    reducedMotion.addEventListener('change', () => {
+      if (reducedMotion.matches) {
+        pointerPos = null;
+        stopLoop();
+        const clock = performance.now() / 1000;
+        for (const actor of actors.values()) {
+          actor.resetAim();
+          const targets = [...actor.slots].filter(s => s.el.isConnected);
+          if (targets.length) actor.drawAndBlit(clock, targets);
+        }
+      } else {
+        scheduleTick();
+      }
+    });
+  }
+
+  Object.assign(window, {
+    SummonAvatars: Object.freeze({
+      shapes,
+      colors: templates.map(item => item.color),
+      templates,
+      normalize,
+      defaults,
+      render,
+      hydrate,
+      update,
+      greet,
+      release,
+      has: hasKey,
+      setActive,
+      capture() {},
+      states: Object.keys(STATES),
+    }),
+  });
+})();

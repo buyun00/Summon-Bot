@@ -65,7 +65,6 @@ summon-wordmark {
   transform: translate(var(--paper-look-x, 0px), var(--paper-look-y, 0px)) rotate(var(--paper-look-tilt, 0deg));
   transition: transform 180ms ease-out;
 }
-.summon-o [data-paper-fill] { transition: fill 1.8s ease; }
 @keyframes summon-arrive {
   0% { opacity: 0; transform: translateY(.28em) scale(.65) rotate(-14deg); }
   65% { opacity: 1; transform: translateY(-.025em) scale(1.045) rotate(3deg); }
@@ -76,5 +75,4 @@ summon-wordmark {
 @media (prefers-reduced-motion: reduce) {
   .summon-o { animation: none; }
   .summon-o .summon-bot-face { transform: none; transition: none; }
-  .summon-o [data-paper-fill] { transition: none; }
 }

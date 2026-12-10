@@ -47,12 +47,13 @@
     disconnectedCallback() { heads.delete(this); avatars.release(this.avatarKey); }
     paint() {
       const holder = this.querySelector('.summon-o');
-      // Keep expressions and blinking while the head follows the page's pointer.
-      holder.innerHTML = avatars.render({ ...palette, shape }, 40, {
-        key: this.avatarKey, state: expression, followPointer: true
-      });
-      avatars.hydrate(holder);
-      holder.firstElementChild.setAttribute('viewBox', '-120 -120 240 240');
+      if (!holder) return;
+      const cfg = { ...palette, shape };
+      const opts = { key: this.avatarKey, state: expression, followPointer: true, viewSpan: 240 };
+      if (!avatars.update?.(holder, cfg, opts)) {
+        holder.innerHTML = avatars.render(cfg, 40, opts);
+        avatars.hydrate(holder);
+      }
     }
   }
   customElements.define('summon-wordmark', SummonWordmark);

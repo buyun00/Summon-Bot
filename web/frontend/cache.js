@@ -20,23 +20,27 @@
   const kindOf = scope => scope === stateScope ? 'state'
     : typeof scope === 'string' && scope.startsWith(roomPrefix) && scope.length > roomPrefix.length ? 'room' : null;
   const validId = id => typeof id === 'string' && id.length > 0;
+  const validatedSnapshots = new WeakMap(); // snapshot -> scope
 
   function collectionValid(items) {
     if (!Array.isArray(items)) return false;
     const ids = new Set();
-    return items.every(item => {
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
       if (!object(item) || !validId(item.id) || ids.has(item.id)) return false;
-      ids.add(item.id); return true;
-    });
+      ids.add(item.id);
+    }
+    return true;
   }
 
   function snapshotValid(snapshot, scope) {
+    if (object(snapshot) && validatedSnapshots.get(snapshot) === scope) return true;
     const kind = kindOf(scope);
     if (!kind || !object(snapshot)) return false;
     if (kind === 'state' && (snapshot.protocolVersion !== 3 || !Array.isArray(snapshot.bots) || !Array.isArray(snapshot.rooms))) return false;
     if (kind === 'room' && (!object(snapshot.room) || snapshot.room.id !== scope.slice(roomPrefix.length) || !Number.isSafeInteger(snapshot.room.revision)
       || !Array.isArray(snapshot.room.pins) || !Array.isArray(snapshot.messages))) return false;
-    return valuePaths[kind].every(path => {
+    const ok = valuePaths[kind].every(path => {
       const value = getPath(snapshot, path);
       if (value === undefined) return true;
       if (path === 'historyEpoch' || path === 'cursor') return value === null || validId(value);
@@ -48,14 +52,22 @@
       const value = getPath(snapshot, path);
       return value === undefined || collectionValid(value);
     });
+    if (ok) validatedSnapshots.set(snapshot, scope);
+    return ok;
   }
 
+  // Structural-sharing path write: shallow-copies only containers along the mutated path.
   function putPath(target, path, value) {
+    if (!path.includes('.')) {
+      target[path] = value;
+      return;
+    }
     const parts = path.split('.');
     const key = parts.pop();
     let parent = target;
     for (const part of parts) {
       if (!object(parent[part])) throw new Error('同步字段的父对象不存在');
+      parent[part] = { ...parent[part] };
       parent = parent[part];
     }
     parent[key] = value;
@@ -63,15 +75,14 @@
 
   function applyCollection(current, change) {
     if (!collectionValid(current) || !collectionValid(change.upserts) || !Array.isArray(change.removed) || change.removed.some(id => !validId(id)) || new Set(change.removed).size !== change.removed.length) throw new Error('无效的同步集合');
+    if (!change.upserts.length && !change.removed.length && !own(change, 'order')) return current;
     const records = new Map(current.map(item => [item.id, item]));
     const removed = new Set(change.removed);
     if (change.upserts.some(item => removed.has(item.id))) throw new Error('同步记录同时被删除和修改');
-    // A combined delta may remove an item created and deleted while this
-    // client was offline; deleting an absent ID is intentionally harmless.
     const idsChanged = removed.size > 0 || change.upserts.some(item => !records.has(item.id));
     if (idsChanged && !own(change, 'order')) throw new Error('同步记录变化后缺少完整顺序');
     for (const id of removed) records.delete(id);
-    for (const item of change.upserts) records.set(item.id, copy(item));
+    for (const item of change.upserts) records.set(item.id, item);
     let items = [...records.values()];
     if (own(change, 'order')) {
       if (!Array.isArray(change.order) || change.order.length !== records.size || new Set(change.order).size !== records.size || change.order.some(id => !validId(id) || !records.has(id))) throw new Error('无效的同步顺序');
@@ -83,45 +94,56 @@
   function applyTaskChanges(tasks, change) {
     const updated = new Map();
     for (const item of change.updates || []) {
-      const task = tasks.find(task => task.id === item.id);
+      const task = tasks.find(t => t.id === item.id);
       if (!task || !object(item.values) || !object(item.lists) || !Array.isArray(item.removedKeys)) throw new Error('任务增量缺少基础记录');
       const next = { ...task, ...item.values };
       for (const key of item.removedKeys) delete next[key];
       for (const [key, delta] of Object.entries(item.lists)) {
         if (!['steps', 'sessions', 'handoffs'].includes(key)) throw new Error('未知的任务集合');
-        next[key] = applyCollection(task[key], delta);
+        next[key] = applyCollection(task[key] || [], delta);
       }
       updated.set(item.id, next);
     }
     return applyCollection(tasks.map(task => updated.get(task.id) || task), change);
   }
 
-  // The cursor belongs to the complete snapshot. Never trim collections while
-  // retaining a cursor, or a later delta could silently leave history missing.
   function applySync(previous, response) {
     const sync = response?.sync, kind = kindOf(sync?.scope);
     if (!object(response) || !object(sync) || sync.version !== 1 || !kind || !validId(sync.cursor) || typeof sync.reset !== 'boolean') throw new Error('无效的同步响应');
     if (sync.reset) {
       if (!snapshotValid(response.snapshot, sync.scope)) throw new Error('无效的完整同步数据');
-      return copy(response.snapshot);
+      return response.snapshot;
     }
     if (!snapshotValid(previous, sync.scope) || !object(response.patch)) throw new Error('缺少增量同步的完整基础数据');
     if (own(response, 'historyEpoch') && (previous.historyEpoch ?? null) !== response.historyEpoch) throw new Error('历史已清空，需要重新读取完整数据');
     const patch = response.patch;
     if (Object.keys(patch).some(key => !['values', 'collections'].includes(key) && !(kind === 'room' && key === 'taskPatches'))) throw new Error('未知的同步操作');
     if (!object(patch.values) || !object(patch.collections)) throw new Error('无效的增量同步数据');
-    const result = copy(previous);
-    for (const [path, value] of Object.entries(patch.values)) {
-      if (!valuePaths[kind].includes(path)) throw new Error('未知的同步字段');
-      putPath(result, path, copy(value));
+
+    const valueEntries = Object.entries(patch.values);
+    const collectionEntries = Object.entries(patch.collections);
+    const taskPatches = Array.isArray(patch.taskPatches) ? patch.taskPatches : [];
+
+    // O(1) empty-patch short-circuit: zero cloning, zero re-validation!
+    if (!valueEntries.length && !collectionEntries.length && !taskPatches.length) {
+      return previous;
     }
-    for (const [path, change] of Object.entries(patch.collections)) {
+
+    // Structural-sharing shallow clone: only replace touched fields/collections.
+    const result = { ...previous };
+    for (const [path, value] of valueEntries) {
+      if (!valuePaths[kind].includes(path)) throw new Error('未知的同步字段');
+      putPath(result, path, value);
+    }
+    for (const [path, change] of collectionEntries) {
       if (!collectionPaths[kind].includes(path) || !object(change) || Object.keys(change).some(key => !['upserts', 'removed', 'order'].includes(key))) throw new Error('未知的同步集合');
       const current = getPath(result, path) ?? [];
       putPath(result, path, applyCollection(current, change));
     }
-    if (patch.taskPatches) {
-      for (const change of patch.taskPatches) result.tasks = applyTaskChanges(result.tasks || [], change);
+    if (taskPatches.length) {
+      let nextTasks = result.tasks || [];
+      for (const change of taskPatches) nextTasks = applyTaskChanges(nextTasks, change);
+      result.tasks = nextTasks;
     }
     if (!snapshotValid(result, sync.scope)) throw new Error('增量同步结果不完整');
     return result;
@@ -129,6 +151,7 @@
 
   const memory = new Map();
   const queues = new Map();
+  const pendingLatest = new Map(); // store:key -> latest queued write record
   const removedRooms = new Set();
   const storageStatus = { persistent: false, error: null };
   let database = null, opening = null, retryAt = 0, generation = 0, resetBarrier = Promise.resolve(), pendingReset = null;
@@ -149,15 +172,13 @@
     });
   }
 
-  // Drain writes captured before the reset, then erase all conversation stores
-  // in one transaction. New reads/writes wait behind this barrier.
   function resetHistory(historyEpoch, session = {}) {
     const pending = [...queues.values()], previousBarrier = resetBarrier;
-    generation++; memory.clear();
+    generation++; memory.clear(); pendingLatest.clear();
     const record = { schema: 1, savedAt: Date.now(), value: { ...copy(session), historyEpoch } };
     const reset = previousBarrier.then(async () => {
       await Promise.allSettled(pending);
-      memory.clear(); removedRooms.clear();
+      memory.clear(); removedRooms.clear(); pendingLatest.clear();
       memory.set('session:current', record);
       pendingReset = record;
       if (database) {
@@ -207,6 +228,8 @@
             }
           }
           database = db; storageStatus.persistent = true; storageStatus.error = null;
+          // Free any duplicate full-snapshot copies held in fallback memory once IDB is ready.
+          for (const k of [...memory.keys()]) if (k !== 'session:current') memory.delete(k);
           db.onversionchange = () => unavailable('本地存储版本已更新');
           db.onclose = () => { if (database === db) unavailable('本地存储连接已关闭'); };
         } else unavailable(error);
@@ -275,29 +298,30 @@
         if (capturedGeneration !== generation || store === 'rooms' && removedRooms.has(key)) return null;
         await ready();
         const memoryKey = `${store}:${key}`;
-        let record = memory.get(memoryKey);
+        let record = pendingLatest.get(memoryKey) || memory.get(memoryKey);
         if (database) {
           try {
             const saved = await transact(store, key, undefined, false);
             if (store === 'session') sessionObserved = true;
             if (validate(saved) && (!record || saved.savedAt >= record.savedAt)) {
               record = saved;
-              memory.set(memoryKey, record);
             }
           } catch (error) { recordError(error); }
         }
-        return capturedGeneration === generation && validate(record) ? copy(record) : null;
+        return capturedGeneration === generation && validate(record) ? record : null;
       } catch { return null; }
     });
   }
 
   function removeRoom(key) {
     const capturedGeneration = generation, barrier = resetBarrier;
+    const queueKey = `rooms:${key}`;
+    pendingLatest.delete(queueKey);
     return serialize('rooms', key, async () => {
       await barrier;
       if (capturedGeneration !== generation) return;
       removedRooms.add(key);
-      memory.delete('rooms:' + key);
+      memory.delete(queueKey);
       if (!database) return;
       try { await transact('rooms', key, undefined, true); } catch (error) { recordError(error); }
     });
@@ -305,28 +329,33 @@
 
   function write(store, key, record, validate) {
     const capturedGeneration = generation, barrier = resetBarrier;
-    let captured;
     try {
       if (!validate(record)) return Promise.resolve(false);
-      // Capture synchronously so caller mutations cannot alter a queued write.
-      captured = copy(record);
     } catch { return Promise.resolve(false); }
+    const queueKey = `${store}:${key}`;
+    pendingLatest.set(queueKey, record);
     return serialize(store, key, async () => {
       try {
         await barrier;
         if (capturedGeneration !== generation) return false;
+        // Coalesce superseded intermediate snapshots: only persist the latest record.
+        if (pendingLatest.get(queueKey) !== record) return true;
         await ready();
+        if (capturedGeneration !== generation || pendingLatest.get(queueKey) !== record) return true;
         if (store === 'rooms') removedRooms.delete(key);
-        memory.set(`${store}:${key}`, captured);
         if (database) {
           try {
-            // A delayed database open may contain drafts this page has never loaded.
-            if (store === 'session' && !sessionObserved && sessionValid(await transact(store,key,undefined,false))) return false;
-            await transact(store, key, captured, true);
-            if (store === 'session') sessionObserved = true;
-          }
-          catch (error) { recordError(error); return false; }
+            if (store === 'session' && !sessionObserved && sessionValid(await transact(store, key, undefined, false))) return false;
+            await transact(store, key, record, true);
+            if (store === 'session') {
+              sessionObserved = true;
+              memory.set(queueKey, record);
+            }
+          } catch (error) { recordError(error); return false; }
+        } else {
+          memory.set(queueKey, record);
         }
+        if (pendingLatest.get(queueKey) === record) pendingLatest.delete(queueKey);
         return true;
       } catch { return false; }
     });

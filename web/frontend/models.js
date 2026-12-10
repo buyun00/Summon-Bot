@@ -827,14 +827,19 @@ globalThis.SummonModels = (() => {
     </div>`;
   }
 
+  let lastUsageSig = '';
   async function updateUsage(force) {
     if (!bindings) return;
     if (force) { view.refreshingUsage = true; invalidateSidebar?.(); notifyRender(false); }
     try {
       const summary = await bindings.api('/api/model-settings/usage', 'POST', { force });
+      const nextSig = JSON.stringify(summary || null);
       view.summary = summary;
-      invalidateSidebar?.();
-      notifyRender(false);
+      if (force || nextSig !== lastUsageSig) {
+        lastUsageSig = nextSig;
+        invalidateSidebar?.();
+        notifyRender(false);
+      }
     } catch (error) { if (force) bindings.toast(error.message, true); }
     finally {
       if (force) { view.refreshingUsage = false; invalidateSidebar?.(); notifyRender(false); }

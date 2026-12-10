@@ -30,7 +30,20 @@ globalThis.SummonCanvasOverview = (() => {
     layoutNodes: new Map(),
     layoutEdges: [],
     detachedOpen: false,
+    botDetailsCache: new Map(),
+    botDetailsLoading: new Set(),
   };
+
+  function ensureBotDetail(botId, host) {
+    if (!botId || cv.botDetailsCache.has(botId) || cv.botDetailsLoading.has(botId) || !ctx?.api) return;
+    cv.botDetailsLoading.add(botId);
+    void ctx.api(`/api/bots/${encodeURIComponent(botId)}`).then(detail => {
+      if (detail?.id) cv.botDetailsCache.set(detail.id, detail);
+      if (host?.isConnected) patchCanvasDom(host);
+    }).catch(() => {}).finally(() => {
+      cv.botDetailsLoading.delete(botId);
+    });
+  }
 
   let ctx = null;
 
@@ -199,7 +212,7 @@ globalThis.SummonCanvasOverview = (() => {
     const execs = room
       ? (data.execsByRoomBot.get(`${room.id}::${bot.id}`) || [])
       : data.orphanExecs.filter(e => (e.execution_actor?.id || e.bot_id) === bot.id);
-    const allMems = bot.memory_items || [];
+    const allMems = bot.memory_items || cv.botDetailsCache.get(bot.id)?.memory_items || [];
     const mems = room
       ? allMems.filter(m => {
           const scopes = Array.isArray(m.applies_to) ? m.applies_to : [];
@@ -1023,6 +1036,7 @@ globalThis.SummonCanvasOverview = (() => {
     }
 
     // Expandable container node (room, archive-bucket, bot, category)
+    if (node.kind === 'bot' && node.data?.bot?.id) ensureBotDetail(node.data.bot.id, host);
     if (node.children.length) {
       if (cv.expanded.has(nodeId)) {
         cv.expanded.delete(nodeId);

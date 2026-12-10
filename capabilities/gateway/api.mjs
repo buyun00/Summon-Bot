@@ -80,21 +80,35 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       const activeSessions = platform.activeSessionRecords();
       const liveConvIds = platform.executions?.liveConversationIds?.() || new Set();
       const enrichBot = bot => {
-        const view = platform.manager.view(bot, user, { catalog });
-        const memory_items = listBotMemoryItems(platform.dataRoot, bot.id, view.folder_files);
+        const { folder_files: _omitFolderFiles, ...view } = platform.manager.view(bot, user, { catalog });
         const activity = platform.runtime?.botActivityState?.(bot, activeSessions) || (bot.enabled === false ? 'paused' : 'idle');
-        return { ...view, activity, memory_items };
+        return { ...view, activity };
       };
-      const emptyWorkState = () => ({ stop_epoch: 0, tasks: [], live_executions: [], active_wakeups: [], summary: { visible: false, tone: 'idle', live: false, title: '', progress: '', detail: '', started_at: null, silent_ms: 0, rail_pct: null } });
+      const emptyWorkState = () => ({ stop_epoch: 0, live_executions: [], active_wakeups: [], summary: { visible: false, tone: 'idle', live: false, title: '', progress: '', detail: '', started_at: null, silent_ms: 0, rail_pct: null } });
+      const slimTaskSummary = task => ({
+        id: task.id,
+        room_id: task.room_id,
+        parent_id: task.parent_id ?? null,
+        title: task.title,
+        status: task.status,
+        ...(task.status_label ? { status_label: task.status_label } : {}),
+        ...(task.waiting_reason ? { waiting_reason: task.waiting_reason } : {}),
+        ...(task.runtime_status ? { runtime_status: task.runtime_status } : {}),
+        ...(task.has_prompt ? { has_prompt: task.has_prompt } : {}),
+        ...(task.user_replied_at ? { user_replied_at: task.user_replied_at } : {}),
+        ...(task.gate ? { gate: task.gate } : {}),
+        updated_at: task.updated_at,
+      });
       const enrichRoom = roomItem => {
-        const room_files = platform.files.list(userContext, { kind: 'room', id: roomItem.id });
         if (roomItem.archived_at) {
-          const work_state = emptyWorkState();
-          return { ...roomItem, room_files, activities: [], tasks: [], work_state };
+          return { ...roomItem, activities: [], tasks: [], work_state: emptyWorkState() };
         }
         const activities = platform.runtime?.roomActivities?.(roomItem.id, activeSessions) || [];
-        const work_state = platform.tasks.buildWorkState(roomItem.id, userContext, { activeSessions, liveConvIds, activities });
-        return { ...roomItem, room_files, activities, tasks: work_state.tasks, work_state };
+        const { tasks: fullTasks, ...work_state } = platform.tasks.buildWorkState(roomItem.id, userContext, { activeSessions, liveConvIds, activities });
+        const tasks = Array.isArray(fullTasks)
+          ? fullTasks.filter(t => t && ['active', 'waiting', 'awaiting_user', 'pending_verify'].includes(t.status)).map(slimTaskSummary)
+          : [];
+        return { ...roomItem, activities, tasks, work_state };
       };
       const allRooms = room.rooms(user.id).map(enrichRoom);
       const engines = platform.engines.list();
@@ -556,7 +570,12 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     }
     if ((match = path.match(/^\/api\/bots\/([^/]+)$/))) {
       const bot = routeRef('bot', match[1]);
-      if (method === 'GET') return read(bot, params);
+      if (method === 'GET') {
+        const detail = await read(bot, params);
+        const folderFiles = Array.isArray(detail?.folder_files) ? detail.folder_files : listBotFolderFiles(platform.dataRoot, bot.id);
+        const memory_items = listBotMemoryItems(platform.dataRoot, bot.id, folderFiles);
+        return { ...detail, folder_files: folderFiles, memory_items };
+      }
       if (method === 'PATCH') {
         const { avatar, ...changes } = args;
         if (!avatar) return mutation('configure_bot', { ...changes, bot }, clientId);
@@ -665,8 +684,8 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         if (nativeTasks && params.has('cursor')) return { ...result, historyEpoch };
         const activities = platform.runtime?.roomActivities?.(ref.id) || [];
         const suspendedRuns = platform.runtime.suspendedRunsForRoom(ref.id);
-        const work_state = platform.tasks.buildWorkState(ref.id, userContext, { activities });
-        const tasks = work_state.tasks;
+        const fullWorkState = platform.tasks.buildWorkState(ref.id, userContext, { activities });
+        const { tasks, ...work_state } = fullWorkState;
         const value = { ...result, activities, suspendedRuns, tasks, work_state, historyEpoch };
         const resultPage = match[2] ? snapshot('room:' + ref.id, value, params) : value;
         if (nativeTasks && params.get('sync') !== '1') {
@@ -747,7 +766,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     if (['GET', 'HEAD'].includes(method) && (match = path.match(/^\/api\/attachments\/([^/]+)(?:\/(preview|view))?$/))) {
       const id = decodeURIComponent(match[1]);
       room.attachment(id, user.id);
-      const file = await attachments.read(id, match[2] === 'view' ? 'view' : match[2] === 'preview');
+      const file = await attachments.read(id, match[2] === 'view' ? 'view' : match[2] === 'preview', { thumb: params.get('thumb') === '1' });
       room.attachment(id, user.id);
       return file;
     }

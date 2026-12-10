@@ -1,6 +1,6 @@
 /* Conversation layout. Shared by the browser and the Electron client. */
 :root {
-  --ui-zoom: 0.92;
+  --ui-zoom: 1;
   --ui-font-scale: 1;
   --ui-vh: calc(100dvh / var(--ui-zoom));
   --ui-vw: calc(100vw / var(--ui-zoom));
@@ -62,8 +62,7 @@ button:focus-visible, a:focus-visible, select:focus-visible { outline-color: #65
 .group-face .bot-avatar, .group-face .user-avatar { filter: none; border-radius: 0; background: transparent; }
 .group-avatar .group-face > .bot-avatar { width: 100% !important; height: 100% !important; }
 .group-avatar .group-face .summon-bot-face { width: 100% !important; height: 100% !important; }
-.group-face svg.summon-bot-face { transform: none; transform-origin: center; }
-.group-face .paper-avatar-outline { display: block; fill: #fff; stroke: #fff; stroke-width: 8px; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.group-face .summon-bot-face { transform: none; transform-origin: center; }
 .group-avatar .group-face img.summon-bot-face, .group-avatar .group-face > .user-avatar { width: 86% !important; height: 86% !important; border: 0; border-radius: 50% !important; box-shadow: 0 0 0 4px #fff; object-fit: cover; }
 .group-avatar[data-count="1"] .group-face { width: 100%; height: 100%; left: 0; top: 0; right: auto; bottom: auto; }
 .group-avatar[data-count="1"] svg.summon-bot-face { transform: none; }
@@ -158,9 +157,9 @@ html.dark .user-avatar.is-initial { background: rgba(140, 166, 138, 0.24); color
 .main-content { min-width: 0; }
 .chat-layout { position: relative; }
 .floating-header { position: absolute; inset: 0 0 auto; height: var(--chat-header-height); min-height: var(--chat-header-height); padding: 12px 28px; margin: 0; display: flex; justify-content: flex-end; align-items: center; gap: 14px; pointer-events: none; border: 0; background: transparent; z-index: 8; isolation: isolate; }
-.floating-header::before { content: ''; position: absolute; inset: 0 0 -28px; z-index: -1; pointer-events: none; background: linear-gradient(to bottom, var(--canvas) 8%, color-mix(in srgb, var(--canvas) 90%, transparent) 55%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); mask-image: linear-gradient(to bottom, #000 35%, #000b 65%, transparent); }
+.floating-header::before { content: ''; position: absolute; inset: 0 0 -28px; z-index: -1; pointer-events: none; background: linear-gradient(to bottom, var(--canvas) 8%, color-mix(in srgb, var(--canvas) 90%, transparent) 55%, transparent); }
 .floating-header > * { pointer-events: auto; }
-.chat-title-pill { position: absolute; left: 0; right: 0; margin: 0 auto; display: flex; flex: none; width: max-content; min-width: 0; min-height: 46px; max-width: min(360px, calc(100% - 340px)); gap: 8px; padding: 7px 13px; border: 1px solid #e7e9e2; border-radius: 28px; background: #ffffffeb; box-shadow: 0 3px 12px #242b1a0d; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); text-align: left; }
+.chat-title-pill { position: absolute; left: 0; right: 0; margin: 0 auto; display: flex; flex: none; width: max-content; min-width: 0; min-height: 46px; max-width: min(360px, calc(100% - 340px)); gap: 8px; padding: 7px 13px; border: 1px solid #e7e9e2; border-radius: 28px; background: #ffffffeb; box-shadow: 0 3px 12px #242b1a0d; text-align: left; }
 .chat-title-pill:hover { background: #fff; box-shadow: 0 3px 14px #242b1a12; }
 .chat-title-pill > .bot-avatar, .chat-title-pill > .group-avatar { width: 32px !important; height: 32px !important; flex: none; }
 .chat-title-pill > .bot-avatar .summon-bot-face { width: 32px !important; height: 32px !important; }
@@ -285,7 +284,7 @@ html.dark .user-avatar.is-initial { background: rgba(140, 166, 138, 0.24); color
 .typing-status { font-size:var(--text-body); color: #949aab; margin: 8px 0; }
 .typing-status .bot-avatar, .typing-status .summon-bot-face { width: 26px !important; height: 26px !important; }
 .composer-wrap { padding: 10px 28px 12px; background: var(--canvas); z-index: 6; }
-.composer-wrap::before { content: ''; position: absolute; inset: -22px 0 auto; height: 22px; pointer-events: none; background: linear-gradient(to bottom, transparent, var(--canvas)); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); mask-image: linear-gradient(to bottom, transparent, #000); }
+.composer-wrap::before { content: ''; position: absolute; inset: -22px 0 auto; height: 22px; pointer-events: none; background: linear-gradient(to bottom, transparent, var(--canvas)); }
 .composer-wrap > * { max-width: var(--chat-lane); margin-left: auto; margin-right: auto; }
 .composer-activity { display: flex; flex-direction: column; align-items: stretch; gap: 9px; max-height: min(30dvh, 260px); overflow: auto; overscroll-behavior: contain; padding: 4px 10px 14px; scrollbar-width: thin; }
 .composer-activity .message-work-status { margin: 0; color: #7d8278; font-size:var(--text-meta); }

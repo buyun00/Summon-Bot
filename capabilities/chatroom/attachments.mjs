@@ -1,8 +1,128 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream, readFileSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile, rm, rmdir, rename } from 'node:fs/promises';
 import { join, resolve, extname } from 'node:path';
+import { promisify } from 'node:util';
 import { documentText } from './document-text.mjs';
+
+const execFileAsync = promisify(execFile);
+const THUMB_MAX_DIM = 480;
+const THUMB_MIN_BYTES = 65536;
+const THUMB_MAX_CONCURRENT = 2;
+
+function probeImageDimensions(bytes, mimeType) {
+  try {
+    if (mimeType === 'image/png' && bytes.length >= 24) {
+      return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+    }
+    if (mimeType === 'image/gif' && bytes.length >= 10) {
+      return { width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) };
+    }
+    if (mimeType === 'image/webp' && bytes.length >= 30) {
+      const chunk = bytes.toString('ascii', 12, 16);
+      if (chunk === 'VP8X') {
+        const w = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+        const h = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+        return { width: w, height: h };
+      }
+      if (chunk === 'VP8 ' && bytes.length >= 30) {
+        return { width: bytes.readUInt16LE(26) & 0x3fff, height: bytes.readUInt16LE(28) & 0x3fff };
+      }
+      if (chunk === 'VP8L' && bytes.length >= 25) {
+        const bits = bytes.readUInt32LE(21);
+        return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+      }
+    }
+    if (mimeType === 'image/jpeg') {
+      let off = 2;
+      while (off + 8 < bytes.length) {
+        if (bytes[off] !== 0xff) break;
+        const marker = bytes[off + 1];
+        if (marker === 0xd9 || marker === 0xda) break;
+        const segLen = bytes.readUInt16BE(off + 2);
+        if (segLen < 2) break;
+        if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker) && off + 9 <= bytes.length) {
+          return { height: bytes.readUInt16BE(off + 5), width: bytes.readUInt16BE(off + 7) };
+        }
+        off += 2 + segLen;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+let activeThumbJobs = 0;
+const thumbQueue = [];
+const inFlightThumbs = new Map();
+let ffmpegChecked = false;
+let ffmpegAvailable = false;
+
+function runThumbSlot(fn) {
+  return new Promise((resolveJob, rejectJob) => {
+    const start = () => {
+      activeThumbJobs++;
+      Promise.resolve().then(fn).then(resolveJob, rejectJob).finally(() => {
+        activeThumbJobs--;
+        const next = thumbQueue.shift();
+        if (next) next();
+      });
+    };
+    if (activeThumbJobs < THUMB_MAX_CONCURRENT) start();
+    else thumbQueue.push(start);
+  });
+}
+
+async function generateThumbFile(srcPath, tmpPath, mimeType) {
+  if (process.platform === 'darwin') {
+    await execFileAsync('/usr/bin/sips', ['-Z', String(THUMB_MAX_DIM), '-s', 'format', 'jpeg', '-s', 'formatOptions', '80', srcPath, '--out', tmpPath], { timeout: 12000, windowsHide: true });
+    return;
+  }
+  if (!ffmpegChecked) {
+    ffmpegChecked = true;
+    try { await execFileAsync('ffmpeg', ['-version'], { timeout: 3000, windowsHide: true }); ffmpegAvailable = true; }
+    catch { ffmpegAvailable = false; }
+  }
+  if (ffmpegAvailable) {
+    await execFileAsync('ffmpeg', ['-y', '-v', 'error', '-i', srcPath, '-frames:v', '1', '-vf', `scale=${THUMB_MAX_DIM}:${THUMB_MAX_DIM}:force_original_aspect_ratio=decrease`, '-q:v', '4', '-f', 'image2', tmpPath], { timeout: 15000, windowsHide: true });
+    return;
+  }
+  if (process.platform === 'win32' && (mimeType === 'image/png' || mimeType === 'image/jpeg')) {
+    const script = [
+      'Add-Type -AssemblyName System.Drawing;',
+      '$src = [System.Drawing.Image]::FromFile($env:SUMMON_THUMB_SRC);',
+      'try {',
+      `  $max = ${THUMB_MAX_DIM};`,
+      '  $ratio = [Math]::Min($max / [double]$src.Width, $max / [double]$src.Height);',
+      '  if ($ratio -ge 1) { $ratio = 1; }',
+      '  $w = [Math]::Max(1, [int][Math]::Round($src.Width * $ratio));',
+      '  $h = [Math]::Max(1, [int][Math]::Round($src.Height * $ratio));',
+      '  $bmp = New-Object System.Drawing.Bitmap($w, $h);',
+      '  try {',
+      '    $g = [System.Drawing.Graphics]::FromImage($bmp);',
+      '    try {',
+      '      $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic;',
+      '      $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality;',
+      '      $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality;',
+      '      $g.Clear([System.Drawing.Color]::White);',
+      '      $g.DrawImage($src, 0, 0, $w, $h);',
+      '    } finally { $g.Dispose(); }',
+      '    $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" } | Select-Object -First 1;',
+      '    $ep = New-Object System.Drawing.Imaging.EncoderParameters(1);',
+      '    $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]82);',
+      '    $bmp.Save($env:SUMMON_THUMB_DST, $codec, $ep);',
+      '  } finally { $bmp.Dispose(); }',
+      '} finally { $src.Dispose(); }',
+    ].join(' ');
+    await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      timeout: 15000,
+      windowsHide: true,
+      env: { ...process.env, SUMMON_THUMB_SRC: srcPath, SUMMON_THUMB_DST: tmpPath },
+    });
+    return;
+  }
+  throw new Error('no thumbnail backend');
+}
 
 export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 export const MAX_STREAM_ATTACHMENT_BYTES = 100 * 1024 * 1024;
@@ -172,11 +292,45 @@ export class AttachmentStore {
     return documentText(record.name, await readFile(join(this.directory(id), 'data')));
   }
 
-  async read(id, preview = false) {
+  async readThumbnail(id, directory, dataPath, origBytes, mimeType) {
+    if (mimeType === 'image/gif' || origBytes.length <= THUMB_MIN_BYTES) return null;
+    const dims = probeImageDimensions(origBytes, mimeType);
+    if (dims && Math.max(dims.width, dims.height) <= THUMB_MAX_DIM) return null;
+    const thumbPath = join(directory, 'thumb.jpg');
+    try {
+      const cached = await readFile(thumbPath);
+      if (cached.length > 0 && cached[0] === 0xff && cached[1] === 0xd8) return cached;
+    } catch {}
+    let job = inFlightThumbs.get(id);
+    if (!job) {
+      job = runThumbSlot(async () => {
+        const tmpPath = join(directory, `.thumb.${randomUUID()}.jpg`);
+        try {
+          await generateThumbFile(dataPath, tmpPath, mimeType);
+          const out = await readFile(tmpPath);
+          if (out.length > 0 && out.length < origBytes.length && out[0] === 0xff && out[1] === 0xd8) {
+            await rename(tmpPath, thumbPath);
+            return out;
+          }
+          await rm(tmpPath, { force: true }).catch(() => {});
+          return null;
+        } catch {
+          await rm(tmpPath, { force: true }).catch(() => {});
+          return null;
+        }
+      }).finally(() => { inFlightThumbs.delete(id); });
+      inFlightThumbs.set(id, job);
+    }
+    return job;
+  }
+
+  async read(id, preview = false, { thumb = false } = {}) {
     const record = this.get(id);
+    const directory = this.directory(id);
+    const dataPath = join(directory, 'data');
     if (preview === 'view') {
       if (!openable(record.name)) fail('此附件没有独立预览入口', 404);
-      const source = await readFile(join(this.directory(id),'data'));
+      const source = await readFile(dataPath);
       const html = /\.html?$/i.test(record.name);
       const escaped = html ? source : Buffer.from(`<!doctype html><meta charset="utf-8"><title>文件预览</title><style>body{margin:24px;font:16px system-ui}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><pre>${source.toString('utf8').replace(/[&<>]/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[char]))}</pre>`);
       return { record, bytes: escaped, headers: {'Content-Type':'text/html; charset=utf-8','Content-Length':String(escaped.length),
@@ -186,15 +340,24 @@ export class AttachmentStore {
         'Content-Security-Policy': "sandbox allow-scripts allow-forms allow-downloads; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; worker-src blob:; form-action 'none'; frame-ancestors 'self'; base-uri 'none'" } };
     }
     if (preview && !record.previewUrl) fail('此附件不支持图片预览', 404);
-    const bytes = await readFile(join(this.directory(id), 'data'));
+    const bytes = await readFile(dataPath);
     // Recheck the bytes before granting an inline type, including after a server restart.
     const mimeType = preview ? rasterType(bytes) : 'application/octet-stream';
     if (preview && !mimeType) fail('此附件不支持图片预览', 404);
-    return { record, bytes, headers: {
-      'Content-Type': mimeType,
-      'Content-Length': String(bytes.length),
+    let outBytes = bytes;
+    let outMime = mimeType;
+    if (preview === true && thumb) {
+      const thumbBytes = await this.readThumbnail(id, directory, dataPath, bytes, mimeType);
+      if (thumbBytes) {
+        outBytes = thumbBytes;
+        outMime = 'image/jpeg';
+      }
+    }
+    return { record, bytes: outBytes, headers: {
+      'Content-Type': outMime,
+      'Content-Length': String(outBytes.length),
       'Content-Disposition': `${preview ? 'inline' : 'attachment'}; filename="attachment"; filename*=UTF-8''${encodeURIComponent(record.name).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)}`,
-      'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': preview ? 'private, max-age=86400, immutable' : 'private, no-store', 'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "sandbox; default-src 'none'", 'Referrer-Policy': 'no-referrer',
     } };
   }

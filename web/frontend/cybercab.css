@@ -18,6 +18,7 @@
   --pill-border: rgba(34, 32, 28, 0.10);
   --pill-specular: none;
   --pill-blur: 0px;
+  --pill-backdrop: none;
   --pill-shadow: 0 4px 18px rgba(34, 30, 22, 0.06), 0 1px 2px rgba(34, 30, 22, 0.04);
   --composer-bg: #fffdf9;
   --composer-border: rgba(34, 32, 28, 0.12);
@@ -40,6 +41,7 @@
   --group-ring-pill: #fffdf8;
   --shimmer-base: #9b9588;
   --shimmer-peak: #23211e;
+  --shimmer-veil: rgba(255, 253, 249, 0.56);
   --ok: #477a54;
   --warn: #b67d2e;
   --red: #c44954;
@@ -74,6 +76,7 @@ html.dark {
   --pill-border: rgba(255, 255, 255, 0.12);
   --pill-specular: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 -1px 0 rgba(255, 255, 255, 0.03);
   --pill-blur: 12px;
+  --pill-backdrop: blur(12px) saturate(1.5);
   --pill-shadow: 0 14px 38px rgba(0, 0, 0, 0.48);
   --composer-bg: rgba(22, 25, 34, 0.80);
   --composer-border: rgba(255, 255, 255, 0.12);
@@ -96,6 +99,7 @@ html.dark {
   --group-ring-pill: #1b1e28;
   --shimmer-base: #767d8f;
   --shimmer-peak: #ffffff;
+  --shimmer-veil: rgba(22, 25, 34, 0.58);
   --ok: #5cd49b;
   --warn: #e6ab55;
   --red: #f07d85;
@@ -158,66 +162,31 @@ html.dark .summon-paper {
 html.dark .summon-paper::before,
 html.dark .summon-paper::after { display: none; }
 
-/* ==================== DARK MODE: FLAT LUMINOUS FROSTED-GLASS BLOUB AVATARS ==================== */
+/* ==================== BOT AVATAR CANVAS SHELL & DARK DROP SHADOW ==================== */
+.summon-bot-face {
+  display: inline-block;
+  position: relative;
+  flex: none;
+  overflow: visible;
+}
+img.summon-bot-face {
+  display: block;
+}
+.summon-bot-canvas {
+  position: absolute;
+  inset: -25%;
+  width: 150%;
+  height: 150%;
+  display: block;
+  pointer-events: none;
+}
 html.dark .create-avatar-preview .summon-bot-face,
 html.dark .profile-avatar .summon-bot-face,
 html.dark .draft-hero-avatar .summon-bot-face {
   filter: drop-shadow(0 3px 10px rgba(0, 0, 0, 0.42));
 }
-/* Hide tilted cream paper backing, group backing outline & paper grain in Dark Glass mode */
-html.dark .summon-bot-face > g:nth-child(4) > path:nth-child(1),
-html.dark .summon-bot-face > g:nth-child(4) > path:nth-child(3),
-html.dark .summon-bot-face > g:nth-child(4) > g:nth-child(5) > rect:nth-child(2) {
-  display: none !important;
-}
-/* Crisp bright-white eyes */
-html.dark .summon-bot-face > g:nth-child(4) > path:nth-child(4) {
-  fill: #ffffff !important;
-}
-/* Flat luminous frosted-glass fill per Summon palette (zero 3D ball gloss) */
-html.dark .summon-bot-face [data-paper-fill] {
-  fill: url(#glass-mist) !important;
-}
-html.dark .summon-bot-face > g:nth-child(4) > path:nth-child(6) {
-  stroke: var(--bot-edge, rgba(196, 224, 246, 0.54)) !important;
-  stroke-width: 2px !important;
-  stroke-opacity: 1 !important;
-}
-html.dark .summon-bot-face[data-paper-avatar*="#867399"] { --bot-edge: rgba(220, 202, 252, 0.58); --bot-arc: rgba(196, 174, 242, 0.88); }
-html.dark .summon-bot-face[data-paper-avatar*="#867399"] [data-paper-fill] { fill: url(#glass-violet) !important; }
-html.dark .summon-bot-face[data-paper-avatar*="#7D824B"] { --bot-edge: rgba(216, 226, 168, 0.52); --bot-arc: rgba(194, 206, 138, 0.86); }
-html.dark .summon-bot-face[data-paper-avatar*="#7D824B"] [data-paper-fill] { fill: url(#glass-olive) !important; }
-html.dark .summon-bot-face[data-paper-avatar*="#597C91"] { --bot-edge: rgba(182, 224, 248, 0.56); --bot-arc: rgba(154, 204, 236, 0.88); }
-html.dark .summon-bot-face[data-paper-avatar*="#597C91"] [data-paper-fill] { fill: url(#glass-mist) !important; }
-html.dark .summon-bot-face[data-paper-avatar*="#B2634F"] { --bot-edge: rgba(248, 186, 168, 0.56); --bot-arc: rgba(235, 160, 140, 0.88); }
-html.dark .summon-bot-face[data-paper-avatar*="#B2634F"] [data-paper-fill] { fill: url(#glass-clay) !important; }
-html.dark .summon-bot-face[data-paper-avatar*="#648468"] { --bot-edge: rgba(180, 226, 194, 0.54); --bot-arc: rgba(154, 208, 170, 0.86); }
-html.dark .summon-bot-face[data-paper-avatar*="#648468"] [data-paper-fill] { fill: url(#glass-sage) !important; }
-html.dark .summon-bot-face[data-paper-avatar*="#4D5C69"] { --bot-edge: rgba(192, 212, 232, 0.52); --bot-arc: rgba(164, 188, 212, 0.84); }
-html.dark .summon-bot-face[data-paper-avatar*="#4D5C69"] [data-paper-fill] { fill: url(#glass-graphite) !important; }
-html.dark .summon-bot-face[data-paper-avatar*="#898B80"] { --bot-edge: rgba(218, 220, 212, 0.50); --bot-arc: rgba(196, 198, 190, 0.84); }
-html.dark .summon-bot-face[data-paper-avatar*="#898B80"] [data-paper-fill] { fill: url(#glass-stone) !important; }
-html.dark .summon-bot-face[data-paper-avatar*="#BC8053"] { --bot-edge: rgba(250, 206, 170, 0.54); --bot-arc: rgba(235, 176, 128, 0.86); }
-html.dark .summon-bot-face[data-paper-avatar*="#BC8053"] [data-paper-fill] { fill: url(#glass-apricot) !important; }
-html.dark .summon-bot-face[data-paper-avatar*="#A87932"] { --bot-edge: rgba(246, 216, 148, 0.54); --bot-arc: rgba(226, 186, 102, 0.86); }
-html.dark .summon-bot-face[data-paper-avatar*="#A87932"] [data-paper-fill] { fill: url(#glass-ochre) !important; }
-html.dark .summon-bot-face[data-paper-avatar*="#AF7286"] { --bot-edge: rgba(244, 194, 212, 0.56); --bot-arc: rgba(224, 162, 184, 0.86); }
-html.dark .summon-bot-face[data-paper-avatar*="#AF7286"] [data-paper-fill] { fill: url(#glass-rose) !important; }
-html.dark .summon-bot-face[data-paper-avatar*="#927057"] { --bot-edge: rgba(224, 196, 174, 0.52); --bot-arc: rgba(198, 162, 134, 0.84); }
-html.dark .summon-bot-face[data-paper-avatar*="#927057"] [data-paper-fill] { fill: url(#glass-kraft) !important; }
-html.dark .summon-bot-face[data-paper-avatar*="#DED1B2"] { --bot-edge: rgba(248, 238, 214, 0.54); --bot-arc: rgba(226, 212, 180, 0.84); }
-html.dark .summon-bot-face[data-paper-avatar*="#DED1B2"] [data-paper-fill] { fill: url(#glass-natural) !important; }
-/* Subtle flat tinted orbiting work arcs */
-html.dark .summon-bot-face > g:nth-child(2) path,
-html.dark .summon-bot-face > g:nth-child(7) path {
-  stroke: var(--bot-arc, rgba(168, 196, 224, 0.72)) !important;
-}
 
 /* Group cluster outlines match container background in both modes */
-.group-face .paper-avatar-outline {
-  fill: var(--ring-c, var(--group-ring));
-  stroke: var(--ring-c, var(--group-ring));
-}
 .group-tile.selected { --ring-c: var(--group-ring-active); }
 .chat-title-pill { --ring-c: var(--group-ring-pill); }
 .group-avatar .group-face img.summon-bot-face,
@@ -368,8 +337,8 @@ html.dark .quota-more-badge { border-color: rgba(255, 255, 255, 0.16); }
 /* Frosted Menus & Quota Popover */
 .context-menu, .quota-popover {
   background: var(--pop-bg);
-  backdrop-filter: blur(var(--pill-blur)) saturate(1.55);
-  -webkit-backdrop-filter: blur(var(--pill-blur)) saturate(1.55);
+  backdrop-filter: var(--pill-backdrop);
+  -webkit-backdrop-filter: var(--pill-backdrop);
   border: 1px solid var(--pill-border);
   border-radius: 18px;
   box-shadow: var(--pill-specular), var(--pop-shadow);
@@ -423,8 +392,8 @@ html.dark .quota-more-badge { border-color: rgba(255, 255, 255, 0.16); }
   padding: 0 16px 0 9px;
   border-radius: 999px;
   background: var(--pill-bg);
-  backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
-  -webkit-backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
+  backdrop-filter: var(--pill-backdrop);
+  -webkit-backdrop-filter: var(--pill-backdrop);
   border: 1px solid var(--pill-border);
   box-shadow: var(--pill-specular), var(--pill-shadow);
   gap: 9px; align-items: center;
@@ -463,8 +432,8 @@ html.dark .quota-more-badge { border-color: rgba(255, 255, 255, 0.16); }
 .float-pill-btn {
   height: 36px; padding: 0 13px; border-radius: 999px;
   background: var(--pill-bg);
-  backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
-  -webkit-backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
+  backdrop-filter: var(--pill-backdrop);
+  -webkit-backdrop-filter: var(--pill-backdrop);
   border: 1px solid var(--pill-border);
   box-shadow: var(--pill-specular), var(--pill-shadow);
   color: var(--ink-2); font-size: calc(13px * var(--ui-font-scale, 1)); font-weight: 500;
@@ -749,8 +718,8 @@ html.dark .outgoing .bot-mention {
   padding: 14px 16px;
   border-radius: 18px;
   background: var(--pill-bg);
-  backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
-  -webkit-backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
+  backdrop-filter: var(--pill-backdrop);
+  -webkit-backdrop-filter: var(--pill-backdrop);
   border: 1px solid color-mix(in srgb, var(--warn) 36%, var(--pill-border));
   box-shadow: var(--pill-specular);
 }
@@ -837,32 +806,15 @@ html.dark .message-ack-pill {
   100% { transform: translateX(320%); }
 }
 
-@property --reply-glow-angle {
-  syntax: '<angle>';
-  inherits: false;
-  initial-value: 135deg;
-}
-@keyframes replyGlowOrbit {
-  from { --reply-glow-angle: 0deg; }
-  to { --reply-glow-angle: 360deg; }
+@keyframes replyGlowSpin {
+  from { transform: translate3d(-50%, -50%, 0) rotate(0deg); }
+  to { transform: translate3d(-50%, -50%, 0) rotate(360deg); }
 }
 
 .composer-shell-wrap {
   --shell-radius: 28px;
-  position: relative;
-  width: 100%;
-  border-radius: var(--shell-radius);
-}
-.composer-shell-wrap.has-expanded-radius {
-  --shell-radius: 24px;
-}
-.composer-shell-wrap.is-awaiting-reply::after {
-  content: '';
-  position: absolute;
-  inset: -1.5px;
-  border-radius: calc(var(--shell-radius) + 1.5px);
-  background: conic-gradient(
-    from var(--reply-glow-angle, 135deg),
+  --reply-glow-conic: conic-gradient(
+    from 135deg,
     #c48b52 0deg,
     #bd7160 68deg,
     #a87d91 138deg,
@@ -870,19 +822,13 @@ html.dark .message-ack-pill {
     #6e9170 286deg,
     #c48b52 360deg
   );
-  filter: blur(10px);
-  opacity: 0.22;
-  pointer-events: none;
-  z-index: 0;
-  animation: replyGlowOrbit 7.5s linear infinite;
-  transition: opacity 220ms ease;
+  position: relative;
+  width: 100%;
+  border-radius: var(--shell-radius);
 }
-.composer-shell-wrap.is-awaiting-reply:focus-within::after {
-  opacity: 0.28;
-}
-html.dark .composer-shell-wrap.is-awaiting-reply::after {
-  background: conic-gradient(
-    from var(--reply-glow-angle, 135deg),
+html.dark .composer-shell-wrap {
+  --reply-glow-conic: conic-gradient(
+    from 135deg,
     #cfa065 0deg,
     #c97b68 68deg,
     #a288bf 138deg,
@@ -890,11 +836,75 @@ html.dark .composer-shell-wrap.is-awaiting-reply::after {
     #6fa17d 286deg,
     #cfa065 360deg
   );
-  filter: blur(12px);
-  opacity: 0.26;
 }
-html.dark .composer-shell-wrap.is-awaiting-reply:focus-within::after {
-  opacity: 0.34;
+.composer-shell-wrap.has-expanded-radius {
+  --shell-radius: 24px;
+}
+.composer-glow-fx {
+  display: none;
+  position: absolute;
+  inset: 0;
+  border-radius: var(--shell-radius);
+  pointer-events: none;
+}
+.composer-shell-wrap.is-awaiting-reply > .composer-glow-fx {
+  display: block;
+}
+.composer-glow-halo {
+  position: absolute;
+  inset: -11px;
+  border-radius: calc(var(--shell-radius) + 11px);
+  overflow: hidden;
+  opacity: 0.24;
+  z-index: 0;
+  pointer-events: none;
+  -webkit-mask-image:
+    linear-gradient(to bottom, transparent 0%, #000 12px, #000 calc(100% - 12px), transparent 100%),
+    linear-gradient(to right, transparent 0%, #000 12px, #000 calc(100% - 12px), transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to bottom, transparent 0%, #000 12px, #000 calc(100% - 12px), transparent 100%),
+    linear-gradient(to right, transparent 0%, #000 12px, #000 calc(100% - 12px), transparent 100%);
+  mask-composite: intersect;
+  transition: opacity 220ms ease;
+}
+.composer-shell-wrap.is-awaiting-reply:focus-within > .composer-glow-fx > .composer-glow-halo {
+  opacity: 0.31;
+}
+html.dark .composer-glow-halo {
+  opacity: 0.28;
+}
+html.dark .composer-shell-wrap.is-awaiting-reply:focus-within > .composer-glow-fx > .composer-glow-halo {
+  opacity: 0.36;
+}
+.composer-glow-ring {
+  position: absolute;
+  inset: -1.5px;
+  border-radius: calc(var(--shell-radius) + 1.5px);
+  padding: 2px;
+  overflow: hidden;
+  z-index: 2;
+  pointer-events: none;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+.composer-glow-halo::before,
+.composer-glow-ring::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: max(115%, 860px);
+  aspect-ratio: 1;
+  background: var(--reply-glow-conic);
+  will-change: transform;
+  animation: replyGlowSpin 7.5s linear infinite;
 }
 
 .composer-shell {
@@ -904,8 +914,8 @@ html.dark .composer-shell-wrap.is-awaiting-reply:focus-within::after {
   display: flex; flex-direction: column;
   border-radius: var(--shell-radius, 28px);
   background: var(--composer-bg);
-  backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
-  -webkit-backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
+  backdrop-filter: var(--pill-backdrop);
+  -webkit-backdrop-filter: var(--pill-backdrop);
   border: 1px solid var(--composer-border);
   box-shadow: var(--pill-specular), var(--composer-shadow);
   transition: border-color 180ms ease, box-shadow 220ms ease, border-radius 220ms var(--spring), background 220ms ease;
@@ -933,47 +943,9 @@ html.dark .composer-shell-wrap.is-awaiting-reply:focus-within::after {
 html.dark .composer-shell.is-awaiting-reply {
   background: rgba(20, 23, 32, 0.90);
 }
-.composer-shell.is-awaiting-reply::before {
-  content: '';
-  position: absolute;
-  inset: -1.5px;
-  border-radius: calc(var(--shell-radius, 28px) + 0.5px);
-  padding: 2px;
-  background: conic-gradient(
-    from var(--reply-glow-angle, 135deg),
-    #c48b52 0deg,
-    #bd7160 68deg,
-    #a87d91 138deg,
-    #658aa0 212deg,
-    #6e9170 286deg,
-    #c48b52 360deg
-  );
-  -webkit-mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  mask-composite: exclude;
-  pointer-events: none;
-  z-index: 2;
-  animation: replyGlowOrbit 7.5s linear infinite;
-}
-html.dark .composer-shell.is-awaiting-reply::before {
-  background: conic-gradient(
-    from var(--reply-glow-angle, 135deg),
-    #cfa065 0deg,
-    #c97b68 68deg,
-    #a288bf 138deg,
-    #6e9fc0 212deg,
-    #6fa17d 286deg,
-    #cfa065 360deg
-  );
-}
 @media (prefers-reduced-motion: reduce) {
-  .composer-shell-wrap.is-awaiting-reply::after,
-  .composer-shell.is-awaiting-reply::before {
+  .composer-glow-halo::before,
+  .composer-glow-ring::before {
     animation: none;
   }
 }
@@ -1673,17 +1645,31 @@ button.goal-step-live:hover { background: var(--active); }
   width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--ok);
 }
 .shimmer-status {
+  position: relative;
+  display: inline-block;
+  overflow: hidden;
   font-size: calc(13px * var(--ui-font-scale, 1)); font-weight: 500;
-  color: var(--shimmer-base);
-  background: linear-gradient(90deg, var(--shimmer-base) 0%, var(--shimmer-base) 38%, var(--shimmer-peak) 50%, var(--shimmer-base) 62%, var(--shimmer-base) 100%);
-  background-size: 240% 100%;
-  -webkit-background-clip: text; background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation: cybercabShimmer 2.1s linear infinite;
+  color: var(--shimmer-peak);
 }
-@keyframes cybercabShimmer {
-  0% { background-position: 100% 0; }
-  100% { background-position: -100% 0; }
+.shimmer-status::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -120%;
+  width: 340%;
+  pointer-events: none;
+  background: linear-gradient(90deg, var(--shimmer-veil) 0%, var(--shimmer-veil) 42%, transparent 50%, var(--shimmer-veil) 58%, var(--shimmer-veil) 100%);
+  will-change: transform;
+  animation: cybercabShimmerGpu 2.1s linear infinite;
+}
+@keyframes cybercabShimmerGpu {
+  0% { transform: translate3d(-35%, 0, 0); }
+  100% { transform: translate3d(35%, 0, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shimmer-status { color: var(--shimmer-base); }
+  .shimmer-status::after { display: none; }
 }
 
 .composer {
@@ -1692,8 +1678,8 @@ button.goal-step-live:hover { background: var(--active); }
   border-radius: 999px;
   align-items: center;
   background: var(--composer-bg);
-  backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
-  -webkit-backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
+  backdrop-filter: var(--pill-backdrop);
+  -webkit-backdrop-filter: var(--pill-backdrop);
   border: 1px solid var(--composer-border);
   box-shadow: var(--pill-specular), var(--composer-shadow);
   transition: border-color 180ms ease, box-shadow 220ms ease, background 260ms ease;
@@ -1707,6 +1693,15 @@ button.goal-step-live:hover { background: var(--active); }
   font-size: calc(15px * var(--ui-font-scale, 1));
   line-height: 1.5;
   padding: 2px 4px;
+  height: auto;
+  min-height: 28px;
+  max-height: 180px;
+  field-sizing: content;
+}
+.composer-banners:empty,
+.composer-top-slot:empty,
+.sidebar-node-strip:empty {
+  display: none;
 }
 .composer textarea::placeholder { color: var(--faint); }
 .composer-plus {
@@ -1861,8 +1856,8 @@ html.dark .profile-tabs button.active {
 .page-nav-tabs {
   display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px;
   background: var(--pill-bg);
-  backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
-  -webkit-backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
+  backdrop-filter: var(--pill-backdrop);
+  -webkit-backdrop-filter: var(--pill-backdrop);
   border: 1px solid var(--pill-border);
   box-shadow: var(--pill-specular), var(--pill-shadow);
   max-width: 100%; overflow-x: auto; scrollbar-width: none;
@@ -1895,8 +1890,8 @@ html.dark .profile-tabs button.active {
 /* Models Page — Quiet Engine Strip + Hairline Configuration Split */
 .models-engine-card {
   background: var(--pill-bg);
-  backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
-  -webkit-backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
+  backdrop-filter: var(--pill-backdrop);
+  -webkit-backdrop-filter: var(--pill-backdrop);
   border: 1px solid var(--pill-border);
   box-shadow: var(--pill-specular);
   border-radius: 20px;
@@ -2014,8 +2009,8 @@ html.dark .create-bot-form .primary-button:disabled { background: var(--hover); 
 
 .modal {
   background: var(--pop-bg);
-  backdrop-filter: blur(var(--pill-blur)) saturate(1.55);
-  -webkit-backdrop-filter: blur(var(--pill-blur)) saturate(1.55);
+  backdrop-filter: var(--pill-backdrop);
+  -webkit-backdrop-filter: var(--pill-backdrop);
   border: 1px solid var(--pill-border);
   border-radius: 26px;
   box-shadow: var(--pill-specular), var(--pop-shadow);
@@ -2366,13 +2361,23 @@ html.dark .folder-action-btn.selected {
 .app-shell.sidebar-collapsed .archive-assistant-header { display: none !important; }
 .app-shell.sidebar-collapsed .archive-assistant-avatar { width: 42px; height: 42px; border-radius: 13px; }
 
-html.summon-resizing *,
-html.summon-resizing *::before,
-html.summon-resizing *::after {
-  transition: none !important;
+/* Off-screen chat messages skip layout & rasterization */
+.chat-message:not(:last-child) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
+/* Pause infinite decorative animations when desktop window is unfocused/backgrounded */
+html.summon-inactive .composer-glow-halo::before,
+html.summon-inactive .composer-glow-ring::before,
+html.summon-inactive .shimmer-status::after,
+html.summon-inactive .work-dot.is-live::after,
+html.summon-inactive .chat-title-live-dot,
+html.summon-inactive .cv-live-dot,
+html.summon-inactive .cv-edge-live,
+html.summon-inactive .goal-step-live-dot,
+html.summon-inactive .sending-progress-bar::after {
   animation-play-state: paused !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
 }
 
 /* Outgoing message timestamp: hidden by default, softly revealed on hover */
@@ -2991,8 +2996,8 @@ html.dark .draft-group-avatar {
   background: var(--pill-bg);
   border: 1px solid var(--pill-border);
   box-shadow: var(--pill-specular), var(--pill-shadow);
-  backdrop-filter: blur(var(--pill-blur)) saturate(1.35);
-  -webkit-backdrop-filter: blur(var(--pill-blur)) saturate(1.35);
+  backdrop-filter: var(--pill-backdrop);
+  -webkit-backdrop-filter: var(--pill-backdrop);
 }
 .draft-group-sender {
   display: inline-block;
@@ -3686,8 +3691,8 @@ html.dark .models-engine-item {
   background: var(--pill-bg);
   border: 1px solid var(--pill-border);
   box-shadow: var(--pill-specular), var(--pill-shadow);
-  backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
-  -webkit-backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
+  backdrop-filter: var(--pill-backdrop);
+  -webkit-backdrop-filter: var(--pill-backdrop);
 }
 .canvas-overview-page .float-pill-btn {
   box-shadow: none;
@@ -4062,8 +4067,8 @@ html.dark .cv-node.is-selected {
   background: var(--pill-bg);
   border: 1px solid var(--pill-border);
   box-shadow: var(--pill-specular), var(--pill-shadow);
-  backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
-  -webkit-backdrop-filter: blur(var(--pill-blur)) saturate(1.5);
+  backdrop-filter: var(--pill-backdrop);
+  -webkit-backdrop-filter: var(--pill-backdrop);
 }
 .cv-controls > button {
   height: 30px;
@@ -4148,8 +4153,8 @@ html.dark .cv-node.is-selected {
   background: var(--pop-bg);
   border: 1px solid var(--pill-border);
   box-shadow: var(--pill-specular), var(--pop-shadow);
-  backdrop-filter: blur(var(--pill-blur)) saturate(1.55);
-  -webkit-backdrop-filter: blur(var(--pill-blur)) saturate(1.55);
+  backdrop-filter: var(--pill-backdrop);
+  -webkit-backdrop-filter: var(--pill-backdrop);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -5369,20 +5374,31 @@ html.dark .composer-inline-quote.is-idea-tweak .task-anchor-badge {
 
 /* Minimal Cybercab Work Panel (v2: recessed overflow menu, unified task+process list) */
 @keyframes workDotPulse {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 52%, transparent); }
-  70% { box-shadow: 0 0 0 5px transparent; }
-  100% { box-shadow: 0 0 0 0 transparent; }
+  0% { transform: scale(1); opacity: 0.6; }
+  70% { transform: scale(2.25); opacity: 0; }
+  100% { transform: scale(2.25); opacity: 0; }
 }
 .work-dot {
+  position: relative;
   flex: none;
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--faint);
+  color: var(--ok);
 }
-.work-dot.is-ok { background: var(--ok); }
-.work-dot.is-warn { background: var(--warn); }
-.work-dot.is-live { animation: workDotPulse 2s var(--spring) infinite; }
+.work-dot.is-ok { background: var(--ok); color: var(--ok); }
+.work-dot.is-warn { background: var(--warn); color: var(--warn); }
+.work-dot.is-live::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: currentColor;
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: workDotPulse 2s var(--spring) infinite;
+}
 
 .work-panel-drawer {
   position: relative;
