@@ -8118,7 +8118,7 @@ function ensureLiveWorkClock() {
   tickLiveWorkTimers();
   if (!liveWorkClockTimer) {
     liveWorkClockTimer = setInterval(() => {
-      if (document.hidden) return;
+      if (!isPresenceWindowFocused()) return;
       if (!$('[data-live-timer],[data-live-cooldown]')) { stopLiveWorkClock(); return; }
       tickLiveWorkTimers();
     }, 1000);
@@ -8942,6 +8942,7 @@ function syncWindowActivity() {
   if (focusedNow !== lastPresenceActive) {
     lastPresenceActive = focusedNow;
     if (focusedNow) {
+      tickLiveWorkTimers();
       syncActiveView();
       presenceLastInteractionAt = Date.now();
       presenceReportedIdle = false;
@@ -8956,3 +8957,4 @@ window.addEventListener('focus', syncWindowActivity);
 document.addEventListener('visibilitychange', syncWindowActivity);
 window.SummonDesktop?.onWindowActive?.(active => { desktopWindowActive = Boolean(active); syncWindowActivity(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) syncActiveView(); else persistClientSession(); });
+syncWindowActivity();
