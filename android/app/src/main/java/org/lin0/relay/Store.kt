@@ -1741,11 +1741,27 @@ class SummonStore(private val app: Context) {
             }
             output.toByteArray()
         } ?: throw SummonApiException.missingAttachment
+        val rawMime = mimeFor(app, uri)
+        val rawName = displayName(app, uri)
+        var finalBytes = data
+        var finalMime = rawMime
+        var finalName = rawName
+        if (rawMime.equals("image/heic", ignoreCase = true) || rawMime.equals("image/heif", ignoreCase = true)) {
+            val decoded = runCatching { android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size) }.getOrNull()
+            if (decoded != null) {
+                val out = java.io.ByteArrayOutputStream()
+                decoded.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out)
+                decoded.recycle()
+                finalBytes = out.toByteArray()
+                finalMime = "image/jpeg"
+                finalName = rawName.substringBeforeLast('.') + ".jpg"
+            }
+        }
         val id = newID()
         val file = stagingFile(id) ?: throw SummonApiException.missingAttachment
         file.parentFile?.mkdirs()
-        file.writeBytes(data)
-        SummonAttachment(id, displayName(app, uri), mimeFor(app, uri), data.size, staged = true)
+        file.writeBytes(finalBytes)
+        SummonAttachment(id, finalName, finalMime, finalBytes.size, staged = true)
     }
 
     fun discardStagedAttachment(attachment: SummonAttachment) {
@@ -1767,9 +1783,26 @@ class SummonStore(private val app: Context) {
         return withContext(Dispatchers.IO) { api.download(app, attachment.downloadPath, attachment.name) }
     }
 
+    fun stagedAttachmentFile(attachment: SummonAttachment): File? =
+        if (attachment.staged) stagingFile(attachment.id)?.takeIf(File::isFile) else null
+
     suspend fun attachmentPreview(attachment: SummonAttachment): ByteArray {
+        val path = attachment.resolvedPreviewPath
+            ?: ("/api/attachments/" + SummonApiClient.component(attachment.id) + "/preview")
+        return imageBytes(path, thumb = true)
+    }
+
+    suspend fun imageBytes(path: String, thumb: Boolean = true): ByteArray {
         val api = apiClient()
-        return withContext(Dispatchers.IO) { api.bytes("/api/attachments/" + SummonApiClient.component(attachment.id) + "/preview") }
+        val target = if (thumb && !path.contains("thumb=")) {
+            path + (if (path.contains("?")) "&" else "?") + "thumb=1"
+        } else path
+        return withContext(Dispatchers.IO) { api.bytes(target) }
+    }
+
+    suspend fun downloadMedia(path: String, name: String): File {
+        val api = apiClient()
+        return withContext(Dispatchers.IO) { api.download(app, path, name.ifBlank { "image.png" }) }
     }
 
     suspend fun downloadFile(id: String, name: String, revision: Int? = null): File {

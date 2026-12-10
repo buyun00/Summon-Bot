@@ -127,6 +127,26 @@ struct SummonAttachment: Codable, Identifiable, Equatable, Sendable {
         if let url, url.hasPrefix("/api/files/") { return url }
         return "/api/attachments/\(SummonAPIClient.component(id))"
     }
+    static func isImageFileName(_ name: String) -> Bool {
+        let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.hasSuffix(".png") || lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg")
+            || lower.hasSuffix(".webp") || lower.hasSuffix(".gif")
+    }
+    var isImage: Bool {
+        if unavailable == true { return false }
+        if let previewUrl, !previewUrl.isEmpty { return true }
+        if let mimeType, mimeType.lowercased().hasPrefix("image/") { return true }
+        return Self.isImageFileName(name)
+    }
+    var resolvedPreviewPath: String? {
+        guard unavailable != true else { return nil }
+        if let previewUrl, !previewUrl.isEmpty { return previewUrl }
+        guard isImage else { return nil }
+        if let url, url.hasPrefix("/api/files/") {
+            return url + (url.contains("?") ? "&" : "?") + "preview=1"
+        }
+        return "/api/attachments/\(SummonAPIClient.component(id))/preview"
+    }
 }
 
 struct SummonMessageAck: Codable, Equatable, Sendable, Identifiable {

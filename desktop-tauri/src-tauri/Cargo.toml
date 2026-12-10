@@ -1,6 +1,6 @@
 [package]
 name = "summon-bot-tauri"
-version = "0.8.32"
+version = "0.8.33"
 description = "Summon Bot Tauri desktop client"
 authors = ["Summon Bot"]
 edition = "2021"
@@ -13,7 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["macos-private-api"] }
+tauri = { version = "2", features = ["macos-private-api", "tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"

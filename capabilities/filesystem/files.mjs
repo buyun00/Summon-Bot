@@ -1,10 +1,11 @@
-import { chmod, copyFile, lstat, mkdir, open, readdir, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, open, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { closeSync, createReadStream, lstatSync, openSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { dirname, extname, join, posix } from 'node:path';
 import { createAuthorizedDirectory, createPathAccess, samePath } from '../../bot/src/capabilities/file-policy.mjs';
 import { documentText } from '../chatroom/document-text.mjs';
-import { rasterType } from '../chatroom/attachments.mjs';
+import { createThumbnailBuffer, rasterType } from '../chatroom/attachments.mjs';
 import { assertRevision, keyOf, reject, sameRef } from '../platform/contract.mjs';
 
 export const files = 'platform-files';
@@ -111,7 +112,7 @@ export class Files {
     return this.pageText(projection, content, args.cursor, args.limit);
   }
 
-  async streamWorkspaceFile(path, workspace, protectedDirectories, { preview = false } = {}) {
+  async streamWorkspaceFile(path, workspace, protectedDirectories, { preview = false, thumb = false } = {}) {
     const name = filePath(path);
     const checkPath = createPathAccess({ workspace: workspace.root, projectOnly: true, protectedDirectories, accessPolicy: workspace.path_policy });
     let checked;
@@ -138,9 +139,32 @@ export class Files {
       '.pdf': 'application/pdf', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav',
     };
     const isHtml = ext === '.html' || ext === '.htm';
+    const encodedName = encodeURIComponent(baseName).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+    if (preview && thumb && ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext) && info.size <= 30 * 1024 * 1024) {
+      const origBytes = await readFile(checked);
+      const detected = rasterType(origBytes);
+      if (detected) {
+        const wsThumbDir = this.attachments?.root ? join(dirname(this.attachments.root), 'ws-thumbs') : join(tmpdir(), 'summon-ws-thumbs');
+        const cacheKey = `${workspace.id || 'ws'}_${Buffer.from(name).toString('base64url').slice(0, 64)}_${Math.floor(info.mtimeMs)}_${info.size}`;
+        const thumbBytes = await createThumbnailBuffer(origBytes, detected, cacheKey, wsThumbDir);
+        const outBytes = thumbBytes || origBytes;
+        const outMime = thumbBytes ? 'image/jpeg' : detected;
+        return {
+          bytes: outBytes,
+          headers: {
+            'Content-Type': outMime,
+            'Content-Length': String(outBytes.length),
+            'Content-Disposition': `inline; filename="file"; filename*=UTF-8''${encodedName}`,
+            'Cache-Control': 'private, max-age=300',
+            'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': "sandbox; default-src 'none'",
+            'Referrer-Policy': 'no-referrer',
+          },
+        };
+      }
+    }
     const contentType = preview ? (previewMimes[ext] || 'application/octet-stream') : 'application/octet-stream';
     const disposition = preview && previewMimes[ext] ? 'inline' : 'attachment';
-    const encodedName = encodeURIComponent(baseName).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
     const csp = isHtml && preview
       ? "sandbox allow-scripts allow-forms allow-downloads; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; worker-src blob:; form-action 'none'; frame-ancestors 'self'; base-uri 'none'"
       : "sandbox; default-src 'none'";
@@ -150,7 +174,7 @@ export class Files {
         'Content-Type': contentType,
         'Content-Length': String(info.size),
         'Content-Disposition': `${disposition}; filename="file"; filename*=UTF-8''${encodedName}`,
-        'Cache-Control': 'private, no-store',
+        'Cache-Control': preview && ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext) ? 'private, max-age=300' : 'private, no-store',
         'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy': csp,
         'Referrer-Policy': 'no-referrer',
@@ -473,15 +497,38 @@ export class Files {
     return this.view(saved);
   }
 
-  async download(id, context, revision = undefined) {
+  async download(id, context, revision = undefined, { preview = false, thumb = false } = {}) {
     const { file } = this.getProjection(id, context, revision);
     if (!file || file.attachment_id) {
-      const value = await this.attachments.read(file?.attachment_id || id);
+      const value = await this.attachments.read(file?.attachment_id || id, preview, { thumb });
       if (!this.canRead(id, context)) reject('file_not_found', 'File is unavailable', 404);
       return value;
     }
     const bytes = file.blob == null ? Buffer.from(file.content, 'utf8') : Buffer.from(file.blob, 'base64');
-    const name = encodeURIComponent(posix.basename(file.path)).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16)}`);
+    const name = encodeURIComponent(posix.basename(file.path)).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+    const detected = preview ? rasterType(bytes) : null;
+    if (preview && detected) {
+      let outBytes = bytes;
+      let outMime = detected;
+      if (thumb) {
+        const fileThumbDir = this.attachments?.root ? join(dirname(this.attachments.root), 'file-thumbs') : join(tmpdir(), 'summon-file-thumbs');
+        const cacheKey = `${id}-r${file.revision || revision || 1}`;
+        const thumbBytes = await createThumbnailBuffer(bytes, detected, cacheKey, fileThumbDir);
+        if (thumbBytes) {
+          outBytes = thumbBytes;
+          outMime = 'image/jpeg';
+        }
+      }
+      return { bytes: outBytes, headers: {
+        'Content-Type': outMime,
+        'Content-Length': String(outBytes.length),
+        'Content-Disposition': `inline; filename="file"; filename*=UTF-8''${name}`,
+        'Cache-Control': 'private, max-age=86400, immutable',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "sandbox; default-src 'none'",
+        'Referrer-Policy': 'no-referrer',
+      } };
+    }
     return { bytes, headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length,
       'Content-Disposition': `attachment; filename="file"; filename*=UTF-8''${name}`, 'Content-Security-Policy': "sandbox; default-src 'none'" } };
   }

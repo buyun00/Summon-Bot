@@ -744,6 +744,47 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       if (method === 'GET') return list('file', params);
       if (method === 'POST') return mutation('save_file', args, clientId);
     }
+    if (path === '/api/runtime/activity' && method === 'GET') {
+      const activeSessions = platform.activeSessionRecords();
+      const liveConvIds = platform.executions?.liveConversationIds?.() || new Set();
+      const allRooms = room.listRooms(user.id) || [];
+      const activeRooms = [];
+      let activeExecutions = 0;
+      for (const roomItem of allRooms) {
+        if (roomItem.archived_at) continue;
+        const activities = platform.runtime?.roomActivities?.(roomItem.id, activeSessions) || [];
+        const ws = platform.tasks.buildWorkState(roomItem.id, userContext, { activeSessions, liveConvIds, activities });
+        const liveExecs = Array.isArray(ws?.live_executions) ? ws.live_executions : [];
+        const isLive = Boolean(ws?.summary?.live || liveExecs.length || activities.length);
+        if (isLive) {
+          activeExecutions += Math.max(liveExecs.length, activities.length, 1);
+          activeRooms.push({
+            id: roomItem.id,
+            name: roomItem.name || roomItem.id,
+            detail: ws?.summary?.title || ws?.summary?.detail || 'Bot 正在执行任务',
+          });
+        }
+      }
+      const running = activeRooms.length > 0 || activeSessions.length > 0 || liveConvIds.size > 0;
+      return {
+        running,
+        active_executions: Math.max(activeExecutions, activeSessions.length),
+        active_conversations: liveConvIds.size,
+        active_rooms: activeRooms,
+      };
+    }
+    if (path === '/api/runtime/stop-all' && method === 'POST') {
+      const allRooms = room.listRooms(user.id) || [];
+      const stoppedRoomIds = [];
+      for (const roomItem of allRooms) {
+        if (roomItem.archived_at) continue;
+        try {
+          await platform.stopRoom(roomItem.id, user, { pauseWakeups: false });
+          stoppedRoomIds.push(roomItem.id);
+        } catch {}
+      }
+      return { stopped: true, room_ids: stoppedRoomIds };
+    }
     if ((match = path.match(/^\/api\/files\/([^/]+)(\/download)?$/))) {
       const ref = routeRef('file', match[1]);
       if (['GET', 'HEAD'].includes(method) && match[2]) {
@@ -752,7 +793,10 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         if (rev !== undefined && (!Number.isSafeInteger(rev) || rev < 1)) {
           reject('invalid_arguments', 'File revision must be a positive integer');
         }
-        return platform.files.download(ref.id, userContext, rev);
+        return platform.files.download(ref.id, userContext, rev, {
+          preview: params.get('preview') === '1',
+          thumb: params.get('thumb') === '1',
+        });
       }
       if (method === 'GET' && !match[2]) return read(ref, params);
     }
@@ -779,7 +823,10 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       const ref = routeRef('workspace', match[1]);
       if (['GET', 'HEAD'].includes(method)) {
         const filePath = params.get('path') || '';
-        return platform.streamWorkspaceFile(ref.id, filePath, userContext, { preview: params.get('preview') === '1' });
+        return platform.streamWorkspaceFile(ref.id, filePath, userContext, {
+          preview: params.get('preview') === '1',
+          thumb: params.get('thumb') === '1',
+        });
       }
     }
     if ((match = path.match(/^\/api\/workspaces\/([^/]+)$/))) {

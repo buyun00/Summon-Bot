@@ -885,7 +885,10 @@ const icons = {
   archive: '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
   archiveRestore: '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M12 17v-5m-2.5 2.5L12 12l2.5 2.5"/>',
   chevronDown: '<path d="m6 9 6 6 6-6"/>',
-  check: '<path d="m5 12 5 5L20 7"/>',
+  chevronRight: '<path d="m9 5 7 7-7 7"/>',
+  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="m21 16-5-5-6 6-2-2-5 5"/>',
+  upload: '<path d="M12 19V7m-5 5 5-5 5 5M5 5h14"/>',
   shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 1 1 8 0v4"/>',
 };
@@ -960,27 +963,186 @@ const attachmentDrafts = (roomId = ui.roomId) => ui.draftAttachments[composerKey
 const attachmentBusy = (roomId = ui.roomId) => attachmentDrafts(roomId).some(item => item.status !== 'ready');
 const sendBusy = (roomId = ui.roomId) => !ui.protocolReady || ui.sendingRooms.has(composerKey(roomId)) || attachmentBusy(roomId);
 function attachmentSize(bytes) { return bytes < 1024 * 1024 ? `${Math.max(1, Math.ceil(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`; }
+const IMAGE_FILE_EXT_RE = /\.(?:png|jpe?g|webp|gif)(?:[?#]|$)/i;
+function isImageFileName(name) { return typeof name === 'string' && IMAGE_FILE_EXT_RE.test(name.trim()); }
+function isImageAttachment(item) {
+  if (!item || item.unavailable) return false;
+  if (typeof item.previewUrl === 'string' && item.previewUrl) return true;
+  if (typeof item.mimeType === 'string' && item.mimeType.startsWith('image/')) return true;
+  return isImageFileName(item.name);
+}
+function withQueryParam(url, key, val) {
+  if (!url) return '';
+  if (new RegExp(`[?&]${key}=`).test(url)) return url;
+  return url + (url.includes('?') ? '&' : '?') + `${key}=${val}`;
+}
 function attachmentUrl(item, preview = false) {
-  const path = preview ? item?.previewUrl : item?.url;
-  if (typeof path === 'string' && /^\/api\/(?:attachments\/[a-z0-9-]+(?:\/preview)?|files\/[^/?#]+\/download(?:\?revision=\d+)?)$/i.test(path)) {
+  let path = preview ? item?.previewUrl : item?.url;
+  if (preview && !path && isImageAttachment(item) && typeof item?.url === 'string') {
+    if (/^\/api\/attachments\/[a-z0-9-]+$/i.test(item.url)) path = `${item.url}/preview`;
+    else if (/^\/api\/files\/[^/?#]+\/download(?:\?revision=\d+)?$/i.test(item.url)) path = withQueryParam(item.url, 'preview', '1');
+  }
+  if (typeof path === 'string' && /^\/api\/(?:attachments\/[a-z0-9-]+(?:\/preview)?|files\/[^/?#]+\/download(?:\?(?:revision=\d+&?|preview=1&?|thumb=1&?)+)?|workspaces\/[^/?#]+\/file\?[^\s]+)$/i.test(path)) {
     return window.SummonHub?.apiPath?.(path) || path;
   }
   return '';
 }
+function collectMessageMedia(message) {
+  const images = [];
+  const fileAttachments = [];
+  const nonImageRefs = [];
+  for (const item of (message?.attachments || [])) {
+    if (isImageAttachment(item)) {
+      const url = attachmentUrl(item, false);
+      const fullSrc = attachmentUrl(item, true) || url;
+      if (fullSrc) {
+        const thumbSrc = withQueryParam(fullSrc, 'thumb', '1');
+        images.push({ thumbSrc, fullSrc, downloadUrl: url || fullSrc, name: item.name || item.id });
+        continue;
+      }
+    }
+    fileAttachments.push(item);
+  }
+  for (const ref of (message?.references || [])) {
+    if (ref?.kind === 'workspace_file' && ref.workspace_id && ref.path && isImageFileName(ref.path)) {
+      const basePath = `/api/workspaces/${encodeURIComponent(ref.workspace_id)}/file?path=${encodeURIComponent(ref.path)}`;
+      const apiBase = window.SummonHub?.apiPath?.(basePath) || basePath;
+      const fullSrc = withQueryParam(apiBase, 'preview', '1');
+      const thumbSrc = withQueryParam(fullSrc, 'thumb', '1');
+      const name = String(ref.path).split('/').pop() || ref.path;
+      images.push({ thumbSrc, fullSrc, downloadUrl: apiBase, name });
+    } else {
+      nonImageRefs.push(ref);
+    }
+  }
+  return { images, fileAttachments, nonImageRefs };
+}
+function renderMessageImageGallery(images) {
+  if (!images.length) return '';
+  const galleryPayload = esc(JSON.stringify(images.map(img => ({ src: img.fullSrc, download: img.downloadUrl, name: img.name }))));
+  if (images.length === 1) {
+    const img = images[0];
+    return `<div class="msg-media-single"><button type="button" class="msg-media-btn" data-action="preview-image" data-gallery="${galleryPayload}" data-index="0" data-src="${esc(img.fullSrc)}" data-download="${esc(img.downloadUrl)}" data-name="${esc(img.name)}" aria-label="查看图片 ${esc(img.name)}"><img src="${esc(img.thumbSrc)}" alt="${esc(img.name)}" loading="lazy" decoding="async"></button></div>`;
+  }
+  const slides = images.map((img, i) => {
+    const eager = i <= 1;
+    const imgTag = eager
+      ? `<img src="${esc(img.thumbSrc)}" alt="${esc(img.name)}" loading="lazy" decoding="async">`
+      : `<img data-lazy-src="${esc(img.thumbSrc)}" alt="${esc(img.name)}" loading="lazy" decoding="async">`;
+    return `<div class="msg-media-slide" data-slide-index="${i}"><button type="button" class="msg-media-btn" data-action="preview-image" data-gallery="${galleryPayload}" data-index="${i}" data-src="${esc(img.fullSrc)}" data-download="${esc(img.downloadUrl)}" data-name="${esc(img.name)}" aria-label="查看第 ${i + 1} 张图片 ${esc(img.name)}">${imgTag}</button></div>`;
+  }).join('');
+  const dots = images.length <= 8
+    ? `<div class="msg-media-dots" aria-hidden="true">${images.map((_, i) => `<span class="msg-media-dot${i === 0 ? ' is-active' : ''}"></span>`).join('')}</div>`
+    : '';
+  return `<div class="msg-media-carousel" data-media-carousel data-total="${images.length}" data-index="0">
+    <div class="msg-media-track" data-carousel-track>${slides}</div>
+    <span class="msg-media-counter" data-carousel-counter>1 / ${images.length}</span>
+    <button type="button" class="msg-media-nav is-prev" data-action="carousel-prev" aria-label="上一张" disabled>${icon('chevronBack', 16)}</button>
+    <button type="button" class="msg-media-nav is-next" data-action="carousel-next" aria-label="下一张">${icon('chevronRight', 16)}</button>
+    ${dots}
+  </div>`;
+}
+function syncCarouselState(carousel, targetIndex = null) {
+  if (!carousel) return;
+  const track = carousel.querySelector('[data-carousel-track]');
+  if (!track) return;
+  const total = Number(carousel.dataset.total) || 1;
+  const width = track.clientWidth || 1;
+  const idx = targetIndex != null
+    ? Math.max(0, Math.min(total - 1, targetIndex))
+    : Math.max(0, Math.min(total - 1, Math.round(track.scrollLeft / width)));
+  if (targetIndex != null) {
+    track.scrollTo({ left: idx * width, behavior: 'smooth' });
+  }
+  carousel.dataset.index = String(idx);
+  const counter = carousel.querySelector('[data-carousel-counter]');
+  if (counter) counter.textContent = `${idx + 1} / ${total}`;
+  const prevBtn = carousel.querySelector('.msg-media-nav.is-prev');
+  const nextBtn = carousel.querySelector('.msg-media-nav.is-next');
+  if (prevBtn) prevBtn.disabled = idx <= 0;
+  if (nextBtn) nextBtn.disabled = idx >= total - 1;
+  const dots = carousel.querySelectorAll('.msg-media-dot');
+  dots.forEach((dot, i) => dot.classList.toggle('is-active', i === idx));
+  // Hydrate nearby slides (idx - 1 .. idx + 1) lazily to keep list scrolling butter-smooth.
+  for (let i = Math.max(0, idx - 1); i <= Math.min(total - 1, idx + 1); i++) {
+    const img = track.querySelector(`.msg-media-slide[data-slide-index="${i}"] img[data-lazy-src]`);
+    if (img) {
+      img.src = img.dataset.lazySrc;
+      img.removeAttribute('data-lazy-src');
+    }
+  }
+}
+const lightboxState = { items: [], index: 0 };
+function renderImageLightbox() {
+  const lb = $('#lightbox');
+  if (!lb || !lightboxState.items.length) return;
+  const total = lightboxState.items.length;
+  const idx = Math.max(0, Math.min(total - 1, lightboxState.index));
+  lightboxState.index = idx;
+  const item = lightboxState.items[idx];
+  const counter = total > 1 ? `<span class="lightbox-counter">${idx + 1} / ${total}</span>` : '';
+  const nav = total > 1
+    ? `<button type="button" class="lightbox-nav is-prev" data-action="lightbox-prev" aria-label="上一张" ${idx <= 0 ? 'disabled' : ''}>${icon('chevronBack', 20)}</button>
+       <button type="button" class="lightbox-nav is-next" data-action="lightbox-next" aria-label="下一张" ${idx >= total - 1 ? 'disabled' : ''}>${icon('chevronRight', 20)}</button>`
+    : '';
+  lb.innerHTML = `<div class="lightbox-card">
+    <div class="lightbox-header">
+      <div class="lightbox-title"><strong>${esc(item.name || '图片预览')}</strong>${counter}</div>
+      <div class="lightbox-actions">
+        <a class="secondary-button" href="${esc(item.download || item.src)}" download="${esc(item.name || '')}">下载原图</a>
+        <button type="button" class="icon-button" data-action="close-lightbox" aria-label="关闭">${icon('close', 18)}</button>
+      </div>
+    </div>
+    <div class="lightbox-stage">${nav}<img src="${esc(item.src)}" alt="${esc(item.name || '')}" decoding="async"></div>
+  </div>`;
+  lb.hidden = false;
+}
+function openImageLightbox(items, index = 0) {
+  lightboxState.items = items;
+  lightboxState.index = index;
+  renderImageLightbox();
+}
+function stepImageLightbox(delta) {
+  if (!lightboxState.items.length) return;
+  const next = Math.max(0, Math.min(lightboxState.items.length - 1, lightboxState.index + delta));
+  if (next === lightboxState.index) return;
+  lightboxState.index = next;
+  renderImageLightbox();
+}
+function closeImageLightbox() {
+  lightboxState.items = [];
+  lightboxState.index = 0;
+  const lb = $('#lightbox');
+  if (lb) { lb.hidden = true; lb.innerHTML = ''; }
+}
+const carouselScrollFrames = new WeakMap();
+document.addEventListener('scroll', event => {
+  const track = event.target;
+  if (!track || typeof track.matches !== 'function' || !track.matches('[data-carousel-track]')) return;
+  if (carouselScrollFrames.has(track)) return;
+  const frameId = requestAnimationFrame(() => {
+    carouselScrollFrames.delete(track);
+    const carousel = track.closest('[data-media-carousel]');
+    if (carousel) syncCarouselState(carousel);
+  });
+  carouselScrollFrames.set(track, frameId);
+}, true);
+document.addEventListener('keydown', event => {
+  const lb = $('#lightbox');
+  if (!lb || lb.hidden) return;
+  if (event.key === 'Escape') { event.preventDefault(); closeImageLightbox(); }
+  else if (event.key === 'ArrowLeft') { event.preventDefault(); stepImageLightbox(-1); }
+  else if (event.key === 'ArrowRight') { event.preventDefault(); stepImageLightbox(1); }
+});
 function renderMessageAttachments(items = []) {
   if (!items.length) return '';
   const cards = items.map(item => {
-    const url = attachmentUrl(item), thumbnail = attachmentUrl(item, true), name = item.name || item.id;
+    const url = attachmentUrl(item), name = item.name || item.id;
     const title = '<span><strong>' + esc(name) + '</strong><small>' + (item.size == null ? '' : attachmentSize(item.size)) + '</small></span>';
     if (item.unavailable) return '<span class="message-attachment">' + icon('file', 24) + '<span>' + esc(name) + ' · 文件不可用</span></span>';
     if (!url) return '<button type="button" class="message-attachment" data-action="open-file" data-id="' + esc(item.id) + '">' + icon('file', 24) + title + '</button>';
     const rawView = typeof item.openUrl === 'string' && /^\/api\/attachments\/[a-z0-9-]+\/view$/i.test(item.openUrl) ? item.openUrl : '';
     const view = rawView ? (window.SummonHub?.apiPath?.(rawView) || rawView) : '';
-    if (thumbnail) {
-      const thumbSrc = thumbnail + (thumbnail.includes('?') ? '&' : '?') + 'thumb=1';
-      return '<div><button type="button" class="message-attachment has-image" data-action="preview-image" data-src="' + esc(thumbnail) + '" data-download="' + esc(url) + '" data-name="' + esc(name) + '">' +
-        '<img src="' + esc(thumbSrc) + '" alt="' + esc(name) + '" loading="lazy" decoding="async">' + title + '</button></div>';
-    }
     const fileIdMatch = typeof item.url === 'string' ? item.url.match(/^\/api\/files\/([^/?#]+)\/download/i) : null;
     const fileId = fileIdMatch ? decodeURIComponent(fileIdMatch[1]) : '';
     return '<div class="message-attachment-row">' +
@@ -1002,29 +1164,38 @@ function renderMessageAttachments(items = []) {
 function renderAttachmentDrafts() {
   const items = attachmentDrafts();
   if (!items.length) return '';
+  const sending = ui.sendingRooms.has(composerKey(ui.roomId));
   return `<div class="attachment-drafts" aria-label="待发送附件">${items.map(item => {
     const preview = item.preview || attachmentUrl(item.attachment, true);
-    const status = { uploading:'正在上传…', staged:'已在本机暂存', error:item.error }[item.status] ?? attachmentSize(item.size);
+    const status = { uploading:'上传中…', staged:'已暂存', error:item.error || '上传失败' }[item.status] ?? attachmentSize(item.size);
     const canUpload = item.file && ['error','staged'].includes(item.status);
-    return `<div class="attachment-draft ${item.status === 'error' ? 'attachment-error' : ''}">
-      ${preview ? `<img src="${esc(preview)}" alt="">` : icon('file', 26)}
+    if (preview) {
+      return `<div class="attachment-draft is-image ${item.status === 'error' ? 'attachment-error' : ''}" title="${esc(item.name)}">
+        <img src="${esc(preview)}" alt="${esc(item.name)}" decoding="async">
+        ${item.status === 'uploading' ? '<span class="attachment-draft-overlay" aria-label="正在上传">…</span>' : ''}
+        ${canUpload ? `<button type="button" class="attachment-draft-retry" data-action="retry-attachment" data-id="${esc(item.key)}" aria-label="重新上传 ${esc(item.name)}" ${ui.protocolReady ? '' : 'disabled'}>${icon('upload', 14)}</button>` : ''}
+        <button type="button" class="attachment-draft-remove" data-action="remove-attachment" data-id="${esc(item.key)}" aria-label="移除 ${esc(item.name)}" ${sending ? 'disabled' : ''}>${icon('close', 12)}</button>
+      </div>`;
+    }
+    return `<div class="attachment-draft is-file ${item.status === 'error' ? 'attachment-error' : ''}">
+      <span class="attachment-draft-icon">${icon('file', 20)}</span>
       <span class="attachment-draft-copy"><strong>${esc(item.name)}</strong><small role="status">${esc(status)}</small></span>
       ${canUpload ? `<button type="button" class="icon-button" data-action="retry-attachment" data-id="${esc(item.key)}"
-        aria-label="上传 ${esc(item.name)}" ${ui.protocolReady ? '' : 'disabled'}>${icon('upload', 18)}</button>` : ''}
-      <button type="button" class="icon-button" data-action="remove-attachment" data-id="${esc(item.key)}"
-        aria-label="移除附件 ${esc(item.name)}" ${ui.sendingRooms.has(composerKey(ui.roomId)) ? 'disabled' : ''}>${icon('close', 18)}</button></div>`;
+        aria-label="上传 ${esc(item.name)}" ${ui.protocolReady ? '' : 'disabled'}>${icon('upload', 16)}</button>` : ''}
+      <button type="button" class="attachment-draft-remove" data-action="remove-attachment" data-id="${esc(item.key)}"
+        aria-label="移除附件 ${esc(item.name)}" ${sending ? 'disabled' : ''}>${icon('close', 12)}</button></div>`;
   }).join('')}</div>`;
 }
-function chooseAttachments() {
+function chooseAttachments(accept = '') {
   const roomId = ui.roomId, nodeId = activeNodeId();
   if (!roomById(roomId) || ui.sendingRooms.has(composerKey(roomId))) return;
   const input = document.createElement('input');
   input.type = 'file'; input.hidden = true; input.multiple = true;
-  // The system picker owns the photo/camera/file choices; avoid a second menu.
+  if (accept) input.accept = accept;
   document.body.append(input);
   input.addEventListener('change', () => { const files = [...(input.files || [])]; input.remove(); if (nodeId === activeNodeId()) void addAttachments(roomId, files); }, { once: true });
   input.addEventListener('cancel', () => input.remove(), { once: true });
-  input.click(); // Keep the native picker inside the user's click gesture (including iOS).
+  input.click();
   ui.menu = null; render();
 }
 function matchAuthorizedWorkspaceFile(localPath) {
@@ -3197,11 +3368,28 @@ async function act(action, element) {
     return toast('已复制消息文字');
   }
   if (action === 'preview-image') {
-    const lb = $('#lightbox'); if (!lb) return;
-    lb.innerHTML = `<div class="lightbox-card"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><strong>${esc(element.dataset.name || '图片预览')}</strong><div style="display:flex;align-items:center;gap:8px"><a class="secondary-button" href="${esc(element.dataset.download || element.dataset.src)}" download="${esc(element.dataset.name || '')}">下载原图</a><button type="button" class="icon-button" data-action="close-lightbox" aria-label="关闭">${icon('close', 18)}</button></div></div><img src="${esc(element.dataset.src)}" alt="${esc(element.dataset.name || '')}"></div>`;
-    lb.hidden = false; return;
+    let items = [];
+    if (element.dataset.gallery) {
+      try { items = JSON.parse(element.dataset.gallery); } catch {}
+    }
+    if (!Array.isArray(items) || !items.length) {
+      items = [{ src: element.dataset.src, download: element.dataset.download || element.dataset.src, name: element.dataset.name || '图片预览' }];
+    }
+    const idx = Math.max(0, Math.min(items.length - 1, Number(element.dataset.index) || 0));
+    openImageLightbox(items, idx);
+    return;
   }
-  if (action === 'close-lightbox') { const lb = $('#lightbox'); if (lb) { lb.hidden = true; lb.innerHTML = ''; } return; }
+  if (action === 'lightbox-prev') { stepImageLightbox(-1); return; }
+  if (action === 'lightbox-next') { stepImageLightbox(1); return; }
+  if (action === 'close-lightbox') { closeImageLightbox(); return; }
+  if (action === 'carousel-prev' || action === 'carousel-next') {
+    const carousel = element.closest('[data-media-carousel]');
+    if (carousel) {
+      const cur = Number(carousel.dataset.index) || 0;
+      syncCarouselState(carousel, cur + (action === 'carousel-next' ? 1 : -1));
+    }
+    return;
+  }
   if (action === 'preview-onboarding') {
     await closeModal($('#modal'), { suppressReturn: true });
     if (window.SummonDesktop?.previewDesktopIntro) {
@@ -3567,8 +3755,8 @@ async function act(action, element) {
     ui.menu = ui.menu === 'apps' ? null : 'apps';
     return render();
   }
-  if (['toggle-apps','toggle-chat-menu','toggle-mention-menu','toggle-draft-workspace'].includes(action)) {
-    const menu = action === 'toggle-mention-menu' ? 'mentions' : action === 'toggle-draft-workspace' ? 'draft-workspace' : action.slice(7);
+  if (['toggle-apps','toggle-chat-menu','toggle-mention-menu','toggle-draft-workspace','toggle-attach-menu'].includes(action)) {
+    const menu = action === 'toggle-mention-menu' ? 'mentions' : action === 'toggle-draft-workspace' ? 'draft-workspace' : action === 'toggle-attach-menu' ? 'attach' : action.slice(7);
     ui.menu = ui.menu === menu ? null : menu; return render();
   }
   if (action === 'select-room') return selectRoom(id, element.dataset.nodeId || null);
@@ -3667,7 +3855,8 @@ async function act(action, element) {
   }
   if (action === 'retry-message') return sendLocalMessage(ui.localMessages[composerKey(ui.roomId)]?.[id]);
   if (action === 'restore-message-draft') return restoreMessageDraft(ui.localMessages[composerKey(ui.roomId)]?.[id]);
-  if (action === 'attach-file') return chooseAttachments();
+  if (action === 'attach-image') return chooseAttachments('image/*');
+  if (action === 'attach-file') return chooseAttachments('');
   if (action === 'remove-attachment') return removeAttachment(id);
   if (action === 'retry-attachment') {
     const item = attachmentDrafts().find(item => item.key === id);
@@ -4051,10 +4240,11 @@ function closeFloatingMenus() {
       layout._refs._toolsSig = null;
       layout._refs._headerSig = null;
       layout._refs._wsSig = null;
+      layout._refs._attachMenuSig = null;
     }
   }
   for (const menu of document.querySelectorAll('.context-menu,.floating-context-menu')) menu.remove();
-  for (const button of document.querySelectorAll('[data-action="owner-click"],[data-action="toggle-apps"],[data-action="toggle-chat-menu"],[data-action="toggle-mention-menu"],[data-action="toggle-draft-workspace"],[data-action="hub-filter-toggle"]')) button.setAttribute('aria-expanded', 'false');
+  for (const button of document.querySelectorAll('[data-action="owner-click"],[data-action="toggle-apps"],[data-action="toggle-chat-menu"],[data-action="toggle-mention-menu"],[data-action="toggle-draft-workspace"],[data-action="toggle-attach-menu"],[data-action="hub-filter-toggle"]')) button.setAttribute('aria-expanded', 'false');
 }
 function openFloatingContextMenu(x, y, html, extraClass = '') {
   closeFloatingMenus();
@@ -7016,6 +7206,7 @@ function renderChatMessage(message, timeline, grouped, isGroup, previous = null,
   const handoffsHtml = attachedHandoffs.length
     ? `<details class="msg-task-handoffs"><summary>协作过程（${attachedHandoffs.length} 条内部交接）</summary>${renderTaskHandoffList(attachedHandoffs)}</details>`
     : '';
+  const { images, fileAttachments, nonImageRefs } = collectMessageMedia(message);
   return `<article data-message-id="${esc(message.id)}" data-motion-key="message:${esc(message.clientId || message.id)}"
       class="chat-message ${own ? 'outgoing' : 'incoming'} ${isGroup ? 'in-group' : 'direct-message'} ${grouped ? 'continuation' : ''} ${platform ? 'system-message' : ''}"
       style="--member-color:${own || platform ? 'var(--accent)' : esc(botAvatar(sender).color)}">
@@ -7025,8 +7216,9 @@ function renderChatMessage(message, timeline, grouped, isGroup, previous = null,
       ${message.content ? `<div class="message-content">${richText(message.content)}</div>` : ''}
       ${detailsHtml}
       ${promptHtml}
-      ${renderMessageAttachments(message.attachments)}
-      ${message.references?.length ? `<div class="reference-list">${message.references.map(ref => renderReference(ref)).join('')}</div>` : ''}
+      ${renderMessageImageGallery(images)}
+      ${renderMessageAttachments(fileAttachments)}
+      ${nonImageRefs.length ? `<div class="reference-list">${nonImageRefs.map(ref => renderReference(ref)).join('')}</div>` : ''}
       ${renderMessageAcks(message, timeline, ctx)}
       ${ownTime}
     </div>${handoffsHtml}${renderDelivery(message)}</div></article>`;
@@ -7224,7 +7416,10 @@ function mountOrPatchChat(main, activeChatKey) {
             <div class="composer-shell" data-composer-shell aria-live="polite">
               <div class="composer-top-slot"></div>
               <form id="message-form" class="composer" data-room-id="${esc(room.id)}">
-                <button class="composer-plus" type="button" data-action="attach-file" aria-label="添加附件">${icon('plus', 22)}</button>
+                <div class="composer-plus-anchor menu-anchor">
+                  <button class="composer-plus" type="button" data-action="toggle-attach-menu" aria-label="添加图片或文件" aria-expanded="false">${icon('plus', 22)}</button>
+                  <div class="composer-attach-menu-host"></div>
+                </div>
                 <textarea id="message-input" name="content" rows="1" maxlength="16000" aria-label="消息内容"></textarea>
                 <div class="composer-tools"></div>
                 <button type="submit" class="composer-send" aria-label="发送消息">${icon('send', 22)}</button>
@@ -7253,6 +7448,7 @@ function mountOrPatchChat(main, activeChatKey) {
       shell: $('.composer-shell', layout),
       composerTop: $('.composer-top-slot', layout),
       plusBtn: $('.composer-plus', layout),
+      attachMenuHost: $('.composer-attach-menu-host', layout),
       input: $('#message-input', layout),
       tools: $('.composer-tools', layout),
       sendBtn: $('.composer-send', layout),
@@ -8284,6 +8480,25 @@ function patchChatComposer(refs, room, members, liveWorkItems, liveWork) {
   // Permanent <form id="message-form"> & <textarea id="message-input">
   const sending = ui.sendingRooms.has(ck);
   if (refs.plusBtn.disabled !== sending) refs.plusBtn.disabled = sending;
+  const attachOpen = ui.menu === 'attach' && !sending;
+  refs.plusBtn.setAttribute('aria-expanded', String(attachOpen));
+  if (refs.attachMenuHost) {
+    const atLimit = attachmentDrafts(room.id).length >= attachmentLimit;
+    const attachMenuHtml = attachOpen
+      ? `<div class="context-menu composer-attach-menu" role="menu">
+          <button type="button" role="menuitem" data-action="attach-image" ${atLimit ? 'disabled' : ''}>${icon('image', 17)}<span>图片</span></button>
+          <button type="button" role="menuitem" data-action="attach-file" ${atLimit ? 'disabled' : ''}>${icon('folder', 17)}<span>文件</span></button>
+        </div>`
+      : '';
+    if (refs._attachMenuSig !== attachMenuHtml) {
+      refs._attachMenuSig = attachMenuHtml;
+      refs.attachMenuHost.innerHTML = attachMenuHtml;
+      if (attachOpen) {
+        const m = $('.composer-attach-menu', refs.attachMenuHost);
+        if (m) window.SummonMotion?.animateMenuIn?.(m);
+      }
+    }
+  }
   if (refs.input.placeholder !== composerPlaceholder) refs.input.placeholder = composerPlaceholder;
   const desiredDraft = ui.drafts[ck] || '';
   if (!refs.input._composing && refs.input.value !== desiredDraft) {
@@ -8296,8 +8511,7 @@ function patchChatComposer(refs, room, members, liveWorkItems, liveWork) {
   // Tools slot (only patch when mentions / menu / dismiss button changes)
   const toolsHtml = `${dismissWaitingBtn}<div class="menu-anchor">${members.length ? `<button class="composer-mention ${mentions.length ? 'has-target' : ''}" type="button"
     data-action="toggle-mention-menu" aria-label="@ 成员" aria-expanded="${ui.menu === 'mentions'}">${mentions.length ? esc(mentions.map(id => '@' + nameOf(id)).join(' ')) : '@'}</button>${menu}` : ''}</div>
-    <button class="icon-button composer-secret-btn" type="button" data-action="open-secret-input" title="凭据保险箱 / 隐私输入" aria-label="凭据保险箱">${icon('shield',18)}</button>
-    <button class="icon-button" type="button" data-action="add-reference" title="添加资料引用" aria-label="添加资料引用">${icon('link',18)}</button>`;
+    <button class="icon-button composer-secret-btn" type="button" data-action="open-secret-input" title="凭据保险箱 / 隐私输入" aria-label="凭据保险箱">${icon('shield',18)}</button>`;
   if (refs._toolsSig !== toolsHtml) {
     const hadMentionMenu = Boolean($('.mention-menu', refs.tools));
     refs._toolsSig = toolsHtml;

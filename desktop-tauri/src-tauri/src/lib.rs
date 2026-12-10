@@ -6,7 +6,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::tray::TrayIconBuilder;
+#[cfg(not(target_os = "macos"))]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::webview::{Cookie, NewWindowResponse};
 use tauri::window::Color;
 use tauri::{
@@ -14,7 +17,7 @@ use tauri::{
     PhysicalPosition, PhysicalSize, Position, Size, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::oneshot;
@@ -232,6 +235,28 @@ struct AppState {
     drop_seq: AtomicU64,
     dropped_files: Mutex<HashMap<String, PathBuf>>,
     last_maximized: AtomicBool,
+    quitting: AtomicBool,
+    quit_dialog_open: AtomicBool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RuntimeActivityRoom {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    detail: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RuntimeActivityResponse {
+    #[serde(default)]
+    running: bool,
+    #[serde(default)]
+    active_executions: usize,
+    #[serde(default)]
+    active_conversations: usize,
+    #[serde(default)]
+    active_rooms: Vec<RuntimeActivityRoom>,
 }
 
 fn node_platform() -> &'static str {
@@ -777,6 +802,13 @@ fn create_main_window(
     win.on_window_event(move |event| match event {
         WindowEvent::Focused(active) => {
             let _ = win_for_events.emit("summon:window-active", *active);
+        }
+        WindowEvent::CloseRequested { api, .. } => {
+            let st = app_for_events.state::<AppState>();
+            if !st.quitting.load(Ordering::SeqCst) {
+                api.prevent_close();
+                hide_main_to_tray(&win_for_events);
+            }
         }
         WindowEvent::Resized(_) => {
             if let Ok(maximized) = win_for_events.is_maximized() {
@@ -1715,6 +1747,7 @@ async fn hand_off_installer(app: &AppHandle, installer: &Path) -> bool {
             .spawn()
             .is_ok()
         {
+            app.state::<AppState>().quitting.store(true, Ordering::SeqCst);
             let app_exit = app.clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(120)).await;
@@ -1822,6 +1855,7 @@ fi
                         .is_ok();
                     if spawned {
                         stop_bundled_runtime_before_update(app).await;
+                        app.state::<AppState>().quitting.store(true, Ordering::SeqCst);
                         let app_exit = app.clone();
                         tauri::async_runtime::spawn(async move {
                             tokio::time::sleep(Duration::from_millis(120)).await;
@@ -2226,6 +2260,10 @@ fn window_toggle_maximize(
 #[tauri::command]
 fn window_close(window: WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
     verify_sender(&window, &state, false, true)?;
+    if window.label() == "main" && !state.quitting.load(Ordering::SeqCst) {
+        hide_main_to_tray(&window);
+        return Ok(());
+    }
     window.close().map_err(|e| e.to_string())
 }
 
@@ -2260,6 +2298,213 @@ async fn read_dropped_file(
         .map_err(|e| format!("读取文件失败：{e}"))
 }
 
+fn show_main_window(app: &AppHandle) {
+    let target = app
+        .get_webview_window("intro")
+        .or_else(|| app.get_webview_window("main"));
+    if let Some(win) = target {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        if win.label() == "main" {
+            let _ = win.emit("summon:window-active", true);
+        }
+    } else {
+        spawn_boot_local_instance(app.clone(), 0);
+    }
+}
+
+fn hide_main_to_tray(win: &WebviewWindow) {
+    let _ = win.emit("summon:window-active", false);
+    let _ = win.hide();
+}
+
+async fn fetch_runtime_activity(app: &AppHandle) -> RuntimeActivityResponse {
+    let conn = {
+        let st = app.state::<AppState>();
+        let guard = st.connection.lock().unwrap();
+        guard.clone()
+    };
+    let Some(conn) = conn else {
+        return RuntimeActivityResponse::default();
+    };
+    let url = format!("{}/api/runtime/activity", conn.origin.trim_end_matches('/'));
+    let cookie = format!("{}={}", conn.cookie_name, conn.cookie_value);
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_millis(2500))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return RuntimeActivityResponse::default(),
+    };
+    let resp = match client
+        .get(&url)
+        .header("Cookie", &cookie)
+        .header("X-Summon-Protocol", "3")
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r,
+        _ => return RuntimeActivityResponse::default(),
+    };
+    resp.json::<RuntimeActivityResponse>()
+        .await
+        .unwrap_or_default()
+}
+
+async fn stop_all_runtime_work(app: &AppHandle) {
+    let conn = {
+        let st = app.state::<AppState>();
+        let guard = st.connection.lock().unwrap();
+        guard.clone()
+    };
+    let Some(conn) = conn else {
+        return;
+    };
+    let url = format!("{}/api/runtime/stop-all", conn.origin.trim_end_matches('/'));
+    let cookie = format!("{}={}", conn.cookie_name, conn.cookie_value);
+    if let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .build()
+    {
+        let _ = client
+            .post(&url)
+            .header("Cookie", &cookie)
+            .header("X-Summon-Protocol", "3")
+            .json(&serde_json::json!({}))
+            .send()
+            .await;
+    }
+}
+
+fn spawn_confirmed_quit(app: AppHandle) {
+    let st = app.state::<AppState>();
+    if st.quitting.load(Ordering::SeqCst) {
+        return;
+    }
+    if st.quit_dialog_open.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let activity = fetch_runtime_activity(&app).await;
+        let has_running = activity.running
+            || activity.active_executions > 0
+            || activity.active_conversations > 0
+            || !activity.active_rooms.is_empty();
+
+        let (kind, body, ok_label) = if has_running {
+            let mut lines: Vec<String> = activity
+                .active_rooms
+                .iter()
+                .take(4)
+                .map(|r| {
+                    if r.detail.trim().is_empty() {
+                        format!("• {}", r.name)
+                    } else {
+                        format!("• {}（{}）", r.name, r.detail)
+                    }
+                })
+                .collect();
+            if activity.active_rooms.len() > 4 {
+                lines.push(format!("• 以及其余 {} 个活跃会话", activity.active_rooms.len() - 4));
+            }
+            if lines.is_empty() {
+                let count = activity.active_executions.max(activity.active_conversations).max(1);
+                lines.push(format!("• 当前有 {count} 项后台 Bot 执行任务运行中"));
+            }
+            (
+                MessageDialogKind::Warning,
+                format!(
+                    "当前仍有任务正在运行：\n{}\n\n直接退出会中断这些运行中的任务并停止本地服务。\n是否强制停止所有运行中的任务并退出？",
+                    lines.join("\n")
+                ),
+                "强制停止并退出",
+            )
+        } else {
+            (
+                MessageDialogKind::Info,
+                "当前没有正在运行的任务。\n确定要完全退出 Summon Bot 并停止本地服务吗？".to_string(),
+                "确定退出",
+            )
+        };
+
+        let (tx, rx) = oneshot::channel();
+        app.dialog()
+            .message(body)
+            .title("确认退出 Summon Bot")
+            .kind(kind)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                ok_label.to_string(),
+                "取消".to_string(),
+            ))
+            .show(move |confirmed| {
+                let _ = tx.send(confirmed);
+            });
+
+        let confirmed = rx.await.unwrap_or(false);
+        if !confirmed {
+            app.state::<AppState>()
+                .quit_dialog_open
+                .store(false, Ordering::SeqCst);
+            return;
+        }
+
+        if has_running {
+            stop_all_runtime_work(&app).await;
+        }
+        stop_bundled_runtime_before_update(&app).await;
+        let st = app.state::<AppState>();
+        st.quitting.store(true, Ordering::SeqCst);
+        st.quit_dialog_open.store(false, Ordering::SeqCst);
+        app.exit(0);
+    });
+}
+
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show_item = MenuItemBuilder::with_id("tray-show", "显示主窗口").build(app)?;
+    let check_item = MenuItemBuilder::with_id("check-update", "检查更新").build(app)?;
+    let quit_item = MenuItemBuilder::with_id("tray-quit", "退出 Summon Bot").build(app)?;
+
+    let tray_menu = MenuBuilder::new(app)
+        .item(&show_item)
+        .item(&check_item)
+        .separator()
+        .item(&quit_item)
+        .build()?;
+
+    let mut builder = TrayIconBuilder::with_id("summon-tray")
+        .tooltip("Summon Bot")
+        .menu(&tray_menu);
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.show_menu_on_left_click(true);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder
+            .show_menu_on_left_click(false)
+            .on_tray_icon_event(|tray, event| {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = event
+                {
+                    show_main_window(tray.app_handle());
+                }
+            });
+    }
+
+    let _tray = builder.build(app)?;
+    Ok(())
+}
+
 fn setup_menu(app: &AppHandle, release: &ReleaseMeta) -> tauri::Result<()> {
     let check_item = MenuItemBuilder::with_id("check-update", "检查更新").build(app)?;
     let install_label = if release.update_mode == "manual" {
@@ -2268,7 +2513,9 @@ fn setup_menu(app: &AppHandle, release: &ReleaseMeta) -> tauri::Result<()> {
         "重启并更新"
     };
     let install_item = MenuItemBuilder::with_id("install-update", install_label).build(app)?;
-    let quit_item = PredefinedMenuItem::quit(app, Some("退出 Summon Bot"))?;
+    let quit_item = MenuItemBuilder::with_id("tray-quit", "退出 Summon Bot")
+        .accelerator("CmdOrCtrl+Q")
+        .build(app)?;
 
     let app_submenu = SubmenuBuilder::new(app, "Summon Bot")
         .item(&check_item)
@@ -2310,8 +2557,15 @@ fn setup_menu(app: &AppHandle, release: &ReleaseMeta) -> tauri::Result<()> {
     }
 
     app.on_menu_event(|app, event| match event.id().as_ref() {
+        "tray-show" => {
+            show_main_window(app);
+        }
+        "tray-quit" => {
+            spawn_confirmed_quit(app.clone());
+        }
         "check-update" => {
             if let Some(main) = app.get_webview_window("main") {
+                show_main_window(app);
                 let _ = main.emit("summon:open-updates", ());
             } else {
                 let app_clone = app.clone();
@@ -2327,6 +2581,7 @@ fn setup_menu(app: &AppHandle, release: &ReleaseMeta) -> tauri::Result<()> {
                 let _ = open_manual_update_download(app, &st);
             } else if status == "downloaded" {
                 if let Some(main) = app.get_webview_window("main") {
+                    show_main_window(app);
                     let _ = main.emit("summon:request-install", ());
                 } else {
                     let app_clone = app.clone();
@@ -2351,14 +2606,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            let target = app
-                .get_webview_window("intro")
-                .or_else(|| app.get_webview_window("main"));
-            if let Some(win) = target {
-                let _ = win.unminimize();
-                let _ = win.show();
-                let _ = win.set_focus();
-            }
+            show_main_window(app);
         }))
         .invoke_handler(tauri::generate_handler![
             desktop_info,
@@ -2404,6 +2652,7 @@ pub fn run() {
             };
 
             let _ = setup_menu(handle, &release);
+            let _ = setup_tray(handle);
 
             app.manage(AppState {
                 release,
@@ -2422,6 +2671,8 @@ pub fn run() {
                 drop_seq: AtomicU64::new(0),
                 dropped_files: Mutex::new(HashMap::new()),
                 last_maximized: AtomicBool::new(false),
+                quitting: AtomicBool::new(false),
+                quit_dialog_open: AtomicBool::new(false),
             });
 
             spawn_boot_local_instance(handle.clone(), 0);
@@ -2447,13 +2698,9 @@ pub fn run() {
             tauri::RunEvent::ExitRequested { api, code, .. } => {
                 if code.is_none() {
                     let st = app.state::<AppState>();
-                    if st.booting.load(Ordering::SeqCst) {
+                    if !st.quitting.load(Ordering::SeqCst) {
                         api.prevent_exit();
                         return;
-                    }
-                    #[cfg(target_os = "macos")]
-                    {
-                        api.prevent_exit();
                     }
                 }
             }
@@ -2463,12 +2710,7 @@ pub fn run() {
                 ..
             } => {
                 if !has_visible_windows {
-                    if let Some(win) = app.get_webview_window("main") {
-                        let _ = win.show();
-                        let _ = win.set_focus();
-                    } else {
-                        spawn_boot_local_instance(app.clone(), 0);
-                    }
+                    show_main_window(app);
                 }
             }
             _ => {}

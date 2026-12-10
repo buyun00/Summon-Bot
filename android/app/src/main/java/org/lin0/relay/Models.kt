@@ -141,6 +141,24 @@ data class SummonAttachment(
             return if (url?.startsWith("/api/files/") == true) url else "/api/attachments/$part"
         }
 
+    val isImage: Boolean
+        get() = !unavailable && (
+            !previewUrl.isNullOrBlank()
+                || mimeType.lowercase().startsWith("image/")
+                || isImageFileName(name)
+        )
+
+    val resolvedPreviewPath: String?
+        get() {
+            if (unavailable) return null
+            if (!previewUrl.isNullOrBlank()) return previewUrl
+            if (!isImage) return null
+            if (url?.startsWith("/api/files/") == true) {
+                return url + (if (url.contains("?")) "&" else "?") + "preview=1"
+            }
+            return "/api/attachments/${SummonApiClient.component(id)}/preview"
+        }
+
     fun toJson(): SummonJson = SummonJson.obj(
         "id" to SummonJson.Str(id), "name" to SummonJson.Str(name),
         "mimeType" to SummonJson.Str(mimeType), "size" to size.numOrNull(),
@@ -150,6 +168,12 @@ data class SummonAttachment(
     )
 
     companion object {
+        fun isImageFileName(name: String): Boolean {
+            val lower = name.trim().lowercase()
+            return lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+                || lower.endsWith(".webp") || lower.endsWith(".gif")
+        }
+
         fun parse(json: SummonJson): SummonAttachment = SummonAttachment(
             id = json["id"].string ?: throw SummonApiException.invalidResponse,
             name = json["name"].string ?: "附件",

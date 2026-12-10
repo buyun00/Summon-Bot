@@ -362,6 +362,33 @@ export function isInternalOnlyMessage(message) {
   return true;
 }
 
+const IMAGE_MIME_BY_EXT = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+};
+function inferImageMime(name) {
+  if (typeof name !== 'string') return null;
+  const match = name.trim().toLowerCase().match(/(\.[a-z0-9]+)$/);
+  return match ? (IMAGE_MIME_BY_EXT[match[1]] || null) : null;
+}
+function enrichAttachmentMedia(item) {
+  if (!item || typeof item !== 'object') return item;
+  const inferred = inferImageMime(item.name);
+  const mimeType = item.mimeType || inferred || undefined;
+  let previewUrl = item.previewUrl;
+  if (!previewUrl && !item.unavailable && typeof item.url === 'string' && item.url.startsWith('/api/files/') && (mimeType?.startsWith('image/') || inferred)) {
+    previewUrl = item.url + (item.url.includes('?') ? '&' : '?') + 'preview=1';
+  }
+  return {
+    ...item,
+    ...(mimeType ? { mimeType } : {}),
+    ...(previewUrl ? { previewUrl } : {}),
+  };
+}
+
 function rowMessage(row, userName) {
   if (!row) return null;
   const message = JSON.parse(row.data);
@@ -389,7 +416,7 @@ function rowMessage(row, userName) {
     ...(promptAnswer ? { promptAnswer } : {}),
     ...(Array.isArray(message.acks) && message.acks.length ? { acks: message.acks } : {}),
     attachments: (message.attachments ?? []).map(({ id: fileId, name, mimeType, size, revision, url, previewUrl, openUrl, unavailable }) =>
-      ({ id: fileId, ref: { kind: 'file', id: fileId }, name, mimeType, size, ...(revision !== undefined ? { revision } : {}), url, previewUrl, openUrl, unavailable })),
+      enrichAttachmentMedia({ id: fileId, ref: { kind: 'file', id: fileId }, name, mimeType, size, ...(revision !== undefined ? { revision } : {}), url, previewUrl, openUrl, unavailable })),
     references: message.references ?? [], mentions: message.mentions ?? [] };
 }
 
@@ -1133,14 +1160,14 @@ export class ChatroomService {
           const sharedFile = this.assertShareable(ref, room, actor, included);
           if (file) return { ...this.attachments.project(file), grants_room_access: false };
           if (!sharedFile?.name && !sharedFile?.path) fail('附件不存在', 404);
-          return {
+          return enrichAttachmentMedia({
             id: ref.id,
             ref,
             name: sharedFile.name ?? sharedFile.path,
             size: sharedFile.size,
             ...(sharedFile.revision !== undefined ? { revision: sharedFile.revision } : {}),
             url: sharedFile.url || `/api/files/${encodeURIComponent(ref.id)}/download`,
-          };
+          });
         });
         const senderName = actor === 'user' ? null : this.store.get('platform-bots', actor)?.name || null;
         const openId = randomUUID();
@@ -1371,14 +1398,14 @@ export class ChatroomService {
         const sharedFile = this.assertShareable(ref, room, actor);
         if (file) return { ...this.attachments.project(file), grants_room_access: false };
         if (!sharedFile?.name && !sharedFile?.path) fail('附件不存在', 404);
-        return {
+        return enrichAttachmentMedia({
           id: ref.id,
           ref,
           name: sharedFile.name ?? sharedFile.path,
           size: sharedFile.size,
           ...(sharedFile.revision !== undefined ? { revision: sharedFile.revision } : {}),
           url: sharedFile.url || `/api/files/${encodeURIComponent(ref.id)}/download`,
-        };
+        });
       });
       if (!content.trim() && !trimmedDetails && !attachments.length && !refs.length && !prompt && !promptRes && !card) fail('请填写正文或技术明细，或添加附件、引用或选择框');
       const forSessionId = input.for_session_id ? identifier(input.for_session_id, '关联会话 ID') : null;

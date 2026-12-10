@@ -146,6 +146,50 @@ export function rasterType(bytes) {
   return null;
 }
 
+export async function createThumbnailBuffer(origBytes, mimeType, cacheKey, cacheDir) {
+  if (mimeType === 'image/gif') return null;
+  if (mimeType === 'image/webp' && isAnimatedWebp(origBytes)) return null;
+  const dims = probeImageDimensions(origBytes, mimeType);
+  if (dims) {
+    if (Math.max(dims.width, dims.height) <= THUMB_MAX_DIM) return null;
+  } else if (origBytes.length <= THUMB_MIN_BYTES) {
+    return null;
+  }
+  const safeKey = String(cacheKey || '').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) || randomUUID();
+  const thumbPath = join(cacheDir, `${safeKey}.jpg`);
+  try {
+    const cached = await readFile(thumbPath);
+    if (cached.length > 0 && cached[0] === 0xff && cached[1] === 0xd8) return cached;
+  } catch {}
+  const flightKey = `buf:${thumbPath}`;
+  let job = inFlightThumbs.get(flightKey);
+  if (!job) {
+    job = runThumbSlot(async () => {
+      await mkdir(cacheDir, { recursive: true });
+      const ext = mimeType === 'image/png' ? '.png' : mimeType === 'image/webp' ? '.webp' : '.jpg';
+      const srcTmp = join(cacheDir, `.src.${randomUUID()}${ext}`);
+      const dstTmp = join(cacheDir, `.dst.${randomUUID()}.jpg`);
+      try {
+        await writeFile(srcTmp, origBytes);
+        await generateThumbFile(srcTmp, dstTmp, mimeType);
+        const out = await readFile(dstTmp);
+        if (out.length > 0 && out[0] === 0xff && out[1] === 0xd8) {
+          await rename(dstTmp, thumbPath);
+          return out;
+        }
+        return null;
+      } catch {
+        return null;
+      } finally {
+        await rm(srcTmp, { force: true }).catch(() => {});
+        await rm(dstTmp, { force: true }).catch(() => {});
+      }
+    }).finally(() => { inFlightThumbs.delete(flightKey); });
+    inFlightThumbs.set(flightKey, job);
+  }
+  return job;
+}
+
 /** Original uploads are kept outside Bot workspaces. Only server-issued IDs enter messages. */
 export class AttachmentStore {
   constructor(dataDir) { this.root = resolve(dataDir, 'attachments'); }

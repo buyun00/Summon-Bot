@@ -2,6 +2,7 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 import QuickLook
+import ImageIO
 
 struct ChatView: View {
     @Environment(SummonStore.self) private var store
@@ -12,7 +13,8 @@ struct ChatView: View {
     @State private var hubFilter = "all"
     @State private var attachments: [SummonAttachment] = []
     @State private var showFiles = false
-    @State private var photo: PhotosPickerItem?
+    @State private var showPhotos = false
+    @State private var selectedPhotos: [PhotosPickerItem] = []
     @State private var staging = false
     @State private var showReferences = false
     @State private var showDetails = false
@@ -568,12 +570,10 @@ struct ChatView: View {
                         Button { hubFilter = "reminder" } label: { Label("提醒", systemImage: hubFilter == "reminder" ? "checkmark" : "clock") }
                     } label: {
                         HStack(spacing: 4) {
-                            Text(hubFilterTitle).summonFont(.caption, weight: .medium)
+                            Text(hubFilterTitle).summonFont(.subheadline, weight: .medium)
                             Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .glassEffect(.regular, in: Capsule())
+                        .foregroundStyle(.primary)
                     }
                 }
             }
@@ -600,9 +600,17 @@ struct ChatView: View {
             case .failure(let error): localError = error.localizedDescription
             }
         }
-        .onChange(of: photo) { _, item in
-            guard let item else { return }
-            Task { await stagePhoto(item) }
+        .photosPicker(
+            isPresented: $showPhotos,
+            selection: $selectedPhotos,
+            maxSelectionCount: max(1, 8 - files.count),
+            matching: .images
+        )
+        .onChange(of: selectedPhotos) { _, items in
+            guard !items.isEmpty else { return }
+            let picked = items
+            selectedPhotos = []
+            Task { await stagePhotos(picked) }
         }
         .summonSheet(isPresented: $showDetails) { NavigationStack { RoomDetailsView(roomID: roomID) } }
         .summonSheet(isPresented: $showModels) { ModelSettingsView() }
@@ -1331,11 +1339,18 @@ struct ChatView: View {
             Group {
                 if !files.isEmpty || !references.isEmpty || !mentions.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack {
+                        HStack(spacing: 10) {
                             ForEach(files) { item in
-                                draftToken(item.name, icon: "doc") {
-                                    store.setDraftAttachments(files.filter { $0.id != item.id }, for: roomID)
-                                    store.discardStagedAttachment(item)
+                                if item.isImage {
+                                    StagedImageThumbView(item: item) {
+                                        store.setDraftAttachments(files.filter { $0.id != item.id }, for: roomID)
+                                        store.discardStagedAttachment(item)
+                                    }
+                                } else {
+                                    draftToken(item.name, icon: "doc") {
+                                        store.setDraftAttachments(files.filter { $0.id != item.id }, for: roomID)
+                                        store.discardStagedAttachment(item)
+                                    }
                                 }
                             }
                             ForEach(references, id: \.self) { ref in
@@ -1348,7 +1363,9 @@ struct ChatView: View {
                                     store.setDraftMentions(mentions.filter { $0 != id }, for: roomID)
                                 }
                             }
-                        }.padding(.horizontal, 18)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
                     }
                 }
             }
@@ -1374,17 +1391,14 @@ struct ChatView: View {
                 GlassEffectContainer(spacing: 12) {
                     HStack(alignment: .bottom, spacing: 10) {
                         Menu {
-                            Button("选择文件", systemImage: "folder") { showFiles = true }.disabled(staging || files.count >= 8)
-                            PhotosPicker(selection: $photo, matching: .images) {
-                                Label("照片图库", systemImage: "photo")
-                            }.disabled(staging || files.count >= 8)
-                            Button("引用资料", systemImage: "link") { showReferences = true }.disabled(!store.protocolReady)
+                            Button("图片", systemImage: "photo") { showPhotos = true }.disabled(staging || files.count >= 8)
+                            Button("文件", systemImage: "folder") { showFiles = true }.disabled(staging || files.count >= 8)
                         } label: {
                             if staging { ProgressView().frame(width: 24, height: 30) }
                             else { Image(systemName: "plus").summonFont(.title2).frame(width: 24, height: 30) }
                         }
                         .buttonStyle(.glass).buttonBorderShape(.circle)
-                        .accessibilityLabel("添加附件或引用")
+                        .accessibilityLabel("添加图片或文件")
 
                         VStack(alignment: .leading, spacing: 6) {
                             if let anchoredTitle {
@@ -1561,19 +1575,43 @@ struct ChatView: View {
         }
     }
 
-    private func stagePhoto(_ item: PhotosPickerItem) async {
-        guard !staging, files.count < 8 else { return }
+    private func stagePhotos(_ items: [PhotosPickerItem]) async {
+        guard !staging, !items.isEmpty else { return }
         staging = true; localError = nil
         let settings = store.settings
-        defer { staging = false; photo = nil }
-        do {
-            guard let data = try await item.loadTransferable(type: Data.self) else { throw CocoaError(.fileReadCorruptFile) }
-            guard !Task.isCancelled, settings.baseURL == store.settings.baseURL, settings.activeNodeID == store.activeNodeID else { return }
-            let type = item.supportedContentTypes.first ?? .image
-            let file = try store.stageAttachment(data: data, name: "照片.\(type.preferredFilenameExtension ?? "jpg")",
-                                                  mimeType: type.preferredMIMEType ?? "application/octet-stream")
-            store.setDraftAttachments(files + [file], for: roomID)
-        } catch { localError = error.localizedDescription }
+        defer { staging = false }
+        for item in items {
+            guard files.count < 8 else { localError = "每条消息最多添加 8 个附件。"; break }
+            do {
+                guard let rawData = try await item.loadTransferable(type: Data.self) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                guard !Task.isCancelled, settings.baseURL == store.settings.baseURL, settings.activeNodeID == store.activeNodeID else { return }
+                let type = item.supportedContentTypes.first ?? .jpeg
+                let isSupportedRaster = type.conforms(to: .jpeg) || type.conforms(to: .png) || type.conforms(to: .gif) || type.conforms(to: .webP)
+                let uploadData: Data
+                let fileName: String
+                let mimeType: String
+                if isSupportedRaster {
+                    uploadData = rawData
+                    fileName = "照片.\(type.preferredFilenameExtension ?? "jpg")"
+                    mimeType = type.preferredMIMEType ?? "image/jpeg"
+                } else if let img = UIImage(data: rawData), let jpeg = img.jpegData(compressionQuality: 0.88) {
+                    uploadData = jpeg
+                    fileName = "照片.jpg"
+                    mimeType = "image/jpeg"
+                } else {
+                    uploadData = rawData
+                    fileName = "照片.\(type.preferredFilenameExtension ?? "jpg")"
+                    mimeType = type.preferredMIMEType ?? "image/jpeg"
+                }
+                let file = try store.stageAttachment(data: uploadData, name: fileName, mimeType: mimeType)
+                store.setDraftAttachments(files + [file], for: roomID)
+            } catch {
+                localError = error.localizedDescription
+                break
+            }
+        }
     }
 }
 
@@ -2262,8 +2300,16 @@ private struct MessageRow: View {
                     MessagePromptCardView(message: message, roomID: roomID, prompt: prompt)
                 }
                 Group {
-                    ForEach(message.attachments) { attachment in AttachmentRow(attachment: attachment) }
-                    ForEach(message.references, id: \.self) { ref in
+                    let mediaItems = ChatMediaItem.extract(from: message)
+                    let fileAttachments = message.attachments.filter { !$0.isImage || $0.resolvedPreviewPath == nil }
+                    let nonImageRefs = message.references.filter { ref in
+                        !(ref.kind == "workspace_file" && ref.filePath.map(SummonAttachment.isImageFileName) == true && ref.path != nil)
+                    }
+                    if !mediaItems.isEmpty {
+                        ChatMediaGalleryView(items: mediaItems)
+                    }
+                    ForEach(fileAttachments) { attachment in AttachmentRow(attachment: attachment) }
+                    ForEach(nonImageRefs, id: \.self) { ref in
                         Button { reference = ref } label: {
                             Label(store.label(ref), systemImage: "link")
                                 .summonFont(.caption)
@@ -2538,6 +2584,345 @@ private struct CodeBlockCard: View {
     }
 }
 
+final class SummonImageCache: @unchecked Sendable {
+    static let shared = SummonImageCache()
+    private let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 120
+        c.totalCostLimit = 48 * 1024 * 1024
+        return c
+    }()
+
+    func image(for key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func store(_ image: UIImage, for key: String) {
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        cache.setObject(image, forKey: key as NSString, cost: max(1, cost))
+    }
+
+    nonisolated static func downsample(data: Data, maxPixelSize: Int = 640) -> UIImage? {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, options) else {
+            return UIImage(data: data)
+        }
+        let thumbOptions = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ] as CFDictionary
+        if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions) {
+            return UIImage(cgImage: cgImage)
+        }
+        return UIImage(data: data)
+    }
+}
+
+struct ChatMediaItem: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let thumbPath: String
+    let fullPath: String
+    let downloadPath: String
+
+    static func extract(from message: SummonMessage) -> [ChatMediaItem] {
+        var result: [ChatMediaItem] = []
+        for att in message.attachments {
+            guard att.isImage, let preview = att.resolvedPreviewPath else { continue }
+            let thumb = preview + (preview.contains("?") ? "&" : "?") + "thumb=1"
+            result.append(ChatMediaItem(
+                id: "att:\(att.id)",
+                name: att.name,
+                thumbPath: thumb,
+                fullPath: preview,
+                downloadPath: att.downloadPath
+            ))
+        }
+        for ref in message.references {
+            guard ref.kind == "workspace_file",
+                  let fp = ref.filePath,
+                  SummonAttachment.isImageFileName(fp),
+                  let basePath = ref.path else { continue }
+            let preview = basePath + (basePath.contains("?") ? "&" : "?") + "preview=1"
+            let thumb = preview + "&thumb=1"
+            let name = (fp as NSString).lastPathComponent
+            result.append(ChatMediaItem(
+                id: "ws:\(ref.workspaceId ?? ""):\(fp)",
+                name: name.isEmpty ? fp : name,
+                thumbPath: thumb,
+                fullPath: preview,
+                downloadPath: basePath
+            ))
+        }
+        return result
+    }
+}
+
+private struct StagedImageThumbView: View {
+    @Environment(SummonStore.self) private var store
+    let item: SummonAttachment
+    let onRemove: () -> Void
+    @State private var thumb: UIImage?
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Group {
+                if let thumb {
+                    Image(uiImage: thumb)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    ZStack {
+                        SummonTheme.surface
+                        Image(systemName: "photo")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(width: 60, height: 60)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
+
+            Button(action: onRemove) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 20, height: 20)
+                    .background(Color.black.opacity(0.75), in: Circle())
+                    .overlay { Circle().stroke(SummonTheme.background, lineWidth: 1.5) }
+            }
+            .buttonStyle(.plain)
+            .offset(x: 5, y: -5)
+            .accessibilityLabel("移除图片 \(item.name)")
+        }
+        .padding(.top, 5)
+        .padding(.trailing, 5)
+        .task(id: item.id) {
+            guard let url = store.stagedAttachmentURL(item) else { return }
+            let key = "staged:\(item.id)"
+            if let cached = SummonImageCache.shared.image(for: key) {
+                thumb = cached
+                return
+            }
+            let decoded: UIImage? = await Task.detached(priority: .userInitiated) {
+                guard let data = try? Data(contentsOf: url) else { return nil }
+                return SummonImageCache.downsample(data: data, maxPixelSize: 180)
+            }.value
+            if let decoded {
+                SummonImageCache.shared.store(decoded, for: key)
+                thumb = decoded
+            }
+        }
+    }
+}
+
+private struct CachedThumbImageView: View {
+    @Environment(SummonStore.self) private var store
+    let item: ChatMediaItem
+    let maxPixelSize: Int
+    let loadThumb: Bool
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    private var cacheKey: String {
+        "\(store.activeNodeID ?? "local"):\(loadThumb ? item.thumbPath : item.fullPath):\(maxPixelSize)"
+    }
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+            } else if failed {
+                VStack(spacing: 6) {
+                    Image(systemName: "photo")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                    Text(item.name)
+                        .summonFont(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .padding(12)
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+            }
+        }
+        .task(id: "\(cacheKey):\(store.protocolReady)") {
+            if let cached = SummonImageCache.shared.image(for: cacheKey) {
+                image = cached
+                return
+            }
+            guard store.protocolReady else { return }
+            failed = false
+            do {
+                let data = try await store.imageData(path: loadThumb ? item.thumbPath : item.fullPath, thumb: loadThumb)
+                guard !Task.isCancelled else { return }
+                let px = maxPixelSize
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    SummonImageCache.downsample(data: data, maxPixelSize: px)
+                }.value
+                guard !Task.isCancelled else { return }
+                if let decoded {
+                    SummonImageCache.shared.store(decoded, for: cacheKey)
+                    image = decoded
+                } else {
+                    failed = true
+                }
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
+    }
+}
+
+private struct ChatMediaGalleryView: View {
+    let items: [ChatMediaItem]
+    @State private var currentIndex = 0
+    @State private var lightboxIndex: Int?
+
+    var body: some View {
+        Group {
+            if items.count == 1, let first = items.first {
+                Button { lightboxIndex = 0 } label: {
+                    CachedThumbImageView(item: first, maxPixelSize: 640, loadThumb: true)
+                        .frame(maxWidth: 268, minHeight: 110, maxHeight: 240)
+                        .background(SummonTheme.surface.opacity(0.65))
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                        .overlay { RoundedRectangle(cornerRadius: 16).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
+                }
+                .buttonStyle(.plain)
+            } else if items.count > 1 {
+                ZStack {
+                    TabView(selection: $currentIndex) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                            Button { lightboxIndex = idx } label: {
+                                CachedThumbImageView(item: item, maxPixelSize: 640, loadThumb: true)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            }
+                            .buttonStyle(.plain)
+                            .tag(idx)
+                        }
+                    }
+                    .tabViewStyle(.page(indexDisplayMode: .never))
+                    .frame(width: 268, height: 220)
+                    .background(SummonTheme.surface.opacity(0.65))
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .overlay { RoundedRectangle(cornerRadius: 16).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
+
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Text("\(currentIndex + 1) / \(items.count)")
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.black.opacity(0.56), in: Capsule())
+                        }
+                        Spacer()
+                        if items.count <= 8 {
+                            HStack(spacing: 5) {
+                                ForEach(0..<items.count, id: \.self) { idx in
+                                    Circle()
+                                        .fill(idx == currentIndex ? Color.white : Color.white.opacity(0.45))
+                                        .frame(width: idx == currentIndex ? 6 : 5, height: idx == currentIndex ? 6 : 5)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.black.opacity(0.4), in: Capsule())
+                        }
+                    }
+                    .padding(8)
+                    .frame(width: 268, height: 220)
+                    .allowsHitTesting(false)
+                }
+            }
+        }
+        .sheet(isPresented: Binding(get: { lightboxIndex != nil }, set: { if !$0 { lightboxIndex = nil } })) {
+            ChatImageLightboxSheet(items: items, initialIndex: lightboxIndex ?? 0)
+        }
+    }
+}
+
+private struct ChatImageLightboxSheet: View {
+    @Environment(SummonStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let items: [ChatMediaItem]
+    @State private var index: Int
+    @State private var savedURL: URL?
+    @State private var saving = false
+    @State private var saveError: String?
+
+    init(items: [ChatMediaItem], initialIndex: Int) {
+        self.items = items
+        _index = State(initialValue: max(0, min(items.count - 1, initialIndex)))
+    }
+
+    private var current: ChatMediaItem { items[max(0, min(items.count - 1, index))] }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                TabView(selection: $index) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                        CachedThumbImageView(item: item, maxPixelSize: 2048, loadThumb: false)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .padding(8)
+                            .tag(idx)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: items.count > 1 ? .automatic : .never))
+            }
+            .navigationTitle(items.count > 1 ? "\(index + 1) / \(items.count) · \(current.name)" : current.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if let savedURL {
+                        ShareLink(item: savedURL) {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                    } else {
+                        Button {
+                            Task {
+                                saving = true; saveError = nil
+                                defer { saving = false }
+                                do { savedURL = try await store.downloadMedia(path: current.downloadPath, name: current.name) }
+                                catch { saveError = error.localizedDescription }
+                            }
+                        } label: {
+                            if saving { ProgressView().controlSize(.small) }
+                            else { Image(systemName: "arrow.down.circle") }
+                        }
+                        .disabled(saving || !store.protocolReady)
+                    }
+                }
+            }
+            .onChange(of: index) { _, _ in savedURL = nil; saveError = nil }
+            .overlay(alignment: .bottom) {
+                if let saveError {
+                    Text(saveError)
+                        .summonFont(.caption)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.red.opacity(0.85), in: Capsule())
+                        .padding(.bottom, 24)
+                }
+            }
+        }
+    }
+}
+
 struct AttachmentRow: View {
     @Environment(SummonStore.self) private var store
     let attachment: SummonAttachment
@@ -2545,14 +2930,9 @@ struct AttachmentRow: View {
     @State private var previewURL: URL?
     @State private var errorMessage: String?
     @State private var downloading = false
-    @State private var previewImage: UIImage?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let previewImage {
-                Image(uiImage: previewImage).resizable().scaledToFit()
-                    .frame(maxHeight: 260).clipShape(RoundedRectangle(cornerRadius: 14))
-            }
             Button {
                 Task {
                     downloading = true
@@ -2577,11 +2957,6 @@ struct AttachmentRow: View {
             if let errorMessage { InlineError(message: errorMessage) }
         }
         .quickLookPreview($previewURL)
-        .task(id: "\(attachment.id):\(store.protocolReady)") {
-            guard attachment.previewUrl != nil, store.protocolReady else { return }
-            do { previewImage = UIImage(data: try await store.attachmentPreviewData(attachment)) }
-            catch { /* The original file remains available using the download button. */ }
-        }
     }
 }
 

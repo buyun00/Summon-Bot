@@ -1700,13 +1700,35 @@ final class SummonStore {
             mimeType: attachment.mimeType ?? "application/octet-stream", clientID: attachment.id)
     }
 
+    func stagedAttachmentURL(_ attachment: SummonAttachment) -> URL? {
+        guard attachment.staged == true else { return nil }
+        return stagingURL(attachment.id)
+    }
+
     func attachmentFileURL(_ attachment: SummonAttachment) async throws -> URL {
         guard attachment.unavailable != true else { throw SummonAPIError.http(404, "附件不可用。") }
         return try await apiClient().download(path: attachment.downloadPath, name: attachment.name)
     }
 
     func attachmentPreviewData(_ attachment: SummonAttachment) async throws -> Data {
-        try await apiClient().attachmentData(attachment)
+        if let path = attachment.resolvedPreviewPath {
+            return try await imageData(path: path, thumb: true)
+        }
+        return try await apiClient().attachmentData(attachment)
+    }
+
+    func imageData(path: String, thumb: Bool = true) async throws -> Data {
+        let target: String
+        if thumb && !path.contains("thumb=") {
+            target = path + (path.contains("?") ? "&" : "?") + "thumb=1"
+        } else {
+            target = path
+        }
+        return try await apiClient().data(path: target)
+    }
+
+    func downloadMedia(path: String, name: String) async throws -> URL {
+        try await apiClient().download(path: path, name: name.isEmpty ? "image.png" : name)
     }
 
     func downloadFile(id: String, name: String, revision: Int? = nil) async throws -> URL {
