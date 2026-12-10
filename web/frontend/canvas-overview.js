@@ -34,14 +34,22 @@ globalThis.SummonCanvasOverview = (() => {
     botDetailsLoading: new Set(),
   };
 
-  function ensureBotDetail(botId, host) {
-    if (!botId || cv.botDetailsCache.has(botId) || cv.botDetailsLoading.has(botId) || !ctx?.api) return;
-    cv.botDetailsLoading.add(botId);
+  function botCacheKey(botId) {
+    return `${window.SummonHub?.state?.activeNodeId || ''}:${botId}`;
+  }
+
+  function ensureBotDetail(botId, host, revision = null) {
+    if (!botId || !ctx?.api) return;
+    const key = botCacheKey(botId);
+    const cached = cv.botDetailsCache.get(key);
+    if (cached && (revision == null || cached.revision === revision)) return;
+    if (cv.botDetailsLoading.has(key)) return;
+    cv.botDetailsLoading.add(key);
     void ctx.api(`/api/bots/${encodeURIComponent(botId)}`).then(detail => {
-      if (detail?.id) cv.botDetailsCache.set(detail.id, detail);
+      if (detail?.id) cv.botDetailsCache.set(key, { detail, revision: detail.revision ?? revision });
       if (host?.isConnected) patchCanvasDom(host);
     }).catch(() => {}).finally(() => {
-      cv.botDetailsLoading.delete(botId);
+      cv.botDetailsLoading.delete(key);
     });
   }
 
@@ -212,7 +220,8 @@ globalThis.SummonCanvasOverview = (() => {
     const execs = room
       ? (data.execsByRoomBot.get(`${room.id}::${bot.id}`) || [])
       : data.orphanExecs.filter(e => (e.execution_actor?.id || e.bot_id) === bot.id);
-    const allMems = bot.memory_items || cv.botDetailsCache.get(bot.id)?.memory_items || [];
+    const cachedDetail = cv.botDetailsCache.get(botCacheKey(bot.id))?.detail;
+    const allMems = bot.memory_items || cachedDetail?.memory_items || [];
     const mems = room
       ? allMems.filter(m => {
           const scopes = Array.isArray(m.applies_to) ? m.applies_to : [];
@@ -1036,7 +1045,7 @@ globalThis.SummonCanvasOverview = (() => {
     }
 
     // Expandable container node (room, archive-bucket, bot, category)
-    if (node.kind === 'bot' && node.data?.bot?.id) ensureBotDetail(node.data.bot.id, host);
+    if (node.kind === 'bot' && node.data?.bot?.id) ensureBotDetail(node.data.bot.id, host, node.data.bot.revision ?? null);
     if (node.children.length) {
       if (cv.expanded.has(nodeId)) {
         cv.expanded.delete(nodeId);

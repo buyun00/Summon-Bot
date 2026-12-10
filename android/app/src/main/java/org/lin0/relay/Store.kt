@@ -544,29 +544,38 @@ class SummonStore(private val app: Context) {
             rooms = (state["rooms"].array ?: throw SummonApiException.invalidResponse).map { SummonRoom.parse(it) }
             archivedRooms = state["archivedRooms"].array.orEmpty().map { SummonRoom.parse(it) }
             newerRooms.filter { room(it.id) != null }.forEach(::upsertRoom)
+            val previousRoomTasks = roomTasks
             val updatedWorkStates = roomWorkStates.toMutableMap()
             rooms = rooms.map { r ->
                 val ws = r.workState ?: return@map r
                 val known = roomStopEpochs[r.id] ?: 0
                 if (ws.stopEpoch >= known) {
+                    if (ws.stopEpoch > known) taskSnapshots.remove(r.id)
                     roomStopEpochs[r.id] = ws.stopEpoch
                     updatedWorkStates[r.id] = ws
-                    r.copy(tasks = ws.tasks)
+                    val resolvedTasks = ws.tasks
+                        ?: (if (ws.stopEpoch == known && r.id == activeRoomID && taskSnapshots.containsKey(r.id)) previousRoomTasks[r.id] else null)
+                        ?: r.tasks
+                    r.copy(tasks = resolvedTasks)
                 } else {
                     val kept = updatedWorkStates[r.id]
-                    if (kept != null) r.copy(workState = kept, tasks = kept.tasks) else r
+                    if (kept != null) r.copy(workState = kept, tasks = kept.tasks ?: previousRoomTasks[r.id] ?: r.tasks) else r
                 }
             }
             archivedRooms = archivedRooms.map { r ->
                 val ws = r.workState ?: return@map r
                 val known = roomStopEpochs[r.id] ?: 0
                 if (ws.stopEpoch >= known) {
+                    if (ws.stopEpoch > known) taskSnapshots.remove(r.id)
                     roomStopEpochs[r.id] = ws.stopEpoch
                     updatedWorkStates[r.id] = ws
-                    r.copy(tasks = ws.tasks)
+                    val resolvedTasks = ws.tasks
+                        ?: (if (ws.stopEpoch == known && r.id == activeRoomID && taskSnapshots.containsKey(r.id)) previousRoomTasks[r.id] else null)
+                        ?: r.tasks
+                    r.copy(tasks = resolvedTasks)
                 } else {
                     val kept = updatedWorkStates[r.id]
-                    if (kept != null) r.copy(workState = kept, tasks = kept.tasks) else r
+                    if (kept != null) r.copy(workState = kept, tasks = kept.tasks ?: previousRoomTasks[r.id] ?: r.tasks) else r
                 }
             }
             roomWorkStates = updatedWorkStates
@@ -709,12 +718,16 @@ class SummonStore(private val app: Context) {
     private fun applyWorkState(roomId: String, workState: SummonRoomWorkState) {
         val known = roomStopEpochs[roomId] ?: 0
         if (workState.stopEpoch < known) return
+        if (workState.stopEpoch > known) taskSnapshots.remove(roomId)
         roomStopEpochs[roomId] = workState.stopEpoch
         roomWorkStates = roomWorkStates + (roomId to workState)
-        roomTasks = if (workState.tasks.isNotEmpty()) roomTasks + (roomId to workState.tasks) else roomTasks - roomId
+        val wsTasks = workState.tasks
+        if (wsTasks != null) {
+            roomTasks = if (wsTasks.isNotEmpty()) roomTasks + (roomId to wsTasks) else roomTasks - roomId
+        }
         roomExecutions = roomExecutions + (roomId to workState.liveExecutions)
-        rooms = rooms.map { if (it.id == roomId) it.copy(workState = workState, tasks = workState.tasks) else it }
-        archivedRooms = archivedRooms.map { if (it.id == roomId) it.copy(workState = workState, tasks = workState.tasks) else it }
+        rooms = rooms.map { if (it.id == roomId) it.copy(workState = workState, tasks = wsTasks ?: it.tasks) else it }
+        archivedRooms = archivedRooms.map { if (it.id == roomId) it.copy(workState = workState, tasks = wsTasks ?: it.tasks) else it }
     }
     suspend fun fetchVaultItems(): List<SummonVaultItem> {
         val data = request("/api/vault")
@@ -1050,11 +1063,12 @@ class SummonStore(private val app: Context) {
                     val taskCursor = snapshot["taskCursor"].string
                     val patches = snapshot["taskPatches"].array
                     try {
-                        if (incomingWorkState != null) {
+                        val wsTasks = incomingWorkState?.tasks
+                        if (wsTasks != null) {
                             if (full != null && taskCursor != null) {
-                                taskSnapshots[id] = TaskSnapshot(taskCursor, full, incomingWorkState.tasks)
+                                taskSnapshots[id] = TaskSnapshot(taskCursor, full, wsTasks)
                             }
-                            incomingWorkState.tasks
+                            wsTasks
                         } else {
                             val records = full ?: patches.orEmpty().fold(previousTasks?.records.orEmpty(), ::applyTaskPatch)
                             val tasks = if (previousTasks != null && full == null && patches.isNullOrEmpty()) previousTasks.tasks

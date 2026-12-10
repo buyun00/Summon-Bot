@@ -1834,11 +1834,12 @@ async function refresh(force = false, syncRoom = true) {
     syncRetryAt = syncRetryDelay = 0;
     showConnection(ui.protocolNotice || (ui.streamConnected ? '' : '正在同步会话'), { skipRender: true });
     render();
-    let loadedExtra = false;
-    if (ui.view !== 'chat') { await loadCurrent(); loadedExtra = true; }
-    else if (ui.detailOpen && ui.roomId) { await loadRoomDetails(ui.roomId); loadedExtra = true; }
-    if (generation !== ui.nodeGeneration) return;
-    if (loadedExtra) scheduleRender();
+    if (ui.view !== 'chat') {
+      await loadCurrent();
+      if (generation === ui.nodeGeneration) scheduleRender();
+    } else if (ui.detailOpen && ui.roomId) {
+      await loadRoomDetails(ui.roomId);
+    }
   } catch (error) {
     if (generation !== ui.nodeGeneration) return;
     syncRetryDelay = Math.min(30000, syncRetryDelay ? syncRetryDelay * 2 : 2000);
@@ -1896,6 +1897,8 @@ async function readRoomMessages(id) {
   const baseline = ui.messageCache.get(id);
   const synced = await requestSyncedSnapshot(roomPath(id) + '/messages', baseline);
   if (generation !== ui.nodeGeneration || !synced || (!roomById(id) && ui.roomId !== id)) return;
+  const unchanged = Boolean(baseline && synced.snapshot === baseline.snapshot && synced.cursor === baseline.cursor);
+  if (unchanged && ui.messagesRoomId === id && ui.roomId === id && ui.view === 'chat') return;
   const { messages, activities = [], suspendedRuns = [], tasks = [], work_state = null, cursor } = synced.snapshot;
   const previous = ui.messageCache.get(id) || baseline;
   const boundary = messages.length ? previous?.messages?.findIndex(item => item.id === messages[0].id) : -1;
@@ -1903,7 +1906,7 @@ async function readRoomMessages(id) {
   const historyCursor = earlier.length ? previous.historyCursor : cursor;
   const cached = { ...synced, earlier, historyCursor, messages: [...earlier, ...messages] };
   ui.messageCache.set(id, cached);
-  void globalThis.SummonCache?.writeRoom(id, synced);
+  if (!unchanged) void globalThis.SummonCache?.writeRoom(id, synced);
   reconcileRoomMessages(id, messages);
   if (ui.roomId !== id || nav !== ui.navigationSeq || ui.view !== 'chat') return;
   const knownEpoch = ui.roomStopEpochByRoom[id] ?? 0;
@@ -2014,9 +2017,10 @@ async function loadRoomDetails(id) {
   const detailBot = profileBot();
   if (ui.detailOpen && detailBot?.id) {
     const targetBotId = detailBot.id;
+    const cacheKey = `${activeNodeId()}:${targetBotId}`;
     roomDetails.push(api('/api/bots/' + encodeURIComponent(targetBotId)).then(detail => {
       if (!ui.botDetails) ui.botDetails = new Map();
-      if (detail?.id) ui.botDetails.set(detail.id, detail);
+      if (detail?.id) ui.botDetails.set(cacheKey, detail);
     }).catch(() => {}));
   }
   if (ui.detailOpen && ui.detailTab === 'library') {
@@ -2028,7 +2032,7 @@ async function loadRoomDetails(id) {
     roomDetails.push(loadRoomExecutionPage(id));
   }
   await Promise.all(roomDetails);
-  if (ui.roomId === id && current()) render();
+  if (ui.roomId === id && current()) scheduleRender();
 }
 
 async function loadOlderMessages() {
@@ -2749,14 +2753,14 @@ async function openBotFolderFileModal(botId, relPath = null) {
   openModal(title, '', pathField + field('文件内容', 'content', initialContent, { type: 'textarea', rows: 14 }), async data => {
     const targetPath = relPath || data.get('path').trim();
     await api(`/api/bots/${encodeURIComponent(botId)}/file`, 'PUT', { path: targetPath, content: data.get('content') });
-    ui.botDetails?.delete(botId);
+    ui.botDetails?.delete(`${activeNodeId()}:${botId}`);
     toast(`已保存 ${targetPath}`);
   });
 }
 
 function renderBotFolderSection(bot) {
   if (!bot) return '';
-  const detail = ui.botDetails?.get(bot.id);
+  const detail = ui.botDetails?.get(`${activeNodeId()}:${bot.id}`);
   const files = Array.isArray(bot.folder_files) ? bot.folder_files : (Array.isArray(detail?.folder_files) ? detail.folder_files : []);
   const rows = files.map(file => `<div class="pin-row">
     <button type="button" class="profile-record record-button" data-action="open-bot-folder-file" data-bot-id="${esc(bot.id)}" data-path="${esc(file.path)}">
@@ -5339,12 +5343,24 @@ function reconcileKeyedChildren(container, items, { animateNew = false, preserve
       toHydrate.push(el);
       if (animateNew && item.animatable) toAnimate.push(el);
     } else if (rec.sig !== item.sig) {
+      const activeEl = document.activeElement;
+      const editingPromptInside = Boolean(
+        activeEl &&
+        activeEl.matches?.('.prompt-custom-input, .exec-prompt-input') &&
+        rec.el.contains(activeEl)
+      );
+      const htmlStr = item.renderHtml();
+      if (editingPromptInside && (htmlStr.includes('prompt-custom-input') || htmlStr.includes('exec-prompt-input'))) {
+        // Keep active prompt input node intact while user is typing/composing IME.
+        rec.sig = item.sig;
+        continue;
+      }
       let openDetails = null;
       if (preserveDetails) {
         const dets = rec.el.querySelectorAll('details');
         if (dets.length) openDetails = [...dets].map(d => d.open);
       }
-      const nextEl = parseSingleElement(item.renderHtml());
+      const nextEl = parseSingleElement(htmlStr);
       if (nextEl) {
         if (openDetails) {
           const nextDets = nextEl.querySelectorAll('details');
@@ -5771,7 +5787,7 @@ function formatMemoryScope(appliesTo = []) {
 }
 
 function renderBotMemorySection(bot) {
-  const detail = bot?.id ? ui.botDetails?.get(bot.id) : null;
+  const detail = bot?.id ? ui.botDetails?.get(`${activeNodeId()}:${bot.id}`) : null;
   const items = bot?.memory_items || detail?.memory_items || [];
   if (!items.length) return '';
   const rows = items.map(item => `<div class="wakeup-row" style="flex-direction:column;align-items:flex-start;gap:4px">
@@ -7126,11 +7142,21 @@ function mountOrPatchDraftChat(main) {
   }
 }
 
+function botAvatarSig(botOrId) {
+  const bot = typeof botOrId === 'string' ? botById(botOrId) : botOrId;
+  if (!bot) return String(botOrId || '');
+  const a = botAvatar(bot);
+  const imgTag = a.image ? `${a.image.length}:${a.image.slice(-24)}` : '';
+  return `${bot.revision ?? 0}|${a.shape}|${a.color}|${a.secondary}|${a.ink}|${a.paper}|${imgTag}`;
+}
+
 function buildMessageStructuralSig(message, { grouped, isGroup, showReplyQuote, parent, acks, attachedHandoffs, promptAnswer, senderLabel }) {
   const sender = message.senderId;
-  const senderAvatar = sender === 'user' ? (serverUserProfile()?.avatar || serverUserProfile()?.displayName || '') : JSON.stringify(botAvatar(sender));
+  const senderAvatar = sender === 'user'
+    ? (serverUserProfile()?.avatar ? `u:${serverUserProfile().avatar.length}` : (serverUserProfile()?.displayName || ''))
+    : (grouped ? '' : botAvatarSig(sender));
   const promptPart = message.prompt
-    ? `${JSON.stringify(message.prompt)}|${JSON.stringify(promptAnswer || null)}|${ui.promptSubmitting.has(message.id)}|${ui.activePromptMsgId === message.id}|${ui.protocolReady}|${JSON.stringify(Object.entries(ui.promptDrafts.get(message.id) || {}).map(([k, v]) => [k, v.selected]))}`
+    ? `${JSON.stringify(message.prompt)}|${JSON.stringify(promptAnswer || null)}|${ui.promptSubmitting.has(message.id)}|${ui.protocolReady}|${JSON.stringify(Object.entries(ui.promptDrafts.get(message.id) || {}).map(([k, v]) => [k, v.selected]))}`
     : '';
   const attPart = message.attachments?.length
     ? message.attachments.map(a => `${a.id}:${a.name}:${a.size}:${a.unavailable}:${a.previewUrl || a.url}`).join('|')
@@ -7249,8 +7275,8 @@ function mountOrPatchChat(main, activeChatKey) {
   // 1. Floating Header (only re-render when structural header state changes; never on 1s timer tick)
   const activeHubFilter = isHub ? (ui.hubFilter || 'all') : 'all';
   const headerAvatarState = bot
-    ? `${bot.id}:${JSON.stringify(botAvatar(bot))}:${workingBotIds.has(bot.id) ? 1 : 0}`
-    : `${(room.members || []).slice(0, 4).map(id => `${id}:${botById(id) ? JSON.stringify(botAvatar(id)) : ''}:${workingBotIds.has(id) ? 1 : 0}`).join('|')}`;
+    ? `${bot.id}:${botAvatarSig(bot)}:${workingBotIds.has(bot.id) ? 1 : 0}`
+    : `${(room.members || []).slice(0, 4).map(id => `${id}:${botById(id) ? botAvatarSig(id) : ''}:${workingBotIds.has(id) ? 1 : 0}`).join('|')}`;
   const headerSig = `${room.id}|${title}|${archived}|${members.length}|${liveWork ? `${liveWork.headerText}|${liveWork.startedAt}|${liveWork.hasWaitingInput}|${liveWork.isQuiet}` : ''}|${isHub ? `${activeHubFilter}|${ui.menu === 'hub-filter'}` : ''}|${!!ui.detailOpen}|${bot ? botActivity(bot).text : ''}|${headerAvatarState}`;
   if (refs._headerSig !== headerSig) {
     const hadFilterMenu = Boolean($('.hub-filter-menu', refs.header));
@@ -8232,6 +8258,7 @@ function patchChatComposer(refs, room, members, liveWorkItems, liveWork) {
   if (!activeInPromptDock && refs._bannersSig !== bannersHtml) {
     refs._bannersSig = bannersHtml;
     refs.banners.innerHTML = bannersHtml;
+    window.SummonAvatars?.hydrate?.(refs.banners);
   }
 
   // Shell classes (GPU glow halo & ring toggled purely via class!)

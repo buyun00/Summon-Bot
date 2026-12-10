@@ -197,7 +197,7 @@ export class BotManager {
     return id == null ? id : { id };
   }
 
-  view(bot, actor, { details = true, catalog } = {}) {
+  view(bot, actor, { details = true, catalog, includeFolderFiles = true } = {}) {
     const diskMeta = readBotFolderMeta(this.dataRoot, bot.id);
     const liveBot = diskMeta ? {
       ...bot,
@@ -218,11 +218,11 @@ export class BotManager {
     const binding_source = liveBot.model?.mode || (liveBot.model?.connection_id ? 'custom' : 'unconfigured');
     const isDefault = isProtectedSystemBot(liveBot.id);
     const instructions = readBotInstructions(this.dataRoot, liveBot);
-    const folder_files = listBotFolderFiles(this.dataRoot, liveBot.id);
+    const folder_files = includeFolderFiles ? listBotFolderFiles(this.dataRoot, liveBot.id) : undefined;
     return {
       ...base,
       instructions,
-      folder_files,
+      ...(includeFolderFiles ? { folder_files } : {}),
       model: liveBot.model,
       binding_source,
       effective_models: this.models.resolveAllForBot(liveBot, catalog),

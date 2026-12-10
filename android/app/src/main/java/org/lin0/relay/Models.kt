@@ -499,7 +499,7 @@ data class SummonRoomWorkSummary(
 
 data class SummonRoomWorkState(
     val stopEpoch: Int = 0,
-    val tasks: List<SummonRoomTask> = emptyList(),
+    val tasks: List<SummonRoomTask>? = null,
     val liveExecutions: List<SummonJson> = emptyList(),
     val activeWakeups: List<SummonRoomWorkWakeup> = emptyList(),
     val summary: SummonRoomWorkSummary? = null,
@@ -509,7 +509,7 @@ data class SummonRoomWorkState(
             if (json.obj == null) return null
             return SummonRoomWorkState(
                 stopEpoch = json["stop_epoch"].int ?: 0,
-                tasks = json["tasks"].array.orEmpty().mapNotNull(SummonRoomTask::parse),
+                tasks = json["tasks"].array?.mapNotNull(SummonRoomTask::parse),
                 liveExecutions = json["live_executions"].array.orEmpty(),
                 activeWakeups = json["active_wakeups"].array.orEmpty().mapNotNull(SummonRoomWorkWakeup::parse),
                 summary = SummonRoomWorkSummary.parse(json["summary"]),

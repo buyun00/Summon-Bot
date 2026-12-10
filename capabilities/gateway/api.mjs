@@ -80,7 +80,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       const activeSessions = platform.activeSessionRecords();
       const liveConvIds = platform.executions?.liveConversationIds?.() || new Set();
       const enrichBot = bot => {
-        const { folder_files: _omitFolderFiles, ...view } = platform.manager.view(bot, user, { catalog });
+        const view = platform.manager.view(bot, user, { catalog, includeFolderFiles: false });
         const activity = platform.runtime?.botActivityState?.(bot, activeSessions) || (bot.enabled === false ? 'paused' : 'idle');
         return { ...view, activity };
       };
@@ -91,6 +91,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         parent_id: task.parent_id ?? null,
         title: task.title,
         status: task.status,
+        steps: [],
         ...(task.status_label ? { status_label: task.status_label } : {}),
         ...(task.waiting_reason ? { waiting_reason: task.waiting_reason } : {}),
         ...(task.runtime_status ? { runtime_status: task.runtime_status } : {}),

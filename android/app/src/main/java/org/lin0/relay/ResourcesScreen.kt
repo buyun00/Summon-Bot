@@ -767,10 +767,26 @@ private fun WorkspaceOverviewBody(
     var files by remember { mutableStateOf<List<SummonJson>>(emptyList()) }
     var expandedRooms by remember { mutableStateOf<Set<String>>(emptySet()) }
     var expandedBots by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var botDetails by remember { mutableStateOf<Map<String, SummonBot>>(emptyMap()) }
+    var loadingBots by remember { mutableStateOf<Set<String>>(emptySet()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var detail by remember { mutableStateOf<SummonReference?>(null) }
     var detailRoom by remember { mutableStateOf<SummonReference?>(null) }
+
+    suspend fun ensureBotDetails(botId: String) {
+        if (!store.protocolReady || botId.isBlank() || botId in botDetails || botId in loadingBots) return
+        loadingBots = loadingBots + botId
+        try {
+            val latest = SummonBot.parse(store.read(SummonReference("bot", botId)))
+            botDetails = botDetails + (botId to latest)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+        } finally {
+            loadingBots = loadingBots - botId
+        }
+    }
 
     suspend fun reload(more: Boolean = false) {
         if (loading || !store.protocolReady) return
@@ -779,7 +795,10 @@ private fun WorkspaceOverviewBody(
             val page = store.executionPage("/api/executions", if (more) nextCursor else null)
             executions = (if (more) executions else emptyList()) + page["items"].array.orEmpty()
             nextCursor = page["next_cursor"].string
-            if (!more) files = store.list("/api/files")
+            if (!more) {
+                files = store.list("/api/files")
+                botDetails = emptyMap()
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -823,7 +842,7 @@ private fun WorkspaceOverviewBody(
 
     fun filesForBot(botId: String) = filesByBot[botId].orEmpty()
 
-    fun memoriesForBot(bot: SummonBot, roomId: String) = bot.memoryItems.filter { item ->
+    fun memoriesForBot(bot: SummonBot, roomId: String) = (botDetails[bot.id] ?: bot).memoryItems.filter { item ->
         val scopes = item["applies_to"].array.orEmpty()
         scopes.isEmpty() || scopes.any { it["kind"].string == "bot" || (it["kind"].string == "room" && it["id"].string == roomId) }
     }
@@ -896,7 +915,12 @@ private fun WorkspaceOverviewBody(
                     expandedRooms = if (room.id in expandedRooms) expandedRooms - room.id else expandedRooms + room.id
                 },
                 onToggleBot = { key ->
-                    expandedBots = if (key in expandedBots) expandedBots - key else expandedBots + key
+                    val opening = key !in expandedBots
+                    expandedBots = if (opening) expandedBots + key else expandedBots - key
+                    if (opening) {
+                        val botId = key.substringAfter(':', "")
+                        if (botId.isNotEmpty()) scope.launch { ensureBotDetails(botId) }
+                    }
                 },
                 onOpenRoom = { onOpenRoom(room.id) },
                 onOpenDetail = { ref, rRef ->
@@ -930,7 +954,12 @@ private fun WorkspaceOverviewBody(
                         expandedRooms = if (room.id in expandedRooms) expandedRooms - room.id else expandedRooms + room.id
                     },
                     onToggleBot = { key ->
-                        expandedBots = if (key in expandedBots) expandedBots - key else expandedBots + key
+                        val opening = key !in expandedBots
+                        expandedBots = if (opening) expandedBots + key else expandedBots - key
+                        if (opening) {
+                            val botId = key.substringAfter(':', "")
+                            if (botId.isNotEmpty()) scope.launch { ensureBotDetails(botId) }
+                        }
                     },
                     onOpenRoom = { onOpenRoom(room.id) },
                     onOpenDetail = { ref, rRef ->

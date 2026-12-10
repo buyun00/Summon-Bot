@@ -1752,6 +1752,10 @@
       for (const slot of actor.slots) {
         if (!slot.el.isConnected) {
           actor.slots.delete(slot);
+          if (slot.slotKey) {
+            actor.slotKeys.delete(slot.slotKey);
+            if (slotKeyIndex.get(slot.slotKey) === actorId) slotKeyIndex.delete(slot.slotKey);
+          }
           visibleSlots.delete(slot);
           io?.unobserve(slot.el);
           continue;
@@ -1879,7 +1883,12 @@
     if (isStatic || !slotKey) {
       // Detach from any previous live actor
       if (slot.actor) {
-        slot.actor.slots.delete(slot);
+        const prevActor = slot.actor;
+        prevActor.slots.delete(slot);
+        if (slot.slotKey) {
+          prevActor.slotKeys.delete(slot.slotKey);
+          if (slotKeyIndex.get(slot.slotKey) === prevActor.id) slotKeyIndex.delete(slot.slotKey);
+        }
         slot.actor = null;
         visibleSlots.delete(slot);
         io?.unobserve(node);

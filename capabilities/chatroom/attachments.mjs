@@ -11,6 +11,12 @@ const THUMB_MAX_DIM = 480;
 const THUMB_MIN_BYTES = 65536;
 const THUMB_MAX_CONCURRENT = 2;
 
+function isAnimatedWebp(bytes) {
+  if (bytes.length < 30 || bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.toString('ascii', 8, 12) !== 'WEBP') return false;
+  if (bytes.toString('ascii', 12, 16) === 'VP8X' && (bytes[20] & 0x02)) return true;
+  return bytes.subarray(12, Math.min(bytes.length, 1024)).includes(Buffer.from('ANIM'));
+}
+
 function probeImageDimensions(bytes, mimeType) {
   try {
     if (mimeType === 'image/png' && bytes.length >= 24) {
@@ -293,9 +299,13 @@ export class AttachmentStore {
   }
 
   async readThumbnail(id, directory, dataPath, origBytes, mimeType) {
-    if (mimeType === 'image/gif' || origBytes.length <= THUMB_MIN_BYTES) return null;
+    if (mimeType === 'image/gif' || (mimeType === 'image/webp' && isAnimatedWebp(origBytes))) return null;
     const dims = probeImageDimensions(origBytes, mimeType);
-    if (dims && Math.max(dims.width, dims.height) <= THUMB_MAX_DIM) return null;
+    if (dims) {
+      if (Math.max(dims.width, dims.height) <= THUMB_MAX_DIM) return null;
+    } else if (origBytes.length <= THUMB_MIN_BYTES) {
+      return null;
+    }
     const thumbPath = join(directory, 'thumb.jpg');
     try {
       const cached = await readFile(thumbPath);
@@ -308,7 +318,7 @@ export class AttachmentStore {
         try {
           await generateThumbFile(dataPath, tmpPath, mimeType);
           const out = await readFile(tmpPath);
-          if (out.length > 0 && out.length < origBytes.length && out[0] === 0xff && out[1] === 0xd8) {
+          if (out.length > 0 && out[0] === 0xff && out[1] === 0xd8) {
             await rename(tmpPath, thumbPath);
             return out;
           }
@@ -340,6 +350,21 @@ export class AttachmentStore {
         'Content-Security-Policy': "sandbox allow-scripts allow-forms allow-downloads; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; worker-src blob:; form-action 'none'; frame-ancestors 'self'; base-uri 'none'" } };
     }
     if (preview && !record.previewUrl) fail('此附件不支持图片预览', 404);
+    const disp = `${preview ? 'inline' : 'attachment'}; filename="attachment"; filename*=UTF-8''${encodeURIComponent(record.name).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)}`;
+    if (preview === true && thumb) {
+      try {
+        const cachedThumb = await readFile(join(directory, 'thumb.jpg'));
+        if (cachedThumb.length > 0 && cachedThumb[0] === 0xff && cachedThumb[1] === 0xd8) {
+          return { record, bytes: cachedThumb, headers: {
+            'Content-Type': 'image/jpeg',
+            'Content-Length': String(cachedThumb.length),
+            'Content-Disposition': disp,
+            'Cache-Control': 'private, max-age=86400, immutable', 'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': "sandbox; default-src 'none'", 'Referrer-Policy': 'no-referrer',
+          } };
+        }
+      } catch {}
+    }
     const bytes = await readFile(dataPath);
     // Recheck the bytes before granting an inline type, including after a server restart.
     const mimeType = preview ? rasterType(bytes) : 'application/octet-stream';
@@ -356,7 +381,7 @@ export class AttachmentStore {
     return { record, bytes: outBytes, headers: {
       'Content-Type': outMime,
       'Content-Length': String(outBytes.length),
-      'Content-Disposition': `${preview ? 'inline' : 'attachment'}; filename="attachment"; filename*=UTF-8''${encodeURIComponent(record.name).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)}`,
+      'Content-Disposition': disp,
       'Cache-Control': preview ? 'private, max-age=86400, immutable' : 'private, no-store', 'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "sandbox; default-src 'none'", 'Referrer-Policy': 'no-referrer',
     } };

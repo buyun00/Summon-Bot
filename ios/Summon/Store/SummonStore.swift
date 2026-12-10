@@ -522,6 +522,7 @@ final class SummonStore {
             }
             let newerRooms = (rooms + archivedRooms).filter { requestedVersions[$0.id] != roomVersions[$0.id] }
             bots = state.bots
+            let previousRoomTasks = roomTasks
             rooms = state.rooms
             archivedRooms = state.archivedRooms ?? []
             for newer in newerRooms where room(id: newer.id) != nil { upsertRoom(newer) }
@@ -531,12 +532,17 @@ final class SummonStore {
                     let incoming = ws.stop_epoch ?? 0
                     let known = roomStopEpochs[rid] ?? 0
                     if incoming >= known {
+                        if incoming > known { taskSnapshots[rid] = nil }
                         roomStopEpochs[rid] = incoming
                         roomWorkStates[rid] = ws
-                        if let wsTasks = ws.tasks { rooms[idx].tasks = wsTasks }
+                        if let wsTasks = ws.tasks {
+                            rooms[idx].tasks = wsTasks
+                        } else if incoming == known, rid == activeRoomID, taskSnapshots[rid] != nil, let keptTasks = previousRoomTasks[rid] {
+                            rooms[idx].tasks = keptTasks
+                        }
                     } else if let kept = roomWorkStates[rid] {
                         rooms[idx].work_state = kept
-                        rooms[idx].tasks = kept.tasks ?? []
+                        rooms[idx].tasks = kept.tasks ?? previousRoomTasks[rid] ?? rooms[idx].tasks
                     }
                 }
             }
@@ -546,12 +552,17 @@ final class SummonStore {
                     let incoming = ws.stop_epoch ?? 0
                     let known = roomStopEpochs[rid] ?? 0
                     if incoming >= known {
+                        if incoming > known { taskSnapshots[rid] = nil }
                         roomStopEpochs[rid] = incoming
                         roomWorkStates[rid] = ws
-                        if let wsTasks = ws.tasks { archivedRooms[idx].tasks = wsTasks }
+                        if let wsTasks = ws.tasks {
+                            archivedRooms[idx].tasks = wsTasks
+                        } else if incoming == known, rid == activeRoomID, taskSnapshots[rid] != nil, let keptTasks = previousRoomTasks[rid] {
+                            archivedRooms[idx].tasks = keptTasks
+                        }
                     } else if let kept = roomWorkStates[rid] {
                         archivedRooms[idx].work_state = kept
-                        archivedRooms[idx].tasks = kept.tasks ?? []
+                        archivedRooms[idx].tasks = kept.tasks ?? previousRoomTasks[rid] ?? archivedRooms[idx].tasks
                     }
                 }
             }
@@ -705,19 +716,21 @@ final class SummonStore {
         let incoming = workState.stop_epoch ?? 0
         let known = roomStopEpochs[roomID] ?? 0
         guard incoming >= known else { return }
+        if incoming > known { taskSnapshots[roomID] = nil }
         roomStopEpochs[roomID] = incoming
         roomWorkStates[roomID] = workState
-        let tasks = workState.tasks ?? []
-        if !tasks.isEmpty { roomTasks[roomID] = tasks }
-        else { roomTasks.removeValue(forKey: roomID) }
+        if let tasks = workState.tasks {
+            if !tasks.isEmpty { roomTasks[roomID] = tasks }
+            else { roomTasks.removeValue(forKey: roomID) }
+        }
         if let execs = workState.live_executions { roomExecutions[roomID] = execs }
         if let idx = rooms.firstIndex(where: { $0.id == roomID }) {
             rooms[idx].work_state = workState
-            rooms[idx].tasks = tasks
+            if let tasks = workState.tasks { rooms[idx].tasks = tasks }
         }
         if let idx = archivedRooms.firstIndex(where: { $0.id == roomID }) {
             archivedRooms[idx].work_state = workState
-            archivedRooms[idx].tasks = tasks
+            if let tasks = workState.tasks { archivedRooms[idx].tasks = tasks }
         }
     }
     func fetchVaultItems() async throws -> [SummonVaultItem] {

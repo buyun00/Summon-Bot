@@ -1084,6 +1084,8 @@ private struct WorkspaceOverviewList: View {
     @State private var files: [SummonJSONValue] = []
     @State private var expandedRooms: Set<String> = []
     @State private var expandedBots: Set<String> = []
+    @State private var botDetails: [String: SummonBot] = [:]
+    @State private var loadingBotIDs: Set<String> = []
     @State private var loading = false
     @State private var error: String?
 
@@ -1120,10 +1122,19 @@ private struct WorkspaceOverviewList: View {
     }
 
     private func memoriesFor(bot: SummonBot, roomID: String) -> [SummonJSONValue] {
-        (bot.memory_items ?? []).filter { item in
+        (botDetails[bot.id]?.memory_items ?? bot.memory_items ?? []).filter { item in
             let scopes = item["applies_to"].array ?? []
             if scopes.isEmpty { return true }
             return scopes.contains { $0["kind"].string == "bot" || ($0["kind"].string == "room" && $0["id"].string == roomID) }
+        }
+    }
+
+    private func ensureBotDetails(_ botID: String) async {
+        guard store.protocolReady, !botID.isEmpty, botDetails[botID] == nil, !loadingBotIDs.contains(botID) else { return }
+        loadingBotIDs.insert(botID)
+        defer { loadingBotIDs.remove(botID) }
+        if let detail = try? await store.fetchBot(botID) {
+            botDetails[botID] = detail
         }
     }
 
@@ -1276,6 +1287,9 @@ private struct WorkspaceOverviewList: View {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     if open { expandedBots.insert(key) } else { expandedBots.remove(key) }
                 }
+                if open {
+                    Task { await ensureBotDetails(bot.id) }
+                }
             }
         )
         let execs = executionsFor(roomID: room.id, botID: bot.id)
@@ -1390,7 +1404,10 @@ private struct WorkspaceOverviewList: View {
             guard !Task.isCancelled else { return }
             executions = (more ? executions : []) + (page["items"].array ?? [])
             nextCursor = page["next_cursor"].string
-            if !more { files = try await store.list("/api/files") }
+            if !more {
+                files = try await store.list("/api/files")
+                botDetails = [:]
+            }
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
         }
