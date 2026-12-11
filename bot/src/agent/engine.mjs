@@ -118,8 +118,7 @@ export class BotEngine {
   constructor({ model, platform, usage, toolSpecs, emit, clean, reportUsageError }) {
     Object.assign(this, { model, platform, toolSpecs, emit, clean });
     this.provider = new ModelProvider({ ...model, redact: clean, recordUsage: record => usage?.save(record),
-      reportUsageError,
-      onVisionUnsupported: info => this.platform?.models?.handleRuntimeVisionFailure?.(info) });
+      reportUsageError });
     this.piSessionWatch = new Map();
   }
 

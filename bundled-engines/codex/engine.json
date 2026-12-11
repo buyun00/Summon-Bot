@@ -24,7 +24,7 @@
     "rule_file": "AGENTS.md"
   },
   "model_discovery": {
-    "kind": "codex_app_server",
+    "kind": "provider_catalog",
     "connection_kind": "codex",
     "provider": "openai-codex",
     "default_efforts": ["low", "medium", "high", "xhigh", "max"]

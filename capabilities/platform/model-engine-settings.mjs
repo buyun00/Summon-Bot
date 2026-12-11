@@ -114,10 +114,8 @@ export async function compactModelsSettingsSnapshot(models) {
       balance_field: conn.balanceField || '',
       balance_currency: conn.balanceCurrency || '',
       usage: conn.usage ?? null,
-      vision: conn.vision ?? null,
       available_models: (conn.availableModels || []).slice(0, 40),
     })),
-    ...(snap.chatVisionWarning ? { chat_vision_warning: snap.chatVisionWarning } : {}),
     local_subscriptions: snap.localSubscriptions?.sources || [],
     role_routing: snap.roleRouting,
     engine_routing: snap.engineRouting,
@@ -233,7 +231,6 @@ export const modelEngineSettingActions = new Map(Object.entries({
         api: saved.api, base_url: saved.baseUrl, model: saved.model,
         thinking_level: saved.thinkingLevel ?? null, allow_no_key: Boolean(saved.allowNoKey),
         configured: Boolean(saved.configured), active: Boolean(saved.active),
-        vision: saved.vision ?? null,
       } : null,
       ...(needsApiKey ? {
         needs_api_key: true,
@@ -378,15 +375,9 @@ export const modelEngineSettingActions = new Map(Object.entries({
     return { ...platform.checkWorkEngine(args.engine_id, { roomId, wake: args.wake === true }) };
   },
 
-  async probe_capabilities(platform, args) {
+  probe_capabilities(platform, args) {
     if (args.engine_id) {
-      const profile = platform.capabilityProfile.probeEngine(args.engine_id, { write: true });
-      if (args.verify_vision === true) {
-        const vision_probe = await platform.capabilityProfile.probeEngineVisionCanary(args.engine_id);
-        const updated = platform.capabilityProfile.read().engines?.[args.engine_id] || profile;
-        return { engine_id: args.engine_id, profile: updated, vision_probe };
-      }
-      return { engine_id: args.engine_id, profile };
+      return { engine_id: args.engine_id, profile: platform.capabilityProfile.probeEngine(args.engine_id, { write: true }) };
     }
     const discoveredTools = discoverLocalTools({ registeredEngines: platform.engines.list({ fresh: true }) });
     const profile = platform.capabilityProfile.probeAll({ write: true, discoveredTools });

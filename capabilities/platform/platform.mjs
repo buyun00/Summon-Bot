@@ -156,9 +156,6 @@ export class SummonPlatform {
     this.nerves?.suppressSelfWrite?.(`engine:${engineId}`, 60_000);
     const engine = this.engines.get(engineId, { fresh: true });
     const probed = this.capabilityProfile.probeEngine(engineId, { write: true });
-    if (engine.available) {
-      void this.capabilityProfile.probeEngineVisionCanary(engineId).catch(() => {});
-    }
     const targetRoomId = roomId || botMaintenanceRoomId;
     const targetRoom = this.store.get('rooms', targetRoomId);
     const leadId = targetRoom?.lead_bot_id || botMaintenanceLeadId;

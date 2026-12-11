@@ -449,7 +449,6 @@ export async function startGateway(options = {}) {
     usageTimer = setInterval(warmUsage, 120_000);
     usageTimer.unref();
     warmUsage();
-    void models.probeActiveChatModelsOnStartup().catch(() => {});
     queueTick();
     setTimeout(() => {
       if (!closing) void platform.selfUpdate?.finalizeAfterStartup().catch(() => {});

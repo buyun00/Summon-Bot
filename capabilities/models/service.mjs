@@ -8,10 +8,6 @@ import { connectionPath, readConnectionCatalog, saveModelJson, modelConnection, 
   ModelCredentialStore, localCodexAuthPath, localGrokAuthPath, localGrokLogin, grokProxyHeaders, codexCredential, decodeModelToken, modelChoices, modelError,
   modelPurposes, engineTiers, defaultEngineTiers, normalizeModelCatalog, isOpenCodeGoConnection,
   validateModelPurpose, resolveConnectionPurpose, resolveBotModelSelection, resolveTaskObserverSelection } from '../../bot/src/agent/connections.mjs';
-import { invalidateVisionCacheEntry, pruneVisionCacheForConnection, readVisionCacheByKey, setDefaultVisionCachePath, visionCacheKey, visionCachePath } from '../shared/vision-cache.mjs';
-import { probeChatModelVision, visionRejectionMessage } from '../shared/vision-probe.mjs';
-
-const VISION_REQUIRED_PURPOSES = new Set(['conversation', 'pi_session']);
 
 const number = value => value !== '' && value !== null && value !== undefined && Number.isFinite(Number(value)) ? Number(value) : null;
 const clamp = value => Math.min(100, Math.max(0, value));
@@ -30,7 +26,6 @@ export class ModelConnections {
   constructor({ dataRoot, model, emit = () => {} }) {
     this.dataRoot = dataRoot; this.initialModel = model; this.emit = emit;
     this.path = connectionPath(dataRoot);
-    setDefaultVisionCachePath(visionCachePath(dataRoot));
     this.credentials = new ModelCredentialStore(this.path); this.logins = new Map(); this.usage = Object.create(null); this.configured = Object.create(null); this.pendingUsage = new Map(); this.writeChain = Promise.resolve();
     this.usagePath = join(dataRoot, 'config', 'model-usage.json');
     this.engines = null;
@@ -242,156 +237,15 @@ export class ModelConnections {
   publicEntry(entry, activeId, catalog) {
     const { id, kind, name, model, provider, baseUrl, api, thinkingLevel, allowNoKey, balancePath, balanceField, balanceCurrency,
       contextWindow, maxTokens, authMode, identity } = entry;
-    const effectiveVision = this.visionStatusFor(entry, entry.model);
     const base = { id, kind, name, model, provider, baseUrl, api, thinkingLevel: thinkingLevel ?? null, allowNoKey, balancePath, balanceField, balanceCurrency,
       contextWindow, maxTokens, authMode, identity,
       active: id === activeId, usage: this.usageFor(id),
-      vision: effectiveVision || { status: 'unprobed', detail: '', checked_at: null },
       ...(catalog ? { effectivePurposes: this.effectivePurposes(entry, catalog) } : {}) };
     try {
       const effective = connectionModel(entry);
       return { ...base, configured: this.isConfigured(entry), thinkingLevels: effective.thinkingLevels, effectiveBudget: { contextWindow: effective.contextWindow,
         maxTokens: effective.maxTokens, outputTokenLimit: effective.outputTokenLimit, source: effective.budgetSource } };
     } catch { return { ...base, configured: false, usage: { status: 'unavailable' } }; }
-  }
-  visionStatusFor(entry, modelId = entry?.model) {
-    if (!entry || !modelId) return null;
-    try {
-      const m = connectionModel({ ...entry, model: modelId }, { visionStatus: null });
-      const key = visionCacheKey(entry, m.id, m.api, m.baseUrl);
-      const cached = readVisionCacheByKey(this.dataRoot, key);
-      if (!cached) return null;
-      return { status: cached.status, detail: cached.detail || '', checked_at: cached.checked_at || null };
-    } catch {
-      return null;
-    }
-  }
-  async probeVision(entry, modelId = entry?.model, { tempApiKey = null, force = false, timeoutMs = 15_000, signal = null } = {}) {
-    const result = await probeChatModelVision({
-      dataRoot: this.dataRoot,
-      connection: entry,
-      modelId,
-      credentials: this.credentials,
-      tempApiKey,
-      force,
-      timeoutMs,
-      signal,
-    });
-    if (result?.status === 'supported' || result?.status === 'unsupported') {
-      try { this.platform?.capabilityProfile?.refreshConnections?.({ write: true }); } catch {}
-    }
-    return result;
-  }
-  async ensureVisionForChat(entry, modelId = entry?.model, { tempApiKey = null, force = false, roleLabel = '主聊天' } = {}) {
-    const vision = await this.probeVision(entry, modelId, { tempApiKey, force });
-    if (vision.status === 'supported') return vision;
-    const publicVision = { status: vision.status, detail: vision.detail || '', checked_at: vision.checked_at || null };
-    if (vision.status === 'unsupported') {
-      reject('vision_unsupported_for_chat', visionRejectionMessage(modelId, vision), 422, {
-        connection_id: entry.id,
-        model: modelId,
-        role: roleLabel,
-        vision: publicVision,
-      });
-    }
-    reject(
-      'vision_probe_inconclusive',
-      `无法完成模型「${modelId}」的视觉能力实测（${vision.detail || '连接失败'}），暂未用于${roleLabel}；请检查网络、代理或凭据后重试。`,
-      422,
-      { connection_id: entry.id, model: modelId, role: roleLabel, vision: publicVision },
-    );
-  }
-  async ensureBotModelVision(binding, catalog = null) {
-    if (!binding || binding.mode === 'follow_default') return;
-    const cat = catalog || this.catalog();
-    const checked = new Set();
-    for (const purpose of ['conversation', 'pi_session']) {
-      const resolved = resolveBotModelSelection(cat, binding, purpose);
-      if (!resolved?.connection_id || !resolved.id) continue;
-      const dedup = `${resolved.connection_id}|${resolved.id}`;
-      if (checked.has(dedup)) continue;
-      checked.add(dedup);
-      const conn = cat.connections.find(c => c.id === resolved.connection_id);
-      if (!conn || !this.isConfigured(conn)) continue;
-      await this.ensureVisionForChat(conn, resolved.id, {
-        roleLabel: purpose === 'pi_session' ? 'Pi 工作会话' : 'Bot 主对话',
-      });
-    }
-  }
-  handleRuntimeVisionFailure({ connectionId, modelId, api, baseUrl } = {}) {
-    if (!connectionId || !modelId || this.closing) return;
-    try {
-      const key = visionCacheKey({ id: connectionId }, modelId, api, baseUrl);
-      invalidateVisionCacheEntry(this.dataRoot, key);
-      const entry = this.catalog().connections.find(c => c.id === connectionId);
-      if (!entry || !this.isConfigured(entry)) return;
-      void this.probeVision(entry, modelId, { force: true }).then(res => {
-        if (res?.status === 'unsupported') {
-          this.emit('models.changed', { id: connectionId, reason: 'vision_runtime_invalidated' });
-        }
-      }).catch(() => {});
-    } catch {}
-  }
-  async probeActiveChatModelsOnStartup() {
-    if (this.closing) return;
-    let catalog;
-    try { catalog = this.catalog(); } catch { return; }
-    await this.syncConfigured(catalog).catch(() => {});
-    const targets = [];
-    const seen = new Set();
-    const pushTarget = (connId, modelId) => {
-      if (!connId || !modelId) return;
-      const conn = catalog.connections.find(c => c.id === connId);
-      if (!conn || !this.isConfigured(conn)) return;
-      const key = `${conn.id}|${modelId}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      const cached = this.visionStatusFor(conn, modelId);
-      if (cached && (cached.status === 'supported' || cached.status === 'unsupported')) return;
-      targets.push({ conn, modelId });
-    };
-    if (catalog.roleRouting?.conversation) pushTarget(catalog.roleRouting.conversation.connection_id, catalog.roleRouting.conversation.model);
-    if (catalog.roleRouting?.pi_session) pushTarget(catalog.roleRouting.pi_session.connection_id, catalog.roleRouting.pi_session.model);
-    if (catalog.activeId) {
-      const activeConn = catalog.connections.find(c => c.id === catalog.activeId);
-      if (activeConn) pushTarget(activeConn.id, activeConn.model);
-    }
-    if (!targets.length) return;
-    let changed = false;
-    await Promise.allSettled(targets.map(async ({ conn, modelId }) => {
-      if (this.closing) return;
-      const res = await this.probeVision(conn, modelId, { force: false });
-      if (res?.status === 'supported' || res?.status === 'unsupported') changed = true;
-    }));
-    if (changed && !this.closing) {
-      this.emit('models.changed', { reason: 'startup_vision_probe' });
-    }
-  }
-  chatVisionWarning(catalog) {
-    if (!catalog) return null;
-    const checks = [
-      catalog.roleRouting?.conversation ? { role: '主聊天', connId: catalog.roleRouting.conversation.connection_id, model: catalog.roleRouting.conversation.model } : null,
-      catalog.roleRouting?.pi_session ? { role: 'Pi 工作会话', connId: catalog.roleRouting.pi_session.connection_id, model: catalog.roleRouting.pi_session.model } : null,
-      catalog.activeId ? (() => {
-        const c = catalog.connections.find(x => x.id === catalog.activeId);
-        return c ? { role: '默认聊天连接', connId: c.id, model: c.model } : null;
-      })() : null,
-    ].filter(Boolean);
-    for (const item of checks) {
-      const conn = catalog.connections.find(c => c.id === item.connId);
-      if (!conn || !this.isConfigured(conn)) continue;
-      const v = this.visionStatusFor(conn, item.model);
-      if (v?.status === 'unsupported') {
-        return {
-          role: item.role,
-          connection_id: conn.id,
-          model: item.model,
-          detail: v.detail || '',
-          message: `${item.role}当前使用的模型「${item.model}」实测不支持看图，请尽快在模型设置中更换支持多模态的模型。`,
-        };
-      }
-    }
-    return null;
   }
   usageFor(id) {
     const usage = this.usage[id];
@@ -820,8 +674,7 @@ export class ModelConnections {
       const recentStats = this.recentEngineStats();
       const primaryEngineId = this.selectPrimaryEngineId(enginesList, tanks, recentStats);
       const sidebarSlots = this.selectSidebarSlots(tanks, catalog, primaryEngineId, recentStats);
-      const chatVisionWarning = this.chatVisionWarning(catalog);
-      return { activeId, primaryEngineId, sidebarSlots, chat, tanks, ...(chatVisionWarning ? { chatVisionWarning } : {}) };
+      return { activeId, primaryEngineId, sidebarSlots, chat, tanks };
     } catch { return { activeId: null, primaryEngineId: null, sidebarSlots: [], chat: unavailable, tanks: [] }; }
   }
   async cachedConnectionModels(entry, { fresh = false } = {}) {
@@ -841,15 +694,7 @@ export class ModelConnections {
     if (entry.model && !models.some(m => m.id === entry.model)) {
       models = [{ id: entry.model, name: entry.model }, ...models];
     }
-    const clean = models.map(({ id, name, thinkingLevels }) => {
-      const v = this.visionStatusFor(entry, id);
-      return {
-        id,
-        name: name || id,
-        ...(thinkingLevels?.length ? { thinkingLevels } : {}),
-        ...(v?.status ? { vision: v.status } : {}),
-      };
-    });
+    const clean = models.map(({ id, name, thinkingLevels }) => ({ id, name: name || id, ...(thinkingLevels?.length ? { thinkingLevels } : {}) }));
     this.connModelsCache.set(entry.id, { at: now, models: clean });
     return clean;
   }
@@ -914,39 +759,6 @@ export class ModelConnections {
   async saveRouting(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) reject('invalid_model_routing', '角色模型配置格式无效');
     const merge = input.merge === true;
-    if (input.roleRouting !== undefined) {
-      if (!input.roleRouting || typeof input.roleRouting !== 'object' || Array.isArray(input.roleRouting)) {
-        reject('invalid_model_routing', '聊天角色路由格式无效');
-      }
-      const preCatalog = this.catalog();
-      const probedKeys = new Set();
-      for (const purpose of ['conversation', 'pi_session']) {
-        if (!Object.hasOwn(input.roleRouting, purpose)) continue;
-        const slot = input.roleRouting[purpose];
-        if (!slot) continue;
-        const existing = preCatalog.roleRouting?.[purpose];
-        const connId = typeof slot.connection_id === 'string' && slot.connection_id.trim()
-          ? slot.connection_id.trim()
-          : (merge ? existing?.connection_id || preCatalog.activeId || '' : '');
-        const conn = this.requireConnection(preCatalog, connId);
-        const modelId = typeof slot.model === 'string' && slot.model.trim()
-          ? slot.model.trim()
-          : (merge && existing?.connection_id === conn.id ? existing.model : conn.model || '');
-        const thinking = slot.thinking_level === undefined
-          ? (merge && existing?.connection_id === conn.id ? existing.thinking_level ?? null : null)
-          : (slot.thinking_level === '' ? null : slot.thinking_level);
-        if (!validModelId(modelId)) reject('invalid_model_id', `角色 ${purpose} 需填写有效的模型 ID`);
-        if (!validThinkingLevel(thinking)) reject('invalid_thinking_level', `角色 ${purpose} 的思考强度无效`);
-        validateModelPurpose(conn, modelId, thinking, `roleRouting.${purpose}.thinking_level`);
-        const dedup = `${conn.id}|${modelId}`;
-        if (!probedKeys.has(dedup)) {
-          probedKeys.add(dedup);
-          await this.ensureVisionForChat(conn, modelId, {
-            roleLabel: purpose === 'pi_session' ? 'Pi 工作会话' : '主聊天',
-          });
-        }
-      }
-    }
     await this.mutate(catalog => {
       if (input.autoGrantPurposeConnections !== undefined) {
         catalog.autoGrantPurposeConnections = input.autoGrantPurposeConnections !== false;
@@ -1026,12 +838,8 @@ export class ModelConnections {
     return this.snapshot();
   }
   heuristicRecommend(chatInventory, engineInventory, catalog) {
-    const isVisionEligible = m => m?.vision !== 'unsupported';
     const pickChatModel = (conn, role) => {
-      const allModels = conn.models || [];
-      const models = VISION_REQUIRED_PURPOSES.has(role)
-        ? (allModels.filter(isVisionEligible).length ? allModels.filter(isVisionEligible) : allModels)
-        : allModels;
+      const models = conn.models || [];
       const ids = models.map(m => m.id);
       const findRe = re => models.find(m => re.test(m.id));
       let chosen = null;
@@ -1050,8 +858,7 @@ export class ModelConnections {
       else thinking = levels.includes('high') ? 'high' : (levels.includes('max') ? 'max' : null);
       return { connection_id: conn.id, model: modelId, thinking_level: thinking };
     };
-    const visionConns = chatInventory.filter(c => c.vision !== 'unsupported' || (c.models || []).some(isVisionEligible));
-    const activeConn = visionConns.find(c => c.id === catalog.activeId) || visionConns[0] || chatInventory.find(c => c.id === catalog.activeId) || chatInventory[0] || null;
+    const activeConn = chatInventory.find(c => c.id === catalog.activeId) || chatInventory[0] || null;
     const fastConn = chatInventory.find(c => c.provider === 'deepseek' || c.provider === 'opencode-go' || c.models?.some(m => /flash|mini|haiku/i.test(m.id))) || activeConn;
     const roleRouting = {};
     if (activeConn) {
@@ -1151,16 +958,7 @@ export class ModelConnections {
           active: conn.id === catalog.activeId,
           currentModel: conn.model,
           thinkingLevel: conn.thinkingLevel ?? null,
-          vision: this.visionStatusFor(conn, conn.model)?.status || 'unprobed',
-          models: models.slice(0, 30).map(m => {
-            const mv = this.visionStatusFor(conn, m.id)?.status;
-            return {
-              id: m.id,
-              name: m.name || m.id,
-              ...(m.thinkingLevels?.length ? { thinkingLevels: m.thinkingLevels } : {}),
-              ...(mv ? { vision: mv } : {}),
-            };
-          }),
+          models: models.slice(0, 30).map(m => ({ id: m.id, name: m.name || m.id, ...(m.thinkingLevels?.length ? { thinkingLevels: m.thinkingLevels } : {}) })),
         };
       }));
 
@@ -1199,8 +997,8 @@ export class ModelConnections {
               '2. 聊天角色（roleRouting）：',
               '   - fast_read：高频快读路由，优先速度最快/成本最低的模型，thinking_level 设为 "off"（若支持）。',
               '   - task_observer：任务轻观察轨（可选，默认设为 null 以自动跟随 fast_read；仅当有更合适的高性价比轻量模型时可单独指定）。',
-              '   - conversation：群聊主脑，必须支持图片视觉输入（严禁选择 vision="unsupported" 的纯文本模型），优先平衡对话理解、工具调用与缓存命中率，优先尊重当前 active 连接，thinking_level 建议 "high" 或 "medium"。',
-              '   - pi_session：独立轻量 Pi 工作会话（轻量多步小任务、日志/状态/CI 核查、截图验图与资料整理），同样必须支持图片视觉输入（严禁选择 vision="unsupported" 的模型），选稳定推理档（"high" 或 "max"）。',
+              '   - conversation：群聊主脑，优先平衡对话理解、工具调用与缓存命中率，优先尊重当前 active 连接，thinking_level 建议 "high" 或 "medium"。',
+              '   - pi_session：独立轻量 Pi 工作会话（轻量多步小任务、日志/状态/CI 核查、一次性小脚本与资料整理），选稳定推理档（"high" 或 "max"）。',
               '3. 工作引擎分档（engineRouting，按每个已启用引擎的 id 分别配置）：',
               '   - standard（必填，默认档）：用于日常现场摸底、排障、脚本与常规改代码——**绝不要把最慢的 xhigh/max 档设为 standard**，优先选速度与能力兼顾的中高档（例如 AGY 选 gemini-4-hydrogen + effort "high"）。',
               '   - deep（可选）：用于复杂多文件工程、架构设计与疑难根因死磕，选最强思考档（例如 AGY 选 gemini-4-neon + effort "xhigh"，Codex 选 gpt-6.2-astra + effort "xhigh"）。',
@@ -1254,52 +1052,14 @@ export class ModelConnections {
           const modelAllowed = connInfo.models.some(m => m.id === modelId);
           const thinking = candidate.thinking_level === '' || candidate.thinking_level === undefined ? null : candidate.thinking_level;
           if (modelAllowed && rawConn && validThinkingLevel(thinking)) {
-            const mv = this.visionStatusFor(rawConn, modelId)?.status;
-            if (!VISION_REQUIRED_PURPOSES.has(purpose) || mv !== 'unsupported') {
-              try {
-                validateModelPurpose(rawConn, modelId, thinking);
-                nextRoleRouting[purpose] = { connection_id: rawConn.id, model: modelId, thinking_level: thinking };
-                continue;
-              } catch {}
-            }
+            try {
+              validateModelPurpose(rawConn, modelId, thinking);
+              nextRoleRouting[purpose] = { connection_id: rawConn.id, model: modelId, thinking_level: thinking };
+              continue;
+            } catch {}
           }
         }
         nextRoleRouting[purpose] = fb;
-      }
-
-      // Live-verify vision support for recommended conversation / pi_session slots before applying
-      if (!onlyMissingEngines) {
-        const verifiedSlots = new Map();
-        const checkSlotVision = async slot => {
-          if (!slot?.connection_id || !slot.model) return false;
-          const key = `${slot.connection_id}|${slot.model}`;
-          if (verifiedSlots.has(key)) return verifiedSlots.get(key);
-          const rawConn = catalog.connections.find(c => c.id === slot.connection_id);
-          if (!rawConn) { verifiedSlots.set(key, false); return false; }
-          const res = await this.probeVision(rawConn, slot.model, { force: false }).catch(() => ({ status: 'unknown' }));
-          const ok = res?.status === 'supported';
-          verifiedSlots.set(key, ok);
-          return ok;
-        };
-        for (const purpose of ['conversation', 'pi_session']) {
-          const chosen = nextRoleRouting[purpose];
-          if (chosen && await checkSlotVision(chosen)) continue;
-          // Try existing configured slot first, then other connections' current models
-          const existingSlot = catalog.roleRouting?.[purpose];
-          if (existingSlot && await checkSlotVision(existingSlot)) {
-            nextRoleRouting[purpose] = existingSlot;
-            continue;
-          }
-          let replacement = null;
-          for (const rawConn of configuredConns) {
-            const cand = { connection_id: rawConn.id, model: rawConn.model, thinking_level: chosen?.thinking_level ?? null };
-            if (await checkSlotVision(cand)) {
-              replacement = cand;
-              break;
-            }
-          }
-          nextRoleRouting[purpose] = replacement;
-        }
       }
 
       const nextEngineRouting = {};
@@ -1412,10 +1172,9 @@ export class ModelConnections {
         }
       }
     }
-    const preCatalog = this.catalog();
-    const prePrevious = preCatalog.connections.find(item => item.id === id);
-    if (prePrevious && prePrevious.kind !== input.kind) throw new Error('请为不同类型建立新的连接');
-    const buildEntry = previous => {
+    await this.mutate(catalog => {
+      const previous = catalog.connections.find(item => item.id === id);
+      if (previous && previous.kind !== input.kind) throw new Error('请为不同类型建立新的连接');
       const name = String(input.name || previous?.name || (input.kind === 'api' ? 'API' : input.kind === 'codex' ? 'Codex 订阅' : 'Grok 订阅')).trim().slice(0, 80);
       const entry = { ...previous, id, kind: input.kind, name, model: String(input.model || previous?.model || autoDiscoveredModel || (input.kind === 'codex' ? 'gpt-6.1-terra' : input.kind === 'grok' ? 'grok-4.7' : '')).trim(),
         provider: input.kind === 'codex' ? 'openai-codex' : input.kind === 'grok' ? 'xai' : String(input.provider || previous?.provider || 'openai-compatible'),
@@ -1436,75 +1195,11 @@ export class ModelConnections {
         else entry[key] = Number(input[key]);
       }
       validateModelPurpose(entry, entry.model, entry.thinkingLevel);
-      return entry;
-    };
-    const candidate = buildEntry(prePrevious);
-    const trimmedKey = typeof input.apiKey === 'string' && input.apiKey.trim() ? input.apiKey.trim() : null;
-    let hasCreds = Boolean(trimmedKey || candidate.allowNoKey);
-    if (!hasCreds && prePrevious) {
-      try { hasCreds = Boolean(await this.credentials.read(prePrevious.id)); } catch { hasCreds = false; }
-    }
-    const isAlreadyChatActive = Boolean(prePrevious && (
-      preCatalog.activeId === id
-      || preCatalog.roleRouting?.conversation?.connection_id === id
-      || preCatalog.roleRouting?.pi_session?.connection_id === id
-    ));
-    const endpointOrModelChanged = !prePrevious
-      || prePrevious.model !== candidate.model
-      || prePrevious.baseUrl !== candidate.baseUrl
-      || prePrevious.api !== candidate.api;
-    const wantsActivate = input.activate === true
-      || (!preCatalog.activeId && candidate.kind === 'api' && (Boolean(trimmedKey) || candidate.allowNoKey));
-
-    let allowActivate = wantsActivate;
-    let deferredVisionError = null;
-    if (isAlreadyChatActive && endpointOrModelChanged && hasCreds) {
-      // Editing an active/chat-routed connection's model or endpoint: block overwrite before mutating!
-      await this.ensureVisionForChat(candidate, candidate.model, {
-        tempApiKey: trimmedKey,
-        force: Boolean(trimmedKey),
-        roleLabel: '主聊天',
-      });
-    } else if (wantsActivate && hasCreds) {
-      const vision = await this.probeVision(candidate, candidate.model, {
-        tempApiKey: trimmedKey,
-        force: Boolean(trimmedKey),
-      });
-      if (vision.status !== 'supported') {
-        allowActivate = false;
-        const publicVision = { status: vision.status, detail: vision.detail || '', checked_at: vision.checked_at || null };
-        deferredVisionError = vision.status === 'unsupported'
-          ? { code: 'vision_unsupported_for_chat', message: visionRejectionMessage(candidate.model, vision), vision: publicVision }
-          : { code: 'vision_probe_inconclusive', message: `连接已保存，但无法完成模型「${candidate.model}」的视觉能力实测（${vision.detail || '连接失败'}），暂未设为默认聊天模型；请检查网络、代理或 API Key 后重试。`, vision: publicVision };
-      }
-    }
-
-    await this.mutate(catalog => {
-      const previous = catalog.connections.find(item => item.id === id);
-      if (previous && previous.kind !== input.kind) throw new Error('请为不同类型建立新的连接');
-      const entry = buildEntry(previous);
       if (previous) catalog.connections[catalog.connections.indexOf(previous)] = entry; else catalog.connections.push(entry);
-      if (allowActivate) {
+      if (input.activate === true || (!catalog.activeId && entry.kind === 'api' && (input.apiKey || entry.allowNoKey))) {
         catalog.activeId = id;
       }
-    }, trimmedKey ? { id, key: trimmedKey } : null, () => this.clearUsage(id));
-
-    if (deferredVisionError) {
-      reject(deferredVisionError.code, deferredVisionError.message, 422, {
-        savedId: id,
-        connection_id: id,
-        model: candidate.model,
-        vision: deferredVisionError.vision,
-      });
-    }
-    if (!this.closing && hasCreds && !wantsActivate && !(isAlreadyChatActive && endpointOrModelChanged)) {
-      const savedEntry = this.catalog().connections.find(c => c.id === id);
-      if (savedEntry) {
-        void this.probeVision(savedEntry, savedEntry.model, { force: Boolean(trimmedKey) })
-          .then(res => { if (res?.status === 'supported' || res?.status === 'unsupported') this.emit('models.changed', { id }); })
-          .catch(() => {});
-      }
-    }
+    }, input.apiKey ? { id, key: input.apiKey.trim() } : null, () => this.clearUsage(id));
     const afterCat = this.catalog();
     if (!this.closing && !afterCat.autoConfig?.customized && !afterCat.autoConfig?.updatedAt && afterCat.activeId) {
       void this.autoRecommend({ apply: true, reason: 'initial' }).catch(() => {});
@@ -1513,11 +1208,6 @@ export class ModelConnections {
     return { ...await this.snapshot(), savedId: id };
   }
   async select(id) {
-    if (id !== null) {
-      const preCatalog = this.catalog();
-      const entry = this.requireConnection(preCatalog, id);
-      await this.ensureVisionForChat(entry, entry.model, { roleLabel: '默认聊天' });
-    }
     await this.mutate(catalog => {
       if (id !== null) this.requireConnection(catalog, id);
       catalog.activeId = id;
@@ -1547,10 +1237,7 @@ export class ModelConnections {
     await this.mutate(catalog => {
       this.requireConnection(catalog, id);
       catalog.connections = catalog.connections.filter(entry => entry.id !== id);
-      if (catalog.activeId === id) {
-        const fallbackConn = catalog.connections.find(c => this.visionStatusFor(c, c.model)?.status !== 'unsupported') || null;
-        catalog.activeId = fallbackConn?.id ?? null;
-      }
+      if (catalog.activeId === id) catalog.activeId = catalog.connections[0]?.id ?? null;
       for (const purpose of modelPurposes) {
         if (catalog.roleRouting?.[purpose]?.connection_id === id) {
           catalog.roleRouting[purpose] = null;
@@ -1559,7 +1246,6 @@ export class ModelConnections {
     }, null, () => {
       this.cancelLogin(id);
       this.clearUsage(id);
-      try { pruneVisionCacheForConnection(this.dataRoot, id); } catch {}
     });
     return this.snapshot();
   }
@@ -1586,56 +1272,24 @@ export class ModelConnections {
     let identity, authScope;
     if (kind === 'codex') { const credential = codexCredential(value); identity = decodeModelToken(value.tokens.id_token || credential.access).email || '本机 Codex 账号'; }
     else { const login = localGrokLogin(value); identity = login.identity; authScope = login.authScope; }
-    const beforeCatalog = this.catalog();
-    const existing = beforeCatalog.connections.find(entry => entry.authMode === authMode);
+    const existing = this.catalog().connections.find(entry => entry.authMode === authMode);
     const id = existing?.id || authMode;
     if (!existing) await this.save({ kind, id, name: `本机 ${name} 订阅` });
     await this.mutate(catalog => { const entry = requireEntry(catalog, id);
       entry.authMode = authMode; entry.authFile = authFile; entry.identity = identity;
       if (kind === 'grok') { entry.authScope = authScope; entry.baseUrl = 'https://cli-chat-proxy.grok.com/v1'; }
+      if (activate || !catalog.activeId) catalog.activeId = id;
       this.clearUsage(id); });
-    const importedEntry = requireEntry(this.catalog(), id);
-    if (activate || !beforeCatalog.activeId) {
-      await this.ensureVisionForChat(importedEntry, importedEntry.model, { roleLabel: '默认聊天' });
-      await this.mutate(catalog => { catalog.activeId = id; });
-    } else if (!this.closing) {
-      void this.probeVision(importedEntry, importedEntry.model, { force: false })
-        .then(res => { if (res?.status === 'supported' || res?.status === 'unsupported') this.emit('models.changed', { id }); })
-        .catch(() => {});
-    }
     if (!this.closing) void this.refreshUsage(false).catch(() => {});
     return { ...await this.snapshot(), importedId: id };
   }
   async testConnection(id) {
     const connection = modelConnection({ connectionStore: this.path }, id);
-    const started = Date.now();
-    const vision = await this.probeVision(connection, connection.model, { force: true, timeoutMs: 18_000 });
-    const publicVision = {
-      status: vision.status,
-      detail: vision.detail || '',
-      checked_at: vision.checked_at || new Date().toISOString(),
-    };
-    if (vision.status === 'supported') {
-      this.emit('models.changed', { id });
-      return {
-        ok: true,
-        id,
-        name: connection.name,
-        model: connection.model,
-        latencyMs: vision.latencyMs ?? (Date.now() - started),
-        preview: vision.preview || 'OK',
-        vision: publicVision,
-      };
-    }
-    if (vision.status === 'unknown') {
-      throw Object.assign(new Error(vision.detail || '模型连接检测失败'), { status: 400, code: 'model_test_failed', details: { vision: publicVision } });
-    }
-    // Vision explicitly unsupported — verify pure-text connectivity so user knows if fast_read/task_observer works
     const model = connectionModel(connection);
-    const runtime = connectionRuntime(connection, this.credentials, model);
-    const textStarted = Date.now();
+    const runtime = connectionRuntime(connection, this.credentials);
+    const started = Date.now();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(new Error('连接检测超时，请检查网络或代理设置')), 15_000);
+    const timer = setTimeout(() => controller.abort(new Error('连接检测超时，请检查网络或代理设置')), 20000);
     try {
       const resolved = await runtime.models.getAuth(id, { signal: controller.signal });
       if (!resolved && !connection.allowNoKey) throw new Error('尚未完成授权或未填写 API Key');
@@ -1651,7 +1305,7 @@ export class ModelConnections {
         apiKey,
         maxTokens: 16,
         signal: controller.signal,
-        timeoutMs: 14_000,
+        timeoutMs: 18000,
         sessionId: `summon-test-${connection.id}`,
         maxRetries: 0,
         ...(connection.kind === 'codex' ? { transport: 'sse' } : {}),
@@ -1670,19 +1324,10 @@ export class ModelConnections {
           break;
         }
       }
-      this.emit('models.changed', { id });
-      return {
-        ok: true,
-        id,
-        name: connection.name,
-        model: model.id,
-        latencyMs: Date.now() - textStarted,
-        preview: text.trim().slice(0, 40) || 'OK',
-        vision: publicVision,
-      };
+      return { ok: true, id, name: connection.name, model: model.id, latencyMs: Date.now() - started, preview: text.trim().slice(0, 40) || 'OK' };
     } catch (error) {
       const message = modelError(error) || error?.message || '模型连接检测失败';
-      throw Object.assign(new Error(message), { status: 400, code: 'model_test_failed', details: { vision: publicVision } });
+      throw Object.assign(new Error(message), { status: 400, code: 'model_test_failed' });
     } finally {
       clearTimeout(timer);
     }
