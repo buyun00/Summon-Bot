@@ -1259,7 +1259,18 @@ private fun FolderSectionHeader(
 
 @Composable
 private fun HomeEntryAvatar(entry: HomeEntry, bots: List<SummonBot>, size: Dp) {
-    RoomAvatar(entry.room, bots, size)
+    val store = LocalSummonStore.current
+    val sameNode = entry.nodeId.isEmpty() || entry.nodeId == store?.activeNodeID
+    val workingIDs = if (sameNode && store?.isConnected == true && !entry.room.isArchived) {
+        store.workingBotIDsForRoom(entry.room.id)
+    } else emptySet()
+    RoomAvatar(
+        entry.room,
+        bots,
+        size,
+        workingBotIDs = workingIDs,
+        animated = sameNode && !entry.room.isArchived,
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)

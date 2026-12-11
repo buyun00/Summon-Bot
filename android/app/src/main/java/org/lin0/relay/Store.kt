@@ -668,11 +668,50 @@ class SummonStore(private val app: Context) {
 
     fun isRoomOpen(id: String): Boolean = protocolReady && activeRoomID == id
 
+    private val workingExecutionStatuses = setOf(
+        "opening", "running", "submitted", "waiting", "queued", "needs_input", "awaiting_input"
+    )
+
     fun workingBotIDsForRoom(id: String): Set<String> {
         if (room(id)?.isArchived != false) return emptySet()
-        return activitiesForRoom(id).mapNotNullTo(mutableSetOf()) { activity ->
-            activity.botId.takeIf { activity.isWorking && bot(it)?.isPaused != true }
+        val ids = mutableSetOf<String>()
+        for (activity in activitiesForRoom(id)) {
+            if (activity.isWorking && bot(activity.botId)?.isPaused != true) {
+                ids.add(activity.botId)
+            }
         }
+        val execs = workStateForRoom(id)?.liveExecutions ?: activeExecutionsForRoom(id)
+        for (exec in execs) {
+            if (exec["status"].stringValue in workingExecutionStatuses) {
+                val botId = exec["execution_actor"]["id"].string ?: exec["bot_id"].string
+                if (!botId.isNullOrBlank() && bot(botId)?.isPaused != true) {
+                    ids.add(botId)
+                }
+            }
+        }
+        optimisticWorkForRoom(id)?.let { opt ->
+            if (bot(opt.botId)?.isPaused != true) ids.add(opt.botId)
+        }
+        return ids
+    }
+
+    fun isBotWorking(botId: String): Boolean {
+        val target = bot(botId) ?: return false
+        if (target.isPaused) return false
+        if (target.activity == "working") return true
+        return rooms.any { !it.isArchived && botId in workingBotIDsForRoom(it.id) }
+    }
+
+    fun botMotion(botId: String, roomId: String? = null): String {
+        val target = bot(botId) ?: return "idle"
+        if (target.isPaused) return "asleep"
+        if (roomId != null) {
+            if (botId in workingBotIDsForRoom(roomId)) return "work"
+        } else if (isBotWorking(botId)) {
+            return "work"
+        }
+        if (target.activity == "error") return "failed"
+        return "idle"
     }
 
     fun messagesForRoom(id: String, includePending: Boolean = true): List<SummonMessage> {

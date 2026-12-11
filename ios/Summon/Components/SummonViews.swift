@@ -67,16 +67,19 @@ enum SummonTheme {
 }
 
 struct MemberAvatar: View {
+    @Environment(SummonStore.self) private var store: SummonStore?
     let bot: SummonBot?
     var size: CGFloat = 48
     var motion: String? = nil
+    var animated: Bool = false
     var groupOutline: Color? = nil
 
     var body: some View {
         let avatar = bot?.resolvedAvatar ?? SummonAvatar()
+        let resolvedMotion: String? = motion ?? bot.map { store?.botMotion(for: $0.id) ?? ($0.isPaused ? "asleep" : "idle") }
         BotAvatar(shape: avatar.shape, color: avatar.color,
                   image: avatar.image, size: size, secondary: avatar.secondary, ink: avatar.ink, paper: avatar.paper,
-                  motion: motion, groupOutline: groupOutline, identity: bot?.id ?? "")
+                  motion: resolvedMotion, animated: animated, groupOutline: groupOutline, identity: bot?.id ?? "")
             .id(bot?.id)
     }
 }
@@ -140,18 +143,49 @@ struct RoomAvatar: View {
     var showOutline: Bool = true
     var bots: [SummonBot]? = nil
     var workingBotIDs: Set<String>? = nil
+    var animated: Bool = false
 
     private var resolvedBots: [SummonBot] {
         bots ?? store?.bots ?? []
     }
 
+    private var resolvedWorkingIDs: Set<String> {
+        if let workingBotIDs { return workingBotIDs }
+        guard !room.isArchived else { return [] }
+        return store?.workingBotIDsForRoom(room.id) ?? []
+    }
+
     private var members: [String] {
         let botsOnly = room.members.filter { id in resolvedBots.contains { $0.id == id } }
-        if !botsOnly.isEmpty { return Array(botsOnly.prefix(4)) }
+        if room.isHub {
+            let specialists = botsOnly.filter { id in
+                resolvedBots.first(where: { $0.id == id })?.role_id != "eggbot"
+            }
+            if specialists.count == 1 { return specialists }
+        }
+        if !botsOnly.isEmpty {
+            var visible = Array(botsOnly.prefix(4))
+            let working = resolvedWorkingIDs
+            if botsOnly.count > 4, !working.isEmpty {
+                let extraWorking = botsOnly.dropFirst(4).filter { working.contains($0) }
+                if !extraWorking.isEmpty {
+                    var slot = visible.count - 1
+                    for wid in extraWorking {
+                        while slot >= 0 && working.contains(visible[slot]) { slot -= 1 }
+                        if slot < 0 { break }
+                        visible[slot] = wid
+                        slot -= 1
+                    }
+                }
+            }
+            return visible
+        }
         return Array(room.members.filter { $0 == "user" }.prefix(1))
     }
 
     var body: some View {
+        let working = resolvedWorkingIDs
+        let allowIdleMotion = animated && !room.isArchived
         ZStack {
             if members.isEmpty {
                 Image(systemName: "bubble.left.and.bubble.right.fill")
@@ -173,8 +207,11 @@ struct RoomAvatar: View {
                                 }
                                 .frame(width: child, height: child)
                         } else {
-                            MemberAvatar(bot: resolvedBots.first { $0.id == id }, size: child,
-                                         motion: workingBotIDs.map { $0.contains(id) ? "work" : "idle" },
+                            let memberBot = resolvedBots.first { $0.id == id }
+                            let memberMotion: String = working.contains(id) ? "work" : (memberBot?.isPaused == true ? "asleep" : "idle")
+                            MemberAvatar(bot: memberBot, size: child,
+                                         motion: memberMotion,
+                                         animated: allowIdleMotion,
                                          groupOutline: showOutline ? background : nil)
                         }
                     }

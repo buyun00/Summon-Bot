@@ -25,8 +25,9 @@ struct BotAvatar:View {
     var identity:String=""
     private var role:String {PaperLibrary.role(shape)}
     private var requestedMotion: String { motion ?? "idle" }
+    private var isStaticPose: Bool { requestedMotion == "idle" || requestedMotion == "asleep" || requestedMotion == "sleep" }
     private var canAnimate: Bool { motion != nil && !reduceMotion && decodedImage == nil && scenePhase == .active }
-    private var shouldAnimate: Bool { canAnimate && (animated || requestedMotion != "idle" || driver.isCompleting) }
+    private var shouldAnimate: Bool { canAnimate && (animated || !isStaticPose || driver.isCompleting) }
     @MainActor private static let decodedImageCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 128
@@ -70,12 +71,13 @@ struct BotAvatar:View {
         .task(id: "\(role)-\(identity)-\(motion ?? "")-\(canAnimate)-\(animated)") {
             guard canAnimate else { driver.reset(role: role, state: requestedMotion); return }
             var last = ProcessInfo.processInfo.systemUptime
-            driver.step(role: role, identity: identity, state: requestedMotion, now: last, dt: 0)
-            while !Task.isCancelled && (animated || requestedMotion != "idle" || driver.isCompleting) {
-                do {try await Task.sleep(for:.milliseconds(33))} catch {break}
+            driver.step(role: role, identity: identity, state: requestedMotion, now: last, dt: 0, ambient: animated)
+            while !Task.isCancelled && (animated || !isStaticPose || driver.isCompleting) {
+                let frameMs = (requestedMotion == "work" || driver.isCompleting) ? 33 : 50
+                do { try await Task.sleep(for: .milliseconds(frameMs)) } catch { break }
                 guard !Task.isCancelled else { break }
                 let now = ProcessInfo.processInfo.systemUptime
-                driver.step(role: role, identity: identity, state: requestedMotion, now: now, dt: min(now - last, 0.064))
+                driver.step(role: role, identity: identity, state: requestedMotion, now: now, dt: min(now - last, 0.064), ambient: animated)
                 last = now
             }
         }

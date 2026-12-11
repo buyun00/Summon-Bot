@@ -134,8 +134,9 @@ struct PaperFrame {
         return clips[role]?[work.completionClip]?.duration
     }
     static func frame(role:String,state:String,time:Double)->PaperFrame {
-        if state == "work", let work, let clip = work.clips[role] { return clip.frame(at: time, fps: work.fps) }
-        return (clips[role]?[state] ?? clips[role]?["idle"])?.frame(at: time) ?? PaperFrame([:])
+        let resolvedState = state == "sleep" ? "asleep" : state
+        if resolvedState == "work", let work, let clip = work.clips[role] { return clip.frame(at: time, fps: work.fps) }
+        return (clips[role]?[resolvedState] ?? clips[role]?["idle"])?.frame(at: time) ?? PaperFrame([:])
     }
     static func morph(role: String, from start: PaperFrame, to end: PaperFrame, progress: Double) -> PaperFrame {
         var start = start, end = end
@@ -154,6 +155,7 @@ struct PaperFrame {
 }
 
 @MainActor final class PaperMotion:ObservableObject {
+    private static let ambientClips = ["expression:curieux", "expression:heureux", "expression:attentif", "expression:timide", "wink"]
     @Published var frame:PaperFrame?
     private(set) var age=0.0
     private(set) var isCompleting = false
@@ -164,6 +166,15 @@ struct PaperFrame {
     private var lastGesture: String?
     private var gesture: (clip: PaperLibrary.Clip, started: Double, endsAt: Double)?
     private var completion: (clip: PaperLibrary.Clip, started: Double, from: PaperFrame)?
+    private var idleSeedKey = ""
+    private var idlePhase = 0.0
+    private var nextAmbientAt = 0.0
+    private var lastAmbient: String?
+    private var ambientGesture: (clip: PaperLibrary.Clip, started: Double, endsAt: Double)?
+
+    private static func identityHash(_ key: String) -> UInt32 {
+        key.utf16.reduce(UInt32(2_166_136_261)) { ($0 ^ UInt32($1)) &* 16_777_619 }
+    }
 
     func reset(role: String, state: String) {
         currentRole = ""
@@ -172,20 +183,26 @@ struct PaperFrame {
         previous = nil
         gesture = nil
         completion = nil
+        ambientGesture = nil
+        nextAmbientAt = 0
+        lastAmbient = nil
         isCompleting = false
         frame = PaperLibrary.frame(role: role, state: state, time: 0)
     }
 
-    func step(role: String, identity: String, state: String, now: Double, dt: Double) {
+    func step(role: String, identity: String, state: String, now: Double, dt: Double, ambient: Bool = false) {
+        let normalizedState = state == "sleep" ? "asleep" : state
         if let work = PaperLibrary.work, let base = work.clips[role] {
-            if state == "work" {
+            if normalizedState == "work" {
+                ambientGesture = nil
+                nextAmbientAt = 0
                 if current != "work" || currentRole != role {
                     current = "work"
                     currentRole = role
                     previous = nil
                     completion = nil
                     isCompleting = false
-                    let hash = identity.utf16.reduce(UInt32(2_166_136_261)) { ($0 ^ UInt32($1)) &* 16_777_619 }
+                    let hash = Self.identityHash(identity.isEmpty ? role : identity)
                     phase = Double(hash % UInt32(max(1, (base.duration * 100).rounded()))) / 100
                     workStarted = now
                     workRound = 0
@@ -215,14 +232,16 @@ struct PaperFrame {
                 }
                 return
             }
-            if state == "idle", current == "work", currentRole == role,
+            if normalizedState == "idle", current == "work", currentRole == role,
                let clip = PaperLibrary.clips[role]?[work.completionClip], let frame {
                 completion = (clip, now, frame)
                 isCompleting = true
                 current = "idle"
                 gesture = nil
+                ambientGesture = nil
+                nextAmbientAt = 0
             }
-            if let completion, state == "idle", currentRole == role {
+            if let completion, normalizedState == "idle", currentRole == role {
                 let elapsed = now - completion.started
                 if elapsed < completion.clip.duration {
                     let target = completion.clip.frame(at: elapsed, fps: work.fps, once: true)
@@ -236,11 +255,53 @@ struct PaperFrame {
         }
         completion = nil
         isCompleting = false
-        if role != currentRole {currentRole=role;previous=frame;age=0}
-        if state != current {previous=frame;current=state;age=0}
-        age+=dt
-        let target=PaperLibrary.frame(role:role,state:current,time:age)
-        if let previous,age<0.4 {frame=target.blended(from:previous,amount:1-pow(1-age/0.4,5))}
-        else {previous=nil;frame=target}
+        if role != currentRole { currentRole = role; previous = frame; age = 0; ambientGesture = nil; nextAmbientAt = 0 }
+        if normalizedState != current { previous = frame; current = normalizedState; age = 0; ambientGesture = nil; nextAmbientAt = 0 }
+        age += dt
+        if current == "idle" {
+            let seedKey = "\(role)|\(identity)"
+            if idleSeedKey != seedKey {
+                idleSeedKey = seedKey
+                let hash = Self.identityHash(seedKey)
+                idlePhase = Double(hash % 1280) / 100.0
+            }
+            let baseFrame = PaperLibrary.frame(role: role, state: "idle", time: age + idlePhase)
+            if ambient {
+                if nextAmbientAt == 0 {
+                    let hash = Self.identityHash("\(role)|\(identity)|amb")
+                    nextAmbientAt = now + 2.5 + Double(hash % 700) / 100.0
+                }
+                if ambientGesture == nil, now >= nextAmbientAt {
+                    let candidates = Self.ambientClips.filter { $0 != lastAmbient && PaperLibrary.clips[role]?[$0] != nil }
+                    if let name = candidates.randomElement(), let clip = PaperLibrary.clips[role]?[name] {
+                        lastAmbient = name
+                        let hold = min(2.0, clip.duration)
+                        let morph = 0.34
+                        ambientGesture = (clip, now, now + hold + 2 * morph)
+                        nextAmbientAt = now + hold + 2 * morph + Double.random(in: 5.5...11.0)
+                    } else {
+                        nextAmbientAt = now + Double.random(in: 6.0...10.0)
+                    }
+                }
+                if let amb = ambientGesture, now < amb.endsAt {
+                    let morph = 0.34
+                    let t = now - amb.started
+                    let target = amb.clip.frame(at: max(0, t - morph), fps: 20, once: true)
+                    let blend = min(1, t / morph, (amb.endsAt - now) / morph)
+                    let composed = PaperLibrary.morph(role: role, from: baseFrame, to: target, progress: blend)
+                    if let previous, age < 0.4 { frame = composed.blended(from: previous, amount: 1 - pow(1 - age / 0.4, 5)) }
+                    else { previous = nil; frame = composed }
+                    return
+                } else {
+                    ambientGesture = nil
+                }
+            }
+            if let previous, age < 0.4 { frame = baseFrame.blended(from: previous, amount: 1 - pow(1 - age / 0.4, 5)) }
+            else { previous = nil; frame = baseFrame }
+            return
+        }
+        let target = PaperLibrary.frame(role: role, state: current, time: age)
+        if let previous, age < 0.4 { frame = target.blended(from: previous, amount: 1 - pow(1 - age / 0.4, 5)) }
+        else { previous = nil; frame = target }
     }
 }

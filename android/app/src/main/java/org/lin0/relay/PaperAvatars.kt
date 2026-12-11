@@ -160,10 +160,11 @@ object PaperLibrary {
         }, work, work?.clips?.get(role))
     }
     fun frame(model: Model, state: String, time: Double): Frame {
-        if (state == "work" && model.workBase != null && model.work != null) {
+        val resolvedState = if (state == "sleep") "asleep" else state
+        if (resolvedState == "work" && model.workBase != null && model.work != null) {
             return model.workBase.frameAt(time, model.work.fps)
         }
-        return (model.clips[state] ?: model.clips.getValue("idle")).frameAt(time)
+        return (model.clips[resolvedState] ?: model.clips.getValue("idle")).frameAt(time)
     }
     fun completionDuration(context: Context, shape: String): Double? {
         val model = model(context, role(shape))
@@ -180,6 +181,12 @@ private class PaperMotion(private val model: PaperLibrary.Model, private val ide
     private data class Gesture(val clip: PaperLibrary.Clip, val started: Double, val endsAt: Double)
     private data class Completion(val clip: PaperLibrary.Clip, val started: Double, val from: PaperLibrary.Frame)
 
+    companion object {
+        private val ambientClips = listOf("expression:curieux", "expression:heureux", "expression:attentif", "expression:timide", "wink")
+        private fun identityHash(key: String): UInt =
+            key.fold(2_166_136_261u) { acc, char -> (acc xor char.code.toUInt()) * 16_777_619u }
+    }
+
     var frame by mutableStateOf(PaperLibrary.frame(model, "idle", 0.0))
         private set
     var age = 0.0
@@ -193,6 +200,10 @@ private class PaperMotion(private val model: PaperLibrary.Model, private val ide
     private var lastGesture: String? = null
     private var gesture: Gesture? = null
     private var completion: Completion? = null
+    private val idlePhase: Double = (identityHash(identity.ifEmpty { "idle" }) % 1280u).toDouble() / 100.0
+    private var nextAmbientAt = 0.0
+    private var lastAmbient: String? = null
+    private var ambientGesture: Gesture? = null
 
     fun reset(state: String) {
         current = "idle"
@@ -200,6 +211,9 @@ private class PaperMotion(private val model: PaperLibrary.Model, private val ide
         previous = null
         gesture = null
         completion = null
+        ambientGesture = null
+        nextAmbientAt = 0.0
+        lastAmbient = null
         frame = PaperLibrary.frame(model, state, 0.0)
     }
 
@@ -212,16 +226,19 @@ private class PaperMotion(private val model: PaperLibrary.Model, private val ide
         }
     }
 
-    fun step(state: String, now: Double, dt: Double) {
+    fun step(state: String, now: Double, dt: Double, ambient: Boolean = false) {
+        val normalizedState = if (state == "sleep") "asleep" else state
         val work = model.work
         val base = model.workBase
         if (work != null && base != null) {
-            if (state == "work") {
+            if (normalizedState == "work") {
+                ambientGesture = null
+                nextAmbientAt = 0.0
                 if (current != "work") {
                     current = "work"
                     previous = null
                     completion = null
-                    val hash = identity.fold(2_166_136_261u) { acc, char -> (acc xor char.code.toUInt()) * 16_777_619u }
+                    val hash = identityHash(identity.ifEmpty { "work" })
                     phase = (hash % (base.duration * 100).roundToInt().coerceAtLeast(1).toUInt()).toDouble() / 100
                     workStarted = now
                     workRound = 0
@@ -254,15 +271,17 @@ private class PaperMotion(private val model: PaperLibrary.Model, private val ide
                 }
                 return
             }
-            if (state == "idle" && current == "work") {
+            if (normalizedState == "idle" && current == "work") {
                 model.clips[work.completionClip]?.let { clip ->
                     completion = Completion(clip, now, frame)
                     current = "idle"
                     gesture = null
+                    ambientGesture = null
+                    nextAmbientAt = 0.0
                 }
             }
             val finishing = completion
-            if (finishing != null && state == "idle") {
+            if (finishing != null && normalizedState == "idle") {
                 val elapsed = now - finishing.started
                 if (elapsed < finishing.clip.duration) {
                     val target = finishing.clip.frameAt(elapsed, work.fps, playOnce = true)
@@ -275,12 +294,63 @@ private class PaperMotion(private val model: PaperLibrary.Model, private val ide
             }
         }
         completion = null
-        if (current != state) {
+        if (current != normalizedState) {
             previous = frame
-            current = state
+            current = normalizedState
             age = 0.0
+            ambientGesture = null
+            nextAmbientAt = 0.0
         }
         age += dt
+        if (current == "idle") {
+            val baseFrame = PaperLibrary.frame(model, "idle", age + idlePhase)
+            if (ambient) {
+                if (nextAmbientAt == 0.0) {
+                    val hash = identityHash("$identity|amb")
+                    nextAmbientAt = now + 2.5 + (hash % 700u).toDouble() / 100.0
+                }
+                if (ambientGesture == null && now >= nextAmbientAt) {
+                    val candidates = ambientClips.filter { it != lastAmbient && model.clips.containsKey(it) }
+                    val name = candidates.randomOrNull()
+                    val clip = name?.let(model.clips::get)
+                    if (clip != null) {
+                        lastAmbient = name
+                        val hold = min(2.0, clip.duration)
+                        val morphDur = 0.34
+                        ambientGesture = Gesture(clip, now, now + hold + 2 * morphDur)
+                        nextAmbientAt = now + hold + 2 * morphDur + 5.5 + Random.nextDouble() * 5.5
+                    } else {
+                        nextAmbientAt = now + 6.0 + Random.nextDouble() * 4.0
+                    }
+                }
+                val activeAmb = ambientGesture
+                if (activeAmb != null && now < activeAmb.endsAt) {
+                    val morphDur = 0.34
+                    val t = now - activeAmb.started
+                    val target = activeAmb.clip.frameAt((t - morphDur).coerceAtLeast(0.0), 20.0, playOnce = true)
+                    val blend = minOf(1.0, t / morphDur, (activeAmb.endsAt - now) / morphDur).coerceAtLeast(0.0)
+                    val composed = morph(baseFrame, target, blend)
+                    val from = previous
+                    frame = if (from != null && age < 0.4) {
+                        composed.blend(from, (1 - (1 - age / 0.4).pow(5)).toFloat())
+                    } else {
+                        previous = null
+                        composed
+                    }
+                    return
+                } else {
+                    ambientGesture = null
+                }
+            }
+            val from = previous
+            frame = if (from != null && age < 0.4) {
+                baseFrame.blend(from, (1 - (1 - age / 0.4).pow(5)).toFloat())
+            } else {
+                previous = null
+                baseFrame
+            }
+            return
+        }
         val target = PaperLibrary.frame(model, current, age)
         val from = previous
         frame = if (from != null && age < 0.4) {
@@ -330,8 +400,9 @@ fun BotAvatar(shape:String,color:String,image:String?=null,size:Dp=48.dp,modifie
     val targetLook=remember(shape,color,secondary,ink,paper){PaperLook.make(context,shape,color,secondary,ink,paper)}
     var look by remember{mutableStateOf(targetLook)}
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val isStaticPose = requested == "idle" || requested == "asleep" || requested == "sleep"
     val enabled = motion != null && paperAnimationEnabled() && lifecycle.isAtLeast(Lifecycle.State.RESUMED)
-    val animateLook = enabled && (animated || requested != "idle")
+    val animateLook = enabled && (animated || !isStaticPose)
     LaunchedEffect(targetLook, animateLook){
         if(look === targetLook)return@LaunchedEffect
         if(!animateLook){look=targetLook;return@LaunchedEffect}
@@ -344,16 +415,17 @@ fun BotAvatar(shape:String,color:String,image:String?=null,size:Dp=48.dp,modifie
             return@LaunchedEffect
         }
         var last = withFrameNanos { it }
-        driver.step(requested, last / 1e9, 0.0)
-        if (!animated && requested == "idle" && !driver.isCompleting) {
-            driver.reset("idle")
+        driver.step(requested, last / 1e9, 0.0, ambient = animated)
+        if (!animated && isStaticPose && !driver.isCompleting) {
+            driver.reset(requested)
             return@LaunchedEffect
         }
-        while (isActive && (animated || requested != "idle" || driver.isCompleting)) {
+        while (isActive && (animated || !isStaticPose || driver.isCompleting)) {
+            val minStep = if (requested == "work" || driver.isCompleting) 1.0 / 30.0 else 1.0 / 20.0
             withFrameNanos { now ->
                 val dt = (now - last) / 1e9
-                if (dt >= 1.0 / 30) {
-                    driver.step(requested, now / 1e9, dt.coerceAtMost(0.064))
+                if (dt >= minStep) {
+                    driver.step(requested, now / 1e9, dt.coerceAtMost(0.064), ambient = animated)
                     last = now
                 }
             }

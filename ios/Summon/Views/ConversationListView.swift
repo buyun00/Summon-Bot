@@ -974,7 +974,18 @@ struct ConversationListView: View {
 
     @ViewBuilder
     private func entryAvatar(_ entry: HomeEntry, size: CGFloat, bots: [SummonBot]? = nil, background: Color = SummonTheme.background) -> some View {
-        RoomAvatar(room: entry.room, size: size, background: background, bots: bots)
+        let sameNode = entry.nodeID.isEmpty || entry.nodeID == store.activeNodeID
+        let workingIDs: Set<String> = (sameNode && store.isConnected && !entry.room.isArchived)
+            ? store.workingBotIDsForRoom(entry.room.id)
+            : []
+        RoomAvatar(
+            room: entry.room,
+            size: size,
+            background: background,
+            bots: bots,
+            workingBotIDs: workingIDs,
+            animated: sameNode && !entry.room.isArchived
+        )
     }
 
     @ViewBuilder

@@ -29,7 +29,8 @@ struct BotDetailsView: View {
             HStack {
                 Spacer()
                 BotAvatar(shape: avatar.shape, color: avatar.color, image: avatar.image, size: 100,
-                          secondary: avatar.secondary, ink: avatar.ink, paper: avatar.paper)
+                          secondary: avatar.secondary, ink: avatar.ink, paper: avatar.paper,
+                          motion: store.botMotion(for: botID), animated: true, identity: botID)
                 Spacer()
             }.listRowBackground(Color.clear)
             Section("头像") {
@@ -574,9 +575,9 @@ struct RoomDetailsView: View {
                     // Hero
                     VStack(spacing: 12) {
                         if let bot = directBot {
-                            MemberAvatar(bot: bot, size: 88)
+                            MemberAvatar(bot: bot, size: 88, motion: store.botMotion(for: bot.id, in: roomID), animated: true)
                         } else {
-                            RoomAvatar(room: room, size: 92)
+                            RoomAvatar(room: room, size: 92, workingBotIDs: store.workingBotIDsForRoom(roomID), animated: !room.isArchived)
                         }
                         VStack(spacing: 4) {
                             Text(room.name)
@@ -905,7 +906,7 @@ struct RoomDetailsView: View {
         } else if let bot = store.bot(id: id) {
             NavigationLink { BotDetailsView(botID: id) } label: {
                 VStack(spacing: 7) {
-                    MemberAvatar(bot: bot, size: 48)
+                    MemberAvatar(bot: bot, size: 48, motion: store.botMotion(for: bot.id, in: roomID), animated: !bot.isPaused)
                         .opacity(bot.isPaused ? 0.45 : 1)
                     Text(bot.name)
                         .summonFont(.caption2, weight: .medium)

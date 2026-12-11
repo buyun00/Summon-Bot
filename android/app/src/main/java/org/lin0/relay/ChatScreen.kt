@@ -253,11 +253,25 @@ fun ChatScreen(
             }
         }
     }
+    val lastAvatarBySender = remember(visibleMessages) {
+        buildMap<String, String> {
+            visibleMessages.forEachIndexed { idx, msg ->
+                if (msg.isOwn || msg.card != null) return@forEachIndexed
+                val prev = if (idx > 0) visibleMessages[idx - 1] else null
+                val curInst = parseSummonDate(msg.createdAt)
+                val prevInst = parseSummonDate(prev?.createdAt)
+                val gap = if (curInst != null && prevInst != null) curInst.epochSecond - prevInst.epochSecond else null
+                val showDivider = idx == 0 || (gap != null && gap >= 300L)
+                val isGrouped = !showDivider && prev?.card == null && prev?.senderId == msg.senderId && (gap == null || gap in 0L..120L)
+                if (!isGrouped) put(msg.senderId, msg.id)
+            }
+        }
+    }
     val roomExecutions = store.executionsForRoom(roomID)
     val roomActivities = store.activitiesForRoom(roomID)
     val optimisticWork = store.optimisticWorkForRoom(roomID)
-    val workingBotIDs = if (store.isRoomOpen(roomID)) store.workingBotIDsForRoom(roomID) else null
-    fun workMotion(botId: String): String? = workingBotIDs?.let { if (botId in it) "work" else "idle" }
+    val workingBotIDs = if (room?.isArchived == true) emptySet() else store.workingBotIDsForRoom(roomID)
+    fun workMotion(botId: String): String = store.botMotion(botId, roomID)
     val activeBotItems = remember(roomActivities, roomExecutions, store.bots, room?.members, room?.autoTitlePending, optimisticWork) {
         val seen = mutableSetOf<String>()
         val items = mutableListOf<ActiveBotStatus>()
@@ -315,14 +329,14 @@ fun ChatScreen(
     var activityTickerIndex by remember(roomID) { mutableIntStateOf(0) }
     var lastWorkingTickerItem by remember(roomID) { mutableStateOf<ActiveBotStatus?>(null) }
     val safeActivityIndex = if (activeBotItems.isEmpty()) 0 else activityTickerIndex % activeBotItems.size
-    val nextTickerItem = activeBotItems.getOrNull(safeActivityIndex).takeIf { roomTasks.isEmpty() && roomWorkState == null && workingBotIDs != null }
-    val nextWorkingTickerItem = nextTickerItem?.takeIf { workingBotIDs?.contains(it.key) == true }
+    val nextTickerItem = activeBotItems.getOrNull(safeActivityIndex).takeIf { roomTasks.isEmpty() && roomWorkState == null }
+    val nextWorkingTickerItem = nextTickerItem?.takeIf { workingBotIDs.contains(it.key) }
     val latestWorkingTickerItem by rememberUpdatedState(nextWorkingTickerItem)
     val finishingCandidate = lastWorkingTickerItem?.takeIf {
-        roomTasks.isEmpty() && roomWorkState == null && workingBotIDs?.contains(it.key) == false && it.bot != null
+        roomTasks.isEmpty() && roomWorkState == null && !workingBotIDs.contains(it.key) && it.bot != null
     }
     val avatarContext = LocalContext.current
-    val tickerMotionEnabled = workingBotIDs != null && paperAnimationEnabled()
+    val tickerMotionEnabled = paperAnimationEnabled()
     val tickerCompletionDuration = if (tickerMotionEnabled) {
         finishingCandidate?.bot?.let { PaperLibrary.completionDuration(avatarContext, it.resolvedAvatar.shape) }
     } else null
@@ -546,7 +560,16 @@ fun ChatScreen(
                         onJumpRoom = onJumpRoom,
                     )
                 } else {
-                    MessageRow(store, roomID, message, previous?.id, grouped, attachedHandoffs) { store.setDraftReply(message.id, roomID) }
+                    MessageRow(
+                        store = store,
+                        roomID = roomID,
+                        message = message,
+                        previousId = previous?.id,
+                        grouped = grouped,
+                        attachedHandoffs = attachedHandoffs,
+                        isLatestAvatarForSender = lastAvatarBySender[message.senderId] == message.id,
+                        onReply = { store.setDraftReply(message.id, roomID) },
+                    )
                 }
             }
             if (showHubLiveQuestions) {
@@ -629,9 +652,9 @@ fun ChatScreen(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     if (directBot != null) {
-                        MemberAvatar(directBot, 24.dp, motion = workMotion(directBot.id))
+                        MemberAvatar(directBot, 24.dp, motion = workMotion(directBot.id), animated = true)
                     } else if (room != null) {
-                        RoomAvatar(room, store.bots, 24.dp, showOutline = false, workingBotIDs = workingBotIDs)
+                        RoomAvatar(room, store.bots, 24.dp, showOutline = false, workingBotIDs = workingBotIDs, animated = !room.isArchived)
                     }
                     Text(
                         title,
@@ -2821,6 +2844,7 @@ private fun MessageRow(
     previousId: String? = null,
     grouped: Boolean = false,
     attachedHandoffs: List<SummonTaskHandoff> = emptyList(),
+    isLatestAvatarForSender: Boolean = false,
     onReply: () -> Unit,
 ) {
     val palette = LocalSummonPalette.current
@@ -2844,7 +2868,16 @@ private fun MessageRow(
                 if (grouped) {
                     Spacer(Modifier.width(38.dp))
                 } else {
-                    if (bot != null) MemberAvatar(bot, 28.dp) else Icon(Icons.Filled.Info, null, Modifier.size(28.dp), tint = palette.textSecondary)
+                    if (bot != null) {
+                        MemberAvatar(
+                            bot,
+                            28.dp,
+                            motion = store.botMotion(bot.id, roomID),
+                            animated = isLatestAvatarForSender,
+                        )
+                    } else {
+                        Icon(Icons.Filled.Info, null, Modifier.size(28.dp), tint = palette.textSecondary)
+                    }
                     Spacer(Modifier.width(10.dp))
                 }
             }

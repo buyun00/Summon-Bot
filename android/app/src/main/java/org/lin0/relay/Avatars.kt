@@ -48,9 +48,26 @@ fun decodeDataImage(value: String?): Bitmap? {
 }
 
 @Composable
-fun MemberAvatar(bot:SummonBot?,size:Dp=48.dp,modifier:Modifier=Modifier,motion:String?=null,groupOutline:Color?=null) {
-    val a=bot?.resolvedAvatar ?: SummonAvatar()
-    BotAvatar(a.shape,a.color,a.image,size,modifier,a.secondary,a.ink,a.paper,motion,groupOutline=groupOutline,identity=bot?.id.orEmpty())
+fun MemberAvatar(
+    bot: SummonBot?,
+    size: Dp = 48.dp,
+    modifier: Modifier = Modifier,
+    motion: String? = null,
+    animated: Boolean = false,
+    groupOutline: Color? = null,
+) {
+    val store = LocalSummonStore.current
+    val a = bot?.resolvedAvatar ?: SummonAvatar()
+    val resolvedMotion = motion ?: bot?.let { b ->
+        store?.botMotion(b.id) ?: if (b.isPaused) "asleep" else "idle"
+    }
+    BotAvatar(
+        a.shape, a.color, a.image, size, modifier, a.secondary, a.ink, a.paper,
+        motion = resolvedMotion,
+        animated = animated,
+        groupOutline = groupOutline,
+        identity = bot?.id.orEmpty(),
+    )
 }
 
 
@@ -117,11 +134,34 @@ fun RoomAvatar(
     background: Color = androidx.compose.material3.MaterialTheme.colorScheme.background,
     showOutline: Boolean = true,
     workingBotIDs: Set<String>? = null,
+    animated: Boolean = false,
 ) {
     val palette = LocalSummonPalette.current
     val store = LocalSummonStore.current
+    val resolvedWorking = workingBotIDs ?: if (room.isArchived) emptySet() else store?.workingBotIDsForRoom(room.id).orEmpty()
     val botsOnly = room.members.filter { id -> bots.any { it.id == id } }
-    val members = (if (botsOnly.isNotEmpty()) botsOnly else room.members.filter { it == "user" }).take(4)
+    val members = run {
+        if (room.isHub) {
+            val specialists = botsOnly.filter { id -> bots.firstOrNull { it.id == id }?.roleId != "eggbot" }
+            if (specialists.size == 1) return@run specialists
+        }
+        if (botsOnly.isNotEmpty()) {
+            val visible = botsOnly.take(4).toMutableList()
+            if (botsOnly.size > 4 && resolvedWorking.isNotEmpty()) {
+                val extraWorking = botsOnly.drop(4).filter { it in resolvedWorking }
+                var slot = visible.lastIndex
+                for (wid in extraWorking) {
+                    while (slot >= 0 && visible[slot] in resolvedWorking) slot--
+                    if (slot < 0) break
+                    visible[slot--] = wid
+                }
+            }
+            visible
+        } else {
+            room.members.filter { it == "user" }.take(1)
+        }
+    }
+    val allowIdleMotion = animated && !room.isArchived
     Box(Modifier.size(size), contentAlignment = androidx.compose.ui.Alignment.Center) {
         if (members.isEmpty()) {
             Box(Modifier.size(size * 0.55f).clip(androidx.compose.foundation.shape.CircleShape).background(palette.surface))
@@ -149,9 +189,17 @@ fun RoomAvatar(
                             avatarPath = store?.userProfile?.normalizedAvatarPath,
                         )
                     } else {
+                        val memberBot = bots.first { it.id == id }
+                        val memberMotion = when {
+                            id in resolvedWorking -> "work"
+                            memberBot.isPaused -> "asleep"
+                            else -> "idle"
+                        }
                         MemberAvatar(
-                            bots.first { it.id == id }, child,
-                            motion = workingBotIDs?.let { if (id in it) "work" else "idle" },
+                            memberBot,
+                            child,
+                            motion = memberMotion,
+                            animated = allowIdleMotion,
                             groupOutline = if (showOutline) background else null,
                         )
                     }

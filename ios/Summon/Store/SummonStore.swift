@@ -654,11 +654,51 @@ final class SummonStore {
 
     func isRoomOpen(_ id: String) -> Bool { protocolReady && activeRoomID == id }
 
+    private static let workingExecutionStatuses: Set<String> = [
+        "opening", "running", "submitted", "waiting", "queued", "needs_input", "awaiting_input"
+    ]
+
     func workingBotIDsForRoom(_ id: String) -> Set<String> {
         guard room(id: id)?.isArchived == false else { return [] }
-        return Set(activitiesForRoom(id).compactMap { activity in
-            activity.isWorking && bot(id: activity.bot_id)?.isPaused != true ? activity.bot_id : nil
-        })
+        var ids = Set<String>()
+        for activity in activitiesForRoom(id) where activity.isWorking {
+            if bot(id: activity.bot_id)?.isPaused != true {
+                ids.insert(activity.bot_id)
+            }
+        }
+        let execs = workStateForRoom(id)?.live_executions ?? activeExecutionsForRoom(id)
+        for exec in execs where Self.workingExecutionStatuses.contains(exec["status"].stringValue) {
+            if let botID = exec["execution_actor"]["id"].string ?? exec["bot_id"].string,
+               !botID.isEmpty,
+               bot(id: botID)?.isPaused != true {
+                ids.insert(botID)
+            }
+        }
+        if let opt = optimisticWorkForRoom(id), bot(id: opt.botID)?.isPaused != true {
+            ids.insert(opt.botID)
+        }
+        return ids
+    }
+
+    func isBotWorking(_ botID: String) -> Bool {
+        guard let target = bot(id: botID), !target.isPaused else { return false }
+        if target.activity == "working" { return true }
+        for r in rooms where !r.isArchived {
+            if workingBotIDsForRoom(r.id).contains(botID) { return true }
+        }
+        return false
+    }
+
+    func botMotion(for botID: String, in roomID: String? = nil) -> String {
+        guard let target = bot(id: botID) else { return "idle" }
+        if target.isPaused { return "asleep" }
+        if let roomID {
+            if workingBotIDsForRoom(roomID).contains(botID) { return "work" }
+        } else if isBotWorking(botID) {
+            return "work"
+        }
+        if target.activity == "error" { return "failed" }
+        return "idle"
     }
 
     func messagesForRoom(_ id: String, includePending: Bool = true) -> [SummonMessage] {

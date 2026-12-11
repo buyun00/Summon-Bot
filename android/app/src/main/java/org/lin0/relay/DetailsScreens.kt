@@ -145,7 +145,12 @@ fun BotDetailsScreen(store: SummonStore, botID: String, onBack: () -> Unit) {
     }
 
     SummonDetailsPage(current?.name ?: "Bot", onBack) {
-        MemberAvatar(current?.copy(avatar = avatar), 92.dp)
+        MemberAvatar(
+            current?.copy(avatar = avatar),
+            92.dp,
+            motion = store.botMotion(botID),
+            animated = true,
+        )
         AvatarPicker(avatar) { avatar = it }
         TextButton(enabled = !busy, onClick = { photo.launch(photoRequest()) }) { Text("使用自己的图片") }
         val enabled = !busy && store.protocolReady && current?.revision != null
@@ -325,9 +330,9 @@ fun RoomDetailsScreen(store: SummonStore, roomID: String, onBack: () -> Unit) {
                 // Hero
                 Column(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (directBot != null) {
-                        MemberAvatar(directBot, 86.dp)
+                        MemberAvatar(directBot, 86.dp, motion = store.botMotion(directBot.id, roomID), animated = true)
                     } else {
-                        RoomAvatar(room, store.bots, 90.dp)
+                        RoomAvatar(room, store.bots, 90.dp, workingBotIDs = store.workingBotIDsForRoom(roomID), animated = !room.isArchived)
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
@@ -460,7 +465,13 @@ fun RoomDetailsScreen(store: SummonStore, roomID: String, onBack: () -> Unit) {
                                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                                 ) {
                                                     if (memberBot != null) {
-                                                        MemberAvatar(memberBot, 48.dp, modifier = Modifier.alpha(if (memberBot.isPaused) 0.45f else 1f))
+                                                        MemberAvatar(
+                                                            memberBot,
+                                                            48.dp,
+                                                            modifier = Modifier.alpha(if (memberBot.isPaused) 0.45f else 1f),
+                                                            motion = store.botMotion(memberBot.id, roomID),
+                                                            animated = !memberBot.isPaused,
+                                                        )
                                                     } else {
                                                         Box(Modifier.size(48.dp).clip(CircleShape).background(palette.surface), contentAlignment = Alignment.Center) {
                                                             Text(store.name(memberId).take(1), color = palette.textSecondary)

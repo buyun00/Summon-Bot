@@ -5172,7 +5172,7 @@ function isOpenChatRoom(room) {
 function groupAvatar(room, size = 96, key = '') {
   const bots = (room?.members || []).filter(id => botById(id));
   const workingIds = key ? roomWorkingBotIds(room) : new Set();
-  const allowMotion = Boolean(key && isOpenChatRoom(room));
+  const allowMotion = Boolean(key && !isArchivedRoom(room));
   if (isSummonHubRoom(room)) {
     const specialists = bots.filter(id => botById(id)?.role_id !== 'eggbot');
     if (specialists.length === 1) {
@@ -8826,7 +8826,7 @@ function renderDetailPanel(room, bot) {
     : '';
   return `<aside class="detail-panel" data-section="${esc(tab + ':' + (bot?.id || room.id))}"><div class="detail-panel-inner">
     <div class="detail-panel-toolbar">${toolbarLeft}<button class="round-button" data-action="close-details" aria-label="关闭详情">${icon('close',20)}</button></div>
-    <div class="profile-identity">${bot ? `<button class="profile-avatar" data-action="edit-avatar" aria-label="编辑头像" title="点击实时编辑头像">${face(ui.avatarEditing ? ui.avatarDraft : botAvatar(bot),104,{ key:'slot:profile',preview:true,followPointer:true })}</button>` : groupAvatar(room,92)}
+    <div class="profile-identity">${bot ? `<button class="profile-avatar" data-action="edit-avatar" aria-label="编辑头像" title="点击实时编辑头像">${face(ui.avatarEditing ? ui.avatarDraft : botAvatar(bot),104,{ key:`slot:profile:${bot.id}`, identity:`bot:${bot.id}`, state:botActivity(bot).motion || 'idle', preview:true, followPointer:true })}</button>` : groupAvatar(room,92,`slot:detail-group:${room.id}`)}
       <h2>${esc(bot?.name || room.name)}</h2>${tierBadge}</div><nav class="profile-tabs" aria-label="详情分类">${tabs.map(item => `<button class="${tab === item.id ? 'active' : ''}" data-action="detail-tab" data-tab="${item.id}">${item.label}</button>`).join('')}</nav>
     <div class="detail-panel-body">${body}</div>${footer}</div></aside>`;
 }

@@ -77,11 +77,11 @@ struct ChatView: View {
     private var roomExecutions: [SummonJSONValue] { store.executionsForRoom(roomID) }
     private static let liveExecutionStatuses: Set<String> = ["opening", "running", "submitted", "waiting", "queued", "cooling_down", "needs_input", "awaiting_input"]
     private var workingBotIDs: Set<String>? {
-        store.isRoomOpen(roomID) ? store.workingBotIDsForRoom(roomID) : nil
+        room?.isArchived == true ? [] : store.workingBotIDsForRoom(roomID)
     }
 
     private func workMotion(for botID: String) -> String? {
-        workingBotIDs.map { $0.contains(botID) ? "work" : "idle" }
+        store.botMotion(for: botID, in: roomID)
     }
 
     private static func formatLiveText(_ raw: String?) -> String {
@@ -289,7 +289,8 @@ struct ChatView: View {
     }
 
     private func timelineRow(_ message: SummonMessage, previous: SummonMessage?, isFirst: Bool,
-                             handoffMap: [String: [SummonTaskHandoff]], lastBotByTask: [String: String]) -> some View {
+                             handoffMap: [String: [SummonTaskHandoff]], lastBotByTask: [String: String],
+                             isLatestAvatarForSender: Bool = false) -> some View {
         let gapSeconds: TimeInterval?
         if let date = SummonDate.parse(message.createdAt), let prior = SummonDate.parse(previous?.createdAt) {
             gapSeconds = date.timeIntervalSince(prior)
@@ -331,7 +332,14 @@ struct ChatView: View {
                 )
                 .padding(.top, showTimeDivider ? 0 : 12)
             } else {
-                MessageRow(message: message, roomID: roomID, previousID: previous?.id, grouped: grouped, attachedHandoffs: attachedHandoffs) {
+                MessageRow(
+                    message: message,
+                    roomID: roomID,
+                    previousID: previous?.id,
+                    grouped: grouped,
+                    attachedHandoffs: attachedHandoffs,
+                    isLatestAvatarForSender: isLatestAvatarForSender
+                ) {
                     store.setDraftReply(message.id, for: roomID)
                     composing = true
                 }
@@ -345,11 +353,29 @@ struct ChatView: View {
         let displayed = visibleMessages
         let handoffMap = handoffsByTask
         let lastBotByTask = lastBotMsgIdByTask
+        var lastAvatarBySender: [String: String] = [:]
+        for (idx, msg) in displayed.enumerated() where !msg.isOwn && msg.card == nil {
+            let prev: SummonMessage? = idx > 0 ? displayed[idx - 1] : nil
+            let gap: TimeInterval? = {
+                if let d = SummonDate.parse(msg.createdAt), let p = SummonDate.parse(prev?.createdAt) {
+                    return d.timeIntervalSince(p)
+                }
+                return nil
+            }()
+            let showDivider = idx == 0 || (gap.map { $0 >= 300 } ?? false)
+            let isGrouped = !showDivider && prev?.card == nil && prev?.senderId == msg.senderId
+                && (gap.map { (0...120).contains($0) } ?? true)
+            if !isGrouped {
+                lastAvatarBySender[msg.senderId] = msg.id
+            }
+        }
         let indexed = Array(displayed.enumerated())
         return ForEach(indexed, id: \.element.stableListID) { item in
             let previous: SummonMessage? = item.offset > 0 ? displayed[item.offset - 1] : nil
+            let isLatest = lastAvatarBySender[item.element.senderId] == item.element.id
             return timelineRow(item.element, previous: previous, isFirst: item.offset == 0,
-                               handoffMap: handoffMap, lastBotByTask: lastBotByTask)
+                               handoffMap: handoffMap, lastBotByTask: lastBotByTask,
+                               isLatestAvatarForSender: isLatest)
         }
     }
 
@@ -540,9 +566,9 @@ struct ChatView: View {
                 Button { showDetails = true } label: {
                     HStack(spacing: 7) {
                         if let bot = directBot {
-                            MemberAvatar(bot: bot, size: 24, motion: workMotion(for: bot.id))
+                            MemberAvatar(bot: bot, size: 24, motion: workMotion(for: bot.id), animated: true)
                         } else if let room {
-                            RoomAvatar(room: room, size: 24, showOutline: false, workingBotIDs: workingBotIDs)
+                            RoomAvatar(room: room, size: 24, showOutline: false, workingBotIDs: workingBotIDs, animated: !room.isArchived)
                         }
                         Text(title)
                             .summonFont(.subheadline, weight: .semibold)
@@ -2347,6 +2373,7 @@ private struct MessageRow: View {
     let previousID: String?
     let grouped: Bool
     var attachedHandoffs: [SummonTaskHandoff] = []
+    var isLatestAvatarForSender: Bool = false
     let onReply: () -> Void
 
     private var bot: SummonBot? { store.bots.first { $0.id == message.senderId } }
@@ -2363,7 +2390,12 @@ private struct MessageRow: View {
                 if grouped {
                     Color.clear.frame(width: 28, height: 1)
                 } else if let bot {
-                    MemberAvatar(bot: bot, size: 28)
+                    MemberAvatar(
+                        bot: bot,
+                        size: 28,
+                        motion: store.botMotion(for: bot.id, in: roomID),
+                        animated: isLatestAvatarForSender
+                    )
                 } else {
                     Image(systemName: "bolt.circle").foregroundStyle(.secondary).frame(width: 28, height: 28)
                 }
