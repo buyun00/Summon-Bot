@@ -1,6 +1,6 @@
 {
   "name": "summon-bot",
-  "version": "0.8.45",
+  "version": "0.8.46",
   "private": true,
   "license": "MIT",
   "description": "Pi Bots, rooms, files and connected execution sessions",
