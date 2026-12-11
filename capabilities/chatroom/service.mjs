@@ -624,14 +624,9 @@ export class ChatroomService {
     const openItems = this.listOpenPromptsForRoom(room, userName);
     if (openItems.length) return openItems;
     if (includeTaskFallback && this.platform?.tasks?.rawForRoom) {
-      const waitingTasks = this.platform.tasks.rawForRoom(room.id).filter(t => {
-        if (!t || t.status !== 'waiting' || t.user_replied_at) return false;
-        const hasAwaitingStep = Array.isArray(t.steps) && t.steps.some(s => s.status === 'awaiting_user');
-        const text = `${t.status_label || ''} ${t.waiting_reason || ''}`;
-        return Boolean(t.has_prompt || hasAwaitingStep || /(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|决定|意见)/i.test(text));
-      });
-      if (waitingTasks.length) {
-        const top = waitingTasks[0];
+      const lockedTasks = this.platform.tasks.rawForRoom(room.id).filter(t => t && t.gate?.locked);
+      if (lockedTasks.length) {
+        const top = lockedTasks[0];
         const senderId = top.owner_bot_id || room.lead_bot_id || null;
         const senderName = senderId ? (this.store.get('platform-bots', senderId)?.name || senderId) : null;
         return [{
@@ -641,9 +636,9 @@ export class ChatroomService {
           sequence: null,
           sender_id: senderId,
           sender_name: senderName,
-          title: String(top.status_label || top.title || '待你确认').trim().slice(0, 80),
-          preview: String(top.waiting_reason || top.live_summary || top.title || '').replace(/\s+/g, ' ').trim().slice(0, 140),
-          content: String(top.waiting_reason || top.live_summary || top.title || '').trim().slice(0, 600),
+          title: String(top.title || '待你确认').trim().slice(0, 80),
+          preview: String(top.gate?.reason || top.waiting_reason || top.title || '').replace(/\s+/g, ' ').trim().slice(0, 140),
+          content: String(top.gate?.reason || top.waiting_reason || top.title || '').trim().slice(0, 600),
           created_at: top.updated_at || top.created_at || null,
         }];
       }
@@ -1586,20 +1581,6 @@ export class ChatroomService {
       }
     });
     if (!closed.length) return [];
-    if (affectedTaskIds.size && this.platform?.tasks?.rawForRoom) {
-      const remainingOpen = this.listOpenPromptsForRoom(room, userName);
-      for (const taskId of affectedTaskIds) {
-        if (remainingOpen.some(p => p.task_id === taskId)) continue;
-        const task = this.platform.tasks.get(taskId);
-        if (task && task.room_id === roomId && task.status === 'waiting' && task.has_prompt && !task.user_replied_at) {
-          this.store.save('room-tasks', {
-            id: task.id,
-            has_prompt: false,
-            updated_at: nowIso,
-          });
-        }
-      }
-    }
     for (const msg of closed) {
       if (!msg.internalOnly) this.emit('message', msg);
     }
@@ -1700,7 +1681,7 @@ export class ChatroomService {
       }
     });
 
-    const taskResult = this.platform.tasks?.dismissWaiting
+    const taskResult = (taskId && this.platform.tasks?.dismissWaiting)
       ? this.platform.tasks.dismissWaiting(id, taskId)
       : { count: 0, botIds: [], removedTaskIds: [] };
     for (const botId of taskResult.botIds || []) targetBotIds.add(botId);

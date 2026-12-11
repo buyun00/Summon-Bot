@@ -708,11 +708,7 @@ class SummonStore(private val app: Context) {
     fun workStateForRoom(id: String): SummonRoomWorkState? = roomWorkStates[id] ?: room(id)?.workState
     fun tasksForRoom(id: String): List<SummonRoomTask> {
         val list = workStateForRoom(id)?.tasks ?: roomTasks[id] ?: room(id)?.tasks.orEmpty()
-        return list.filterNot { task ->
-            task.status == "cancelled"
-                || (task.status == "waiting" && task.hasPrompt && !task.userRepliedAt.isNullOrBlank())
-                || (task.status == "awaiting_user" && !task.userRepliedAt.isNullOrBlank())
-        }
+        return list.filterNot { it.status == "cancelled" }
     }
 
     private fun applyWorkState(roomId: String, workState: SummonRoomWorkState) {

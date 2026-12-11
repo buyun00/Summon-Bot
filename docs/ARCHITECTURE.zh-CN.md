@@ -25,6 +25,10 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 
 群活动序号曾把并行开工也视为冲突，先启动的工作可能挡住另一个成员的只读调查。现在快读根据职责和在途会话判断是否重复介入。建 Bot、建群和修改成员仍检查并发结构变化。普通 `open_session` 可以并行启动，内核不再对工作区加整仓写锁；跨端或共文件协作由编排层划清边界，并由 Task Observer 监控异常冲突。[群活动检查](../capabilities/platform/room-activity.mjs#L128-L143) · [任务观察轨](../bot/src/runtime/task-observer.mjs)
 
+### 任务面板与房级 TaskObserver 快读
+
+群任务统一采用**顶层并行目标 + 宏观阶段路线图**，不再维护多层 `parent_id` 子任务树，阶段更新默认按 `id` 增量合并以防误删前后阶段。非群主专员调用 `update_task` 时，变更进入本房**任务暂存池**，由一房一轨的 `TaskObserver`（群主的任务专属快读）统一分流：小进展（`live_summary`、里程碑、单调前进的阶段推进）直接更新面板而不唤醒群主；新建/改写目标、阶段拍板与统一收官则通过 `task.escalation` 升级给群主裁决。待答确认卡（`open_prompts`）与任务生命周期彻底解耦，网页、Tauri 桌面端、SwiftUI iOS 与 Compose Android 共享同一份 `work_state` 与垂直路线图面板，当前阶段下缩进直显重型活会话的 `work_summary`、耗时与日志入口。[任务状态机](../capabilities/platform/tasks.mjs) · [房级观察轨](../bot/src/runtime/task-observer.mjs)
+
 ## 状态由谁保存
 
 | 范围 | 保存什么 | 实现入口 |

@@ -212,6 +212,8 @@ function updateTaskPlatformArgs(args) {
   }
   if (out.steps !== undefined) out.steps = parseJsonIfString(out.steps);
   if (out.step_updates !== undefined) out.step_updates = parseJsonIfString(out.step_updates);
+  if (out.remove_step_ids !== undefined) out.remove_step_ids = parseJsonIfString(out.remove_step_ids);
+  if (out.replace_steps !== undefined) out.replace_steps = coerceBoolIfString(out.replace_steps);
   if (out.clear !== undefined) out.clear = coerceBoolIfString(out.clear);
   return out;
 }
@@ -265,12 +267,14 @@ const openSessionInput = object({
 }, ['engine', 'input']);
 const publicOpenSessionInput = { ...openSessionInput, properties: { ...openSessionInput.properties, workspace: { anyOf: [ref, text] } } };
 const configureSessionInput = object({ target: refOrId, work_summary: text }, ['target']);
-const taskStepStatus = oneOf('pending', 'in_progress', 'pending_verify', 'waiting', 'awaiting_user', 'done', 'blocked', 'skipped');
+const taskStepStatus = oneOf('pending', 'in_progress', 'waiting', 'done', 'blocked', 'skipped');
 const taskStepInput = object({
   id: text,
   title: text,
   owner: principal,
   status: taskStepStatus,
+  gate_hint: text,
+  insert_before: text,
   note: text,
 }, ['title']);
 const taskStepUpdate = object({
@@ -278,6 +282,8 @@ const taskStepUpdate = object({
   title: text,
   owner: principal,
   status: taskStepStatus,
+  gate_hint: text,
+  insert_before: text,
   note: text,
 }, ['id']);
 const taskGateInput = {
@@ -287,8 +293,6 @@ const taskGateInput = {
       kind: oneOf('user_approval'),
       total: { type: 'integer', minimum: 1 },
       current: { type: 'integer', minimum: 0 },
-      every_n: { type: 'integer', minimum: 1 },
-      next_at: { type: 'integer', minimum: 1 },
       label: text,
       reason: text,
       locked: flag,
@@ -298,12 +302,10 @@ const taskGateInput = {
 const updateTaskInput = object({
   room: roomOrId,
   task_id: text,
-  parent_id: { anyOf: [text, { type: 'null' }] },
   title: text,
   intent: oneOf('inquiry', 'execute'),
   done_criteria: text,
   status: text,
-  status_label: text,
   waiting_reason: text,
   gate: taskGateInput,
   owner: principal,
@@ -311,6 +313,8 @@ const updateTaskInput = object({
   live_summary: text,
   steps: array(taskStepInput),
   step_updates: array(taskStepUpdate),
+  remove_step_ids: array(text),
+  replace_steps: flag,
   clear: flag,
 });
 
@@ -426,6 +430,8 @@ const mStep = mObj({
   title: text,
   owner: text,
   status: taskStepStatus,
+  gate_hint: text,
+  insert_before: text,
   note: text,
 });
 const settingsActions = [
@@ -686,22 +692,22 @@ const definitions = [
   ['configure_session', 'Update work_summary on a Session.',
     mObj({ target: text, work_summary: text }, ['target']),
     configureSessionInput],
-  ['update_task', 'Create or update a Room Task (omit room for current Room). Supports optional parent_id (attach subtasks under a parent goal without ever overwriting the parent) and optional gate ({total?, current?, every_n?, next_at?, label?, reason?, locked?}) for platform-enforced user checkpoints. Wide-in / strict-out: specialists can start work, propose tasks, and update their assigned steps or submit status:"pending_verify"; only the Room Lead (Steward) or User may reorganize the task tree, edit parent goals/gates, lock a checkpoint gate (gate:{locked:true, reason:"..."}), or formally mark tasks completed/cleared. Once gate.locked=true, bots cannot unlock until the User clicks "继续下一阶段" or replies/confirms in chat (after which Steward may unlock via gate:{locked:false}). Core statuses: active | pending_verify | waiting | completed | cancelled. Never set cooling_down manually.',
+  ['update_task', 'Create or update a top-level Room Goal and its macro roadmap stages (omit room for current Room). Supports parallel top-level goals; steps represent macro stages and merge/upsert by id by default (pass remove_step_ids or replace_steps:true only to explicitly delete/replace stages). Room Lead (Steward) or User updates goals/gates directly; when a specialist calls update_task, the update is placed into the room Task Staging Pool for the Room TaskObserver fast-read to absorb minor progress or escalate major goal/stage changes to the Room Lead. Core statuses: active | waiting | completed | cancelled. Once gate.locked=true, bots cannot unlock until the User clicks Continue or replies/confirms in chat.',
     mObj({
       room: { type: 'string', description: 'Optional Room id/name (omit for current Room).' },
-      task_id: { type: 'string', description: 'Optional 8-char task id (omit to update sole active task or create new with title).' },
-      parent_id: { anyOf: [{ type: 'string' }, { type: 'null' }], description: 'Optional 8-char parent task id to attach a subtask/round under a parent goal (null for top-level).' },
+      task_id: { type: 'string', description: 'Optional 8-char goal id (omit to update sole active goal or create a new parallel goal with title).' },
       title: text,
       intent: oneOf('inquiry', 'execute'),
       done_criteria: text,
-      status: { type: 'string', description: '"active" | "pending_verify" | "waiting" | "completed" | "cancelled" (or a short waiting phrase).' },
-      status_label: { type: 'string', description: 'Optional short badge label (2–24 chars).' },
-      waiting_reason: { type: 'string', description: 'Optional concise reason for waiting.' },
-      gate: { anyOf: [{ type: 'null' }, mObj({ kind: oneOf('user_approval'), total: integer, current: integer, every_n: integer, next_at: integer, label: text, reason: text, locked: flag })], description: 'Optional platform-enforced user confirmation gate on a goal (Steward/User only: pass {total, every_n} for auto-lock checkpoints or {locked:true, reason} to lock a stage checkpoint immediately; once locked, bots cannot unlock until the User clicks Continue or replies/confirms in chat; pass null to clear when unlocked).' },
+      status: { type: 'string', description: '"active" | "waiting" | "completed" | "cancelled".' },
+      waiting_reason: { type: 'string', description: 'Optional concise reason when status is "waiting".' },
+      gate: { anyOf: [{ type: 'null' }, mObj({ kind: oneOf('user_approval'), total: integer, current: integer, label: text, reason: text, locked: flag })], description: 'Optional platform-enforced user confirmation gate (Steward/User only: pass {locked:true, reason} to lock a stage checkpoint; once locked, bots cannot unlock until the User clicks Continue or replies/confirms in chat; pass null to clear when unlocked).' },
       owner: text,
       live_summary: text,
       steps: array(mStep),
       step_updates: array(mStep),
+      remove_step_ids: { type: 'array', items: text, description: 'Optional stage ids to explicitly remove.' },
+      replace_steps: { type: 'boolean', description: 'Set true only when intentionally replacing the entire stage list (default false = upsert by id).' },
       clear: flag,
     }),
     updateTaskInput,

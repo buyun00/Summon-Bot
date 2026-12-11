@@ -136,12 +136,11 @@ export class RoomDreamer {
       .filter(task => !['completed', 'cancelled'].includes(task.status))
       .map(task => ({
         id: task.id,
-        ...(task.parent_id ? { parent_id: task.parent_id } : {}),
         title: task.title,
         status: task.status,
         intent: task.intent || 'inquiry',
         ...(task.done_criteria ? { done_criteria: task.done_criteria } : {}),
-        ...(task.gate ? { gate: { total: task.gate.total ?? null, current: task.gate.current ?? 0, every_n: task.gate.every_n ?? null, next_at: task.gate.next_at ?? null, locked: Boolean(task.gate.locked), ...(task.gate.reason ? { reason: task.gate.reason } : {}) } } : {}),
+        ...(task.gate ? { gate: { total: task.gate.total ?? null, current: task.gate.current ?? 0, locked: Boolean(task.gate.locked), ...(task.gate.reason ? { reason: task.gate.reason } : {}) } } : {}),
         owner_bot_id: task.owner_bot_id || null,
         ...(task.live_summary ? { live_summary: task.live_summary } : {}),
       }));

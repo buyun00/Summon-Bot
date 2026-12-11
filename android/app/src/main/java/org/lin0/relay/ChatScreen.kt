@@ -374,13 +374,9 @@ fun ChatScreen(
     val waitingUserTask = remember(roomTasks, room?.isArchived) {
         if (room?.isArchived == true) null
         else roomTasks.firstOrNull { t ->
-            t.isWaiting && !t.isGateLocked && t.userRepliedAt.isNullOrBlank() && t.effectiveRuntimeStatus == null && (
-                t.status == "awaiting_user" ||
-                    t.hasPrompt ||
-                    t.steps.any { it.status == "awaiting_user" } ||
-                    Regex("(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|决定|意见)")
-                        .containsMatchIn("${t.statusLabel.orEmpty()} ${t.waitingReason.orEmpty()}")
-                )
+            t.isWaiting && !t.isGateLocked && t.effectiveRuntimeStatus == null &&
+                Regex("(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|决定|意见)")
+                    .containsMatchIn(t.waitingReason.orEmpty())
         }
     }
     val isAwaitingReply = unansweredStructuredPrompts.isEmpty() && pendingInputExecutions.isEmpty() &&
@@ -743,6 +739,14 @@ fun ChatScreen(
                     roomExecutions = roomExecutions,
                     activeBotItems = activeBotItems,
                     onOpenExecution = { ref -> activeExecutionRef = ref },
+                    onJumpPrompt = { msgId ->
+                        executionsExpanded = false
+                        val index = visibleMessages.indexOfFirst { it.id == msgId }
+                        if (index >= 0) {
+                            nearBottom = false
+                            scope.launch { listState.animateScrollToItem(index + if (store.canLoadOlder(roomID)) 1 else 0) }
+                        }
+                    },
                     onCancelTask = { task -> confirmStopTask = task },
                     onStopRoom = {
                         stopRoomPauseWakeups = true
@@ -1345,10 +1349,16 @@ fun ChatScreen(
     }
 
     confirmStopTask?.let { taskToStop ->
+        val isIdleWaiting = isAndroidIdleWaitingTask(taskToStop)
         AlertDialog(
             onDismissRequest = { confirmStopTask = null },
-            title = { Text("取消此项任务？") },
-            text = { Text("将取消「${taskToStop.title}」并立即结束关联的工作进程。") },
+            title = { Text(if (isIdleWaiting) "关闭此项任务？" else "取消此项任务？") },
+            text = {
+                Text(
+                    if (isIdleWaiting) "将从任务面板移除搁置任务「${taskToStop.title}」，不影响群内其他对话。"
+                    else "将取消「${taskToStop.title}」并立即结束关联的工作进程。"
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     val target = taskToStop
@@ -1357,7 +1367,7 @@ fun ChatScreen(
                         runCatching { store.stopRoomTask(roomID, target.id) }
                             .onFailure { localError = it.localizedMessage }
                     }
-                }) { Text("取消此项", color = Color(0xFFE53935)) }
+                }) { Text(if (isIdleWaiting) "关闭" else "取消此项", color = Color(0xFFE53935)) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmStopTask = null }) { Text("返回") }
@@ -1366,21 +1376,33 @@ fun ChatScreen(
     }
 }
 
-private enum class AndroidWorkRowKind { TASK, EXECUTION, LIVE }
+private fun isAndroidIdleWaitingTask(task: SummonRoomTask): Boolean =
+    task.status == "waiting" && !task.isGateLocked && (task.liveness?.liveSessionCount ?: 0) == 0
 
-private data class AndroidWorkDrawerRow(
+private data class AndroidWorkLiveExecItem(
     val id: String,
-    val kind: AndroidWorkRowKind,
-    val task: SummonRoomTask? = null,
-    val title: String,
-    val owner: String,
+    val actorName: String,
+    val summaryText: String,
     val isWarn: Boolean,
     val isLive: Boolean,
-    val activity: String,
+    val isHeavy: Boolean,
     val startedAtMs: Long? = null,
     val execRef: SummonReference? = null,
-    val steps: List<SummonTaskStep> = emptyList(),
 )
+
+private data class AndroidWorkGoalModel(
+    val task: SummonRoomTask,
+    val matchedCount: Int,
+    val displayExecs: List<AndroidWorkLiveExecItem>,
+)
+
+private fun formatAndroidGoalProgress(task: SummonRoomTask): String {
+    if (!task.progress.isNullOrBlank()) return task.progress
+    if (task.steps.size > 1) return "${task.doneCount}/${task.totalCount}"
+    val total = task.gate?.total
+    if (total != null && total > 0) return "${minOf(total, task.gate.current ?: 0)}/$total"
+    return ""
+}
 
 private fun parseWorkIsoMillis(raw: String?): Long? {
     if (raw.isNullOrBlank()) return null
@@ -1531,7 +1553,8 @@ private fun WorkStatusBand(
 
 @Composable
 private fun WorkOverflowMenuButton(
-    singleTask: SummonRoomTask?,
+    singleGoal: SummonRoomTask?,
+    singleGoalIdle: Boolean,
     hasMoreThanOne: Boolean,
     isGateLocked: Boolean,
     onCancelTask: (SummonRoomTask) -> Unit,
@@ -1547,19 +1570,29 @@ private fun WorkOverflowMenuButton(
             Icon(Icons.Filled.MoreHoriz, "更多操作", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            if (singleTask != null && hasMoreThanOne) {
+            if (singleGoal != null && (singleGoalIdle || hasMoreThanOne)) {
                 DropdownMenuItem(
-                    text = { Text("取消当前项", color = Color(0xFFE53935)) },
+                    text = {
+                        Text(
+                            if (singleGoalIdle) (if (hasMoreThanOne) "关闭此项" else "关闭任务") else "取消当前项",
+                            color = Color(0xFFE53935),
+                        )
+                    },
                     onClick = {
                         menuOpen = false
-                        onCancelTask(singleTask)
+                        onCancelTask(singleGoal)
                     },
                 )
             }
             DropdownMenuItem(
                 text = {
                     Text(
-                        if (isGateLocked) "结束任务" else if (hasMoreThanOne) "停止全部" else "停止任务",
+                        when {
+                            isGateLocked -> "结束任务"
+                            singleGoalIdle -> if (hasMoreThanOne) "停止全部" else "停止本群"
+                            hasMoreThanOne -> "停止全部"
+                            else -> "停止任务"
+                        },
                         color = Color(0xFFE53935),
                     )
                 },
@@ -1573,6 +1606,102 @@ private fun WorkOverflowMenuButton(
 }
 
 @Composable
+private fun WorkLiveExecRow(
+    exec: AndroidWorkLiveExecItem,
+    indented: Boolean,
+    onOpenExecution: (SummonReference) -> Unit,
+) {
+    val palette = LocalSummonPalette.current
+    val baseMod = Modifier
+        .fillMaxWidth()
+        .padding(start = if (indented) 12.dp else 2.dp, top = 2.dp, bottom = 2.dp)
+    val rowMod = if (exec.execRef != null) {
+        baseMod.clip(RoundedCornerShape(6.dp)).clickable { onOpenExecution(exec.execRef) }.padding(vertical = 2.dp)
+    } else {
+        baseMod.padding(vertical = 2.dp)
+    }
+    Row(
+        modifier = rowMod,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        WorkStatusDot(isWarn = exec.isWarn, isLive = exec.isLive)
+        Text(
+            "${exec.actorName} · ${exec.summaryText}",
+            style = MaterialTheme.typography.labelSmall,
+            color = if (exec.isWarn) palette.warn else palette.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (exec.isLive && exec.startedAtMs != null && exec.startedAtMs > 0L) {
+            WorkElapsedClockText(exec.startedAtMs)
+        }
+        if (exec.execRef != null) {
+            Text("日志 ›", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+        }
+    }
+}
+
+@Composable
+private fun WorkActiveStageInner(
+    task: SummonRoomTask,
+    displayExecs: List<AndroidWorkLiveExecItem>,
+    livenessState: String,
+    onOpenExecution: (SummonReference) -> Unit,
+) {
+    val palette = LocalSummonPalette.current
+    when {
+        displayExecs.isNotEmpty() -> {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                displayExecs.forEach { ex ->
+                    WorkLiveExecRow(exec = ex, indented = true, onOpenExecution = onOpenExecution)
+                }
+            }
+        }
+        task.isGateLocked -> {
+            Text(
+                "● ${task.gate?.reason?.takeIf(String::isNotBlank) ?: "已完成当前阶段，等你确认"}",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.warn,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 12.dp),
+            )
+        }
+        task.stalled || livenessState == "stalled" || livenessState == "quiet" -> {
+            val mins = maxOf(1, ((task.liveness?.silentMs ?: 120_000L) / 60_000L).toInt())
+            Text(
+                "无运行进程 · $mins 分钟没动静",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.warn,
+                modifier = Modifier.padding(start = 12.dp),
+            )
+        }
+        task.status == "waiting" -> {
+            Text(
+                task.waitingReason?.takeIf(String::isNotBlank) ?: "等待中",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.warn,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 12.dp),
+            )
+        }
+        !task.liveSummary.isNullOrBlank() -> {
+            Text(
+                task.liveSummary,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 12.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun WorkPanelDrawer(
     store: SummonStore,
     roomTasks: List<SummonRoomTask>,
@@ -1580,6 +1709,7 @@ private fun WorkPanelDrawer(
     roomExecutions: List<SummonJson>,
     activeBotItems: List<ActiveBotStatus>,
     onOpenExecution: (SummonReference) -> Unit,
+    onJumpPrompt: (String) -> Unit,
     onCancelTask: (SummonRoomTask) -> Unit,
     onStopRoom: () -> Unit,
     onApproveGate: (SummonRoomTask) -> Unit,
@@ -1587,122 +1717,77 @@ private fun WorkPanelDrawer(
     onPauseWakeup: (SummonRoomWorkWakeup) -> Unit,
 ) {
     val palette = LocalSummonPalette.current
+    var expandedDoneGoalIds by remember { mutableStateOf(setOf<String>()) }
+
+    val openPrompts = workState?.openPrompts.orEmpty()
     val liveExecs = (workState?.liveExecutions ?: roomExecutions)
-        .filter { it["status"].stringValue in LIVE_EXECUTION_STATUSES }
+        .filter { it["status"].stringValue in LIVE_EXECUTION_STATUSES && it["execution_ref"]["kind"].string == "session" }
         .sortedByDescending { it["updated_at"].string ?: it["created_at"].string.orEmpty() }
     val wakeups = workState?.activeWakeups.orEmpty()
-
-    val parentIds = roomTasks.mapNotNull { it.parentId?.takeIf(String::isNotBlank) }.toSet()
-    val roots = roomTasks.filter { it.parentId.isNullOrBlank() }
-    val leaves = roomTasks.filter { it.id !in parentIds }
-    val displayTasks = leaves.ifEmpty { roomTasks }
-    val parentGoal = if (roots.size == 1 && leaves.any { it.parentId == roots[0].id }) roots[0] else null
     val lockedTask = roomTasks.firstOrNull { it.isGateLocked }
-    val stalledTask = if (lockedTask == null) displayTasks.firstOrNull { it.stalled } else null
+    val stalledTask = if (lockedTask == null) roomTasks.firstOrNull { it.stalled } else null
 
-    val boundSessionIds = mutableSetOf<String>()
-    val rows = mutableListOf<AndroidWorkDrawerRow>()
-
-    for (task in displayTasks) {
-        val sessionSet = task.sessionIds.toSet()
-        val liveExec = liveExecs.firstOrNull { ex ->
-            ex["task_id"].string == task.id || ex["execution_ref"]["id"].string?.let { it in sessionSet } == true
-        }
-        liveExec?.get("execution_ref")?.get("id")?.string?.let(boundSessionIds::add)
-        val activeOwner = task.currentStep?.owner?.takeIf { it.isNotBlank() && it != "user" } ?: task.ownerBotId
-        val ownerName = when {
-            task.status == "completed" -> "已完成"
-            activeOwner.isNullOrBlank() -> ""
-            activeOwner == "user" -> "你"
-            else -> store.name(activeOwner)
-        }
-        val livenessState = task.liveness?.state ?: if (liveExec != null) "working" else if (task.isWaiting) "waiting" else "idle"
-        val isLive = livenessState == "working" && !task.isGateLocked && task.status != "completed"
-        val isWarn = task.status != "completed" && !isLive
-        val activity = when {
-            task.status == "completed" -> task.liveSummary?.takeIf(String::isNotBlank) ?: "已完成"
-            task.isGateLocked -> task.gate?.reason?.takeIf(String::isNotBlank) ?: "等你确认"
-            task.status == "pending_verify" -> "已交差 · 待核实"
-            task.isWaiting -> task.waitingReason?.takeIf(String::isNotBlank) ?: task.statusLabel?.takeIf(String::isNotBlank) ?: "等待中"
-            liveExec != null -> {
-                val eng = formatWorkEngineLabel(liveExec)
-                val prog = liveExec["live_progress"].string ?: task.liveSummary ?: liveExec["work_summary"].string ?: "运行中"
-                "$eng · $prog"
-            }
-            livenessState == "stalled" || livenessState == "quiet" -> {
-                val mins = maxOf(1, ((task.liveness?.silentMs ?: 120_000L) / 60_000L).toInt())
-                "无运行进程 · $mins 分钟没动静"
-            }
-            !task.liveSummary.isNullOrBlank() -> task.liveSummary
-            else -> task.currentStep?.title ?: "推进中"
-        }
-        val startedMs = parseWorkIsoMillis(liveExec?.get("created_at")?.string ?: task.createdAt)
-        val execRef = liveExec?.let { SummonReference.parse(it["execution_ref"]) }
-        rows += AndroidWorkDrawerRow(
-            id = "task:${task.id}",
-            kind = AndroidWorkRowKind.TASK,
-            task = task,
-            title = task.title,
-            owner = ownerName,
-            isWarn = isWarn,
-            isLive = isLive,
-            activity = activity,
-            startedAtMs = if (isLive) startedMs else null,
-            execRef = execRef,
-            steps = task.steps,
-        )
-    }
-
-    for (ex in liveExecs) {
-        if (ex["execution_ref"]["kind"].string != "session") continue
-        val exId = ex["execution_ref"]["id"].string ?: continue
-        if (exId in boundSessionIds) continue
+    fun toLiveExecItem(ex: SummonJson): AndroidWorkLiveExecItem {
+        val exId = ex["execution_ref"]["id"].string ?: ex["id"].string ?: ex.hashCode().toString()
         val botId = ex["execution_actor"]["id"].string ?: ex["bot_id"].string
-        val isWait = ex["status"].stringValue in setOf("cooling_down", "needs_input", "awaiting_input")
-        val startedMs = parseWorkIsoMillis(ex["created_at"].string)
         val eng = formatWorkEngineLabel(ex)
-        val activity = if (isWait) {
-            ex["waiting_reason"].string ?: ex["pending_requests"].array?.firstOrNull()?.get("question")?.string ?: "等待中"
+        val actorName = botId?.let { store.name(it) } ?: eng
+        val status = ex["status"].stringValue
+        val isWait = status in setOf("cooling_down", "needs_input", "awaiting_input")
+        val summaryText = if (isWait) {
+            ex["waiting_reason"].string?.takeIf(String::isNotBlank)
+                ?: ex["pending_requests"].array?.firstOrNull()?.get("question")?.string?.takeIf(String::isNotBlank)
+                ?: if (status == "cooling_down") "配额冷却中" else "等待输入"
         } else {
-            "$eng · ${ex["live_progress"].string ?: "运行中"}"
+            ex["work_summary"].string?.trim()?.takeIf(String::isNotBlank)
+                ?: ex["live_progress"].string?.trim()?.takeIf(String::isNotBlank)
+                ?: "$eng 运行中"
         }
-        rows += AndroidWorkDrawerRow(
-            id = "exec:$exId",
-            kind = AndroidWorkRowKind.EXECUTION,
-            title = ex["work_summary"].string ?: eng,
-            owner = botId?.let { store.name(it) } ?: eng,
+        val isHeavy = ex["is_heavy"].bool != false
+        val startedMs = parseWorkIsoMillis(ex["created_at"].string)
+        return AndroidWorkLiveExecItem(
+            id = exId,
+            actorName = actorName,
+            summaryText = summaryText,
             isWarn = isWait,
             isLive = !isWait,
-            activity = activity,
+            isHeavy = isHeavy,
             startedAtMs = if (!isWait) startedMs else null,
             execRef = SummonReference.parse(ex["execution_ref"]),
         )
     }
 
-    if (rows.isEmpty()) {
-        for (item in activeBotItems) {
-            rows += AndroidWorkDrawerRow(
-                id = "live:${item.key}",
-                kind = AndroidWorkRowKind.LIVE,
-                title = item.status,
-                owner = item.name,
-                isWarn = false,
-                isLive = true,
-                activity = "思考中",
-                execRef = item.ref,
-            )
+    val boundSessionIds = mutableSetOf<String>()
+    val goals = roomTasks.map { task ->
+        val sessionSet = task.sessionIds.toSet()
+        val matched = liveExecs.filter { ex ->
+            ex["task_id"].string == task.id || ex["execution_ref"]["id"].string?.let { it in sessionSet } == true
         }
+        matched.forEach { ex -> ex["execution_ref"]["id"].string?.let(boundSessionIds::add) }
+        val items = matched.map(::toLiveExecItem)
+        val heavy = items.filter { it.isHeavy }
+        AndroidWorkGoalModel(
+            task = task,
+            matchedCount = matched.size,
+            displayExecs = heavy.ifEmpty { items.take(1) },
+        )
     }
 
-    if (rows.isEmpty() && parentGoal == null && wakeups.isEmpty()) return
+    val unboundItems = liveExecs.mapNotNull { ex ->
+        val exId = ex["execution_ref"]["id"].string ?: return@mapNotNull null
+        if (exId in boundSessionIds) return@mapNotNull null
+        toLiveExecItem(ex)
+    }
+    val heavyLoose = unboundItems.filter { it.isHeavy }
+    val looseExecs = heavyLoose.ifEmpty { unboundItems }
+    val fallbackLive = if (goals.isEmpty() && looseExecs.isEmpty()) activeBotItems else emptyList()
 
-    val isMulti = rows.size > 1
-    val singleTask = if (!isMulti) rows.firstOrNull()?.task else null
-    val hasMoreThanOne = isMulti || parentGoal != null || wakeups.isNotEmpty()
-    val parentProgress = parentGoal?.gate?.total?.takeIf { it > 0 }?.let { total ->
-        val cur = minOf(total, (parentGoal.gate.current ?: 0) + if (rows.any { it.kind == AndroidWorkRowKind.TASK && it.owner != "已完成" }) 1 else 0)
-        "$cur/$total"
-    }.orEmpty()
+    if (goals.isEmpty() && looseExecs.isEmpty() && fallbackLive.isEmpty() && openPrompts.isEmpty() && wakeups.isEmpty()) return
+
+    val multiGoal = goals.size > 1
+    val hasMoreThanOne = multiGoal || (goals.size + looseExecs.size) > 1 || wakeups.isNotEmpty()
+    val singleGoal = if (goals.size == 1) goals[0].task else null
+    val singleGoalIdle = singleGoal != null && singleGoal.status == "waiting" && !singleGoal.isGateLocked && goals[0].matchedCount == 0
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -1714,60 +1799,69 @@ private fun WorkPanelDrawer(
             Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (parentGoal != null) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+            if (openPrompts.isNotEmpty()) {
+                val prompt = openPrompts.first()
+                val promptLabel = prompt.title?.takeIf(String::isNotBlank)
+                    ?: prompt.preview?.takeIf(String::isNotBlank)
+                    ?: "点击查看"
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.warn.copy(alpha = 0.10f),
+                    border = BorderStroke(0.7.dp, palette.warn.copy(alpha = 0.28f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onJumpPrompt(prompt.messageId) },
                 ) {
-                    Text(
-                        parentGoal.title,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (parentProgress.isNotEmpty()) {
-                        Text(parentProgress, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        WorkStatusDot(isWarn = true, isLive = false)
+                        Text(
+                            "待你确认 · $promptLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.warn,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text("查看 ›", style = MaterialTheme.typography.labelSmall, color = palette.warn.copy(alpha = 0.85f))
                     }
-                    Spacer(Modifier.weight(1f))
-                    WorkOverflowMenuButton(
-                        singleTask = singleTask,
-                        hasMoreThanOne = hasMoreThanOne,
-                        isGateLocked = lockedTask != null,
-                        onCancelTask = onCancelTask,
-                        onStopRoom = onStopRoom,
-                    )
                 }
-                HorizontalDivider(color = palette.hairline)
             }
 
             Column(
-                Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                rows.forEachIndexed { idx, row ->
+                goals.forEachIndexed { idx, model ->
                     if (idx > 0) HorizontalDivider(color = palette.hairline.copy(alpha = 0.55f))
-                    Column(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    val task = model.task
+                    val steps = task.steps
+                    val livenessState = task.liveness?.state
+                        ?: if (model.displayExecs.isNotEmpty()) "working" else if (task.isWaiting) "waiting" else "idle"
+                    val isGoalLive = livenessState == "working" && !task.isGateLocked && task.status != "completed"
+                    val isGoalWarn = task.status != "completed" && !isGoalLive
+                    val progText = formatAndroidGoalProgress(task)
+                    val isIdleWaiting = task.status == "waiting" && !task.isGateLocked && model.matchedCount == 0
+
+                    Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Row(
-                                modifier = if (row.execRef != null) {
-                                    Modifier.weight(1f).clip(RoundedCornerShape(6.dp)).clickable { onOpenExecution(row.execRef) }
-                                } else {
-                                    Modifier.weight(1f)
-                                },
+                                Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                WorkStatusDot(isWarn = row.isWarn, isLive = row.isLive)
+                                WorkStatusDot(isWarn = isGoalWarn, isLive = isGoalLive)
                                 Text(
-                                    row.title,
+                                    task.title,
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface,
@@ -1775,27 +1869,25 @@ private fun WorkPanelDrawer(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
-                                if (row.owner.isNotEmpty()) {
-                                    Text(row.owner, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary, maxLines = 1)
+                                if (progText.isNotEmpty()) {
+                                    Text(progText, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary, maxLines = 1)
                                 }
                             }
-                            if (row.isLive && row.startedAtMs != null && row.startedAtMs > 0L) {
-                                WorkElapsedClockText(row.startedAtMs)
-                            }
-                            if (isMulti && row.task != null) {
+                            if (multiGoal) {
                                 Text(
-                                    "取消",
+                                    if (isIdleWaiting) "关闭" else "取消",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.textSecondary,
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .clickable { onCancelTask(row.task) }
+                                        .clickable { onCancelTask(task) }
                                         .padding(horizontal = 6.dp, vertical = 2.dp),
                                 )
                             }
-                            if (parentGoal == null && idx == 0) {
+                            if (idx == 0) {
                                 WorkOverflowMenuButton(
-                                    singleTask = singleTask,
+                                    singleGoal = singleGoal,
+                                    singleGoalIdle = singleGoalIdle,
                                     hasMoreThanOne = hasMoreThanOne,
                                     isGateLocked = lockedTask != null,
                                     onCancelTask = onCancelTask,
@@ -1803,52 +1895,270 @@ private fun WorkPanelDrawer(
                                 )
                             }
                         }
+
+                        when {
+                            task.status == "completed" -> {
+                                Text(
+                                    "✓ 已完成交付",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.ok,
+                                    modifier = Modifier.padding(start = 14.dp),
+                                )
+                            }
+                            steps.size > 1 -> {
+                                val doneStages = steps.filter { it.status == "done" || it.status == "skipped" }
+                                val activeStage = steps.firstOrNull { it.status == "in_progress" }
+                                    ?: steps.firstOrNull { it.status == "waiting" || it.status == "blocked" }
+                                    ?: steps.firstOrNull { it.status == "pending" }
+                                val pendingStages = steps.filter { st ->
+                                    st.id != activeStage?.id && st.status != "done" && st.status != "skipped"
+                                }
+                                val doneExpanded = task.id in expandedDoneGoalIds
+
+                                Column(
+                                    Modifier.fillMaxWidth().padding(start = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    if (doneStages.isNotEmpty()) {
+                                        if (doneStages.size == 1 && !doneExpanded) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Text("✓", style = MaterialTheme.typography.labelSmall, color = palette.ok)
+                                                Text(
+                                                    doneStages[0].title,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        } else {
+                                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .clickable {
+                                                            expandedDoneGoalIds = if (doneExpanded) {
+                                                                expandedDoneGoalIds - task.id
+                                                            } else {
+                                                                expandedDoneGoalIds + task.id
+                                                            }
+                                                        }
+                                                        .padding(vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                ) {
+                                                    Text("✓", style = MaterialTheme.typography.labelSmall, color = palette.ok)
+                                                    Text(
+                                                        "已完成 ${doneStages.size} 个阶段",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = palette.textSecondary,
+                                                    )
+                                                    Text(
+                                                        if (doneExpanded) "▾" else "▸",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = palette.textTertiary,
+                                                    )
+                                                }
+                                                if (doneExpanded) {
+                                                    Column(
+                                                        Modifier.padding(start = 12.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                    ) {
+                                                        doneStages.forEach { st ->
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                            ) {
+                                                                Text("✓", style = MaterialTheme.typography.labelSmall, color = palette.ok.copy(alpha = 0.85f))
+                                                                Text(
+                                                                    st.title,
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = palette.textSecondary,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (activeStage != null) {
+                                        val ownerName = activeStage.owner
+                                            ?.takeIf { it.isNotBlank() && it != "user" }
+                                            ?.let { store.name(it) }
+                                            .orEmpty()
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = palette.surface.copy(alpha = 0.55f),
+                                            border = BorderStroke(
+                                                0.7.dp,
+                                                if (isGoalWarn) palette.warn.copy(alpha = 0.32f) else palette.bubbleStroke,
+                                            ),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(
+                                                Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Row(
+                                                    Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        "●",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (isGoalWarn) palette.warn else palette.ok,
+                                                    )
+                                                    Text(
+                                                        activeStage.title,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
+                                                    if (ownerName.isNotEmpty()) {
+                                                        Text(
+                                                            ownerName,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = palette.textSecondary,
+                                                            maxLines = 1,
+                                                        )
+                                                    }
+                                                }
+                                                WorkActiveStageInner(
+                                                    task = task,
+                                                    displayExecs = model.displayExecs,
+                                                    livenessState = livenessState,
+                                                    onOpenExecution = onOpenExecution,
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        WorkActiveStageInner(
+                                            task = task,
+                                            displayExecs = model.displayExecs,
+                                            livenessState = livenessState,
+                                            onOpenExecution = onOpenExecution,
+                                        )
+                                    }
+
+                                    if (pendingStages.isNotEmpty()) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            pendingStages.forEach { st ->
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                ) {
+                                                    Text("○", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                                                    Text(
+                                                        st.title,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = palette.textSecondary.copy(alpha = 0.85f),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
+                                                    if (st.gateHint) {
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = palette.warn.copy(alpha = 0.12f),
+                                                        ) {
+                                                            Text(
+                                                                "确认点",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = palette.warn,
+                                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            else -> {
+                                Box(Modifier.padding(start = 12.dp)) {
+                                    WorkActiveStageInner(
+                                        task = task,
+                                        displayExecs = model.displayExecs,
+                                        livenessState = livenessState,
+                                        onOpenExecution = onOpenExecution,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (looseExecs.isNotEmpty()) {
+                    if (goals.isNotEmpty()) HorizontalDivider(color = palette.hairline.copy(alpha = 0.55f))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
-                            modifier = (if (row.execRef != null) {
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { onOpenExecution(row.execRef) }
-                            } else {
-                                Modifier.fillMaxWidth()
-                            }).padding(start = 16.dp),
+                            Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                row.activity,
+                                if (goals.isEmpty()) "正在执行" else "其他活进程",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (row.isWarn) palette.warn else palette.textSecondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textSecondary,
                             )
-                            if (row.execRef != null) {
-                                Text("日志 ›", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+                            Spacer(Modifier.weight(1f))
+                            if (goals.isEmpty()) {
+                                WorkOverflowMenuButton(
+                                    singleGoal = null,
+                                    singleGoalIdle = false,
+                                    hasMoreThanOne = hasMoreThanOne,
+                                    isGateLocked = lockedTask != null,
+                                    onCancelTask = onCancelTask,
+                                    onStopRoom = onStopRoom,
+                                )
                             }
                         }
-                        if (row.steps.size > 1) {
+                        looseExecs.forEach { ex ->
+                            WorkLiveExecRow(exec = ex, indented = false, onOpenExecution = onOpenExecution)
+                        }
+                    }
+                }
+
+                if (fallbackLive.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        fallbackLive.forEachIndexed { idx, item ->
                             Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 16.dp)
-                                    .horizontalScroll(rememberScrollState()),
+                                Modifier.fillMaxWidth().padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                row.steps.forEachIndexed { sIdx, step ->
-                                    val marker = when (step.status) {
-                                        "done" -> "✓"
-                                        "in_progress" -> "●"
-                                        else -> "○"
-                                    }
-                                    Text(
-                                        "$marker ${step.title}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (step.status == "in_progress") FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (step.status == "in_progress") MaterialTheme.colorScheme.onSurface else palette.textSecondary,
-                                        maxLines = 1,
+                                WorkStatusDot(isWarn = false, isLive = true)
+                                Text(
+                                    "${item.name} · ${item.status}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (idx == 0 && goals.isEmpty() && looseExecs.isEmpty()) {
+                                    WorkOverflowMenuButton(
+                                        singleGoal = null,
+                                        singleGoalIdle = false,
+                                        hasMoreThanOne = hasMoreThanOne,
+                                        isGateLocked = false,
+                                        onCancelTask = onCancelTask,
+                                        onStopRoom = onStopRoom,
                                     )
-                                    if (sIdx < row.steps.size - 1) {
-                                        Text("›", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
-                                    }
                                 }
                             }
                         }

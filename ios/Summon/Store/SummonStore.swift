@@ -699,12 +699,7 @@ final class SummonStore {
     func workStateForRoom(_ id: String) -> SummonRoomWorkState? { roomWorkStates[id] ?? room(id: id)?.work_state }
     func tasksForRoom(_ id: String) -> [SummonRoomTask] {
         let list = workStateForRoom(id)?.tasks ?? roomTasks[id] ?? room(id: id)?.tasks ?? []
-        return list.filter { task in
-            if task.status == "cancelled" { return false }
-            let answeredPrompt = (task.status == "waiting" && task.has_prompt == true && !(task.user_replied_at ?? "").isEmpty)
-                || (task.status == "awaiting_user" && !(task.user_replied_at ?? "").isEmpty)
-            return !answeredPrompt
-        }
+        return list.filter { $0.status != "cancelled" }
     }
 
     private func decodeWorkState(from value: SummonJSONValue) -> SummonRoomWorkState? {

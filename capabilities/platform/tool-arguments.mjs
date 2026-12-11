@@ -265,9 +265,6 @@ export function normalizeToolArgs(platform, name, rawArgs, context) {
       }
       const targetRoomId = typeof args.room === 'string' ? args.room : args.room?.id;
       if (args.task_id != null) args.task_id = platform.resolveHandle(args.task_id, 'task', context, { roomId: targetRoomId });
-      if (typeof args.parent_id === 'string' && args.parent_id.trim()) {
-        args.parent_id = platform.resolveHandle(args.parent_id, 'task', context, { roomId: targetRoomId });
-      }
       if (typeof args.owner === 'string') args.owner = platform.resolveHandle(args.owner, 'bot', context);
       if (args.origin_message_id != null) args.origin_message_id = platform.resolveHandle(args.origin_message_id, 'event', context, { roomId: targetRoomId });
       break;

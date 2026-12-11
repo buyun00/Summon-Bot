@@ -16,20 +16,17 @@ export function runtimeFactSignature(text) {
           room: parsed.room?.id ?? null,
           tasks: (parsed.tasks || []).map(task => ({
             id: task.id,
-            parent_id: task.parent_id ?? null,
             title: task.title,
             done_criteria: task.done_criteria,
             status: task.status,
-            status_label: task.status_label ?? null,
             runtime_status: task.runtime_status ?? null,
-            gate: task.gate ? [task.gate.current ?? 0, task.gate.total ?? null, task.gate.next_at ?? null, Boolean(task.gate.locked)] : null,
+            gate: task.gate ? [task.gate.current ?? 0, task.gate.total ?? null, Boolean(task.gate.locked)] : null,
             intent: task.intent || 'inquiry',
             owner_bot_id: task.owner_bot_id || null,
             alert_id: task.alert?.id ?? null,
             cooldown_until: task.cooldown_until ?? null,
             waiting_reason: task.waiting_reason ?? null,
             stalled: Boolean(task.stalled),
-            user_replied_at: task.user_replied_at ?? null,
             sessions: (task.sessions || [])
               .filter(s => s.engine !== 'exec' || ['running', 'opening', 'submitted', 'queued', 'waiting', 'cooling_down', 'failed'].includes(s.status))
               .map(s => [

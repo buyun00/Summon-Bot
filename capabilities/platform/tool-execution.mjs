@@ -456,17 +456,20 @@ export function write(platform, name, args, context, call, workspaceFile) {
     }
     if (sendResult?.message) {
       const msgTaskId = sendResult.message.taskId || args.task_id || null;
-      if (actor.kind === 'user') platform.tasks.onUserMessage(id, msgTaskId);
-      else if (sendResult.message.internalOnly) {
+      if (actor.kind === 'user') {
+        platform.tasks.onUserMessage(id, msgTaskId, { isPromptResponse: Boolean(sendResult.message.promptResponse) });
+        platform.runtime?.taskObserver?.onRoomMessage?.(id, sendResult.message, { isUser: true });
+      } else if (sendResult.message.internalOnly) {
         if (msgTaskId) platform.tasks.recordHandoffActivity(msgTaskId, sendResult.message);
+        else platform.runtime?.taskObserver?.onRoomMessage?.(id, sendResult.message, { isUser: false, isHandoff: true });
         platform.tasks.onRoomActivity(id, 'bot_message', msgTaskId);
-      }
-      else if (args.prompt || args.awaiting_reply === true) {
+      } else if (args.prompt || args.awaiting_reply === true) {
         const reason = args.prompt?.title || args.prompt?.questions?.[0]?.label || '';
-        platform.tasks.onAwaitingUser(id, reason, { hasPrompt: Boolean(args.prompt), taskId: msgTaskId });
-      }
-      else {
+        platform.tasks.onAwaitingUser(id, reason, { taskId: msgTaskId });
+        platform.runtime?.taskObserver?.onRoomMessage?.(id, sendResult.message, { isUser: false, hasPrompt: true });
+      } else {
         if (sendResult.message.details && msgTaskId) platform.tasks.recordHandoffActivity(msgTaskId, sendResult.message);
+        else platform.runtime?.taskObserver?.onRoomMessage?.(id, sendResult.message, { isUser: false });
         platform.tasks.onRoomActivity(id, 'bot_message', msgTaskId);
       }
       if (actor.kind === 'bot' && sendResult.message.internalOnly && !sendResult.message.mentions?.length && !sendResult.message.replyTo) {
@@ -522,10 +525,9 @@ export function write(platform, name, args, context, call, workspaceFile) {
     }
     const value = platform.tasks.update(args, context);
     platform.calls.bind(call.id, { target: { kind: 'room', id: roomId } });
-    if (context.actor.kind === 'bot' && value?.status === 'waiting') {
-      const hasAwaitingStep = Array.isArray(value.steps) && value.steps.some(s => s.status === 'awaiting_user');
-      const waitText = `${value.status_label || ''} ${value.waiting_reason || ''}`;
-      const waitingForUser = hasAwaitingStep || /(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|意见|决定)/i.test(waitText);
+    if (context.actor.kind === 'bot' && value?.status === 'waiting' && !value?.staged) {
+      const waitText = `${value.waiting_reason || ''}`;
+      const waitingForUser = Boolean(value.gate?.locked) || /(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|意见|决定)/i.test(waitText);
       if (waitingForUser && !platform.room.hasUnansweredMessagePrompt(roomId)) {
         return {
           ...value,

@@ -300,7 +300,7 @@ function extractCompressedRoomMemory(answer, previousSummary) {
   return applied?.text || null;
 }
 
-const DEDUP_ALERT_EVENT_TYPES = new Set(['task.alert', 'session.alert', 'task.audit']);
+const DEDUP_ALERT_EVENT_TYPES = new Set(['task.alert', 'session.alert', 'task.audit', 'task.escalation']);
 
 function compactTailAlerts(tail) {
   if (!Array.isArray(tail) || !tail.length) return tail;

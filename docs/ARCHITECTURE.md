@@ -25,6 +25,10 @@ A send or dispatch can now explicitly request `end_turn`. The runtime checks for
 
 An earlier room activity check could block a second member's read-only investigation as soon as the first member started work. Fast-read now uses responsibilities and live sessions to decide whether another member should get involved. Creating Bots or rooms and changing membership still check for concurrent structural changes. Ordinary `open_session` calls proceed in parallel without a repo-wide workspace write lock; shared-file or cross-end boundaries are coordinated at the orchestration layer and monitored by Task Observer. [Room activity checks](../capabilities/platform/room-activity.mjs#L128-L143) · [Task Observer](../bot/src/runtime/task-observer.mjs)
 
+### Task panel and room-level TaskObserver fast-read
+
+Group tasks use **parallel top-level goals with macro stage roadmaps** instead of nested `parent_id` child-task trees, and `steps` updates upsert incrementally by `id` so prior or future stages are never silently wiped. When a non-steward specialist calls `update_task`, the proposal lands in the room's **Task Staging Pool** and is triaged by a single room-level `TaskObserver` (the Room Lead's task fast-read): minor updates (`live_summary`, milestones, monotonic step progress) update the panel directly without waking the Lead, while major goal creation, scope changes, milestone approvals, or wrap-ups escalate to the Lead via `task.escalation`. Unanswered user prompts (`open_prompts`) are decoupled from task status and lifecycle. Web, Tauri desktop, SwiftUI iOS and Compose Android render the same `work_state` vertical roadmap with indented live execution rows (`work_summary`, elapsed timer, and log drawer). [Task state machine](../capabilities/platform/tasks.mjs) · [Room observer](../bot/src/runtime/task-observer.mjs)
+
 ## State ownership
 
 | Scope | What it holds | Implementation |

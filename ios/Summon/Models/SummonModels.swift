@@ -283,6 +283,7 @@ struct SummonTaskStep: Codable, Identifiable, Equatable, Sendable {
     var owner: String?
     var status: String
     var note: String?
+    var gate_hint: Bool? = nil
     var updated_at: String?
 }
 
@@ -306,8 +307,6 @@ struct SummonTaskAlert: Codable, Identifiable, Equatable, Sendable {
 struct SummonTaskGate: Codable, Equatable, Sendable {
     var total: Int?
     var current: Int?
-    var every_n: Int?
-    var next_at: Int?
     var label: String?
     var reason: String?
     var locked: Bool?
@@ -318,8 +317,21 @@ struct SummonTaskGate: Codable, Equatable, Sendable {
 struct SummonTaskLiveness: Codable, Equatable, Sendable {
     var state: String?
     var has_live_work: Bool?
+    var live_session_count: Int?
     var silent_ms: Double?
     var activity_text: String?
+}
+
+struct SummonOpenPrompt: Codable, Identifiable, Equatable, Sendable {
+    var message_id: String
+    var kind: String?
+    var title: String?
+    var preview: String?
+    var task_id: String?
+    var sender_id: String?
+    var sender_name: String?
+
+    var id: String { message_id }
 }
 
 struct SummonRoomWorkWakeup: Codable, Identifiable, Equatable, Sendable {
@@ -354,22 +366,23 @@ struct SummonRoomWorkState: Codable, Equatable, Sendable {
     var tasks: [SummonRoomTask]?
     var live_executions: [SummonJSONValue]?
     var active_wakeups: [SummonRoomWorkWakeup]?
+    var open_prompts: [SummonOpenPrompt]?
     var summary: SummonRoomWorkSummary?
 }
 
 struct SummonRoomTask: Codable, Identifiable, Equatable, Sendable {
     var id: String
     var room_id: String
-    var parent_id: String? = nil
     var title: String
     var intent: String?
     var done_criteria: String?
     var status: String
-    var status_label: String?
     var runtime_status: String?
     var runtime_reason: String?
     var owner_bot_id: String?
     var live_summary: String?
+    var live_summary_scope: String? = nil
+    var progress: String? = nil
     var gate: SummonTaskGate? = nil
     var liveness: SummonTaskLiveness? = nil
     var session_ids: [String]? = nil
@@ -378,17 +391,15 @@ struct SummonRoomTask: Codable, Identifiable, Equatable, Sendable {
     var alert: SummonTaskAlert?
     var cooldown_until: String?
     var waiting_reason: String?
-    var has_prompt: Bool?
     var steps: [SummonTaskStep]
     var stalled: Bool?
     var stall_reason: String?
-    var user_replied_at: String?
     var revision: Int?
     var created_at: String?
     var updated_at: String?
 
     var isStalled: Bool { stalled == true }
-    var isWaiting: Bool { status == "waiting" || status == "awaiting_user" }
+    var isWaiting: Bool { status == "waiting" }
     var isGateLocked: Bool { gate?.isLocked == true }
     var effectiveRuntimeStatus: String? {
         if let rt = runtime_status, !rt.isEmpty { return rt }
@@ -400,9 +411,7 @@ struct SummonRoomTask: Codable, Identifiable, Equatable, Sendable {
     var totalCount: Int { steps.count }
     var currentStep: SummonTaskStep? {
         steps.first { $0.status == "in_progress" }
-            ?? steps.first { $0.status == "pending_verify" }
-            ?? steps.first { $0.status == "waiting" || $0.status == "awaiting_user" }
-            ?? steps.first { $0.status == "blocked" }
+            ?? steps.first { $0.status == "waiting" || $0.status == "blocked" }
             ?? steps.first { $0.status == "pending" }
             ?? steps.last
     }

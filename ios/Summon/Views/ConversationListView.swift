@@ -1034,8 +1034,8 @@ struct ConversationListView: View {
     }
 
     private func archiveConfirmMessage(for room: SummonRoom) -> String {
-        let roomTaskCount = (room.tasks ?? []).filter { ["active", "waiting", "pending_verify"].contains($0.status) }.count
-        let storeTaskCount = store.tasksForRoom(room.id).filter { ["active", "waiting", "pending_verify"].contains($0.status) }.count
+        let roomTaskCount = (room.tasks ?? []).filter { ["active", "waiting"].contains($0.status) }.count
+        let storeTaskCount = store.tasksForRoom(room.id).filter { ["active", "waiting"].contains($0.status) }.count
         let activeTasks = max(roomTaskCount, storeTaskCount)
         if activeTasks > 0 {
             return "「\(room.name)」当前有 \(activeTasks) 个未结束任务，归档会立即中止在途执行并暂停 Bot 自动唤醒。历史记录将保留在归档群助手中。"

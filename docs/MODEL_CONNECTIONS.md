@@ -11,7 +11,7 @@ A chat model lets a Bot read a room and decide what to do. Editing a project in 
 | `fast_read` | A member reads incoming room messages and decides whether to stay quiet or enter the main conversation. |
 | `conversation` | A Bot understands a request, makes decisions, invokes tools and replies in a room or direct chat. |
 | `pi_session` | An independent Pi session handles lightweight, multi-step background work such as synthesizing several documents. |
-| `task_observer` | An observer follows work in progress, updates the task panel and privately alerts the owner when intervention is warranted. |
+| `task_observer` | Room-level task fast-read: watches live work and staged specialist proposals, applies minor panel updates directly, escalates major goal changes to the Room Lead, and privately alerts owners on anomalies. |
 | `room_dream` | RoomDreamer summarizes older room messages in the background. It uses the task observer's model selection and records its usage separately as `room_dream`. |
 
 The instance's `roleRouting` assigns connections and models by purpose. For fast-read, main conversation and standalone Pi, a Bot can follow instance defaults, follow a specific connection or supply its own overrides. The task observer resolves its own explicit route first, then the instance fast-read route, then the active connection's default. A running Pi session keeps its starting model binding and reports incompatible changes to the provider, protocol or endpoint. [Purpose resolution](../bot/src/agent/connections.mjs#L347) · [Session bindings](../bot/src/agent/model.mjs#L30) · [Task observer](../bot/src/runtime/task-observer.mjs)

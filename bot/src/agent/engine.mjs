@@ -19,24 +19,32 @@ const SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS = 24_000;
 
 function compactUpdateTaskModelResult(result) {
   if (!result || typeof result !== 'object') return result;
+  if (result.staged === true) {
+    return {
+      staged: true,
+      room_id: result.room_id,
+      proposal_id: result.proposal_id,
+      ...(result.task_id ? { task_id: result.task_id } : {}),
+      message: result.message,
+    };
+  }
   if (result.cleared === true || result.cancelled === true) {
     return {
       room_id: result.room_id,
       ...(result.cleared ? { cleared: true } : { cancelled: true }),
       ...(result.task_id ? { task_id: result.task_id } : {}),
       ...(result.cleared_count !== undefined ? { cleared_count: result.cleared_count } : {}),
+      ...(Array.isArray(result.remaining_waiting_tasks) && result.remaining_waiting_tasks.length ? { remaining_waiting_tasks: result.remaining_waiting_tasks } : {}),
     };
   }
   if (result.kind !== 'task' || !result.id) return result;
   return {
     kind: 'task',
     id: result.id,
-    ...(result.parent_id ? { parent_id: result.parent_id } : {}),
     title: result.title,
     intent: result.intent,
     ...(result.done_criteria ? { done_criteria: String(result.done_criteria).slice(0, 220) } : {}),
     status: result.status,
-    ...(result.status_label ? { status_label: result.status_label } : {}),
     ...(result.runtime_status ? { runtime_status: result.runtime_status } : {}),
     ...(result.waiting_reason ? { waiting_reason: result.waiting_reason } : {}),
     ...(result.gate ? { gate: result.gate } : {}),
@@ -49,13 +57,14 @@ function compactUpdateTaskModelResult(result) {
         title: typeof step.title === 'string' ? step.title.slice(0, 80) : step.title,
         status: step.status,
         ...(step.owner ? { owner: step.owner } : {}),
+        ...(step.gate_hint ? { gate_hint: step.gate_hint } : {}),
         ...(typeof step.note === 'string' && step.note && step.status !== 'done' && step.status !== 'skipped'
           ? { note: step.note.slice(0, 120) }
           : {}),
       })),
     } : {}),
     ...(result.alert && !result.alert.resolved ? { alert: result.alert } : {}),
-    ...(result.verification_requested ? { verification_requested: true } : {}),
+    ...(Array.isArray(result.remaining_waiting_tasks) && result.remaining_waiting_tasks.length ? { remaining_waiting_tasks: result.remaining_waiting_tasks } : {}),
     ...(result.steward_note ? { steward_note: result.steward_note } : {}),
     ...(result.prompt_warning ? { prompt_warning: result.prompt_warning } : {}),
   };

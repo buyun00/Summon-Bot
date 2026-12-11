@@ -84,20 +84,17 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         const activity = platform.runtime?.botActivityState?.(bot, activeSessions) || (bot.enabled === false ? 'paused' : 'idle');
         return { ...view, activity };
       };
-      const emptyWorkState = () => ({ stop_epoch: 0, live_executions: [], active_wakeups: [], summary: { visible: false, tone: 'idle', live: false, title: '', progress: '', detail: '', started_at: null, silent_ms: 0, rail_pct: null } });
+      const emptyWorkState = () => ({ stop_epoch: 0, open_prompts: [], live_executions: [], active_wakeups: [], summary: { visible: false, tone: 'idle', live: false, title: '', progress: '', detail: '', started_at: null, silent_ms: 0, rail_pct: null } });
       const slimTaskSummary = task => ({
         id: task.id,
         room_id: task.room_id,
-        parent_id: task.parent_id ?? null,
         title: task.title,
         status: task.status,
         steps: [],
-        ...(task.status_label ? { status_label: task.status_label } : {}),
         ...(task.waiting_reason ? { waiting_reason: task.waiting_reason } : {}),
         ...(task.runtime_status ? { runtime_status: task.runtime_status } : {}),
-        ...(task.has_prompt ? { has_prompt: task.has_prompt } : {}),
-        ...(task.user_replied_at ? { user_replied_at: task.user_replied_at } : {}),
         ...(task.gate ? { gate: task.gate } : {}),
+        ...(task.progress ? { progress: task.progress } : {}),
         updated_at: task.updated_at,
       });
       const enrichRoom = roomItem => {
@@ -107,7 +104,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         const activities = platform.runtime?.roomActivities?.(roomItem.id, activeSessions) || [];
         const { tasks: fullTasks, ...work_state } = platform.tasks.buildWorkState(roomItem.id, userContext, { activeSessions, liveConvIds, activities });
         const tasks = Array.isArray(fullTasks)
-          ? fullTasks.filter(t => t && ['active', 'waiting', 'awaiting_user', 'pending_verify'].includes(t.status)).map(slimTaskSummary)
+          ? fullTasks.filter(t => t && ['active', 'waiting'].includes(t.status)).map(slimTaskSummary)
           : [];
         return { ...roomItem, activities, tasks, work_state };
       };

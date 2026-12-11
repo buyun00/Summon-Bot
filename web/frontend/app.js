@@ -942,7 +942,7 @@ const ui = {
   view:'chat', lastPanelView:'overview', settingsTab:'general', returnToSettingsTab:null, hostProfileSaving:false, userProfileSaving:false, fieldModalLoading:false, fieldOverviewTab:'all', roomId:null, creatingRoom:false, creatingRoomBusy:false, draftWorkspaceId:'',
   hubFilter:'all', summonDetail:null, summonDetailLoading:false, hubShowWebhooks:false,
   exitingHubItems:new Map(), hubIdeaBusy:new Set(), hubCrossReply:null, draftIdeaTweak:null,
-  messages:[], roomActivities:[], roomTasks:[], roomWorkState:null, roomStopEpochByRoom:{}, workMenuOpen:false, selectedTaskIdByRoom:{}, draftTaskByRoom:{}, roomDrawerMode:'plan', optimisticRoomWork:{}, roomWorkEpoch:{}, roomSuspendedRuns:[], activityTickerIndex:0, mobileRoom:false, draftReplies:{}, drafts:{}, draftTargets:{}, draftAttachments:{},
+  messages:[], roomActivities:[], roomTasks:[], roomWorkState:null, roomStopEpochByRoom:{}, workMenuOpen:false, expandedDoneStagesByTask:{}, selectedTaskIdByRoom:{}, draftTaskByRoom:{}, roomDrawerMode:'plan', optimisticRoomWork:{}, roomWorkEpoch:{}, roomSuspendedRuns:[], activityTickerIndex:0, mobileRoom:false, draftReplies:{}, drafts:{}, draftTargets:{}, draftAttachments:{},
   draftReferences:{}, localMessages:{}, loading:true, refreshing:false, streamConnected:false, connectionNotice:'',
   detailOpen:false, detailTab:'details', profileBotId:null, avatarEditing:false, avatarDraft:null, avatarTab:'bot',
   avatarSelectionRevision:0, searchOpen:false, roomQuery:'', archiveDrawerOpen:false, menu:null, sendingRooms:new Set(), navigationSeq:0,
@@ -3922,6 +3922,20 @@ async function act(action, element) {
     ui.workMenuOpen = !ui.workMenuOpen;
     return render();
   }
+  if (action === 'toggle-done-stages') {
+    const taskId = element.dataset.taskId;
+    if (!taskId) return;
+    ui.expandedDoneStagesByTask[taskId] = !ui.expandedDoneStagesByTask[taskId];
+    return render();
+  }
+  if (action === 'jump-open-prompt') {
+    const msgId = element.dataset.msgId;
+    if (msgId) {
+      const anchor = $('.messages [data-message-id="' + CSS.escape(msgId) + '"]');
+      if (anchor) anchor.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    return;
+  }
   if (action === 'approve-room-gate') {
     if (!ui.roomId) return;
     const taskId = element.dataset.taskId || null;
@@ -3966,12 +3980,15 @@ async function act(action, element) {
     const taskId = element.dataset.taskId || selectedRoomTask(room)?.id;
     if (!taskId) return;
     const targetTask = currentRoomTasks(room).find(t => t.id === taskId);
+    const isIdleWaiting = Boolean(targetTask && targetTask.status === 'waiting' && !targetTask.gate?.locked && !(targetTask.liveness?.live_session_count > 0));
     const targetRoomId = ui.roomId;
     ui.workMenuOpen = false;
     return openModal(
-      `取消「${targetTask?.title || '此任务'}」？`,
+      `${isIdleWaiting ? '关闭' : '取消'}「${targetTask?.title || '此任务'}」？`,
       '',
-      '<p>将立刻停止关联进程并移除此任务。</p>',
+      isIdleWaiting
+        ? '<p>将从任务面板移除此搁置任务，不影响群内其他对话。</p>'
+        : '<p>将立刻停止关联进程并移除此任务。</p>',
       async () => {
         const result = await api(roomPath(targetRoomId) + '/tasks/' + encodeURIComponent(taskId), 'POST', { action: 'cancel' });
         const key = composerKey(targetRoomId);
@@ -3979,9 +3996,9 @@ async function act(action, element) {
         if (ui.draftTaskByRoom[key]?.id === taskId) delete ui.draftTaskByRoom[key];
         if (result?.work_state) applyRoomWorkState(targetRoomId, result.work_state);
         render();
-        toast(`已取消「${targetTask?.title || '任务'}」`);
+        toast(`已${isIdleWaiting ? '关闭' : '取消'}「${targetTask?.title || '任务'}」`);
       },
-      '停止',
+      isIdleWaiting ? '关闭' : '停止',
     );
   }
   if (action === 'dismiss-task-alert') {
@@ -7895,12 +7912,12 @@ function currentRoomTasks(room) {
   if (!room?.id) return [];
   const ws = currentRoomWorkState(room);
   if (ws && Array.isArray(ws.tasks)) {
-    return ws.tasks.filter(task => task && task.status !== 'cancelled' && !((task.status === 'waiting' && task.has_prompt && task.user_replied_at) || (task.status === 'awaiting_user' && task.user_replied_at)));
+    return ws.tasks.filter(task => task && task.status !== 'cancelled');
   }
   const raw = (ui.roomId === room.id && Array.isArray(ui.roomTasks))
     ? ui.roomTasks
     : (Array.isArray(room.tasks) ? room.tasks : []);
-  return raw.filter(task => task && task.status !== 'cancelled' && !((task.status === 'waiting' && task.has_prompt && task.user_replied_at) || (task.status === 'awaiting_user' && task.user_replied_at)));
+  return raw.filter(task => task && task.status !== 'cancelled');
 }
 
 function selectedRoomTask(room) {
@@ -8021,179 +8038,272 @@ function renderRoomExecutionDrawer(room, liveItems) {
   if (ui.openRoomExecution !== room.id) return '';
   const ws = currentRoomWorkState(room);
   const tasks = currentRoomTasks(room);
+  const openPrompts = Array.isArray(ws?.open_prompts) ? ws.open_prompts : [];
   const liveExecutions = (Array.isArray(ws?.live_executions) ? ws.live_executions : (ui.roomExecutions || []))
     .filter(e => LIVE_EXEC_STATUSES.has(e.status))
     .sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')));
   const wakeups = Array.isArray(ws?.active_wakeups) ? ws.active_wakeups : [];
 
-  const parentIds = new Set(tasks.map(t => t.parent_id).filter(Boolean));
-  const roots = tasks.filter(t => !t.parent_id);
-  const leaves = tasks.filter(t => !parentIds.has(t.id));
-  const displayTasks = leaves.length ? leaves : tasks;
-  const parentGoal = (roots.length === 1 && leaves.some(l => l.parent_id === roots[0].id)) ? roots[0] : null;
   const lockedTask = tasks.find(t => t.gate?.locked) || null;
-  const stalledTask = !lockedTask ? displayTasks.find(t => t.stalled) : null;
-
-  // Build unified item list: fuse task + its live process into one clean row; add loose live executions not tied to any task
+  const stalledTask = !lockedTask ? tasks.find(t => t.stalled) : null;
+  const sessionExecs = liveExecutions.filter(e => e.execution_ref?.kind === 'session');
   const boundSessionIds = new Set();
-  const rows = displayTasks.map(task => {
-    const taskSessionSet = new Set(task.session_ids || []);
-    const liveExec = liveExecutions.find(e => e.task_id === task.id || taskSessionSet.has(e.execution_ref?.id)) || null;
-    if (liveExec?.execution_ref?.id) boundSessionIds.add(liveExec.execution_ref.id);
-    const snap = goalStepSnapshot(task);
-    const ownerId = snap?.active?.owner && snap.active.owner !== 'user' ? snap.active.owner : task.owner_bot_id;
-    const ownerName = ownerId === 'user' ? '你' : (ownerId ? nameOf(ownerId) : '');
-    const livenessState = task.liveness?.state || (liveExec ? 'working' : (task.status === 'waiting' ? 'waiting' : 'idle'));
-    const isLive = livenessState === 'working' && !task.gate?.locked && task.status !== 'completed';
-    const tone = task.status === 'completed'
-      ? 'ok'
-      : (isLive ? 'ok' : 'warn');
-    let activity = '';
-    if (task.status === 'completed') {
-      activity = task.live_summary || '已完成';
-    } else if (task.gate?.locked) {
-      activity = task.gate.reason || '等你确认';
-    } else if (task.status === 'pending_verify') {
-      activity = '已交差 · 待核实';
-    } else if (task.status === 'waiting') {
-      activity = task.waiting_reason || task.status_label || '等待中';
-    } else if (liveExec) {
-      const eng = executionLabel(liveExec);
-      const prog = liveExec.live_progress || task.live_summary || liveExec.work_summary || '运行中';
-      activity = `${eng} · ${prog}`;
-    } else if (livenessState === 'stalled' || livenessState === 'quiet') {
-      const min = Math.max(1, Math.floor((task.liveness?.silent_ms || 120_000) / 60_000));
-      activity = `无运行进程 · ${min} 分钟没动静`;
-    } else {
-      activity = task.live_summary || snap?.active?.title || '推进中';
+
+  const formatGoalProgress = task => {
+    if (task.gate?.total) {
+      return `${Math.min(task.gate.total, task.gate.current ?? 0)}/${task.gate.total}`;
     }
-    const startedMs = parseTimestampMs(liveExec?.created_at || task.created_at) || 0;
+    const steps = Array.isArray(task.steps) ? task.steps : [];
+    if (steps.length > 1) {
+      const done = steps.filter(s => s.status === 'done' || s.status === 'skipped').length;
+      if (task.status === 'completed') return `${steps.length}/${steps.length} 阶段`;
+      const activeIdx = task.progress?.current_step_index || Math.min(steps.length, done + 1);
+      return `阶段 ${activeIdx}/${steps.length}`;
+    }
+    return '';
+  };
+
+  const renderLiveExecRow = (ex, compact = true) => {
+    const botId = ex.execution_actor?.id || ex.bot_id;
+    const actorName = botId ? nameOf(botId) : executionLabel(ex);
+    const isWait = ['cooling_down', 'needs_input', 'awaiting_input'].includes(ex.status);
+    const quietMs = Number(ex.silent_ms || 0);
+    const isQuiet = !isWait && quietMs >= 120_000;
+    const tone = (isWait || isQuiet) ? 'warn' : 'ok';
+    const isLive = !isWait && !isQuiet;
+    // Prioritize Bot's clean work_summary over raw truncated live_progress!
+    const primaryText = isWait
+      ? (ex.waiting_reason || ex.pending_requests?.[0]?.question || '等待处理')
+      : (ex.work_summary || ex.live_progress || executionLabel(ex));
+    const startedMs = parseTimestampMs(ex.created_at) || 0;
     const elapsed = isLive && startedMs ? formatElapsedClock(Date.now() - startedMs) : '';
-    const steps = Array.isArray(task.steps) && task.steps.length > 1 ? task.steps : [];
-    return {
-      kind: 'task',
-      id: task.id,
-      title: task.title,
-      owner: task.status === 'completed' ? '已完成' : ownerName,
-      tone,
-      live: isLive,
-      activity,
-      elapsed,
-      startedMs: isLive ? startedMs : 0,
-      execRef: liveExec?.execution_ref || null,
-      steps,
-    };
+    const openAttrs = ex.execution_ref
+      ? `data-action="open-execution" data-kind="${esc(ex.execution_ref.kind)}" data-id="${esc(ex.execution_ref.id)}"`
+      : '';
+    if (compact) {
+      return `
+        <div class="work-live-item ${ex.execution_ref ? 'is-clickable' : ''}" ${openAttrs}>
+          <div class="work-live-left">
+            <span class="work-dot is-sm is-${esc(tone)} ${isLive ? 'is-live' : ''}"></span>
+            <span class="work-live-actor">${esc(actorName)}</span>
+            <span class="work-live-sep">·</span>
+            <span class="work-live-text is-${esc(tone)} ${isLive ? 'shimmer-status' : ''}">${esc(primaryText)}</span>
+          </div>
+          <div class="work-live-right">
+            ${elapsed ? `<span class="work-row-time" ${startedMs ? `data-live-timer data-started-at="${startedMs}"` : ''}>${esc(elapsed)}</span>` : ''}
+            ${ex.execution_ref ? '<span class="work-row-log-hint">日志 ›</span>' : ''}
+          </div>
+        </div>
+      `;
+    }
+    return `
+      <div class="work-row ${ex.execution_ref ? 'is-clickable' : ''}" ${openAttrs}>
+        <div class="work-row-top">
+          <div class="work-row-left">
+            <span class="work-dot is-${esc(tone)} ${isLive ? 'is-live' : ''}"></span>
+            <span class="work-row-title">${esc(primaryText)}</span>
+            <span class="work-row-owner">${esc(actorName)}</span>
+          </div>
+          <div class="work-row-right">
+            ${elapsed ? `<span class="work-row-time" ${startedMs ? `data-live-timer data-started-at="${startedMs}"` : ''}>${esc(elapsed)}</span>` : ''}
+            ${ex.execution_ref ? '<span class="work-row-log-hint">日志 ›</span>' : ''}
+          </div>
+        </div>
+      </div>
+    `;
+  };
+
+  // Match live sessions to each top-level goal
+  const goalModels = tasks.map(task => {
+    const taskSessionSet = new Set(task.session_ids || []);
+    const matched = sessionExecs.filter(e =>
+      e.task_id === task.id
+      || taskSessionSet.has(e.execution_ref?.id)
+      || (tasks.length === 1 && !e.task_id),
+    );
+    for (const ex of matched) {
+      if (ex.execution_ref?.id) boundSessionIds.add(ex.execution_ref.id);
+    }
+    // Prefer heavy sessions (agy/codex/opencode/pi & long exec); hide 1s read-only exec noise
+    const heavy = matched.filter(e => e.is_heavy !== false);
+    const displayExecs = heavy.length ? heavy : matched.slice(0, 1);
+    return { task, matched, displayExecs };
   });
 
-  // Loose live session executions (ad-hoc runs without a formal task card; avoid duplicating main conversation rows)
-  for (const ex of liveExecutions) {
-    if (ex.execution_ref?.kind !== 'session') continue;
-    if (boundSessionIds.has(ex.execution_ref?.id)) continue;
-    const botId = ex.execution_actor?.id || ex.bot_id;
-    const isWait = ['cooling_down', 'needs_input', 'awaiting_input'].includes(ex.status);
-    const startedMs = parseTimestampMs(ex.created_at) || 0;
-    rows.push({
-      kind: 'execution',
-      id: ex.execution_ref?.id || ex.id,
-      title: ex.work_summary || executionLabel(ex),
-      owner: botId ? nameOf(botId) : executionLabel(ex),
-      tone: isWait ? 'warn' : 'ok',
-      live: !isWait,
-      activity: isWait
-        ? (ex.waiting_reason || ex.pending_requests?.[0]?.question || '等待中')
-        : `${executionLabel(ex)} · ${ex.live_progress || '运行中'}`,
-      elapsed: !isWait && startedMs ? formatElapsedClock(Date.now() - startedMs) : '',
-      startedMs: !isWait ? startedMs : 0,
-      execRef: ex.execution_ref || null,
-      steps: [],
-    });
+  // Loose ad-hoc live sessions not bound to any formal goal
+  const looseExecs = sessionExecs
+    .filter(e => !boundSessionIds.has(e.execution_ref?.id))
+    .filter((e, _i, arr) => e.is_heavy !== false || !arr.some(x => x.is_heavy !== false));
+
+  // Fallback synthetic live items if a bot is thinking with no goal & no session yet
+  const fallbackLive = (!goalModels.length && !looseExecs.length && Array.isArray(liveItems)) ? liveItems : [];
+
+  if (!goalModels.length && !looseExecs.length && !fallbackLive.length && !openPrompts.length && !wakeups.length) {
+    return '';
   }
 
-  // Fallback synthetic live items if a bot is thinking with no task & no session yet
-  if (!rows.length && Array.isArray(liveItems) && liveItems.length) {
-    for (const it of liveItems) {
-      rows.push({
-        kind: 'live',
-        id: it.botId,
-        title: it.text || '处理中',
-        owner: it.name,
-        tone: 'ok',
-        live: true,
-        activity: '思考中',
-        elapsed: '',
-        startedMs: 0,
-        execRef: it.ref || null,
-        steps: [],
-      });
-    }
-  }
+  const multiGoal = goalModels.length > 1;
+  const hasMultipleThings = multiGoal || (goalModels.length + looseExecs.length) > 1 || wakeups.length > 0;
+  const singleGoal = goalModels.length === 1 ? goalModels[0].task : null;
+  const singleGoalIdle = Boolean(singleGoal && singleGoal.status === 'waiting' && !singleGoal.gate?.locked && !goalModels[0].matched.length);
 
-  if (!rows.length && !parentGoal && !wakeups.length) return '';
-
-  const isMulti = rows.length > 1;
-  const singleTaskRow = !isMulti && rows[0]?.kind === 'task' ? rows[0] : null;
-  const hasMoreThanOne = isMulti || Boolean(parentGoal) || wakeups.length > 0;
   const menuHtml = `
     <div class="work-menu-wrap">
       <button type="button" class="work-menu-trigger" data-action="toggle-work-menu" aria-label="更多操作" aria-expanded="${Boolean(ui.workMenuOpen)}">⋯</button>
       ${ui.workMenuOpen ? `<div class="work-menu-pop" role="menu">
-        ${singleTaskRow && hasMoreThanOne ? `<button type="button" class="work-menu-item is-danger" data-action="cancel-room-task" data-task-id="${esc(singleTaskRow.id)}">取消当前项</button>` : ''}
-        <button type="button" class="work-menu-item is-danger" data-action="stop-room">${lockedTask ? '结束任务' : hasMoreThanOne ? '停止全部' : '停止任务'}</button>
+        ${singleGoal && (singleGoalIdle || hasMultipleThings) ? `<button type="button" class="work-menu-item is-danger" data-action="cancel-room-task" data-task-id="${esc(singleGoal.id)}">${singleGoalIdle ? (hasMultipleThings ? '关闭此项' : '关闭任务') : '取消当前项'}</button>` : ''}
+        <button type="button" class="work-menu-item is-danger" data-action="stop-room">${lockedTask ? '结束任务' : singleGoalIdle ? (hasMultipleThings ? '停止全部' : '停止本群') : hasMultipleThings ? '停止全部' : '停止任务'}</button>
       </div>` : ''}
     </div>
   `;
 
-  let parentProg = '';
-  if (parentGoal?.gate?.total) {
-    const cur = Math.min(parentGoal.gate.total, (parentGoal.gate.current ?? 0) + (rows.some(r => r.kind === 'task' && r.owner !== '已完成') ? 1 : 0));
-    parentProg = `${cur}/${parentGoal.gate.total}`;
-  }
-  const parentHtml = parentGoal ? `
-    <div class="work-parent-head">
-      <div class="work-parent-title-wrap">
-        <span class="work-parent-title">${esc(parentGoal.title)}</span>
-        ${parentProg ? `<span class="work-parent-prog">${esc(parentProg)}</span>` : ''}
-      </div>
-      ${menuHtml}
-    </div>
+  // 1. Optional independent open prompt banner (decoupled from goal lifecycle!)
+  const promptBannerHtml = openPrompts.length ? `
+    <button type="button" class="work-prompt-banner" data-action="jump-open-prompt" data-msg-id="${esc(openPrompts[0].message_id)}">
+      <span class="work-dot is-warn"></span>
+      <span class="work-prompt-text">待你确认 · ${esc(openPrompts[0].title || openPrompts[0].preview || '点击查看')}</span>
+      <span class="work-prompt-go">查看 ›</span>
+    </button>
   ` : '';
 
-  const rowsHtml = rows.map((row, idx) => {
-    const openAttrs = row.execRef
-      ? `data-action="open-execution" data-kind="${esc(row.execRef.kind)}" data-id="${esc(row.execRef.id)}"`
-      : '';
-    const stepsHtml = row.steps.length ? `
-      <div class="work-steps-inline">
-        ${row.steps.map((s, i) => `
-          <span class="work-step-chip ${s.status === 'in_progress' ? 'is-active' : s.status === 'done' ? 'is-done' : ''}">
-            ${s.status === 'done' ? '✓' : s.status === 'in_progress' ? '●' : '○'} ${esc(s.title)}
-          </span>
-          ${i < row.steps.length - 1 ? '<span class="work-step-sep">›</span>' : ''}
-        `).join('')}
-      </div>
-    ` : '';
+  // 2. Vertical Roadmap Goals
+  const goalsHtml = goalModels.map(({ task, displayExecs }, gIdx) => {
+    const steps = Array.isArray(task.steps) ? task.steps : [];
+    const livenessState = task.liveness?.state || (displayExecs.length ? 'working' : (task.status === 'waiting' ? 'waiting' : 'idle'));
+    const isGoalLive = livenessState === 'working' && !task.gate?.locked && task.status !== 'completed';
+    const goalTone = task.status === 'completed' ? 'ok' : (isGoalLive ? 'ok' : 'warn');
+    const progText = formatGoalProgress(task);
+    const isIdleWaiting = task.status === 'waiting' && !task.gate?.locked && !displayExecs.length;
+
+    let bodyHtml = '';
+    if (task.status === 'completed') {
+      bodyHtml = `<div class="work-stage-note is-ok">✓ 已完成交付</div>`;
+    } else if (steps.length > 1) {
+      const doneStages = steps.filter(s => s.status === 'done' || s.status === 'skipped');
+      const activeStage = steps.find(s => s.status === 'in_progress')
+        || steps.find(s => s.status === 'waiting' || s.status === 'blocked')
+        || steps.find(s => s.status === 'pending')
+        || null;
+      const pendingStages = steps.filter(s => s !== activeStage && !['done', 'skipped'].includes(s.status));
+      const doneExpanded = Boolean(ui.expandedDoneStagesByTask[task.id]);
+
+      const doneHtml = doneStages.length ? (
+        doneStages.length === 1 && !doneExpanded
+          ? `<div class="work-stage-done-one"><span class="work-stage-check">✓</span><span class="work-stage-done-title">${esc(doneStages[0].title)}</span></div>`
+          : `<div class="work-stage-done-group">
+               <button type="button" class="work-stage-done-toggle" data-action="toggle-done-stages" data-task-id="${esc(task.id)}" aria-expanded="${doneExpanded}">
+                 <span class="work-stage-check">✓</span>
+                 <span>已完成 ${doneStages.length} 个阶段</span>
+                 <span class="work-stage-caret">${doneExpanded ? '▾' : '▸'}</span>
+               </button>
+               ${doneExpanded ? `<div class="work-stage-done-list">
+                 ${doneStages.map(s => `<div class="work-stage-done-item">✓ ${esc(s.title)}</div>`).join('')}
+               </div>` : ''}
+             </div>`
+      ) : '';
+
+      let activeInnerHtml = '';
+      if (displayExecs.length) {
+        activeInnerHtml = `<div class="work-stage-live-list">${displayExecs.map(ex => renderLiveExecRow(ex, true)).join('')}</div>`;
+      } else if (task.gate?.locked) {
+        activeInnerHtml = `<div class="work-stage-note is-warn">● ${esc(task.gate.reason || '已完成当前阶段，等你确认')}</div>`;
+      } else if (task.stalled || livenessState === 'stalled' || livenessState === 'quiet') {
+        const min = Math.max(1, Math.floor((task.liveness?.silent_ms || 120_000) / 60_000));
+        activeInnerHtml = `<div class="work-stage-note is-warn">无运行进程 · ${min} 分钟没动静</div>`;
+      } else if (task.status === 'waiting') {
+        activeInnerHtml = `<div class="work-stage-note is-warn">${esc(task.waiting_reason || '等待中')}</div>`;
+      } else if (task.live_summary) {
+        activeInnerHtml = `<div class="work-stage-note ${isGoalLive ? 'shimmer-status' : ''}">${esc(task.live_summary)}</div>`;
+      }
+
+      const activeHtml = activeStage ? `
+        <div class="work-stage-active">
+          <div class="work-stage-active-head">
+            <div class="work-stage-active-left">
+              <span class="work-dot is-sm is-${esc(goalTone)} ${isGoalLive ? 'is-live' : ''}"></span>
+              <span class="work-stage-active-title">${esc(activeStage.title)}</span>
+            </div>
+            ${activeStage.gate_hint ? `<span class="work-stage-hint">${esc(activeStage.gate_hint)}</span>` : ''}
+          </div>
+          ${activeInnerHtml}
+        </div>
+      ` : (activeInnerHtml || '');
+
+      const pendingHtml = pendingStages.length ? `
+        <div class="work-stage-pending-list">
+          ${pendingStages.map(s => `
+            <div class="work-stage-pending">
+              <div class="work-stage-pending-left">
+                <span class="work-stage-circle">○</span>
+                <span class="work-stage-pending-title">${esc(s.title)}</span>
+              </div>
+              ${s.gate_hint ? `<span class="work-stage-hint is-faint">${esc(s.gate_hint)}</span>` : ''}
+            </div>
+          `).join('')}
+        </div>
+      ` : '';
+
+      bodyHtml = `${doneHtml}${activeHtml}${pendingHtml}`;
+    } else {
+      // Single-stage / compact goal
+      if (displayExecs.length) {
+        bodyHtml = `<div class="work-stage-live-list is-flat">${displayExecs.map(ex => renderLiveExecRow(ex, true)).join('')}</div>`;
+      } else if (task.gate?.locked) {
+        bodyHtml = `<div class="work-stage-note is-warn">● ${esc(task.gate.reason || '等你确认')}</div>`;
+      } else if (task.stalled || livenessState === 'stalled' || livenessState === 'quiet') {
+        const min = Math.max(1, Math.floor((task.liveness?.silent_ms || 120_000) / 60_000));
+        bodyHtml = `<div class="work-stage-note is-warn">无运行进程 · ${min} 分钟没动静</div>`;
+      } else if (task.status === 'waiting') {
+        bodyHtml = `<div class="work-stage-note is-warn">${esc(task.waiting_reason || '等待中')}</div>`;
+      } else if (task.live_summary) {
+        bodyHtml = `<div class="work-stage-note ${isGoalLive ? 'shimmer-status' : ''}">${esc(task.live_summary)}</div>`;
+      }
+    }
+
     return `
-      <div class="work-row ${row.execRef ? 'is-clickable' : ''}" ${openAttrs}>
-        <div class="work-row-top">
-          <div class="work-row-left">
-            <span class="work-dot is-${esc(row.tone)} ${row.live ? 'is-live' : ''}"></span>
-            <span class="work-row-title">${esc(row.title)}</span>
-            ${row.owner ? `<span class="work-row-owner">${esc(row.owner)}</span>` : ''}
+      <div class="work-goal-block ${gIdx > 0 ? 'has-sep' : ''}">
+        <div class="work-goal-head">
+          <div class="work-goal-left">
+            <span class="work-dot is-${esc(goalTone)} ${isGoalLive ? 'is-live' : ''}"></span>
+            <span class="work-goal-title">${esc(task.title)}</span>
+            ${progText ? `<span class="work-goal-prog">${esc(progText)}</span>` : ''}
           </div>
-          <div class="work-row-right">
-            ${row.elapsed ? `<span class="work-row-time" ${row.startedMs ? `data-live-timer data-started-at="${row.startedMs}"` : ''}>${esc(row.elapsed)}</span>` : ''}
-            ${isMulti && row.kind === 'task' ? `<button type="button" class="work-row-cancel" data-action="cancel-room-task" data-task-id="${esc(row.id)}">取消</button>` : ''}
-            ${!parentGoal && idx === 0 ? menuHtml : ''}
+          <div class="work-goal-right">
+            ${multiGoal ? `<button type="button" class="work-row-cancel" data-action="cancel-room-task" data-task-id="${esc(task.id)}">${isIdleWaiting ? '关闭' : '取消'}</button>` : ''}
+            ${gIdx === 0 ? menuHtml : ''}
           </div>
         </div>
-        <div class="work-row-sub">
-          <span class="work-row-activity is-${esc(row.tone)} ${row.live ? 'shimmer-status' : ''}">${esc(row.activity)}</span>
-          ${row.execRef ? '<span class="work-row-log-hint">日志 ›</span>' : ''}
-        </div>
-        ${stepsHtml}
+        ${bodyHtml}
       </div>
     `;
   }).join('');
+
+  // 3. Loose ad-hoc executions or thinking fallback
+  const looseHtml = looseExecs.length ? `
+    <div class="work-loose-list ${goalModels.length ? 'has-sep' : ''}">
+      ${looseExecs.map((ex, idx) => `
+        <div class="work-loose-wrap">
+          ${renderLiveExecRow(ex, false)}
+          ${!goalModels.length && idx === 0 ? `<div class="work-loose-menu">${menuHtml}</div>` : ''}
+        </div>
+      `).join('')}
+    </div>
+  ` : (fallbackLive.length ? `
+    <div class="work-loose-list">
+      ${fallbackLive.map((it, idx) => `
+        <div class="work-row">
+          <div class="work-row-top">
+            <div class="work-row-left">
+              <span class="work-dot is-ok is-live"></span>
+              <span class="work-row-title">${esc(it.text || '处理中')}</span>
+              <span class="work-row-owner">${esc(it.name || '')}</span>
+            </div>
+            <div class="work-row-right">${idx === 0 ? menuHtml : ''}</div>
+          </div>
+        </div>
+      `).join('')}
+    </div>
+  ` : '');
 
   const wakeupsHtml = wakeups.length ? `
     <div class="work-wakeups-list">
@@ -8212,13 +8322,13 @@ function renderRoomExecutionDrawer(room, liveItems) {
     </div>
   ` : stalledTask ? `
     <div class="work-gate-action">
-      <button type="button" class="work-gate-approve-btn" data-action="resume-room-task" data-task-id="${esc(stalledTask.id)}">继续</button>
+      <button type="button" class="work-gate-approve-btn" data-action="resume-room-task" data-task-id="${esc(stalledTask.id)}">继续推进</button>
     </div>
   ` : '';
 
   return `<section class="bot-execution-drawer work-panel-drawer" role="region" aria-label="任务进度">
-    ${parentHtml}
-    <div class="work-rows-list">${rowsHtml}</div>
+    ${promptBannerHtml}
+    <div class="work-goals-scroll">${goalsHtml}${looseHtml}</div>
     ${wakeupsHtml}
     ${gateActionHtml}
   </section>`;

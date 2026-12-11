@@ -33,14 +33,12 @@ function clipText(value, limit) {
 function compactActiveTask(task) {
   return {
     id: String(task.id).slice(0, 8),
-    ...(task.parent_id ? { parent_id: String(task.parent_id).slice(0, 8) } : {}),
     title: clipText(task.title, 120),
     intent: task.intent || 'inquiry',
     done_criteria: clipText(task.done_criteria || '', 280),
     status: task.status,
-    ...(task.status_label ? { status_label: task.status_label } : {}),
     ...(task.runtime_status ? { runtime_status: task.runtime_status } : {}),
-    ...(task.gate ? { gate: { total: task.gate.total ?? null, current: task.gate.current ?? 0, every_n: task.gate.every_n ?? null, next_at: task.gate.next_at ?? null, locked: Boolean(task.gate.locked), ...(task.gate.reason ? { reason: clipText(task.gate.reason, 120) } : {}) } } : {}),
+    ...(task.gate ? { gate: { total: task.gate.total ?? null, current: task.gate.current ?? 0, locked: Boolean(task.gate.locked), ...(task.gate.reason ? { reason: clipText(task.gate.reason, 120) } : {}) } } : {}),
     ...(task.liveness ? { liveness: { state: task.liveness.state, live_session_count: task.liveness.live_session_count, silent_ms: task.liveness.silent_ms } } : {}),
     owner_bot_id: task.owner_bot_id,
     live_summary: clipText(task.live_summary || '', 200),
@@ -66,7 +64,6 @@ function compactActiveTask(task) {
       ...(s.waiting_reason ? { waiting_reason: clipText(s.waiting_reason, 120) } : {}),
       ...(s.updated_at ? { updated_at: s.updated_at } : {}),
     })),
-    ...(task.user_replied_at ? { user_replied_at: task.user_replied_at } : {}),
   };
 }
 
@@ -125,7 +122,7 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
         type: 'room_tasks',
         room: { kind: 'room', id: taskRoomId },
         tasks: projectedTasks,
-        note: '本群任务树支持扁平并行与父子结构（使用 8 位短 task_id / parent_id）。宽进严出：专员可直接开工并在 update_task / open_session 中带 task_id，做完负责部分后将步骤或子任务标为 status:"pending_verify" 提交交差；整棵任务树的重整、父目标/门禁（gate）修改与正式标 completed/clear 统一由群主（Steward）核实后执行。若父目标 gate.locked=true 表示已命中用户确认门禁，等待用户放行前勿开启下一阶段写操作。',
+        note: '本群采用「并列顶层目标 + 宏观阶段路线图（steps 默认按 id 增量合并）」。专员专注干活并填清 open_session.work_summary，无需维护任务卡片；若调 update_task 提报进展或建议，会自动进入任务暂存池由房级任务快读（TaskObserver）吸收小变更或升级大变更给群主裁决。顶层目标立项、宏观阶段调整、硬门控（gate.locked）与最终收官由群主统筹执行。若 gate.locked=true 表示已命中用户确认门禁，等待用户放行前勿开启下一阶段写操作。',
       }));
     }
   }

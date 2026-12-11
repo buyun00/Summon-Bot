@@ -139,7 +139,7 @@ export async function dispatch(runtime, inbox, bot) {
       const hasUrgentUserOrGovernance = newRoutes.some(route => {
         const ev = route.event || inbox.event(route.event_id);
         return (ev?.type === 'message' && ev.author?.kind === 'user')
-          || ['goal.gate_reached', 'goal.gate_approved', 'task.verify_request'].includes(ev?.type);
+          || ['goal.gate_reached', 'goal.gate_approved', 'task.escalation', 'task.audit'].includes(ev?.type);
       });
       if (waitingRuns.length >= 2 || (waitingRuns.length === 1 && !hasUrgentUserOrGovernance)) {
         continue;
