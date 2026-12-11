@@ -503,17 +503,29 @@ export class ExecRunner {
     this.starting.set(sessionId, entry.call.id);
     try {
       const latestSession = this.store.get(executionRecords, sessionId) || entry.session;
+      const mergedResources = [
+        ...(Array.isArray(entry.input?.payload?.materialized_resources) ? entry.input.payload.materialized_resources : []),
+        ...(Array.isArray(entry.steerResources) ? entry.steerResources : []),
+      ];
       const nextInput = entry.nativeSessionId && entry.launch.originExecInput
         ? {
             ...entry.launch.originExecInput,
             payload: {
               ...(plain(entry.input?.payload) ? entry.input.payload : {}),
               text: entry.steerOverride || '配额冷却已结束，请接着刚才的上下文继续完成剩余工作。',
+              ...(mergedResources.length ? { materialized_resources: mergedResources } : {}),
               sessionId: entry.nativeSessionId,
             },
           }
-        : (entry.steerOverride && plain(entry.input?.payload)
-            ? { ...entry.input, payload: { ...entry.input.payload, text: `${entry.input.payload.text || ''}\n\n[追加指令] ${entry.steerOverride}`.trim() } }
+        : ((entry.steerOverride || entry.steerResources?.length) && plain(entry.input?.payload)
+            ? {
+                ...entry.input,
+                payload: {
+                  ...entry.input.payload,
+                  ...(entry.steerOverride ? { text: `${entry.input.payload.text || ''}\n\n[追加指令] ${entry.steerOverride}`.trim() } : {}),
+                  ...(mergedResources.length ? { materialized_resources: mergedResources } : {}),
+                },
+              }
             : entry.input);
       const nextPrior = entry.nativeSessionId
         ? { ...(entry.prior || {}), cwd: entry.launch.cwd, native_session_id: entry.nativeSessionId, input_revision: entry.inputRevision - 1, origin_exec_input: entry.launch.originExecInput }
@@ -665,21 +677,25 @@ export class ExecRunner {
       const scriptArgs = Array.isArray(data.args) ? data.args.map(String) : [];
       const resumeSessionId = prior?.native_session_id ?? data.payload?.sessionId ?? null;
       const basePayload = plain(data.payload) ? { ...data.payload } : typeof data.payload === 'string' ? { text: data.payload } : {};
-      if (!resumeSessionId && typeof basePayload.text === 'string' && basePayload.text.trim()) {
-        const indexFile = env.SUMMON_KNOWLEDGE_INDEX_FILE;
-        if (indexFile) {
-          if (!existsSync(indexFile)) {
-            try { this.ensureKnowledgeIndex?.(); } catch {}
-          }
-          if (existsSync(indexFile) && !basePayload.text.includes(indexFile)) {
-            basePayload.text = `${basePayload.text}\n\n[共享知识与本机能力索引] 宿主画像、本机活经验（偏好与避坑）、领域文档及本机托管搜索直调入口均列于 ${indexFile}（按需直读/直调，无需退回 Bot 绕路）。`;
+      if (typeof basePayload.text === 'string' && basePayload.text.trim()) {
+        if (!resumeSessionId) {
+          const indexFile = env.SUMMON_KNOWLEDGE_INDEX_FILE;
+          if (indexFile) {
+            if (!existsSync(indexFile)) {
+              try { this.ensureKnowledgeIndex?.(); } catch {}
+            }
+            if (existsSync(indexFile) && !basePayload.text.includes(indexFile)) {
+              basePayload.text = `${basePayload.text}\n\n[共享知识与本机能力索引] 宿主画像、本机活经验（偏好与避坑）、领域文档及本机托管搜索直调入口均列于 ${indexFile}（按需直读/直调，无需退回 Bot 绕路）。`;
+            }
           }
         }
         if (Array.isArray(basePayload.materialized_resources) && basePayload.materialized_resources.length) {
           const lines = basePayload.materialized_resources.map(r =>
-            `- ${r.name} (${r.mimeType || 'binary'}${r.size != null ? `, ${r.size} bytes` : ''}): ${r.host_path}`
+            `- ${r.name} (${r.mimeType || 'binary'}${r.media_kind ? `, ${r.media_kind}` : ''}${r.size != null ? `, ${r.size} bytes` : ''}): ${r.host_path}`
           );
-          basePayload.text = `${basePayload.text}\n\n[已挂载只读附件路径]\n${lines.join('\n')}`;
+          if (!basePayload.text.includes('[已挂载只读附件路径]')) {
+            basePayload.text = `${basePayload.text}\n\n[已挂载只读附件路径]\n${lines.join('\n')}`;
+          }
         }
       }
       const resolvedCmd = typeof meta.command === 'string' && meta.command.trim() ? (detectHostCommand(meta.command) || meta.command.trim()) : null;
@@ -1338,7 +1354,7 @@ export class ExecRunner {
     };
   }
 
-  async input({ session, call, kind, input, request_id, interrupt = false, beforeSubmit, signal }) {
+  async input({ session, call, kind, input, request_id, interrupt = false, materialized_resources = [], beforeSubmit, signal }) {
     signal?.throwIfAborted();
     if (this.closing) reject('exec_closing', 'Gateway is shutting down', 503);
     const latest = this.operations(session.id).at(-1);
@@ -1349,7 +1365,13 @@ export class ExecRunner {
       if (!latest.resumable || !latest.origin_exec_input || !latest.native_session_id) {
         reject('unsupported', 'This Session cannot be resumed with kind:"next"', 409);
       }
-      const nextPayload = plain(input) ? input : { text: String(input || '') };
+      const nextPayload = plain(input) ? { ...input } : { text: String(input || '') };
+      delete nextPayload.materialized_resources;
+      delete nextPayload.session_resources_dir;
+      if (Array.isArray(materialized_resources) && materialized_resources.length) {
+        nextPayload.materialized_resources = [...materialized_resources];
+      }
+      nextPayload.session_resources_dir = join(this.dataRoot, 'capabilities', 'session-resources', session.id);
       return this.startRun(session, call, { ...latest.origin_exec_input, payload: nextPayload }, beforeSubmit, latest);
     }
 
@@ -1362,6 +1384,9 @@ export class ExecRunner {
       if (submitting) await submitting;
       if (this.parked.get(session.id) !== parked || parked.cancelled) rejectUnsubmitted('input_closed', 'The queued execution is no longer accepting input');
       parked.steerOverride = parked.steerOverride ? `${parked.steerOverride}\n${text}` : text;
+      if (Array.isArray(materialized_resources) && materialized_resources.length) {
+        parked.steerResources = [...(parked.steerResources || []), ...materialized_resources];
+      }
       const facts = this.factsFor(this.store.get(operationRecords, parked.call.id) || latest);
       return { ...facts, status: 'completed', session_status: facts.status, input_status: 'queued_for_resume' };
     }
@@ -1389,7 +1414,13 @@ export class ExecRunner {
 
     await beforeSubmit();
     if (live.settled || live.stopping || this.closing) rejectUnsubmitted('input_closed', 'The process stopped before the input was written');
-    const resolvedText = this.resolveVaultText(text, live.secrets, live.placeholderMap);
+    let resolvedText = this.resolveVaultText(text, live.secrets, live.placeholderMap);
+    if (Array.isArray(materialized_resources) && materialized_resources.length) {
+      const lines = materialized_resources.map(r =>
+        `- ${r.name} (${r.mimeType || 'binary'}${r.media_kind ? `, ${r.media_kind}` : ''}${r.size != null ? `, ${r.size} bytes` : ''}): ${r.host_path}`
+      );
+      resolvedText = `${resolvedText}\n\n[新增已挂载只读附件路径]\n${lines.join('\n')}`;
+    }
     const wire = live.protocol === 'summon-jsonl'
       ? JSON.stringify({
           summonInput: {
@@ -1397,6 +1428,7 @@ export class ExecRunner {
             id: call.id,
             requestId: targetRequest?.id || null,
             text: resolvedText,
+            ...(Array.isArray(materialized_resources) && materialized_resources.length ? { materialized_resources } : {}),
             ...(kind === 'steer' && interrupt === true ? { interrupt: true } : {}),
           },
         }) + '\n'

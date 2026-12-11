@@ -118,7 +118,8 @@ export class BotEngine {
   constructor({ model, platform, usage, toolSpecs, emit, clean, reportUsageError }) {
     Object.assign(this, { model, platform, toolSpecs, emit, clean });
     this.provider = new ModelProvider({ ...model, redact: clean, recordUsage: record => usage?.save(record),
-      reportUsageError });
+      reportUsageError,
+      onVisionUnsupported: info => this.platform?.models?.handleRuntimeVisionFailure?.(info) });
     this.piSessionWatch = new Map();
   }
 
@@ -178,7 +179,14 @@ export class BotEngine {
       : conversation.session_id ? 'pi_session' : 'conversation';
     const onBeforeFetchError = error => { failure = error; };
     const streamFn = (selected, context, options) => this.stream(job, selected, context,
-      { ...options, roomCache, inject, neededView: authorizedView, onBeforeFetchError }, outputTokens, requestPurpose)
+      {
+        ...options,
+        roomCache,
+        inject,
+        neededView: authorizedView,
+        onBeforeFetchError,
+        currentInboundEvents: requestPurpose === 'conversation' || requestPurpose === 'pi_session' ? (boundary?.current || []) : [],
+      }, outputTokens, requestPurpose)
       .catch(error => { failure = error; throw error; });
     const compressReasoning = lowestThinkingLevel(model);
     const compressMaxTokens = auxiliaryOutputBudget(model, {
@@ -532,7 +540,7 @@ export class BotEngine {
     } finally { signal.removeEventListener('abort', abort); unsub(); }
   }
 
-  async stream(job, model, context, { inject, neededView, onBeforeFetchError, ...options }, maxTokens, purpose) {
+  async stream(job, model, context, { inject, neededView, onBeforeFetchError, currentInboundEvents = [], ...options }, maxTokens, purpose) {
     await job.checkInstallation();
     job.check();
     const origin = job.context().origin;
@@ -541,24 +549,140 @@ export class BotEngine {
       throw runtimeFailure('access_changed', 'Execution authorization changed before model transport', 409);
     const estimate = contextTokens(context.messages || []);
     const images = [];
-    if (context.messages?.some(msg => msg.role === 'toolResult' && msg.details?.content_status === 'image')) {
+    const platformCtx = this.platform.context(job.context());
+    const resizeOpts = model.inputLimits?.images?.resize || {};
+    const liveBound = boundModel(this.model, job.binding.model);
+    if ((purpose === 'conversation' || purpose === 'pi_session') && liveBound.visionStatus === 'unsupported') {
+      throw runtimeFailure(
+        'vision_unsupported_for_chat',
+        `当前${purpose === 'pi_session' ? ' Pi 工作会话' : '主聊天'}模型「${liveBound.id}」已确认不支持看图，拒绝继续纯文本盲跑，请在模型设置中更换支持多模态的模型。`,
+        422,
+      );
+    }
+    const allowImageInput = Array.isArray(liveBound.input) && liveBound.input.includes('image');
+
+    let workingMessages = context.messages || [];
+
+    // 1. Auto-inject image attachments on current-Run inbound messages (max 4/message, max 6 total)
+    const MAX_INBOUND_PER_MSG = 4;
+    const MAX_INBOUND_TOTAL = 6;
+    if (allowImageInput && (purpose === 'conversation' || purpose === 'pi_session') && Array.isArray(currentInboundEvents) && currentInboundEvents.length) {
+      const inboundById = new Map();
+      for (const ev of currentInboundEvents) {
+        if (!ev || ev.type !== 'message' || !ev.id) continue;
+        const atts = Array.isArray(ev.attachments) && ev.attachments.length
+          ? ev.attachments
+          : (this.platform.store?.get?.('messages', ev.id)?.attachments || []);
+        const imgAtts = atts.filter(att => {
+          if (!att || typeof att !== 'object' || !att.id) return false;
+          if (att.previewUrl) return true;
+          if (typeof att.mimeType === 'string' && att.mimeType.toLowerCase().startsWith('image/')) return true;
+          return /\.(?:png|jpe?g|webp|gif)$/i.test(String(att.name || ''));
+        });
+        if (imgAtts.length) inboundById.set(ev.id, imgAtts);
+      }
+      if (inboundById.size) {
+        let totalInboundInjected = 0;
+        const injectedEvents = new Set();
+        const nextMessages = [];
+        for (const msg of workingMessages) {
+          if (msg.role !== 'user' || msg.room_input_pointer || !Array.isArray(msg.content)) {
+            nextMessages.push(msg);
+            continue;
+          }
+          const matchedEventId = (msg.public_event_id && inboundById.has(msg.public_event_id) && msg.public_event_id)
+            || (Array.isArray(msg.origin_event_ids) && msg.origin_event_ids.find(id => inboundById.has(id)))
+            || null;
+          if (!matchedEventId || injectedEvents.has(matchedEventId)) {
+            nextMessages.push(msg);
+            continue;
+          }
+          injectedEvents.add(matchedEventId);
+          const imgAtts = inboundById.get(matchedEventId);
+          const loadedBlocks = [];
+          const skippedIds = [];
+          const failedIds = [];
+          let perMsgCount = 0;
+          for (const att of imgAtts) {
+            if (perMsgCount >= MAX_INBOUND_PER_MSG || totalInboundInjected >= MAX_INBOUND_TOTAL) {
+              skippedIds.push(att.id);
+              continue;
+            }
+            const loaded = await this.platform.files.loadAttachmentImage(att.id, platformCtx, resizeOpts);
+            if (loaded?.image) {
+              loadedBlocks.push(loaded.image);
+              images.push(loaded.refRecord);
+              perMsgCount++;
+              totalInboundInjected++;
+            } else {
+              failedIds.push(att.id);
+            }
+          }
+          if (loadedBlocks.length || skippedIds.length || failedIds.length) {
+            // Prepend images & status notes BEFORE original msg.content so content.at(-1)
+            // stays the exact text string used by OpenAI explicit prompt cache breakpoints.
+            const prefix = [...loadedBlocks];
+            if (skippedIds.length) {
+              prefix.push({
+                type: 'text',
+                text: `[本消息其余 ${skippedIds.length} 张图片因达到本轮自动直注配额上限未附带，如需查看请调 read: ${skippedIds.map(id => `file:${id}`).join(', ')}]`,
+              });
+            }
+            if (failedIds.length) {
+              prefix.push({
+                type: 'text',
+                text: `[警告：本消息有 ${failedIds.length} 张图片附件未能自动加载（${failedIds.map(id => `file:${id}`).join(', ')}），严禁凭文件名猜测画面；请尝试调 read 查看或告知用户图片读取失败]`,
+              });
+            }
+            nextMessages.push({ ...msg, content: [...prefix, ...msg.content] });
+          } else {
+            nextMessages.push(msg);
+          }
+        }
+        workingMessages = nextMessages;
+      }
+    }
+
+    // 2. Dynamically attach read(file / workspace / workspace_file) toolResult images (retain most recent 6 per Run)
+    const MAX_RECENT_READ_IMAGES = 6;
+    if (workingMessages.some(msg => msg.role === 'toolResult' && msg.details?.content_status === 'image')) {
       const calls = new Map(job.inbox.calls(job.runId).filter(call => call.tool === 'read' && call.state === 'completed' &&
-        call.args?.ref?.kind === 'file' && call.args.ref.id === call.result?.id && call.result.content_status === 'image')
+        call.result?.content_status === 'image')
         .map(call => [call.model_call_id, call.result]));
-      const messages = [];
-      for (const msg of context.messages) {
-        const result = msg.role === 'toolResult' && msg.toolName === 'read' && msg.details?.content_status === 'image' && calls.get(msg.toolCallId);
-        if (!result) { messages.push(msg); continue; }
-        try {
-          const image = await this.platform.files.modelImage(result, this.platform.context(job.context()));
-          images.push(result);
-          messages.push({ ...msg, content: [...msg.content, image] });
-        } catch (error) {
-          if (![403, 404, 409].includes(error.status)) throw error;
-          messages.push({ ...msg, ...toolObservation(null, { content_status: 'unavailable', message: '原图当前不可读或版本已更改。' }, true) });
+      const imageResultIndices = [];
+      for (let i = 0; i < workingMessages.length; i++) {
+        const msg = workingMessages[i];
+        if (msg.role === 'toolResult' && msg.toolName === 'read' && msg.details?.content_status === 'image' && calls.has(msg.toolCallId)) {
+          imageResultIndices.push(i);
         }
       }
-      context = { ...context, messages };
+      const keepIndices = new Set(imageResultIndices.slice(-MAX_RECENT_READ_IMAGES));
+      const nextMessages = [];
+      for (let i = 0; i < workingMessages.length; i++) {
+        const msg = workingMessages[i];
+        const result = msg.role === 'toolResult' && msg.toolName === 'read' && msg.details?.content_status === 'image' && calls.get(msg.toolCallId);
+        if (!result) { nextMessages.push(msg); continue; }
+        if (!keepIndices.has(i)) {
+          nextMessages.push({
+            ...msg,
+            content: [...msg.content, { type: 'text', text: '[此前已查看的图片已折叠以控制上下文预算，如需重看请再次 read]' }],
+          });
+          continue;
+        }
+        try {
+          const image = await this.platform.files.modelImage(result, platformCtx, resizeOpts);
+          images.push(result);
+          nextMessages.push({ ...msg, content: [...msg.content, image] });
+        } catch (error) {
+          if (![403, 404, 409, 413].includes(error.status)) throw error;
+          nextMessages.push({ ...msg, ...toolObservation(null, { content_status: 'unavailable', message: '原图当前不可读、体积超限或版本已更改。' }, true) });
+        }
+      }
+      workingMessages = nextMessages;
+    }
+
+    if (workingMessages !== context.messages) {
+      context = { ...context, messages: workingMessages };
     }
     const lease = this.platform.acquireModel(job.context(), { reserve_tokens: estimate + maxTokens });
     const usageRoomId = job.conversation.space?.kind === 'room'
@@ -592,9 +716,15 @@ export class BotEngine {
             const currentModel = boundModel(this.model, job.binding.model);
             if (images.length) {
               const current = this.platform.context(job.context());
-              if (!currentModel.input.includes('image') || images.some(result =>
-                this.platform.files.getProjection(result.id, current).projection.revision !== result.revision))
-                throw runtimeFailure('access_changed', 'The image input or File revision changed before model transport', 409);
+              if (!currentModel.input.includes('image')) {
+                throw runtimeFailure('access_changed', 'The image input capability changed before model transport', 409);
+              }
+              for (const imgResult of images) {
+                const stillValid = await this.platform.files.verifyModelImage(imgResult, current);
+                if (!stillValid) {
+                  throw runtimeFailure('access_changed', 'The image input or File revision changed before model transport', 409);
+                }
+              }
             }
             inject?.();
           } catch (error) {
@@ -666,8 +796,11 @@ export class BotEngine {
           return toolObservation(id, directResult, false, toolObservationLimitFor(model?.contextWindow));
         }
       }
-      const imageInput = name === 'read' && args.ref?.kind === 'file' && { supported: model.input.includes('image'),
-        maxBytes: model.inputLimits?.images?.resize?.maxBytes };
+      const imageInput = name === 'read' && ['file', 'workspace', 'workspace_file'].includes(args.ref?.kind) && {
+        supported: model.input.includes('image'),
+        maxBytes: model.inputLimits?.images?.resize?.maxBytes,
+        resize: model.inputLimits?.images?.resize,
+      };
       const result = this.clean(await this.platform.invoke(name, args, { ...context, call_id: id, signal: job.signal, imageInput }));
       if (result?.executed === false && result?.status === 'room_activity_changed' && Number.isSafeInteger(result.latest_activity_seq)) {
         job.seenRoomActivitySeq = Math.max(job.seenRoomActivitySeq ?? 0, result.latest_activity_seq);

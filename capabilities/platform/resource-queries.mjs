@@ -747,7 +747,7 @@ export async function read(platform, args, context) {
       }
       const workspace = platform.projectFileAccess(ref, context);
       try {
-        return await platform.files.readWorkspace(args, workspace, platform.projectFileDirectories(), () => {});
+        return await platform.files.readWorkspace(args, workspace, platform.projectFileDirectories(), () => {}, context);
       } catch (error) {
         if (error.status !== 404) throw error;
         let listing;

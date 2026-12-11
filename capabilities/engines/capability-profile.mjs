@@ -1,10 +1,15 @@
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
-import { detectHostCommand, expandHomePath, extraToolDirs } from './service.mjs';
+import { createInterface } from 'node:readline';
+import { acpBridgeScriptPath, detectHostCommand, expandHomePath, extraToolDirs } from './service.mjs';
 import { probeAcpCapabilities } from './acp-bridge.mjs';
 import { supportsSearchSource } from '../services/web-search.mjs';
+import { connectionModel } from '../../bot/src/agent/connections.mjs';
+import { readVisionCacheByKey, visionCacheKey } from '../shared/vision-cache.mjs';
+import { generateFourQuadPng, parseFourQuadrantAnswer, pickCanaryQuad, quadMatches } from '../shared/vision-probe.mjs';
 
 const MAX_HOST_TOOLS = 48;
 const HOST_TOOL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/;
@@ -205,28 +210,31 @@ function scanMcpServersForEngine(engine) {
   return [...servers].sort((a, b) => a.localeCompare(b)).slice(0, 16);
 }
 
-function defaultConnectionProfile(conn) {
-  const provider = String(conn?.provider || '').toLowerCase();
-  const api = String(conn?.api || '').toLowerCase();
+function defaultConnectionProfile(conn, dataRoot = null) {
   const kind = String(conn?.kind || '').toLowerCase();
-  const isGrok = kind === 'grok' || provider === 'xai' || /grok\.com|api\.x\.ai/i.test(conn?.baseUrl || '');
-  const isOpenAI = (kind === 'api' && provider === 'openai' && api === 'openai-responses') || /api\.openai\.com/i.test(conn?.baseUrl || '');
-  const isAnthropic = provider === 'anthropic' || api === 'anthropic-messages';
-  const isGemini = provider === 'google' || provider === 'gemini' || /generativelanguage\.googleapis\.com/i.test(conn?.baseUrl || '');
   const webStatus = supportsSearchSource(conn, 'web') ? 'unknown' : 'unsupported';
   const xStatus = supportsSearchSource(conn, 'x') ? 'unknown' : 'unsupported';
-  const modalities = ['text'];
-  if (isOpenAI || isAnthropic || isGrok || isGemini || kind === 'codex') modalities.push('image');
-  if (isGemini) modalities.push('pdf', 'audio', 'video');
-  if (isAnthropic) modalities.push('pdf');
+  let resolvedApi = conn?.api || '';
+  let resolvedBaseUrl = conn?.baseUrl || '';
+  let vision = null;
+  try {
+    const effective = connectionModel(conn, { visionStatus: null });
+    resolvedApi = effective.api || resolvedApi;
+    resolvedBaseUrl = effective.baseUrl || resolvedBaseUrl;
+    if (dataRoot) {
+      vision = readVisionCacheByKey(dataRoot, visionCacheKey(conn, effective.id, resolvedApi, resolvedBaseUrl));
+    }
+  } catch {}
+  const modalities = vision?.status === 'supported' ? ['text', 'image'] : ['text'];
   return {
     provider: conn?.provider || kind || 'unknown',
-    api: conn?.api || '',
+    api: resolvedApi,
     model: conn?.model || '',
     native_tools: {
       web_search: { status: webStatus, checked_at: null },
       x_search: { status: xStatus, checked_at: null },
     },
+    vision: vision ? { status: vision.status, checked_at: vision.checked_at || null } : { status: 'unprobed', checked_at: null },
     input_modalities: modalities,
   };
 }
@@ -364,6 +372,29 @@ export class CapabilityProfile {
     return this.read().signature || '';
   }
 
+  activeStandardModelForEngine(engineId) {
+    try {
+      const tiers = this.platform.models?.engineTiers?.(engineId);
+      return tiers?.standard?.model || Object.values(tiers || {})[0]?.model || '';
+    } catch {
+      return '';
+    }
+  }
+
+  resolveEffectiveModalities({ verifiedMods, verifiedModel, activeModel, protocolMods }) {
+    const clean = list => [...new Set((Array.isArray(list) ? list : []).map(v => String(v || '').trim().toLowerCase()).filter(Boolean))];
+    const verifiedFresh = Array.isArray(verifiedMods) && verifiedMods.length > 0
+      && (!verifiedModel || !activeModel || verifiedModel === activeModel);
+    if (verifiedFresh) {
+      const out = clean(['text', ...verifiedMods]);
+      return out.length ? out : ['text'];
+    }
+    const proto = clean(protocolMods);
+    if (proto.length) return clean(['text', ...proto]);
+    // Do NOT promote ACP transport_modalities directly to model input_modalities until model vision is verified!
+    return ['text'];
+  }
+
   probeEngineSync(engine) {
     const existing = this.read().engines?.[engine.id] || {};
     const skillMap = new Map();
@@ -379,11 +410,35 @@ export class CapabilityProfile {
     const verifiedCaps = Array.isArray(existing.verified_capabilities) ? existing.verified_capabilities : [];
     const caps = new Set(verifiedCaps);
     if (acpCaps?.mcpCapabilities?.http || acpCaps?.mcpCapabilities?.sse) caps.add('mcp');
+
+    const activeModel = this.activeStandardModelForEngine(engine.id);
     const verifiedMods = Array.isArray(existing.verified_modalities) ? existing.verified_modalities : [];
-    const modalities = new Set(verifiedMods);
-    if (acpCaps?.promptCapabilities?.image) modalities.add('image');
-    if (acpCaps?.promptCapabilities?.audio) modalities.add('audio');
-    if (!modalities.size) modalities.add('text');
+    const verifiedModel = typeof existing.verified_model === 'string' ? existing.verified_model : '';
+    let protocolMods = Array.isArray(existing.protocol_modalities) ? existing.protocol_modalities : [];
+    const cachedDisc = this.platform.engines?.cachedModels?.(engine.id);
+    if (cachedDisc?.source === 'codex_app_server' && Array.isArray(cachedDisc.models) && cachedDisc.models.length) {
+      const matched = (activeModel && cachedDisc.models.find(m => m.id === activeModel))
+        || cachedDisc.models.find(m => m.isDefault)
+        || cachedDisc.models[0];
+      if (Array.isArray(matched?.inputModalities) && matched.inputModalities.length) {
+        protocolMods = [...new Set(['text', ...matched.inputModalities])];
+      }
+    }
+    const transportMods = [];
+    if (acpCaps?.promptCapabilities?.image || acpCaps?.promptCapabilities?.audio) {
+      transportMods.push('text');
+      if (acpCaps.promptCapabilities.image) transportMods.push('image');
+      if (acpCaps.promptCapabilities.audio) transportMods.push('audio');
+    } else if (Array.isArray(existing.transport_modalities) && existing.transport_modalities.length && engine.protocol === 'acp' && engine.installed) {
+      transportMods.push(...existing.transport_modalities);
+    }
+    const modalities = this.resolveEffectiveModalities({
+      verifiedMods,
+      verifiedModel,
+      activeModel,
+      protocolMods,
+      transportMods,
+    });
     const bestFor = typeof existing.verified_best_for === 'string' && existing.verified_best_for.trim()
       ? existing.verified_best_for.trim()
       : '';
@@ -395,15 +450,172 @@ export class CapabilityProfile {
       available: Boolean(engine.available),
       ...(engine.detected_path ? { detected_path: engine.detected_path } : {}),
       capabilities: [...caps],
-      input_modalities: [...modalities],
+      input_modalities: modalities,
       ...(verifiedCaps.length ? { verified_capabilities: verifiedCaps } : {}),
       ...(verifiedMods.length ? { verified_modalities: verifiedMods } : {}),
+      ...(verifiedModel ? { verified_model: verifiedModel } : {}),
+      ...(protocolMods.length ? { protocol_modalities: protocolMods } : {}),
+      ...(transportMods.length ? { transport_modalities: [...new Set(transportMods)] } : {}),
       ...(bestFor ? { verified_best_for: bestFor, best_for: bestFor } : {}),
       ...(acpCaps ? { acp_capabilities: acpCaps } : {}),
       skills,
       mcp_servers: mcpServers,
       verified_checks: Array.isArray(existing.verified_checks) ? existing.verified_checks.slice(-12) : [],
     };
+  }
+
+  async probeCodexEngineModalities(engine) {
+    if (!engine || engine.model_discovery?.kind !== 'codex_app_server' || !engine.detected_path) return null;
+    try {
+      const discovered = await this.platform.engines.discoverModels(engine.id, { fresh: true });
+      if (discovered?.source !== 'codex_app_server' || !Array.isArray(discovered.models) || !discovered.models.length) return null;
+      const activeModel = this.activeStandardModelForEngine(engine.id);
+      const matched = (activeModel && discovered.models.find(m => m.id === activeModel))
+        || discovered.models.find(m => m.isDefault)
+        || discovered.models[0];
+      if (!Array.isArray(matched?.inputModalities) || !matched.inputModalities.length) return null;
+      return [...new Set(['text', ...matched.inputModalities])];
+    } catch {
+      return null;
+    }
+  }
+
+  async probeEngineVisionCanary(engineId, { timeoutMs = 45_000 } = {}) {
+    let engine;
+    try { engine = this.platform.engines.get(engineId, { fresh: true }); }
+    catch { return { status: 'unknown', detail: `未找到工作引擎 ${engineId}` }; }
+    if (!engine.installed || !engine.detected_path || !engine.script_ready) {
+      return { status: 'unknown', detail: `工作引擎 ${engine.name} 尚未安装或不可用` };
+    }
+    const bridgeScript = engine.protocol === 'acp'
+      ? (engine.script ? this.platform.engines.scriptPath(engine.id, engine.script) : acpBridgeScriptPath)
+      : this.platform.engines.scriptPath(engine.id, engine.script);
+    const activeModel = this.activeStandardModelForEngine(engine.id);
+    const probeDir = join(this.dataRoot, 'capabilities', 'engine-probes');
+    mkdirSync(probeDir, { recursive: true });
+
+    const runOnce = async quad => {
+      const pngPath = join(probeDir, `${engine.id}-${randomUUID().slice(0, 8)}.png`);
+      const pngBuf = generateFourQuadPng(quad, 96);
+      writeFileSync(pngPath, pngBuf);
+      const env = { ...process.env };
+      const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'PATH';
+      const extras = extraToolDirs();
+      if (extras.length) env[pathKey] = [...extras, env[pathKey] || ''].filter(Boolean).join(process.platform === 'win32' ? ';' : ':');
+      return new Promise(resolveProbe => {
+        let settled = false;
+        let resultText = '';
+        let progressText = '';
+        let outcomeError = '';
+        let outcomeStatus = '';
+        const child = spawn(process.execPath, [bridgeScript], {
+          cwd: probeDir,
+          env,
+          windowsHide: true,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
+        const finish = val => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          try { rl.close(); } catch {}
+          try { child.stdin.end(); } catch {}
+          try { child.kill(); } catch {}
+          try { rmSync(pngPath, { force: true }); } catch {}
+          resolveProbe(val);
+        };
+        const timer = setTimeout(() => finish({ ok: false, error: '引擎视觉金丝雀探测超时' }), timeoutMs);
+        rl.on('line', line => {
+          let msg;
+          try { msg = JSON.parse(line); } catch { return; }
+          const ev = msg?.summonEvent;
+          if (!ev) return;
+          if (ev.type === 'result' && typeof ev.text === 'string') resultText = ev.text;
+          else if (ev.type === 'progress' && typeof ev.text === 'string') progressText += `\n${ev.text}`;
+          else if (ev.type === 'outcome') {
+            outcomeStatus = ev.status || '';
+            outcomeError = ev.error || '';
+            finish({ ok: outcomeStatus === 'completed', text: (resultText || progressText).trim(), error: outcomeError });
+          }
+        });
+        child.once('error', err => finish({ ok: false, error: err.message }));
+        child.once('close', () => finish({ ok: Boolean(resultText), text: (resultText || progressText).trim(), error: outcomeError || '引擎进程提前退出' }));
+        const prompt = [
+          'This is an automated read-only vision capability probe. Do NOT modify any files.',
+          `Inspect the attached/provided image file "canary.png" (${pngPath}).`,
+          'It is a 2x2 grid of 4 solid colored squares (top_left, top_right, bottom_left, bottom_right), each using a distinct color from: red, blue, green, yellow, black.',
+          'Reply ONLY with: top_left=<color> top_right=<color> bottom_left=<color> bottom_right=<color>',
+        ].join('\n');
+        const isAcp = engine.protocol === 'acp';
+        const startPayload = {
+          ...(isAcp ? {
+            engineId: engine.id,
+            engineName: engine.name || engine.id,
+            command: engine.command || engine.detected_path,
+            acpArgs: Array.isArray(engine.args) && engine.args.length ? engine.args.map(String) : ['acp'],
+          } : {
+            extraArgs: Array.isArray(engine.args) ? engine.args.map(String) : [],
+          }),
+          executable: engine.detected_path,
+          cwd: probeDir,
+          text: prompt,
+          ...(activeModel ? { model: activeModel } : {}),
+          effort: 'low',
+          sandbox: 'read-only',
+          approvalPolicy: 'never',
+          session_resources_dir: probeDir,
+          materialized_resources: [{
+            id: 'vision-canary',
+            name: 'canary.png',
+            mimeType: 'image/png',
+            media_kind: 'image',
+            size: pngBuf.length,
+            host_path: pngPath,
+          }],
+        };
+        try {
+          child.stdin.write(JSON.stringify({ summonStart: startPayload }) + '\n');
+        } catch (err) {
+          finish({ ok: false, error: err.message });
+        }
+      });
+    };
+
+    const firstPick = pickCanaryQuad('');
+    const first = await runOnce(firstPick.quad);
+    if (!first.ok && !first.text) {
+      return { status: 'unknown', model: activeModel, detail: first.error || '工作引擎探测调用失败' };
+    }
+    const p1 = parseFourQuadrantAnswer(first.text);
+    const persistResult = (supported, detail) => {
+      const existing = this.read().engines?.[engine.id] || {};
+      const existingNonImage = (Array.isArray(existing.verified_modalities) ? existing.verified_modalities : [])
+        .filter(m => m && m !== 'image' && m !== 'text');
+      const nextMods = supported ? ['text', 'image', ...existingNonImage] : ['text', ...existingNonImage];
+      this.recordVerifiedEngineCheck(engine.id, {
+        input_modalities: nextMods,
+        verified_model: activeModel || undefined,
+        check: { capability: 'vision_canary', ok: supported, ...(activeModel ? { model: activeModel } : {}) },
+      });
+      return { status: supported ? 'supported' : 'unsupported', model: activeModel, input_modalities: nextMods, detail };
+    };
+    if (quadMatches(p1, firstPick.quad)) {
+      return persistResult(true, '端到端视觉四色格实测通过');
+    }
+    if (p1.refusal) {
+      return persistResult(false, '引擎明确表示不支持看图');
+    }
+    const secondPick = pickCanaryQuad(firstPick.sig);
+    const second = await runOnce(secondPick.quad);
+    if (!second.ok && !second.text) {
+      return { status: 'unknown', model: activeModel, detail: second.error || '工作引擎视觉复测失败' };
+    }
+    const p2 = parseFourQuadrantAnswer(second.text);
+    if (quadMatches(p2, secondPick.quad)) {
+      return persistResult(true, '端到端视觉四色格复测通过');
+    }
+    return persistResult(false, '连续两次端到端视觉四色格校验均未识别出图像内容');
   }
 
   async probeAcpEngineCapabilities(engine) {
@@ -433,7 +645,7 @@ export class CapabilityProfile {
     const nextConns = {};
     for (const conn of (catalog.connections || [])) {
       const prev = current.connections?.[conn.id];
-      const base = defaultConnectionProfile(conn);
+      const base = defaultConnectionProfile(conn, this.dataRoot);
       const mergedTools = { ...base.native_tools };
       if (prev?.native_tools && typeof prev.native_tools === 'object') {
         for (const toolName of ['web_search', 'x_search']) {
@@ -466,29 +678,61 @@ export class CapabilityProfile {
       platform_skills: scanSkillsDirectory(join(this.dataRoot, 'skills'), 'summon'),
     };
     const saved = write ? this.write(updated) : updated;
+    // Fire async Codex app-server protocol discovery if applicable
+    if (engine.model_discovery?.kind === 'codex_app_server' && engine.detected_path) {
+      void this.probeCodexEngineModalities(engine).then(protoMods => {
+        if (!protoMods) return;
+        this.recordProtocolModalities(engine.id, { protocol_modalities: protoMods });
+      }).catch(() => {});
+    }
     // Fire async ACP handshake probe if applicable without blocking callers
     if (engine.protocol === 'acp' && engine.detected_path) {
       void this.probeAcpEngineCapabilities(engine).then(acpCaps => {
         if (!acpCaps) return;
         const latest = this.read().engines?.[engine.id] || entry;
-        // Recompute objective ACP-derived modalities & capabilities from fresh handshake (so revoked capabilities expire cleanly)
-        const baseMods = (Array.isArray(latest.verified_modalities) ? latest.verified_modalities : [])
-          .filter(m => m !== 'image' && m !== 'audio');
-        const modalities = new Set(['text', ...baseMods]);
-        if (acpCaps.promptCapabilities?.image) modalities.add('image');
-        if (acpCaps.promptCapabilities?.audio) modalities.add('audio');
+        const transportMods = ['text'];
+        if (acpCaps.promptCapabilities?.image) transportMods.push('image');
+        if (acpCaps.promptCapabilities?.audio) transportMods.push('audio');
         const baseCaps = (Array.isArray(latest.verified_capabilities) ? latest.verified_capabilities : [])
           .filter(c => c !== 'mcp');
         const caps = new Set(baseCaps);
         if (acpCaps.mcpCapabilities?.http || acpCaps.mcpCapabilities?.sse) caps.add('mcp');
-        this.recordVerifiedEngineCheck(engine.id, {
+        this.recordProtocolModalities(engine.id, {
           capabilities: [...caps],
-          input_modalities: [...modalities],
+          transport_modalities: transportMods,
           acp_capabilities: acpCaps,
         });
       }).catch(() => {});
     }
     return saved.engines[engine.id];
+  }
+
+  recordProtocolModalities(engineId, patch = {}) {
+    if (!engineId) return null;
+    const current = this.read();
+    const prev = current.engines?.[engineId] || { capabilities: [], input_modalities: ['text'], skills: [], mcp_servers: [], verified_checks: [] };
+    const protocolMods = Array.isArray(patch.protocol_modalities) ? [...new Set(patch.protocol_modalities)] : (prev.protocol_modalities || []);
+    const transportMods = Array.isArray(patch.transport_modalities) ? [...new Set(patch.transport_modalities)] : (prev.transport_modalities || []);
+    const activeModel = this.activeStandardModelForEngine(engineId);
+    const effectiveMods = this.resolveEffectiveModalities({
+      verifiedMods: prev.verified_modalities,
+      verifiedModel: prev.verified_model || '',
+      activeModel,
+      protocolMods,
+      transportMods,
+    });
+    const nextEntry = {
+      ...prev,
+      ...(Array.isArray(patch.capabilities) ? { capabilities: [...new Set(patch.capabilities)] } : {}),
+      ...(protocolMods.length ? { protocol_modalities: protocolMods } : {}),
+      ...(transportMods.length ? { transport_modalities: transportMods } : {}),
+      ...(patch.acp_capabilities ? { acp_capabilities: patch.acp_capabilities } : {}),
+      input_modalities: effectiveMods,
+      probed_at: new Date().toISOString(),
+    };
+    current.engines[engineId] = nextEntry;
+    this.write(current);
+    return nextEntry;
   }
 
   probeAll({ write = true, discoveredTools = null } = {}) {
@@ -506,7 +750,17 @@ export class CapabilityProfile {
       platform_skills: platformSkills,
       discovered_tools: Array.isArray(discoveredTools) ? discoveredTools : (current.discovered_tools || []),
     };
-    return write ? this.write(next) : next;
+    const saved = write ? this.write(next) : next;
+    if (write) {
+      for (const eng of list) {
+        if (eng.model_discovery?.kind === 'codex_app_server' && eng.detected_path && eng.available) {
+          void this.probeCodexEngineModalities(eng).then(protoMods => {
+            if (protoMods) this.recordProtocolModalities(eng.id, { protocol_modalities: protoMods });
+          }).catch(() => {});
+        }
+      }
+    }
+    return saved;
   }
 
   setDiscoveredTools(tools = []) {
@@ -562,6 +816,7 @@ export class CapabilityProfile {
       verifiedChecks.push({
         capability: String(patch.check.capability).slice(0, 64),
         ok: Boolean(patch.check.ok),
+        ...(patch.check.model ? { model: String(patch.check.model).slice(0, 120) } : {}),
         at: new Date().toISOString(),
       });
     }
@@ -572,10 +827,14 @@ export class CapabilityProfile {
       ? [...new Set(patch.input_modalities.map(v => String(v || '').trim()).filter(Boolean))]
       : null;
     const cleanBestFor = typeof patch.best_for === 'string' ? patch.best_for.trim().slice(0, 200) : null;
+    const verifiedModel = typeof patch.verified_model === 'string' && patch.verified_model.trim()
+      ? patch.verified_model.trim().slice(0, 120)
+      : (cleanMods !== null ? this.activeStandardModelForEngine(engineId) : prev.verified_model || '');
     const nextEntry = {
       ...prev,
       ...(cleanCaps !== null ? { capabilities: cleanCaps, verified_capabilities: cleanCaps } : {}),
       ...(cleanMods !== null ? { input_modalities: cleanMods.length ? cleanMods : ['text'], verified_modalities: cleanMods } : {}),
+      ...(verifiedModel ? { verified_model: verifiedModel } : {}),
       ...(cleanBestFor !== null ? { best_for: cleanBestFor, verified_best_for: cleanBestFor } : {}),
       ...(Array.isArray(patch.mcp_servers) ? { mcp_servers: [...new Set(patch.mcp_servers.map(String))] } : {}),
       ...(patch.acp_capabilities ? { acp_capabilities: patch.acp_capabilities } : {}),
@@ -598,6 +857,7 @@ export class CapabilityProfile {
     return {
       capabilities: (item.capabilities || []).slice(0, 8),
       input_modalities: (item.input_modalities || ['text']).slice(0, 6),
+      ...(Array.isArray(item.transport_modalities) && item.transport_modalities.length ? { transport_modalities: item.transport_modalities.slice(0, 6) } : {}),
       best_for: item.best_for || '',
       skills: (item.skills || []).slice(0, 6).map(s => s.name),
       mcp_servers: (item.mcp_servers || []).slice(0, 8),

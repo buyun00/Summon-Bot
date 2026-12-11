@@ -1,4 +1,6 @@
+import { posix } from 'node:path';
 import { botMaintenanceRoomId, eggbotRole, groupLeadRole } from '../../../capabilities/bot-management/roles.mjs';
+import { mediaKindOf } from '../../../capabilities/shared/media-image.mjs';
 import { refKey } from '../storage/runtime-records.mjs';
 import { textMessage } from './projection.mjs';
 
@@ -82,9 +84,41 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
   if (Array.isArray(room?.pins) && room.pins.length) {
     const readablePins = room.pins
       .filter(canReadReference)
-      .sort((a, b) => refKey(a).localeCompare(refKey(b)));
+      .sort((a, b) => refKey(a).localeCompare(refKey(b)))
+      .map(ref => {
+        if (ref.kind === 'file' && ref.id && platform.files?.getProjection) {
+          try {
+            const { projection } = platform.files.getProjection(ref.id, { actor });
+            const name = projection?.name || ref.id;
+            const mimeType = projection?.mimeType || '';
+            const media_kind = mediaKindOf(mimeType, name);
+            return {
+              ref: { kind: 'file', id: ref.id },
+              name,
+              ...(mimeType ? { mimeType } : {}),
+              media_kind,
+              ...(projection?.size != null ? { size: projection.size } : {}),
+              ...(projection?.revision != null ? { revision: projection.revision } : {}),
+            };
+          } catch {}
+        }
+        if (ref.kind === 'workspace_file' && ref.workspace_id && ref.path) {
+          const name = posix.basename(ref.path);
+          return {
+            ref: { kind: 'workspace_file', workspace_id: ref.workspace_id, path: ref.path },
+            name,
+            media_kind: mediaKindOf('', name),
+          };
+        }
+        return { ref };
+      });
     if (readablePins.length) {
-      facts.push(textMessage({ type: 'room_pins', room: conversation.space, pins: readablePins }));
+      facts.push(textMessage({
+        type: 'room_pins',
+        room: conversation.space,
+        pins: readablePins,
+        note: '本群持久钉选的核心参考资产与视觉锚点（可直接将每项的 ref 字段原样传入 read / open_session.resource_refs / send_input.resource_refs）。',
+      }));
     }
   }
   const actorBotRecord = actor.kind === 'bot' ? platform.store.get('platform-bots', actor.id) : null;
@@ -144,6 +178,7 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
           ...(eng.protocol === 'acp' ? { protocol: 'acp' } : {}),
           ...(cap?.capabilities?.length ? { capabilities: cap.capabilities } : {}),
           ...(cap?.input_modalities?.length ? { input_modalities: cap.input_modalities } : {}),
+          ...(cap?.transport_modalities?.length && !cap?.input_modalities?.includes('image') ? { transport_modalities: cap.transport_modalities } : {}),
           ...(cap?.best_for ? { best_for: cap.best_for } : {}),
           ...(cap?.skills?.length ? { skills: cap.skills } : {}),
           ...(cap?.mcp_servers?.length ? { mcp_servers: cap.mcp_servers } : {}),

@@ -1,6 +1,15 @@
 import { botMaintenanceRoomId, defaultPublicDuty, eggbotRole, groupLeadRole } from '../../../capabilities/bot-management/roles.mjs';
+import { mediaKindOf } from '../../../capabilities/shared/media-image.mjs';
 import { repairTranscript } from './recovery.mjs';
 import { runtimeFailure } from '../storage/runtime-records.mjs';
+
+function formatHumanBytes(size) {
+  const n = Number(size);
+  if (!Number.isFinite(n) || n < 0) return '';
+  if (n < 1024) return `${n}B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)}KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)}MB`;
+}
 
 // Derived from earendil-works/pi v1.3.0 (MIT, Copyright (c) 2025 Mario Zechner).
 const ESTIMATED_IMAGE_CHARS = 4800;
@@ -128,7 +137,19 @@ export function formatRoomMessage(event, displayName, { includeDetails = false }
     if (targets.length) meta.push(`提及: ${targets.join(', ')}`);
   }
   if (msg.attachments?.length) {
-    const files = msg.attachments.map(file => (typeof file === 'string' ? `file:${file}` : `${file.name || file.id} (file:${file.id})`));
+    const files = msg.attachments.map(file => {
+      if (typeof file === 'string') return `file:${file}`;
+      const label = file.name || file.id;
+      const mime = file.mimeType || '';
+      const sizeStr = formatHumanBytes(file.size);
+      const info = [mime, sizeStr].filter(Boolean).join(', ');
+      const kind = mediaKindOf(mime, label);
+      const isNonImageMedia = kind === 'video' || kind === 'audio' || mime === 'application/pdf';
+      const suffix = isNonImageMedia
+        ? `file:${file.id}，需经 open_session resource_refs 交由支持该模态的工作引擎读取`
+        : `file:${file.id}`;
+      return info ? `${label} [${info}] (${suffix})` : `${label} (${suffix})`;
+    });
     meta.push(`附件: ${files.join(', ')}`);
   }
   if (msg.references?.length) {

@@ -376,10 +376,13 @@ globalThis.SummonModels = (() => {
         id: m.id,
         name: m.name || prev?.name || m.id,
         thinkingLevels: m.thinkingLevels?.length ? m.thinkingLevels : prev?.thinkingLevels,
+        vision: m.vision || prev?.vision,
       });
     }
     if (conn.model && !byId.has(conn.model)) {
-      byId.set(conn.model, { id: conn.model, name: conn.model, thinkingLevels: conn.thinkingLevels });
+      byId.set(conn.model, { id: conn.model, name: conn.model, thinkingLevels: conn.thinkingLevels, vision: conn.vision?.status });
+    } else if (conn.model && conn.vision?.status && byId.has(conn.model) && !byId.get(conn.model).vision) {
+      byId.get(conn.model).vision = conn.vision.status;
     }
     return [...byId.values()];
   }
@@ -567,12 +570,10 @@ globalThis.SummonModels = (() => {
     const waiting = login && ['starting', 'waiting'].includes(login.status);
     const choices = modelChoices(data, editor || activeConn);
     const thinkingHints = editorThinkingChoices(choices, editor || activeConn, activeConn);
-    const testBanner = view.testResult?.id === activeConn.id
-      ? `<p class="models-test-result ${view.testResult.ok ? 'is-ok' : 'is-error'}">${esc(view.testResult.ok ? `连通正常 · ${view.testResult.latencyMs}ms${view.testResult.model ? ` (${view.testResult.model})` : ''}` : view.testResult.message)}</p>`
-      : '';
+    const testBanner = renderTestBanner(activeConn.id, esc);
 
     const switcherBar = (list.length > 1 || (localAvailable && !hasLocalConn)) ? `<div class="models-pill-strip">
-      ${list.map(item => `<button type="button" class="models-conn-pill ${item.id === activeConn.id ? 'is-active' : ''}" data-action="models-edit" data-id="${esc(item.id)}">${esc(item.name)}${item.active ? '<i class="models-selected-dot" aria-label="默认"></i>' : ''}${item.configured === false ? '<span class="models-pill-warn">待授权</span>' : ''}</button>`).join('')}
+      ${list.map(item => `<button type="button" class="models-conn-pill ${item.id === activeConn.id ? 'is-active' : ''}" data-action="models-edit" data-id="${esc(item.id)}">${esc(item.name)}${item.active ? '<i class="models-selected-dot" aria-label="默认"></i>' : ''}${item.configured === false ? '<span class="models-pill-warn">待授权</span>' : item.vision?.status === 'unsupported' ? '<span class="models-pill-warn">纯文本</span>' : ''}</button>`).join('')}
       ${localAvailable && !hasLocalConn ? `<button type="button" class="models-conn-pill is-add" data-action="models-import-${kind}" ${view.busy ? 'disabled' : ''}>${icon('plus', 12)} 导入本机</button>` : ''}
       <button type="button" class="models-conn-pill is-add" data-action="models-quick-oauth" data-kind="${kind}" ${view.busy ? 'disabled' : ''}>${icon('plus', 12)} 授权新账号</button>
     </div>` : '';
@@ -588,6 +589,7 @@ globalThis.SummonModels = (() => {
             <span class="models-badge-group">
               ${activeConn.active ? '<span class="models-badge is-primary">默认聊天</span>' : ''}
               <span class="models-badge ${activeConn.configured ? 'is-ok' : 'is-warn'}">${isLocal ? '本机登录复用' : activeConn.configured ? '已授权' : '待授权'}</span>
+              ${visionBadge(activeConn, esc)}
             </span>
           </div>
           <small>${esc(activeConn.identity || (isLocal ? `复用本机 ${label} CLI 登录态` : '独立网页订阅授权'))}${activeConn.model ? ` · 兜底模型 ${esc(activeConn.model)}` : ''}</small>
@@ -629,23 +631,44 @@ globalThis.SummonModels = (() => {
     </div>`;
   }
 
+  function visionBadge(conn, esc) {
+    if (!conn?.vision || conn.vision.status !== 'unsupported') return '';
+    return `<span class="models-badge is-warn" title="${esc(conn.vision.detail || '实测不支持图片输入，仅可用于快读与进度观察')}">纯文本 · 不支持看图</span>`;
+  }
+
+  function renderTestBanner(connId, esc) {
+    if (!connId || view.testResult?.id !== connId) return '';
+    const r = view.testResult;
+    if (!r.ok) return `<p class="models-test-result is-error">${esc(r.message)}</p>`;
+    const vStatus = r.vision?.status;
+    if (vStatus === 'unsupported') {
+      return `<p class="models-test-result is-warn">${esc(`连通 ${r.latencyMs}ms · 实测不支持看图，仅可用于快读/观察${r.model ? ` (${r.model})` : ''}`)}</p>`;
+    }
+    if (vStatus === 'supported') {
+      return `<p class="models-test-result is-ok">${esc(`连通 ${r.latencyMs}ms · 支持看图${r.model ? ` (${r.model})` : ''}`)}</p>`;
+    }
+    return `<p class="models-test-result is-ok">${esc(`连通正常 · ${r.latencyMs}ms${r.model ? ` (${r.model})` : ''}`)}</p>`;
+  }
+
   function renderApiPanel(data, esc, icon) {
     const list = connectionsOfKind(data, 'api');
     const editor = view.editor?.kind === 'api' ? view.editor : (list[0] ? { ...list[0], apiKey: '' } : defaults('api'));
     const selected = editor?.id ? list.find(c => c.id === editor.id) : null;
     const choices = modelChoices(data, editor);
     const thinkingHints = editorThinkingChoices(choices, editor, selected);
-    const testBanner = selected && view.testResult?.id === selected.id
-      ? `<p class="models-test-result ${view.testResult.ok ? 'is-ok' : 'is-error'}">${esc(view.testResult.ok ? `连通正常 · ${view.testResult.latencyMs}ms${view.testResult.model ? ` (${view.testResult.model})` : ''}` : view.testResult.message)}</p>`
-      : '';
+    const testBanner = selected ? renderTestBanner(selected.id, esc) : '';
 
     const input = (title, name, value, options = {}) => `<label class="models-field"><span>${title}</span><input name="${name}" ${options.type ? `type="${options.type}"` : ''} value="${esc(value ?? '')}" ${options.required ? 'required' : ''} ${options.placeholder ? `placeholder="${esc(options.placeholder)}"` : ''} ${options.list ? `list="${options.list}"` : ''} ${options.type === 'password' ? 'autocomplete="new-password"' : ''} ${options.type === 'number' ? 'min="128" step="1"' : ''}></label>`;
     const select = (title, name, values, current) => `<label class="models-field"><span>${title}</span><select name="${name}">${values.map(([value, label]) => `<option value="${esc(value)}" ${current === value ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>`;
 
     const connStrip = list.length ? `<div class="models-pill-strip">
-      ${list.map(item => `<button type="button" class="models-conn-pill ${selected?.id === item.id ? 'is-active' : ''}" data-action="models-edit" data-id="${esc(item.id)}">${esc(item.name)}${item.active ? '<i class="models-selected-dot" aria-label="默认"></i>' : ''}${item.configured === false ? '<span class="models-pill-warn">缺 Key</span>' : ''}</button>`).join('')}
+      ${list.map(item => `<button type="button" class="models-conn-pill ${selected?.id === item.id ? 'is-active' : ''}" data-action="models-edit" data-id="${esc(item.id)}">${esc(item.name)}${item.active ? '<i class="models-selected-dot" aria-label="默认"></i>' : ''}${item.configured === false ? '<span class="models-pill-warn">缺 Key</span>' : item.vision?.status === 'unsupported' ? '<span class="models-pill-warn">纯文本</span>' : ''}</button>`).join('')}
       <button type="button" class="models-conn-pill is-add ${!selected ? 'is-active' : ''}" data-action="models-new" data-kind="api" ${view.busy ? 'disabled' : ''}>${icon('plus', 12)} 新增 API</button>
     </div>` : '';
+
+    const selectedVisionNote = selected?.vision?.status === 'unsupported'
+      ? `<div class="models-badge-group">${visionBadge(selected, esc)}<small class="models-empty-note" style="margin:0">仅可用于快读与任务监督，无法设为主聊天</small></div>`
+      : '';
 
     const presetChips = `<div class="models-preset-bar">
       <span>快速填入：</span>
@@ -654,6 +677,7 @@ globalThis.SummonModels = (() => {
 
     return `<div class="models-chat-panel">
       ${connStrip}
+      ${selectedVisionNote}
       <form id="model-connection-form" class="models-compact-form">
         <input type="hidden" name="kind" value="api">
         ${!selected ? presetChips : ''}
@@ -740,8 +764,8 @@ globalThis.SummonModels = (() => {
       return `<div class="models-role-row">
         <span class="models-role-label">${esc(title)}</span>
         <div class="models-role-controls">
-          <select data-role-key="${key}" data-role-field="connection_id" aria-label="${esc(title)}连接">${optionalFollowFast ? `<option value="" ${followingFast ? 'selected' : ''}>跟随快读（默认）</option>` : ''}${configuredConns.map(c => `<option value="${esc(c.id)}" ${draft.connection_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
-          <select data-role-key="${key}" data-role-field="model" aria-label="${esc(title)}模型" ${followingFast ? 'disabled' : ''}>${followingFast ? '<option value="">随快读模型</option>' : modelOptions.map(m => `<option value="${esc(m.id)}" ${draft.model === m.id ? 'selected' : ''}>${esc(m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id)}</option>`).join('')}</select>
+          <select data-role-key="${key}" data-role-field="connection_id" aria-label="${esc(title)}连接">${optionalFollowFast ? `<option value="" ${followingFast ? 'selected' : ''}>跟随快读（默认）</option>` : ''}${configuredConns.map(c => `<option value="${esc(c.id)}" ${draft.connection_id === c.id ? 'selected' : ''}>${esc(c.vision?.status === 'unsupported' && (key === 'conversation' || key === 'pi_session') ? `${c.name}（不支持看图）` : c.name)}</option>`).join('')}</select>
+          <select data-role-key="${key}" data-role-field="model" aria-label="${esc(title)}模型" ${followingFast ? 'disabled' : ''}>${followingFast ? '<option value="">随快读模型</option>' : modelOptions.map(m => { const baseLabel = m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id; const tag = m.vision === 'unsupported' && (key === 'conversation' || key === 'pi_session') ? ' · 不支持看图' : ''; return `<option value="${esc(m.id)}" ${draft.model === m.id ? 'selected' : ''}>${esc(baseLabel + tag)}</option>`; }).join('')}</select>
           <select data-role-key="${key}" data-role-field="thinking_level" aria-label="${esc(title)}思考深度" ${followingFast ? 'disabled' : ''}>${followingFast ? '<option value="">随快读</option>' : `<option value="" ${!draft.thinking_level ? 'selected' : ''}>默认</option>${thinkingOpts.map(lv => `<option value="${esc(lv)}" ${draft.thinking_level === lv ? 'selected' : ''}>${esc(thinkingLabel(lv))}</option>`).join('')}`}</select>
         </div>
       </div>`;
@@ -818,8 +842,10 @@ globalThis.SummonModels = (() => {
     // 4. Work Engines section
     const workEnginesSection = renderWorkEnginesSection(data, esc, icon);
 
+    const visionWarn = data.chatVisionWarning?.message || summary?.chatVisionWarning?.message || '';
     return `<div class="${embedded ? 'models-embedded' : 'page models-page'}">${embedded ? `<div class="settings-inline-toolbar"><div class="models-legend"><span><i class="model-source-dot"></i>聊天与订阅</span><span><i class="model-source-dot executor"></i>本机工具</span></div><button type="button" class="secondary-button small-button" data-action="models-refresh-usage" ${view.busy || view.refreshingUsage ? 'disabled' : ''}>${icon('refresh', 14)}${view.refreshingUsage ? '刷新中…' : '刷新额度'}</button></div>` : `${globalThis.SummonPageNav?.('models') || ''}<header class="models-header"><h1>模型与本机工具</h1><button class="secondary-button" data-action="models-refresh-usage" ${view.busy || view.refreshingUsage ? 'disabled' : ''}>${icon('refresh', 15)}${view.refreshingUsage ? '刷新中…' : '刷新额度'}</button></header>`}
       ${view.error ? `<p class="models-inline-error" role="alert">${esc(view.error)}</p>` : ''}
+      ${visionWarn ? `<p class="models-vision-warning" role="alert">${esc(visionWarn)}</p>` : ''}
       <div class="models-engine-overview">${overviewCards}</div>
       ${routingSection}
       ${chatSourcesSection}
@@ -912,6 +938,7 @@ globalThis.SummonModels = (() => {
     delete payload.effectivePurposes;
     delete payload.effectiveBudget;
     delete payload.availableModels;
+    delete payload.vision;
     payload.thinkingLevel = (payload.thinkingLevel || '').trim() || null;
     const previousIds = new Set(view.data.connections.map(item => item.id));
     view.busy = true; view.error = ''; view.testResult = null; notifyRender(true);
@@ -927,7 +954,18 @@ globalThis.SummonModels = (() => {
       if (entry && entry.kind !== 'api' && !entry.configured) await beginLogin(entry.id);
       else bindings.toast('已保存');
       await bindings.refresh?.();
-    } catch (error) { view.error = error.message; bindings.toast(error.message, true); }
+    } catch (error) {
+      view.error = error.message;
+      bindings.toast(error.message, true);
+      if (error.code === 'vision_unsupported_for_chat' || error.code === 'vision_probe_inconclusive' || /不支持图片输入|连接已保存/.test(String(error.message || ''))) {
+        try {
+          view.data = await bindings.api('/api/model-settings');
+          view.summary = view.data;
+          syncRoutingDraft(view.data);
+          reconcileEditor(view.data);
+        } catch {}
+      }
+    }
     finally { view.busy = false; notifyRender(true); }
   }
 
@@ -973,7 +1011,18 @@ globalThis.SummonModels = (() => {
       invalidateSidebar?.();
       bindings.toast('模型分配已保存');
       await bindings.refresh?.();
-    } catch (error) { view.error = error.message; bindings.toast(error.message, true); }
+    } catch (error) {
+      view.error = error.message;
+      bindings.toast(error.message, true);
+      if (error.code === 'vision_unsupported_for_chat' || error.code === 'vision_probe_inconclusive' || /不支持图片输入|连接已保存/.test(String(error.message || ''))) {
+        try {
+          view.data = await bindings.api('/api/model-settings');
+          view.summary = view.data;
+          syncRoutingDraft(view.data);
+          reconcileEditor(view.data);
+        } catch {}
+      }
+    }
     finally { view.busy = false; notifyRender(true); }
   }
 
@@ -1068,8 +1117,20 @@ globalThis.SummonModels = (() => {
     notifyRender(true);
     try {
       const res = await bindings.api(`/api/model-settings/connections/${encodeURIComponent(id)}/test`, 'POST', {});
-      view.testResult = { id, ok: true, latencyMs: res.latencyMs, model: res.model, preview: res.preview };
-      bindings.toast(`连接正常（${res.latencyMs}ms）`);
+      view.testResult = { id, ok: true, latencyMs: res.latencyMs, model: res.model, preview: res.preview, vision: res.vision || null };
+      const vStatus = res.vision?.status;
+      if (vStatus === 'unsupported') {
+        bindings.toast(`连通 ${res.latencyMs}ms · 实测不支持看图，仅可用于快读/观察`, true);
+      } else if (vStatus === 'supported') {
+        bindings.toast(`连通 ${res.latencyMs}ms · 支持看图`);
+      } else {
+        bindings.toast(`连接正常（${res.latencyMs}ms）`);
+      }
+      try {
+        view.data = await bindings.api('/api/model-settings');
+        view.summary = view.data;
+        syncRoutingDraft(view.data);
+      } catch {}
     } catch (error) {
       view.testResult = { id, ok: false, message: error.message };
       bindings.toast(error.message, true);

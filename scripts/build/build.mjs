@@ -140,7 +140,13 @@ export async function buildRelease({ sourceRoot = projectRoot, releaseRoot, bund
       runtime: { node: process.version, platform: process.platform, arch: process.arch, bundled: bundleNode },
       workspaces, dependencies };
     await writeJson(join(stage, 'release-manifest.json'), manifest);
-    await rename(stage, releaseRoot);
+    for (let attempt = 0; ; attempt++) {
+      try { await rename(stage, releaseRoot); break; }
+      catch (err) {
+        if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes(err?.code) || attempt >= 8) throw err;
+        await new Promise(r => setTimeout(r, 150 * (attempt + 1)));
+      }
+    }
     return { releaseRoot, buildId, buildNumber: manifest.buildNumber, sourceCommit };
   } finally { await removeInside(dirname(stage), stage); }
 }

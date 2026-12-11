@@ -92,10 +92,12 @@ export class SummonPlatform {
   attach({ room, runtime, exec, secrets = null }) {
     Object.assign(this, { room, runtime, exec, ...(secrets ? { secrets } : {}) });
     this.attachments ??= room?.attachments;
-    this.files = new Files({ store: this.store, room, attachments: this.attachments,
+    this.files = new Files({ store: this.store, room, attachments: this.attachments, dataRoot: this.dataRoot,
       canReadSpace: (actor, space, context) => this.canReadSpace(actor, space, context),
       canWriteSpace: (actor, space, context) => this.canWriteSpace(actor, space, context),
       canReadReference: (ref, context) => this.canReadReference(ref, context),
+      projectFileAccess: (ref, context, write) => this.projectFileAccess(ref, context, write),
+      projectFileDirectories: () => this.projectFileDirectories(),
       assertShareable: (ref, options) => this.assertShareable(ref, options), notify: event => this.deliveries.queueEvent(event) });
     this.nerves.start();
   }
@@ -156,6 +158,9 @@ export class SummonPlatform {
     this.nerves?.suppressSelfWrite?.(`engine:${engineId}`, 60_000);
     const engine = this.engines.get(engineId, { fresh: true });
     const probed = this.capabilityProfile.probeEngine(engineId, { write: true });
+    if (engine.available) {
+      void this.capabilityProfile.probeEngineVisionCanary(engineId).catch(() => {});
+    }
     const targetRoomId = roomId || botMaintenanceRoomId;
     const targetRoom = this.store.get('rooms', targetRoomId);
     const leadId = targetRoom?.lead_bot_id || botMaintenanceLeadId;
@@ -883,8 +888,13 @@ export class SummonPlatform {
     const roomWorkspace = project_room && this.store.get('rooms', project_room.id)?.workspace;
     const projectContext = { ...context, project_room };
     const selected = [...(args.resource_refs || [])];
-    if (selected.some(ref => !['workspace', 'file', 'event'].includes(ref.kind))) {
-      reject('invalid_resource', 'Session resources must be directories, Files or Events');
+    if (selected.some(ref => !['workspace', 'workspace_file', 'file', 'event'].includes(ref?.kind))) {
+      reject('invalid_resource', 'Session resources must be directories, Workspace Files, Files or Events');
+    }
+    for (const ref of selected) {
+      if (ref.kind === 'workspace_file' && !this.canReadReference(ref, projectContext)) {
+        reject('resource_forbidden', 'Attached workspace file is unavailable to this caller', 403);
+      }
     }
     const inherited = context.session?.workspace?.path;
     const fallbackWorkspace = this.workspaceRecords()[0]?.id;
@@ -892,7 +902,10 @@ export class SummonPlatform {
     if (engine !== 'pi' && !workspaceSelection) reject('workspace_required', `Specify a working directory for ${engine}`, 409);
     const workspace = workspaceSelection ? this.workspace(workspaceSelection, projectContext) : null;
     if (workspace && !selected.some(ref => sameRef(ref, workspace.ref))) selected.push(workspace.ref);
-    const resource_refs = [...new Map(selected.map(ref => [keyOf(ref.kind, ref.id), ref])).values()];
+    const resource_refs = [...new Map(selected.map(ref => [
+      ref.kind === 'workspace_file' ? keyOf(ref.kind, ref.workspace_id, ref.path) : keyOf(ref.kind, ref.id),
+      ref,
+    ])).values()];
     const bot = actor.kind === 'bot' ? this.getBot(actor.id) : null;
     if (engine === 'pi' && !bot) reject('pi_actor_required', 'Open a Pi Session from an authorized Bot conversation', 409);
     const model = engine === 'pi' ? (context.session?.model ?? this.models.resolveForBot(bot, 'pi_session')) : null;

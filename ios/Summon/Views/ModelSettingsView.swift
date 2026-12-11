@@ -523,6 +523,24 @@ private func sortSwiftEngines(_ items: [SummonJSONValue]) -> [SummonJSONValue] {
     }
 }
 
+private func isVisionUnsupported(_ conn: SummonJSONValue) -> Bool {
+    conn["vision"]["status"].stringValue == "unsupported"
+}
+
+private func formatModelTestNotice(_ res: SummonJSONValue) -> (text: String, isWarning: Bool) {
+    let ms = res["latencyMs"].int ?? 0
+    let model = res["model"].stringValue
+    let suffix = model.isEmpty ? "" : " (\(model))"
+    switch res["vision"]["status"].stringValue {
+    case "unsupported":
+        return ("连通 \(ms)ms · 实测不支持看图，仅可用于快读/观察\(suffix)", true)
+    case "supported":
+        return ("连通 \(ms)ms · 支持看图\(suffix)", false)
+    default:
+        return ("连通正常（\(ms)ms）\(suffix)", false)
+    }
+}
+
 @MainActor struct ModelSettingsView: View {
     var embedded = false
     @Environment(SummonStore.self) private var store
@@ -537,6 +555,7 @@ private func sortSwiftEngines(_ items: [SummonJSONValue]) -> [SummonJSONValue] {
     @State private var login: SummonJSONValue = .null
     @State private var error: String?
     @State private var notice: String?
+    @State private var noticeIsWarning = false
     @State private var busy = false
 
     private var entries: [SummonJSONValue] { data["connections"].array ?? [] }
@@ -566,9 +585,19 @@ private func sortSwiftEngines(_ items: [SummonJSONValue]) -> [SummonJSONValue] {
 
     private var formContent: some View {
         let tanks = modelQuotaTanks(from: store.modelSummary)
+        let visionWarn = !data["chatVisionWarning"]["message"].stringValue.isEmpty
+            ? data["chatVisionWarning"]["message"].stringValue
+            : store.modelSummary["chatVisionWarning"]["message"].stringValue
         return Form {
             if let error { Section { Text(error).foregroundStyle(.orange) } }
-            if let notice { Section { Text(notice).foregroundStyle(modelTint).summonFont(.caption) } }
+            if !visionWarn.isEmpty {
+                Section {
+                    Label(visionWarn, systemImage: "exclamationmark.triangle.fill")
+                        .summonFont(.caption)
+                        .foregroundStyle(SummonTheme.warn)
+                }
+            }
+            if let notice { Section { Text(notice).foregroundStyle(noticeIsWarning ? SummonTheme.warn : modelTint).summonFont(.caption) } }
             ForEach(Array(tanks.enumerated()), id: \.offset) { _, tank in
                 Section(modelTankDisplayLabel(tank)) { ModelUsageDetails(item: tank) }
             }
@@ -652,7 +681,8 @@ private func sortSwiftEngines(_ items: [SummonJSONValue]) -> [SummonJSONValue] {
                 let cid = conn["id"].stringValue
                 let cname = conn["name"].stringValue
                 let cmodel = conn["model"].stringValue
-                Button("\(cname) · \(cmodel)") {
+                let visionTag = (key == "conversation" || key == "pi_session") && isVisionUnsupported(conn) ? "（不支持看图）" : ""
+                Button("\(cname) · \(cmodel)\(visionTag)") {
                     run {
                         var next = routing.object ?? [:]
                         next[key] = .object([
@@ -752,6 +782,7 @@ private func sortSwiftEngines(_ items: [SummonJSONValue]) -> [SummonJSONValue] {
                 selectDraftForTab(nextKind)
                 login = .null
                 notice = nil
+                noticeIsWarning = false
             }
 
             if chatTab == "api" {
@@ -803,6 +834,7 @@ private func sortSwiftEngines(_ items: [SummonJSONValue]) -> [SummonJSONValue] {
                         HStack {
                             Text(item["name"].stringValue).foregroundStyle(.primary)
                             Spacer()
+                            if isVisionUnsupported(item) { Text("纯文本").summonFont(.caption).foregroundStyle(SummonTheme.warn) }
                             if item["active"].bool == true { Text("默认").summonFont(.caption).foregroundStyle(modelTint) }
                             if item["id"] == activeConn["id"] { Image(systemName: "checkmark").foregroundStyle(modelTint) }
                         }
@@ -821,6 +853,11 @@ private func sortSwiftEngines(_ items: [SummonJSONValue]) -> [SummonJSONValue] {
                 Text(activeConn["active"].bool == true ? "默认" : (activeConn["configured"].bool == true ? "已连接" : "待授权"))
                     .summonFont(.caption)
                     .foregroundStyle(activeConn["configured"].bool == true ? modelTint : .orange)
+            }
+            if isVisionUnsupported(activeConn) {
+                Text("纯文本 · 不支持看图（仅可用于快读与任务监督）")
+                    .summonFont(.caption)
+                    .foregroundStyle(SummonTheme.warn)
             }
             if isLocal {
                 Button("重新同步本机 \(label)") {
@@ -842,8 +879,13 @@ private func sortSwiftEngines(_ items: [SummonJSONValue]) -> [SummonJSONValue] {
                 Button("测试连通") {
                     run {
                         let res = try await store.request(path: "/api/model-settings/connections/\(component(activeConn["id"]))/test", method: "POST", body: .object([:]))
-                        let ms = res["latencyMs"].int ?? 0
-                        notice = "连通正常（\(ms)ms）"
+                        let result = formatModelTestNotice(res)
+                        notice = result.text
+                        noticeIsWarning = result.isWarning
+                        if let refreshed = try? await store.request(path: "/api/model-settings") {
+                            data = refreshed
+                            if let updated = entries.first(where: { $0["id"] == activeConn["id"] }) { draft = updated }
+                        }
                     }
                 }
                 .disabled(busy)
@@ -897,6 +939,7 @@ private func sortSwiftEngines(_ items: [SummonJSONValue]) -> [SummonJSONValue] {
                         ModelBrandImage(item: item, size: 20)
                         Text(item["name"].stringValue).foregroundStyle(.primary)
                         Spacer()
+                        if isVisionUnsupported(item) { Text("纯文本").summonFont(.caption).foregroundStyle(SummonTheme.warn) }
                         if item["active"].bool == true { Text("默认").summonFont(.caption).foregroundStyle(modelTint) }
                         if item["configured"].bool == false { Text("缺 Key").summonFont(.caption).foregroundStyle(.orange) }
                         if item["id"] == draft["id"] { Image(systemName: "checkmark").foregroundStyle(modelTint) }
@@ -911,13 +954,23 @@ private func sortSwiftEngines(_ items: [SummonJSONValue]) -> [SummonJSONValue] {
         }
         let apiDraft = draft["kind"].stringValue == "api" ? draft : .object(["kind": .string("api"), "name": .string(""), "provider": .string("openai-compatible"), "api": .string("openai-completions"), "baseUrl": .string(""), "model": .string("")])
         let apiSelected = list.first { $0["id"] == apiDraft["id"] } ?? .null
+        if isVisionUnsupported(apiSelected) {
+            Text("纯文本 · 不支持看图（仅可用于快读与任务监督）")
+                .summonFont(.caption)
+                .foregroundStyle(SummonTheme.warn)
+        }
         ModelApiCompactForm(entry: apiDraft, selected: apiSelected, presets: data["presets"].array ?? [], busy: busy,
             save: { payload in run { try await save(payload) } },
             test: {
                 run {
                     let res = try await store.request(path: "/api/model-settings/connections/\(component(apiSelected["id"]))/test", method: "POST", body: .object([:]))
-                    let ms = res["latencyMs"].int ?? 0
-                    notice = "连通正常（\(ms)ms）"
+                    let result = formatModelTestNotice(res)
+                    notice = result.text
+                    noticeIsWarning = result.isWarning
+                    if let refreshed = try? await store.request(path: "/api/model-settings") {
+                        data = refreshed
+                        if let updated = entries.first(where: { $0["id"] == apiSelected["id"] }) { draft = updated }
+                    }
                 }
             },
             setDefault: { id in
@@ -1050,9 +1103,23 @@ private func sortSwiftEngines(_ items: [SummonJSONValue]) -> [SummonJSONValue] {
     private func run(_ action: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         Task {
-            busy = true; error = nil
+            busy = true; error = nil; noticeIsWarning = false
             defer { busy = false }
-            do { try await action() } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            do { try await action() } catch {
+                if !Task.isCancelled {
+                    self.error = error.localizedDescription
+                    if case SummonAPIError.http(422, _, let code) = error,
+                       code == "vision_unsupported_for_chat" || code == "vision_probe_inconclusive" {
+                        if let refreshed = try? await store.request(path: "/api/model-settings") {
+                            self.data = refreshed
+                            if let currentID = self.draft["id"].string,
+                               let updated = self.entries.first(where: { $0["id"].string == currentID }) {
+                                self.draft = updated
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1188,7 +1255,7 @@ private func sortSwiftEngines(_ items: [SummonJSONValue]) -> [SummonJSONValue] {
             if let error { Text(error).foregroundStyle(.orange) }
             Button("保存修改") {
                 var payload = fields
-                for key in ["usage", "identity", "configured", "active", "effectiveBudget", "thinkingLevels", "effectivePurposes", "availableModels"] { payload.removeValue(forKey: key) }
+                for key in ["usage", "identity", "configured", "active", "effectiveBudget", "thinkingLevels", "effectivePurposes", "availableModels", "vision"] { payload.removeValue(forKey: key) }
                 let level = fields["thinkingLevel"]?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 payload["thinkingLevel"] = level.isEmpty ? .null : .string(level)
                 save(.object(payload))
@@ -1284,7 +1351,7 @@ private func sortSwiftEngines(_ items: [SummonJSONValue]) -> [SummonJSONValue] {
             Button(busy ? "正在保存…" : (selected.object != nil ? "保存" : "保存 API")) {
                 var payload = fields
                 payload["kind"] = .string("api")
-                for key in ["usage", "identity", "configured", "active", "effectiveBudget", "thinkingLevels", "effectivePurposes", "availableModels"] { payload.removeValue(forKey: key) }
+                for key in ["usage", "identity", "configured", "active", "effectiveBudget", "thinkingLevels", "effectivePurposes", "availableModels", "vision"] { payload.removeValue(forKey: key) }
                 for key in ["contextWindow", "maxTokens"] { payload[key] = fields[key] ?? .null }
                 let level = fields["thinkingLevel"]?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 payload["thinkingLevel"] = level.isEmpty ? .null : .string(level)

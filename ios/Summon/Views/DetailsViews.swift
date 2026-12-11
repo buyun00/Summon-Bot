@@ -48,7 +48,9 @@ struct BotDetailsView: View {
                         let id = item["id"].stringValue
                         return access["model_ids"].array?.contains(.string(id)) == true || id == current?.model?["connection_id"].string
                     }, id: \.prettyPrinted) { item in
-                        Text(item["name"].string ?? item["id"].stringValue).tag(item["id"].stringValue)
+                        let baseName = item["name"].string ?? item["id"].stringValue
+                        let suffix = item["vision"]["status"].stringValue == "unsupported" ? "（不支持看图）" : ""
+                        Text("\(baseName)\(suffix)").tag(item["id"].stringValue)
                     }
                     if let id = current?.model?["connection_id"].string,
                        !models.contains(where: { $0["id"].string == id }) { Text(id + " · 当前绑定").tag(id) }

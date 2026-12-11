@@ -163,7 +163,9 @@ fun BotDetailsScreen(store: SummonStore, botID: String, onBack: () -> Unit) {
         val connections = listOf("" to "未绑定模型") + models.mapNotNull { item ->
             val id = item["id"].string ?: return@mapNotNull null
             if (id == current?.model?.get("connection_id")?.string || access["model_ids"].array.orEmpty().any { it.string == id }) {
-                id to (item["name"].string ?: id)
+                val baseName = item["name"].string ?: id
+                val suffix = if (item["vision"]["status"].stringValue == "unsupported") "（不支持看图）" else ""
+                id to "$baseName$suffix"
             } else null
         }
         val retainedConnection = current?.model?.get("connection_id")?.string

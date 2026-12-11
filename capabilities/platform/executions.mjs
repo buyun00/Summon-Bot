@@ -3,7 +3,7 @@ import { activeControl } from '../bot-management/service.mjs';
 import { modelError } from '../../bot/src/agent/connections.mjs';
 import { idOf, keyOf, reject, sameIdentity, sameRef } from './contract.mjs';
 import { callRecords, errorResult, mayAdvanceReceipt } from './calls.mjs';
-import { materializeSessionResources } from './session-work.mjs';
+import { materializeSessionResources, sessionResourcesDir } from './session-work.mjs';
 import { operationRecords } from '../services/exec-runner.mjs';
 import { indexExecutionPages, matchesExecutionScope } from './execution-pages.mjs';
 import { liveSessionStatuses } from '../../bot/src/storage/runtime-records.mjs';
@@ -529,6 +529,9 @@ export class Executions {
         const basePayload = typeof raw === 'string'
           ? { text: raw }
           : (raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : { text: String(raw ?? '') });
+        // Never trust caller-supplied host paths; only platform-authorized resource_refs may populate these.
+        delete basePayload.materialized_resources;
+        delete basePayload.session_resources_dir;
         const tiers = this.platform.models?.engineTiers?.(session.work_engine.id) || {};
         const reqTier = typeof basePayload.tier === 'string' ? basePayload.tier.trim().toLowerCase() : '';
         const chosenTier = tiers[reqTier] || (!basePayload.model ? (tiers.standard || Object.values(tiers)[0] || null) : null);
@@ -537,6 +540,7 @@ export class Executions {
         delete basePayload.tier;
         const materialized = await materializeSessionResources(this.platform, session, context);
         if (materialized.length) basePayload.materialized_resources = materialized;
+        basePayload.session_resources_dir = sessionResourcesDir(this.platform.dataRoot, session.id);
         execInput = {
           engine: session.work_engine.id,
           payload: basePayload,
@@ -641,12 +645,23 @@ export class Executions {
   }
 
   async submit(args, context, call) {
-    const { target, kind, input, request_id, interrupt } = args;
+    const { target, kind, input, request_id, interrupt, resource_refs } = args;
     const current = this.require(target, context);
     if (input === undefined || input === null) reject('invalid_input', 'Input is required');
     this.active(current);
     this.checkSubmitResources(target, current, context);
     if (this.platform.draining && kind !== 'reply') reject('updating', 'New execution input is temporarily paused', 503);
+    let materialized_resources = [];
+    if (target.kind === 'session' && Array.isArray(resource_refs) && resource_refs.length) {
+      for (const ref of resource_refs) {
+        if (!this.platform.canReadReference(ref, context)) {
+          reject('resource_forbidden', 'Attached resource reference is unavailable to this caller', 403);
+        }
+      }
+      if (current.engine !== 'pi') {
+        materialized_resources = await materializeSessionResources(this.platform, current, context, resource_refs);
+      }
+    }
     const sessionRoomId = target.kind === 'session'
       ? (current.origin_room?.id || (current.space?.kind === 'room' ? current.space.id : null))
       : null;
@@ -680,7 +695,28 @@ export class Executions {
 
     try {
       const shouldInterrupt = interrupt === true;
-      const options = { session: current, conversation: current, call: this.calls.get(call.id), kind, input, request_id, interrupt: shouldInterrupt, beforeSubmit, signal: context.signal };
+      let effectiveInput = input;
+      if (target.kind === 'session' && current.engine === 'pi' && Array.isArray(resource_refs) && resource_refs.length) {
+        const refLines = resource_refs.map(r => r.kind === 'workspace_file'
+          ? `- workspace_file ${r.workspace_id}:${r.path}`
+          : `- ${r.kind}:${r.id}`).join('\n');
+        const note = `\n\n[随本轮追加附带的资源引用（请直接调 read 查看）]\n${refLines}`;
+        effectiveInput = typeof input === 'string'
+          ? `${input}${note}`
+          : (input && typeof input === 'object' && !Array.isArray(input) ? { ...input, text: `${input.text || ''}${note}` } : input);
+      }
+      const options = {
+        session: current,
+        conversation: current,
+        call: this.calls.get(call.id),
+        kind,
+        input: effectiveInput,
+        request_id,
+        interrupt: shouldInterrupt,
+        ...(materialized_resources.length ? { materialized_resources } : {}),
+        beforeSubmit,
+        signal: context.signal,
+      };
       const result = target.kind === 'conversation'
         ? await this.platform.runtime.submitConversation(options)
         : current.engine === 'pi'

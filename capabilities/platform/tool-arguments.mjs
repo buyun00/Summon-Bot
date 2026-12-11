@@ -289,11 +289,50 @@ export function normalizeToolArgs(platform, name, rawArgs, context) {
       if (args.origin_message_id != null) {
         args.origin_message_id = platform.resolveHandle(args.origin_message_id, 'event', context, { roomId: currentRoomId });
       }
+      if (Array.isArray(args.resource_refs)) {
+        const cleanResourceRef = raw => {
+          const item = raw?.ref && typeof raw.ref === 'object' ? raw.ref : raw;
+          if (!item || typeof item !== 'object') return item;
+          if (item.kind === 'workspace_file') {
+            const wsId = typeof item.workspace_id === 'string' && item.workspace_id.trim()
+              ? platform.resolveHandle(item.workspace_id, 'workspace', context)
+              : item.workspace_id;
+            return { kind: 'workspace_file', workspace_id: wsId, path: item.path };
+          }
+          if (typeof item.kind === 'string' && typeof item.id === 'string' && item.id.trim()) {
+            const resolvedId = ['file', 'event', 'workspace'].includes(item.kind)
+              ? platform.resolveHandle(item.id, item.kind, context, { roomId: currentRoomId })
+              : item.id;
+            return { kind: item.kind, id: resolvedId };
+          }
+          return item;
+        };
+        args.resource_refs = args.resource_refs.map(cleanResourceRef);
+      }
       break;
     }
     case 'send_input':
     case 'stop_session': {
       args.target = platform.resolveExecutionTarget(args.target, name === 'stop_session' ? 'stop' : args.kind, context, currentRoomId);
+      if (name === 'send_input' && Array.isArray(args.resource_refs)) {
+        args.resource_refs = args.resource_refs.map(raw => {
+          const item = raw?.ref && typeof raw.ref === 'object' ? raw.ref : raw;
+          if (!item || typeof item !== 'object') return item;
+          if (item.kind === 'workspace_file') {
+            const wsId = typeof item.workspace_id === 'string' && item.workspace_id.trim()
+              ? platform.resolveHandle(item.workspace_id, 'workspace', context)
+              : item.workspace_id;
+            return { kind: 'workspace_file', workspace_id: wsId, path: item.path };
+          }
+          if (typeof item.kind === 'string' && typeof item.id === 'string' && item.id.trim()) {
+            const resolvedId = ['file', 'event', 'workspace'].includes(item.kind)
+              ? platform.resolveHandle(item.id, item.kind, context, { roomId: currentRoomId })
+              : item.id;
+            return { kind: item.kind, id: resolvedId };
+          }
+          return item;
+        });
+      }
       break;
     }
     case 'configure_session': {

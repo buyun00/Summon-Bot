@@ -527,6 +527,20 @@ private fun sortAndroidEngines(items: List<SummonJson>): List<SummonJson> {
     )
 }
 
+private fun isVisionUnsupported(conn: SummonJson): Boolean =
+    conn["vision"]["status"].stringValue == "unsupported"
+
+private fun formatModelTestNotice(res: SummonJson): Pair<String, Boolean> {
+    val ms = res["latencyMs"].int ?: 0
+    val model = res["model"].stringValue
+    val suffix = if (model.isNotBlank()) " ($model)" else ""
+    return when (res["vision"]["status"].stringValue) {
+        "unsupported" -> "连通 ${ms}ms · 实测不支持看图，仅可用于快读/观察$suffix" to true
+        "supported" -> "连通 ${ms}ms · 支持看图$suffix" to false
+        else -> "连通正常（${ms}ms）$suffix" to false
+    }
+}
+
 private fun defaultApiDraft(): SummonJson = SummonJson.obj(
     "kind" to SummonJson.Str("api"),
     "name" to SummonJson.Str(""),
@@ -550,6 +564,7 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
     var login by remember { mutableStateOf<SummonJson>(SummonJson.Null) }
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var noticeIsWarning by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
     fun selectDraftForTab(kind: String, currentData: SummonJson = data) {
@@ -602,10 +617,21 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
 
     fun perform(block: suspend () -> Unit) {
         if (!busy) scope.launch {
-            busy = true; error = null
+            busy = true; error = null; noticeIsWarning = false
             try { block() } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 error = e.localizedMessage
+                if (e is SummonApiException && e.status == 422 &&
+                    (e.code == "vision_unsupported_for_chat" || e.code == "vision_probe_inconclusive")
+                ) {
+                    runCatching { store.request("/api/model-settings") }.getOrNull()?.let { refreshed ->
+                        data = refreshed
+                        val currentId = draft["id"].string
+                        if (currentId != null) {
+                            refreshed["connections"].array.orEmpty().firstOrNull { it["id"].string == currentId }?.let { draft = it }
+                        }
+                    }
+                }
             } finally { busy = false }
         }
     }
@@ -666,7 +692,24 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
     val bodyContent: @Composable (Modifier) -> Unit = { contentModifier ->
         Column(contentModifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             error?.let { Text(it, color = palette.warn, style = MaterialTheme.typography.bodySmall) }
-            notice?.let { Text(it, color = palette.ok, style = MaterialTheme.typography.bodySmall) }
+            val visionWarn = data["chatVisionWarning"]["message"].stringValue.ifBlank {
+                store.modelSummary["chatVisionWarning"]["message"].stringValue
+            }
+            if (visionWarn.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.warn.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, palette.warn.copy(alpha = 0.35f)),
+                ) {
+                    Text(
+                        visionWarn,
+                        color = palette.warn,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
+                }
+            }
+            notice?.let { Text(it, color = if (noticeIsWarning) palette.warn else palette.ok, style = MaterialTheme.typography.bodySmall) }
 
             // 1. Quota Overview (Real deduplicated fuel tanks)
             val quotaTanks = modelQuotaTanks(store.modelSummary)
@@ -715,7 +758,8 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                                         val cid = conn["id"].stringValue
                                         val cname = conn["name"].stringValue
                                         val cmodel = conn["model"].stringValue
-                                        add("$cid||$cmodel" to if (cmodel.isNotBlank()) "$cname · $cmodel" else cname)
+                                        val visionTag = if ((roleKey == "conversation" || roleKey == "pi_session") && isVisionUnsupported(conn)) "（不支持看图）" else ""
+                                        add("$cid||$cmodel" to (if (cmodel.isNotBlank()) "$cname · $cmodel" else cname) + visionTag)
                                     }
                                 }
                                 val currentKey = if (currentConnId.isEmpty() && optionalFollowFast) "__follow_fast__" else "$currentConnId||$currentModel"
@@ -849,6 +893,7 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                                     selectDraftForTab(kind)
                                     login = SummonJson.Null
                                     notice = null
+                                    noticeIsWarning = false
                                 },
                             ) {
                                 Column(Modifier.padding(horizontal = 10.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -865,10 +910,11 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 apiList.forEach { item ->
                                     val activeItem = draft["id"].stringValue == item["id"].stringValue
+                                    val chipName = item["name"].stringValue + if (isVisionUnsupported(item)) " · 纯文本" else ""
                                     FilterChip(
                                         selected = activeItem,
                                         onClick = { draft = item; login = SummonJson.Null },
-                                        label = { Text(item["name"].stringValue, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        label = { Text(chipName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                     )
                                 }
                                 TextButton(enabled = !busy, onClick = { draft = defaultApiDraft(); login = SummonJson.Null }) {
@@ -878,6 +924,9 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                         }
                         val apiDraft = if (draft["kind"].stringValue == "api") draft else defaultApiDraft()
                         val apiSelected = apiList.firstOrNull { it["id"].stringValue == apiDraft["id"].stringValue } ?: SummonJson.Null
+                        if (isVisionUnsupported(apiSelected)) {
+                            Text("纯文本 · 不支持看图（仅可用于快读与任务监督）", color = palette.warn, style = MaterialTheme.typography.bodySmall)
+                        }
                         key(apiDraft["id"].stringValue, apiSelected["configured"].bool) {
                             ModelApiCompactForm(
                                 entry = apiDraft,
@@ -888,7 +937,13 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                                 onTest = {
                                     perform {
                                         val res = store.request("/api/model-settings/connections/${SummonApiClient.component(apiSelected["id"].stringValue)}/test", "POST", SummonJson.obj())
-                                        notice = "连通正常（${res["latencyMs"].int ?: 0}ms）"
+                                        val (text, isWarn) = formatModelTestNotice(res)
+                                        notice = text
+                                        noticeIsWarning = isWarn
+                                        runCatching { store.request("/api/model-settings") }.getOrNull()?.let { refreshed ->
+                                            data = refreshed
+                                            refreshed["connections"].array.orEmpty().firstOrNull { it["id"].stringValue == apiSelected["id"].stringValue }?.let { draft = it }
+                                        }
                                     }
                                 },
                                 onSetDefault = { id ->
@@ -938,10 +993,11 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                             if (subList.size > 1) {
                                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     subList.forEach { item ->
+                                        val chipName = item["name"].stringValue + if (isVisionUnsupported(item)) " · 纯文本" else ""
                                         FilterChip(
                                             selected = item["id"].stringValue == activeConn["id"].stringValue,
                                             onClick = { draft = item; login = SummonJson.Null },
-                                            label = { Text(item["name"].stringValue) },
+                                            label = { Text(chipName) },
                                         )
                                     }
                                 }
@@ -953,6 +1009,9 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                                     Text(activeConn["identity"].stringValue.ifBlank { if (isLocal) "本机登录复用" else "网页订阅授权" }, color = palette.textSecondary, fontSize = 12.sp)
                                 }
                                 Text(if (isDefault) "默认" else if (activeConn["configured"].bool == true) "已连接" else "待授权", color = if (activeConn["configured"].bool == true) palette.ok else palette.warn, fontSize = 12.sp)
+                            }
+                            if (isVisionUnsupported(activeConn)) {
+                                Text("纯文本 · 不支持看图（仅可用于快读与任务监督）", color = palette.warn, style = MaterialTheme.typography.bodySmall)
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (isLocal) {
@@ -973,7 +1032,13 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                                     OutlinedButton(enabled = !busy, onClick = {
                                         perform {
                                             val res = store.request("/api/model-settings/connections/${SummonApiClient.component(activeConn["id"].stringValue)}/test", "POST", SummonJson.obj())
-                                            notice = "连通正常（${res["latencyMs"].int ?: 0}ms）"
+                                            val (text, isWarn) = formatModelTestNotice(res)
+                                            notice = text
+                                            noticeIsWarning = isWarn
+                                            runCatching { store.request("/api/model-settings") }.getOrNull()?.let { refreshed ->
+                                                data = refreshed
+                                                refreshed["connections"].array.orEmpty().firstOrNull { it["id"].stringValue == activeConn["id"].stringValue }?.let { draft = it }
+                                            }
                                         }
                                     }) { Text("测试连通") }
                                 }
@@ -1174,7 +1239,7 @@ internal fun ModelThinkingField(
             set("thinkingLevel", SummonJson.Str(it))
         }
         Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
-            val payload = (fields - listOf("usage", "identity", "configured", "active", "effectiveBudget", "thinkingLevels", "effectivePurposes", "availableModels")).toMutableMap()
+            val payload = (fields - listOf("usage", "identity", "configured", "active", "effectiveBudget", "thinkingLevels", "effectivePurposes", "availableModels", "vision")).toMutableMap()
             payload["thinkingLevel"] = fields["thinkingLevel"]?.stringValue?.trim()?.takeIf { it.isNotEmpty() }?.let { SummonJson.Str(it) } ?: SummonJson.Null
             onSave(SummonJson.Obj(payload))
         }) { Text("保存修改") }
@@ -1276,7 +1341,7 @@ internal fun ModelThinkingField(
 
         localError?.let { Text(it, color = palette.warn) }
         Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
-            val payload = (fields - listOf("usage", "identity", "configured", "active", "effectiveBudget", "thinkingLevels", "effectivePurposes", "availableModels")).toMutableMap()
+            val payload = (fields - listOf("usage", "identity", "configured", "active", "effectiveBudget", "thinkingLevels", "effectivePurposes", "availableModels", "vision")).toMutableMap()
             payload["kind"] = SummonJson.Str("api")
             for (key in listOf("contextWindow", "maxTokens")) payload[key] = fields[key] ?: SummonJson.Null
             payload["thinkingLevel"] = fields["thinkingLevel"]?.stringValue?.trim()?.takeIf { it.isNotEmpty() }

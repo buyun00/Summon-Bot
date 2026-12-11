@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const windows = process.platform === 'win32';
@@ -41,16 +43,52 @@ let turnInFlight = false;
 let pendingInterruptText = null;
 const queuedMessages = [];
 
-function writeUserTurn(child, text) {
+function collectAddDirArgs(payload) {
+  const dirs = new Set();
+  const addDir = raw => {
+    if (typeof raw !== 'string' || !raw.trim()) return;
+    const abs = resolve(raw.trim());
+    if (existsSync(abs)) dirs.add(abs);
+  };
+  if (typeof payload.session_resources_dir === 'string' && payload.session_resources_dir.trim()) {
+    try { mkdirSync(payload.session_resources_dir.trim(), { recursive: true }); } catch {}
+    addDir(payload.session_resources_dir);
+  }
+  if (Array.isArray(payload.materialized_resources)) {
+    for (const item of payload.materialized_resources) {
+      if (typeof item?.host_path === 'string' && item.host_path.trim()) {
+        addDir(dirname(item.host_path.trim()));
+      }
+    }
+  }
+  const out = [];
+  for (const dir of dirs) out.push('--add-dir', dir);
+  return out;
+}
+
+function formatAgyTurnContent(text, resources = []) {
+  const base = String(text || '').trim();
+  if (!Array.isArray(resources) || !resources.length) return base;
+  const hasVisual = resources.some(r => {
+    const kind = String(r?.media_kind || '').toLowerCase();
+    const mime = String(r?.mimeType || '').toLowerCase();
+    return kind === 'image' || kind === 'video' || kind === 'audio' || mime.startsWith('image/') || mime === 'application/pdf';
+  });
+  if (!hasVisual) return base;
+  const hint = '[提示] 上述已挂载的只读图片/媒体文件目录已通过 --add-dir 授权给你，请直接用文件读取/多模态看图工具打开原图核对，不要凭文字猜测画面内容。';
+  return base.includes(hint) ? base : `${base}\n\n${hint}`;
+}
+
+function writeUserTurn(child, text, resources = []) {
   if (!child?.stdin?.writable) return false;
-  const content = String(text || '').trim();
+  const content = formatAgyTurnContent(text, resources);
   if (!content) return false;
   turnInFlight = true;
   child.stdin.write(JSON.stringify({ event: 'user', message: { content } }) + '\n');
   return true;
 }
 
-async function runSingleProcess(payload, sessionId, initialText) {
+async function runSingleProcess(payload, sessionId, initialText, initialResources = []) {
   const exe = payload.executable || (windows ? 'agy.exe' : 'agy');
   const args = [
     '--input-format', 'stream-json',
@@ -58,6 +96,7 @@ async function runSingleProcess(payload, sessionId, initialText) {
     '--dangerously-skip-permissions',
     '--disable-slash-commands',
     ...resolveModelArgs(payload),
+    ...collectAddDirArgs(payload),
     ...(sessionId ? ['--conversation', String(sessionId)] : []),
     ...(Array.isArray(payload.extraArgs) ? payload.extraArgs.map(String) : []),
   ];
@@ -93,7 +132,7 @@ async function runSingleProcess(payload, sessionId, initialText) {
     child.once('close', (code, signal) => resolve({ code, signal }));
   });
 
-  if (!writeUserTurn(child, initialText)) {
+  if (!writeUserTurn(child, initialText, initialResources)) {
     try { child.stdin.end(); } catch {}
   }
 
@@ -162,9 +201,11 @@ async function runSingleProcess(payload, sessionId, initialText) {
       }
 
       if (!stopping && !pendingInterruptText && queuedMessages.length > 0) {
-        const nextText = queuedMessages.shift();
+        const nextItem = queuedMessages.shift();
+        const nextText = typeof nextItem === 'string' ? nextItem : nextItem.text;
+        const nextRes = typeof nextItem === 'object' ? (nextItem.resources || []) : [];
         emit('progress', { text: '收到追加纠偏，继续执行…' });
-        if (!writeUserTurn(child, nextText)) {
+        if (!writeUserTurn(child, nextText, nextRes)) {
           try { child.stdin.end(); } catch {}
         }
       } else {
@@ -182,13 +223,15 @@ async function runSingleProcess(payload, sessionId, initialText) {
 async function run(payload) {
   let currentSessionId = payload.sessionId || null;
   let currentText = payload.text;
+  let currentResources = Array.isArray(payload.materialized_resources) ? payload.materialized_resources : [];
   let lastRun = null;
 
   while (true) {
-    lastRun = await runSingleProcess(payload, currentSessionId, currentText);
+    lastRun = await runSingleProcess(payload, currentSessionId, currentText, currentResources);
     if (lastRun.lastSessionId) currentSessionId = lastRun.lastSessionId;
     if (!stopping && pendingInterruptText) {
-      currentText = pendingInterruptText;
+      currentText = typeof pendingInterruptText === 'string' ? pendingInterruptText : pendingInterruptText.text;
+      currentResources = typeof pendingInterruptText === 'object' ? (pendingInterruptText.resources || []) : [];
       pendingInterruptText = null;
       emit('progress', { text: '已中断跑偏轮次，正在沿同一会话原地纠偏…' });
       continue;
@@ -223,17 +266,20 @@ stdinRl.on('line', line => {
       try { activeChild?.stdin?.end(); } catch {}
       try { activeChild?.kill(); } catch {}
     } else if (!stopping && !ending && typeof msg.summonInput.text === 'string' && msg.summonInput.text.trim()) {
-      const nextText = msg.summonInput.text.trim();
+      const nextItem = {
+        text: msg.summonInput.text.trim(),
+        resources: Array.isArray(msg.summonInput.materialized_resources) ? msg.summonInput.materialized_resources : [],
+      };
       if (msg.summonInput.interrupt === true && turnInFlight && activeChild) {
-        pendingInterruptText = nextText;
+        pendingInterruptText = nextItem;
         queuedMessages.length = 0;
         emit('progress', { text: '收到硬改道指令，正在中断当前跑偏轮次…' });
         try { activeChild.stdin?.end(); } catch {}
         try { activeChild.kill(); } catch {}
       } else if (!turnInFlight && activeChild?.stdin?.writable) {
-        writeUserTurn(activeChild, nextText);
+        writeUserTurn(activeChild, nextItem.text, nextItem.resources);
       } else {
-        queuedMessages.push(nextText);
+        queuedMessages.push(nextItem);
       }
     }
   }

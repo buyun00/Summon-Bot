@@ -124,6 +124,10 @@ export async function executeTool(platform, name, rawArgs, input) {
     }
     if (name === 'create_bot') {
       if (context.session) reject('configuration_forbidden', 'This Session cannot create Bot identities', 403);
+      if (args.model !== undefined) {
+        const binding = platform.manager.selectModelBinding(args.model);
+        await platform.models.ensureBotModelVision(binding);
+      }
       const result = platform.store.transaction(() => {
         const id = `bot-${record.id}`;
         const bot = platform.manager.create(id, args, context, () => platform.assertRunAllowed(context));
@@ -259,6 +263,11 @@ export async function executeTool(platform, name, rawArgs, input) {
       if (platform.projectFileAccess(source, context).root !== workspace.root) {
         reject('workspace_changed', 'The execution directory grant changed while collecting the file', 409);
       }
+    }
+    if (name === 'configure_bot' && args.model !== undefined) {
+      if (context.session) reject('configuration_forbidden', 'This Session has no Bot configuration authority', 403);
+      const binding = platform.manager.selectModelBinding(args.model);
+      await platform.models.ensureBotModelVision(binding);
     }
     const result = platform.store.transaction(() => {
       const value = platform.write(name, args, context, record, workspaceFile);

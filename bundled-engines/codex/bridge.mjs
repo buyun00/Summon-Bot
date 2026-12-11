@@ -3,7 +3,23 @@ import { createInterface } from 'node:readline';
 
 const windows = process.platform === 'win32';
 const emit = (type, fields = {}) => process.stdout.write(JSON.stringify({ summonEvent: { type, ...fields } }) + '\n');
-const textInput = text => [{ type: 'text', text }];
+
+function buildUserInput(text, resources = []) {
+  const input = [{ type: 'text', text: String(text ?? '') }];
+  if (Array.isArray(resources)) {
+    for (const item of resources) {
+      if (!item || typeof item.host_path !== 'string' || !item.host_path.trim()) continue;
+      const kind = String(item.media_kind || '').toLowerCase();
+      const mime = String(item.mimeType || '').toLowerCase();
+      if (kind === 'image' || mime.startsWith('image/')) {
+        input.push({ type: 'localImage', path: item.host_path });
+      } else if (kind === 'audio' || mime.startsWith('audio/')) {
+        input.push({ type: 'localAudio', path: item.host_path });
+      }
+    }
+  }
+  return input;
+}
 
 async function runBridge(startPayload) {
   const exe = startPayload.executable || 'codex';
@@ -142,7 +158,7 @@ async function runBridge(startPayload) {
           emit('progress', { text: '已中断跑偏轮次，正在沿同一会话原地纠偏…' });
           void rpc('turn/start', {
             threadId,
-            input: textInput(nextRedirect.text),
+            input: buildUserInput(nextRedirect.text, nextRedirect.resources),
             ...(nextRedirect.id ? { clientUserMessageId: nextRedirect.id } : {}),
             ...(threadModel ? { model: threadModel } : {}),
             ...(threadEffort ? { effort: threadEffort } : {}),
@@ -185,12 +201,12 @@ async function runBridge(startPayload) {
       return;
     }
     if (msg.interrupt === true) {
-      pendingRedirect = { id: msg.id, text: msg.text };
+      pendingRedirect = { id: msg.id, text: msg.text, resources: msg.materialized_resources || [] };
       emit('progress', { text: '收到硬改道指令，正在中断当前跑偏轮次…' });
       await interrupt();
       return;
     }
-    await rpc('turn/steer', { threadId, expectedTurnId: turnId, input: textInput(msg.text), clientUserMessageId: msg.id }).catch(() => {});
+    await rpc('turn/steer', { threadId, expectedTurnId: turnId, input: buildUserInput(msg.text, msg.materialized_resources), clientUserMessageId: msg.id }).catch(() => {});
   };
 
   try {
@@ -216,7 +232,7 @@ async function runBridge(startPayload) {
 
     const receipt = await rpc('turn/start', {
       threadId,
-      input: textInput(text),
+      input: buildUserInput(text, startPayload.materialized_resources),
       ...(callId ? { clientUserMessageId: callId } : {}),
       ...(response.model ? { model: response.model } : {}),
       ...(response.reasoningEffort ? { effort: response.reasoningEffort } : {}),

@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { prepareImageForModel } from '../shared/media-image.mjs';
 
 const windows = process.platform === 'win32';
 const emit = (type, fields = {}) => process.stdout.write(JSON.stringify({ summonEvent: { type, ...fields } }) + '\n');
@@ -604,8 +606,33 @@ async function runAcpBridge(startPayload) {
     }
   }
 
-  async function executePromptLoop(initialText) {
+  let promptCapabilities = {};
+
+  async function buildPromptBlocks(text, resources = []) {
+    const blocks = [{ type: 'text', text: String(text || '') }];
+    if (promptCapabilities?.image === true && Array.isArray(resources) && resources.length) {
+      for (const item of resources) {
+        if (!item || typeof item.host_path !== 'string' || !item.host_path.trim()) continue;
+        const kind = String(item.media_kind || '').toLowerCase();
+        const mime = String(item.mimeType || '').toLowerCase();
+        if (kind !== 'image' && !mime.startsWith('image/')) continue;
+        try {
+          const bytes = await readFile(item.host_path);
+          const prepared = await prepareImageForModel(bytes, {
+            maxWidth: 2000,
+            maxHeight: 2000,
+            maxBytes: 4_500_000,
+          });
+          blocks.push({ type: 'image', mimeType: prepared.mimeType, data: prepared.data });
+        } catch {}
+      }
+    }
+    return blocks;
+  }
+
+  async function executePromptLoop(initialText, initialResources = []) {
     let nextText = pendingRedirect?.text ?? String(initialText || '');
+    let nextResources = pendingRedirect ? (pendingRedirect.resources || []) : (Array.isArray(initialResources) ? initialResources : []);
     pendingRedirect = null;
     while (!ending && !stopping) {
       turnInFlight = true;
@@ -614,9 +641,10 @@ async function runAcpBridge(startPayload) {
       let promptResult = null;
       let promptError = null;
       try {
+        const promptBlocks = await buildPromptBlocks(nextText, nextResources);
         promptResult = await rpc('session/prompt', {
           sessionId,
-          prompt: [{ type: 'text', text: nextText }],
+          prompt: promptBlocks,
         }, 0);
       } catch (err) {
         promptError = err;
@@ -631,6 +659,7 @@ async function runAcpBridge(startPayload) {
         pendingRedirect = null;
         emit('progress', { text: '已中断跑偏轮次，正在沿同一会话原地纠偏…' });
         nextText = redirect.text;
+        nextResources = redirect.resources || [];
         continue;
       }
 
@@ -638,6 +667,7 @@ async function runAcpBridge(startPayload) {
         const followUp = queuedMessages.shift();
         emit('progress', { text: '收到补充指令，继续在同一会话推进…' });
         nextText = followUp.text;
+        nextResources = followUp.resources || [];
         continue;
       }
 
@@ -679,12 +709,13 @@ async function runAcpBridge(startPayload) {
       return;
     }
     if (msg.type === 'message' && typeof msg.text === 'string' && msg.text.trim()) {
+      const resources = Array.isArray(msg.materialized_resources) ? msg.materialized_resources : [];
       if (msg.interrupt === true) {
-        pendingRedirect = { id: msg.id, text: msg.text.trim() };
+        pendingRedirect = { id: msg.id, text: msg.text.trim(), resources };
         emit('progress', { text: '收到硬改道指令，正在中断当前跑偏轮次…' });
         if (turnInFlight) sendCancel();
       } else {
-        queuedMessages.push({ id: msg.id, text: msg.text.trim() });
+        queuedMessages.push({ id: msg.id, text: msg.text.trim(), resources });
         emit('progress', { text: '已排队补充指令，当前轮结束后自动续跑…' });
       }
     }
@@ -696,6 +727,7 @@ async function runAcpBridge(startPayload) {
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       clientInfo: { name: 'summon-bot', title: 'Summon Bot', version: '1.0.0' },
     }, 60_000);
+    promptCapabilities = init?.agentCapabilities?.promptCapabilities || {};
     if (stopping) return finish('stopped');
 
     const canLoad = init?.agentCapabilities?.loadSession !== false;
@@ -722,7 +754,7 @@ async function runAcpBridge(startPayload) {
     await applyModelAndEffort(startPayload.model, startPayload.effort);
     if (stopping) return finish('stopped');
 
-    await executePromptLoop(startPayload.text || '');
+    await executePromptLoop(startPayload.text || '', startPayload.materialized_resources || []);
   } catch (err) {
     finish('failed', err.message || stderrTail.trim() || `${engineLabel} ACP 启动失败`);
   }

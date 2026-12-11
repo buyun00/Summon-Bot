@@ -1,11 +1,12 @@
-import { chmod, copyFile, lstat, mkdir, open, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { closeSync, createReadStream, lstatSync, openSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { dirname, extname, join, posix } from 'node:path';
+import { dirname, extname, join, posix, resolve } from 'node:path';
 import { createAuthorizedDirectory, createPathAccess, samePath } from '../../bot/src/capabilities/file-policy.mjs';
 import { documentText } from '../chatroom/document-text.mjs';
-import { createThumbnailBuffer, rasterType } from '../chatroom/attachments.mjs';
+import { createThumbnailBuffer } from '../chatroom/attachments.mjs';
+import { mediaKindOf, prepareImageForModel, probeImageDimensions, rasterType } from '../shared/media-image.mjs';
 import { assertRevision, keyOf, reject, sameRef } from '../platform/contract.mjs';
 
 export const files = 'platform-files';
@@ -25,8 +26,11 @@ function filePath(value) {
 }
 
 export class Files {
-  constructor({ store, room, attachments, canReadSpace, canWriteSpace, canReadReference, assertShareable, notify }) {
-    Object.assign(this, { store, room, attachments, canReadSpace, canWriteSpace, canReadReference, assertShareable, notify });
+  constructor({ store, room, attachments, dataRoot = null, canReadSpace, canWriteSpace, canReadReference, projectFileAccess = null, projectFileDirectories = null, assertShareable, notify }) {
+    Object.assign(this, { store, room, attachments, dataRoot, canReadSpace, canWriteSpace, canReadReference, projectFileAccess, projectFileDirectories, assertShareable, notify });
+    this.modelImgCacheDir = dataRoot
+      ? join(resolve(dataRoot), 'capabilities', 'chatroom', 'model-img-cache')
+      : (attachments?.root ? join(dirname(attachments.root), 'model-img-cache') : join(tmpdir(), 'summon-model-img-cache'));
     store.db.exec(`CREATE INDEX IF NOT EXISTS platform_files_by_space ON records(
       json_extract(data,'$.space.kind'),json_extract(data,'$.space.id'),created_at) WHERE kind='platform-files';
       CREATE INDEX IF NOT EXISTS platform_files_shared ON records(created_at)
@@ -101,10 +105,35 @@ export class Files {
     } finally { await handle.close(); }
   }
 
-  async readWorkspace(args, workspace, protectedDirectories, authorize) {
+  async readWorkspace(args, workspace, protectedDirectories, authorize, context = null) {
     const file = await this.collectWorkspaceFile(args.ref, args.path, workspace, protectedDirectories);
     authorize();
     const projection = { ref: args.ref, path: file.path, revision: file.revision, size: file.bytes.length };
+    const detectedImage = rasterType(file.bytes);
+    if (detectedImage) {
+      const dims = probeImageDimensions(file.bytes, detectedImage);
+      const imageProjection = {
+        ...projection,
+        workspace_id: args.ref?.id || workspace.id || null,
+        image_source: 'workspace',
+        mimeType: detectedImage,
+        ...(dims ? { width: dims.width, height: dims.height } : {}),
+      };
+      if (context?.imageInput) {
+        if (args.cursor != null) reject('file_text_unavailable', 'Images do not have a text cursor', 409);
+        if (!context.imageInput.supported) {
+          return {
+            ...imageProjection,
+            content_status: 'image_input_unsupported',
+            next_cursor: null,
+            message: '当前用途绑定的模型连接未通过视觉能力支持，无法直接查看工作区图片。',
+            delegate_hint: `请更换支持多模态看图的主聊天模型，或调用 open_session({ resource_refs: [{ kind: "workspace_file", workspace_id: "${args.ref?.id || ''}", path: "${file.path}" }], input: "..." }) 交给支持视觉的工作引擎查看。`,
+          };
+        }
+        return { ...imageProjection, content_status: 'image', next_cursor: null };
+      }
+      return { ...imageProjection, content_status: 'unavailable', next_cursor: null };
+    }
     let content;
     if (!file.bytes.includes(0)) {
       try { content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(file.bytes); } catch { content = undefined; }
@@ -354,12 +383,19 @@ export class Files {
         : attachment.previewUrl && attachment.mimeType;
       if (mimeType) {
         if (cursor != null) reject('file_text_unavailable', 'Images do not have a text cursor', 409);
-        const { supported, maxBytes } = context.imageInput;
-        const encodedSize = 4 * Math.ceil(projection.size / 3);
-        const status = !supported ? 'image_input_unsupported' : maxBytes && encodedSize > maxBytes ? 'image_too_large' : 'image';
-        return { ...projection, mimeType, content_status: status, next_cursor: null,
-          ...(status === 'image_input_unsupported' && { message: '当前用途绑定的模型连接未声明可用的图像输入，只能读取附件信息。' }),
-          ...(status === 'image_too_large' && { message: `此图编码后超过当前模型的图像输入上限（${maxBytes} 字节）。可提供较小的图片。` }) };
+        const { supported } = context.imageInput;
+        const status = !supported ? 'image_input_unsupported' : 'image';
+        return {
+          ...projection,
+          image_source: 'file',
+          mimeType,
+          content_status: status,
+          next_cursor: null,
+          ...(status === 'image_input_unsupported' ? {
+            message: '当前用途绑定的模型连接未通过视觉能力支持，无法直接查看图片。',
+            delegate_hint: `请更换支持多模态看图的主聊天模型，或调用 open_session({ resource_refs: [{ kind: "file", id: "${id}" }], input: "..." }) 交给支持视觉的工作引擎查看。`,
+          } : {}),
+        };
       }
     }
     let content;
@@ -389,14 +425,89 @@ export class Files {
     return this.pageText(projection, content, cursor, limit);
   }
 
-  async modelImage(result, context) {
+  async modelImage(result, context, resizeOptions = {}) {
+    if (result?.image_source === 'workspace' || (result?.ref?.kind === 'workspace' && typeof result?.path === 'string')) {
+      if (!this.projectFileAccess || !this.projectFileDirectories) {
+        reject('workspace_unavailable', 'Workspace image access is not configured', 409);
+      }
+      const wsRef = result.ref?.kind === 'workspace' ? result.ref : { kind: 'workspace', id: result.workspace_id };
+      const workspace = this.projectFileAccess(wsRef, context);
+      const collected = await this.collectWorkspaceFile(wsRef, result.path, workspace, this.projectFileDirectories());
+      if (collected.revision !== result.revision) reject('file_changed', 'Read the new workspace image revision before viewing', 409);
+      const detected = rasterType(collected.bytes);
+      if (!detected || (result.mimeType && detected !== result.mimeType)) reject('file_changed', 'The original workspace image is unavailable', 409);
+      const pathDigest = createHash('sha256').update(`${wsRef.id || 'ws'}:${collected.path}`).digest('hex').slice(0, 16);
+      const cacheKey = `ws_${pathDigest}_${collected.revision}`;
+      const prepared = await prepareImageForModel(collected.bytes, {
+        mimeType: detected,
+        cacheKey,
+        cacheDir: this.modelImgCacheDir,
+        ...resizeOptions,
+      });
+      return { type: 'image', mimeType: prepared.mimeType, data: prepared.data };
+    }
     const { file, projection } = this.getProjection(result.id, context);
     if (projection.revision !== result.revision) reject('file_changed', 'Read the new File revision before viewing its image', 409);
     const bytes = file?.blob != null ? Buffer.from(file.blob, 'base64')
       : (await this.attachments.read(file?.attachment_id || result.id, true)).bytes;
     if (!this.canRead(result.id, context)) reject('file_not_found', 'File is unavailable', 404);
-    if (rasterType(bytes) !== result.mimeType) reject('file_changed', 'The original image is unavailable', 409);
-    return { type: 'image', mimeType: result.mimeType, data: bytes.toString('base64') };
+    const detected = rasterType(bytes);
+    if (!detected || (result.mimeType && detected !== result.mimeType)) reject('file_changed', 'The original image is unavailable', 409);
+    const cacheKey = `file_${result.id}_r${result.revision || 1}`;
+    const prepared = await prepareImageForModel(bytes, {
+      mimeType: detected,
+      cacheKey,
+      cacheDir: this.modelImgCacheDir,
+      ...resizeOptions,
+    });
+    return { type: 'image', mimeType: prepared.mimeType, data: prepared.data };
+  }
+
+  async verifyModelImage(result, context) {
+    try {
+      if (result?.image_source === 'workspace' || (result?.ref?.kind === 'workspace' && typeof result?.path === 'string')) {
+        if (!this.projectFileAccess || !this.projectFileDirectories) return false;
+        const wsRef = result.ref?.kind === 'workspace' ? result.ref : { kind: 'workspace', id: result.workspace_id };
+        const workspace = this.projectFileAccess(wsRef, context);
+        const checkPath = createPathAccess({
+          workspace: workspace.root,
+          projectOnly: true,
+          protectedDirectories: this.projectFileDirectories(),
+          accessPolicy: workspace.path_policy,
+        });
+        const checked = await checkPath(filePath(result.path), { file: true, operations: ['read'] });
+        const info = await stat(checked);
+        return info.isFile() && Math.round(info.mtimeMs * 1000) === result.revision;
+      }
+      return this.getProjection(result.id, context).projection.revision === result.revision;
+    } catch {
+      return false;
+    }
+  }
+
+  async loadAttachmentImage(fileId, context, resizeOptions = {}) {
+    try {
+      const { file, projection } = this.getProjection(fileId, context);
+      const bytes = file?.blob != null
+        ? Buffer.from(file.blob, 'base64')
+        : (await this.attachments.read(file?.attachment_id || fileId, true)).bytes;
+      if (!this.canRead(fileId, context)) return null;
+      const detected = rasterType(bytes);
+      if (!detected) return null;
+      const cacheKey = `file_${fileId}_r${projection.revision || 1}`;
+      const prepared = await prepareImageForModel(bytes, {
+        mimeType: detected,
+        cacheKey,
+        cacheDir: this.modelImgCacheDir,
+        ...resizeOptions,
+      });
+      return {
+        image: { type: 'image', mimeType: prepared.mimeType, data: prepared.data },
+        refRecord: { image_source: 'file', id: fileId, revision: projection.revision || 1, mimeType: detected },
+      };
+    } catch {
+      return null;
+    }
   }
 
   pageText(projection, content, cursor, limit) {
@@ -540,16 +651,20 @@ export class Files {
     const destName = rawName.startsWith(shortPrefix) ? rawName : `${shortPrefix}-${rawName}`;
     await mkdir(destDir, { recursive: true });
     const hostPath = join(destDir, destName);
+    await rm(hostPath, { force: true }).catch(() => {});
     if (!file || file.attachment_id) {
       const attId = file?.attachment_id || id;
       const attRecord = this.attachments.get(attId);
       const srcPath = join(this.attachments.directory(attId), 'data');
       await copyFile(srcPath, hostPath);
       try { await chmod(hostPath, 0o444); } catch {}
+      const name = attRecord.name || projection.name || destName;
+      const mimeType = attRecord.mimeType || projection.mimeType || 'application/octet-stream';
       return {
         id,
-        name: attRecord.name || projection.name || destName,
-        mimeType: attRecord.mimeType || projection.mimeType || 'application/octet-stream',
+        name,
+        mimeType,
+        media_kind: mediaKindOf(mimeType, name),
         size: attRecord.size ?? projection.size ?? null,
         host_path: hostPath,
       };
@@ -557,11 +672,50 @@ export class Files {
     const bytes = file.blob == null ? Buffer.from(file.content ?? '', 'utf8') : Buffer.from(file.blob, 'base64');
     await writeFile(hostPath, bytes);
     try { await chmod(hostPath, 0o444); } catch {}
+    const detected = rasterType(bytes);
+    const name = projection.name || destName;
+    const mimeType = detected || projection.mimeType || 'application/octet-stream';
     return {
       id,
-      name: projection.name || destName,
-      mimeType: projection.mimeType || 'application/octet-stream',
+      name,
+      mimeType,
+      media_kind: mediaKindOf(mimeType, name),
       size: bytes.length,
+      host_path: hostPath,
+    };
+  }
+
+  async materializeWorkspaceFileToHostPath(wsRef, relPath, context, destDir) {
+    if (!this.projectFileAccess || !this.projectFileDirectories) {
+      reject('workspace_unavailable', 'Workspace file access is not configured', 409);
+    }
+    const workspace = this.projectFileAccess(wsRef, context);
+    const collected = await this.collectWorkspaceFile(wsRef, relPath, workspace, this.projectFileDirectories());
+    const baseName = posix.basename(collected.path).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 140) || 'file';
+    const hashPrefix = createHash('sha256').update(`${wsRef.id}:${collected.path}:${collected.revision}`).digest('hex').slice(0, 12);
+    const destName = `${hashPrefix}-${baseName}`;
+    await mkdir(destDir, { recursive: true });
+    const hostPath = join(destDir, destName);
+    await rm(hostPath, { force: true }).catch(() => {});
+    await writeFile(hostPath, collected.bytes);
+    try { await chmod(hostPath, 0o444); } catch {}
+    const detected = rasterType(collected.bytes);
+    const ext = extname(baseName).toLowerCase();
+    const extMime = {
+      '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
+      '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg',
+      '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm',
+      '.pdf': 'application/pdf', '.txt': 'text/plain', '.md': 'text/markdown', '.json': 'application/json',
+    }[ext] || 'application/octet-stream';
+    const mimeType = detected || extMime;
+    return {
+      id: `ws:${wsRef.id}:${collected.path}`,
+      workspace_id: wsRef.id,
+      path: collected.path,
+      name: baseName,
+      mimeType,
+      media_kind: mediaKindOf(mimeType, baseName),
+      size: collected.bytes.length,
       host_path: hostPath,
     };
   }

@@ -1,4 +1,5 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, posix, resolve, sep } from 'node:path';
@@ -10,6 +11,91 @@ import { probeAcpModels } from './acp-bridge.mjs';
 
 const execFileAsync = promisify(execFile);
 const MODEL_CACHE_TTL_MS = 300_000;
+
+async function probeCodexAppServerModels({ command, cwd = process.cwd(), env = process.env, timeoutMs = 12_000 } = {}) {
+  if (!command) return [];
+  const child = spawn(command, ['app-server'], {
+    cwd,
+    env,
+    shell: windows && !/\.exe$/i.test(command),
+    windowsHide: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  child.stdin.on('error', () => {});
+  const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const pending = new Map();
+  let nextId = 0;
+  const cleanup = () => {
+    for (const req of pending.values()) {
+      clearTimeout(req.timer);
+      req.reject(new Error('codex probe closed'));
+    }
+    pending.clear();
+    try { rl.close(); } catch {}
+    try { child.stdin.end(); } catch {}
+    try { child.kill(); } catch {}
+  };
+  const send = msg => {
+    if (!child.stdin.writable) throw new Error('codex app-server stdin closed');
+    child.stdin.write(JSON.stringify(msg) + '\n');
+  };
+  const rpc = (method, params, ms) => {
+    const id = ++nextId;
+    return new Promise((resolveReq, rejectReq) => {
+      const timer = setTimeout(() => { pending.delete(id); rejectReq(new Error(`${method} timed out`)); }, ms);
+      pending.set(id, { resolve: resolveReq, reject: rejectReq, timer });
+      try { send({ id, method, params }); } catch (err) { clearTimeout(timer); pending.delete(id); rejectReq(err); }
+    });
+  };
+  rl.on('line', line => {
+    if (!line.trimStart().startsWith('{')) return;
+    let msg;
+    try { msg = JSON.parse(line); } catch { return; }
+    if (msg.id !== undefined && pending.has(msg.id)) {
+      const req = pending.get(msg.id);
+      pending.delete(msg.id);
+      clearTimeout(req.timer);
+      if (msg.error) req.reject(new Error(msg.error.message || 'codex app-server error'));
+      else req.resolve(msg.result);
+    }
+  });
+  child.once('error', () => cleanup());
+  try {
+    await rpc('initialize', {
+      clientInfo: { name: 'summon-bot', title: 'Summon Bot', version: '1' },
+      capabilities: { experimentalApi: true },
+    }, Math.min(timeoutMs, 8_000));
+    send({ method: 'initialized' });
+    const list = [];
+    let cursor = null;
+    for (let page = 0; page < 4; page++) {
+      const res = await rpc('model/list', { includeHidden: false, ...(cursor ? { cursor } : {}) }, Math.min(timeoutMs, 8_000));
+      const data = Array.isArray(res?.data) ? res.data : [];
+      for (const item of data) {
+        const modelId = String(item?.model || item?.id || '').trim();
+        if (!modelId) continue;
+        const efforts = Array.isArray(item.supportedReasoningEfforts)
+          ? item.supportedReasoningEfforts.map(e => String(e?.reasoningEffort || e || '').trim().toLowerCase()).filter(Boolean)
+          : [];
+        const inputModalities = Array.isArray(item.inputModalities) && item.inputModalities.length
+          ? [...new Set(item.inputModalities.map(m => String(m || '').trim().toLowerCase()).filter(Boolean))]
+          : ['text'];
+        list.push({
+          id: modelId,
+          name: String(item.displayName || modelId).trim() || modelId,
+          ...(efforts.length ? { efforts } : {}),
+          inputModalities,
+          ...(item.isDefault ? { isDefault: true } : {}),
+        });
+      }
+      if (!res?.nextCursor) break;
+      cursor = res.nextCursor;
+    }
+    return list;
+  } finally {
+    cleanup();
+  }
+}
 
 export const engineRecords = 'platform-engines';
 export const acpBridgeScriptPath = fileURLToPath(new URL('./acp-bridge.mjs', import.meta.url));
@@ -267,7 +353,7 @@ export class EngineManager {
               if (nextText !== curText) writeFileSync(destFile, nextText, 'utf8');
             }
           } catch {}
-        } else if (file.path === 'quota.mjs') {
+        } else if (file.path === 'quota.mjs' || file.path === 'bridge.mjs') {
           try {
             const srcText = readFileSync(srcFile, 'utf8');
             const curText = readFileSync(destFile, 'utf8');
@@ -472,6 +558,11 @@ export class EngineManager {
     return this.get(current.id, { fresh: true });
   }
 
+  cachedModels(id) {
+    const cached = this.modelCache.get(id);
+    return cached ? { engine_id: id, source: cached.source, models: cached.models } : null;
+  }
+
   async discoverModels(id, { fresh = false } = {}) {
     const engine = this.get(id);
     const now = Date.now();
@@ -491,6 +582,8 @@ export class EngineManager {
           id: modelId,
           name: typeof item === 'object' && item?.name ? String(item.name).trim() : modelId,
           ...(typeof item === 'object' && Array.isArray(item.efforts) && item.efforts.length ? { efforts: item.efforts } : {}),
+          ...(typeof item === 'object' && Array.isArray(item.inputModalities) && item.inputModalities.length ? { inputModalities: item.inputModalities } : {}),
+          ...(typeof item === 'object' && item?.isDefault ? { isDefault: true } : {}),
         });
       }
       return out;
@@ -552,24 +645,40 @@ export class EngineManager {
           models = dedupe(parsed);
         }
       } catch {}
-    } else if (md?.kind === 'provider_catalog') {
-      const connKind = md.connection_kind || 'api';
-      const provider = md.provider || engine.model_provider || '';
-      const fixedEfforts = Array.isArray(md.efforts) && md.efforts.length ? md.efforts : null;
-      const defaultEfforts = Array.isArray(md.default_efforts) && md.default_efforts.length ? md.default_efforts : null;
-      const fromCatalog = modelChoices(connKind, provider).map(m => ({
-        id: m.id,
-        name: m.name || m.id,
-        efforts: fixedEfforts || (m.thinkingLevels || defaultEfforts || []).filter(l => l !== 'off'),
-      }));
-      const extras = Array.isArray(md.extra_models)
-        ? md.extra_models.map(m => ({
-            id: m.id,
-            name: m.name || m.id,
-            efforts: fixedEfforts || defaultEfforts || [],
-          }))
-        : [];
-      models = dedupe([...fromCatalog, ...extras]);
+    } else if (md?.kind === 'codex_app_server' || md?.kind === 'provider_catalog') {
+      if (md?.kind === 'codex_app_server' && engine.detected_path) {
+        try {
+          const liveModels = await probeCodexAppServerModels({
+            command: engine.detected_path,
+            cwd: this.dataRoot,
+            env: buildEnv(),
+            timeoutMs: 12_000,
+          });
+          if (liveModels.length) {
+            source = 'codex_app_server';
+            models = dedupe(liveModels);
+          }
+        } catch {}
+      }
+      if (!models.length) {
+        const connKind = md.connection_kind || 'api';
+        const provider = md.provider || engine.model_provider || '';
+        const fixedEfforts = Array.isArray(md.efforts) && md.efforts.length ? md.efforts : null;
+        const defaultEfforts = Array.isArray(md.default_efforts) && md.default_efforts.length ? md.default_efforts : null;
+        const fromCatalog = modelChoices(connKind, provider).map(m => ({
+          id: m.id,
+          name: m.name || m.id,
+          efforts: fixedEfforts || (m.thinkingLevels || defaultEfforts || []).filter(l => l !== 'off'),
+        }));
+        const extras = Array.isArray(md.extra_models)
+          ? md.extra_models.map(m => ({
+              id: m.id,
+              name: m.name || m.id,
+              efforts: fixedEfforts || defaultEfforts || [],
+            }))
+          : [];
+        models = dedupe([...fromCatalog, ...extras]);
+      }
     } else if (md?.kind === 'cli_slash_models' || engine.protocol === 'acp') {
       const env = buildEnv();
       if (md?.kind === 'cli_slash_models' && engine.detected_path) {
