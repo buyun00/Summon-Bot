@@ -39,6 +39,7 @@ struct ChatView: View {
     @State private var composing = false
     @State private var activeMentionQuery: SummonMentionParser.ActiveQuery? = nil
     @State private var pendingMentionInsert: PendingMentionInsert? = nil
+    @State private var composerTextOverflows = false
 
     fileprivate struct PendingMentionInsert: Equatable {
         let id = UUID()
@@ -1667,6 +1668,8 @@ struct ChatView: View {
                 let anchoredTitle = store.draftTaskTitles[roomID]
                 let quotedReply = replyID.flatMap { id in messages.first { $0.id == id } }
                 let hasInlineContext = anchoredTitle != nil || replyID != nil
+                let showDismissWait = isAwaitingReply && !hasWaitingTaskDismiss
+                let composerExpanded = hasInlineContext || showDismissWait || composerTextOverflows
                 let composerRadius: CGFloat = 24
                 let canSend = !staging && store.protocolReady && !store.sendingRoomIDs.contains(roomID) && hasMessageContent
                 let composerPlaceholder: String = {
@@ -1709,6 +1712,7 @@ struct ChatView: View {
                         .padding(.vertical, 6)
                         .background(SummonTheme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 11))
                         .overlay { RoundedRectangle(cornerRadius: 11).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
+                        .padding(.horizontal, 3)
                     }
                     if replyID != nil {
                         HStack(spacing: 6) {
@@ -1739,19 +1743,25 @@ struct ChatView: View {
                         .padding(.vertical, 6)
                         .background(SummonTheme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 11))
                         .overlay { RoundedRectangle(cornerRadius: 11).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
+                        .padding(.horizontal, 3)
                     }
-                    InlineMentionTextView(
-                        text: draftText,
-                        isFocused: $composing,
-                        placeholder: composerPlaceholder,
-                        mentionTargets: roomMentionTargets,
-                        onMentionQueryChange: { query in activeMentionQuery = query },
-                        pendingInsert: pendingMentionInsert,
-                        onPendingInsertHandled: { pendingMentionInsert = nil }
-                    )
-                    .padding(.horizontal, 4)
+                    ComposerShellLayout(expanded: composerExpanded) {
+                        InlineMentionTextView(
+                            text: draftText,
+                            isFocused: $composing,
+                            isExpanded: composerExpanded,
+                            placeholder: composerPlaceholder,
+                            mentionTargets: roomMentionTargets,
+                            onMentionQueryChange: { query in activeMentionQuery = query },
+                            onOverflowChange: { overflows in
+                                if composerTextOverflows != overflows {
+                                    composerTextOverflows = overflows
+                                }
+                            },
+                            pendingInsert: pendingMentionInsert,
+                            onPendingInsertHandled: { pendingMentionInsert = nil }
+                        )
 
-                    HStack(alignment: .center, spacing: 8) {
                         Menu {
                             Button("图片", systemImage: "photo") { showPhotos = true }.disabled(staging || files.count >= 8)
                             Button("文件", systemImage: "folder") { showFiles = true }.disabled(staging || files.count >= 8)
@@ -1773,9 +1783,22 @@ struct ChatView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("添加图片或文件")
 
-                        Spacer(minLength: 4)
+                        Button { send() } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(canSend ? composerAccent : Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.065))
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(canSend ? Color.white : Color.secondary.opacity(0.65))
+                            }
+                            .frame(width: 34, height: 34)
+                            .contentShape(Circle())
+                        }
+                        .buttonStyle(SummonPressStyle(compact: true))
+                        .disabled(!canSend)
+                        .accessibilityLabel("发送消息")
 
-                        if isAwaitingReply && !hasWaitingTaskDismiss {
+                        if showDismissWait {
                             Button {
                                 Task {
                                     do {
@@ -1800,32 +1823,18 @@ struct ChatView: View {
                             .disabled(store.dismissingRoomIDs.contains(roomID))
                             .accessibilityLabel("关闭等待回复")
                         }
-
-                        Button { send() } label: {
-                            ZStack {
-                                Circle()
-                                    .fill(canSend ? composerAccent : Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.065))
-                                Image(systemName: "arrow.up")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(canSend ? Color.white : Color.secondary.opacity(0.65))
-                            }
-                            .frame(width: 34, height: 34)
-                            .contentShape(Circle())
-                        }
-                        .buttonStyle(SummonPressStyle(compact: true))
-                        .disabled(!canSend)
-                        .accessibilityLabel("发送消息")
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, hasInlineContext ? 10 : 10)
-                .padding(.bottom, 9)
+                .padding(.horizontal, 7)
+                .padding(.top, hasInlineContext ? 8 : 7)
+                .padding(.bottom, 7)
                 .glassEffect(.regular, in: .rect(cornerRadius: composerRadius))
                 .overlay {
                     if isAwaitingReply {
                         AwaitingReplyGlowOverlay(cornerRadius: composerRadius, isDark: colorScheme == .dark, reduceMotion: reduceMotion)
                     }
                 }
+                .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.86), value: composerExpanded)
                 .padding(.horizontal, 14)
                 .padding(.bottom, 8)
             }
@@ -1862,6 +1871,7 @@ struct ChatView: View {
               !store.sendingRoomIDs.contains(roomID), !staging, hasMessageContent else { return }
         activeMentionQuery = nil
         pendingMentionInsert = nil
+        composerTextOverflows = false
         nearBottom = true; userScrolling = false; sentRevision += 1
         localError = nil
         Task { await store.sendMessage(roomID: roomID) }
@@ -1922,12 +1932,107 @@ struct ChatView: View {
     }
 }
 
+private struct ComposerShellLayout: Layout {
+    let expanded: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count >= 3 else { return .zero }
+        let width = proposal.width ?? 320
+        let input = subviews[0]
+        let leading = subviews[1]
+        let send = subviews[2]
+        let dismiss = subviews.count > 3 ? subviews[3] : nil
+
+        let leadingSize = leading.sizeThatFits(.unspecified)
+        let sendSize = send.sizeThatFits(.unspecified)
+        let dismissSize = dismiss?.sizeThatFits(.unspecified) ?? .zero
+
+        if expanded {
+            let inputWidth = max(40, width - 16)
+            let inputSize = input.sizeThatFits(ProposedViewSize(width: inputWidth, height: nil))
+            let row2Height = max(leadingSize.height, max(sendSize.height, dismissSize.height))
+            return CGSize(width: width, height: 3 + inputSize.height + 6 + row2Height)
+        } else {
+            let gap: CGFloat = 8
+            let inputWidth = max(40, width - leadingSize.width - sendSize.width - gap * 2)
+            let inputSize = input.sizeThatFits(ProposedViewSize(width: inputWidth, height: nil))
+            let height = max(leadingSize.height, max(sendSize.height, inputSize.height))
+            return CGSize(width: width, height: height)
+        }
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count >= 3 else { return }
+        let input = subviews[0]
+        let leading = subviews[1]
+        let send = subviews[2]
+        let dismiss = subviews.count > 3 ? subviews[3] : nil
+
+        let leadingSize = leading.sizeThatFits(.unspecified)
+        let sendSize = send.sizeThatFits(.unspecified)
+        let dismissSize = dismiss?.sizeThatFits(.unspecified) ?? .zero
+
+        if expanded {
+            let inputWidth = max(40, bounds.width - 16)
+            let inputSize = input.sizeThatFits(ProposedViewSize(width: inputWidth, height: nil))
+            input.place(
+                at: CGPoint(x: bounds.minX + 8, y: bounds.minY + 3),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: inputWidth, height: inputSize.height)
+            )
+            let row2Y = bounds.minY + 3 + inputSize.height + 6
+            let row2Height = max(leadingSize.height, max(sendSize.height, dismissSize.height))
+            leading.place(
+                at: CGPoint(x: bounds.minX, y: row2Y + (row2Height - leadingSize.height) / 2),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(leadingSize)
+            )
+            send.place(
+                at: CGPoint(x: bounds.maxX - sendSize.width, y: row2Y + (row2Height - sendSize.height) / 2),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(sendSize)
+            )
+            if let dismiss, dismissSize.width > 0 {
+                dismiss.place(
+                    at: CGPoint(x: bounds.maxX - sendSize.width - 8 - dismissSize.width, y: row2Y + (row2Height - dismissSize.height) / 2),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(dismissSize)
+                )
+            }
+        } else {
+            let gap: CGFloat = 8
+            let inputWidth = max(40, bounds.width - leadingSize.width - sendSize.width - gap * 2)
+            let inputSize = input.sizeThatFits(ProposedViewSize(width: inputWidth, height: nil))
+            leading.place(
+                at: CGPoint(x: bounds.minX, y: bounds.midY - leadingSize.height / 2),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(leadingSize)
+            )
+            input.place(
+                at: CGPoint(x: bounds.minX + leadingSize.width + gap, y: bounds.midY - inputSize.height / 2),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: inputWidth, height: inputSize.height)
+            )
+            send.place(
+                at: CGPoint(x: bounds.maxX - sendSize.width, y: bounds.midY - sendSize.height / 2),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(sendSize)
+            )
+            if let dismiss {
+                dismiss.place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .topLeading, proposal: ProposedViewSize(width: 0, height: 0))
+            }
+        }
+    }
+}
+
 private struct InlineMentionTextView: UIViewRepresentable {
     @Binding var text: String
     @Binding var isFocused: Bool
+    let isExpanded: Bool
     let placeholder: String
     let mentionTargets: [SummonMentionParser.Target]
     let onMentionQueryChange: @MainActor (SummonMentionParser.ActiveQuery?) -> Void
+    let onOverflowChange: @MainActor (Bool) -> Void
     let pendingInsert: ChatView.PendingMentionInsert?
     let onPendingInsertHandled: @MainActor () -> Void
 
@@ -2006,6 +2111,7 @@ private struct InlineMentionTextView: UIViewRepresentable {
             uiView.selectedRange = NSRange(location: nextCaret, length: 0)
             uiView.placeholderLabel.isHidden = !updated.isEmpty
             context.coordinator.applyMentionStyling(to: uiView, force: true)
+            context.coordinator.checkOverflow(in: uiView)
             let coordinator = context.coordinator
             let syncText = updated
             Task { @MainActor in
@@ -2018,6 +2124,7 @@ private struct InlineMentionTextView: UIViewRepresentable {
                 uiView.text = text
                 uiView.placeholderLabel.isHidden = !text.isEmpty
                 context.coordinator.applyMentionStyling(to: uiView, force: true)
+                context.coordinator.checkOverflow(in: uiView)
                 if text.isEmpty {
                     let coordinator = context.coordinator
                     Task { @MainActor in coordinator.parent.onMentionQueryChange(nil) }
@@ -2039,6 +2146,8 @@ private struct InlineMentionTextView: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: MentionUITextView, context: Context) -> CGSize? {
         let width = proposal.width ?? 280
+        let compactWidth = isExpanded ? max(80, width - 68) : width
+        context.coordinator.checkOverflow(in: uiView, compactWidth: compactWidth)
         let fitting = uiView.sizeThatFits(CGSize(width: max(width, 40), height: .greatestFiniteMagnitude))
         let lineHeight = uiView.font?.lineHeight ?? 21
         let minHeight = ceil(lineHeight + 8)
@@ -2057,11 +2166,43 @@ private struct InlineMentionTextView: UIViewRepresentable {
         var parent: InlineMentionTextView
         var lastHandledInsertID: UUID?
         var lastDesiredFocus = false
+        private var lastCompactWidth: CGFloat = 0
+        private var lastReportedOverflow = false
         private var lastStyledText = ""
         private var lastStyledTargets: [SummonMentionParser.Target] = []
 
         init(parent: InlineMentionTextView) {
             self.parent = parent
+        }
+
+        private func reportOverflow(_ overflows: Bool) {
+            guard overflows != lastReportedOverflow else { return }
+            lastReportedOverflow = overflows
+            let coordinator = self
+            Task { @MainActor in
+                coordinator.parent.onOverflowChange(overflows)
+            }
+        }
+
+        func checkOverflow(in textView: UITextView, compactWidth: CGFloat? = nil) {
+            if let compactWidth, compactWidth > 40 {
+                lastCompactWidth = compactWidth
+            }
+            let raw = textView.text ?? ""
+            if raw.isEmpty {
+                reportOverflow(false)
+                return
+            }
+            if raw.contains("\n") {
+                reportOverflow(true)
+                return
+            }
+            let measureW = lastCompactWidth - 4
+            guard measureW > 40 else { return }
+            let size = textView.sizeThatFits(CGSize(width: measureW, height: .greatestFiniteMagnitude))
+            let lineHeight = textView.font?.lineHeight ?? 21
+            let insetH = textView.textContainerInset.top + textView.textContainerInset.bottom
+            reportOverflow(size.height > (lineHeight * 1.45 + insetH))
         }
 
         func applyMentionStyling(to textView: UITextView, force: Bool = false) {
@@ -2124,6 +2265,7 @@ private struct InlineMentionTextView: UIViewRepresentable {
                 let query = SummonMentionParser.detectQuery(in: raw, caretLocation: textView.selectedRange.location)
                 parent.onMentionQueryChange(query)
             }
+            checkOverflow(in: textView)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {

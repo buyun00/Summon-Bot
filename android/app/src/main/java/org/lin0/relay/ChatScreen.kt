@@ -154,14 +154,17 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1218,6 +1221,9 @@ fun ChatScreen(
                     val canSend = store.protocolReady && room?.members?.contains("user") == true && roomID !in store.sendingRoomIDs &&
                         !staging && (text.isNotBlank() || attachments.isNotEmpty() || references.isNotEmpty())
                     val subtleBtnBg = MaterialTheme.colorScheme.onSurface.copy(alpha = if (palette.isDark) 0.11f else 0.065f)
+                    val showDismissWait = isAwaitingReply && !hasWaitingTaskDismiss
+                    val textMeasurer = rememberTextMeasurer()
+                    val composerTextStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface)
                     Surface(
                         shape = RoundedCornerShape(composerRadius),
                         color = palette.glassPill,
@@ -1227,10 +1233,19 @@ fun ChatScreen(
                             .padding(horizontal = 14.dp)
                             .awaitingReplyGlowBorder(active = isAwaitingReply, cornerRadius = composerRadius, isDark = palette.isDark),
                     ) {
-                        Column(Modifier.fillMaxWidth()) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    start = 7.dp,
+                                    end = 7.dp,
+                                    top = if (hasInlineContext) 8.dp else 7.dp,
+                                    bottom = 7.dp,
+                                ),
+                        ) {
                             if (hasInlineContext) {
                                 Column(
-                                    Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp),
+                                    Modifier.fillMaxWidth().padding(start = 3.dp, end = 3.dp, bottom = 6.dp),
                                     verticalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     if (draftTaskId != null) {
@@ -1301,128 +1316,175 @@ fun ChatScreen(
                                     }
                                 }
                             }
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
-                            ) {
-                                if (fieldValue.text.isEmpty()) {
-                                    Text(
-                                        composerPlaceholder,
-                                        color = palette.textTertiary,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                BasicTextField(
-                                    value = fieldValue,
-                                    onValueChange = { incoming ->
-                                        val prev = fieldValue
-                                        var next = incoming
-                                        if (prev.composition == null && incoming.composition == null &&
-                                            prev.selection.collapsed && incoming.selection.collapsed &&
-                                            incoming.text.length == prev.text.length - 1 &&
-                                            incoming.selection.start == prev.selection.start - 1
-                                        ) {
-                                            val hit = SummonMentionParser.findMatches(prev.text, roomMentionTargets)
-                                                .firstOrNull { it.end == prev.selection.start }
-                                            if (hit != null) {
-                                                val updated = prev.text.removeRange(hit.start, hit.end)
-                                                next = TextFieldValue(updated, TextRange(hit.start))
-                                            }
+                            Layout(
+                                content = {
+                                    Box(Modifier.padding(vertical = 4.dp)) {
+                                        if (fieldValue.text.isEmpty()) {
+                                            Text(
+                                                composerPlaceholder,
+                                                color = palette.textTertiary,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         }
-                                        fieldValue = next
-                                        if (next.text != text) {
-                                            store.setDraft(next.text, roomID)
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
-                                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                                    cursorBrush = SolidColor(composerAccent),
-                                    visualTransformation = mentionVisualTransformation,
-                                    maxLines = 6,
-                                )
-                            }
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Box {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = subtleBtnBg,
-                                        modifier = Modifier.size(34.dp).clip(CircleShape).clickable(enabled = !staging) { attachMenu = true },
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            if (staging) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                            else Icon(Icons.Filled.Add, "添加附件", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f), modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                    DropdownMenu(attachMenu, { attachMenu = false }) {
-                                        DropdownMenuItem(
-                                            text = { Text("图片") },
-                                            enabled = attachments.size < 8,
-                                            leadingIcon = { Icon(Icons.Filled.Image, null) },
-                                            onClick = { attachMenu = false; launchImagePicker() },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("文件") },
-                                            enabled = attachments.size < 8,
-                                            leadingIcon = { Icon(Icons.Filled.Folder, null) },
-                                            onClick = {
-                                                attachMenu = false
-                                                runCatching { files.launch(arrayOf("*/*")) }
-                                                    .onFailure { err -> localError = err.localizedMessage ?: "无法打开文件选择器" }
-                                            },
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.weight(1f))
-                                if (isAwaitingReply && !hasWaitingTaskDismiss) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = palette.surface.copy(alpha = 0.78f),
-                                        border = BorderStroke(0.7.dp, palette.bubbleStroke),
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .clickable(enabled = roomID !in store.dismissingRoomIDs) {
-                                                scope.launch {
-                                                    runCatching {
-                                                        store.dismissAwaitingReply(roomID, messageId = unansweredOpenReply?.messageId)
-                                                        localError = null
-                                                    }.onFailure { localError = it.localizedMessage }
+                                        BasicTextField(
+                                            value = fieldValue,
+                                            onValueChange = { incoming ->
+                                                val prev = fieldValue
+                                                var next = incoming
+                                                if (prev.composition == null && incoming.composition == null &&
+                                                    prev.selection.collapsed && incoming.selection.collapsed &&
+                                                    incoming.text.length == prev.text.length - 1 &&
+                                                    incoming.selection.start == prev.selection.start - 1
+                                                ) {
+                                                    val hit = SummonMentionParser.findMatches(prev.text, roomMentionTargets)
+                                                        .firstOrNull { it.end == prev.selection.start }
+                                                    if (hit != null) {
+                                                        val updated = prev.text.removeRange(hit.start, hit.end)
+                                                        next = TextFieldValue(updated, TextRange(hit.start))
+                                                    }
+                                                }
+                                                fieldValue = next
+                                                if (next.text != text) {
+                                                    store.setDraft(next.text, roomID)
                                                 }
                                             },
-                                    ) {
-                                        Row(
-                                            Modifier.padding(start = 9.dp, end = 7.dp, top = 5.dp, bottom = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
+                                            textStyle = composerTextStyle,
+                                            cursorBrush = SolidColor(composerAccent),
+                                            visualTransformation = mentionVisualTransformation,
+                                            maxLines = 6,
+                                        )
+                                    }
+                                    Box {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = subtleBtnBg,
+                                            modifier = Modifier.size(34.dp).clip(CircleShape).clickable(enabled = !staging) { attachMenu = true },
                                         ) {
-                                            Text("不回复", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
-                                            Icon(Icons.Filled.Close, "关闭等待回复", tint = palette.textSecondary, modifier = Modifier.size(12.dp))
+                                            Box(contentAlignment = Alignment.Center) {
+                                                if (staging) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                else Icon(Icons.Filled.Add, "添加附件", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f), modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                        DropdownMenu(attachMenu, { attachMenu = false }) {
+                                            DropdownMenuItem(
+                                                text = { Text("图片") },
+                                                enabled = attachments.size < 8,
+                                                leadingIcon = { Icon(Icons.Filled.Image, null) },
+                                                onClick = { attachMenu = false; launchImagePicker() },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("文件") },
+                                                enabled = attachments.size < 8,
+                                                leadingIcon = { Icon(Icons.Filled.Folder, null) },
+                                                onClick = {
+                                                    attachMenu = false
+                                                    runCatching { files.launch(arrayOf("*/*")) }
+                                                        .onFailure { err -> localError = err.localizedMessage ?: "无法打开文件选择器" }
+                                                },
+                                            )
                                         }
                                     }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (canSend) composerAccent else subtleBtnBg,
+                                        modifier = Modifier.size(34.dp).clip(CircleShape).clickable(enabled = canSend) {
+                                            nearBottom = true; sentRevision += 1; localError = null
+                                            scope.launch { store.sendMessage(roomID) }
+                                        },
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                Icons.Filled.ArrowUpward,
+                                                "发送消息",
+                                                tint = if (canSend) Color.White else palette.textTertiary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                    if (showDismissWait) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = palette.surface.copy(alpha = 0.78f),
+                                            border = BorderStroke(0.7.dp, palette.bubbleStroke),
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .clickable(enabled = roomID !in store.dismissingRoomIDs) {
+                                                    scope.launch {
+                                                        runCatching {
+                                                            store.dismissAwaitingReply(roomID, messageId = unansweredOpenReply?.messageId)
+                                                            localError = null
+                                                        }.onFailure { localError = it.localizedMessage }
+                                                    }
+                                                },
+                                        ) {
+                                            Row(
+                                                Modifier.padding(start = 9.dp, end = 7.dp, top = 5.dp, bottom = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Text("不回复", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                                                Icon(Icons.Filled.Close, "关闭等待回复", tint = palette.textSecondary, modifier = Modifier.size(12.dp))
+                                            }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { measurables, constraints ->
+                                val maxWidth = constraints.maxWidth
+                                val gapPx = 8.dp.roundToPx()
+                                val expandedPadPx = 8.dp.roundToPx()
+                                val rowGapPx = 6.dp.roundToPx()
+                                val topPadPx = 3.dp.roundToPx()
+
+                                val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                                val leadingPlaceable = measurables[1].measure(loose)
+                                val sendPlaceable = measurables[2].measure(loose)
+                                val dismissPlaceable = if (measurables.size > 3) measurables[3].measure(loose) else null
+
+                                val compactInputWidth = (maxWidth - leadingPlaceable.width - sendPlaceable.width - gapPx * 2).coerceAtLeast(80)
+                                val rawText = fieldValue.text
+                                val textOverflows = when {
+                                    rawText.isEmpty() -> false
+                                    rawText.contains('\n') -> true
+                                    else -> textMeasurer.measure(
+                                        text = AnnotatedString(rawText),
+                                        style = composerTextStyle,
+                                        constraints = Constraints(maxWidth = (compactInputWidth - 4.dp.roundToPx()).coerceAtLeast(40)),
+                                    ).lineCount > 1
                                 }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (canSend) composerAccent else subtleBtnBg,
-                                    modifier = Modifier.size(34.dp).clip(CircleShape).clickable(enabled = canSend) {
-                                        nearBottom = true; sentRevision += 1; localError = null
-                                        scope.launch { store.sendMessage(roomID) }
-                                    },
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            Icons.Filled.ArrowUpward,
-                                            "发送消息",
-                                            tint = if (canSend) Color.White else palette.textTertiary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
+                                val expanded = hasInlineContext || showDismissWait || textOverflows
+
+                                if (expanded) {
+                                    val expandedInputWidth = (maxWidth - expandedPadPx * 2).coerceAtLeast(80)
+                                    val inputPlaceable = measurables[0].measure(
+                                        Constraints(minWidth = expandedInputWidth, maxWidth = expandedInputWidth, minHeight = 0, maxHeight = constraints.maxHeight),
+                                    )
+                                    val row2Height = maxOf(leadingPlaceable.height, sendPlaceable.height, dismissPlaceable?.height ?: 0)
+                                    val totalHeight = topPadPx + inputPlaceable.height + rowGapPx + row2Height
+                                    layout(maxWidth, totalHeight) {
+                                        inputPlaceable.placeRelative(expandedPadPx, topPadPx)
+                                        val row2Y = topPadPx + inputPlaceable.height + rowGapPx
+                                        leadingPlaceable.placeRelative(0, row2Y + (row2Height - leadingPlaceable.height) / 2)
+                                        sendPlaceable.placeRelative(maxWidth - sendPlaceable.width, row2Y + (row2Height - sendPlaceable.height) / 2)
+                                        if (dismissPlaceable != null) {
+                                            dismissPlaceable.placeRelative(
+                                                maxWidth - sendPlaceable.width - gapPx - dismissPlaceable.width,
+                                                row2Y + (row2Height - dismissPlaceable.height) / 2,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    val inputPlaceable = measurables[0].measure(
+                                        Constraints(minWidth = compactInputWidth, maxWidth = compactInputWidth, minHeight = 0, maxHeight = constraints.maxHeight),
+                                    )
+                                    val totalHeight = maxOf(leadingPlaceable.height, sendPlaceable.height, inputPlaceable.height)
+                                    layout(maxWidth, totalHeight) {
+                                        leadingPlaceable.placeRelative(0, (totalHeight - leadingPlaceable.height) / 2)
+                                        inputPlaceable.placeRelative(leadingPlaceable.width + gapPx, (totalHeight - inputPlaceable.height) / 2)
+                                        sendPlaceable.placeRelative(maxWidth - sendPlaceable.width, (totalHeight - sendPlaceable.height) / 2)
                                     }
                                 }
                             }
