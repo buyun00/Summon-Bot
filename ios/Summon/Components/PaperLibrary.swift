@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 struct PaperFrame {
     struct Dot {
@@ -25,7 +26,7 @@ struct PaperFrame {
     var dotsBehind: Bool
     var notification: NotificationDot?
 
-    @MainActor init(_ value: [String: Any]) {
+    init(_ value: [String: Any]) {
         body = value["body"] as? [Double] ?? [1, 0, 0, 1, 0, 0]
         eyes = value["eyes"] as? [[Double]] ?? []
         alpha = value["alpha"] as? Double ?? 1
@@ -46,7 +47,7 @@ struct PaperFrame {
                 y: dot["y"] as? Double ?? 0,
                 radius: dot["r"] as? Double ?? 0,
                 alpha: dot["alpha"] as? Double ?? 1,
-                path: commands.map(PaperLibrary.path),
+                path: commands.map { PaperLibrary.path($0) },
                 rotation: dot["rotation"] as? Double ?? 0
             )
         }
@@ -111,7 +112,7 @@ struct PaperFrame {
 }
 
 @MainActor enum PaperLibrary {
-    static func path(_ ops: [[Any]]) -> Path {
+    nonisolated static func path(_ ops: [[Any]]) -> Path {
         var path = Path()
         for op in ops {
             func n(_ i: Int) -> CGFloat { (op[i] as? NSNumber).map { CGFloat($0.doubleValue) } ?? 0 }
@@ -238,7 +239,7 @@ struct PaperFrame {
     static func arcs(time:Double)->[Arc] { guard !rings.isEmpty else {return []};return rings[min(Int(time.truncatingRemainder(dividingBy:4.3)*20),rings.count-1)] }
 }
 
-@MainActor final class PaperMotion {
+@MainActor final class PaperMotion: ObservableObject {
     private static let ambientClips = ["expression:curieux", "expression:heureux", "expression:attentif", "expression:timide", "wink"]
     private(set) var frame: PaperFrame?
     private(set) var age = 0.0

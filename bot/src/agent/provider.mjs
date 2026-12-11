@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { zstdDecompressSync } from 'node:zlib';
 import { modelConnection, connectionRuntime, modelError, officialDeepSeekCompletions, supportsOpenAIRoomCache, isOpenCodeGoConnection } from './connections.mjs';
 import { reportedUsage, referenceCost } from './usage.mjs';
+import { isVisionUnsupportedError } from '../../../capabilities/shared/vision-probe.mjs';
 
 const connectionWaitMs = 180000;
 const wireReasoningEffort = value => typeof value === 'string' && /^[a-z][a-z0-9_-]{0,31}$/i.test(value) ? value : null;
@@ -178,6 +179,18 @@ export class ModelProvider {
       if (!record || signal.aborted) return;
       const http = record.httpStatus;
       const errText = [rawErrorText, fetchErrorText, message?.errorMessage, record.error].filter(Boolean).join('\n');
+      if (record.sentImageCount > 0 && isVisionUnsupportedError(http, errText)) {
+        try {
+          this.config.onVisionUnsupported?.({
+            connectionId: record.connectionId || null,
+            modelId: model.id,
+            api: model.api,
+            baseUrl: model.baseUrl,
+            httpStatus: http || null,
+            error: errText.slice(0, 240),
+          });
+        } catch {}
+      }
       const providerFault = classifyProviderFault(http, errText);
       if (providerFault) {
         record.providerFault = message.providerFault = providerFault;
@@ -276,7 +289,7 @@ export class ModelProvider {
           if (typeof wire.model === 'string' && wire.model !== model.id)
             throw new Error(`The provider serialized a different model for ${model.id}`);
           const efforts = validateReasoning(wire);
-          if (context.messages?.some(msg => msg.role === 'toolResult' && msg.content?.some(part => part.type === 'image')))
+          if (context.messages?.some(msg => (msg.role === 'toolResult' || msg.role === 'user') && Array.isArray(msg.content) && msg.content.some(part => part?.type === 'image')))
             record.sentImageCount = countWireImages(wire.input ?? wire.messages);
           if (cacheSessionId || responsesProtocol) {
             record.sentPromptCacheKey = wire.prompt_cache_key ?? null;

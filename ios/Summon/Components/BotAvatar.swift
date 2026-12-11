@@ -10,7 +10,7 @@ struct BotAvatar:View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
-    @State private var driver = PaperMotion()
+    @StateObject private var driver = PaperMotion()
     @State private var look: PaperLook?
     @State private var lookSignature: String = ""
     @State private var isMorphingLook = false
@@ -253,6 +253,15 @@ struct BotAvatar:View {
         if let hit = bodySpriteCache.object(forKey: cacheKey) {
             return Image(uiImage: hit)
         }
+        let cgBody = body.cgPath
+        let cgFibers = PaperLibrary.fibersPath.cgPath
+        let cgTop = glass.map { UIColor($0.top).cgColor }
+        let cgMid = glass.map { UIColor($0.mid).cgColor }
+        let cgBottom = glass.map { UIColor($0.bottom).cgColor }
+        let cgGlassEdge = glass.map { UIColor($0.edge).cgColor }
+        let cgFill = UIColor(appearance.color(0)).cgColor
+        let cgEdge = UIColor(appearance.color(2).opacity(0.16)).cgColor
+        let cgFiberColor = UIColor.white.withAlphaComponent(0.10).cgColor
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = false
@@ -260,16 +269,11 @@ struct BotAvatar:View {
         let rendered = renderer.image { ctx in
             let cg = ctx.cgContext
             cg.translateBy(x: 128, y: 128)
-            let cgPath = body.cgPath
-            if let glass, isDarkGlass {
+            if isDarkGlass, let cgTop, let cgMid, let cgBottom, let cgGlassEdge {
                 cg.saveGState()
-                cg.addPath(cgPath)
+                cg.addPath(cgBody)
                 cg.clip()
-                let colors = [
-                    UIColor(glass.top).cgColor,
-                    UIColor(glass.mid).cgColor,
-                    UIColor(glass.bottom).cgColor
-                ] as CFArray
+                let colors = [cgTop, cgMid, cgBottom] as CFArray
                 let locations: [CGFloat] = [0.0, 0.48, 1.0]
                 if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: locations) {
                     cg.drawLinearGradient(
@@ -280,25 +284,25 @@ struct BotAvatar:View {
                     )
                 }
                 cg.restoreGState()
-                cg.setStrokeColor(UIColor(glass.edge).cgColor)
+                cg.setStrokeColor(cgGlassEdge)
                 cg.setLineWidth(strokeWidth)
                 cg.setLineJoin(.round)
-                cg.addPath(cgPath)
+                cg.addPath(cgBody)
                 cg.strokePath()
             } else {
-                cg.setFillColor(UIColor(appearance.color(0)).cgColor)
-                cg.addPath(cgPath)
+                cg.setFillColor(cgFill)
+                cg.addPath(cgBody)
                 cg.fillPath()
-                cg.setStrokeColor(UIColor(appearance.color(2).opacity(0.16)).cgColor)
+                cg.setStrokeColor(cgEdge)
                 cg.setLineWidth(0.75)
-                cg.addPath(cgPath)
+                cg.addPath(cgBody)
                 cg.strokePath()
                 cg.saveGState()
-                cg.addPath(cgPath)
+                cg.addPath(cgBody)
                 cg.clip()
-                cg.setStrokeColor(UIColor.white.withAlphaComponent(0.10).cgColor)
+                cg.setStrokeColor(cgFiberColor)
                 cg.setLineWidth(0.45)
-                cg.addPath(PaperLibrary.fibersPath.cgPath)
+                cg.addPath(cgFibers)
                 cg.strokePath()
                 cg.restoreGState()
             }

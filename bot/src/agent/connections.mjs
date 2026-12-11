@@ -17,6 +17,14 @@ import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completio
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy';
 import { openAICodexResponsesApi } from '@earendil-works/pi-ai/api/openai-codex-responses.lazy';
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy';
+import { readVisionCacheEntry } from '../../../capabilities/shared/vision-cache.mjs';
+
+export const DEFAULT_IMAGE_RESIZE_LIMITS = Object.freeze({
+  maxWidth: 2000,
+  maxHeight: 2000,
+  maxBytes: 4_500_000,
+  jpegQuality: 82,
+});
 
 export const connectionPath = dataRoot => join(resolve(dataRoot), 'config', 'model-connections.json');
 export const localCodexAuthPath = () => join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'auth.json');
@@ -273,7 +281,7 @@ export function supportsOpenAIRoomCache(connection, model) {
     model.baseUrl?.replace(/\/+$/, '') === 'https://api.openai.com/v1' &&
     (model.compat?.supportsExplicitPromptCacheMode === true || openAIExplicitCacheModels.has(model.id) || /^gpt-[6-9]/.test(model.id || ''));
 }
-export function connectionModel(connection) {
+export function connectionModel(connection, options = {}) {
   const openCode = isOpenCodeConnection(connection, connection.baseUrl);
   const openCodeGo = isOpenCodeGoConnection(connection, connection.baseUrl);
   const nativeProviderId = connection.kind === 'api'
@@ -323,10 +331,29 @@ export function connectionModel(connection) {
     ? (({ off: _removedOff, ...rest }) => rest)(rawThinkingMap)
     : rawThinkingMap;
   const probe = known ? { ...known, ...(resolvedThinkingMap ? { thinkingLevelMap: resolvedThinkingMap } : {}) } : null;
+  const staticInput = known && known.id === connection.model ? (known.input ?? ['text']) : ['text'];
+  const visionEntry = Object.hasOwn(options, 'visionStatus')
+    ? (options.visionStatus ? { status: options.visionStatus } : null)
+    : readVisionCacheEntry(connection, connection.model, api, baseUrl);
+  let resolvedInput = [...staticInput];
+  if (visionEntry?.status === 'supported') {
+    if (!resolvedInput.includes('image')) resolvedInput.push('image');
+  } else if (visionEntry?.status === 'unsupported') {
+    resolvedInput = resolvedInput.filter(item => item !== 'image');
+    if (!resolvedInput.length) resolvedInput = ['text'];
+  }
+  const hasImage = resolvedInput.includes('image');
+  const existingResize = known?.inputLimits?.images?.resize;
+  const inputLimits = hasImage && !existingResize
+    ? { ...(known?.inputLimits || {}), images: { ...(known?.inputLimits?.images || {}), resize: DEFAULT_IMAGE_RESIZE_LIMITS } }
+    : known?.inputLimits;
   return { ...known, id: connection.model, name: known?.name || connection.model, type: 'chat', api,
     provider: connection.id || connection.provider, baseUrl,
     ...(connection.kind === 'grok' ? { headers: { ...known?.headers, ...grokProxyHeaders(connection) } } : {}),
-    reasoning: connection.reasoning !== false, input: known && known.id === connection.model ? known.input ?? ['text'] : ['text'], contextWindow, maxTokens, outputTokenLimit, budgetSource,
+    reasoning: connection.reasoning !== false, input: resolvedInput,
+    ...(inputLimits ? { inputLimits } : {}),
+    visionStatus: visionEntry?.status || 'unprobed',
+    contextWindow, maxTokens, outputTokenLimit, budgetSource,
     thinkingLevels: probe?.reasoning !== undefined ? getSupportedThinkingLevels(probe) : undefined,
     ...(resolvedThinkingMap ? { thinkingLevelMap: resolvedThinkingMap } : {}),
     cost: connection.kind === 'api' ? known?.cost || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
