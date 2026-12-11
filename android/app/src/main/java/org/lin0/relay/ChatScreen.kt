@@ -64,10 +64,18 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -82,7 +90,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AlternateEmail
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -352,7 +360,48 @@ fun ChatScreen(
     }
     var showReferences by remember(roomID) { mutableStateOf(false) }
     var attachMenu by remember { mutableStateOf(false) }
-    var targetMenu by remember { mutableStateOf(false) }
+    var fieldValue by remember(roomID) { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    LaunchedEffect(text) {
+        if (fieldValue.text != text) {
+            fieldValue = TextFieldValue(text, TextRange(text.length))
+        }
+    }
+    val roomMentionTargets = remember(roomBots) {
+        roomBots.map { SummonMentionParser.Target(it.id, it.name, it.resolvedAvatar.color) }
+    }
+    val activeMentionQuery = remember(fieldValue.text, fieldValue.selection, roomMentionTargets) {
+        if (fieldValue.selection.collapsed && roomMentionTargets.isNotEmpty()) {
+            SummonMentionParser.detectQuery(fieldValue.text, fieldValue.selection.start)
+        } else null
+    }
+    val mentionCandidates = remember(activeMentionQuery, roomBots) {
+        val query = activeMentionQuery ?: return@remember emptyList()
+        val q = query.query.trim().lowercase()
+        roomBots.filter { bot ->
+            q.isEmpty() ||
+                bot.name.lowercase().contains(q) ||
+                bot.roleId.orEmpty().lowercase().contains(q) ||
+                bot.id.lowercase().contains(q)
+        }
+    }
+    val mentionVisualTransformation = remember(roomMentionTargets) {
+        VisualTransformation { annotated ->
+            val raw = annotated.text
+            val matches = SummonMentionParser.findMatches(raw, roomMentionTargets)
+            if (matches.isEmpty()) return@VisualTransformation TransformedText(annotated, OffsetMapping.Identity)
+            val styled = buildAnnotatedString {
+                append(raw)
+                for (m in matches) {
+                    addStyle(
+                        SpanStyle(color = summonColor(m.colorHex), fontWeight = FontWeight.SemiBold),
+                        start = m.start,
+                        end = m.end,
+                    )
+                }
+            }
+            TransformedText(styled, OffsetMapping.Identity)
+        }
+    }
     var nearBottom by remember { mutableStateOf(true) }
     val listState = rememberLazyListState()
     val dragging by listState.interactionSource.collectIsDraggedAsState()
@@ -1036,7 +1085,7 @@ fun ChatScreen(
                     }
                 }
             }
-            if (attachments.isNotEmpty() || references.isNotEmpty() || mentions.isNotEmpty()) {
+            if (attachments.isNotEmpty() || references.isNotEmpty()) {
                 Row(
                     Modifier
                         .horizontalScroll(rememberScrollState())
@@ -1060,8 +1109,65 @@ fun ChatScreen(
                     references.forEach { ref ->
                         DraftToken(store.label(ref)) { store.setDraftReferences(references.filterNot { it == ref }, roomID) }
                     }
-                    mentions.forEach { id ->
-                        DraftToken("@" + store.name(id)) { store.setDraftMentions(mentions.filterNot { it == id }, roomID) }
+                }
+            }
+            if (activeMentionQuery != null && mentionCandidates.isNotEmpty() && room?.isArchived != true && room?.members?.contains("user") != false) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = palette.glassPill,
+                    border = BorderStroke(0.8.dp, palette.bubbleStroke),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                ) {
+                    Column(
+                        Modifier
+                            .heightIn(max = 210.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        mentionCandidates.forEach { bot ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        val q = activeMentionQuery
+                                        val raw = fieldValue.text
+                                        val start = q.start.coerceIn(0, raw.length)
+                                        val end = q.end.coerceIn(start, raw.length)
+                                        val insertion = "@${bot.name} "
+                                        val updated = raw.substring(0, start) + insertion + raw.substring(end).removePrefix(" ")
+                                        val nextCaret = start + insertion.length
+                                        fieldValue = TextFieldValue(updated, TextRange(nextCaret))
+                                        store.setDraft(updated, roomID)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                MemberAvatar(bot, 28.dp, animated = false)
+                                Text(
+                                    bot.name,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = summonColor(bot.resolvedAvatar.color),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                val roleTag = bot.roleId?.takeIf { it.isNotBlank() && it != "custom" }
+                                if (roleTag != null) {
+                                    Text(
+                                        if (roleTag == "eggbot") "群助手" else roleTag,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textSecondary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1097,7 +1203,7 @@ fun ChatScreen(
                 else -> {
                     val quotedReply = replyID?.let { id -> messages.firstOrNull { it.id == id } }
                     val hasInlineContext = draftTaskId != null || replyID != null
-                    val composerRadius = if (hasInlineContext) 22.dp else 25.dp
+                    val composerRadius = 24.dp
                     val composerPlaceholder = when {
                         quotedReply != null -> {
                             val label = quotedReply.card?.let { it["source_room_name"].string ?: it["title"].string ?: "该动态" }
@@ -1109,44 +1215,16 @@ fun ChatScreen(
                         isHub -> "随手问点什么、搜动态，或说“几天后提醒我…”"
                         else -> "给 $title 发消息"
                     }
-                    Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box {
-                        Surface(
-                            shape = CircleShape,
-                            color = palette.glassPill,
-                            border = BorderStroke(0.8.dp, palette.bubbleStroke),
-                            modifier = Modifier.size(46.dp).clip(CircleShape).clickable(enabled = !staging) { attachMenu = true },
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (staging) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                                else Icon(Icons.Filled.Add, "添加附件", tint = MaterialTheme.colorScheme.onSurface)
-                            }
-                        }
-                        DropdownMenu(attachMenu, { attachMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("图片") },
-                                enabled = attachments.size < 8,
-                                leadingIcon = { Icon(Icons.Filled.Image, null) },
-                                onClick = { attachMenu = false; launchImagePicker() },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("文件") },
-                                enabled = attachments.size < 8,
-                                leadingIcon = { Icon(Icons.Filled.Folder, null) },
-                                onClick = {
-                                    attachMenu = false
-                                    runCatching { files.launch(arrayOf("*/*")) }
-                                        .onFailure { err -> localError = err.localizedMessage ?: "无法打开文件选择器" }
-                                },
-                            )
-                        }
-                    }
+                    val canSend = store.protocolReady && room?.members?.contains("user") == true && roomID !in store.sendingRoomIDs &&
+                        !staging && (text.isNotBlank() || attachments.isNotEmpty() || references.isNotEmpty())
+                    val subtleBtnBg = MaterialTheme.colorScheme.onSurface.copy(alpha = if (palette.isDark) 0.11f else 0.065f)
                     Surface(
                         shape = RoundedCornerShape(composerRadius),
                         color = palette.glassPill,
                         border = if (isAwaitingReply) null else BorderStroke(0.8.dp, palette.bubbleStroke),
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
                             .awaitingReplyGlowBorder(active = isAwaitingReply, cornerRadius = composerRadius, isDark = palette.isDark),
                     ) {
                         Column(Modifier.fillMaxWidth()) {
@@ -1223,29 +1301,93 @@ fun ChatScreen(
                                     }
                                 }
                             }
-                            Row(verticalAlignment = Alignment.Bottom) {
-                                TextField(
-                                    value = text,
-                                    onValueChange = { store.setDraft(it, roomID) },
-                                    modifier = Modifier.weight(1f),
-                                    placeholder = { Text(composerPlaceholder, color = palette.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+                            ) {
+                                if (fieldValue.text.isEmpty()) {
+                                    Text(
+                                        composerPlaceholder,
+                                        color = palette.textTertiary,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = fieldValue,
+                                    onValueChange = { incoming ->
+                                        val prev = fieldValue
+                                        var next = incoming
+                                        if (prev.composition == null && incoming.composition == null &&
+                                            prev.selection.collapsed && incoming.selection.collapsed &&
+                                            incoming.text.length == prev.text.length - 1 &&
+                                            incoming.selection.start == prev.selection.start - 1
+                                        ) {
+                                            val hit = SummonMentionParser.findMatches(prev.text, roomMentionTargets)
+                                                .firstOrNull { it.end == prev.selection.start }
+                                            if (hit != null) {
+                                                val updated = prev.text.removeRange(hit.start, hit.end)
+                                                next = TextFieldValue(updated, TextRange(hit.start))
+                                            }
+                                        }
+                                        fieldValue = next
+                                        if (next.text != text) {
+                                            store.setDraft(next.text, roomID)
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
+                                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                                    cursorBrush = SolidColor(composerAccent),
+                                    visualTransformation = mentionVisualTransformation,
                                     maxLines = 6,
-                                    colors = TextFieldDefaults.colors(
-                                        focusedContainerColor = Color.Transparent,
-                                        unfocusedContainerColor = Color.Transparent,
-                                        disabledContainerColor = Color.Transparent,
-                                        focusedIndicatorColor = Color.Transparent,
-                                        unfocusedIndicatorColor = Color.Transparent,
-                                        disabledIndicatorColor = Color.Transparent,
-                                    ),
                                 )
+                            }
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = subtleBtnBg,
+                                        modifier = Modifier.size(34.dp).clip(CircleShape).clickable(enabled = !staging) { attachMenu = true },
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            if (staging) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                            else Icon(Icons.Filled.Add, "添加附件", tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f), modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                    DropdownMenu(attachMenu, { attachMenu = false }) {
+                                        DropdownMenuItem(
+                                            text = { Text("图片") },
+                                            enabled = attachments.size < 8,
+                                            leadingIcon = { Icon(Icons.Filled.Image, null) },
+                                            onClick = { attachMenu = false; launchImagePicker() },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("文件") },
+                                            enabled = attachments.size < 8,
+                                            leadingIcon = { Icon(Icons.Filled.Folder, null) },
+                                            onClick = {
+                                                attachMenu = false
+                                                runCatching { files.launch(arrayOf("*/*")) }
+                                                    .onFailure { err -> localError = err.localizedMessage ?: "无法打开文件选择器" }
+                                            },
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.weight(1f))
                                 if (isAwaitingReply && !hasWaitingTaskDismiss) {
                                     Surface(
                                         shape = CircleShape,
                                         color = palette.surface.copy(alpha = 0.78f),
                                         border = BorderStroke(0.7.dp, palette.bubbleStroke),
                                         modifier = Modifier
-                                            .padding(bottom = 10.dp, end = 2.dp)
                                             .clip(CircleShape)
                                             .clickable(enabled = roomID !in store.dismissingRoomIDs) {
                                                 scope.launch {
@@ -1257,7 +1399,7 @@ fun ChatScreen(
                                             },
                                     ) {
                                         Row(
-                                            Modifier.padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                            Modifier.padding(start = 9.dp, end = 7.dp, top = 5.dp, bottom = 5.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                                         ) {
@@ -1266,49 +1408,26 @@ fun ChatScreen(
                                         }
                                     }
                                 }
-                                if (room != null) {
-                                    Box {
-                                        IconButton(onClick = { targetMenu = true }) {
-                                            Icon(
-                                                Icons.Filled.AlternateEmail,
-                                                "@ 成员",
-                                                tint = if (mentions.isEmpty()) palette.textSecondary else MaterialTheme.colorScheme.onSurface,
-                                            )
-                                        }
-                                        DropdownMenu(targetMenu, { targetMenu = false }) {
-                                            room.members.mapNotNull(store::bot).forEach { bot ->
-                                                DropdownMenuItem(text = { Text(if (bot.id in mentions) "✓  " + bot.name else bot.name) }, onClick = {
-                                                    val next = if (bot.id in mentions) mentions.filterNot { it == bot.id } else mentions + bot.id
-                                                    store.setDraftMentions(next, roomID)
-                                                })
-                                            }
-                                        }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (canSend) composerAccent else subtleBtnBg,
+                                    modifier = Modifier.size(34.dp).clip(CircleShape).clickable(enabled = canSend) {
+                                        nearBottom = true; sentRevision += 1; localError = null
+                                        scope.launch { store.sendMessage(roomID) }
+                                    },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Filled.ArrowUpward,
+                                            "发送消息",
+                                            tint = if (canSend) Color.White else palette.textTertiary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
                                     }
                                 }
                             }
                         }
                     }
-                    val canSend = store.protocolReady && room?.members?.contains("user") == true && roomID !in store.sendingRoomIDs &&
-                        !staging && (text.isNotBlank() || attachments.isNotEmpty() || references.isNotEmpty())
-                    Surface(
-                        shape = CircleShape,
-                        color = if (canSend) composerAccent else palette.surface,
-                        border = if (canSend) null else BorderStroke(0.8.dp, palette.bubbleStroke),
-                        modifier = Modifier.size(46.dp).clip(CircleShape).clickable(enabled = canSend) {
-                            nearBottom = true; sentRevision += 1; localError = null
-                            scope.launch { store.sendMessage(roomID) }
-                        },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.Send,
-                                "发送消息",
-                                tint = if (canSend) Color.White else palette.textTertiary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                }
                 }
             }
             }
@@ -2348,13 +2467,45 @@ private fun LinkedPlainText(
     text: String,
     color: Color,
     linkColor: Color,
+    isOwn: Boolean = false,
+    mentionTargets: List<SummonMentionParser.Target> = emptyList(),
     onOpenLink: (String, String) -> Unit,
 ) {
-    val annotated = remember(text, linkColor) {
+    val annotated = remember(text, linkColor, isOwn, mentionTargets) {
         buildAnnotatedString {
+            fun appendWithMentions(chunk: String) {
+                if (mentionTargets.isEmpty() || (!chunk.contains('@') && !chunk.contains('＠'))) {
+                    append(chunk)
+                    return
+                }
+                val matches = SummonMentionParser.findMatches(chunk, mentionTargets)
+                if (matches.isEmpty()) {
+                    append(chunk)
+                    return
+                }
+                var cursor = 0
+                for (m in matches) {
+                    if (m.start > cursor) append(chunk.substring(cursor, m.start))
+                    val style = if (isOwn) {
+                        SpanStyle(
+                            color = Color.White,
+                            background = Color.White.copy(alpha = 0.18f),
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    } else {
+                        SpanStyle(
+                            color = summonColor(m.colorHex),
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    withStyle(style) { append(chunk.substring(m.start, m.end)) }
+                    cursor = m.end
+                }
+                if (cursor < chunk.length) append(chunk.substring(cursor))
+            }
             var last = 0
             for (match in messageLinkRegex.findAll(text)) {
-                if (match.range.first > last) append(text.substring(last, match.range.first))
+                if (match.range.first > last) appendWithMentions(text.substring(last, match.range.first))
                 val mdLabel = match.groupValues[1]
                 val mdUrl = match.groupValues[2]
                 val bareUrl = match.groupValues[3]
@@ -2378,13 +2529,13 @@ private fun LinkedPlainText(
                             linkInteractionListener = { onOpenLink(targetUrl, label) },
                         ),
                     ) { append(label) }
-                    if (trailing.isNotEmpty()) append(trailing)
+                    if (trailing.isNotEmpty()) appendWithMentions(trailing)
                 } else {
-                    append(match.value)
+                    appendWithMentions(match.value)
                 }
                 last = match.range.last + 1
             }
-            if (last < text.length) append(text.substring(last))
+            if (last < text.length) appendWithMentions(text.substring(last))
         }
     }
     Text(annotated, color = color)
@@ -2909,9 +3060,16 @@ private fun MessageRow(
                         TextButton(onClick = { reference = SummonReference("event", id) }) { Text("查看引用的消息") }
                     }
                 }
-                if (message.mentions.isNotEmpty()) {
+                val allMentionTargets = remember(store.bots) {
+                    store.bots.map { SummonMentionParser.Target(it.id, it.name, it.resolvedAvatar.color) }
+                }
+                val inlineMentionIds = remember(message.content, allMentionTargets) {
+                    SummonMentionParser.extractMentionIDs(message.content, allMentionTargets).toSet()
+                }
+                val topMentions = message.mentions.filterNot { it in inlineMentionIds }
+                if (topMentions.isNotEmpty()) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        message.mentions.forEach { id ->
+                        topMentions.forEach { id ->
                             Surface(shape = CircleShape, color = palette.ok.copy(alpha = 0.14f)) {
                                 Text(
                                     "@" + store.name(id),
@@ -2949,6 +3107,8 @@ private fun MessageRow(
                                             text = segment.text,
                                             color = if (message.isOwn) palette.userBubbleText else MaterialTheme.colorScheme.onSurface,
                                             linkColor = if (message.isOwn) palette.userBubbleText else MaterialTheme.colorScheme.primary,
+                                            isOwn = message.isOwn,
+                                            mentionTargets = allMentionTargets,
                                             onOpenLink = { targetUrl, label ->
                                                 if (targetUrl.startsWith("http://") || targetUrl.startsWith("https://")) {
                                                     runCatching { uriHandler.openUri(targetUrl) }

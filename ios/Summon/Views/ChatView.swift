@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import PhotosUI
 import UniformTypeIdentifiers
 import QuickLook
@@ -35,7 +36,15 @@ struct ChatView: View {
     @State private var confirmStopTask: SummonRoomTask?
     @State private var showStopTaskConfirm = false
     @State private var collapsedPromptDockKeys: Set<String> = []
-    @FocusState private var composing: Bool
+    @State private var composing = false
+    @State private var activeMentionQuery: SummonMentionParser.ActiveQuery? = nil
+    @State private var pendingMentionInsert: PendingMentionInsert? = nil
+
+    fileprivate struct PendingMentionInsert: Equatable {
+        let id = UUID()
+        let botName: String
+        let replaceRange: NSRange
+    }
 
     private struct ActiveBotItem: Identifiable, Equatable {
         let id: String
@@ -59,6 +68,19 @@ struct ChatView: View {
     }
     private var roomBots: [SummonBot] {
         room?.members.compactMap { store.bot(id: $0) } ?? []
+    }
+    private var roomMentionTargets: [SummonMentionParser.Target] {
+        roomBots.map { SummonMentionParser.Target(id: $0.id, name: $0.name, colorHex: $0.resolvedAvatar.color) }
+    }
+    private var mentionCandidates: [SummonBot] {
+        guard let activeMentionQuery else { return [] }
+        let q = activeMentionQuery.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return roomBots.filter { bot in
+            if q.isEmpty { return true }
+            return bot.name.lowercased().contains(q)
+                || (bot.role_id?.lowercased().contains(q) == true)
+                || bot.id.lowercased().contains(q)
+        }
     }
     private var title: String { room?.name ?? "聊天" }
     private var isHub: Bool { room?.isHub == true }
@@ -1575,7 +1597,7 @@ struct ChatView: View {
                 .scrollBounceBehavior(.basedOnSize)
             }
             Group {
-                if !files.isEmpty || !references.isEmpty || !mentions.isEmpty {
+                if !files.isEmpty || !references.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
                             ForEach(files) { item in
@@ -1596,16 +1618,48 @@ struct ChatView: View {
                                     store.setDraftReferences(references.filter { $0 != ref }, for: roomID)
                                 }
                             }
-                            ForEach(mentions, id: \.self) { id in
-                                draftToken(store.name(for: id), icon: "at") {
-                                    store.setDraftMentions(mentions.filter { $0 != id }, for: roomID)
-                                }
-                            }
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 6)
                     }
                 }
+            }
+            if let mentionQuery = activeMentionQuery, !mentionCandidates.isEmpty {
+                ScrollView {
+                    VStack(spacing: 2) {
+                        ForEach(mentionCandidates) { bot in
+                            Button {
+                                pendingMentionInsert = PendingMentionInsert(botName: bot.name, replaceRange: mentionQuery.range)
+                                activeMentionQuery = nil
+                            } label: {
+                                HStack(spacing: 10) {
+                                    MemberAvatar(bot: bot, size: 28, animated: false)
+                                    Text(bot.name)
+                                        .summonFont(.subheadline, weight: .semibold)
+                                        .foregroundStyle(Color(summonHex: bot.resolvedAvatar.color))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    if let roleText = bot.role_id, !roleText.isEmpty, roleText != "custom" {
+                                        Text(roleText == "eggbot" ? "群助手" : roleText)
+                                            .summonFont(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(6)
+                }
+                .frame(maxHeight: 210)
+                .scrollBounceBehavior(.basedOnSize)
+                .glassEffect(.regular, in: .rect(cornerRadius: 18))
+                .padding(.horizontal, 14)
+                .padding(.bottom, 6)
+                .transition(.opacity.combined(with: .offset(y: reduceMotion ? 0 : 6)))
             }
             if let room, !room.members.contains("user") {
                 Label("正在查看 Bot 对话", systemImage: "eye").summonFont(.footnote).padding()
@@ -1613,7 +1667,8 @@ struct ChatView: View {
                 let anchoredTitle = store.draftTaskTitles[roomID]
                 let quotedReply = replyID.flatMap { id in messages.first { $0.id == id } }
                 let hasInlineContext = anchoredTitle != nil || replyID != nil
-                let composerRadius: CGFloat = hasInlineContext ? 22 : 25
+                let composerRadius: CGFloat = 24
+                let canSend = !staging && store.protocolReady && !store.sendingRoomIDs.contains(roomID) && hasMessageContent
                 let composerPlaceholder: String = {
                     if let quotedReply {
                         if let card = quotedReply.card {
@@ -1626,141 +1681,153 @@ struct ChatView: View {
                     if waitingUserTask != nil { return "输入回复以继续任务…" }
                     return isHub ? "随手问点什么、搜动态，或说“几天后提醒我…”" : "发消息"
                 }()
-                GlassEffectContainer(spacing: 12) {
-                    HStack(alignment: .bottom, spacing: 10) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let anchoredTitle {
+                        HStack(spacing: 6) {
+                            Text("任务")
+                                .summonFont(.caption2, weight: .semibold)
+                                .foregroundStyle(SummonTheme.ok)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(SummonTheme.ok.opacity(0.14), in: Capsule())
+                            Text("针对「\(anchoredTitle)」补充/纠偏")
+                                .summonFont(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Button {
+                                store.setDraftTask(nil, for: roomID)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("取消关联任务")
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(SummonTheme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 11))
+                        .overlay { RoundedRectangle(cornerRadius: 11).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
+                    }
+                    if replyID != nil {
+                        HStack(spacing: 6) {
+                            if let quotedReply {
+                                Button { quoteScrollID = quotedReply.stableListID } label: {
+                                    Text("\(store.name(for: quotedReply))：\(quotedReply.previewText)")
+                                        .summonFont(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                Text("回复消息")
+                                    .summonFont(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            Button {
+                                store.setDraftReply(nil, for: roomID)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("取消回复")
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(SummonTheme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 11))
+                        .overlay { RoundedRectangle(cornerRadius: 11).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
+                    }
+                    InlineMentionTextView(
+                        text: draftText,
+                        isFocused: $composing,
+                        placeholder: composerPlaceholder,
+                        mentionTargets: roomMentionTargets,
+                        onMentionQueryChange: { query in activeMentionQuery = query },
+                        pendingInsert: pendingMentionInsert,
+                        onPendingInsertHandled: { pendingMentionInsert = nil }
+                    )
+                    .padding(.horizontal, 4)
+
+                    HStack(alignment: .center, spacing: 8) {
                         Menu {
                             Button("图片", systemImage: "photo") { showPhotos = true }.disabled(staging || files.count >= 8)
                             Button("文件", systemImage: "folder") { showFiles = true }.disabled(staging || files.count >= 8)
                         } label: {
-                            if staging { ProgressView().frame(width: 24, height: 30) }
-                            else { Image(systemName: "plus").summonFont(.title2).frame(width: 24, height: 30) }
+                            ZStack {
+                                Circle()
+                                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.065))
+                                if staging {
+                                    ProgressView().scaleEffect(0.75)
+                                } else {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundStyle(.primary.opacity(0.78))
+                                }
+                            }
+                            .frame(width: 34, height: 34)
+                            .contentShape(Circle())
                         }
-                        .buttonStyle(.glass).buttonBorderShape(.circle)
+                        .buttonStyle(.plain)
                         .accessibilityLabel("添加图片或文件")
 
-                        VStack(alignment: .leading, spacing: 6) {
-                            if let anchoredTitle {
-                                HStack(spacing: 6) {
-                                    Text("任务")
-                                        .summonFont(.caption2, weight: .semibold)
-                                        .foregroundStyle(SummonTheme.ok)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(SummonTheme.ok.opacity(0.14), in: Capsule())
-                                    Text("针对「\(anchoredTitle)」补充/纠偏")
-                                        .summonFont(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 4)
-                                    Button {
-                                        store.setDraftTask(nil, for: roomID)
-                                    } label: {
-                                        Image(systemName: "xmark")
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("取消关联任务")
+                        Spacer(minLength: 4)
+
+                        if isAwaitingReply && !hasWaitingTaskDismiss {
+                            Button {
+                                Task {
+                                    do {
+                                        try await store.dismissAwaitingReply(roomID, messageID: unansweredOpenReply?.message_id)
+                                        localError = nil
+                                    } catch { localError = error.localizedDescription }
                                 }
-                                .padding(.horizontal, 10)
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text("不回复")
+                                        .summonFont(.caption2, weight: .medium)
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 9)
                                 .padding(.vertical, 6)
-                                .background(SummonTheme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 11))
-                                .overlay { RoundedRectangle(cornerRadius: 11).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
+                                .background(SummonTheme.surface.opacity(0.72), in: Capsule())
+                                .overlay { Capsule().stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
                             }
-                            if replyID != nil {
-                                HStack(spacing: 6) {
-                                    if let quotedReply {
-                                        Button { quoteScrollID = quotedReply.stableListID } label: {
-                                            Text("\(store.name(for: quotedReply))：\(quotedReply.previewText)")
-                                                .summonFont(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                        }
-                                        .buttonStyle(.plain)
-                                    } else {
-                                        Text("回复消息")
-                                            .summonFont(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer(minLength: 4)
-                                    Button {
-                                        store.setDraftReply(nil, for: roomID)
-                                    } label: {
-                                        Image(systemName: "xmark")
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("取消回复")
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(SummonTheme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 11))
-                                .overlay { RoundedRectangle(cornerRadius: 11).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
-                            }
-                            HStack(alignment: .bottom, spacing: 8) {
-                                TextField(composerPlaceholder, text: draftText, axis: .vertical)
-                                    .lineLimit(1...6).focused($composing).padding(.vertical, 8)
-                                if isAwaitingReply && !hasWaitingTaskDismiss {
-                                    Button {
-                                        Task {
-                                            do {
-                                                try await store.dismissAwaitingReply(roomID, messageID: unansweredOpenReply?.message_id)
-                                                localError = nil
-                                            } catch { localError = error.localizedDescription }
-                                        }
-                                    } label: {
-                                        HStack(spacing: 3) {
-                                            Text("不回复")
-                                                .summonFont(.caption2, weight: .medium)
-                                            Image(systemName: "xmark")
-                                                .font(.system(size: 10, weight: .semibold))
-                                        }
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 5)
-                                        .background(SummonTheme.surface.opacity(0.72), in: Capsule())
-                                        .overlay { Capsule().stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
-                                    }
-                                    .buttonStyle(.plain)
-                                    .padding(.vertical, 5)
-                                    .disabled(store.dismissingRoomIDs.contains(roomID))
-                                    .accessibilityLabel("关闭等待回复")
-                                }
-                                if let room {
-                                    Menu {
-                                        ForEach(room.members.compactMap { store.bot(id: $0) }) { bot in
-                                            Button {
-                                                let next = mentions.contains(bot.id) ? mentions.filter { $0 != bot.id } : mentions + [bot.id]
-                                                store.setDraftMentions(next, for: roomID)
-                                            } label: {
-                                                Label(bot.name, systemImage: mentions.contains(bot.id) ? "checkmark" : "at")
-                                            }
-                                        }
-                                    } label: {
-                                        Image(systemName: "at").foregroundStyle(mentions.isEmpty ? Color.secondary : Color.primary)
-                                            .padding(.vertical, 10)
-                                    }.accessibilityLabel("@ 成员")
-                                }
-                            }
-                        }
-                        .padding(.horizontal, hasInlineContext ? 12 : 16)
-                        .padding(.top, hasInlineContext ? 8 : 3)
-                        .padding(.bottom, 3)
-                        .glassEffect(.regular, in: .rect(cornerRadius: composerRadius))
-                        .overlay {
-                            if isAwaitingReply {
-                                AwaitingReplyGlowOverlay(cornerRadius: composerRadius, isDark: colorScheme == .dark, reduceMotion: reduceMotion)
-                            }
+                            .buttonStyle(.plain)
+                            .disabled(store.dismissingRoomIDs.contains(roomID))
+                            .accessibilityLabel("关闭等待回复")
                         }
 
                         Button { send() } label: {
-                            Image(systemName: "arrow.up").summonFont(.title3, weight: .semibold)
+                            ZStack {
+                                Circle()
+                                    .fill(canSend ? composerAccent : Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.065))
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(canSend ? Color.white : Color.secondary.opacity(0.65))
+                            }
+                            .frame(width: 34, height: 34)
+                            .contentShape(Circle())
                         }
-                        .buttonStyle(ComposerActionButtonStyle(accent: composerAccent))
-                        .disabled(staging || !store.protocolReady || store.sendingRoomIDs.contains(roomID) || !hasMessageContent)
+                        .buttonStyle(SummonPressStyle(compact: true))
+                        .disabled(!canSend)
                         .accessibilityLabel("发送消息")
                     }
-                }.padding(.horizontal, 14).padding(.bottom, 8)
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, hasInlineContext ? 10 : 10)
+                .padding(.bottom, 9)
+                .glassEffect(.regular, in: .rect(cornerRadius: composerRadius))
+                .overlay {
+                    if isAwaitingReply {
+                        AwaitingReplyGlowOverlay(cornerRadius: composerRadius, isDark: colorScheme == .dark, reduceMotion: reduceMotion)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 8)
             }
         }
         .padding(.top, 18)
@@ -1793,6 +1860,8 @@ struct ChatView: View {
     private func send() {
         guard store.protocolReady, room?.members.contains("user") == true,
               !store.sendingRoomIDs.contains(roomID), !staging, hasMessageContent else { return }
+        activeMentionQuery = nil
+        pendingMentionInsert = nil
         nearBottom = true; userScrolling = false; sentRevision += 1
         localError = nil
         Task { await store.sendMessage(roomID: roomID) }
@@ -1853,18 +1922,233 @@ struct ChatView: View {
     }
 }
 
-private struct ComposerActionButtonStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let accent: Color
+private struct InlineMentionTextView: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var isFocused: Bool
+    let placeholder: String
+    let mentionTargets: [SummonMentionParser.Target]
+    let onMentionQueryChange: @MainActor (SummonMentionParser.ActiveQuery?) -> Void
+    let pendingInsert: ChatView.PendingMentionInsert?
+    let onPendingInsertHandled: @MainActor () -> Void
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(.white)
-            .frame(width: 44, height: 44)
-            .background(accent, in: Circle())
-            .contentShape(Circle())
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.9 : 1)
-            .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.66), value: configuration.isPressed)
+    final class MentionUITextView: UITextView {
+        let placeholderLabel = UILabel()
+
+        override init(frame: CGRect, textContainer: NSTextContainer?) {
+            super.init(frame: frame, textContainer: textContainer)
+            placeholderLabel.numberOfLines = 1
+            placeholderLabel.lineBreakMode = .byTruncatingTail
+            placeholderLabel.textColor = .tertiaryLabel
+            placeholderLabel.isUserInteractionEnabled = false
+            addSubview(placeholderLabel)
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let inset = textContainerInset
+            let width = max(0, bounds.width - inset.left - inset.right)
+            let height = (font?.lineHeight ?? 21) + 2
+            placeholderLabel.frame = CGRect(x: inset.left, y: inset.top, width: width, height: height)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> MentionUITextView {
+        let tv = MentionUITextView()
+        tv.delegate = context.coordinator
+        tv.backgroundColor = .clear
+        tv.isScrollEnabled = false
+        tv.showsVerticalScrollIndicator = false
+        tv.textContainerInset = UIEdgeInsets(top: 4, left: 0, bottom: 4, right: 0)
+        tv.textContainer.lineFragmentPadding = 0
+        tv.adjustsFontForContentSizeCategory = true
+        let baseFont = UIFont.preferredFont(forTextStyle: .body)
+        tv.font = baseFont
+        tv.textColor = .label
+        tv.placeholderLabel.font = baseFont
+        tv.placeholderLabel.text = placeholder
+        tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tv.text = text
+        tv.placeholderLabel.isHidden = !text.isEmpty
+        context.coordinator.applyMentionStyling(to: tv)
+        return tv
+    }
+
+    func updateUIView(_ uiView: MentionUITextView, context: Context) {
+        context.coordinator.parent = self
+        if uiView.placeholderLabel.text != placeholder {
+            uiView.placeholderLabel.text = placeholder
+        }
+        let baseFont = UIFont.preferredFont(forTextStyle: .body)
+        if uiView.font != baseFont {
+            uiView.font = baseFont
+            uiView.placeholderLabel.font = baseFont
+        }
+        if let pending = pendingInsert, context.coordinator.lastHandledInsertID != pending.id {
+            context.coordinator.lastHandledInsertID = pending.id
+            let current = (uiView.text ?? "") as NSString
+            let loc = min(max(0, pending.replaceRange.location), current.length)
+            var len = min(max(0, pending.replaceRange.length), current.length - loc)
+            if loc + len < current.length, current.character(at: loc + len) == 32 {
+                len += 1
+            }
+            let insertion = "@\(pending.botName) "
+            let updated = current.replacingCharacters(in: NSRange(location: loc, length: len), with: insertion)
+            let nextCaret = loc + (insertion as NSString).length
+            uiView.text = updated
+            uiView.selectedRange = NSRange(location: nextCaret, length: 0)
+            uiView.placeholderLabel.isHidden = !updated.isEmpty
+            context.coordinator.applyMentionStyling(to: uiView, force: true)
+            let coordinator = context.coordinator
+            let syncText = updated
+            Task { @MainActor in
+                coordinator.parent.text = syncText
+                coordinator.parent.onMentionQueryChange(nil)
+                coordinator.parent.onPendingInsertHandled()
+            }
+        } else if uiView.markedTextRange == nil {
+            if uiView.text != text {
+                uiView.text = text
+                uiView.placeholderLabel.isHidden = !text.isEmpty
+                context.coordinator.applyMentionStyling(to: uiView, force: true)
+                if text.isEmpty {
+                    let coordinator = context.coordinator
+                    Task { @MainActor in coordinator.parent.onMentionQueryChange(nil) }
+                }
+            } else {
+                uiView.placeholderLabel.isHidden = !text.isEmpty
+                context.coordinator.applyMentionStyling(to: uiView, force: false)
+            }
+        }
+        if context.coordinator.lastDesiredFocus != isFocused {
+            context.coordinator.lastDesiredFocus = isFocused
+            if isFocused, !uiView.isFirstResponder, uiView.window != nil {
+                uiView.becomeFirstResponder()
+            } else if !isFocused, uiView.isFirstResponder {
+                uiView.resignFirstResponder()
+            }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: MentionUITextView, context: Context) -> CGSize? {
+        let width = proposal.width ?? 280
+        let fitting = uiView.sizeThatFits(CGSize(width: max(width, 40), height: .greatestFiniteMagnitude))
+        let lineHeight = uiView.font?.lineHeight ?? 21
+        let minHeight = ceil(lineHeight + 8)
+        let maxHeight = ceil(lineHeight * 6 + 10)
+        let clamped = min(max(fitting.height, minHeight), maxHeight)
+        let shouldScroll = fitting.height > maxHeight + 1
+        if uiView.isScrollEnabled != shouldScroll {
+            uiView.isScrollEnabled = shouldScroll
+            uiView.showsVerticalScrollIndicator = shouldScroll
+        }
+        return CGSize(width: width, height: clamped)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: InlineMentionTextView
+        var lastHandledInsertID: UUID?
+        var lastDesiredFocus = false
+        private var lastStyledText = ""
+        private var lastStyledTargets: [SummonMentionParser.Target] = []
+
+        init(parent: InlineMentionTextView) {
+            self.parent = parent
+        }
+
+        func applyMentionStyling(to textView: UITextView, force: Bool = false) {
+            guard textView.markedTextRange == nil else { return }
+            let raw = textView.text ?? ""
+            if !force && raw == lastStyledText && parent.mentionTargets == lastStyledTargets {
+                return
+            }
+            lastStyledText = raw
+            lastStyledTargets = parent.mentionTargets
+            let baseFont = UIFont.preferredFont(forTextStyle: .body)
+            let mentionFont = UIFont.systemFont(ofSize: baseFont.pointSize, weight: .semibold)
+            let selected = textView.selectedRange
+            let fullRange = NSRange(location: 0, length: textView.textStorage.length)
+            textView.textStorage.beginEditing()
+            textView.textStorage.addAttributes([.font: baseFont, .foregroundColor: UIColor.label], range: fullRange)
+            for match in SummonMentionParser.findMatches(in: raw, targets: parent.mentionTargets) {
+                if NSMaxRange(match.range) <= textView.textStorage.length {
+                    let color = UIColor(Color(summonHex: match.colorHex))
+                    textView.textStorage.addAttributes([.font: mentionFont, .foregroundColor: color], range: match.range)
+                }
+            }
+            textView.textStorage.endEditing()
+            textView.typingAttributes = [.font: baseFont, .foregroundColor: UIColor.label]
+            if selected.location <= textView.textStorage.length {
+                let clampedLen = min(selected.length, textView.textStorage.length - selected.location)
+                let nextSel = NSRange(location: selected.location, length: clampedLen)
+                if textView.selectedRange != nextSel {
+                    textView.selectedRange = nextSel
+                }
+            }
+        }
+
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            if text.isEmpty, range.length == 1, textView.markedTextRange == nil {
+                let raw = textView.text ?? ""
+                let matches = SummonMentionParser.findMatches(in: raw, targets: parent.mentionTargets)
+                if let hit = matches.first(where: { NSMaxRange($0.range) == NSMaxRange(range) }) {
+                    let ns = raw as NSString
+                    let updated = ns.replacingCharacters(in: hit.range, with: "")
+                    textView.text = updated
+                    textView.selectedRange = NSRange(location: hit.range.location, length: 0)
+                    textViewDidChange(textView)
+                    return false
+                }
+            }
+            return true
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            let raw = textView.text ?? ""
+            if let mentionTV = textView as? MentionUITextView {
+                mentionTV.placeholderLabel.isHidden = !raw.isEmpty
+            }
+            if parent.text != raw {
+                parent.text = raw
+            }
+            if textView.markedTextRange == nil {
+                applyMentionStyling(to: textView, force: true)
+                let query = SummonMentionParser.detectQuery(in: raw, caretLocation: textView.selectedRange.location)
+                parent.onMentionQueryChange(query)
+            }
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            guard textView.markedTextRange == nil else { return }
+            let raw = textView.text ?? ""
+            let query = SummonMentionParser.detectQuery(in: raw, caretLocation: textView.selectedRange.location)
+            Task { @MainActor in
+                self.parent.onMentionQueryChange(query)
+            }
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            lastDesiredFocus = true
+            if !parent.isFocused {
+                Task { @MainActor in self.parent.isFocused = true }
+            }
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            lastDesiredFocus = false
+            Task { @MainActor in
+                if self.parent.isFocused { self.parent.isFocused = false }
+                self.parent.onMentionQueryChange(nil)
+            }
+        }
     }
 }
 
@@ -2425,9 +2709,14 @@ private struct MessageRow: View {
                         Button("查看引用的消息") { reference = SummonReference(kind: "event", id: replyID) }.summonFont(.caption)
                     }
                 }
-                if !message.mentions.isEmpty {
+                let allMentionTargets: [SummonMentionParser.Target] = store.bots.map {
+                    SummonMentionParser.Target(id: $0.id, name: $0.name, colorHex: $0.resolvedAvatar.color)
+                }
+                let inlineMentionIDs = Set(SummonMentionParser.extractMentionIDs(from: message.content, targets: allMentionTargets))
+                let topMentions = message.mentions.filter { !inlineMentionIDs.contains($0) }
+                if !topMentions.isEmpty {
                     HStack(spacing: 6) {
-                        ForEach(message.mentions, id: \.self) { id in
+                        ForEach(topMentions, id: \.self) { id in
                             Text("@" + store.name(for: id))
                                 .summonFont(.caption2, weight: .medium)
                                 .foregroundStyle(SummonTheme.ok)
@@ -2447,7 +2736,7 @@ private struct MessageRow: View {
                     )
                     VStack(alignment: .leading, spacing: 8) {
                         if !message.content.isEmpty {
-                            MessageContentView(text: message.content, isOwn: message.isOwn)
+                            MessageContentView(text: message.content, isOwn: message.isOwn, mentionTargets: allMentionTargets)
                                 .equatable()
                         }
                         if let detailText = message.trimmedDetails {
@@ -2752,9 +3041,10 @@ private struct SendingProgressBar: View {
 private struct MessageContentView: View, Equatable {
     let text: String
     let isOwn: Bool
+    var mentionTargets: [SummonMentionParser.Target] = []
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.text == rhs.text && lhs.isOwn == rhs.isOwn
+        lhs.text == rhs.text && lhs.isOwn == rhs.isOwn && lhs.mentionTargets == rhs.mentionTargets
     }
 
     var body: some View {
@@ -2775,11 +3065,35 @@ private struct MessageContentView: View, Equatable {
 
     @ViewBuilder
     private func markdownText(_ value: String) -> some View {
-        if let attributed = MessageContentCache.markdown(for: value) {
-            Text(attributed)
+        let base = MessageContentCache.markdown(for: value) ?? AttributedString(value)
+        if !mentionTargets.isEmpty && (value.contains("@") || value.contains("＠")) {
+            Text(highlightMentions(in: base))
         } else {
-            Text(value)
+            Text(base)
         }
+    }
+
+    private func highlightMentions(in source: AttributedString) -> AttributedString {
+        var result = source
+        let plain = String(result.characters)
+        let matches = SummonMentionParser.findMatches(in: plain, targets: mentionTargets)
+        guard !matches.isEmpty else { return result }
+        for match in matches {
+            guard let stringRange = Range(match.range, in: plain) else { continue }
+            let startOffset = plain.distance(from: plain.startIndex, to: stringRange.lowerBound)
+            let charCount = plain.distance(from: stringRange.lowerBound, to: stringRange.upperBound)
+            let lower = result.index(result.startIndex, offsetByCharacters: startOffset)
+            let upper = result.index(lower, offsetByCharacters: charCount)
+            let attrRange = lower..<upper
+            if isOwn {
+                result[attrRange].foregroundColor = Color.white
+                result[attrRange].backgroundColor = Color.white.opacity(0.18)
+            } else {
+                result[attrRange].foregroundColor = Color(summonHex: match.colorHex)
+            }
+            result[attrRange].inlinePresentationIntent = .stronglyEmphasized
+        }
+        return result
     }
 }
 

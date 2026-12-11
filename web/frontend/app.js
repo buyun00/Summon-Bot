@@ -1774,12 +1774,282 @@ function render() {
   syncDocumentTitle();
   window.SummonMotion?.finishNavigation(navigation);
 }
+function isRichComposer(el) {
+  return Boolean(el && el.isContentEditable);
+}
+function composerFormOf(el) {
+  return el?.form || el?.closest?.('form') || null;
+}
+function isMentionBoundaryAfter(name, nextChar) {
+  if (!nextChar) return true;
+  if (/[\s\p{P}]/u.test(nextChar)) return true;
+  if (/[A-Za-z0-9_]/.test(name.slice(-1)) && /[A-Za-z0-9_]/.test(nextChar)) return false;
+  return true;
+}
+function roomMentionBots(room) {
+  if (!room) return [];
+  return (room.members || []).map(id => botById(id)).filter(Boolean);
+}
+function extractMentionsFromText(room, text, explicitIds = []) {
+  const valid = new Set(room?.members || []);
+  const result = [];
+  for (const id of explicitIds || []) {
+    if (valid.has(id) && !result.includes(id)) result.push(id);
+  }
+  const bots = roomMentionBots(room).sort((a, b) => b.name.length - a.name.length);
+  const src = String(text || '');
+  if (!src || !bots.length) return result;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (ch !== '@' && ch !== '＠') continue;
+    if (i > 0 && /[A-Za-z0-9._-]/.test(src[i - 1])) continue;
+    for (const bot of bots) {
+      if (!bot.name) continue;
+      if (src.slice(i + 1, i + 1 + bot.name.length) === bot.name) {
+        const nextChar = src[i + 1 + bot.name.length] || '';
+        if (isMentionBoundaryAfter(bot.name, nextChar)) {
+          if (!result.includes(bot.id)) result.push(bot.id);
+          i += bot.name.length;
+          break;
+        }
+      }
+    }
+  }
+  return result;
+}
+function readComposerEditor(el) {
+  if (!el) return { text: '', mentionIds: [] };
+  if (!isRichComposer(el)) return { text: el.value || '', mentionIds: [] };
+  const mentionIds = [];
+  let text = '';
+  const walk = node => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      text += (node.nodeValue || '').replace(/\u00A0/g, ' ');
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    if (node.classList.contains('inline-mention-chip')) {
+      const id = node.dataset.mentionId || '';
+      const name = node.dataset.mentionName || '';
+      if (id) mentionIds.push(id);
+      if (name) text += '@' + name;
+      return;
+    }
+    if (node.nodeName === 'BR') {
+      text += '\n';
+      return;
+    }
+    const isBlock = node.nodeName === 'DIV' || node.nodeName === 'P';
+    if (isBlock && text.length && !text.endsWith('\n')) text += '\n';
+    for (const child of node.childNodes) walk(child);
+  };
+  for (const child of el.childNodes) walk(child);
+  if (el.childNodes.length === 1 && el.firstChild.nodeName === 'BR' && !mentionIds.length) {
+    return { text: '', mentionIds: [] };
+  }
+  if (text.endsWith('\n') && el.lastChild?.nodeName === 'BR' && el.lastChild.previousSibling?.nodeName !== 'BR') {
+    text = text.slice(0, -1);
+  }
+  return { text, mentionIds };
+}
+function getComposerText(el) {
+  return readComposerEditor(el).text;
+}
+function buildMentionChipElement(bot) {
+  const chip = document.createElement('span');
+  chip.className = 'inline-mention-chip';
+  chip.contentEditable = 'false';
+  chip.dataset.mentionId = bot.id;
+  chip.dataset.mentionName = bot.name;
+  chip.style.setProperty('--member-color', botAvatar(bot).color || 'var(--accent)');
+  chip.innerHTML = `${avatar(bot.id, 18, '')}<span class="inline-mention-name">${esc(bot.name)}</span>`;
+  return chip;
+}
+function setComposerEditorValue(el, text, room) {
+  if (!el) return;
+  const raw = String(text || '');
+  if (!isRichComposer(el)) {
+    el.value = raw;
+    return;
+  }
+  el.innerHTML = '';
+  if (!raw) return;
+  const bots = roomMentionBots(room).sort((a, b) => b.name.length - a.name.length);
+  const frag = document.createDocumentFragment();
+  let buf = '';
+  const flushBuf = () => {
+    if (!buf) return;
+    const lines = buf.split('\n');
+    lines.forEach((line, idx) => {
+      if (idx > 0) frag.appendChild(document.createElement('br'));
+      if (line) frag.appendChild(document.createTextNode(line));
+    });
+    buf = '';
+  };
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    let matched = null;
+    if ((ch === '@' || ch === '＠') && (i === 0 || !/[A-Za-z0-9._-]/.test(raw[i - 1]))) {
+      for (const bot of bots) {
+        if (!bot.name) continue;
+        if (raw.slice(i + 1, i + 1 + bot.name.length) === bot.name) {
+          const nextChar = raw[i + 1 + bot.name.length] || '';
+          if (isMentionBoundaryAfter(bot.name, nextChar)) {
+            matched = bot;
+            break;
+          }
+        }
+      }
+    }
+    if (matched) {
+      flushBuf();
+      frag.appendChild(buildMentionChipElement(matched));
+      i += matched.name.length;
+    } else {
+      buf += ch;
+    }
+  }
+  flushBuf();
+  el.appendChild(frag);
+  window.SummonAvatars?.hydrate?.(el);
+}
+const composerMentionState = {
+  open: false,
+  roomId: null,
+  query: '',
+  node: null,
+  start: 0,
+  end: 0,
+  candidates: [],
+  activeIndex: 0,
+};
+function closeComposerMentionPopover() {
+  composerMentionState.open = false;
+  composerMentionState.node = null;
+  composerMentionState.candidates = [];
+  composerMentionState.activeIndex = 0;
+  for (const host of $$('.composer-mention-popover-host')) {
+    if (host.innerHTML) host.innerHTML = '';
+  }
+}
+function detectComposerMentionRange(el) {
+  if (!isRichComposer(el)) return null;
+  const sel = window.getSelection();
+  if (!sel || !sel.rangeCount || !sel.isCollapsed) return null;
+  const node = sel.anchorNode;
+  if (!node || !el.contains(node) || node.nodeType !== Node.TEXT_NODE) return null;
+  const offset = sel.anchorOffset;
+  const before = (node.nodeValue || '').slice(0, offset);
+  const match = before.match(/(?:^|[^A-Za-z0-9._-])([@＠]([^\s@＠]{0,24}))$/);
+  if (!match) return null;
+  return {
+    node,
+    start: offset - match[1].length,
+    end: offset,
+    query: match[2] || '',
+  };
+}
+function renderComposerMentionPopover(el) {
+  const host = el?.closest('.composer-shell-wrap')?.querySelector('.composer-mention-popover-host');
+  if (!host) return;
+  if (!composerMentionState.open || !composerMentionState.candidates.length) {
+    if (host.innerHTML) host.innerHTML = '';
+    return;
+  }
+  const html = `<div class="composer-mention-popover" role="listbox" aria-label="选择要 @ 的 Bot">${composerMentionState.candidates.map((bot, idx) => {
+    const color = botAvatar(bot).color || 'var(--accent)';
+    const roleLabel = bot.role_id && bot.role_id !== 'custom' ? (bot.role_id === 'eggbot' ? '群助手' : bot.role_id) : '';
+    return `<button type="button" class="composer-mention-item ${idx === composerMentionState.activeIndex ? 'is-active' : ''}" role="option" aria-selected="${idx === composerMentionState.activeIndex}" data-action="pick-inline-mention" data-id="${esc(bot.id)}" style="--member-color:${esc(color)}">
+      ${avatar(bot.id, 28, '')}
+      <span class="composer-mention-item-copy"><strong>${esc(bot.name)}</strong>${roleLabel ? `<small>${esc(roleLabel)}</small>` : ''}</span>
+    </button>`;
+  }).join('')}</div>`;
+  host.innerHTML = html;
+  window.SummonAvatars?.hydrate?.(host);
+  const active = $('.composer-mention-item.is-active', host);
+  active?.scrollIntoView?.({ block: 'nearest' });
+}
+function syncComposerMentionPopover(el) {
+  if (!el || !isRichComposer(el) || el._composing) return;
+  const form = composerFormOf(el);
+  const roomId = form?.dataset.roomId;
+  const room = roomId && roomId !== DRAFT_ROOM_ID ? roomById(roomId) : null;
+  if (!room) { closeComposerMentionPopover(); return; }
+  const found = detectComposerMentionRange(el);
+  if (!found) { closeComposerMentionPopover(); return; }
+  const q = found.query.trim().toLowerCase();
+  const candidates = roomMentionBots(room).filter(bot => {
+    if (!q) return true;
+    return String(bot.name || '').toLowerCase().includes(q)
+      || String(bot.role_id || '').toLowerCase().includes(q)
+      || String(bot.id || '').toLowerCase().includes(q);
+  });
+  if (!candidates.length) { closeComposerMentionPopover(); return; }
+  const prevId = composerMentionState.open ? composerMentionState.candidates[composerMentionState.activeIndex]?.id : null;
+  const nextIndex = prevId ? Math.max(0, candidates.findIndex(b => b.id === prevId)) : 0;
+  composerMentionState.open = true;
+  composerMentionState.roomId = room.id;
+  composerMentionState.query = found.query;
+  composerMentionState.node = found.node;
+  composerMentionState.start = found.start;
+  composerMentionState.end = found.end;
+  composerMentionState.candidates = candidates;
+  composerMentionState.activeIndex = nextIndex;
+  renderComposerMentionPopover(el);
+}
+function insertInlineMention(el, bot) {
+  if (!el || !bot || !isRichComposer(el)) return;
+  const form = composerFormOf(el);
+  const roomId = form?.dataset.roomId;
+  const node = composerMentionState.node;
+  const chip = buildMentionChipElement(bot);
+  const space = document.createTextNode(' ');
+  const sel = window.getSelection();
+  if (node && el.contains(node) && node.nodeType === Node.TEXT_NODE) {
+    const val = node.nodeValue || '';
+    const before = val.slice(0, composerMentionState.start);
+    const after = val.slice(composerMentionState.end);
+    const parent = node.parentNode;
+    if (before) parent.insertBefore(document.createTextNode(before), node);
+    parent.insertBefore(chip, node);
+    const trailing = document.createTextNode(' ' + after.replace(/^\s/, ''));
+    parent.insertBefore(trailing, node);
+    parent.removeChild(node);
+    if (sel) {
+      const range = document.createRange();
+      range.setStart(trailing, 1);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  } else {
+    el.appendChild(chip);
+    el.appendChild(space);
+    if (sel) {
+      const range = document.createRange();
+      range.setStart(space, 1);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  }
+  window.SummonAvatars?.hydrate?.(chip);
+  closeComposerMentionPopover();
+  if (roomId) {
+    ui.drafts[composerKey(roomId)] = getComposerText(el);
+    schedulePersistClientSession(500);
+  }
+  resizeComposer(el);
+  el.focus();
+}
 function updateComposerButton(input) {
-  const button = input?.form?.querySelector('.composer-send');
+  const form = composerFormOf(input);
+  const button = form?.querySelector('.composer-send');
   if (!button) return;
-  const targetRoomId = input.form.dataset.roomId;
+  const targetRoomId = form.dataset.roomId;
   const isDraft = targetRoomId === DRAFT_ROOM_ID;
-  const hasContent = Boolean(input.value.trim() || (!isDraft && (attachmentDrafts(targetRoomId).length || ui.draftReferences[composerKey(targetRoomId)]?.length)));
+  const textValue = getComposerText(input);
+  const hasContent = Boolean(textValue.trim() || (!isDraft && (attachmentDrafts(targetRoomId).length || ui.draftReferences[composerKey(targetRoomId)]?.length)));
   const label = isDraft ? '创建并发送' : '发送消息';
   if (!button.firstElementChild) button.innerHTML = icon('send', 22);
   if (button.title !== label) {
@@ -1793,7 +2063,7 @@ let composerResizeFrame = 0;
 function resizeComposer(input) {
   if (!input) return;
   updateComposerButton(input);
-  if (supportsFieldSizing) return;
+  if (isRichComposer(input) || supportsFieldSizing) return;
   if (composerResizeFrame) cancelAnimationFrame(composerResizeFrame);
   composerResizeFrame = requestAnimationFrame(() => {
     composerResizeFrame = 0;
@@ -3755,8 +4025,8 @@ async function act(action, element) {
     ui.menu = ui.menu === 'apps' ? null : 'apps';
     return render();
   }
-  if (['toggle-apps','toggle-chat-menu','toggle-mention-menu','toggle-draft-workspace','toggle-attach-menu'].includes(action)) {
-    const menu = action === 'toggle-mention-menu' ? 'mentions' : action === 'toggle-draft-workspace' ? 'draft-workspace' : action === 'toggle-attach-menu' ? 'attach' : action.slice(7);
+  if (['toggle-apps','toggle-chat-menu','toggle-draft-workspace','toggle-attach-menu'].includes(action)) {
+    const menu = action === 'toggle-draft-workspace' ? 'draft-workspace' : action === 'toggle-attach-menu' ? 'attach' : action.slice(7);
     ui.menu = ui.menu === menu ? null : menu; return render();
   }
   if (action === 'select-room') return selectRoom(id, element.dataset.nodeId || null);
@@ -3797,10 +4067,11 @@ async function act(action, element) {
   }
   if (action === 'more-room-executions') return loadRoomExecutionPage(ui.roomId, true);
   if (action === 'detail-tab') { ui.detailTab = element.dataset.tab; ui.avatarEditing = false; render(); await loadCurrent(); return render(); }
-  if (action === 'toggle-mention') {
-    const room = roomById(ui.roomId), chosen = selectedMentions(room);
-    ui.draftTargets[composerKey(room.id)] = chosen.includes(id) ? chosen.filter(value => value !== id) : [...chosen,id];
-    ui.menu = null; render(); $('#message-input')?.focus(); return;
+  if (action === 'pick-inline-mention') {
+    const bot = botById(id);
+    const input = $('#message-input');
+    if (bot && input) insertInlineMention(input, bot);
+    return;
   }
   if (action === 'add-reference') return addReference();
   if (action === 'open-secret-input') {
@@ -4261,7 +4532,7 @@ function closeFloatingMenus() {
     }
   }
   for (const menu of document.querySelectorAll('.context-menu,.floating-context-menu')) menu.remove();
-  for (const button of document.querySelectorAll('[data-action="owner-click"],[data-action="toggle-apps"],[data-action="toggle-chat-menu"],[data-action="toggle-mention-menu"],[data-action="toggle-draft-workspace"],[data-action="toggle-attach-menu"],[data-action="hub-filter-toggle"]')) button.setAttribute('aria-expanded', 'false');
+  for (const button of document.querySelectorAll('[data-action="owner-click"],[data-action="toggle-apps"],[data-action="toggle-chat-menu"],[data-action="toggle-draft-workspace"],[data-action="toggle-attach-menu"],[data-action="hub-filter-toggle"]')) button.setAttribute('aria-expanded', 'false');
 }
 function openFloatingContextMenu(x, y, html, extraClass = '') {
   closeFloatingMenus();
@@ -4413,7 +4684,20 @@ document.addEventListener('input', event => {
   if (event.target.id === 'display-zoom') return changeDisplayPreference('zoom', Number(event.target.value));
   if (event.target.id === 'display-font') return changeDisplayPreference('font', Number(event.target.value));
   if (event.target.id === 'create-bot-name') $('#create-bot-submit').disabled = !event.target.value.trim();
-  if (event.target.id === 'message-input') { ui.drafts[composerKey(event.target.form.dataset.roomId)] = event.target.value; resizeComposer(event.target); schedulePersistClientSession(500); }
+  if (event.target.id === 'message-input') {
+    const el = event.target;
+    const form = composerFormOf(el);
+    if (isRichComposer(el)) {
+      const read = readComposerEditor(el);
+      if (!read.text && !read.mentionIds.length && el.innerHTML) el.innerHTML = '';
+      if (form?.dataset.roomId) ui.drafts[composerKey(form.dataset.roomId)] = read.text;
+      syncComposerMentionPopover(el);
+    } else if (form?.dataset.roomId) {
+      ui.drafts[composerKey(form.dataset.roomId)] = el.value;
+    }
+    resizeComposer(el);
+    schedulePersistClientSession(500);
+  }
   if (event.target.id === 'room-search') { ui.roomQuery = event.target.value; renderTopbar(); }
   if (event.target.matches('.prompt-custom-input')) {
     const msgId = event.target.dataset.msgId, qid = event.target.dataset.qid, mode = event.target.dataset.mode;
@@ -4440,11 +4724,86 @@ document.addEventListener('input', event => {
     if (submitBtn) submitBtn.disabled = !ui.protocolReady || ui.execPromptBusy.has(key) || !event.target.value.trim();
   }
 });
+document.addEventListener('mousedown', event => {
+  const mentionBtn = event.target?.closest?.('[data-action="pick-inline-mention"]');
+  if (mentionBtn) {
+    event.preventDefault();
+    return;
+  }
+  if (composerMentionState.open && !event.target?.closest?.('.composer-mention-popover') && event.target?.id !== 'message-input' && !event.target?.closest?.('#message-input')) {
+    closeComposerMentionPopover();
+  }
+});
+document.addEventListener('keyup', event => {
+  if (event.target?.id === 'message-input' && isRichComposer(event.target)) {
+    if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+      syncComposerMentionPopover(event.target);
+    }
+  }
+});
+document.addEventListener('mouseup', event => {
+  const editor = event.target?.id === 'message-input' ? event.target : event.target?.closest?.('#message-input');
+  if (editor && isRichComposer(editor)) {
+    requestAnimationFrame(() => syncComposerMentionPopover(editor));
+  }
+});
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
   if (window.SummonSecretInput?.isOpen?.()) return;
-  const target = event.target;
-  if (target.id === 'message-input') {
+  const target = event.target?.id === 'message-input' ? event.target : event.target?.closest?.('#message-input') || event.target;
+  if (target?.id === 'message-input' && isRichComposer(target)) {
+    if (composerMentionState.open && composerMentionState.candidates.length) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        composerMentionState.activeIndex = (composerMentionState.activeIndex + 1) % composerMentionState.candidates.length;
+        renderComposerMentionPopover(target);
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        composerMentionState.activeIndex = (composerMentionState.activeIndex - 1 + composerMentionState.candidates.length) % composerMentionState.candidates.length;
+        renderComposerMentionPopover(target);
+        return;
+      }
+      if ((event.key === 'Enter' || event.key === 'Tab') && !event.isComposing) {
+        event.preventDefault();
+        const chosen = composerMentionState.candidates[composerMentionState.activeIndex];
+        if (chosen) insertInlineMention(target, chosen);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeComposerMentionPopover();
+        return;
+      }
+    }
+    if (event.key === 'Backspace' && !event.isComposing) {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount && sel.isCollapsed) {
+        let chipToRemove = null;
+        if (sel.anchorNode === target && sel.anchorOffset > 0) {
+          const prev = target.childNodes[sel.anchorOffset - 1];
+          if (prev?.nodeType === Node.ELEMENT_NODE && prev.classList.contains('inline-mention-chip')) chipToRemove = prev;
+        } else if (sel.anchorNode?.nodeType === Node.TEXT_NODE && sel.anchorOffset === 0) {
+          const prev = sel.anchorNode.previousSibling;
+          if (prev?.nodeType === Node.ELEMENT_NODE && prev.classList.contains('inline-mention-chip')) chipToRemove = prev;
+        }
+        if (chipToRemove) {
+          event.preventDefault();
+          chipToRemove.remove();
+          const form = composerFormOf(target);
+          const read = readComposerEditor(target);
+          if (!read.text && !read.mentionIds.length) target.innerHTML = '';
+          if (form?.dataset.roomId) ui.drafts[composerKey(form.dataset.roomId)] = read.text;
+          resizeComposer(target);
+          syncComposerMentionPopover(target);
+          schedulePersistClientSession(500);
+          return;
+        }
+      }
+    }
+  }
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+  if (target?.id === 'message-input') {
     event.preventDefault();
     const button = $('#message-form button[type=submit]');
     if (!button?.disabled) $('#message-form')?.requestSubmit();
@@ -4495,7 +4854,9 @@ document.addEventListener('compositionstart', event => { if (event.target.id ===
 document.addEventListener('compositionend', event => {
   if (event.target.id === 'message-input') {
     event.target._composing = false;
-    ui.drafts[composerKey(event.target.form.dataset.roomId)] = event.target.value;
+    const form = composerFormOf(event.target);
+    if (form?.dataset.roomId) ui.drafts[composerKey(form.dataset.roomId)] = getComposerText(event.target);
+    syncComposerMentionPopover(event.target);
     resizeComposer(event.target);
     schedulePersistClientSession(500);
   }
@@ -4507,9 +4868,36 @@ document.addEventListener('paste', event => {
   const target = event.target;
   if (target && !target.closest?.('.conversation') && target.id !== 'message-input') return;
   const files = [...(event.clipboardData?.files || [])];
-  if (!files.length) return;
-  event.preventDefault();
-  void addAttachments(ui.roomId, files);
+  if (files.length) {
+    event.preventDefault();
+    void addAttachments(ui.roomId, files);
+    return;
+  }
+  const editor = target?.id === 'message-input' ? target : target?.closest?.('#message-input');
+  if (editor && isRichComposer(editor)) {
+    const plain = event.clipboardData?.getData('text/plain');
+    if (typeof plain === 'string') {
+      event.preventDefault();
+      if (!document.execCommand?.('insertText', false, plain)) {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount) {
+          const range = sel.getRangeAt(0);
+          range.deleteContents();
+          const textNode = document.createTextNode(plain);
+          range.insertNode(textNode);
+          range.setStartAfter(textNode);
+          range.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      }
+      const form = composerFormOf(editor);
+      if (form?.dataset.roomId) ui.drafts[composerKey(form.dataset.roomId)] = getComposerText(editor);
+      syncComposerMentionPopover(editor);
+      resizeComposer(editor);
+      schedulePersistClientSession(500);
+    }
+  }
 });
 document.addEventListener('dragover', event => {
   if (!ui.roomId || ui.creatingRoom || ui.view !== 'chat') return;
@@ -4635,8 +5023,11 @@ async function submitRoomMessage(form) {
   }
   const room = roomById(form.dataset.roomId);
   if (!room || sendBusy(room.id)) return;
-  const text = form.elements.content.value, attachments = attachmentDrafts(room.id), references = ui.draftReferences[composerKey(room.id)] || [];
+  const editor = $('#message-input', form);
+  const { text, mentionIds } = readComposerEditor(editor);
+  const attachments = attachmentDrafts(room.id), references = ui.draftReferences[composerKey(room.id)] || [];
   if (!text.trim() && !attachments.length && !references.length) return;
+  closeComposerMentionPopover();
   if (isSummonHubRoom(room) && ui.hubCrossReply) {
     const target = ui.hubCrossReply;
     const targetRoom = roomById(target.roomId);
@@ -4682,7 +5073,7 @@ async function submitRoomMessage(form) {
   }
   const tweakingIdea = isSummonHubRoom(room) ? ui.draftIdeaTweak : null;
   let finalText = text;
-  let mentions = selectedMentions(room);
+  let mentions = extractMentionsFromText(room, text, [...mentionIds, ...selectedMentions(room)]);
   if (tweakingIdea) {
     const eggId = tweakingIdea.source_bot_id || eggBotMember()?.id || null;
     if (eggId && (room.members || []).includes(eggId) && !mentions.includes(eggId)) {
@@ -7196,6 +7587,49 @@ function renderHubIdeaBubble(item) {
   </article>`;
 }
 
+function formatBubbleContent(raw, room) {
+  const html = richText(raw);
+  if (!html || !/[@＠]/.test(raw || '')) return html;
+  const memberSet = new Set(room?.members || []);
+  const bots = [...(state.bots || [])]
+    .filter(b => b && b.name)
+    .sort((a, b) => {
+      const lenDiff = b.name.length - a.name.length;
+      if (lenDiff !== 0) return lenDiff;
+      return (memberSet.has(b.id) ? 1 : 0) - (memberSet.has(a.id) ? 1 : 0);
+    });
+  if (!bots.length) return html;
+  const parts = html.split(/(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>|<[^>]+>)/g);
+  return parts.map((segment, index) => {
+    if (index % 2 === 1 || !/[@＠]/.test(segment)) return segment;
+    let out = '';
+    for (let i = 0; i < segment.length; i++) {
+      const ch = segment[i];
+      let matched = null;
+      if ((ch === '@' || ch === '＠') && (i === 0 || !/[A-Za-z0-9._-]/.test(segment[i - 1]))) {
+        for (const bot of bots) {
+          const escapedName = esc(bot.name);
+          if (segment.slice(i + 1, i + 1 + escapedName.length) === escapedName) {
+            const nextChar = segment[i + 1 + escapedName.length] || '';
+            if (isMentionBoundaryAfter(bot.name, nextChar)) {
+              matched = { bot, len: escapedName.length };
+              break;
+            }
+          }
+        }
+      }
+      if (matched) {
+        const b = matched.bot;
+        out += `<button type="button" class="inline-bubble-mention" data-action="open-bot-details" data-id="${esc(b.id)}" style="--member-color:${esc(botAvatar(b).color || 'var(--accent)')}">${avatar(b.id, 16, '')}<span>${esc(b.name)}</span></button>`;
+        i += matched.len;
+      } else {
+        out += ch;
+      }
+    }
+    return out;
+  }).join('');
+}
+
 function renderChatMessage(message, timeline, grouped, isGroup, previous = null, workingBotIds = null, roomId = ui.roomId, attachedHandoffs = [], ctx = null) {
   if (message?._hubVirtual === 'question') return renderHubQuestionBubble(message);
   if (message?._hubVirtual === 'idea') return renderHubIdeaBubble(message);
@@ -7224,13 +7658,16 @@ function renderChatMessage(message, timeline, grouped, isGroup, previous = null,
     ? `<details class="msg-task-handoffs"><summary>协作过程（${attachedHandoffs.length} 条内部交接）</summary>${renderTaskHandoffList(attachedHandoffs)}</details>`
     : '';
   const { images, fileAttachments, nonImageRefs } = collectMessageMedia(message);
+  const msgRoom = roomById(roomId);
+  const inlineMentionIds = new Set(extractMentionsFromText(msgRoom, message.content || '', []));
+  const topMentions = mentions.filter(id => !inlineMentionIds.has(id));
   return `<article data-message-id="${esc(message.id)}" data-motion-key="message:${esc(message.clientId || message.id)}"
       class="chat-message ${own ? 'outgoing' : 'incoming'} ${isGroup ? 'in-group' : 'direct-message'} ${grouped ? 'continuation' : ''} ${platform ? 'system-message' : ''}"
       style="--member-color:${own || platform ? 'var(--accent)' : esc(botAvatar(sender).color)}">
     ${avatarSlot}
     <div class="bubble-column">${identity}<div class="message-bubble" tabindex="0">${reply}
-      ${mentions.length ? `<div class="bubble-target">${mentions.map(id => id === 'user' ? `<span>@${esc(ownerName())}</span>` : botMention(id)).join('')}</div>` : ''}
-      ${message.content ? `<div class="message-content">${richText(message.content)}</div>` : ''}
+      ${topMentions.length ? `<div class="bubble-target">${topMentions.map(id => id === 'user' ? `<span>@${esc(ownerName())}</span>` : botMention(id)).join('')}</div>` : ''}
+      ${message.content ? `<div class="message-content">${formatBubbleContent(message.content, msgRoom)}</div>` : ''}
       ${detailsHtml}
       ${promptHtml}
       ${renderMessageImageGallery(images)}
@@ -7429,6 +7866,7 @@ function mountOrPatchChat(main, activeChatKey) {
       : `<div class="composer-wrap">
           <div class="composer-banners"></div>
           <div class="composer-shell-wrap">
+            <div class="composer-mention-popover-host"></div>
             <div class="composer-glow-fx" aria-hidden="true"><div class="composer-glow-halo"></div><div class="composer-glow-ring"></div></div>
             <div class="composer-shell" data-composer-shell aria-live="polite">
               <div class="composer-top-slot"></div>
@@ -7437,7 +7875,7 @@ function mountOrPatchChat(main, activeChatKey) {
                   <button class="composer-plus" type="button" data-action="toggle-attach-menu" aria-label="添加图片或文件" aria-expanded="false">${icon('plus', 22)}</button>
                   <div class="composer-attach-menu-host"></div>
                 </div>
-                <textarea id="message-input" name="content" rows="1" maxlength="16000" aria-label="消息内容"></textarea>
+                <div id="message-input" class="composer-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="消息内容" spellcheck="true" data-placeholder=""></div>
                 <div class="composer-tools"></div>
                 <button type="submit" class="composer-send" aria-label="发送消息">${icon('send', 22)}</button>
               </form>
@@ -7471,7 +7909,8 @@ function mountOrPatchChat(main, activeChatKey) {
       sendBtn: $('.composer-send', layout),
     };
     if (layout._refs.input) {
-      layout._refs.input.value = ui.drafts[composerKey(room.id)] || '';
+      closeComposerMentionPopover();
+      setComposerEditorValue(layout._refs.input, ui.drafts[composerKey(room.id)] || '', room);
       resizeComposer(layout._refs.input);
     }
     installChatScrollTracking(layout._refs.messages, true);
@@ -8468,10 +8907,7 @@ function patchChatComposer(refs, room, members, liveWorkItems, liveWork) {
   const wsSummary = currentRoomWorkState(room)?.summary || null;
   const workStateClass = (wsSummary?.visible ? (wsSummary.tone === 'warn' ? 'is-waiting' : '') : (work?.hasWaitingInput ? 'is-waiting' : work?.isQuiet ? 'is-quiet' : ''));
 
-  const mentions = selectedMentions(room), references = ui.draftReferences[ck] || [];
-  const menu = ui.menu === 'mentions' ? `<div class="mention-menu context-menu" aria-label="@ 成员">${members.map(member => `<button type="button"
-      class="mention-choice" data-action="toggle-mention" data-id="${esc(member.id)}" aria-pressed="${mentions.includes(member.id)}">
-      ${avatar(member.id,32,'')}<span>${esc(member.name)}</span>${mentions.includes(member.id) ? icon('check',16) : ''}</button>`).join('')}</div>` : '';
+  const references = ui.draftReferences[ck] || [];
   const selectedReply = ui.draftReplies[ck];
   const anchoredTask = ui.draftTaskByRoom[ck];
   const inlineQuoteItems = [];
@@ -8609,28 +9045,24 @@ function patchChatComposer(refs, room, members, liveWorkItems, liveWork) {
       }
     }
   }
-  if (refs.input.placeholder !== composerPlaceholder) refs.input.placeholder = composerPlaceholder;
+  if (isRichComposer(refs.input)) {
+    if (refs.input.dataset.placeholder !== composerPlaceholder) refs.input.dataset.placeholder = composerPlaceholder;
+  } else if (refs.input.placeholder !== composerPlaceholder) {
+    refs.input.placeholder = composerPlaceholder;
+  }
   const desiredDraft = ui.drafts[ck] || '';
-  if (!refs.input._composing && refs.input.value !== desiredDraft) {
-    refs.input.value = desiredDraft;
+  if (!refs.input._composing && getComposerText(refs.input) !== desiredDraft) {
+    setComposerEditorValue(refs.input, desiredDraft, room);
     resizeComposer(refs.input);
   } else {
     updateComposerButton(refs.input);
   }
 
-  // Tools slot (only patch when mentions / menu / dismiss button changes)
-  const toolsHtml = `${dismissWaitingBtn}<div class="menu-anchor">${members.length ? `<button class="composer-mention ${mentions.length ? 'has-target' : ''}" type="button"
-    data-action="toggle-mention-menu" aria-label="@ 成员" aria-expanded="${ui.menu === 'mentions'}">${mentions.length ? esc(mentions.map(id => '@' + nameOf(id)).join(' ')) : '@'}</button>${menu}` : ''}</div>
-    <button class="icon-button composer-secret-btn" type="button" data-action="open-secret-input" title="凭据保险箱 / 隐私输入" aria-label="凭据保险箱">${icon('shield',18)}</button>`;
+  // Tools slot (inline @mentions replaced the old right-side @ menu button)
+  const toolsHtml = `${dismissWaitingBtn}<button class="icon-button composer-secret-btn" type="button" data-action="open-secret-input" title="凭据保险箱 / 隐私输入" aria-label="凭据保险箱">${icon('shield',18)}</button>`;
   if (refs._toolsSig !== toolsHtml) {
-    const hadMentionMenu = Boolean($('.mention-menu', refs.tools));
     refs._toolsSig = toolsHtml;
     refs.tools.innerHTML = toolsHtml;
-    window.SummonAvatars?.hydrate?.(refs.tools);
-    if (!hadMentionMenu && ui.menu === 'mentions') {
-      const m = $('.mention-menu', refs.tools);
-      if (m) window.SummonMotion?.animateMenuIn?.(m);
-    }
   }
 }
 

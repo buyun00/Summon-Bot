@@ -592,7 +592,7 @@ html.dark .summon-win-btn:active {
   .composer-activity .work-status-toggle { gap: 8px; }
   .composer { padding: 8px; min-height: 56px; border-radius: 23px; gap: 9px; }
   .composer-hint { display: none; }
-  .composer textarea { font-size: max(calc(16px / var(--ui-zoom)), calc(16px * var(--ui-font-scale))); min-height: 28px; line-height: 1.5; max-height: 128px; }
+  .composer textarea, .composer .composer-editor { font-size: max(calc(16px / var(--ui-zoom)), calc(16px * var(--ui-font-scale))); min-height: 28px; line-height: 1.5; max-height: 128px; }
   .composer-tools { height: 36px; gap: 7px; }
   .composer-plus, .composer-send { min-width: 36px; width: 36px; height: 36px; min-height: 36px; }
   .composer-plus svg, .composer-send svg { width: 22px; height: 22px; }
