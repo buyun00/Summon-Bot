@@ -329,7 +329,7 @@ data class SummonTaskStep(
     val owner: String? = null,
     val status: String = "pending",
     val note: String? = null,
-    val gateHint: Boolean = false,
+    val gateHint: String? = null,
     val updatedAt: String? = null,
 ) {
     fun toJson(): SummonJson = SummonJson.obj(
@@ -338,7 +338,7 @@ data class SummonTaskStep(
         "owner" to owner.strOrNull(),
         "status" to SummonJson.Str(status),
         "note" to note.strOrNull(),
-        "gate_hint" to SummonJson.Bool(gateHint),
+        "gate_hint" to gateHint.strOrNull(),
         "updated_at" to updatedAt.strOrNull(),
     )
 
@@ -352,8 +352,43 @@ data class SummonTaskStep(
                 owner = json["owner"].string,
                 status = json["status"].string ?: "pending",
                 note = json["note"].string,
-                gateHint = json["gate_hint"].bool == true,
+                gateHint = json["gate_hint"].string?.takeIf { it.isNotBlank() },
                 updatedAt = json["updated_at"].string,
+            )
+        }
+    }
+}
+
+data class SummonTaskProgress(
+    val done: Int? = null,
+    val total: Int? = null,
+    val currentStepId: String? = null,
+    val currentStepIndex: Int? = null,
+    val currentStepTitle: String? = null,
+    val currentStepOwner: String? = null,
+    val currentStepStatus: String? = null,
+) {
+    fun toJson(): SummonJson = SummonJson.obj(
+        "done" to done.numOrNull(),
+        "total" to total.numOrNull(),
+        "current_step_id" to currentStepId.strOrNull(),
+        "current_step_index" to currentStepIndex.numOrNull(),
+        "current_step_title" to currentStepTitle.strOrNull(),
+        "current_step_owner" to currentStepOwner.strOrNull(),
+        "current_step_status" to currentStepStatus.strOrNull(),
+    )
+
+    companion object {
+        fun parse(json: SummonJson): SummonTaskProgress? {
+            if (json.obj == null) return null
+            return SummonTaskProgress(
+                done = json["done"].int,
+                total = json["total"].int,
+                currentStepId = json["current_step_id"].string,
+                currentStepIndex = json["current_step_index"].int,
+                currentStepTitle = json["current_step_title"].string,
+                currentStepOwner = json["current_step_owner"].string,
+                currentStepStatus = json["current_step_status"].string,
             )
         }
     }
@@ -580,7 +615,7 @@ data class SummonRoomTask(
     val waitingReason: String? = null,
     val cooldownUntil: String? = null,
     val ownerBotId: String? = null,
-    val progress: String? = null,
+    val progress: SummonTaskProgress? = null,
     val gate: SummonTaskGate? = null,
     val liveness: SummonTaskLiveness? = null,
     val sessionIds: List<String> = emptyList(),
@@ -626,7 +661,7 @@ data class SummonRoomTask(
         "waiting_reason" to waitingReason.strOrNull(),
         "cooldown_until" to cooldownUntil.strOrNull(),
         "owner_bot_id" to ownerBotId.strOrNull(),
-        "progress" to progress.strOrNull(),
+        "progress" to (progress?.toJson() ?: SummonJson.Null),
         "gate" to (gate?.toJson() ?: SummonJson.Null),
         "liveness" to (liveness?.toJson() ?: SummonJson.Null),
         "session_ids" to sessionIds.toJsonStrings(),
@@ -659,7 +694,7 @@ data class SummonRoomTask(
                 waitingReason = json["waiting_reason"].string,
                 cooldownUntil = json["cooldown_until"].string,
                 ownerBotId = json["owner_bot_id"].string,
-                progress = json["progress"].string,
+                progress = SummonTaskProgress.parse(json["progress"]),
                 gate = SummonTaskGate.parse(json["gate"]),
                 liveness = SummonTaskLiveness.parse(json["liveness"]),
                 sessionIds = json["session_ids"].array.orEmpty().mapNotNull { it.string },

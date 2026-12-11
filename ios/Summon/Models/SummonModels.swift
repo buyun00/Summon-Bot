@@ -283,8 +283,18 @@ struct SummonTaskStep: Codable, Identifiable, Equatable, Sendable {
     var owner: String?
     var status: String
     var note: String?
-    var gate_hint: Bool? = nil
+    var gate_hint: String? = nil
     var updated_at: String?
+}
+
+struct SummonTaskProgress: Codable, Equatable, Sendable {
+    var done: Int?
+    var total: Int?
+    var current_step_id: String?
+    var current_step_index: Int?
+    var current_step_title: String?
+    var current_step_owner: String?
+    var current_step_status: String?
 }
 
 struct SummonTaskMilestone: Codable, Identifiable, Equatable, Sendable {
@@ -382,7 +392,7 @@ struct SummonRoomTask: Codable, Identifiable, Equatable, Sendable {
     var owner_bot_id: String?
     var live_summary: String?
     var live_summary_scope: String? = nil
-    var progress: String? = nil
+    var progress: SummonTaskProgress? = nil
     var gate: SummonTaskGate? = nil
     var liveness: SummonTaskLiveness? = nil
     var session_ids: [String]? = nil

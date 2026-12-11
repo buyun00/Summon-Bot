@@ -701,9 +701,19 @@ struct ChatView: View {
     }
 
     private static func formatGoalProgress(_ task: SummonRoomTask) -> String {
-        if let p = task.progress, !p.isEmpty { return p }
-        if task.steps.count > 1 { return "\(task.doneCount)/\(task.totalCount)" }
-        if let total = task.gate?.total, total > 0 { return "\(min(total, task.gate?.current ?? 0))/\(total)" }
+        if let total = task.gate?.total, total > 0 {
+            return "\(min(total, task.gate?.current ?? 0))/\(total)"
+        }
+        if task.steps.count > 1 {
+            if task.status == "completed" { return "\(task.steps.count)/\(task.steps.count) 阶段" }
+            let activeIdx = task.progress?.current_step_index ?? min(task.steps.count, task.doneCount + 1)
+            return "阶段 \(activeIdx)/\(task.steps.count)"
+        }
+        if let total = task.progress?.total, total > 1 {
+            if task.status == "completed" { return "\(total)/\(total) 阶段" }
+            let activeIdx = task.progress?.current_step_index ?? min(total, (task.progress?.done ?? 0) + 1)
+            return "阶段 \(activeIdx)/\(total)"
+        }
         return ""
     }
 
@@ -925,6 +935,14 @@ struct ChatView: View {
                                         .lineLimit(1)
                                 }
                                 Spacer(minLength: 4)
+                                if let hint = activeStage.gate_hint, !hint.isEmpty {
+                                    Text(hint)
+                                        .summonFont(.caption2)
+                                        .foregroundStyle(SummonTheme.warn)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(SummonTheme.warn.opacity(0.12), in: Capsule())
+                                }
                             }
                             workActiveStageInnerView(task: task, displayExecs: model.displayExecs, livenessState: livenessState)
                         }
@@ -948,8 +966,8 @@ struct ChatView: View {
                                     Text(st.title)
                                         .foregroundStyle(Color.secondary.opacity(0.85))
                                         .lineLimit(1)
-                                    if st.gate_hint == true {
-                                        Text("确认点")
+                                    if let hint = st.gate_hint, !hint.isEmpty {
+                                        Text(hint)
                                             .summonFont(.caption2)
                                             .foregroundStyle(SummonTheme.warn)
                                             .padding(.horizontal, 5)

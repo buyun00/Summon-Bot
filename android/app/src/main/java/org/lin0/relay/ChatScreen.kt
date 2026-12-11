@@ -1397,10 +1397,21 @@ private data class AndroidWorkGoalModel(
 )
 
 private fun formatAndroidGoalProgress(task: SummonRoomTask): String {
-    if (!task.progress.isNullOrBlank()) return task.progress
-    if (task.steps.size > 1) return "${task.doneCount}/${task.totalCount}"
-    val total = task.gate?.total
-    if (total != null && total > 0) return "${minOf(total, task.gate.current ?: 0)}/$total"
+    val gateTotal = task.gate?.total
+    if (gateTotal != null && gateTotal > 0) {
+        return "${minOf(gateTotal, task.gate.current ?: 0)}/$gateTotal"
+    }
+    if (task.steps.size > 1) {
+        if (task.status == "completed") return "${task.steps.size}/${task.steps.size} 阶段"
+        val activeIdx = task.progress?.currentStepIndex ?: minOf(task.steps.size, task.doneCount + 1)
+        return "阶段 $activeIdx/${task.steps.size}"
+    }
+    val progTotal = task.progress?.total
+    if (progTotal != null && progTotal > 1) {
+        if (task.status == "completed") return "$progTotal/$progTotal 阶段"
+        val activeIdx = task.progress.currentStepIndex ?: minOf(progTotal, (task.progress.done ?: 0) + 1)
+        return "阶段 $activeIdx/$progTotal"
+    }
     return ""
 }
 
@@ -2012,27 +2023,47 @@ private fun WorkPanelDrawer(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 ) {
-                                                    Text(
-                                                        "●",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = if (isGoalWarn) palette.warn else palette.ok,
-                                                    )
-                                                    Text(
-                                                        activeStage.title,
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.weight(1f, fill = false),
-                                                    )
-                                                    if (ownerName.isNotEmpty()) {
+                                                    Row(
+                                                        Modifier.weight(1f),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
                                                         Text(
-                                                            ownerName,
+                                                            "●",
                                                             style = MaterialTheme.typography.labelSmall,
-                                                            color = palette.textSecondary,
-                                                            maxLines = 1,
+                                                            color = if (isGoalWarn) palette.warn else palette.ok,
                                                         )
+                                                        Text(
+                                                            activeStage.title,
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false),
+                                                        )
+                                                        if (ownerName.isNotEmpty()) {
+                                                            Text(
+                                                                ownerName,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = palette.textSecondary,
+                                                                maxLines = 1,
+                                                            )
+                                                        }
+                                                    }
+                                                    val activeHint = activeStage.gateHint
+                                                    if (!activeHint.isNullOrBlank()) {
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = palette.warn.copy(alpha = 0.12f),
+                                                        ) {
+                                                            Text(
+                                                                activeHint,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = palette.warn,
+                                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                            )
+                                                        }
                                                     }
                                                 }
                                                 WorkActiveStageInner(
@@ -2068,13 +2099,14 @@ private fun WorkPanelDrawer(
                                                         overflow = TextOverflow.Ellipsis,
                                                         modifier = Modifier.weight(1f, fill = false),
                                                     )
-                                                    if (st.gateHint) {
+                                                    val pendingHint = st.gateHint
+                                                    if (!pendingHint.isNullOrBlank()) {
                                                         Surface(
                                                             shape = CircleShape,
                                                             color = palette.warn.copy(alpha = 0.12f),
                                                         ) {
                                                             Text(
-                                                                "确认点",
+                                                                pendingHint,
                                                                 style = MaterialTheme.typography.labelSmall,
                                                                 color = palette.warn,
                                                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
