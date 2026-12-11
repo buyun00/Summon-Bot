@@ -35,8 +35,11 @@ fun summonColor(hex: String): Color {
     )
 }
 
+private val decodedDataImageCache = android.util.LruCache<String, Bitmap>(64)
+
 fun decodeDataImage(value: String?): Bitmap? {
     if (value == null) return null
+    decodedDataImageCache.get(value)?.let { return it }
     val separator = value.indexOf(',')
     if (separator <= 0) return null
     val header = value.substring(0, separator)
@@ -44,7 +47,9 @@ fun decodeDataImage(value: String?): Bitmap? {
     val payload = value.substring(separator + 1)
     if (payload.isEmpty() || payload.length % 4 != 0) return null
     val bytes = runCatching { Base64.decode(payload, Base64.DEFAULT) }.getOrNull() ?: return null
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also {
+        decodedDataImageCache.put(value, it)
+    }
 }
 
 @Composable

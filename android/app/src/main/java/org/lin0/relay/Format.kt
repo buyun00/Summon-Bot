@@ -5,12 +5,26 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+private val parsedDateCache = ConcurrentHashMap<String, Instant>()
+private val invalidDateCache = ConcurrentHashMap.newKeySet<String>()
 
 fun parseSummonDate(value: String?): Instant? {
     if (value.isNullOrBlank()) return null
-    return runCatching { java.time.OffsetDateTime.parse(value).toInstant() }
+    parsedDateCache[value]?.let { return it }
+    if (invalidDateCache.contains(value)) return null
+    val parsed = runCatching { java.time.OffsetDateTime.parse(value).toInstant() }
         .recoverCatching { Instant.parse(value) }
         .getOrNull()
+    if (parsed != null) {
+        if (parsedDateCache.size >= 2048) parsedDateCache.clear()
+        parsedDateCache[value] = parsed
+    } else {
+        if (invalidDateCache.size >= 256) invalidDateCache.clear()
+        invalidDateCache.add(value)
+    }
+    return parsed
 }
 
 private val fmtTime = DateTimeFormatter.ofPattern("HH:mm", Locale.SIMPLIFIED_CHINESE)

@@ -680,11 +680,23 @@ final class SummonStore {
         return ids
     }
 
+    func isBotWorking(_ botID: String, in roomID: String) -> Bool {
+        guard room(id: roomID)?.isArchived == false else { return false }
+        guard bot(id: botID)?.isPaused != true else { return false }
+        if let opt = optimisticWorkForRoom(roomID), opt.botID == botID { return true }
+        if activitiesForRoom(roomID).contains(where: { $0.bot_id == botID && $0.isWorking }) { return true }
+        let execs = workStateForRoom(roomID)?.live_executions ?? activeExecutionsForRoom(roomID)
+        return execs.contains(where: { exec in
+            Self.workingExecutionStatuses.contains(exec["status"].stringValue)
+                && (exec["execution_actor"]["id"].string ?? exec["bot_id"].string) == botID
+        })
+    }
+
     func isBotWorking(_ botID: String) -> Bool {
         guard let target = bot(id: botID), !target.isPaused else { return false }
         if target.activity == "working" { return true }
         for r in rooms where !r.isArchived {
-            if workingBotIDsForRoom(r.id).contains(botID) { return true }
+            if isBotWorking(botID, in: r.id) { return true }
         }
         return false
     }
@@ -693,7 +705,7 @@ final class SummonStore {
         guard let target = bot(id: botID) else { return "idle" }
         if target.isPaused { return "asleep" }
         if let roomID {
-            if workingBotIDsForRoom(roomID).contains(botID) { return "work" }
+            if isBotWorking(botID, in: roomID) { return "work" }
         } else if isBotWorking(botID) {
             return "work"
         }

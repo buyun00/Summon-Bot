@@ -695,18 +695,33 @@ class SummonStore(private val app: Context) {
         return ids
     }
 
+    fun isBotWorkingInRoom(botId: String, roomId: String): Boolean {
+        if (room(roomId)?.isArchived != false) return false
+        if (bot(botId)?.isPaused == true) return false
+        if (optimisticWorkForRoom(roomId)?.botId == botId) return true
+        if (activitiesForRoom(roomId).any { it.botId == botId && it.isWorking }) return true
+        val execs = workStateForRoom(roomId)?.liveExecutions ?: activeExecutionsForRoom(roomId)
+        for (exec in execs) {
+            if (exec["status"].stringValue in workingExecutionStatuses) {
+                val id = exec["execution_actor"]["id"].string ?: exec["bot_id"].string
+                if (id == botId) return true
+            }
+        }
+        return false
+    }
+
     fun isBotWorking(botId: String): Boolean {
         val target = bot(botId) ?: return false
         if (target.isPaused) return false
         if (target.activity == "working") return true
-        return rooms.any { !it.isArchived && botId in workingBotIDsForRoom(it.id) }
+        return rooms.any { !it.isArchived && isBotWorkingInRoom(botId, it.id) }
     }
 
     fun botMotion(botId: String, roomId: String? = null): String {
         val target = bot(botId) ?: return "idle"
         if (target.isPaused) return "asleep"
         if (roomId != null) {
-            if (botId in workingBotIDsForRoom(roomId)) return "work"
+            if (isBotWorkingInRoom(botId, roomId)) return "work"
         } else if (isBotWorking(botId)) {
             return "work"
         }

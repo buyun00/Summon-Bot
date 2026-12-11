@@ -26,31 +26,60 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.*
 import kotlin.random.Random
 
-private data class PaperLook(val points: FloatArray, val colors: List<Color>) {
-    fun blend(from: PaperLook, amount: Float) = PaperLook(
-        FloatArray(points.size) { from.points[it] + (points[it]-from.points[it])*amount },
-        colors.mapIndexed { index, color -> lerp(from.colors[index], color, amount) })
-    fun path() = Path().apply {
-        moveTo(points[0],points[1])
-        var i=2
-        while(i+5<points.size){cubicTo(points[i],points[i+1],points[i+2],points[i+3],points[i+4],points[i+5]);i+=6}
-        close()
+private fun buildOutlinePath(points: FloatArray, target: Path = Path()): Path {
+    target.reset()
+    if (points.size < 2) return target
+    target.moveTo(points[0], points[1])
+    var i = 2
+    while (i + 5 < points.size) {
+        target.cubicTo(points[i], points[i + 1], points[i + 2], points[i + 3], points[i + 4], points[i + 5])
+        i += 6
     }
+    target.close()
+    return target
+}
+
+private class PaperLook(val points: FloatArray, val colors: List<Color>) {
+    val cachedPath: Path by lazy(LazyThreadSafetyMode.NONE) { buildOutlinePath(points) }
+    val argbColors: IntArray = IntArray(colors.size) { colors[it].toArgb() }
+
+    fun blend(from: PaperLook, amount: Float) = PaperLook(
+        FloatArray(points.size) { from.points[it] + (points[it] - from.points[it]) * amount },
+        colors.mapIndexed { index, color -> lerp(from.colors[index], color, amount) },
+    )
+
     companion object {
+        private val cache = HashMap<String, PaperLook>()
         fun make(context: Context, shape: String, color: String, secondary: String?, ink: String?, paper: String?): PaperLook {
-            val outline = PaperLibrary.model(context, PaperLibrary.role(shape)).outline
-            val pigment=summonColor(color)
-            val light=pigment.red*.2126f+pigment.green*.7152f+pigment.blue*.0722f
-            return PaperLook(outline,listOf(pigment,summonColor(secondary ?: "#E6DDC8"),summonColor(ink ?: "#414A3C"),summonColor(if(light>.69f)"#485346" else paper ?: "#FFFBF0")))
+            val role = PaperLibrary.role(shape)
+            val key = "$role|$color|${secondary.orEmpty()}|${ink.orEmpty()}|${paper.orEmpty()}"
+            cache[key]?.let { return it }
+            val outline = PaperLibrary.model(context, role).outline
+            val pigment = summonColor(color)
+            val light = pigment.red * .2126f + pigment.green * .7152f + pigment.blue * .0722f
+            val built = PaperLook(
+                outline,
+                listOf(
+                    pigment,
+                    summonColor(secondary ?: "#E6DDC8"),
+                    summonColor(ink ?: "#414A3C"),
+                    summonColor(if (light > .69f) "#485346" else paper ?: "#FFFBF0"),
+                ),
+            )
+            if (cache.size >= 256) cache.clear()
+            cache[key] = built
+            return built
         }
     }
 }
@@ -70,18 +99,66 @@ object PaperLibrary {
         }
     }
 
-    val ids=listOf("cercle","galet","squircle","capsule","triangle","hexagone","nuage","goutte")
-    val names=listOf("圆形","卵石","圆角方形","胶囊","三角形","六边形","云朵","水滴")
-    val defaultColors=listOf("#7D824B","#B2634F","#597C91","#A87932","#B2634F","#4D5C69","#867399","#648468")
-    private var loaded:JSONObject?=null
-    fun data(context:Context):JSONObject=loaded ?: JSONObject(context.assets.open("paper-avatars.json").bufferedReader().use{it.readText()}).also{loaded=it}
+    val ids = listOf("cercle", "galet", "squircle", "capsule", "triangle", "hexagone", "nuage", "goutte")
+    val names = listOf("圆形", "卵石", "圆角方形", "胶囊", "三角形", "六边形", "云朵", "水滴")
+    val defaultColors = listOf("#7D824B", "#B2634F", "#597C91", "#A87932", "#B2634F", "#4D5C69", "#867399", "#648468")
+    private var loaded: JSONObject? = null
+    private var cachedFiberLines: FloatArray? = null
+    fun data(context: Context): JSONObject = loaded ?: JSONObject(context.assets.open("paper-avatars.json").bufferedReader().use { it.readText() }).also { loaded = it }
+    fun fiberLines(context: Context): FloatArray = cachedFiberLines ?: run {
+        val rows = data(context).getJSONArray("fibers")
+        val out = FloatArray(rows.length() * 4)
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONArray(i)
+            val x = row.getDouble(0).toFloat()
+            val y = row.getDouble(1).toFloat()
+            val dx = row.getDouble(2).toFloat()
+            val dy = row.getDouble(3).toFloat()
+            val base = i * 4
+            out[base] = x
+            out[base + 1] = y
+            out[base + 2] = x + dx
+            out[base + 3] = y + dy
+        }
+        out
+    }.also { cachedFiberLines = it }
+
     fun role(shape: String) = if (shape in ids) shape else "cercle"
-    fun floats(a:JSONArray)=FloatArray(a.length()){a.getDouble(it).toFloat()}
-    data class Dot(val x:Float,val y:Float,val radius:Float,val alpha:Float,val path:Path?,val rotation:Float)
-    data class Frame(val body:FloatArray,val eyes:List<FloatArray>,val alpha:Float,val outline:FloatArray?=null,val dots:List<Dot> = emptyList(),val dotsBehind:Boolean=false,val arcs:List<Arc> = emptyList(),val notification:FloatArray?=null) {
-        fun blend(from:Frame,k:Float):Frame {
-            fun mix(a:FloatArray,b:FloatArray)=if(a.size!=b.size)b else FloatArray(b.size){a[it]+(b[it]-a[it])*k}
-            return copy(body=mix(from.body,body),eyes=eyes.mapIndexed{i,e->if(i<from.eyes.size)mix(from.eyes[i],e) else e},alpha=from.alpha+(alpha-from.alpha)*k,outline=outline?.let{to->from.outline?.let{mix(it,to)} ?: to})
+    fun floats(a: JSONArray) = FloatArray(a.length()) { a.getDouble(it).toFloat() }
+    data class Dot(val x: Float, val y: Float, val radius: Float, val alpha: Float, val path: Path?, val rotation: Float)
+    data class Frame(
+        val body: FloatArray,
+        val eyes: List<FloatArray>,
+        val alpha: Float,
+        val outline: FloatArray? = null,
+        val dots: List<Dot> = emptyList(),
+        val dotsBehind: Boolean = false,
+        val arcs: List<Arc> = emptyList(),
+        val notification: FloatArray? = null,
+        val outlinePath: Path? = outline?.let { buildOutlinePath(it) },
+    ) {
+        val isIdentityBody: Boolean =
+            body.size >= 6 &&
+                abs(body[0] - 1f) < 5e-4f && abs(body[1]) < 5e-4f &&
+                abs(body[2]) < 5e-4f && abs(body[3] - 1f) < 5e-4f &&
+                abs(body[4]) < 5e-4f && abs(body[5]) < 5e-4f
+
+        fun blend(from: Frame, k: Float): Frame {
+            if (k <= 0.001f) return from
+            if (k >= 0.999f) return this
+            fun mix(a: FloatArray, b: FloatArray) = if (a.size != b.size) b else FloatArray(b.size) { a[it] + (b[it] - a[it]) * k }
+            val mixedOutline = outline?.let { to -> from.outline?.let { mix(it, to) } ?: to }
+            return Frame(
+                body = mix(from.body, body),
+                eyes = List(eyes.size) { i -> if (i < from.eyes.size) mix(from.eyes[i], eyes[i]) else eyes[i] },
+                alpha = from.alpha + (alpha - from.alpha) * k,
+                outline = mixedOutline,
+                dots = dots,
+                dotsBehind = dotsBehind,
+                arcs = arcs,
+                notification = notification,
+                outlinePath = mixedOutline?.let { buildOutlinePath(it) },
+            )
         }
     }
     data class Clip(val duration: Double, val once: Boolean, val pingpong: Boolean, val frames: List<Frame>) {
@@ -96,7 +173,11 @@ object PaperLibrary {
             }
             val x = min(max(0.0, position) * fps, frames.lastIndex.toDouble())
             val lo = x.toInt()
-            return frames[min(lo + 1, frames.lastIndex)].blend(frames[lo], (x - lo).toFloat())
+            val hi = min(lo + 1, frames.lastIndex)
+            val frac = x - lo
+            if (lo == hi || frac < 0.04) return frames[lo]
+            if (frac > 0.96) return frames[hi]
+            return frames[hi].blend(frames[lo], frac.toFloat())
         }
     }
     data class Work(
@@ -108,17 +189,34 @@ object PaperLibrary {
         val fps: Double,
         val clips: Map<String, Clip>,
     )
-    data class Model(val outline: FloatArray, val clips: Map<String, Clip>, val work: Work?, val workBase: Clip?)
-    data class Arc(val back:Path,val front:Path,val width:Float,val alpha:Float)
-    private val models=mutableMapOf<String,Model>()
-    private var rings:List<List<Arc>>?=null
-    private fun arc(a:JSONObject)=Arc(path(a.getJSONArray("back")),path(a.getJSONArray("front")),a.getDouble("width").toFloat(),a.getDouble("opacity").toFloat())
-    private fun parseFrame(row:JSONObject):Frame {
-        val eyes=row.getJSONArray("eyes");val dots=row.optJSONArray("dots");val arcs=row.optJSONArray("arcs")
-        return Frame(floats(row.getJSONArray("body")),(0 until eyes.length()).map{floats(eyes.getJSONArray(it))},row.getDouble("alpha").toFloat(),
-            row.optJSONArray("outline")?.let{floats(it)},
-            if(dots==null)emptyList() else (0 until dots.length()).map{i->val d=dots.getJSONObject(i);Dot(d.getDouble("x").toFloat(),d.getDouble("y").toFloat(),d.getDouble("r").toFloat(),d.getDouble("alpha").toFloat(),d.optJSONArray("path")?.let{path(it)},d.optDouble("rotation",0.0).toFloat())},
-            row.optBoolean("dotsBehind"),if(arcs==null)emptyList() else (0 until arcs.length()).map{arc(arcs.getJSONObject(it))},row.optJSONArray("notification")?.let{floats(it)})
+    data class Model(
+        val outline: FloatArray,
+        val clips: Map<String, Clip>,
+        val work: Work?,
+        val workBase: Clip?,
+        val outlinePath: Path = buildOutlinePath(outline),
+    )
+    data class Arc(val back: Path, val front: Path, val width: Float, val alpha: Float)
+    private val models = mutableMapOf<String, Model>()
+    private var rings: List<List<Arc>>? = null
+    private fun arc(a: JSONObject) = Arc(path(a.getJSONArray("back")), path(a.getJSONArray("front")), a.getDouble("width").toFloat(), a.getDouble("opacity").toFloat())
+    private fun parseFrame(row: JSONObject): Frame {
+        val eyes = row.getJSONArray("eyes"); val dots = row.optJSONArray("dots"); val arcs = row.optJSONArray("arcs")
+        val outline = row.optJSONArray("outline")?.let { floats(it) }
+        return Frame(
+            floats(row.getJSONArray("body")),
+            (0 until eyes.length()).map { floats(eyes.getJSONArray(it)) },
+            row.getDouble("alpha").toFloat(),
+            outline,
+            if (dots == null) emptyList() else (0 until dots.length()).map { i ->
+                val d = dots.getJSONObject(i)
+                Dot(d.getDouble("x").toFloat(), d.getDouble("y").toFloat(), d.getDouble("r").toFloat(), d.getDouble("alpha").toFloat(), d.optJSONArray("path")?.let { path(it) }, d.optDouble("rotation", 0.0).toFloat())
+            },
+            row.optBoolean("dotsBehind"),
+            if (arcs == null) emptyList() else (0 until arcs.length()).map { arc(arcs.getJSONObject(it)) },
+            row.optJSONArray("notification")?.let { floats(it) },
+            outline?.let { buildOutlinePath(it) },
+        )
     }
     private fun parseClip(clip: JSONObject): Clip {
         val rows = clip.getJSONArray("rows")
@@ -145,8 +243,8 @@ object PaperLibrary {
             completionMorph, fps, workClips)
     }.also { workConfig = it }).getOrNull()
 
-    fun model(context:Context,role:String):Model=models.getOrPut(role){
-        val model=data(context).getJSONObject("characters").getJSONObject(role);val clips=model.getJSONObject("frames");val shared=data(context).getJSONObject("sharedClips")
+    fun model(context: Context, role: String): Model = models.getOrPut(role) {
+        val model = data(context).getJSONObject("characters").getJSONObject(role); val clips = model.getJSONObject("frames"); val shared = data(context).getJSONObject("sharedClips")
         val work = work(context)
         val commands = model.getJSONArray("body")
         val outline = buildList {
@@ -155,7 +253,7 @@ object PaperLibrary {
                 for (coordinate in 1 until command.length()) add(command.getDouble(coordinate).toFloat())
             }
         }.toFloatArray()
-        Model(outline,(clips.keys().asSequence().toList()+shared.keys().asSequence().toList()).associateWith{key->
+        Model(outline, (clips.keys().asSequence().toList() + shared.keys().asSequence().toList()).associateWith { key ->
             parseClip(shared.optJSONObject(key) ?: clips.getJSONObject(key))
         }, work, work?.clips?.get(role))
     }
@@ -171,9 +269,9 @@ object PaperLibrary {
         val work = model.work ?: return null
         return model.workBase?.let { model.clips[work.completionClip]?.duration }
     }
-    fun arcs(context:Context,time:Float):List<Arc>{
-        val clips=rings ?: data(context).getJSONObject("rings").getJSONArray("rows").let{rows->(0 until rows.length()).map{i->val list=rows.getJSONArray(i);(0 until list.length()).map{j->val a=list.getJSONObject(j);Arc(path(a.getJSONArray("back")),path(a.getJSONArray("front")),a.getDouble("width").toFloat(),a.getDouble("opacity").toFloat())}}}.also{rings=it}
-        return clips[min(((time%4.3f)*20).toInt(),clips.lastIndex)]
+    fun arcs(context: Context, time: Float): List<Arc> {
+        val clips = rings ?: data(context).getJSONObject("rings").getJSONArray("rows").let { rows -> (0 until rows.length()).map { i -> val list = rows.getJSONArray(i); (0 until list.length()).map { j -> val a = list.getJSONObject(j); Arc(path(a.getJSONArray("back")), path(a.getJSONArray("front")), a.getDouble("width").toFloat(), a.getDouble("opacity").toFloat()) } } }.also { rings = it }
+        return clips[min(((time % 4.3f) * 20).toInt(), clips.lastIndex)]
     }
 }
 
@@ -187,11 +285,14 @@ private class PaperMotion(private val model: PaperLibrary.Model, private val ide
             key.fold(2_166_136_261u) { acc, char -> (acc xor char.code.toUInt()) * 16_777_619u }
     }
 
-    var frame by mutableStateOf(PaperLibrary.frame(model, "idle", 0.0))
+    var frame: PaperLibrary.Frame = PaperLibrary.frame(model, "idle", 0.0)
         private set
     var age = 0.0
         private set
     val isCompleting: Boolean get() = completion != null
+    private var lastSampleNow = -1.0
+    private var lastSampleState = ""
+    private var lastSampleAmbient = false
     private var current = "idle"
     private var previous: PaperLibrary.Frame? = null
     private var workStarted = 0.0
@@ -208,6 +309,9 @@ private class PaperMotion(private val model: PaperLibrary.Model, private val ide
     fun reset(state: String) {
         current = "idle"
         age = 0.0
+        lastSampleNow = -1.0
+        lastSampleState = ""
+        lastSampleAmbient = false
         previous = null
         gesture = null
         completion = null
@@ -217,11 +321,26 @@ private class PaperMotion(private val model: PaperLibrary.Model, private val ide
         frame = PaperLibrary.frame(model, state, 0.0)
     }
 
+    fun sample(state: String, now: Double, ambient: Boolean = false): PaperLibrary.Frame {
+        if (lastSampleNow == now && lastSampleState == state && lastSampleAmbient == ambient) {
+            return frame
+        }
+        val dt = if (lastSampleNow < 0.0) 0.0 else (now - lastSampleNow).coerceIn(0.0, 0.08)
+        lastSampleNow = now
+        lastSampleState = state
+        lastSampleAmbient = ambient
+        step(state, now, dt, ambient)
+        return frame
+    }
+
     private fun morph(start: PaperLibrary.Frame, end: PaperLibrary.Frame, progress: Double): PaperLibrary.Frame {
-        val amount = (progress * progress * (3 - 2 * progress)).toFloat()
+        val clamped = progress.coerceIn(0.0, 1.0)
+        if (clamped <= 0.001) return start
+        if (clamped >= 0.999) return end
+        val amount = (clamped * clamped * (3 - 2 * clamped)).toFloat()
         return when {
-            start.outline == null && end.outline != null -> end.blend(start.copy(outline = model.outline), amount)
-            start.outline != null && end.outline == null -> end.copy(outline = model.outline).blend(start, amount)
+            start.outline == null && end.outline != null -> end.blend(start.copy(outline = model.outline, outlinePath = model.outlinePath), amount)
+            start.outline != null && end.outline == null -> end.copy(outline = model.outline, outlinePath = model.outlinePath).blend(start, amount)
             else -> end.blend(start, amount)
         }
     }
@@ -362,137 +481,452 @@ private class PaperMotion(private val model: PaperLibrary.Model, private val ide
     }
 }
 
-@Composable
-internal fun paperAnimationEnabled(): Boolean {
-    val resolver = LocalContext.current.contentResolver
-    val setting = Settings.Global.ANIMATOR_DURATION_SCALE
-    fun enabled() = Settings.Global.getFloat(resolver, setting, 1f) != 0f
-    val initial = remember(resolver) { enabled() }
-    val value by produceState(initial, resolver) {
-        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) {
-                value = enabled()
+private object PaperAnimationSetting {
+    private var initialized = false
+    private var enabledState by mutableStateOf(true)
+
+    fun isEnabled(context: Context): Boolean {
+        if (!initialized) {
+            initialized = true
+            val resolver = context.applicationContext.contentResolver
+            val setting = Settings.Global.ANIMATOR_DURATION_SCALE
+            fun read() = Settings.Global.getFloat(resolver, setting, 1f) != 0f
+            val current = read()
+            if (enabledState != current) enabledState = current
+            val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) {
+                    enabledState = read()
+                }
+            }
+            runCatching {
+                resolver.registerContentObserver(Settings.Global.getUriFor(setting), false, observer)
             }
         }
-        resolver.registerContentObserver(Settings.Global.getUriFor(setting), false, observer)
-        value = enabled()
-        awaitDispose { resolver.unregisterContentObserver(observer) }
+        return enabledState
     }
-    return value
 }
 
 @Composable
-fun BotAvatar(shape:String,color:String,image:String?=null,size:Dp=48.dp,modifier:Modifier=Modifier,secondary:String?=null,ink:String?=null,paper:String?=null,motion:String?="idle",animated:Boolean=false,groupOutline:Color?=null,identity:String=""){
-    val bitmap=remember(image){decodeDataImage(image)}
-    val inset=if(groupOutline==null) 0.dp else minOf(4.dp,size*.08f)
-    if(bitmap!=null){
-        val imageSize=size-inset*2
+internal fun paperAnimationEnabled(): Boolean {
+    return PaperAnimationSetting.isEnabled(LocalContext.current)
+}
+
+// Single shared Choreographer clock aligned to native 20fps clip cadence; read ONLY inside Canvas draw phase
+// so animating avatars trigger ZERO Jetpack Compose recompositions and ZERO per-avatar coroutines.
+private object PaperClock {
+    private const val DELAY_MS = 44L
+    var tickNanos by mutableLongStateOf(0L)
+        private set
+    private var subscribers = 0
+    private var running = false
+    private val callback = object : android.view.Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!running) return
+            tickNanos = frameTimeNanos
+            android.view.Choreographer.getInstance().postFrameCallbackDelayed(this, DELAY_MS)
+        }
+    }
+
+    fun acquire() {
+        subscribers += 1
+        if (!running && subscribers > 0) {
+            running = true
+            android.view.Choreographer.getInstance().postFrameCallback(callback)
+        }
+    }
+
+    fun release() {
+        subscribers = (subscribers - 1).coerceAtLeast(0)
+        if (subscribers == 0 && running) {
+            running = false
+            android.view.Choreographer.getInstance().removeFrameCallback(callback)
+        }
+    }
+}
+
+private object PaperSpriteCache {
+    private const val SIZE = 256
+    private const val HALF = 128f
+    val rect = android.graphics.RectF(-HALF, -HALF, HALF, HALF)
+    val bitmapPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val cache = android.util.LruCache<String, android.graphics.Bitmap>(64)
+
+    fun lightBody(context: Context, key: String, outline: Path, fillArgb: Int, edgeArgb: Int): android.graphics.Bitmap {
+        cache.get(key)?.let { return it }
+        val bmp = android.graphics.Bitmap.createBitmap(SIZE, SIZE, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(bmp)
+        c.translate(HALF, HALF)
+        val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            strokeCap = android.graphics.Paint.Cap.ROUND
+            strokeJoin = android.graphics.Paint.Join.ROUND
+        }
+        p.style = android.graphics.Paint.Style.FILL
+        p.color = fillArgb
+        c.drawPath(outline, p)
+
+        p.style = android.graphics.Paint.Style.STROKE
+        p.color = edgeArgb
+        p.alpha = 40
+        p.strokeWidth = 0.75f
+        c.drawPath(outline, p)
+
+        c.save()
+        c.clipPath(outline)
+        p.color = android.graphics.Color.WHITE
+        p.alpha = 25
+        p.strokeWidth = 0.45f
+        c.drawLines(PaperLibrary.fiberLines(context), p)
+        c.restore()
+
+        cache.put(key, bmp)
+        return bmp
+    }
+
+    fun darkBody(key: String, outline: Path, glass: DarkGlassPalette, strokeWidth: Float): android.graphics.Bitmap {
+        cache.get(key)?.let { return it }
+        val bmp = android.graphics.Bitmap.createBitmap(SIZE, SIZE, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(bmp)
+        c.translate(HALF, HALF)
+        val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            strokeCap = android.graphics.Paint.Cap.ROUND
+            strokeJoin = android.graphics.Paint.Join.ROUND
+        }
+        p.style = android.graphics.Paint.Style.FILL
+        p.alpha = 255
+        p.shader = android.graphics.LinearGradient(
+            0f, -115f, 0f, 115f,
+            intArrayOf(glass.top, glass.mid, glass.bottom),
+            floatArrayOf(0f, 0.48f, 1f),
+            android.graphics.Shader.TileMode.CLAMP,
+        )
+        c.drawPath(outline, p)
+
+        p.shader = null
+        p.style = android.graphics.Paint.Style.STROKE
+        p.color = glass.edge
+        p.strokeWidth = strokeWidth
+        c.drawPath(outline, p)
+
+        cache.put(key, bmp)
+        return bmp
+    }
+}
+
+@Composable
+fun BotAvatar(shape: String, color: String, image: String? = null, size: Dp = 48.dp, modifier: Modifier = Modifier, secondary: String? = null, ink: String? = null, paper: String? = null, motion: String? = "idle", animated: Boolean = false, groupOutline: Color? = null, identity: String = "") {
+    val bitmap = remember(image) { decodeDataImage(image) }
+    val inset = if (groupOutline == null) 0.dp else minOf(4.dp, size * .08f)
+    if (bitmap != null) {
+        val imageSize = size - inset * 2
         Box(modifier.size(size).padding(inset)) {
-            Image(bitmap.asImageBitmap(),null,Modifier.size(imageSize).clip(RoundedCornerShape(imageSize*.22f))
-                .then(if(groupOutline!=null) Modifier.border(inset,groupOutline,RoundedCornerShape(imageSize*.22f)) else Modifier),contentScale=ContentScale.Crop)
+            Image(
+                bitmap.asImageBitmap(), null,
+                Modifier.size(imageSize).clip(RoundedCornerShape(imageSize * .22f))
+                    .then(if (groupOutline != null) Modifier.border(inset, groupOutline, RoundedCornerShape(imageSize * .22f)) else Modifier),
+                contentScale = ContentScale.Crop,
+            )
         }
         return
     }
-    val context=LocalContext.current;val role=PaperLibrary.role(shape)
-    val model=remember(role){PaperLibrary.model(context,role)}
+    val context = LocalContext.current
+    val role = PaperLibrary.role(shape)
+    val model = remember(role) { PaperLibrary.model(context, role) }
     val driver = remember(role, identity) { PaperMotion(model, identity) }
     val requested = motion ?: "idle"
-    val targetLook=remember(shape,color,secondary,ink,paper){PaperLook.make(context,shape,color,secondary,ink,paper)}
-    var look by remember{mutableStateOf(targetLook)}
+    val targetLook = remember(role, color, secondary, ink, paper) { PaperLook.make(context, shape, color, secondary, ink, paper) }
+    var look by remember { mutableStateOf(targetLook) }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val isStaticPose = requested == "idle" || requested == "asleep" || requested == "sleep"
     val enabled = motion != null && paperAnimationEnabled() && lifecycle.isAtLeast(Lifecycle.State.RESUMED)
     val animateLook = enabled && (animated || !isStaticPose)
-    LaunchedEffect(targetLook, animateLook){
-        if(look === targetLook)return@LaunchedEffect
-        if(!animateLook){look=targetLook;return@LaunchedEffect}
-        val from=look;val start=withFrameNanos{it}
-        while(isActive){val t=withFrameNanos{((it-start)/420_000_000f).coerceIn(0f,1f)};look=targetLook.blend(from,1-(1-t).pow(3));if(t>=1f)break}
+
+    val completionDuration = remember(model) {
+        val work = model.work ?: return@remember null
+        if (model.workBase == null) return@remember null
+        model.clips[work.completionClip]?.duration
     }
-    LaunchedEffect(driver, motion, animated, enabled) {
+    var previousMotion by remember(driver) { mutableStateOf(requested) }
+    var completing by remember(driver) { mutableStateOf(false) }
+    val startingCompletion = enabled && previousMotion == "work" && requested == "idle" && completionDuration != null
+
+    LaunchedEffect(targetLook, animateLook) {
+        if (look === targetLook) return@LaunchedEffect
+        if (!animateLook) {
+            look = targetLook
+            return@LaunchedEffect
+        }
+        val from = look
+        val start = withFrameNanos { it }
+        while (isActive) {
+            val t = withFrameNanos { ((it - start) / 420_000_000f).coerceIn(0f, 1f) }
+            look = targetLook.blend(from, 1 - (1 - t).pow(3))
+            if (t >= 1f) break
+        }
+        look = targetLook
+    }
+
+    LaunchedEffect(driver, requested, enabled) {
+        val prev = previousMotion
+        previousMotion = requested
         if (!enabled) {
+            completing = false
             driver.reset(requested)
             return@LaunchedEffect
         }
-        var last = withFrameNanos { it }
-        driver.step(requested, last / 1e9, 0.0, ambient = animated)
-        if (!animated && isStaticPose && !driver.isCompleting) {
-            driver.reset(requested)
-            return@LaunchedEffect
-        }
-        while (isActive && (animated || !isStaticPose || driver.isCompleting)) {
-            val minStep = if (requested == "work" || driver.isCompleting) 1.0 / 30.0 else 1.0 / 20.0
-            withFrameNanos { now ->
-                val dt = (now - last) / 1e9
-                if (dt >= minStep) {
-                    driver.step(requested, now / 1e9, dt.coerceAtMost(0.064), ambient = animated)
-                    last = now
-                }
-            }
+        if (prev == "work" && requested == "idle" && completionDuration != null) {
+            completing = true
+            delay(((completionDuration + 0.15) * 1000.0).toLong().coerceAtLeast(100L))
+            completing = false
+        } else if (requested != "idle") {
+            completing = false
         }
     }
-    val displayed = if (enabled) driver.frame else remember(model, requested) { PaperLibrary.frame(model, requested, 0.0) }
-    val outline=displayed.outline?.let{points->Path().apply{moveTo(points[0],points[1]);var i=2;while(i+5<points.size){cubicTo(points[i],points[i+1],points[i+2],points[i+3],points[i+4],points[i+5]);i+=6};close()}} ?: remember(look){look.path()}
-    val fibers=remember{val rows=PaperLibrary.data(context).getJSONArray("fibers");(0 until rows.length()).map{PaperLibrary.floats(rows.getJSONArray(it))}}
-    val isDarkGlass=LocalSummonIsDark.current
-    val pigmentHex=remember(color){color.trim().uppercase()}
-    val glass=remember(pigmentHex,look.colors[0]){glassPaletteFor(pigmentHex,look.colors[0])}
-    Canvas(modifier.size(size)){
-        drawIntoCanvas{wrapper->
+
+    val shouldAnimate = enabled && (animated || !isStaticPose || completing || startingCompletion)
+    DisposableEffect(shouldAnimate) {
+        if (!shouldAnimate) return@DisposableEffect onDispose {}
+        PaperClock.acquire()
+        onDispose { PaperClock.release() }
+    }
+
+    val staticFrame = remember(model, requested) { PaperLibrary.frame(model, requested, 0.0) }
+    val fiberLines = remember(context) { PaperLibrary.fiberLines(context) }
+    val isDarkGlass = LocalSummonIsDark.current
+    val pigmentHex = remember(color) { color.trim().uppercase() }
+    val glass = remember(pigmentHex, look.colors[0]) { glassPaletteFor(pigmentHex, look.colors[0]) }
+    val glassShader = remember(glass) {
+        android.graphics.LinearGradient(
+            0f, -115f, 0f, 115f,
+            intArrayOf(glass.top, glass.mid, glass.bottom),
+            floatArrayOf(0f, 0.48f, 1f),
+            android.graphics.Shader.TileMode.CLAMP,
+        )
+    }
+    val lookKey = remember(role, color, secondary, ink, paper) {
+        "$role|$color|${secondary.orEmpty()}|${ink.orEmpty()}|${paper.orEmpty()}"
+    }
+    val paint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            strokeCap = android.graphics.Paint.Cap.ROUND
+            strokeJoin = android.graphics.Paint.Join.ROUND
+        }
+    }
+    val bodyMatrix = remember { android.graphics.Matrix() }
+    val eyeMatrix = remember { android.graphics.Matrix() }
+    val matrixVals = remember { FloatArray(9).apply { this[8] = 1f } }
+    val scratchBodyPath = remember { Path() }
+    val canUseSprite = look === targetLook && size <= 96.dp
+    val density = LocalDensity.current
+    val cachedSprite = remember(canUseSprite, isDarkGlass, lookKey, glass, size, inset, density) {
+        if (!canUseSprite) return@remember null
+        val outline = targetLook.cachedPath
+        if (isDarkGlass) {
+            val widthPx = with(density) { size.toPx() }
+            val insetPx = with(density) { inset.toPx() }
+            val scale = (widthPx - insetPx * 2f) / 316f * 1.5f
+            val strokeW = max(2.2f, 2.0f / max(scale, 0.2f))
+            val strokeBucket = (strokeW * 2f).roundToInt()
+            PaperSpriteCache.darkBody("D|$lookKey|$strokeBucket", outline, glass, strokeBucket / 2f)
+        } else {
+            PaperSpriteCache.lightBody(context, "L|$lookKey", outline, targetLook.argbColors[0], targetLook.argbColors[2])
+        }
+    }
+    val groupOutlineArgb = groupOutline?.toArgb()
+
+    Canvas(modifier.size(size)) {
+        val displayed = if (shouldAnimate) {
+            val tick = PaperClock.tickNanos
+            val now = (if (tick != 0L) tick else System.nanoTime()) / 1e9
+            driver.sample(requested, now, ambient = animated)
+        } else {
+            staticFrame
+        }
+        drawIntoCanvas { wrapper ->
             // Reserve room for the paper backing and separator within this canvas.
-            val scale=(this.size.width-inset.toPx()*2)/316*1.5f
-            val c=wrapper.nativeCanvas;val save=c.save();c.translate(this.size.width/2,this.size.height/2);c.scale(scale,scale)
-            val paint=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply{strokeCap=android.graphics.Paint.Cap.ROUND;strokeJoin=android.graphics.Paint.Join.ROUND}
-            fun fill(path:Path,slot:Int){paint.shader=null;paint.style=android.graphics.Paint.Style.FILL;paint.color=look.colors[slot].toArgb();c.drawPath(path,paint)}
-            fun matrix(a:FloatArray)=android.graphics.Matrix().apply{setValues(floatArrayOf(a[0],a[2],a[4],a[1],a[3],a[5],0f,0f,1f))}
-            val decoColor=if(isDarkGlass) glass.edge else look.colors[0].toArgb()
+            val scale = (this.size.width - inset.toPx() * 2) / 316 * 1.5f
+            val c = wrapper.nativeCanvas
+            val save = c.save()
+            c.translate(this.size.width / 2, this.size.height / 2)
+            c.scale(scale, scale)
+
+            fun setAffine(m: android.graphics.Matrix, a: FloatArray, offset: Int) {
+                matrixVals[0] = a[offset]
+                matrixVals[1] = a[offset + 2]
+                matrixVals[2] = a[offset + 4]
+                matrixVals[3] = a[offset + 1]
+                matrixVals[4] = a[offset + 3]
+                matrixVals[5] = a[offset + 5]
+                matrixVals[6] = 0f
+                matrixVals[7] = 0f
+                matrixVals[8] = 1f
+                m.setValues(matrixVals)
+            }
+
+            fun fill(path: Path, slot: Int) {
+                paint.shader = null
+                paint.style = android.graphics.Paint.Style.FILL
+                paint.color = look.argbColors[slot]
+                c.drawPath(path, paint)
+            }
+
+            val decoColor = if (isDarkGlass) glass.edge else look.argbColors[0]
             val arcs = if (motion == "work" && model.workBase == null) {
-                PaperLibrary.arcs(context, if (enabled) driver.age.toFloat() else 0f)
-            } else displayed.arcs
-            fun drawDots(){paint.shader=null;for(dot in displayed.dots){paint.style=android.graphics.Paint.Style.FILL;paint.color=decoColor;paint.alpha=(dot.alpha*255).toInt();if(dot.path!=null){val state=c.save();c.translate(dot.x,dot.y);c.rotate(dot.rotation);c.drawPath(dot.path,paint);c.restoreToCount(state)}else c.drawCircle(dot.x,dot.y,dot.radius,paint)};paint.alpha=255}
-            fun drawArcs(front:Boolean){paint.shader=null;for(a in arcs){paint.style=android.graphics.Paint.Style.STROKE;paint.color=decoColor;paint.alpha=(a.alpha*255).toInt();paint.strokeWidth=a.width;c.drawPath(if(front)a.front else a.back,paint)};paint.alpha=255}
-            drawArcs(false)
-            if(displayed.dotsBehind)drawDots()
-            val material=c.saveLayerAlpha(null,(displayed.alpha*255).toInt())
-            if(groupOutline!=null){
-                paint.shader=null;paint.style=android.graphics.Paint.Style.FILL_AND_STROKE;paint.color=groupOutline.toArgb();paint.strokeWidth=inset.toPx()/scale
-                if(!isDarkGlass){
-                    val backOutline=c.save();c.translate(4.5f,5.5f);c.rotate(-3f);c.concat(matrix(displayed.body));c.drawPath(outline,paint);c.restoreToCount(backOutline)
-                }
-                c.drawPath(Path(outline).apply{transform(matrix(displayed.body))},paint)
-            }
-            val body=Path(outline).apply{transform(matrix(displayed.body))}
-            if(isDarkGlass){
-                paint.style=android.graphics.Paint.Style.FILL
-                paint.alpha=255
-                paint.shader=android.graphics.LinearGradient(0f,-115f,0f,115f,intArrayOf(glass.top,glass.mid,glass.bottom),floatArrayOf(0f,0.48f,1f),android.graphics.Shader.TileMode.CLAMP)
-                c.drawPath(body,paint)
-                paint.shader=null
-                paint.style=android.graphics.Paint.Style.STROKE
-                paint.color=glass.edge
-                paint.strokeWidth=max(2.2f, 2.0f / max(scale, 0.2f))
-                c.drawPath(body,paint)
+                PaperLibrary.arcs(context, if (shouldAnimate) driver.age.toFloat() else 0f)
             } else {
-                val back=c.save();c.translate(4.5f,5.5f);c.rotate(-3f);c.concat(matrix(displayed.body));fill(outline,1);c.restoreToCount(back)
-                fill(body,0);paint.style=android.graphics.Paint.Style.STROKE;paint.color=look.colors[2].toArgb();paint.alpha=40;paint.strokeWidth=.75f;c.drawPath(body,paint);paint.alpha=255
+                displayed.arcs
             }
-            val face=c.save();c.clipPath(body)
-            if(!isDarkGlass){
-                paint.shader=null;paint.color=android.graphics.Color.WHITE;paint.alpha=25;paint.style=android.graphics.Paint.Style.STROKE;paint.strokeWidth=.45f
-                for(f in fibers){c.drawLine(f[0],f[1],f[0]+f[2],f[1]+f[3],paint)}
+
+            fun drawDots() {
+                if (displayed.dots.isEmpty()) return
+                paint.shader = null
+                paint.style = android.graphics.Paint.Style.FILL
+                for (dot in displayed.dots) {
+                    paint.color = decoColor
+                    paint.alpha = (dot.alpha * 255f).toInt().coerceIn(0, 255)
+                    if (dot.path != null) {
+                        val state = c.save()
+                        c.translate(dot.x, dot.y)
+                        if (dot.rotation != 0f) c.rotate(dot.rotation)
+                        c.drawPath(dot.path, paint)
+                        c.restoreToCount(state)
+                    } else {
+                        c.drawCircle(dot.x, dot.y, dot.radius, paint)
+                    }
+                }
+                paint.alpha = 255
             }
-            val eyeColor = if(isDarkGlass) 0xF5FFFFFF.toInt() else look.colors[3].toArgb()
-            paint.shader=null
-            for(e in displayed.eyes){if(e.size<11)continue;val eye=c.save();c.concat(matrix(e.copyOfRange(4,10)));paint.style=android.graphics.Paint.Style.FILL;paint.color=eyeColor;paint.alpha=(e[10]*(if(isDarkGlass) 245f else 255f)).toInt();val r=min(e[2],e[3])/2;c.drawRoundRect(e[0],e[1],e[0]+e[2],e[1]+e[3],r,r,paint);c.restoreToCount(eye)}
-            paint.alpha=255;c.restoreToCount(face);c.restoreToCount(material)
-            if(!displayed.dotsBehind)drawDots()
-            displayed.notification?.let{n->paint.shader=null;paint.style=android.graphics.Paint.Style.FILL;paint.color=android.graphics.Color.rgb(106,146,186);c.drawCircle(n[0],n[1],n[2],paint)}
-            drawArcs(true);c.restoreToCount(save)
+
+            fun drawArcs(front: Boolean) {
+                if (arcs.isEmpty()) return
+                paint.shader = null
+                paint.style = android.graphics.Paint.Style.STROKE
+                for (a in arcs) {
+                    paint.color = decoColor
+                    paint.alpha = (a.alpha * 255f).toInt().coerceIn(0, 255)
+                    paint.strokeWidth = a.width
+                    c.drawPath(if (front) a.front else a.back, paint)
+                }
+                paint.alpha = 255
+            }
+
+            drawArcs(false)
+            if (displayed.dotsBehind) drawDots()
+
+            val needsLayer = displayed.alpha < 0.995f
+            val material = if (needsLayer) c.saveLayerAlpha(null, (displayed.alpha * 255f).toInt().coerceIn(0, 255)) else -1
+
+            val baseOutline = displayed.outlinePath ?: look.cachedPath
+            val isIdentity = displayed.isIdentityBody
+            val bodyPath = if (isIdentity) {
+                baseOutline
+            } else {
+                setAffine(bodyMatrix, displayed.body, 0)
+                scratchBodyPath.set(baseOutline)
+                scratchBodyPath.transform(bodyMatrix)
+                scratchBodyPath
+            }
+
+            if (groupOutlineArgb != null) {
+                paint.shader = null
+                paint.style = android.graphics.Paint.Style.FILL_AND_STROKE
+                paint.color = groupOutlineArgb
+                paint.strokeWidth = inset.toPx() / scale
+                if (!isDarkGlass) {
+                    val backOutline = c.save()
+                    c.translate(4.5f, 5.5f)
+                    c.rotate(-3f)
+                    if (!isIdentity) c.concat(bodyMatrix)
+                    c.drawPath(baseOutline, paint)
+                    c.restoreToCount(backOutline)
+                }
+                c.drawPath(bodyPath, paint)
+            }
+
+            val sprite = if (displayed.outlinePath == null) cachedSprite else null
+            if (sprite != null) {
+                if (!isDarkGlass) {
+                    val back = c.save()
+                    c.translate(4.5f, 5.5f)
+                    c.rotate(-3f)
+                    if (!isIdentity) c.concat(bodyMatrix)
+                    fill(baseOutline, 1)
+                    c.restoreToCount(back)
+                }
+                val front = c.save()
+                if (!isIdentity) c.concat(bodyMatrix)
+                c.drawBitmap(sprite, null, PaperSpriteCache.rect, PaperSpriteCache.bitmapPaint)
+                c.restoreToCount(front)
+            } else if (isDarkGlass) {
+                paint.style = android.graphics.Paint.Style.FILL
+                paint.alpha = 255
+                paint.shader = glassShader
+                c.drawPath(bodyPath, paint)
+                paint.shader = null
+                paint.style = android.graphics.Paint.Style.STROKE
+                paint.color = glass.edge
+                paint.strokeWidth = max(2.2f, 2.0f / max(scale, 0.2f))
+                c.drawPath(bodyPath, paint)
+            } else {
+                val back = c.save()
+                c.translate(4.5f, 5.5f)
+                c.rotate(-3f)
+                if (!isIdentity) c.concat(bodyMatrix)
+                fill(baseOutline, 1)
+                c.restoreToCount(back)
+                fill(bodyPath, 0)
+                paint.style = android.graphics.Paint.Style.STROKE
+                paint.color = look.argbColors[2]
+                paint.alpha = 40
+                paint.strokeWidth = .75f
+                c.drawPath(bodyPath, paint)
+                paint.alpha = 255
+            }
+
+            val face = c.save()
+            c.clipPath(bodyPath)
+            if (!isDarkGlass && sprite == null) {
+                paint.shader = null
+                paint.color = android.graphics.Color.WHITE
+                paint.alpha = 25
+                paint.style = android.graphics.Paint.Style.STROKE
+                paint.strokeWidth = .45f
+                c.drawLines(fiberLines, paint)
+            }
+            val eyeColor = if (isDarkGlass) 0xF5FFFFFF.toInt() else look.argbColors[3]
+            val eyeAlphaScale = if (isDarkGlass) 245f else 255f
+            paint.shader = null
+            paint.style = android.graphics.Paint.Style.FILL
+            for (e in displayed.eyes) {
+                if (e.size < 11) continue
+                val eye = c.save()
+                setAffine(eyeMatrix, e, 4)
+                c.concat(eyeMatrix)
+                paint.color = eyeColor
+                paint.alpha = (e[10] * eyeAlphaScale).toInt().coerceIn(0, 255)
+                val r = min(e[2], e[3]) / 2
+                c.drawRoundRect(e[0], e[1], e[0] + e[2], e[1] + e[3], r, r, paint)
+                c.restoreToCount(eye)
+            }
+            paint.alpha = 255
+            c.restoreToCount(face)
+            if (needsLayer) c.restoreToCount(material)
+
+            if (!displayed.dotsBehind) drawDots()
+            displayed.notification?.let { n ->
+                paint.shader = null
+                paint.style = android.graphics.Paint.Style.FILL
+                paint.color = android.graphics.Color.rgb(106, 146, 186)
+                c.drawCircle(n[0], n[1], n[2], paint)
+            }
+            drawArcs(true)
+            c.restoreToCount(save)
         }
     }
 }
 
 private data class DarkGlassPalette(val top: Int, val mid: Int, val bottom: Int, val edge: Int)
+
+private val glassCache = HashMap<String, DarkGlassPalette>()
 
 private val glassPresets: Map<String, Array<String>> = mapOf(
     "#867399" to arrayOf("#C6AEE3", "#9C84BA", "#745D91", "#DEC9F7"),
@@ -510,21 +944,27 @@ private val glassPresets: Map<String, Array<String>> = mapOf(
 )
 
 private fun glassPaletteFor(hex: String, fallback: Color): DarkGlassPalette {
+    val cacheKey = "$hex|${fallback.toArgb()}"
+    glassCache[cacheKey]?.let { return it }
     val preset = glassPresets[hex]
-    if (preset != null) {
-        return DarkGlassPalette(
+    val built = if (preset != null) {
+        DarkGlassPalette(
             top = summonColor(preset[0]).copy(alpha = 0.86f).toArgb(),
             mid = summonColor(preset[1]).copy(alpha = 0.76f).toArgb(),
             bottom = summonColor(preset[2]).copy(alpha = 0.88f).toArgb(),
             edge = summonColor(preset[3]).copy(alpha = 0.76f).toArgb(),
         )
+    } else {
+        fun mix(c: Float, target: Float, t: Float): Float = (c + (target - c) * t).coerceIn(0f, 1f)
+        val r = fallback.red; val g = fallback.green; val b = fallback.blue
+        DarkGlassPalette(
+            top = Color(mix(r, 1f, 0.36f), mix(g, 1f, 0.36f), mix(b, 1f, 0.36f), 0.86f).toArgb(),
+            mid = Color(mix(r, 1f, 0.14f), mix(g, 1f, 0.14f), mix(b, 1f, 0.14f), 0.76f).toArgb(),
+            bottom = Color(mix(r, 0f, 0.16f), mix(g, 0f, 0.16f), mix(b, 0f, 0.16f), 0.88f).toArgb(),
+            edge = Color(mix(r, 1f, 0.54f), mix(g, 1f, 0.54f), mix(b, 1f, 0.54f), 0.76f).toArgb(),
+        )
     }
-    fun mix(c: Float, target: Float, t: Float): Float = (c + (target - c) * t).coerceIn(0f, 1f)
-    val r = fallback.red; val g = fallback.green; val b = fallback.blue
-    return DarkGlassPalette(
-        top = Color(mix(r, 1f, 0.36f), mix(g, 1f, 0.36f), mix(b, 1f, 0.36f), 0.86f).toArgb(),
-        mid = Color(mix(r, 1f, 0.14f), mix(g, 1f, 0.14f), mix(b, 1f, 0.14f), 0.76f).toArgb(),
-        bottom = Color(mix(r, 0f, 0.16f), mix(g, 0f, 0.16f), mix(b, 0f, 0.16f), 0.88f).toArgb(),
-        edge = Color(mix(r, 1f, 0.54f), mix(g, 1f, 0.54f), mix(b, 1f, 0.54f), 0.76f).toArgb(),
-    )
+    if (glassCache.size >= 128) glassCache.clear()
+    glassCache[cacheKey] = built
+    return built
 }

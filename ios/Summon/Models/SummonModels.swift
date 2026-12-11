@@ -856,10 +856,36 @@ extension SummonAvatar {
 }
 
 enum SummonDate {
+    private final class Cache: @unchecked Sendable {
+        private let lock = NSLock()
+        private let fractional: ISO8601DateFormatter = {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return f
+        }()
+        private let plain = ISO8601DateFormatter()
+        private var entries: [String: Date?] = [:]
+
+        func parse(_ value: String) -> Date? {
+            lock.lock()
+            if let cached = entries[value] {
+                lock.unlock()
+                return cached
+            }
+            let parsed = fractional.date(from: value) ?? plain.date(from: value)
+            if entries.count >= 2048 {
+                entries.removeAll(keepingCapacity: true)
+            }
+            entries[value] = parsed
+            lock.unlock()
+            return parsed
+        }
+    }
+
+    private static let cache = Cache()
+
     static func parse(_ value: String?) -> Date? {
-        guard let value else { return nil }
-        let format = ISO8601DateFormatter()
-        format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return format.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+        guard let value, !value.isEmpty else { return nil }
+        return cache.parse(value)
     }
 }
