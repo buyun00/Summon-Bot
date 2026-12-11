@@ -168,6 +168,7 @@ html.dark .summon-paper::after { display: none; }
   position: relative;
   flex: none;
   overflow: visible;
+  vertical-align: middle;
 }
 img.summon-bot-face {
   display: block;
