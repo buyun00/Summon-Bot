@@ -664,10 +664,11 @@ export class ActivationNerves {
     const targetBotId = this.eggBotId() || botMaintenanceLeadId;
     const roomName = this.platform.store.get('rooms', task.room_id)?.name || task.room_id;
     const summaryList = items.map(i => `「${i.title}」(${i.task_id.slice(0, 8)})`).join('、');
+    const roomShort = String(task.room_id).slice(0, 8);
     const tension = this.platform.field.postTension({
       domain: 'team.reflect',
-      subject: `reflect:room:${task.room_id}`,
-      summary: `群「${roomName}」刚累计完成 ${items.length} 次真实任务交付：${summaryList}。请静默复盘近期执行轨迹，按决策权直接分类落地：(1) 团队内部可自主消化的改善——如交付前自检清单、视觉/构建 QA 约定、单项目避坑，请直接用 save_file 原地合并写进对应项目知识（knowledge/projects/...）或群成员技能/记忆即可，无需用户审批，严禁为此发 record_idea；(2) 跨群本机工具/环境实操避坑或用户长期取向，直接用 manage_settings({ action: "record_capability_memory", experience_text: "...", experience_section: "工具实操与避坑经验" }) 写入 host-experience.md；(3) 仅当确需用户拍板新建/停用长期专员、拆分独立群或改动付费/红线策略时，才调用 record_idea 递交决策卡，否则静默结案。`,
+      subject: `reflect:room:${roomShort}`,
+      summary: `群「${roomName}」刚累计完成 ${items.length} 次真实任务交付：${summaryList}。请静默复盘近期执行轨迹，按决策权直接分类落地：(1) 单项目基线/口径/避坑请直接调 record_memory({ scope: "room", room: "${roomName}", topic, section, text }) 原地覆盖写入该项目活规矩板（长手册用 save_file 原地合并进 knowledge/projects/<slug>/，严禁按轮次新建流水文件），无需用户审批，严禁为此发 record_idea；(2) 跨群本机工具/环境实操避坑或用户长期取向，调 record_memory({ scope: "host_experience", topic, section, text }) 写入 host-experience.md；(3) 仅当确需用户拍板新建/停用长期专员、拆分独立群或改动付费/红线策略时，才调用 record_idea 递交决策卡，否则静默结案。`,
       visibility: 'domain_private',
       room_id: task.room_id,
       owner_hint: targetBotId,
@@ -698,20 +699,22 @@ export class ActivationNerves {
     const targetBotId = this.eggBotId() || botMaintenanceLeadId;
     const roomName = this.platform.store.get('rooms', roomId)?.name || roomId;
     const parts = [`群「${roomName}」刚完成新一轮记忆沉淀`];
+    if (summaryMeta.updatedProjectMemory) parts.push('更新了项目活规矩板');
     if (summaryMeta.updatedHostProfile) parts.push('更新了 host-profile.md');
+    if (summaryMeta.updatedHostExperience) parts.push('更新了 host-experience.md');
     if (summaryMeta.updatedKnowledgePaths?.length) parts.push(`更新了共享知识 ${summaryMeta.updatedKnowledgePaths.join('、')}`);
 
     const tension = this.platform.field.postTension({
       domain: 'team.reflect',
       subject: 'reflect:platform:memory',
-      summary: `${parts.join('，')}。请以全平台视角静默复盘：团队内部规范、交付自检与跨群工具实操避坑请直接原地融进 host-experience.md（用 manage_settings({ action: "record_capability_memory", experience_text: "...", experience_section: "..." })）或对应项目知识文档，无需用户审批、不要发 record_idea；仅在确需用户拍板新建/停用长期专员、拆分独立群或改动账号/红线策略时，才调用 record_idea 递交决策卡。`,
+      summary: `${parts.join('，')}。请以全平台视角静默复盘：单项目规矩与避坑调 record_memory({ scope: "room", room: "${roomName}", topic, section, text }) 写入对应群项目活规矩板；跨项目工具/环境实操避坑调 record_memory({ scope: "host_experience", topic, section, text }) 原地槽位覆写 host-experience.md；无需用户审批、不要发 record_idea；仅在确需用户拍板新建/停用长期专员、拆分独立群或改动账号/红线策略时，才调用 record_idea 递交决策卡。`,
       visibility: 'shared_signal',
       room_id: roomId,
       owner_hint: targetBotId,
-      evidence_refs: [{ kind: 'external_event', id: `dream:${roomId}:${summaryMeta.through || nowMs}`, at: nowIso }],
+      evidence_refs: [{ kind: 'external_event', id: `dream:${String(roomId).slice(0, 8)}:${String(summaryMeta.through || nowMs).slice(0, 8)}`, at: nowIso }],
       energy: 0.6,
       expires_in_hours: 48,
-      meta: { reflection_kind: 'memory_consolidated', room_id: roomId, ...summaryMeta },
+      meta: { reflection_kind: 'memory_consolidated', room_short_id: String(roomId).slice(0, 8), room_name: roomName, ...summaryMeta },
     }, { kind: 'platform', id: 'platform' });
 
     this.triggerFieldActivate(targetBotId, tension, {

@@ -176,6 +176,10 @@ class SummonStore(private val app: Context) {
         private set
     var summonDetail by mutableStateOf<SummonJson>(SummonJson.Null)
         private set
+    var roomMemoryRevisions by mutableStateOf<Map<String, Int>>(emptyMap())
+        private set
+    var hostExperienceRevision by mutableStateOf(0)
+        private set
     val fieldBadgeCount: Int get() = fieldActiveTensions + fieldOpenIdeas
     var roomExecutions by mutableStateOf<Map<String, List<SummonJson>>>(emptyMap())
         private set
@@ -2024,12 +2028,28 @@ class SummonStore(private val app: Context) {
                                     isConnected = true
                                     when (event) {
                                         is SummonStreamEvent.NodeChanged -> if (event.nodeID == activeNodeID) {
-                                            activeRoomID?.takeIf { event.roomID == null || it == event.roomID }?.let { scheduleActiveRoomRefresh(it) }
-                                            scheduleRefresh(includeRemote = false, delayMs = if (event.roomID == null) 180L else 1500L)
+                                            when (event.eventType) {
+                                                "room_memory" -> {
+                                                    val key = event.roomID ?: ""
+                                                    roomMemoryRevisions = roomMemoryRevisions + (key to ((roomMemoryRevisions[key] ?: 0) + 1))
+                                                }
+                                                "host_experience" -> hostExperienceRevision += 1
+                                                else -> {
+                                                    activeRoomID?.takeIf { event.roomID == null || it == event.roomID }?.let { scheduleActiveRoomRefresh(it) }
+                                                    scheduleRefresh(includeRemote = false, delayMs = if (event.roomID == null) 180L else 1500L)
+                                                }
+                                            }
                                         } else scheduleRemoteRefresh(event.nodeID)
-                                        is SummonStreamEvent.Change -> {
-                                            activeRoomID?.takeIf { event.roomID == null || it == event.roomID }?.let { scheduleActiveRoomRefresh(it) }
-                                            scheduleRefresh(delayMs = if (event.roomID == null) 180L else 1500L)
+                                        is SummonStreamEvent.Change -> when (event.eventType) {
+                                            "room_memory" -> {
+                                                val key = event.roomID ?: ""
+                                                roomMemoryRevisions = roomMemoryRevisions + (key to ((roomMemoryRevisions[key] ?: 0) + 1))
+                                            }
+                                            "host_experience" -> hostExperienceRevision += 1
+                                            else -> {
+                                                activeRoomID?.takeIf { event.roomID == null || it == event.roomID }?.let { scheduleActiveRoomRefresh(it) }
+                                                scheduleRefresh(delayMs = if (event.roomID == null) 180L else 1500L)
+                                            }
                                         }
                                         SummonStreamEvent.Connected -> {
                                             activeRoomID?.let { scheduleActiveRoomRefresh(it) }
@@ -2151,6 +2171,7 @@ class SummonStore(private val app: Context) {
         draftReplies = emptyMap(); draftReferences = emptyMap(); draftTaskIds = emptyMap(); draftTaskTitles = emptyMap(); activeRoomID = null; historyEpoch = null; lastSyncAt = null
         modelSummary = SummonJson.Null
         fieldActiveTensions = 0; fieldOpenIdeas = 0; openIdeas = emptyList(); proactiveSettings = SummonJson.Null; fieldOverview = SummonJson.Null; summonDetail = SummonJson.Null
+        roomMemoryRevisions = emptyMap(); hostExperienceRevision = 0
     }
 
     private fun snapshotFile(): File? {

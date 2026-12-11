@@ -259,8 +259,8 @@ class SummonEventStream(private val client: SummonApiClient) {
 sealed class SummonStreamEvent {
     data object Connected : SummonStreamEvent()
     data object KeepAlive : SummonStreamEvent()
-    data class NodeChanged(val nodeID: String, val roomID: String?) : SummonStreamEvent()
-    data class Change(val roomID: String?) : SummonStreamEvent()
+    data class NodeChanged(val nodeID: String, val roomID: String?, val eventType: String? = null) : SummonStreamEvent()
+    data class Change(val roomID: String?, val eventType: String? = null) : SummonStreamEvent()
 }
 
 private class SummonSseParser {
@@ -306,8 +306,10 @@ private class SummonSseParser {
             val payload = runCatching { SummonJson.parse(lines.joinToString("\n")) }.getOrNull()
             val type = payload?.get("type")?.string ?: name
             if (type == "connected") return SummonStreamEvent.Connected
-            if (type == "node.event" && payload != null) payload["nodeId"].string?.let { return SummonStreamEvent.NodeChanged(it, payload["event"]["roomId"].string) }
-            return SummonStreamEvent.Change(payload?.get("roomId")?.string)
+            if (type == "node.event" && payload != null) payload["nodeId"].string?.let {
+                return SummonStreamEvent.NodeChanged(it, payload["event"]["roomId"].string, payload["event"]["type"].string)
+            }
+            return SummonStreamEvent.Change(payload?.get("roomId")?.string, type)
         }
         if (value.startsWith(":")) {
             hasComment = true

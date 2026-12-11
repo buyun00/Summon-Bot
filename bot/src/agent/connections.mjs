@@ -205,6 +205,26 @@ export function normalizeModelCatalog(catalog) {
     if (Object.keys(cleaned).length) engineRouting[engineId] = cleaned;
   }
 
+  const searchRouting = {};
+  const rawSearch = catalog?.searchRouting && typeof catalog.searchRouting === 'object' && !Array.isArray(catalog.searchRouting)
+    ? catalog.searchRouting : {};
+  for (const toolKey of ['web_search', 'x_search']) {
+    const cfg = rawSearch[toolKey];
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
+    const cleanIds = list => [...new Set((Array.isArray(list) ? list : [])
+      .filter(id => typeof id === 'string' && connById.has(id.trim()))
+      .map(id => id.trim()))];
+    const disable = cleanIds(cfg.disable);
+    const disableSet = new Set(disable);
+    const prefer = cleanIds(cfg.prefer).filter(id => !disableSet.has(id));
+    if (prefer.length || disable.length) {
+      searchRouting[toolKey] = {
+        ...(prefer.length ? { prefer } : {}),
+        ...(disable.length ? { disable } : {}),
+      };
+    }
+  }
+
   const rawAuto = catalog?.autoConfig && typeof catalog.autoConfig === 'object' ? catalog.autoConfig : {};
   const autoConfig = {
     customized: rawAuto.customized === true,
@@ -222,6 +242,7 @@ export function normalizeModelCatalog(catalog) {
     autoGrantPurposeConnections: catalog?.autoGrantPurposeConnections !== false,
     roleRouting,
     engineRouting,
+    searchRouting,
     autoConfig,
   };
 }

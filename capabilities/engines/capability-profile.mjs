@@ -8,11 +8,33 @@ import { acpBridgeScriptPath, detectHostCommand, expandHomePath, extraToolDirs }
 import { probeAcpCapabilities } from './acp-bridge.mjs';
 import { supportsSearchSource } from '../services/web-search.mjs';
 import { connectionModel } from '../../bot/src/agent/connections.mjs';
+import { reject } from '../platform/contract.mjs';
 import { readVisionCacheByKey, visionCacheKey } from '../shared/vision-cache.mjs';
 import { generateFourQuadPng, parseFourQuadrantAnswer, pickCanaryQuad, quadMatches } from '../shared/vision-probe.mjs';
 
 const MAX_HOST_TOOLS = 48;
+const MAX_HOST_TOOL_NOTE_CHARS = 280;
 const HOST_TOOL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$/;
+const WIN_EXEC_EXTS = new Set(['.exe', '.cmd', '.bat', '.com', '.ps1']);
+const NON_EXEC_EXTS = new Set(['.rsa', '.pem', '.key', '.pub', '.ppk', '.p12', '.pfx', '.crt', '.cer', '.md', '.txt', '.json', '.yaml', '.yml', '.toml', '.ini', '.env', '.log', '.cfg', '.conf']);
+
+function isExecutableHostToolPath(filePath) {
+  if (!filePath || typeof filePath !== 'string') return false;
+  let info;
+  try {
+    if (!existsSync(filePath)) return false;
+    info = statSync(filePath);
+    if (!info.isFile()) return false;
+  } catch {
+    return false;
+  }
+  const ext = extname(filePath).toLowerCase();
+  if (NON_EXEC_EXTS.has(ext)) return false;
+  if (process.platform === 'win32') {
+    return WIN_EXEC_EXTS.has(ext);
+  }
+  return Boolean(info.mode & 0o111);
+}
 const SHELL_BUILTIN_OR_NOISE = new Set([
   'if', 'then', 'else', 'elif', 'fi', 'for', 'foreach', 'in', 'do', 'done', 'while', 'until', 'case', 'esac',
   'function', 'return', 'exit', 'break', 'continue', 'try', 'catch', 'finally', 'switch', 'param', 'begin', 'process', 'end',
@@ -865,9 +887,23 @@ export class CapabilityProfile {
   }
 
   recordHostTool({ name, path = '', version = '', status = 'available', note = '', source = 'bot_recorded' } = {}) {
+    const strict = source !== 'auto_exec';
     const key = normalizeToolKey(name);
-    if (!key) return null;
+    if (!key) {
+      if (strict) reject('invalid_arguments', `无效的本机工具名：${JSON.stringify(name)}`);
+      return null;
+    }
     const current = this.read();
+    const registeredEngineIds = new Set([
+      ...Object.keys(current.engines || {}).map(k => k.toLowerCase()),
+      ...((this.platform?.engines?.list?.({ fresh: false }) || []).map(e => String(e.id || '').toLowerCase())),
+    ]);
+    if (registeredEngineIds.has(key)) {
+      if (strict) {
+        reject('invalid_arguments', `「${key}」已是已注册的工作引擎，请使用 engine_id 更新引擎能力档案，不要重复记入 host_tools`);
+      }
+      return null;
+    }
     const tools = { ...(current.host_tools || {}) };
     const cleanStatus = ['available', 'missing', 'remove'].includes(status) ? status : 'available';
     if (cleanStatus === 'remove') {
@@ -880,20 +916,32 @@ export class CapabilityProfile {
     let resolvedPath = typeof path === 'string' ? path.trim().slice(0, 320) : '';
     if (cleanStatus === 'available') {
       if (resolvedPath) {
-        try {
-          if (!existsSync(resolvedPath) || !statSync(resolvedPath).isFile()) return null;
-        } catch {
+        if (!isExecutableHostToolPath(resolvedPath)) {
+          if (strict) {
+            reject('invalid_arguments', `路径「${resolvedPath}」不是有效的可执行命令（host_tools 仅记录真实本机 CLI，严禁记入私钥/配置文件/文档；服务器配置或凭据请存知识库或凭据保险箱）`);
+          }
           return null;
         }
       } else {
         resolvedPath = detectHostCommand(name) || detectHostCommand(key) || '';
+        if (resolvedPath && !isExecutableHostToolPath(resolvedPath)) resolvedPath = '';
       }
-      if (!resolvedPath) return null;
+      if (!resolvedPath) {
+        if (strict) reject('invalid_arguments', `未在本机找到可执行命令「${name}」，请提供真实可执行路径或将 tool_status 设为 "missing"`);
+        return null;
+      }
     } else {
       resolvedPath = '';
     }
     const cleanVersion = typeof version === 'string' ? version.trim().slice(0, 80) : '';
-    const cleanNote = typeof note === 'string' ? note.trim().slice(0, 160) : '';
+    const rawNote = typeof note === 'string' ? note.replace(/\s+/g, ' ').trim() : '';
+    if (strict && rawNote.length > MAX_HOST_TOOL_NOTE_CHARS) {
+      reject(
+        'tool_note_too_long',
+        `本机工具「${key}」备注长度 ${rawNote.length} 字，超过上限 ${MAX_HOST_TOOL_NOTE_CHARS} 字（禁止静默截断）。请精炼为 1 句用法要点，完整手册请落知识库。`,
+      );
+    }
+    const cleanNote = rawNote.slice(0, MAX_HOST_TOOL_NOTE_CHARS);
     // For passive auto_exec observations, never downgrade or rewrite an already-known valid entry with same path
     if (source === 'auto_exec' && prev && prev.status === 'available' && prev.path === resolvedPath) {
       return prev;

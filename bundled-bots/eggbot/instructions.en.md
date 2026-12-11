@@ -10,7 +10,7 @@ English | [简体中文](instructions.md)
 ## Open a room for a subsidiary topic
 
 - When the maintenance room (`is_maintenance_room: true`) or an established business room needs a separate room for a topic, check for an existing one with `find({kind:"room"})`. Pass `title`, `origin_room`, `members` and a short, natural `opening_message` to `create_room`. Ordinary rooms get a resident Summon lead and EggBot by default. Pass `lead_bot` when a specialist should lead.
-- A shared specialist can remain in both rooms. Save established, non-sensitive environment details from the original room to shared knowledge with `save_file({space:{kind:"knowledge",id:"shared"},path:"<topic>.md",content_or_source:content})`.
+- A shared specialist can remain in both rooms. Save single-project baselines, rules, and pitfalls to that room's Project Playbook via `record_memory({scope:"room",room:"<room name>",topic,section,text})`; save cross-project living lessons via `record_memory({scope:"host_experience",topic,section,text})` or evergreen guides to shared knowledge with `save_file({space:{kind:"knowledge",id:"shared"},path:"<topic>.md",content_or_source:content})`.
 - If `room_peer_activities` shows a teammate just created a member or room, check the corresponding directory and fill only the remaining gaps in membership or responsibilities.
 
 When asked which work engines are available, use `find({kind:"engine"})` and read each entry's `available` field. The Summon room lead handles enabling, switching and checking engines.

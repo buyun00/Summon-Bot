@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
-import { readHostExperience, readHostProfile, writeHostExperience, writeHostProfile } from '../../../capabilities/bot-management/folders.mjs';
+import {
+  mutateHostExperience,
+  mutateHostProfile,
+  mutateRoomMemory,
+  readHostExperience,
+  readHostProfile,
+  readRoomMemory,
+  resolveRoomMemoryKey,
+} from '../../../capabilities/memory/store.mjs';
 import { validateKnowledgeRelPath } from '../../../capabilities/knowledge/service.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
 import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
@@ -23,10 +31,13 @@ const KEEP_LIVE_TAIL_MESSAGES = 15;
 const DREAM_TIMEOUT_MS = 90_000;
 const MAX_DREAM_CHUNK_TOKENS = 120_000;
 const MAX_SINGLE_DETAILS_CHARS = 12_000;
+const MAX_PROJECT_MEMORY_OPS = 4;
 const MAX_HOST_PROFILE_APPENDS = 2;
 const MAX_HOST_EXPERIENCE_OPS = 3;
 const MAX_KNOWLEDGE_UPDATES = 2;
 const RETRY_BACKOFF_MS = 5 * 60_000;
+const DIRECT_ROOM_MIN_MESSAGES = 12;
+const ROUND_LOG_FILENAME_RE = /(?:^|[/_-])(?:第?\d+轮|r\d{1,3}[a-z]?|cutover|切版|复盘轮次|流水账)/i;
 
 const LIVE_SESSION_STATUSES = new Set([
   'opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'needs_input', 'awaiting_input',
@@ -47,35 +58,43 @@ const TRANSIENT_HOST_PROFILE_PATTERNS = [
 ];
 
 const DREAM_SYSTEM_PROMPT = [
-  '你是 Summon Bot 的后台异步记忆与活经验整理器（RoomDreamer）。你只负责把新增群对话提纯为精炼的增量记忆变更，并按需把已确认的长期取向、重复踩坑、新探通工具路径或实测环境变更增量融回活经验与共享文档（新覆旧、不堆废话）。',
+  '你是 Summon Bot 的后台异步记忆整理器（RoomDreamer）。你只负责把新增群对话提纯为精炼的增量记忆变更，严格按「项目/群活规矩」「全局活经验」「个人画像」「长青知识」四层各归其位（新覆旧、按 [topic] 槽位覆盖、绝不造流水账）。',
   '',
-  '## 任务一：`memory_ops`（四区群活体记忆增量编辑操作，总字数由宿主硬控 ≤2500 字）',
+  '## 任务一：`memory_ops`（四区群短期活体记忆增量编辑，总字数硬控 ≤2800 字、单条 ≤240 字）',
   LIVING_ROOM_MEMORY_RULES,
   LIVING_MEMORY_PATCH_SPEC,
   '- 凡 `active_anchors`（当前未结案任务或在途活跃工作会话）列出的事项，必须保留或写入 `open_loops` 区，绝不能提前删除；若 `active_anchors` 为空且对话已给出明确终局（如问题已解决/已发布），请及时清理旧的失败断点与过时 `open_loops`。',
+  '- 若本段全为寒暄/无长期价值对话且 `previous_room_memory` 为空，直接输出 `memory_ops: []`（严禁编造“无新增事项”占位条）。',
   '',
-  '## 任务二：`host_profile_append`（跨群永久个人画像与底线，默认 `[]`）',
-  '- 仅当本段对话中出现**用户明确拍板、可跨群长期复用的身份背景/沟通偏好/硬红线**且 `current_host_profile` 尚未记录（或需替换旧表述）时输出，单次最多 2 条，每条 `rule` ≤120 字；',
-  '- **严格排除**：单项目目录/构建规矩（写项目知识库）、工具/套餐取向与 CLI 踩坑（写任务三 `host_experience_ops`）、临时调试端口、一次性授权、任何密钥/密码/Token。',
+  '## 任务二：`project_memory_ops`（当前群「项目活规矩板」，同群与工作引擎共读，默认 `[]`，单次最多 4 条）',
+  '- 吸收本项目的稳定现状与避坑，每条必须带稳定小写 `topic` 槽位（同 `topic` 原地覆写，绝不堆叠；无需填任何房间 ID；单条 ≤300 字）：',
+  '  1. `项目基线与现状`：当前线上/测试部署基线、生效版本/回滚点、关键仓库与架构锚点；',
+  '  2. `生效口径与红线`：本项目用户拍板的视觉/交互/发布/自检硬口径；',
+  '  3. `实操避坑与探针口径`：本项目的真实节点名、固定探针账号、高频踩坑与排障要点。',
+  '- 若旧版本/旧口径已过时，复用相同 `topic` 原地覆盖或传 `remove: true` 删除；完整长手册落文档后只在此留 1 句断言 + 路径指针。',
   '',
-  '## 任务三：`host_experience_ops`（本机活经验 `host-experience.md`，Bot 与工作引擎共读，默认 `[]`）',
-  '- 容忍偶发单次试错，只提炼真正值得记住的 3 类短句（单次最多 3 条，每条 `text` ≤140 字）：',
-  '  1. **用户工具取向与套餐/资源原则**（`section: "用户取向与资源原则"`）：用户随口表达的账号用途、额度省用原则、工具偏好或长期纠偏；',
-  '  2. **重复出现的同类环境/CLI 踩坑（2次+或确认的宿主机怪癖）**（`section: "工具实操与避坑经验"`）；',
-  '  3. **新探通并跑成功的本机工具路径或调用套路**（`section: "工具实操与避坑经验"`）。',
-  '- 用 `replaces` 关键词直接覆盖过时旧条，保持极薄可读；严禁密钥/密码/Token 或单项目私有琐事。',
+  '## 任务三：`host_profile_append`（跨群永久个人画像与底线，默认 `[]`，单次最多 2 条）',
+  '- 仅当出现**用户明确拍板、可跨群长期复用的身份背景/沟通偏好/通用工程红线**且 `current_host_profile` 尚未记录（或需替换旧表述）时输出，每条带 `topic` 槽位、`section`（`身份与沟通偏好` | `通用工程与交互红线`）与 `text`（≤220 字）；',
+  '- **严格排除**：单项目规矩（写任务二 `project_memory_ops`）、工具/套餐取向与 CLI 踩坑（写任务四 `host_experience_ops`）、临时端口、一次性授权、任何密钥/密码/Token。',
   '',
-  '## 任务四：`knowledge_updates`（共享/项目知识文档原地融合更新，默认 `[]`）',
-  '- 仅当本段对话中出现**经实测确认的真实环境、服务、端口、项目规矩或架构变更**且值得跨群复查时输出，单次最多 2 篇；`path` 必须是 `knowledge/` 下的合法 `.md` 相对路径（禁止 `_index.md`）；若 `current_knowledge_index` 已有对应主题文档请复用其路径；',
-  '- **优先原地融合（新覆旧）**：传 `section`（如 `## 部署与发布`）即可原地替换同名小节，或在传 `replaces` 时原地替换过时条目；仅新增全新主题小节时才追加；严禁写入私钥正文/Token/密码（统一引用 `{{vault:<id>.<key>}}`）。',
+  '## 任务四：`host_experience_ops`（跨项目本机活经验 `host-experience.md`，默认 `[]`，单次最多 3 条）',
+  '- **仅收跨项目通用经验**（单项目规矩/节点名/切版演练一律放任务二 `project_memory_ops`，绝不写进本区！），每条必须带 `topic` 槽位与 `text`（≤300 字）：',
+  '  1. `用户取向与资源原则`：跨项目的账号用途、额度省用原则、工作引擎/模型选择取向；',
+  '  2. `工具实操与避坑经验`：跨项目复现的宿主机环境/CLI 踩坑或新探通的本机工具调用套路。',
+  '- 同主题必须复用既有 `topic`（或 `replaces`）原地覆盖，绝不叠多条冲突规则；过时规则传 `remove: true`。',
   '',
-  '## 任务五：`close_prompts` 与 `close_ideas`（未闭环提问与建议翻篇复核，默认 `[]`）',
+  '## 任务五：`knowledge_updates`（跨项目长青知识或大型项目专题文档原地合并，默认 `[]`，单次最多 2 篇）',
+  '- 仅当出现**跨项目长青通用模式**（根目录 `<topic>.md`）或**结构完整的大型项目架构/运维手册**（`projects/<slug>/<topic>.md`）且已有明确实测变更时原地合并；',
+  '- **严禁按轮次/版本号/日期新建碎片流水文件**（如 `第31轮.md`、`r29c切版.md`、`xxx-cutover.md`），单轮过程产物应留群消息或用 `project_memory_ops` 更新当前状态槽位；',
+  '- 严禁写入私钥正文/Token/密码（统一引用 `{{vault:<id>.<key>}}`）。',
+  '',
+  '## 任务六：`close_prompts` 与 `close_ideas`（未闭环提问与建议翻篇复核，默认 `[]`）',
   '- 仅当输入包含 `open_prompts` 或 `open_ideas` 时核查：',
   '  1. 对 `open_prompts`：若本段对话已用文字回答、改变方向、彻底翻篇或任务已结案，输出 `{"message_id":"...","reason":"15字内原因"}` 关闭；**若确实仍在等用户长期提供密钥/素材/拍板且未被取消，必须保留，绝不因放得久而误关**；',
   '  2. 对 `open_ideas`：若该建议提议的约定、调整或问题在本群后续对话中已经落地或前提已过时失效，输出 `{"idea_id":"...","reason":"15字内原因"}` 退场；仍具价值待用户拍板则保留。',
   '',
   '## 严格输出格式（只输出单个合法 JSON 对象，不加 Markdown 代码块或任何额外说明）',
-  '{"memory_ops":[{"op":"add","section":"open_loops","text":"..."},{"op":"update","id":"L1","text":"..."},{"op":"remove","id":"L2"}],"host_profile_append":[{"section":"类别","rule":"<=120字","replaces":"可选旧表述关键字"}],"host_experience_ops":[{"section":"用户取向与资源原则|工具实操与避坑经验","text":"<=140字","replaces":"可选旧表述关键字"}],"knowledge_updates":[{"path":"topic-name.md","mode":"merge","section":"可选小节标题(用于原地替换)","summary":"变更简述","content":"精简 Markdown 要点"}],"close_prompts":[{"message_id":"...","reason":"15字内原因"}],"close_ideas":[{"idea_id":"...","reason":"15字内原因"}]}',
+  '{"memory_ops":[{"op":"add","section":"open_loops","text":"..."},{"op":"update","id":"L1","text":"..."},{"op":"remove","id":"L2"}],"project_memory_ops":[{"topic":"pvp-server-prod","section":"项目基线与现状|生效口径与红线|实操避坑与探针口径","text":"<=300字","replaces":"可选旧表述关键字","remove":false}],"host_profile_append":[{"topic":"style-slug","section":"身份与沟通偏好|通用工程与交互红线","text":"<=220字","replaces":"可选旧表述关键字"}],"host_experience_ops":[{"topic":"tool-slug","section":"用户取向与资源原则|工具实操与避坑经验","text":"<=300字","replaces":"可选旧表述关键字","remove":false}],"knowledge_updates":[{"path":"topic-name.md","mode":"merge","section":"可选小节标题(用于原地替换)","summary":"变更简述","content":"精简 Markdown 要点"}],"close_prompts":[{"message_id":"...","reason":"15字内原因"}],"close_ideas":[{"idea_id":"...","reason":"15字内原因"}]}',
 ].join('\n');
 
 function formatDateTag(ts = Date.now()) {
@@ -188,6 +207,12 @@ export class RoomDreamer {
         continue;
       }
 
+      // Skip trivial short direct rooms until they have real conversational substance.
+      if (room.mode === 'direct' && !snapshot.summary?.summary && snapshot.messages.length < DIRECT_ROOM_MIN_MESSAGES) {
+        this.quietRooms.set(room.id, { stamp, until: Infinity });
+        continue;
+      }
+
       const lastMsgMs = Date.parse(snapshot.messages.at(-1)?.createdAt || 0) || 0;
       const idleMs = lastMsgMs > 0 ? Math.max(0, nowMs - lastMsgMs) : 0;
       const anchors = this.collectActiveAnchors(room.id);
@@ -197,7 +222,8 @@ export class RoomDreamer {
 
       // When settled idle with no active tasks/sessions, digest the final tail too so stale failure loops close cleanly.
       if (snapshot.messages.length <= KEEP_LIVE_TAIL_MESSAGES) {
-        const worthFinalizingTail = Boolean(snapshot.summary?.summary) || snapshot.messages.length >= 4;
+        const minForFresh = room.mode === 'direct' ? DIRECT_ROOM_MIN_MESSAGES : 6;
+        const worthFinalizingTail = Boolean(snapshot.summary?.summary) || snapshot.messages.length >= minForFresh;
         if (!worthFinalizingTail) {
           this.quietRooms.set(room.id, { stamp, until: Infinity });
           continue;
@@ -282,13 +308,27 @@ export class RoomDreamer {
       if (!chunkCount) return;
 
       const throughMessage = candidates[chunkCount - 1];
+      const roomMemorySnap = readRoomMemory(this.platform.dataRoot, roomId);
+      const projectMemory = roomMemorySnap.content.trim();
+      const roomShortId = resolveRoomMemoryKey(this.platform.dataRoot, roomId);
       const hostProfileSnap = readHostProfile(this.platform.dataRoot);
       const hostProfile = hostProfileSnap.content.trim();
       const hostExpSnap = readHostExperience(this.platform.dataRoot);
       const hostExperience = hostExpSnap.content.trim();
-      const knowledgeIndex = (this.platform.knowledge?.list?.() || [])
-        .slice(0, 30)
-        .map(({ path, title, summary }) => ({ path, title, summary }));
+      const boundWs = snapshot.room?.workspace?.id
+        ? this.platform.workspaceRecords?.().find(w => w.id === snapshot.room.workspace.id)
+        : null;
+      const knowledgeSplit = this.platform.knowledge?.listForContext?.({
+        roomName: snapshot.room?.name || '',
+        workspaceName: boundWs?.name || '',
+        workspacePath: boundWs?.path || '',
+        projectMemoryContent: projectMemory,
+        maxEvergreen: 20,
+        maxProject: 10,
+      });
+      const knowledgeIndex = knowledgeSplit
+        ? [...knowledgeSplit.evergreen, ...knowledgeSplit.projectDocs]
+        : (this.platform.knowledge?.list?.() || []).slice(0, 20).map(({ path, title }) => ({ path, title }));
       const activeAnchors = this.collectActiveAnchors(roomId);
       const openPrompts = (this.platform.room?.listOpenPrompts?.(roomId, userName) || []).map(item => ({
         message_id: item.message_id,
@@ -309,9 +349,10 @@ export class RoomDreamer {
         }));
 
       const payload = {
-        room: { id: roomId, name: snapshot.room?.name || roomId },
+        room: { short_id: roomShortId, name: snapshot.room?.name || roomShortId },
         trigger: triggerReason,
         previous_room_memory: formatLivingMemoryForPrompt(snapshot.summary?.summary),
+        current_project_memory: projectMemory || null,
         active_anchors: activeAnchors,
         ...(openPrompts.length ? { open_prompts: openPrompts } : {}),
         ...(openIdeas.length ? { open_ideas: openIdeas } : {}),
@@ -358,18 +399,19 @@ export class RoomDreamer {
         fallbackTextField: 'room_memory',
         sanitize: value => this.runtime.clean(value),
       });
-      const cleanMemory = applied?.text || '';
-      const parsed = applied?.parsed || null;
-      if (!cleanMemory) {
+      if (!applied) {
         this.backoffUntil.set(roomId, Date.now() + RETRY_BACKOFF_MS);
         return;
       }
+      const cleanMemory = applied.empty ? '' : (applied.text || '');
+      const parsed = applied.parsed || null;
 
       const latestStored = this.platform.store.get('room-public-history', roomId);
       if ((latestStored?.through ?? null) !== (snapshot.summary?.through ?? null)) return;
 
-      const updatedHostProfile = this.applyHostProfileAppends(parsed?.host_profile_append, hostProfileSnap.mtime_ms);
-      const updatedHostExperience = this.applyHostExperienceOps(parsed?.host_experience_ops, hostExpSnap.mtime_ms);
+      const updatedProjectMemory = this.applyProjectMemoryOps(roomId, parsed?.project_memory_ops, roomMemorySnap);
+      const updatedHostProfile = this.applyHostProfileAppends(parsed?.host_profile_append, hostProfileSnap);
+      const updatedHostExperience = this.applyHostExperienceOps(parsed?.host_experience_ops, hostExpSnap);
       const updatedKnowledgePaths = this.applyKnowledgeUpdates(parsed?.knowledge_updates);
       const openPromptIdSet = new Set(openPrompts.map(item => item.message_id));
       const openIdeaIdSet = new Set(openIdeas.map(item => item.idea_id));
@@ -422,6 +464,7 @@ export class RoomDreamer {
       try {
         this.platform.nerves?.noteMemoryConsolidated?.(roomId, {
           through: saved?.through || throughMessage.id,
+          updatedProjectMemory,
           updatedHostProfile,
           updatedHostExperience,
           updatedKnowledgePaths,
@@ -432,6 +475,7 @@ export class RoomDreamer {
         trigger: triggerReason,
         digested_messages: chunkCount,
         through: saved?.through || throughMessage.id,
+        updated_project_memory: updatedProjectMemory,
         updated_host_profile: updatedHostProfile,
         updated_host_experience: updatedHostExperience,
         updated_knowledge_paths: updatedKnowledgePaths,
@@ -444,128 +488,155 @@ export class RoomDreamer {
     }
   }
 
-  applyHostProfileAppends(items, expectedMtimeMs = null) {
+  /**
+   * Apply [topic]-slotted ops with optimistic mtime check (preserving mtime=0 for brand-new files).
+   * On concurrent conflict, re-read once and merge ONLY ops whose topic was NOT touched concurrently,
+   * so parallel room dreams never drop unrelated topics while newer manual edits stay protected.
+   */
+  applySlottedOpsWithMergeRetry(readFn, mutateFn, ops, beforeSnap) {
+    const expectedMtimeMs = beforeSnap ? (beforeSnap.mtime_ms ?? 0) : null;
+    const first = mutateFn(ops, { expectedMtimeMs, strict: false });
+    if (!first?.conflict) return first;
+    const freshSnap = readFn();
+    const beforeByTopic = new Map(
+      (beforeSnap?.entries || []).filter(e => e.topic).map(e => [e.topic, `${e.section}|${e.text}`]),
+    );
+    const freshByTopic = new Map(
+      (freshSnap?.entries || []).filter(e => e.topic).map(e => [e.topic, `${e.section}|${e.text}`]),
+    );
+    const safeOps = ops.filter(op => {
+      const slug = String(op.topic || '').trim().toLowerCase().replace(/^\[+|\]+$/g, '');
+      if (!slug) return false;
+      // If file was newly created concurrently and already contains this topic, or this topic changed concurrently, defer to newer write.
+      if (beforeByTopic.get(slug) !== freshByTopic.get(slug)) return false;
+      // For brand-new file created concurrently with freeform human text, avoid clobbering unslotted edits via replaces
+      if (op.replaces && !beforeSnap?.content && freshSnap?.content) return false;
+      return true;
+    });
+    if (!safeOps.length) return { skipped: true, conflict: true };
+    return mutateFn(safeOps, { expectedMtimeMs: freshSnap?.mtime_ms ?? 0, strict: false });
+  }
+
+  applyProjectMemoryOps(roomId, items, beforeSnap = null) {
     if (!Array.isArray(items) || !items.length) return false;
-    const valid = [];
+    const ops = [];
     for (const item of items) {
-      if (valid.length >= MAX_HOST_PROFILE_APPENDS) break;
+      if (ops.length >= MAX_PROJECT_MEMORY_OPS) break;
       if (!item || typeof item !== 'object') continue;
-      const rule = typeof item.rule === 'string' ? item.rule.replace(/\s+/g, ' ').trim() : '';
-      const section = typeof item.section === 'string' ? item.section.replace(/\s+/g, ' ').trim().slice(0, 32) : '';
-      const replaces = typeof item.replaces === 'string' ? item.replaces.replace(/\s+/g, ' ').trim() : '';
-      if (!rule || rule.length > 160) continue;
-      if (this.hasSecret(rule) || this.hasSecret(section) || this.hasSecret(replaces)) continue;
-      if (TRANSIENT_HOST_PROFILE_PATTERNS.some(re => re.test(rule) || re.test(section))) continue;
-      valid.push({ section, rule: rule.slice(0, 120), replaces });
+      const remove = item.remove === true || item.op === 'remove';
+      const topic = typeof item.topic === 'string' ? item.topic.trim() : '';
+      const section = typeof item.section === 'string' ? item.section.trim() : '';
+      const replaces = typeof item.replaces === 'string' ? item.replaces.trim() : '';
+      const rawText = typeof (item.text ?? item.rule ?? item.content) === 'string'
+        ? String(item.text ?? item.rule ?? item.content).replace(/\s+/g, ' ').trim()
+        : '';
+      if (!topic && !(remove && replaces)) continue;
+      if (!remove && !rawText) continue;
+      if (this.hasSecret(topic) || this.hasSecret(section) || this.hasSecret(replaces) || this.hasSecret(rawText)) continue;
+      ops.push({
+        ...(topic ? { topic } : {}),
+        ...(section ? { section } : {}),
+        ...(rawText ? { text: rawText } : {}),
+        ...(replaces ? { replaces } : {}),
+        ...(remove ? { remove: true } : {}),
+      });
     }
-    if (!valid.length) return false;
-
+    if (!ops.length) return false;
     try {
-      const snap = readHostProfile(this.platform.dataRoot);
-      if (expectedMtimeMs !== null && snap.mtime_ms && Math.abs(snap.mtime_ms - expectedMtimeMs) > 50) {
-        return false; // Respect newer manual edit made while dreaming
-      }
-      const currentRaw = snap.content.replace(/\r\n/g, '\n').trim();
-      const lines = currentRaw ? currentRaw.split('\n') : [];
-      let changed = false;
-      for (const { section, rule, replaces } of valid) {
-        const entry = section ? `- ${section}：${rule}` : `- ${rule}`;
-        const lowerRule = rule.toLowerCase();
-        if (lines.some(line => line.toLowerCase().includes(lowerRule))) continue;
-
-        let replacedIdx = -1;
-        if (replaces && replaces.length >= 2) {
-          const needle = replaces.toLowerCase();
-          replacedIdx = lines.findIndex(line => line.toLowerCase().includes(needle));
-        }
-        if (replacedIdx >= 0) {
-          lines[replacedIdx] = entry;
-          changed = true;
-        } else {
-          lines.push(entry);
-          changed = true;
-        }
-      }
-      if (!changed) return false;
-      const nextContent = lines.join('\n').trim();
-      if (nextContent.length > 8000) return false;
-      const res = writeHostProfile(this.platform.dataRoot, nextContent, { expectedMtimeMs: expectedMtimeMs !== null ? snap.mtime_ms : null });
-      if (res?.skipped) return false;
-      try { this.platform.rebuildKnowledgeIndex?.(); } catch {}
+      const res = this.applySlottedOpsWithMergeRetry(
+        () => readRoomMemory(this.platform.dataRoot, roomId),
+        (batch, opts) => mutateRoomMemory(this.platform.dataRoot, roomId, batch, opts),
+        ops,
+        beforeSnap,
+      );
+      if (res?.skipped || !res?.changed) return false;
+      try { this.platform.emit?.('room_memory', { roomId }); } catch {}
       return true;
     } catch {
       return false;
     }
   }
 
-  applyHostExperienceOps(items, expectedMtimeMs = null) {
+  applyHostProfileAppends(items, beforeSnap = null) {
     if (!Array.isArray(items) || !items.length) return false;
-    const valid = [];
+    const ops = [];
     for (const item of items) {
-      if (valid.length >= MAX_HOST_EXPERIENCE_OPS) break;
+      if (ops.length >= MAX_HOST_PROFILE_APPENDS) break;
       if (!item || typeof item !== 'object') continue;
-      const text = typeof item.text === 'string' ? item.text.replace(/\s+/g, ' ').trim() : '';
-      const rawSection = typeof item.section === 'string' ? item.section.replace(/\s+/g, ' ').trim() : '';
-      const section = /取向|偏好|套餐|额度|资源/.test(rawSection) ? '用户取向与资源原则' : '工具实操与避坑经验';
+      const remove = item.remove === true || item.op === 'remove';
+      const rawText = typeof (item.text ?? item.rule) === 'string'
+        ? String(item.text ?? item.rule).replace(/\s+/g, ' ').trim()
+        : '';
+      const section = typeof item.section === 'string' ? item.section.replace(/\s+/g, ' ').trim() : '';
       const replaces = typeof item.replaces === 'string' ? item.replaces.replace(/\s+/g, ' ').trim() : '';
-      if (!text || text.length > 180) continue;
-      if (this.hasSecret(text) || this.hasSecret(replaces)) continue;
-      if (TRANSIENT_HOST_PROFILE_PATTERNS.some(re => re.test(text))) continue;
-      valid.push({ section, text: text.slice(0, 140), replaces });
+      const topic = typeof item.topic === 'string' && item.topic.trim()
+        ? item.topic.trim()
+        : (section ? section.slice(0, 32) : rawText.slice(0, 24));
+      if (!topic && !(remove && replaces)) continue;
+      if (!remove && !rawText) continue;
+      if (this.hasSecret(rawText) || this.hasSecret(section) || this.hasSecret(replaces) || this.hasSecret(topic)) continue;
+      if (TRANSIENT_HOST_PROFILE_PATTERNS.some(re => re.test(rawText) || re.test(section))) continue;
+      ops.push({
+        ...(topic ? { topic } : {}),
+        ...(section ? { section } : {}),
+        ...(rawText ? { text: rawText } : {}),
+        ...(replaces ? { replaces } : {}),
+        ...(remove ? { remove: true } : {}),
+      });
     }
-    if (!valid.length) return false;
-
+    if (!ops.length) return false;
     try {
-      const snap = readHostExperience(this.platform.dataRoot);
-      if (expectedMtimeMs !== null && snap.mtime_ms && Math.abs(snap.mtime_ms - expectedMtimeMs) > 50) {
-        return false; // Never overwrite fresher manual Settings edit
-      }
-      const sections = new Map([
-        ['用户取向与资源原则', []],
-        ['工具实操与避坑经验', []],
-      ]);
-      let activeSec = '工具实操与避坑经验';
-      for (const rawLine of snap.content.replace(/\r\n/g, '\n').split('\n')) {
-        const line = rawLine.trim();
-        if (!line) continue;
-        if (line.startsWith('##')) {
-          const title = line.replace(/^#+\s*/, '').trim();
-          activeSec = /取向|偏好|套餐|额度|资源/.test(title) ? '用户取向与资源原则' : '工具实操与避坑经验';
-          continue;
-        }
-        if (line.startsWith('#')) continue;
-        sections.get(activeSec).push(line.startsWith('-') ? line : `- ${line}`);
-      }
+      const res = this.applySlottedOpsWithMergeRetry(
+        () => readHostProfile(this.platform.dataRoot),
+        (batch, opts) => mutateHostProfile(this.platform.dataRoot, batch, opts),
+        ops,
+        beforeSnap,
+      );
+      if (res?.skipped || !res?.changed) return false;
+      try {
+        this.platform.rebuildKnowledgeIndex?.();
+        this.platform.emit?.('host_profile');
+      } catch {}
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
-      let changed = false;
-      for (const { section, text, replaces } of valid) {
-        const list = sections.get(section);
-        const entry = `- ${text}`;
-        const lower = text.toLowerCase();
-        if (list.some(l => l.toLowerCase().includes(lower))) continue;
-        let idx = -1;
-        if (replaces && replaces.length >= 2) {
-          const needle = replaces.toLowerCase();
-          idx = list.findIndex(l => l.toLowerCase().includes(needle));
-        }
-        if (idx >= 0) {
-          list[idx] = entry;
-        } else {
-          list.push(entry);
-          if (list.length > 24) list.splice(0, list.length - 24);
-        }
-        changed = true;
-      }
-      if (!changed) return false;
-      const out = [];
-      for (const [title, list] of sections.entries()) {
-        if (!list.length) continue;
-        out.push(`## ${title}`, ...list, '');
-      }
-      const nextContent = out.join('\n').trim();
-      if (nextContent.length > 15_000) return false;
-      const res = writeHostExperience(this.platform.dataRoot, nextContent, { expectedMtimeMs: expectedMtimeMs !== null ? snap.mtime_ms : null });
-      if (res?.skipped) return false;
+  applyHostExperienceOps(items, beforeSnap = null) {
+    if (!Array.isArray(items) || !items.length) return false;
+    const ops = [];
+    for (const item of items) {
+      if (ops.length >= MAX_HOST_EXPERIENCE_OPS) break;
+      if (!item || typeof item !== 'object') continue;
+      const remove = item.remove === true || item.op === 'remove';
+      const rawText = typeof item.text === 'string' ? item.text.replace(/\s+/g, ' ').trim() : '';
+      const section = typeof item.section === 'string' ? item.section.replace(/\s+/g, ' ').trim() : '';
+      const replaces = typeof item.replaces === 'string' ? item.replaces.replace(/\s+/g, ' ').trim() : '';
+      const topic = typeof item.topic === 'string' && item.topic.trim()
+        ? item.topic.trim()
+        : (replaces ? replaces.slice(0, 32) : rawText.slice(0, 24));
+      if (!topic && !(remove && replaces)) continue;
+      if (!remove && !rawText) continue;
+      if (this.hasSecret(rawText) || this.hasSecret(replaces) || this.hasSecret(topic)) continue;
+      if (TRANSIENT_HOST_PROFILE_PATTERNS.some(re => re.test(rawText))) continue;
+      ops.push({
+        ...(topic ? { topic } : {}),
+        ...(section ? { section } : {}),
+        ...(rawText ? { text: rawText } : {}),
+        ...(replaces ? { replaces } : {}),
+        ...(remove ? { remove: true } : {}),
+      });
+    }
+    if (!ops.length) return false;
+    try {
+      const res = this.applySlottedOpsWithMergeRetry(
+        () => readHostExperience(this.platform.dataRoot),
+        (batch, opts) => mutateHostExperience(this.platform.dataRoot, batch, opts),
+        ops,
+        beforeSnap,
+      );
+      if (res?.skipped || !res?.changed) return false;
       try {
         this.platform.rebuildKnowledgeIndex?.();
         this.platform.emit?.('host_experience');
@@ -658,6 +729,7 @@ export class RoomDreamer {
         continue;
       }
       if (relPath === '_index.md' || !relPath.toLowerCase().endsWith('.md')) continue;
+      if (!this.platform.knowledge.exists(relPath) && ROUND_LOG_FILENAME_RE.test(relPath)) continue;
       if (this.hasSecret(relPath) || this.hasSecret(summary) || this.hasSecret(rawContent)) continue;
 
       try {

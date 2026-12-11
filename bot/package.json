@@ -1,6 +1,6 @@
 {
   "name": "@summon/bot",
-  "version": "0.8.44",
+  "version": "0.8.45",
   "description": "Summon Bot Pi runtime with a durable inbox and platform object tools",
   "type": "module",
   "engines": {

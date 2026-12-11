@@ -20,7 +20,7 @@
 
 早期多个成员共用系统提示的开头，以便复用模型前缀缓存。一次新群里需要有人长期跟进业务，EggBot 却把自己当成主控，亲自去调查。仅在本轮消息里提醒它“你是 EggBot”，仍会让它读到互相冲突的职责。
 
-现在系统提示先写当前成员的身份和职责。EggBot 的群内工具允许查人、建人、组群、发言和保存资料，工作引擎由负责业务的成员调用。需要补位时，EggBot 先用 `find` 查团队目录，有合适人选就用 `configure_room` 邀入原群，确定存在长期空缺才用 `create_bot` 建立岗位并交接第一项工作。[身份组装](../bot/src/agent/system-prompt.mjs#L88-L95) · [群内工具选择](../bot/src/agent/turn-tools.mjs#L252-L257) · [快读时的岗位判断](../bot/src/runtime/fast-read-decision.mjs#L18-L25)
+现在系统提示先写当前成员的身份和职责。EggBot 的群内工具允许查人、建人、组群、发言、按作用域沉淀记忆（`record_memory`，含项目活规矩板与跨项目全局活经验）和保存资料，工作引擎由负责业务的成员调用。普通专员默认只向当前群的项目活规矩板写入单项目规矩与避坑，全局层（`host_experience` / `host_profile`）由群主、EggBot 与后台 `RoomDreamer` 统一维护。需要补位时，EggBot 先用 `find` 查团队目录，有合适人选就用 `configure_room` 邀入原群，确定存在长期空缺才用 `create_bot` 建立岗位并交接第一项工作。[身份组装](../bot/src/agent/system-prompt.mjs) · [群内工具选择](../bot/src/agent/turn-tools.mjs) · [快读时的岗位判断](../bot/src/runtime/fast-read-decision.mjs#L18-L25)
 
 ## 同一个需求的三种预期行为
 

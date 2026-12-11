@@ -486,7 +486,7 @@ globalThis.SummonModels = (() => {
       if (Array.isArray(engRes?.discovered)) view.discoveredTools = engRes.discovered;
       if (engRes?.known_tools && typeof engRes.known_tools === 'object') view.knownTools = engRes.known_tools;
       if (expRes) {
-        view.hostExperience = { content: String(expRes.content || ''), updated_at: expRes.updated_at || null, loaded: true };
+        view.hostExperience = { content: String(expRes.content || ''), updated_at: expRes.updated_at || null, mtime_ms: Number(expRes.mtime_ms) || 0, loaded: true };
       }
       syncRoutingDraft(data);
       reconcileEditor(data);
@@ -1083,7 +1083,7 @@ globalThis.SummonModels = (() => {
       if (Array.isArray(engRes?.discovered)) view.discoveredTools = engRes.discovered;
       if (engRes?.known_tools && typeof engRes.known_tools === 'object') view.knownTools = engRes.known_tools;
       if (expRes) {
-        view.hostExperience = { content: String(expRes.content || ''), updated_at: expRes.updated_at || null, loaded: true };
+        view.hostExperience = { content: String(expRes.content || ''), updated_at: expRes.updated_at || null, mtime_ms: Number(expRes.mtime_ms) || 0, loaded: true };
       }
       syncRoutingDraft(data);
       invalidateSidebar?.();
@@ -1093,17 +1093,25 @@ globalThis.SummonModels = (() => {
   }
 
   async function saveHostExperience(form) {
-    if (view.savingExperience || !bindings) return;
-    const content = String(form.elements.content?.value || '').slice(0, 16384);
+    if (view.savingExperience || !bindings || !view.hostExperience?.loaded) return;
+    const content = String(form.elements.content?.value || '');
     view.savingExperience = true;
     notifyRender(true);
     try {
-      const saved = await bindings.api('/api/host-experience', 'PUT', { content });
+      const payload = { content, ...(typeof view.hostExperience?.mtime_ms === 'number' ? { expected_mtime_ms: view.hostExperience.mtime_ms } : {}) };
+      const saved = await bindings.api('/api/host-experience', 'PUT', payload);
       view.hostExperienceDraft = null;
-      view.hostExperience = { content: String(saved?.content || ''), updated_at: saved?.updated_at || null, loaded: true };
-      bindings.toast(view.hostExperience.content ? '本机活习惯已保存（Bot 与工作工具同步生效）' : '本机活习惯已清空');
+      view.hostExperience = { content: String(saved?.content || ''), updated_at: saved?.updated_at || null, mtime_ms: Number(saved?.mtime_ms) || 0, loaded: true };
+      bindings.toast(view.hostExperience.content ? '全局活经验已保存（Bot 与工作工具同步生效）' : '全局活经验已清空');
     } catch (error) {
       bindings.toast(error.message || '保存失败', true);
+      if (error?.status === 409) {
+        try {
+          const fresh = await bindings.api('/api/host-experience');
+          view.hostExperienceDraft = null;
+          view.hostExperience = { content: String(fresh?.content || ''), updated_at: fresh?.updated_at || null, mtime_ms: Number(fresh?.mtime_ms) || 0, loaded: true };
+        } catch {}
+      }
     } finally {
       view.savingExperience = false;
       notifyRender(true);
@@ -1202,15 +1210,15 @@ globalThis.SummonModels = (() => {
     const experienceBlock = `<div class="models-experience-card">
       <div class="models-section-heading">
         <div>
-          <h3>Summon 记住的活习惯与避坑经验（host-experience.md）</h3>
-          <p class="models-section-desc">纯人话记录你的工具取向、套餐原则与本机实操避坑——Bot 与所有工作工具共同直读，随时可手改，后台反思不会覆盖你的最新手改。</p>
+          <h3>跨项目全局活经验（host-experience.md）</h3>
+          <p class="models-section-desc">记录跨项目的工具取向、资源原则与宿主机通用避坑——Bot 与所有工作工具共同直读（单项目基线与避坑请在对应群详情的「项目活规矩」查看与编辑）。随时可手改，后台反思不会覆盖你的最新手改。</p>
         </div>
       </div>
       <form id="host-experience-form" class="settings-host-profile-form">
-        <textarea name="content" rows="5" maxlength="16384" placeholder="例如：&#10;## 用户取向与资源原则&#10;- Codex 是公司 Pro 随便用；AGY / Grok 自费 Plus 省着用，非多模态或查 X 别轻易动&#10;- 搜 X 实时动态优先用 Grok&#10;&#10;## 工具实操与避坑经验&#10;- Windows PowerShell 5.1 用分号不认 &&" ${view.savingExperience ? 'disabled' : ''}>${esc(view.hostExperienceDraft !== undefined && view.hostExperienceDraft !== null ? view.hostExperienceDraft : (exp.content || ''))}</textarea>
+        <textarea name="content" rows="5" maxlength="6000" placeholder="例如：&#10;## 用户取向与资源原则&#10;- [work-engine-policy] Codex 优先承担写代码与深排障；AGY 省着用，侧重多模态与前端视觉&#10;&#10;## 工具实操与避坑经验&#10;- [powershell-syntax] Windows PowerShell 5.1 用分号不认 &&" ${!exp.loaded || view.savingExperience ? 'disabled' : ''}>${esc(view.hostExperienceDraft !== undefined && view.hostExperienceDraft !== null ? view.hostExperienceDraft : (exp.content || ''))}</textarea>
         <div class="settings-host-profile-foot">
           <span class="settings-host-profile-meta">${esc(expMeta)}</span>
-          <button type="submit" class="primary-button small-button" ${view.savingExperience ? 'disabled' : ''}>${view.savingExperience ? '保存中…' : '保存活习惯'}</button>
+          <button type="submit" class="primary-button small-button" ${!exp.loaded || view.savingExperience ? 'disabled' : ''}>${view.savingExperience ? '保存中…' : '保存全局经验'}</button>
         </div>
       </form>
     </div>`;
@@ -1587,7 +1595,14 @@ globalThis.SummonModels = (() => {
     },
     syncHostExperience: exp => {
       if (!exp || typeof exp !== 'object') return;
-      view.hostExperience = { content: String(exp.content || ''), updated_at: exp.updated_at || null, loaded: true };
+      const hasUnsavedDraft = Boolean(
+        view.hostExperience?.loaded
+        && view.hostExperienceDraft !== undefined
+        && view.hostExperienceDraft !== null
+        && view.hostExperienceDraft !== view.hostExperience.content
+      );
+      if (hasUnsavedDraft) return;
+      view.hostExperience = { content: String(exp.content || ''), updated_at: exp.updated_at || null, mtime_ms: Number(exp.mtime_ms) || 0, loaded: true };
     },
     invalidate: () => { view.loadedAt = 0; },
     current: () => view.summary,

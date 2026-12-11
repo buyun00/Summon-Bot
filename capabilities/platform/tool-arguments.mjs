@@ -452,6 +452,27 @@ export function normalizeToolArgs(platform, name, rawArgs, context) {
       }
       break;
     }
+    case 'record_memory': {
+      const scope = args.scope || 'room';
+      args.scope = scope;
+      if (scope === 'room') {
+        if (args.room == null || args.room === '') {
+          if (currentRoomId) args.room = currentRoomId;
+          else reject('invalid_arguments', '在非群聊上下文写入项目活规矩时，请提供目标群名或 8 位短 ID（room）');
+        } else {
+          const rawRoom = typeof args.room === 'string' ? args.room : args.room?.id;
+          const resolved = platform.resolveHandle(args.room, 'room', context);
+          const resolvedId = typeof resolved === 'string' ? resolved : resolved?.id;
+          if (!resolvedId || !platform.store.get('rooms', resolvedId)) {
+            reject('room_not_found', `未找到目标群 ${JSON.stringify(rawRoom)}；在当前群内请直接省略 room 参数，跨群请传群名或 8 位短 ID。`, 404);
+          }
+          args.room = resolved;
+        }
+      } else {
+        delete args.room;
+      }
+      break;
+    }
     case 'manage_update': {
       if (args.room != null) args.room = platform.resolveHandle(args.room, 'room', context);
       break;

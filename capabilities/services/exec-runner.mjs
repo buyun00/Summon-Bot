@@ -7,7 +7,8 @@ import { delimiter, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPathAccess, pathWithin } from '../../bot/src/capabilities/file-policy.mjs';
 import { attachWindowsJob, cleanEnvironment, terminateTree } from '../../bot/src/runtime/process-tools.mjs';
-import { botRootDir, hostExperiencePath, hostProfilePath, protectedRuntimeDirs, validateBotRelPath } from '../bot-management/folders.mjs';
+import { botRootDir, protectedRuntimeDirs, validateBotRelPath } from '../bot-management/folders.mjs';
+import { hostExperiencePath, hostProfilePath, roomMemoryPath } from '../memory/store.mjs';
 import { capabilitiesMemoryPath } from '../engines/capability-profile.mjs';
 import { acpBridgeScriptPath, detectHostCommand, engineRootDir, extraToolDirs, validateEngineRelPath } from '../engines/service.mjs';
 import { capabilitiesDataRoot } from '../skills/service.mjs';
@@ -193,7 +194,7 @@ function formatCooldownLabel(untilMs) {
   return m > 0 ? `引擎配额冷却中，约 ${h} 小时 ${m} 分钟后自动续跑` : `引擎配额冷却中，约 ${h} 小时后自动续跑`;
 }
 
-function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId = null, releaseRoot = null, nativeSearch = null) {
+function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId = null, releaseRoot = null, nativeSearch = null, originRoomId = null) {
   const env = cleanEnvironment();
   for (const key of ['CODEX_HOME', 'GROK_HOME', 'GROK_AUTH_PATH', 'CLAUDE_CONFIG_DIR', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) {
     if (process.env[key]) env[key] = process.env[key];
@@ -206,6 +207,9 @@ function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId = null,
     env.SUMMON_HOST_PROFILE_FILE = hostProfilePath(dataRoot);
     env.SUMMON_HOST_EXPERIENCE_FILE = hostExperiencePath(dataRoot);
     env.SUMMON_CAPABILITIES_MEMORY_FILE = capabilitiesMemoryPath(dataRoot);
+    if (originRoomId) {
+      try { env.SUMMON_PROJECT_MEMORY_FILE = roomMemoryPath(dataRoot, originRoomId); } catch {}
+    }
     if (botId) env.SUMMON_BOT_DIR = botRootDir(dataRoot, botId);
   }
   if (releaseRoot) {
@@ -666,9 +670,10 @@ export class ExecRunner {
         }
       }
       const actorBotId = session.execution_actor?.kind === 'bot' ? session.execution_actor.id : null;
+      const originRoomId = session.origin_room?.id || (session.space?.kind === 'room' ? session.space.id : null);
       const optionalSlots = Array.isArray(meta.env_slots) ? meta.env_slots : [];
       const nativeSearch = this.getNativeSearchConfig?.() || null;
-      const { env, secrets } = buildSafeEnv(data.env, optionalSlots, this.dataRoot, actorBotId, this.releaseRoot, nativeSearch);
+      const { env, secrets } = buildSafeEnv(data.env, optionalSlots, this.dataRoot, actorBotId, this.releaseRoot, nativeSearch, originRoomId);
       const rejectInlineSecrets = values => {
         if (secrets.length && values.some(v => typeof v === 'string' && secrets.some(s => v.includes(s)))) {
           reject('inline_credential_forbidden', 'Pass secret env var names via env instead of inline values');
@@ -679,14 +684,26 @@ export class ExecRunner {
       const basePayload = plain(data.payload) ? { ...data.payload } : typeof data.payload === 'string' ? { text: data.payload } : {};
       if (typeof basePayload.text === 'string' && basePayload.text.trim()) {
         if (!resumeSessionId) {
+          const contextBlocks = [];
+          const projectMemoryFile = env.SUMMON_PROJECT_MEMORY_FILE;
+          if (projectMemoryFile && existsSync(projectMemoryFile)) {
+            try {
+              if (readFileSync(projectMemoryFile, 'utf8').trim() && !basePayload.text.includes(projectMemoryFile)) {
+                contextBlocks.push(`[本项目活规矩与避坑] 已挂载于环境变量 SUMMON_PROJECT_MEMORY_FILE（${projectMemoryFile}，含当前项目的线上基线、生效口径与实操避坑，开工前优先直读）。`);
+              }
+            } catch {}
+          }
           const indexFile = env.SUMMON_KNOWLEDGE_INDEX_FILE;
           if (indexFile) {
             if (!existsSync(indexFile)) {
               try { this.ensureKnowledgeIndex?.(); } catch {}
             }
             if (existsSync(indexFile) && !basePayload.text.includes(indexFile)) {
-              basePayload.text = `${basePayload.text}\n\n[共享知识与本机能力索引] 宿主画像、本机活经验（偏好与避坑）、领域文档及本机托管搜索直调入口均列于 ${indexFile}（按需直读/直调，无需退回 Bot 绕路）。`;
+              contextBlocks.push(`[共享知识与本机能力索引] 宿主画像、跨项目活经验（偏好与避坑）、长青领域文档及本机托管搜索直调入口均列于 ${indexFile}（按需直读/直调，无需退回 Bot 绕路）。`);
             }
+          }
+          if (contextBlocks.length) {
+            basePayload.text = `${basePayload.text}\n\n${contextBlocks.join('\n')}`;
           }
         }
         if (Array.isArray(basePayload.materialized_resources) && basePayload.materialized_resources.length) {
@@ -731,7 +748,8 @@ export class ExecRunner {
     }
 
     const actorBotId = session.execution_actor?.kind === 'bot' ? session.execution_actor.id : null;
-    const { env, secrets } = buildSafeEnv(data.env, null, this.dataRoot, actorBotId, this.releaseRoot, this.getNativeSearchConfig?.() || null);
+    const originRoomId = session.origin_room?.id || (session.space?.kind === 'room' ? session.space.id : null);
+    const { env, secrets } = buildSafeEnv(data.env, null, this.dataRoot, actorBotId, this.releaseRoot, this.getNativeSearchConfig?.() || null, originRoomId);
     const placeholderMap = new Map();
     const resolveVault = value => this.resolveVaultText(value, secrets, placeholderMap);
     const rejectInlineSecrets = values => {

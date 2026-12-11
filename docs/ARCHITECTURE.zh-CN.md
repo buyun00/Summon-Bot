@@ -29,13 +29,21 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 
 群任务统一采用**顶层并行目标 + 宏观阶段路线图**，不再维护多层 `parent_id` 子任务树，阶段更新默认按 `id` 增量合并以防误删前后阶段。非群主专员调用 `update_task` 时，变更进入本房**任务暂存池**，由一房一轨的 `TaskObserver`（群主的任务专属快读）统一分流：小进展（`live_summary`、里程碑、单调前进的阶段推进）直接更新面板而不唤醒群主；新建/改写目标、阶段拍板与统一收官则通过 `task.escalation` 升级给群主裁决。待答确认卡（`open_prompts`）与任务生命周期彻底解耦，网页、Tauri 桌面端、SwiftUI iOS 与 Compose Android 共享同一份 `work_state` 与垂直路线图面板，当前阶段下缩进直显重型活会话的 `work_summary`、耗时与日志入口。[任务状态机](../capabilities/platform/tasks.mjs) · [房级观察轨](../bot/src/runtime/task-observer.mjs)
 
+### 三层作用域记忆与统一写入内核
+
+记忆系统采用**三层作用域（全局层 / 项目群活体层 / 专员个体层）× 单一写入内核**设计，并通过一等工具 `record_memory`（`[topic]` 主题槽位原地覆写、超长 400 拒收禁静默截断、原子重命名与 `mtime` 并发保护）收口所有活体记忆写入：
+
+- **全局层（Host Global，仅群主 / EggBot / `RoomDreamer` / 用户可写）**：`host-profile.md` 保存跨项目用户画像、红线与通知上浮偏好；`host-experience.md` 保存跨项目工具/资源取向与宿主机通用避坑；`capabilities-memory.json` 仅存客观工作引擎与可执行本机 CLI；`knowledge/` 根目录只存跨项目长青文档；直连搜索优先级与禁用清单由 `model-connections.json` 的结构化 `searchRouting` 控制。
+- **项目 / 群活体层（Room Scope，同群成员与工作引擎共读）**：每个群绑定一份 `memory/rooms/<shortKey>.md` 项目活规矩板（8 位短键或内置群名，上下文与回执绝不暴露 36 位长 UUID），由 `record_memory`（默认 `scope:"room"`）或 `RoomDreamer` 的 `project_memory_ops` 维护，并在启动工作引擎时自动通过 `SUMMON_PROJECT_MEMORY_FILE` 挂载；`room-public-history` 维持四区独立配额与保底，防止单区挤爆；单项目大型专题文档归档在 `knowledge/projects/<slug>/`。
+- **专员个体层（Bot Private）**：`bots/<id>/skills/` 保存稳定岗位手册；`.local/memory/` 按 `updated_at` 静态择优注入极薄目录清单，避免长程对话倾倒过程流水账并保护前缀 KV 缓存。[统一记忆内核](../capabilities/memory/store.mjs) · [RoomDreamer](../bot/src/runtime/room-dreamer.mjs) · [上下文拼装](../bot/src/context/prompt-context.mjs)
+
 ## 状态由谁保存
 
 | 范围 | 保存什么 | 实现入口 |
 | --- | --- | --- |
 | 群与平台 | `capabilities/chatroom/state.sqlite` 保存群、成员关系、消息，以及平台调用、任务和会话记录。网页和原生端看到的是同一实例的状态。 | [网关中的共享存储](../capabilities/gateway/index.mjs#L212) · [任务状态](../capabilities/platform/tasks.mjs) |
 | 单个 Bot | `bots/<id>/.local/state.sqlite` 保存该成员的收件、主对话和等待记录。同一个 Bot 可以参与多个群，每个群保有单独的对话上下文。 | [Bot 收件箱](../bot/src/storage/inbox.mjs) · [群历史](../bot/src/context/room-history.mjs) |
-| 长期知识与历史 | 成员有自己的资料和技能。团队可把共用事实写入共享知识库。整理群历史时保留近期原文，以未完成任务和在途会话为参照。 | [成员资料目录](../capabilities/bot-management/folders.mjs) · [共享知识库](../capabilities/knowledge/service.mjs) · [RoomDreamer](../bot/src/runtime/room-dreamer.mjs#L138) |
+| 长期知识与记忆 | 成员有自己的资料和技能；各群通过 `memory/rooms/<shortKey>.md` 维护项目活规矩板并与工作引擎通过 `SUMMON_PROJECT_MEMORY_FILE` 共读；全局层由 `host-profile.md`、`host-experience.md` 与跨项目长青 `knowledge/` 构成；整理群历史时保留近期原文并以四区配额保底。 | [统一记忆内核](../capabilities/memory/store.mjs) · [成员资料目录](../capabilities/bot-management/folders.mjs) · [共享知识库](../capabilities/knowledge/service.mjs) · [RoomDreamer](../bot/src/runtime/room-dreamer.mjs) |
 | 用量 | `usage.sqlite` 记录 Summon 自身模型调用的用途、模型及可得的 token 数据。供应商的剩余额度来自单独的查询。 | [用量账本](../bot/src/agent/usage.mjs) · [模型连接](MODEL_CONNECTIONS.zh-CN.md) |
 
 ## 从这里继续读

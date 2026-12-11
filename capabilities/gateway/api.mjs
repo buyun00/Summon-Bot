@@ -3,7 +3,8 @@ import { dirname, join, resolve } from 'node:path';
 import { defaultPaperAvatar } from '../shared/avatar-style.mjs';
 import { avatarOf } from '../shared/validation.mjs';
 import { botRecords } from '../bot-management/service.mjs';
-import { listBotFolderFiles, listBotMemoryItems, readBotFolderFile, readHostExperience, readHostProfile, writeBotFolderFile, writeHostExperience, writeHostProfile } from '../bot-management/folders.mjs';
+import { listBotFolderFiles, listBotMemoryItems, readBotFolderFile, writeBotFolderFile } from '../bot-management/folders.mjs';
+import { readHostExperience, readHostProfile, readRoomMemory, writeHostExperience, writeHostProfile, writeRoomMemory } from '../memory/store.mjs';
 import { roleCatalog, botMaintenanceRoomId, summonHubRoomId } from '../bot-management/roles.mjs';
 import { assertRevision, protocolVersion, reject, user } from '../platform/contract.mjs';
 import { readUserProfile, writeUserProfile } from '../platform/user-profile.mjs';
@@ -614,6 +615,45 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
           : platform.restoreRoom(id, args.revision, user);
       }
     }
+    if ((match = path.match(/^\/api\/rooms\/([^/]+)\/memory$/))) {
+      const id = decodeURIComponent(match[1]);
+      const targetRoom = platform.store.get('rooms', id);
+      if (!targetRoom) reject('room_not_found', '会话不存在', 404);
+      if (method === 'GET') {
+        const snap = readRoomMemory(platform.dataRoot, id);
+        return {
+          room_id: id,
+          room_name: targetRoom.name || '',
+          path: snap.rel_path,
+          content: snap.content,
+          updated_at: snap.updated_at,
+          mtime_ms: snap.mtime_ms,
+          size: snap.size,
+          entry_count: snap.entry_count,
+          entries: snap.entries,
+        };
+      }
+      if (method === 'PUT' || method === 'POST') {
+        const expectedMtimeMs = typeof args.expected_mtime_ms === 'number' && Number.isFinite(args.expected_mtime_ms)
+          ? args.expected_mtime_ms : null;
+        const saved = writeRoomMemory(platform.dataRoot, id, String(args.content ?? ''), { expectedMtimeMs });
+        if (saved?.conflict) {
+          reject('memory_conflict', '项目活规矩刚被后台或同伴更新，已阻止覆盖最新内容；请刷新查看后再保存。', 409, { mtime_ms: saved.mtime_ms });
+        }
+        emit('room_memory', { roomId: id });
+        return {
+          room_id: id,
+          room_name: targetRoom.name || '',
+          path: saved.rel_path,
+          content: saved.content,
+          updated_at: saved.updated_at,
+          mtime_ms: saved.mtime_ms,
+          size: saved.size,
+          entry_count: saved.entry_count,
+          entries: saved.entries,
+        };
+      }
+    }
     if ((match = path.match(/^\/api\/rooms\/([^/]+)\/stop$/)) && method === 'POST') {
       return platform.stopRoom(decodeURIComponent(match[1]), user, {
         pauseWakeups: args.pause_wakeups !== false,
@@ -907,7 +947,12 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     if (path === '/api/host-profile') {
       if (method === 'GET') return readHostProfile(platform.dataRoot);
       if (method === 'PUT' || method === 'POST') {
-        const saved = writeHostProfile(platform.dataRoot, String(args.content ?? ''));
+        const expectedMtimeMs = typeof args.expected_mtime_ms === 'number' && Number.isFinite(args.expected_mtime_ms)
+          ? args.expected_mtime_ms : null;
+        const saved = writeHostProfile(platform.dataRoot, String(args.content ?? ''), { expectedMtimeMs });
+        if (saved?.conflict) {
+          reject('memory_conflict', '我的画像刚在后台更新，已阻止覆盖最新内容；已为你刷新，请核对后再保存。', 409, { mtime_ms: saved.mtime_ms });
+        }
         platform.rebuildKnowledgeIndex();
         emit('host_profile');
         return saved;
@@ -916,7 +961,12 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     if (path === '/api/host-experience') {
       if (method === 'GET') return readHostExperience(platform.dataRoot);
       if (method === 'PUT' || method === 'POST') {
-        const saved = writeHostExperience(platform.dataRoot, String(args.content ?? ''));
+        const expectedMtimeMs = typeof args.expected_mtime_ms === 'number' && Number.isFinite(args.expected_mtime_ms)
+          ? args.expected_mtime_ms : null;
+        const saved = writeHostExperience(platform.dataRoot, String(args.content ?? ''), { expectedMtimeMs });
+        if (saved?.conflict) {
+          reject('memory_conflict', '全局活经验刚在后台更新，已阻止覆盖最新内容；请刷新核对后再保存。', 409, { mtime_ms: saved.mtime_ms });
+        }
         platform.rebuildKnowledgeIndex();
         emit('host_experience');
         return saved;

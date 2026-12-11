@@ -947,6 +947,7 @@ data class SummonRoom(
 ) {
     val isHub: Boolean get() = id == SUMMON_HUB_ROOM_ID
     val isMaintenance: Boolean get() = id == BOT_MAINTENANCE_ROOM_ID
+    val isProjectPlaybookRoom: Boolean get() = isGroup && !isHub && !isMaintenance
     val isArchived: Boolean get() = !archivedAt.isNullOrBlank()
     val resolvedProactivityTier: String get() = when (proactivityTier) {
         "companion", "off", "engineering" -> proactivityTier

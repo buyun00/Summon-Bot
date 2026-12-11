@@ -1,4 +1,3 @@
-import { readHostExperience } from '../bot-management/folders.mjs';
 import { grokProxyHeaders, ModelCredentialStore, modelError, readConnectionCatalog } from '../../bot/src/agent/connections.mjs';
 import { reject } from '../platform/contract.mjs';
 
@@ -116,45 +115,6 @@ export function supportsSearchSource(conn, source) {
 
   if (source === 'x') return isGrok;
   return isGrok || isOpenAIResponses || isAnthropic;
-}
-
-function evaluateExperiencePreference(conn, source, expText) {
-  if (!expText) return { score: 0, forbidden: false };
-  const lower = expText.toLowerCase();
-  const specificTerms = [conn.id, conn.name]
-    .filter(Boolean)
-    .map(v => String(v).trim().toLowerCase())
-    .filter(v => v.length >= 2);
-  const broadTerms = [conn.provider, conn.kind]
-    .filter(Boolean)
-    .map(v => String(v).trim().toLowerCase())
-    .filter(v => v.length >= 2 && !specificTerms.includes(v));
-  let score = 0;
-  let forbidden = false;
-  for (const line of lower.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const mentionsSearch = source === 'x'
-      ? /(?:x|twitter|推特|原帖|搜\s*x)/.test(trimmed)
-      : /(?:web_search|联网|搜索|检索)/.test(trimmed);
-    const hasHardBanAnywhere = /(?:禁止|严禁|绝不用|不要用|不得使用|forbidden|never use)/.test(trimmed);
-    if (!mentionsSearch && !hasHardBanAnywhere) continue;
-    const clauses = trimmed.split(/[，,;；。.!！]+/).map(c => c.trim()).filter(Boolean);
-    for (const clause of clauses) {
-      const hitSpecific = specificTerms.some(t => clause.includes(t));
-      const hitBroad = !hitSpecific && mentionsSearch && broadTerms.some(t => clause.includes(t));
-      if (!hitSpecific && !hitBroad) continue;
-      if (/(?:禁止|严禁|绝不用|不要用|不得使用|forbidden|never use)/.test(clause) && !/(?:除非|除了|except)/.test(clause)) {
-        if (hitSpecific || (hitBroad && mentionsSearch)) forbidden = true;
-        score -= 4;
-      } else if (/(?:别用|不用|避免|省着|少用|avoid|skip)/.test(clause)) {
-        score -= 2;
-      } else if (/(?:优先|首选|先用|prefer|use)/.test(clause)) {
-        score += 2;
-      }
-    }
-  }
-  return { score, forbidden };
 }
 
 async function resolveBearerToken(credStore, conn) {
@@ -312,7 +272,9 @@ export async function runWebSearch(platform, args = {}) {
     }
     candidates = [pinned];
   } else {
-    const expText = readHostExperience(platform.dataRoot).content || '';
+    const routingRule = catalog.searchRouting?.[toolKey] || {};
+    const disableSet = new Set(Array.isArray(routingRule.disable) ? routingRule.disable : []);
+    const preferList = Array.isArray(routingRule.prefer) ? routingRule.prefer : [];
     const eligible = configured
       .filter(conn => supportsSearchSource(conn, source))
       .filter(conn => {
@@ -321,26 +283,27 @@ export async function runWebSearch(platform, args = {}) {
         if (cached.model && conn.model && cached.model !== conn.model) return true;
         return false;
       });
-    const evaluated = eligible.map((conn, idx) => {
-      const cached = profile.connections?.[conn.id]?.native_tools?.[toolKey];
-      const verifiedBoost = cached?.status === 'supported' ? 1 : 0;
-      const pref = evaluateExperiencePreference(conn, source, expText);
-      return { conn, score: pref.score + verifiedBoost, forbidden: pref.forbidden, idx };
-    });
-    const allowed = evaluated.filter(item => !item.forbidden);
+    const allowed = eligible.filter(conn => !disableSet.has(conn.id));
     if (eligible.length > 0 && allowed.length === 0) {
       return {
         ok: false,
         source,
         query,
         degraded: true,
-        code: 'blocked_by_host_experience',
-        message: `本机活经验（host-experience.md）明确禁止自动使用当前可用的 ${toolKey} 连接，已停止调用以避免误花额度；如本次确需使用，请显式指定 connection ID 或征询用户确认。`,
-        blocked_connections: evaluated.map(item => ({ id: item.conn.id, name: item.conn.name, kind: item.conn.kind })),
+        code: 'blocked_by_search_routing',
+        message: `结构化搜索路由（searchRouting.${toolKey}.disable）已禁用当前所有可用连接，已停止调用以避免误花额度；如本次确需使用，请显式指定 connection ID 或通过 manage_settings({ action: "set_model_routing", search_routing: ... }) 调整。`,
+        blocked_connections: eligible.map(conn => ({ id: conn.id, name: conn.name, kind: conn.kind })),
       };
     }
     candidates = allowed
-      .sort((a, b) => (b.score - a.score) || (a.idx - b.idx))
+      .map((conn, idx) => {
+        const preferIdx = preferList.indexOf(conn.id);
+        const preferRank = preferIdx >= 0 ? preferIdx : Number.MAX_SAFE_INTEGER;
+        const cached = profile.connections?.[conn.id]?.native_tools?.[toolKey];
+        const verifiedBoost = cached?.status === 'supported' ? 1 : 0;
+        return { conn, preferRank, verifiedBoost, idx };
+      })
+      .sort((a, b) => (a.preferRank - b.preferRank) || (b.verifiedBoost - a.verifiedBoost) || (a.idx - b.idx))
       .map(item => item.conn);
   }
 

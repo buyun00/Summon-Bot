@@ -558,8 +558,22 @@ struct RoomDetailsView: View {
     @State private var deletingGroup = false
     @State private var leaving = false
     @State private var error: String?
+    @State private var playbookExpanded = false
+    @State private var playbookLoaded = false
+    @State private var playbookSaving = false
+    @State private var playbookText = ""
+    @State private var playbookSavedText = ""
+    @State private var playbookMtimeMs: Double?
+    @State private var playbookUpdatedAt: String?
+    @State private var playbookEntryCount = 0
+    @State private var playbookNotice: String?
+    @State private var playbookError: String?
 
     private var room: SummonRoom? { store.room(id: roomID) }
+    private var playbookPath: String { "/api/rooms/\(SummonAPIClient.component(roomID))/memory" }
+    private var playbookRevisionToken: Int {
+        (store.roomMemoryRevisions[roomID] ?? 0) + (store.roomMemoryRevisions[""] ?? 0)
+    }
     private var directBot: SummonBot? {
         guard let room, !room.isGroup else { return nil }
         return room.members.compactMap { store.bot(id: $0) }.first
@@ -743,6 +757,11 @@ struct RoomDetailsView: View {
                         }
                     }
 
+                    // Project Playbook ("项目活规矩") for regular project group rooms
+                    if room.isProjectPlaybookRoom {
+                        projectPlaybookCard
+                    }
+
                     // Pinned items — only displayed when pins actually exist
                     let pins = room.pins ?? []
                     if !pins.isEmpty {
@@ -871,6 +890,14 @@ struct RoomDetailsView: View {
             }
         }
         .summonSheet(isPresented: $editing) { if let room { RoomEditView(room: room) } }
+        .task(id: "\(roomID):\(store.protocolReady)") {
+            guard store.protocolReady, room?.isProjectPlaybookRoom == true else { return }
+            await loadPlaybook(silent: true, preserveDirty: false)
+        }
+        .onChange(of: playbookRevisionToken) { _, _ in
+            guard store.protocolReady, room?.isProjectPlaybookRoom == true else { return }
+            Task { await loadPlaybook(silent: true, preserveDirty: true) }
+        }
         .confirmationDialog(deletingGroup ? "删除后，所有成员都无法再打开这个群聊。" : "退出群聊？", isPresented: $confirmsLeave, titleVisibility: .visible) {
             Button(deletingGroup ? "删除群聊" : "退出群聊", role: .destructive) {
                 guard let room, !leaving else { return }
@@ -883,6 +910,166 @@ struct RoomDetailsView: View {
                         dismiss()
                     }
                     catch { self.error = error.localizedDescription }
+                }
+            }
+        }
+    }
+
+    private var projectPlaybookCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 0) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) { playbookExpanded.toggle() }
+                    if playbookExpanded && !playbookLoaded && store.protocolReady {
+                        Task { await loadPlaybook(silent: true, preserveDirty: true) }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("项目活规矩")
+                            .summonFont(.subheadline, weight: .semibold)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text(playbookLoaded ? (playbookEntryCount > 0 ? "\(playbookEntryCount) 条" : "未记录") : "读取中…")
+                            .summonFont(.caption)
+                            .foregroundStyle(.secondary)
+                        Image(systemName: playbookExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if playbookExpanded {
+                    Rectangle()
+                        .fill(SummonTheme.hairline)
+                        .frame(height: 0.6)
+                        .padding(.horizontal, 14)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("仅本群与工作引擎共读（线上基线、生效口径、探针避坑），随时可手改，后台做梦不会覆盖你的最新手改。")
+                            .summonFont(.caption)
+                            .foregroundStyle(.secondary)
+
+                        ZStack(alignment: .topLeading) {
+                            if playbookText.isEmpty {
+                                Text("## 项目基线与现状\n- [topic] 线上版本、部署路径或架构锚点\n\n## 实操避坑与探针口径\n- [topic] 节点真名、固定探针号或避坑要点")
+                                    .summonFont(.footnote)
+                                    .foregroundStyle(.tertiary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 10)
+                                    .allowsHitTesting(false)
+                            }
+                            TextEditor(text: $playbookText)
+                                .scrollContentBackground(.hidden)
+                                .summonFont(.footnote)
+                                .frame(minHeight: 150)
+                                .padding(6)
+                                .disabled(!playbookLoaded || playbookSaving)
+                        }
+                        .background(SummonTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay { RoundedRectangle(cornerRadius: 12).stroke(SummonTheme.hairline, lineWidth: 0.7) }
+
+                        HStack(alignment: .center, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(playbookMetaText)
+                                    .summonFont(.caption2)
+                                    .foregroundStyle(.secondary)
+                                Text("\(playbookText.count) / 8000 字")
+                                    .summonFont(.caption2)
+                                    .foregroundStyle(playbookText.count > 8000 ? SummonTheme.warn : .secondary)
+                            }
+                            Spacer(minLength: 8)
+                            Button {
+                                savePlaybook()
+                            } label: {
+                                Text(playbookSaving ? "保存中…" : "保存活规矩")
+                                    .summonFont(.caption, weight: .semibold)
+                                    .foregroundStyle(SummonTheme.userBubbleText)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(SummonTheme.userBubble, in: Capsule())
+                            }
+                            .buttonStyle(SummonPressStyle(compact: true))
+                            .disabled(!store.protocolReady || !playbookLoaded || playbookSaving)
+                            .opacity(!store.protocolReady || !playbookLoaded || playbookSaving ? 0.5 : 1)
+                        }
+
+                        if let playbookNotice {
+                            Text(playbookNotice)
+                                .summonFont(.caption)
+                                .foregroundStyle(SummonTheme.ok)
+                        }
+                        if let playbookError {
+                            InlineError(message: playbookError)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                }
+            }
+            .background(SummonTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 22))
+            .overlay { RoundedRectangle(cornerRadius: 22).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
+        }
+    }
+
+    private var playbookMetaText: String {
+        guard playbookLoaded else { return "正在读取…" }
+        if let updated = playbookUpdatedAt, !updated.isEmpty {
+            return "最近更新：\(SummonFormat.time(updated))"
+        }
+        return "尚未记录（群内成员调用 record_memory 或后台沉淀会自动写入）"
+    }
+
+    private func applyPlaybookResponse(_ res: SummonJSONValue, preserveDirty: Bool) {
+        let serverContent = res["content"].stringValue
+        let dirty = playbookLoaded && playbookText != playbookSavedText
+        if preserveDirty && dirty {
+            return
+        }
+        playbookMtimeMs = res["mtime_ms"].double ?? 0
+        playbookUpdatedAt = res["updated_at"].string
+        playbookEntryCount = res["entry_count"].int ?? 0
+        playbookSavedText = serverContent
+        playbookText = serverContent
+        playbookLoaded = true
+    }
+
+    private func loadPlaybook(silent: Bool, preserveDirty: Bool) async {
+        do {
+            let res = try await store.request(path: playbookPath)
+            applyPlaybookResponse(res, preserveDirty: preserveDirty)
+            if !silent { playbookError = nil }
+        } catch {
+            if !Task.isCancelled && !silent {
+                playbookError = error.localizedDescription
+            }
+        }
+    }
+
+    private func savePlaybook() {
+        guard store.protocolReady, playbookLoaded, !playbookSaving else { return }
+        playbookSaving = true
+        playbookError = nil
+        playbookNotice = nil
+        let payloadText = playbookText
+        let expected = playbookMtimeMs
+        Task {
+            defer { playbookSaving = false }
+            do {
+                var body: [String: SummonJSONValue] = ["content": .string(payloadText)]
+                if let expected { body["expected_mtime_ms"] = .number(expected) }
+                let saved = try await store.request(path: playbookPath, method: "PUT", body: .object(body))
+                applyPlaybookResponse(saved, preserveDirty: false)
+                playbookNotice = playbookText.isEmpty ? "项目活规矩已清空" : "项目活规矩已保存（本群与工作引擎同步生效）"
+            } catch {
+                if !Task.isCancelled {
+                    playbookError = error.localizedDescription
+                    if case SummonAPIError.http(409, _, _) = error {
+                        await loadPlaybook(silent: true, preserveDirty: false)
+                    }
                 }
             }
         }

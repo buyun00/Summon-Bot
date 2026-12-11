@@ -549,6 +549,8 @@ private func formatModelTestNotice(_ res: SummonJSONValue) -> (text: String, isW
     @State private var engines: [SummonJSONValue] = []
     @State private var discoveredTools: [SummonJSONValue] = []
     @State private var hostExperienceText = ""
+    @State private var hostExperienceSavedText = ""
+    @State private var hostExperienceMtimeMs: Double?
     @State private var hostExperienceLoaded = false
     @State private var chatTab: String = "codex"
     @State private var draft: SummonJSONValue = .null
@@ -624,6 +626,10 @@ private func formatModelTestNotice(_ res: SummonJSONValue) -> (text: String, isW
         .task(id: store.protocolReady) {
             guard store.protocolReady else { return }
             do { try await reload() } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        }
+        .onChange(of: store.hostExperienceRevision) { _, _ in
+            guard store.protocolReady else { return }
+            Task { await reloadHostExperience(preserveDirty: true) }
         }
         .task(id: login["id"].stringValue + login["status"].stringValue) { await pollLogin() }
     }
@@ -1062,7 +1068,7 @@ private func formatModelTestNotice(_ res: SummonJSONValue) -> (text: String, isW
         } header: {
             Text("本机工具（全工具平权）")
         } footer: {
-            Text("所有已启用的本机工具平等协作（不设固定主引擎），Summon 根据实时余量、能力与下方活习惯自然选工具与续接会话。")
+            Text("所有已启用的本机工具平等协作（不设固定主引擎），Summon 根据实时余量、能力与下方全局经验自然选工具与续接会话。")
         }
     }
 
@@ -1072,18 +1078,30 @@ private func formatModelTestNotice(_ res: SummonJSONValue) -> (text: String, isW
                 .frame(minHeight: 110)
                 .summonFont(.footnote)
                 .disabled(busy || !hostExperienceLoaded)
-            Button("保存本机活习惯") {
-                run {
-                    let saved = try await store.request(path: "/api/host-experience", method: "PUT", body: .object(["content": .string(hostExperienceText)]))
-                    hostExperienceText = saved["content"].stringValue
-                    notice = hostExperienceText.isEmpty ? "本机活习惯已清空" : "本机活习惯已保存（Bot 与工作工具同步生效）"
+            HStack {
+                Text("\(hostExperienceText.count) / 6000 字")
+                    .summonFont(.caption2)
+                    .foregroundStyle(hostExperienceText.count > 6000 ? SummonTheme.warn : .secondary)
+                Spacer()
+                Button("保存全局经验") {
+                    run {
+                        var body: [String: SummonJSONValue] = ["content": .string(hostExperienceText)]
+                        if let mtime = hostExperienceMtimeMs { body["expected_mtime_ms"] = .number(mtime) }
+                        let saved = try await store.request(path: "/api/host-experience", method: "PUT", body: .object(body))
+                        let content = saved["content"].stringValue
+                        hostExperienceText = content
+                        hostExperienceSavedText = content
+                        hostExperienceMtimeMs = saved["mtime_ms"].double ?? 0
+                        hostExperienceLoaded = true
+                        notice = content.isEmpty ? "全局活经验已清空" : "全局活经验已保存（Bot 与工作工具同步生效）"
+                    }
                 }
+                .disabled(busy || !hostExperienceLoaded)
             }
-            .disabled(busy || !hostExperienceLoaded)
         } header: {
-            Text("本机活习惯（host-experience.md）")
+            Text("全局活经验（host-experience.md）")
         } footer: {
-            Text("用自然语言记录工具取向、套餐原则与本机实操避坑；Bot 与所有工作工具共读，随时可手改。")
+            Text("跨项目生效的全局规则（工具取向、套餐原则、本机环境避坑）；单个项目的细节请记在对应群聊详情的「项目活规矩」里。")
         }
     }
 
@@ -1117,10 +1135,25 @@ private func formatModelTestNotice(_ res: SummonJSONValue) -> (text: String, isW
                                 self.draft = updated
                             }
                         }
+                    } else if case SummonAPIError.http(409, _, _) = error {
+                        await reloadHostExperience(preserveDirty: false)
                     }
                 }
             }
         }
+    }
+
+    private func reloadHostExperience(preserveDirty: Bool) async {
+        guard let exp = try? await store.request(path: "/api/host-experience") else { return }
+        let content = exp["content"].stringValue
+        let dirty = hostExperienceLoaded && hostExperienceText != hostExperienceSavedText
+        if preserveDirty && dirty {
+            return
+        }
+        hostExperienceMtimeMs = exp["mtime_ms"].double ?? 0
+        hostExperienceSavedText = content
+        hostExperienceText = content
+        hostExperienceLoaded = true
     }
 
     private func reloadEnginesOnly() async throws {
@@ -1128,12 +1161,7 @@ private func formatModelTestNotice(_ res: SummonJSONValue) -> (text: String, isW
             if let items = res["items"].array { engines = items }
             if let discovered = res["discovered"].array { discoveredTools = discovered }
         }
-        if let exp = try? await store.request(path: "/api/host-experience") {
-            hostExperienceText = exp["content"].stringValue
-            hostExperienceLoaded = true
-        } else {
-            hostExperienceLoaded = true
-        }
+        await reloadHostExperience(preserveDirty: false)
     }
 
     private func reload() async throws {

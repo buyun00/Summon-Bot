@@ -1,92 +1,5 @@
-import { readHostExperience, writeHostExperience } from '../bot-management/folders.mjs';
 import { discoverLocalTools } from './local-history-scanner.mjs';
 import { reject } from './contract.mjs';
-
-function mutateHostExperience(dataRoot, { text = '', section = '', replaces = '', remove = false } = {}) {
-  const cleanText = String(text || '').replace(/\s+/g, ' ').trim().replace(/^(?:[-*•]\s*)+/, '').trim().slice(0, 240);
-  const cleanReplaces = String(replaces || '').replace(/\s+/g, ' ').trim();
-  const snap = readHostExperience(dataRoot);
-  const sections = new Map([
-    ['用户取向与资源原则', []],
-    ['工具实操与避坑经验', []],
-  ]);
-  let activeSec = '工具实操与避坑经验';
-  for (const rawLine of snap.content.replace(/\r\n/g, '\n').split('\n')) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    if (line.startsWith('##')) {
-      const title = line.replace(/^#+\s*/, '').trim();
-      activeSec = /取向|偏好|套餐|额度|资源|pref/i.test(title) ? '用户取向与资源原则' : '工具实操与避坑经验';
-      continue;
-    }
-    if (line.startsWith('#')) continue;
-    const normalized = line.replace(/^(?:[-*•]\s*)+/, '').trim();
-    if (!normalized) continue;
-    const entryLine = `- ${normalized}`;
-    const list = sections.get(activeSec);
-    if (!list.some(l => l.toLowerCase() === entryLine.toLowerCase())) list.push(entryLine);
-  }
-
-  if (remove) {
-    const needle = (cleanReplaces || cleanText).toLowerCase();
-    if (!needle) reject('invalid_arguments', '删除本机活经验时请提供 replaces 或 experience_text 关键字');
-    let removed = 0;
-    for (const [k, list] of sections.entries()) {
-      const kept = list.filter(l => !l.toLowerCase().includes(needle));
-      removed += list.length - kept.length;
-      sections.set(k, kept);
-    }
-    const out = [];
-    for (const [title, list] of sections.entries()) {
-      if (list.length) out.push(`## ${title}`, ...list, '');
-    }
-    const saved = writeHostExperience(dataRoot, out.join('\n').trim());
-    return { removed, ...saved };
-  }
-
-  if (!cleanText) reject('invalid_arguments', '请提供 experience_text 内容');
-  const targetSec = /取向|偏好|套餐|额度|资源|pref/i.test(String(section || ''))
-    ? '用户取向与资源原则'
-    : '工具实操与避坑经验';
-  const list = sections.get(targetSec);
-  const entry = `- ${cleanText}`;
-  let replaced = false;
-  if (cleanReplaces && cleanReplaces.length >= 2) {
-    const needle = cleanReplaces.toLowerCase();
-    for (const [secKey, secList] of sections.entries()) {
-      const idx = secList.findIndex(l => l.toLowerCase().includes(needle));
-      if (idx >= 0) {
-        if (secKey === targetSec) secList[idx] = entry;
-        else {
-          secList.splice(idx, 1);
-          list.push(entry);
-        }
-        replaced = true;
-        break;
-      }
-    }
-  }
-  if (!replaced && !list.some(l => l.toLowerCase().includes(cleanText.toLowerCase()))) {
-    list.push(entry);
-  }
-  const renderSections = () => {
-    const out = [];
-    for (const [title, items] of sections.entries()) {
-      if (items.length) out.push(`## ${title}`, ...items, '');
-    }
-    return out.join('\n').trim();
-  };
-  for (const [, items] of sections.entries()) {
-    if (items.length > 16) items.splice(0, items.length - 16);
-  }
-  // Trim whole oldest bullets (never slice mid-sentence!) until within 3200 chars
-  while (renderSections().length > 3200) {
-    const longest = [...sections.values()].sort((a, b) => b.length - a.length)[0];
-    if (!longest || longest.length <= 1) break;
-    longest.shift();
-  }
-  return writeHostExperience(dataRoot, renderSections());
-}
 
 export async function compactModelsSettingsSnapshot(models) {
   const snap = await models.snapshot();
@@ -121,6 +34,7 @@ export async function compactModelsSettingsSnapshot(models) {
     local_subscriptions: snap.localSubscriptions?.sources || [],
     role_routing: snap.roleRouting,
     engine_routing: snap.engineRouting,
+    search_routing: snap.searchRouting || {},
     enabled_engines: (snap.enabledEngines || []).map(eng => ({
       id: eng.id,
       name: eng.name,
@@ -300,12 +214,13 @@ export const modelEngineSettingActions = new Map(Object.entries({
   },
 
   async set_model_routing(platform, args) {
-    if (args.role_routing === undefined && args.engine_routing === undefined) {
-      reject('invalid_arguments', '请至少提供 role_routing 或 engine_routing 之一');
+    if (args.role_routing === undefined && args.engine_routing === undefined && args.search_routing === undefined) {
+      reject('invalid_arguments', '请至少提供 role_routing、engine_routing 或 search_routing 之一');
     }
     const result = await platform.models.saveRouting({
       ...(args.role_routing !== undefined ? { roleRouting: args.role_routing } : {}),
       ...(args.engine_routing !== undefined ? { engineRouting: args.engine_routing } : {}),
+      ...(args.search_routing !== undefined ? { searchRouting: args.search_routing } : {}),
       merge: args.merge !== false,
     });
     platform.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: null });
@@ -313,6 +228,7 @@ export const modelEngineSettingActions = new Map(Object.entries({
       active_id: result.activeId ?? null,
       role_routing: result.roleRouting,
       engine_routing: result.engineRouting,
+      search_routing: result.searchRouting || {},
     };
   },
 
@@ -407,17 +323,6 @@ export const modelEngineSettingActions = new Map(Object.entries({
       didWork = true;
     }
 
-    if (args.experience_text !== undefined || args.remove === true) {
-      out.host_experience = mutateHostExperience(platform.dataRoot, {
-        text: args.experience_text || '',
-        section: args.experience_section || '',
-        replaces: args.replaces || '',
-        remove: args.remove === true,
-      });
-      platform.emit('host_experience');
-      didWork = true;
-    }
-
     const toolName = args.tool_name || args.name || args.command;
     if (toolName && typeof toolName === 'string' && toolName.trim()) {
       const savedTool = platform.capabilityProfile.recordHostTool({
@@ -450,7 +355,7 @@ export const modelEngineSettingActions = new Map(Object.entries({
     }
 
     if (!didWork) {
-      reject('invalid_arguments', '请至少提供 experience_text、tool_name、engine_id 或 discover:true 之一');
+      reject('invalid_arguments', '请至少提供 tool_name、engine_id 或 discover:true 之一（项目规矩与本机活经验请改用 record_memory 工具）');
     }
     platform.rebuildKnowledgeIndex();
     return out;

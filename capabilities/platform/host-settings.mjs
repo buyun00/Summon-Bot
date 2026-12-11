@@ -1,5 +1,5 @@
 import { botMaintenanceRoomId } from '../bot-management/roles.mjs';
-import { readHostExperience, readHostProfile } from '../bot-management/folders.mjs';
+import { readHostExperience, readHostProfile } from '../memory/store.mjs';
 import { modelEngineSettingActions } from './model-engine-settings.mjs';
 import { reject } from './contract.mjs';
 import { readUserProfile, writeUserProfile } from './user-profile.mjs';

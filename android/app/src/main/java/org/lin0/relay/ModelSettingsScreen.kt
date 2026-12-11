@@ -558,6 +558,8 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
     var engines by remember { mutableStateOf<List<SummonJson>>(emptyList()) }
     var discoveredTools by remember { mutableStateOf<List<SummonJson>>(emptyList()) }
     var hostExperienceText by remember { mutableStateOf("") }
+    var hostExperienceSavedText by remember { mutableStateOf("") }
+    var hostExperienceMtimeMs by remember { mutableStateOf<Double?>(null) }
     var hostExperienceLoaded by remember { mutableStateOf(false) }
     var chatTab by remember { mutableStateOf("codex") }
     var draft by remember { mutableStateOf<SummonJson>(SummonJson.Null) }
@@ -574,15 +576,23 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
             ?: if (kind == "api") defaultApiDraft() else SummonJson.Null
     }
 
+    suspend fun reloadHostExperience(preserveDirty: Boolean) {
+        val exp = runCatching { store.request("/api/host-experience") }.getOrNull() ?: return
+        val content = exp["content"].stringValue
+        val dirty = hostExperienceLoaded && hostExperienceText != hostExperienceSavedText
+        if (preserveDirty && dirty) return
+        hostExperienceMtimeMs = exp["mtime_ms"].double ?: 0.0
+        hostExperienceSavedText = content
+        hostExperienceText = content
+        hostExperienceLoaded = true
+    }
+
     suspend fun reloadEnginesOnly() {
         runCatching { store.request("/api/engines") }.getOrNull()?.let { res ->
             res["items"].array?.let { engines = it }
             res["discovered"].array?.let { discoveredTools = it }
         }
-        runCatching { store.request("/api/host-experience") }.getOrNull()?.let { exp ->
-            hostExperienceText = exp["content"].stringValue
-        }
-        hostExperienceLoaded = true
+        reloadHostExperience(preserveDirty = false)
     }
 
     suspend fun reload() {
@@ -631,6 +641,8 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                             refreshed["connections"].array.orEmpty().firstOrNull { it["id"].string == currentId }?.let { draft = it }
                         }
                     }
+                } else if (e is SummonApiException && e.status == 409) {
+                    reloadHostExperience(preserveDirty = false)
                 }
             } finally { busy = false }
         }
@@ -669,6 +681,10 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
     LaunchedEffect(store.settings, store.protocolReady) {
         if (!store.protocolReady) return@LaunchedEffect
         try { reload() } catch (e: Exception) { if (e is CancellationException) throw e; error = e.localizedMessage }
+    }
+    LaunchedEffect(store.hostExperienceRevision) {
+        if (store.hostExperienceRevision == 0 || !store.protocolReady) return@LaunchedEffect
+        reloadHostExperience(preserveDirty = true)
     }
     LaunchedEffect(login["id"].stringValue, login["status"].stringValue) {
         if (login["status"].stringValue in listOf("starting", "waiting")) {
@@ -1104,10 +1120,10 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
             Surface(shape = RoundedCornerShape(18.dp), color = palette.surface) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("本机工具与活习惯", style = MaterialTheme.typography.titleMedium)
+                        Text("本机工具与全局经验", style = MaterialTheme.typography.titleMedium)
                         TextButton(enabled = !busy, onClick = { perform { reload(); notice = "已重新检测本机工具" } }) { Text("重新检测") }
                     }
-                    Text("所有已启用的本机工具平等协作（不设固定主引擎），Summon 根据实时余量、能力与下方活习惯自然选工具与续接会话。", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
+                    Text("所有已启用的本机工具平等协作（不设固定主引擎），Summon 根据实时余量、能力与下方全局经验自然选工具与续接会话。", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
                     val sortedEngines = sortAndroidEngines(engines)
                     if (sortedEngines.isEmpty()) {
                         Text("暂未检测到本机工具", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
@@ -1167,27 +1183,42 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                         }
                     }
                     HorizontalDivider(color = palette.hairline)
-                    Text("本机活习惯（host-experience.md）", style = MaterialTheme.typography.titleSmall)
-                    Text("用自然语言记录工具取向、套餐原则与本机实操避坑；Bot 与所有工作工具共读，随时可手改。", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
+                    Text("全局活经验（host-experience.md）", style = MaterialTheme.typography.titleSmall)
+                    Text("跨项目生效的全局规则（工具取向、套餐原则、本机环境避坑）；单个项目的细节请记在对应群聊详情的「项目活规矩」里。", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
                     OutlinedTextField(
                         value = hostExperienceText,
                         onValueChange = { hostExperienceText = it },
                         enabled = !busy && hostExperienceLoaded,
                         minLines = 4,
                         maxLines = 10,
-                        placeholder = { Text("例如：Codex 是公司 Pro 随便用；搜 X 优先用 Grok") },
+                        placeholder = { Text("例如：\n## 用户取向与资源原则\n- [work-engine-policy] Codex 优先写代码与排障\n\n## 工具实操与避坑经验\n- [powershell-syntax] PowerShell 5.1 用分号不认 &&") },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Button(
-                        enabled = !busy && hostExperienceLoaded,
-                        onClick = {
-                            perform {
-                                val saved = store.request("/api/host-experience", "PUT", SummonJson.obj("content" to SummonJson.Str(hostExperienceText)))
-                                hostExperienceText = saved["content"].stringValue
-                                notice = if (hostExperienceText.isBlank()) "本机活习惯已清空" else "本机活习惯已保存（Bot 与工作工具同步生效）"
-                            }
-                        },
-                    ) { Text("保存活习惯") }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            "${hostExperienceText.length} / 6000 字",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hostExperienceText.length > 6000) palette.warn else palette.textTertiary,
+                        )
+                        Button(
+                            enabled = !busy && hostExperienceLoaded,
+                            onClick = {
+                                perform {
+                                    val fields = mutableListOf<Pair<String, SummonJson>>(
+                                        "content" to SummonJson.Str(hostExperienceText),
+                                    )
+                                    hostExperienceMtimeMs?.let { fields.add("expected_mtime_ms" to SummonJson.Num(it)) }
+                                    val saved = store.request("/api/host-experience", "PUT", SummonJson.obj(*fields.toTypedArray()))
+                                    val content = saved["content"].stringValue
+                                    hostExperienceText = content
+                                    hostExperienceSavedText = content
+                                    hostExperienceMtimeMs = saved["mtime_ms"].double ?: 0.0
+                                    hostExperienceLoaded = true
+                                    notice = if (content.isBlank()) "全局活经验已清空" else "全局活经验已保存（Bot 与工作工具同步生效）"
+                                }
+                            },
+                        ) { Text("保存全局经验") }
+                    }
                 }
             }
         }

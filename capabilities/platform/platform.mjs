@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { bindModel } from '../../bot/src/agent/model.mjs';
 import { botMaintenanceLeadId, botMaintenanceRoomId, eggbotRole, groupLeadRole, isBuiltinSystemRoom, roleIds, summonHubRoomId } from '../bot-management/roles.mjs';
-import { readHostProfile, writeHostProfile } from '../bot-management/folders.mjs';
+import { mutateMemory, mutateRoomMemory, readHostProfile, writeHostProfile } from '../memory/store.mjs';
 import { BotManager, activeControl, botRecords } from '../bot-management/service.mjs';
 import { EngineManager } from '../engines/service.mjs';
 import { CapabilityProfile } from '../engines/capability-profile.mjs';
@@ -272,6 +272,86 @@ export class SummonPlatform {
     return actor?.kind === 'user' || (actor?.kind === 'bot' && actor.id === botMaintenanceLeadId);
   }
 
+  canWriteGlobalMemory(actor, roomId = null) {
+    if (!actor) return false;
+    if (actor.kind === 'user' || actor.kind === 'platform' || actor.kind === 'system') return true;
+    if (actor.kind !== 'bot') return false;
+    if (actor.id === botMaintenanceLeadId) return true;
+    const caller = this.store.get(botRecords, actor.id);
+    if (caller?.built_in_role?.id === eggbotRole || caller?.built_in_role?.id === groupLeadRole) return true;
+    if (roomId) {
+      const room = this.store.get('rooms', roomId);
+      if (room?.lead_bot_id === actor.id) return true;
+    }
+    return false;
+  }
+
+  recordMemory(args, context) {
+    if (context.session) {
+      reject('memory_session_forbidden', '执行会话无权直接修改记忆；请将结论、避坑或变更建议返回给群主对话沉淀。', 403);
+    }
+    const scope = args.scope || 'room';
+    const currentRoomId = context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null;
+    const op = {
+      topic: args.topic,
+      ...(args.section !== undefined ? { section: args.section } : {}),
+      ...(args.text !== undefined ? { text: args.text } : {}),
+      ...(args.replaces !== undefined ? { replaces: args.replaces } : {}),
+      ...(args.remove === true ? { remove: true } : {}),
+    };
+
+    if (scope === 'room') {
+      const roomId = args.room !== undefined ? idOf(args.room, 'room') : currentRoomId;
+      if (!roomId) {
+        reject('invalid_arguments', '请指定目标群（群名或 8 位短 ID），或在群对话中省略 room 自动写入当前群。');
+      }
+      const room = this.store.get('rooms', roomId);
+      if (!room) reject('room_not_found', '找不到目标群聊', 404);
+      if (context.actor.kind === 'bot' && !this.canWriteSpace(context.actor, { kind: 'room', id: room.id }, context)) {
+        reject('room_forbidden', '仅当前群聊成员可写入该群的项目活规矩板。', 403);
+      }
+      const saved = mutateRoomMemory(this.dataRoot, room.id, op, { strict: true });
+      if (saved.changed) {
+        this.emit('room_memory', { roomId: room.id });
+      }
+      const applied = saved.applied?.[0] || null;
+      return {
+        scope: 'room',
+        room_name: room.name || '',
+        topic: applied?.topic || args.topic,
+        section: applied?.section || null,
+        ...(args.remove === true ? { removed: !applied?.unchanged } : {}),
+        changed: Boolean(saved.changed),
+        entry_count: saved.entry_count,
+        updated_at: saved.updated_at,
+      };
+    }
+
+    if (!this.canWriteGlobalMemory(context.actor, currentRoomId)) {
+      reject(
+        'memory_scope_forbidden',
+        '普通领域专员无权直接写入全局记忆（host_experience / host_profile）；单项目基线、生效口径与实操避坑请改用 record_memory({ topic, section, text })（默认 scope:"room"）写入本项目活规矩板，跨项目全局原则由群主、EggBot 或后台做梦统一归并。',
+        403,
+      );
+    }
+
+    const saved = mutateMemory(this.dataRoot, scope, op, { strict: true });
+    if (saved.changed) {
+      this.rebuildKnowledgeIndex();
+      this.emit(scope);
+    }
+    const applied = saved.applied?.[0] || null;
+    return {
+      scope,
+      topic: applied?.topic || args.topic,
+      section: applied?.section || null,
+      ...(args.remove === true ? { removed: !applied?.unchanged } : {}),
+      changed: Boolean(saved.changed),
+      entry_count: saved.entry_count,
+      updated_at: saved.updated_at,
+    };
+  }
+
   canConfigureCapability(actor, capabilityId) {
     if (this.canConfigureEngine(actor)) return true;
     if (this.capabilities.isBundled(capabilityId)) return false;
@@ -465,6 +545,7 @@ export class SummonPlatform {
       lines.splice(insertAt, 0, `- ${rule}`);
       writeHostProfile(this.dataRoot, lines.join('\n'));
     }
+    this.emit('host_profile');
     return { items: this.readSurfacePreferences(), added: true };
   }
 
@@ -494,6 +575,7 @@ export class SummonPlatform {
       ? [...lines.slice(0, headingIdx + 1), ...sectionLines, ...lines.slice(endIdx)]
       : [...lines.slice(0, headingIdx), ...lines.slice(endIdx)];
     writeHostProfile(this.dataRoot, nextLines.join('\n').replace(/\n{3,}/g, '\n\n'));
+    this.emit('host_profile');
     return { items: this.readSurfacePreferences(), removed: true };
   }
   hostMessageDeliveries(eventId) {

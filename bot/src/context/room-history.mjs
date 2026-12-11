@@ -297,7 +297,8 @@ function extractCompressedRoomMemory(answer, previousSummary) {
     opsField: 'ops',
     fallbackTextField: 'room_memory',
   });
-  return applied?.text || null;
+  if (!applied) return null;
+  return { text: applied.empty ? '' : (applied.text || ''), empty: Boolean(applied.empty) };
 }
 
 const DEDUP_ALERT_EVENT_TYPES = new Set(['task.alert', 'session.alert', 'task.audit', 'task.escalation']);
@@ -390,7 +391,7 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
       ...privateTurn.filter(message => message.fork_public_event).map(message => message.public_event_id),
     ]);
     const coveredInputs = [...active].filter(id => !visiblePublicIds.has(id));
-    const prefix = summary ? [textMessage({ type: 'derived_history', room,
+    const prefix = summary?.summary?.trim() ? [textMessage({ type: 'derived_history', room,
       covered_through: summary.through, text: summary.summary }, summary.time)] : [];
     const coveredNotice = coveredInputs.length ? [{
       ...textMessage({ type: 'summarized_room_inputs', room,
@@ -454,11 +455,12 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
         textMessage({ previous: formattedPrevious, history: chunk }),
       ]);
       job.check();
-      const content = extractCompressedRoomMemory(answer, summary?.summary);
-      if (!content) {
+      const extracted = extractCompressedRoomMemory(answer, summary?.summary);
+      if (!extracted) {
         const detail = answer?.errorMessage || (answer?.stopReason && answer.stopReason !== 'stop' ? `stopReason=${answer.stopReason}` : '');
         throw runtimeFailure('room_summary_incomplete', detail ? `Public Room compression did not return a complete summary (${detail})` : 'Public Room compression did not return a complete summary', 409);
       }
+      const content = extracted.text;
       const last = history[start + chunk.length - 1];
       const published = publicRoom.save(summary, last.id, content);
       summary = published && published.sequence <= publicRoom.end ? published :
@@ -480,12 +482,12 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
           textMessage({ previous: formatLivingMemoryForPrompt(runningSummary), history: [part] }),
         ]);
         job.check();
-        const content = extractCompressedRoomMemory(answer, runningSummary);
-        if (!content) {
+        const extracted = extractCompressedRoomMemory(answer, runningSummary);
+        if (!extracted) {
           const detail = answer?.errorMessage || (answer?.stopReason && answer.stopReason !== 'stop' ? `stopReason=${answer.stopReason}` : '');
           throw runtimeFailure('room_summary_incomplete', detail ? `Public Room compression did not return a complete summary (${detail})` : 'Public Room compression did not return a complete summary', 409);
         }
-        runningSummary = content;
+        runningSummary = extracted.text;
       }
       const published = publicRoom.save(prevSummary, targetEvent.id, runningSummary);
       summary = published && published.sequence <= publicRoom.end ? published :

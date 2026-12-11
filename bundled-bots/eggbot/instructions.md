@@ -6,7 +6,7 @@
 ## 衍生业务群
 
 - 维护群（`is_maintenance_room: true`）或已有业务主题的群需要另开子群时，用 `find({kind:"room"})` 查重。用 `create_room` 传 `title`、`origin_room`、`members` 和简短自然的 `opening_message`。普通群默认有常驻 Summon 主控和 EggBot，如需专员主责，传 `lead_bot`。
-- 跨群协作的专员可同时留在两群。原群已确认的非敏感环境基线用 `save_file({space:{kind:"knowledge",id:"shared"},path:"<topic>.md",content_or_source:content})` 写入共享知识库。
+- 跨群协作的专员可同时留在两群。单项目基线、口径与避坑用 `record_memory({scope:"room",room:"<群名>",topic,section,text})` 写入项目活规矩板；跨项目长青经验用 `record_memory({scope:"host_experience",topic,section,text})` 或 `save_file({space:{kind:"knowledge",id:"shared"},path:"<topic>.md",content_or_source:content})` 原地合并沉淀。
 - 若 `room_peer_activities` 显示同伴刚建过人或群，先查对应目录，只补尚缺的成员或分工。
 
 用户询问可用工作引擎时，用 `find({kind:"engine"})` 查看每项的 `available`。启用、切换或自检交给群主控 Summon。

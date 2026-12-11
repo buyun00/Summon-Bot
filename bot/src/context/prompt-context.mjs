@@ -1,5 +1,6 @@
-import { collectBotContextBundle, rankBotMemoryItems, readHostExperience, readHostProfile } from '../../../capabilities/bot-management/folders.mjs';
+import { collectBotContextBundle, selectBotMemoryItems } from '../../../capabilities/bot-management/folders.mjs';
 import { builtInInstructions } from '../../../capabilities/bot-management/roles.mjs';
+import { readHostExperience, readHostProfile, readRoomMemory } from '../../../capabilities/memory/store.mjs';
 import { runtimeRecords as R } from '../storage/runtime-records.mjs';
 import { textMessage } from './projection.mjs';
 
@@ -121,8 +122,14 @@ export function runtimeFactSignature(text) {
         group: 'shared_knowledge_index',
         key: JSON.stringify({
           type: 'shared_knowledge_index',
-          items: (parsed.items || []).map(k => [k.path, k.size]),
+          evergreen: (parsed.evergreen || []).map(k => [k.path, k.title]),
+          project_docs: (parsed.project_docs || []).map(k => [k.path, k.title]),
         }),
+      };
+    case 'project_memory':
+      return {
+        group: 'project_memory',
+        key: text,
       };
     case 'self_clones':
       return {
@@ -246,67 +253,86 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
     }
   }
   const roomId = conversation.space?.kind === 'room' ? conversation.space.id : null;
+  const effectiveRoomId = roomId
+    || conversation.origin_room?.id
+    || (isPiSession && conversation.session_id
+      ? platform.executions?.record?.({ kind: 'session', id: conversation.session_id })?.origin_room?.id
+      : null);
   const duty = builtInInstructions(binding.built_in_role, conversation.bot_id, roomId);
   const currentFolderBundle = collectBotContextBundle(platform.dataRoot, conversation.bot_id);
-  const roomForRank = roomId ? platform.store.get('rooms', roomId) : null;
-  const boundWs = roomForRank?.workspace?.id
-    ? platform.workspaceRecords?.().find(w => w.id === roomForRank.workspace.id)
+  const effectiveRoomRec = effectiveRoomId ? platform.store.get('rooms', effectiveRoomId) : null;
+  const boundWs = effectiveRoomRec?.workspace?.id
+    ? platform.workspaceRecords?.().find(w => w.id === effectiveRoomRec.workspace.id)
     : null;
-  const activeTaskTitles = roomId
-    ? (platform.tasks?.listForRoom?.(roomId) || []).filter(t => !['completed', 'stopped'].includes(t.status)).map(t => t.title).slice(0, 4)
-    : [];
-  const recentPromptSnippet = sameRun
-    .slice(-4)
-    .filter(m => !m?.runtime_fact && m?.role === 'user')
-    .map(m => (Array.isArray(m.content) ? m.content.map(c => c?.text || '').join(' ') : ''))
-    .join(' ')
-    .slice(0, 500);
-  const relevanceQuery = [
-    roomForRank?.name || '',
-    boundWs?.name || '',
-    boundWs?.path || '',
-    ...activeTaskTitles,
-    recentPromptSnippet,
-  ].filter(Boolean).join(' ');
+  const currentProjectMemory = effectiveRoomId ? readRoomMemory(platform.dataRoot, effectiveRoomId).content.trim() : '';
 
   const alreadyHasMemoryFact = sameRun.some(message => message.runtime_fact && message.content[0]?.text?.startsWith('{"type":"bot_memory"'));
   if (!alreadyHasMemoryFact && currentFolderBundle?.privateMemory?.length) {
-    const rankedMemory = rankBotMemoryItems(conversation.bot_id, currentFolderBundle.privateMemory, {
-      queryText: relevanceQuery,
-      limit: 16,
+    const selectedMemory = selectBotMemoryItems(currentFolderBundle.privateMemory, { limit: 10 });
+    const omittedCount = Math.max(0, currentFolderBundle.privateMemory.length - selectedMemory.length);
+    let inlinedCount = 0;
+    const leanFiles = selectedMemory.map(item => {
+      if (item.content.length <= 400 && inlinedCount < 3) {
+        inlinedCount++;
+        return { path: item.path, content: item.content };
+      }
+      const firstLine = item.content.split('\n').map(l => l.trim()).find(Boolean) || '';
+      const summary = firstLine.length > 120 ? `${firstLine.slice(0, 120)}…` : firstLine;
+      return {
+        path: item.path,
+        summary,
+        size: item.content.length,
+        read_hint: '按需用 read({ref:{kind:"bot",id},path}) 读取全文',
+      };
     });
-    const omittedCount = Math.max(0, currentFolderBundle.privateMemory.length - rankedMemory.length);
     facts.push({
       ...textMessage({
         type: 'bot_memory',
-        files: rankedMemory.map(item => (
-          item.content.length <= 1600
-            ? { path: item.path, content: item.content }
-            : { path: item.path, summary: `${item.content.slice(0, 260)}…`, size: item.content.length, read_hint: '用 read({ref:{kind:"bot",id},path}) 读取全文' }
-        )),
-        ...(omittedCount > 0 ? { more_files_hint: `另有 ${omittedCount} 份历史私有笔记未全量展开，可按需 read({ref:{kind:"bot",id:"${conversation.bot_id}"},directory:".local/memory"}) 检索。` } : {}),
+        files: leanFiles,
+        ...(omittedCount > 0 ? { more_files_hint: `另有 ${omittedCount} 份历史私有笔记未展开，可按需 read({ref:{kind:"bot",id:"${conversation.bot_id}"},directory:".local/memory"}) 查阅。` } : {}),
       }),
       view_revision: authorizedView,
     });
   }
-  if (platform.knowledge) {
-    const allKnowledge = platform.knowledge.list();
-    // Rank by relevance + explicit active adoption heat (automatic prompt injection NEVER increments adoption).
-    const rankedKnowledge = platform.knowledge.rankForContext(allKnowledge, {
-      queryText: relevanceQuery,
-      limit: 14,
+
+  const alreadyHasProjectMemoryFact = sameRun.some(message => message.runtime_fact && message.content[0]?.text?.startsWith('{"type":"project_memory"'));
+  if ((isRoomConversation || isPiSession) && effectiveRoomId && !alreadyHasProjectMemoryFact) {
+    const originRoomId = effectiveRoomRec?.origin_room?.id || null;
+    const originRoomRec = originRoomId ? platform.store.get('rooms', originRoomId) : null;
+    const originProjectMemory = originRoomId ? readRoomMemory(platform.dataRoot, originRoomId).content.trim() : '';
+    if (currentProjectMemory || originProjectMemory) {
+      facts.push({
+        ...textMessage({
+          type: 'project_memory',
+          room_name: effectiveRoomRec?.name || '',
+          note: '本项目/群的活规矩与踩坑板（同群与工作引擎共读；更新或新增单项目基线/口径/避坑请直接调 record_memory({ topic, section, text })，无需传 room，同 topic 自动覆盖）',
+          ...(currentProjectMemory ? { content: currentProjectMemory } : {}),
+          ...(originProjectMemory ? { origin_room_name: originRoomRec?.name || '', origin_content: originProjectMemory.slice(0, 2000) } : {}),
+        }),
+        view_revision: authorizedView,
+      });
+    }
+  }
+
+  const alreadyHasSharedKnowledgeFact = sameRun.some(message => message.runtime_fact && message.content[0]?.text?.startsWith('{"type":"shared_knowledge_index"'));
+  if (platform.knowledge && !alreadyHasSharedKnowledgeFact) {
+    const split = platform.knowledge.listForContext({
+      roomName: effectiveRoomRec?.name || '',
+      workspaceName: boundWs?.name || '',
+      workspacePath: boundWs?.path || '',
+      projectMemoryContent: currentProjectMemory,
+      maxEvergreen: 20,
+      maxProject: 10,
     });
-    const knowledgePayload = rankedKnowledge.map(({ path, title, summary, size }) => ({ path, title, summary, size }));
-    const knowledgeSig = JSON.stringify(knowledgePayload.map(k => [k.path, k.size]));
-    const lastKnowledgeSig = job.lastSharedKnowledgeSig ?? null;
-    if (knowledgePayload.length && knowledgeSig !== lastKnowledgeSig) {
-      job.lastSharedKnowledgeSig = knowledgeSig;
-      const omittedKnowledge = Math.max(0, allKnowledge.length - knowledgePayload.length);
+    if (split.evergreen.length || split.projectDocs.length) {
+      const shownCount = split.evergreen.length + split.projectDocs.length;
+      const omittedKnowledge = Math.max(0, split.totalCount - shownCount);
       facts.push({
         ...textMessage({
           type: 'shared_knowledge_index',
-          items: knowledgePayload,
-          ...(omittedKnowledge > 0 ? { more_hint: `共 ${allKnowledge.length} 份共享知识，以上按相关度与真实采用热度优先呈现，其余可按需 find({kind:"knowledge",query})。` } : {}),
+          ...(split.evergreen.length ? { evergreen: split.evergreen } : {}),
+          ...(split.projectDocs.length ? { project_docs: split.projectDocs } : {}),
+          ...(omittedKnowledge > 0 ? { more_hint: `共 ${split.totalCount} 份知识文档（以上仅列跨项目长青目录与当前项目文档标题），其余按需 find({kind:"knowledge",query}) 检索。` } : {}),
         }),
         view_revision: authorizedView,
       });
@@ -377,7 +403,7 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
           type: 'host_profile',
           path: 'host-profile.md',
           content: currentHostProfile || null,
-          ...(!currentHostProfile && isRoomConversation ? { hint: '暂无记录；若已摸清用户擅长/不熟领域或跨项目个人底线，可顺手用 save_file({ space:{kind:"user",id:"user"}, path:"host-profile.md", content_or_source:"..." }) 精简记下（严禁密钥/隐私）。' } : {}),
+          ...(!currentHostProfile && isRoomConversation ? { hint: '暂无记录；群主/EggBot 摸清用户背景或跨项目个人底线后，可用 record_memory({ scope:"host_profile", topic, section, text }) 精简记下（严禁密钥/隐私）。' } : {}),
         }),
         view_revision: authorizedView,
       });
@@ -391,7 +417,7 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
         ...textMessage({
           type: 'host_experience',
           path: 'host-experience.md',
-          note: '本机活经验（用户工具取向/套餐原则与本机实操避坑，Bot 与工作引擎共读；用户新表态或纠偏时用 manage_settings({ action: "record_capability_memory", experience_text: "...", experience_section: "...", replaces: "..." }) 增量新覆旧更新）。',
+          note: '跨项目本机活经验（用户工具/资源取向与本机通用避坑，Bot 与工作引擎共读；仅群主/EggBot 可用 record_memory({ scope:"host_experience", topic, section, text }) 维护；单项目规矩请用默认 scope:"room" 写入本项目活规矩板）。',
           content: currentHostExp,
         }),
         view_revision: authorizedView,
@@ -404,24 +430,33 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
       .map(id => job.inbox.store.getRecord(R.route, id))
       .filter(r => r && r.pulse_glance_brief);
     if (activeRoutes.length) {
+      const shortenUuid = value => String(value || '').replace(/\b([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '$1');
       const briefs = activeRoutes.map(r => {
         const ev = job.inbox.event(r.event_id);
         const tension = ev?.tension_id ? platform.field.getTension(ev.tension_id) : null;
+        const tensionRoomName = tension?.room_id ? (platform.store.get('rooms', tension.room_id)?.name || '') : '';
+        const cleanMeta = tension?.meta && typeof tension.meta === 'object'
+          ? (() => {
+              const { room_id: _droppedRoomId, ...rest } = tension.meta;
+              return Object.keys(rest).length ? rest : null;
+            })()
+          : null;
         return {
           mode: r.pulse_glance_mode || 'private',
-          brief: r.pulse_glance_brief,
+          brief: shortenUuid(r.pulse_glance_brief),
           ...(tension ? {
             tension: {
               id: tension.id,
               revision: tension.revision,
               domain: tension.domain,
-              subject: tension.subject,
+              subject: shortenUuid(tension.subject),
               summary: tension.summary,
-              room_id: tension.room_id,
+              ...(tensionRoomName ? { room_name: tensionRoomName } : {}),
+              ...(tension.room_id ? { room_short_id: String(tension.room_id).slice(0, 8) } : {}),
               deliverable: tension.deliverable,
               delivery_owner: tension.delivery_owner,
               contributions: tension.contributions || [],
-              ...(tension.meta ? { meta: tension.meta } : {}),
+              ...(cleanMeta ? { meta: cleanMeta } : {}),
             },
           } : {}),
         };
@@ -432,7 +467,7 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
           type: 'activation_brief',
           mode: isPrivateSpace ? 'private' : 'room',
           guidance: isPrivateSpace
-            ? '当前处于 Bot 私有后台空间（不会污染任何群聊上下文）。请专注执行 brief 指定的查证、体检、子步贡献或经验沉淀（反复踩坑/纠偏/新工具路径请直接增量融进 host-experience.md 或对应项目知识，不要烂在 platform-ideas；仅确需用户拍板新建专员/重大调整时才 record_idea）；默认无需向群聊发言，仅当完成核实且确有高价值结果需要通知原群（并确认原群未自行解决）时，才显式传 to 发一条极简人话并结案张力。'
+            ? '当前处于 Bot 私有后台空间（不会污染任何群聊上下文）。请专注执行 brief 指定的查证、体检、子步贡献或经验沉淀（单项目规矩/避坑用 record_memory({ scope:"room", room:"<群名>", topic, section, text }) 写入项目活规矩板，跨项目本机经验用 record_memory({ scope:"host_experience", topic, section, text })，长手册合并进 knowledge/，不要烂在 platform-ideas；仅确需用户拍板新建专员/重大调整时才 record_idea）；默认无需向群聊发言，仅当完成核实且确有高价值结果需要通知原群（并确认原群未自行解决）时，才显式传 to 发一条极简人话并结案张力。'
             : '本次唤醒来自平台活体激活（PulseGlance）。请结合原群最新上下文复核新鲜度：若用户或同伴已解决则静默结案张力不打扰；若确需发言，自然简洁地开口并在完成后更新或结案对应张力。',
           items: briefs,
         }),

@@ -119,34 +119,53 @@ export class KnowledgeManager {
     } catch {}
   }
 
-  rankForContext(items, { queryText = '', limit = 14 } = {}) {
-    const list = Array.isArray(items) ? items : [];
-    if (list.length <= limit && !queryText) return list;
-    const terms = extractRelevanceTerms(queryText);
-    const adoptions = this.readAdoptions();
-    const nowMs = Date.now();
-    const scored = list.map(item => {
-      const pathLower = `${item.path || ''} ${item.title || ''}`.toLowerCase();
-      const summaryLower = `${item.summary || ''}`.toLowerCase();
-      let relScore = 0;
-      for (const term of terms) {
-        if (pathLower.includes(term)) relScore += term.length >= 3 ? 4 : 2.5;
-        else if (summaryLower.includes(term)) relScore += term.length >= 3 ? 1.5 : 0.8;
-      }
-      const adopt = adoptions[item.path];
-      let heatScore = 0;
-      if (adopt?.reads) {
-        const ageMs = Math.max(0, nowMs - (Date.parse(adopt.last_read_at || 0) || nowMs));
-        const decay = Math.pow(0.5, ageMs / ADOPTION_HALF_LIFE_MS);
-        heatScore = Math.log2(1 + Number(adopt.reads)) * 3.5 * decay;
-      }
-      const updatedMs = Date.parse(item.updated_at || 0) || 0;
-      const ageDays = Math.max(0, (nowMs - updatedMs) / (24 * 3600 * 1000));
-      const freshnessScore = Math.max(0, 1.5 - ageDays * 0.05);
-      return { item, score: relScore + heatScore + freshnessScore, relScore, heatScore, updatedMs };
+  /**
+   * Static, KV-cache-friendly knowledge split for Run-start injection:
+   * - evergreen: root cross-project docs only (path + title, sorted stably by path, max 20)
+   * - projectDocs: projects/<slug>/* docs matching current room/workspace/projectMemory references (path + title, max 10)
+   */
+  listForContext({ roomName = '', workspaceName = '', workspacePath = '', projectMemoryContent = '', maxEvergreen = 20, maxProject = 10 } = {}) {
+    const all = this.list();
+    const evergreenAll = all
+      .filter(item => !item.path.startsWith('projects/'))
+      .sort((a, b) => a.path.localeCompare(b.path));
+    const projectAll = all
+      .filter(item => item.path.startsWith('projects/'))
+      .sort((a, b) => a.path.localeCompare(b.path));
+
+    const norm = v => String(v || '').trim().toLowerCase().replace(/[\s_./-]+/g, '');
+    const explicitSlugs = new Set();
+    for (const m of String(projectMemoryContent || '').matchAll(/projects\/([a-z0-9._-]+)/gi)) {
+      const slug = norm(m[1]);
+      if (slug) explicitSlugs.add(slug);
+    }
+
+    const wsBase = workspacePath ? String(workspacePath).replace(/\\/g, '/').split('/').filter(Boolean).pop() || '' : '';
+    const wsAnchors = [workspaceName, wsBase]
+      .map(norm)
+      .filter(s => s.length >= 3);
+    const roomNorm = norm(roomName);
+
+    const matchedProjectDocs = projectAll.filter(item => {
+      const rest = item.path.slice('projects/'.length);
+      const firstSeg = rest.includes('/') ? rest.slice(0, rest.indexOf('/')) : rest.replace(/\.[^.]+$/, '');
+      const slugNorm = norm(firstSeg);
+      if (!slugNorm || slugNorm.length < 2) return false;
+      if (explicitSlugs.has(slugNorm)) return true;
+      if (roomNorm && roomNorm === slugNorm) return true;
+      if (wsAnchors.some(a => a === slugNorm || a.replace(/^ws/, '') === slugNorm || (slugNorm.length >= 4 && a.startsWith(slugNorm)))) return true;
+      return false;
     });
-    scored.sort((a, b) => (b.score - a.score) || (b.updatedMs - a.updatedMs) || a.item.id.localeCompare(b.item.id));
-    return scored.slice(0, limit).map(s => s.item);
+
+    const evergreen = evergreenAll.slice(0, maxEvergreen).map(({ path, title }) => ({ path, title }));
+    const projectDocs = matchedProjectDocs.slice(0, maxProject).map(({ path, title }) => ({ path, title }));
+    return {
+      evergreen,
+      projectDocs,
+      totalCount: all.length,
+      evergreenTotal: evergreenAll.length,
+      projectMatchedTotal: matchedProjectDocs.length,
+    };
   }
 
   dir() {
@@ -201,7 +220,7 @@ export class KnowledgeManager {
 
   rebuildIndex({ bots = [], capabilities = [], vaultItems = [], releaseRoot = null, searchConnections = [], knownTools = null } = {}) {
     this.ensureRoot();
-    const cleanOneLine = text => String(text || '').replace(/\s+/g, ' ').replace(/\|/g, '｜').trim().slice(0, 140);
+    const cleanOneLine = (text, maxLen = 160) => String(text || '').replace(/\s+/g, ' ').replace(/\|/g, '｜').trim().slice(0, maxLen);
     const lines = [
       '# Summon 知识与本机能力薄索引（Bot 与工作引擎共读，按需直读/直调）',
       '',
@@ -256,20 +275,29 @@ export class KnowledgeManager {
     }
 
     if (knownTools && typeof knownTools === 'object') {
-      const entries = Object.entries(knownTools).filter(([, v]) => typeof v === 'string' && !v.startsWith('missing')).slice(0, 20);
+      const entries = Object.entries(knownTools).filter(([, v]) => typeof v === 'string' && !v.startsWith('missing')).slice(0, 24);
       if (entries.length) {
-        lines.push(`- 已记住本机 CLI：${entries.map(([k, v]) => `\`${k}\` (${cleanOneLine(v)})`).join('；')}`);
-        count++;
+        lines.push('');
+        lines.push('## 已记住本机 CLI');
+        for (const [k, v] of entries) {
+          lines.push(`- \`${k}\` | ${cleanOneLine(v, 360)}`);
+          count++;
+        }
+        lines.push('');
       }
     }
 
-    // 2. Shared knowledge markdown files
-    for (const item of this.list()) {
+    // 2. Shared evergreen knowledge markdown files only (single-project docs live in knowledge/projects/<slug>/)
+    const evergreenDocs = this.list()
+      .filter(item => !item.path.startsWith('projects/'))
+      .sort((a, b) => a.path.localeCompare(b.path));
+    for (const item of evergreenDocs) {
       const abs = join(this.dir(), ...item.path.split('/'));
       const desc = item.summary && item.summary !== item.title ? `${item.title}：${item.summary}` : item.title;
-      lines.push(`- \`${abs}\` | 共享知识 | ${cleanOneLine(desc)}`);
+      lines.push(`- \`${abs}\` | 长青共享知识 | ${cleanOneLine(desc, 180)}`);
       count++;
     }
+    lines.push(`- \`${join(this.dir(), 'projects')}\` | 单项目专题文档目录 | 按项目子目录存放，当前项目活规矩请优先读取环境变量 SUMMON_PROJECT_MEMORY_FILE`);
 
     // 3. Active Bot public skills docs
     const botsRoot = join(this.dataRoot, 'bots');

@@ -158,6 +158,8 @@ final class SummonStore {
     private(set) var openIdeas: [SummonJSONValue] = []
     private(set) var proactiveSettings: SummonJSONValue = .null
     private(set) var fieldOverview: SummonJSONValue = .null
+    private(set) var roomMemoryRevisions: [String: Int] = [:]
+    private(set) var hostExperienceRevision = 0
     private(set) var summonDetail: SummonJSONValue = .null
     private(set) var roomExecutions: [String: [SummonJSONValue]] = [:]
     private(set) var roomActivities: [String: [SummonRoomActivity]] = [:]
@@ -2004,11 +2006,27 @@ final class SummonStore {
         case .connected:
             if let id = activeRoomID { scheduleActiveRoomRefresh(id) }
             scheduleRefresh()
-        case .change(let changedRoom):
+        case .change(let changedRoom, let eventType):
+            if eventType == "room_memory" {
+                roomMemoryRevisions[changedRoom ?? "", default: 0] += 1
+                return
+            }
+            if eventType == "host_experience" {
+                hostExperienceRevision += 1
+                return
+            }
             if let room = activeRoomID, changedRoom == nil || changedRoom == room { scheduleActiveRoomRefresh(room) }
             scheduleRefresh(delayMs: changedRoom == nil ? 180 : 1500)
-        case .nodeChanged(let id, let changedRoom):
+        case .nodeChanged(let id, let changedRoom, let eventType):
             if id == activeNodeID {
+                if eventType == "room_memory" {
+                    roomMemoryRevisions[changedRoom ?? "", default: 0] += 1
+                    return
+                }
+                if eventType == "host_experience" {
+                    hostExperienceRevision += 1
+                    return
+                }
                 if let room = activeRoomID, changedRoom == nil || changedRoom == room { scheduleActiveRoomRefresh(room) }
                 scheduleRefresh(includeRemote: false, delayMs: changedRoom == nil ? 180 : 1500)
             }
@@ -2093,6 +2111,7 @@ final class SummonStore {
         pendingMessages = []; drafts = [:]; draftAttachments = [:]; draftMentions = [:]; draftReplies = [:]; draftReferences = [:]
         selectedRoomID = nil; activeRoomID = nil; historyEpoch = nil; roomVersions = [:]; roomStopEpochs = [:]; taskSnapshots = [:]; lastSyncAt = nil; modelSummary = .null
         fieldSummary = SummonFieldSummary(); openIdeas = []; proactiveSettings = .null; fieldOverview = .null; summonDetail = .null
+        roomMemoryRevisions = [:]; hostExperienceRevision = 0
     }
 
     private func upsertBot(_ bot: SummonBot) {

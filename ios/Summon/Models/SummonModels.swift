@@ -543,6 +543,7 @@ struct SummonRoom: Codable, Identifiable, Equatable, Sendable {
 
     var isHub: Bool { id == Self.summonHubRoomID }
     var isMaintenance: Bool { id == Self.botMaintenanceRoomID }
+    var isProjectPlaybookRoom: Bool { isGroup && !isHub && !isMaintenance }
     var isArchived: Bool { !(archived_at ?? "").isEmpty }
     var resolvedProactivityTier: String {
         switch proactivity_tier {
@@ -829,6 +830,10 @@ enum SummonJSONValue: Codable, Equatable, Sendable {
     var array: [SummonJSONValue]? { if case .array(let value) = self { return value }; return nil }
     var object: [String: SummonJSONValue]? { if case .object(let value) = self { return value }; return nil }
     var bool: Bool? { if case .bool(let value) = self { return value }; return nil }
+    var double: Double? {
+        guard case .number(let value) = self, value.isFinite else { return nil }
+        return value
+    }
     var int: Int? {
         guard case .number(let value) = self, value.isFinite,
               value >= Double(Int.min), value < Double(Int.max) else { return nil }

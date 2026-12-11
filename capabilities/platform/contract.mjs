@@ -218,6 +218,13 @@ function updateTaskPlatformArgs(args) {
   return out;
 }
 
+function recordMemoryPlatformArgs(args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
+  const out = { ...args };
+  if (out.remove !== undefined) out.remove = coerceBoolIfString(out.remove);
+  return out;
+}
+
 function wakeupPlatformArgs({ subscription, ...args }) {
   if (args.event_or_time?.kind === 'recurring_time') args.event_or_time = { ...args.event_or_time, kind: 'time' };
   if (subscription === 'new' || subscription === undefined) return args;
@@ -493,6 +500,7 @@ const mSettingsInput = mObj({
   force: flag,
   role_routing: { type: 'object', description: 'Optional map of fast_read | task_observer | conversation | pi_session -> {connection_id?, model?, thinking_level?} or null.' },
   engine_routing: { type: 'object', description: 'Optional map of <engineId> -> {standard?, deep?, fast?} where each tier is {model?, effort?, when?} or null.' },
+  search_routing: { type: 'object', description: 'Optional map of web_search | x_search -> {prefer?: string[], disable?: string[]} or null.' },
   merge: flag,
   apply: flag,
   engine_id: nullableText,
@@ -514,10 +522,6 @@ const mSettingsInput = mObj({
   tool_version: text,
   tool_status: oneOf('available', 'missing', 'remove'),
   tool_note: text,
-  experience_text: text,
-  experience_section: text,
-  replaces: text,
-  remove: flag,
   stage: oneOf('preview', 'deep'),
   sources: array(text),
   projects: array(value),
@@ -551,6 +555,7 @@ const settingsInput = object({
   force: flag,
   role_routing: { type: 'object', additionalProperties: true },
   engine_routing: { type: 'object', additionalProperties: true },
+  search_routing: { anyOf: [{ type: 'object', additionalProperties: true }, { type: 'null' }] },
   merge: flag,
   apply: flag,
   engine_id: nullableText,
@@ -572,10 +577,6 @@ const settingsInput = object({
   tool_version: text,
   tool_status: oneOf('available', 'missing', 'remove'),
   tool_note: text,
-  experience_text: text,
-  experience_section: text,
-  replaces: text,
-  remove: flag,
   stage: oneOf('preview', 'deep'),
   sources: array(text),
   projects: array(value),
@@ -583,17 +584,17 @@ const settingsInput = object({
 
 // [name, description, modelInputSchema, validationSchema, toPlatformArgs?]
 const definitions = [
-  ['find', 'Find accessible objects (bot, room, event, file, session, wakeup, conversation, call, wait, workspace, engine, capability, knowledge, vault, tension, idea). Passing query with kind:"capability" performs unified goal-driven discovery across all tools, native capabilities, CLIs, MCPs, SKILL.md bodies, and host living experience. Omit scope on kind:"event" for cross-room search.',
+  ['find', 'Find accessible objects (bot, room, event, file, session, wakeup, conversation, call, wait, workspace, engine, capability, knowledge, vault, tension, idea). Passing query with kind:"capability" performs unified goal-driven discovery across all tools, native capabilities, CLIs, MCPs, SKILL.md bodies, host living experience, and current room playbook. Omit scope on kind:"event" for cross-room search.',
     mObj({ kind: oneOf(...kinds), scope: mRef, query: text, cursor: text }, ['kind']),
     object({ kind: oneOf(...kinds), scope: ref, query: text, cursor: text }, ['kind'])],
-  ['read', 'Read an object, history/output (session defaults to latest tail without cursor), file/attachment (supports viewing images directly), workspace file/dir (supports viewing PNG/JPEG/WebP/GIF images directly; put path/directory at top level, not inside ref), knowledge, capability, Bot folder, host profile/experience ({kind:"user",id:"user"}, path:"host-profile.md"|"host-experience.md"), or engine file. Supports 8-char short ids and #seq.',
+  ['read', 'Read an object, history/output (session defaults to latest tail without cursor), file/attachment (supports viewing images directly), workspace file/dir (supports viewing PNG/JPEG/WebP/GIF images directly; put path/directory at top level, not inside ref), knowledge, capability, Bot folder, Room playbook ({kind:"room",id?}, path:"playbook.md"), host profile/experience ({kind:"user",id:"user"}, path:"host-profile.md"|"host-experience.md"), or engine file. Supports 8-char short ids and #seq.',
     mObj({ ref: mReadRef, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['ref']),
     object({ ref, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['ref'])],
   ['send', 'Publish a non-empty Room message (`message:{text?,details?,...}`). Omit `to` to send to current Room. Put concise user text in `text` (1–3 sentences); `details` is COLLAPSED by default for technical/peer handoffs (omit `text` for silent peer handoffs; NEVER hide user decisions/questions inside `details`). When genuinely waiting on the user to confirm/choose/approve, attach `prompt` (`confirm`/`permission`/`question`/`secret`) WITH 1–2 sentences of `text`; for genuine blocking open-text questions set `awaiting_reply:true` (never on polite closing remarks). Use `close_prompts` when earlier open prompts in this Room are already answered in prose or superseded. In non-Summon rooms, pass `surface_to_summon:true` (or a 1-sentence summary) for milestone deliveries, external event reports, or alerts while the user is away (pass `false` to suppress; blocking prompts/awaiting_reply surface automatically as live bubbles). Set `end_turn:true` when done with tools this turn.',
     mObj({ message: mSendMessage }, ['message']),
     object({ to: roomOrId, ...roomMessageFields }),
     sendPlatformArgs],
-  ['save_file', 'Save UTF-8 text or copy a File/Workspace source into a Room, Workspace, knowledge ({kind:"knowledge",id:"shared"}), Bot/capability/engine folder, or host profile/experience ({kind:"user",id:"user"}, path:"host-profile.md"|"host-experience.md"). Never write secrets.',
+  ['save_file', 'Save UTF-8 text or copy a File/Workspace source into a Room, Workspace, knowledge ({kind:"knowledge",id:"shared"}), Bot/capability/engine folder, or host profile ({kind:"user",id:"user"}, path:"host-profile.md", lead/EggBot only). Use record_memory (not save_file) for project playbooks and host-experience.md. Never write secrets.',
     mObj({
       space: mRef,
       path: text,
@@ -727,7 +728,27 @@ const definitions = [
   ['configure_workspace', 'Register, update, or delete a local host workspace directory.',
     mObj({ id: text, revision: integer, name: text, path: text, write: flag, remove: flag }),
     object({ id: text, revision: integer, name: text, path: text, write: flag, remove: flag })],
-  ['manage_settings', 'Inspect or update host settings via natural language: general profile & UI theme/zoom/font, chat model connections & local subscription import & OAuth login & usage refresh, chat/tool model routing & AI auto-recommend, tool enable/disable/model discovery/self-check/capability probe, unified living capability & experience recording (record_capability_memory: update natural-language user tool/billing preferences & operational lessons in host-experience.md, record local CLIs, save verified tool capabilities, or trigger lightweight local discovery with discover:true), read-only local AI history scan (scan_local_history stage:"preview"|"deep"), and runtime.env key names (never pass plaintext API keys or passwords; use send.prompt kind:"secret" for secrets).',
+  ['record_memory', 'Upsert or remove a [topic]-slotted memory entry atomically (same topic overwrites in place, never stacks duplicates; rejects entries over limit instead of silently truncating). Default scope:"room" writes to the current Room’s Project Playbook (shared by all members in this Room and auto-mounted to work engines via SUMMON_PROJECT_MEMORY_FILE — omit `room` in the current Room, or pass a Room name / 8-char short id cross-room). Global scopes ("host_experience" for cross-project host/tool lessons, "host_profile" for user identity/redlines) are restricted to Room Leads (group-lead) and EggBot. Keep entries concise (<=320 chars; save long guides via save_file and leave a 1-sentence pointer here). Never write secrets.',
+    mObj({
+      scope: { ...oneOf('room', 'host_experience', 'host_profile'), description: 'Default "room" (current Room Project Playbook). "host_experience" and "host_profile" are global (lead/EggBot only).' },
+      room: { type: 'string', description: 'Optional Room name or 8-char short id when scope="room" (omit to bind current Room automatically).' },
+      topic: { type: 'string', description: 'Stable lowercase topic slug (1–48 chars, e.g. "pvp-server-prod", "hand-card-nodes", "work-engine-policy"). Reusing a topic overwrites that slot in place.' },
+      section: { type: 'string', description: 'Optional section name (room: 项目基线与现状 | 生效口径与红线 | 实操避坑与探针口径; host_experience: 用户取向与资源原则 | 工具实操与避坑经验; host_profile: 身份与沟通偏好 | 通用工程与交互红线 | 通知与上浮偏好).' },
+      text: { type: 'string', description: 'Concise assertion (<=320 chars for room/host_experience, <=240 chars for host_profile). Omit when remove:true.' },
+      replaces: { type: 'string', description: 'Optional substring to upgrade/replace a legacy unslotted bullet.' },
+      remove: { type: 'boolean', description: 'Set true to remove this topic slot.' },
+    }, ['topic']),
+    object({
+      scope: oneOf('room', 'host_experience', 'host_profile'),
+      room: roomOrId,
+      topic: text,
+      section: text,
+      text,
+      replaces: text,
+      remove: flag,
+    }, ['topic']),
+    recordMemoryPlatformArgs],
+  ['manage_settings', 'Inspect or update host settings via natural language: general profile & UI theme/zoom/font, chat model connections & local subscription import & OAuth login & usage refresh, chat/tool/search model routing (role_routing, engine_routing, search_routing) & AI auto-recommend, tool enable/disable/model discovery/self-check/capability probe, objective host capability inventory (record_capability_memory: record real local CLIs via tool_name, save verified engine capabilities via engine_id, or trigger local discovery via discover:true — use record_memory for living playbooks/experience), read-only local AI history scan (scan_local_history stage:"preview"|"deep"), and runtime.env key names (never pass plaintext API keys or passwords; use send.prompt kind:"secret" for secrets).',
     mSettingsInput,
     settingsInput],
   ['manage_hub', 'Inspect or manage this host’s connection to the Summon Cloud Relay Hub (status | login | register | disconnect | rename_node | delete_node | list_devices | revoke_device).',

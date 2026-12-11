@@ -19,4 +19,4 @@ env_slots: []
 - 运行中仅对支持且当前 `can_steer:true` 的会话用 `kind:"steer"` 改向。Claude Code 与 Grok Build 运行中不支持 `steer`。要改向先用 `stop_session`，停止确认后查看会话的 `can_continue`。
 - 已结束的轮次若 `can_continue:true`，用 `kind:"next"` 在原会话提交新要求，否则需要继续工作时另开会话。收到 `interrupted_by_restart` 时，发起 Bot 结合 `can_continue` 与重做是否会重复产生影响，决定续接、重跑或向用户说明。
 
-会话从授权工作区启动。进程可用 `SUMMON_CAPABILITIES_DIR`、`SUMMON_KNOWLEDGE_DIR` 和 `SUMMON_HOST_PROFILE_FILE`，由 Bot 发起时还有 `SUMMON_BOT_DIR`。`engine:"exec"` 通过 `input.env` 传变量名数组，例如 `["VAR_NAME"]`。外部引擎通过其声明的 `env_slots` 接收宿主已配置的值。
+会话从授权工作区启动。进程可用 `SUMMON_PROJECT_MEMORY_FILE`（当前群项目活规矩板，外部引擎开工前优先直读）、`SUMMON_KNOWLEDGE_INDEX_FILE`、`SUMMON_HOST_PROFILE_FILE`、`SUMMON_HOST_EXPERIENCE_FILE`、`SUMMON_CAPABILITIES_DIR` 和 `SUMMON_KNOWLEDGE_DIR`，由 Bot 发起时还有 `SUMMON_BOT_DIR`。`engine:"exec"` 通过 `input.env` 传变量名数组，例如 `["VAR_NAME"]`。外部引擎通过其声明的 `env_slots` 接收宿主已配置的值。

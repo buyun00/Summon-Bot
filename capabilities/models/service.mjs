@@ -896,6 +896,7 @@ export class ModelConnections {
       localSubscriptions,
       roleRouting: catalog.roleRouting,
       engineRouting: catalog.engineRouting,
+      searchRouting: catalog.searchRouting || {},
       enabledEngines,
       autoConfig: catalog.autoConfig,
       autoGrantPurposeConnections: catalog.autoGrantPurposeConnections,
@@ -1013,6 +1014,51 @@ export class ModelConnections {
           }
           if (!cleaned.standard) reject('invalid_model_routing', `引擎 ${engineId} 必须配置「常规默认档」模型`);
           catalog.engineRouting[engineId] = cleaned;
+        }
+      }
+      const rawSearchInput = input.searchRouting ?? input.search_routing;
+      if (rawSearchInput !== undefined) {
+        if (rawSearchInput === null) {
+          catalog.searchRouting = {};
+        } else if (!rawSearchInput || typeof rawSearchInput !== 'object' || Array.isArray(rawSearchInput)) {
+          reject('invalid_model_routing', '搜索路由 search_routing 格式无效');
+        } else {
+          const nextSearch = merge ? structuredClone(catalog.searchRouting || {}) : {};
+          for (const toolKey of ['web_search', 'x_search']) {
+            if (!Object.hasOwn(rawSearchInput, toolKey)) continue;
+            const cfg = rawSearchInput[toolKey];
+            if (cfg === null) {
+              delete nextSearch[toolKey];
+              continue;
+            }
+            if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) {
+              reject('invalid_model_routing', `search_routing.${toolKey} 格式无效`);
+            }
+            const validateList = (rawList, fieldName) => {
+              if (rawList === undefined) return undefined;
+              if (!Array.isArray(rawList)) reject('invalid_model_routing', `search_routing.${toolKey}.${fieldName} 必须是连接 ID 数组`);
+              return [...new Set(rawList.map(rawId => {
+                const connId = typeof rawId === 'string' ? rawId.trim() : '';
+                if (!connId) reject('invalid_model_routing', `search_routing.${toolKey}.${fieldName} 包含空连接 ID`);
+                this.requireConnection(catalog, connId);
+                return connId;
+              }))];
+            };
+            const prevCfg = nextSearch[toolKey] || {};
+            const disable = validateList(cfg.disable, 'disable') ?? (merge ? (prevCfg.disable || []) : []);
+            const disableSet = new Set(disable);
+            const prefer = (validateList(cfg.prefer, 'prefer') ?? (merge ? (prevCfg.prefer || []) : []))
+              .filter(id => !disableSet.has(id));
+            if (prefer.length || disable.length) {
+              nextSearch[toolKey] = {
+                ...(prefer.length ? { prefer } : {}),
+                ...(disable.length ? { disable } : {}),
+              };
+            } else {
+              delete nextSearch[toolKey];
+            }
+          }
+          catalog.searchRouting = nextSearch;
         }
       }
       catalog.autoConfig = {

@@ -1,12 +1,13 @@
 import { basename, resolve } from 'node:path';
-import { listBotMemoryItems, readBotFolderFile, readHostExperience, readHostProfile, recordBotMemoryAdoption, validateBotRelPath } from '../bot-management/folders.mjs';
+import { listBotMemoryItems, readBotFolderFile, validateBotRelPath } from '../bot-management/folders.mjs';
+import { readHostExperience, readHostProfile, readRoomMemory } from '../memory/store.mjs';
 import { extractRelevanceTerms } from '../knowledge/service.mjs';
 import { botRecords, directoryEntry } from '../bot-management/service.mjs';
 import { supportsSearchSource } from '../services/web-search.mjs';
 import { waitRecords } from './calls.mjs';
 import { page, reject, sameRef } from './contract.mjs';
 
-function goalDrivenCapabilitySearch(platform, rawQuery) {
+function goalDrivenCapabilitySearch(platform, rawQuery, context = null) {
   const query = String(rawQuery || '').trim();
   const terms = extractRelevanceTerms(query);
   const rawTokens = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -200,6 +201,34 @@ function goalDrivenCapabilitySearch(platform, rawQuery) {
     }
   }
 
+  // 7. Current Room Project Playbook (if invoked inside a Room or Room-owned Session)
+  const currentRoomId = context?.conversation?.space?.kind === 'room'
+    ? context.conversation.space.id
+    : (context?.session?.origin_room?.id ?? null);
+  if (currentRoomId) {
+    const roomPlaybook = readRoomMemory(platform.dataRoot, currentRoomId).content.trim();
+    if (roomPlaybook) {
+      const roomName = platform.store.get('rooms', currentRoomId)?.name || '当前群';
+      for (const line of roomPlaybook.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'))) {
+        const { score, matchedTerm } = scoreText(line);
+        if (score >= 2.0) {
+          candidates.push({
+            kind: 'capability',
+            source: 'project_memory',
+            id: 'room-playbook',
+            name: `项目活规矩（${roomName}）`,
+            runtime_shape: 'knowledge',
+            status: 'active',
+            invoke: 'read({ ref: { kind: "room" }, path: "playbook.md" })',
+            evidence: excerptFor(line, matchedTerm),
+            _score: score + 1.0,
+          });
+          break;
+        }
+      }
+    }
+  }
+
   candidates.sort((a, b) => b._score - a._score || a.id.localeCompare(b.id));
   return candidates.slice(0, 8).map(({ _score, ...rest }) => rest);
 }
@@ -341,11 +370,11 @@ export async function find(platform, { kind, scope, query, cursor }, context) {
     }
     case 'capability': {
       if (hasQuery) {
-        const unified = goalDrivenCapabilitySearch(platform, query);
+        const unified = goalDrivenCapabilitySearch(platform, query, context);
         return {
           items: unified,
           next_cursor: null,
-          ...(unified.length ? {} : { hint: '当前本机能力与活经验中未命中该目标；可按需用 exec 只读探测本机 PATH/环境，或告知用户具体缺失环节。' }),
+          ...(unified.length ? {} : { hint: '当前本机能力、活经验与本项目活规矩中未命中该目标；可按需用 exec 只读探测本机 PATH/环境，或告知用户具体缺失环节。' }),
         };
       }
       items = platform.capabilities.list({ lookupBot: id => platform.store.get(botRecords, id) });
@@ -679,9 +708,6 @@ export async function read(platform, args, context) {
         if (!platform.manager.canConfigure(context.actor, bot) && (cleanTarget === '.local' || cleanTarget.startsWith('.local/'))) {
           reject('file_forbidden', 'Cannot read another Bot’s private local files', 403);
         }
-        if (cleanTarget.startsWith('.local/memory/') && context.actor?.kind === 'bot') {
-          recordBotMemoryAdoption(bot.id, cleanTarget);
-        }
         return { ref, ...readBotFolderFile(platform.dataRoot, bot.id, cleanTarget, { allowDirectory: true }) };
       }
       if (!platform.visibleBot(bot, context)) return directoryEntry(bot);
@@ -715,6 +741,20 @@ export async function read(platform, args, context) {
       return { ref, ...doc };
     }
     case 'room': {
+      const cleanRoomPath = String(args.path || '').trim().toLowerCase();
+      if (cleanRoomPath === 'playbook.md' || cleanRoomPath === 'memory.md') {
+        const room = platform.store.get('rooms', ref.id);
+        const snap = readRoomMemory(platform.dataRoot, ref.id);
+        return {
+          kind: 'project_memory',
+          room_name: room?.name || '',
+          path: 'playbook.md',
+          content: snap.content,
+          entry_count: snap.entry_count,
+          updated_at: snap.updated_at,
+          size: snap.size,
+        };
+      }
       const roomReadArgs = context.actor.kind === 'bot' && args.limit === undefined ? { ...args, limit: 15 } : args;
       return platform.room.read(roomReadArgs, context.actor.id, { allowCrossRoomGroup: context.actor.kind === 'bot' });
     }

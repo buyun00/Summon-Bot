@@ -163,6 +163,13 @@ export function describeToolActivity(name, args = {}, platform = null) {
       if (args.action === 'logs') return '正在查看入站钩子触发记录';
       return '正在管理入站钩子';
     }
+    case 'record_memory': {
+      const topic = args.topic ? `「${compactActivityText(args.topic, 18)}」` : '';
+      if (args.remove === true) return `正在清理记忆槽位${topic}`;
+      if (args.scope === 'host_experience') return `正在更新全局活经验${topic}`;
+      if (args.scope === 'host_profile') return `正在更新个人画像${topic}`;
+      return `正在更新项目活规矩${topic}`;
+    }
     case 'manage_field': {
       if (args.action === 'post') return '正在记录关注事项';
       if (args.action === 'claim_delivery') return '正在认领交付主责';

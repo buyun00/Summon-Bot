@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readHostProfile } from '../../../capabilities/bot-management/folders.mjs';
+import { readHostProfile, readRoomMemory } from '../../../capabilities/memory/store.mjs';
 import { knowledgeIndexPath } from '../../../capabilities/knowledge/service.mjs';
 import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
 import { textMessage } from '../context/projection.mjs';
@@ -123,27 +123,28 @@ export class TaskObserver {
     const wsRecord = room.workspace?.id
       ? this.platform.workspaceRecords?.().find(w => w.id === room.workspace.id)
       : null;
-    let projectDocExcerpt = '';
-    try {
-      const candidates = (this.platform.knowledge?.list?.() || []).filter(item => item.path.startsWith('projects/'));
-      const norm = v => String(v || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
-      const wsNorm = norm(wsRecord?.name);
-      const roomNorm = norm(room.name);
-      const exactMatches = candidates.filter(doc => {
-        const stem = norm(doc.path.replace(/^projects\//, '').replace(/\.[^.]+$/, ''));
-        const title = norm(doc.title);
-        return (wsNorm.length >= 2 && (stem === wsNorm || title === wsNorm))
-          || (roomNorm.length >= 2 && (stem === roomNorm || title === roomNorm));
-      });
-      if (exactMatches.length === 1) {
-        projectDocExcerpt = this.platform.knowledge.read(exactMatches[0].path).content.trim().slice(0, 800);
-      }
-    } catch {}
+    let projectDocExcerpt = readRoomMemory(this.platform.dataRoot, roomId).content.trim().slice(0, 1200);
+    if (!projectDocExcerpt) {
+      try {
+        const candidates = (this.platform.knowledge?.list?.() || []).filter(item => item.path.startsWith('projects/'));
+        const norm = v => String(v || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+        const wsNorm = norm(wsRecord?.name);
+        const roomNorm = norm(room.name);
+        const exactMatches = candidates.filter(doc => {
+          const stem = norm(doc.path.replace(/^projects\//, '').replace(/\.[^.]+$/, ''));
+          const title = norm(doc.title);
+          return (wsNorm.length >= 2 && (stem === wsNorm || title === wsNorm))
+            || (roomNorm.length >= 2 && (stem === roomNorm || title === roomNorm));
+        });
+        if (exactMatches.length === 1) {
+          projectDocExcerpt = this.platform.knowledge.read(exactMatches[0].path).content.trim().slice(0, 800);
+        }
+      } catch {}
+    }
 
     const anchor = {
       type: 'room_observer_anchor',
-      room_id: room.id,
-      room_name: room.name || room.id,
+      room_name: room.name || String(room.id).slice(0, 8),
       ...(leadName ? { lead_bot: leadName } : {}),
       ...(wsRecord ? { project_workspace: { id: wsRecord.id, name: wsRecord.name, path: wsRecord.path } } : {}),
       ...(projectDocExcerpt ? { project_context: projectDocExcerpt } : {}),

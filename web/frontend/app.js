@@ -229,10 +229,10 @@ function renderSettingsPanelBody(tab) {
             <small>记录你擅长什么、不想折腾什么、喜欢什么沟通方式。Bot 也会在日常聊天中逐步完善，你随时可以直接编辑或清空。</small>
           </div>
           <form class="settings-host-profile-form" id="host-profile-form">
-            <textarea name="content" rows="6" maxlength="8192" placeholder="例如：&#10;## 擅长与习惯自己拍板的领域&#10;- 产品逻辑、交互体验、AI 协作架构&#10;&#10;## 不熟或不想折腾的领域&#10;- SSH 隧道、Tailscale、复杂 Linux 运维配置（用大白话讲清后果，低风险处直接替我拿主意）&#10;&#10;## 沟通偏好与雷区&#10;- 讨厌没讲清方案就弹二元授权卡；看重精简治本，有不同意见直接劝退" ${ui.hostProfileSaving ? 'disabled' : ''}>${esc(state.hostProfile?.content || '')}</textarea>
+            <textarea name="content" rows="6" maxlength="8000" placeholder="例如：&#10;## 擅长与习惯自己拍板的领域&#10;- 产品逻辑、交互体验、AI 协作架构&#10;&#10;## 不熟或不想折腾的领域&#10;- SSH 隧道、Tailscale、复杂 Linux 运维配置（用大白话讲清后果，低风险处直接替我拿主意）&#10;&#10;## 沟通偏好与雷区&#10;- 讨厌没讲清方案就弹二元授权卡；看重精简治本，有不同意见直接劝退" ${!state.hostProfile?.loaded || ui.hostProfileSaving ? 'disabled' : ''}>${esc(state.hostProfile?.content || '')}</textarea>
             <div class="settings-host-profile-foot">
               <span class="settings-host-profile-meta">${state.hostProfile?.loaded ? (state.hostProfile.updated_at ? `最近更新：${esc(formatTime(state.hostProfile.updated_at))}` : '尚未填写') : '正在读取…'}</span>
-              <button type="submit" class="primary-button small-button" ${!ui.protocolReady || ui.hostProfileSaving ? 'disabled' : ''}>${ui.hostProfileSaving ? '保存中…' : '保存画像'}</button>
+              <button type="submit" class="primary-button small-button" ${!ui.protocolReady || !state.hostProfile?.loaded || ui.hostProfileSaving ? 'disabled' : ''}>${ui.hostProfileSaving ? '保存中…' : '保存画像'}</button>
             </div>
           </form>
         </div>
@@ -488,7 +488,7 @@ async function loadSettingsTabData(tab) {
       const [hostRes, userRes, prefRes] = await Promise.allSettled([api('/api/host-profile'), api('/api/user-profile'), api('/api/ui-preferences')]);
       if (hostRes.status === 'fulfilled') {
         const data = hostRes.value;
-        state.hostProfile = { content: String(data?.content || ''), updated_at: data?.updated_at || null, loaded: true };
+        state.hostProfile = { content: String(data?.content || ''), updated_at: data?.updated_at || null, mtime_ms: Number(data?.mtime_ms) || 0, loaded: true };
       }
       if (userRes.status === 'fulfilled' && userRes.value) {
         state.userProfile = userRes.value;
@@ -945,6 +945,7 @@ const ui = {
   messages:[], roomActivities:[], roomTasks:[], roomWorkState:null, roomStopEpochByRoom:{}, workMenuOpen:false, expandedDoneStagesByTask:{}, selectedTaskIdByRoom:{}, draftTaskByRoom:{}, roomDrawerMode:'plan', optimisticRoomWork:{}, roomWorkEpoch:{}, roomSuspendedRuns:[], activityTickerIndex:0, mobileRoom:false, draftReplies:{}, drafts:{}, draftTargets:{}, draftAttachments:{},
   draftReferences:{}, localMessages:{}, loading:true, refreshing:false, streamConnected:false, connectionNotice:'',
   detailOpen:false, detailTab:'details', profileBotId:null, avatarEditing:false, avatarDraft:null, avatarTab:'bot',
+  roomMemory:null, roomMemoryDraft:null, roomMemoryOpen:false, roomMemorySaving:false,
   avatarSelectionRevision:0, searchOpen:false, roomQuery:'', archiveDrawerOpen:false, menu:null, sendingRooms:new Set(), navigationSeq:0,
   messageCache:new Map(), roomReads:new Map(),
   dismissingRooms:new Set(), promptDrafts:new Map(), promptSubmitting:new Set(), execPromptDrafts:new Map(), execPromptBusy:new Set(), execPromptMasked:new Map(),
@@ -2165,9 +2166,12 @@ async function handshake() {
       if (['host_profile', 'proactive_settings', 'change', 'state'].includes(event?.type) && ui.detailOpen && !ui.profileBotId && isSummonHubRoom(ui.roomId)) {
         void loadSummonDetail({ silent: true });
       }
+      if ((event?.type === 'room_memory' || change?.type === 'room_memory') && ui.detailOpen && !ui.profileBotId && ui.roomId && (!change?.roomId || change.roomId === ui.roomId)) {
+        void loadRoomMemory(ui.roomId, { silent: true });
+      }
     };
     stream.onmessage = onStream;
-    for (const type of ['change', 'state', 'message', 'room', 'delivery', 'execution', 'onboarding', 'workspace', 'engine', 'user_profile', 'host_profile', 'host_experience', 'ui_preferences', 'field', 'proactive_settings']) stream.addEventListener(type, onStream);
+    for (const type of ['change', 'state', 'message', 'room', 'room_memory', 'delivery', 'execution', 'onboarding', 'workspace', 'engine', 'user_profile', 'host_profile', 'host_experience', 'ui_preferences', 'field', 'proactive_settings']) stream.addEventListener(type, onStream);
     stream.onerror = () => { ui.streamConnected = false; scheduleRefresh(); };
   }
   return true;
@@ -2423,6 +2427,38 @@ function projectRoomSnapshot({ room, activities, tasks, work_state }) {
   }
 }
 
+const isProjectPlaybookRoom = room => Boolean(room && !directRoom(room) && !isSummonHubRoom(room) && room.id !== BOT_MAINTENANCE_ROOM_ID);
+
+async function loadRoomMemory(id, { silent = false, force = false } = {}) {
+  const room = roomById(id);
+  if (!isProjectPlaybookRoom(room)) return;
+  try {
+    const res = await api(roomPath(id) + '/memory');
+    if (ui.roomId !== id) return;
+    const prev = ui.roomMemory?.roomId === id && ui.roomMemory.loaded ? ui.roomMemory : null;
+    const hasUnsavedDraft = Boolean(prev && ui.roomMemoryDraft?.roomId === id && ui.roomMemoryDraft.content !== prev.content);
+    if (!force && hasUnsavedDraft) {
+      return;
+    }
+    ui.roomMemory = {
+      roomId: id,
+      content: String(res?.content || ''),
+      updated_at: res?.updated_at || null,
+      mtime_ms: Number(res?.mtime_ms) || 0,
+      entry_count: Number(res?.entry_count) || 0,
+      loaded: true,
+    };
+    const editingForm = $('#room-memory-form');
+    const editingActive = editingForm && document.activeElement && editingForm.contains(document.activeElement);
+    if (!editingActive && ui.roomMemoryDraft?.roomId === id && ui.roomMemoryDraft.content === ui.roomMemory.content) {
+      ui.roomMemoryDraft = null;
+    }
+    if (!editingActive) scheduleRender();
+  } catch (error) {
+    if (!silent) toast(error?.message || '读取项目活规矩失败', true);
+  }
+}
+
 async function loadRoomDetails(id) {
   if (!ui.detailOpen) return;
   const nav = ui.navigationSeq, tab = ui.detailTab, profile = ui.profileBotId;
@@ -2431,6 +2467,9 @@ async function loadRoomDetails(id) {
   if (!room) return;
   const roomRef = encodeURIComponent(id);
   const roomDetails = [];
+  if (ui.detailOpen && !ui.profileBotId && isProjectPlaybookRoom(room)) {
+    roomDetails.push(loadRoomMemory(id, { silent: true }));
+  }
   if (ui.detailOpen && !ui.profileBotId && isSummonHubRoom(id)) {
     roomDetails.push(api('/api/summon/detail').then(detail => {
       if (ui.roomId !== id || !current()) return;
@@ -4994,21 +5033,62 @@ document.addEventListener('submit', event => {
   }
   if (form.id === 'host-profile-form') {
     event.preventDefault();
-    if (ui.hostProfileSaving || !ui.protocolReady) return;
-    const content = String(form.elements.content?.value || '').slice(0, 8192);
+    if (ui.hostProfileSaving || !ui.protocolReady || !state.hostProfile?.loaded) return;
+    const content = String(form.elements.content?.value || '');
     ui.hostProfileSaving = true;
     const btn = form.querySelector('button[type="submit"]');
     if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
-    void api('/api/host-profile', 'PUT', { content })
+    const payload = { content, ...(typeof state.hostProfile?.mtime_ms === 'number' ? { expected_mtime_ms: state.hostProfile.mtime_ms } : {}) };
+    void api('/api/host-profile', 'PUT', payload)
       .then(saved => {
-        state.hostProfile = { content: String(saved?.content || ''), updated_at: saved?.updated_at || null, loaded: true };
+        state.hostProfile = { content: String(saved?.content || ''), updated_at: saved?.updated_at || null, mtime_ms: Number(saved?.mtime_ms) || 0, loaded: true };
         toast(state.hostProfile.content ? '我的画像已保存' : '我的画像已清空');
       })
-      .catch(error => toast(error.message || '保存失败', true))
+      .catch(error => {
+        toast(error.message || '保存失败', true);
+        if (error?.status === 409) void loadSettingsTabData('general');
+      })
       .finally(() => {
         ui.hostProfileSaving = false;
         if (document.activeElement && form.contains(document.activeElement)) document.activeElement.blur();
         refreshOpenSettingsBody();
+      });
+    return;
+  }
+  if (form.id === 'room-memory-form') {
+    event.preventDefault();
+    const targetRoomId = form.dataset.roomId || ui.roomId;
+    const loadedMem = ui.roomMemory?.roomId === targetRoomId && ui.roomMemory.loaded ? ui.roomMemory : null;
+    if (!targetRoomId || !loadedMem || ui.roomMemorySaving || !ui.protocolReady) return;
+    const content = String(form.elements.content?.value || '');
+    ui.roomMemorySaving = true;
+    const btn = form.querySelector('button[type="submit"]');
+    if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+    const payload = { content, ...(typeof loadedMem.mtime_ms === 'number' ? { expected_mtime_ms: loadedMem.mtime_ms } : {}) };
+    void api(roomPath(targetRoomId) + '/memory', 'PUT', payload)
+      .then(saved => {
+        ui.roomMemory = {
+          roomId: targetRoomId,
+          content: String(saved?.content || ''),
+          updated_at: saved?.updated_at || null,
+          mtime_ms: Number(saved?.mtime_ms) || 0,
+          entry_count: Number(saved?.entry_count) || 0,
+          loaded: true,
+        };
+        ui.roomMemoryDraft = null;
+        toast(ui.roomMemory.content ? '项目活规矩已保存' : '项目活规矩已清空');
+      })
+      .catch(error => {
+        toast(error.message || '保存项目活规矩失败', true);
+        if (error?.status === 409) {
+          ui.roomMemoryDraft = null;
+          void loadRoomMemory(targetRoomId, { silent: true });
+        }
+      })
+      .finally(() => {
+        ui.roomMemorySaving = false;
+        if (document.activeElement && form.contains(document.activeElement)) document.activeElement.blur();
+        scheduleRender();
       });
     return;
   }
@@ -9174,6 +9254,25 @@ function renderDetailPanel(room, bot) {
   if (bot && ui.avatarEditing) body = renderAvatarPicker('edit');
   else if (tab === 'members') {
     const workingIds = roomWorkingBotIds(room);
+    const mem = ui.roomMemory?.roomId === room.id ? ui.roomMemory : null;
+    const draftValue = ui.roomMemoryDraft?.roomId === room.id ? ui.roomMemoryDraft.content : (mem?.content || '');
+    const memMeta = mem?.loaded
+      ? (mem.updated_at ? `最近更新：${formatTime(mem.updated_at, true)}` : '尚未记录（群内成员调用 record_memory 或后台沉淀会自动写入）')
+      : '正在读取…';
+    const playbookHtml = isProjectPlaybookRoom(room) ? `<details class="room-playbook-details" data-room-memory-details="1" ${ui.roomMemoryOpen ? 'open' : ''}>
+      <summary class="room-playbook-summary">
+        <span>项目活规矩</span>
+        <small>${mem?.loaded ? (mem.entry_count ? `${mem.entry_count} 条` : '未记录') : '读取中…'}</small>
+      </summary>
+      <p class="room-playbook-hint">仅本群与工作引擎共读（线上基线、生效口径、探针避坑），随时可手改，后台做梦不会覆盖你的最新手改。</p>
+      <form id="room-memory-form" class="settings-host-profile-form" data-room-id="${esc(room.id)}">
+        <textarea name="content" rows="7" maxlength="8000" placeholder="## 项目基线与现状&#10;- [topic] 线上版本、部署路径或架构锚点&#10;&#10;## 实操避坑与探针口径&#10;- [topic] 节点真名、固定探针号或避坑要点" ${!mem?.loaded || ui.roomMemorySaving ? 'disabled' : ''}>${esc(draftValue)}</textarea>
+        <div class="settings-host-profile-foot">
+          <span class="settings-host-profile-meta">${esc(memMeta)}</span>
+          <button type="submit" class="primary-button small-button" ${!ui.protocolReady || !mem?.loaded || ui.roomMemorySaving ? 'disabled' : ''}>${ui.roomMemorySaving ? '保存中…' : '保存活规矩'}</button>
+        </div>
+      </form>
+    </details>` : '';
     body = `<div class="profile-members">${room.members.map(id => {
       const memberBot = botById(id);
       const badge = room.lead_bot_id === id || memberBot?.role_id === 'group-lead' ? '主控'
@@ -9183,7 +9282,7 @@ function renderDetailPanel(room, bot) {
       const liveKey = memberBot && (isWorking || window.SummonAvatars?.has?.(memberKey)) ? memberKey : '';
       return `<button ${id === 'user' ? 'disabled' : 'data-action="open-bot-details"'} data-id="${esc(id)}">${avatar(id,44,liveKey,isWorking ? 'work' : 'idle')}<span>${esc(nameOf(id))}${badge ? ` <em class="member-role-badge">${esc(badge)}</em>` : ''}</span></button>`;
     }).join('')}
-      ${isArchivedRoom(room) ? '' : `<button data-action="edit-room" class="add-member">${icon('edit',22)}<span>编辑成员</span></button>`}</div>`;
+      ${isArchivedRoom(room) ? '' : `<button data-action="edit-room" class="add-member">${icon('edit',22)}<span>编辑成员</span></button>`}</div>${playbookHtml}`;
   } else if (tab === 'library') {
     const space = roomRef(room.id);
     const filesList = (ui.roomFiles && ui.roomFiles.length) ? ui.roomFiles : (room.room_files || []);
@@ -9578,7 +9677,21 @@ document.addEventListener('focusout', () => {
 window.addEventListener('pagehide', () => { persistClientSession(); });
 syncMobileViewport();
 
-document.addEventListener('toggle', event => { if(event.target.matches?.('.avatar-custom')) ui.avatarCustomOpen = event.target.open; }, true);
+document.addEventListener('toggle', event => {
+  if (event.target.matches?.('.avatar-custom')) ui.avatarCustomOpen = event.target.open;
+  if (event.target.matches?.('[data-room-memory-details]')) {
+    ui.roomMemoryOpen = event.target.open;
+    if (event.target.open && ui.roomId && ui.roomMemory?.roomId !== ui.roomId) {
+      void loadRoomMemory(ui.roomId, { silent: true });
+    }
+  }
+}, true);
+document.addEventListener('input', event => {
+  const form = event.target?.closest?.('#room-memory-form');
+  if (form && event.target.name === 'content') {
+    ui.roomMemoryDraft = { roomId: form.dataset.roomId || ui.roomId, content: event.target.value };
+  }
+});
 
 const initialView = location.hash.slice(1);
 if (tabs.some(tab => tab.id === initialView)) ui.view = initialView;

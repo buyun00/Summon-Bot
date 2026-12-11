@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { listBotMemoryItems, readBotInstructions, readHostExperience } from '../../../capabilities/bot-management/folders.mjs';
+import { listBotMemoryItems, readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
+import { readHostExperience, readRoomMemory } from '../../../capabilities/memory/store.mjs';
 import { defaultPublicDuty, roleNames } from '../../../capabilities/bot-management/roles.mjs';
 import { backoffMinutesFor } from '../../../capabilities/platform/attention-field.mjs';
 import { keyOf } from '../../../capabilities/platform/contract.mjs';
@@ -26,7 +27,7 @@ function buildGlanceSystemPrompt(bot) {
     '- `"action": "sleep"` — 无需行动（若原群已经解决、用户已改口、张力已过期、或目录/能力变动无需人工干预，填写 `resolve_reason` 静默结案）；',
     '- `"action": "defer"` — 暂时不动，延后复查（填写 `next_check_minutes`，如 45 / 90）；',
     '- `"action": "wake_main"` — 确有实质行动要做，指定 `mode` 与清晰的 `brief`：',
-    '  - `mode: "private"`：在私有后台空间执行查证（如 `web_search`）、引擎体检、把实操避坑/项目自检清单直接写进 `host-experience.md` 或 `knowledge/`，或核实后对确需用户拍板的大事（新建/停用专员、拆新群、改付费/红线策略）调 `manage_field(action:"record_idea")` 递交建议卡；',
+    '  - `mode: "private"`：在私有后台空间执行查证（如 `web_search`）、引擎体检、用 `record_memory` 把单项目规矩写入项目活规矩板或把跨项目避坑写进 `host-experience.md`、把长青手册合并进 `knowledge/`，或核实后对确需用户拍板的大事（新建/停用专员、拆新群、改付费/红线策略）调 `manage_field(action:"record_idea")` 递交建议卡；',
     '  - `mode: "room"`：需要直接进群面向用户自然说话（例如首次冷启动破冰、随身陪伴提醒、或已完成确认需直接回复原群）。',
     '',
     '判断原则：',
@@ -169,7 +170,16 @@ export class PulseGlanceRuntime {
     const recentPulse = this.platform.field?.readRecentPulse?.() || [];
     const capabilityMap = this.platform.capabilityProfile?.compactCapabilityMap?.(this.platform) || null;
     const hostExperience = readHostExperience(this.platform.dataRoot).content.trim().slice(0, 800);
+    const projectMemory = tension.room_id ? readRoomMemory(this.platform.dataRoot, tension.room_id).content.trim().slice(0, 800) : '';
+    const tensionRoomName = tension.room_id ? (this.platform.store.get('rooms', tension.room_id)?.name || '') : '';
 
+    const sanitizeUuidStr = value => String(value || '').replace(/\b([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '$1');
+    const cleanMeta = tension.meta && typeof tension.meta === 'object'
+      ? (() => {
+          const { room_id: _droppedRoomId, ...rest } = tension.meta;
+          return Object.keys(rest).length ? rest : undefined;
+        })()
+      : undefined;
     const readRevision = tension.revision;
     const payload = {
       type: 'pulse_glance',
@@ -185,10 +195,11 @@ export class PulseGlanceRuntime {
         id: tension.id,
         revision: tension.revision,
         domain: tension.domain,
-        subject: tension.subject,
+        subject: sanitizeUuidStr(tension.subject),
         summary: tension.summary,
         status: tension.status,
-        room_id: tension.room_id,
+        ...(tensionRoomName ? { room_name: tensionRoomName } : {}),
+        ...(tension.room_id ? { room_short_id: String(tension.room_id).slice(0, 8) } : {}),
         deliverable: tension.deliverable,
         delivery_owner: tension.delivery_owner,
         contributions: (tension.contributions || []).slice(-6),
@@ -196,11 +207,12 @@ export class PulseGlanceRuntime {
         check_hint: tension.check_hint || null,
         no_progress_count: tension.check_state?.no_progress_count || 0,
         energy: tension.energy,
-        meta: tension.meta || undefined,
+        ...(cleanMeta ? { meta: cleanMeta } : {}),
       },
       ...(freshnessTail.length ? { recent_room_tail: freshnessTail } : {}),
       ...(recentPulse.length ? { recent_pulse: recentPulse } : {}),
       ...(capabilityMap ? { capabilities_summary: capabilityMap } : {}),
+      ...(projectMemory ? { project_memory: projectMemory } : {}),
       ...(hostExperience ? { host_experience: hostExperience } : {}),
     };
 

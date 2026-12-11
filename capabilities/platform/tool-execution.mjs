@@ -1,5 +1,6 @@
 import { eggbotRole, summonHubRoomId } from '../bot-management/roles.mjs';
-import { validateBotRelPath, writeBotFolderFile, writeHostExperience, writeHostProfile } from '../bot-management/folders.mjs';
+import { validateBotRelPath, writeBotFolderFile } from '../bot-management/folders.mjs';
+import { writeHostProfile } from '../memory/store.mjs';
 import { botRecords } from '../bot-management/service.mjs';
 import { waitRecords } from './calls.mjs';
 import { idOf, identity, readTools, reject, validateTool } from './contract.mjs';
@@ -40,6 +41,12 @@ export async function executeTool(platform, name, rawArgs, input) {
     const guard = platform.guardRoomWriteActivity(name, args, context, record);
     if (guard?.conflict) return { result: guard.conflict, call_id: record.id };
     trackedActivity = guard?.activity ?? null;
+    if (name === 'record_memory') {
+      const result = platform.recordMemory(args, context);
+      platform.calls.finish(record.id, 'completed', result);
+      if (trackedActivity) trackedActivity.status = 'completed';
+      return { result, call_id: record.id };
+    }
     if (name === 'manage_settings') {
       const result = await platform.manageSettings(args, context);
       platform.calls.finish(record.id, 'completed', result);
@@ -149,15 +156,29 @@ export async function executeTool(platform, name, rawArgs, input) {
       if (context.session) {
         reject('configuration_forbidden', `Work Sessions cannot directly modify ${targetName}; return insights to the Room conversation`, 403);
       }
+      if (targetName === 'host-experience.md') {
+        reject(
+          'memory_write_bypass_forbidden',
+          '禁止通过 save_file 整文件覆写 host-experience.md；请改用 record_memory({ scope: "host_experience", topic, section, text }) 按主题槽位精准更新（单项目基线与避坑请用默认 scope:"room"）。',
+          403,
+        );
+      }
+      const currentRoomId = context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null;
+      if (!platform.canWriteGlobalMemory(context.actor, currentRoomId)) {
+        reject(
+          'memory_scope_forbidden',
+          '普通领域专员无权修改全局个人画像 host-profile.md；单项目规矩请用 record_memory({ topic, section, text }) 写入本项目活规矩板。',
+          403,
+        );
+      }
       const content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
       if (typeof content !== 'string') reject('invalid_content', `Provide text content when updating ${targetName}`);
-      const isExp = targetName === 'host-experience.md';
-      const written = isExp ? writeHostExperience(platform.dataRoot, content) : writeHostProfile(platform.dataRoot, content);
+      const written = writeHostProfile(platform.dataRoot, content);
       platform.rebuildKnowledgeIndex();
-      platform.emit(isExp ? 'host_experience' : 'host_profile');
+      platform.emit('host_profile');
       const result = platform.store.transaction(() => {
         platform.calls.bind(record.id, { target: args.space });
-        return platform.calls.finish(record.id, 'completed', { kind: isExp ? 'host_experience' : 'host_profile', path: targetName, ...written });
+        return platform.calls.finish(record.id, 'completed', { kind: 'host_profile', path: targetName, ...written });
       });
       return { result, call_id: record.id };
     }
@@ -178,9 +199,24 @@ export async function executeTool(platform, name, rawArgs, input) {
       return { result, call_id: record.id };
     }
     if (name === 'save_file' && args.space.kind === 'knowledge') {
-      const content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
+      let content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
       if (typeof content !== 'string') reject('invalid_content', 'Provide text content when saving into shared knowledge');
       const targetPath = String(args.path || (args.space.id !== 'shared' ? args.space.id : '')).trim();
+      // Defensively unwrap accidental {"text":"..."} JSON shell when saving non-JSON knowledge docs
+      if (!/\.json$/i.test(targetPath)) {
+        for (let depth = 0; depth < 2; depth++) {
+          const trimmed = content.trim();
+          if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) break;
+          try {
+            const parsed = JSON.parse(trimmed);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.text === 'string' && Object.keys(parsed).length === 1) {
+              content = parsed.text;
+              continue;
+            }
+          } catch {}
+          break;
+        }
+      }
       const written = platform.knowledge.write(targetPath, content);
       platform.rebuildKnowledgeIndex();
       platform.emit('knowledge');
