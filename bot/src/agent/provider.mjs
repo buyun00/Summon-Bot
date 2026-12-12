@@ -315,7 +315,7 @@ export class ModelProvider {
           sessionId: cacheSessionId || usageContext?.sessionId || options.sessionId || `summon-${connection.id}`, maxRetries: 0,
           ...(connection.kind === 'codex' ? { transport: 'auto' } : {}),
           onProviderStreamEvent: async (event, model) => {
-            if (event?.type === 'response.created') waitFor('first-progress', idleWaitMs);
+            if (event?.type === 'response.created') waitFor('first-progress', firstProgressWaitMs);
             if (event?.type === 'response.output_item.added' && event.item?.type && !['message', 'reasoning'].includes(event.item.type))
               outputStarted = true;
             if (codex && event?.response && (event.type === 'response.created' || codexTerminalEvents.has(event.type))) {
