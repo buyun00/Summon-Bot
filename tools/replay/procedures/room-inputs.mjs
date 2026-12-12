@@ -1,8 +1,8 @@
-import { content, facts, tool } from '../protocol.mjs';
+import { content, fastReadBatch, tool } from '../protocol.mjs';
 import { requireThat } from '../scenarios.mjs';
 
 export async function routeInputs(run, request, pick) {
-  const batch = facts(request.messages).findLast(f => f.type === 'fast_read_batch');
+  const batch = fastReadBatch(request.messages);
   requireThat(batch?.pending_message_ids?.length, 'behavior', 'Missing fast-read batch');
   const items = [];
   for (const id of batch.pending_message_ids) {

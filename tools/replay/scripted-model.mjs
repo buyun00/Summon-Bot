@@ -1,4 +1,4 @@
-import { capture, content, facts, tool } from './protocol.mjs';
+import { capture, content, facts, fastReadBatch, tool } from './protocol.mjs';
 import { requireThat } from './scenarios.mjs';
 import { pages } from './gateway-client.mjs';
 
@@ -64,7 +64,7 @@ export async function scripted(run, bot, purpose, request, signal) {
   await run.api.ready;
   if (purpose === 'fast_read') {
     if (fs.some(f => f.type === 'pulse_glance')) return { text: JSON.stringify({ action: 'sleep' }) };
-    return fastRead(run, bot, fs.findLast(f => f.type === 'fast_read_batch'));
+    return fastRead(run, bot, fastReadBatch(request.messages));
   }
   if (purpose === 'pi_session') return pi(run, request, fs);
   requireThat(bot === 'lead' && purpose === 'conversation', 'scenario', 'Unexpected script connection ' + bot + '/' + purpose);

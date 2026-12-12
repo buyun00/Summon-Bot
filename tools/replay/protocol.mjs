@@ -10,6 +10,15 @@ function object(text) { try { return JSON.parse(text); } catch { return null; } 
 export function facts(messages) {
   return messages.filter(m => m.role === 'user').flatMap(content).map(object).filter(f => f?.type);
 }
+export function fastReadBatch(messages) {
+  const fs = facts(messages);
+  const delta = fs.findLast(f => f.type === 'fast_read_delta');
+  if (delta) {
+    const anchor = fs.findLast(f => f.type === 'fast_read_anchor');
+    return anchor ? { ...anchor, ...delta } : delta;
+  }
+  return fs.findLast(f => f.type === 'fast_read_batch') || null;
+}
 // A wire fault upstream of the scripted endpoint. Leave storage, the call id and the event id intact.
 export function dropReceiptBody(payload, callId) {
   let changes = 0;

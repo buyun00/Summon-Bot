@@ -1,4 +1,4 @@
-import { facts, tool } from '../protocol.mjs';
+import { fastReadBatch, tool } from '../protocol.mjs';
 
 const trigger = '列出两项派送选择，分别登记时段和地点。';
 const questions = [
@@ -7,9 +7,8 @@ const questions = [
 ];
 export async function scriptModel(run, { bot, purpose, request }) {
   if (bot !== 'lead') return;
-  const inputs = facts(request.messages);
   if (purpose === 'fast_read') {
-    const batch = inputs.findLast(f => f.type === 'fast_read_batch');
+    const batch = fastReadBatch(request.messages);
     const items = [];
     for (const id of batch.pending_message_ids) {
       const msg = await run.api.get('/events/' + encodeURIComponent(id));

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import { facts } from './protocol.mjs';
+import { fastReadBatch } from './protocol.mjs';
 import { ReplayError, procedureUrl, requireThat } from './scenarios.mjs';
 import { usage } from './observe.mjs';
 
@@ -24,7 +24,7 @@ export async function procedureModel(run, input) {
   if (bot === 'global' && purpose === 'room_dream')
     return { text: JSON.stringify({ room_memory: 'Synthetic replay summary.' }) };
   if (purpose === 'fast_read') {
-    const batch = facts(request.messages).findLast(f => f.type === 'fast_read_batch');
+    const batch = fastReadBatch(request.messages);
     requireThat(batch?.pending_message_ids?.length && batch.self?.id, 'behavior', 'Invalid fast_read_batch for ' + bot);
     return { text: JSON.stringify({ items: batch.pending_message_ids.map(message_id => ({ message_id, route: 'quiet' })) }) };
   }
