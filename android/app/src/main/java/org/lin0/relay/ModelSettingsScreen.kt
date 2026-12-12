@@ -758,7 +758,41 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                             }) { Text("✨ AI 自动填写") }
                         }
                         if (configuredConnections.isNotEmpty()) {
+                            val workStyles = listOf(
+                                Triple("balanced", "标准均衡（推荐）", "主对话平衡档，独立 Pi 标准工作档"),
+                                Triple("economy", "省流", "主对话轻度思考，独立 Pi 平衡档"),
+                                Triple("deep", "深度攻坚", "主对话深度推理，独立 Pi 维持标准上限"),
+                            )
+                            val currentWorkStyle = data["workStyle"].string.orEmpty().ifBlank { "balanced" }
+                            val currentStyleTitle = workStyles.firstOrNull { it.first == currentWorkStyle }?.second ?: "标准均衡（推荐）"
+                            var workStyleMenuOpen by remember { mutableStateOf(false) }
+                            Text("工作风格（自动映射主对话与独立 Pi 思考深度）", color = palette.textSecondary, style = MaterialTheme.typography.labelMedium)
+                            Box {
+                                Row(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(palette.surfaceElevated)
+                                        .clickable(enabled = !busy) { workStyleMenuOpen = true }.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("工作风格", style = MaterialTheme.typography.bodyMedium)
+                                    Text(currentStyleTitle, color = palette.textSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                DropdownMenu(expanded = workStyleMenuOpen, onDismissRequest = { workStyleMenuOpen = false }, modifier = Modifier.heightIn(max = 300.dp)) {
+                                    workStyles.forEach { (styleKey, styleTitle, styleDesc) ->
+                                        DropdownMenuItem(text = { Text("$styleTitle · $styleDesc") }, onClick = {
+                                            workStyleMenuOpen = false
+                                            perform {
+                                                data = store.request(
+                                                    "/api/model-settings/routing",
+                                                    "POST",
+                                                    SummonJson.obj("workStyle" to SummonJson.Str(styleKey), "merge" to SummonJson.Bool(true)),
+                                                )
+                                            }
+                                        })
+                                    }
+                                }
+                            }
                             Text("聊天角色（群聊 · 快读 · 独立 Pi）", color = palette.textSecondary, style = MaterialTheme.typography.labelMedium)
+                            val resolvedThinkingMap = data["resolvedRoleThinking"]
                             listOf(
                                 Triple("fast_read", "快读", false),
                                 Triple("task_observer", "任务监督", true),
@@ -768,6 +802,9 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                                 val slot = routing[roleKey]
                                 val currentConnId = slot["connection_id"].string.orEmpty()
                                 val currentModel = slot["model"].string.orEmpty()
+                                val resolvedThinking = resolvedThinkingMap[roleKey].string.orEmpty()
+                                val isManagedRole = roleKey == "fast_read" || roleKey == "task_observer"
+                                val thinkingSuffix = if (resolvedThinking.isBlank()) "" else if (isManagedRole) " · 系统托管($resolvedThinking)" else " · $resolvedThinking"
                                 val choices = buildList {
                                     if (optionalFollowFast) add("__follow_fast__" to "跟随快读（默认）")
                                     configuredConnections.forEach { conn ->
@@ -779,12 +816,13 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                                     }
                                 }
                                 val currentKey = if (currentConnId.isEmpty() && optionalFollowFast) "__follow_fast__" else "$currentConnId||$currentModel"
-                                val currentLabel = choices.firstOrNull { it.first == currentKey }?.second
+                                val baseLabel = choices.firstOrNull { it.first == currentKey }?.second
                                     ?: if (currentConnId.isEmpty() && optionalFollowFast) "跟随快读（默认）"
                                     else {
                                         val cname = configuredConnections.firstOrNull { it["id"].string == currentConnId }?.get("name")?.string ?: currentConnId
                                         if (currentModel.isNotBlank()) "$cname · $currentModel" else cname.ifBlank { "默认" }
                                     }
+                                val currentLabel = baseLabel + thinkingSuffix
                                 var menuOpen by remember(roleKey) { mutableStateOf(false) }
                                 Box {
                                     Row(
@@ -808,7 +846,7 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                                                         next[roleKey] = SummonJson.obj(
                                                             "connection_id" to SummonJson.Str(parts.getOrElse(0) { "" }),
                                                             "model" to SummonJson.Str(parts.getOrElse(1) { "" }),
-                                                            "thinking_level" to SummonJson.Str(if (roleKey == "fast_read" || roleKey == "task_observer") "off" else "high"),
+                                                            "thinking_level" to SummonJson.Null,
                                                         )
                                                     }
                                                     data = store.request("/api/model-settings/routing", "POST", SummonJson.obj("roleRouting" to SummonJson.Obj(next), "merge" to SummonJson.Bool(true)))

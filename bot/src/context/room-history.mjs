@@ -120,7 +120,7 @@ function deduplicateGroupedFacts(transcript, tail) {
   const deduped = [];
   for (let i = 0; i < transcript.length; i++) {
     const msg = transcript[i];
-    if (msg?.runtime_fact) {
+    if (msg?.runtime_fact && !msg.static_prefix_fact) {
       const sig = runtimeFactSignature(msg.content?.[0]?.text);
       if (sig.group && (tailGroups.has(sig.group) || lastIndexByGroup.get(sig.group) !== i)) {
         removed++;
@@ -386,9 +386,15 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
   while (true) {
     while (start < history.length && history[start].sequence <= (summary?.sequence ?? 0)) start++;
     const suffix = originals.slice(start);
+    const staticPrefixMessages = [];
+    const dynamicPrivateTurn = [];
+    for (const msg of privateTurn) {
+      if (msg?.static_prefix_fact === true) staticPrefixMessages.push(msg);
+      else dynamicPrivateTurn.push(msg);
+    }
     const visiblePublicIds = new Set([
       ...suffix.map(message => message.public_event_id),
-      ...privateTurn.filter(message => message.fork_public_event).map(message => message.public_event_id),
+      ...dynamicPrivateTurn.filter(message => message.fork_public_event).map(message => message.public_event_id),
     ]);
     const coveredInputs = [...active].filter(id => !visiblePublicIds.has(id));
     const prefix = summary?.summary?.trim() ? [textMessage({ type: 'derived_history', room,
@@ -398,10 +404,10 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
         references: coveredInputs.map(id => ({ kind: 'event', id })) }),
       origin_event_ids: coveredInputs,
     }] : [];
-    const fixed = [system, ...prefix, ...privateTurn, ...coveredNotice];
+    const fixed = [system, ...staticPrefixMessages, ...prefix, ...dynamicPrivateTurn, ...coveredNotice];
     if (contextTokens(fixed, calibrationRatio) + contextTokens(suffix, calibrationRatio) <= effectiveBudget) {
       publicRoom.usedSummary = summary ?? null;
-      return [system, ...prefix, ...suffix, ...privateTurn, ...coveredNotice];
+      return [system, ...staticPrefixMessages, ...prefix, ...suffix, ...dynamicPrivateTurn, ...coveredNotice];
     }
 
     const suffixTokens = contextTokens(suffix, calibrationRatio);
@@ -510,7 +516,7 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
     // and we have already compacted history and pruned the transcript, allow fitting within the true physical budget.
     if (effectiveBudget < budget && contextTokens(fixed, calibrationRatio) + contextTokens(suffix, calibrationRatio) <= budget) {
       publicRoom.usedSummary = summary ?? null;
-      return [system, ...prefix, ...suffix, ...privateTurn, ...coveredNotice];
+      return [system, ...staticPrefixMessages, ...prefix, ...suffix, ...dynamicPrivateTurn, ...coveredNotice];
     }
 
     throw runtimeFailure('context_limit', 'The active turn and Room summary exceed the model window', 413);

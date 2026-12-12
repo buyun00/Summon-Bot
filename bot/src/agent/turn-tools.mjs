@@ -142,6 +142,7 @@ export function getPiWatch(watches, sessionId) {
       seenReceiptIds: new Set(),
       seenReceiptCallIds: new Set(),
       softNoticeTurnKey: null,
+      contextNoticeSent: false,
     };
     watches.set(sessionId, state);
   }
@@ -327,6 +328,25 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
             observation,
             'pi_step_notice',
             `软检查点：当前轻量 Pi 会话已执行 ${piWatch.stepCount}/${PI_STEP_HARD_LIMIT} 步。请立刻自评：若剩几步内可干净收尾请继续；若发现需读改多文件源码、陷入试错死胡同或超出轻量任务范围，请立即早退按四段结构带证据交卷，建议主对话升级外部工作引擎。`,
+          );
+        }
+        const piConvRec = inbox.conversation(conversation.id);
+        const piPeakInput = Math.max(piConvRec?.peak_input_tokens ?? 0, piConvRec?.last_input_tokens ?? 0);
+        if (piPeakInput >= 120_000 && !piWatch.contextNoticeSent) {
+          piWatch.contextNoticeSent = true;
+          emitPiAlert(
+            engine.platform,
+            conversation.session_id,
+            piWatch,
+            'context_peak',
+            'warn',
+            `轻量 Pi 会话单次调用上下文峰值已达 ${Math.round(piPeakInput / 1000)}K tokens（>= 120K），建议当前阶段尽快收口交卷，下一阶段由主对话新开干净会话或升级外部工作引擎。`,
+            'restart_or_upgrade',
+          );
+          observation = appendToolNotice(
+            observation,
+            'pi_context_notice',
+            `上下文峰值提醒：当前轻量 Pi 会话单次调用上下文峰值已达 ${Math.round(piPeakInput / 1000)}K tokens（>= 120K）。请尽快收口交卷返回主对话；如还有下一阶段工作，请建议主对话新开干净 Pi 会话或升级外部工作引擎。`,
           );
         }
       }

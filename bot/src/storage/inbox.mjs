@@ -226,11 +226,23 @@ export class Inbox {
   }
 
   transcript(runId) { return this.store.getRecord(R.transcript, runId)?.messages || []; }
+  compactedPrefix(runId) { return this.store.getRecord(R.transcript, runId)?.compacted_prefix || null; }
   append(runId, message) {
     return this.store.transaction(() => {
       const previous = this.store.getRecord(R.transcript, runId);
       const messages = previous?.messages || [];
       this.store.putRecord(R.transcript, { ...previous, id: runId, messages: [...messages, message] });
+    });
+  }
+  putCompactedPrefix(runId, compactedPrefix) {
+    return this.store.transaction(() => {
+      const previous = this.store.getRecord(R.transcript, runId);
+      this.store.putRecord(R.transcript, {
+        ...previous,
+        id: runId,
+        messages: previous?.messages || [],
+        compacted_prefix: compactedPrefix ?? null,
+      });
     });
   }
 }

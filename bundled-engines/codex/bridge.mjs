@@ -224,8 +224,8 @@ async function runBridge(startPayload) {
       ...(sessionId ? { threadId: sessionId, excludeTurns: true } : { ephemeral: false, threadSource: 'automation', allowProviderModelFallback: false }),
     }, 60_000);
     threadId = response.thread?.id;
-    threadModel = response.model || null;
-    threadEffort = response.reasoningEffort || null;
+    threadModel = response.model || model || null;
+    threadEffort = response.reasoningEffort || effort || null;
     if (!threadId) throw new Error('Codex did not return a thread ID');
     emit('session', { sessionId: threadId });
     if (stopping) return finish('stopped');
@@ -234,8 +234,8 @@ async function runBridge(startPayload) {
       threadId,
       input: buildUserInput(text, startPayload.materialized_resources),
       ...(callId ? { clientUserMessageId: callId } : {}),
-      ...(response.model ? { model: response.model } : {}),
-      ...(response.reasoningEffort ? { effort: response.reasoningEffort } : {}),
+      ...(threadModel ? { model: threadModel } : {}),
+      ...(threadEffort ? { effort: threadEffort } : {}),
     }, 60_000);
     if (receipt?.turn?.id && !turnId) {
       turnId = receipt.turn.id;

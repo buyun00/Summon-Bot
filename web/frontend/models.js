@@ -31,10 +31,15 @@ globalThis.SummonModels = (() => {
   let bindings, loginTimer, usageTimer, loading, invalidateSidebar;
   const kinds = { codex: 'Codex 订阅', grok: 'Grok 订阅', api: '通用 API' };
   const roleMeta = [
-    { key: 'fast_read', title: '快读' },
-    { key: 'task_observer', title: '任务监督', optionalFollowFast: true },
+    { key: 'fast_read', title: '快读', managedThinking: true },
+    { key: 'task_observer', title: '任务监督', optionalFollowFast: true, managedThinking: true },
     { key: 'conversation', title: '主对话' },
     { key: 'pi_session', title: '独立 Pi' },
+  ];
+  const workStyleMeta = [
+    { key: 'balanced', title: '标准均衡', badge: '推荐', desc: '主对话平衡档（如 medium/high），独立 Pi 标准工作档（high）' },
+    { key: 'economy', title: '省流', badge: '', desc: '主对话轻度思考（low），独立 Pi 降至平衡档，减少日常消耗' },
+    { key: 'deep', title: '深度攻坚', badge: '', desc: '主对话深度推理（high），独立 Pi 维持标准上限（high）' },
   ];
   const tierMeta = [
     { key: 'standard', title: '常规', required: true },
@@ -387,19 +392,65 @@ globalThis.SummonModels = (() => {
     return [...byId.values()];
   }
 
-  function thinkingForRole(data, connId, modelId, current) {
+  function thinkingLevelsForModel(data, connId, modelId) {
     const list = modelsForConnection(data, connId);
     const matched = list.find(m => m.id === modelId);
     const conn = (data?.connections || []).find(c => c.id === connId);
-    const levels = matched?.thinkingLevels || (modelId === conn?.model ? conn?.thinkingLevels : null) || ['off', ...commonThinkingLevels];
+    const raw = matched?.thinkingLevels || (modelId === conn?.model ? conn?.thinkingLevels : null);
+    return Array.isArray(raw) && raw.length ? raw : null;
+  }
+
+  function thinkingForRole(data, connId, modelId, current) {
+    const levels = thinkingLevelsForModel(data, connId, modelId) || ['off', ...commonThinkingLevels];
     return [...new Set([...levels, current].filter(v => v !== undefined && v !== null && v !== ''))];
+  }
+
+  function resolveSemanticThinkingPreview(data, connId, modelId, roleKey, workStyle) {
+    const levels = thinkingLevelsForModel(data, connId, modelId);
+    if (!levels || !levels.length) {
+      const savedSlot = data?.roleRouting?.[roleKey];
+      if (savedSlot?.connection_id === connId && savedSlot?.model === modelId && (data?.workStyle || 'balanced') === workStyle && data?.resolvedRoleThinking?.[roleKey]) {
+        return data.resolvedRoleThinking[roleKey];
+      }
+      return '';
+    }
+    const tier = roleKey === 'fast_read' || roleKey === 'task_observer'
+      ? 'lowest'
+      : roleKey === 'pi_session'
+        ? (workStyle === 'economy' ? 'balanced' : 'work_standard')
+        : (workStyle === 'economy' ? 'light' : workStyle === 'deep' ? 'deep_chat' : 'balanced');
+    const priorities = {
+      lowest: ['off', 'low', 'minimal', 'medium', 'high'],
+      light: ['low', 'minimal', 'medium', 'high'],
+      balanced: ['medium', 'high', 'low'],
+      work_standard: ['high', 'medium', 'low'],
+      deep_chat: ['high', 'xhigh', 'medium'],
+    };
+    const lowestOrder = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+    const highestNonMax = ['xhigh', 'high', 'medium', 'low', 'minimal'];
+    for (const candidate of (priorities[tier] || priorities.balanced)) {
+      if (levels.includes(candidate)) return candidate;
+    }
+    const lowest = lowestOrder.find(lv => levels.includes(lv)) || levels[0];
+    const nonOff = levels.filter(lv => lv !== 'off');
+    if (tier === 'lowest' || tier === 'light') return lowest;
+    if (tier === 'balanced') return lowestOrder.find(lv => lv !== 'off' && levels.includes(lv)) || lowest;
+    if (tier === 'work_standard') {
+      const nonMax = nonOff.filter(lv => lv !== 'max');
+      if (nonMax.length) return highestNonMax.find(lv => nonMax.includes(lv)) || nonMax[0];
+      if (nonOff.length === 1 && nonOff[0] === 'max') return 'max';
+      return lowest;
+    }
+    if (tier === 'deep_chat') return highestNonMax.find(lv => levels.includes(lv)) || nonOff[0] || lowest;
+    return lowest;
   }
 
   function syncRoutingDraft(data) {
     const configured = (data?.connections || []).filter(c => c.configured === true);
     const defaultConn = configured.find(c => c.id === data?.activeId) || configured[0] || null;
+    const workStyle = ['balanced', 'economy', 'deep'].includes(data?.workStyle) ? data.workStyle : 'balanced';
     const roles = {};
-    for (const { key, optionalFollowFast } of roleMeta) {
+    for (const { key, optionalFollowFast, managedThinking } of roleMeta) {
       const saved = data?.roleRouting?.[key];
       if (optionalFollowFast && (!saved || !saved.connection_id)) {
         roles[key] = { connection_id: '', model: '', thinking_level: '' };
@@ -408,17 +459,9 @@ globalThis.SummonModels = (() => {
       const conn = configured.find(c => c.id === saved?.connection_id) || defaultConn;
       if (conn) {
         const modelId = saved?.connection_id === conn.id && saved?.model ? saved.model : conn.model;
-        let thinking = '';
-        if (saved?.connection_id === conn.id && saved?.thinking_level !== undefined) {
-          thinking = saved.thinking_level ?? '';
-        } else {
-          const levels = thinkingForRole(data, conn.id, modelId, '');
-          if (key === 'fast_read' || key === 'task_observer') {
-            thinking = levels.includes('off') ? 'off' : (levels.includes('low') ? 'low' : '');
-          } else {
-            thinking = levels.includes('high') ? 'high' : (levels[0] || '');
-          }
-        }
+        const thinking = !managedThinking && saved?.connection_id === conn.id && saved?.thinking_level
+          ? saved.thinking_level
+          : '';
         roles[key] = { connection_id: conn.id, model: modelId, thinking_level: thinking };
       } else {
         roles[key] = { connection_id: '', model: '', thinking_level: '' };
@@ -438,6 +481,7 @@ globalThis.SummonModels = (() => {
       }
     }
     view.routingDraft = {
+      workStyle,
       roles,
       engines,
       autoGrantPurposeConnections: data?.autoGrantPurposeConnections !== false,
@@ -752,24 +796,56 @@ globalThis.SummonModels = (() => {
         }).join('')
       : `<section class="models-engine-card"><div class="models-engine-title"><span class="model-source-dot"></span><h2>聊天模型</h2><span>${esc(kinds[active?.kind] || '')}</span></div><strong>${esc(active?.name || '未连接')}</strong>${active?.configured === false ? '<small class="model-usage-note">待连接</small>' : '<small class="model-usage-note">已连接 · 当前账号无独立额度接口</small>'}</section>`;
 
-    // 2. Model Routing (Chat roles + Enabled Work Engines tiers)
-    const chatRoleRows = configuredConns.length ? roleMeta.map(({ key, title, optionalFollowFast }) => {
+    // 2. Model Routing (Work Style + Chat roles + Advanced thinking override + Enabled Work Engines tiers)
+    const activeWorkStyle = view.routingDraft.workStyle || 'balanced';
+    const activeWorkStyleMeta = workStyleMeta.find(item => item.key === activeWorkStyle) || workStyleMeta[0];
+    const workStylePicker = configuredConns.length ? `<div class="models-workstyle-bar">
+      <div class="models-workstyle-pills" role="radiogroup" aria-label="工作风格">${workStyleMeta.map(item => `<button type="button" class="models-workstyle-pill ${activeWorkStyle === item.key ? 'is-active' : ''}" data-action="models-work-style" data-style="${item.key}" aria-pressed="${activeWorkStyle === item.key ? 'true' : 'false'}"><span>${esc(item.title)}</span>${item.badge ? `<em>${esc(item.badge)}</em>` : ''}</button>`).join('')}</div>
+      <small class="models-workstyle-desc">${esc(activeWorkStyleMeta.desc)}</small>
+    </div>` : '';
+
+    const chatRoleRows = configuredConns.length ? roleMeta.map(({ key, title, optionalFollowFast, managedThinking }) => {
       const draft = view.routingDraft.roles[key] || { connection_id: '', model: '', thinking_level: '' };
       const followingFast = Boolean(optionalFollowFast && !draft.connection_id);
       const connModels = followingFast ? [] : modelsForConnection(data, draft.connection_id);
       const modelOptions = connModels.some(m => m.id === draft.model) || !draft.model
         ? connModels
         : [{ id: draft.model, name: draft.model }, ...connModels];
-      const thinkingOpts = followingFast ? [] : thinkingForRole(data, draft.connection_id, draft.model, draft.thinking_level);
+      const effectiveThinking = followingFast
+        ? resolveSemanticThinkingPreview(data, view.routingDraft.roles.fast_read?.connection_id, view.routingDraft.roles.fast_read?.model, 'fast_read', activeWorkStyle)
+        : resolveSemanticThinkingPreview(data, draft.connection_id, draft.model, key, activeWorkStyle);
+      const thinkingChip = managedThinking
+        ? `<span class="models-thinking-chip is-managed" title="内部路由与监督固定由系统托管最低思考档">${esc(followingFast ? '系统托管' : (effectiveThinking ? `系统托管 · ${thinkingLabel(effectiveThinking)}` : '系统托管'))}</span>`
+        : draft.thinking_level
+          ? `<span class="models-thinking-chip is-override" title="已在下方高级区手动覆写思考深度">${esc(`手动 · ${thinkingLabel(draft.thinking_level)}`)}</span>`
+          : `<span class="models-thinking-chip" title="按当前工作风格自动匹配模型最优合法思考档">${esc(effectiveThinking ? `自动 · ${thinkingLabel(effectiveThinking)}` : '自动匹配')}</span>`;
       return `<div class="models-role-row">
         <span class="models-role-label">${esc(title)}</span>
         <div class="models-role-controls">
           <select data-role-key="${key}" data-role-field="connection_id" aria-label="${esc(title)}连接">${optionalFollowFast ? `<option value="" ${followingFast ? 'selected' : ''}>跟随快读（默认）</option>` : ''}${configuredConns.map(c => `<option value="${esc(c.id)}" ${draft.connection_id === c.id ? 'selected' : ''}>${esc(c.vision?.status === 'unsupported' && (key === 'conversation' || key === 'pi_session') ? `${c.name}（不支持看图）` : c.name)}</option>`).join('')}</select>
           <select data-role-key="${key}" data-role-field="model" aria-label="${esc(title)}模型" ${followingFast ? 'disabled' : ''}>${followingFast ? '<option value="">随快读模型</option>' : modelOptions.map(m => { const baseLabel = m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id; const tag = m.vision === 'unsupported' && (key === 'conversation' || key === 'pi_session') ? ' · 不支持看图' : ''; return `<option value="${esc(m.id)}" ${draft.model === m.id ? 'selected' : ''}>${esc(baseLabel + tag)}</option>`; }).join('')}</select>
-          <select data-role-key="${key}" data-role-field="thinking_level" aria-label="${esc(title)}思考深度" ${followingFast ? 'disabled' : ''}>${followingFast ? '<option value="">随快读</option>' : `<option value="" ${!draft.thinking_level ? 'selected' : ''}>默认</option>${thinkingOpts.map(lv => `<option value="${esc(lv)}" ${draft.thinking_level === lv ? 'selected' : ''}>${esc(thinkingLabel(lv))}</option>`).join('')}`}</select>
+          ${thinkingChip}
         </div>
       </div>`;
     }).join('') : '<p class="models-empty-note">请先在下方「聊天模型来源」接入订阅或 API</p>';
+
+    const overrideRoles = roleMeta.filter(item => !item.managedThinking);
+    const hasManualThinkingOverride = overrideRoles.some(({ key }) => Boolean(view.routingDraft.roles[key]?.thinking_level));
+    const advancedThinkingHtml = configuredConns.length ? `<details class="models-advanced-thinking" ${hasManualThinkingOverride ? 'open' : ''}>
+      <summary>高级思考深度覆写（可选）${hasManualThinkingOverride ? ' · 已启用手动覆写' : ''}</summary>
+      <div class="models-advanced-thinking-body">
+        ${overrideRoles.map(({ key, title }) => {
+          const draft = view.routingDraft.roles[key] || { connection_id: '', model: '', thinking_level: '' };
+          const thinkingOpts = thinkingForRole(data, draft.connection_id, draft.model, draft.thinking_level);
+          const autoLevel = resolveSemanticThinkingPreview(data, draft.connection_id, draft.model, key, activeWorkStyle);
+          return `<div class="models-advanced-row">
+            <span class="models-role-label">${esc(title)}</span>
+            <select data-role-key="${key}" data-role-field="thinking_level" aria-label="${esc(title)}高级思考深度覆写"><option value="" ${!draft.thinking_level ? 'selected' : ''}>${esc(autoLevel ? `跟随工作风格（${thinkingLabel(autoLevel)}）` : '跟随工作风格（推荐）')}</option>${thinkingOpts.map(lv => `<option value="${esc(lv)}" ${draft.thinking_level === lv ? 'selected' : ''}>${esc(thinkingLabel(lv))}</option>`).join('')}</select>
+          </div>`;
+        }).join('')}
+        <small class="models-empty-note">快读与任务监督固定由系统托管最低思考档；切换模型或工作风格会自动恢复「跟随工作风格」。</small>
+      </div>
+    </details>` : '';
 
     const engineBlocks = enabledEngines.length ? enabledEngines.map(eng => {
       const engDraft = view.routingDraft.engines[eng.id] || {};
@@ -811,8 +887,11 @@ globalThis.SummonModels = (() => {
         <button type="button" class="primary-button small-button" data-action="models-auto-recommend" ${view.busy || view.autoRecommending || (!configuredConns.length && !enabledEngines.length) ? 'disabled' : ''}>${view.autoRecommending ? 'AI 分析中…' : '✨ AI 自动填写'}</button>
       </div>
       <form id="model-routing-form">
+        <div class="models-subhead-row"><h3 class="models-subhead">工作风格</h3><small>统一映射主对话与独立 Pi 的思考深度，切模型自动适配</small></div>
+        ${workStylePicker}
         <div class="models-subhead-row"><h3 class="models-subhead">聊天角色</h3><small>用于群聊对话、快读与独立 Pi</small></div>
         <div class="models-role-list">${chatRoleRows}</div>
+        ${advancedThinkingHtml}
         <div class="models-subhead-row"><h3 class="models-subhead">工作引擎分档</h3><small>用于后台写代码、改文件与工程排障</small></div>
         <div class="models-engine-role-list">${engineBlocks}</div>
         <div class="models-form-actions"><button class="secondary-button" type="submit" ${view.busy || view.autoRecommending ? 'disabled' : ''}>${view.busy ? '保存中…' : '保存分配'}</button></div>
@@ -974,7 +1053,7 @@ globalThis.SummonModels = (() => {
     view.busy = true; view.error = ''; notifyRender(true);
     try {
       const roleRouting = {};
-      for (const { key, optionalFollowFast } of roleMeta) {
+      for (const { key, optionalFollowFast, managedThinking } of roleMeta) {
         const slot = view.routingDraft.roles[key];
         if (optionalFollowFast && !slot?.connection_id) {
           roleRouting[key] = null;
@@ -982,7 +1061,7 @@ globalThis.SummonModels = (() => {
           roleRouting[key] = {
             connection_id: slot.connection_id,
             model: slot.model.trim(),
-            thinking_level: slot.thinking_level?.trim() || null,
+            thinking_level: managedThinking ? null : (slot.thinking_level?.trim() || null),
           };
         }
       }
@@ -1002,6 +1081,7 @@ globalThis.SummonModels = (() => {
         if (Object.keys(packed).length) engineRouting[engId] = packed;
       }
       view.data = await bindings.api('/api/model-settings/routing', 'POST', {
+        workStyle: view.routingDraft.workStyle || 'balanced',
         roleRouting,
         engineRouting,
         autoGrantPurposeConnections: view.routingDraft.autoGrantPurposeConnections !== false,
@@ -1376,6 +1456,19 @@ globalThis.SummonModels = (() => {
     if (action === 'models-quota-close') return closeQuota();
     if (action === 'models-refresh-usage') return updateUsage(true);
     if (action === 'models-auto-recommend') return runAutoRecommend();
+    if (action === 'models-work-style') {
+      const nextStyle = element.dataset.style;
+      if (view.routingDraft && ['balanced', 'economy', 'deep'].includes(nextStyle)) {
+        view.routingDraft.workStyle = nextStyle;
+        for (const { key, managedThinking } of roleMeta) {
+          if (!managedThinking && view.routingDraft.roles?.[key]) {
+            view.routingDraft.roles[key].thinking_level = '';
+          }
+        }
+        notifyRender(true);
+      }
+      return;
+    }
     if (action === 'models-refresh-engine-models') return refreshEngineModels(element.dataset.id);
     if (action === 'models-redetect-local') return refreshLocalSources();
     if (action === 'models-refresh-engines') return refreshEnginesList();
@@ -1521,16 +1614,12 @@ globalThis.SummonModels = (() => {
           const models = modelsForConnection(view.data, slot.connection_id);
           const conn = (view.data?.connections || []).find(c => c.id === slot.connection_id);
           slot.model = models[0]?.id || conn?.model || '';
-          const levels = thinkingForRole(view.data, slot.connection_id, slot.model, '');
-          if (!slot.thinking_level || !levels.includes(slot.thinking_level)) {
-            slot.thinking_level = (roleKey === 'fast_read' || roleKey === 'task_observer') && levels.includes('off') ? 'off' : (levels.includes('high') ? 'high' : (levels[0] || ''));
-          }
+          slot.thinking_level = '';
           notifyRender(true);
         } else if (field === 'model') {
-          const levels = thinkingForRole(view.data, slot.connection_id, slot.model, '');
-          if (slot.thinking_level && !levels.includes(slot.thinking_level)) {
-            slot.thinking_level = (roleKey === 'fast_read' || roleKey === 'task_observer') && levels.includes('off') ? 'off' : (levels.includes('high') ? 'high' : (levels[0] || ''));
-          }
+          slot.thinking_level = '';
+          notifyRender(true);
+        } else if (field === 'thinking_level') {
           notifyRender(true);
         }
         return;

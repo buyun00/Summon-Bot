@@ -55,10 +55,12 @@ function matchEffortValue(candidates, wanted) {
     const val = typeof raw === 'string' ? raw : (raw?.value ?? '');
     if (val && val.toLowerCase() === target) return val;
   }
+  const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const wordBoundary = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i');
   for (const raw of candidates) {
     const val = typeof raw === 'string' ? raw : (raw?.value ?? '');
     const name = typeof raw === 'object' ? String(raw?.name || '') : '';
-    if (val && (val.toLowerCase().includes(target) || name.toLowerCase().includes(target))) return val;
+    if (val && (wordBoundary.test(val) || (name && wordBoundary.test(name)))) return val;
   }
   return null;
 }
@@ -594,13 +596,19 @@ async function runAcpBridge(startPayload) {
         opt => String(opt.category || '').toLowerCase() === 'thought_level'
           || /^(?:thought|thinking|reasoning|effort|variant)/i.test(String(opt.category || opt.id || '')),
       );
-      if (effortOpt) {
+      if (!effortOpt) {
+        emit('progress', { text: `思考深度 ${requestedEffort} 未确认生效（当前 ACP 引擎未暴露可配项，沿用默认）` });
+      } else {
         const target = matchEffortValue(flattenConfigOptions(effortOpt), requestedEffort);
-        if (target && target !== effortOpt.currentValue) {
+        if (!target) {
+          emit('progress', { text: `思考深度 ${requestedEffort} 未匹配到 ACP 合法选项（沿用当前值 ${effortOpt.currentValue || '默认'}）` });
+        } else if (target !== effortOpt.currentValue) {
           try {
             const res = await rpc('session/set_config_option', { sessionId, configId: effortOpt.id, value: target }, 20_000);
             if (Array.isArray(res?.configOptions)) configOptions = res.configOptions;
-          } catch {}
+          } catch (err) {
+            emit('progress', { text: `思考深度切换未确认生效（沿用默认）：${String(err?.message || err).slice(0, 140)}` });
+          }
         }
       }
     }

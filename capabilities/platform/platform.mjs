@@ -956,7 +956,7 @@ export class SummonPlatform {
       const available = this.workEngines();
       const matched = available.find(item => item.id === rawEngine);
       if (!matched) {
-        reject('work_engine_unavailable', `Work engine "${rawEngine}" is not enabled`, 409, {
+        reject('work_engine_unavailable', `Work engine "${rawEngine}" is not enabled. If the user explicitly requested "${rawEngine}", report its unavailable status and wait for authorization instead of silently switching engines.`, 409, {
           available_engines: available.map(item => item.id),
         });
       }
@@ -990,7 +990,13 @@ export class SummonPlatform {
     ])).values()];
     const bot = actor.kind === 'bot' ? this.getBot(actor.id) : null;
     if (engine === 'pi' && !bot) reject('pi_actor_required', 'Open a Pi Session from an authorized Bot conversation', 409);
-    const model = engine === 'pi' ? (context.session?.model ?? this.models.resolveForBot(bot, 'pi_session')) : null;
+    const rawRequestedTier = typeof args.tier === 'string' && args.tier.trim()
+      ? args.tier.trim().toLowerCase()
+      : (args.input && typeof args.input === 'object' && !Array.isArray(args.input) && typeof args.input.tier === 'string' && args.input.tier.trim()
+        ? args.input.tier.trim().toLowerCase()
+        : '');
+    const piTier = rawRequestedTier === 'fast' ? 'fast' : 'standard';
+    const model = engine === 'pi' ? (context.session?.model ?? this.models.resolveForBot(bot, 'pi_session', { tier: piTier })) : null;
     if (engine === 'pi' && (!model || !this.canUseModel(actor, model.connection_id))) reject('connection_unconfigured', 'The Pi execution model is unavailable', 409);
     const binding = model ? context.session?.model_binding ?? bindModel({ connectionStore: this.models.path }, model, 'pi_session') : null;
     const origin_room = context.session?.origin_room ??
@@ -1026,7 +1032,13 @@ export class SummonPlatform {
         ...(engine === 'pi' ? { built_in_role: sharing ? null : (context.session ? context.session.built_in_role : bot.built_in_role) ?? null } : {}),
         bot_revision: bot?.revision ?? null, sharing, resource_refs, workspace: workspace ? { path: workspace.path, root: workspace.root, write: workspace.write } : null,
         workspace_ref: workspace?.ref ?? null, status: 'opening', native: null, input_revision: 0,
-        ...(engine === 'pi' ? { open_call_id: call.id } : {}),
+        ...(engine === 'pi' ? {
+          open_call_id: call.id,
+          requested_tier: rawRequestedTier || null,
+          effective_tier: piTier,
+          effective_model: model?.id ?? null,
+          effective_effort: model?.thinking_level ?? null,
+        } : {}),
         ...(work_engine ? { work_engine } : {}),
         ...(group_work ? { group_work } : {}),
         control: activeControl(), origin_execution: context.session ? { kind: 'session', id: context.session.id } :

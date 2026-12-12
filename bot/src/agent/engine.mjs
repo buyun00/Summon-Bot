@@ -4,18 +4,42 @@ import { randomUUID } from 'node:crypto';
 import { collectBotContextBundle } from '../../../capabilities/bot-management/folders.mjs';
 import { eggbotRole } from '../../../capabilities/bot-management/roles.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
-import { buildSystemContent } from './system-prompt.mjs';
+import { buildSystemSections } from './system-prompt.mjs';
 import { collectPromptContext } from '../context/prompt-context.mjs';
 import { auxiliaryOutputBudget, boundModel, lowestThinkingLevel } from './model.mjs';
 import { ModelProvider } from './provider.mjs';
 import { contextTokens, eventInput, projectRoomInputs, repairRun, roomChatMessage, textMessage, toolObservation, toolObservationLimitFor } from '../context/projection.mjs';
-import { compactResumedTranscript, fitRoomHistory, pruneOversizedTranscript, splitOversizedCompressionRecord, supersededGroupedFactChars } from '../context/room-history.mjs';
+import { compactResumedTranscript, fitRoomHistory, pruneOversizedTranscript, splitOversizedCompressionRecord, supersededGroupedFactChars, SYNC_ROOM_HISTORY_CAP_TOKENS } from '../context/room-history.mjs';
 import { now, runtimeFailure, runtimeRecords as R } from '../storage/runtime-records.mjs';
 import { createTurnTools, getPiWatch } from './turn-tools.mjs';
 
 const readTools = new Set(['find', 'read']);
 const asError = error => ({ code: error.code || 'operation_failed', message: error.message, status: error.status, details: error.details });
 const SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS = 24_000;
+const LONG_IDLE_COMPACT_MS = 30 * 60_000;
+const COMPACT_HIGH_WATERMARK_RATIO = 0.65;
+
+function buildSystemMessage(base, sectionArgs) {
+  const { shared, identity } = buildSystemSections(sectionArgs);
+  const sections = [shared, identity].filter(Boolean);
+  return { ...base, content: sections.join('\n\n'), systemSections: sections };
+}
+
+function transcriptSliceFingerprint(messages, len) {
+  const count = Math.min(len, messages.length);
+  if (count <= 0) return '0';
+  const parts = [String(count)];
+  for (let i = 0; i < count; i++) {
+    const m = messages[i];
+    const text = Array.isArray(m?.content)
+      ? m.content.map(c => (c?.type === 'text' ? String(c.text || '').length : c?.type || '')).join(',')
+      : typeof m?.content === 'string'
+        ? String(m.content.length)
+        : '';
+    parts.push(`${m?.role || ''}:${m?.timestamp ?? ''}:${m?.toolCallId ?? ''}:${text}`);
+  }
+  return parts.join('|');
+}
 
 function compactUpdateTaskModelResult(result) {
   if (!result || typeof result !== 'object') return result;
@@ -135,8 +159,10 @@ export class BotEngine {
     const isEggBot = (binding.built_in_role?.id || 'default') === eggbotRole;
     const { tools, refreshToolProgress } = createTurnTools(this, job, model, { isPiSession, isRoomConversation, isEggBot });
     const folderBundle = collectBotContextBundle(this.platform.dataRoot, conversation.bot_id);
-    const systemBase = { role: 'system', timestamp: Date.parse(conversation.created_at),
-      content: buildSystemContent({ isRoomConversation, binding, duty: '', botId: conversation.bot_id, folderBundle }), toolsAdded: tools.map(toToolDeclaration) };
+    const systemBase = buildSystemMessage(
+      { role: 'system', timestamp: Date.parse(conversation.created_at), toolsAdded: tools.map(toToolDeclaration) },
+      { isRoomConversation, binding, duty: '', botId: conversation.bot_id, folderBundle },
+    );
     const outputReserve = Math.max(128, Math.min(model.maxTokens, 65536, Math.floor(model.contextWindow * 0.15)));
     const outputTokens = outputReserve;
     const inputBudget = Math.max(1024, Math.min(
@@ -155,6 +181,19 @@ export class BotEngine {
     let nudgedUnsentCycleKey = null;
     let pendingUnsentCheckMessage = null;
     let compactPlan = null;
+    let resumeCompactCheckedForStart = 0;
+    const savedCompacted = isRoomConversation ? inbox.compactedPrefix(runId) : null;
+    if (savedCompacted && Array.isArray(savedCompacted.messages) && Number.isSafeInteger(savedCompacted.prefixLen)) {
+      compactPlan = {
+        prefixLen: savedCompacted.prefixLen,
+        fingerprint: savedCompacted.fingerprint || '',
+        authorizedView: savedCompacted.authorizedView || null,
+        prefixMessages: savedCompacted.messages,
+        resumeStartCount: savedCompacted.resumeStartCount ?? 0,
+        persisted: true,
+      };
+      resumeCompactCheckedForStart = savedCompacted.resumeStartCount ?? 0;
+    }
     const completedEvents = new Set();
     const inject = () => {
       inbox.store.transaction(() => {
@@ -170,9 +209,18 @@ export class BotEngine {
           if (Object.keys(patch).length) inbox.putRun({ id: runId, ...patch });
         }
         for (const message of appendAtFetch) inbox.append(runId, message);
+        if (compactPlan && !compactPlan.persisted) {
+          inbox.putCompactedPrefix(runId, {
+            prefixLen: compactPlan.prefixLen,
+            fingerprint: compactPlan.fingerprint,
+            authorizedView: compactPlan.authorizedView,
+            resumeStartCount: compactPlan.resumeStartCount,
+            messages: compactPlan.prefixMessages,
+          });
+          compactPlan.persisted = true;
+        }
         inbox.recordInjection(runId, modelEventIds);
       });
-      if (compactPlan) compactPlan.committed = true;
       appendAtFetch = [];
     };
     const requestPurpose = conversation.kind === 'fast_read' ? 'fast_read'
@@ -238,7 +286,9 @@ export class BotEngine {
           const convPatch = {};
           if (Number.isSafeInteger(reportedInput) && reportedInput > 0) {
             lastReportedInputTokens = reportedInput;
+            const prevPeak = inbox.conversation(conversation.id)?.peak_input_tokens ?? 0;
             convPatch.last_input_tokens = reportedInput;
+            if (reportedInput > prevPeak) convPatch.peak_input_tokens = reportedInput;
             if (lastRawEstimate > 0) {
               const observedRatio = reportedInput / lastRawEstimate;
               if (observedRatio >= 0.6 && observedRatio <= 2.5) {
@@ -250,6 +300,7 @@ export class BotEngine {
           if (message.roomCacheThroughMessageId && isRoomConversation) {
             convPatch.room_cache_through_message_id = message.roomCacheThroughMessageId;
           }
+          convPatch.last_model_call_at = Date.now();
           if (Object.keys(convPatch).length) {
             inbox.putConversation({ id: conversation.id, ...convPatch });
           }
@@ -277,7 +328,8 @@ export class BotEngine {
         }
         authorizedView = boundary.view_revision;
         if (inbox.run(runId).view_revision !== authorizedView) inbox.putRun({ id: runId, view_revision: authorizedView });
-        const original = inbox.transcript(runId).filter(message =>
+        const rawTranscript = inbox.transcript(runId);
+        const original = rawTranscript.filter(message =>
           message.view_revision == null || job.canRetainAuthorizationView(message.view_revision, authorizedView));
         const currentIds = new Set(boundary.current.map(event => event.id));
         const priorInputs = original.filter(message => message.origin_event_ids?.length).flatMap(message => message.origin_event_ids);
@@ -358,27 +410,59 @@ export class BotEngine {
           ...fresh,
           ...(unsentReminder ? [unsentReminder] : []),
         ];
+        const system = buildSystemMessage(
+          systemBase,
+          { isRoomConversation, binding, duty, botId: conversation.bot_id, folderBundle: currentFolderBundle },
+        );
         let promptTranscript = sameRun;
         if (isRoomConversation && sameRun.length) {
+          const effectiveBudget = Math.min(inputBudget, SYNC_ROOM_HISTORY_CAP_TOKENS);
+          const lastModelCallAt = inbox.conversation(conversation.id)?.last_model_call_at ?? 0;
+          const isLongIdle = !lastModelCallAt || (Date.now() - lastModelCallAt) >= LONG_IDLE_COMPACT_MS;
+          const planValid = Boolean(
+            compactPlan &&
+            compactPlan.authorizedView === authorizedView &&
+            sameRun.length >= compactPlan.prefixLen &&
+            transcriptSliceFingerprint(sameRun, compactPlan.prefixLen) === compactPlan.fingerprint,
+          );
+          if (compactPlan && !planValid) {
+            compactPlan = null;
+          }
+          const currentEffectiveTranscript = planValid
+            ? [...compactPlan.prefixMessages, ...sameRun.slice(compactPlan.prefixLen)]
+            : sameRun;
+          const publicPreview = boundary.publicRoom
+            ? [
+                ...(boundary.publicRoom.summary?.summary ? [textMessage({ type: 'derived_history', text: boundary.publicRoom.summary.summary })] : []),
+                ...boundary.history.filter(ev => ev.sequence > (boundary.publicRoom.summary?.sequence ?? 0)).map(ev => roomChatMessage(ev, currentUserName)),
+              ]
+            : [];
+          const estimatedPromptTokens = contextTokens([system, ...publicPreview, ...currentEffectiveTranscript, ...tail], calibrationRatio);
+          const isHighWatermark = estimatedPromptTokens >= Math.floor(effectiveBudget * COMPACT_HIGH_WATERMARK_RATIO);
           const runStartCount = inbox.run(runId)?.start_count ?? 1;
-          const planValid = Boolean(compactPlan && compactPlan.authorizedView === authorizedView && sameRun.length >= compactPlan.prefixLen);
-          const needsResumeCompact = runStartCount > 1 && (!planValid || (!compactPlan.committed && compactPlan.prefixLen === sameRun.length));
+          const needsResumeCompact = runStartCount > 1 && resumeCompactCheckedForStart < runStartCount;
           const activeSuffix = planValid ? sameRun.slice(compactPlan.prefixLen) : sameRun;
           const needsBloatCompact = !needsResumeCompact && supersededGroupedFactChars(activeSuffix, tail) >= SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS;
-          if (needsResumeCompact || needsBloatCompact) {
-            const compacted = compactResumedTranscript(sameRun, tail, { callByModelId, keepRecentReads: 3 });
-            compactPlan = {
-              prefixLen: sameRun.length,
-              authorizedView,
-              prefixMessages: compacted.messages,
-              committed: false,
-            };
+          if ((isHighWatermark || isLongIdle) && (needsResumeCompact || needsBloatCompact)) {
+            if (needsResumeCompact) resumeCompactCheckedForStart = runStartCount;
+            const compacted = compactResumedTranscript(currentEffectiveTranscript, tail, { callByModelId, keepRecentReads: 3 });
+            const changed = compacted.removedFacts > 0 || compacted.foldedReads > 0;
+            if (changed) {
+              compactPlan = {
+                prefixLen: sameRun.length,
+                fingerprint: transcriptSliceFingerprint(sameRun, sameRun.length),
+                authorizedView,
+                prefixMessages: compacted.messages,
+                resumeStartCount: Math.max(resumeCompactCheckedForStart, runStartCount),
+                persisted: false,
+              };
+            }
           }
-          if (compactPlan && compactPlan.authorizedView === authorizedView && sameRun.length >= compactPlan.prefixLen) {
+          if (compactPlan && compactPlan.authorizedView === authorizedView && sameRun.length >= compactPlan.prefixLen &&
+              transcriptSliceFingerprint(sameRun, compactPlan.prefixLen) === compactPlan.fingerprint) {
             promptTranscript = [...compactPlan.prefixMessages, ...sameRun.slice(compactPlan.prefixLen)];
           }
         }
-        const system = { ...systemBase, content: buildSystemContent({ isRoomConversation, binding, duty, botId: conversation.bot_id, folderBundle: currentFolderBundle }) };
         let prompt = boundary.publicRoom
           ? await fitRoomHistory(job, compress, system, promptTranscript, tail, inputBudget, boundary, calibrationRatio, currentUserName, callByModelId)
           : await this.fit(job, compress, system, history, promptTranscript, tail, inputBudget, boundary, calibrationRatio, callByModelId);

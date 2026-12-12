@@ -101,7 +101,87 @@ const codexSupplementalModels = Object.freeze([
 ]);
 
 export const modelPurposes = Object.freeze(['fast_read', 'task_observer', 'conversation', 'pi_session']);
+export const workStyles = Object.freeze(['balanced', 'economy', 'deep']);
+export const INTERNAL_MANAGED_PURPOSES = Object.freeze(new Set(['fast_read', 'task_observer', 'room_dream', 'compression']));
 export const engineTiers = Object.freeze(['standard', 'deep', 'fast']);
+
+const LOWEST_ORDER = Object.freeze(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const HIGHEST_NON_MAX_ORDER = Object.freeze(['xhigh', 'high', 'medium', 'low', 'minimal']);
+const SEMANTIC_TIER_PRIORITIES = Object.freeze({
+  lowest: ['off', 'low', 'minimal', 'medium', 'high'],
+  light: ['low', 'minimal', 'medium', 'high'],
+  balanced: ['medium', 'high', 'low'],
+  work_standard: ['high', 'medium', 'low'],
+  deep_chat: ['high', 'xhigh', 'medium'],
+});
+
+export function normalizeWorkStyle(style) {
+  const s = typeof style === 'string' ? style.trim().toLowerCase() : '';
+  return workStyles.includes(s) ? s : 'balanced';
+}
+
+export function semanticTierForPurpose(purpose = 'conversation', { workStyle = 'balanced', sessionTier = null } = {}) {
+  if (INTERNAL_MANAGED_PURPOSES.has(purpose)) return 'lowest';
+  const style = normalizeWorkStyle(workStyle);
+  if (purpose === 'pi_session') {
+    if (String(sessionTier || '').trim().toLowerCase() === 'fast') return 'light';
+    return style === 'economy' ? 'balanced' : 'work_standard';
+  }
+  if (style === 'economy') return 'light';
+  if (style === 'deep') return 'deep_chat';
+  return 'balanced';
+}
+
+export function resolveSemanticThinkingLevel(thinkingLevels, semanticTier = 'balanced', { fallbackLevel = null, reasoning = true } = {}) {
+  if (reasoning === false) return 'off';
+  const levels = Array.isArray(thinkingLevels)
+    ? [...new Set(thinkingLevels.filter(level => typeof level === 'string' && level.trim()).map(level => level.trim().toLowerCase()))]
+    : [];
+  if (!levels.length) return fallbackLevel ?? null;
+  const priority = SEMANTIC_TIER_PRIORITIES[semanticTier] || SEMANTIC_TIER_PRIORITIES.balanced;
+  for (const candidate of priority) {
+    if (levels.includes(candidate)) return candidate;
+  }
+  const lowestSupported = LOWEST_ORDER.find(level => levels.includes(level)) || levels[0];
+  const nonOff = levels.filter(level => level !== 'off');
+  if (semanticTier === 'lowest' || semanticTier === 'light') {
+    return lowestSupported;
+  }
+  if (semanticTier === 'balanced') {
+    return LOWEST_ORDER.find(level => level !== 'off' && levels.includes(level)) || lowestSupported;
+  }
+  if (semanticTier === 'work_standard') {
+    const nonMax = nonOff.filter(level => level !== 'max');
+    if (nonMax.length) return HIGHEST_NON_MAX_ORDER.find(level => nonMax.includes(level)) || nonMax[0];
+    if (nonOff.length === 1 && nonOff[0] === 'max') return 'max';
+    return lowestSupported;
+  }
+  if (semanticTier === 'deep_chat') {
+    return HIGHEST_NON_MAX_ORDER.find(level => levels.includes(level)) || nonOff[0] || lowestSupported;
+  }
+  return lowestSupported;
+}
+
+export function resolveModelSemanticThinking(connection, modelId, purpose = 'conversation', { workStyle = 'balanced', sessionTier = null } = {}) {
+  if (!connection) return null;
+  const targetModelId = typeof modelId === 'string' && modelId.trim() ? modelId.trim() : connection.model;
+  const tier = semanticTierForPurpose(purpose, { workStyle, sessionTier });
+  try {
+    const info = connectionModel({ ...connection, model: targetModelId });
+    const levels = Array.isArray(info.thinkingLevels) && info.thinkingLevels.length
+      ? info.thinkingLevels
+      : (info.thinkingLevelMap && typeof info.thinkingLevelMap === 'object'
+        ? Object.entries(info.thinkingLevelMap).filter(([, mapped]) => mapped !== null).map(([level]) => level)
+        : []);
+    const fallbackLevel = INTERNAL_MANAGED_PURPOSES.has(purpose)
+      ? (info.reasoning === false ? 'off' : null)
+      : (connection.thinkingLevel ?? null);
+    return resolveSemanticThinkingLevel(levels, tier, { fallbackLevel, reasoning: info.reasoning !== false });
+  } catch {
+    if (INTERNAL_MANAGED_PURPOSES.has(purpose)) return 'off';
+    return connection.thinkingLevel ?? null;
+  }
+}
 
 const DEFAULT_ENGINE_TIERS = Object.freeze({
   agy: {
@@ -133,20 +213,11 @@ export function defaultEngineTiers(engineId) {
   return preset ? structuredClone(preset) : {};
 }
 
-function defaultRoleSlot(entry, purpose) {
+function defaultRoleSlot(entry, purpose, workStyle = 'balanced') {
   if (!entry) return null;
-  let thinking = entry.thinkingLevel ?? null;
-  try {
-    const info = connectionModel(entry);
-    const levels = info.thinkingLevels || [];
-    if (purpose === 'fast_read' || purpose === 'task_observer') thinking = levels.includes('off') ? 'off' : (levels.includes('low') ? 'low' : null);
-    else if (purpose === 'conversation') thinking = entry.thinkingLevel ?? (levels.includes('high') ? 'high' : null);
-    else if (purpose === 'pi_session') thinking = levels.includes('high') ? 'high' : (levels.includes('max') ? 'max' : (entry.thinkingLevel ?? null));
-  } catch {
-    if (purpose === 'fast_read' || purpose === 'task_observer') thinking = 'off';
-    else if (purpose === 'conversation' && thinking === null) thinking = 'high';
-    else if (purpose === 'pi_session' && thinking === null) thinking = 'high';
-  }
+  const thinking = INTERNAL_MANAGED_PURPOSES.has(purpose)
+    ? resolveModelSemanticThinking(entry, entry.model, purpose, { workStyle })
+    : null;
   return { connection_id: entry.id, model: entry.model, thinking_level: thinking };
 }
 
@@ -169,6 +240,7 @@ function cleanTierEntry(raw, fallbackWhen = '', engineId = '') {
 export function normalizeModelCatalog(catalog) {
   const connections = Array.isArray(catalog?.connections) ? catalog.connections : [];
   const connById = new Map(connections.map(c => [c.id, c]));
+  const workStyle = normalizeWorkStyle(catalog?.workStyle);
   let activeId = catalog?.activeId && connById.has(catalog.activeId) ? catalog.activeId : null;
   const rawRoles = catalog?.roleRouting && typeof catalog.roleRouting === 'object' && !Array.isArray(catalog.roleRouting)
     ? catalog.roleRouting : {};
@@ -176,16 +248,20 @@ export function normalizeModelCatalog(catalog) {
   for (const purpose of modelPurposes) {
     const slot = rawRoles[purpose];
     if (slot && typeof slot === 'object' && slot.connection_id && connById.has(slot.connection_id) && typeof slot.model === 'string' && slot.model.trim()) {
+      const modelId = slot.model.trim();
+      const thinkingLevel = INTERNAL_MANAGED_PURPOSES.has(purpose)
+        ? resolveModelSemanticThinking(connById.get(slot.connection_id), modelId, purpose, { workStyle })
+        : (slot.thinking_level === '' || slot.thinking_level === undefined ? null : slot.thinking_level);
       roleRouting[purpose] = {
         connection_id: slot.connection_id,
-        model: slot.model.trim(),
-        thinking_level: slot.thinking_level === '' || slot.thinking_level === undefined ? null : slot.thinking_level,
+        model: modelId,
+        thinking_level: thinkingLevel,
       };
     } else if (purpose === 'task_observer') {
       // Null means "follow fast_read" (default behavior unless explicitly overridden).
       roleRouting[purpose] = null;
     } else if (activeId) {
-      roleRouting[purpose] = defaultRoleSlot(connById.get(activeId), purpose);
+      roleRouting[purpose] = defaultRoleSlot(connById.get(activeId), purpose, workStyle);
     } else {
       roleRouting[purpose] = null;
     }
@@ -240,6 +316,7 @@ export function normalizeModelCatalog(catalog) {
   return {
     ...rest,
     schemaVersion: 3,
+    workStyle,
     activeId,
     connections,
     autoGrantPurposeConnections: catalog?.autoGrantPurposeConnections !== false,
@@ -392,27 +469,55 @@ export function validateModelPurpose(connection, modelId, thinkingLevel, field =
   }
   return connectionModel({ ...connection, model: modelId, thinkingLevel: thinkingLevel ?? null });
 }
-export function resolveConnectionPurpose(catalog, connectionId, purpose = 'conversation') {
+function resolveEffectiveThinkingForSelection(normalized, connectionId, modelId, rawThinking, purpose, options = {}) {
+  const entry = normalized.connections.find(item => item.id === connectionId);
+  if (!entry) return rawThinking ?? null;
+  const workStyle = normalized.workStyle || 'balanced';
+  const sessionTier = options?.sessionTier || options?.tier || null;
+  if (INTERNAL_MANAGED_PURPOSES.has(purpose)) {
+    return resolveModelSemanticThinking(entry, modelId, purpose, { workStyle });
+  }
+  if (purpose === 'pi_session' && String(sessionTier || '').trim().toLowerCase() === 'fast') {
+    return resolveModelSemanticThinking(entry, modelId, 'pi_session', { workStyle, sessionTier: 'fast' });
+  }
+  if (rawThinking !== null && rawThinking !== undefined && rawThinking !== '') {
+    try {
+      const info = connectionModel({ ...entry, model: modelId });
+      const levels = info.thinkingLevels;
+      if (!Array.isArray(levels) || !levels.length || levels.includes(rawThinking)) {
+        return rawThinking;
+      }
+    } catch {
+      return rawThinking;
+    }
+  }
+  return resolveModelSemanticThinking(entry, modelId, purpose, { workStyle, sessionTier });
+}
+
+export function resolveConnectionPurpose(catalog, connectionId, purpose = 'conversation', options = {}) {
   const normalized = normalizeModelCatalog(catalog);
   const entry = normalized.connections.find(item => item.id === connectionId);
   if (!entry) return null;
-  const fallback = defaultRoleSlot(entry, purpose);
-  return { connection_id: entry.id, id: fallback.model, thinking_level: fallback.thinking_level ?? null, source: 'connection_default' };
+  const fallback = defaultRoleSlot(entry, purpose, normalized.workStyle);
+  const thinking_level = resolveEffectiveThinkingForSelection(normalized, entry.id, fallback.model, fallback.thinking_level, purpose, options);
+  return { connection_id: entry.id, id: fallback.model, thinking_level, source: 'connection_default' };
 }
 export function resolveTaskObserverSelection(catalog) {
   const normalized = normalizeModelCatalog(catalog);
   const direct = normalized.roleRouting?.task_observer;
   if (direct && direct.connection_id && direct.model && normalized.connections.some(c => c.id === direct.connection_id)) {
-    return { connection_id: direct.connection_id, id: direct.model, thinking_level: direct.thinking_level ?? null, source: 'task_observer_override' };
+    const thinking_level = resolveEffectiveThinkingForSelection(normalized, direct.connection_id, direct.model, direct.thinking_level, 'task_observer');
+    return { connection_id: direct.connection_id, id: direct.model, thinking_level, source: 'task_observer_override' };
   }
   const fast = normalized.roleRouting?.fast_read;
   if (fast && fast.connection_id && fast.model && normalized.connections.some(c => c.id === fast.connection_id)) {
-    return { connection_id: fast.connection_id, id: fast.model, thinking_level: fast.thinking_level ?? null, source: 'follow_fast_read' };
+    const thinking_level = resolveEffectiveThinkingForSelection(normalized, fast.connection_id, fast.model, fast.thinking_level, 'task_observer');
+    return { connection_id: fast.connection_id, id: fast.model, thinking_level, source: 'follow_fast_read' };
   }
   return normalized.activeId ? resolveConnectionPurpose(normalized, normalized.activeId, 'task_observer') : null;
 }
 
-export function resolveBotModelSelection(catalog, botModel, purpose = 'conversation') {
+export function resolveBotModelSelection(catalog, botModel, purpose = 'conversation', options = {}) {
   if (!botModel) return null;
   const normalized = normalizeModelCatalog(catalog);
   if (purpose === 'task_observer') {
@@ -421,37 +526,39 @@ export function resolveBotModelSelection(catalog, botModel, purpose = 'conversat
   if (botModel.mode === 'follow_default') {
     const routed = normalized.roleRouting?.[purpose];
     if (routed && routed.connection_id && routed.model && normalized.connections.some(c => c.id === routed.connection_id)) {
-      return { connection_id: routed.connection_id, id: routed.model, thinking_level: routed.thinking_level ?? null, source: 'role_routing' };
+      const thinking_level = resolveEffectiveThinkingForSelection(normalized, routed.connection_id, routed.model, routed.thinking_level, purpose, options);
+      return { connection_id: routed.connection_id, id: routed.model, thinking_level, source: 'role_routing' };
     }
-    return normalized.activeId ? resolveConnectionPurpose(normalized, normalized.activeId, purpose) : null;
+    return normalized.activeId ? resolveConnectionPurpose(normalized, normalized.activeId, purpose, options) : null;
   }
   if (botModel.mode === 'follow_connection') {
-    return botModel.connection_id ? resolveConnectionPurpose(normalized, botModel.connection_id, purpose) : null;
+    return botModel.connection_id ? resolveConnectionPurpose(normalized, botModel.connection_id, purpose, options) : null;
   }
   const override = botModel.purposes?.[purpose];
   if (override && (override.connection_id || override.id || override.thinking_level !== undefined)) {
     const connId = override.connection_id || botModel.connection_id;
     if (!connId) return null;
-    const base = resolveConnectionPurpose(normalized, connId, purpose);
+    const base = resolveConnectionPurpose(normalized, connId, purpose, options);
     const id = override.id || (override.connection_id ? base?.id : (botModel.id || base?.id));
     if (!id) return null;
-    const thinking_level = override.thinking_level !== undefined ? override.thinking_level
+    const rawThinking = override.thinking_level !== undefined ? override.thinking_level
       : override.id ? null : (override.connection_id ? (base?.thinking_level ?? null) : (botModel.thinking_level ?? base?.thinking_level ?? null));
+    const thinking_level = resolveEffectiveThinkingForSelection(normalized, connId, id, rawThinking, purpose, options);
     return { connection_id: connId, id, thinking_level, source: 'bot_purpose_override' };
   }
   if (!botModel.connection_id) return null;
   const entry = normalized.connections.find(item => item.id === botModel.connection_id);
   if (!entry) return { connection_id: botModel.connection_id, id: botModel.id || '', thinking_level: botModel.thinking_level ?? null, source: 'bot_custom' };
   if (botModel.id) {
-    let thinking = botModel.thinking_level ?? entry.thinkingLevel ?? null;
-    if (purpose === 'fast_read') {
-      const effective = connectionModel({ ...entry, model: botModel.id });
-      if (effective.thinkingLevels?.includes('off')) thinking = 'off';
-    }
-    return { connection_id: botModel.connection_id, id: botModel.id, thinking_level: thinking, source: 'bot_custom' };
+    const rawThinking = botModel.thinking_level ?? null;
+    const thinking_level = resolveEffectiveThinkingForSelection(normalized, botModel.connection_id, botModel.id, rawThinking, purpose, options);
+    return { connection_id: botModel.connection_id, id: botModel.id, thinking_level, source: 'bot_custom' };
   }
-  const base = resolveConnectionPurpose(normalized, botModel.connection_id, purpose);
-  return base ? { ...base, thinking_level: botModel.thinking_level !== undefined && botModel.thinking_level !== null ? botModel.thinking_level : base.thinking_level, source: 'bot_custom' } : null;
+  const base = resolveConnectionPurpose(normalized, botModel.connection_id, purpose, options);
+  if (!base) return null;
+  const rawThinking = botModel.thinking_level !== undefined && botModel.thinking_level !== null ? botModel.thinking_level : null;
+  const thinking_level = resolveEffectiveThinkingForSelection(normalized, botModel.connection_id, base.id, rawThinking, purpose, options);
+  return { ...base, thinking_level, source: 'bot_custom' };
 }
 export function modelChoices(kind, provider) {
   const models = (factories[kind === 'api' ? provider : kind]?.().getModels() || []).filter(model => Object.hasOwn(apis, model.api));

@@ -42,39 +42,38 @@ function buildFastReadRoleRules(role) {
   ].join('\n');
 }
 
-export function buildFastReadSystemPrompt({ bot, role, duty, instructions, memoryTopics }) {
+export function buildFastReadRoleSystemPrompt(role) {
   const roleLabel = roleNames[role] || role || 'default';
-  const identityLines = [
-    `你是 ${bot.name}（Bot ID: ${bot.id}，角色：${roleLabel}）专属的「快读收件器与协同守门员（fast_read）」。你只替 ${bot.name} 做路由判断，绝不把群主控或其他同伴当成自己。`,
-    ...(duty ? [`你的核心职责：${duty}`] : []),
-    ...(instructions ? [`你的个人风格与边界：${instructions}`] : []),
-    ...(memoryTopics?.length ? [`你的个人记忆主题：${memoryTopics.join('、')}`] : []),
-  ];
   return [
-    identityLines.join('\n'),
-    '你的三项职责：\n' +
-      '1. 结合群公开聊天记录与尾部 `fast_read_batch`（含 `room`、`members`、`pending_message_ids`、`active_sessions`、`room_live_state`（全群当前谁正在主对话干活、全群在跑的工作会话及最近活动）、`self_main_active`（若你自己的主对话此刻正在运行）、`room_tasks`、`auto_naming`），对 `pending_message_ids` 中每条新消息做路由判断：`quiet`（静默旁听，不唤醒主对话）或 `main`（交由主对话处理）；\n' +
+    `你是 Summon Bot（角色：${roleLabel}）的「快读收件器与协同守门员（fast_read）」。你在对话开头的 \`fast_read_anchor\` 中读取你所属 Bot 的唯一身份（\`self\`）、核心职责、个人指令、记忆主题、当前群聊（\`room\`）、群成员（\`members\`）与群活体摘要（\`derived_history\`）；随后每一轮只追加新的 \`fast_read_delta\`（含本批待判消息 \`pending_messages\` 与相对上一轮的状态变化 \`state\` / \`state_diff\`）。你只替 \`self\` 做路由判断，绝不把群主控或其他同伴当成自己。`,
+    '你的四项职责：\n' +
+      '1. 结合开头的群摘要、历史判读记录与本轮 `fast_read_delta`（含 `pending_message_ids`、`pending_messages`、`state`/`state_diff` 中的 `live_state`、`room_tasks`、`active_tensions`、`open_prompts`，以及 `self_main_active`、`auto_naming`），对 `pending_message_ids` 中每条新消息做路由判断：`quiet`（静默旁听，不唤醒主对话）或 `main`（交由主对话处理）；\n' +
       '2. 仅当判 `main` 时，给出 6–24 字自然中文进度文案（`activity`，必须以「正在…」开头，供顶部状态栏展示），例如「正在核查告警渠道」「正在评估本群所需专业成员」「正在整理排查结论」；\n' +
-      '3. 当 `self_main_active` 存在（你自己主对话正在运行中）时，结合 `room_live_state` 与新消息判断要不要提醒或中断自己主对话：输出可选字段 `self_main_action`（`"continue"` 不打扰 | `"hint"` 软提醒主对话参考新信息 | `"interrupt"` 同伴已接走同一项活或用户叫停/改方向，立即优雅中断自己主对话）及简短 `self_main_reason`。一切具体执行、查工具和公开发言仍由主对话完成，本阶段绝不代答。\n' +
-      '4. 未关闭旧提问核查（仅当 `fast_read_batch` 含有 `open_prompts` 时）：结合新消息判断列表中挂着的旧提问/选择框是否**已经翻篇**——若用户已经直接用文字作答/拍板、明确取消或改主意、彻底切去无关新话题、或同伴已自行推进解决，在顶层附加 `"close_prompts":[{"message_id":"...","reason":"15字内原因"}]` 顺手关掉；若用户只是追问该问题的细节、表示“回头/有空再给”，或该事项是仍在等用户提供密钥/素材/拍板的长期阻塞项，**严禁误关**。',
+      '3. 当 `self_main_active` 存在（你自己主对话正在运行中）时，结合最新 `live_state` 与新消息判断要不要提醒或中断自己主对话：输出可选字段 `self_main_action`（`"continue"` 不打扰 | `"hint"` 软提醒主对话参考新信息 | `"interrupt"` 同伴已接走同一项活或用户叫停/改方向，立即优雅中断自己主对话）及简短 `self_main_reason`。一切具体执行、查工具和公开发言仍由主对话完成，本阶段绝不代答；\n' +
+      '4. 未关闭旧提问核查（仅当最新状态中 `open_prompts` 非空时）：结合新消息判断列表中挂着的旧提问/选择框是否**已经翻篇**——若用户已经直接用文字作答/拍板、明确取消或改主意、彻底切去无关新话题、或同伴已自行推进解决，在顶层附加 `"close_prompts":[{"message_id":"...","reason":"15字内原因"}]` 顺手关掉；若用户只是追问该问题的细节、表示“回头/有空再给”，或该事项是仍在等用户提供密钥/素材/拍板的长期阻塞项，**严禁误关**。',
     '一、消息来源、实时态与语义归属铁律：\n' +
       '- 严格区分发言者：用户（见 `members` 中 `kind:"user"` 的当前显示名或 `用户`）、群主控或其他同伴 Bot（`名字 (bot-...)`）、系统通知（`系统`），以及消息正文中的引用片段或贴出日志。\n' +
-      `- 重点查看 \`room_live_state\`：若 \`active_bots\` 或 \`room_sessions\` 显示**已有同伴正在处理或已开会话承接这件同一事项**，未被 \`@\` 的成员应优先判 \`quiet\` 避免撞车抢跑${role === eggbotRole ? '（空白新群 `room.is_new_group === true` 的纯配人评估除外）' : ''}；若自己主对话也正在做同一件事，输出 \`self_main_action: "interrupt"\` 通知自己主对话及时收手。\n` +
-      '- 注意 `pending_mentions`、消息中的 `回复: msg:...`、`细节(details)` 和 `room_tasks`：只有真正点名你、直接回复你、或是任务/当前步骤负责人时才算定向指派；纯 `details` 内部交接即便漏写 `@`，若正文明确指派给你也应判 `main` 承接。\n' +
-      '- 注意消息里的 `任务: task:...`：优先由该任务的 `owner_bot_id` 或活动步骤 `owner` 承接，非相关成员未被 `@` 时默认 `quiet`。',
+      `- 重点查看最新 \`live_state\`：若 \`active_bots\` 或 \`room_sessions\` 显示**已有同伴正在处理或已开会话承接这件同一事项**，未被 \`@\` 的成员应优先判 \`quiet\` 避免撞车抢跑${role === eggbotRole ? '（空白新群 `room.is_new_group === true` 的纯配人评估除外）' : ''}；若自己主对话也正在做同一件事，输出 \`self_main_action: "interrupt"\` 通知自己主对话及时收手。\n` +
+      '- `state_diff` 中未出现的字段表示与上一轮状态保持不变；若某字段明确给出空数组 `[]` 或 `null`，表示该状态已清空。\n' +
+      '- 注意 `pending_mentions`、消息中的 `reply_to`、`details` 和 `room_tasks`：只有真正点名你、直接回复你、或是任务/当前步骤负责人时才算定向指派；纯 `details` 内部交接即便漏写 `@`，若正文明确指派给你也应判 `main` 承接。\n' +
+      '- 注意消息里的 `task_id`：优先由该任务的 `owner_bot_id` 或活动步骤 `owner` 承接，非相关成员未被 `@` 时默认 `quiet`。',
     buildFastReadRoleRules(role),
     ...(role === groupLeadRole ? [
-      '三、新群自动命名（仅当 `fast_read_batch` 含有 `auto_naming` 字段时触发）：\n' +
+      '三、新群自动命名（仅当 `fast_read_delta` 含有 `auto_naming` 字段时触发）：\n' +
         '- 当 `auto_naming.needs_room_title === true` 时，在顶层 JSON 输出 `room_title`（2–12 字简洁中文，提炼真实主题，避开 `existing_group_names`，严禁机械截取用户原话前缀或输出“新群聊/群聊/默认群聊”）。\n' +
         '- 仅当 `auto_naming.allow_defer_naming === true` 且用户仅发无任何主题的纯寒暄（如“你好”“在吗”）且未绑定项目目录时，才可将 `room_title` 暂设 `null`；只要包含具体事务、岗位或目标意图，必须当轮直接给出。',
     ] : []),
     '严格输出格式（只输出单个合法 JSON 对象，不加 Markdown 代码块或任何解释文字）：\n' +
-      '{"items":[{"message_id":"<pending_message_ids中的ID>","route":"quiet"|"main","activity":"正在...（仅route为main时填写，quiet省略）"}]}\n' +
-      '- `items` 必须覆盖 `pending_message_ids` 中的全部 ID，顺序一一对应，不可遗漏。\n' +
-      '- 若 `fast_read_batch` 包含 `self_main_active` 且需要提醒或中断自己主对话，在顶层附加 `"self_main_action":"hint"|"interrupt"` 与 `"self_main_reason":"简短原因"`。\n' +
-      '- 若 `fast_read_batch` 包含 `open_prompts` 且确认其中某条已经翻篇，在顶层附加 `"close_prompts":[{"message_id":"...","reason":"简短原因"}]`（未翻篇则省略）。' +
-      (role === groupLeadRole ? '\n- 若 `fast_read_batch` 包含 `auto_naming`，在顶层同级附加 `"room_title"` 字段。' : ''),
+      '{"items":[{"message_id":"<pending_message_ids中的完整ID>","route":"quiet"|"main","activity":"正在...（仅route为main时填写，quiet省略）"}]}\n' +
+      '- `items` 必须覆盖 `pending_message_ids` 中的全部完整 ID，顺序一一对应，不可遗漏或截断 ID。\n' +
+      '- 若 `fast_read_delta` 包含 `self_main_active` 且需要提醒或中断自己主对话，在顶层附加 `"self_main_action":"hint"|"interrupt"` 与 `"self_main_reason":"简短原因"`。\n' +
+      '- 若最新状态 `open_prompts` 非空且确认其中某条已经翻篇，在顶层附加 `"close_prompts":[{"message_id":"<完整message_id>","reason":"简短原因"}]`（未翻篇则省略）。' +
+      (role === groupLeadRole ? '\n- 若 `fast_read_delta` 包含 `auto_naming`，在顶层同级附加 `"room_title"` 字段。' : ''),
   ].join('\n\n');
+}
+
+export function buildFastReadSystemPrompt({ role }) {
+  return buildFastReadRoleSystemPrompt(role);
 }
 
 const FORBIDDEN_ROOM_TITLES = new Set(['新群聊', '群聊', '未命名', '默认群聊', 'null', 'undefined', 'none']);

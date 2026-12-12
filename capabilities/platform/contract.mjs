@@ -254,10 +254,11 @@ const model = { anyOf: [
   { type: 'null' },
 ] };
 
-const sessionEngine = { type: 'string', description: 'Execution engine: "pi" (lightweight multi-step task, log/status/CI check, one-off script, or doc synthesis), "exec" (deterministic one-shot shell or Bot script), or any available session tool id listed in workbench.tools (e.g. "agy", "codex", "opencode", "claude-code", "grok-build", or custom ACP tools).' };
+const sessionEngine = { type: 'string', description: 'Execution engine: "pi" (lightweight multi-step task, log/status/CI check, one-off script, or doc synthesis), "exec" (deterministic one-shot shell or Bot script), or any available session tool id listed in workbench_static.tools (e.g. "agy", "codex", "opencode", "claude-code", "grok-build", or custom ACP tools).' };
 const sessionWorkspace = { ...text, description: 'A workspace id from find(kind=workspace) or any absolute host directory path (e.g. D:\\Worktrees\\project).' };
 const openSessionInput = object({
   engine: sessionEngine,
+  tier: oneOf('fast', 'standard', 'deep'),
   input: value,
   workspace: sessionWorkspace,
   access: oneOf('read', 'write'),
@@ -498,6 +499,7 @@ const mSettingsInput = mObj({
   activate: flag,
   discover: flag,
   force: flag,
+  work_style: oneOf('balanced', 'economy', 'deep'),
   role_routing: { type: 'object', description: 'Optional map of fast_read | task_observer | conversation | pi_session -> {connection_id?, model?, thinking_level?} or null.' },
   engine_routing: { type: 'object', description: 'Optional map of <engineId> -> {standard?, deep?, fast?} where each tier is {model?, effort?, when?} or null.' },
   search_routing: { type: 'object', description: 'Optional map of web_search | x_search -> {prefer?: string[], disable?: string[]} or null.' },
@@ -553,6 +555,7 @@ const settingsInput = object({
   activate: flag,
   discover: flag,
   force: flag,
+  work_style: oneOf('balanced', 'economy', 'deep'),
   role_routing: { type: 'object', additionalProperties: true },
   engine_routing: { type: 'object', additionalProperties: true },
   search_routing: { anyOf: [{ type: 'object', additionalProperties: true }, { type: 'null' }] },
@@ -680,9 +683,10 @@ const definitions = [
   ['configure_room', 'Update Room title, membership, pins, proactivity_tier, or project workspace at its current revision (omit room for current Room).',
     mObj({ room: text, revision: integer, title: text, workspace: nullableText, proactivity_tier: oneOf('engineering', 'companion', 'off'), add_members: array(text), remove_members: array(text), pin_add: array(mRef), pin_remove: array(mRef) }, ['revision']),
     object({ room: refOrId, revision: integer, title: text, workspace: { anyOf: [ref, text, { type: 'null' }] }, proactivity_tier: oneOf('engineering', 'companion', 'off'), add_members: array(principal), remove_members: array(principal), pin_add: array(ref), pin_remove: array(ref) }, ['revision'])],
-  ['open_session', 'Open an async work Session ("pi" for lightweight multi-step tasks/checks/scripts/docs, "exec" for one-shot shell/script, or any available session tool id in workbench.tools). Room and active task bind automatically. Pass resource_refs:[{kind:"file",id} | {kind:"workspace_file",workspace_id,path}] to natively hand off images, screenshots, reference art, video, audio, or PDFs directly to the work engine (Codex receives native localImage/localAudio; ACP receives native image blocks; AGY gets read-only --add-dir paths), access:"read" when read-only, concise Chinese work_summary, and end_turn:true when done dispatching.',
+  ['open_session', 'Open an async work Session ("pi" for lightweight multi-step tasks/checks/scripts/docs, "exec" for one-shot shell/script, or any available session tool id in workbench_static.tools). Room and active task bind automatically. Pass tier:"fast"|"standard"|"deep" (default "standard"; for "pi", use "fast" for pure mechanical checks/verifications or "standard" for general lightweight tasks). Pass resource_refs:[{kind:"file",id} | {kind:"workspace_file",workspace_id,path}] to natively hand off images, screenshots, reference art, video, audio, or PDFs directly to the work engine (Codex receives native localImage/localAudio; ACP receives native image blocks; AGY gets read-only --add-dir paths), access:"read" when read-only, concise Chinese work_summary, and end_turn:true when done dispatching.',
     mObj({
-      engine: { type: 'string', description: '"pi", "exec", or workbench.tools id.' },
+      engine: { type: 'string', description: '"pi", "exec", or workbench_static.tools id.' },
+      tier: { type: 'string', enum: ['fast', 'standard', 'deep'], description: 'Optional execution tier: "fast" (lightweight check/cleanup), "standard" (default), or "deep" (complex multi-file engineering; external engines only).' },
       input: { description: 'For exec: inline command string, {shell:"<cmd>", timeout_sec?}, {node:"<utf8 JS source>", args?, stdin?} (preferred for JS snippets to bypass PowerShell quoting), or {script:"scripts/<file>.mjs"} for Bot files. Supports {{vault:<id>.<key>}} placeholders resolved securely at spawn time. For work engines/pi: prompt string or payload object.' },
       workspace: { type: 'string', description: 'Workspace id/name or host path.' },
       access: oneOf('read', 'write'),

@@ -6,7 +6,8 @@ import { pathToFileURL } from 'node:url';
 import { idOf, reject } from '../platform/contract.mjs';
 import { connectionPath, readConnectionCatalog, saveModelJson, modelConnection, connectionModel, connectionRuntime,
   ModelCredentialStore, localCodexAuthPath, localGrokAuthPath, localGrokLogin, grokProxyHeaders, codexCredential, decodeModelToken, modelChoices, modelError,
-  modelPurposes, engineTiers, defaultEngineTiers, normalizeModelCatalog, isOpenCodeGoConnection,
+  modelPurposes, workStyles, normalizeWorkStyle, INTERNAL_MANAGED_PURPOSES, resolveSemanticThinkingLevel, resolveModelSemanticThinking,
+  engineTiers, defaultEngineTiers, normalizeModelCatalog, isOpenCodeGoConnection,
   validateModelPurpose, resolveConnectionPurpose, resolveBotModelSelection, resolveTaskObserverSelection } from '../../bot/src/agent/connections.mjs';
 import { invalidateVisionCacheEntry, pruneVisionCacheForConnection, readVisionCacheByKey, setDefaultVisionCachePath, visionCacheKey, visionCachePath } from '../shared/vision-cache.mjs';
 import { probeChatModelVision, visionRejectionMessage } from '../shared/vision-probe.mjs';
@@ -74,8 +75,17 @@ export class ModelConnections {
     } else {
       try {
         const raw = JSON.parse(await readFile(this.path, 'utf8'));
-        if (Array.isArray(raw?.connections) && (raw.schemaVersion !== 3 || !raw.roleRouting || Object.hasOwn(raw, 'purposeDefaults') || Object.hasOwn(raw, 'connectionPurposes') || Object.hasOwn(raw, 'externalEngines') || Object.hasOwn(raw, 'primaryEngineId'))) {
-          await saveModelJson(this.path, normalizeModelCatalog(raw));
+        const missingWorkStyle = Boolean(raw && typeof raw === 'object' && !Object.hasOwn(raw, 'workStyle'));
+        if (Array.isArray(raw?.connections) && (raw.schemaVersion !== 3 || !raw.roleRouting || missingWorkStyle || Object.hasOwn(raw, 'purposeDefaults') || Object.hasOwn(raw, 'connectionPurposes') || Object.hasOwn(raw, 'externalEngines') || Object.hasOwn(raw, 'primaryEngineId'))) {
+          const normalized = normalizeModelCatalog(raw);
+          if (missingWorkStyle) {
+            for (const purpose of ['conversation', 'pi_session']) {
+              if (normalized.roleRouting?.[purpose]) {
+                normalized.roleRouting[purpose] = { ...normalized.roleRouting[purpose], thinking_level: null };
+              }
+            }
+          }
+          await saveModelJson(this.path, normalized);
         }
       } catch {}
     }
@@ -127,10 +137,10 @@ export class ModelConnections {
     try { return resolveTaskObserverSelection(this.catalog()); }
     catch { return null; }
   }
-  resolveForBot(botOrModel, purpose = 'conversation') {
+  resolveForBot(botOrModel, purpose = 'conversation', options = {}) {
     const botModel = botOrModel && typeof botOrModel === 'object' && Object.hasOwn(botOrModel, 'model') ? botOrModel.model : botOrModel;
     if (!botModel) return null;
-    try { return resolveBotModelSelection(this.catalog(), botModel, purpose); }
+    try { return resolveBotModelSelection(this.catalog(), botModel, purpose, options); }
     catch { return null; }
   }
   resolveAllForBot(botOrModel, catalog) {
@@ -889,11 +899,21 @@ export class ModelConnections {
       })),
       this.localLogins().catch(() => ({ scope: 'host', sources: [] })),
     ]);
+    const resolvedRoleThinking = Object.fromEntries(modelPurposes.map(purpose => {
+      try {
+        const resolved = resolveBotModelSelection(catalog, { mode: 'follow_default' }, purpose);
+        return [purpose, resolved?.thinking_level ?? null];
+      } catch {
+        return [purpose, null];
+      }
+    }));
     return {
       ...summary,
       chat: { ...summary.chat, configured: connections.some(entry => entry.active && entry.configured) },
       connections,
       localSubscriptions,
+      workStyle: catalog.workStyle || 'balanced',
+      resolvedRoleThinking,
       roleRouting: catalog.roleRouting,
       engineRouting: catalog.engineRouting,
       searchRouting: catalog.searchRouting || {},
@@ -915,6 +935,15 @@ export class ModelConnections {
   async saveRouting(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) reject('invalid_model_routing', '角色模型配置格式无效');
     const merge = input.merge === true;
+    const rawWorkStyle = input.workStyle !== undefined ? input.workStyle : input.work_style;
+    let nextWorkStyle = null;
+    if (rawWorkStyle !== undefined) {
+      const normalizedStyle = typeof rawWorkStyle === 'string' ? rawWorkStyle.trim().toLowerCase() : '';
+      if (!workStyles.includes(normalizedStyle)) {
+        reject('invalid_model_routing', `工作风格无效，可选：${workStyles.join(' / ')}`);
+      }
+      nextWorkStyle = normalizedStyle;
+    }
     if (input.roleRouting !== undefined) {
       if (!input.roleRouting || typeof input.roleRouting !== 'object' || Array.isArray(input.roleRouting)) {
         reject('invalid_model_routing', '聊天角色路由格式无效');
@@ -933,11 +962,20 @@ export class ModelConnections {
         const modelId = typeof slot.model === 'string' && slot.model.trim()
           ? slot.model.trim()
           : (merge && existing?.connection_id === conn.id ? existing.model : conn.model || '');
-        const thinking = slot.thinking_level === undefined
-          ? (merge && existing?.connection_id === conn.id ? existing.thinking_level ?? null : null)
-          : (slot.thinking_level === '' ? null : slot.thinking_level);
+        const modelChanged = existing?.connection_id !== conn.id || existing?.model !== modelId;
+        let thinking = slot.thinking_level === undefined
+          ? (merge && !modelChanged ? existing?.thinking_level ?? null : null)
+          : (slot.thinking_level === '' || slot.thinking_level === null ? null : slot.thinking_level);
         if (!validModelId(modelId)) reject('invalid_model_id', `角色 ${purpose} 需填写有效的模型 ID`);
         if (!validThinkingLevel(thinking)) reject('invalid_thinking_level', `角色 ${purpose} 的思考强度无效`);
+        if (thinking !== null && modelChanged) {
+          try {
+            const info = connectionModel({ ...conn, model: modelId });
+            if (Array.isArray(info.thinkingLevels) && info.thinkingLevels.length && !info.thinkingLevels.includes(thinking)) {
+              thinking = null;
+            }
+          } catch {}
+        }
         validateModelPurpose(conn, modelId, thinking, `roleRouting.${purpose}.thinking_level`);
         const dedup = `${conn.id}|${modelId}`;
         if (!probedKeys.has(dedup)) {
@@ -949,6 +987,24 @@ export class ModelConnections {
       }
     }
     await this.mutate(catalog => {
+      const styleChanged = nextWorkStyle !== null && nextWorkStyle !== catalog.workStyle;
+      if (nextWorkStyle !== null) {
+        catalog.workStyle = nextWorkStyle;
+      }
+      const effectiveStyle = normalizeWorkStyle(catalog.workStyle);
+      if (styleChanged) {
+        for (const purpose of ['conversation', 'pi_session']) {
+          const explicitOverrideInCall = Boolean(
+            input.roleRouting &&
+            Object.hasOwn(input.roleRouting, purpose) &&
+            input.roleRouting[purpose] &&
+            input.roleRouting[purpose].thinking_level !== undefined,
+          );
+          if (!explicitOverrideInCall && catalog.roleRouting?.[purpose]) {
+            catalog.roleRouting[purpose] = { ...catalog.roleRouting[purpose], thinking_level: null };
+          }
+        }
+      }
       if (input.autoGrantPurposeConnections !== undefined) {
         catalog.autoGrantPurposeConnections = input.autoGrantPurposeConnections !== false;
       }
@@ -968,11 +1024,25 @@ export class ModelConnections {
           const modelId = typeof slot.model === 'string' && slot.model.trim()
             ? slot.model.trim()
             : (merge && existing?.connection_id === conn.id ? existing.model : conn.model || '');
-          const thinking = slot.thinking_level === undefined
-            ? (merge && existing?.connection_id === conn.id ? existing.thinking_level ?? null : null)
-            : (slot.thinking_level === '' ? null : slot.thinking_level);
           if (!validModelId(modelId)) reject('invalid_model_id', `角色 ${purpose} 需填写有效的模型 ID`);
-          if (!validThinkingLevel(thinking)) reject('invalid_thinking_level', `角色 ${purpose} 的思考强度无效`);
+          let thinking;
+          if (INTERNAL_MANAGED_PURPOSES.has(purpose)) {
+            thinking = resolveModelSemanticThinking(conn, modelId, purpose, { workStyle: effectiveStyle });
+          } else {
+            const modelChanged = existing?.connection_id !== conn.id || existing?.model !== modelId;
+            thinking = slot.thinking_level === undefined
+              ? (merge && !modelChanged && !styleChanged ? existing?.thinking_level ?? null : null)
+              : (slot.thinking_level === '' || slot.thinking_level === null ? null : slot.thinking_level);
+            if (!validThinkingLevel(thinking)) reject('invalid_thinking_level', `角色 ${purpose} 的思考强度无效`);
+            if (thinking !== null && modelChanged) {
+              try {
+                const info = connectionModel({ ...conn, model: modelId });
+                if (Array.isArray(info.thinkingLevels) && info.thinkingLevels.length && !info.thinkingLevels.includes(thinking)) {
+                  thinking = null;
+                }
+              } catch {}
+            }
+          }
           validateModelPurpose(conn, modelId, thinking, `roleRouting.${purpose}.thinking_level`);
           catalog.roleRouting[purpose] = { connection_id: conn.id, model: modelId, thinking_level: thinking };
         }
@@ -1089,11 +1159,12 @@ export class ModelConnections {
         chosen = models.find(m => m.id === conn.currentModel) || findRe(/terra|sonnet|flash|chat|grok-4/i) || models[0];
       }
       const modelId = chosen?.id || conn.currentModel || ids[0] || '';
-      const levels = chosen?.thinkingLevels || [];
-      let thinking = null;
-      if (role === 'fast_read') thinking = levels.includes('off') ? 'off' : (levels.includes('low') ? 'low' : null);
-      else if (role === 'conversation') thinking = levels.includes('high') ? 'high' : (levels.includes('medium') ? 'medium' : (conn.thinkingLevel ?? null));
-      else thinking = levels.includes('high') ? 'high' : (levels.includes('max') ? 'max' : null);
+      const rawConn = catalog.connections.find(c => c.id === conn.id);
+      const thinking = INTERNAL_MANAGED_PURPOSES.has(role)
+        ? (rawConn
+          ? resolveModelSemanticThinking(rawConn, modelId, role, { workStyle: catalog.workStyle })
+          : resolveSemanticThinkingLevel(chosen?.thinkingLevels, 'lowest'))
+        : null;
       return { connection_id: conn.id, model: modelId, thinking_level: thinking };
     };
     const visionConns = chatInventory.filter(c => c.vision !== 'unsupported' || (c.models || []).some(isVisionEligible));
@@ -1166,7 +1237,7 @@ export class ModelConnections {
     return {
       roleRouting,
       engineRouting,
-      rationale: '已根据当前已接入聊天模型与已启用工作引擎的实时目录完成分档匹配：快读关闭思考提速，群聊主脑保持高推理，工作引擎常规档兼顾速度与质量、深度档专攻复杂工程。',
+      rationale: '已根据当前已接入聊天模型与已启用工作引擎的实时目录完成分档匹配：快读与监督由系统托管最低思考档，主对话与独立 Pi 自动跟随当前工作风格语义映射，工作引擎常规档兼顾速度与质量、深度档专攻复杂工程。',
     };
   }
   async autoRecommend({ apply = true, onlyMissingEngines = false, reason = 'manual' } = {}) {
@@ -1243,17 +1314,17 @@ export class ModelConnections {
               '硬规则：',
               '1. 只能从输入 JSON 提供的 connection_id 和 model id 中选择，严禁编造不存在的模型或连接。',
               '2. 聊天角色（roleRouting）：',
-              '   - fast_read：高频快读路由，优先速度最快/成本最低的模型，thinking_level 设为 "off"（若支持）。',
-              '   - task_observer：任务轻观察轨（可选，默认设为 null 以自动跟随 fast_read；仅当有更合适的高性价比轻量模型时可单独指定）。',
-              '   - conversation：群聊主脑，必须支持图片视觉输入（严禁选择 vision="unsupported" 的纯文本模型），优先平衡对话理解、工具调用与缓存命中率，优先尊重当前 active 连接，thinking_level 建议 "high" 或 "medium"。',
-              '   - pi_session：独立轻量 Pi 工作会话（轻量多步小任务、日志/状态/CI 核查、截图验图与资料整理），同样必须支持图片视觉输入（严禁选择 vision="unsupported" 的模型），选稳定推理档（"high" 或 "max"）。',
+              '   - fast_read：高频快读路由，优先速度最快/成本最低的模型，thinking_level 交由系统托管最低档（设 null 即可）。',
+              '   - task_observer：任务轻观察轨（可选，默认设为 null 以自动跟随 fast_read；仅当有更合适的高性价比轻量模型时可单独指定，思考档同样由系统托管）。',
+              '   - conversation：群聊主脑，必须支持图片视觉输入（严禁选择 vision="unsupported" 的纯文本模型），优先平衡对话理解、工具调用与缓存命中率，优先尊重当前 active 连接，thinking_level 设 null 以自动跟随用户「工作风格」语义映射。',
+              '   - pi_session：独立轻量 Pi 工作会话（轻量多步小任务、日志/状态/CI 核查、截图验图与资料整理），同样必须支持图片视觉输入（严禁选择 vision="unsupported" 的模型），thinking_level 设 null 以自动按工作风格与会话 tier（fast/standard）语义映射（上限 high，不自动推 max）。',
               '3. 工作引擎分档（engineRouting，按每个已启用引擎的 id 分别配置）：',
               '   - standard（必填，默认档）：用于日常现场摸底、排障、脚本与常规改代码——**绝不要把最慢的 xhigh/max 档设为 standard**，优先选速度与能力兼顾的中高档（例如 AGY 选 gemini-4-hydrogen + effort "high"）。',
               '   - deep（可选）：用于复杂多文件工程、架构设计与疑难根因死磕，选最强思考档（例如 AGY 选 gemini-4-neon + effort "xhigh"，Codex 选 gpt-6.2-astra + effort "xhigh"）。',
               '   - fast（可选）：用于极速轻量采样/简单文件整理，选最快的 flash/mini/haiku/low 档（例如 AGY 选 gemini-3.8-flash + effort "low"）。',
               '   - 每个档位给一句 8–28 字简洁中文 when 说明适用场景。',
               '4. 仅输出一个合法 JSON 对象，不要输出任何额外解释或 markdown 围栏外文本，格式：',
-              '{"roleRouting":{"fast_read":{"connection_id":"","model":"","thinking_level":"off"},"conversation":{"connection_id":"","model":"","thinking_level":"high"},"pi_session":{"connection_id":"","model":"","thinking_level":"high"}},"engineRouting":{"<engineId>":{"standard":{"model":"","effort":"","when":""},"deep":{"model":"","effort":"","when":""},"fast":{"model":"","effort":"","when":""}}},"rationale":"1-2句简洁中文说明分配理由"}',
+              '{"roleRouting":{"fast_read":{"connection_id":"","model":"","thinking_level":null},"conversation":{"connection_id":"","model":"","thinking_level":null},"pi_session":{"connection_id":"","model":"","thinking_level":null}},"engineRouting":{"<engineId>":{"standard":{"model":"","effort":"","when":""},"deep":{"model":"","effort":"","when":""},"fast":{"model":"","effort":"","when":""}}},"rationale":"1-2句简洁中文说明分配理由"}',
             ].join('\n');
             const stream = runtime.models.streamSimple(wireModel, {
               systemPrompt,
@@ -1298,7 +1369,9 @@ export class ModelConnections {
           const rawConn = catalog.connections.find(c => c.id === connInfo.id);
           const modelId = candidate.model.trim();
           const modelAllowed = connInfo.models.some(m => m.id === modelId);
-          const thinking = candidate.thinking_level === '' || candidate.thinking_level === undefined ? null : candidate.thinking_level;
+          const thinking = INTERNAL_MANAGED_PURPOSES.has(purpose)
+            ? resolveModelSemanticThinking(rawConn, modelId, purpose, { workStyle: catalog.workStyle })
+            : null;
           if (modelAllowed && rawConn && validThinkingLevel(thinking)) {
             const mv = this.visionStatusFor(rawConn, modelId)?.status;
             if (!VISION_REQUIRED_PURPOSES.has(purpose) || mv !== 'unsupported') {
@@ -1608,7 +1681,11 @@ export class ModelConnections {
             if (!cur || !catalog.autoConfig?.customized || purpose === 'conversation') {
               const resolved = resolveConnectionPurpose(catalog, id, purpose);
               if (resolved) {
-                catalog.roleRouting[purpose] = { connection_id: id, model: resolved.id, thinking_level: resolved.thinking_level };
+                catalog.roleRouting[purpose] = {
+                  connection_id: id,
+                  model: resolved.id,
+                  thinking_level: INTERNAL_MANAGED_PURPOSES.has(purpose) ? resolved.thinking_level : null,
+                };
               }
             }
           }

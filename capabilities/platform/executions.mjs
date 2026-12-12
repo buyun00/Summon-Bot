@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { activeControl } from '../bot-management/service.mjs';
-import { modelError } from '../../bot/src/agent/connections.mjs';
+import { defaultEngineTiers, modelError } from '../../bot/src/agent/connections.mjs';
 import { idOf, keyOf, reject, sameIdentity, sameRef } from './contract.mjs';
 import { callRecords, errorResult, mayAdvanceReceipt } from './calls.mjs';
 import { materializeSessionResources, sessionResourcesDir } from './session-work.mjs';
@@ -510,7 +510,7 @@ export class Executions {
   }
 
   async open(args, context, call) {
-    const session = this.platform.prepareSession(args, context, call, {
+    let session = this.platform.prepareSession(args, context, call, {
       sharing: (actor, space) => this.sharing(args, actor, space, context),
     });
     const target = { kind: 'session', id: session.id };
@@ -533,16 +533,39 @@ export class Executions {
         delete basePayload.materialized_resources;
         delete basePayload.session_resources_dir;
         const tiers = this.platform.models?.engineTiers?.(session.work_engine.id) || {};
-        const reqTier = typeof basePayload.tier === 'string' ? basePayload.tier.trim().toLowerCase() : '';
-        const chosenTier = tiers[reqTier] || (!basePayload.model ? (tiers.standard || Object.values(tiers)[0] || null) : null);
-        if (!basePayload.model && chosenTier?.model) basePayload.model = chosenTier.model;
-        if (!basePayload.effort && chosenTier?.effort) basePayload.effort = chosenTier.effort;
+        const fallbackDefaults = defaultEngineTiers(session.work_engine.id);
+        const rawTier = typeof args.tier === 'string' && args.tier.trim()
+          ? args.tier.trim().toLowerCase()
+          : (typeof basePayload.tier === 'string' && basePayload.tier.trim() ? basePayload.tier.trim().toLowerCase() : '');
+        const explicitModel = typeof basePayload.model === 'string' && basePayload.model.trim() ? basePayload.model.trim() : '';
+        const explicitEffort = typeof basePayload.effort === 'string' && basePayload.effort.trim() ? basePayload.effort.trim().toLowerCase() : '';
+        const effectiveTierKey = explicitModel
+          ? (rawTier || null)
+          : (rawTier && tiers[rawTier]
+            ? rawTier
+            : (tiers.standard ? 'standard' : (fallbackDefaults.standard ? 'standard' : (tiers.fast ? 'fast' : null))));
+        const chosenTier = effectiveTierKey ? (tiers[effectiveTierKey] || fallbackDefaults[effectiveTierKey] || null) : null;
+        if (!explicitModel && chosenTier?.model) basePayload.model = chosenTier.model;
+        if (!explicitEffort && chosenTier?.effort) basePayload.effort = chosenTier.effort;
         delete basePayload.tier;
+        const effectiveModel = typeof basePayload.model === 'string' && basePayload.model.trim() ? basePayload.model.trim() : null;
+        const effectiveEffort = typeof basePayload.effort === 'string' && basePayload.effort.trim() ? basePayload.effort.trim().toLowerCase() : null;
+        if (effectiveEffort) basePayload.effort = effectiveEffort;
+        session = this.platform.store.save(sessionRecords, {
+          id: session.id,
+          requested_tier: rawTier || null,
+          effective_tier: effectiveTierKey,
+          effective_model: effectiveModel,
+          effective_effort: effectiveEffort,
+        });
         const materialized = await materializeSessionResources(this.platform, session, context);
         if (materialized.length) basePayload.materialized_resources = materialized;
         basePayload.session_resources_dir = sessionResourcesDir(this.platform.dataRoot, session.id);
         execInput = {
           engine: session.work_engine.id,
+          ...(effectiveTierKey ? { tier: effectiveTierKey } : {}),
+          ...(effectiveModel ? { model: effectiveModel } : {}),
+          ...(effectiveEffort ? { effort: effectiveEffort } : {}),
           payload: basePayload,
         };
       }

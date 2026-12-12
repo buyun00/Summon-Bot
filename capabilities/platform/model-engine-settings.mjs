@@ -32,6 +32,8 @@ export async function compactModelsSettingsSnapshot(models) {
     })),
     ...(snap.chatVisionWarning ? { chat_vision_warning: snap.chatVisionWarning } : {}),
     local_subscriptions: snap.localSubscriptions?.sources || [],
+    work_style: snap.workStyle || 'balanced',
+    resolved_role_thinking: snap.resolvedRoleThinking || {},
     role_routing: snap.roleRouting,
     engine_routing: snap.engineRouting,
     search_routing: snap.searchRouting || {},
@@ -214,10 +216,11 @@ export const modelEngineSettingActions = new Map(Object.entries({
   },
 
   async set_model_routing(platform, args) {
-    if (args.role_routing === undefined && args.engine_routing === undefined && args.search_routing === undefined) {
-      reject('invalid_arguments', '请至少提供 role_routing、engine_routing 或 search_routing 之一');
+    if (args.work_style === undefined && args.role_routing === undefined && args.engine_routing === undefined && args.search_routing === undefined) {
+      reject('invalid_arguments', '请至少提供 work_style、role_routing、engine_routing 或 search_routing 之一');
     }
     const result = await platform.models.saveRouting({
+      ...(args.work_style !== undefined ? { workStyle: args.work_style } : {}),
       ...(args.role_routing !== undefined ? { roleRouting: args.role_routing } : {}),
       ...(args.engine_routing !== undefined ? { engineRouting: args.engine_routing } : {}),
       ...(args.search_routing !== undefined ? { searchRouting: args.search_routing } : {}),
@@ -226,6 +229,8 @@ export const modelEngineSettingActions = new Map(Object.entries({
     platform.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: null });
     return {
       active_id: result.activeId ?? null,
+      work_style: result.workStyle || 'balanced',
+      resolved_role_thinking: result.resolvedRoleThinking || {},
       role_routing: result.roleRouting,
       engine_routing: result.engineRouting,
       search_routing: result.searchRouting || {},

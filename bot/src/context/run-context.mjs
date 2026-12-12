@@ -195,12 +195,6 @@ export async function contextBoundary(runtime, job) {
     } else {
       prefixEnd = run.public_prefix_end;
       prefixSummary = run.public_prefix_summary ?? null;
-      const latestGlobalSummary = runtime.platform.store.get('room-public-history', roomId);
-      if (latestGlobalSummary && latestGlobalSummary.sequence <= prefixEnd &&
-          latestGlobalSummary.sequence > (prefixSummary?.sequence ?? 0)) {
-        prefixSummary = latestGlobalSummary;
-        inbox.putRun({ id: runId, public_prefix_summary: latestGlobalSummary });
-      }
       history = runtime.platform.room.publicMessagesRange(roomId, context.actor.id, prefixSummary?.sequence ?? 0, prefixEnd)
         .messages.map(roomEvent);
       if (latestEnd > prefixEnd) {
@@ -270,15 +264,30 @@ export async function contextBoundary(runtime, job) {
     const localCallRecord = inbox.store.getRecord(R.call, event.call_id)
       || (session?.id && session.id !== event.call_id ? inbox.store.getRecord(R.call, session.id) : null);
     const dispatchedInput = formatDispatchedInput(localCallRecord?.args?.input);
+    let piHygieneHint = null;
+    if (session?.engine === 'pi' && !conversation.session_id) {
+      const piOwnerId = session.execution_actor?.id || session.bot_id || context.actor.id;
+      const piConv = runtime.inboxes?.get?.(piOwnerId)?.conversation?.(session.conversation_id || session.id) || null;
+      const piPeakInput = Math.max(piConv?.peak_input_tokens ?? 0, piConv?.last_input_tokens ?? 0);
+      const piRev = session.input_revision ?? 0;
+      if (piPeakInput >= 120_000 || piRev >= 4) {
+        const reasons = [];
+        if (piPeakInput >= 120_000) reasons.push(`单次调用上下文峰值已达 ${Math.round(piPeakInput / 1000)}K tokens（>= 120K）`);
+        if (piRev >= 4) reasons.push(`已连续跨轮续跑第 ${piRev} 轮`);
+        piHygieneHint = `轻量 Pi 会话卫生提醒：${reasons.join('，')}。建议本阶段直接收口；如需进入下一阶段任务，请新开干净 Pi 会话或升级至外部工作引擎（codex/agy），避免在单条超长 Pi 会话上继续堆叠上下文。`;
+      }
+    }
     facts.push(textMessage({ type: 'call_result', call_id: event.call_id, tool: observation.tool, status: event.status, target,
       ...(session ? {
         ...(session.engine ? { engine: session.engine } : {}),
+        ...(session.effective_tier ? { effective_tier: session.effective_tier } : {}),
         ...(session.task_id ? { task_id: session.task_id } : {}),
         ...(session.work_summary ? { work_summary: session.work_summary } : {}),
         ...(Array.isArray(session.recent_progress) && session.recent_progress.length ? { steps_taken: session.recent_progress } : {}),
         can_steer: Boolean(session.can_steer),
         can_continue: Boolean(session.can_continue),
       } : {}),
+      ...(piHygieneHint ? { pi_hygiene_hint: piHygieneHint } : {}),
       ...(dispatchedInput ? { dispatched_input: dispatchedInput } : {}),
       ...(isRoomMainReceipt ? {
         desk_review_gate: '工位审卷（群里不可见）：对照用户目标与 host_profile 核查「功能是否真的完成、实现方式是否正确、实际运行效果与报错是否过关」——若功能未达标、只是纸面推演、实现走偏或存在真实缺陷，群里保持静默（勿调 send），直接用 send_input/open_session 打回修实；忽略引擎回执里的文件哈希/字节/mtime 或冗余探针自证套话，切勿为查施工痕迹反复直读磁盘或拉同伴对账。准备调 send 前对照群内刚发过的消息严格去重，不复读同伴结论。',

@@ -511,7 +511,7 @@ export class ExecRunner {
         ...(Array.isArray(entry.input?.payload?.materialized_resources) ? entry.input.payload.materialized_resources : []),
         ...(Array.isArray(entry.steerResources) ? entry.steerResources : []),
       ];
-      const nextInput = entry.nativeSessionId && entry.launch.originExecInput
+      const nextInput = entry.nativeSessionId && entry.launch.originExecInput && entry.dispatchedToEngine
         ? {
             ...entry.launch.originExecInput,
             payload: {
@@ -521,13 +521,14 @@ export class ExecRunner {
               sessionId: entry.nativeSessionId,
             },
           }
-        : ((entry.steerOverride || entry.steerResources?.length) && plain(entry.input?.payload)
+        : (plain(entry.input?.payload)
             ? {
-                ...entry.input,
+                ...(entry.launch.originExecInput ? { ...entry.launch.originExecInput, ...entry.input } : entry.input),
                 payload: {
                   ...entry.input.payload,
                   ...(entry.steerOverride ? { text: `${entry.input.payload.text || ''}\n\n[追加指令] ${entry.steerOverride}`.trim() } : {}),
                   ...(mergedResources.length ? { materialized_resources: mergedResources } : {}),
+                  ...(entry.nativeSessionId ? { sessionId: entry.nativeSessionId } : {}),
                 },
               }
             : entry.input);
@@ -715,6 +716,19 @@ export class ExecRunner {
           }
         }
       }
+      const originModel = (typeof basePayload.model === 'string' && basePayload.model.trim())
+        || (typeof data.model === 'string' && data.model.trim())
+        || (typeof prior?.origin_exec_input?.model === 'string' && prior.origin_exec_input.model.trim())
+        || null;
+      const originEffort = (typeof basePayload.effort === 'string' && basePayload.effort.trim())
+        || (typeof data.effort === 'string' && data.effort.trim())
+        || (typeof prior?.origin_exec_input?.effort === 'string' && prior.origin_exec_input.effort.trim())
+        || null;
+      const originTier = (typeof data.tier === 'string' && data.tier.trim())
+        || (typeof prior?.origin_exec_input?.tier === 'string' && prior.origin_exec_input.tier.trim())
+        || null;
+      if (!basePayload.model && originModel) basePayload.model = originModel;
+      if (!basePayload.effort && originEffort) basePayload.effort = originEffort;
       const resolvedCmd = typeof meta.command === 'string' && meta.command.trim() ? (detectHostCommand(meta.command) || meta.command.trim()) : null;
       const acpDefaults = isAcp ? {
         engineId,
@@ -743,7 +757,14 @@ export class ExecRunner {
         initialInput,
         programLabel: `engine/${engineId}`,
         resumable: true,
-        originExecInput: { engine: engineId, args: scriptArgs, env: data.env },
+        originExecInput: {
+          engine: engineId,
+          args: scriptArgs,
+          env: data.env,
+          ...(originTier ? { tier: originTier } : {}),
+          ...(originModel ? { model: originModel } : {}),
+          ...(originEffort ? { effort: originEffort } : {}),
+        },
       };
     }
 
@@ -895,6 +916,7 @@ export class ExecRunner {
           engineId,
           inputRevision, startedAt,
           nativeSessionId: prior?.native_session_id ?? null,
+          dispatchedToEngine: false,
           cooldownCycles: 0,
           cancelled: false,
           steerOverride: null,
@@ -1184,6 +1206,7 @@ export class ExecRunner {
             inputRevision: live.inputRevision,
             startedAt: live.startedAt,
             nativeSessionId: nativeSid,
+            dispatchedToEngine: true,
             cooldownCycles: live.cooldownCycles + 1,
             cancelled: false,
             steerOverride: null,
@@ -1386,6 +1409,19 @@ export class ExecRunner {
       const nextPayload = plain(input) ? { ...input } : { text: String(input || '') };
       delete nextPayload.materialized_resources;
       delete nextPayload.session_resources_dir;
+      delete nextPayload.tier;
+      const explicitNextModel = typeof nextPayload.model === 'string' && nextPayload.model.trim() ? nextPayload.model.trim() : '';
+      const explicitNextEffort = typeof nextPayload.effort === 'string' && nextPayload.effort.trim() ? nextPayload.effort.trim().toLowerCase() : '';
+      if (!explicitNextModel && latest.origin_exec_input.model) nextPayload.model = latest.origin_exec_input.model;
+      if (!explicitNextEffort && latest.origin_exec_input.effort) nextPayload.effort = latest.origin_exec_input.effort;
+      else if (explicitNextEffort) nextPayload.effort = explicitNextEffort;
+      if (explicitNextModel || explicitNextEffort) {
+        this.store.save(executionRecords, {
+          id: session.id,
+          ...(explicitNextModel ? { effective_model: explicitNextModel } : {}),
+          ...(explicitNextEffort ? { effective_effort: explicitNextEffort } : {}),
+        });
+      }
       if (Array.isArray(materialized_resources) && materialized_resources.length) {
         nextPayload.materialized_resources = [...materialized_resources];
       }

@@ -8,7 +8,7 @@ import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } fro
 import { classifyFallbackRoute, extractJsonObject, fallbackDecisions, parseFastReadResponse } from './fast-read-decision.mjs';
 import { contextTokens, textMessage } from '../context/projection.mjs';
 import { now, recordKey, runtimeFailure, runtimeRecords as R, botRef } from '../storage/runtime-records.mjs';
-import { buildFastReadRequest } from './fast-read-request.mjs';
+import { buildFastReadRequest, FAST_READ_MAX_TRACK_TOKENS, resolveFastReadAuthAndWorkspace } from './fast-read-request.mjs';
 
 const MAX_BATCH_SIZE = 16;
 const FAST_READ_TIMEOUT_MS = 40_000;
@@ -20,6 +20,16 @@ const NON_RETRYABLE_CODES = new Set([
   'connection_forbidden', 'model_grant_required', 'model_binding_changed', 'context_limit',
   'auth_failed', 'quota_exhausted',
 ]);
+
+function shortKeyPart(value, max = 16) {
+  const cleaned = String(value || '').trim().replace(/^bot-/, '').replace(/[^A-Za-z0-9_-]/g, '');
+  if (!cleaned) return 'x';
+  return cleaned.length <= max ? cleaned : `${cleaned.slice(0, max - 5)}${cleaned.slice(-5)}`;
+}
+
+function fastReadSessionKey(prefix, botId, roomId) {
+  return `${prefix}:${shortKeyPart(botId, 16)}:${shortKeyPart(roomId, 16)}`;
+}
 
 function normalizeWorkspacePath(value) {
   if (typeof value !== 'string' || !value.trim()) return '';
@@ -151,6 +161,18 @@ export class FastReadRuntime {
     this.active = new Map();
     this.watching = new Map();
     this.cacheChains = new Map();
+    this.tracks = new Map();
+  }
+
+  clearTracks({ botId = null, roomId = null } = {}) {
+    if (!botId && !roomId) {
+      this.tracks.clear();
+      return;
+    }
+    for (const [k, track] of this.tracks.entries()) {
+      if ((botId && track.botId !== botId) || (roomId && track.roomId !== roomId)) continue;
+      this.tracks.delete(k);
+    }
   }
 
   watchPeerActivity(roomId, activity) {
@@ -237,6 +259,7 @@ export class FastReadRuntime {
     ];
     const runId = randomUUID();
     const convId = keyOf('fast_read_watch', bot.id, room.id);
+    const peerSessionKey = fastReadSessionKey('frw', bot.id, room.id);
     const lease = this.platform.acquireModel({
       actor, execution_actor: actor, submitted_by: actor,
       origin: { bot_id: bot.id, conversation_id: convId, conversation_kind: 'fast_read', run_id: runId,
@@ -248,11 +271,12 @@ export class FastReadRuntime {
         maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 256, reasoningHeadroom: 3584, cap: 4096 }),
         timeoutMs: PEER_WATCH_TIMEOUT_MS,
         reasoning: lowestThinkingLevel(model),
+        cacheSessionId: peerSessionKey,
         usageContext: {
           purpose: 'fast_read',
           botId: bot.id,
           roomId: room.id,
-          sessionId: convId,
+          sessionId: peerSessionKey,
           runId,
           chargeAccount: 'host',
           hostUsageId: lease.id,
@@ -502,20 +526,30 @@ export class FastReadRuntime {
 
       const modelSelection = bindModel(this.runtime.model, resolved, 'fast_read');
       const model = boundModel(this.runtime.model, modelSelection);
+      const modelKey = `${modelSelection.connection_id}:${model.id}`;
+      const trackKey = recordKey(bot.id, roomId);
+      const existingTrack = this.tracks.get(trackKey) || null;
 
-      const request = buildFastReadRequest(this, { bot, liveBot, room, roomId, batch: evalBatch, eventIds: evalEventIds, snapshot, namingContext, model });
+      const request = buildFastReadRequest(this, {
+        bot,
+        liveBot,
+        room,
+        roomId,
+        batch: evalBatch,
+        eventIds: evalEventIds,
+        snapshot,
+        namingContext,
+        model,
+        modelKey,
+        connectionId: modelSelection.connection_id,
+        track: existingTrack,
+      });
       if (!request) return this.runBatch(inbox, bot, roomId, batch.slice(0, Math.ceil(batch.length / 2)), controller);
-      const { messages, maxTokens, keptPublic, selfMainPresence, openPromptIds } = request;
+      const { messages, maxTokens, selfMainPresence, openPromptIds, trackPlan } = request;
       const mainRunId = selfMainPresence && this.runtime.activeRoomMainJob(bot.id, roomId)?.runId;
 
-      const priorState = inbox.store.getRecord(R.fastRead, roomId);
-      let cacheSessionId;
-      if (['openai-codex-responses', 'openai-responses'].includes(model.api)) {
-        // Per-Bot prompt_cache_key: keeps each Bot's unique fast_read system prompt warm
-        // across its own rooms without cross-Bot sharing or cross-Bot serialization.
-        cacheSessionId = `summon-fast-read-${bot.id}`;
-      }
-      // Serialize concurrent fast_read calls only for the SAME Bot sharing its own sticky cacheSessionId.
+      const cacheSessionId = fastReadSessionKey('fr', bot.id, roomId);
+      // Serialize concurrent fast_read calls only for the SAME (bot, room) cacheSessionId.
       let releaseCacheSlot = null;
       if (cacheSessionId) {
         const prev = this.cacheChains.get(cacheSessionId) || Promise.resolve();
@@ -543,18 +577,12 @@ export class FastReadRuntime {
       }
       let beforeFetchError = null;
       let answer = null;
+      let usedAttempt = 0;
       try {
-        const cachePoint = keptPublic.at(-1);
-        const roomCache = cachePoint
-          ? {
-              current: cachePoint.content[0].text,
-              throughMessageId: cachePoint.public_event_id,
-              previous: keptPublic.find(message => message.public_event_id === priorState?.cache_through_message_id)?.content[0].text,
-            }
-          : undefined;
         const estimate = contextTokens(messages);
 
         for (let attempt = 0; attempt <= FAST_READ_MAX_RETRIES; attempt++) {
+          usedAttempt = attempt;
           check();
           beforeFetchError = null;
           let lease = null;
@@ -565,13 +593,12 @@ export class FastReadRuntime {
               maxTokens,
               timeoutMs: FAST_READ_TIMEOUT_MS,
               reasoning: lowestThinkingLevel(model),
-              roomCache,
               cacheSessionId,
               usageContext: {
                 purpose: 'fast_read',
                 botId: bot.id,
                 roomId,
-                sessionId: conversationId,
+                sessionId: cacheSessionId,
                 runId: attempt === 0 ? fastReadRunId : randomUUID(),
                 chargeAccount: 'host',
                 hostUsageId: lease.id,
@@ -628,32 +655,86 @@ export class FastReadRuntime {
       const parsed = parseFastReadResponse(answer, evalEventIds, namingContext, fallbackRouteForId, openPromptIds);
       const mergedDecisions = preResolvedDecisions ? new Map(preResolvedDecisions) : new Map();
       for (const [id, decision] of parsed.decisions.entries()) mergedDecisions.set(id, decision);
-      if (parsed.closePrompts?.length) {
-        try {
-          this.platform.room?.closePrompts?.(roomId, parsed.closePrompts, {
-            by: bot.id,
-            defaultReason: '已随对话翻篇',
-            allowedSenderId: isGroupLead ? null : bot.id,
+      const commitResult = await this.commitDecisions(inbox, bot, room, batch, mergedDecisions, answer.roomCacheThroughMessageId, check, parsed.reason, null, parsed.ok ? parsed.naming : null);
+      const committedSet = new Set(commitResult?.committedEventIds || []);
+      const allEvalCommitted = evalEventIds.length > 0 && evalEventIds.every(id => committedSet.has(id));
+
+      if (parsed.ok && committedSet.size > 0) {
+        if (parsed.closePrompts?.length) {
+          try {
+            this.platform.room?.closePrompts?.(roomId, parsed.closePrompts, {
+              by: bot.id,
+              defaultReason: '已随对话翻篇',
+              allowedSenderId: isGroupLead ? null : bot.id,
+            });
+          } catch {}
+        }
+        if (parsed.mainDirective && mainRunId && this.runtime.activeRoomMainJob(bot.id, roomId)?.runId === mainRunId) {
+          for (const route of batch) {
+            if (committedSet.has(route.event_id) && (route.event?.author?.id === 'user' || route.event?.senderId === 'user')) {
+              this.platform.room?.ackMessage?.(roomId, route.event_id, bot.id, '收到');
+            }
+          }
+          this.runtime.applyFastReadDirective?.(bot.id, roomId, {
+            action: parsed.mainDirective.action,
+            reason: parsed.mainDirective.reason,
+            source: 'fast_read_message',
+            runId: mainRunId,
           });
-        } catch {}
+        }
       }
-      if (parsed.mainDirective && mainRunId && this.runtime.activeRoomMainJob(bot.id, roomId)?.runId === mainRunId) {
-        for (const route of batch) {
-          if (route.event?.author?.id === 'user' || route.event?.senderId === 'user') {
-            this.platform.room?.ackMessage?.(roomId, route.event_id, bot.id, '收到');
+
+      // Commit to FastReadTrack ONLY when: first-attempt clean parse, all evaluated items actually committed,
+      // same epoch & auth stamp still valid, and resulting track fits within 10K token budget.
+      if (parsed.ok && usedAttempt === 0 && allEvalCommitted && trackPlan && !controller.signal.aborted) {
+        const latestRoom = this.platform.room.room(roomId, bot.id);
+        const latestAuth = resolveFastReadAuthAndWorkspace(this.platform, bot.id, latestRoom, modelSelection.connection_id);
+        if (latestAuth.authStamp !== trackPlan.authStamp || (namingContext && parsed.naming?.roomTitle)) {
+          this.tracks.delete(trackKey);
+        } else {
+          const current = this.tracks.get(trackKey);
+          const cleanAssistant = this.runtime.clean(answer);
+          if (trackPlan.reuse) {
+            if (current && current.epochId === trackPlan.epochId) {
+              const nextHistory = [...current.history, trackPlan.deltaMessage, cleanAssistant];
+              if (contextTokens([current.systemMessage, current.anchorMessage, ...nextHistory]) <= FAST_READ_MAX_TRACK_TOKENS) {
+                current.history = nextHistory;
+                current.turns += 1;
+                current.lastUsedMs = Date.now();
+                current.lastSeenSeq = Math.max(current.lastSeenSeq || 0, trackPlan.maxBatchSeq || 0);
+                current.lastStateSigs = trackPlan.stateSigs;
+                current.lastStateNonEmpty = trackPlan.stateNonEmpty;
+              } else {
+                this.tracks.delete(trackKey);
+              }
+            }
+          } else {
+            const nextHistory = [trackPlan.deltaMessage, cleanAssistant];
+            if (contextTokens([trackPlan.systemMessage, trackPlan.anchorMessage, ...nextHistory]) <= FAST_READ_MAX_TRACK_TOKENS) {
+              this.tracks.set(trackKey, {
+                botId: bot.id,
+                roomId,
+                epochId: trackPlan.epochId,
+                anchorFingerprint: trackPlan.anchorFingerprint,
+                systemMessage: trackPlan.systemMessage,
+                anchorMessage: trackPlan.anchorMessage,
+                history: nextHistory,
+                turns: 1,
+                lastUsedMs: Date.now(),
+                lastSeenSeq: trackPlan.maxBatchSeq || 0,
+                lastStateSigs: trackPlan.stateSigs,
+                lastStateNonEmpty: trackPlan.stateNonEmpty,
+              });
+            } else {
+              this.tracks.delete(trackKey);
+            }
           }
         }
-        this.runtime.applyFastReadDirective?.(bot.id, roomId, {
-          action: parsed.mainDirective.action,
-          reason: parsed.mainDirective.reason,
-          source: 'fast_read_message',
-          runId: mainRunId,
-        });
       }
-      await this.commitDecisions(inbox, bot, room, batch, mergedDecisions, answer.roomCacheThroughMessageId, check, parsed.reason, null, parsed.naming);
     } catch (error) {
       const code = error.code || 'fast_read_error';
       if (code === 'access_revoked' || code === 'room_forbidden') {
+        this.tracks.delete(recordKey(bot.id, roomId));
         if (!this.platform.canReadSpace(actor, space, { actor })) {
           this.runtime.discard(inbox, batch, 'access_revoked');
         }
@@ -802,6 +883,12 @@ export class FastReadRuntime {
         reason: fallbackReason || 'incomplete_fields',
       });
     }
+    return {
+      committedEventIds: [...quietEventIds, ...mainEventIds],
+      quietEventIds,
+      mainEventIds,
+      fallbackEventIds,
+    };
   }
 
   isActive(botId, roomId) {
@@ -823,18 +910,21 @@ export class FastReadRuntime {
   }
 
   stopBot(botId) {
+    this.clearTracks({ botId });
     const entries = [...this.active.values(), ...this.watching.values()].filter(entry => entry.botId === botId);
     for (const entry of entries) entry.controller.abort(runtimeFailure('bot_paused', 'Bot was explicitly stopped', 409));
     return Promise.allSettled(entries.map(entry => entry.done));
   }
 
   stopBotInRoom(botId, roomId) {
+    this.clearTracks({ botId, roomId });
     const entries = [...this.active.values(), ...this.watching.values()].filter(entry => entry.botId === botId && entry.roomId === roomId);
     for (const entry of entries) entry.controller.abort(runtimeFailure('execution_interrupted', 'Task was explicitly cancelled', 409));
     return Promise.allSettled(entries.map(entry => entry.done));
   }
 
   stopRoom(roomId) {
+    this.clearTracks({ roomId });
     const entries = [...this.active.values(), ...this.watching.values()].filter(entry => entry.roomId === roomId);
     for (const entry of entries) entry.controller.abort(runtimeFailure('execution_interrupted', 'Room was archived or stopped', 409));
     return Promise.allSettled(entries.map(entry => entry.done));
@@ -851,6 +941,7 @@ export class FastReadRuntime {
   }
 
   async close() {
+    this.clearTracks();
     const entries = [...this.active.values(), ...this.watching.values()];
     for (const entry of entries) entry.controller.abort(runtimeFailure('runtime_closed', 'Bot runtime is closing', 503));
     await Promise.allSettled(entries.map(entry => entry.done));

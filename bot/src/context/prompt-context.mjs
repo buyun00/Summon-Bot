@@ -134,16 +134,76 @@ export function runtimeFactSignature(text) {
     case 'self_clones':
       return {
         group: 'self_clones',
-        key: text,
+        key: JSON.stringify({
+          type: 'self_clones',
+          clones: (parsed.clones || []).map(c => [
+            c.room_id ?? c.room?.id ?? null,
+            c.status ?? c.state ?? null,
+            Boolean(c.archived),
+            c.last_host_input ?? null,
+            c.last_self_conclusion ?? null,
+            c.room_consensus_summary ?? c.latest_summary ?? c.summary ?? null,
+            Array.isArray(c.active_sessions)
+              ? c.active_sessions.map(s => [s.session_id ?? s.id ?? null, s.engine ?? null, s.status ?? null, s.work_summary ?? null])
+              : [],
+          ]),
+        }),
       };
-    case 'workbench':
+    case 'workbench_static':
       return {
-        group: 'workbench',
-        key: text,
+        group: 'workbench_static',
+        key: JSON.stringify({
+          type: 'workbench_static',
+          tools: (parsed.tools || []).map(t => [
+            t.id,
+            t.tiers ?? null,
+            t.skills ?? null,
+            t.mcp_servers ?? null,
+            t.input_modalities ?? null,
+          ]),
+          discovered: (parsed.discovered_tools || []).map(t => t.id),
+          search: (parsed.host_capabilities?.search_connections || []).map(c => [c.id, Boolean(c.web_search), Boolean(c.x_search)]),
+        }),
+      };
+    case 'workbench_live':
+      return {
+        group: 'workbench_live',
+        key: JSON.stringify({
+          type: 'workbench_live',
+          engines: (parsed.engines || []).map(e => [e.id, e.status ?? null, e.cooldown?.until ?? null]),
+          warm_sessions: (parsed.warm_sessions || []).map(s => [
+            s.id,
+            s.status ?? null,
+            Boolean(s.can_continue),
+            s.cooldown_until ?? null,
+            s.task_id ?? null,
+            s.work_summary ?? null,
+          ]),
+        }),
       };
     case 'room_pins':
       return {
         group: `room_pins:${parsed.room?.id ?? ''}`,
+        key: JSON.stringify({
+          type: 'room_pins',
+          room: parsed.room?.id ?? null,
+          pins: (parsed.pins || []).map(p => [
+            p.ref?.kind ?? null,
+            p.ref?.id ?? p.ref?.workspace_id ?? null,
+            p.ref?.path ?? null,
+            p.revision ?? null,
+          ]),
+        }),
+      };
+    case 'project_workspace':
+    case 'room_origin':
+    case 'user_profile':
+    case 'host_profile':
+    case 'host_experience':
+    case 'vault_index':
+    case 'bot_memory':
+      return {
+        group: parsed.type,
         key: text,
       };
     case 'room_open_prompts':
@@ -158,6 +218,58 @@ export function runtimeFactSignature(text) {
     default:
       return { group: null, key: text };
   }
+}
+
+const L1_PRE_FACT_ORDER = new Map([
+  ['user_profile', 0],
+  ['host_profile', 1],
+  ['host_experience', 2],
+  ['vault_index', 3],
+  ['workbench_static', 4],
+  ['shared_knowledge_index', 5],
+  ['project_workspace', 6],
+  ['room_origin', 7],
+  ['project_memory', 8],
+  ['room_pins', 9],
+]);
+
+const L1_POST_FACT_TYPES = new Set(['bot_memory']);
+
+function parseFactPayload(message) {
+  const raw = message?.content?.[0]?.text;
+  if (typeof raw !== 'string' || !raw.startsWith('{')) return null;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+function hadNonEmptyFactInRun(sameRun, factType, arrayField) {
+  for (let i = sameRun.length - 1; i >= 0; i--) {
+    const msg = sameRun[i];
+    if (!msg?.runtime_fact) continue;
+    const parsed = parseFactPayload(msg);
+    if (parsed?.type !== factType) continue;
+    return Array.isArray(parsed[arrayField]) && parsed[arrayField].length > 0;
+  }
+  return false;
+}
+
+function orderAndTagLayeredFacts(newFacts, sameRun) {
+  const prefixAnchored = sameRun.some(msg => msg?.static_prefix_fact === true || msg?.role === 'assistant');
+  if (prefixAnchored) return newFacts;
+  const l1Pre = [];
+  const l1Post = [];
+  const l3 = [];
+  for (const msg of newFacts) {
+    const type = parseFactPayload(msg)?.type || null;
+    if (type && L1_PRE_FACT_ORDER.has(type)) {
+      l1Pre.push({ order: L1_PRE_FACT_ORDER.get(type), msg: { ...msg, static_prefix_fact: true } });
+    } else if (type && L1_POST_FACT_TYPES.has(type)) {
+      l1Post.push(msg);
+    } else {
+      l3.push(msg);
+    }
+  }
+  l1Pre.sort((a, b) => a.order - b.order);
+  return [...l1Pre.map(item => item.msg), ...l1Post, ...l3];
 }
 
 function newPromptFacts(facts, sameRun) {
@@ -424,6 +536,8 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
       });
     }
   }
+  let activeTensionsRead = false;
+  let activeTensionsEmpty = false;
   if (isRoomConversation && platform.field) {
     const runRecord = job.inbox?.run?.(job.runId);
     const activeRoutes = (runRecord?.route_ids || [])
@@ -491,7 +605,11 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
       energy: t.effective_energy,
     }));
     const tensionSig = JSON.stringify(visibleTensions.map(t => [t.id, t.revision, t.status]));
-    if (visibleTensions.length && tensionSig !== (job.lastActiveTensionsSig ?? null)) {
+    activeTensionsRead = true;
+    activeTensionsEmpty = visibleTensions.length === 0;
+    if (visibleTensions.length === 0) {
+      job.lastActiveTensionsSig = null;
+    } else if (tensionSig !== (job.lastActiveTensionsSig ?? null)) {
       job.lastActiveTensionsSig = tensionSig;
       facts.push({
         ...textMessage({
@@ -519,5 +637,56 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
       }
     }
   }
-  return { newFacts: newPromptFacts(facts, sameRun), currentFolderBundle, duty };
+  // Explicit empty-state tombstones when previously non-empty snapshots clear to empty mid-run.
+  const presentFactTypes = new Map();
+  for (const msg of facts) {
+    const parsed = parseFactPayload(msg);
+    if (parsed?.type) presentFactTypes.set(parsed.type, { msg, parsed });
+  }
+  if (isRoomConversation && roomId) {
+    if (!presentFactTypes.has('room_pins') && hadNonEmptyFactInRun(sameRun, 'room_pins', 'pins')) {
+      facts.push({
+        ...textMessage({ type: 'room_pins', room: conversation.space, pins: [], note: '本群当前已无钉选参考资产。' }),
+        view_revision: authorizedView,
+      });
+    }
+    if (!presentFactTypes.has('room_open_prompts') && hadNonEmptyFactInRun(sameRun, 'room_open_prompts', 'prompts')) {
+      facts.push({
+        ...textMessage({ type: 'room_open_prompts', room: { kind: 'room', id: roomId }, prompts: [], note: '本群当前已无未答提问/选择框。' }),
+        view_revision: authorizedView,
+      });
+    }
+    if (!presentFactTypes.has('room_tasks') && hadNonEmptyFactInRun(sameRun, 'room_tasks', 'tasks')) {
+      facts.push({
+        ...textMessage({ type: 'room_tasks', room: { kind: 'room', id: roomId }, tasks: [] }),
+        view_revision: authorizedView,
+      });
+    }
+    if (activeTensionsRead && activeTensionsEmpty && !presentFactTypes.has('active_tensions') && hadNonEmptyFactInRun(sameRun, 'active_tensions', 'items')) {
+      facts.push({
+        ...textMessage({ type: 'active_tensions', items: [], note: '当前已无活跃共享张力。' }),
+        view_revision: authorizedView,
+      });
+    }
+  }
+  if (!isEggBot && hadNonEmptyFactInRun(sameRun, 'workbench_live', 'warm_sessions')) {
+    const existingLive = presentFactTypes.get('workbench_live');
+    if (!existingLive) {
+      facts.push({
+        ...textMessage({ type: 'workbench_live', warm_sessions: [] }),
+        view_revision: authorizedView,
+      });
+    } else if (!Array.isArray(existingLive.parsed.warm_sessions)) {
+      const idx = facts.indexOf(existingLive.msg);
+      if (idx >= 0) {
+        facts[idx] = {
+          ...textMessage({ ...existingLive.parsed, warm_sessions: [] }),
+          view_revision: authorizedView,
+        };
+      }
+    }
+  }
+
+  const dedupedFacts = newPromptFacts(facts, sameRun);
+  return { newFacts: orderAndTagLayeredFacts(dedupedFacts, sameRun), currentFolderBundle, duty };
 }

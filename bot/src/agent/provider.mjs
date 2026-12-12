@@ -6,6 +6,7 @@ import { reportedUsage, referenceCost } from './usage.mjs';
 import { isVisionUnsupportedError } from '../../../capabilities/shared/vision-probe.mjs';
 
 const connectionWaitMs = 180000;
+const CODEX_STATIC_INSTRUCTIONS = 'Follow the developer and user instructions in this conversation.';
 const wireReasoningEffort = value => typeof value === 'string' && /^[a-z][a-z0-9_-]{0,31}$/i.test(value) ? value : null;
 const budgetThinkingLevels = new Set(['minimal', 'low', 'medium', 'high']);
 const codexTerminalEvents = new Set(['response.done', 'response.completed', 'response.incomplete', 'response.failed']);
@@ -336,6 +337,28 @@ export class ModelProvider {
             } else if (completions && !hasReasoningDialect(original)) withReasoning = { ...original, reasoning_effort: effort };
             const cached = cacheRoomHistory ? roomCacheRequest(withReasoning, roomCache) : null;
             let sent = cached?.payload ?? withReasoning;
+            if (codex && Array.isArray(sent?.input) && typeof sent.instructions === 'string' &&
+                sent.instructions.trim() && sent.instructions !== CODEX_STATIC_INSTRUCTIONS) {
+              const leadingSystem = Array.isArray(context?.messages)
+                ? context.messages.find(msg => msg?.role === 'system')
+                : null;
+              const rawSections = Array.isArray(leadingSystem?.systemSections)
+                ? leadingSystem.systemSections.filter(part => typeof part === 'string' && part.trim())
+                : [];
+              const sanitize = text => text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
+              const devTexts = rawSections.length
+                ? rawSections.map(sanitize)
+                : [sent.instructions];
+              const devMessages = devTexts.map(text => ({
+                role: 'developer',
+                content: [{ type: 'input_text', text }],
+              }));
+              sent = {
+                ...sent,
+                instructions: CODEX_STATIC_INSTRUCTIONS,
+                input: [...devMessages, ...sent.input],
+              };
+            }
             if (openCodeGo && completions && Array.isArray(sent?.messages)) {
               let rewritten = false;
               const messages = sent.messages.map(msg => {

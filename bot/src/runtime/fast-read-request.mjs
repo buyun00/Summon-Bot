@@ -1,10 +1,49 @@
+import { randomUUID } from 'node:crypto';
 import { listBotMemoryItems, readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
-import { botMaintenanceRoomId, defaultPublicDuty, eggbotRole, groupLeadRole, isBuiltinSystemRoom, summonHubRoomId } from '../../../capabilities/bot-management/roles.mjs';
+import { defaultPublicDuty, eggbotRole, groupLeadRole, isBuiltinSystemRoom, summonHubRoomId } from '../../../capabilities/bot-management/roles.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
-import { buildFastReadSystemPrompt } from './fast-read-decision.mjs';
+import { buildFastReadRoleSystemPrompt } from './fast-read-decision.mjs';
 import { auxiliaryOutputBudget } from '../agent/model.mjs';
-import { contextTokens, roomChatMessage, textMessage } from '../context/projection.mjs';
+import { contextTokens, formatRoomMessage, textMessage } from '../context/projection.mjs';
 import { runtimeFailure, botRef } from '../storage/runtime-records.mjs';
+
+export const FAST_READ_MAX_TRACK_TURNS = 14;
+export const FAST_READ_MAX_TRACK_TOKENS = 10_000;
+export const FAST_READ_TRACK_IDLE_TTL_MS = 20 * 60_000;
+
+export function resolveFastReadAuthAndWorkspace(platform, botId, room, connectionId = null) {
+  const actor = { kind: 'bot', id: botId };
+  const access = platform.accessFor?.(actor) || {};
+  const modelIds = [...new Set(access.model_ids || [])].sort();
+  const workspaceIds = [...new Set(access.workspace_ids || [])].sort();
+  const obsGen = platform.deliveries?.roomObservation?.(botId, room.id)?.generation ?? null;
+  const rawWsRef = room.workspace && typeof room.workspace === 'object' ? room.workspace : null;
+  const workspaceId = rawWsRef?.id || null;
+  let workspaceDisplay = null;
+  let workspaceAuthorized = false;
+  if (rawWsRef && workspaceId) {
+    try {
+      const ws = platform.workspace?.(rawWsRef, { actor, project_room: { kind: 'room', id: room.id } });
+      if (ws) {
+        workspaceAuthorized = true;
+        workspaceDisplay = ws.name || ws.path || ws.id;
+      }
+    } catch {
+      workspaceAuthorized = false;
+    }
+  }
+  const authStamp = JSON.stringify({
+    connectionId: connectionId || null,
+    modelIds,
+    workspaceIds,
+    obsGen,
+    roomRevision: room.revision ?? null,
+    workspaceId,
+    workspaceAuthorized,
+    workspaceDisplay,
+  });
+  return { workspaceId, workspaceDisplay, workspaceAuthorized, authStamp };
+}
 
 const roomEvent = message => ({
   id: message.id,
@@ -35,7 +74,183 @@ const roomEvent = message => ({
   ...(message.card ? { card: message.card } : {}),
 });
 
-export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch, eventIds, snapshot, namingContext, model }) {
+function clip(value, maxLen) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  return trimmed.length <= maxLen ? trimmed : `${trimmed.slice(0, Math.max(1, maxLen - 1))}…`;
+}
+
+function compactEventEntry(ev, currentUserName, { includeDetails = false, limit = 260 } = {}) {
+  const next = { ...ev };
+  if (typeof next.text === 'string' && next.text.length > limit) {
+    next.text = `${next.text.slice(0, limit)}…`;
+  }
+  if (typeof next.details === 'string' && next.details.length > limit) {
+    next.details = `${next.details.slice(0, limit)}…`;
+  }
+  return {
+    message_id: ev.id,
+    ...(Number.isSafeInteger(ev.sequence) ? { seq: ev.sequence } : {}),
+    formatted: formatRoomMessage(next, currentUserName, { includeDetails }),
+  };
+}
+
+function mergeRoomLiveState(intake, { bot, selfRole, roomId, memberNameById }) {
+  const roomLiveBots = intake.runtime.roomLivePresence?.(roomId) || [];
+  const selfMainPresence = roomLiveBots.find(item => item.bot_id === bot.id && item.active_main) || null;
+  const peerLiveBots = roomLiveBots
+    .filter(item => item.bot_id !== bot.id)
+    .map(item => ({
+      bot: memberNameById.get(item.bot_id) || item.bot_id,
+      bot_id: item.bot_id,
+      phase: item.phase,
+      text: clip(item.text || '', 60),
+    }));
+
+  // Merge self active sessions and room-wide active sessions by id so complementary fields (task_id, pending_requests, is_self) are preserved.
+  const mergedById = new Map();
+  if (selfRole !== eggbotRole) {
+    for (const s of intake.listActiveSessions(bot, roomId)) {
+      if (!s?.session_id) continue;
+      mergedById.set(s.session_id, {
+        id: s.session_id,
+        owner: memberNameById.get(bot.id) || bot.name,
+        owner_bot_id: bot.id,
+        is_self: true,
+        engine: s.engine,
+        status: s.status,
+        ...(s.task_id ? { task_id: s.task_id } : {}),
+        ...(s.work_summary ? { work_summary: clip(s.work_summary, 80) } : {}),
+        ...(s.pending_requests?.length ? { pending_requests: s.pending_requests.length } : {}),
+      });
+    }
+  }
+  for (const s of intake.listAllRoomSessions(roomId, memberNameById)) {
+    if (!s?.session_id) continue;
+    const prev = mergedById.get(s.session_id);
+    if (prev) {
+      if (!prev.task_id && s.task_id) prev.task_id = s.task_id;
+      if (!prev.work_summary && s.work_summary) prev.work_summary = clip(s.work_summary, 80);
+      continue;
+    }
+    mergedById.set(s.session_id, {
+      id: s.session_id,
+      owner: s.owner_name || s.owner_bot_id,
+      owner_bot_id: s.owner_bot_id,
+      engine: s.engine,
+      status: s.status,
+      ...(s.task_id ? { task_id: s.task_id } : {}),
+      ...(s.work_summary ? { work_summary: clip(s.work_summary, 80) } : {}),
+    });
+  }
+  const mergedSessions = [...mergedById.values()];
+
+  const recentRoomActs = (intake.platform.recentRoomActivities?.(roomId, 0) || [])
+    .slice(-5)
+    .map(item => ({
+      actor: item.actor_name || item.actor_id,
+      tool: item.tool,
+      ...(item.engine ? { engine: item.engine } : {}),
+      summary: clip(item.summary || '', 80),
+      status: item.status,
+    }));
+
+  const liveState = (peerLiveBots.length || mergedSessions.length || recentRoomActs.length)
+    ? {
+        ...(peerLiveBots.length ? { active_bots: peerLiveBots } : {}),
+        ...(mergedSessions.length ? { room_sessions: mergedSessions } : {}),
+        ...(recentRoomActs.length ? { recent_activities: recentRoomActs } : {}),
+      }
+    : null;
+  return { selfMainPresence, liveState };
+}
+
+function buildStateSnapshots(intake, { bot, selfRole, roomId, pendingSet, currentUserName, memberNameById }) {
+  const { selfMainPresence, liveState } = mergeRoomLiveState(intake, { bot, selfRole, roomId, memberNameById });
+  const roomTasks = selfRole === eggbotRole
+    ? []
+    : (intake.platform.tasks?.listForRoom(roomId) || [])
+        .filter(t => ['active', 'waiting', 'cooling_down', 'awaiting_user'].includes(t.status))
+        .map(task => ({
+          id: String(task.id).slice(0, 8),
+          title: clip(task.title || '', 100),
+          intent: task.intent || 'inquiry',
+          status: task.status,
+          ...(task.runtime_status ? { runtime_status: task.runtime_status } : {}),
+          owner_bot_id: task.owner_bot_id,
+          steps: (task.steps || [])
+            .filter(s => !['done', 'completed', 'skipped'].includes(s.status))
+            .map(s => ({ id: s.id, title: clip(s.title || '', 80), owner: s.owner, status: s.status })),
+        }));
+
+  const openPrompts = (intake.platform.room?.listOpenPrompts?.(roomId, currentUserName) || [])
+    .filter(item => !pendingSet.has(item.message_id))
+    .filter(item => selfRole === groupLeadRole || item.sender_id === bot.id)
+    .slice(0, 6)
+    .map(item => ({
+      message_id: item.message_id,
+      sender: item.sender_name,
+      kind: item.kind,
+      title: item.title,
+      summary: clip(item.preview || '', 120),
+      ...(item.task_id ? { task_id: String(item.task_id).slice(0, 8) } : {}),
+    }));
+  const openPromptIds = new Set(openPrompts.map(item => item.message_id));
+
+  const activeTensions = intake.platform.field
+    ? intake.platform.field.listTensions({
+        actor: botRef(bot.id),
+        platform: intake.platform,
+        room_id: roomId,
+      }).slice(0, 5).map(t => ({
+        id: String(t.id).slice(0, 8),
+        domain: t.domain,
+        subject: clip(t.subject || '', 100),
+        delivery_owner: t.delivery_owner,
+        ...(t.deliverable ? { deliverable: clip(t.deliverable, 80) } : {}),
+        contributions: (t.contributions || []).map(c => ({ step_key: c.step_key, owner_bot_id: c.owner_bot_id, status: c.status })),
+      }))
+    : [];
+
+  const sections = {
+    live_state: liveState,
+    room_tasks: roomTasks,
+    active_tensions: activeTensions,
+    open_prompts: openPrompts,
+  };
+  const sigs = {};
+  const nonEmpty = {};
+  for (const [k, v] of Object.entries(sections)) {
+    const isEmpty = v == null || (Array.isArray(v) && v.length === 0);
+    nonEmpty[k] = !isEmpty;
+    sigs[k] = isEmpty ? 'EMPTY' : JSON.stringify(v);
+  }
+  return { selfMainPresence, openPromptIds, sections, sigs, nonEmpty };
+}
+
+function buildStatePayload({ sections, sigs, nonEmpty }, prevTrack) {
+  if (!prevTrack) {
+    const out = {};
+    for (const [k, v] of Object.entries(sections)) {
+      if (nonEmpty[k]) out[k] = v;
+    }
+    return { field: 'state', value: Object.keys(out).length ? out : null };
+  }
+  const diff = {};
+  for (const [k, v] of Object.entries(sections)) {
+    const prevSig = prevTrack.lastStateSigs?.[k] ?? 'EMPTY';
+    if (sigs[k] === prevSig) continue;
+    if (nonEmpty[k]) {
+      diff[k] = v;
+    } else if (prevTrack.lastStateNonEmpty?.[k]) {
+      // Explicit empty tombstone when state transitions from non-empty to empty.
+      diff[k] = Array.isArray(v) ? [] : null;
+    }
+  }
+  return { field: 'state_diff', value: Object.keys(diff).length ? diff : null };
+}
+
+export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch, eventIds, snapshot, namingContext, model, modelKey = '', connectionId = null, track = null }) {
   const needsRoomTitle = namingContext?.needsRoomTitle;
   const existingGroupNames = needsRoomTitle
     ? intake.platform.store.list('rooms')
@@ -45,53 +260,34 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
     : [];
 
   const currentUserName = userDisplayName(intake.platform.dataRoot);
-  const members = [...(room.members || [])].sort((a, b) => (a === 'user' ? -1 : b === 'user' ? 1 : a.localeCompare(b))).map(memberId => {
-    if (memberId === 'user') return { id: 'user', kind: 'user', name: currentUserName };
-    const memberBot = intake.platform.store.get('platform-bots', memberId);
-    const memberRole = memberBot?.built_in_role?.id || 'default';
-    return {
-      id: memberId,
-      kind: 'bot',
-      name: memberBot?.name || memberId,
-      role: memberRole,
-      ...(memberRole === 'default' && memberBot?.public_duty ? { duty: memberBot.public_duty.slice(0, 64) } : {}),
-    };
-  });
+  const members = [...(room.members || [])]
+    .sort((a, b) => (a === 'user' ? -1 : b === 'user' ? 1 : a.localeCompare(b)))
+    .map(memberId => {
+      if (memberId === 'user') return { id: 'user', kind: 'user', name: currentUserName };
+      const memberBot = intake.platform.store.get('platform-bots', memberId);
+      const memberRole = memberBot?.built_in_role?.id || 'default';
+      return {
+        id: memberId,
+        kind: 'bot',
+        name: memberBot?.name || memberId,
+        role: memberRole,
+        ...(memberRole === 'default' && memberBot?.public_duty ? { duty: memberBot.public_duty.slice(0, 64) } : {}),
+      };
+    });
+  const memberNameById = new Map(members.map(member => [member.id, member.name]));
+
   const selfRole = liveBot.built_in_role?.id || 'default';
   const selfDuty = defaultPublicDuty(liveBot) || '';
   const rawInstructions = readBotInstructions(intake.platform.dataRoot, liveBot) || '';
   const memoryTopics = listBotMemoryItems(intake.platform.dataRoot, liveBot.id).slice(0, 8).map(item => item.item_id);
+
   const systemMessage = {
     role: 'system',
-    timestamp: Date.parse(room.createdAt) || 0,
-    content: buildFastReadSystemPrompt({
-      bot: liveBot,
-      role: selfRole,
-      duty: selfDuty,
-      instructions: rawInstructions.slice(0, 320),
-      memoryTopics,
-    }),
+    timestamp: 0,
+    content: buildFastReadRoleSystemPrompt(selfRole),
   };
-  const prefix = snapshot.summary
-    ? [textMessage({
-        type: 'derived_history',
-        room: roomId,
-        covered_through: snapshot.summary.through,
-        text: snapshot.summary.summary,
-      }, snapshot.summary.time)]
-    : [];
+
   const pendingSet = new Set(eventIds);
-  const compactEventForFastRead = ev => {
-    const limit = pendingSet.has(ev.id) ? 260 : 100;
-    const next = { ...ev };
-    if (typeof next.text === 'string' && next.text.length > limit) {
-      next.text = `${next.text.slice(0, limit)}…`;
-    }
-    if (typeof next.details === 'string' && next.details.length > limit) {
-      next.details = `${next.details.slice(0, limit)}…`;
-    }
-    return next;
-  };
   const rawHistoryEvents = snapshot.messages.map(roomEvent);
   const seenPublicIds = new Set(rawHistoryEvents.map(ev => ev.id));
   for (const route of batch) {
@@ -100,66 +296,7 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
       seenPublicIds.add(route.event_id);
     }
   }
-  // Keep at most the 1 immediately preceding non-pending message (concise) plus all pending messages.
-  const firstPendingIdx = rawHistoryEvents.findIndex(ev => pendingSet.has(ev.id));
-  const sliceStart = firstPendingIdx > 1 ? firstPendingIdx - 1 : 0;
-  const publicMessages = rawHistoryEvents.slice(sliceStart).map(ev => ({
-    ...roomChatMessage(compactEventForFastRead(ev), currentUserName, { includeDetails: pendingSet.has(ev.id) }),
-    public_event_id: ev.id,
-  }));
-  const activeSessions = selfRole === eggbotRole ? [] : intake.listActiveSessions(bot, roomId);
-  const roomTasks = selfRole === eggbotRole
-    ? []
-    : (intake.platform.tasks?.listForRoom(roomId) || [])
-        .filter(t => ['active', 'waiting', 'cooling_down', 'awaiting_user'].includes(t.status));
-  const openPrompts = (intake.platform.room?.listOpenPrompts?.(roomId, currentUserName) || [])
-    .filter(item => !pendingSet.has(item.message_id))
-    .filter(item => selfRole === groupLeadRole || item.sender_id === bot.id)
-    .slice(0, 6);
-  const openPromptIds = new Set(openPrompts.map(item => item.message_id));
-  const roomTensions = intake.platform.field
-    ? intake.platform.field.listTensions({
-        actor: botRef(bot.id),
-        platform: intake.platform,
-        room_id: roomId,
-      }).slice(0, 5).map(t => ({
-        id: t.id,
-        domain: t.domain,
-        subject: t.subject,
-        delivery_owner: t.delivery_owner,
-        deliverable: t.deliverable || undefined,
-        contributions: (t.contributions || []).map(c => ({ step_key: c.step_key, owner_bot_id: c.owner_bot_id, status: c.status })),
-      }))
-    : [];
-  const memberNameById = new Map(members.map(member => [member.id, member.name]));
-  const roomLiveBots = (intake.runtime.roomLivePresence?.(roomId) || []);
-  const selfMainPresence = roomLiveBots.find(item => item.bot_id === bot.id && item.active_main) || null;
-  const peerLiveBots = roomLiveBots.filter(item => item.bot_id !== bot.id);
-  const allRoomSessions = intake.listAllRoomSessions(roomId, memberNameById);
-  const recentRoomActs = (intake.platform.recentRoomActivities?.(roomId, 0) || [])
-    .slice(-6)
-    .map(item => ({
-      actor_id: item.actor_id,
-      actor_name: item.actor_name,
-      tool: item.tool,
-      ...(item.engine ? { engine: item.engine } : {}),
-      summary: item.summary,
-      status: item.status,
-    }));
-  const roomLiveState = (peerLiveBots.length || allRoomSessions.length || recentRoomActs.length)
-    ? {
-        ...(peerLiveBots.length ? { active_bots: peerLiveBots } : {}),
-        ...(allRoomSessions.length ? { room_sessions: allRoomSessions } : {}),
-        ...(recentRoomActs.length ? { recent_activities: recentRoomActs } : {}),
-      }
-    : null;
-  const pendingMentions = {};
-  for (const route of batch) {
-    const mentionIds = route.event?.mentions || [];
-    if (mentionIds.length) {
-      pendingMentions[route.event_id] = mentionIds.map(id => ({ id, name: memberNameById.get(id) || id }));
-    }
-  }
+
   const hasSpecialistMember = members.some(m => m.kind === 'bot' && m.role !== groupLeadRole && m.role !== eggbotRole);
   const isSummonHub = room.id === summonHubRoomId;
   const isNewEmptyGroup = room.mode === 'group'
@@ -179,12 +316,23 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
           duty: (b.public_duty || defaultPublicDuty(b) || '').slice(0, 64),
         }))
     : [];
-  const tail = textMessage({
-    type: 'fast_read_batch',
+
+  const { workspaceId, workspaceDisplay, workspaceAuthorized, authStamp } = resolveFastReadAuthAndWorkspace(
+    intake.platform,
+    bot.id,
+    room,
+    connectionId,
+  );
+
+  const anchorPayload = {
+    type: 'fast_read_anchor',
     self: {
       id: liveBot.id,
       name: liveBot.name,
       role: selfRole,
+      ...(selfDuty ? { duty: selfDuty } : {}),
+      ...(rawInstructions ? { instructions: rawInstructions.slice(0, 320) } : {}),
+      ...(memoryTopics.length ? { memory_topics: memoryTopics } : {}),
     },
     room: {
       id: room.id,
@@ -192,49 +340,42 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
       ...(isSummonHub ? { is_summon_hub: true } : {}),
       ...(isNewEmptyGroup ? { is_new_group: true } : {}),
       ...(availableTeamBots.length ? { available_team_bots: availableTeamBots } : {}),
-      ...(room.workspace?.name || room.workspace?.path ? { workspace: room.workspace.name || room.workspace.path } : {}),
+      ...(workspaceAuthorized && workspaceId ? { workspace_id: workspaceId } : {}),
+      ...(workspaceAuthorized && workspaceDisplay ? { workspace: workspaceDisplay } : {}),
     },
     members,
-    pending_message_ids: eventIds,
-    ...(Object.keys(pendingMentions).length ? { pending_mentions: pendingMentions } : {}),
-    ...(activeSessions.length ? { active_sessions: activeSessions } : {}),
-    ...(roomLiveState ? { room_live_state: roomLiveState } : {}),
-    ...(selfMainPresence ? { self_main_active: { phase: selfMainPresence.phase, text: selfMainPresence.text } } : {}),
-    ...(roomTasks.length ? {
-      room_tasks: roomTasks.map(task => ({
-        id: String(task.id).slice(0, 8),
-        title: task.title,
-        intent: task.intent || 'inquiry',
-        status: task.status,
-        ...(task.status_label ? { status_label: task.status_label } : {}),
-        ...(task.runtime_status ? { runtime_status: task.runtime_status } : {}),
-        owner_bot_id: task.owner_bot_id,
-        progress: task.progress,
-        steps: (task.steps || [])
-          .filter(s => !['done', 'completed', 'skipped'].includes(s.status))
-          .map(s => ({ id: s.id, title: s.title, owner: s.owner, status: s.status })),
-      })),
-    } : {}),
-    ...(roomTensions.length ? { active_tensions: roomTensions } : {}),
-    ...(openPrompts.length ? {
-      open_prompts: openPrompts.map(item => ({
-        message_id: item.message_id,
-        sender: item.sender_name,
-        kind: item.kind,
-        title: item.title,
-        summary: item.preview,
-        ...(item.task_id ? { task_id: String(item.task_id).slice(0, 8) } : {}),
-      })),
-    } : {}),
-    ...(namingContext ? {
-      auto_naming: {
-        needs_room_title: needsRoomTitle,
-        allow_defer_naming: namingContext.allowDeferNaming,
-        ...(room.workspace?.name || room.workspace?.path ? { workspace: room.workspace.name || room.workspace.path } : {}),
-        ...(existingGroupNames.length ? { existing_group_names: existingGroupNames } : {}),
+    ...(snapshot.summary?.summary ? {
+      derived_history: {
+        covered_through: snapshot.summary.through,
+        text: snapshot.summary.summary,
       },
     } : {}),
+  };
+
+  const anchorFingerprint = JSON.stringify({
+    modelKey,
+    authStamp,
+    botRevision: liveBot.revision ?? null,
+    role: selfRole,
+    autoNaming: Boolean(namingContext),
+    anchor: anchorPayload,
   });
+
+  const pendingMentions = {};
+  for (const route of batch) {
+    const mentionIds = route.event?.mentions || [];
+    if (mentionIds.length) {
+      pendingMentions[route.event_id] = mentionIds.map(id => ({ id, name: memberNameById.get(id) || id }));
+    }
+  }
+
+  const stateBundle = buildStateSnapshots(intake, { bot, selfRole, roomId, pendingSet, currentUserName, memberNameById });
+  const pendingEvents = rawHistoryEvents.filter(ev => pendingSet.has(ev.id));
+  const pendingEntries = pendingEvents.map(ev => compactEventEntry(ev, currentUserName, { includeDetails: true, limit: 260 }));
+  const firstPendingIdx = rawHistoryEvents.findIndex(ev => pendingSet.has(ev.id));
+  const pendingSeqs = pendingEvents.map(ev => ev.sequence).filter(Number.isSafeInteger);
+  const firstPendingSeq = pendingSeqs.length ? Math.min(...pendingSeqs) : Infinity;
+  const maxBatchSeq = pendingSeqs.length ? Math.max(...pendingSeqs) : 0;
 
   const baseTarget = Math.max(512, eventIds.length * 160 + 256);
   const maxTokens = auxiliaryOutputBudget(model, {
@@ -244,29 +385,115 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
   });
   const physicalBudget = Math.floor(model.contextWindow * 0.85);
   const inputBudget = Math.max(1024, Math.min(physicalBudget, model.contextWindow - maxTokens - 512));
-  let keptPrefix = prefix;
-  let keptPublic = publicMessages;
-  const isPending = message => pendingSet.has(message.public_event_id);
-  while (contextTokens([systemMessage, ...keptPrefix, ...keptPublic, tail]) > inputBudget) {
-    const nonPendingCount = keptPublic.findIndex(isPending);
-    const removable = nonPendingCount === -1 ? keptPublic.length : nonPendingCount;
-    if (removable > 0) {
-      const dropCount = Math.max(1, Math.floor(removable / 2));
-      keptPublic = keptPublic.slice(dropCount);
-      continue;
+
+  const buildDeltaMessage = reuseTrack => {
+    const { field: stateField, value: stateVal } = buildStatePayload(stateBundle, reuseTrack ? track : null);
+    let precedingMessage = null;
+    let interveningBrief = [];
+    if (!reuseTrack) {
+      if (firstPendingIdx > 0) {
+        precedingMessage = compactEventEntry(rawHistoryEvents[firstPendingIdx - 1], currentUserName, { includeDetails: false, limit: 120 });
+      }
+    } else if (track.lastSeenSeq > 0) {
+      const skipped = rawHistoryEvents
+        .filter(ev => !pendingSet.has(ev.id) && Number.isSafeInteger(ev.sequence) && ev.sequence > track.lastSeenSeq && ev.sequence < firstPendingSeq)
+        .slice(-2);
+      interveningBrief = skipped.map(ev => compactEventEntry(ev, currentUserName, { includeDetails: false, limit: 80 }));
     }
-    if (keptPrefix.length) {
-      keptPrefix = [];
-      continue;
+    return textMessage({
+      type: 'fast_read_delta',
+      pending_message_ids: eventIds,
+      ...(precedingMessage ? { preceding_message: precedingMessage } : {}),
+      ...(interveningBrief.length ? { intervening_brief: interveningBrief } : {}),
+      pending_messages: pendingEntries,
+      ...(Object.keys(pendingMentions).length ? { pending_mentions: pendingMentions } : {}),
+      ...(stateBundle.selfMainPresence ? {
+        self_main_active: {
+          phase: stateBundle.selfMainPresence.phase,
+          text: stateBundle.selfMainPresence.text,
+        },
+      } : {}),
+      ...(stateVal ? { [stateField]: stateVal } : {}),
+      ...(namingContext ? {
+        auto_naming: {
+          needs_room_title: needsRoomTitle,
+          allow_defer_naming: namingContext.allowDeferNaming,
+          ...(workspaceAuthorized && workspaceDisplay ? { workspace: workspaceDisplay } : {}),
+          ...(existingGroupNames.length ? { existing_group_names: existingGroupNames } : {}),
+        },
+      } : {}),
+    });
+  };
+
+  const trackTokenCap = Math.min(FAST_READ_MAX_TRACK_TOKENS, inputBudget);
+
+  // Attempt to extend existing warm track when anchor, TTL, turn cap, and token cap all hold.
+  const canTryTrack = Boolean(
+    track &&
+    track.anchorFingerprint === anchorFingerprint &&
+    track.turns < FAST_READ_MAX_TRACK_TURNS &&
+    (Date.now() - track.lastUsedMs) < FAST_READ_TRACK_IDLE_TTL_MS,
+  );
+  if (canTryTrack) {
+    const deltaMessage = buildDeltaMessage(true);
+    const candidateMessages = [track.systemMessage, track.anchorMessage, ...track.history, deltaMessage];
+    if (contextTokens(candidateMessages) <= trackTokenCap) {
+      return {
+        messages: candidateMessages,
+        maxTokens,
+        selfMainPresence: stateBundle.selfMainPresence,
+        openPromptIds: stateBundle.openPromptIds,
+        trackPlan: {
+          reuse: true,
+          epochId: track.epochId,
+          anchorFingerprint,
+          authStamp,
+          systemMessage: track.systemMessage,
+          anchorMessage: track.anchorMessage,
+          deltaMessage,
+          stateSigs: stateBundle.sigs,
+          stateNonEmpty: stateBundle.nonEmpty,
+          maxBatchSeq,
+        },
+      };
     }
-    const originals = keptPublic.filter(isPending);
-    if (originals.length < keptPublic.length) {
-      keptPublic = originals;
-      continue;
+  }
+
+  // Fresh epoch: stable static anchor + complete initial state + preceding message.
+  let anchorMessage = textMessage(anchorPayload, Date.parse(room.createdAt) || 0);
+  let deltaMessage = buildDeltaMessage(false);
+  let messages = [systemMessage, anchorMessage, deltaMessage];
+
+  if (contextTokens(messages) > trackTokenCap && anchorPayload.derived_history) {
+    const trimmedAnchor = { ...anchorPayload };
+    delete trimmedAnchor.derived_history;
+    anchorMessage = textMessage(trimmedAnchor, Date.parse(room.createdAt) || 0);
+    messages = [systemMessage, anchorMessage, deltaMessage];
+  }
+  if (contextTokens(messages) > inputBudget) {
+    if (batch.length === 1) {
+      throw runtimeFailure('context_limit', 'The room message and execution context exceed the model window', 413);
     }
-    if (batch.length === 1) throw runtimeFailure('context_limit', 'The room message and execution context exceed the model window', 413);
     return null;
   }
-  const messages = [systemMessage, ...keptPrefix, ...keptPublic, tail];
-  return { messages, maxTokens, keptPublic, selfMainPresence, openPromptIds };
+
+  const fitsTrackBudget = contextTokens(messages) <= trackTokenCap;
+  return {
+    messages,
+    maxTokens,
+    selfMainPresence: stateBundle.selfMainPresence,
+    openPromptIds: stateBundle.openPromptIds,
+    trackPlan: fitsTrackBudget ? {
+      reuse: false,
+      epochId: randomUUID(),
+      anchorFingerprint,
+      authStamp,
+      systemMessage,
+      anchorMessage,
+      deltaMessage,
+      stateSigs: stateBundle.sigs,
+      stateNonEmpty: stateBundle.nonEmpty,
+      maxBatchSeq,
+    } : null,
+  };
 }

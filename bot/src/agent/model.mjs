@@ -1,4 +1,4 @@
-import { connectionModel, modelConnection, readConnectionCatalog, resolveBotModelSelection } from './connections.mjs';
+import { connectionModel, modelConnection, readConnectionCatalog, resolveBotModelSelection, resolveSemanticThinkingLevel } from './connections.mjs';
 import { runtimeFailure } from '../storage/runtime-records.mjs';
 
 function selectedConnection(config, selection, purpose) {
@@ -34,20 +34,16 @@ export function bindModel(config, selection, purpose = 'conversation') {
   };
 }
 
-const THINKING_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-
 export function lowestThinkingLevel(model) {
   if (!model?.reasoning) return 'off';
   if (Array.isArray(model.thinkingLevels) && model.thinkingLevels.length) {
-    for (const level of THINKING_ORDER) {
-      if (model.thinkingLevels.includes(level)) return level;
-    }
-    return model.thinkingLevels[0];
+    return resolveSemanticThinkingLevel(model.thinkingLevels, 'lowest', { fallbackLevel: 'off', reasoning: true }) || 'off';
   }
   const map = model.thinkingLevelMap;
   if (map && typeof map === 'object') {
-    for (const level of THINKING_ORDER) {
-      if (Object.hasOwn(map, level) ? map[level] !== null : level === 'off') return level;
+    const supported = Object.entries(map).filter(([, mapped]) => mapped !== null).map(([level]) => level);
+    if (supported.length) {
+      return resolveSemanticThinkingLevel(supported, 'lowest', { fallbackLevel: 'off', reasoning: true }) || 'off';
     }
   }
   return 'off';

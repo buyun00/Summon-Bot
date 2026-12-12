@@ -163,29 +163,32 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
   if (!isEggBotActor) {
     const allEngines = platform.engines?.list?.() || [];
     const catalog = (() => { try { return platform.models?.catalog?.(); } catch { return null; } })();
-    const tools = allEngines
-      .filter(eng => eng.available || (eng.enabled && eng.runtime_error))
-      .map(eng => {
-        const cap = platform.capabilityProfile?.engineSummary?.(eng.id) || null;
-        const tiers = platform.models?.engineTiersFor?.(catalog, eng.id) || null;
-        const cooldown = platform.exec?.engineCooldown?.(eng.id) || null;
-        const stamina = platform.models?.engineStaminaSummary?.(eng, catalog) || null;
-        return {
-          id: eng.id,
-          name: eng.name,
-          runtime_shape: eng.runtime_shape || 'session',
-          status: stamina?.text || (eng.available ? 'ready' : 'unavailable'),
-          ...(eng.protocol === 'acp' ? { protocol: 'acp' } : {}),
-          ...(cap?.capabilities?.length ? { capabilities: cap.capabilities } : {}),
-          ...(cap?.input_modalities?.length ? { input_modalities: cap.input_modalities } : {}),
-          ...(cap?.transport_modalities?.length && !cap?.input_modalities?.includes('image') ? { transport_modalities: cap.transport_modalities } : {}),
-          ...(cap?.best_for ? { best_for: cap.best_for } : {}),
-          ...(cap?.skills?.length ? { skills: cap.skills } : {}),
-          ...(cap?.mcp_servers?.length ? { mcp_servers: cap.mcp_servers } : {}),
-          ...(tiers && Object.keys(tiers).length ? { tiers } : {}),
-          ...(cooldown ? { cooldown } : {}),
-        };
+    const staticTools = [];
+    const liveEngines = [];
+    for (const eng of allEngines.filter(e => e.available || (e.enabled && e.runtime_error))) {
+      const cap = platform.capabilityProfile?.engineSummary?.(eng.id) || null;
+      const tiers = platform.models?.engineTiersFor?.(catalog, eng.id) || null;
+      const cooldown = platform.exec?.engineCooldown?.(eng.id) || null;
+      const stamina = platform.models?.engineStaminaSummary?.(eng, catalog) || null;
+      staticTools.push({
+        id: eng.id,
+        name: eng.name,
+        runtime_shape: eng.runtime_shape || 'session',
+        ...(eng.protocol === 'acp' ? { protocol: 'acp' } : {}),
+        ...(cap?.capabilities?.length ? { capabilities: cap.capabilities } : {}),
+        ...(cap?.input_modalities?.length ? { input_modalities: cap.input_modalities } : {}),
+        ...(cap?.transport_modalities?.length && !cap?.input_modalities?.includes('image') ? { transport_modalities: cap.transport_modalities } : {}),
+        ...(cap?.best_for ? { best_for: cap.best_for } : {}),
+        ...(cap?.skills?.length ? { skills: cap.skills } : {}),
+        ...(cap?.mcp_servers?.length ? { mcp_servers: cap.mcp_servers } : {}),
+        ...(tiers && Object.keys(tiers).length ? { tiers } : {}),
       });
+      liveEngines.push({
+        id: eng.id,
+        status: stamina?.text || (eng.available ? 'ready' : 'unavailable'),
+        ...(cooldown ? { cooldown } : {}),
+      });
+    }
 
     const discoveredTools = (platform.capabilityProfile?.discoveredTools?.() || [])
       .slice(0, 10)
@@ -271,11 +274,10 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
       }
     } catch {}
 
-    if (tools.length || discoveredTools.length || hostCaps || warmSessions.length) {
+    if (staticTools.length || discoveredTools.length || hostCaps) {
       facts.push(textMessage({
-        type: 'workbench',
-        ...(warmSessions.length ? { warm_sessions: warmSessions } : {}),
-        tools,
+        type: 'workbench_static',
+        tools: staticTools,
         ...(discoveredTools.length ? { discovered_tools: discoveredTools } : {}),
         ...(hostCaps ? {
           host_capabilities: {
@@ -283,6 +285,13 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
             ...(searchConnections.length ? { search_connections: searchConnections } : {}),
           },
         } : {}),
+      }));
+    }
+    if (liveEngines.length || warmSessions.length) {
+      facts.push(textMessage({
+        type: 'workbench_live',
+        ...(liveEngines.length ? { engines: liveEngines } : {}),
+        ...(warmSessions.length ? { warm_sessions: warmSessions } : {}),
       }));
     }
   }

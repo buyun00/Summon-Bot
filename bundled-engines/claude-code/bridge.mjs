@@ -9,10 +9,16 @@ let stopping = false;
 
 async function run(payload) {
   const exe = payload.executable || 'claude';
+  const model = typeof payload.model === 'string' && payload.model.trim() ? payload.model.trim() : '';
+  const rawEffort = typeof payload.effort === 'string' && payload.effort.trim() ? payload.effort.trim().toLowerCase() : '';
+  const effortMap = { minimal: 'low', low: 'low', medium: 'medium', high: 'high', xhigh: 'max', max: 'max' };
+  const effort = effortMap[rawEffort] || '';
   const args = [
     '--print',
     '--output-format', payload.outputFormat || 'stream-json',
     '--verbose',
+    ...(model ? ['--model', model] : []),
+    ...(effort ? ['--effort', effort] : []),
     ...(payload.sessionId ? ['--resume', String(payload.sessionId)] : []),
     ...(Array.isArray(payload.extraArgs) ? payload.extraArgs.map(String) : []),
   ];

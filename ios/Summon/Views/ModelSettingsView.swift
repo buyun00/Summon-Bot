@@ -494,6 +494,18 @@ private struct ModelEngineTierDef: Identifiable {
     let required: Bool
 }
 
+private struct ModelWorkStyleDef: Identifiable {
+    let id: String
+    let title: String
+    let desc: String
+}
+
+private let modelWorkStyleDefs: [ModelWorkStyleDef] = [
+    ModelWorkStyleDef(id: "balanced", title: "标准均衡（推荐）", desc: "主对话平衡档，独立 Pi 标准工作档"),
+    ModelWorkStyleDef(id: "economy", title: "省流", desc: "主对话轻度思考，独立 Pi 平衡档"),
+    ModelWorkStyleDef(id: "deep", title: "深度攻坚", desc: "主对话深度推理，独立 Pi 维持标准上限"),
+]
+
 private let modelChatRoleDefs: [ModelChatRoleDef] = [
     ModelChatRoleDef(id: "fast_read", title: "快读", optionalFollowFast: false),
     ModelChatRoleDef(id: "task_observer", title: "任务监督", optionalFollowFast: true),
@@ -650,6 +662,32 @@ private func formatModelTestNotice(_ res: SummonJSONValue) -> (text: String, isW
                 .disabled(busy)
 
                 if !configured.isEmpty {
+                    let currentStyle = data["workStyle"].string ?? "balanced"
+                    let currentStyleDef = modelWorkStyleDefs.first(where: { $0.id == currentStyle }) ?? modelWorkStyleDefs[0]
+                    Menu {
+                        ForEach(modelWorkStyleDefs) { style in
+                            Button("\(style.title) · \(style.desc)") {
+                                run {
+                                    data = try await store.request(
+                                        path: "/api/model-settings/routing",
+                                        method: "POST",
+                                        body: .object(["workStyle": .string(style.id), "merge": .bool(true)])
+                                    )
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Text("工作风格").foregroundStyle(.primary)
+                            Spacer()
+                            Text(currentStyleDef.title)
+                                .summonFont(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .disabled(busy)
+
                     let routing = data["roleRouting"]
                     ForEach(modelChatRoleDefs) { role in
                         chatRoleRow(key: role.id, title: role.title, optionalFollowFast: role.optionalFollowFast, routing: routing, configured: configured)
@@ -694,17 +732,21 @@ private func formatModelTestNotice(_ res: SummonJSONValue) -> (text: String, isW
                         next[key] = .object([
                             "connection_id": .string(cid),
                             "model": .string(cmodel),
-                            "thinking_level": key == "fast_read" || key == "task_observer" ? .string("off") : .string("high"),
+                            "thinking_level": .null,
                         ])
                         data = try await store.request(path: "/api/model-settings/routing", method: "POST", body: .object(["roleRouting": .object(next), "merge": .bool(true)]))
                     }
                 }
             }
         } label: {
+            let resolvedLevel = data["resolvedRoleThinking"][key].string ?? ""
+            let isManaged = key == "fast_read" || key == "task_observer"
+            let baseText = currentConnID.isEmpty && optionalFollowFast ? "跟随快读（默认）" : (currentModel.isEmpty ? connName : "\(connName) · \(currentModel)")
+            let thinkingTag = resolvedLevel.isEmpty ? "" : (isManaged ? " · 系统托管(\(resolvedLevel))" : " · \(resolvedLevel)")
             HStack {
                 Text(title).foregroundStyle(.primary)
                 Spacer()
-                Text(currentConnID.isEmpty && optionalFollowFast ? "跟随快读（默认）" : (currentModel.isEmpty ? connName : "\(connName) · \(currentModel)"))
+                Text(baseText + thinkingTag)
                     .summonFont(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
