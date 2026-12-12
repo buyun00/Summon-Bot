@@ -95,6 +95,9 @@ const codexSupplementalModels = Object.freeze([
   { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', api: 'openai-codex-responses', type: 'chat', reasoning: true, input: ['text', 'image'],
     contextWindow: 500000, maxTokens: 128000, thinkingLevelMap: solAstraCodexMap,
     compat: { supportsOpenAIGrammarTools: true, supportsAdditionalTools: true, supportsToolSearch: true, supportsMidConvoSystemMessages: true } },
+  { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', api: 'openai-codex-responses', type: 'chat', reasoning: true, input: ['text', 'image'],
+    contextWindow: 500000, maxTokens: 128000, thinkingLevelMap: solAstraCodexMap,
+    compat: { supportsOpenAIGrammarTools: true, supportsAdditionalTools: true, supportsToolSearch: true, supportsMidConvoSystemMessages: true } },
 ]);
 
 export const modelPurposes = Object.freeze(['fast_read', 'task_observer', 'conversation', 'pi_session']);
