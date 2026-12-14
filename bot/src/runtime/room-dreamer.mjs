@@ -93,8 +93,11 @@ const DREAM_SYSTEM_PROMPT = [
   '  1. 对 `open_prompts`：若本段对话已用文字回答、改变方向、彻底翻篇或任务已结案，输出 `{"message_id":"...","reason":"15字内原因"}` 关闭；**若确实仍在等用户长期提供密钥/素材/拍板且未被取消，必须保留，绝不因放得久而误关**；',
   '  2. 对 `open_ideas`：若该建议提议的约定、调整或问题在本群后续对话中已经落地或前提已过时失效，输出 `{"idea_id":"...","reason":"15字内原因"}` 退场；仍具价值待用户拍板则保留。',
   '',
+  '## 任务七：`cognition_claims` 与 `open_questions`（可选结构化认知沉淀，默认 `[]`，不增加额外模型调用）',
+  '- 若本段对话出现明确的用户指令、反例、可复验偏好（须有明确正/反用户反馈，静默与系统默认选择不计）或尚未解决的跨轮根因问题，顺带输出精简结构化条目，便于后续按作用域精准召回与空闲反思。',
+  '',
   '## 严格输出格式（只输出单个合法 JSON 对象，不加 Markdown 代码块或任何额外说明）',
-  '{"memory_ops":[{"op":"add","section":"open_loops","text":"..."},{"op":"update","id":"L1","text":"..."},{"op":"remove","id":"L2"}],"project_memory_ops":[{"topic":"pvp-server-prod","section":"项目基线与现状|生效口径与红线|实操避坑与探针口径","text":"<=300字","replaces":"可选旧表述关键字","remove":false}],"host_profile_append":[{"topic":"style-slug","section":"身份与沟通偏好|通用工程与交互红线","text":"<=220字","replaces":"可选旧表述关键字"}],"host_experience_ops":[{"topic":"tool-slug","section":"用户取向与资源原则|工具实操与避坑经验","text":"<=300字","replaces":"可选旧表述关键字","remove":false}],"knowledge_updates":[{"path":"topic-name.md","mode":"merge","section":"可选小节标题(用于原地替换)","summary":"变更简述","content":"精简 Markdown 要点"}],"close_prompts":[{"message_id":"...","reason":"15字内原因"}],"close_ideas":[{"idea_id":"...","reason":"15字内原因"}]}',
+  '{"memory_ops":[{"op":"add","section":"open_loops","text":"..."},{"op":"update","id":"L1","text":"..."},{"op":"remove","id":"L2"}],"project_memory_ops":[{"topic":"pvp-server-prod","section":"项目基线与现状|生效口径与红线|实操避坑与探针口径","text":"<=300字","replaces":"可选旧表述关键字","remove":false}],"host_profile_append":[{"topic":"style-slug","section":"身份与沟通偏好|通用工程与交互红线","text":"<=220字","replaces":"可选旧表述关键字"}],"host_experience_ops":[{"topic":"tool-slug","section":"用户取向与资源原则|工具实操与避坑经验","text":"<=300字","replaces":"可选旧表述关键字","remove":false}],"knowledge_updates":[{"path":"topic-name.md","mode":"merge","section":"可选小节标题(用于原地替换)","summary":"变更简述","content":"精简 Markdown 要点"}],"close_prompts":[{"message_id":"...","reason":"15字内原因"}],"close_ideas":[{"idea_id":"...","reason":"15字内原因"}],"cognition_claims":[{"claim_type":"instruction|fact|preference|counterexample","scope":"room|global","subject":"","proposition":"","polarity":"positive|negative","source_message_id":"","capability_tags":[]}],"open_questions":[{"decision_impact":"","unresolved_reason":"","source_message_id":"","capability_tags":[],"explicit_correction":false}]}',
 ].join('\n');
 
 function formatDateTag(ts = Date.now()) {
@@ -443,6 +446,87 @@ export class RoomDreamer {
           try {
             this.platform.field?.actOnIdea?.(ideaId, 'dismiss');
           } catch {}
+        }
+      }
+      if (this.platform.cognitionStore) {
+        // Build batch lookup map supporting full UUID, 8-char short ID, #shortId, sequence, and #sequence!
+        const candidateByRef = new Map();
+        for (const m of candidates) {
+          if (!m?.id) continue;
+          const full = String(m.id);
+          const short8 = full.slice(0, 8).toLowerCase();
+          candidateByRef.set(full, m);
+          candidateByRef.set(full.toLowerCase(), m);
+          candidateByRef.set(`#${full.toLowerCase()}`, m);
+          if (!candidateByRef.has(short8)) candidateByRef.set(short8, m);
+          if (!candidateByRef.has(`#${short8}`)) candidateByRef.set(`#${short8}`, m);
+          if (m.sequence != null) {
+            const seqStr = String(m.sequence);
+            candidateByRef.set(seqStr, m);
+            candidateByRef.set(`#${seqStr}`, m);
+          }
+        }
+        const resolveBatchMessage = rawRef => {
+          const clean = typeof rawRef === 'string' || typeof rawRef === 'number'
+            ? String(rawRef).trim().replace(/^\[|\]$/g, '').trim()
+            : '';
+          if (!clean) return null;
+          const hit = candidateByRef.get(clean)
+            || candidateByRef.get(clean.toLowerCase())
+            || candidateByRef.get(clean.replace(/^#/, '').toLowerCase());
+          if (hit) return hit;
+          const direct = this.platform.room?.getMessage?.(clean.replace(/^#/, ''));
+          return direct && direct.roomId === roomId ? direct : null;
+        };
+
+        if (Array.isArray(parsed?.cognition_claims)) {
+          for (const item of parsed.cognition_claims.slice(0, 6)) {
+            if (!item?.subject || !item?.proposition) continue;
+            if (this.hasSecret(item.subject) || this.hasSecret(item.proposition)) continue;
+            try {
+              const verifiedMsg = resolveBatchMessage(item.source_message_id);
+              const isVerifiedUserMsg = Boolean(verifiedMsg && verifiedMsg.roomId === roomId && verifiedMsg.senderId === 'user');
+              const evRef = [{
+                source_kind: isVerifiedUserMsg ? 'user_message' : 'external_event',
+                source_id: isVerifiedUserMsg ? verifiedMsg.id : `dream:${roomId}:${throughMessage.id}`,
+                room_id: roomId,
+                derived: !isVerifiedUserMsg,
+              }];
+              // Never let an unverified AI summary masquerade as a 1.0-confidence explicit user instruction!
+              const rawClaimType = item.claim_type || 'fact';
+              const effectiveClaimType = (rawClaimType === 'instruction' && !isVerifiedUserMsg) ? 'hypothesis' : rawClaimType;
+              const isNeg = item.polarity === 'negative' || effectiveClaimType === 'counterexample';
+              this.platform.cognitionStore.upsertClaim({
+                claim_type: effectiveClaimType,
+                subject: item.subject,
+                proposition: item.proposition,
+                scope: item.scope === 'global' ? { kind: 'global', id: null } : { kind: 'room', id: roomId },
+                source_room_id: roomId,
+                visibility: item.scope === 'global' ? 'shared_signal' : 'domain_private',
+                allowed_reuse: item.scope === 'global' && isVerifiedUserMsg,
+                capability_tags: Array.isArray(item.capability_tags) ? item.capability_tags : [],
+                ...(isNeg ? { negative_evidence: evRef } : { positive_evidence: evRef }),
+              });
+            } catch {}
+          }
+        }
+        if (Array.isArray(parsed?.open_questions)) {
+          for (const q of parsed.open_questions.slice(0, 4)) {
+            if (!q?.decision_impact || this.hasSecret(q.decision_impact)) continue;
+            try {
+              const qMsg = resolveBatchMessage(q.source_message_id);
+              const hasNewIndependentEvidence = Boolean(qMsg && qMsg.roomId === roomId);
+              this.platform.cognitionStore.upsertOpenQuestion({
+                decision_impact: q.decision_impact,
+                unresolved_reason: q.unresolved_reason || '',
+                room_id: roomId,
+                visibility: 'domain_private',
+                capability_tags: Array.isArray(q.capability_tags) ? q.capability_tags : [],
+                explicit_correction: Boolean(q.explicit_correction && hasNewIndependentEvidence && qMsg.senderId === 'user'),
+                bump_evidence: hasNewIndependentEvidence,
+              });
+            } catch {}
+          }
         }
       }
 

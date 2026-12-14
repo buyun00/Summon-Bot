@@ -228,6 +228,7 @@
 ### 架构、实录与核心机制
 
 - [系统总体架构](docs/ARCHITECTURE.zh-CN.md)
+- [主动协作与后台注意场设计](docs/PROACTIVE_ASSISTANCE.zh-CN.md)
 - [真实运行案例与实测指标（脱敏）](docs/REAL_WORLD_CASES.zh-CN.md)
 - [EggBot 与内置角色](docs/EGGBOT.zh-CN.md)
 - [模型路由与执行连接](docs/MODEL_CONNECTIONS.zh-CN.md)
@@ -457,6 +458,7 @@ All detailed guides are maintained in both English and Simplified Chinese:
 ### Architecture, Cases & Core
 
 - [System Architecture](docs/ARCHITECTURE.md)
+- [Proactive Assistance & Attention Architecture](docs/PROACTIVE_ASSISTANCE.md)
 - [Real-World Production Cases & Telemetry (Anonymized)](docs/REAL_WORLD_CASES.md)
 - [EggBot & Built-in Roles](docs/EGGBOT.md)
 - [Model Routing & Connections](docs/MODEL_CONNECTIONS.md)

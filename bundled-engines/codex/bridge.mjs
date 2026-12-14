@@ -62,7 +62,12 @@ async function runBridge(startPayload) {
     requests.clear();
     for (const id of prompts.keys()) emit('withdrawn', { id });
     prompts.clear();
-    emit('outcome', { status, ...(error ? { error } : {}) });
+    emit('outcome', {
+      status,
+      ...(threadModel ? { reported_model: threadModel } : {}),
+      ...(threadEffort ? { reported_effort: threadEffort } : {}),
+      ...(error ? { error } : {}),
+    });
     try { stdinRl.close(); } catch {}
     try { server.stdin.end(); } catch {}
     const doneExit = () => {
@@ -238,19 +243,25 @@ async function runBridge(startPayload) {
     if (stopping) return finish('stopped');
 
     const { text, sessionId, model, effort, sandbox = 'danger-full-access', approvalPolicy = 'never', callId } = startPayload;
+    const effectiveSandbox = sandbox === 'workspace-write' ? 'workspace-write' : sandbox;
     const response = await rpc(sessionId ? 'thread/resume' : 'thread/start', {
       cwd: process.cwd(),
       ...(model ? { model } : {}),
       ...(effort ? { config: { model_reasoning_effort: effort } } : {}),
-      ...(sandbox && sandbox !== 'inherit' ? { sandbox } : {}),
+      ...(effectiveSandbox && effectiveSandbox !== 'inherit' ? { sandbox: effectiveSandbox } : {}),
       ...(approvalPolicy && approvalPolicy !== 'inherit' ? { approvalPolicy } : {}),
       ...(sessionId ? { threadId: sessionId, excludeTurns: true } : { ephemeral: false, threadSource: 'automation', allowProviderModelFallback: false }),
     }, 60_000);
     threadId = response.thread?.id;
-    threadModel = response.model || model || null;
-    threadEffort = response.reasoningEffort || effort || null;
+    threadModel = response.model || response.thread?.model || null;
+    threadEffort = response.reasoningEffort || response.thread?.reasoningEffort || null;
     if (!threadId) throw new Error('Codex did not return a thread ID');
-    emit('session', { sessionId: threadId });
+    emit('session', {
+      sessionId: threadId,
+      ...(threadModel ? { reported_model: threadModel } : {}),
+      ...(threadEffort ? { reported_effort: threadEffort } : {}),
+      sandbox: effectiveSandbox,
+    });
     if (stopping) return finish('stopped');
 
     const receipt = await rpc('turn/start', {

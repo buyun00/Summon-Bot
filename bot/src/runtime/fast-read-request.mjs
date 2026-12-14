@@ -176,6 +176,8 @@ function buildStateSnapshots(intake, { bot, selfRole, roomId, pendingSet, curren
           title: clip(task.title || '', 100),
           intent: task.intent || 'inquiry',
           status: task.status,
+          goal_revision: task.goal_revision || 1,
+          ...(task.gate?.locked ? { gate_locked: true, gate_id: task.gate.gate_id, gate_reason: clip(task.gate.reason || '', 100) } : {}),
           owner_bot_id: task.owner_bot_id,
           steps: (task.steps || [])
             .filter(s => !['done', 'completed', 'skipped'].includes(s.status))

@@ -539,14 +539,24 @@ function openSettingsModal(tab = 'general', releasesUrl = ui.releasesUrl) {
 window.SummonOpenSettings = openSettingsModal;
 function openDisplaySettings() { return openSettingsModal('general'); }
 
-const ROOM_PROACTIVITY_LABELS = {
-  engineering: '工程克制',
-  companion: '随身陪伴',
-  off: '关闭主动',
+const ROOM_INITIATIVE_LABELS = {
+  important_only: '重要变化',
+  ambient: '自然间隙',
+  off: '关闭探索',
 };
-function roomProactivityTier(room) {
-  const tier = room?.proactivity_tier;
-  return ['engineering', 'companion', 'off'].includes(tier) ? tier : 'engineering';
+const ROOM_PRESENTATION_LABELS = {
+  work: '工作模式',
+  companion: '随身陪伴',
+};
+function roomInitiativePolicy(room) {
+  const p = room?.initiative_policy;
+  if (['important_only', 'ambient', 'off'].includes(p)) return p;
+  return isSummonHubRoom(room) ? 'ambient' : 'important_only';
+}
+function roomPresentation(room) {
+  const p = room?.room_presentation;
+  if (['work', 'companion'].includes(p)) return p;
+  return isSummonHubRoom(room) ? 'companion' : 'work';
 }
 const FIELD_DOMAIN_META = {
   'external.watch': { label: '外部追踪', cls: 'is-external' },
@@ -573,14 +583,27 @@ function renderFieldPanelBody() {
   }
   const tensions = Array.isArray(ov?.tensions) ? ov.tensions : [];
   const ideas = Array.isArray(ov?.ideas) ? ov.ideas : [];
+  const mandates = Array.isArray(ov?.mandates) ? ov.mandates : (Array.isArray(state.mandates) ? state.mandates : []);
   const pulse = Array.isArray(ov?.recent_pulse) ? ov.recent_pulse : [];
   const stats = ov?.wake_stats || { glances_last_hour: 0, private_mains_last_hour: 0, tripped: false };
+  const cogSummary = ov?.cognition_summary || {};
+  const proactive = ov?.proactive_settings || state.proactiveSettings || {};
+  const l4Shadow = Boolean(proactive.l4_shadow_enabled);
+  const tensionTypeLabel = type => ({ cognitive: '认知', action: '动作', interaction: '交互' }[type] || '');
+  const mandateStatusLabel = status => ({ draft: '待确认', active: '生效中', paused: '已暂停', revoked: '已撤销', expired: '已过期' }[status] || status || '未知');
 
   const controlsHtml = `<section class="field-stats-card" aria-label="后台运行统计">
     <div class="field-stats-row">
       <span class="field-stat-chip">近 1 小时轻瞄：<strong>${Number(stats.glances_last_hour) || 0}</strong> 次</span>
       <span class="field-stat-chip">后台私有处理：<strong>${Number(stats.private_mains_last_hour) || 0}</strong> 次</span>
       <span class="field-stat-chip ${stats.tripped ? 'is-tripped' : ''}">熔断保护：<strong>${stats.tripped ? '冷却中' : '正常'}</strong></span>
+      <span class="field-stat-chip">经验案例：<strong>${Number(cogSummary.work_cases) || 0}</strong></span>
+      <span class="field-stat-chip">待澄清：<strong>${Number(cogSummary.open_questions) || 0}</strong></span>
+      <span class="field-stat-chip">影子决策：<strong>${Number(cogSummary.shadow_decisions) || 0}</strong></span>
+    </div>
+    <div class="field-stats-row" style="margin-top:8px;justify-content:space-between;align-items:center">
+      <span class="subtle" style="font-size:12px">L4 影子评估模式：${l4Shadow ? '已开启（仅记录预判，不触发自主反思）' : '已关闭（正常按效用触发）'}</span>
+      <button type="button" class="secondary-button small-button" data-action="toggle-l4-shadow" data-enabled="${l4Shadow ? '0' : '1'}">${l4Shadow ? '切回正式触发' : '开启影子评估'}</button>
     </div>
   </section>`;
 
@@ -592,6 +615,7 @@ function renderFieldPanelBody() {
     <div class="field-list">
       ${tensions.length ? tensions.map(item => {
         const meta = FIELD_DOMAIN_META[item.domain] || { label: item.domain || '事项', cls: '' };
+        const typeTag = tensionTypeLabel(item.tension_type);
         const room = item.room_id ? roomById(item.room_id) : null;
         const ownerName = item.delivery_owner ? nameOf(item.delivery_owner) : (item.owner_hint ? `待认领 · 建议 ${nameOf(item.owner_hint)}` : '待对口伙伴认领');
         const stepCount = Array.isArray(item.contributions) ? item.contributions.length : 0;
@@ -603,6 +627,7 @@ function renderFieldPanelBody() {
           <div class="field-card-top">
             <div class="field-card-badges">
               <span class="field-domain-pill ${meta.cls}">${esc(meta.label)}</span>
+              ${typeTag ? `<span class="field-subject-tag">${esc(typeTag)}</span>` : ''}
               ${item.subject ? `<span class="field-subject-tag">${esc(item.subject)}</span>` : ''}
             </div>
             <button type="button" class="secondary-button small-button" data-action="dismiss-field-tension" data-id="${esc(item.id)}" data-revision="${esc(item.revision ?? 1)}">不再盯</button>
@@ -617,6 +642,42 @@ function renderFieldPanelBody() {
           </div>
         </article>`;
       }).join('') : '<div class="field-empty">当前没有活跃的后台注意场线索。</div>'}
+    </div>
+  </section>`;
+
+  const mandatesHtml = `<section class="field-section">
+    <div class="field-section-head">
+      <h3>常驻自主授权 · Mandates（${mandates.length}）</h3>
+      <span class="subtle" style="font-size:12px">带边界、预算与隔离约束的自主执行授权</span>
+    </div>
+    <div class="field-list">
+      ${mandates.length ? mandates.map(item => {
+        const room = item.room_id ? roomById(item.room_id) : null;
+        const ledger = item.usage_ledger || {};
+        const statusText = mandateStatusLabel(item.status);
+        const canConfirm = item.status === 'draft';
+        const canPause = item.status === 'active';
+        const canResume = item.status === 'paused';
+        const canRevoke = item.status === 'draft' || item.status === 'active' || item.status === 'paused';
+        return `<article class="field-card">
+          <div class="field-card-top">
+            <div class="field-card-title">${esc(item.title || item.id)}</div>
+            <span class="field-domain-pill">${esc(statusText)} · v${esc(item.version ?? 1)}</span>
+          </div>
+          ${item.goal_summary || item.scope_summary ? `<div class="field-card-summary">${esc(item.goal_summary || item.scope_summary)}</div>` : ''}
+          <div class="field-card-meta">
+            ${room ? `<button type="button" class="text-button" data-action="jump-field-room" data-room="${esc(room.id)}">群：${esc(room.name)}</button>` : '<span>跨群委托</span>'}
+            <span>已执行 ${Number(ledger.total_runs) || 0} 次 · ${Number(ledger.total_minutes) || 0} 分钟</span>
+            ${item.expires_at ? `<span>到期 ${esc(formatTime(item.expires_at, true))}</span>` : ''}
+          </div>
+          <div class="field-card-actions">
+            ${canConfirm ? `<button type="button" class="primary-button small-button" data-action="mandate-action" data-id="${esc(item.id)}" data-version="${esc(item.version ?? 1)}" data-mandate-action="confirm">确认授权</button>` : ''}
+            ${canPause ? `<button type="button" class="secondary-button small-button" data-action="mandate-action" data-id="${esc(item.id)}" data-version="${esc(item.version ?? 1)}" data-mandate-action="pause">暂停</button>` : ''}
+            ${canResume ? `<button type="button" class="primary-button small-button" data-action="mandate-action" data-id="${esc(item.id)}" data-version="${esc(item.version ?? 1)}" data-mandate-action="resume">恢复</button>` : ''}
+            ${canRevoke ? `<button type="button" class="text-button" data-action="mandate-action" data-id="${esc(item.id)}" data-version="${esc(item.version ?? 1)}" data-mandate-action="revoke">撤销</button>` : ''}
+          </div>
+        </article>`;
+      }).join('') : '<div class="field-empty">暂无常驻自主授权，所有自主执行均需明确授权并受边界约束。</div>'}
     </div>
   </section>`;
 
@@ -657,7 +718,7 @@ function renderFieldPanelBody() {
     <div class="field-pulse-tags">${pulse.map(p => `<span class="field-pulse-chip" title="${esc(p.tag)}">${esc(p.summary || p.tag)}</span>`).join('')}</div>
   </section>` : '';
 
-  return controlsHtml + tensionsHtml + ideasHtml + pulseHtml;
+  return controlsHtml + tensionsHtml + mandatesHtml + ideasHtml + pulseHtml;
 }
 function renderFieldPanelShell() {
   return `<div class="field-modal-header">
@@ -799,7 +860,15 @@ function saveRoomOpenedAt(roomId, ts = Date.now()) {
     localStorage.setItem(PRESENCE_ROOM_OPENED_KEY, JSON.stringify(map));
   } catch {}
 }
-function reportPresenceTransition(type, { roomId = null } = {}) {
+let composingActiveRoomId = null;
+let composingLastSentAt = 0;
+let composingStopTimer = null;
+const COMPOSING_RENEW_MS = 5_000;
+const VISIBILITY_QUEUE_KEY = 'summon:pending-visibility:v1';
+let visibilityFlushTimer = null;
+const sentVisibilityKeys = new Set();
+
+function reportPresenceTransition(type, { roomId = null, composing = undefined } = {}) {
   if (!ui.protocolReady || navigator.onLine === false) return;
   const activeRoomId = type !== 'hidden' && isPresenceActivelyViewing() && ui.view === 'chat' && !ui.creatingRoom
     ? (roomId || ui.roomId || null)
@@ -809,8 +878,123 @@ function reportPresenceTransition(type, { roomId = null } = {}) {
     device_id: presenceDeviceId(),
     active_room_id: activeRoomId,
     ...(roomId ? { room_id: roomId } : (activeRoomId ? { room_id: activeRoomId } : {})),
+    ...(composing !== undefined ? { composing: Boolean(composing) } : {}),
   };
   void api('/api/presence/transition', 'POST', payload).catch(() => {});
+}
+function reportComposingSignal(roomId, active) {
+  if (!roomId || !ui.protocolReady || navigator.onLine === false) return;
+  const now = Date.now();
+  if (active) {
+    if (composingStopTimer) { clearTimeout(composingStopTimer); composingStopTimer = null; }
+    if (composingActiveRoomId !== roomId || now - composingLastSentAt >= COMPOSING_RENEW_MS) {
+      composingActiveRoomId = roomId;
+      composingLastSentAt = now;
+      reportPresenceTransition('heartbeat', { roomId, composing: true });
+    }
+    composingStopTimer = setTimeout(() => {
+      composingStopTimer = null;
+      if (composingActiveRoomId === roomId) {
+        composingActiveRoomId = null;
+        reportPresenceTransition('heartbeat', { roomId, composing: false });
+      }
+    }, 8_000);
+  } else if (composingActiveRoomId === roomId || !roomId) {
+    if (composingStopTimer) { clearTimeout(composingStopTimer); composingStopTimer = null; }
+    const targetRoom = composingActiveRoomId || roomId;
+    composingActiveRoomId = null;
+    if (targetRoom) reportPresenceTransition('heartbeat', { roomId: targetRoom, composing: false });
+  }
+}
+function readPendingVisibilityMap() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(VISIBILITY_QUEUE_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch { return {}; }
+}
+function savePendingVisibilityMap(map) {
+  try { localStorage.setItem(VISIBILITY_QUEUE_KEY, JSON.stringify(map)); } catch {}
+}
+function collectVisibleDeliveryResults(roomId) {
+  const results = [];
+  const scroller = $('.messages');
+  if (!scroller || !roomId || document.hidden || ui.messagesRoomId !== roomId) return results;
+  const viewRect = scroller.getBoundingClientRect();
+  if (viewRect.height <= 0) return results;
+  const isNodeVisible = node => {
+    const rect = node.getBoundingClientRect();
+    return rect.height > 0 && rect.bottom > viewRect.top + 8 && rect.top < viewRect.bottom - 8;
+  };
+  for (const node of $$('[data-result-id]', scroller)) {
+    const foldParent = node.closest('details.bubble-fold');
+    if (foldParent && !foldParent.open) continue; // Unexpanded fold items never count as displayed!
+    if (!isNodeVisible(node)) continue;
+    const result_id = node.dataset.resultId;
+    const result_revision = Number(node.dataset.resultRevision || 1);
+    if (result_id) results.push({ result_id, result_revision, room_id: roomId });
+  }
+  return results;
+}
+function scheduleVisibilitySnapshot(roomId = ui.roomId) {
+  if (!roomId || ui.view !== 'chat' || document.hidden) return;
+  if (visibilityFlushTimer) clearTimeout(visibilityFlushTimer);
+  visibilityFlushTimer = setTimeout(() => {
+    visibilityFlushTimer = null;
+    void flushVisibilitySnapshot(roomId);
+  }, 800);
+}
+async function flushVisibilitySnapshot(roomId = ui.roomId) {
+  if (!roomId || !ui.protocolReady) return;
+  const visibleResults = collectVisibleDeliveryResults(roomId);
+  const lastSeq = ui.messages.at(-1)?.sequence ?? null;
+  const pending = readPendingVisibilityMap();
+  const bucket = pending[roomId] || { last_read_seq: 0, results: {} };
+  if (Number.isSafeInteger(lastSeq) && lastSeq > (bucket.last_read_seq || 0)) bucket.last_read_seq = lastSeq;
+  for (const item of visibleResults) {
+    const k = `${item.result_id}:v${item.result_revision}`;
+    if (!sentVisibilityKeys.has(`${roomId}:${k}`)) {
+      bucket.results[k] = item;
+    }
+  }
+  const unsentItems = Object.values(bucket.results || {});
+  if (!unsentItems.length && !bucket.last_read_seq) return;
+  if (navigator.onLine === false) {
+    pending[roomId] = bucket;
+    savePendingVisibilityMap(pending);
+    return;
+  }
+  const chunk = unsentItems.slice(0, 64);
+  try {
+    await api('/api/delivery/visibility', 'POST', {
+      device_id: presenceDeviceId(),
+      room_id: roomId,
+      ...(bucket.last_read_seq ? { last_read_seq: bucket.last_read_seq } : {}),
+      visible_results: chunk,
+    });
+    const sentKeys = new Set();
+    for (const item of chunk) {
+      const k = `${item.result_id}:v${item.result_revision}`;
+      sentKeys.add(k);
+      sentVisibilityKeys.add(`${roomId}:${k}`);
+    }
+    const latestPending = readPendingVisibilityMap();
+    const latestBucket = latestPending[roomId] || bucket;
+    const remainingResults = {};
+    for (const [k, v] of Object.entries(latestBucket.results || {})) {
+      if (!sentKeys.has(k)) remainingResults[k] = v;
+    }
+    if (Object.keys(remainingResults).length) {
+      latestPending[roomId] = { last_read_seq: 0, results: remainingResults };
+      savePendingVisibilityMap(latestPending);
+      scheduleVisibilitySnapshot(roomId);
+    } else {
+      delete latestPending[roomId];
+      savePendingVisibilityMap(latestPending);
+    }
+  } catch {
+    pending[roomId] = bucket;
+    savePendingVisibilityMap(pending);
+  }
 }
 function cancelIdleGapPresence() {
   if (presenceIdleTimer) { clearTimeout(presenceIdleTimer); presenceIdleTimer = null; }
@@ -826,6 +1010,9 @@ function scheduleIdleGapPresence(roomId) {
 }
 function recordRoomOpenedPresence(roomId) {
   if (!roomId) return;
+  if (composingActiveRoomId && composingActiveRoomId !== roomId) {
+    reportComposingSignal(composingActiveRoomId, false);
+  }
   const now = Date.now();
   const prev = Number(readRoomOpenedMap()[roomId] || 0);
   saveRoomOpenedAt(roomId, now);
@@ -834,13 +1021,15 @@ function recordRoomOpenedPresence(roomId) {
   } else {
     reportPresenceTransition('heartbeat', { roomId });
   }
+  scheduleVisibilitySnapshot(roomId);
 }
 function handleWindowPresenceChange(visible) {
   const now = Date.now();
   if (!visible) {
     cancelIdleGapPresence();
+    reportComposingSignal(composingActiveRoomId, false);
     try { localStorage.setItem(PRESENCE_HIDDEN_KEY, String(now)); } catch {}
-    reportPresenceTransition('hidden');
+    reportPresenceTransition('hidden', { composing: false });
     return;
   }
   let hiddenAt = 0;
@@ -2947,18 +3136,25 @@ async function openRoomEdit() {
   if (!room || isArchivedRoom(room)) return;
   const old = room.members.filter(id => id !== 'user');
   const workspaceField = room.mode === 'group' ? await roomWorkspaceField(room.workspace?.id) : '';
-  const currentTier = roomProactivityTier(room);
-  const proactivityField = selectField('主动提醒档位', 'proactivity_tier', [
-    { value: 'engineering', label: '工程克制（默认 · 仅重要悬念与变化）' },
-    { value: 'companion', label: '随身陪伴（顺着空闲气口自然提醒，隐藏工程任务卡）' },
-    { value: 'off', label: '关闭主动（仅响应对话与显式定时提醒）' },
-  ], currentTier, '控制本群 Bot 在后台气口的主动性；随时可切换，不影响你显式创建的定时提醒。');
-  openModal('编辑会话', '', field('会话名称', 'title', room.name, { placeholder:'留空保留原名称' }) + workspaceField + proactivityField + memberChoices(old), async data => {
+  const currentPolicy = roomInitiativePolicy(room);
+  const currentPres = roomPresentation(room);
+  const policyField = selectField('主动探索与提醒策略', 'initiative_policy', [
+    { value: 'important_only', label: '重要变化（默认 · 按需探索，仅提示重要变化）' },
+    { value: 'ambient', label: '自然间隙（按需探索，在自然间隙提示）' },
+    { value: 'off', label: '关闭探索（关闭隐式探索与提醒，保留显式任务与定时职责）' },
+  ], currentPolicy, '控制是否探索及何时主动提醒；不会自动授予执行权限。');
+  const presField = selectField('界面展示方式', 'room_presentation', [
+    { value: 'work', label: '工作模式（保留任务栏，只引入当前问题需要的材料）' },
+    { value: 'companion', label: '随身陪伴（可带入获准近况，折叠任务栏，保留确认与撤销入口）' },
+  ], currentPres, '仅控制界面展示与近况带入，切换展示方式不会打开已关闭的探索。');
+  openModal('编辑会话', '', field('会话名称', 'title', room.name, { placeholder:'留空保留原名称' }) + workspaceField + policyField + presField + memberChoices(old), async data => {
     const selected = data.getAll('members'), previous = old.filter(id => botById(id)), title = data.get('title').trim();
-    const nextTier = String(data.get('proactivity_tier') || currentTier);
+    const nextPolicy = String(data.get('initiative_policy') || currentPolicy);
+    const nextPres = String(data.get('room_presentation') || currentPres);
     await api(roomPath(room.id), 'PATCH', { revision:room.revision, ...(title && title !== room.name ? { title } : {}),
       ...(workspaceField && data.get('workspace') !== (room.workspace?.id || '') ? {workspace:data.get('workspace') || null} : {}),
-      ...(nextTier !== currentTier ? { proactivity_tier: nextTier } : {}),
+      ...(nextPolicy !== currentPolicy ? { initiative_policy: nextPolicy } : {}),
+      ...(nextPres !== currentPres ? { room_presentation: nextPres } : {}),
       add_members:selected.filter(id => !old.includes(id)), remove_members:previous.filter(id => !selected.includes(id)) });
   });
 }
@@ -3772,6 +3968,42 @@ async function act(action, element) {
     }
     return;
   }
+  if (action === 'toggle-l4-shadow') {
+    const nextEnabled = element.dataset.enabled === '1';
+    element.disabled = true;
+    try {
+      const saved = await api('/api/proactive-settings', 'PATCH', { l4_shadow_enabled: nextEnabled });
+      state.proactiveSettings = saved;
+      toast(nextEnabled ? '已开启 L4 影子评估模式' : '已切回正式主动触发模式');
+      await loadFieldOverview({ silent: true });
+    } catch (error) {
+      toast(error.message || '切换失败', true);
+    } finally {
+      element.disabled = false;
+    }
+    return;
+  }
+  if (action === 'mandate-action') {
+    const id = element.dataset.id;
+    const mandateAction = element.dataset.mandateAction;
+    const ver = element.dataset.version ? Number(element.dataset.version) : undefined;
+    if (!id || !mandateAction) return;
+    element.disabled = true;
+    try {
+      await api(`/api/mandates/${encodeURIComponent(id)}/${encodeURIComponent(mandateAction)}`, 'POST', {
+        ...(Number.isSafeInteger(ver) ? { version: ver } : {}),
+      });
+      const label = { confirm: '已确认常驻授权', pause: '已暂停授权并停止关联实验', resume: '已恢复授权', revoke: '已撤销授权并停止关联实验' }[mandateAction] || '已更新授权';
+      toast(label);
+      await loadFieldOverview({ silent: true });
+      scheduleRefresh(120);
+    } catch (error) {
+      toast(error.message || '授权操作失败', true);
+    } finally {
+      element.disabled = false;
+    }
+    return;
+  }
   if (action === 'jump-field-room') {
     const targetRoomId = element.dataset.room;
     if (!targetRoomId) return;
@@ -4249,8 +4481,16 @@ async function act(action, element) {
   if (action === 'approve-room-gate') {
     if (!ui.roomId) return;
     const taskId = element.dataset.taskId || null;
+    const gateId = element.dataset.gateId || null;
+    const goalRev = element.dataset.goalRevision ? Number(element.dataset.goalRevision) : null;
+    const taskRev = element.dataset.taskRevision ? Number(element.dataset.taskRevision) : null;
     const targetRoomId = ui.roomId;
-    const result = await api(roomPath(targetRoomId) + '/tasks' + (taskId ? '/' + encodeURIComponent(taskId) : ''), 'POST', { action: 'approve_gate' });
+    const result = await api(roomPath(targetRoomId) + '/tasks' + (taskId ? '/' + encodeURIComponent(taskId) : ''), 'POST', {
+      action: 'approve_gate',
+      ...(gateId ? { gate_id: gateId } : {}),
+      ...(goalRev != null ? { goal_revision: goalRev } : {}),
+      ...(taskRev != null ? { revision: taskRev } : {}),
+    });
     if (result?.work_state) applyRoomWorkState(targetRoomId, result.work_state);
     ui.workMenuOpen = false;
     toast('已继续下一阶段');
@@ -4276,9 +4516,16 @@ async function act(action, element) {
   if (action === 'resume-room-task') {
     if (!ui.roomId) return;
     const targetRoomId = ui.roomId;
-    const taskId = element.dataset.taskId || selectedRoomTask(roomById(targetRoomId))?.id;
+    const taskObj = element.dataset.taskId
+      ? (roomById(targetRoomId)?.tasks || []).find(t => t.id === element.dataset.taskId)
+      : selectedRoomTask(roomById(targetRoomId));
+    const taskId = element.dataset.taskId || taskObj?.id;
     if (!taskId) return;
-    const result = await api(roomPath(targetRoomId) + '/tasks/' + encodeURIComponent(taskId), 'POST', { action: 'resume' });
+    const result = await api(roomPath(targetRoomId) + '/tasks/' + encodeURIComponent(taskId), 'POST', {
+      action: 'resume',
+      ...(taskObj?.goal_revision ? { goal_revision: taskObj.goal_revision } : {}),
+      ...(taskObj?.revision != null ? { revision: taskObj.revision } : {}),
+    });
     if (result?.work_state) applyRoomWorkState(targetRoomId, result.work_state);
     ui.workMenuOpen = false;
     toast('已继续推进');
@@ -4729,10 +4976,14 @@ document.addEventListener('input', event => {
     if (isRichComposer(el)) {
       const read = readComposerEditor(el);
       if (!read.text && !read.mentionIds.length && el.innerHTML) el.innerHTML = '';
-      if (form?.dataset.roomId) ui.drafts[composerKey(form.dataset.roomId)] = read.text;
+      if (form?.dataset.roomId) {
+        ui.drafts[composerKey(form.dataset.roomId)] = read.text;
+        reportComposingSignal(form.dataset.roomId, Boolean(read.text.trim()));
+      }
       syncComposerMentionPopover(el);
     } else if (form?.dataset.roomId) {
       ui.drafts[composerKey(form.dataset.roomId)] = el.value;
+      reportComposingSignal(form.dataset.roomId, Boolean(el.value.trim()));
     }
     resizeComposer(el);
     schedulePersistClientSession(500);
@@ -5107,6 +5358,7 @@ async function submitRoomMessage(form) {
   const { text, mentionIds } = readComposerEditor(editor);
   const attachments = attachmentDrafts(room.id), references = ui.draftReferences[composerKey(room.id)] || [];
   if (!text.trim() && !attachments.length && !references.length) return;
+  reportComposingSignal(room.id, false);
   closeComposerMentionPopover();
   if (isSummonHubRoom(room) && ui.hubCrossReply) {
     const target = ui.hubCrossReply;
@@ -5734,6 +5986,7 @@ function markCurrentRoomRead() {
     markers[ui.roomId] = { createdAt:last.createdAt, sequence:last.sequence }; saveRoomReadMarkers();
     renderTopbar();
   }
+  scheduleVisibilitySnapshot(ui.roomId);
 }
 function compareMessagePosition(message, marker) {
   if (!marker) return 1;
@@ -7492,7 +7745,7 @@ function renderHubNotificationBubble(message, roomId) {
   const foldHtml = foldedItems
     ? `<details class="bubble-fold">
         <summary>已合并近 20 分钟内 ${foldedItems.length} 条同类动态</summary>
-        <ul class="bubble-fold-list">${foldedItems.map(it => `<li>
+        <ul class="bubble-fold-list">${foldedItems.map(it => `<li ${it.delivery_meta?.result_id ? `data-result-id="${esc(it.delivery_meta.result_id)}" data-result-revision="${esc(it.delivery_meta.result_revision || 1)}"` : ''}>
           <span class="bubble-fold-time">${esc(it.at ? formatTime(it.at) : '')}</span>
           <span class="bubble-fold-text">${esc(it.summary || '')}</span>
           ${canJumpSource && it.source_message_id ? `<button type="button" class="text-button" data-action="jump-card-source" data-room="${esc(card.source_room_id)}" data-msg-id="${esc(it.source_message_id)}">定位</button>` : ''}
@@ -7505,6 +7758,21 @@ function renderHubNotificationBubble(message, roomId) {
     footHtml = `<div class="bubble-source-foot">
       <button type="button" class="bubble-source-link" data-action="jump-card-source" data-room="${esc(card.source_room_id)}" data-msg-id="${esc(card.source_message_id || '')}">去「${esc(sourceRoom.name)}」↗</button>
     </div>`;
+  } else if (kind === 'mandate') {
+    if (card.status === 'open') {
+      footHtml = `<div class="bubble-action-row">
+        <button type="button" class="bubble-action-btn" data-action="hub-card-action" data-id="${esc(message.id)}" data-card-action="revoke_mandate">拒绝/撤销</button>
+        <button type="button" class="bubble-action-btn is-primary" data-action="hub-card-action" data-id="${esc(message.id)}" data-card-action="confirm_mandate">确认授权（v${esc(card.mandate_version || 1)}）</button>
+      </div>`;
+    } else if (card.status === 'confirmed') {
+      footHtml = `<div class="bubble-action-row">
+        <span class="bubble-settled-note">${esc(card.status_label || '已授权生效')}</span>
+        <button type="button" class="bubble-action-btn" data-action="hub-card-action" data-id="${esc(message.id)}" data-card-action="pause_mandate">暂停委托</button>
+        <button type="button" class="bubble-action-btn" data-action="hub-card-action" data-id="${esc(message.id)}" data-card-action="revoke_mandate">撤销委托</button>
+      </div>`;
+    } else if (card.status_label) {
+      footHtml = `<div class="bubble-source-foot"><span class="bubble-settled-note">${esc(card.status_label)}</span></div>`;
+    }
   } else if (kind === 'reminder') {
     if (!isActed) {
       footHtml = `<div class="bubble-action-row">
@@ -7516,7 +7784,11 @@ function renderHubNotificationBubble(message, roomId) {
     }
   }
 
-  return `<article data-message-id="${esc(message.id)}" data-motion-key="message:${esc(message.clientId || message.id)}"
+  const cardResultMeta = card.delivery_meta || message.delivery_meta || null;
+  const resultAttrs = cardResultMeta?.result_id
+    ? `data-result-id="${esc(cardResultMeta.result_id)}" data-result-revision="${esc(cardResultMeta.result_revision || 1)}"`
+    : '';
+  return `<article data-message-id="${esc(message.id)}" ${resultAttrs} data-motion-key="message:${esc(message.clientId || message.id)}"
       class="chat-message incoming in-group hub-bubble is-${esc(kind)} ${card.urgent ? 'is-urgent' : ''}">
     ${avatarSlot}
     <div class="bubble-column">
@@ -7923,7 +8195,7 @@ function mountOrPatchChat(main, activeChatKey) {
   const workingBotIds = new Set(liveWorkItems.map(item => item.botId));
   const timeline = mergedRoomMessages(ui.roomId, ui.messages);
   const timelineCtx = buildTimelineCtx(timeline);
-  const isCompanion = isHub || roomProactivityTier(room) === 'companion';
+  const isCompanion = isHub || roomPresentation(room) === 'companion';
   const accent = currentAccent();
   const isReady = ui.messagesRoomId === room.id;
 
@@ -8826,7 +9098,7 @@ function renderRoomExecutionDrawer(room, liveItems) {
 
   const gateActionHtml = lockedTask ? `
     <div class="work-gate-action">
-      <button type="button" class="work-gate-approve-btn" data-action="approve-room-gate" data-task-id="${esc(lockedTask.id)}">继续下一阶段</button>
+      <button type="button" class="work-gate-approve-btn" data-action="approve-room-gate" data-task-id="${esc(lockedTask.id)}" ${lockedTask.gate?.gate_id ? `data-gate-id="${esc(lockedTask.gate.gate_id)}"` : ''} data-goal-revision="${esc(lockedTask.goal_revision || 1)}" data-task-revision="${esc(lockedTask.revision ?? 0)}">继续下一阶段</button>
     </div>
   ` : stalledTask ? `
     <div class="work-gate-action">
@@ -8843,7 +9115,7 @@ function renderRoomExecutionDrawer(room, liveItems) {
 }
 
 function renderUnifiedWorkBand(room, items, work, drawerOpen) {
-  const isCompanion = roomProactivityTier(room) === 'companion';
+  const isCompanion = roomPresentation(room) === 'companion';
   const ws = isCompanion ? null : currentRoomWorkState(room);
   const summary = ws?.summary || null;
 
@@ -9026,7 +9298,7 @@ function patchChatComposer(refs, room, members, liveWorkItems, liveWork) {
   const hasStructuredPrompt = pendingItems.some(it => it.type === 'prompt');
   const pendingPromptDock = hasStructuredPrompt ? renderPendingPromptDock(room) : '';
   const topPendingReply = pendingItems.find(it => it.type === 'reply');
-  const task = roomProactivityTier(room) === 'companion' ? null : selectedRoomTask(room);
+  const task = roomPresentation(room) === 'companion' ? null : selectedRoomTask(room);
   const hasTaskWaitingUser = pendingItems.some(it => it.type === 'task_waiting') || Boolean(
     task && !task.gate?.locked && !task.user_replied_at && !task.runtime_status &&
     (task.status === 'awaiting_user' || (task.status === 'waiting' && (
@@ -9336,9 +9608,10 @@ function renderDetailPanel(room, bot) {
     : archived
       ? `<div class="detail-panel-footer"><button type="button" class="primary-button" data-action="restore-room" data-id="${esc(room.id)}">移出归档</button><button type="button" class="secondary-button" data-action="copy-conversation">复制文字</button>${room.deletable ? '<button type="button" class="text-button" data-action="delete-group">删除群聊</button>' : ''}</div>`
       : `<div class="detail-panel-footer"><button type="button" class="secondary-button" data-action="edit-room">编辑会话</button><button type="button" class="secondary-button" data-action="copy-conversation">复制文字</button>${room.deletable ? '<button type="button" class="text-button" data-action="delete-group">删除群聊</button>' : ''}</div>`;
-  const roomTier = roomProactivityTier(room);
+  const roomPolicy = roomInitiativePolicy(room);
+  const roomPres = roomPresentation(room);
   const tierBadge = !bot
-    ? `<button type="button" class="proactivity-tier-pill is-${esc(roomTier)}" data-action="edit-room" title="点击编辑会话并切换主动提醒档位">主动档位：${esc(ROOM_PROACTIVITY_LABELS[roomTier] || '工程克制')}</button>`
+    ? `<button type="button" class="proactivity-tier-pill is-${esc(roomPolicy)}" data-action="edit-room" title="点击编辑会话并切换探索策略与展示方式">${esc(ROOM_INITIATIVE_LABELS[roomPolicy] || '重要变化')} · ${esc(ROOM_PRESENTATION_LABELS[roomPres] || '工作模式')}</button>`
     : '';
   return `<aside class="detail-panel" data-section="${esc(tab + ':' + (bot?.id || room.id))}"><div class="detail-panel-inner">
     <div class="detail-panel-toolbar">${toolbarLeft}<button class="round-button" data-action="close-details" aria-label="关闭详情">${icon('close',20)}</button></div>
@@ -9780,7 +10053,15 @@ setInterval(() => {
   }
 }, 30000);
 window.addEventListener('offline', () => { setProtocol(false, '当前离线。草稿和待确认的发送已保留。'); persistClientSession(); });
-window.addEventListener('online', () => syncActiveView());
+window.addEventListener('online', () => {
+  syncActiveView();
+  for (const rid of Object.keys(readPendingVisibilityMap())) void flushVisibilitySnapshot(rid);
+});
+document.addEventListener('toggle', event => {
+  if (event.target?.matches?.('details.bubble-fold') && event.target.open && ui.roomId) {
+    scheduleVisibilitySnapshot(ui.roomId);
+  }
+}, true);
 document.addEventListener('input', event => {
   notePresenceInteraction();
   if (event.target?.id === 'message-input') cancelIdleGapPresence();

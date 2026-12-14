@@ -305,6 +305,34 @@ export async function executeTool(platform, name, rawArgs, input) {
       const binding = platform.manager.selectModelBinding(args.model);
       await platform.models.ensureBotModelVision(binding);
     }
+    // Lazy natural-language gate release pre-evaluation runs strictly OUTSIDE the SQLite transaction (Section 4.3 / R04).
+    // IMPORTANT: This ONLY evaluates & caches the semantic verdict; actual evidence consumption + gate unlock happens
+    // atomically INSIDE platform.store.transaction(() => platform.write(...)) AFTER role/permission & argument checks!
+    if (name === 'update_task' && args.release_message_id && context.actor.kind === 'bot') {
+      const roomId = idOf(args.room, 'room');
+      const explicitTask = args.task_id ? platform.tasks.get(args.task_id) : null;
+      const targetLocked = (explicitTask && explicitTask.room_id === roomId && explicitTask.gate?.locked)
+        ? explicitTask
+        : platform.tasks.findLockedGateForRoom(roomId, explicitTask?.id || null);
+      if (targetLocked) {
+        const roomRec = platform.store.get('rooms', roomId);
+        const isSteward = roomRec ? platform.tasks.isStewardActor(roomRec, context.actor, explicitTask || targetLocked) : false;
+        if (isSteward) {
+          const verified = await platform.tasks.prepareNaturalLanguageReleaseAsync({
+            roomId,
+            task: targetLocked,
+            releaseMessageId: args.release_message_id,
+            actor: context.actor,
+          });
+          if (!verified.approved) {
+            reject('gate_locked', `目标「${targetLocked.title}」的阶段门禁放行核验未通过：${verified.reason}`, 409, {
+              gate_id: targetLocked.gate?.gate_id,
+              reason_code: verified.code,
+            });
+          }
+        }
+      }
+    }
     const result = platform.store.transaction(() => {
       const value = platform.write(name, args, context, record, workspaceFile);
       platform.calls.finish(record.id, 'completed', value);
@@ -502,7 +530,7 @@ export function write(platform, name, args, context, call, workspaceFile) {
     if (sendResult?.message) {
       const msgTaskId = sendResult.message.taskId || args.task_id || null;
       if (actor.kind === 'user') {
-        platform.tasks.onUserMessage(id, msgTaskId, { isPromptResponse: Boolean(sendResult.message.promptResponse) });
+        platform.tasks.onUserMessage(id, msgTaskId, { isPromptResponse: Boolean(sendResult.message.promptResponse), messageId: sendResult.message.id });
         platform.runtime?.taskObserver?.onRoomMessage?.(id, sendResult.message, { isUser: true });
       } else if (sendResult.message.internalOnly) {
         if (msgTaskId) platform.tasks.recordHandoffActivity(msgTaskId, sendResult.message);

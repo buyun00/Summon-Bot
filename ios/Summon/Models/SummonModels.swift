@@ -156,6 +156,13 @@ struct SummonMessageAck: Codable, Equatable, Sendable, Identifiable {
     var id: String { botId }
 }
 
+struct SummonDeliveryMeta: Codable, Equatable, Hashable, Sendable {
+    var result_id: String
+    var result_revision: Int?
+
+    var resolvedRevision: Int { result_revision ?? 1 }
+}
+
 struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
     var id: String
     var roomId: String
@@ -178,6 +185,16 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
     var promptResponse: SummonJSONValue?
     var promptAnswer: SummonJSONValue?
     var card: SummonJSONValue? = nil
+    var delivery_meta: SummonDeliveryMeta? = nil
+
+    var effectiveDeliveryMeta: SummonDeliveryMeta? {
+        if let delivery_meta { return delivery_meta }
+        if let rid = card?["delivery_meta"]["result_id"].string, !rid.isEmpty {
+            let rev = card?["delivery_meta"]["result_revision"].int ?? 1
+            return SummonDeliveryMeta(result_id: rid, result_revision: rev)
+        }
+        return nil
+    }
 
     var isOwn: Bool { senderId == "user" }
     var previewText: String {
@@ -315,6 +332,9 @@ struct SummonTaskAlert: Codable, Identifiable, Equatable, Sendable {
 }
 
 struct SummonTaskGate: Codable, Equatable, Sendable {
+    var gate_id: String? = nil
+    var gate_revision: Int? = nil
+    var stage_id: String? = nil
     var total: Int?
     var current: Int?
     var label: String?
@@ -403,6 +423,7 @@ struct SummonRoomTask: Codable, Identifiable, Equatable, Sendable {
     var steps: [SummonTaskStep]
     var stalled: Bool?
     var stall_reason: String?
+    var goal_revision: Int? = nil
     var revision: Int?
     var created_at: String?
     var updated_at: String?
@@ -523,7 +544,8 @@ struct SummonRoom: Codable, Identifiable, Equatable, Sendable {
     var mode: String?
     var members: [String]
     var lead_bot_id: String?
-    var proactivity_tier: String? = nil
+    var initiative_policy: String? = nil
+    var room_presentation: String? = nil
     var auto_title_pending: Bool? = nil
     var pending_prompt: SummonPendingPrompt? = nil
     var pending_prompts: [SummonPendingPrompt]? = nil
@@ -543,13 +565,19 @@ struct SummonRoom: Codable, Identifiable, Equatable, Sendable {
     var isMaintenance: Bool { id == Self.botMaintenanceRoomID }
     var isProjectPlaybookRoom: Bool { isGroup && !isHub && !isMaintenance }
     var isArchived: Bool { !(archived_at ?? "").isEmpty }
-    var resolvedProactivityTier: String {
-        switch proactivity_tier {
-        case "companion", "off", "engineering": return proactivity_tier ?? "engineering"
-        default: return isHub ? "companion" : "engineering"
+    var resolvedInitiativePolicy: String {
+        switch initiative_policy {
+        case "important_only", "ambient", "off": return initiative_policy ?? "important_only"
+        default: return isHub ? "ambient" : "important_only"
         }
     }
-    var isCompanion: Bool { resolvedProactivityTier == "companion" }
+    var resolvedRoomPresentation: String {
+        switch room_presentation {
+        case "work", "companion": return room_presentation ?? "work"
+        default: return isHub ? "companion" : "work"
+        }
+    }
+    var isCompanion: Bool { resolvedRoomPresentation == "companion" }
     var isGroup: Bool {
         if let mode { return mode != "direct" }
         return members.count != 2 || !members.contains("user")

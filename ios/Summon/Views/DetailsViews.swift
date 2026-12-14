@@ -1150,7 +1150,8 @@ private struct RoomEditView: View {
     let room: SummonRoom
     @State private var name = ""
     @State private var members: Set<String> = []
-    @State private var proactivityTier = "engineering"
+    @State private var initiativePolicy = "important_only"
+    @State private var roomPresentation = "work"
     @State private var busy = false
     @State private var error: String?
 
@@ -1158,11 +1159,17 @@ private struct RoomEditView: View {
         NavigationStack {
             Form {
                 TextField("名称", text: $name)
-                Section("主动提醒档位") {
-                    Picker("档位", selection: $proactivityTier) {
-                        Text("工程克制（默认）").tag("engineering")
-                        Text("随身陪伴（隐藏任务卡）").tag("companion")
-                        Text("关闭主动提醒").tag("off")
+                Section("主动探索与提醒策略") {
+                    Picker("探索策略", selection: $initiativePolicy) {
+                        Text("重要变化（默认）").tag("important_only")
+                        Text("自然间隙提醒").tag("ambient")
+                        Text("关闭探索与提醒").tag("off")
+                    }
+                }
+                Section("界面展示方式") {
+                    Picker("展示方式", selection: $roomPresentation) {
+                        Text("工作模式（显示任务栏）").tag("work")
+                        Text("随身陪伴（折叠任务栏）").tag("companion")
                     }
                 }
                 Section("成员") {
@@ -1185,7 +1192,16 @@ private struct RoomEditView: View {
                         busy = true
                         Task {
                             defer { busy = false }
-                            do { try await store.updateRoom(room, name: name, members: members.sorted(), proactivityTier: proactivityTier); dismiss() }
+                            do {
+                                try await store.updateRoom(
+                                    room,
+                                    name: name,
+                                    members: members.sorted(),
+                                    initiativePolicy: initiativePolicy,
+                                    roomPresentation: roomPresentation
+                                )
+                                dismiss()
+                            }
                             catch { self.error = error.localizedDescription }
                         }
                     }.disabled(busy || !store.protocolReady)
@@ -1194,7 +1210,8 @@ private struct RoomEditView: View {
             .onAppear {
                 name = room.name
                 members = Set(room.members)
-                proactivityTier = room.resolvedProactivityTier
+                initiativePolicy = room.resolvedInitiativePolicy
+                roomPresentation = room.resolvedRoomPresentation
             }
         }
     }
@@ -1211,6 +1228,7 @@ struct FieldOverviewSheetView: View {
 
     private var overview: SummonJSONValue { store.fieldOverview }
     private var tensions: [SummonJSONValue] { overview["tensions"].array ?? [] }
+    private var mandates: [SummonJSONValue] { overview["mandates"].array ?? [] }
     private var ideas: [SummonJSONValue] { overview["ideas"].array ?? [] }
     private var pulse: [SummonJSONValue] { overview["recent_pulse"].array ?? [] }
     private var wakeStats: SummonJSONValue { overview["wake_stats"] }
@@ -1218,9 +1236,30 @@ struct FieldOverviewSheetView: View {
         overview["proactive_settings"].object != nil ? overview["proactive_settings"] : store.proactiveSettings
     }
     private var implicitEnabled: Bool { proactive["implicit_proactive_enabled"].bool != false }
+    private var l4ShadowEnabled: Bool { proactive["l4_shadow_enabled"].bool == true }
     private var quietEnabled: Bool { proactive["quiet_hours"]["enabled"].bool != false }
     private var quietStart: String { proactive["quiet_hours"]["start"].string ?? "23:00" }
     private var quietEnd: String { proactive["quiet_hours"]["end"].string ?? "08:00" }
+
+    private func tensionTypeTitle(_ value: String) -> String {
+        switch value {
+        case "cognitive": return "认知"
+        case "action": return "动作"
+        case "interaction": return "交互"
+        default: return ""
+        }
+    }
+
+    private func mandateStatusTitle(_ value: String) -> String {
+        switch value {
+        case "draft": return "待确认"
+        case "active": return "生效中"
+        case "paused": return "已暂停"
+        case "revoked": return "已撤销"
+        case "expired": return "已过期"
+        default: return value.isEmpty ? "未知" : value
+        }
+    }
 
     private func domainTitle(_ domain: String) -> String {
         switch domain {
@@ -1275,6 +1314,15 @@ struct FieldOverviewSheetView: View {
                             }
                         }
                     ))
+                    Toggle("L4 影子评估（仅记录不触发）", isOn: Binding(
+                        get: { l4ShadowEnabled },
+                        set: { value in
+                            Task {
+                                do { try await store.updateProactiveSettings(["l4_shadow_enabled": .bool(value)]) }
+                                catch { self.error = error.localizedDescription }
+                            }
+                        }
+                    ))
                     Toggle("全局勿扰（\(quietStart)–\(quietEnd)）", isOn: Binding(
                         get: { quietEnabled },
                         set: { value in
@@ -1303,12 +1351,13 @@ struct FieldOverviewSheetView: View {
                             let id = item["id"].string ?? ""
                             let rev = item["revision"].int
                             let domain = item["domain"].string ?? ""
+                            let typeTag = tensionTypeTitle(item["tension_type"].string ?? "")
                             let subject = item["subject"].string ?? ""
                             let summary = item["summary"].string ?? ""
                             let roomID = item["room_id"].string
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
-                                    Text(domainTitle(domain))
+                                    Text(typeTag.isEmpty ? domainTitle(domain) : "\(domainTitle(domain)) · \(typeTag)")
                                         .summonFont(.caption, weight: .semibold)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 2)
@@ -1336,6 +1385,99 @@ struct FieldOverviewSheetView: View {
                                         onOpenRoom(roomID)
                                     }
                                     .summonFont(.caption)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                }
+
+                Section("常驻自主授权 · Mandates（\(mandates.count)）") {
+                    if mandates.isEmpty {
+                        Text("暂无常驻自主授权。")
+                            .foregroundStyle(.secondary)
+                            .summonFont(.footnote)
+                    } else {
+                        ForEach(Array(mandates.enumerated()), id: \.offset) { _, item in
+                            let id = item["id"].string ?? ""
+                            let version = item["version"].int
+                            let status = item["status"].string ?? ""
+                            let title = item["title"].string ?? id
+                            let summary = item["goal_summary"].string ?? item["scope_summary"].string ?? ""
+                            let runs = item["usage_ledger"]["total_runs"].int ?? 0
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(title).summonFont(.subheadline, weight: .semibold)
+                                    Spacer()
+                                    Text("\(mandateStatusTitle(status)) · v\(version ?? 1)")
+                                        .summonFont(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                if !summary.isEmpty {
+                                    Text(summary).summonFont(.footnote).foregroundStyle(.secondary)
+                                }
+                                Text("已执行 \(runs) 次").summonFont(.caption2).foregroundStyle(.secondary)
+                                HStack(spacing: 8) {
+                                    if status == "draft" {
+                                        Button("确认授权") {
+                                            busyID = id
+                                            Task {
+                                                defer { busyID = nil }
+                                                do {
+                                                    try await store.actOnMandate(id, action: "confirm", version: version)
+                                                    _ = try await store.loadFieldOverview()
+                                                } catch { self.error = error.localizedDescription }
+                                            }
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                        .disabled(busyID == id)
+                                    }
+                                    if status == "active" {
+                                        Button("暂停") {
+                                            busyID = id
+                                            Task {
+                                                defer { busyID = nil }
+                                                do {
+                                                    try await store.actOnMandate(id, action: "pause", version: version)
+                                                    _ = try await store.loadFieldOverview()
+                                                } catch { self.error = error.localizedDescription }
+                                            }
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .disabled(busyID == id)
+                                    }
+                                    if status == "paused" {
+                                        Button("恢复") {
+                                            busyID = id
+                                            Task {
+                                                defer { busyID = nil }
+                                                do {
+                                                    try await store.actOnMandate(id, action: "resume", version: version)
+                                                    _ = try await store.loadFieldOverview()
+                                                } catch { self.error = error.localizedDescription }
+                                            }
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                        .disabled(busyID == id)
+                                    }
+                                    if status == "draft" || status == "active" || status == "paused" {
+                                        Button("撤销", role: .destructive) {
+                                            busyID = id
+                                            Task {
+                                                defer { busyID = nil }
+                                                do {
+                                                    try await store.actOnMandate(id, action: "revoke", version: version)
+                                                    _ = try await store.loadFieldOverview()
+                                                } catch { self.error = error.localizedDescription }
+                                            }
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .disabled(busyID == id)
+                                    }
                                 }
                             }
                             .padding(.vertical, 4)

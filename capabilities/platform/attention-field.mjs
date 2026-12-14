@@ -24,6 +24,12 @@ export const TENSION_STATUSES = Object.freeze([
   'dismissed',
 ]);
 
+export const TENSION_TYPES = Object.freeze([
+  'cognitive',
+  'action',
+  'interaction',
+]);
+
 export const TENSION_VISIBILITIES = Object.freeze([
   'domain_private',
   'shared_signal',
@@ -31,8 +37,11 @@ export const TENSION_VISIBILITIES = Object.freeze([
 
 export const EVIDENCE_KINDS = Object.freeze([
   'user_message',
+  'user_action',
   'external_event',
   'tool_result',
+  'test_result',
+  'engine_receipt',
 ]);
 
 const ACTIVE_STATUSES = new Set(['open', 'active']);
@@ -136,8 +145,9 @@ export function effectiveEnergy(tension, nowMs = Date.now()) {
   const halfLifeHours = Number.isFinite(tension.decay_half_life_hours) && tension.decay_half_life_hours > 0
     ? tension.decay_half_life_hours
     : 12;
-  const updatedMs = Date.parse(tension.updated_at || tension.created_at || 0) || nowMs;
-  const elapsedHours = Math.max(0, (nowMs - updatedMs) / 3_600_000);
+  // Strictly decay from independent evidence timestamp (never updated_at or next_check_at!).
+  const evidenceMs = Date.parse(tension.last_evidence_at || tension.created_at || 0) || nowMs;
+  const elapsedHours = Math.max(0, (nowMs - evidenceMs) / 3_600_000);
   return Number((base * Math.pow(0.5, elapsedHours / halfLifeHours)).toFixed(4));
 }
 
@@ -235,9 +245,12 @@ export class AttentionField {
     const summary = cleanStr(input.summary, 600);
     if (!summary) reject('invalid_tension', 'summary is required');
 
-    const nowMs = Date.now();
+    const nowMs = Number.isFinite(Number(input.now_ms)) ? Number(input.now_ms) : Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const roomId = typeof input.room_id === 'string' && input.room_id.trim() ? input.room_id.trim() : null;
+    const tensionType = TENSION_TYPES.includes(input.tension_type)
+      ? input.tension_type
+      : (input.deliverable || input.task_id ? 'action' : (domain === 'team.reflect' ? 'cognitive' : 'action'));
     const defaultVisibility = (domain === 'personal.rhythm' || roomId) ? 'domain_private' : 'shared_signal';
     const visibility = TENSION_VISIBILITIES.includes(input.visibility) ? input.visibility : defaultVisibility;
     const incomingEvidence = normalizeEvidenceRefs(input.evidence_refs, nowIso);
@@ -248,6 +261,12 @@ export class AttentionField {
     const originMessageId = typeof input.origin_message_id === 'string' && input.origin_message_id.trim()
       ? input.origin_message_id.trim() : null;
     const taskId = typeof input.task_id === 'string' && input.task_id.trim() ? input.task_id.trim() : null;
+    const goalId = typeof input.goal_id === 'string' && input.goal_id.trim() ? input.goal_id.trim() : taskId;
+    const goalRevision = Number.isSafeInteger(Number(input.goal_revision)) ? Number(input.goal_revision) : null;
+    const waitReason = input.wait_reason !== undefined ? (cleanStr(input.wait_reason, 260) || null) : undefined;
+    const reactivationConditions = Array.isArray(input.reactivation_conditions)
+      ? input.reactivation_conditions.map(c => cleanStr(String(c), 160)).filter(Boolean).slice(0, 12)
+      : undefined;
     const expiresInHours = Number.isFinite(Number(input.expires_in_hours))
       ? Math.max(0.5, Math.min(24 * 30, Number(input.expires_in_hours)))
       : (domain === 'external.watch' ? 24 : domain === 'host.onboarding' ? 168 : 72);
@@ -263,6 +282,8 @@ export class AttentionField {
         if (!ACTIVE_STATUSES.has(item.status) || item.domain !== domain || item.subject !== subject || (item.room_id || null) !== roomId) {
           return false;
         }
+        const itemType = TENSION_TYPES.includes(item.tension_type) ? item.tension_type : 'action';
+        if (itemType !== tensionType) return false;
         if (taskId && item.task_id) return item.task_id === taskId;
         if (originMessageId && item.origin_message_id && item.origin_message_id !== originMessageId) return false;
         return true;
@@ -270,30 +291,41 @@ export class AttentionField {
 
       if (existing) {
         const { merged, added } = mergeEvidenceRefs(existing.evidence_refs || [], incomingEvidence);
-        // Only boost energy when brand-new original evidence arrives or summary genuinely changes from platform/user.
-        const shouldBoost = added > 0 || (actor?.kind !== 'bot' && input.energy !== undefined);
+        // Only boost energy & bump last_evidence_at/evidence_version when brand-new independent original evidence arrives.
+        const shouldBoost = added > 0 || (actor?.kind !== 'bot' && input.energy !== undefined && input.substantive_change === true);
         const nextEnergy = shouldBoost
           ? clampEnergy(Math.max(effectiveEnergy(existing, nowMs), input.energy ?? existing.energy ?? 0.7))
           : existing.energy;
+        const nextEvidenceAt = shouldBoost ? nowIso : (existing.last_evidence_at || existing.created_at || nowIso);
+        const nextEvidenceVersion = added > 0 ? ((existing.evidence_version || 1) + 1) : (existing.evidence_version || 1);
         const nextCheckAt = needsExternalCheck
           ? (input.next_check_at
+            || existing.next_check_at
             || existing.check_state?.next_check_at
             || new Date(nowMs + backoffMinutesFor(0) * 60_000).toISOString())
-          : existing.check_state?.next_check_at ?? null;
+          : (input.next_check_at !== undefined ? input.next_check_at : (existing.next_check_at ?? existing.check_state?.next_check_at ?? null));
         return this.store.save(tensionRecords, {
           id: existing.id,
+          tension_type: tensionType,
           summary,
           visibility: existing.visibility === 'domain_private' ? 'domain_private' : visibility,
           evidence_refs: merged,
+          evidence_version: nextEvidenceVersion,
+          last_evidence_at: nextEvidenceAt,
           ...(deliverable !== undefined ? { deliverable } : {}),
           ...(taskId ? { task_id: taskId } : {}),
+          ...(goalId ? { goal_id: goalId } : {}),
+          ...(goalRevision != null ? { goal_revision: goalRevision } : {}),
           ...(ownerHint ? { owner_hint: ownerHint } : {}),
           ...(originMessageId && !existing.origin_message_id ? { origin_message_id: originMessageId } : {}),
+          ...(waitReason !== undefined ? { wait_reason: waitReason } : {}),
+          ...(reactivationConditions !== undefined ? { reactivation_conditions: reactivationConditions } : {}),
           needs_external_check: input.needs_external_check !== undefined ? needsExternalCheck : existing.needs_external_check,
           ...(checkHint !== undefined ? { check_hint: checkHint } : {}),
+          next_check_at: nextCheckAt,
           check_state: {
             ...(existing.check_state || { last_checked_at: null, next_check_at: null, no_progress_count: 0, last_fingerprint: null }),
-            ...(needsExternalCheck ? { next_check_at: nextCheckAt } : {}),
+            ...(needsExternalCheck || input.next_check_at !== undefined ? { next_check_at: nextCheckAt } : {}),
           },
           energy: nextEnergy,
           expires_at: expiresAt > (existing.expires_at || '') ? expiresAt : existing.expires_at,
@@ -308,11 +340,12 @@ export class AttentionField {
         : backoffMinutesFor(0);
       const nextCheckAt = needsExternalCheck
         ? (input.next_check_at || new Date(nowMs + initialDelayMin * 60_000).toISOString())
-        : null;
+        : (input.next_check_at || null);
 
       return this.store.save(tensionRecords, {
         id: `af_${randomUUID()}`,
         domain,
+        tension_type: tensionType,
         subject,
         summary,
         status: 'open',
@@ -320,12 +353,24 @@ export class AttentionField {
         room_id: roomId,
         origin_message_id: originMessageId,
         evidence_refs: incomingEvidence,
+        evidence_version: 1,
+        processed_evidence_version: 0,
         delivery_owner: null,
+        cognitive_owner: null,
+        cognitive_lease_until: null,
         deliverable: deliverable ?? null,
         task_id: taskId,
+        goal_id: goalId,
+        goal_revision: goalRevision,
+        wait_reason: waitReason ?? null,
+        reactivation_conditions: reactivationConditions ?? [],
         contributions: [],
         needs_external_check: needsExternalCheck,
         check_hint: checkHint ?? null,
+        last_evidence_at: nowIso,
+        last_progress_at: nowIso,
+        last_considered_at: null,
+        next_check_at: nextCheckAt,
         check_state: {
           last_checked_at: null,
           next_check_at: nextCheckAt,
@@ -457,6 +502,7 @@ export class AttentionField {
       return this.store.save(tensionRecords, {
         id: current.id,
         contributions: list,
+        ...(cleanStatus === 'done' ? { last_progress_at: nowIso } : {}),
         revision: current.revision + 1,
         updated_at: nowIso,
       });
@@ -507,6 +553,7 @@ export class AttentionField {
       return this.store.save(tensionRecords, {
         id: current.id,
         contributions: list,
+        ...(cleanStatus === 'done' ? { last_progress_at: nowIso } : {}),
         revision: current.revision + 1,
         updated_at: nowIso,
       });
@@ -572,27 +619,77 @@ export class AttentionField {
     return this.projectTension(saved);
   }
 
-  updateCheckState(id, patch = {}) {
+  claimCognitiveOwner(id, actor, { leaseMs = 15 * 60_000, nowMs = Date.now() } = {}) {
+    if (!actor?.id) reject('claim_forbidden', 'Actor is required to claim cognitive ownership', 403);
+    const nowIso = new Date(nowMs).toISOString();
+    const leaseUntil = new Date(nowMs + Math.max(60_000, leaseMs)).toISOString();
+    const saved = this.store.transaction(() => {
+      const current = this.getTension(id);
+      if (!current) reject('tension_not_found', `Tension not found: ${id}`, 404);
+      if (!ACTIVE_STATUSES.has(current.status)) reject('tension_closed', `Tension is already ${current.status}`, 409);
+      const leaseExp = current.cognitive_lease_until ? Date.parse(current.cognitive_lease_until) : 0;
+      if (current.cognitive_owner && current.cognitive_owner !== actor.id && leaseExp > nowMs) {
+        reject('cognitive_owner_taken', `Cognitive ownership is currently leased by ${current.cognitive_owner}`, 409, {
+          cognitive_owner: current.cognitive_owner,
+          cognitive_lease_until: current.cognitive_lease_until,
+        });
+      }
+      return this.store.save(tensionRecords, {
+        id: current.id,
+        cognitive_owner: actor.id,
+        cognitive_lease_until: leaseUntil,
+        status: 'active',
+        revision: (current.revision || 1) + 1,
+        updated_at: nowIso,
+      });
+    });
+    return this.projectTension(saved, nowMs);
+  }
+
+  markConsidered(id, { processedEvidenceVersion = null, waitReason = undefined, reactivationConditions = undefined, nextCheckAt = undefined, releaseCognitiveOwner = true, nowMs = Date.now() } = {}) {
     const current = this.getTension(id);
     if (!current || !ACTIVE_STATUSES.has(current.status)) return null;
-    const nowIso = new Date().toISOString();
+    const nowIso = new Date(nowMs).toISOString();
+    const prevCheck = current.check_state || { last_checked_at: null, next_check_at: null, no_progress_count: 0, last_fingerprint: null };
+    const resolvedNextCheck = nextCheckAt !== undefined ? nextCheckAt : (current.next_check_at ?? prevCheck.next_check_at ?? null);
+    const saved = this.store.save(tensionRecords, {
+      id: current.id,
+      last_considered_at: nowIso,
+      processed_evidence_version: processedEvidenceVersion ?? current.evidence_version ?? 1,
+      ...(waitReason !== undefined ? { wait_reason: waitReason ? cleanStr(waitReason, 260) : null } : {}),
+      ...(reactivationConditions !== undefined ? { reactivation_conditions: Array.isArray(reactivationConditions) ? reactivationConditions : [] } : {}),
+      ...(releaseCognitiveOwner ? { cognitive_owner: null, cognitive_lease_until: null } : {}),
+      next_check_at: resolvedNextCheck,
+      check_state: { ...prevCheck, next_check_at: resolvedNextCheck },
+      // Strictly preserve last_evidence_at and energy — considering/deferring never restores heat!
+      last_evidence_at: current.last_evidence_at || current.created_at || nowIso,
+      updated_at: nowIso,
+    });
+    return this.projectTension(saved, nowMs);
+  }
+
+  updateCheckState(id, patch = {}, nowMs = Date.now()) {
+    const current = this.getTension(id);
+    if (!current || !ACTIVE_STATUSES.has(current.status)) return null;
+    const nowIso = new Date(nowMs).toISOString();
     const prev = current.check_state || { last_checked_at: null, next_check_at: null, no_progress_count: 0, last_fingerprint: null };
     const nextState = { ...prev, ...patch };
-    const nextEnergy = patch.decay_energy === true
-      ? clampEnergy(effectiveEnergy(current) * 0.85, 0.2)
-      : current.energy;
+    const decayFlag = patch.decay_energy === true;
     delete nextState.decay_energy;
+    // Updating check_state / next_check_at NEVER updates last_evidence_at and NEVER resets energy decay!
     const saved = this.store.save(tensionRecords, {
       id: current.id,
       check_state: nextState,
-      energy: nextEnergy,
+      next_check_at: nextState.next_check_at ?? current.next_check_at ?? null,
+      last_considered_at: nextState.last_checked_at || nowIso,
+      last_evidence_at: current.last_evidence_at || current.created_at || nowIso,
+      ...(decayFlag ? { energy: clampEnergy((current.energy ?? 0.5) * 0.85, 0.2) } : {}),
       updated_at: nowIso,
     });
-    return this.projectTension(saved);
+    return this.projectTension(saved, nowMs);
   }
 
-  listTensions({ actor = { kind: 'user', id: 'user' }, platform = null, status = null, domain = null, room_id = null, includeClosed = false } = {}) {
-    const nowMs = Date.now();
+  listTensions({ actor = { kind: 'user', id: 'user' }, platform = null, status = null, domain = null, tension_type = null, room_id = null, goal_id = null, includeClosed = false, nowMs = Date.now() } = {}) {
     const allowedStatuses = status
       ? new Set(Array.isArray(status) ? status : [status])
       : (includeClosed ? null : ACTIVE_STATUSES);
@@ -600,11 +697,13 @@ export class AttentionField {
       .filter(item => {
         if (allowedStatuses && !allowedStatuses.has(item.status)) return false;
         if (domain && item.domain !== domain) return false;
+        if (tension_type && (item.tension_type || 'action') !== tension_type) return false;
         if (room_id && item.room_id !== room_id) return false;
+        if (goal_id && (item.goal_id || item.task_id) !== goal_id) return false;
         return this.canReadTension(item, actor, platform);
       })
       .map(item => this.projectTension(item, nowMs))
-      .sort((a, b) => (b.effective_energy - a.effective_energy) || String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
+      .sort((a, b) => (b.effective_energy - a.effective_energy) || String(b.last_evidence_at || b.updated_at || '').localeCompare(String(a.last_evidence_at || a.updated_at || '')));
   }
 
   listDueExternalChecks(nowMs = Date.now()) {
@@ -613,7 +712,8 @@ export class AttentionField {
         if (!ACTIVE_STATUSES.has(item.status) || !item.needs_external_check) return false;
         const pinnedDeliverable = Boolean(item.delivery_owner && (item.deliverable || item.task_id));
         if (!pinnedDeliverable && item.expires_at && Date.parse(item.expires_at) <= nowMs) return false;
-        const nextAt = item.check_state?.next_check_at ? Date.parse(item.check_state.next_check_at) : 0;
+        const rawNext = item.next_check_at || item.check_state?.next_check_at;
+        const nextAt = rawNext ? Date.parse(rawNext) : 0;
         return !nextAt || nextAt <= nowMs;
       })
       .map(item => this.projectTension(item, nowMs))
@@ -658,8 +758,29 @@ export class AttentionField {
       ? input.source_bot_id.trim()
       : (actor?.kind === 'bot' ? actor.id : null);
 
+    const blockedBy = Array.isArray(input.blocked_by)
+      ? input.blocked_by.map(x => cleanStr(String(x), 140)).filter(Boolean).slice(0, 8)
+      : [];
+    const abandonIf = Array.isArray(input.abandon_if)
+      ? input.abandon_if.map(x => cleanStr(String(x), 140)).filter(Boolean).slice(0, 8)
+      : [];
+    const linkedGoalId = typeof input.linked_goal_id === 'string' && input.linked_goal_id.trim() ? input.linked_goal_id.trim() : null;
+    const mandateRef = typeof input.mandate_ref === 'string' && input.mandate_ref.trim() ? input.mandate_ref.trim() : null;
+    const decisionId = typeof input.decision_id === 'string' && input.decision_id.trim() ? input.decision_id.trim() : null;
+    const tensionId = typeof input.tension_id === 'string' && input.tension_id.trim() ? input.tension_id.trim() : null;
+
     const saved = this.store.transaction(() => {
       const evSig = evidenceRefs.map(e => `${e.kind}:${e.id}`).sort().join('|');
+      // Prevent dismissed ideas from reappearing merely by renaming their title on the same subject & evidence!
+      const dismissedMatch = this.store.list(ideaRecords).find(item => {
+        if (item.status !== 'dismissed') return false;
+        if (item.subject !== subject || (item.room_id || null) !== roomId) return false;
+        const itemSig = (item.evidence_refs || []).map(e => `${e.kind}:${e.id}`).sort().join('|');
+        return !evSig || itemSig === evSig;
+      });
+      if (dismissedMatch) {
+        return dismissedMatch;
+      }
       const existing = this.store.list(ideaRecords).find(item => {
         if (item.status === 'dismissed') return false;
         if (item.subject !== subject || (item.room_id || null) !== roomId) return false;
@@ -676,6 +797,12 @@ export class AttentionField {
           summary,
           visibility: (existing.visibility === 'domain_private' || visibility === 'domain_private') ? 'domain_private' : 'shared_signal',
           ...(suggestedAction ? { suggested_action: suggestedAction } : {}),
+          ...(blockedBy.length ? { blocked_by: blockedBy } : {}),
+          ...(abandonIf.length ? { abandon_if: abandonIf } : {}),
+          ...(linkedGoalId ? { linked_goal_id: linkedGoalId } : {}),
+          ...(mandateRef ? { mandate_ref: mandateRef } : {}),
+          ...(decisionId ? { decision_id: decisionId } : {}),
+          ...(tensionId ? { tension_id: tensionId } : {}),
           evidence_refs: merged,
           updated_at: nowIso,
         });
@@ -692,6 +819,12 @@ export class AttentionField {
         summary,
         evidence_refs: evidenceRefs,
         suggested_action: suggestedAction || null,
+        blocked_by: blockedBy,
+        abandon_if: abandonIf,
+        linked_goal_id: linkedGoalId,
+        mandate_ref: mandateRef,
+        ...(decisionId ? { decision_id: decisionId } : {}),
+        ...(tensionId ? { tension_id: tensionId } : {}),
         status: 'open',
         snoozed_until: null,
         created_at: nowIso,
@@ -702,7 +835,7 @@ export class AttentionField {
     return { ...saved, kind: 'idea' };
   }
 
-  actOnIdea(id, action, { snoozeHours = 24, dispatchedRoomId = null, dispatchedMessageId = null } = {}) {
+  actOnIdea(id, action, { snoozeHours = 24, dispatchedRoomId = null, dispatchedMessageId = null, linkedGoalId = null, mandateRef = null } = {}) {
     const current = this.getIdea(id);
     if (!current) reject('idea_not_found', `Idea not found: ${id}`, 404);
     const cleanAction = String(action || '').trim().toLowerCase();
@@ -718,6 +851,8 @@ export class AttentionField {
         updated_at: nowIso,
         ...(dispatchedRoomId ? { dispatched_room_id: dispatchedRoomId } : {}),
         ...(dispatchedMessageId ? { dispatched_message_id: dispatchedMessageId } : {}),
+        ...(linkedGoalId ? { linked_goal_id: linkedGoalId } : {}),
+        ...(mandateRef ? { mandate_ref: mandateRef } : {}),
       };
     } else if (cleanAction === 'dismiss' || cleanAction === 'dismissed') {
       patch = { id: current.id, status: 'dismissed', snoozed_until: null, acted_at: nowIso, updated_at: nowIso };

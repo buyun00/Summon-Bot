@@ -209,6 +209,8 @@ class SummonStore(private val app: Context) {
     private var activeRoomRefreshJob: Job? = null
     private var recoveryJob: Job? = null
     private var presenceJob: Job? = null
+    private var composingRoomId: String? = null
+    private var composingLastSentAtMs: Long = 0L
     private var persistenceJob: Job? = null
     private val avatarFetchInFlight = mutableMapOf<String, Deferred<Bitmap?>>()
     private val roomReads = mutableSetOf<String>()
@@ -888,8 +890,13 @@ class SummonStore(private val app: Context) {
     suspend fun deleteVaultItem(id: String) {
         request("/api/vault/${SummonApiClient.component(id)}", "DELETE")
     }
-    suspend fun resumeRoomTask(roomId: String, taskId: String) {
-        val res = request(roomPath(roomId) + "/tasks/" + SummonApiClient.component(taskId), "POST", SummonJson.obj("action" to SummonJson.Str("resume")))
+    suspend fun resumeRoomTask(roomId: String, taskId: String, goalRevision: Int? = null, revision: Int? = null) {
+        val body = SummonJson.Obj(buildMap {
+            put("action", SummonJson.Str("resume"))
+            if (goalRevision != null) put("goal_revision", SummonJson.Num(goalRevision.toDouble()))
+            if (revision != null) put("revision", SummonJson.Num(revision.toDouble()))
+        })
+        val res = request(roomPath(roomId) + "/tasks/" + SummonApiClient.component(taskId), "POST", body)
         SummonRoomWorkState.parse(res["work_state"])?.let { applyWorkState(roomId, it) }
         scheduleActiveRoomRefresh(roomId, 80L)
         scheduleRefresh()
@@ -904,14 +911,24 @@ class SummonStore(private val app: Context) {
         scheduleActiveRoomRefresh(roomId, 80L)
         scheduleRefresh()
     }
-    suspend fun approveRoomGate(roomId: String, taskId: String) {
-        val res = request(
-            roomPath(roomId) + "/tasks/" + SummonApiClient.component(taskId),
-            "POST",
-            SummonJson.obj("action" to SummonJson.Str("approve_gate")),
-        )
+    suspend fun approveRoomGate(roomId: String, taskId: String, gateId: String? = null, goalRevision: Int? = null, revision: Int? = null, stageId: String? = null) {
+        val body = SummonJson.Obj(buildMap {
+            put("action", SummonJson.Str("approve_gate"))
+            if (!gateId.isNullOrBlank()) put("gate_id", SummonJson.Str(gateId))
+            if (goalRevision != null) put("goal_revision", SummonJson.Num(goalRevision.toDouble()))
+            if (revision != null) put("revision", SummonJson.Num(revision.toDouble()))
+            if (!stageId.isNullOrBlank()) put("stage_id", SummonJson.Str(stageId))
+        })
+        val res = request(roomPath(roomId) + "/tasks/" + SummonApiClient.component(taskId), "POST", body)
         SummonRoomWorkState.parse(res["work_state"])?.let { applyWorkState(roomId, it) }
         scheduleActiveRoomRefresh(roomId, 80L)
+        scheduleRefresh()
+    }
+    suspend fun actOnMandate(mandateId: String, action: String, version: Int? = null) {
+        val body = SummonJson.Obj(buildMap {
+            if (version != null) put("version", SummonJson.Num(version.toDouble()))
+        })
+        request("/api/mandates/${SummonApiClient.component(mandateId)}/${SummonApiClient.component(action)}", "POST", body)
         scheduleRefresh()
     }
     suspend fun pauseRoomWakeup(roomId: String, wakeup: SummonRoomWorkWakeup) {
@@ -1345,12 +1362,15 @@ class SummonStore(private val app: Context) {
         return SummonRoom.parse(request("/api/rooms", "POST", body, newID())).also(::upsertRoom)
     }
 
-    suspend fun updateRoom(room: SummonRoom, name: String, members: List<String>, proactivityTier: String? = null) {
+    suspend fun updateRoom(room: SummonRoom, name: String, members: List<String>, initiativePolicy: String? = null, roomPresentation: String? = null) {
         val title = name.trim()
         changeRoom(room, buildMap {
             if (title.isNotEmpty() && title != room.name) put("title", SummonJson.Str(title))
-            if (!proactivityTier.isNullOrBlank() && proactivityTier != room.resolvedProactivityTier) {
-                put("proactivity_tier", SummonJson.Str(proactivityTier))
+            if (!initiativePolicy.isNullOrBlank() && initiativePolicy != room.resolvedInitiativePolicy) {
+                put("initiative_policy", SummonJson.Str(initiativePolicy))
+            }
+            if (!roomPresentation.isNullOrBlank() && roomPresentation != room.resolvedRoomPresentation) {
+                put("room_presentation", SummonJson.Str(roomPresentation))
             }
             put("add_members", members.filterNot { it in room.members }.toJsonStrings())
             put("remove_members", room.members.filter { it != "user" && it !in members }.toJsonStrings())
@@ -1386,6 +1406,10 @@ class SummonStore(private val app: Context) {
     }
 
     private fun recordRoomOpenedPresence(roomId: String) {
+        composingRoomId?.takeIf { it != roomId }?.let { prevRoom ->
+            composingRoomId = null
+            reportPresenceTransition("heartbeat", prevRoom, composing = false)
+        }
         val key = "presence_room_opened_v1_$roomId"
         val now = System.currentTimeMillis()
         val prev = prefs.getLong(key, 0L)
@@ -1395,9 +1419,11 @@ class SummonStore(private val app: Context) {
         } else {
             reportPresenceTransition("heartbeat", roomId)
         }
+        // Only flush previously queued offline visibility items; never mark preloaded messages as displayed on room open!
+        reportVisibilitySnapshot(roomId, lastReadSeq = null, visibleResults = emptyList())
     }
 
-    fun reportPresenceTransition(type: String, roomId: String? = null) {
+    fun reportPresenceTransition(type: String, roomId: String? = null, composing: Boolean? = null) {
         val api = client ?: return
         if (!protocolReady) return
         val devId = presenceDeviceId()
@@ -1407,9 +1433,77 @@ class SummonStore(private val app: Context) {
             put("device_id", SummonJson.Str(devId))
             put("active_room_id", activeId.strOrNull())
             (roomId ?: activeId)?.let { put("room_id", SummonJson.Str(it)) }
+            if (composing != null) put("composing", SummonJson.Bool(composing))
         })
         scope.launch(Dispatchers.IO) {
             runCatching { api.requestJson("/api/presence/transition", "POST", body) }
+        }
+    }
+
+    fun reportComposing(roomId: String, active: Boolean) {
+        val now = System.currentTimeMillis()
+        if (active) {
+            if (composingRoomId != roomId || now - composingLastSentAtMs >= 5_000L) {
+                composingRoomId = roomId
+                composingLastSentAtMs = now
+                reportPresenceTransition("heartbeat", roomId, composing = true)
+            }
+        } else if (composingRoomId == roomId) {
+            composingRoomId = null
+            reportPresenceTransition("heartbeat", roomId, composing = false)
+        }
+    }
+
+    fun reportVisibilitySnapshot(roomId: String, lastReadSeq: Int? = null, visibleResults: List<SummonDeliveryMeta> = emptyList()) {
+        val devId = presenceDeviceId()
+        val queueKey = "pending_visibility_v1_$roomId"
+        val merged = linkedMapOf<String, SummonDeliveryMeta>()
+        prefs.getString(queueKey, null)?.let { raw ->
+            runCatching { SummonJson.parse(raw).array.orEmpty().mapNotNull(SummonDeliveryMeta::parse) }.getOrNull()
+                ?.forEach { merged["${it.resultId}:v${it.resultRevision}"] = it }
+        }
+        visibleResults.forEach { merged["${it.resultId}:v${it.resultRevision}"] = it }
+        val batch = merged.values.toList()
+        if (batch.isEmpty() && (lastReadSeq == null || lastReadSeq <= 0)) return
+        val api = client
+        if (api == null || !protocolReady) {
+            prefs.edit().putString(queueKey, SummonJson.Arr(batch.map(SummonDeliveryMeta::toJson)).encode()).apply()
+            return
+        }
+        // Server processes up to 64 items per batch; only clear the exact chunk actually sent on success!
+        val chunk = batch.take(64)
+        val sentKeys = chunk.map { "${it.resultId}:v${it.resultRevision}" }.toSet()
+        val body = SummonJson.Obj(buildMap {
+            put("device_id", SummonJson.Str(devId))
+            put("room_id", SummonJson.Str(roomId))
+            if (lastReadSeq != null && lastReadSeq > 0) put("last_read_seq", SummonJson.Num(lastReadSeq.toDouble()))
+            put("visible_results", SummonJson.Arr(chunk.map { item ->
+                SummonJson.obj(
+                    "result_id" to SummonJson.Str(item.resultId),
+                    "result_revision" to SummonJson.Num(item.resultRevision.toDouble()),
+                    "room_id" to SummonJson.Str(roomId),
+                )
+            }))
+        })
+        scope.launch(Dispatchers.IO) {
+            val ok = runCatching { api.requestJson("/api/delivery/visibility", "POST", body) }.isSuccess
+            if (ok) {
+                val latest = linkedMapOf<String, SummonDeliveryMeta>()
+                prefs.getString(queueKey, null)?.let { raw ->
+                    runCatching { SummonJson.parse(raw).array.orEmpty().mapNotNull(SummonDeliveryMeta::parse) }.getOrNull()
+                        ?.forEach { latest["${it.resultId}:v${it.resultRevision}"] = it }
+                }
+                batch.forEach { item ->
+                    val k = "${item.resultId}:v${item.resultRevision}"
+                    if (k !in sentKeys) latest[k] = item
+                }
+                sentKeys.forEach { latest.remove(it) }
+                val remaining = latest.values.toList()
+                if (remaining.isEmpty()) prefs.edit().remove(queueKey).apply()
+                else prefs.edit().putString(queueKey, SummonJson.Arr(remaining.map(SummonDeliveryMeta::toJson)).encode()).apply()
+            } else {
+                prefs.edit().putString(queueKey, SummonJson.Arr(batch.map(SummonDeliveryMeta::toJson)).encode()).apply()
+            }
         }
     }
 
@@ -1559,7 +1653,11 @@ class SummonStore(private val app: Context) {
     }
 
     fun draft(id: String): String = drafts[id].orEmpty()
-    fun setDraft(value: String, id: String) { drafts = drafts + (id to value); schedulePersistence() }
+    fun setDraft(value: String, id: String) {
+        drafts = drafts + (id to value)
+        reportComposing(id, value.isNotBlank())
+        schedulePersistence()
+    }
     fun setDraftAttachments(value: List<SummonAttachment>, id: String) {
         draftAttachments = draftAttachments + (id to value)
         persistNow()

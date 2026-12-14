@@ -399,6 +399,11 @@ struct ChatView: View {
             return timelineRow(item.element, previous: previous, isFirst: item.offset == 0,
                                handoffMap: handoffMap, lastBotByTask: lastBotByTask,
                                isLatestAvatarForSender: isLatest)
+                .onScrollVisibilityChange(threshold: 0.3) { isVisible in
+                    if isVisible, let meta = item.element.effectiveDeliveryMeta {
+                        store.noteVisibleDeliveryResult(roomID: roomID, meta: meta, sequence: item.element.sequence)
+                    }
+                }
         }
     }
 
@@ -1259,7 +1264,17 @@ struct ChatView: View {
                 if let locked = data.lockedTask {
                     Button {
                         Task {
-                            do { try await store.approveRoomGate(roomID, taskID: locked.id); localError = nil }
+                            do {
+                                try await store.approveRoomGate(
+                                    roomID,
+                                    taskID: locked.id,
+                                    gateID: locked.gate?.gate_id,
+                                    goalRevision: locked.goal_revision,
+                                    revision: locked.revision,
+                                    stageID: locked.gate?.stage_id
+                                )
+                                localError = nil
+                            }
                             catch { localError = error.localizedDescription }
                         }
                     } label: {
@@ -1274,7 +1289,15 @@ struct ChatView: View {
                 } else if let stalled = data.stalledTask {
                     Button {
                         Task {
-                            do { try await store.resumeRoomTask(roomID, taskID: stalled.id); localError = nil }
+                            do {
+                                try await store.resumeRoomTask(
+                                    roomID,
+                                    taskID: stalled.id,
+                                    goalRevision: stalled.goal_revision,
+                                    revision: stalled.revision
+                                )
+                                localError = nil
+                            }
                             catch { localError = error.localizedDescription }
                         }
                     } label: {

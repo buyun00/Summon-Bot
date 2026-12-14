@@ -292,8 +292,46 @@ function normalizePromptResponse(raw, room, lookupMessage) {
 const refKey = ref => ref?.kind === 'workspace_file'
   ? JSON.stringify([ref.kind, ref.workspace_id, ref.path])
   : JSON.stringify([ref?.kind, ref?.id]);
-const VALID_CARD_KINDS = new Set(['relay', 'reminder', 'idea']);
-const VALID_CARD_STATUSES = new Set(['open', 'acked', 'adopted', 'dismissed', 'snoozed']);
+const VALID_CARD_KINDS = new Set(['relay', 'reminder', 'idea', 'mandate']);
+const VALID_CARD_STATUSES = new Set(['open', 'acked', 'adopted', 'dismissed', 'snoozed', 'confirmed', 'paused', 'revoked']);
+const VALID_INITIATIVE_POLICIES = new Set(['important_only', 'ambient', 'off']);
+const VALID_ROOM_PRESENTATIONS = new Set(['work', 'companion']);
+
+function normalizeDeliveryMeta(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const result_id = cleanCardText(raw.result_id, 200);
+  if (!result_id) return undefined;
+  const rev = Number(raw.result_revision);
+  const result_revision = Number.isSafeInteger(rev) && rev >= 1 ? rev : 1;
+  return { result_id, result_revision };
+}
+
+function defaultInitiativePolicy(roomId) {
+  return roomId === summonHubRoomId ? 'ambient' : 'important_only';
+}
+
+function defaultRoomPresentation(roomId) {
+  return roomId === summonHubRoomId ? 'companion' : 'work';
+}
+
+function migrateLegacyRoomPolicy(room) {
+  const isHub = room.id === summonHubRoomId;
+  const legacy = room.proactivity_tier;
+  let initiative_policy = VALID_INITIATIVE_POLICIES.has(room.initiative_policy) ? room.initiative_policy : null;
+  let room_presentation = VALID_ROOM_PRESENTATIONS.has(room.room_presentation) ? room.room_presentation : null;
+  if (!initiative_policy) {
+    if (legacy === 'engineering') initiative_policy = 'important_only';
+    else if (legacy === 'companion') initiative_policy = 'ambient';
+    else if (legacy === 'off') initiative_policy = 'off';
+    else initiative_policy = defaultInitiativePolicy(room.id);
+  }
+  if (!room_presentation) {
+    if (legacy === 'companion') room_presentation = 'companion';
+    else if (legacy === 'engineering') room_presentation = 'work';
+    else room_presentation = isHub ? 'companion' : 'work';
+  }
+  return { initiative_policy, room_presentation };
+}
 
 function cleanCardText(value, maxLen = 600) {
   if (typeof value !== 'string') return undefined;
@@ -311,14 +349,17 @@ function normalizeCard(raw) {
         if (!item || typeof item !== 'object') return null;
         const summary = cleanCardText(item.summary, 400);
         if (!summary) return null;
+        const itemDeliveryMeta = normalizeDeliveryMeta(item.delivery_meta);
         return {
           summary,
           ...(cleanCardText(item.at, 64) ? { at: cleanCardText(item.at, 64) } : {}),
           ...(cleanCardText(item.source_message_id, 200) ? { source_message_id: cleanCardText(item.source_message_id, 200) } : {}),
           ...(cleanCardText(item.source_bot_name, 80) ? { source_bot_name: cleanCardText(item.source_bot_name, 80) } : {}),
+          ...(itemDeliveryMeta ? { delivery_meta: itemDeliveryMeta } : {}),
         };
       }).filter(Boolean)
     : undefined;
+  const cardDeliveryMeta = normalizeDeliveryMeta(raw.delivery_meta);
   return {
     kind,
     status,
@@ -333,11 +374,14 @@ function normalizeCard(raw) {
     ...(cleanCardText(raw.source_bot_name, 80) ? { source_bot_name: cleanCardText(raw.source_bot_name, 80) } : {}),
     ...(cleanCardText(raw.source_key, 200) ? { source_key: cleanCardText(raw.source_key, 200) } : {}),
     ...(cleanCardText(raw.idea_id, 200) ? { idea_id: cleanCardText(raw.idea_id, 200) } : {}),
+    ...(cleanCardText(raw.mandate_id, 120) ? { mandate_id: cleanCardText(raw.mandate_id, 120) } : {}),
+    ...(Number.isSafeInteger(Number(raw.mandate_version)) ? { mandate_version: Number(raw.mandate_version) } : {}),
     ...(cleanCardText(raw.suggested_action, 320) ? { suggested_action: cleanCardText(raw.suggested_action, 320) } : {}),
     ...(cleanCardText(raw.wakeup_id, 200) ? { wakeup_id: cleanCardText(raw.wakeup_id, 200) } : {}),
     ...(cleanCardText(raw.created_from_at, 64) ? { created_from_at: cleanCardText(raw.created_from_at, 64) } : {}),
     ...(cleanCardText(raw.status_label, 80) ? { status_label: cleanCardText(raw.status_label, 80) } : {}),
     ...(cleanCardText(raw.acted_at, 64) ? { acted_at: cleanCardText(raw.acted_at, 64) } : {}),
+    ...(cardDeliveryMeta ? { delivery_meta: cardDeliveryMeta } : {}),
     ...(items && items.length ? { items } : {}),
   };
 }
@@ -652,8 +696,27 @@ export class ChatroomService {
     return { ...items[0], count: items.length };
   }
 
+  ensureRoomsMigrated() {
+    if (this._roomsMigrated) return;
+    this._roomsMigrated = true;
+    try {
+      this.store.transaction(() => {
+        for (const room of this.store.list('rooms')) {
+          if (room.proactivity_tier === undefined && VALID_INITIATIVE_POLICIES.has(room.initiative_policy) && VALID_ROOM_PRESENTATIONS.has(room.room_presentation)) {
+            continue;
+          }
+          const { initiative_policy, room_presentation } = migrateLegacyRoomPolicy(room);
+          const { proactivity_tier: _dropped, ...rest } = room;
+          this.store.replace('rooms', { ...rest, initiative_policy, room_presentation });
+        }
+      });
+    } catch {}
+  }
+
   projectRoom(room, userName = this.currentUserName()) {
-    const { id, name, members, mode, pins, revision, createdAt, updatedAt, lead_bot_id, archivedAt, auto_title_pending, origin_room, proactivity_tier } = room;
+    this.ensureRoomsMigrated();
+    const { id, name, members, mode, pins, revision, createdAt, updatedAt, lead_bot_id, archivedAt, auto_title_pending, origin_room } = room;
+    const { initiative_policy, room_presentation } = migrateLegacyRoomPolicy(room);
     const pendingPrompts = this.pendingPromptsForRoom(room, userName);
     const pendingPrompt = pendingPrompts.length ? { ...pendingPrompts[0], count: pendingPrompts.length } : null;
     return { id, ref: { kind: 'room', id }, name, members, mode, pins,
@@ -662,7 +725,8 @@ export class ChatroomService {
       deletable: mode === 'group' && !isBuiltinSystemRoom(id),
       archivable: mode === 'group' && !isBuiltinSystemRoom(id),
       archived_at: archivedAt || null,
-      proactivity_tier: ['engineering', 'companion', 'off'].includes(proactivity_tier) ? proactivity_tier : (id === summonHubRoomId ? 'companion' : 'engineering'),
+      initiative_policy,
+      room_presentation,
       ...(lead_bot_id ? { lead_bot_id } : {}),
       ...(origin_room ? { origin_room } : {}),
       ...(auto_title_pending ? { auto_title_pending: true } : {}),
@@ -992,7 +1056,8 @@ export class ChatroomService {
         members,
         mode: 'group',
         lead_bot: summon.id,
-        proactivity_tier: 'companion',
+        initiative_policy: 'ambient',
+        room_presentation: 'companion',
         skip_welcome: true,
       }, 'user', { id: summonHubRoomId });
     }
@@ -1044,7 +1109,7 @@ export class ChatroomService {
     }
   }
 
-  createRoom({ title, members, mode, workspace, lead_bot, skip_welcome, auto_title, origin_room, opening_message, proactivity_tier }, actor, { id = randomUUID() } = {}) {
+  createRoom({ title, members, mode, workspace, lead_bot, skip_welcome, auto_title, origin_room, opening_message, initiative_policy, room_presentation }, actor, { id = randomUUID() } = {}) {
     actor = identity(actor).id;
     const explicitMembers = [...new Set(list(members, '成员').map(member => identity(member).id))];
     const explicitLeadId = lead_bot != null ? identity(lead_bot).id : null;
@@ -1117,10 +1182,12 @@ export class ChatroomService {
         if (egg?.enabled && !included.includes(egg.id)) included.push(egg.id);
       }
       const boundWorkspace = workspace == null ? null : this.platform.bindRoomWorkspace(workspace, actor, mode);
-      const cleanTier = ['engineering', 'companion', 'off'].includes(proactivity_tier) ? proactivity_tier : 'engineering';
+      const cleanPolicy = VALID_INITIATIVE_POLICIES.has(initiative_policy) ? initiative_policy : defaultInitiativePolicy(id);
+      const cleanPresentation = VALID_ROOM_PRESENTATIONS.has(room_presentation) ? room_presentation : defaultRoomPresentation(id);
       const room = this.store.save('rooms', {
         id, name: roomName, members: included, mode, pins: [], revision: 1,
-        proactivity_tier: cleanTier,
+        initiative_policy: cleanPolicy,
+        room_presentation: cleanPresentation,
         ...(leadBotId ? { lead_bot_id: leadBotId } : {}),
         ...(originRoomRef ? { origin_room: originRoomRef } : {}),
         ...(autoNameGroup ? { auto_title_pending: true } : {}),
@@ -1252,7 +1319,8 @@ export class ChatroomService {
       const updated = this.store.save('rooms', {
         id, name: nextName, members, mode, pins: [...pins.values()], revision: room.revision + 1,
         ...(input.title !== undefined && room.auto_title_pending ? { auto_title_pending: false } : {}),
-        ...(input.proactivity_tier !== undefined && ['engineering', 'companion', 'off'].includes(input.proactivity_tier) ? { proactivity_tier: input.proactivity_tier } : {}),
+        ...(input.initiative_policy !== undefined && VALID_INITIATIVE_POLICIES.has(input.initiative_policy) ? { initiative_policy: input.initiative_policy } : {}),
+        ...(input.room_presentation !== undefined && VALID_ROOM_PRESENTATIONS.has(input.room_presentation) ? { room_presentation: input.room_presentation } : {}),
         ...(input.workspace !== undefined && { workspace: this.platform.bindRoomWorkspace(input.workspace, actor, mode) }),
       });
       for (const member of removed) if (member !== 'user') this.platform.removeRoomBase(member, id);
@@ -1454,6 +1522,7 @@ export class ChatroomService {
         : actor === 'system'
           ? (options.senderName || options.webhookName || card?.source_room_name || card?.title || '系统动态')
           : this.store.get('platform-bots', actor)?.name || null;
+      const deliveryMeta = normalizeDeliveryMeta(input.delivery_meta || card?.delivery_meta);
       const message = this.store.save('messages', {
         id: eventId, kind: 'message', roomId: id, senderId: actor, ...(senderName ? { senderName } : {}), author: actor === 'system' ? { kind: 'platform', id: 'platform' } : identity(actor), content, ...(trimmedDetails ? { details: trimmedDetails } : {}), attachments, references: refs, mentions,
         replyTo: parent?.id ?? null, ...(parent ? { replyAuthorId: parent.senderId } : {}),
@@ -1463,6 +1532,7 @@ export class ChatroomService {
         ...(options.webhookNotify !== undefined ? { webhookNotify: Boolean(options.webhookNotify) } : {}),
         ...(options.webhookName ? { webhookName: options.webhookName } : {}),
         ...(card ? { card } : {}),
+        ...(deliveryMeta ? { delivery_meta: deliveryMeta } : {}),
         ...(excludeFromContext ? { excludeFromContext: true } : {}),
         ...(awaitingReply ? { awaitingReply: true } : {}),
         ...(prompt ? { prompt } : {}),

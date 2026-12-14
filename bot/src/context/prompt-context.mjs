@@ -617,8 +617,9 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
       });
     }
     const roomRec = roomId ? platform.store.get('rooms', roomId) : null;
+    const roomPresentation = roomRec?.room_presentation || (roomRec?.id === 'summon-hub' ? 'companion' : 'work');
     const recentPulse = platform.field.readRecentPulse();
-    if (recentPulse.length && (!roomRec || roomRec.proactivity_tier === 'companion' || conversation.space?.kind === 'bot')) {
+    if (recentPulse.length && (!roomRec || roomPresentation === 'companion' || conversation.space?.kind === 'bot')) {
       const pulseSig = JSON.stringify(recentPulse.map(p => [p.tag, p.at]));
       if (pulseSig !== (job.lastRecentPulseSig ?? null)) {
         job.lastRecentPulseSig = pulseSig;
@@ -631,6 +632,56 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
           view_revision: authorizedView,
         });
       }
+    }
+    // Scoped cognition context (active instructions, counterexamples, related work cases) via CognitionResolver
+    if (platform.cognitionResolver && roomId) {
+      try {
+        const activeRoomTasks = platform.tasks?.rawForRoom?.(roomId)?.filter(t => ['active', 'waiting'].includes(t.status)) || [];
+        const primaryTask = activeRoomTasks[0] || null;
+        const qText = [primaryTask?.title, primaryTask?.done_criteria, roomRec?.name].filter(Boolean).join(' ');
+        const cog = platform.cognitionResolver.resolveForQuery({
+          actor: { kind: 'bot', id: conversation.bot_id },
+          roomId,
+          goalId: primaryTask?.id || null,
+          query: qText,
+          limit: 6,
+          budgetChars: 1800,
+        });
+        const activePrefs = (platform.cognitionResolver.resolvePreferences({
+          actor: { kind: 'bot', id: conversation.bot_id },
+          roomId,
+        }) || []).filter(p => !p.unknown && !p.auto_apply_paused).slice(0, 5);
+        const hasCog = cog.instructions.length || activePrefs.length || cog.counterexamples.length || cog.related_cases.length;
+        if (hasCog) {
+          const cogSig = JSON.stringify([
+            cog.instructions.map(i => `${i.id}:${i.revision}`),
+            activePrefs.map(p => `${p.id}:${p.estimate}`),
+            cog.counterexamples.map(c => c.id),
+            cog.related_cases.map(rc => rc.id),
+          ]);
+          if (cogSig !== (job.lastCognitionSig ?? null)) {
+            job.lastCognitionSig = cogSig;
+            facts.push({
+              ...textMessage({
+                type: 'cognition_context',
+                note: '按当前权限与目标作用域召回的生效指令、已验证偏好估计、反例与相关历史案例（局部例外不覆盖全局；反例不可忽略）。',
+                instructions: cog.instructions.slice(0, 5).map(i => ({ scope: i.scope, subject: i.subject, proposition: i.proposition })),
+                ...(activePrefs.length ? {
+                  preferences: activePrefs.map(p => ({
+                    subject: p.subject,
+                    proposition: p.proposition,
+                    estimate: p.estimate,
+                    sample_bias: p.sample_bias,
+                  })),
+                } : {}),
+                counterexamples: cog.counterexamples.slice(0, 4).map(c => ({ subject: c.subject, proposition: c.proposition })),
+                related_cases: cog.related_cases.slice(0, 3).map(rc => ({ title: rc.title, status: rc.terminal_status, repair_count: rc.repair_count, feedback: rc.feedback_summary })),
+              }),
+              view_revision: authorizedView,
+            });
+          }
+        }
+      } catch {}
     }
   }
   // Explicit empty-state tombstones when previously non-empty snapshots clear to empty mid-run.

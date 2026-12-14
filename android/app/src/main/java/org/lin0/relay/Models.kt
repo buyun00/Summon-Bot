@@ -211,6 +211,24 @@ data class SummonMessageAck(
     }
 }
 
+data class SummonDeliveryMeta(
+    val resultId: String,
+    val resultRevision: Int = 1,
+) {
+    fun toJson(): SummonJson = SummonJson.obj(
+        "result_id" to SummonJson.Str(resultId),
+        "result_revision" to SummonJson.Num(resultRevision.toDouble()),
+    )
+
+    companion object {
+        fun parse(json: SummonJson): SummonDeliveryMeta? {
+            if (json.obj == null) return null
+            val rid = json["result_id"].string?.takeIf { it.isNotBlank() } ?: return null
+            return SummonDeliveryMeta(rid, (json["result_revision"].int ?: 1).coerceAtLeast(1))
+        }
+    }
+}
+
 data class SummonMessage(
     val id: String,
     val roomId: String,
@@ -233,7 +251,10 @@ data class SummonMessage(
     val acks: List<SummonMessageAck> = emptyList(),
     val senderName: String? = null,
     val card: SummonJson? = null,
+    val deliveryMeta: SummonDeliveryMeta? = null,
 ) {
+    val effectiveDeliveryMeta: SummonDeliveryMeta?
+        get() = deliveryMeta ?: card?.get("delivery_meta")?.let(SummonDeliveryMeta::parse)
     val isOwn: Boolean get() = senderId == "user"
     val stableListID: String get() = if (isOwn) (clientId ?: id) else id
     val trimmedDetails: String? get() = details?.trim()?.takeIf { it.isNotEmpty() }
@@ -257,6 +278,7 @@ data class SummonMessage(
         "promptResponse" to (promptResponse ?: SummonJson.Null),
         "promptAnswer" to (promptAnswer ?: SummonJson.Null),
         "card" to (card ?: SummonJson.Null),
+        "delivery_meta" to (deliveryMeta?.toJson() ?: SummonJson.Null),
         "taskId" to taskId.strOrNull(),
         "details" to details.strOrNull(),
         "internalOnly" to SummonJson.Bool(isInternalOnly),
@@ -283,6 +305,7 @@ data class SummonMessage(
             promptResponse = json["promptResponse"].takeIf { it.obj != null },
             promptAnswer = json["promptAnswer"].takeIf { it.obj != null },
             card = json["card"].takeIf { it.obj != null },
+            deliveryMeta = SummonDeliveryMeta.parse(json["delivery_meta"]),
             taskId = json["taskId"].string ?: json["task_id"].string,
             details = json["details"].string?.trim()?.takeIf { it.isNotEmpty() },
             internalOnly = json["internalOnly"].bool == true || json["internal_only"].bool == true,
@@ -440,6 +463,9 @@ data class SummonTaskAlert(
 }
 
 data class SummonTaskGate(
+    val gateId: String? = null,
+    val gateRevision: Int? = null,
+    val stageId: String? = null,
     val total: Int? = null,
     val current: Int? = null,
     val label: String? = null,
@@ -447,6 +473,9 @@ data class SummonTaskGate(
     val locked: Boolean = false,
 ) {
     fun toJson(): SummonJson = SummonJson.obj(
+        "gate_id" to gateId.strOrNull(),
+        "gate_revision" to gateRevision.numOrNull(),
+        "stage_id" to stageId.strOrNull(),
         "total" to total.numOrNull(),
         "current" to current.numOrNull(),
         "label" to label.strOrNull(),
@@ -458,6 +487,9 @@ data class SummonTaskGate(
         fun parse(json: SummonJson): SummonTaskGate? {
             if (json.obj == null) return null
             return SummonTaskGate(
+                gateId = json["gate_id"].string,
+                gateRevision = json["gate_revision"].int,
+                stageId = json["stage_id"].string,
                 total = json["total"].int,
                 current = json["current"].int,
                 label = json["label"].string,
@@ -626,6 +658,7 @@ data class SummonRoomTask(
     val milestones: List<SummonTaskMilestone> = emptyList(),
     val handoffs: List<SummonTaskHandoff> = emptyList(),
     val observerAlert: SummonTaskAlert? = null,
+    val goalRevision: Int? = null,
     val revision: Int? = null,
     val createdAt: String? = null,
     val updatedAt: String? = null,
@@ -670,6 +703,7 @@ data class SummonRoomTask(
         "milestones" to SummonJson.Arr(milestones.map(SummonTaskMilestone::toJson)),
         "handoffs" to SummonJson.Arr(handoffs.map(SummonTaskHandoff::toJson)),
         "alert" to (observerAlert?.toJson() ?: SummonJson.Null),
+        "goal_revision" to goalRevision.numOrNull(),
         "revision" to revision.numOrNull(),
         "created_at" to createdAt.strOrNull(),
         "updated_at" to updatedAt.strOrNull(),
@@ -702,6 +736,7 @@ data class SummonRoomTask(
                 milestones = json["milestones"].array.orEmpty().mapNotNull(SummonTaskMilestone::parse),
                 handoffs = json["handoffs"].array.orEmpty().mapNotNull(SummonTaskHandoff::parse),
                 observerAlert = SummonTaskAlert.parse(json["alert"]) ?: SummonTaskAlert.parse(json["observer_alert"]),
+                goalRevision = json["goal_revision"].int,
                 revision = json["revision"].int,
                 createdAt = json["created_at"].string,
                 updatedAt = json["updated_at"].string,
@@ -932,7 +967,8 @@ data class SummonRoom(
     val archivable: Boolean = false,
     val archivedAt: String? = null,
     val leadBotId: String? = null,
-    val proactivityTier: String? = null,
+    val initiativePolicy: String? = null,
+    val roomPresentation: String? = null,
     val autoTitlePending: Boolean = false,
     val pendingPrompt: SummonPendingPrompt? = null,
     val pendingPrompts: List<SummonPendingPrompt> = emptyList(),
@@ -945,11 +981,15 @@ data class SummonRoom(
     val isMaintenance: Boolean get() = id == BOT_MAINTENANCE_ROOM_ID
     val isProjectPlaybookRoom: Boolean get() = isGroup && !isHub && !isMaintenance
     val isArchived: Boolean get() = !archivedAt.isNullOrBlank()
-    val resolvedProactivityTier: String get() = when (proactivityTier) {
-        "companion", "off", "engineering" -> proactivityTier
-        else -> if (isHub) "companion" else "engineering"
+    val resolvedInitiativePolicy: String get() = when (initiativePolicy) {
+        "important_only", "ambient", "off" -> initiativePolicy
+        else -> if (isHub) "ambient" else "important_only"
     }
-    val isCompanion: Boolean get() = resolvedProactivityTier == "companion"
+    val resolvedRoomPresentation: String get() = when (roomPresentation) {
+        "work", "companion" -> roomPresentation
+        else -> if (isHub) "companion" else "work"
+    }
+    val isCompanion: Boolean get() = resolvedRoomPresentation == "companion"
     val isGroup: Boolean get() = if (mode != null) mode != "direct" else members.size != 2 || "user" !in members
 
     fun toJson(): SummonJson = SummonJson.obj(
@@ -959,7 +999,8 @@ data class SummonRoom(
         "archivable" to SummonJson.Bool(archivable),
         "archived_at" to archivedAt.strOrNull(),
         "lead_bot_id" to leadBotId.strOrNull(),
-        "proactivity_tier" to proactivityTier.strOrNull(),
+        "initiative_policy" to initiativePolicy.strOrNull(),
+        "room_presentation" to roomPresentation.strOrNull(),
         "auto_title_pending" to SummonJson.Bool(autoTitlePending),
         "pending_prompt" to (pendingPrompt?.toJson() ?: SummonJson.Null),
         "pending_prompts" to SummonJson.Arr(pendingPrompts.map(SummonPendingPrompt::toJson)),
@@ -986,7 +1027,8 @@ data class SummonRoom(
             createdAt = json["createdAt"].string,
             updatedAt = json["updatedAt"].string,
             leadBotId = json["lead_bot_id"].string,
-            proactivityTier = json["proactivity_tier"].string,
+            initiativePolicy = json["initiative_policy"].string,
+            roomPresentation = json["room_presentation"].string,
             autoTitlePending = json["auto_title_pending"].bool == true,
             pendingPrompt = SummonPendingPrompt.parse(json["pending_prompt"]),
             pendingPrompts = json["pending_prompts"].array.orEmpty().mapNotNull(SummonPendingPrompt::parse),

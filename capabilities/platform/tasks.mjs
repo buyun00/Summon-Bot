@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { idOf, keyOf, reject } from './contract.mjs';
 import { sessionRecords } from './executions.mjs';
+import { gateVerificationCacheRecords } from './cognition-store.mjs';
 
 export const taskRecords = 'room-tasks';
 
@@ -164,7 +165,7 @@ function upsertSteps(existingSteps, incomingSteps, roomMembers, nowIso, memberNa
   return next;
 }
 
-function normalizeGate(raw, prior = null) {
+function normalizeGate(raw, prior = null, { goalRevision = 1, stageId = null, forceRotate = false } = {}) {
   if (raw === null) return null;
   if (raw === undefined) return prior || null;
   if (typeof raw !== 'object' || Array.isArray(raw)) reject('invalid_task', 'Invalid gate specification');
@@ -173,19 +174,51 @@ function normalizeGate(raw, prior = null) {
   const label = raw.label !== undefined ? cleanText(raw.label, 48) : (prior?.label || '');
   const reason = raw.reason !== undefined ? cleanText(raw.reason, 180) : (prior?.reason || '');
   const locked = raw.locked !== undefined ? Boolean(raw.locked) : Boolean(prior?.locked);
+  const resolvedStageId = typeof raw.stage_id === 'string' && raw.stage_id.trim()
+    ? raw.stage_id.trim().slice(0, 48)
+    : (stageId || prior?.stage_id || null);
+  const newlyLocked = locked && !prior?.locked;
+  const stageChangedWhileLocked = Boolean(
+    locked && prior?.locked && (
+      forceRotate
+      || (prior.locked_goal_revision != null && prior.locked_goal_revision !== goalRevision)
+      || (resolvedStageId && prior.stage_id && resolvedStageId !== prior.stage_id)
+      || (current !== (prior.current ?? 0))
+    )
+  );
+  const rotateGate = newlyLocked || stageChangedWhileLocked;
+  const gateId = rotateGate
+    ? `gate_${randomUUID().slice(0, 12)}`
+    : (prior?.gate_id || `gate_${randomUUID().slice(0, 12)}`);
+  const gateRevision = rotateGate
+    ? ((prior?.gate_revision || 0) + 1)
+    : (prior?.gate_revision || 1);
   return {
     kind: 'user_approval',
+    gate_id: gateId,
+    gate_revision: gateRevision,
+    ...(resolvedStageId ? { stage_id: resolvedStageId } : {}),
     ...(total != null ? { total } : {}),
     current,
     ...(label ? { label } : {}),
     ...(reason ? { reason } : {}),
     locked,
     ...(locked ? {
-      locked_at: prior?.locked ? (prior.locked_at || new Date().toISOString()) : new Date().toISOString(),
-      ...(prior?.locked && prior.user_replied_at ? { user_replied_at: prior.user_replied_at } : {}),
-    } : {}),
+      locked_at: rotateGate ? new Date().toISOString() : (prior?.locked_at || new Date().toISOString()),
+      locked_goal_revision: goalRevision,
+    } : {
+      ...(prior?.released_by ? { released_by: prior.released_by } : {}),
+      ...(prior?.released_at ? { released_at: prior.released_at } : {}),
+      ...(prior?.released_evidence_id ? { released_evidence_id: prior.released_evidence_id } : {}),
+    }),
+    ...(Array.isArray(prior?.consumed_evidence_ids) && prior.consumed_evidence_ids.length
+      ? { consumed_evidence_ids: prior.consumed_evidence_ids.slice(-20) }
+      : {}),
   };
 }
+
+const GATE_NEGATIVE_OR_QUESTION_RE = /(不同意|不批准|不通过|不放行|暂不|先不|别急|别动|别做|拒绝|否决|反对|退回|打回|不是|不要|不行|不对|先别|别继续|先停|暂停|取消|算了|改一下|重新|修改|调整|再议|稍后|缓一缓|等等|进度如何|怎么样了|到哪一步|我先看看|先看看|先等等|等一下|\bno\b|\bnot\b|\bnope\b|\breject|\bdeny|\bdecline|\brefuse|\bdon'?t\b|\bdo not\b|\bhold\b|\bwait\b|\bstop\b|\bcancel\b|\bpause\b|status\?|[？?]\s*$)/iu;
+const GATE_CLEAR_AFFIRMATIVE_RE = /^(?:(?:好|好的|可以|没问题|同意|批准|放行|通过|确认|继续|继续吧|继续下一阶段|推进下一阶段|进入下一阶段|按这个做|就这么做|开始下一阶段|ok|okay|lgtm|approved|approve|proceed|go ahead|continue|looks good)[！!。.,，\s]*)+$/iu;
 
 function normalizeBusinessStatusInput(rawStatus, rawReason, existing = null) {
   const explicitReason = rawReason !== undefined ? cleanText(rawReason, 260) : undefined;
@@ -377,10 +410,14 @@ export class TaskManager {
         }
 
         if (task.gate && typeof task.gate === 'object') {
-          if ('every_n' in task.gate || 'next_at' in task.gate || 'counted_children' in task.gate) {
-            patch.gate = normalizeGate(task.gate, null);
+          if ('every_n' in task.gate || 'next_at' in task.gate || 'counted_children' in task.gate || 'user_replied_at' in task.gate || !task.gate.gate_id) {
+            patch.gate = normalizeGate(task.gate, null, { goalRevision: task.goal_revision || 1 });
             dirty = true;
           }
+        }
+        if (!Number.isSafeInteger(task.goal_revision) || task.goal_revision < 1) {
+          patch.goal_revision = 1;
+          dirty = true;
         }
         if (dirty) this.platform.store.save(taskRecords, patch);
       }
@@ -998,6 +1035,308 @@ export class TaskManager {
     ) || null;
   }
 
+  archiveTaskCase(task, { reason = 'snapshot', terminalStatus = null } = {}) {
+    if (!task?.id || !this.platform?.cognitionStore) return null;
+    try {
+      const originMsg = task.origin_message_id ? this.platform.room?.getMessage?.(task.origin_message_id) : null;
+      const sessions = (task.session_ids || [])
+        .map(sid => this.platform.store.get(sessionRecords, sid))
+        .filter(Boolean);
+      return this.platform.cognitionStore.archiveWorkCase(task, {
+        reason,
+        terminalStatus,
+        originMessage: originMsg,
+        sessions,
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Read-only phase of lazy natural-language release verification (Section 4.3 / R04):
+   * validates message authority, timestamp, unambiguity, prompt-card correlation, and
+   * evaluates/caches the verdict WITHOUT unlocking the gate or consuming evidence.
+   */
+  evaluateNaturalLanguageRelease({ roomId, task, releaseMessageId, actor = null, semanticDecision = null } = {}) {
+    if (!roomId || !task?.gate?.locked) return { approved: false, code: 'gate_not_locked', reason: 'Gate is not locked' };
+    const cleanMsgId = typeof releaseMessageId === 'string' ? releaseMessageId.trim() : '';
+    if (!cleanMsgId) return { approved: false, code: 'release_message_required', reason: 'A user confirmation or release_message_id is required to unlock this stage gate' };
+
+    const msg = this.platform.room?.getMessage?.(cleanMsgId);
+    if (!msg || msg.roomId !== roomId) {
+      return { approved: false, code: 'release_message_not_found', reason: 'Release message not found in this Room' };
+    }
+    if (msg.senderId !== 'user') {
+      return { approved: false, code: 'release_unauthorized_sender', reason: 'Only the user can release a stage gate' };
+    }
+    const lockMs = Date.parse(task.gate.locked_at || 0) || 0;
+    const msgMs = Date.parse(msg.createdAt || 0) || 0;
+    if (lockMs > 0 && msgMs < lockMs) {
+      return { approved: false, code: 'release_message_predates_lock', reason: 'Release message predates the current stage lock' };
+    }
+
+    // Check if this message was already consumed for another gate or another goal revision
+    const consumedKey = keyOf('gate-evidence', cleanMsgId);
+    const consumedRec = this.platform.store.get('gate-consumed-evidence', consumedKey);
+    if (consumedRec) {
+      if (consumedRec.task_id === task.id && consumedRec.gate_id === task.gate.gate_id) {
+        return { approved: true, idempotent: true, task, consumed_key: consumedKey, msg_version: msg.updatedAt || msg.createdAt || 'v1' };
+      }
+      return { approved: false, code: 'release_message_consumed', reason: 'This user message was already consumed by another stage gate' };
+    }
+
+    const text = String(msg.content || '').trim();
+    if (!text && !msg.promptResponse) {
+      return { approved: false, code: 'release_empty_message', reason: 'Release message contains no text' };
+    }
+
+    // Prompt-card responses MUST correlate to this task and must not be skipped
+    if (msg.promptResponse) {
+      const pr = msg.promptResponse;
+      if (pr.skipped === true) {
+        return { approved: false, code: 'release_prompt_skipped', reason: 'Skipped prompt card cannot release a stage gate' };
+      }
+      const repliedId = msg.replyTo || pr.promptMessageId || pr.messageId || null;
+      const repliedMsg = repliedId ? this.platform.room?.getMessage?.(repliedId) : null;
+      if (repliedMsg?.prompt?.kind === 'secret') {
+        return { approved: false, code: 'release_wrong_prompt', reason: 'Secret credential card cannot release a stage gate' };
+      }
+      const promptTaskId = pr.taskId || pr.task_id || repliedMsg?.taskId || repliedMsg?.prompt?.task_id || null;
+      if (promptTaskId && promptTaskId !== task.id) {
+        return { approved: false, code: 'release_wrong_prompt', reason: 'Prompt response targets a different task' };
+      }
+      if (!promptTaskId && !repliedMsg?.prompt) {
+        return { approved: false, code: 'release_unverified_prompt', reason: 'Prompt response is not bound to this stage gate' };
+      }
+    }
+
+    // Target match check: if message explicitly targets another task (or multiple locked tasks exist), require unique match
+    const lockedTasks = this.rawForRoom(roomId).filter(t => t.gate?.locked);
+    if (msg.taskId && msg.taskId !== task.id) {
+      return { approved: false, code: 'release_wrong_target', reason: 'Message is bound to a different task' };
+    }
+    if (lockedTasks.length > 1) {
+      const lower = text.toLowerCase();
+      const matchesTask = t => {
+        if (msg.taskId && msg.taskId === t.id) return true;
+        if (msg.promptResponse && msg.replyTo) {
+          const replied = this.platform.room?.getMessage?.(msg.replyTo);
+          if (replied?.taskId === t.id) return true;
+        }
+        const shortId = t.id.slice(0, 8).toLowerCase();
+        if (lower.includes(shortId)) return true;
+        const titleClean = String(t.title || '').trim().toLowerCase();
+        if (titleClean.length >= 2 && lower.includes(titleClean)) return true;
+        if (t.gate?.label && lower.includes(String(t.gate.label).trim().toLowerCase())) return true;
+        return false;
+      };
+      const matched = lockedTasks.filter(matchesTask);
+      if (matched.length !== 1 || matched[0].id !== task.id) {
+        return { approved: false, code: 'release_ambiguous_target', reason: 'Multiple locked stage gates exist; message does not uniquely identify this target' };
+      }
+    }
+
+    // Check cached judgment for (message_id, msg_version, gate_id, goal_revision)
+    const msgVersion = msg.updatedAt || msg.createdAt || 'v1';
+    const cacheKey = keyOf('gate-judge', cleanMsgId, msgVersion, task.gate.gate_id, task.goal_revision || 1);
+    const cached = this.platform.store.get(gateVerificationCacheRecords, cacheKey);
+
+    let verdict = cached?.verdict || null;
+    if (!verdict) {
+      if (msg.promptResponse) {
+        const pr = msg.promptResponse;
+        const answerParts = [];
+        if (Array.isArray(pr.answers)) {
+          for (const a of pr.answers) {
+            if (typeof a === 'string') answerParts.push(a);
+            else if (a && typeof a === 'object') {
+              if (a.label) answerParts.push(String(a.label));
+              if (a.value) answerParts.push(String(a.value));
+              if (a.text) answerParts.push(String(a.text));
+              if (Array.isArray(a.selected)) answerParts.push(...a.selected.map(String));
+            }
+          }
+        }
+        for (const k of ['choice', 'option', 'label', 'value', 'text', 'action']) {
+          if (typeof pr[k] === 'string' && pr[k].trim()) answerParts.push(pr[k].trim());
+        }
+        if (text) answerParts.push(text);
+        const answerStr = answerParts.join(' ').trim();
+        if (!answerStr) {
+          verdict = 'reject';
+        } else if (GATE_NEGATIVE_OR_QUESTION_RE.test(answerStr)) {
+          verdict = 'reject';
+        } else if (pr.approved === true || pr.action === 'approve' || GATE_CLEAR_AFFIRMATIVE_RE.test(answerStr)) {
+          verdict = 'approve';
+        } else if (semanticDecision === 'approve' || semanticDecision === 'reject') {
+          verdict = semanticDecision;
+        } else {
+          return {
+            approved: false,
+            needs_disambiguation: true,
+            code: 'release_needs_disambiguation',
+            cache_key: cacheKey,
+            message: { ...msg, content: answerStr },
+            reason: 'Prompt response wording requires lightweight semantic disambiguation before unlocking the gate',
+          };
+        }
+      } else if (GATE_NEGATIVE_OR_QUESTION_RE.test(text)) {
+        verdict = 'reject';
+      } else if (GATE_CLEAR_AFFIRMATIVE_RE.test(text)) {
+        verdict = 'approve';
+      } else if (semanticDecision === 'approve' || semanticDecision === 'reject') {
+        verdict = semanticDecision;
+      } else {
+        return {
+          approved: false,
+          needs_disambiguation: true,
+          code: 'release_needs_disambiguation',
+          cache_key: cacheKey,
+          message: msg,
+          reason: 'User message wording requires lightweight semantic disambiguation before unlocking the gate',
+        };
+      }
+      this.platform.store.save(gateVerificationCacheRecords, {
+        id: cacheKey,
+        message_id: cleanMsgId,
+        msg_version: msgVersion,
+        task_id: task.id,
+        gate_id: task.gate.gate_id,
+        goal_revision: task.goal_revision || 1,
+        verdict,
+        decided_at: new Date().toISOString(),
+      });
+    }
+
+    if (verdict !== 'approve') {
+      return { approved: false, code: 'release_not_approved', reason: 'User message does not clearly approve releasing the locked stage gate' };
+    }
+
+    return {
+      approved: true,
+      cache_key: cacheKey,
+      consumed_key: consumedKey,
+      msg_version: msgVersion,
+      task,
+    };
+  }
+
+  /**
+   * Async pre-check that runs optional lightweight model disambiguation STRICTLY OUTSIDE
+   * any SQLite transaction and caches the verdict ONLY (never unlocks or consumes evidence).
+   */
+  async prepareNaturalLanguageReleaseAsync({ roomId, task, releaseMessageId, actor = null } = {}) {
+    const first = this.evaluateNaturalLanguageRelease({ roomId, task, releaseMessageId, actor });
+    if (!first.needs_disambiguation) return first;
+
+    let semanticDecision = 'reject';
+    try {
+      const disambiguator = this.platform.runtime?.disambiguateGateRelease;
+      if (typeof disambiguator === 'function') {
+        semanticDecision = await disambiguator({
+          roomId,
+          task,
+          message: first.message,
+        });
+      }
+    } catch {
+      semanticDecision = 'reject';
+    }
+    return this.evaluateNaturalLanguageRelease({ roomId, task, releaseMessageId, actor, semanticDecision });
+  }
+
+  /**
+   * Atomic consumption + gate unlock executed INSIDE the caller's SQLite transaction AFTER
+   * role/permission & parameter validation. If the outer transaction throws, both evidence
+   * consumption and gate unlock roll back atomically!
+   */
+  consumeAndUnlockGateInTx({ roomId, task, releaseMessageId, actor = null, semanticDecision = null } = {}) {
+    const liveTask = task?.id ? this.get(task.id) : null;
+    if (!liveTask || liveTask.room_id !== roomId || !liveTask.gate?.locked) {
+      return { approved: false, code: 'gate_not_locked', reason: 'Gate is no longer locked' };
+    }
+    if (task.gate?.gate_id && liveTask.gate.gate_id !== task.gate.gate_id) {
+      return { approved: false, code: 'gate_stale', reason: 'Stage gate version changed during verification' };
+    }
+    if (task.goal_revision && (liveTask.goal_revision || 1) !== (task.goal_revision || 1)) {
+      return { approved: false, code: 'gate_stale', reason: 'Goal revision changed during verification' };
+    }
+    const evaluated = this.evaluateNaturalLanguageRelease({ roomId, task: liveTask, releaseMessageId, actor, semanticDecision });
+    if (!evaluated.approved) return evaluated;
+    if (evaluated.idempotent) return { approved: true, idempotent: true, task: liveTask };
+
+    const cleanMsgId = String(releaseMessageId).trim();
+    const consumedKey = evaluated.consumed_key || keyOf('gate-evidence', cleanMsgId);
+    const already = this.platform.store.get('gate-consumed-evidence', consumedKey);
+    if (already) {
+      if (already.task_id === liveTask.id && already.gate_id === liveTask.gate.gate_id) {
+        return { approved: true, idempotent: true, task: liveTask };
+      }
+      return { approved: false, code: 'release_message_consumed', reason: 'Release message was already consumed' };
+    }
+
+    const nowIso = new Date().toISOString();
+    this.platform.store.save('gate-consumed-evidence', {
+      id: consumedKey,
+      message_id: cleanMsgId,
+      task_id: liveTask.id,
+      gate_id: liveTask.gate.gate_id,
+      goal_revision: liveTask.goal_revision || 1,
+      consumed_at: nowIso,
+    });
+    const consumedList = [...new Set([...(liveTask.gate.consumed_evidence_ids || []), cleanMsgId])].slice(-20);
+    const unlockedGate = {
+      ...liveTask.gate,
+      locked: false,
+      locked_at: null,
+      reason: '',
+      released_by: { kind: 'user', id: 'user', via_message_id: cleanMsgId, requested_by: actor?.id || null },
+      released_at: nowIso,
+      released_evidence_id: cleanMsgId,
+      consumed_evidence_ids: consumedList,
+    };
+    const saved = this.platform.store.save(taskRecords, {
+      id: liveTask.id,
+      status: 'active',
+      status_label: null,
+      waiting_reason: null,
+      gate: unlockedGate,
+      stalled: false,
+      stall_reason: null,
+      last_progress_at: nowIso,
+      updated_at: nowIso,
+      updated_by: { kind: 'user', id: 'user' },
+      revision: (liveTask.revision ?? 0) + 1,
+    });
+    return { approved: true, task: saved };
+  }
+
+  /**
+   * Standalone transactional wrapper (kept for direct callers).
+   */
+  verifyNaturalLanguageRelease({ roomId, task, releaseMessageId, actor = null, semanticDecision = null } = {}) {
+    const released = this.platform.store.transaction(() => this.consumeAndUnlockGateInTx({
+      roomId,
+      task,
+      releaseMessageId,
+      actor,
+      semanticDecision,
+    }));
+    if (released.approved && !released.idempotent) {
+      try { this.platform.room?.closeTaskPrompts?.(roomId, task.id, { reason: '用户已在对话中确认放行' }); } catch {}
+      this.platform.emit('room', { id: roomId });
+      this.platform.emit('execution', { room_id: roomId, task_id: task.id });
+    }
+    return released;
+  }
+
+  async verifyNaturalLanguageReleaseAsync({ roomId, task, releaseMessageId, actor = null } = {}) {
+    const prep = await this.prepareNaturalLanguageReleaseAsync({ roomId, task, releaseMessageId, actor });
+    if (!prep.approved) return prep;
+    return this.verifyNaturalLanguageRelease({ roomId, task, releaseMessageId, actor });
+  }
+
   findLockedGateForRoom(roomId, taskId = null) {
     if (!roomId) return null;
     const all = this.rawForRoom(roomId);
@@ -1136,6 +1475,7 @@ export class TaskManager {
     patch.updated_at = nowIso;
     const saved = this.platform.store.save(taskRecords, patch);
     if (saved.status === 'completed') {
+      this.archiveTaskCase(saved, { reason: 'observer_completed', terminalStatus: 'completed' });
       try { this.platform.room?.closeTaskPrompts?.(roomId, saved.id, { reason: '任务已完成' }); } catch {}
       try { this.platform.nerves?.noteTaskDelivered?.(saved); } catch {}
     }
@@ -1239,10 +1579,25 @@ export class TaskManager {
     }
 
     // Physical gate enforcement when creating a new execute goal while a locked gate awaits approval
+    // Runs inside caller's SQLite transaction so any later validation error rolls back evidence consumption atomically!
+    let unlockedPriorGateTaskId = null;
     if (isCreating && context.actor.kind === 'bot' && args.intent !== 'inquiry') {
       const locked = this.findLockedGateForRoom(roomId);
-      if (locked && !locked.gate?.user_replied_at) {
-        reject('gate_locked', `目标「${locked.title}」已命中用户确认门禁，正在等待用户验收放行，暂不可开启下一阶段执行任务。`, 409);
+      if (locked) {
+        if (args.release_message_id) {
+          const check = this.consumeAndUnlockGateInTx({
+            roomId,
+            task: locked,
+            releaseMessageId: args.release_message_id,
+            actor: context.actor,
+          });
+          if (!check.approved) {
+            reject('gate_locked', `目标「${locked.title}」的阶段门禁核验未通过（${check.reason}），暂不可开启下一阶段执行任务。`, 409, { gate_id: locked.gate?.gate_id, reason_code: check.code });
+          }
+          if (!check.idempotent) unlockedPriorGateTaskId = locked.id;
+        } else {
+          reject('gate_locked', `目标「${locked.title}」已命中用户确认门禁，正在等待用户验收放行，暂不可开启下一阶段执行任务（如用户已在群内明确放行，请附带 release_message_id）。`, 409, { gate_id: locked.gate?.gate_id });
+        }
       }
     }
 
@@ -1262,18 +1617,36 @@ export class TaskManager {
       ? (args.origin_message_id ? idOf(args.origin_message_id, 'event') : null)
       : (existing?.origin_message_id ?? null);
 
+    // If existing task has a locked gate and a Bot passes release_message_id, atomically consume & unlock inside THIS transaction!
+    if (existing?.gate?.locked && context.actor.kind === 'bot' && args.release_message_id) {
+      const check = this.consumeAndUnlockGateInTx({
+        roomId,
+        task: existing,
+        releaseMessageId: args.release_message_id,
+        actor: context.actor,
+      });
+      if (!check.approved) {
+        reject('gate_locked', `目标「${existing.title}」的阶段门禁放行核验未通过：${check.reason}`, 409, {
+          gate_id: existing.gate.gate_id,
+          goal_revision: existing.goal_revision || 1,
+          reason_code: check.code,
+        });
+      }
+      if (!check.idempotent) unlockedPriorGateTaskId = existing.id;
+      existing = this.get(existing.id) || existing;
+    }
+
+    const prevGoalRevision = existing?.goal_revision || 1;
     let gate = existing?.gate ?? null;
-    const userRepliedAfterLock = Boolean(
-      existing?.gate?.locked
-      && existing.gate.user_replied_at
-      && (!existing.gate.locked_at || existing.gate.user_replied_at >= existing.gate.locked_at),
-    );
     const gateNewlyLocked = Boolean(args.gate && typeof args.gate === 'object' && args.gate.locked === true && !existing?.gate?.locked);
     if (args.gate !== undefined) {
-      if (existing?.gate?.locked && context.actor.kind === 'bot' && (args.gate === null || args.gate?.locked === false) && !userRepliedAfterLock) {
-        reject('gate_locked', `目标「${existing.title}」的阶段门禁已锁定，仅可由用户点「继续下一阶段」或在群内答复/选卡确认后由群主解锁，Bot 不可在用户回复前自行解锁。`, 403);
+      if (existing?.gate?.locked && context.actor.kind === 'bot' && (args.gate === null || args.gate?.locked === false)) {
+        reject('gate_locked', `目标「${existing.title}」的阶段门禁已锁定，仅可由用户点击版本化确认卡，或由群主在调用中附带用户明确放行的 release_message_id 经平台核验后解锁。`, 403, {
+          gate_id: existing.gate.gate_id,
+          goal_revision: prevGoalRevision,
+        });
       }
-      gate = normalizeGate(args.gate, existing?.gate ?? null);
+      gate = normalizeGate(args.gate, existing?.gate ?? null, { goalRevision: prevGoalRevision });
     }
 
     // BUG-LT-09 root fix: steps merge/upsert by id by default; never silently wipe prior/future stages!
@@ -1318,8 +1691,12 @@ export class TaskManager {
       }) || (existing?.status === 'waiting' && effectiveExplicitStatus === undefined && this.taskHasLiveSessions(existing) && steps.some(s => s.status === 'in_progress'))
     );
 
-    if (args.gate === undefined && existing?.gate?.locked && userRepliedAfterLock && (effectiveExplicitStatus === 'completed' || stepsChangedToActive)) {
-      gate = normalizeGate({ ...existing.gate, locked: false }, existing.gate);
+    // Strictly prohibit implicit auto-unlock from user_replied_at! Locked gates stay locked unless explicitly verified.
+    if (existing?.gate?.locked && gate?.locked && context.actor.kind === 'bot' && (effectiveExplicitStatus === 'completed' || stepsChangedToActive)) {
+      reject('gate_locked', `目标「${existing.title}」处于阶段门禁锁定状态，推进下一阶段或结案须用户明确确认（或附带 release_message_id）。`, 409, {
+        gate_id: existing.gate.gate_id,
+        goal_revision: prevGoalRevision,
+      });
     }
     const gateNewlyUnlocked = Boolean(existing?.gate?.locked && !gate?.locked);
     let status = deriveStatus(effectiveExplicitStatus, steps, existing?.status ?? null, stepsChangedToActive);
@@ -1368,6 +1745,59 @@ export class TaskManager {
         return !prev || prev.id !== step.id || prev.status !== step.status || prev.owner !== step.owner || prev.title !== step.title;
       });
 
+    const normalizedNewConstraints = Array.isArray(args.active_constraints)
+      ? args.active_constraints.map(c => (typeof c === 'string'
+        ? { text: cleanText(c, 320), updated_at: nowIso }
+        : { ...c, text: cleanText(c?.text || '', 320), updated_at: c?.updated_at || nowIso }
+      )).filter(c => c.text).slice(0, 32)
+      : null;
+    const prevConstraintTexts = (existing?.active_constraints || []).map(c => cleanText(typeof c === 'string' ? c : (c?.text || ''), 320)).filter(Boolean);
+    const nextConstraintTexts = normalizedNewConstraints ? normalizedNewConstraints.map(c => c.text) : prevConstraintTexts;
+    const constraintsActuallyChanged = normalizedNewConstraints !== null && (
+      prevConstraintTexts.length !== nextConstraintTexts.length
+      || prevConstraintTexts.some((t, i) => t !== nextConstraintTexts[i])
+    );
+    const prevStepSig = (existing?.steps || []).map(s => `${s.id}|${s.title}|${s.owner || ''}`).join('\n');
+    const nextStepSig = steps.map(s => `${s.id}|${s.title}|${s.owner || ''}`).join('\n');
+    const stepsStructureActuallyChanged = Boolean(
+      args.replace_steps === true && prevStepSig !== nextStepSig
+    ) || Boolean(
+      Array.isArray(args.remove_step_ids) && args.remove_step_ids.length > 0
+      && (existing?.steps || []).some(s => args.remove_step_ids.includes(s.id))
+    );
+
+    const goalScopeChanged = !isCreating && (
+      existing.title !== title
+      || (existing.done_criteria || '') !== done_criteria
+      || normalizeIntent(existing.intent) !== intent
+      || stepsStructureActuallyChanged
+      || constraintsActuallyChanged
+    );
+    const goal_revision = isCreating ? 1 : (goalScopeChanged ? (prevGoalRevision + 1) : prevGoalRevision);
+    // Rotate locked gate_id whenever goalScopeChanged occurs while locked so stale pre-revision confirmations cannot unlock it!
+    if (goalScopeChanged && gate?.locked) {
+      gate = normalizeGate(gate, gate, { goalRevision: goal_revision, forceRotate: true });
+    }
+    const source_kind = args.source_kind && ['user', 'task', 'mandate', 'autonomous'].includes(args.source_kind)
+      ? args.source_kind
+      : (existing?.source_kind || 'user');
+    const mandate_id = args.mandate_id !== undefined ? (args.mandate_id || null) : (existing?.mandate_id || null);
+    const mandate_version = args.mandate_version !== undefined
+      ? (Number.isSafeInteger(Number(args.mandate_version)) ? Number(args.mandate_version) : null)
+      : (existing?.mandate_version ?? null);
+    const active_constraints = normalizedNewConstraints !== null
+      ? normalizedNewConstraints.map(c => ({ ...c, goal_revision: c.goal_revision ?? goal_revision }))
+      : (existing?.active_constraints || []);
+    const constraint_changes = goalScopeChanged
+      ? [...(existing?.constraint_changes || []), {
+          goal_revision,
+          at: nowIso,
+          by: context.actor?.id || 'user',
+          title,
+          done_criteria,
+        }].slice(-20)
+      : (existing?.constraint_changes || []);
+
     const taskId = existing?.id || randomUUID();
     const milestones = status === 'completed' && existing?.status !== 'completed'
       ? this.appendMilestone(existing || {}, `已完成：${title}`, 'done')
@@ -1379,6 +1809,13 @@ export class TaskManager {
       title,
       intent,
       done_criteria,
+      goal_revision,
+      source_kind,
+      ...(mandate_id ? { mandate_id } : {}),
+      ...(mandate_version != null ? { mandate_version } : {}),
+      // Always persist active_constraints (including []) so clearing constraints overwrites prior stored values!
+      active_constraints,
+      ...(constraint_changes.length ? { constraint_changes } : {}),
       status,
       status_label: null,
       gate,
@@ -1407,6 +1844,45 @@ export class TaskManager {
       updated_at: nowIso,
       updated_by: context.actor,
     });
+
+    if (isCreating || goalScopeChanged || status === 'completed') {
+      this.archiveTaskCase(saved, {
+        reason: isCreating ? 'created' : (status === 'completed' ? 'completed' : 'goal_revised'),
+        terminalStatus: status === 'completed' ? 'completed' : null,
+      });
+    }
+    if (unlockedPriorGateTaskId) {
+      try { this.platform.room?.closeTaskPrompts?.(roomId, unlockedPriorGateTaskId, { reason: '用户已在对话中确认放行' }); } catch {}
+    }
+    if (goalScopeChanged) {
+      // Immediately invalidate stale session query tokens AND stop active write sessions bound to older goal_revision (R01 / R15)
+      try { this.platform.cognitionResolver?.revokeTokensForGoal?.(saved.id, goal_revision); } catch {}
+      try { this.interruptStaleWriteSessions(saved, goal_revision); } catch {}
+    }
+    if (status === 'completed' && existing?.status !== 'completed') {
+      // Task completion confirms delivery only (usability_status: 'delivered'), not automatic user adoption
+      try {
+        this.platform.cognitionStore?.recordWorkCaseFeedback?.(saved.id, {
+          aspect: 'quality',
+          polarity: 'unknown',
+          summary: `任务「${saved.title}」已执行完结`,
+          source_kind: 'engine_receipt',
+          source_id: `task_done:${saved.id}:r${saved.revision}`,
+          usability_status: 'delivered',
+        });
+      } catch {}
+    } else if (goalScopeChanged && existing && !isCreating) {
+      // Record substantive scope revision signal on the work case for the learning loop
+      try {
+        this.platform.cognitionStore?.recordWorkCaseFeedback?.(saved.id, {
+          aspect: 'scope',
+          polarity: 'correction',
+          summary: `目标范围调整至 g${goal_revision}：${saved.title}`,
+          source_kind: 'user_action',
+          source_id: `goal_rev:${saved.id}:g${goal_revision}`,
+        });
+      } catch {}
+    }
 
     if (status === 'completed') {
       const clearBots = new Set();
@@ -1444,42 +1920,117 @@ export class TaskManager {
     return view;
   }
 
+  interruptStaleWriteSessions(task, nextGoalRevision) {
+    if (!task?.id || !Number.isSafeInteger(nextGoalRevision)) return;
+    const sessionIds = Array.isArray(task.session_ids) ? task.session_ids : [];
+    const active = this.platform.activeSessionRecords?.() || [];
+    const staleSessions = active.filter(s =>
+      (s.task_id === task.id || sessionIds.includes(s.id))
+      && s.access !== 'read'
+      && Number.isSafeInteger(s.goal_revision)
+      && s.goal_revision < nextGoalRevision
+    );
+    for (const sess of staleSessions) {
+      void this.platform.executions?.stopStaleSession?.(sess.id, {
+        reason: 'goal_revision_changed',
+        goalRevision: nextGoalRevision,
+      })?.catch?.(() => {});
+    }
+  }
+
   findIdleWaitingTasks(roomId, excludeTaskId = null) {
     return this.rawForRoom(roomId)
       .filter(t => t.id !== excludeTaskId && t.status === 'waiting' && !t.gate?.locked && !this.taskHasLiveSessions(t))
       .map(t => ({ id: t.id.slice(0, 8), title: t.title, waiting_reason: t.waiting_reason || null }));
   }
 
-  approveGate(roomId, taskId, actor = { kind: 'user', id: 'user' }) {
+  approveGate(roomId, taskId, actor = { kind: 'user', id: 'user' }, {
+    gate_id = null,
+    goal_revision = null,
+    revision = null,
+    stage_id = null,
+    source_message_id = null,
+  } = {}) {
+    if (!actor || actor.kind !== 'user') {
+      reject('gate_approval_forbidden', 'Only the user can directly approve a stage gate', 403);
+    }
     const room = this.platform.store.get('rooms', roomId);
     if (!room) reject('room_not_found', 'Room not found', 404);
-    const task = taskId ? this.get(taskId) : this.rawForRoom(roomId).find(t => t.gate?.locked);
-    if (!task || task.room_id !== roomId) reject('task_not_found', 'Task not found in this Room', 404);
-    if (!task.gate) reject('invalid_task', 'Task does not have an active gate', 409);
     const nowIso = new Date().toISOString();
-    const cur = task.gate.current ?? 0;
-    const nextGate = {
-      ...task.gate,
-      locked: false,
-      locked_at: null,
-      reason: '',
-    };
-    const saved = this.platform.store.save(taskRecords, {
-      id: task.id,
-      status: 'active',
-      status_label: null,
-      waiting_reason: null,
-      gate: nextGate,
-      stalled: false,
-      stall_reason: null,
-      audit_count: 0,
-      last_audit_at: null,
-      last_progress_at: nowIso,
-      updated_at: nowIso,
-      updated_by: actor,
-      revision: (task.revision ?? 0) + 1,
+    const { saved, cur, nextGate } = this.platform.store.transaction(() => {
+      const task = taskId ? this.get(taskId) : this.rawForRoom(roomId).find(t => t.gate?.locked);
+      if (!task || task.room_id !== roomId) reject('task_not_found', 'Task not found in this Room', 404);
+      if (!task.gate) reject('invalid_task', 'Task does not have an active gate', 409);
+      if (!task.gate.locked) {
+        reject('gate_already_unlocked', 'Stage gate has already been unlocked or consumed', 409, {
+          gate_id: task.gate.gate_id,
+          goal_revision: task.goal_revision || 1,
+          revision: task.revision,
+        });
+      }
+      if (task.gate.gate_id && !gate_id && (revision === null || revision === undefined) && (goal_revision === null || goal_revision === undefined)) {
+        reject('gate_version_required', 'Approving a stage gate requires gate_id, goal_revision, or task revision', 409, {
+          expected_gate_id: task.gate.gate_id,
+          expected_goal_revision: task.goal_revision || 1,
+          expected_revision: task.revision ?? 0,
+        });
+      }
+      if (gate_id && task.gate.gate_id && gate_id !== task.gate.gate_id) {
+        reject('gate_stale', 'Stage gate version has changed; refresh before approving', 409, {
+          expected_gate_id: task.gate.gate_id,
+          goal_revision: task.goal_revision || 1,
+          revision: task.revision,
+        });
+      }
+      if (goal_revision !== null && goal_revision !== undefined && Number(goal_revision) !== (task.goal_revision || 1)) {
+        reject('gate_stale', 'Goal has been revised since this confirmation was shown; confirm the latest goal instead', 409, {
+          expected_goal_revision: task.goal_revision || 1,
+          gate_id: task.gate.gate_id,
+          revision: task.revision,
+        });
+      }
+      if (revision !== null && revision !== undefined && Number(revision) !== (task.revision ?? 0)) {
+        reject('gate_stale', 'Task revision changed since this confirmation was shown', 409, {
+          expected_revision: task.revision ?? 0,
+          gate_id: task.gate.gate_id,
+        });
+      }
+      if (stage_id && task.gate.stage_id && stage_id !== task.gate.stage_id) {
+        reject('gate_stale', 'Confirmation targets a different stage than the current locked gate', 409, {
+          expected_stage_id: task.gate.stage_id,
+        });
+      }
+      const evidenceId = source_message_id || `panel:${task.gate.gate_id}:r${task.revision ?? 0}`;
+      const consumedList = [...new Set([...(task.gate.consumed_evidence_ids || []), evidenceId])].slice(-20);
+      const curVal = task.gate.current ?? 0;
+      const unlocked = {
+        ...task.gate,
+        locked: false,
+        locked_at: null,
+        reason: '',
+        released_by: { kind: actor.kind, id: actor.id },
+        released_at: nowIso,
+        released_evidence_id: evidenceId,
+        consumed_evidence_ids: consumedList,
+      };
+      const updatedTask = this.platform.store.save(taskRecords, {
+        id: task.id,
+        status: 'active',
+        status_label: null,
+        waiting_reason: null,
+        gate: unlocked,
+        stalled: false,
+        stall_reason: null,
+        audit_count: 0,
+        last_audit_at: null,
+        last_progress_at: nowIso,
+        updated_at: nowIso,
+        updated_by: actor,
+        revision: (task.revision ?? 0) + 1,
+      });
+      return { saved: updatedTask, cur: curVal, nextGate: unlocked };
     });
-    try { this.platform.room?.closeTaskPrompts?.(roomId, task.id, { reason: '用户已批准放行下一阶段' }); } catch {}
+    try { this.platform.room?.closeTaskPrompts?.(roomId, saved.id, { reason: '用户已批准放行下一阶段' }); } catch {}
     const stewardId = this.stewardBotId(room, saved);
     if (stewardId) {
       this.enqueueStewardEvent(room, stewardId, {
@@ -1487,6 +2038,7 @@ export class TaskManager {
         type: 'goal.gate_approved',
         task_id: saved.id,
         task_title: saved.title,
+        goal_revision: saved.goal_revision || 1,
         gate: nextGate,
         revision: saved.revision,
         guidance: `用户已在面板批准放行目标「${saved.title}」的阶段门禁${nextGate.total ? `（当前进度 ${cur}/${nextGate.total}）` : ''}。请立即推进下一阶段工作。`,
@@ -1755,8 +2307,9 @@ export class TaskManager {
     this.platform.emit('execution', { room_id: task.room_id, task_id: task.id });
   }
 
-  // BUG-LT-21 root fix: User reply clears stall/records gate confirmation, NEVER marks a goal for deletion!
-  onUserMessage(roomId, taskId = null, { isPromptResponse = false } = {}) {
+  // User reply records observational fact only (NEVER auto-unlocks locked stage gates!)
+  // Archives completed/cancelled tasks into WorkCase BEFORE removal.
+  onUserMessage(roomId, taskId = null, { isPromptResponse = false, messageId = null } = {}) {
     const nowIso = new Date().toISOString();
     const roomTasks = this.rawForRoom(roomId);
     if (!roomTasks.length) {
@@ -1769,6 +2322,7 @@ export class TaskManager {
     let changed = false;
     for (const task of roomTasks) {
       if (task.status === 'completed' || task.status === 'cancelled') {
+        this.archiveTaskCase(task, { reason: 'cleanup_on_user_message', terminalStatus: task.status });
         this.remove(roomId, task.id);
         changed = true;
         continue;
@@ -1784,7 +2338,8 @@ export class TaskManager {
             last_audit_at: null,
             stalled: false,
             stall_reason: null,
-            gate: { ...task.gate, user_replied_at: nowIso },
+            last_user_reply_at: nowIso,
+            ...(messageId ? { last_user_reply_message_id: messageId } : {}),
             last_progress_at: nowIso,
             updated_at: nowIso,
           });
@@ -1921,6 +2476,7 @@ export class TaskManager {
     const stopBotIds = [...affectedBotSet].filter(id => !busyElsewhereBots.has(id));
 
     for (const task of targets) {
+      this.archiveTaskCase(task, { reason: 'cancelled', terminalStatus: 'cancelled' });
       try { this.platform.room?.closeTaskPrompts?.(roomId, task.id, { reason: '任务已取消' }); } catch {}
       this.platform.store.remove(taskRecords, task.id);
     }
@@ -1992,13 +2548,33 @@ export class TaskManager {
     return this.cancel(roomId, taskId, actor);
   }
 
-  resume(roomId, taskId, actor = { kind: 'user', id: 'user' }) {
+  resume(roomId, taskId, actor = { kind: 'user', id: 'user' }, { goal_revision = null, revision = null } = {}) {
     const room = this.platform.store.get('rooms', roomId);
     if (!room) reject('room_not_found', 'Room not found', 404);
     const task = this.get(taskId);
     if (!task || task.room_id !== roomId) reject('task_not_found', 'Task not found in this Room', 404);
+    // Strict separation (Section 4.3 / R15): ordinary resume NEVER unlocks a locked stage gate!
     if (task.gate?.locked) {
-      return this.approveGate(roomId, taskId, actor);
+      reject('gate_locked', `目标「${task.title}」处于阶段确认门禁锁定状态，普通恢复不可解锁，请使用阶段放行确认操作。`, 409, {
+        gate_id: task.gate.gate_id,
+        goal_revision: task.goal_revision || 1,
+        revision: task.revision ?? 0,
+      });
+    }
+    if (goal_revision !== null && goal_revision !== undefined && Number(goal_revision) !== (task.goal_revision || 1)) {
+      reject('goal_stale', 'Goal revision changed; refresh before resuming', 409, { expected_goal_revision: task.goal_revision || 1 });
+    }
+    if (revision !== null && revision !== undefined && Number(revision) !== (task.revision ?? 0)) {
+      reject('task_stale', 'Task revision changed; refresh before resuming', 409, { expected_revision: task.revision ?? 0 });
+    }
+    if (task.mandate_id) {
+      const check = this.platform.cognitionStore?.checkMandateAuthority?.(task.mandate_id, {
+        action: 'local_experiment',
+        expectedVersion: task.mandate_version ?? null,
+      });
+      if (check && !check.allowed) {
+        reject(check.code || 'mandate_inactive', `关联委托已不可用（${check.reason}），无法恢复执行。`, 409);
+      }
     }
     const nowIso = new Date().toISOString();
     const steps = (task.steps || []).map(step => (
@@ -2044,9 +2620,15 @@ export class TaskManager {
       ? [this.get(taskId)].filter(t => t && t.room_id === roomId)
       : this.rawForRoom(roomId);
     if (!targets.length) return;
-    for (const task of targets) {
-      this.platform.store.remove(taskRecords, task.id);
-    }
+    this.platform.store.transaction(() => {
+      for (const task of targets) {
+        this.archiveTaskCase(task, {
+          reason: 'removed',
+          terminalStatus: ['completed', 'cancelled'].includes(task.status) ? task.status : 'removed',
+        });
+        this.platform.store.remove(taskRecords, task.id);
+      }
+    });
     if (!this.rawForRoom(roomId).length) {
       this.stagedByRoom.delete(roomId);
       this.platform.runtime?.taskObserver?.destroyRoomTrack?.(roomId);

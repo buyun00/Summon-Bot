@@ -91,6 +91,8 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         room_id: task.room_id,
         title: task.title,
         status: task.status,
+        goal_revision: task.goal_revision || 1,
+        revision: task.revision ?? 0,
         steps: [],
         ...(task.waiting_reason ? { waiting_reason: task.waiting_reason } : {}),
         ...(task.runtime_status ? { runtime_status: task.runtime_status } : {}),
@@ -137,9 +139,11 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         uiPreferences: platform.readUiPreferences(),
         proactiveSettings: platform.nerves?.readProactiveSettings?.() || null,
         openIdeas,
+        mandates: platform.cognitionStore?.listMandates?.() || [],
         fieldSummary: {
           active_tensions: platform.field?.listTensions({ actor: user, platform }).length || 0,
           open_ideas: openIdeas.length,
+          active_mandates: (platform.cognitionStore?.listMandates?.({ status: 'active' }) || []).length,
         },
         historyEpoch, protocolVersion,
       };
@@ -156,12 +160,56 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     if (path === '/api/presence/transition' && method === 'POST') {
       return platform.nerves.recordPresenceTransition(args);
     }
+    if (path === '/api/delivery/visibility' && method === 'POST') {
+      return platform.cognitionStore.recordClientVisibilitySnapshot({
+        user_id: user.id,
+        device_id: args.device_id || 'web-default',
+        room_id: args.room_id || null,
+        last_read_seq: args.last_read_seq != null ? Number(args.last_read_seq) : null,
+        visible_results: Array.isArray(args.visible_results) ? args.visible_results : [],
+      });
+    }
+    if (path === '/api/mandates') {
+      if (method === 'GET') return { items: platform.cognitionStore.listMandates({ status: params.get('status') || null, room_id: params.get('room') || null }) };
+      if (method === 'POST') return platform.cognitionStore.createMandateDraft(args, user);
+    }
+    if ((match = path.match(/^\/api\/mandates\/([^/]+)\/(confirm|pause|resume|revoke)$/)) && method === 'POST') {
+      const mandateId = decodeURIComponent(match[1]);
+      const action = match[2];
+      if (action === 'confirm') return platform.cognitionStore.confirmMandate(mandateId, { version: args.version, actor: user, source_message_id: args.source_message_id || null });
+      if (action === 'pause') return platform.attentionScheduler.revokeMandateAndStopExperiments(mandateId, { actor: user, reason: args.reason || 'paused_by_user', pauseOnly: true });
+      if (action === 'resume') return platform.cognitionStore.resumeMandate(mandateId, { version: args.version, actor: user });
+      if (action === 'revoke') return platform.attentionScheduler.revokeMandateAndStopExperiments(mandateId, { actor: user, reason: args.reason || 'revoked_by_user', pauseOnly: false });
+    }
+    if (path === '/api/cognition/overview' && method === 'GET') {
+      const roomFilter = params.get('room') || null;
+      return {
+        claims: platform.cognitionStore.listClaims({ room_id: roomFilter }).slice(0, 80),
+        work_cases: platform.cognitionStore.listWorkCases({ room_id: roomFilter, limit: 40 }),
+        open_questions: platform.cognitionStore.listOpenQuestions({ room_id: roomFilter }).slice(0, 40),
+        decisions: platform.cognitionStore.listDecisions({ room_id: roomFilter, limit: 40 }),
+        mandates: platform.cognitionStore.listMandates({ room_id: roomFilter }),
+        undisplayed_results: platform.cognitionStore.listUndisplayedResults({ user_id: user.id, room_id: roomFilter }),
+      };
+    }
+    if ((match = path.match(/^\/api\/cognition\/decisions\/([^/]+)\/outcome$/)) && method === 'POST') {
+      return platform.cognitionStore.recordDecisionOutcome(decodeURIComponent(match[1]), args);
+    }
     if (path === '/api/field/overview' && method === 'GET') {
       const roomFilter = params.get('room') || null;
       const includeClosed = params.get('include_closed') === '1';
+      const mandates = platform.cognitionStore.listMandates({ room_id: roomFilter });
+      const decisions = platform.cognitionStore.listDecisions({ room_id: roomFilter, limit: 100 });
       return {
         tensions: platform.field.listTensions({ actor: user, platform, room_id: roomFilter, includeClosed }),
         ideas: platform.field.listIdeas({ room_id: roomFilter, includeClosed }),
+        mandates,
+        cognition_summary: {
+          work_cases: platform.cognitionStore.listWorkCases({ room_id: roomFilter, limit: 200 }).length,
+          open_questions: platform.cognitionStore.listOpenQuestions({ room_id: roomFilter }).length,
+          shadow_decisions: decisions.filter(d => d.shadow === true).length,
+          active_mandates: mandates.filter(m => m.status === 'active').length,
+        },
         recent_pulse: platform.field.readRecentPulse(),
         wake_stats: platform.deliveries.autonomousWakeStats(),
         proactive_settings: platform.nerves.readProactiveSettings(),
@@ -209,9 +257,47 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
           dispatchedMessageId = sent?.message?.id || sent?.id || null;
         }
         const saved = platform.field.actOnIdea(ideaId, 'adopt', { dispatchedRoomId, dispatchedMessageId });
+        // Close the learning loop using exact decision_id / tension_id & CognitionStore.recordDecisionOutcome schema!
+        try {
+          const targetDecisionId = saved?.decision_id || (() => {
+            if (!saved?.tension_id) return null;
+            const list = platform.cognitionStore?.listDecisions?.({ room_id: saved?.room_id || null, limit: 40 }) || [];
+            return list.find(d => d.tension_id === saved.tension_id && d.prediction)?.id || null;
+          })();
+          if (targetDecisionId) {
+            platform.cognitionStore.recordDecisionOutcome(targetDecisionId, {
+              verdict: 'hit',
+              aspect: 'topic',
+              source_kind: dispatchedMessageId ? 'user_message' : 'user_action',
+              source_id: dispatchedMessageId || `idea_adopt:${ideaId}`,
+              summary: `用户采纳了建议「${saved?.title || ideaId}」`,
+            });
+          }
+        } catch {}
         return { ...saved, dispatched_room_id: dispatchedRoomId, dispatched_room_name: dispatchedRoomName };
       }
       const saved = platform.field.actOnIdea(ideaId, rawAction, { snoozeHours });
+      if (cleanAction === 'dismiss' || cleanAction === 'dismissed' || cleanAction === 'snooze') {
+        try {
+          const targetDecisionId = saved?.decision_id || (() => {
+            if (!saved?.tension_id) return null;
+            const list = platform.cognitionStore?.listDecisions?.({ room_id: saved?.room_id || null, limit: 40 }) || [];
+            return list.find(d => d.tension_id === saved.tension_id && d.prediction)?.id || null;
+          })();
+          if (targetDecisionId) {
+            const isSnooze = cleanAction === 'snooze';
+            platform.cognitionStore.recordDecisionOutcome(targetDecisionId, {
+              verdict: isSnooze ? 'partial' : 'miss',
+              aspect: isSnooze ? 'timing' : 'topic',
+              source_kind: 'user_action',
+              source_id: `idea_${cleanAction}:${ideaId}`,
+              summary: isSnooze
+                ? `用户延后了建议「${saved?.title || ideaId}」（时机欠佳）`
+                : `用户忽略/拒绝了建议「${saved?.title || ideaId}」`,
+            });
+          }
+        } catch {}
+      }
       return { ...saved, dispatched_room_id: null, dispatched_room_name: null };
     };
     if ((match = path.match(/^\/api\/field\/ideas\/([^/]+)\/action$/)) && method === 'POST') {
@@ -231,7 +317,43 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
           status_label: '知道了',
           acted_at: nowIso,
         });
+        if (card.delivery_meta?.result_id) {
+          platform.cognitionStore?.markResultConfirmed?.({
+            user_id: user.id,
+            result_id: card.delivery_meta.result_id,
+            result_revision: card.delivery_meta.result_revision || 1,
+          });
+        }
         return { ok: true, message: updated };
+      }
+      if (card.kind === 'mandate' && card.mandate_id && ['confirm_mandate', 'pause_mandate', 'revoke_mandate'].includes(cleanAction)) {
+        if (cleanAction === 'confirm_mandate') {
+          const mandate = platform.cognitionStore.confirmMandate(card.mandate_id, {
+            version: args.version ?? card.mandate_version ?? null,
+            actor: user,
+            source_message_id: messageId,
+          });
+          const updated = room.updateMessageCard(messageId, {
+            status: 'confirmed',
+            status_label: '已授权生效',
+            mandate_version: mandate.version,
+            acted_at: nowIso,
+          });
+          return { ok: true, mandate, message: updated };
+        }
+        const pauseOnly = cleanAction === 'pause_mandate';
+        const res = await platform.attentionScheduler.revokeMandateAndStopExperiments(card.mandate_id, {
+          actor: user,
+          reason: pauseOnly ? 'paused_from_card' : 'revoked_from_card',
+          pauseOnly,
+        });
+        const updated = room.updateMessageCard(messageId, {
+          status: pauseOnly ? 'paused' : 'revoked',
+          status_label: pauseOnly ? '已暂停' : '已撤销',
+          mandate_version: res.mandate.version,
+          acted_at: nowIso,
+        });
+        return { ok: true, ...res, message: updated };
       }
       if (cleanAction === 'snooze_reminder') {
         const minutes = Math.max(5, Math.min(24 * 60, Number(args.minutes) || 60));
@@ -679,8 +801,20 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         reject('updating', 'Summon Bot is being updated', 503);
       }
       if (args.action === 'stop' || args.action === 'cancel') return platform.tasks.cancel(id, taskId, user);
-      if (args.action === 'approve_gate') return platform.tasks.approveGate(id, taskId, user);
-      if (args.action === 'resume') return platform.tasks.resume(id, taskId, user);
+      if (args.action === 'approve_gate') {
+        return platform.tasks.approveGate(id, taskId, user, {
+          gate_id: args.gate_id || null,
+          goal_revision: args.goal_revision ?? null,
+          revision: args.revision ?? null,
+          stage_id: args.stage_id || null,
+        });
+      }
+      if (args.action === 'resume') {
+        return platform.tasks.resume(id, taskId, user, {
+          goal_revision: args.goal_revision ?? null,
+          revision: args.revision ?? null,
+        });
+      }
       if (args.action === 'clear') {
         const targetTask = taskId ? platform.tasks.get(taskId) : null;
         const clearingWaiting = targetTask
@@ -743,6 +877,8 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         const result = room.deleteGroup(ref.id, args.revision, user);
         platform.tasks.remove(ref.id);
         platform.webhooks.removeForRoom(ref.id);
+        platform.cognitionStore?.invalidateRoomData?.(ref.id, { reason: 'room_deleted' });
+        platform.cognitionResolver?.revokeTokensForRoom?.(ref.id);
         emit('room');
         await platform.revokeSessions(ref);
         platform.runtime.wake();

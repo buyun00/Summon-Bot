@@ -252,6 +252,7 @@ export async function startGateway(options = {}) {
       secrets,
       ensureKnowledgeIndex: () => platform.rebuildKnowledgeIndex(),
       getNativeSearchConfig: () => (url ? { url: `${url}/api/internal/native-search`, token: nativeSearchToken } : null),
+      getCognitionQueryUrl: () => (url ? `${url}/api/internal/cognition-query` : null),
       onWorkEvent: (sessionId, callId, position, facts) => platform.roomWork.publish(sessionId, callId, position, facts),
       onProgressChange: sessionId => emitSessionExecution(sessionId),
       onObserverSignal: (sessionId, signal) => runtime?.taskObserver?.onSignal(sessionId, signal),
@@ -336,6 +337,20 @@ export async function startGateway(options = {}) {
             if (!same(req.headers.authorization, `Bearer ${nativeSearchToken}`)) reject('unauthorized', 'Authorization required', 401);
             const body = await requestBody(req, 64 * 1024);
             const result = await runWebSearch(platform, body || {});
+            return json(res, 200, result);
+          }
+          // Dedicated session-scoped read-only cognition query channel (Section 3.4 / R02)
+          // Strictly rejects nativeSearchToken and verifies per-session actor, goal_revision, stop_epoch & scope!
+          if (path === '/api/internal/cognition-query' && req.method === 'POST') {
+            if (closing) reject('updating', 'Summon Bot is stopping', 503);
+            const rawAuth = req.headers.authorization?.startsWith('Bearer ')
+              ? req.headers.authorization.slice(7).trim()
+              : '';
+            if (!rawAuth || same(rawAuth, nativeSearchToken)) {
+              reject('unauthorized', 'Valid session cognition query token is required', 401);
+            }
+            const body = await requestBody(req, 64 * 1024);
+            const result = await platform.cognitionResolver.handleSessionQuery(rawAuth, body || {});
             return json(res, 200, result);
           }
           const authorization = req.headers.authorization;

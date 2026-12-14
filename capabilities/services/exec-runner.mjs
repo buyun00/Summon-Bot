@@ -179,13 +179,13 @@ export function detectQuotaExhausted(text) {
   };
 }
 
-function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId = null, releaseRoot = null, nativeSearch = null, originRoomId = null) {
+function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId = null, releaseRoot = null, nativeSearch = null, originRoomId = null, { cognitionQuery = null, autonomousIsolation = false } = {}) {
   const env = cleanEnvironment();
   for (const key of ['CODEX_HOME', 'GROK_HOME', 'GROK_AUTH_PATH', 'CLAUDE_CONFIG_DIR', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) {
     if (process.env[key]) env[key] = process.env[key];
   }
   const secrets = [];
-  if (dataRoot) {
+  if (dataRoot && !autonomousIsolation) {
     env.SUMMON_CAPABILITIES_DIR = capabilitiesDataRoot(dataRoot);
     env.SUMMON_KNOWLEDGE_DIR = knowledgeDataRoot(dataRoot);
     env.SUMMON_KNOWLEDGE_INDEX_FILE = knowledgeIndexPath(dataRoot);
@@ -198,19 +198,29 @@ function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId = null,
     if (botId) env.SUMMON_BOT_DIR = botRootDir(dataRoot, botId);
   }
   if (releaseRoot) {
-    const cliPath = join(resolve(releaseRoot), 'capabilities', 'services', 'summon-native-search.mjs');
-    if (existsSync(cliPath)) env.SUMMON_NATIVE_SEARCH_CLI = cliPath;
+    if (!autonomousIsolation) {
+      const cliPath = join(resolve(releaseRoot), 'capabilities', 'services', 'summon-native-search.mjs');
+      if (existsSync(cliPath)) env.SUMMON_NATIVE_SEARCH_CLI = cliPath;
+    }
+    const cogCliPath = join(resolve(releaseRoot), 'capabilities', 'services', 'summon-cognition-query.mjs');
+    if (existsSync(cogCliPath)) env.SUMMON_COGNITION_QUERY_CLI = cogCliPath;
   }
-  if (nativeSearch?.url && nativeSearch?.token) {
+  if (!autonomousIsolation && nativeSearch?.url && nativeSearch?.token) {
     env.SUMMON_NATIVE_SEARCH_URL = nativeSearch.url;
     env.SUMMON_NATIVE_SEARCH_TOKEN = nativeSearch.token;
     secrets.push(nativeSearch.token);
+  }
+  if (cognitionQuery?.url && cognitionQuery?.token) {
+    env.SUMMON_COGNITION_QUERY_URL = cognitionQuery.url;
+    env.SUMMON_COGNITION_QUERY_TOKEN = cognitionQuery.token;
+    secrets.push(cognitionQuery.token);
   }
   const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'PATH';
   const existing = (env[pathKey] || '').split(delimiter).filter(Boolean);
   env[pathKey] = [...new Set([...existing, ...extraToolDirs()])].join(delimiter);
 
-  if (Array.isArray(optionalEnv)) {
+  // Autonomous experiments NEVER receive host optionalEnv/deploy/prod credentials!
+  if (!autonomousIsolation && Array.isArray(optionalEnv)) {
     for (const rawName of optionalEnv) {
       const name = String(rawName || '').trim();
       if (!envNameRe.test(name)) continue;
@@ -221,7 +231,7 @@ function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId = null,
       }
     }
   }
-  if (rawEnv == null) return { env, secrets };
+  if (rawEnv == null || autonomousIsolation) return { env, secrets };
   const pairs = Array.isArray(rawEnv)
     ? rawEnv.map(name => [String(name || '').trim(), String(name || '').trim()])
     : plain(rawEnv)
@@ -329,7 +339,7 @@ async function readLogTail(filePath, maxBytes = 12_288, maxLines = null) {
  * Two modes only: Bot `scripts/*.mjs` (via Summon's built-in Node) or native `shell`.
  */
 export class ExecRunner {
-  constructor({ store, dataRoot, releaseRoot = programRoot, workspace, onEvent, onWorkEvent, onProgressChange, onEngineHealth, onObserverSignal, onSessionStateChange, onShellSuccess, ensureKnowledgeIndex, getNativeSearchConfig = null, redact, secrets = null }) {
+  constructor({ store, dataRoot, releaseRoot = programRoot, workspace, onEvent, onWorkEvent, onProgressChange, onEngineHealth, onObserverSignal, onSessionStateChange, onShellSuccess, ensureKnowledgeIndex, getNativeSearchConfig = null, getCognitionQueryUrl = null, redact, secrets = null }) {
     Object.assign(this, {
       store,
       dataRoot: resolve(dataRoot),
@@ -344,6 +354,7 @@ export class ExecRunner {
       onShellSuccess,
       ensureKnowledgeIndex,
       getNativeSearchConfig,
+      getCognitionQueryUrl,
       secrets,
       redact: typeof redact === 'function' ? redact : (v => v),
     });
@@ -460,7 +471,24 @@ export class ExecRunner {
       const originRoomId = session.origin_room?.id || (session.space?.kind === 'room' ? session.space.id : null);
       const optionalSlots = Array.isArray(meta.env_slots) ? meta.env_slots : [];
       const nativeSearch = this.getNativeSearchConfig?.() || null;
-      const { env, secrets } = buildSafeEnv(data.env, optionalSlots, this.dataRoot, actorBotId, this.releaseRoot, nativeSearch, originRoomId);
+      const autonomousIsolation = Boolean(session.source_kind === 'autonomous' || session.source_kind === 'mandate' || session.experiment_id);
+      const basePayload = plain(data.payload) ? { ...data.payload } : typeof data.payload === 'string' ? { text: data.payload } : {};
+      const cognitionToken = (typeof basePayload.cognition_query_token === 'string' && basePayload.cognition_query_token)
+        || (typeof data.cognitionQueryToken === 'string' && data.cognitionQueryToken)
+        || null;
+      delete basePayload.cognition_query_token;
+      const cognitionQueryUrl = this.getCognitionQueryUrl?.() || null;
+      const cognitionQuery = cognitionToken && cognitionQueryUrl ? { url: cognitionQueryUrl, token: cognitionToken } : null;
+      const { env, secrets } = buildSafeEnv(
+        data.env,
+        optionalSlots,
+        this.dataRoot,
+        actorBotId,
+        this.releaseRoot,
+        nativeSearch,
+        originRoomId,
+        { cognitionQuery, autonomousIsolation },
+      );
       const rejectInlineSecrets = values => {
         if (secrets.length && values.some(v => typeof v === 'string' && secrets.some(s => v.includes(s)))) {
           reject('inline_credential_forbidden', 'Pass secret env var names via env instead of inline values');
@@ -468,10 +496,21 @@ export class ExecRunner {
       };
       const scriptArgs = Array.isArray(data.args) ? data.args.map(String) : [];
       const resumeSessionId = prior?.native_session_id ?? data.payload?.sessionId ?? null;
-      const basePayload = plain(data.payload) ? { ...data.payload } : typeof data.payload === 'string' ? { text: data.payload } : {};
       if (typeof basePayload.text === 'string' && basePayload.text.trim()) {
         if (!resumeSessionId) {
           const contextBlocks = [];
+          if (basePayload.cognition_snapshot_path && existsSync(basePayload.cognition_snapshot_path)) {
+            contextBlocks.push(`[一手需求与约束快照] 已物化于只读文件 ${basePayload.cognition_snapshot_path}（包含用户原话、生效约束、反例与上游建议区分；上游建议非硬约束，如与用户原话冲突以一手资料为准）。`);
+          }
+          if (cognitionQuery && env.SUMMON_COGNITION_QUERY_CLI) {
+            contextBlocks.push(`[只读认知回查通道] 可通过 node "${env.SUMMON_COGNITION_QUERY_CLI}" --op packet|messages|attachments|constraints|search [--offset N --limit 12] 按当前会话授权范围回查原话、分页附件或反例。`);
+          }
+          if (basePayload.resource_batch_meta?.has_more) {
+            contextBlocks.push(`[附件分批提示] 共有 ${basePayload.resource_batch_meta.total} 项关联附件，当前首批已挂载 ${basePayload.materialized_resources?.length || 0} 项；如需检查后续批次请用认知回查 --op attachments --offset ${basePayload.resource_batch_meta.next_offset}，严禁跳过未读附件宣称已核对。`);
+          }
+          if (Array.isArray(basePayload.unavailable_resources) && basePayload.unavailable_resources.length) {
+            contextBlocks.push(`[不可读材料说明] ${basePayload.unavailable_resources.map(u => `${u.kind}:${u.id || u.path}(${u.reason})`).join('、')}。`);
+          }
           const projectMemoryFile = env.SUMMON_PROJECT_MEMORY_FILE;
           if (projectMemoryFile && existsSync(projectMemoryFile)) {
             try {
@@ -837,7 +876,14 @@ export class ExecRunner {
 
       if (ev.type === 'session' && typeof ev.sessionId === 'string' && ev.sessionId) {
         const cleanSid = this.clean(ev.sessionId, live.secrets).slice(0, 512);
-        this.store.save(operationRecords, { id: opId, native_session_id: cleanSid });
+        const reportedModel = typeof ev.reported_model === 'string' && ev.reported_model.trim() ? ev.reported_model.trim() : null;
+        const reportedEffort = typeof ev.reported_effort === 'string' && ev.reported_effort.trim() ? ev.reported_effort.trim() : null;
+        this.store.save(operationRecords, {
+          id: opId,
+          native_session_id: cleanSid,
+          ...(reportedModel ? { reported_model: reportedModel } : {}),
+          ...(reportedEffort ? { reported_effort: reportedEffort } : {}),
+        });
         this.syncSessionNative(session.id, { session_id: cleanSid });
       } else if (ev.type === 'turn' && ev.turnId) {
         live.firstCodexTurn?.resolve(true);
@@ -893,6 +939,15 @@ export class ExecRunner {
       } else if (ev.type === 'result' && typeof ev.text === 'string' && ev.text.trim()) {
         live.finalResult = { text: this.clean(ev.text, live.secrets).slice(0, 32_000), confirmed: ev.confirmed === true };
       } else if (ev.type === 'outcome' && settled(ev.status)) {
+        const reportedModel = typeof ev.reported_model === 'string' && ev.reported_model.trim() ? ev.reported_model.trim() : null;
+        const reportedEffort = typeof ev.reported_effort === 'string' && ev.reported_effort.trim() ? ev.reported_effort.trim() : null;
+        if (reportedModel || reportedEffort) {
+          this.store.save(operationRecords, {
+            id: opId,
+            ...(reportedModel ? { reported_model: reportedModel } : {}),
+            ...(reportedEffort ? { reported_effort: reportedEffort } : {}),
+          });
+        }
         live.nativeOutcome = { status: ev.status, error: ev.error ? this.clean(String(ev.error), live.secrets).slice(0, 4000) : null };
         live.drainTimer = setTimeout(() => {
           if (!live.settled) { void terminateTree(child).catch(() => {}); }
@@ -1073,6 +1128,8 @@ export class ExecRunner {
       ...(op.interrupted_by_restart ? { code: 'interrupted_by_restart' } : {}),
       ...(op.timed_out ? { code: 'exec_timeout' } : {}),
       ...(op.quota_exhausted ? { code: 'quota_exhausted', ...(op.retry_after_ms ? { retry_after_ms: op.retry_after_ms } : {}) } : {}),
+      ...(op.reported_model ? { reported_model: op.reported_model } : {}),
+      ...(op.reported_effort ? { reported_effort: op.reported_effort } : {}),
       input_revision: op.input_revision,
       safe_to_disconnect: !isLive,
       can_steer: isLive && live.launch.keepInput !== false && live.launch.canSteer !== false && Boolean(live.child?.stdin?.writable),
@@ -1189,6 +1246,12 @@ export class ExecRunner {
       if (!explicitNextModel && latest.origin_exec_input.model) nextPayload.model = latest.origin_exec_input.model;
       if (!explicitNextEffort && latest.origin_exec_input.effort) nextPayload.effort = latest.origin_exec_input.effort;
       else if (explicitNextEffort) nextPayload.effort = explicitNextEffort;
+      const inheritedSandbox = latest.origin_exec_input.payload?.sandbox || session.sandbox || null;
+      if (inheritedSandbox) nextPayload.sandbox = inheritedSandbox;
+      const nextToken = (typeof nextPayload.cognition_query_token === 'string' && nextPayload.cognition_query_token)
+        ? nextPayload.cognition_query_token
+        : null;
+      delete nextPayload.cognition_query_token;
       if (explicitNextModel || explicitNextEffort) {
         this.store.save(executionRecords, {
           id: session.id,
@@ -1200,7 +1263,11 @@ export class ExecRunner {
         nextPayload.materialized_resources = [...materialized_resources];
       }
       nextPayload.session_resources_dir = join(this.dataRoot, 'capabilities', 'session-resources', session.id);
-      return this.startRun(session, call, { ...latest.origin_exec_input, payload: nextPayload }, beforeSubmit, latest);
+      return this.startRun(session, call, {
+        ...latest.origin_exec_input,
+        ...(nextToken ? { cognitionQueryToken: nextToken } : {}),
+        payload: nextPayload,
+      }, beforeSubmit, latest);
     }
 
     const text = typeof input === 'string' ? input : (plain(input) && typeof input.text === 'string' ? input.text : String(input ?? ''));

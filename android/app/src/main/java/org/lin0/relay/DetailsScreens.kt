@@ -789,23 +789,38 @@ private fun RoomEditor(store: SummonStore, room: SummonRoom, onBack: () -> Unit)
     val scope = rememberCoroutineScope()
     var name by remember(room) { mutableStateOf(room.name) }
     var members by remember(room) { mutableStateOf(room.members.toSet()) }
-    var proactivityTier by remember(room) { mutableStateOf(room.resolvedProactivityTier) }
+    var initiativePolicy by remember(room) { mutableStateOf(room.resolvedInitiativePolicy) }
+    var roomPresentation by remember(room) { mutableStateOf(room.resolvedRoomPresentation) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     SummonDetailsPage("编辑会话", onBack) {
         SummonTextField("名称", name, { name = it })
-        Text("主动提醒档位", style = MaterialTheme.typography.titleMedium)
-        val tierOptions = listOf(
-            "engineering" to "工程克制（默认）",
-            "companion" to "随身陪伴（隐藏任务卡）",
-            "off" to "关闭主动提醒",
+        Text("主动探索与提醒策略", style = MaterialTheme.typography.titleMedium)
+        val policyOptions = listOf(
+            "important_only" to "重要变化（默认）",
+            "ambient" to "自然间隙提醒",
+            "off" to "关闭探索与提醒",
         )
-        tierOptions.forEach { (value, label) ->
+        policyOptions.forEach { (value, label) ->
             Row(
-                Modifier.fillMaxWidth().clickable { proactivityTier = value },
+                Modifier.fillMaxWidth().clickable { initiativePolicy = value },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                RadioButton(selected = proactivityTier == value, onClick = { proactivityTier = value })
+                RadioButton(selected = initiativePolicy == value, onClick = { initiativePolicy = value })
+                Text(label)
+            }
+        }
+        Text("界面展示方式", style = MaterialTheme.typography.titleMedium)
+        val presentationOptions = listOf(
+            "work" to "工作模式（保留任务栏）",
+            "companion" to "随身陪伴（折叠任务栏）",
+        )
+        presentationOptions.forEach { (value, label) ->
+            Row(
+                Modifier.fillMaxWidth().clickable { roomPresentation = value },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = roomPresentation == value, onClick = { roomPresentation = value })
                 Text(label)
             }
         }
@@ -821,7 +836,7 @@ private fun RoomEditor(store: SummonStore, room: SummonRoom, onBack: () -> Unit)
         Button(enabled = !busy && store.protocolReady, onClick = {
             busy = true; error = null
             scope.launch {
-                try { store.updateRoom(room, name, members.sorted(), proactivityTier); onBack() }
+                try { store.updateRoom(room, name, members.sorted(), initiativePolicy, roomPresentation); onBack() }
                 catch (failure: Exception) { error = failure.localizedMessage }
                 finally { busy = false }
             }
@@ -863,14 +878,32 @@ internal fun FieldOverviewScreen(
 
     val overview = store.fieldOverview
     val tensions = overview["tensions"].array.orEmpty()
+    val mandates = overview["mandates"].array.orEmpty()
     val ideas = overview["ideas"].array.orEmpty()
     val pulse = overview["recent_pulse"].array.orEmpty()
     val wakeStats = overview["wake_stats"]
     val proactive = if (overview["proactive_settings"].obj != null) overview["proactive_settings"] else store.proactiveSettings
     val implicitEnabled = proactive["implicit_proactive_enabled"].bool != false
+    val l4ShadowEnabled = proactive["l4_shadow_enabled"].bool == true
     val quietEnabled = proactive["quiet_hours"]["enabled"].bool != false
     val quietStart = proactive["quiet_hours"]["start"].string ?: "23:00"
     val quietEnd = proactive["quiet_hours"]["end"].string ?: "08:00"
+
+    fun tensionTypeLabel(type: String): String = when (type) {
+        "cognitive" -> "认知"
+        "action" -> "动作"
+        "interaction" -> "交互"
+        else -> ""
+    }
+
+    fun mandateStatusLabel(status: String): String = when (status) {
+        "draft" -> "待确认"
+        "active" -> "生效中"
+        "paused" -> "已暂停"
+        "revoked" -> "已撤销"
+        "expired" -> "已过期"
+        else -> status.ifBlank { "未知" }
+    }
 
     fun domainLabel(domain: String): String = when (domain) {
         "external.watch" -> "外部追踪"
@@ -909,6 +942,16 @@ internal fun FieldOverviewScreen(
                     })
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("L4 影子评估（仅记录不触发）", style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = l4ShadowEnabled, onCheckedChange = { checked ->
+                        scope.launch {
+                            runCatching {
+                                store.updateProactiveSettings(mapOf("l4_shadow_enabled" to SummonJson.Bool(checked)))
+                            }.onFailure { error = it.localizedMessage }
+                        }
+                    })
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("全局勿扰（$quietStart–$quietEnd）", style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = quietEnabled, onCheckedChange = { checked ->
                         scope.launch {
@@ -942,6 +985,7 @@ internal fun FieldOverviewScreen(
                 val id = item["id"].string.orEmpty()
                 val rev = item["revision"].int
                 val domain = item["domain"].string.orEmpty()
+                val typeTag = tensionTypeLabel(item["tension_type"].string.orEmpty())
                 val subject = item["subject"].string.orEmpty()
                 val summary = item["summary"].string.orEmpty()
                 val roomId = item["room_id"].string
@@ -953,7 +997,7 @@ internal fun FieldOverviewScreen(
                 ) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("${domainLabel(domain)}${if (subject.isNotBlank()) " · $subject" else ""}", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary, modifier = Modifier.weight(1f))
+                            Text("${domainLabel(domain)}${if (typeTag.isNotBlank()) " · $typeTag" else ""}${if (subject.isNotBlank()) " · $subject" else ""}", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary, modifier = Modifier.weight(1f))
                             TextButton(enabled = busyId != id, onClick = {
                                 busyId = id
                                 scope.launch {
@@ -967,6 +1011,85 @@ internal fun FieldOverviewScreen(
                         roomId?.let { rid -> store.room(rid) }?.let { targetRoom ->
                             TextButton(onClick = { onBack(); onOpenRoom(targetRoom.id) }) {
                                 Text("群：${targetRoom.name}")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Text("常驻自主授权 · Mandates（${mandates.size}）", style = MaterialTheme.typography.titleMedium)
+        if (mandates.isEmpty()) {
+            Text("暂无常驻自主授权。", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+        } else {
+            mandates.forEach { item ->
+                val id = item["id"].string.orEmpty()
+                val version = item["version"].int
+                val status = item["status"].string.orEmpty()
+                val title = item["title"].string ?: id
+                val summary = item["goal_summary"].string ?: item["scope_summary"].string.orEmpty()
+                val runs = item["usage_ledger"]["total_runs"].int ?: 0
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.surfaceElevated,
+                    border = BorderStroke(0.8.dp, palette.bubbleStroke),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                            Text("${mandateStatusLabel(status)} · v${version ?: 1}", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                        }
+                        if (summary.isNotBlank()) Text(summary, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                        Text("已执行 $runs 次", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (status == "draft") {
+                                Button(enabled = busyId != id, onClick = {
+                                    busyId = id
+                                    scope.launch {
+                                        runCatching {
+                                            store.actOnMandate(id, "confirm", version)
+                                            store.loadFieldOverview()
+                                        }.onFailure { error = it.localizedMessage }
+                                        busyId = null
+                                    }
+                                }) { Text("确认授权") }
+                            }
+                            if (status == "active") {
+                                TextButton(enabled = busyId != id, onClick = {
+                                    busyId = id
+                                    scope.launch {
+                                        runCatching {
+                                            store.actOnMandate(id, "pause", version)
+                                            store.loadFieldOverview()
+                                        }.onFailure { error = it.localizedMessage }
+                                        busyId = null
+                                    }
+                                }) { Text("暂停") }
+                            }
+                            if (status == "paused") {
+                                Button(enabled = busyId != id, onClick = {
+                                    busyId = id
+                                    scope.launch {
+                                        runCatching {
+                                            store.actOnMandate(id, "resume", version)
+                                            store.loadFieldOverview()
+                                        }.onFailure { error = it.localizedMessage }
+                                        busyId = null
+                                    }
+                                }) { Text("恢复") }
+                            }
+                            if (status == "draft" || status == "active" || status == "paused") {
+                                TextButton(enabled = busyId != id, onClick = {
+                                    busyId = id
+                                    scope.launch {
+                                        runCatching {
+                                            store.actOnMandate(id, "revoke", version)
+                                            store.loadFieldOverview()
+                                        }.onFailure { error = it.localizedMessage }
+                                        busyId = null
+                                    }
+                                }) { Text("撤销") }
                             }
                         }
                     }

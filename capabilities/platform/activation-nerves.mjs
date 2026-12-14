@@ -14,6 +14,7 @@ const DEFAULT_SUPPRESS_TTL_MS = 15_000;
 const TICK_MIN_INTERVAL_MS = 15_000;
 const PRESENCE_EVAL_MIN_GAP_MS = 20 * 60_000;
 const ACTIVE_DEVICE_TTL_MS = 60_000;
+const COMPOSING_TTL_MS = 12_000;
 const ROOM_SUBJECT_COOLDOWN_MS = 60 * 60_000;
 const MAX_EXTERNAL_CHECK_RETRIES = 5;
 const TASK_REFLECT_THRESHOLD = 3;
@@ -21,6 +22,7 @@ const MEMORY_REFLECT_INTERVAL_MS = 24 * 60 * 60_000;
 
 const DEFAULT_PROACTIVE_SETTINGS = Object.freeze({
   implicit_proactive_enabled: true,
+  l4_shadow_enabled: false,
   quiet_hours: {
     enabled: false,
     start: '23:00',
@@ -131,6 +133,7 @@ export class ActivationNerves {
     const qh = saved.quiet_hours && typeof saved.quiet_hours === 'object' ? saved.quiet_hours : {};
     return {
       implicit_proactive_enabled: saved.implicit_proactive_enabled !== false,
+      l4_shadow_enabled: saved.l4_shadow_enabled === true,
       quiet_hours: {
         enabled: qh.enabled === true,
         start: parseClockMinutes(qh.start) != null ? String(qh.start).trim() : DEFAULT_PROACTIVE_SETTINGS.quiet_hours.start,
@@ -176,6 +179,9 @@ export class ActivationNerves {
       implicit_proactive_enabled: input.implicit_proactive_enabled !== undefined
         ? Boolean(input.implicit_proactive_enabled)
         : current.implicit_proactive_enabled,
+      l4_shadow_enabled: input.l4_shadow_enabled !== undefined
+        ? Boolean(input.l4_shadow_enabled)
+        : current.l4_shadow_enabled,
       quiet_hours: nextQh,
       hourly_glance_limit: clampLimit(input.hourly_glance_limit, current.hourly_glance_limit, 200),
       hourly_private_main_limit: clampLimit(input.hourly_private_main_limit, current.hourly_private_main_limit, 60),
@@ -205,9 +211,9 @@ export class ActivationNerves {
     if (!settings.implicit_proactive_enabled) {
       return { allowed: false, reason: 'implicit_proactive_disabled', downgrade: 'idea' };
     }
-    const tier = room.proactivity_tier || 'engineering';
-    if (tier === 'off') {
-      return { allowed: false, reason: 'room_proactivity_off', downgrade: 'idea' };
+    const policy = room.initiative_policy || (room.id === 'summon-hub' ? 'ambient' : 'important_only');
+    if (policy === 'off') {
+      return { allowed: false, reason: 'room_initiative_off', downgrade: 'idea' };
     }
     if (this.isQuietHours(nowMs)) {
       return { allowed: false, reason: 'quiet_hours', downgrade: 'defer' };
@@ -219,7 +225,7 @@ export class ActivationNerves {
         return { allowed: false, reason: 'subject_cooldown', downgrade: 'defer' };
       }
     }
-    return { allowed: true, tier };
+    return { allowed: true, initiative_policy: policy };
   }
 
   noteProactiveRoomMessageSent(roomId, subject) {
@@ -478,6 +484,18 @@ export class ActivationNerves {
     return false;
   }
 
+  isUserComposing(roomId = null, nowMs = Date.now()) {
+    for (const [id, entry] of this.activeDevices.entries()) {
+      if (nowMs - entry.last_seen_at_ms > ACTIVE_DEVICE_TTL_MS) {
+        this.activeDevices.delete(id);
+        continue;
+      }
+      if (!entry.composing || !entry.composing_until_ms || entry.composing_until_ms <= nowMs) continue;
+      if (!roomId || entry.composing_room_id === roomId || entry.active_room_id === roomId) return true;
+    }
+    return false;
+  }
+
   activeDeviceSummary(nowMs = Date.now()) {
     const list = [];
     for (const [id, entry] of this.activeDevices.entries()) {
@@ -485,10 +503,13 @@ export class ActivationNerves {
         this.activeDevices.delete(id);
         continue;
       }
+      const composingActive = Boolean(entry.composing && entry.composing_until_ms && entry.composing_until_ms > nowMs);
       list.push({
         device_id: entry.device_id,
         active_room_id: entry.active_room_id,
         visible: entry.visible,
+        composing: composingActive,
+        ...(composingActive && entry.composing_room_id ? { composing_room_id: entry.composing_room_id } : {}),
         last_seen_at: entry.last_seen_at,
       });
     }
@@ -515,20 +536,45 @@ export class ActivationNerves {
       ? input.room_id.trim()
       : activeRoomId;
     const visible = type === 'hidden' ? false : input.visible !== false;
+    const prevDevice = this.activeDevices.get(deviceId);
+    // Ephemeral composing signal (Section 6.3 / R10): never stores drafts, auto-expires if stop signal is lost!
+    const composingInput = input.composing;
+    const composing = visible && composingInput === true;
+    const composingCleared = !visible || composingInput === false || (prevDevice && prevDevice.active_room_id !== activeRoomId);
+    const composingState = composing
+      ? { composing: true, composing_room_id: activeRoomId, composing_until_ms: nowMs + COMPOSING_TTL_MS }
+      : composingCleared
+        ? { composing: false, composing_room_id: null, composing_until_ms: 0 }
+        : {
+            composing: Boolean(prevDevice?.composing && prevDevice.composing_until_ms > nowMs),
+            composing_room_id: prevDevice?.composing_room_id || null,
+            composing_until_ms: prevDevice?.composing_until_ms || 0,
+          };
 
     this.activeDevices.set(deviceId, {
       device_id: deviceId,
       active_room_id: visible ? activeRoomId : null,
       visible,
+      ...composingState,
       last_seen_at_ms: nowMs,
       last_seen_at: nowIso,
     });
 
     if (!['focus_return', 'idle_gap', 'room_entered'].includes(type)) {
-      return { ok: true, evaluated: false, active_devices: this.activeDevices.size };
+      return { ok: true, evaluated: false, composing: composingState.composing, active_devices: this.activeDevices.size };
     }
     if (this.closed || this.platform.draining || !this.platform.field) {
       return { ok: true, evaluated: false };
+    }
+    // Typing-yield & foreground conversation yield (Section 6.3 / R10): never interrupt while user is typing or foreground is answering!
+    if (this.isUserComposing(eventRoomId, nowMs)) {
+      return { ok: true, evaluated: false, yielded: true, reason: 'user_composing' };
+    }
+    const foregroundBusy = eventRoomId
+      ? (this.platform.runtime?.roomActivities?.(eventRoomId) || []).length > 0
+      : (this.platform.runtime?.activeRuns?.() || []).length > 0;
+    if (foregroundBusy) {
+      return { ok: true, evaluated: false, yielded: true, reason: 'foreground_active' };
     }
     const settings = this.readProactiveSettings();
     if (!settings.implicit_proactive_enabled || this.isQuietHours(nowMs)) {
@@ -544,6 +590,67 @@ export class ActivationNerves {
       return { ok: true, evaluated: false, reason: 'throttled' };
     }
 
+    // On focus_return: first produce ONE deduplicated Hub digest for undisplayed key results instead of waking 3 separate bots!
+    if (type === 'focus_return' && this.platform.cognitionStore?.listUndisplayedResults) {
+      const undisplayed = this.platform.cognitionStore.listUndisplayedResults({ user_id: 'user' })
+        .filter(item => {
+          if (!item || !item.result_id) return false;
+          if (String(item.result_id).startsWith('digest:')) return false;
+          if (eventRoomId && item.room_id === eventRoomId) return false;
+          return !this.platform.cognitionStore.hasDeliveredOrDisplayed({
+            user_id: 'user',
+            result_id: item.result_id,
+            result_revision: item.result_revision || 1,
+            channel: 'summon_hub',
+          });
+        })
+        .slice(0, 6);
+      if (undisplayed.length) {
+        this.lastPresenceEvalAtMs = nowMs;
+        const lines = undisplayed.map((item, idx) => {
+          const roomName = item.room_id ? (this.platform.store.get('rooms', item.room_id)?.name || item.room_id.slice(0, 8)) : 'Summon';
+          return `${idx + 1}. [${roomName}] ${item.title || item.result_id}`;
+        });
+        const bundledResults = undisplayed.map(i => ({
+          result_id: i.result_id,
+          result_revision: i.result_revision || 1,
+          room_id: i.room_id || null,
+        }));
+        const digestKey = bundledResults.map(i => `${i.result_id}:v${i.result_revision}`).join('|');
+        const digestId = `digest:${digestKey.slice(0, 80)}`;
+        const surfaced = this.platform.surfaceToSummon?.({
+          kind: 'relay',
+          title: `离开期间的关键进展（${undisplayed.length} 项）`,
+          summary: lines.join('\n'),
+          badge: '回归简报',
+          sourceKey: `focus_return:${digestKey.slice(0, 64)}`,
+          resultId: digestId,
+          resultRevision: 1,
+          bundledResults,
+          respectPresence: false,
+        });
+        const digestMessageId = surfaced?.message?.id || null;
+        if (surfaced?.surfaced && digestMessageId) {
+          for (const item of undisplayed) {
+            try {
+              this.platform.cognitionStore.registerDeliveryResult({
+                user_id: 'user',
+                result_id: item.result_id,
+                result_revision: item.result_revision || 1,
+                room_id: item.room_id || null,
+                title: item.title || '',
+                channel: 'summon_hub',
+                status: 'delivered',
+                message_id: digestMessageId,
+              });
+            } catch {}
+          }
+          return { ok: true, evaluated: true, digest_count: undisplayed.length, message_id: digestMessageId, triggered: 0 };
+        }
+      }
+    }
+
+    const maxWake = type === 'focus_return' ? 1 : 2;
     const candidates = this.platform.field.listTensions({
       actor: { kind: 'user', id: 'user' },
       platform: this.platform,
@@ -553,7 +660,7 @@ export class ActivationNerves {
         return t.room_id === eventRoomId;
       }
       return ['host.onboarding', 'personal.rhythm', 'team.reflect', 'room.work', 'capability'].includes(t.domain);
-    }).slice(0, 3);
+    }).slice(0, maxWake);
 
     if (!candidates.length) {
       return { ok: true, evaluated: true, triggered: 0 };
@@ -641,6 +748,19 @@ export class ActivationNerves {
 
   noteTaskDelivered(task) {
     if (this.closed || !task?.id || !task.room_id || !this.platform.field) return;
+    // Register completed key task in versioned delivery ledger so focus_return digest knows whether the user has seen it!
+    try {
+      const viewingSource = this.isUserActivelyViewingRoom(task.room_id);
+      this.platform.cognitionStore?.registerDeliveryResult?.({
+        user_id: 'user',
+        result_id: `task:${task.id}`,
+        result_revision: task.goal_revision || 1,
+        room_id: task.room_id,
+        title: String(task.title || '').slice(0, 120),
+        channel: 'source_room',
+        status: viewingSource ? 'displayed' : 'delivered',
+      });
+    } catch {}
     const counters = this.readReflectionCounters();
     const bucket = counters.room_deliveries[task.room_id] || { count: 0, items: [] };
     const items = Array.isArray(bucket.items) ? [...bucket.items] : [];
@@ -806,7 +926,8 @@ export class ActivationNerves {
     if (!bypassGuard && !settings.implicit_proactive_enabled) return false;
     if (!bypassGuard && tension.room_id) {
       const targetRoom = this.platform.store.get('rooms', tension.room_id);
-      if (targetRoom?.proactivity_tier === 'off') return false;
+      const policy = targetRoom?.initiative_policy || (targetRoom?.id === 'summon-hub' ? 'ambient' : 'important_only');
+      if (policy === 'off') return false;
     }
     const sKey = sourceKey || `tension:${tension.id}`;
     if (!bypassGuard && this.platform.deliveries?.checkAutonomousWakeGuard) {

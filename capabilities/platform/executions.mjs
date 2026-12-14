@@ -4,7 +4,7 @@ import { groupLeadRole } from '../bot-management/roles.mjs';
 import { defaultEngineTiers, modelError } from '../../bot/src/agent/connections.mjs';
 import { idOf, keyOf, reject, sameIdentity, sameRef } from './contract.mjs';
 import { callRecords, errorResult, mayAdvanceReceipt } from './calls.mjs';
-import { materializeSessionResources, sessionResourcesDir } from './session-work.mjs';
+import { materializeSessionResources, materializeSessionResourcesBatch, sessionResourcesDir } from './session-work.mjs';
 import { operationRecords } from '../services/exec-runner.mjs';
 import { indexExecutionPages, matchesExecutionScope } from './execution-pages.mjs';
 import { liveSessionStatuses } from '../../bot/src/storage/runtime-records.mjs';
@@ -549,6 +549,29 @@ export class Executions {
   }
 
   async open(args, context, call) {
+    // Lazy async natural-language gate release verification (runs disambiguation OUTSIDE transaction if wording is ambiguous)
+    const originRoomId = context.session?.origin_room?.id
+      || (context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null)
+      || null;
+    if (args.release_message_id && context.actor.kind === 'bot' && originRoomId && args.access !== 'read') {
+      const explicitTaskId = typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : (context.session?.task_id || null);
+      const lockedGate = this.platform.tasks?.findLockedGateForRoom?.(originRoomId, explicitTaskId);
+      if (lockedGate) {
+        const verified = await this.platform.tasks.prepareNaturalLanguageReleaseAsync({
+          roomId: originRoomId,
+          task: lockedGate,
+          releaseMessageId: args.release_message_id,
+          actor: context.actor,
+        });
+        if (!verified.approved) {
+          reject('gate_locked', `目标「${lockedGate.title}」的阶段门禁放行核验未通过：${verified.reason}`, 409, {
+            gate_id: lockedGate.gate?.gate_id,
+            reason_code: verified.code,
+          });
+        }
+      }
+    }
+
     let session = this.platform.prepareSession(args, context, call, {
       sharing: (actor, space) => this.sharing(args, actor, space, context),
     });
@@ -557,7 +580,33 @@ export class Executions {
     try {
       let started = false;
       const beforeSubmit = () => {
-        this.platform.assertCanSubmit(context, this.record(target));
+        const liveSession = this.record(target);
+        this.platform.assertCanSubmit(context, liveSession);
+        if (liveSession?.mandate_id) {
+          const mAuth = this.platform.cognitionStore?.checkMandateAuthority?.(liveSession.mandate_id, {
+            action: 'local_experiment',
+            expectedVersion: liveSession.mandate_version ?? null,
+            engineId: liveSession.work_engine?.id || liveSession.engine,
+            roomId: liveSession.origin_room?.id || null,
+            workspacePath: liveSession.workspace?.path || null,
+            experimentId: liveSession.experiment_id || null,
+          });
+          if (mAuth && !mAuth.allowed) reject(mAuth.code || 'mandate_denied', mAuth.reason, 403);
+        }
+        const liveRoomId = liveSession?.origin_room?.id || null;
+        if (liveRoomId && Number.isSafeInteger(liveSession?.stop_epoch)) {
+          const roomEpoch = this.platform.deliveries?.roomStopEpoch?.(liveRoomId) ?? 0;
+          if (liveSession.stop_epoch < roomEpoch) reject('stop_epoch_stale', 'Room was stopped before submission', 409);
+        }
+        if (liveSession?.task_id && Number.isSafeInteger(liveSession?.goal_revision)) {
+          const liveTask = this.platform.tasks?.get?.(liveSession.task_id);
+          if (liveTask && (liveTask.goal_revision || 1) > liveSession.goal_revision) {
+            reject('goal_revision_stale', `目标「${liveTask.title}」在会话启动备料期间已更新至 g${liveTask.goal_revision}（当前会话绑定 g${liveSession.goal_revision}），启动已拦截。`, 409, {
+              current_goal_revision: liveTask.goal_revision,
+              session_goal_revision: liveSession.goal_revision,
+            });
+          }
+        }
         if (started) return;
         this.bindSubmission(call.id, session, context);
         started = true;
@@ -571,6 +620,8 @@ export class Executions {
         // Never trust caller-supplied host paths; only platform-authorized resource_refs may populate these.
         delete basePayload.materialized_resources;
         delete basePayload.session_resources_dir;
+        delete basePayload.cognition_snapshot_path;
+        delete basePayload.cognition_query_token;
         const tiers = this.platform.models?.engineTiers?.(session.work_engine.id) || {};
         const fallbackDefaults = defaultEngineTiers(session.work_engine.id);
         const rawTier = typeof args.tier === 'string' && args.tier.trim()
@@ -590,6 +641,7 @@ export class Executions {
         const effectiveModel = typeof basePayload.model === 'string' && basePayload.model.trim() ? basePayload.model.trim() : null;
         const effectiveEffort = typeof basePayload.effort === 'string' && basePayload.effort.trim() ? basePayload.effort.trim().toLowerCase() : null;
         if (effectiveEffort) basePayload.effort = effectiveEffort;
+        if (session.sandbox) basePayload.sandbox = session.sandbox;
         session = this.platform.store.save(sessionRecords, {
           id: session.id,
           requested_tier: rawTier || null,
@@ -597,9 +649,45 @@ export class Executions {
           effective_model: effectiveModel,
           effective_effort: effectiveEffort,
         });
-        const materialized = await materializeSessionResources(this.platform, session, context);
-        if (materialized.length) basePayload.materialized_resources = materialized;
+        const matBatch = await materializeSessionResourcesBatch(this.platform, session, context);
+        if (matBatch.materialized.length) basePayload.materialized_resources = matBatch.materialized;
+        if (matBatch.unavailable.length) basePayload.unavailable_resources = matBatch.unavailable;
+        if (matBatch.has_more) {
+          basePayload.resource_batch_meta = {
+            total: matBatch.total,
+            offset: matBatch.offset,
+            limit: matBatch.limit,
+            has_more: true,
+            next_offset: matBatch.next_offset,
+          };
+        }
         basePayload.session_resources_dir = sessionResourcesDir(this.platform.dataRoot, session.id);
+
+        // Assemble versioned primary-source snapshot & issue short-lived session-scoped cognition query token (Section 3.4)
+        if (this.platform.cognitionResolver) {
+          try {
+            const linkedTask = session.task_id ? this.platform.tasks?.get?.(session.task_id) : null;
+            const packet = this.platform.cognitionResolver.assembleWorkerPacket({
+              actor: context.actor,
+              session,
+              task: linkedTask,
+              roomId: session.origin_room?.id || null,
+              goalRevision: session.goal_revision || linkedTask?.goal_revision || 1,
+            });
+            const snap = this.platform.cognitionResolver.writeSessionSnapshotFile(session, packet);
+            if (snap?.path) basePayload.cognition_snapshot_path = snap.path;
+            const issued = this.platform.cognitionResolver.issueSessionQueryToken({
+              session,
+              actor: context.actor,
+              goalId: session.task_id || null,
+              goalRevision: session.goal_revision || linkedTask?.goal_revision || 1,
+              roomId: session.origin_room?.id || null,
+              stopEpoch: session.stop_epoch || 0,
+            });
+            if (issued?.token) basePayload.cognition_query_token = issued.token;
+          } catch {}
+        }
+
         execInput = {
           engine: session.work_engine.id,
           ...(effectiveTierKey ? { tier: effectiveTierKey } : {}),
@@ -607,11 +695,42 @@ export class Executions {
           ...(effectiveEffort ? { effort: effectiveEffort } : {}),
           payload: basePayload,
         };
+      } else if (session.engine === 'pi' && this.platform.cognitionResolver) {
+        try {
+          const linkedTask = session.task_id ? this.platform.tasks?.get?.(session.task_id) : null;
+          const packet = this.platform.cognitionResolver.assembleWorkerPacket({
+            actor: context.actor,
+            session,
+            task: linkedTask,
+            roomId: session.origin_room?.id || null,
+            goalRevision: session.goal_revision || linkedTask?.goal_revision || 1,
+            budgetChars: 3200,
+          });
+          if (packet.user_originals.length || packet.active_constraints.length || packet.unavailable_refs.length) {
+            const origLines = packet.user_originals.slice(-4).map(u => `- [${u.message_id?.slice(0, 8)}] ${u.text.slice(0, 260)}`);
+            const conLines = packet.active_constraints.slice(-6).map(c => `- ${c.text}`);
+            const note = [
+              '[平台一手需求与生效约束]',
+              ...(origLines.length ? ['用户原话：', ...origLines] : []),
+              ...(conLines.length ? ['当前生效约束：', ...conLines] : []),
+              ...(packet.attachments.has_more ? [`附件分页：共 ${packet.attachments.total} 项（当前批次 ${packet.attachments.items.length} 项），剩余项可按需查阅，勿跳过后宣称已核对。`] : []),
+              ...(packet.unavailable_refs.length ? [`不可读材料：${packet.unavailable_refs.map(u => `${u.kind}:${u.id || u.path}(${u.reason})`).join('、')}`] : []),
+            ].join('\n');
+            if (typeof execInput === 'string') execInput = `${execInput}\n\n${note}`;
+            else if (execInput && typeof execInput === 'object' && !Array.isArray(execInput)) {
+              execInput = { ...execInput, text: `${execInput.text || ''}\n\n${note}` };
+            }
+          }
+        } catch {}
+      }
+      if (session.experiment_id) {
+        this.platform.attentionScheduler?.registerExperimentSession?.(session.experiment_id, session.id);
       }
       const options = { session, call: this.calls.get(call.id), input: execInput, beforeSubmit, signal: context.signal };
       const result = session.engine === 'pi' ? await this.platform.runtime.pi.start(options) : await this.platform.exec.open(options);
       facts = this.applyResponse(session, call.id, result);
     } catch (error) {
+      this.platform.cognitionResolver?.revokeSessionQueryTokens?.(session.id);
       this.failedSubmission(session, call.id, error);
       throw error;
     }
@@ -662,7 +781,14 @@ export class Executions {
     }
     this.store.transaction(() => {
       this.calls.reserveExternal(callId);
-      const resource = this.resources.acquire('external', this.platform.resourceSource(context, session), { id: callId });
+      const priority = (session.source_kind === 'autonomous' || session.experiment_id) ? 'autonomous' : 'foreground';
+      const resource = this.resources.acquire('external', this.platform.resourceSource(context, session), {
+        id: callId,
+        priority,
+        goal_id: session.task_id || null,
+        mandate_id: session.mandate_id || null,
+        engine_id: session.work_engine?.id || session.engine || null,
+      });
       this.calls.bind(callId, { lease_id: resource.id });
     });
   }
@@ -707,13 +833,72 @@ export class Executions {
   }
 
   async submit(args, context, call) {
-    const { target, kind, input, request_id, interrupt, resource_refs } = args;
+    const { target, kind, input, request_id, interrupt, resource_refs, release_message_id } = args;
     this.assertPiControlScope(target, context);
     const current = this.require(target, context);
     if (input === undefined || input === null) reject('invalid_input', 'Input is required');
     this.active(current);
     this.checkSubmitResources(target, current, context);
     if (this.platform.draining && kind !== 'reply') reject('updating', 'New execution input is temporarily paused', 503);
+
+    // Unified pre-materialization authorization check across ALL kinds (next, steer, reply) BEFORE staging any files!
+    const sessionRoomId = target.kind === 'session'
+      ? (current.origin_room?.id || (current.space?.kind === 'room' ? current.space.id : null))
+      : null;
+
+    let capturedGoalRevision = current.goal_revision ?? 1;
+    let lockedGateAtPrep = null;
+    if (target.kind === 'session') {
+      if (current.mandate_id) {
+        const mAuth = this.platform.cognitionStore?.checkMandateAuthority?.(current.mandate_id, {
+          action: 'local_experiment',
+          expectedVersion: current.mandate_version ?? null,
+          engineId: current.work_engine?.id || current.engine,
+          roomId: sessionRoomId,
+          workspacePath: current.workspace?.path || null,
+          experimentId: current.experiment_id || null,
+        });
+        if (mAuth && !mAuth.allowed) {
+          reject(mAuth.code || 'mandate_denied', `关联委托已不可用（${mAuth.reason}），禁止继续向会话提交输入。`, 403);
+        }
+      }
+      const linkedTask = current.task_id ? this.platform.tasks?.get?.(current.task_id) : null;
+      if (linkedTask && Number.isSafeInteger(current.goal_revision) && (linkedTask.goal_revision || 1) > current.goal_revision && kind !== 'steer' && !args.acknowledge_goal_revision) {
+        reject('goal_revision_stale', `目标「${linkedTask.title}」已更新到版本 g${linkedTask.goal_revision}（当前会话绑定 g${current.goal_revision}），请先按新目标改道或中断重开。`, 409, {
+          current_goal_revision: linkedTask.goal_revision,
+          session_goal_revision: current.goal_revision,
+        });
+      }
+      // Lock the expected goal revision BEFORE async resource materialization so a mid-flight goal change is caught at commit!
+      capturedGoalRevision = (kind === 'steer' || args.acknowledge_goal_revision)
+        ? (linkedTask?.goal_revision ?? current.goal_revision ?? 1)
+        : (current.goal_revision ?? linkedTask?.goal_revision ?? 1);
+      if (kind !== 'reply' && context.actor.kind === 'bot' && sessionRoomId && current.access !== 'read') {
+        const lockedGate = this.platform.tasks?.findLockedGateForRoom?.(sessionRoomId, current.task_id || null);
+        if (lockedGate) {
+          if (release_message_id) {
+            const verified = await this.platform.tasks.prepareNaturalLanguageReleaseAsync({
+              roomId: sessionRoomId,
+              task: lockedGate,
+              releaseMessageId: release_message_id,
+              actor: context.actor,
+            });
+            if (!verified.approved) {
+              reject('gate_locked', `目标「${lockedGate.title}」的阶段门禁放行核验未通过：${verified.reason}`, 409, {
+                gate_id: lockedGate.gate?.gate_id,
+                reason_code: verified.code,
+              });
+            }
+            lockedGateAtPrep = lockedGate;
+          } else {
+            reject('gate_locked', `目标「${lockedGate.title}」已命中用户确认门禁，正在等待用户验收放行，暂不可继续写型执行或改道（如用户已在群内明确放行，请附带 release_message_id）。`, 409, {
+              gate_id: lockedGate.gate?.gate_id,
+            });
+          }
+        }
+      }
+    }
+
     let materialized_resources = [];
     if (target.kind === 'session' && Array.isArray(resource_refs) && resource_refs.length) {
       for (const ref of resource_refs) {
@@ -725,40 +910,105 @@ export class Executions {
         materialized_resources = await materializeSessionResources(this.platform, current, context, resource_refs);
       }
     }
-    const sessionRoomId = target.kind === 'session'
-      ? (current.origin_room?.id || (current.space?.kind === 'room' ? current.space.id : null))
-      : null;
-    if (target.kind === 'session' && kind === 'next' && context.actor.kind === 'bot' && sessionRoomId && current.access !== 'read') {
-      const lockedGate = this.platform.tasks?.findLockedGateForRoom?.(sessionRoomId, current.task_id || null);
-      if (lockedGate) {
-        reject('gate_locked', `目标「${lockedGate.title}」已命中用户确认门禁，正在等待用户验收放行，暂不可继续下一阶段写型执行。`, 409);
-      }
-    }
+
     const callStopEpoch = sessionRoomId ? (this.platform.deliveries?.roomStopEpoch?.(sessionRoomId) ?? 0) : 0;
+    const callGoalRevision = capturedGoalRevision;
     this.calls.bind(call.id, {
       target,
       execution_actor: current.execution_actor || { kind: 'bot', id: current.bot_id },
       ...(sessionRoomId ? { stop_epoch: callStopEpoch } : {}),
+      ...(target.kind === 'session' ? { goal_revision: callGoalRevision } : {}),
     });
 
+    let unlockedInSubmitTaskId = null;
     const beforeSubmit = () => {
       this.store.transaction(() => {
         const latest = this.require(target, context);
         this.active(latest);
         this.checkSubmitResources(target, latest, context);
         this.platform.assertRunAllowed(context, { allowUser: true });
+        if (target.kind === 'session') {
+          if (sessionRoomId) {
+            const liveEpoch = this.platform.deliveries?.roomStopEpoch?.(sessionRoomId) ?? 0;
+            if (liveEpoch > callStopEpoch) {
+              reject('stop_epoch_stale', 'Room was stopped before input could be submitted', 409);
+            }
+          }
+          const liveTask = latest.task_id ? this.platform.tasks?.get?.(latest.task_id) : null;
+          if (liveTask && (liveTask.goal_revision || 1) > callGoalRevision && kind !== 'steer' && !args.acknowledge_goal_revision) {
+            reject('goal_revision_stale', `目标「${liveTask.title}」在备料期间已更新至 g${liveTask.goal_revision}（当前输入针对 g${callGoalRevision}），提交已拦截。`, 409, {
+              current_goal_revision: liveTask.goal_revision,
+              call_goal_revision: callGoalRevision,
+            });
+          }
+          if (latest.mandate_id) {
+            const mAuth = this.platform.cognitionStore?.checkMandateAuthority?.(latest.mandate_id, {
+              action: 'local_experiment',
+              expectedVersion: latest.mandate_version ?? null,
+              engineId: latest.work_engine?.id || latest.engine,
+              roomId: sessionRoomId,
+              workspacePath: latest.workspace?.path || null,
+              experimentId: latest.experiment_id || null,
+            });
+            if (mAuth && !mAuth.allowed) reject(mAuth.code || 'mandate_denied', mAuth.reason, 403);
+          }
+          if (kind !== 'reply' && context.actor.kind === 'bot' && sessionRoomId && latest.access !== 'read') {
+            const liveLocked = this.platform.tasks?.findLockedGateForRoom?.(sessionRoomId, latest.task_id || null);
+            if (liveLocked) {
+              if (release_message_id && lockedGateAtPrep && lockedGateAtPrep.id === liveLocked.id) {
+                const consumed = this.platform.tasks.consumeAndUnlockGateInTx({
+                  roomId: sessionRoomId,
+                  task: liveLocked,
+                  releaseMessageId: release_message_id,
+                  actor: context.actor,
+                });
+                if (!consumed.approved) {
+                  reject('gate_locked', `目标「${liveLocked.title}」提交前门禁复核未通过：${consumed.reason}`, 409, { gate_id: liveLocked.gate?.gate_id, reason_code: consumed.code });
+                }
+                if (!consumed.idempotent) unlockedInSubmitTaskId = liveLocked.id;
+              } else {
+                reject('gate_locked', `目标「${liveLocked.title}」处于阶段门禁锁定状态，提交前复核拒绝执行。`, 409, { gate_id: liveLocked.gate?.gate_id });
+              }
+            }
+          }
+        }
         if (target.kind === 'session' && kind === 'next' && !this.platform.isActiveSession(latest)) {
-          this.store.save(sessionRecords, { id: target.id, status: 'submitted', latest_call_id: call.id, stop_epoch: callStopEpoch });
-        } else if (target.kind === 'session' && sessionRoomId && (latest.stop_epoch ?? 0) < callStopEpoch) {
-          this.store.save(sessionRecords, { id: target.id, stop_epoch: callStopEpoch });
+          this.store.save(sessionRecords, { id: target.id, status: 'submitted', latest_call_id: call.id, stop_epoch: callStopEpoch, goal_revision: callGoalRevision });
+        } else if (target.kind === 'session' && sessionRoomId && ((latest.stop_epoch ?? 0) < callStopEpoch || (latest.goal_revision ?? 1) < callGoalRevision)) {
+          this.store.save(sessionRecords, { id: target.id, stop_epoch: Math.max(latest.stop_epoch ?? 0, callStopEpoch), goal_revision: callGoalRevision });
         }
         this.bindSubmission(call.id, target.kind === 'session' ? latest : null, context);
       });
+      if (unlockedInSubmitTaskId && sessionRoomId) {
+        try { this.platform.room?.closeTaskPrompts?.(sessionRoomId, unlockedInSubmitTaskId, { reason: '用户已在对话中确认放行' }); } catch {}
+        this.platform.emit('room', { id: sessionRoomId });
+        this.platform.emit('execution', { room_id: sessionRoomId, task_id: unlockedInSubmitTaskId });
+      }
     };
 
     try {
       const shouldInterrupt = interrupt === true;
       let effectiveInput = input;
+      // Re-issue a fresh short-lived cognition query token on `kind: 'next'` since terminal turns revoke prior tokens
+      if (target.kind === 'session' && kind === 'next' && current.engine !== 'pi' && this.platform.cognitionResolver) {
+        try {
+          const issued = this.platform.cognitionResolver.issueSessionQueryToken({
+            session: current,
+            actor: context.actor,
+            goalId: current.task_id || null,
+            goalRevision: callGoalRevision,
+            roomId: sessionRoomId,
+            stopEpoch: callStopEpoch,
+          });
+          if (issued?.token) {
+            effectiveInput = typeof effectiveInput === 'string'
+              ? { text: effectiveInput, cognition_query_token: issued.token }
+              : (effectiveInput && typeof effectiveInput === 'object' && !Array.isArray(effectiveInput)
+                ? { ...effectiveInput, cognition_query_token: issued.token }
+                : { text: String(effectiveInput ?? ''), cognition_query_token: issued.token });
+          }
+        } catch {}
+      }
       if (target.kind === 'session' && current.engine === 'pi' && Array.isArray(resource_refs) && resource_refs.length) {
         const refLines = resource_refs.map(r => r.kind === 'workspace_file'
           ? `- workspace_file ${r.workspace_id}:${r.path}`
@@ -855,6 +1105,38 @@ export class Executions {
     return selected;
   }
 
+  async stopStaleSession(sessionId, { reason = 'goal_revision_changed', goalRevision = null } = {}) {
+    if (!sessionId) return false;
+    const record = this.record({ kind: 'session', id: sessionId });
+    if (!record || terminal.has(record.status)) return false;
+    try { this.platform.cognitionResolver?.revokeSessionQueryTokens?.(sessionId); } catch {}
+    const syntheticCall = { id: `stale_${sessionId}_${goalRevision ?? 'next'}` };
+    let stoppedOk = false;
+    try {
+      if (record.engine === 'pi') {
+        await this.platform.runtime?.pi?.stop?.({ session: record, call: syntheticCall, suppressReceipt: false });
+      } else {
+        await this.platform.exec?.stop?.({ session: record, call: syntheticCall, suppressReceipt: false });
+      }
+      stoppedOk = true;
+    } catch {
+      stoppedOk = false;
+    }
+    if (!stoppedOk) return false;
+    const latest = this.record({ kind: 'session', id: sessionId });
+    if (latest && !terminal.has(latest.status)) {
+      this.saveFacts(latest.id, latest.latest_call_id || syntheticCall.id, {
+        status: 'stopped',
+        session_status: 'stopped',
+        code: reason,
+        safe_to_disconnect: true,
+        live_progress: null,
+        pending_input: [],
+      });
+    }
+    return true;
+  }
+
   async stop(args, context, call, options = {}) {
     const suppressReceipt = options.suppressReceipt === true;
     const suppressWake = options.suppressWake === true;
@@ -935,6 +1217,7 @@ export class Executions {
         const roomId = latest.origin_room?.id || (latest.space?.kind === 'room' ? latest.space.id : null);
         this.platform.emit('execution', { ...(roomId ? { room_id: roomId } : {}), session_id: latest.id });
         if (roomId) this.platform.emit('room', { id: roomId });
+        try { this.platform.cognitionResolver?.revokeSessionQueryTokens?.(latest.id); } catch {}
       }
       results.push({ target, status: stopStatus, control });
     }
@@ -1072,10 +1355,13 @@ export class Executions {
       if (call.status === 'not_submitted' || call.status === 'stopped') {
         return this.calls.saveReceiptEvent(call, facts, target, facts.position ?? facts.id);
       }
-      // stop_epoch fence: compare this call's own submission epoch (falling back to session epoch)
-      // so resuming an existing session after a room stop still delivers new receipts while old pre-stop receipts stay fenced.
+      // stop_epoch & goal_revision fences + WorkCase structured turn receipt persistence
       const currentSession = target?.kind === 'session' ? this.record(target) : null;
       const sessionRoomId = currentSession?.origin_room?.id || (currentSession?.space?.kind === 'room' ? currentSession.space.id : null);
+      if (currentSession && terminal.has(facts.status)) {
+        try { this.platform.cognitionStore?.recordEngineTurnReceipt?.(currentSession, callId, facts); } catch {}
+        try { this.platform.cognitionResolver?.revokeSessionQueryTokens?.(currentSession.id); } catch {}
+      }
       const effectiveEpoch = Number.isSafeInteger(call.stop_epoch) ? call.stop_epoch : currentSession?.stop_epoch;
       if (currentSession && sessionRoomId && Number.isSafeInteger(effectiveEpoch)) {
         const roomEpoch = this.platform.deliveries?.roomStopEpoch?.(sessionRoomId) ?? 0;
@@ -1086,6 +1372,12 @@ export class Executions {
           if (call.lease_id) this.resources.finish(call.lease_id, { outcome: 'stopped' });
           return this.calls.saveReceiptEvent(call, { ...facts, status: 'stopped', stale_stop_epoch: true }, target, facts.position ?? facts.id);
         }
+      }
+      const effectiveGoalRev = Number.isSafeInteger(call.goal_revision) ? call.goal_revision : currentSession?.goal_revision;
+      const liveTaskForFence = currentSession?.task_id ? this.platform.tasks?.get?.(currentSession.task_id) : null;
+      if (currentSession && liveTaskForFence && Number.isSafeInteger(effectiveGoalRev) && (liveTaskForFence.goal_revision || 1) > effectiveGoalRev) {
+        if (call.lease_id && terminal.has(facts.status)) this.resources.finish(call.lease_id, { outcome: facts.status });
+        return this.calls.saveReceiptEvent(call, { ...facts, stale_goal_revision: true, superseded_by_goal_revision: liveTaskForFence.goal_revision }, target, facts.position ?? facts.id);
       }
       const advances = mayAdvanceReceipt(call, facts.status);
       const session = advances && target?.kind === 'session' ? this.saveFacts(target.id, callId, facts) : null;

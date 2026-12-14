@@ -503,6 +503,22 @@ fun ChatScreen(
                 }
             }
     }
+    LaunchedEffect(roomID, visibleMessages) {
+        val byKey = visibleMessages.associateBy { it.stableListID }
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String } }
+            .distinctUntilChanged()
+            .collect {
+                delay(600L)
+                if (listState.isScrollInProgress) return@collect
+                val settledKeys = listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }
+                val visibleMsgs = settledKeys.mapNotNull { byKey[it] }
+                val metas = visibleMsgs.mapNotNull { it.effectiveDeliveryMeta }
+                val maxSeq = visibleMsgs.mapNotNull { it.sequence }.maxOrNull()
+                if (metas.isNotEmpty() || (maxSeq != null && maxSeq > 0)) {
+                    store.reportVisibilitySnapshot(roomID, lastReadSeq = maxSeq, visibleResults = metas)
+                }
+            }
+    }
 
     val density = LocalDensity.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -828,14 +844,28 @@ fun ChatScreen(
                     },
                     onApproveGate = { task ->
                         scope.launch {
-                            runCatching { store.approveRoomGate(roomID, task.id) }
-                                .onFailure { localError = it.localizedMessage }
+                            runCatching {
+                                store.approveRoomGate(
+                                    roomID,
+                                    task.id,
+                                    gateId = task.gate?.gateId,
+                                    goalRevision = task.goalRevision,
+                                    revision = task.revision,
+                                    stageId = task.gate?.stageId,
+                                )
+                            }.onFailure { localError = it.localizedMessage }
                         }
                     },
                     onResumeTask = { task ->
                         scope.launch {
-                            runCatching { store.resumeRoomTask(roomID, task.id) }
-                                .onFailure { localError = it.localizedMessage }
+                            runCatching {
+                                store.resumeRoomTask(
+                                    roomID,
+                                    task.id,
+                                    goalRevision = task.goalRevision,
+                                    revision = task.revision,
+                                )
+                            }.onFailure { localError = it.localizedMessage }
                         }
                     },
                     onPauseWakeup = { wakeup ->

@@ -16,6 +16,23 @@ export class Run {
     this.trace = [];
     this.restart = spec.steps?.find(step => step.restart_at_receipt)?.restart_at_receipt;
     this.usage = [];
+    this.clockOffsetMs = 0;
+    this.businessNowMs = typeof spec.start_at_ms === 'number' && Number.isFinite(spec.start_at_ms) ? spec.start_at_ms : Date.now();
+    this.evidenceRevisions = new Map();
+  }
+  now() { return this.businessNowMs + this.clockOffsetMs; }
+  advanceClock(ms) {
+    const delta = Number(ms);
+    if (!Number.isFinite(delta) || delta < 0) return this.now();
+    this.clockOffsetMs += Math.floor(delta);
+    this.note('clock.advance', { delta_ms: Math.floor(delta), business_now_ms: this.now() });
+    return this.now();
+  }
+  bumpEvidenceRevision(key) {
+    const next = (this.evidenceRevisions.get(key) || 0) + 1;
+    this.evidenceRevisions.set(key, next);
+    this.note('evidence.revision', { key, revision: next });
+    return next;
   }
   changed() { this.generation++; this.clock.emit('change'); }
   note(stage, facts = {}) {

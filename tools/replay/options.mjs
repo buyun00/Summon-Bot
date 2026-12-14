@@ -30,7 +30,7 @@ export function options(argv) {
   }
   const background = live && values.bot === 'global';
   const purposes = live ? (values.purposes || (background ? '' : 'fast_read,conversation')).split(',') : [];
-  const allowed = background ? ['task_observer','room_dream'] : ['conversation','fast_read','pi_session'];
+  const allowed = background ? ['task_observer','room_dream','reflection'] : ['conversation','fast_read','pi_session','reflection'];
   requireThat((!background || purposes.length === 1) && new Set(purposes).size === purposes.length &&
     purposes.every(p => allowed.includes(p)), 'scenario', 'Invalid --purposes for ' + values.bot);
   if (values.fault) requireThat(values.fault === 'missing-receipt-body' && values.case === 'report-lookup', 'scenario', 'Use --fault missing-receipt-body with --case report-lookup');

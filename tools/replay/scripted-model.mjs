@@ -59,11 +59,34 @@ export async function scripted(run, bot, purpose, request, signal) {
     return { text: JSON.stringify({ room_memory: 'Synthetic replay summary.' }) };
   if (bot === 'global' && purpose === 'task_observer')
     return { text: JSON.stringify({ panel_update: { worth_showing: false, live_summary: null, milestone: null }, alert: null }) };
+  if (purpose === 'reflection') {
+    const scriptedReflection = run.spec?.reflection;
+    const payload = typeof scriptedReflection === 'function'
+      ? await scriptedReflection(run, request, fs)
+      : (scriptedReflection && typeof scriptedReflection === 'object'
+        ? scriptedReflection
+        : {
+          claims: [],
+          open_questions: [],
+          decisions: [],
+          tension_updates: [],
+          ideas: [],
+          summary: 'Synthetic replay reflection noop.',
+        });
+    run.note('reflection.scripted', { bot });
+    return { text: JSON.stringify(payload) };
+  }
   // User POSTs can race model intake. Bind the actual POST response before matching its id.
   await Promise.all(run.jobs.map(j => j.posting).filter(Boolean));
   await run.api.ready;
   if (purpose === 'fast_read') {
-    if (fs.some(f => f.type === 'pulse_glance')) return { text: JSON.stringify({ action: 'sleep' }) };
+    if (fs.some(f => f.type === 'pulse_glance')) {
+      const scriptedPulse = run.spec?.pulse_glance;
+      const pulsePayload = typeof scriptedPulse === 'function'
+        ? await scriptedPulse(run, request, fs)
+        : (scriptedPulse && typeof scriptedPulse === 'object' ? scriptedPulse : { action: 'sleep' });
+      return { text: JSON.stringify(pulsePayload) };
+    }
     return fastRead(run, bot, fastReadBatch(request.messages));
   }
   if (purpose === 'pi_session') return pi(run, request, fs);

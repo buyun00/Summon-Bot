@@ -26,6 +26,7 @@ function buildGlanceSystemPrompt(bot) {
     '你的任务：用极低成本扫一眼刚刚触发你的张力卡片（`tension`）、原群最新几条进展（`recent_room_tail`，用于核查是否已被用户或同伴解决/叫停）以及脱敏跨群近况（`recent_pulse`），只输出一个紧凑决策 JSON：',
     '- `"action": "sleep"` — 无需行动（若原群已经解决、用户已改口、张力已过期、或目录/能力变动无需人工干预，填写 `resolve_reason` 静默结案）；',
     '- `"action": "defer"` — 暂时不动，延后复查（填写 `next_check_minutes`，如 45 / 90）；',
+    '- `"action": "reflect"` — 遇到跨经历关联、反复返工根因或重要未解假设，请求一次只读独立反思（`ReflectionRuntime`），不直接发言或派重型工作；',
     '- `"action": "wake_main"` — 确有实质行动要做，指定 `mode` 与清晰的 `brief`：',
     '  - `mode: "private"`：在私有后台空间执行查证（如 `web_search`）、引擎体检、用 `record_memory` 把单项目规矩写入项目活规矩板或把跨项目避坑写进 `host-experience.md`、把长青手册合并进 `knowledge/`，或核实后对确需用户拍板的大事（新建/停用专员、拆新群、改付费/红线策略）调 `manage_field(action:"record_idea")` 递交建议卡；',
     '  - `mode: "room"`：需要直接进群面向用户自然说话（例如首次冷启动破冰、随身陪伴提醒、或已完成确认需直接回复原群）。',
@@ -39,7 +40,7 @@ function buildGlanceSystemPrompt(bot) {
     '6. 对于 `team.reflect` 反思种子，若存在可沉淀的交付自检/项目约定/本机避坑，或可能确需用户拍板新建专员/拆新群/重大调整，选 `wake_main` + `mode: "private"` 让主对话查证后直接落盘或调 `record_idea` 递卡；若无可处理项，直接 `sleep` + `resolve_reason` 静默结案。',
     '',
     '严格只输出单个合法 JSON 对象（不要 Markdown 代码块或任何解释）：',
-    '{"action":"sleep"|"defer"|"wake_main","mode":"private"|"room","next_check_minutes":45,"resolve_reason":"","brief":""}',
+    '{"action":"sleep"|"defer"|"reflect"|"wake_main","mode":"private"|"room","next_check_minutes":45,"resolve_reason":"","brief":""}',
   ].join('\n');
 }
 
@@ -133,7 +134,8 @@ export class PulseGlanceRuntime {
     if (!isHandoff && !isOnboarding) {
       const liveSettings = this.platform.nerves?.readProactiveSettings?.() || {};
       const liveRoom = tension.room_id ? this.platform.store.get('rooms', tension.room_id) : null;
-      if (liveSettings.implicit_proactive_enabled === false || liveRoom?.proactivity_tier === 'off') {
+      const roomPolicy = liveRoom?.initiative_policy || (liveRoom?.id === 'summon-hub' ? 'ambient' : 'important_only');
+      if (liveSettings.implicit_proactive_enabled === false || roomPolicy === 'off') {
         finishRoute('processed', { pulse_glance_decision: 'sleep' });
         return;
       }
@@ -353,11 +355,35 @@ export class PulseGlanceRuntime {
       return;
     }
 
+    if (action === 'reflect') {
+      const settings = this.platform.nerves?.readProactiveSettings?.() || {};
+      const shadowMode = settings.l4_shadow_enabled === true;
+      if (!staleRevision && this.runtime.reflection?.enqueue) {
+        if (!shadowMode) {
+          this.platform.field.markConsidered(latestTension.id, {
+            processedEvidenceVersion: latestTension.evidence_version || 1,
+            waitReason: 'escalated_to_reflection',
+          });
+        }
+        this.runtime.reflection.enqueue({
+          problemId: latestTension.id,
+          kind: 'cognitive_tension',
+          roomId: latestTension.room_id || null,
+          record: latestTension,
+          botId: bot.id,
+          shadow: shadowMode,
+        });
+      }
+      finishRoute('processed', { pulse_glance_decision: shadowMode ? 'reflect_shadow' : 'reflect' });
+      return;
+    }
+
     if (action === 'wake_main') {
       const settings = this.platform.nerves?.readProactiveSettings?.() || {};
       if (!isHandoff && !isOnboarding) {
         const liveRoom = latestTension.room_id ? this.platform.store.get('rooms', latestTension.room_id) : null;
-        if (settings.implicit_proactive_enabled === false || liveRoom?.proactivity_tier === 'off') {
+        const roomPolicy = liveRoom?.initiative_policy || (liveRoom?.id === 'summon-hub' ? 'ambient' : 'important_only');
+        if (settings.implicit_proactive_enabled === false || roomPolicy === 'off') {
           finishRoute('processed', { pulse_glance_decision: 'sleep' });
           return;
         }

@@ -181,6 +181,11 @@ final class SummonStore {
     @ObservationIgnored private var activeRoomRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var recoveryTask: Task<Void, Never>?
     @ObservationIgnored private var presenceTask: Task<Void, Never>?
+    @ObservationIgnored private var composingRoomID: String?
+    @ObservationIgnored private var composingLastSentAt: TimeInterval = 0
+    @ObservationIgnored private var visibleResultBuffer: [String: (lastSeq: Int?, items: [String: SummonDeliveryMeta])] = [:]
+    @ObservationIgnored private var visibleFlushTask: Task<Void, Never>?
+    @ObservationIgnored private var sentVisibilityKeys: Set<String> = []
     @ObservationIgnored private var persistenceTask: Task<Void, Never>?
     @ObservationIgnored private var avatarFetchTasks: [String: Task<UIImage?, Never>] = [:]
     @ObservationIgnored private var roomReads: Set<String> = []
@@ -931,8 +936,11 @@ final class SummonStore {
     func deleteVaultItem(_ id: String) async throws {
         _ = try await request(path: "/api/vault/\(SummonAPIClient.component(id))", method: "DELETE", body: nil)
     }
-    func resumeRoomTask(_ roomID: String, taskID: String) async throws {
-        let res = try await request(path: Self.roomPath(roomID) + "/tasks/\(SummonAPIClient.component(taskID))", method: "POST", body: .object(["action": .string("resume")]))
+    func resumeRoomTask(_ roomID: String, taskID: String, goalRevision: Int? = nil, revision: Int? = nil) async throws {
+        var payload: [String: SummonJSONValue] = ["action": .string("resume")]
+        if let goalRevision { payload["goal_revision"] = .number(Double(goalRevision)) }
+        if let revision { payload["revision"] = .number(Double(revision)) }
+        let res = try await request(path: Self.roomPath(roomID) + "/tasks/\(SummonAPIClient.component(taskID))", method: "POST", body: .object(payload))
         if let ws = decodeWorkState(from: res["work_state"]) { applyWorkState(ws, for: roomID) }
         scheduleActiveRoomRefresh(roomID, delayMs: 80)
         scheduleRefresh()
@@ -943,10 +951,21 @@ final class SummonStore {
         scheduleActiveRoomRefresh(roomID, delayMs: 80)
         scheduleRefresh()
     }
-    func approveRoomGate(_ roomID: String, taskID: String) async throws {
-        let res = try await request(path: Self.roomPath(roomID) + "/tasks/\(SummonAPIClient.component(taskID))", method: "POST", body: .object(["action": .string("approve_gate")]))
+    func approveRoomGate(_ roomID: String, taskID: String, gateID: String? = nil, goalRevision: Int? = nil, revision: Int? = nil, stageID: String? = nil) async throws {
+        var payload: [String: SummonJSONValue] = ["action": .string("approve_gate")]
+        if let gateID, !gateID.isEmpty { payload["gate_id"] = .string(gateID) }
+        if let goalRevision { payload["goal_revision"] = .number(Double(goalRevision)) }
+        if let revision { payload["revision"] = .number(Double(revision)) }
+        if let stageID, !stageID.isEmpty { payload["stage_id"] = .string(stageID) }
+        let res = try await request(path: Self.roomPath(roomID) + "/tasks/\(SummonAPIClient.component(taskID))", method: "POST", body: .object(payload))
         if let ws = decodeWorkState(from: res["work_state"]) { applyWorkState(ws, for: roomID) }
         scheduleActiveRoomRefresh(roomID, delayMs: 80)
+        scheduleRefresh()
+    }
+    func actOnMandate(_ mandateID: String, action: String, version: Int? = nil) async throws {
+        var payload: [String: SummonJSONValue] = [:]
+        if let version { payload["version"] = .number(Double(version)) }
+        _ = try await request(path: "/api/mandates/\(SummonAPIClient.component(mandateID))/\(SummonAPIClient.component(action))", method: "POST", body: .object(payload))
         scheduleRefresh()
     }
     func pauseRoomWakeup(_ roomID: String, wakeup: SummonRoomWorkWakeup) async throws {
@@ -1340,15 +1359,18 @@ final class SummonStore {
         return result
     }
 
-    func updateRoom(_ room: SummonRoom, name: String, members: [String], proactivityTier: String? = nil) async throws {
+    func updateRoom(_ room: SummonRoom, name: String, members: [String], initiativePolicy: String? = nil, roomPresentation: String? = nil) async throws {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
         var changes: [String: SummonJSONValue] = [
             "add_members": .array(members.filter { !room.members.contains($0) }.map(SummonJSONValue.string)),
             "remove_members": .array(room.members.filter { $0 != "user" && !members.contains($0) }.map(SummonJSONValue.string))
         ]
         if !title.isEmpty, title != room.name { changes["title"] = .string(title) }
-        if let proactivityTier, proactivityTier != room.resolvedProactivityTier {
-            changes["proactivity_tier"] = .string(proactivityTier)
+        if let initiativePolicy, initiativePolicy != room.resolvedInitiativePolicy {
+            changes["initiative_policy"] = .string(initiativePolicy)
+        }
+        if let roomPresentation, roomPresentation != room.resolvedRoomPresentation {
+            changes["room_presentation"] = .string(roomPresentation)
         }
         try await changeRoom(room, changes)
     }
@@ -1381,6 +1403,10 @@ final class SummonStore {
     }
 
     private func recordRoomOpenedPresence(_ roomID: String) {
+        if let prevComposing = composingRoomID, prevComposing != roomID {
+            composingRoomID = nil
+            reportPresenceTransition("heartbeat", roomID: prevComposing, composing: false)
+        }
         let key = "SummonNative.roomOpenedAt.v1.\(roomID)"
         let now = Date().timeIntervalSince1970
         let prev = defaults.double(forKey: key)
@@ -1390,9 +1416,11 @@ final class SummonStore {
         } else {
             reportPresenceTransition("heartbeat", roomID: roomID)
         }
+        // Only flush already-queued offline visibility items on room open; never fabricate displayed status from preloaded messages!
+        reportVisibilitySnapshot(roomID: roomID, lastReadSeq: nil, visibleResults: [])
     }
 
-    func reportPresenceTransition(_ type: String, roomID: String? = nil) {
+    func reportPresenceTransition(_ type: String, roomID: String? = nil, composing: Bool? = nil) {
         guard let client, protocolReady else { return }
         let devID = presenceDeviceID()
         let activeID = type == "hidden" ? nil : (roomID ?? activeRoomID)
@@ -1404,8 +1432,101 @@ final class SummonStore {
         if let targetRoom = roomID ?? activeID {
             body["room_id"] = .string(targetRoom)
         }
+        if let composing {
+            body["composing"] = .bool(composing)
+        }
         Task {
             _ = try? await client.request(SummonJSONValue.self, path: "/api/presence/transition", method: "POST", body: .object(body))
+        }
+    }
+
+    func reportComposing(roomID: String, active: Bool) {
+        let now = Date().timeIntervalSince1970
+        if active {
+            if composingRoomID != roomID || now - composingLastSentAt >= 5 {
+                composingRoomID = roomID
+                composingLastSentAt = now
+                reportPresenceTransition("heartbeat", roomID: roomID, composing: true)
+            }
+        } else if composingRoomID == roomID {
+            composingRoomID = nil
+            reportPresenceTransition("heartbeat", roomID: roomID, composing: false)
+        }
+    }
+
+    func noteVisibleDeliveryResult(roomID: String, meta: SummonDeliveryMeta, sequence: Int? = nil) {
+        let key = "\(meta.result_id):v\(meta.resolvedRevision)"
+        guard !sentVisibilityKeys.contains("\(roomID):\(key)") else { return }
+        var entry = visibleResultBuffer[roomID] ?? (lastSeq: nil, items: [:])
+        entry.items[key] = meta
+        if let sequence, sequence > (entry.lastSeq ?? 0) {
+            entry.lastSeq = sequence
+        }
+        visibleResultBuffer[roomID] = entry
+        visibleFlushTask?.cancel()
+        visibleFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, let self else { return }
+            guard let buffered = self.visibleResultBuffer.removeValue(forKey: roomID) else { return }
+            self.reportVisibilitySnapshot(roomID: roomID, lastReadSeq: buffered.lastSeq, visibleResults: Array(buffered.items.values))
+        }
+    }
+
+    func reportVisibilitySnapshot(roomID: String, lastReadSeq: Int? = nil, visibleResults: [SummonDeliveryMeta] = []) {
+        let devID = presenceDeviceID()
+        let queueKey = "SummonNative.pendingVisibility.v1.\(roomID)"
+        var mergedResults: [String: SummonDeliveryMeta] = [:]
+        if let raw = defaults.data(forKey: queueKey),
+           let saved = try? JSONDecoder().decode([SummonDeliveryMeta].self, from: raw) {
+            for item in saved { mergedResults["\(item.result_id):v\(item.resolvedRevision)"] = item }
+        }
+        for item in visibleResults { mergedResults["\(item.result_id):v\(item.resolvedRevision)"] = item }
+        let batch = Array(mergedResults.values)
+        guard !batch.isEmpty || (lastReadSeq ?? 0) > 0 else { return }
+        guard let client, protocolReady else {
+            if let encoded = try? JSONEncoder().encode(batch) { defaults.set(encoded, forKey: queueKey) }
+            return
+        }
+        // Server accepts up to 64 items per request; only clear the exact chunk actually sent on success!
+        let chunk = Array(batch.prefix(64))
+        let sentKeys = Set(chunk.map { "\($0.result_id):v\($0.resolvedRevision)" })
+        var payload: [String: SummonJSONValue] = [
+            "device_id": .string(devID),
+            "room_id": .string(roomID),
+            "visible_results": .array(chunk.map { item in
+                .object([
+                    "result_id": .string(item.result_id),
+                    "result_revision": .number(Double(item.resolvedRevision)),
+                    "room_id": .string(roomID),
+                ])
+            }),
+        ]
+        if let lastReadSeq, lastReadSeq > 0 {
+            payload["last_read_seq"] = .number(Double(lastReadSeq))
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await client.request(SummonJSONValue.self, path: "/api/delivery/visibility", method: "POST", body: .object(payload))
+                for k in sentKeys { self.sentVisibilityKeys.insert("\(roomID):\(k)") }
+                var latest: [String: SummonDeliveryMeta] = [:]
+                if let raw = self.defaults.data(forKey: queueKey),
+                   let saved = try? JSONDecoder().decode([SummonDeliveryMeta].self, from: raw) {
+                    for item in saved { latest["\(item.result_id):v\(item.resolvedRevision)"] = item }
+                }
+                for item in batch where !sentKeys.contains("\(item.result_id):v\(item.resolvedRevision)") {
+                    latest["\(item.result_id):v\(item.resolvedRevision)"] = item
+                }
+                for k in sentKeys { latest.removeValue(forKey: k) }
+                let remaining = Array(latest.values)
+                if remaining.isEmpty {
+                    self.defaults.removeObject(forKey: queueKey)
+                } else if let encoded = try? JSONEncoder().encode(remaining) {
+                    self.defaults.set(encoded, forKey: queueKey)
+                }
+            } catch {
+                if let encoded = try? JSONEncoder().encode(batch) { self.defaults.set(encoded, forKey: queueKey) }
+            }
         }
     }
 
@@ -1555,7 +1676,11 @@ final class SummonStore {
     }
 
     func draft(for id: String) -> String { drafts[id] ?? "" }
-    func setDraft(_ value: String, for id: String) { drafts[id] = value; schedulePersistence() }
+    func setDraft(_ value: String, for id: String) {
+        drafts[id] = value
+        reportComposing(roomID: id, active: !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        schedulePersistence()
+    }
     func setDraftAttachments(_ value: [SummonAttachment], for id: String) { draftAttachments[id] = value; persistNow() }
     func setDraftMentions(_ value: [String], for id: String) { draftMentions[id] = value; schedulePersistence() }
     func setDraftReply(_ value: String?, for id: String) { draftReplies[id] = value; schedulePersistence() }

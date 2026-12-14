@@ -100,7 +100,7 @@ const codexSupplementalModels = Object.freeze([
     compat: { supportsOpenAIGrammarTools: true, supportsAdditionalTools: true, supportsToolSearch: true, supportsMidConvoSystemMessages: true } },
 ]);
 
-export const modelPurposes = Object.freeze(['fast_read', 'task_observer', 'conversation', 'pi_session']);
+export const modelPurposes = Object.freeze(['fast_read', 'task_observer', 'conversation', 'pi_session', 'reflection']);
 export const workStyles = Object.freeze(['balanced', 'economy', 'deep']);
 export const INTERNAL_MANAGED_PURPOSES = Object.freeze(new Set(['fast_read', 'task_observer', 'room_dream', 'compression']));
 export const engineTiers = Object.freeze(['standard', 'deep', 'fast']);
@@ -126,6 +126,11 @@ export function semanticTierForPurpose(purpose = 'conversation', { workStyle = '
   if (purpose === 'pi_session') {
     if (String(sessionTier || '').trim().toLowerCase() === 'fast') return 'light';
     return style === 'economy' ? 'balanced' : 'work_standard';
+  }
+  if (purpose === 'reflection') {
+    if (style === 'economy') return 'light';
+    if (style === 'deep') return 'deep_chat';
+    return 'balanced';
   }
   if (style === 'economy') return 'light';
   if (style === 'deep') return 'deep_chat';

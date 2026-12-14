@@ -598,6 +598,18 @@ export class TaskObserver {
             track.lastAlertAtByKind.set(alertKey, Date.now());
             const taskSessionId = sessionByTaskSnapshot.get(targetId) || null;
             this.platform.tasks.deliverTaskAlert(targetId, alert, { sessionId: taskSessionId });
+            // Opportunistically record counterexample / open question from TaskObserver alert (0 extra LLM calls)
+            try {
+              this.platform.cognitionStore?.upsertOpenQuestion?.({
+                decision_impact: `避免任务「${tasks.find(t => t.id === targetId)?.title || targetId.slice(0, 8)}」同类 ${kind} 问题复发`,
+                unresolved_reason: alert.summary.trim(),
+                related_case_ids: [this.platform.cognitionStore.workCaseIdForGoal(targetId)],
+                room_id: track.roomId,
+                capability_tags: [kind, severity],
+                rework_count: 1,
+                bump_evidence: true,
+              });
+            } catch {}
           }
         }
       }

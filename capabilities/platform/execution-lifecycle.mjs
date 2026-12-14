@@ -113,8 +113,9 @@ export async function stopRoom(platform, roomId, actor = user, options = {}) {
   const pauseWakeups = options.pauseWakeups !== false;
 
   // 0. Synchronous fence & immediate state wipe (<10ms): bump stop_epoch, pause time wakeups,
-  // clear active tasks & pending deliveries, and emit SSE immediately so UI clears without lag.
+  // revoke room cognition query tokens, clear active tasks & pending deliveries.
   const stopEpoch = platform.deliveries.bumpRoomStopEpoch(room.id);
+  try { platform.cognitionResolver?.revokeTokensForRoom?.(room.id); } catch {}
   const pausedWakeups = pauseWakeups
     ? platform.deliveries.pauseRoomTimeWakeups(room.id, { reason: 'room_stopped_by_user' })
     : [];
@@ -186,6 +187,23 @@ export async function stopRoom(platform, roomId, actor = user, options = {}) {
 export function retryExecution(platform, { target, run_id }, actor = user) {
   const ref = target?.kind ? target : { kind: 'conversation', id: idOf(target, 'conversation') };
   const record = platform.executions.require(ref, { actor }, 'control');
+  const roomId = record.origin_room?.id || (record.space?.kind === 'room' ? record.space.id : null);
+  if (roomId && record.stop_epoch !== undefined) {
+    const liveEpoch = platform.deliveries?.roomStopEpoch?.(roomId) ?? 0;
+    if (record.stop_epoch < liveEpoch) {
+      reject('stop_epoch_stale', 'Cannot retry an execution that predates a Room stop', 409);
+    }
+  }
+  if (record.task_id) {
+    const task = platform.tasks?.get?.(record.task_id);
+    if (task?.gate?.locked) {
+      reject('gate_locked', `目标「${task.title}」已命中用户确认门禁，不可直接重试，请先确认放行。`, 409, { gate_id: task.gate.gate_id });
+    }
+    if (task?.mandate_id) {
+      const check = platform.cognitionStore?.checkMandateAuthority?.(task.mandate_id, { expectedVersion: task.mandate_version ?? null });
+      if (check && !check.allowed) reject(check.code || 'mandate_inactive', check.reason, 409);
+    }
+  }
   const conversationId = ref.kind === 'conversation' ? record.id : (record.conversation_id || record.id);
   const retried = platform.runtime.retrySuspended(conversationId, run_id);
   if (!retried) reject('run_not_suspended', 'No suspended run found to retry', 409);
@@ -254,6 +272,7 @@ export async function revokeSessions(platform, affected) {
         if (record) platform.calls.bind(record.id, { target: { kind: 'session', id: session.id }, status: 'submitted', execution_actor: session.execution_actor });
         return record;
       });
+      try { platform.cognitionResolver?.revokeSessionQueryTokens?.(session.id); } catch {}
       if (call) {
         releases.push(platform.stopRevoked(session, call));
         if (session.owner_conversation_id && session.owner?.kind === 'bot') {

@@ -22,6 +22,9 @@ import { WebhookManager } from './webhooks.mjs';
 import { RoomWork } from './room-work.mjs';
 import { AttentionField } from './attention-field.mjs';
 import { ActivationNerves } from './activation-nerves.mjs';
+import { CognitionStore } from './cognition-store.mjs';
+import { CognitionResolver } from './cognition-resolver.mjs';
+import { AttentionScheduler } from './attention-scheduler.mjs';
 import { userDisplayName } from './user-profile.mjs';
 import { SelfUpdateService } from '../services/self-update.mjs';
 import * as toolArguments from './tool-arguments.mjs';
@@ -83,6 +86,10 @@ export class SummonPlatform {
     this.tasks = new TaskManager(this);
     this.webhooks = new WebhookManager(this);
     this.field = new AttentionField({ store, dataRoot, emit });
+    this.cognitionStore = new CognitionStore({ store, emit });
+    this.cognitionResolver = new CognitionResolver({ platform: this, cognitionStore: this.cognitionStore });
+    this.attentionScheduler = new AttentionScheduler({ platform: this, cognitionStore: this.cognitionStore, cognitionResolver: this.cognitionResolver });
+    this.resources.setForegroundHook(info => this.attentionScheduler.preemptForForeground(info));
     this.nerves = new ActivationNerves(this);
     this.capabilityProfile = new CapabilityProfile(this);
     this.selfUpdate = new SelfUpdateService({ dataRoot, releaseRoot, platform: this });
@@ -412,6 +419,12 @@ export class SummonPlatform {
     createdFromAt = null,
     webhookNotify = false,
     respectPresence = true,
+    resultId = null,
+    resultRevision = 1,
+    taskId = null,
+    goalRevision = null,
+    unverifiedItems = [],
+    bundledResults = null,
   } = {}) {
     const cleanSummary = String(summary || '').replace(/\r\n/g, '\n').trim().slice(0, 1200);
     if (!cleanSummary) return { surfaced: false, reason: 'empty_summary' };
@@ -421,6 +434,18 @@ export class SummonPlatform {
     if (kind === 'relay' && respectPresence && sourceRoomId && this.nerves?.isUserActivelyViewingRoom?.(sourceRoomId)) {
       return { surfaced: false, reason: 'user_viewing_source_room' };
     }
+    const resolvedResultId = resultId || (sourceMessageId ? `msg:${sourceMessageId}` : (ideaId ? `idea:${ideaId}` : (taskId ? `task:${taskId}` : null)));
+    const resolvedResultRev = Number.isSafeInteger(Number(resultRevision)) && Number(resultRevision) >= 1 ? Number(resultRevision) : 1;
+    // Deduplicate across Summon Hub & return briefings by user + result_id + result_revision (Section 6.3 / R10 & R14)
+    if (resolvedResultId && this.cognitionStore?.hasDeliveredOrDisplayed?.({
+      user_id: 'user',
+      result_id: resolvedResultId,
+      result_revision: resolvedResultRev,
+      channel: 'summon_hub',
+    })) {
+      return { surfaced: false, reason: 'already_delivered_revision', result_id: resolvedResultId, result_revision: resolvedResultRev };
+    }
+    const deliveryMeta = resolvedResultId ? { result_id: resolvedResultId, result_revision: resolvedResultRev } : null;
     if (!this.store.get('rooms', summonHubRoomId)) {
       this.room.ensureSummonHubRoom();
     }
@@ -430,7 +455,7 @@ export class SummonPlatform {
     const foldKey = sourceKey || (sourceRoomId ? `room:${sourceRoomId}` : null);
     const nowIso = new Date().toISOString();
 
-    // Fold consecutive non-urgent relay cards from the same source within 20 minutes.
+    // Fold consecutive non-urgent relay cards from the same source within 20 minutes, preserving per-item delivery_meta!
     if (kind === 'relay' && !urgent && foldKey) {
       const latest = this.room.latestVisibleMessage(summonHubRoomId);
       const latestCard = latest?.card;
@@ -445,20 +470,39 @@ export class SummonPlatform {
               at: latest.createdAt,
               ...(latestCard.source_message_id ? { source_message_id: latestCard.source_message_id } : {}),
               ...(latestCard.source_bot_name ? { source_bot_name: latestCard.source_bot_name } : {}),
+              ...(latestCard.delivery_meta ? { delivery_meta: latestCard.delivery_meta } : {}),
             }];
         const nextItems = [...prevItems, {
           summary: cleanSummary,
           at: nowIso,
           ...(sourceMessageId ? { source_message_id: sourceMessageId } : {}),
           ...(botLabel ? { source_bot_name: botLabel } : {}),
+          ...(deliveryMeta ? { delivery_meta: deliveryMeta } : {}),
         }].slice(-10);
         const updated = this.room.updateMessageCard(latest.id, {
           summary: cleanSummary,
           ...(sourceMessageId ? { source_message_id: sourceMessageId } : {}),
           ...(botLabel ? { source_bot_name: botLabel } : {}),
+          ...(deliveryMeta ? { delivery_meta: deliveryMeta } : {}),
           items: nextItems,
         }, { content: cleanSummary });
-        return { surfaced: true, folded: true, message: updated };
+        if (resolvedResultId) {
+          this.cognitionStore?.registerDeliveryResult?.({
+            user_id: 'user',
+            result_id: resolvedResultId,
+            result_revision: resolvedResultRev,
+            room_id: sourceRoomId || summonHubRoomId,
+            task_id: taskId,
+            goal_revision: goalRevision,
+            title: title || roomLabel,
+            summary: cleanSummary,
+            unverified_items: unverifiedItems,
+            channel: 'summon_hub',
+            message_id: updated?.id || latest.id,
+            status: 'delivered',
+          });
+        }
+        return { surfaced: true, folded: true, message: updated, delivery_meta: deliveryMeta };
       }
     }
 
@@ -479,17 +523,36 @@ export class SummonPlatform {
       ...(suggestedAction ? { suggested_action: String(suggestedAction).trim().slice(0, 320) } : {}),
       ...(wakeupId ? { wakeup_id: wakeupId } : {}),
       ...(createdFromAt ? { created_from_at: createdFromAt } : {}),
+      ...(deliveryMeta ? { delivery_meta: deliveryMeta } : {}),
     };
     const receipt = this.room.send(summonHubRoomId, {
       text: cleanSummary,
       card,
+      ...(deliveryMeta ? { delivery_meta: deliveryMeta } : {}),
     }, 'system', {
       skipDelivery: true,
       excludeFromContext: true,
       webhookNotify: Boolean(webhookNotify),
       senderName: title || roomLabel || botLabel || (kind === 'idea' ? 'EggBot 建议' : kind === 'reminder' ? '提醒' : '系统动态'),
     });
-    return { surfaced: true, folded: false, message: receipt.message };
+    if (resolvedResultId) {
+      this.cognitionStore?.registerDeliveryResult?.({
+        user_id: 'user',
+        result_id: resolvedResultId,
+        result_revision: resolvedResultRev,
+        room_id: sourceRoomId || summonHubRoomId,
+        task_id: taskId,
+        goal_revision: goalRevision,
+        title: title || roomLabel,
+        summary: cleanSummary,
+        unverified_items: unverifiedItems,
+        ...(Array.isArray(bundledResults) && bundledResults.length ? { bundled_results: bundledResults } : {}),
+        channel: 'summon_hub',
+        message_id: receipt.message?.id || null,
+        status: 'delivered',
+      });
+    }
+    return { surfaced: true, folded: false, message: receipt.message, delivery_meta: deliveryMeta };
   }
 
   readSurfacePreferences() {
@@ -792,6 +855,7 @@ export class SummonPlatform {
       const originMsgId = args.origin_message_id ? (typeof args.origin_message_id === 'string' ? args.origin_message_id : args.origin_message_id.id) : null;
       return this.field.postTension({
         domain: args.domain,
+        ...(args.tension_type ? { tension_type: args.tension_type } : {}),
         subject: args.subject,
         summary: args.summary,
         visibility: args.visibility,
@@ -799,6 +863,10 @@ export class SummonPlatform {
         origin_message_id: originMsgId,
         deliverable: args.deliverable,
         task_id: args.task_id,
+        ...(args.goal_id ? { goal_id: args.goal_id } : {}),
+        ...(args.goal_revision != null ? { goal_revision: args.goal_revision } : {}),
+        ...(args.wait_reason !== undefined ? { wait_reason: args.wait_reason } : {}),
+        ...(args.reactivation_conditions ? { reactivation_conditions: args.reactivation_conditions } : {}),
         owner_hint: resolveBotId(args.owner_hint) || (actor.kind === 'bot' && args.needs_external_check ? actor.id : null),
         ...(args.needs_external_check !== undefined ? { needs_external_check: args.needs_external_check === true } : {}),
         check_hint: args.check_hint,
@@ -820,6 +888,10 @@ export class SummonPlatform {
         title: args.title || args.summary?.slice(0, 80),
         summary: args.summary,
         suggested_action: args.suggested_action,
+        blocked_by: args.blocked_by,
+        abandon_if: args.abandon_if,
+        linked_goal_id: args.linked_goal_id,
+        mandate_ref: args.mandate_ref,
         evidence_refs: args.evidence_refs,
       }, actor);
       return saved;
@@ -1006,21 +1078,75 @@ export class SummonPlatform {
     const work_summary = args.work_summary?.trim() || null;
     const access = args.access === 'read' || args.access === 'write' ? args.access : null;
     const explicitTaskId = typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : (context.session?.task_id || null);
-    if (actor.kind === 'bot' && origin_room?.id && access !== 'read') {
-      const lockedGate = this.tasks?.findLockedGateForRoom?.(origin_room.id, explicitTaskId);
-      if (lockedGate) {
-        reject('gate_locked', `目标「${lockedGate.title}」已命中用户确认门禁，正在等待用户验收放行，暂不可发起下一阶段写型会话（只读排查请传 access:"read"）。`, 409);
+    const sourceKind = ['user', 'task', 'mandate', 'autonomous'].includes(args.source_kind)
+      ? args.source_kind
+      : (args.mandate_id ? 'mandate' : 'user');
+    const mandateId = typeof args.mandate_id === 'string' && args.mandate_id.trim() ? args.mandate_id.trim() : (context.session?.mandate_id || null);
+    const experimentId = typeof args.experiment_id === 'string' && args.experiment_id.trim() ? args.experiment_id.trim() : (context.session?.experiment_id || null);
+    const linkedTask = explicitTaskId
+      ? this.tasks?.get?.(explicitTaskId)
+      : (origin_room?.id
+        ? (this.tasks?.findLockedGateForRoom?.(origin_room.id, null)
+          || (() => {
+            const live = (this.tasks?.rawForRoom?.(origin_room.id) || []).filter(t => ['active', 'waiting'].includes(t.status));
+            return live.length === 1 ? live[0] : null;
+          })())
+        : null);
+
+    // Unified execution boundary check (Section 4.3 & 4.4)
+    if ((sourceKind === 'autonomous' || sourceKind === 'mandate') && access !== 'read' && !mandateId) {
+      reject('mandate_required', '自主或受托写型执行会话必须绑定有效的常驻授权（mandate_id）', 403);
+    }
+    if (mandateId) {
+      const mAuth = this.cognitionStore?.checkMandateAuthority?.(mandateId, {
+        action: 'local_experiment',
+        expectedVersion: args.mandate_version ?? null,
+        engineId: engine,
+        roomId: origin_room?.id || null,
+        workspacePath: workspace?.path || null,
+        experimentId,
+      });
+      if (mAuth && !mAuth.allowed) {
+        reject(mAuth.code || 'mandate_denied', `委托权限核验未通过：${mAuth.reason}`, 403);
       }
     }
+    const lockedGateForOpen = (actor.kind === 'bot' && origin_room?.id && access !== 'read')
+      ? this.tasks?.findLockedGateForRoom?.(origin_room.id, explicitTaskId)
+      : null;
+    if (lockedGateForOpen && !args.release_message_id) {
+      reject('gate_locked', `目标「${lockedGateForOpen.title}」已命中用户确认门禁，正在等待用户验收放行，暂不可发起下一阶段写型会话（只读排查请传 access:"read"，如用户已在群内明确放行请附带 release_message_id）。`, 409, { gate_id: lockedGateForOpen.gate?.gate_id });
+    }
+    const goal_revision = linkedTask?.goal_revision ?? (Number.isSafeInteger(Number(args.goal_revision)) ? Number(args.goal_revision) : 1);
+    const sandbox = args.sandbox
+      || ((sourceKind === 'autonomous' || sourceKind === 'mandate' || experimentId) && engine === 'codex' ? 'workspace-write' : null);
     const private_work = Boolean(args.private_work || context.session?.private_work);
     const stop_epoch = origin_room?.id ? this.deliveries.roomStopEpoch(origin_room.id) : 0;
     if (origin_room?.id) this.deliveries.noteRoomActivity(origin_room.id, 'tool_progress');
     const nowIso = new Date().toISOString();
+    let unlockedGateTaskId = null;
     const created = this.store.transaction(() => {
+      if (lockedGateForOpen && args.release_message_id) {
+        const check = this.tasks.consumeAndUnlockGateInTx({
+          roomId: origin_room.id,
+          task: lockedGateForOpen,
+          releaseMessageId: args.release_message_id,
+          actor,
+        });
+        if (!check.approved) {
+          reject('gate_locked', `目标「${lockedGateForOpen.title}」的阶段门禁核验未通过（${check.reason}），暂不可发起下一阶段写型会话。`, 409, { gate_id: lockedGateForOpen.gate?.gate_id, reason_code: check.code });
+        }
+        if (!check.idempotent) unlockedGateTaskId = lockedGateForOpen.id;
+      }
       const session = this.store.save(sessionRecords, { id: call.id, engine, space, owner: actor, bot_id: bot?.id ?? null,
         source_space: project_room || context.conversation?.space || null, project_room,
         origin_room, origin_message_id, owner_conversation_id, owner_run_id: context.origin?.run_id ?? null, work_summary,
         stop_epoch,
+        goal_revision,
+        source_kind: sourceKind,
+        ...(mandateId ? { mandate_id: mandateId } : {}),
+        ...(args.mandate_version != null ? { mandate_version: Number(args.mandate_version) } : {}),
+        ...(experimentId ? { experiment_id: experimentId } : {}),
+        ...(sandbox ? { sandbox } : {}),
         ...(private_work ? { private_work: true } : {}),
         ...(access ? { access } : {}),
         ...(explicitTaskId ? { task_id: explicitTaskId } : {}),
@@ -1043,12 +1169,22 @@ export class SummonPlatform {
         ...(group_work ? { group_work } : {}),
         control: activeControl(), origin_execution: context.session ? { kind: 'session', id: context.session.id } :
           context.origin?.conversation_id ? { kind: 'conversation', id: context.origin.conversation_id } : null, latest_call_id: call.id });
-      this.calls.bind(call.id, { target: { kind: 'session', id: session.id }, session_id: session.id, execution_actor: actor, stop_epoch });
+      this.calls.bind(call.id, { target: { kind: 'session', id: session.id }, session_id: session.id, execution_actor: actor, stop_epoch, goal_revision });
       return session;
     });
+    if (unlockedGateTaskId && origin_room?.id) {
+      try { this.room?.closeTaskPrompts?.(origin_room.id, unlockedGateTaskId, { reason: '用户已在对话中确认放行' }); } catch {}
+      this.emit('room', { id: origin_room.id });
+      this.emit('execution', { room_id: origin_room.id, task_id: unlockedGateTaskId });
+    }
     const boundTaskId = this.tasks.bindSession(created, explicitTaskId);
-    if (boundTaskId && boundTaskId !== created.task_id) {
-      return this.store.save(sessionRecords, { id: created.id, task_id: boundTaskId });
+    if (boundTaskId) {
+      const boundTask = this.tasks.get(boundTaskId);
+      const syncedGoalRevision = boundTask?.goal_revision || created.goal_revision || 1;
+      if (boundTaskId !== created.task_id || syncedGoalRevision !== created.goal_revision) {
+        this.calls.bind(call.id, { goal_revision: syncedGoalRevision });
+        return this.store.save(sessionRecords, { id: created.id, task_id: boundTaskId, goal_revision: syncedGoalRevision });
+      }
     }
     return created;
   }
@@ -1507,6 +1643,7 @@ export class SummonPlatform {
       this.checkUnansweredFallbacks();
       this.tasks.tick();
       this.nerves?.tick();
+      this.attentionScheduler?.tick();
     }
     if (deliveries) await this.deliveries.flush(this.runtime);
   }
