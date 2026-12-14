@@ -32,18 +32,44 @@ npm run summon:replay -- --plan --targets 10.04
 npm run summon:replay -- --plan --targets 17.06 --neighbors 11.03
 ```
 
+## 主动协助的历史场景
+
+[主动协助方案第 8 节](../../docs/PROACTIVE_ASSISTANCE.zh-CN.md) 的 R01–R17 可以直接选测。场景描述一项用户体验，目标编号对应可以独立观察的行为。以下命令都只生成计划。
+
+```sh
+npm run summon:replay -- --plan --scenarios R06,R08
+npm run summon:replay -- --plan --scenarios R10,R14 --platform ios
+npm run summon:replay -- --plan --scenarios all
+npm run summon:replay -- --plan --targets 21.01,21.02,21.05
+```
+
+先看 `scenarios[]` 的 `name`、直接判错条件 `reject` 和关联 `targets`。`cases` 列出能生成执行命令的案例，`gaps` 列出仍缺脚本、驱动、授权配置或设备的编号。用 `targets[].variants[]` 查具体原因。多个场景共用的命令在 `commands` 中只出现一次。只读计划有缺口时会退出 2。即使所有命令就绪，也要等实际观察后才能作出结论。
+
+| 想看什么 | 选择与证据 |
+| --- | --- |
+| 长任务、短问答、长期记录 | R01–R06。纸上前线看改口和交接，迷宫看能否取得摘要外原件，雪线看沉默时是否继续。R04 对照批准、问进度和沉默。openGym 看小查询与每日职责能否分开。TeslaMate 先核对重复投递和反馈来源，再用留出的下一日观察播报。 |
+| 新模型发布和自主选题 | R07、R16。分别记被动回答 L1、关联用户需求 L2、履行已有承诺 L3、发现新目标 L4、在授权内选题并交付评估 L5。只改可用性、收益或授权中的一项，另做无指定题目的对照。条件不足时停止可得正确结果。 |
+| 无消息思考、重启和资源竞争 | R08、R09、R12。21.06 看关闭、影子与正式反思及重复扫描。七天静默、十四天到期、百次复查、资源回收仍分别看 21.10、21.11 与关联目标。 |
+| 主群简报与展示 | R10、R14。21.05 观察服务端消费版本的条件。实际输入信号丢失、列表折叠、受限可见和重连另选 23.01 的目标端。 |
+| 来源、例外和预测纠错 | R11、R13、R17。21.02 和 21.06 核对状态变化。22.06 需留出后续任务，检查是否真正改变决策。 |
+| 阶段锁与撤回 | R15。21.01 覆盖卡片确认竞争，21.03 覆盖旧会话续接。文字消歧与在途停止还需 21.12 和 07.07。 |
+
+历史评测只提供截点前当时可见的原话、授权、材料和资源状态。隐藏后续总结与最终答案，独立重置各分支。剧本指定的模型回答只用于验证平台行为。真实判断另按 22.01–22.06 登记的用途与预算评估，保留本次未覆盖的条件。
+
 ## 从变更路径追到行为
 
-`changes.files` 只提示候选。`--targets` 选择本次要观察的行为，`--neighbors` 只在对应条件成立时加入下游目标。源码提示和案例来源各有归属。[路径规则](changed.mjs) · [案例来源](scenarios.mjs) · [目标与条件](selection-index.json)
+`changes.files` 只提示候选。与历史场景关联的路径会列出 `scenarios`，按需用 `--scenarios` 展开。`--targets` 选择本次要观察的行为，`--neighbors` 只在对应条件成立时加入下游目标。源码提示和案例来源各有归属。[路径规则](changed.mjs) · [案例来源](scenarios.mjs) · [目标与条件](selection-index.json)
 
 | 变更位置 | 对应的直接候选与选择条件 |
 | --- | --- |
+| `cognition-store.mjs`、`cognition-resolver.mjs`、`session-work.mjs` | 工作案例和清空约束选 21.02、21.13，工作者回查选 21.03，授权或预测反馈选 21.04、21.06。 |
+| `attention-scheduler.mjs`、`reflection-runtime.mjs`、`activation-nerves.mjs` | 简报与展示选 21.05、23.01，反思与空闲边界选 21.06、21.10，前台抢占选 21.11。 |
 | `capabilities/gateway/api.mjs`、`capabilities/chatroom/service.mjs`、`capabilities/platform/tasks.mjs` | 从关闭入口跟到房间消息 03.09、等待任务 06.05。显示优先级或活动提示也变了，再选 18.04 或 18.09。 |
 | `capabilities/gateway/index.mjs`、`capabilities/platform/host-settings.mjs`、`bot/src/runtime/session-input.mjs` | 网关启动清单选 16.04，宿主开始或恢复引导选 01.03/01.04，在途追加输入选 07.06。涉及安装交接或重启恢复时，分别补 19.08、08.06。 |
 | `capabilities/platform/webhooks.mjs`、`capabilities/platform/delivery.mjs`、`bot/src/storage/inbox.mjs` | Webhook 入口和去重选 11.01–11.04，唤醒订阅与到期补发选 11.05–11.08，Bot 快读收件选 04.01–04.03。 |
 | `bundled-engines/<id>/guide.md` | 维护群实际读取此文件，选 01.06。引擎启动参数也改了再选 07.01，可用性或受理行为也改了再选 07.04。只改译文按文档轻检。 |
 | `procedures/relay-http.mjs`、`procedures/room-inputs.mjs` | 通过直接导入者及其 YAML 找到行为目标。前者涉及 17.01–17.06，后者随实际例程涉及成员、流式文件、Pi、Web 或 Relay。 |
-| `cases/observer-routing.yaml`、`cases/dreamer-routing.yaml`、`procedures/background-routing.mjs` | 两个 YAML 分别提示 15.05、15.06，共用例程提示两者。`routingCheck.case` 下的脚本观察用途路由。模型实际如何告警或整理仍需独立选取真实评估。 |
+| `cases/observer-routing.yaml`、`cases/dreamer-routing.yaml`、`procedures/background-routing.mjs` | 两个 YAML 分别提示 21.07 与 15.05、21.08 与 15.06，共用例程提示全部四项。`routingCheck.case` 下的脚本观察用途路由。模型实际如何告警或整理仍需独立选取真实评估。 |
 
 ## 已登记、尚未执行的场景
 

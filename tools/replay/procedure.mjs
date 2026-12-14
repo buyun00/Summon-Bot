@@ -3,6 +3,7 @@ import { performance } from 'node:perf_hooks';
 import { fastReadBatch } from './protocol.mjs';
 import { ReplayError, procedureUrl, requireThat } from './scenarios.mjs';
 import { usage } from './observe.mjs';
+import { scriptedBackground } from './scripted-background.mjs';
 
 export async function loadProcedure(spec) {
   const url = procedureUrl(spec.procedure);
@@ -19,10 +20,8 @@ export async function procedureModel(run, input) {
   const answer = await run.procedure.scriptModel?.(run, input);
   if (answer !== undefined) return answer;
   const { bot, purpose, request } = input;
-  if (bot === 'global' && purpose === 'task_observer')
-    return { text: JSON.stringify({ panel_update: { worth_showing: false, live_summary: null, milestone: null }, alert: null }) };
-  if (bot === 'global' && purpose === 'room_dream')
-    return { text: JSON.stringify({ room_memory: 'Synthetic replay summary.' }) };
+  const background = scriptedBackground(run, input);
+  if (background) return background;
   if (purpose === 'fast_read') {
     const batch = fastReadBatch(request.messages);
     requireThat(batch?.pending_message_ids?.length && batch.self?.id, 'behavior', 'Invalid fast_read_batch for ' + bot);
@@ -44,8 +43,31 @@ export async function executeProcedure(run) {
       checks++;
     },
     until: (label, probe) => run.until(label, probe),
+    // When seeding history for a user-initiated task, quiet fast reads still
+    // allow an unanswered-message fallback. Pause only the synthetic chat bots.
+    async pauseChatBots() {
+      requireThat(run.opt.mode === 'scripted', 'scenario', 'Only scripted cases may pause fixture bots');
+      for (const id of Object.values(run.bots)) {
+        const path = '/bots/' + id;
+        const bot = await run.api.get(path);
+        if (bot.enabled) await run.api.request(path, 'PATCH', { revision: bot.revision, enabled: false });
+      }
+      run.note('fixture.chat_paused');
+    },
+    finalizeIdleRoom(alias) {
+      const roomId = run.rooms[alias]?.id;
+      requireThat(roomId, 'scenario', 'Unknown idle room: ' + alias);
+      return run.api.idleStep('finalize', { roomId });
+    },
+    async scanAttention(deltaMs) {
+      requireThat(Number.isSafeInteger(deltaMs) && deltaMs > 0, 'scenario', 'Supply a positive clock advance');
+      const result = await run.api.idleStep('scan', { at: run.advanceClock(deltaMs) });
+      run.note('attention.scan', result);
+      return result;
+    },
     reconnect: () => run.api.connect(),
     async restart() {
+      if (run.spec.drive_idle) await usage(run);
       run.restarting = true;
       try {
         const web = Boolean(run.components?.nodes.get('primary')?.worker);

@@ -377,7 +377,8 @@ export class CognitionStore {
           ...(Array.isArray(task.session_ids) ? task.session_ids : []),
         ])];
 
-        const activeConstraints = Array.isArray(task.active_constraints) && task.active_constraints.length
+        // An explicit empty list retracts the previous scope. Only omitted fields inherit it.
+        const activeConstraints = Array.isArray(task.active_constraints)
           ? task.active_constraints
           : (existing?.active_constraints || []);
         const constraintChanges = Array.isArray(task.constraint_changes) && task.constraint_changes.length

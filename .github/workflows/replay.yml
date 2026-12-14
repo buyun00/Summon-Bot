@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       selection:
-        description: Case id or release for the deterministic suite
+        description: Case id or scripted suite (release, proactive, background)
         required: true
         default: release
         type: string
@@ -49,8 +49,8 @@ jobs:
         env:
           SELECTION: ${{ inputs.selection || 'release' }}
         run: |
-          if [[ "$SELECTION" == release ]]; then
-            npm run summon:replay -- --suite release --mode scripted
+          if [[ "$SELECTION" == release || "$SELECTION" == proactive || "$SELECTION" == background ]]; then
+            npm run summon:replay -- --suite "$SELECTION" --mode scripted
           else
             npm run summon:replay -- --case "$SELECTION" --mode scripted
           fi

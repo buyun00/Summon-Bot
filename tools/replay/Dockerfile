@@ -18,6 +18,7 @@ COPY bundled-engines ./bundled-engines
 COPY bundled-skills ./bundled-skills
 COPY release.json ./
 COPY tools/replay/gateway.mjs ./gateway.mjs
+COPY tools/replay/vision-fixture.mjs ./vision-fixture.mjs
 COPY tools/replay/component-host.mjs ./replay-components.mjs
 COPY tools/replay ./tools/replay
 RUN chmod 700 tools/replay

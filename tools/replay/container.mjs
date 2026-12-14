@@ -98,6 +98,33 @@ async function step(run, action, alias) {
   }
 }
 
+// The transport and the durable usage ledger are independent observations. In
+// particular, a missing ledger entry must not turn into a zero-token reflection.
+function metrics(run) {
+  const events = stage => run.trace.filter(e => e.stage === stage);
+  const byPurpose = Object.create(null);
+  const bucket = purpose => byPurpose[purpose] ??= {
+    scripted_requests: 0, provider_attempts: 0, usage_rows: 0, succeeded: 0, reported_tokens: null, rows_without_tokens: 0,
+  };
+  const scripted = events('model.request');
+  for (const e of scripted) if (!e.setup) bucket(e.purpose).scripted_requests++;
+  for (const e of events('provider.authorized')) bucket(e.purpose).provider_attempts++;
+  const peers = events('node.usage');
+  for (const row of [...run.usage, ...peers.flatMap(e => e.requests)]) {
+    const b = bucket(row.purpose);
+    b.usage_rows++;
+    if (row.status === 'succeeded') b.succeeded++;
+    if (Number.isFinite(row.totalTokens)) b.reported_tokens = (b.reported_tokens ?? 0) + row.totalTokens;
+    else b.rows_without_tokens++;
+  }
+  return {
+    vision_fixtures: events('fixture.vision').length, setup_scripted_requests: scripted.filter(e => e.setup).length,
+    engine_starts: events('summonStart').length,
+    procedure_assertions: events('assertion').length, by_purpose: byPurpose,
+    usage_write_failures: peers.some(e => e.write_failures) || (run.usageWriteFailures ?? null),
+  };
+}
+
 async function execute(spec, opt) {
   opt = { ...opt, variant: spec.selection.variant, platform: spec.selection.platform };
   const run = new Run(spec, opt), root = await mkdtemp('/tmp/summon-replay-');
@@ -131,6 +158,10 @@ async function execute(spec, opt) {
     await run.components?.finish();
     await usage(run, true);
     if (run.error) throw run.error;
+    if (spec.id === 'report-lookup' && opt.mode === 'scripted') {
+      requireThat(run.trace.some(e => e.stage === 'fixture.vision' && e.bot === 'lead' && e.purpose === 'conversation'),
+        'incomplete', 'Lead model binding never reached the vision probe boundary');
+    }
     if (opt.mode === 'live-bot') actions = await liveActions(run);
     if (opt.fault) requireThat(run.trace.some(t => t.stage === 'wire removed receipt output'), 'incomplete', 'Fault did not reach the model HTTP boundary');
     return 0;
@@ -143,8 +174,11 @@ async function execute(spec, opt) {
     run.closing = true;
     clearInterval(budgetTimer);
     await inFlight;
-    if (opt.mode === 'live-bot' && run.baseline && !actions) {
-      try { await usage(run); actions = await liveActions(run); } catch (error) { run.observationError = error.message; }
+    if (run.baseline && run.failure && api.child?.connected) {
+      try {
+        await usage(run);
+        if (opt.mode === 'live-bot' && !actions) actions = await liveActions(run);
+      } catch (error) { run.observationError = error.message; }
     }
     await run.components?.close();
     await api.stop();
@@ -159,7 +193,7 @@ async function execute(spec, opt) {
     console.log(JSON.stringify({ case: spec.id, mode: opt.mode, record: 'replay.case', boundary, requested: spec.selection, components,
       platform: platformAvailable ? opt.platform : null, variant: !opt.fault || appliedFault ? opt.variant : null, applied_fault: appliedFault,
       result: run.failure?.category || 'passed', ...run.failure, elapsed_ms: Math.round(performance.now() - run.started),
-      trace: run.trace, usage: run.usage, provider_http_attempts: run.liveAttempts,
+      trace: run.trace, usage: run.usage, metrics: metrics(run), provider_http_attempts: run.liveAttempts,
       ...(actions ? { target_actions: actions } : {}), ...(run.observationError ? { observation_error: run.observationError } : {}) },
       (_, value) => typeof value === 'string' && process.env.SUMMON_REPLAY_KEY ? value.replaceAll(process.env.SUMMON_REPLAY_KEY, '[redacted]') : value));
   }

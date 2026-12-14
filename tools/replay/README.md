@@ -12,6 +12,8 @@ npm run summon:replay -- --list
 npm run summon:replay -- --check
 npm run summon:replay -- --case report-lookup --mode scripted
 npm run summon:replay -- --suite release
+npm run summon:replay -- --suite proactive
+npm run summon:replay -- --suite background
 npm run summon:replay -- --case report-lookup --fault missing-receipt-body
 ```
 
@@ -34,13 +36,35 @@ The disposable gateway permits the declared Codex bridge in a case workspace. It
 
 Each YAML job defines a user action, per-member fast-read decisions, a tool or dispatch, external responses and a separate public expectation. Case inheritance merges keyed maps and replaces arrays. Steps release engines by observed state. The judge searches every case room for wrong or repeated deliveries, checks the session's author, access, originating message and call, then waits for processed deliveries and closed waits. The missing-body control removes only the matched output on the HTTP hop before the scripted provider sees it. Its expected standalone result is exit 1 and `capture_missing`.
 
+## Proactive assistance and background work
+
+The `release` suite adds goal revisions, case retention and return digests to its original eight cases for a total of 11. The first seven cases below form `proactive`. Reflection, observation and consolidation form `background`. Manual GitHub Actions accept either a suite or a case name in `selection`. Release runs also include the missing-receipt negative control.
+
+| Case | Observable criterion |
+| --- | --- |
+| `goal-revisions` | Equivalent updates preserve the stage lock. A scope change rotates it. Old and unversioned submissions and ordinary resume fail, and two simultaneous approvals consume one permit. |
+| `case-memory` | The case retains the original user request, correction and final constraints. Delivery leaves satisfaction unknown and the neighboring room cannot see the case. |
+| `worker-pages` | On open and continuation the worker uses its own channel to fetch message 3 of 18 outside the summary and read the marker inside file 13. A new goal version blocks another turn on the old session. |
+| `mandate-lifecycle` | A draft grants no rights. Confirmation and resume reject stale versions. Revocation survives restart. |
+| `return-digest` | Typing defers delivery. Two rooms produce one hub card. Sending leaves results unseen. Repeated visibility reports are idempotent and an old version cannot clear a newer result. The driver simulates client reports. |
+| `reflection-cycle` | A stored user message grounds a correction. An unsupported instruction is downgraded. Disabled mode makes zero reflection calls. Shadow decisions survive restart without publication or reprocessing. Formal mode attributes snooze, dismissal, adoption and retry to two distinct ideas in one room. Each reflection needs a matching usage row. |
+| `constraint-reset` | Clearing the constraints twice revises the goal once. At completion both the task and its archive should have empty constraints and retain the source request. |
+| `observer-routing` | Only the intended task receives the engine progress code. The room session and usage rows identify the observer. |
+| `dreamer-routing` | Past the history threshold the dreamer gets the room's historical prefix and short ID. The resulting knowledge file can be read back. |
+
+During startup and model binding the driver answers the product's four-quadrant vision probe locally. A `fixture.vision` event gives no credit for real vision support, business conversation or paid inference. Ordinary conversations still require a matching rule. Observation, consolidation, proactive fast reads and reflection each check their request format. The default clarification response denies stage release. A positive case must supply its own evidence.
+
+The work case, constraint reset, worker paging, dreamer and reflection scripts use `controls.pauseChatBots()` before seeding history. This pauses the scenario’s chat bots so an unanswered message cannot trigger an unrelated fallback reply. Messages, tasks, engine sessions and background jobs still use the product paths.
+
+Only a procedure declaring both `modes: [scripted]` and `drive_idle: true` can call `finalizeIdleRoom(alias)` and `scanAttention(deltaMs)`. The former passes stored messages from an idle room to the product dreamer. The latter advances the scheduler checkpoint and waits for the resulting reflections. Storage, the host clock and system timers keep their normal time. Week-long silence, due commitments and foreground preemption have separate prerequisites.
+
 ## Procedure cases
 
 Declare `kind: procedure`, `procedure: <slug>` and `rooms` in a case YAML for workflows such as member revisions, messages or interactive cards. The isolated driver loads a fresh instance of `tools/replay/procedures/<slug>.mjs` per case. Export `async execute(run, controls)`. Use the actual `run.rooms[alias].id/workspaceId/path` and `run.bots.lead/egg`. Successful JSON calls use `run.api.get(path)`, `post(path, body)` or `request(path, method, body)`. To observe an expected failure, use `controls.http(method, path, body?)` which returns status, body and a headers object. Omit the leading `/api` from paths.
 
 Call `controls.expect(label, condition, evidence?)` at least once to record an observed business assertion. Use `controls.until(label, asyncProbe)` for event-driven readback, `controls.reconnect()` to reconnect the user stream, and `controls.restart()` to restart the gateway with its database. Use `controls.incomplete(reason)` if an external prerequisite is missing. The driver applies the same usage and process limits to each case.
 
-Optionally export `scriptModel(run, {bot, purpose, request, signal})` to handle the actual SDK request. Return `{text}`, `tool(name, args, request)` from protocol.mjs, `{httpStatus, body}`, or `{frames: [{delta, finish_reason?, usage?}], end: 'done' | 'eof' | 'disconnect'}`. Returning undefined uses quiet per-message fast reads and scripted background replies. An unhandled conversation fails. Export `scriptEngine(run, {start, input, startCall, signal})` to return an array of engine events in response to actual protocol input.
+Optionally export `scriptModel(run, {bot, purpose, request, signal})` to handle the actual SDK request. Return `{text}`, `tool(name, args, request)` from protocol.mjs, `{httpStatus, body}`, or `{frames: [{delta, finish_reason?, usage?}], end: 'done' | 'eof' | 'disconnect'}`. Returning undefined uses quiet per-message fast reads and scripted background replies. An unhandled conversation fails. Export `scriptEngine(run, {start, input, startCall, worker, signal})` to return an array of engine events in response to actual protocol input.
 
 Declare a specialist with `bots: {curator: {name, public_duty, instructions}}` and set `rooms.<alias>.members: [lead, egg, curator]` on the relevant rooms. Read the generated ID from `run.bots.curator`; select that role with `--bot curator`. Omitting members creates a room with lead and egg. A live-only case can declare `modes: [live-bot]`.
 
@@ -58,9 +82,9 @@ Provide a private JSON manifest through `SUMMON_REPLAY_CONNECTIONS`. Its top-lev
 npm run summon:replay -- --case report-lookup --mode live-bot --bot lead --purposes fast_read,conversation --connection evaluation --max-calls 8 --max-tokens 80000 --timeout 120
 ```
 
-The model SDK uses the selected connection directly. A separate TCP relay carries its TLS connection to the configured provider. Other purposes, including the task observer, use scripted connections. Before each provider HTTP attempt the driver checks the ledger for the Bot, purpose, connection and remaining budget. The report includes request status, usage, tool calls and public messages. A selected purpose without a successful provider response is incomplete. Token limits use reported totals, so concurrent requests can add usage after the limit is reached. Use a provider-side quota for a monetary cap. For a live lead the recovery case pauses provider traffic and restarts when the receipt is durable and the next live request appears in the ledger.
+The model SDK uses the selected connection directly. A separate TCP relay carries its TLS connection to the configured provider. Unselected purposes use scripted connections. Before each provider HTTP attempt the driver checks the ledger for the Bot, purpose, connection and remaining budget. The report includes request status, usage, tool calls and public messages. A selected purpose without a successful provider response is incomplete. Token limits use reported totals, so concurrent requests can add usage after the limit is reached. Use a provider-side quota for a monetary cap. For a live lead the recovery case pauses provider traffic and restarts when the receipt is durable and the next live request appears in the ledger.
 
-Use `--bot global --purposes task_observer` or `--bot global --purposes room_dream` to evaluate one platform job. Both jobs use the product observer configuration. The selected job retains the product's model selection. The isolated gateway sends the other job to a scripted connection based on its actual usage actor and purpose. Each permitted HTTP request must match its own pending ledger entry, run, session and room. Reports identify platform-observer or platform-dreamer as the actor.
+Use `--bot global` with one purpose. The observer and dreamer share the product observer binding for `task_observer` and `room_dream`. The driver isolates the unselected route by its actual actor. The `reflection` role has its own binding. Each paid request requires a unique pending ledger entry matching actor, purpose, connection, run, session and room. Missing records block live traffic. Scripted-only cases cannot be switched to live evaluation.
 
 ## Plan by changed behavior
 
@@ -72,7 +96,7 @@ Single-case execution checks the requested platform and registered variant. Nami
 
 ### Business coverage and independent runs
 
-The 157 target IDs cover 101 program behaviors, 22 model judgments, 31 component targets and three third-party evaluations. Each variant lists its actions and observable criteria. Runnable entries include a case name. Select the IDs affected by the change to produce a read-only plan. Run its selected commands on the disposable runner only when the user explicitly requests verification. [Business coverage](coverage.json)
+The 178 target IDs cover 115 program behaviors, 28 model judgments, 32 component targets and three third-party evaluations. Use `--plan --scenarios R06,R08` or `--plan --scenarios all` to expand historical scenarios. [Historical selection](TEST_SELECTION.md#historical-scenarios-for-proactive-assistance) Each variant lists its actions and observable criteria. Runnable entries include a case name. Select the IDs affected by the change to produce a read-only plan. Run its selected commands on the disposable runner only when the user explicitly requests verification. [Business coverage](coverage.json)
 
 | `readiness` | Next step |
 | --- | --- |
@@ -82,22 +106,24 @@ The 157 target IDs cover 101 program behaviors, 22 model judgments, 31 component
 | `evaluation-designed` | The contrasting inputs, Bot, purpose and scoring criteria are specified. A live evaluation requires its own connection and budget. |
 | `dedicated-environment` | Run the listed steps on the specified client, device, release environment or provider. |
 
-Through script commit `35150d7`, independent acceptance ran in batches. Of 44 targets with executable assertions, 43 met their criteria and 03.05 retained a product failure. Each variant's `lastRun` identifies the commit actually exercised.
+The table counts current target IDs. Of these, 54 have direct scripted assertions. Several targets can share a case. New entries only describe readiness. Historical outcomes apply to their cited commits. Through script commit `35150d7`, independent acceptance ran in batches. Of 44 targets with executable assertions, 43 met their criteria and 03.05 retained a product failure. Each variant's `lastRun` identifies the commit actually exercised.
 
 | Target type | Executable assertions | Designed, awaiting script | Driver needed | Live judgment needed | Dedicated environment needed |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Program behavior (101) | 33 | 58 | 10 | 0 | 0 |
-| Role or background judgment (22) | 0 | 0 | 0 | 22 | 0 |
-| Real component (31) | 11 | 0 | 2 | 0 | 18 |
+| Program behavior (115) | 43 | 60 | 12 | 0 | 0 |
+| Role or background judgment (28) | 0 | 0 | 0 | 28 | 0 |
+| Real component (32) | 11 | 0 | 2 | 0 | 19 |
 | Third party (3) | 0 | 0 | 0 | 0 | 3 |
 
 `lastRun` records the commit, outcome and independent run. A `behavior-failed` entry retains the failed business assertion. For example, target 03.05 received HTTP 200 when an option from a location card was submitted to a time-slot card. The pending count fell from two to one. The report preserves the original expectation and observed count. [Independent card replay](https://github.com/buyun00/Summon-Bot/actions/runs/46805247771)
 
-Run `--case observer-routing --mode scripted` or `--case dreamer-routing --mode scripted` to check the background routes. Targets 15.05 and 15.06 record these runs under `routingCheck.lastRun`. Real task progress and room history activate their respective scripted connections. The quality of the model's judgments requires a separate live evaluation. [Independent background runs](https://github.com/buyun00/Summon-Bot/actions/runs/46807638694)
+Run `--case observer-routing --mode scripted` or `--case dreamer-routing --mode scripted` to check the background routes. The revised scripts map to 21.07 and 21.08. Targets 15.05 and 15.06 retain historical runs under `routingCheck.lastRun`. Real task progress and room history activate their respective scripted connections. The quality of the model's judgments requires a separate live evaluation. [Independent background runs](https://github.com/buyun00/Summon-Bot/actions/runs/46807638694)
 
 The ordered and interleaved controls for 05.04 send each tool's full name and call ID in its opening frame, with arguments arriving in later frames. In 05.05, disconnection during the arguments suspended the original run with zero tool receipts, platform writes or files. Retrying that run from the user API produced a single completed write and a file at revision one. [Ordered and interleaved controls](https://github.com/buyun00/Summon-Bot/actions/runs/46808300411) · [Disconnection and retry](https://github.com/buyun00/Summon-Bot/actions/runs/46808910500)
 
 ## Results and CI
+
+`metrics` separately counts vision fixtures, scripted requests before the usage baseline, engine starts and procedure assertions. The `by_purpose` breakdown counts scripted requests after setup, live HTTP permits, ledger rows and successful records. It distinguishes `pulse_glance` from `fast_read` even when they share a connection. `reported_tokens` sums reported values only and stays null if none are available. `usage_write_failures` records any usage write failures reported by the gateway. Scripted token values exercise accounting only. On failure the driver preserves the first error and collects usage when available.
 
 Exit 0 requires a nonempty selection completing every required stage. Exit 1 indicates a business failure. Exit 2 indicates an incomplete result, invalid scenario, missing coverage or infrastructure failure. When a batch has both failures and incomplete cases it returns 1. Each case emits a JSON line with its first failed condition, last observed state, relative timeline and actual object IDs. Rerun a single case to follow its user message, provider tool call, engine call, session, receipt and public delivery.
 

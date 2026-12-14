@@ -32,18 +32,44 @@ npm run summon:replay -- --plan --targets 10.04
 npm run summon:replay -- --plan --targets 17.06 --neighbors 11.03
 ```
 
+## Historical scenarios for proactive assistance
+
+R01–R17 from [section 8 of the proactive assistance design](../../docs/PROACTIVE_ASSISTANCE.md) are selectable directly. A scenario describes a user experience. Each target identifies an independently observable behavior. All commands below only create plans.
+
+```sh
+npm run summon:replay -- --plan --scenarios R06,R08
+npm run summon:replay -- --plan --scenarios R10,R14 --platform ios
+npm run summon:replay -- --plan --scenarios all
+npm run summon:replay -- --plan --targets 21.01,21.02,21.05
+```
+
+Read each scenario's `name`, disqualifying condition `reject` and `targets` in `scenarios[]`. The `cases` list identifies cases with runnable commands. The `gaps` list identifies targets missing scripts, drivers, authorized configuration or devices. See `targets[].variants[]` for individual reasons. Shared commands appear once in `commands`. Plans with gaps exit 2. Readiness alone gives no verdict on the result.
+
+| Question | Selection and evidence |
+| --- | --- |
+| Long tasks, short answers and ongoing records | R01–R06 cover revised instructions and handoff in Paper Frontline, original materials outside the maze summary, and silence in Above the Snowline. R04 compares approval, a progress question and silence. Separate the openGym query from daily duties. Check duplicate input and feedback sources in TeslaMate before evaluating the following day's report. |
+| New model releases and independent choice | R07 and R16 distinguish answering on request (L1), personal relevance (L2), existing commitments (L3), new goal discovery (L4) and authorized delivery with evaluation (L5). Change availability, value or authority one at a time. Include an open-ended control. Stopping may be correct. |
+| Idle reasoning, restart and contention | R08, R09 and R12 use 21.06 for disabled, shadow and formal reflection and rescans. Use 21.10, 21.11 and related targets for a quiet week, a commitment due in two weeks, a hundred rechecks and resource cleanup. |
+| Hub summaries and visibility | R10 and R14 use 21.05 for server-side version handling. Select the actual 23.01 client for dropped typing signals, folded entries, restricted visibility and reconnection. |
+| Sources, exceptions and calibration | R11, R13 and R17 use 21.02 and 21.06 for stored state. Reserve a later task for 22.06 to observe whether the next decision changes. |
+| Stage gates and revocation | R15 uses 21.01 for racing approvals and 21.03 for stale continuations. Text clarification and stopping work in flight also require 21.12 and 07.07. |
+
+For historical evaluation, provide only the original messages, authority, materials and resource state available by the cutoff. Withhold later summaries and final answers. Reset each branch independently. Scripted model replies exercise platform behavior. Evaluate genuine decisions separately with the purpose and budget specified for 22.01–22.06 and record any remaining gaps.
+
 ## Follow a changed path to its behavior
 
-`changes.files` suggests candidate IDs. Use `--targets` to select the behavior under review and `--neighbors` when a downstream condition applies. Source-path hints and case sources have separate owners. [Path rules](changed.mjs) · [Case sources](scenarios.mjs) · [Targets and conditions](selection-index.json)
+`changes.files` suggests candidate IDs. When a file has related historical scenarios, its `scenarios` list can be expanded with `--scenarios`. Use `--targets` to select the behavior under review and `--neighbors` when a downstream condition applies. Source-path hints and case sources have separate owners. [Path rules](changed.mjs) · [Case sources](scenarios.mjs) · [Targets and conditions](selection-index.json)
 
 | Changed location | Direct candidates and when to select them |
 | --- | --- |
+| `cognition-store.mjs`, `cognition-resolver.mjs`, `session-work.mjs` | Select 21.02 and 21.13 for case history and cleared constraints, 21.03 for worker lookup, 21.04 and 21.06 for mandates and feedback. |
+| `attention-scheduler.mjs`, `reflection-runtime.mjs`, `activation-nerves.mjs` | Select 21.05 and 23.01 for summaries and visibility, 21.06 and 21.10 for reflection and idle behavior, and 21.11 for foreground preemption. |
 | `capabilities/gateway/api.mjs`, `capabilities/chatroom/service.mjs`, `capabilities/platform/tasks.mjs` | Follow dismissal to room messages (03.09) and waiting tasks (06.05). Add 18.04 for a change in prompt precedence or 18.09 for a change in activity indicators. |
 | `capabilities/gateway/index.mjs`, `capabilities/platform/host-settings.mjs`, `bot/src/runtime/session-input.mjs` | Select 16.04 for gateway bootstrap, 01.03/01.04 for starting or resuming onboarding, and 07.06 for follow-up input to ongoing work. Add 19.08 for an affected install handoff or 08.06 for an affected restart. |
 | `capabilities/platform/webhooks.mjs`, `capabilities/platform/delivery.mjs`, `bot/src/storage/inbox.mjs` | Use 11.01–11.04 for webhook intake and deduplication, 11.05–11.08 for wake subscriptions and overdue deliveries, and 04.01–04.03 for Bot fast-read intake. |
 | `bundled-engines/<id>/guide.md` | The maintenance room reads this file. Select 01.06. Add 07.01 if launch arguments change or 07.04 if engine availability or acceptance changes. Translation-only edits receive a prose light check. |
 | `procedures/relay-http.mjs`, `procedures/room-inputs.mjs` | Follow direct importers to their YAML and owning targets. The first helper reaches 17.01–17.06. The second reaches member, streamed-file, Pi, Web or Relay behaviors through the procedures that use it. |
-| `cases/observer-routing.yaml`, `cases/dreamer-routing.yaml`, `procedures/background-routing.mjs` | The YAML files suggest 15.05 and 15.06 respectively. The shared procedure suggests both. The scripted `routingCheck.case` observes purpose routing. Evaluating the model's actual alerts or summaries needs a separate live selection. |
+| `cases/observer-routing.yaml`, `cases/dreamer-routing.yaml`, `procedures/background-routing.mjs` | The YAML files suggest 21.07 with 15.05 and 21.08 with 15.06 respectively. The shared procedure suggests all four. The scripted `routingCheck.case` observes purpose routing. Evaluating the model's actual alerts or summaries needs a separate live selection. |
 
 ## Designed scenarios awaiting execution
 

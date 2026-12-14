@@ -4,6 +4,7 @@ import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { basename, join } from 'node:path';
+import { visionReply } from './vision-fixture.mjs';
 
 // The scenarios declare exactly one executable bridge. Keep the actual ExecRunner launch
 // for that bridge, and record other program launches before any child is created.
@@ -35,6 +36,13 @@ async function scopeModelRequests(background) {
   const stream = ModelProvider.prototype.stream;
   ModelProvider.prototype.stream = function(model, context, options) {
     const { botId, purpose, runId, roomId, sessionId } = options?.usageContext || {};
+    if (purpose === 'reflection' && botId === 'platform-reflection' && model.provider !== background.purposes.reflection)
+      throw new Error('Scheduler reflection did not use the configured reflection model');
+    // Gate clarification shares the observer connection, but is never a paid observer turn.
+    if (purpose === 'fast_read' && !botId && model.provider === background.shared && context.messages?.some(m =>
+      m.role === 'system' && typeof m.content === 'string' && m.content.startsWith('你是 Summon Bot 阶段门禁放行核验器'))) {
+      model = boundModel(this.config, bindModel(this.config, { connection_id: 'global-gate' }, 'fast_read'));
+    }
     if (botId === 'platform-observer' || botId === 'platform-dreamer') {
       const expected = botId === 'platform-observer' ? 'task_observer' : 'room_dream';
       if (purpose !== expected || model.provider !== background.shared) throw new Error('Unexpected background model binding for ' + botId + '/' + purpose);
@@ -59,6 +67,20 @@ function budgetProvider(baseUrl) {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.origin === destination.origin) {
       if (url.href !== destination.href || (init?.method || input.method) !== 'POST') throw new Error('Undeclared live provider endpoint');
+      // A setup vision check has no actor or usage row. Answer only the exact local
+      // canary, without making a real preflight request or counting it as inference.
+      if (!scope.getStore() && typeof init?.body === 'string') {
+        const payload = JSON.parse(init.body);
+        const answer = visionReply(payload);
+        if (answer !== null) {
+          const chunk = { id: 'fixture-vision-' + randomUUID(), object: 'chat.completion.chunk',
+            model: payload.model, created: Math.floor(Date.now() / 1000),
+            choices: [{ index: 0, delta: { role: 'assistant', content: answer }, finish_reason: 'stop' }] };
+          process.send({ fixtureVision: true });
+          return new Response('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n',
+            { headers: { 'content-type': 'text/event-stream' } });
+        }
+      }
       const id = randomUUID(), gate = Promise.withResolvers();
       pending.set(id, gate);
       try {
@@ -70,13 +92,43 @@ function budgetProvider(baseUrl) {
   };
 }
 
-process.once('message', async ({ dataRoot, token, baseUrl, workspaces, background }) => {
+// Replay-only clock boundary. Use actual public messages and the regular Dreamer
+// and scheduler; never inject a claim, a decision, a task or a delivery record.
+async function idleStep(platform, message) {
+  if (message.action === 'finalize') {
+    const roomId = message.roomId;
+    const latest = platform.room.lastSavedMessage.get(roomId);
+    const summary = platform.store.get('room-public-history', roomId) || null;
+    const snapshot = latest && platform.room.publicHistoryForPlatform(roomId, latest, summary);
+    const dream = platform.runtime.roomDreamer;
+    const anchors = dream.collectActiveAnchors(roomId);
+    if (!snapshot?.messages?.length || anchors.active_tasks.length || anchors.active_sessions.length ||
+        dream.inFlightRooms.has(roomId)) throw new Error('Expected an idle fixture room with unprocessed history');
+    await dream.dreamRoom(roomId, snapshot, snapshot.messages, 'Replay User', 'idle_finalize');
+    return { room: roomId, messages: snapshot.messages.length };
+  }
+  if (message.action !== 'scan' || !Number.isSafeInteger(message.at)) throw new Error('Invalid scheduler checkpoint');
+  const result = platform.attentionScheduler.tick(message.at);
+  await Promise.all([...platform.runtime.reflection.active.values()].map(entry => entry.done));
+  return { at: message.at, ...result };
+}
+
+process.once('message', async ({ dataRoot, token, baseUrl, workspaces, background, idleDriver }) => {
   try {
     restrictPrograms(dataRoot, workspaces);
     await scopeModelRequests(background);
     if (baseUrl) budgetProvider(baseUrl);
     const { startGateway } = await import('./capabilities/gateway/index.mjs');
     const gateway = await startGateway({ dataRoot, token, releaseRoot: import.meta.dirname });
+    if (idleDriver && !baseUrl) process.on('message', async message => {
+      if (!message?.idleStep) return;
+      try {
+        const result = await idleStep(gateway.platform, message);
+        process.send({ idleReply: message.idleStep, result });
+      } catch (error) {
+        process.send({ idleReply: message.idleStep, error: error.message });
+      }
+    });
     process.send({ url: gateway.url });
     process.on('message', async action => {
       if (action !== 'close') return;

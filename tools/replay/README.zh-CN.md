@@ -12,6 +12,8 @@ npm run summon:replay -- --list
 npm run summon:replay -- --check
 npm run summon:replay -- --case report-lookup --mode scripted
 npm run summon:replay -- --suite release
+npm run summon:replay -- --suite proactive
+npm run summon:replay -- --suite background
 npm run summon:replay -- --case report-lookup --fault missing-receipt-body
 ```
 
@@ -34,13 +36,35 @@ npm run summon:replay -- --case report-lookup --fault missing-receipt-body
 
 YAML 中每个任务分别定义用户动作、各成员快读决策、工具或派工、外部应答和公开结果断言。案例可继承，按键合并对象并整体替换数组。步骤依据已观察到的状态释放结果。判定器检查全部案例群中的错投或重复交付，核对归属、权限、来源消息和调用，并等待投递处理及等待项收敛。正文丢失对照在脚本模型收到 HTTP 请求前移除匹配回执的输出，单独运行预期退出 1，定位为 `capture_missing`。
 
+## 主动协助与后台回放
+
+`release` 保留原有 8 例，加入目标换版、案例归档和主群简报，共 11 例。`proactive` 包含下表前 7 例。`background` 包含反思、观察、整理 3 例。手动触发 GitHub Actions 时，`selection` 可填集合名或单例名。发布集合另有回执正文丢失的反向对照。
+
+| 案例 | 判定依据 |
+| --- | --- |
+| `goal-revisions` | 同值更新保持阶段锁，改范围换锁，旧卡、无版本提交和普通恢复被拒，两端并发只批准一次。 |
+| `case-memory` | 归档能追溯用户原话、纠正和终版约束。交付本身不证明用户满意，邻群查不到该案例。 |
+| `worker-pages` | 同一工作会话首轮和续接都用自己的查询凭据，从 18 条原话中补取第 3 条，翻页读出第 13 份文件的正文标记。换版后旧会话不能继续。 |
+| `mandate-lifecycle` | 草案未授权，确认和恢复拒绝旧版本。重启后仍不能复活已撤销的授权。 |
+| `return-digest` | 输入时让行，两群成果只汇成一张主群卡。发送后仍待展示，展示重报幂等，旧版上报不能消掉新版。此处由脚本模拟客户端上报。 |
+| `reflection-cycle` | 真实用户消息序号支撑更正，缺来源的指令降级。关闭时零反思，影子模式只记判断，重启复扫去重。正式模式区分同群两条建议的稍后、拒绝、采纳与重复采纳，逐次核对反思与用量记录。 |
+| `constraint-reset` | 清空约束及重复清空只换版一次。完成时任务与归档都应为空，原始请求仍可追溯。 |
+| `observer-routing` | 只有目标任务收到群观察器从引擎进展读出的编号，作用域按群会话和用量核对。 |
+| `dreamer-routing` | 跨过历史水位后，整理请求只含本群历史前缀，能用群短编号关联，知识文件可回读。 |
+
+启动与绑模型时，框架只对符合产品探测协议的四格色图做本地应答。它们记录为 `fixture.vision`，不计作真实视觉能力、业务问答或付费调用。普通主对话仍必须命中脚本。群观察、群整理、主动快读与反思各自匹配请求结构。阶段放行消歧默认拒绝，需正向放行时由专门剧本提供证据。
+
+用户直接发起的案例归档、约束清空、工作者分页，以及群整理与反思剧本，在写入模拟历史前通过 `controls.pauseChatBots()` 暂停本例的聊天 Bot，避免无人应答时的群主兜底改变历史。消息、任务、引擎和后台处理仍通过产品路径运行。
+
+只有声明 `modes: [scripted]` 和 `drive_idle: true` 的 procedure 能用 `finalizeIdleRoom(alias)` 与 `scanAttention(deltaMs)`。前者让产品整理当前空闲群的已存消息，后者推进调度检查时间并等待当次反思完成。数据库、宿主时钟和系统定时器照常运行。七天静默、到期承诺和前台抢占仍有独立的验证条件。
+
 ## 自定义业务剧本
 
 成员、消息或交互卡等场景可在 YAML 中声明 `kind: procedure`、`procedure: <名称>` 和 `rooms`。一次性容器只在驱动进程加载 `tools/replay/procedures/<名称>.mjs`，每个案例独立加载。模块导出 `async execute(run, controls)`。通过 `run.rooms[别名].id/workspaceId/path` 和 `run.bots.lead/egg` 取现场真实值。`run.api.get(path)`、`post(path, body)`、`request(path, method, body)` 返回成功应答；`controls.http(method, path, body?)` 返回含 status、body 和 headers 对象的结果，可核对预期错误。路径从 `/api` 后写起。
 
 每例至少用一次 `controls.expect(label, condition, evidence?)` 核对业务结果，报告保留断言和证据。`controls.until(label, asyncProbe)` 支持在事件唤醒后读回产品状态，`controls.reconnect()` 重连用户流，`controls.restart()` 用相同数据库重启网关。用量和外部进程约束在所有剧本上生效。
 
-可选的 `scriptModel(run, {bot, purpose, request, signal})` 接收真实 SDK 请求。可返回 `{text}`、`protocol.mjs` 的 `tool(name, args, request)`、`{httpStatus, body}` 或 `{frames: [{delta, finish_reason?, usage?}], end: 'done' | 'eof' | 'disconnect'}`。返回 undefined 时，未指定的快读会逐条静默，后台用途得到脚本应答，未编排的主对话报错。外部引擎可用 `scriptEngine(run, {start, input, startCall, signal})` 根据实际协议输入返回事件数组。
+可选的 `scriptModel(run, {bot, purpose, request, signal})` 接收真实 SDK 请求。可返回 `{text}`、`protocol.mjs` 的 `tool(name, args, request)`、`{httpStatus, body}` 或 `{frames: [{delta, finish_reason?, usage?}], end: 'done' | 'eof' | 'disconnect'}`。返回 undefined 时，未指定的快读会逐条静默，后台用途得到脚本应答，未编排的主对话报错。外部引擎可用 `scriptEngine(run, {start, input, startCall, worker, signal})` 根据实际协议输入返回事件数组。
 
 YAML 可通过 `bots: {curator: {name, public_duty, instructions}}` 建立专员，再以 `rooms.<别名>.members: [lead, egg, curator]` 指定成员。脚本从 `run.bots.curator` 读取实际 ID，可用 `--bot curator` 选择该专员。省略 members 时群包含 lead 与 egg。用 `modes: [live-bot]` 约束只能实评的剧本。前提不足时调用 `controls.incomplete(reason)`，退出码为 2。
 
@@ -58,9 +82,9 @@ YAML 可通过 `bots: {curator: {name, public_duty, instructions}}` 建立专员
 npm run summon:replay -- --case report-lookup --mode live-bot --bot lead --purposes fast_read,conversation --connection evaluation --max-calls 8 --max-tokens 80000 --timeout 120
 ```
 
-产品 SDK 使用所选连接，通过独立的 TCP 转发进程与指定供应商建立 TLS 连接。其他用途及全局任务观察器仍走脚本连接。每次供应商 HTTP 请求发送前，驱动器核对用量账本里的 Bot、用途、连接和剩余预算。报告列出 API 可见的请求状态、用量、工具调用及公开发言。指定用途缺少成功的供应商应答时，结果为未完成。token 按已报告用量计数，已发出的并发请求可能稍后计入。金额硬上限由供应商侧独立配额控制。恢复案例在真实主控模式下暂扣供应商连接，待平台已保存终态且下一次真实请求进入账本后再重启。
+产品 SDK 使用所选连接，通过独立的 TCP 转发进程与指定供应商建立 TLS 连接。未选中的用途仍走脚本连接。每次供应商 HTTP 请求发送前，驱动器核对用量账本里的 Bot、用途、连接和剩余预算。报告列出 API 可见的请求状态、用量、工具调用及公开发言。指定用途缺少成功的供应商应答时，结果为未完成。token 按已报告用量计数，已发出的并发请求可能稍后计入。金额硬上限由供应商侧独立配额控制。恢复案例在真实主控模式下暂扣供应商连接，待平台已保存终态且下一次真实请求进入账本后再重启。
 
-后台评估用 `--bot global --purposes task_observer` 或 `--bot global --purposes room_dream`，每次选择一个用途。两者共用产品的观察器配置。被评估的用途保留产品选定的连接，隔离进程按实际用量主体和用途将另一个后台调用切到独立脚本连接。放行前还要匹配同一运行、会话、群和账本记录。报告通过 platform-observer 或 platform-dreamer 标明实际执行者。
+后台实评通过 `--bot global` 每次选一个用途。`task_observer` 与 `room_dream` 共用产品观察器配置，框架按实际主体分离另外一路。`reflection` 使用独立绑定。放行前必须匹配主体、用途、连接、运行、会话、群和唯一待处理账本记录。缺失记录会阻止真实请求。仅声明脚本模式的案例不能切换到实评。
 
 ## 按改动选择目标
 
@@ -72,7 +96,9 @@ npm run summon:replay -- --case report-lookup --mode live-bot --bot lead --purpo
 
 ### 业务覆盖账与独立实跑
 
-157 个编号包括 101 项程序行为、22 项真实判断、31 项组件和 3 项第三方专项。每个变体写明操作与可观察的通过依据，有脚本时另列案例名。根据改动选编号并生成只读计划。仅在用户明确要求验证时，才在一次性运行机上执行计划中选定的命令。[业务覆盖账](coverage.json)
+178 个编号包括 115 项程序行为、28 项真实判断、32 项组件和 3 项第三方专项。用 `--plan --scenarios R06,R08` 或 `--plan --scenarios all` 按历史场景展开计划。[历史场景选测](TEST_SELECTION.zh-CN.md#主动协助的历史场景)
+
+每个变体写明操作与可观察的通过依据，有脚本时另列案例名。根据改动选编号并生成只读计划。仅在用户明确要求验证时，才在一次性运行机上执行计划中选定的命令。[业务覆盖账](coverage.json)
 
 | `readiness` | 从哪里继续 |
 | --- | --- |
@@ -82,22 +108,24 @@ npm run summon:replay -- --case report-lookup --mode live-bot --bot lead --purpo
 | `evaluation-designed` | 正反现场、所选 Bot、用途与评判依据已登记。真实评估另需该用途的连接及预算。 |
 | `dedicated-environment` | 按指定客户端、设备、发行环境或供应商的前提执行专项步骤。 |
 
-截至脚本提交 `35150d7`，独立验收按批运行。44 个有直接可执行断言的编号中，43 项达到判据，03.05 保留产品失败。各变体的 `lastRun` 指向实际送验的提交。
+下表按当前目录的目标编号统计。54 个编号有直接脚本断言，多个编号可复用同一案例。新增条目只记准备情况。历史结果仅适用于当时的提交。截至脚本提交 `35150d7`，独立验收按批运行。44 个有直接可执行断言的编号中，43 项达到判据，03.05 保留产品失败。各变体的 `lastRun` 指向实际送验的提交。
 
 | 目标类型 | 有可执行断言 | 已设计，待接入脚本 | 需补驱动 | 需实评判断 | 需专项环境 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 程序行为（101） | 33 | 58 | 10 | 0 | 0 |
-| 角色或后台判断（22） | 0 | 0 | 0 | 22 | 0 |
-| 真实组件（31） | 11 | 0 | 2 | 0 | 18 |
+| 程序行为（115） | 43 | 60 | 12 | 0 | 0 |
+| 角色或后台判断（28） | 0 | 0 | 0 | 28 | 0 |
+| 真实组件（32） | 11 | 0 | 2 | 0 | 19 |
 | 第三方（3） | 0 | 0 | 0 | 0 | 3 |
 
 `lastRun` 记录独立验收使用的提交、结论和实跑链接。`behavior-failed` 保留首个业务断言的实际失败。例如，03.05 在地点卡与时段卡同时待答时返回了 200，待答数从两张降成一张。框架按原判据报错，验收记录保留了复现条件。[03.05 独立实跑](https://github.com/buyun00/Summon-Bot/actions/runs/46805247771)
 
-核对后台用途路由时，单独执行 `--case observer-routing --mode scripted` 或 `--case dreamer-routing --mode scripted`。这两个案例的实跑记录在 15.05 和 15.06 的 `routingCheck.lastRun`。真实任务进展与真实群历史分别触发各自的脚本连接，角色判断质量仍需单独实评。[两种后台用途的实跑](https://github.com/buyun00/Summon-Bot/actions/runs/46807638694)
+核对后台用途路由时，单独执行 `--case observer-routing --mode scripted` 或 `--case dreamer-routing --mode scripted`。更新后的脚本对应 21.07、21.08。旧版实跑记录在 15.05 和 15.06 的 `routingCheck.lastRun`。真实任务进展与真实群历史分别触发各自的脚本连接，角色判断质量仍需单独实评。[两种后台用途的实跑](https://github.com/buyun00/Summon-Bot/actions/runs/46807638694)
 
 05.04 的顺序与交错对照在各工具的首帧给出完整名称及调用 ID，续帧传递参数。05.05 的断流发生在参数尚未完整时，原运行实际挂起，回执、写调用与文件数均为零。通过用户重试入口恢复原运行后，只留下一个完整写调用和一个第一版文件。[顺序与交错对照](https://github.com/buyun00/Summon-Bot/actions/runs/46808300411) · [断流与重试](https://github.com/buyun00/Summon-Bot/actions/runs/46808910500)
 
 ## 退出码和 CI
+
+`metrics` 单列视觉预检、建立用量基线前的脚本请求、引擎启动和 procedure 断言次数。`by_purpose` 按实际用途统计基线后的脚本请求、真实 HTTP 放行、用量行数和成功次数。主动快读 `pulse_glance` 与普通快读 `fast_read` 共用连接，分别计数。`reported_tokens` 只累加账本已报值，没有数值时为 null。`usage_write_failures` 记录网关是否报告过用量写入失败。脚本返回的 token 仅用于检查计量流程。失败时保留首错，能读取账本时另取当时用量。
 
 退出 0 表示选中至少一例且必经阶段全部通过。退出 1 表示业务失败。退出 2 表示结论不完整、剧本错误、用途未覆盖或运行环境故障。批量出现 1 和 2 时返回 1。每例输出一行 JSON，含首个失败条件、末次观测、相对时间和真实对象 ID。单独重跑案例即可沿用户消息、供应商工具调用、引擎调用、会话、回执和群交付定位。
 

@@ -5,25 +5,34 @@ import { performance } from 'node:perf_hooks';
 const apiId = encodeURIComponent;
 const check = (value, msg) => requireThat(value, 'behavior', msg);
 const backgroundActors = { task_observer: 'platform-observer', room_dream: 'platform-dreamer' };
+const schedulerActor = 'platform-reflection';
 function targetActor(run) {
-  return run.opt.bot === 'global' ? backgroundActors[run.opt.purposes[0]] : run.bots[run.opt.bot];
+  if (run.opt.bot !== 'global') return run.bots[run.opt.bot];
+  return run.opt.purposes[0] === 'reflection' ? schedulerActor : backgroundActors[run.opt.purposes[0]];
 }
-export async function usageRows(api) {
+export async function usageRows(api, observation) {
   const out = [];
   for (let offset = 0; ; offset += 100) {
     const page = await api.get('/usage?period=all&limit=100&offset=' + offset);
+    if (observation && page.coverage) observation.usageWriteFailures ||= Boolean(page.coverage.writeFailures);
     out.push(...page.requests);
     if (!page.hasMore) return [...new Map(out.map(r => [r.id, r])).values()];
   }
 }
 export async function usage(run, final = false) {
-  const rows = (await usageRows(run.api)).filter(r => !run.baseline.has(r.id));
+  const rows = (await usageRows(run.api, run)).filter(r => !run.baseline.has(r.id));
   const live = run.opt.mode === 'live-bot';
   const allowed = new Set([...Object.values(run.bindings).flatMap(map => Object.values(map).map(v => v.connection_id)), ...Object.values(run.globalBindings)]);
   for (const row of rows) {
     requireThat(allowed.has(row.connectionId), 'runtime', 'Unexpected model connection for ' + row.botId + '/' + row.purpose + ': ' + row.connectionId);
     if (Object.hasOwn(backgroundActors, row.purpose)) requireThat(row.botId === backgroundActors[row.purpose] &&
       row.connectionId === run.globalBindings[row.purpose], 'runtime', 'Background request crossed its binding: ' + row.id);
+    if (row.purpose === 'reflection') {
+      const alias = row.botId === schedulerActor ? 'global' : Object.keys(run.bots).find(key => run.bots[key] === row.botId);
+      const expected = alias === 'global' ? run.globalBindings.reflection : run.bindings[alias]?.reflection?.connection_id;
+      requireThat(expected && row.connectionId === expected && row.runId && row.sessionId,
+        'runtime', 'Reflection actor or connection mismatch: ' + row.id);
+    }
   }
   run.usage = rows.map(({ id, botId, roomId, sessionId, runId, purpose, connectionId, model, status, totalTokens, responseModel, responseId, httpStatus, usageSource }) =>
     ({ id, botId, roomId, sessionId, runId, purpose, connectionId, model, status, totalTokens, responseModel, responseId, httpStatus, usageSource }));

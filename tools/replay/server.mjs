@@ -4,8 +4,9 @@ import { once } from 'node:events';
 import { basename } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { completion, dropReceiptBody } from './protocol.mjs';
+import { completion, dropReceiptBody, facts } from './protocol.mjs';
 import { scripted } from './scripted-model.mjs';
+import { visionReply } from './vision-fixture.mjs';
 import { procedureModel } from './procedure.mjs';
 import { requireThat } from './scenarios.mjs';
 
@@ -31,12 +32,12 @@ export async function boundary(run) {
       const path = new URL(req.url, 'http://localhost').pathname;
       if (path === '/' + nonce + '/engine') {
         requireThat(req.headers.authorization === 'Bearer ' + token, 'scenario', 'Engine control credential mismatch');
-        const { summonStart: start, summonInput: input, startCall } = await body(req);
+        const { summonStart: start, summonInput: input, startCall, worker } = await body(req);
         if (run.procedure) {
           requireThat(typeof run.procedure.scriptEngine === 'function' && (start?.callId || input?.id) && startCall,
             'behavior', 'Procedure received an undeclared engine frame');
           run.note(start ? 'summonStart' : 'summonInput', { call: startCall, input_call: input?.id, cwd: start?.cwd });
-          const events = await run.procedure.scriptEngine(run, { start, input, startCall, signal: cancel.signal });
+          const events = await run.procedure.scriptEngine(run, { start, input, startCall, worker, signal: cancel.signal });
           if (cancel.signal.aborted) return;
           requireThat(Array.isArray(events) && events.every(event => event && typeof event.type === 'string'), 'scenario', 'scriptEngine must return protocol events');
           return json(res, 200, { events });
@@ -69,7 +70,7 @@ export async function boundary(run) {
         }
         return;
       }
-      const [, key, edge, bot, purpose, version, ...resource] = path.split('/');
+      const [, key, edge, bot, binding, version, ...resource] = path.split('/');
       requireThat(key === nonce && ['model','wire'].includes(edge) && version === 'v1', 'scenario', 'Unknown script endpoint');
       if (req.method === 'GET' && resource.join('/') === 'models') return json(res, 200, { object: 'list', data: [{ id: 'script-model', object: 'model' }] });
       requireThat(req.method === 'POST' && resource.join('/') === 'chat/completions', 'scenario', 'Unsupported SDK request ' + resource.join('/'));
@@ -85,7 +86,17 @@ export async function boundary(run) {
       }
       requireThat(payload.model === 'script-model' && payload.stream === true, 'scenario', 'Unexpected scripted SDK model or streaming mode');
       const id = 'chatcmpl-' + randomUUID();
-      run.note('model.request', { bot, purpose, provider_request: id });
+      const canary = visionReply(payload);
+      if (canary !== null) {
+        run.note('fixture.vision', { bot, purpose: binding });
+        await completion(res, payload.model, id, { text: canary });
+        return;
+      }
+      requireThat(!run.live(bot, binding), 'scenario', 'Selected live request reached script routing: ' + bot + '/' + binding);
+      // Pulse glances share the fast-read connection, but use their own ledger purpose.
+      const purpose = binding === 'fast_read' && facts(payload.messages).some(f => f.type === 'pulse_glance')
+        ? 'pulse_glance' : binding;
+      run.note('model.request', { bot, purpose, binding, setup: !run.baseline, provider_request: id });
       const answer = run.procedure ? await procedureModel(run, { bot, purpose, request: payload, signal: cancel.signal })
         : await scripted(run, bot, purpose, payload, cancel.signal);
       if (cancel.signal.aborted) return;
@@ -106,6 +117,7 @@ export async function boundary(run) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   url = 'http://127.0.0.1:' + server.address().port;
-  return { base: url + '/' + nonce + '/' + (run.opt.fault ? 'wire' : 'model'), control: { url: url + '/' + nonce + '/engine', token },
+  return { base: url + '/' + nonce + '/' + (run.opt.fault ? 'wire' : 'model'), control: {
+    url: url + '/' + nonce + '/engine', token, readWorkerPages: run.spec.id === 'worker-pages' && run.opt.mode === 'scripted' },
     close() { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); } };
 }

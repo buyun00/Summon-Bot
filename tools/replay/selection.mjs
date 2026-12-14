@@ -4,16 +4,25 @@ import { caseSources, names, readCoverage, scenario, supportsComponent, requireT
 
 const index = JSON.parse(readFileSync(new URL('./selection-index.json', import.meta.url), 'utf8').replace(/^\uFEFF/, ''));
 const catalog = new Map();
-for (const area of index.areas) for (const topic of area.topics) for (const id of topic.targets)
+for (const area of index.areas) for (const topic of area.topics) for (const id of topic.targets) {
+  requireThat(!catalog.has(id) && Object.hasOwn(index.verificationTypes, area.verification), 'scenario', 'Duplicate or invalid target: ' + id);
   catalog.set(id, { area: area.area, behavior: topic.behavior, mode: area.verification, neighbors: [...(area.conditionalNeighbors || [])] });
+}
 for (const example of index.examples) for (const item of example.selection) for (const id of item.targets)
   catalog.get(id).neighbors.push(...(example.conditionalNeighbors || []));
 const csv = value => [...new Set((value || '').split(',').map(s => s.trim()).filter(Boolean))];
 const schema = (value, msg) => requireThat(value, 'scenario', msg);
+const historical = new Map(index.scenarios.map(group => [group.id, group]));
 
 export function coverage() {
   const entries = readCoverage();
   schema(entries && typeof entries === 'object' && !Array.isArray(entries), 'Expected an object in coverage.json');
+  schema(historical.size === index.scenarios.length, 'Duplicate historical scenario');
+  for (const [id, group] of historical) {
+    schema(/^R\d{2}$/.test(id) && group.name && group.reject && Array.isArray(group.targets) && group.targets.length &&
+      group.targets.every(target => catalog.has(target) && entries[target]?.length),
+      'Missing evaluation boundary or unknown target for ' + id);
+  }
   for (const [id, rows] of Object.entries(entries)) {
     schema(catalog.has(id) && Array.isArray(rows), 'Unknown or malformed coverage target: ' + id);
     for (const r of rows) {
@@ -58,8 +67,14 @@ function command(row, mode, opt) {
   return args;
 }
 export function plan(opt) {
-  const entries = coverage(), direct = csv(opt.targets), extra = csv(opt.neighbors);
-  schema(direct.length || opt.changed || opt.files || opt.base || opt['from-release'], 'Supply --targets, --changed, --files, --base or --from-release');
+  const entries = coverage(), extra = csv(opt.neighbors);
+  const requested = opt.scenarios === 'all' ? [...historical.keys()] : csv(opt.scenarios);
+  const groups = requested.map(id => {
+    schema(historical.has(id), 'Unknown historical scenario: ' + id);
+    return historical.get(id);
+  });
+  const direct = [...new Set([...csv(opt.targets), ...groups.flatMap(group => group.targets)])];
+  schema(direct.length || opt.changed || opt.files || opt.base || opt['from-release'], 'Supply --scenarios, --targets, --changed, --files, --base or --from-release');
   for (const id of [...direct,...extra]) schema(catalog.has(id), 'Unknown target: ' + id);
   const suggested = direct.flatMap(from => catalog.get(from).neighbors.map(rule => ({ from, ...rule })));
   const selected = new Map(direct.map(id => [id, 'direct']));
@@ -80,6 +95,11 @@ export function plan(opt) {
     }
   }
   const changes = changedFiles(opt, byPath);
+  for (const file of changes.files) {
+    if (!file.targets) continue;
+    const related = [...historical.values()].filter(g => g.targets.some(id => file.targets.includes(id)));
+    if (related.length) file.scenarios = related.map(g => g.id);
+  }
   const requestedVariants = csv(opt.variant);
   const platforms = csv(opt.platform).map(p => p.toLowerCase());
   const targets = [], commands = new Map();
@@ -106,9 +126,15 @@ export function plan(opt) {
     targets.push({ id, area, behavior, mode, reason, conditions: reasons, status: variants.length ? 'mapped' : 'uncovered', variants });
   }
   const needsClassification = !targets.length && changes.files.some(f => f.status !== 'light-check');
+  const scenarios = groups.map(group => {
+    const related = targets.filter(t => group.targets.includes(t.id));
+    const gaps = related.filter(t => !t.variants.length || t.variants.some(v => v.status !== 'ready')).map(t => t.id);
+    const cases = [...new Set(related.flatMap(t => t.variants.filter(v => v.status === 'ready').map(v => v.case)))];
+    return { ...group, cases, gaps };
+  });
   return {
     catalog_targets: catalog.size, planning_only: true, provider_http_attempts: 0, engine_starts: 0,
-    changes, targets, conditional_neighbors: suggested, commands: [...commands.values()],
+    changes, scenarios, targets, conditional_neighbors: suggested, commands: [...commands.values()],
     light_check_only: !targets.length && !needsClassification,
     incomplete: incomplete || needsClassification,
   };

@@ -1,0 +1,7 @@
+id: case-memory
+kind: procedure
+procedure: case-memory
+modes: [scripted]
+rooms:
+  work: { title: 制作记录, workspace: artwork, write: false }
+  other: { title: 不相关的日常记录, workspace: journal, write: false }

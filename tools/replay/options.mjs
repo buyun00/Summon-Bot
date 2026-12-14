@@ -2,7 +2,7 @@ import { parseArgs } from 'node:util';
 import { requireThat } from './scenarios.mjs';
 
 export function options(argv) {
-  const planOnly = ['targets','neighbors','files','base','head','from-release'];
+  const planOnly = ['targets','scenarios','neighbors','files','base','head','from-release'];
   const strings = ['case','suite','mode','bot','purposes','connection','max-calls','max-tokens','timeout','fault','variant','platform',...planOnly];
   const { values } = parseArgs({ args: argv, options: {
     ...Object.fromEntries(strings.map(key => [key, { type: 'string' }])),

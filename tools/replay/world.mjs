@@ -2,7 +2,7 @@ import { chmod, chown, cp, copyFile, mkdir, readFile, writeFile } from 'node:fs/
 import { join } from 'node:path';
 import { requireThat } from './scenarios.mjs';
 
-const purposes = ['fast_read','conversation','pi_session'];
+const purposes = ['fast_read','conversation','pi_session','reflection'];
 const uid = 1000;
 async function directory(path) {
   await mkdir(path, { recursive: true });
@@ -28,27 +28,31 @@ export async function prepare(run, root, server) {
   };
   for (const purpose of [...purposes, 'task_observer']) routing[purpose] = { connection_id: script('global', purpose), model: 'script-model', thinking_level: null };
   script('global', 'room_dream');
+  script('global', 'gate');
   const live = run.opt.mode === 'live-bot';
   if (live) {
     const provider = JSON.parse(process.env.SUMMON_REPLAY_PROVIDER);
     requireThat(process.env.SUMMON_REPLAY_KEY, 'scenario', 'Live credential unavailable');
     connections.push({ id: run.opt.connection, kind: 'api', name: run.opt.connection, provider: 'openai-compatible', api: 'openai-completions',
       ...provider });
-    if (run.opt.bot === 'global') routing.task_observer = { connection_id: run.opt.connection, model: provider.model, thinking_level: null };
+    if (run.opt.bot === 'global') {
+      const role = run.live('global', 'reflection') ? 'reflection' : 'task_observer';
+      routing[role] = { connection_id: run.opt.connection, model: provider.model, thinking_level: null };
+    }
     await ownedFile(join(config, 'model-credentials.json'), JSON.stringify({ [run.opt.connection]: { type: 'api_key', key: process.env.SUMMON_REPLAY_KEY } }));
   }
   run.bindings = {};
   run.observerBinding = routing.task_observer.connection_id;
-  run.globalBindings = Object.fromEntries([...purposes,'task_observer','room_dream'].map(p => [p, run.live('global',p) ? run.opt.connection : 'global-' + p]));
+  run.globalBindings = Object.fromEntries([...purposes,'task_observer','room_dream','gate'].map(p => [p, run.live('global',p) ? run.opt.connection : 'global-' + p]));
   for (const alias of ['lead','egg',...Object.keys(run.spec.bots || {})]) {
     const entries = {};
     for (const purpose of purposes) entries[purpose] = { connection_id: run.live(alias, purpose) ? run.opt.connection : script(alias, purpose) };
     run.bindings[alias] = entries;
   }
   requireThat(new Set(connections.map(c => c.id)).size === connections.length, 'scenario', 'Live connection id collides with script connection');
-  await ownedFile(join(config, 'model-connections.json'), JSON.stringify({ schemaVersion: 3, activeId: 'global-conversation',
+  await ownedFile(join(config, 'model-connections.json'), JSON.stringify({ schemaVersion: 3, workStyle: 'balanced', activeId: 'global-conversation',
     roleRouting: routing, engineRouting: { codex: { standard: { model: 'script-engine' } } },
-    primaryEngineId: 'codex', autoConfig: { customized: true }, connections }));
+    autoConfig: { customized: true }, connections }));
   const engine = join(data, 'engines', 'codex');
   await cp('/opt/summon/bundled-engines/codex', engine, { recursive: true });
   const original = JSON.parse(await readFile(join(engine, 'engine.json'), 'utf8'));

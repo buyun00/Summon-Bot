@@ -148,7 +148,7 @@ export class Components {
         await usage(node.run);
         return node.run.usage.every(r => r.status !== 'pending');
       });
-      this.run.note('node.usage', { node: alias, requests: node.run.usage });
+      this.run.note('node.usage', { node: alias, requests: node.run.usage, write_failures: node.run.usageWriteFailures });
     }
   }
   async close() {

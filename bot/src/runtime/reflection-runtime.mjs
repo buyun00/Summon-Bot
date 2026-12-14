@@ -198,7 +198,7 @@ export class ReflectionRuntime {
         timeoutMs: REFLECTION_TIMEOUT_MS,
         usageContext: {
           purpose: 'reflection',
-          botId: bot?.id || null,
+          botId: bot?.id || 'platform-reflection',
           roomId,
           sessionId: convId,
           runId,

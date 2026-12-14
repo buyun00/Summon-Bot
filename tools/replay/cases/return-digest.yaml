@@ -1,0 +1,7 @@
+id: return-digest
+kind: procedure
+procedure: return-digest
+modes: [scripted]
+rooms:
+  art: { title: 画面, workspace: art, write: false }
+  audio: { title: 音效, workspace: audio, write: false }

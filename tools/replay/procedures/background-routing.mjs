@@ -1,4 +1,5 @@
 import { content, facts } from '../protocol.mjs';
+import { dreamInput } from '../scripted-background.mjs';
 import { usageRows } from '../observe.mjs';
 import { requireThat } from '../scenarios.mjs';
 
@@ -19,25 +20,26 @@ export function scriptModel(run, { bot, purpose, request }) {
   }
   const userText = request.messages.filter(m => m.role === 'user').flatMap(content);
   if (purpose === 'task_observer') {
-    const anchor = facts(request.messages).find(f => f.type === 'task_anchor');
+    const anchor = facts(request.messages).find(f => f.type === 'room_observer_anchor');
     const signal = userText.map(t => t.match(/进度编号 (SCAN-\d+)/u)?.[1]).find(Boolean);
     if (!signal) return;
-    run.observedInput = { room: anchor?.room_id, task: anchor?.task_id, code: signal };
+    const shortId = userText.join('\n').match(/^- (\S{8})\([^)]+\) 校样核对(?: ::|$)/mu)?.[1];
+    requireThat(shortId && anchor?.room_name === run.rooms.desk.title, 'behavior', 'Room anchor or target goal missing');
+    run.observedInput = { room: anchor.room_name, task: shortId, code: signal };
     run.note('observer.input', run.observedInput);
-    return { text: JSON.stringify({ panel_update: { worth_showing: true, live_summary: '核对进度 ' + signal,
-      milestone: '收到校样进度 ' + signal }, alert: null }) };
+    return { text: JSON.stringify({ panel_updates: [{ task_id: shortId, worth_showing: true, live_summary: '核对进度 ' + signal,
+      milestone: '收到校样进度 ' + signal }], alert: null }) };
   }
   if (purpose === 'room_dream') {
-    const payload = userText.map(text => { try { return JSON.parse(text); } catch { return null; } })
-      .find(f => f?.room?.id && Array.isArray(f.new_messages));
+    const payload = dreamInput(request);
     requireThat(payload, 'behavior', 'Room dream request lacks room and history');
     const old = payload.new_messages.join('\n');
     const code = old.match(/起始藏品号 (ARCH-\d+)/u)?.[1];
     requireThat(code, 'behavior', 'The original catalogue identifier is missing from the room dream input');
-    run.dreamInput = { room: payload.room.id, trigger: payload.trigger, code, count: payload.new_messages.length,
+    run.dreamInput = { room: payload.room.short_id, trigger: payload.trigger, code, count: payload.new_messages.length,
       includesTail: old.includes('TAIL-519'), includesOther: old.includes('OTHER-774') };
     run.note('dream.input', run.dreamInput);
-    return { text: JSON.stringify({ room_memory: '起始藏品号 ' + code, host_profile_append: [],
+    return { text: JSON.stringify({ memory_ops: [{ op: 'add', section: 'open_loops', text: '起始藏品号 ' + code }], host_profile_append: [],
       knowledge_updates: [{ path: 'replay-catalogue.md', summary: '校对后的藏品号', content: '归档依据 ' + code }] }) };
   }
 }
@@ -70,27 +72,24 @@ async function observeTask(run, controls) {
   });
   const shown = panel.find(t => t.id === target.id), neighbor = panel.find(t => t.id === other.id);
   expect('Observer receives the linked task anchor and only that panel shows the engine progress code',
-    target.id !== other.id && run.observedInput?.room === room && run.observedInput?.task === target.id &&
+    target.id !== other.id && run.observedInput?.room === rooms.desk.title && run.observedInput?.task === target.id.slice(0, 8) &&
     run.observedInput?.code === 'SCAN-382' && run.observedCall === work.call_id &&
     shown.milestones.some(m => m.text === '收到校样进度 SCAN-382') && neighbor && !JSON.stringify(neighbor).includes('SCAN-382'),
     { work: work.call_id, session: work.target.id, room, task: target.id, otherTask: other.id });
-  await ledger(run, controls, 'task_observer', 'platform-observer', 'task-observer:' + target.id);
+  await ledger(run, controls, 'task_observer', 'platform-observer', 'room-observer:' + room);
   await api.post('/executions/input', { kind: 'reply', target: work.target, request_id: 'release', input: '可以归档' });
   await until('observed work completes after user releases the request', async () =>
     (await api.get('/executions/session/' + work.target.id)).status === 'completed');
 }
 
 async function observeDream(run, controls) {
-  const { api, rooms, bots } = run, { expect, until, http } = controls;
-  for (const bot of [bots.lead, bots.egg]) {
-    const path = '/bots/' + bot;
-    await api.request(path, 'PATCH', { revision: (await api.get(path)).revision, enabled: false });
-  }
+  const { api, rooms } = run, { expect, until, http } = controls;
+  await controls.pauseChatBots();
   const post = (room, clientId, text) => api.post('/rooms/' + room.id + '/messages', { clientId, text });
   await post(rooms.other, 'neighbor', '邻室盘点号 OTHER-774');
-  // The ordinary scanner keeps a 15-message tail and digests older history above 100,000 estimated tokens.
+  // Keep a 15-message tail. One prefix must exceed the busy watermark yet fit one dream batch.
   const page = '这是一页已校对的合成馆藏记录。'.repeat(1040).slice(0, 15000);
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 16; i++) {
     await post(rooms.desk, 'catalogue-' + i, (i === 0 ? '起始藏品号 ARCH-208。' : '') + '编目页 ' + i + '\n' + page);
   }
   for (let i = 0; i < 15; i++) await post(rooms.desk, 'recent-' + i, '近期校样 TAIL-519，第 ' + i + ' 页。');
@@ -100,7 +99,8 @@ async function observeDream(run, controls) {
   });
   const seen = run.dreamInput;
   expect('Dreamer receives the original room history and publishes the code while preserving the live tail and room boundary',
-    seen?.room === rooms.desk.id && seen.trigger === 'busy_watermark' && seen.code === 'ARCH-208' &&
+    seen?.room?.length >= 8 && rooms.desk.id.replaceAll('-', '').startsWith(seen.room) &&
+    seen.trigger === 'busy_watermark' && seen.code === 'ARCH-208' &&
     seen.count > 0 && !seen.includesTail && !seen.includesOther && record.content.includes('归档依据 ARCH-208'),
     { ...seen, knowledgePath: 'replay-catalogue.md' });
   await ledger(run, controls, 'room_dream', 'platform-dreamer', 'room-dream:' + rooms.desk.id);

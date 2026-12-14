@@ -1,0 +1,6 @@
+id: goal-revisions
+kind: procedure
+procedure: goal-revisions
+modes: [scripted]
+rooms:
+  design: { title: 阶段确认, workspace: proposals, write: false }

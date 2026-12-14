@@ -1,0 +1,23 @@
+id: worker-pages
+kind: procedure
+procedure: worker-pages
+modes: [scripted]
+rooms:
+  desk:
+    title: 原始需求回查
+    workspace: references
+    write: false
+    files:
+      p1.txt: Reference 1
+      p2.txt: Reference 2
+      p3.txt: Reference 3
+      p4.txt: Reference 4
+      p5.txt: Reference 5
+      p6.txt: Reference 6
+      p7.txt: Reference 7
+      p8.txt: Reference 8
+      p9.txt: Reference 9
+      p10.txt: Reference 10
+      p11.txt: Reference 11
+      p12.txt: Reference 12
+      p13.txt: PAGE-813

@@ -16,6 +16,7 @@ export class Gateway {
     const startup = Promise.withResolvers();
     child.once('error', startup.reject);
     child.on('message', async message => {
+      if (message?.fixtureVision) this.run.note('fixture.vision', { connection: 'selected', simulated: true });
       if (message?.deniedProgram) {
         this.run.note('process.denied', { program: message.deniedProgram });
         this.run.fail(new ReplayError('behavior', 'Requested an undeclared external program: ' + message.deniedProgram));
@@ -37,6 +38,7 @@ export class Gateway {
     try {
       const baseUrl = this.run.opt.mode === 'live-bot' ? JSON.parse(process.env.SUMMON_REPLAY_PROVIDER).baseUrl : undefined;
       child.send({ dataRoot: join(this.dir, 'data'), token: this.token, baseUrl,
+        idleDriver: this.run.spec.drive_idle === true && this.run.opt.mode === 'scripted',
         background: { shared: this.run.observerBinding, purposes: this.run.globalBindings },
         workspaces: Object.values(this.run.rooms).map(room => room.path) });
       const result = await Promise.race([startup.promise, this.dead.then(() => ({ error: 'Gateway exited before bootstrap. ' + last })),
@@ -48,6 +50,30 @@ export class Gateway {
       await this.connect();
       this.run.note('gateway.ready');
     } finally { clearTimeout(timer); handshake.resolve(); }
+  }
+  async idleStep(action, fields) {
+    const child = this.child;
+    const id = randomUUID();
+    requireThat(child?.connected && this.run.spec.drive_idle && this.run.opt.mode === 'scripted',
+      'scenario', 'Idle checkpoints require a scripted procedure with drive_idle');
+    const pending = Promise.withResolvers();
+    const reply = message => {
+      if (message?.idleReply !== id) return;
+      if (message.error) pending.reject(new ReplayError('runtime', message.error));
+      else pending.resolve(message.result);
+    };
+    const exited = () => pending.reject(new ReplayError('runtime', 'Gateway stopped during ' + action));
+    child.on('message', reply);
+    child.once('exit', exited);
+    try {
+      child.send({ idleStep: id, action, ...fields });
+      const result = await pending.promise;
+      this.run.note('idle.' + action, result);
+      return result;
+    } finally {
+      child.off('message', reply);
+      child.off('exit', exited);
+    }
   }
   headers() { return { authorization: 'Bearer ' + this.token, 'x-summon-protocol': String(this.protocol || ''), 'content-type': 'application/json' }; }
   async http(method, path, payload) {

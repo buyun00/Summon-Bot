@@ -75,6 +75,9 @@ export function scenario(name, ancestors = []) {
       new Set(room.members).size === room.members.length, 'Invalid room members: ' + alias);
   }
   if (spec.kind === 'procedure') {
+    if (spec.drive_idle !== undefined)
+      schema(spec.drive_idle === true && spec.modes?.length === 1 && spec.modes[0] === 'scripted',
+        'Idle checkpoints require an explicitly scripted procedure: ' + name);
     if (spec.components) schema(Array.isArray(spec.components) && spec.components.length && spec.components.every(c => ['web','hub'].includes(c)), 'Invalid procedure components');
     schema(slug.test(spec.procedure) && existsSync(procedureUrl(spec.procedure)), 'Missing procedure for ' + name + ': ' + spec.procedure);
     schema(!spec.jobs && !spec.steps, 'Procedure declares job steps: ' + name);

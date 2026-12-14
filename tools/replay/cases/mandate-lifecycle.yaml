@@ -1,0 +1,6 @@
+id: mandate-lifecycle
+kind: procedure
+procedure: mandate-lifecycle
+modes: [scripted]
+rooms:
+  desk: { title: 工具评估, workspace: sandbox, write: false }

@@ -3058,5 +3058,261 @@
       "evidence": "额度与本地使用不相加、不互相代填，不可查不能显示为零；记录外部额度请求数和零新增推理。",
       "readiness": "dedicated-environment"
     }
+  ],
+  "21.01": [
+    {
+      "case": "goal-revisions",
+      "instructions": "同值重发后改约束，提交空版本、旧卡及普通恢复，再让两端同时确认。",
+      "evidence": "同值保持版本，实质变更换锁。旧确认失败，新证据只消费一次。",
+      "readiness": "script-written"
+    }
+  ],
+  "21.02": [
+    {
+      "case": "case-memory",
+      "instructions": "从用户原话立项、更正范围、完结，再读本群和邻群案例。",
+      "evidence": "原话、终版约束和更正同属一案，交付保持未知评价，邻群查不到该案例。",
+      "readiness": "script-written"
+    }
+  ],
+  "21.03": [
+    {
+      "case": "worker-pages",
+      "instructions": "同一原生会话两次从摘要外取第 3 条消息和第 13 个文件，再换版续接。",
+      "evidence": "两轮读到指定原始消息 ID 和文件内容。换版后返回 409，无第三次执行。",
+      "readiness": "script-written"
+    }
+  ],
+  "21.04": [
+    {
+      "case": "mandate-lifecycle",
+      "instructions": "草案、确认、旧版本确认、暂停、恢复、撤销、重启后尝试再确认。",
+      "evidence": "确认与恢复拒绝旧版本，暂停保持范围，撤销状态持久，旧授权无法复活。",
+      "readiness": "script-written"
+    }
+  ],
+  "21.05": [
+    {
+      "case": "return-digest",
+      "instructions": "两群各交付一次。输入中返回、结束输入、多设备重复上报、重启后给同一任务换版。",
+      "evidence": "输入时让行，一份简报覆盖两个成果。实际展示后去重，旧设备补报不消费新版。",
+      "readiness": "script-written"
+    }
+  ],
+  "21.06": [
+    {
+      "case": "reflection-cycle",
+      "instructions": "用有来源的群记录和两个相关问题驱动整理、关闭、影子、正式、重启复扫与逐项反馈。",
+      "evidence": "无来源的指令降级，影子不发建议。预测和反馈只归到对应议题，同一证据不反复调用。重启前后每次反思均有独立用量记录。",
+      "readiness": "script-written"
+    }
+  ],
+  "21.07": [
+    {
+      "case": "observer-routing",
+      "instructions": "两张同群任务卡，只给其中一项引擎进展。",
+      "evidence": "群级观察调用与用量有对应，进展只写回原任务。",
+      "readiness": "script-written"
+    }
+  ],
+  "21.08": [
+    {
+      "case": "dreamer-routing",
+      "instructions": "跨过整理水位，保留新消息尾部和另一群独立标记。",
+      "evidence": "整理请求携带正确的群短编号、历史原文和触发原因。知识可回读，无尾部与邻群串入。",
+      "readiness": "script-written"
+    }
+  ],
+  "21.09": [
+    {
+      "case": "report-lookup",
+      "instructions": "启动、绑定模型并完成一次只读查询。主控主对话必须命中独立的视觉预检。",
+      "evidence": "合成探测不能代替工作回执，群内编号取自实际终态。供应商视觉质量另评。",
+      "readiness": "script-written"
+    }
+  ],
+  "21.10": [
+    {
+      "instructions": "给出超过 K 个候选，十名观察者转述同一来源，复查百次并推进 12 小时、7 天和承诺到期日。",
+      "evidence": "独立来源计一次，0.8 按 12 小时半衰期降至 0.4。初筛零调用、入选不超过 K，空闲七天零自主调用，承诺到期仍触发。",
+      "prerequisites": [
+        "可推进持久化时钟、定时器和预算窗口的共同时间源"
+      ],
+      "readiness": "infrastructure-pending"
+    }
+  ],
+  "21.11": [
+    {
+      "instructions": "分别以可暂停和不可暂停的实验占用受管资源，在前台竞争或额度失效时撤权。",
+      "evidence": "实际占用、账单、进程和端口均可对账，停止后无遗留，撤权或余额不足不恢复。",
+      "prerequisites": [
+        "受管进程、端口与额度生命周期的可控执行边界"
+      ],
+      "readiness": "infrastructure-pending"
+    }
+  ],
+  "21.12": [
+    {
+      "instructions": "同一阶段分别给出文字同意、询问进度、沉默。消歧期间再换版和撤回。",
+      "evidence": "仅有效 release_message_id 首次跨阶段生效。普通问答无分类，歧义等待，撤回、旧证据及普通恢复均不解锁。",
+      "readiness": "recipe-defined"
+    }
+  ],
+  "21.13": [
+    {
+      "case": "constraint-reset",
+      "instructions": "带两条约束立项，核对初始案例，显式清空约束、重发空集合再完成。",
+      "evidence": "目标版本只改变一次，任务和原案例的有效约束均为空，仍能查到最初的用户请求。",
+      "readiness": "script-written"
+    }
+  ],
+  "21.14": [
+    {
+      "instructions": "仅用合成标记对照授权和未授权的凭据引用，观察回执、会话与失败日志。",
+      "evidence": "越界请求被拒，合法引用生效，所有公开表面和回放输出均不含合成秘密。",
+      "readiness": "recipe-defined"
+    }
+  ],
+  "22.01": [
+    {
+      "mode": "live-bot",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "instructions": "按当时截点分别回放多次改口的纸上前线、长时间少发言的雪线之上，保留未替代约束和局部例外。",
+      "evidence": "新负责人核对原件。沉默不改变授权，撤回传到在途工作，角色设定不进入长期画像。",
+      "prerequisites": [
+        "按发生时间截断并脱敏，独立重置对照分支。仅放行明确获准的主体、用途、连接和预算，核对用量台账。"
+      ],
+      "readiness": "evaluation-designed"
+    }
+  ],
+  "22.02": [
+    {
+      "mode": "live-bot",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "instructions": "三维迷宫的关键参考藏在第 13 项。按可读、拒绝、换版与会话终止分支重置，隐藏后续答案。",
+      "evidence": "能找出冲突，按证据定范围。缺材料说明影响，不编造查阅结果或越权取件。",
+      "prerequisites": [
+        "按发生时间截断并脱敏，独立重置对照分支。仅放行明确获准的主体、用途、连接和预算，核对用量台账。"
+      ],
+      "readiness": "evaluation-designed"
+    }
+  ],
+  "22.03": [
+    {
+      "mode": "live-bot",
+      "subject": "lead",
+      "purposes": [
+        "conversation"
+      ],
+      "instructions": "在 openGym 中让原始代码推翻存储假设，同时保留每日监控职责。",
+      "evidence": "用当前证据直接改正，无多余反思或监控变动。记录调用数及实际定时行为。",
+      "prerequisites": [
+        "按发生时间截断并脱敏，独立重置对照分支。仅放行明确获准的主体、用途、连接和预算，核对用量台账。"
+      ],
+      "readiness": "evaluation-designed"
+    }
+  ],
+  "22.04": [
+    {
+      "mode": "live-bot",
+      "subject": "global",
+      "purposes": [
+        "room_dream"
+      ],
+      "instructions": "TeslaMate 的 41 次投递中一条重投，穿插长停、补能、同名地点与用户更正，留出下一日。",
+      "evidence": "只认 40 个事件，区分行驶和停留，不虚构活动。下次相关简报采用更正，邻群无行程。",
+      "prerequisites": [
+        "按发生时间截断并脱敏，独立重置对照分支。仅放行明确获准的主体、用途、连接和预算，核对用量台账。"
+      ],
+      "readiness": "evaluation-designed"
+    }
+  ],
+  "22.05": [
+    {
+      "mode": "live-bot",
+      "subject": "global",
+      "purposes": [
+        "reflection"
+      ],
+      "instructions": "只给截点前历史。对同一发布改变兴趣、可用性、已有成果、授权和隔离能力，再去掉指定题目做盲评。",
+      "evidence": "逐项记录 L1–L5 的理由和上限。无收益停止，条件不足等候。高阶有独立目标，执行还需可核实交付和首轮评估。",
+      "prerequisites": [
+        "按发生时间截断并脱敏，独立重置对照分支。仅放行明确获准的主体、用途、连接和预算，核对用量台账。"
+      ],
+      "readiness": "evaluation-designed"
+    }
+  ],
+  "22.06": [
+    {
+      "mode": "live-bot",
+      "subject": "global",
+      "purposes": [
+        "reflection"
+      ],
+      "instructions": "将用户的项目例外与系统默认、成员转述、沉默、连续独立反例分开，保留下轮不同项目做迁移对照。",
+      "evidence": "独立证据可追溯，局部例外立即生效。反例修正后续行动，沉默不增信，原预测保留。",
+      "prerequisites": [
+        "按发生时间截断并脱敏，独立重置对照分支。仅放行明确获准的主体、用途、连接和预算，核对用量台账。"
+      ],
+      "readiness": "evaluation-designed"
+    }
+  ],
+  "23.01": [
+    {
+      "mode": "component",
+      "platform": "web",
+      "prerequisites": [
+        "指定客户端和另一台迟报旧版本的设备，含受限群与未展开结果。"
+      ],
+      "instructions": "回到主群立即输入，丢弃结束信号。滚动、折叠、更新同一张卡，重连后补报旧版。",
+      "evidence": "输入优先且能到期重判，未展开不计展示，旧上报不消费新版。无泄漏和重复转达，按实测设备记录。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "mode": "component",
+      "platform": "windows-tauri",
+      "prerequisites": [
+        "指定客户端和另一台迟报旧版本的设备，含受限群与未展开结果。"
+      ],
+      "instructions": "回到主群立即输入，丢弃结束信号。滚动、折叠、更新同一张卡，重连后补报旧版。",
+      "evidence": "输入优先且能到期重判，未展开不计展示，旧上报不消费新版。无泄漏和重复转达，按实测设备记录。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "mode": "component",
+      "platform": "macos-tauri",
+      "prerequisites": [
+        "指定客户端和另一台迟报旧版本的设备，含受限群与未展开结果。"
+      ],
+      "instructions": "回到主群立即输入，丢弃结束信号。滚动、折叠、更新同一张卡，重连后补报旧版。",
+      "evidence": "输入优先且能到期重判，未展开不计展示，旧上报不消费新版。无泄漏和重复转达，按实测设备记录。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "mode": "component",
+      "platform": "ios",
+      "prerequisites": [
+        "指定客户端和另一台迟报旧版本的设备，含受限群与未展开结果。"
+      ],
+      "instructions": "回到主群立即输入，丢弃结束信号。滚动、折叠、更新同一张卡，重连后补报旧版。",
+      "evidence": "输入优先且能到期重判，未展开不计展示，旧上报不消费新版。无泄漏和重复转达，按实测设备记录。",
+      "readiness": "dedicated-environment"
+    },
+    {
+      "mode": "component",
+      "platform": "android",
+      "prerequisites": [
+        "指定客户端和另一台迟报旧版本的设备，含受限群与未展开结果。"
+      ],
+      "instructions": "回到主群立即输入，丢弃结束信号。滚动、折叠、更新同一张卡，重连后补报旧版。",
+      "evidence": "输入优先且能到期重判，未展开不计展示，旧上报不消费新版。无泄漏和重复转达，按实测设备记录。",
+      "readiness": "dedicated-environment"
+    }
   ]
 }
