@@ -5,7 +5,7 @@ import { refKey } from '../storage/runtime-records.mjs';
 import { textMessage } from './projection.mjs';
 
 const TERMINAL_TASK_STATUSES = new Set(['completed', 'cancelled']);
-const LIVE_TASK_SESSION_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'needs_input', 'awaiting_input']);
+const LIVE_TASK_SESSION_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'needs_input', 'awaiting_input']);
 const MAX_RECENT_TERMINAL_TASKS = 4;
 
 function selectCompactTaskSessions(sessions) {
@@ -46,7 +46,6 @@ function compactActiveTask(task) {
     live_summary: clipText(task.live_summary || '', 200),
     ...(task.milestones?.length ? { recent_milestones: task.milestones.slice(-2).map(m => clipText(m.text, 120)) } : {}),
     ...(task.alert && !task.alert.resolved ? { alert: task.alert } : {}),
-    ...(task.cooldown_until ? { cooldown_until: task.cooldown_until } : {}),
     ...(task.waiting_reason ? { waiting_reason: clipText(task.waiting_reason, 160) } : {}),
     stalled: Boolean(task.stalled),
     revision: task.revision,
@@ -62,7 +61,6 @@ function compactActiveTask(task) {
       status: s.status,
       ...(s.can_continue ? { can_continue: true } : {}),
       ...(s.work_summary ? { work_summary: clipText(s.work_summary, 100) } : {}),
-      ...(s.cooldown_until ? { cooldown_until: s.cooldown_until } : {}),
       ...(s.waiting_reason ? { waiting_reason: clipText(s.waiting_reason, 120) } : {}),
       ...(s.updated_at ? { updated_at: s.updated_at } : {}),
     })),
@@ -168,7 +166,6 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
     for (const eng of allEngines.filter(e => e.available || (e.enabled && e.runtime_error))) {
       const cap = platform.capabilityProfile?.engineSummary?.(eng.id) || null;
       const tiers = platform.models?.engineTiersFor?.(catalog, eng.id) || null;
-      const cooldown = platform.exec?.engineCooldown?.(eng.id) || null;
       const stamina = platform.models?.engineStaminaSummary?.(eng, catalog) || null;
       staticTools.push({
         id: eng.id,
@@ -186,7 +183,6 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
       liveEngines.push({
         id: eng.id,
         status: stamina?.text || (eng.available ? 'ready' : 'unavailable'),
-        ...(cooldown ? { cooldown } : {}),
       });
     }
 
@@ -229,7 +225,7 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
         .filter(Boolean);
     })();
 
-    // Collect warm resumable sessions (can_continue: true or cooling_down) in this room/space so Bot never loses warm context
+    // Collect warm resumable sessions (can_continue: true) in this room/space so Bot never loses warm context
     const warmSessions = [];
     const warmCutoffMs = Date.now() - 24 * 3_600_000;
     try {
@@ -251,10 +247,9 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
       for (const s of rawCandidates) {
         if (!s || seenWarm.has(s.id) || s.authority_revoked || s.control?.state !== 'active') continue;
         if (s.engine === 'exec') continue;
-        const isResumable = Boolean(s.can_continue) || s.status === 'cooling_down';
-        if (!isResumable) continue;
+        if (!s.can_continue) continue;
         const updatedMs = Date.parse(s.updated_at || s.created_at || 0) || 0;
-        if (s.status !== 'cooling_down' && updatedMs && updatedMs < warmCutoffMs) continue;
+        if (updatedMs && updatedMs < warmCutoffMs) continue;
         if (actor.kind === 'bot' && platform.executions && !platform.executions.permission({ kind: 'session', id: s.id }, s, { actor })) {
           continue;
         }
@@ -263,11 +258,10 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
           id: String(s.id).slice(0, 8),
           engine: s.engine,
           status: s.status,
-          ...(s.can_continue ? { can_continue: true } : {}),
+          can_continue: true,
           ...(s.workspace?.path ? { workspace: clipText(s.workspace.path, 120) } : {}),
           ...(s.work_summary ? { work_summary: clipText(s.work_summary, 90) } : {}),
           ...(s.task_id ? { task_id: String(s.task_id).slice(0, 8) } : {}),
-          ...(s.cooldown_until ? { cooldown_until: s.cooldown_until } : {}),
           ...(s.updated_at ? { updated_at: s.updated_at } : {}),
         });
         if (warmSessions.length >= 6) break;

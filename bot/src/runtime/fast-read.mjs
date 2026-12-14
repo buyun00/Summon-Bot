@@ -246,7 +246,7 @@ export class FastReadRuntime {
       },
       room_sessions: this.listAllRoomSessions(room.id, memberNameById),
       room_tasks: (this.platform.tasks?.listForRoom(room.id) || [])
-        .filter(t => ['active', 'waiting', 'cooling_down', 'awaiting_user'].includes(t.status))
+        .filter(t => ['active', 'waiting', 'awaiting_user'].includes(t.status))
         .map(t => ({ id: String(t.id).slice(0, 8), title: t.title, status: t.status, owner_bot_id: t.owner_bot_id })),
     };
     const messages = [
@@ -359,7 +359,11 @@ export class FastReadRuntime {
     const key = recordKey(bot.id, roomId);
     if (this.active.has(key)) return;
 
-    const batch = routes.slice(0, MAX_BATCH_SIZE);
+    const prioritized = routes
+      .map((route, index) => ({ route, index, isUser: route.event?.type === 'message' && route.event?.author?.kind === 'user' ? 0 : 1 }))
+      .sort((left, right) => left.isUser - right.isUser || left.index - right.index)
+      .map(item => item.route);
+    const batch = prioritized.slice(0, MAX_BATCH_SIZE);
     const controller = new AbortController();
     const entry = { key, botId: bot.id, roomId, controller, done: null };
     const roomRecord = this.platform.store.get('rooms', roomId);

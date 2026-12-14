@@ -40,7 +40,7 @@ const DIRECT_ROOM_MIN_MESSAGES = 12;
 const ROUND_LOG_FILENAME_RE = /(?:^|[/_-])(?:第?\d+轮|r\d{1,3}[a-z]?|cutover|切版|复盘轮次|流水账)/i;
 
 const LIVE_SESSION_STATUSES = new Set([
-  'opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'needs_input', 'awaiting_input',
+  'opening', 'running', 'submitted', 'waiting', 'queued', 'needs_input', 'awaiting_input',
 ]);
 
 const SECRET_PATTERNS = [

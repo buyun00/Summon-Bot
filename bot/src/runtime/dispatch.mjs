@@ -6,6 +6,23 @@ const isTerminalReceipt = (event, wait) => event?.type === 'call.receipt' && eve
 
 const callSettled = status => status !== 'unknown' && terminalCallStates.has(status);
 
+const URGENT_EVENT_TYPES = new Set([
+  'goal.gate_reached',
+  'goal.gate_approved',
+  'task.escalation',
+  'task.audit',
+  'task.alert',
+  'session.alert',
+  'execution.revoked',
+]);
+
+function routePriority(inbox, route) {
+  const ev = route.event || inbox.event(route.event_id);
+  if (ev?.type === 'message' && ev.author?.kind === 'user') return 0;
+  if (ev && URGENT_EVENT_TYPES.has(ev.type)) return 1;
+  return 2;
+}
+
 export async function dispatch(runtime, inbox, bot) {
   const snapshot = inbox.pending();
   const settled = new Set(snapshot.filter(route =>
@@ -115,7 +132,11 @@ export async function dispatch(runtime, inbox, bot) {
     let conversation = retained ? (available(retained) ? retained : null) : conversations.reverse().find(available);
     if (!conversation && (retained || conversations.length)) continue;
     if (!conversation) conversation = runtime.register(inbox, inbox.putConversation({ id: randomUUID(), kind: 'room', space, owner: botRef(bot.id) }));
-    const newRoutes = routes.slice(0, 32);
+    const prioritized = routes
+      .map((route, index) => ({ route, index, priority: routePriority(inbox, route) }))
+      .sort((left, right) => left.priority - right.priority || left.index - right.index)
+      .map(item => item.route);
+    const newRoutes = prioritized.slice(0, 32);
     if (receiptGroup) {
       const acceptance = inbox.runsInStates([...activeRunStates], conversation.id).find(run => run.receipt_group === receiptGroup);
       if (acceptance) inbox.associate(acceptance.id, newRoutes);
@@ -124,27 +145,21 @@ export async function dispatch(runtime, inbox, bot) {
     }
     const running = runtime.active.get(conversation.id);
     const retainedRun = conversation.kind !== 'room' && inbox.runsInStates(['suspended'], conversation.id)[0];
-    const handlingWork = running && conversation.kind === 'room' && (inbox.run(running.runId).receipt_group ||
-      inbox.calls(running.runId).some(call => call.tool === 'open_session') ||
-      inbox.run(running.runId).pending_event_ids.some(id => inbox.event(id)?.type === 'call.receipt'));
-    if (!handlingWork && running?.accepting && !running.signal.aborted && inbox.run(running.runId).pending_event_ids.length < 64)
+    const activePendingRoutes = running ? inbox.pending().filter(r => r.run_id === running.runId) : [];
+    const handlingWork = running && conversation.kind === 'room' && (
+      inbox.run(running.runId).receipt_group ||
+      running.cycleOpenedSession === true ||
+      activePendingRoutes.some(r => r.event?.type === 'call.receipt')
+    );
+    if (!handlingWork && running?.accepting && !running.signal.aborted && activePendingRoutes.length < 64)
       inbox.associate(running.runId, newRoutes);
     else if (!running && !runtime.starting.has(conversation.id) && !inbox.runsInStates(['pending','interrupted','retry'], conversation.id).length) {
-      // BUG-12 guard: when a room conversation already has an open 'waiting' run, avoid spawning
-      // duplicate concurrent runs for non-user/automated events (defer until the waiting run settles),
-      // and never fan out beyond 1 side-turn while waiting on an async work session.
-      const waitingRuns = conversation.kind === 'room'
-        ? inbox.runsInStates(['waiting'], conversation.id).filter(r => inbox.hasOpenWaits(r.id))
-        : [];
-      const hasUrgentUserOrGovernance = newRoutes.some(route => {
-        const ev = route.event || inbox.event(route.event_id);
-        return (ev?.type === 'message' && ev.author?.kind === 'user')
-          || ['goal.gate_reached', 'goal.gate_approved', 'task.escalation', 'task.audit'].includes(ev?.type);
-      });
-      if (waitingRuns.length >= 2 || (waitingRuns.length === 1 && !hasUrgentUserOrGovernance)) {
-        continue;
-      }
-      if (retainedRun) {
+      const waitingMainRun = conversation.kind === 'room' && !conversation.session_id
+        ? inbox.runsInStates(['waiting'], conversation.id).find(r => !r.receipt_group)
+        : null;
+      if (waitingMainRun) {
+        inbox.associate(waitingMainRun.id, newRoutes);
+      } else if (retainedRun) {
         inbox.associate(retainedRun.id, newRoutes);
         inbox.putRun({ id: retainedRun.id, state: 'pending' });
       } else {
@@ -214,7 +229,10 @@ export async function dispatch(runtime, inbox, bot) {
 export function waitReady(runtime, inbox, run) {
   const pending = run.route_ids.map(id => inbox.store.getRecord(R.route, id)).filter(route => route?.state === 'pending');
   if (pending.some(route => route.wait_id && runtime.routeReady(inbox, route))) return true;
-  const independent = Boolean(inbox.conversation(run.conversation_id)?.session_id);
+  const conv = inbox.conversation(run.conversation_id);
+  const isRoomMain = conv?.kind === 'room' && !conv.session_id && !run.receipt_group;
+  if (isRoomMain && pending.some(route => !route.wait_id)) return true;
+  const independent = Boolean(conv?.session_id);
   return pending.some(route => !route.wait_id && independent && inbox.event(route.event_id)?.type === 'pi.input') ||
     !inbox.hasOpenWaits(run.id) && pending.some(route => !route.wait_id);
 }

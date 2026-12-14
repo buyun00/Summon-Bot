@@ -257,12 +257,10 @@ export class SummonPlatform {
     const catalog = (() => { try { return this.models.catalog(); } catch { return null; } })();
     return available.map(engine => {
       const tiers = this.models.engineTiers?.(engine.id) || null;
-      const cooldown = this.exec?.engineCooldown?.(engine.id) || null;
       const stamina = this.models.engineStaminaSummary?.(engine, catalog) || null;
       return {
         ...engine,
         ...(tiers && Object.keys(tiers).length ? { tiers } : {}),
-        ...(cooldown ? { cooldown } : {}),
         ...(stamina ? { stamina } : {}),
       };
     });
@@ -1014,6 +1012,7 @@ export class SummonPlatform {
         reject('gate_locked', `目标「${lockedGate.title}」已命中用户确认门禁，正在等待用户验收放行，暂不可发起下一阶段写型会话（只读排查请传 access:"read"）。`, 409);
       }
     }
+    const private_work = Boolean(args.private_work || context.session?.private_work);
     const stop_epoch = origin_room?.id ? this.deliveries.roomStopEpoch(origin_room.id) : 0;
     if (origin_room?.id) this.deliveries.noteRoomActivity(origin_room.id, 'tool_progress');
     const nowIso = new Date().toISOString();
@@ -1022,6 +1021,7 @@ export class SummonPlatform {
         source_space: project_room || context.conversation?.space || null, project_room,
         origin_room, origin_message_id, owner_conversation_id, owner_run_id: context.origin?.run_id ?? null, work_summary,
         stop_epoch,
+        ...(private_work ? { private_work: true } : {}),
         ...(access ? { access } : {}),
         ...(explicitTaskId ? { task_id: explicitTaskId } : {}),
         pending_input: [],
@@ -1342,74 +1342,6 @@ export class SummonPlatform {
       [],
     );
     this.emit('execution', { session_id: sessionId, ...(canRouteToRoom ? { room_id: originRoom.id } : {}) });
-    return alertRecord;
-  }
-
-  notifySessionCooldown(sessionId, meta = {}) {
-    if (!sessionId) return null;
-    const session = this.executions.record({ kind: 'session', id: sessionId });
-    if (!session || session.authority_revoked) return null;
-    const cooldownUntil = meta.cooldown_until || session.cooldown_until || null;
-    if (cooldownUntil && session.last_cooldown_notified_until === cooldownUntil) return null;
-    const ownerBotId = session.owner?.kind === 'bot'
-      ? session.owner.id
-      : (session.execution_actor?.kind === 'bot' ? session.execution_actor.id : null);
-    const ownerBot = ownerBotId ? this.store.get(botRecords, ownerBotId) : null;
-    if (!ownerBot || ownerBot.enabled === false || ownerBot.archivedAt) return null;
-    const originRoomId = session.origin_room?.id || null;
-    const originRoom = originRoomId ? this.store.get('rooms', originRoomId) : null;
-    const canRouteToRoom = Boolean(originRoom && !originRoom.archivedAt && originRoom.members?.includes(ownerBot.id));
-    const space = canRouteToRoom ? { kind: 'room', id: originRoom.id } : { kind: 'bot', id: ownerBot.id };
-    const nowIso = new Date().toISOString();
-    const shortSid = String(sessionId).slice(0, 8);
-    const engineId = meta.engine_id || session.engine || 'engine';
-    const remainingMs = Number.isFinite(Number(meta.remaining_ms))
-      ? Math.max(0, Number(meta.remaining_ms))
-      : (cooldownUntil ? Math.max(0, (Date.parse(cooldownUntil) || Date.now()) - Date.now()) : 0);
-    const remainMins = Math.max(1, Math.ceil(remainingMs / 60_000));
-    const remainText = remainMins >= 60
-      ? `约 ${Math.floor(remainMins / 60)} 小时${remainMins % 60 ? ` ${remainMins % 60} 分钟` : ''}`
-      : `约 ${remainMins} 分钟`;
-    const reasonText = String(meta.waiting_reason || session.waiting_reason || '配额限流').replace(/\s+/g, ' ').trim().slice(0, 180);
-    const titleHint = session.work_summary ? `（${session.work_summary}）` : '';
-    const alertId = randomUUID().slice(0, 8);
-    const alertRecord = {
-      id: alertId,
-      severity: 'warn',
-      kind: 'cooldown',
-      engine_id: engineId,
-      cooldown_until: cooldownUntil,
-      remaining_minutes: remainMins,
-      summary: `${engineId} 会话 session:${shortSid}${titleHint} 触发限流/冷却（剩余${remainText}）：${reasonText}`,
-      target_session_id: sessionId,
-      at: nowIso,
-    };
-    this.store.save(sessionRecords, { id: sessionId, last_cooldown_notified_until: cooldownUntil || nowIso });
-    const event = this.store.save('platform-events', {
-      id: keyOf('session.alert', sessionId, 'cooldown', alertId),
-      kind: 'event',
-      type: 'session.alert',
-      author: { kind: 'platform', id: 'platform' },
-      bot_id: ownerBot.id,
-      space,
-      ...(canRouteToRoom ? { roomId: originRoom.id } : {}),
-      time: nowIso,
-      session_id: sessionId,
-      target_session_id: sessionId,
-      engine: engineId,
-      ...(session.task_id ? { task_id: session.task_id } : {}),
-      ...(session.work_summary ? { work_summary: session.work_summary } : {}),
-      alert: alertRecord,
-      guidance: `工作会话 session:${shortSid}（${engineId}${titleHint}）已进入配额冷却（剩余${remainText}，至 ${cooldownUntil || '未知'}），原因：${reasonText}。请结合工作台其他可用工具的实时体力与用户活经验自行决定：① 若选择等待原会话恢复，保持不动即可（到点会自动续跑）；② 若决定改由其他可用工具接棒，请务必先调用 stop_session({ target: "${shortSid}" }) 停掉该冷却挂起会话（将其移出自动续跑队列），确认停会话成功后再开新会话交接，严禁不停旧会话直接换工具导致到期醒来重复写入或提交。`,
-    });
-    this.deliveries.enqueue(
-      ownerBot.id,
-      event,
-      [{ id: keyOf('session_cooldown', sessionId), revision: 1, kind: 'session_alert' }],
-      [],
-    );
-    this.emit('execution', { session_id: sessionId, ...(canRouteToRoom ? { room_id: originRoom.id } : {}) });
-    this.runtime?.wake?.();
     return alertRecord;
   }
 

@@ -5,7 +5,6 @@
 .quota-cards-wrap.count-1{grid-template-columns:minmax(0,1fr)}
 .quota-more-badge{position:absolute;top:-7px;right:4px;z-index:2;pointer-events:none;padding:0 5px;line-height:15px;border-radius:999px;font-size:9.5px;font-weight:650;font-variant-numeric:tabular-nums;background:var(--sidebar,#f1eee7);border:1px solid var(--line,#d8dfd6);color:var(--muted,#78877d)}
 .quota-more-badge.is-low{color:var(--warn,#bb8961);border-color:var(--warn,#bb8961)}
-.quota-more-badge.is-cool{color:var(--red,#c44954);border-color:var(--red,#c44954)}
 .quota-card,.quota-popover-card{position:relative;display:flex;flex-direction:column;justify-content:space-between;gap:5px;min-width:0;width:100%;padding:7px 8px;border:1px solid var(--line,#dfe6df);border-radius:12px;background:var(--pill-bg,#fffdf8);color:var(--ink,#2d3c33);font:inherit;text-align:left;cursor:pointer;transition:background .15s ease,border-color .15s ease,transform .13s ease}
 .quota-card:hover{background:var(--surface,#fff);border-color:color-mix(in srgb,var(--ink,#222) 16%,var(--line,#dfe6df))}
 .quota-card:active{transform:scale(.97)}
@@ -24,13 +23,11 @@
 .quota-meter-track>i{display:block;height:100%;border-radius:inherit;background:var(--ok,#6a8474);transition:width .28s ease}
 .quota-meter-track.is-wk>i{opacity:.76}
 .quota-meter-track.is-low>i{background:var(--warn,#bb8961);opacity:1}
-.quota-meter-track.is-cool>i{background:var(--red,#c44954);opacity:.85}
 .quota-meter-v{font-size:10px;line-height:12px;font-weight:650;font-variant-numeric:tabular-nums;text-align:right;color:var(--ink-2,#4c5b52);white-space:nowrap}
 .quota-meter-v.is-low{color:var(--warn,#bb8961)}
 .quota-card-big{font-size:13.5px;line-height:17px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.25px;color:var(--ink,#2d3c33);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .quota-card-big small{font-size:9.5px;font-weight:500;color:var(--muted,#859189);margin-left:3px}
 .quota-card-big.is-low{color:var(--warn,#bb8961)}
-.quota-card-big.is-cool{font-size:12px;color:var(--red,#c44954)}
 .quota-card-sub{font-size:9.5px;line-height:13px;color:var(--muted,#859189)}
 .quota-card-state{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;color:var(--muted,#859189);min-height:28px}
 .quota-mini-spinner{box-sizing:border-box;width:11px;height:11px;border:1.8px solid var(--line,#d5dfd8);border-top-color:var(--ok,#6a8474);border-radius:50%;animation:quota-signal-spin .85s linear infinite;flex:none}

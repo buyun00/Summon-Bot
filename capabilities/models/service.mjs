@@ -494,7 +494,6 @@ export class ModelConnections {
           connectionIds: [...candidate.connectionIds],
           engineIds: [...candidate.engineIds],
           activeNow: Boolean(candidate.activeNow),
-          cooldown: candidate.cooldown || null,
           usage: candidate.usage || null,
           usageId: candidate.usageId || null,
         });
@@ -511,9 +510,6 @@ export class ModelConnections {
       }
       if (candidate.activeNow) existing.activeNow = true;
       if (!existing.identity && candidate.identity) existing.identity = candidate.identity;
-      if (candidate.cooldown && (!existing.cooldown || (candidate.cooldown.remaining_ms || 0) > (existing.cooldown.remaining_ms || 0))) {
-        existing.cooldown = candidate.cooldown;
-      }
       const rankUsage = u => !u ? 0 : u.status === 'ready' ? 3 : u.status === 'loading' ? 2 : u.checkedAt ? 1 : 0;
       const curRank = rankUsage(existing.usage);
       const nextRank = rankUsage(candidate.usage);
@@ -557,13 +553,12 @@ export class ModelConnections {
       });
     }
 
-    // 2. Enabled quota-capable or cooling-down work engines
+    // 2. Enabled quota-capable work engines
     for (const eng of enginesList) {
       const target = this.engineUsageTarget(eng);
-      const cooldown = this.platform?.exec?.engineCooldown?.(eng.id) || null;
-      if (!target && !cooldown) continue;
-      const usage = target ? this.usageFor(target.id) : null;
-      if (usage?.status === 'unsupported' && !cooldown) continue;
+      if (!target) continue;
+      const usage = this.usageFor(target.id);
+      if (usage?.status === 'unsupported') continue;
       const identity = usage?.identity || null;
       let dedupKey = `engine:${eng.id}`;
       if (target?.id === 'executor:codex') {
@@ -586,7 +581,6 @@ export class ModelConnections {
         connectionIds: [],
         engineIds: [eng.id],
         activeNow: isRunning,
-        cooldown,
         usage,
         usageId: target?.id || null,
       });
@@ -607,14 +601,10 @@ export class ModelConnections {
       const primaryPercent = hasWindows
         ? Math.round(Math.min(...windows.map(w => clamp(Number(w.remainingPercent ?? 0)))))
         : null;
-      const status = t.cooldown
-        ? 'cooling_down'
-        : (usage?.status || (t.usageId ? 'loading' : 'ready'));
+      const status = usage?.status || (t.usageId ? 'loading' : 'ready');
       const stale = Boolean(usage?.stale || (usage?.status === 'error' && usage?.checkedAt));
-      const kind = t.cooldown
-        ? 'cooldown'
-        : (hasWindows ? 'window' : (balanceLabel ? 'balance' : (status === 'loading' ? 'loading' : 'error')));
-      const alert = Boolean(t.cooldown || (primaryPercent !== null && primaryPercent <= 15) || usage?.status === 'error');
+      const kind = hasWindows ? 'window' : (balanceLabel ? 'balance' : (status === 'loading' ? 'loading' : 'error'));
+      const alert = Boolean((primaryPercent !== null && primaryPercent <= 15) || usage?.status === 'error');
       let displayLabel = t.shortLabel;
       if ((labelCounts.get(t.shortLabel) || 0) > 1) {
         const tag = t.identity
@@ -637,7 +627,6 @@ export class ModelConnections {
         balanceLabel,
         checkedAt: usage?.checkedAt || null,
         error: usage?.error || null,
-        cooldown: t.cooldown,
         uses: t.uses,
         connectionIds: t.connectionIds,
         engineIds: t.engineIds,
@@ -646,11 +635,10 @@ export class ModelConnections {
     }
 
     const priorityOf = tank => {
-      if (tank.status === 'cooling_down') return 0;
-      if (tank.primaryPercent !== null && tank.primaryPercent <= 15) return 1;
-      if (tank.activeNow) return 2;
-      if (tank.status === 'error') return 3;
-      return 4;
+      if (tank.primaryPercent !== null && tank.primaryPercent <= 15) return 0;
+      if (tank.activeNow) return 1;
+      if (tank.status === 'error') return 2;
+      return 3;
     };
     tanks.sort((a, b) => {
       const pa = priorityOf(a);
@@ -667,12 +655,6 @@ export class ModelConnections {
     if (!engine) return null;
     if (engine.runtime_error) {
       return { state: 'needs_auth', text: `needs_auth (${String(engine.runtime_error).slice(0, 80)})` };
-    }
-    const cooldown = this.platform?.exec?.engineCooldown?.(engine.id) || null;
-    if (cooldown) {
-      const mins = Math.max(1, Math.ceil((cooldown.remaining_ms || 0) / 60_000));
-      const dur = mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60 ? `${mins % 60}m` : ''}` : `${mins}m`;
-      return { state: 'cooling_down', text: `cooling_down 剩 ${dur}`, cooldown };
     }
     if (!engine.available) {
       return { state: engine.installed ? 'disabled' : 'missing', text: engine.installed ? 'disabled' : 'not_installed' };
@@ -797,16 +779,13 @@ export class ModelConnections {
 
     if (slots.length < 2) {
       const remaining = tanks.filter(t => !usedIds.has(t.id));
-      const pickNext = remaining.find(t => t.status === 'cooling_down')
-        || remaining.find(t => t.primaryPercent !== null && t.primaryPercent <= 15)
+      const pickNext = remaining.find(t => t.primaryPercent !== null && t.primaryPercent <= 15)
         || [...remaining].filter(t => (t.engineIds || []).length > 0).sort((a, b) => engineUsageOf(b) - engineUsageOf(a))[0]
         || remaining[0];
       if (pickNext) {
-        const label = pickNext.status === 'cooling_down'
-          ? '冷却'
-          : (pickNext.primaryPercent !== null && pickNext.primaryPercent <= 15
-              ? '偏低'
-              : (pickNext.engineIds?.length ? '引擎' : (pickNext.kind === 'balance' ? '余额' : '路由')));
+        const label = pickNext.primaryPercent !== null && pickNext.primaryPercent <= 15
+          ? '偏低'
+          : (pickNext.engineIds?.length ? '引擎' : (pickNext.kind === 'balance' ? '余额' : '路由'));
         pushSlot(pickNext, label);
       }
     }

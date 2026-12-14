@@ -333,7 +333,6 @@ html.dark .quota-meter-track { background: rgba(255, 255, 255, 0.13); }
 }
 html.dark .quota-more-badge { border-color: rgba(255, 255, 255, 0.16); }
 .quota-more-badge.is-low { color: var(--warn); border-color: var(--warn); }
-.quota-more-badge.is-cool { color: var(--red); border-color: var(--red); }
 
 /* Frosted Menus & Quota Popover */
 .context-menu, .quota-popover {
@@ -1305,7 +1304,6 @@ button.bot-execution-item:hover { background: var(--hover); border-color: var(--
 }
 .goal-band-dot.is-waiting,
 .goal-band-dot.is-awaiting_user,
-.goal-band-dot.is-cooling_down,
 .goal-band-dot.is-waiting_workspace,
 .goal-band-dot.is-warn { background: var(--warn); }
 .goal-band-dot.is-stopped { background: var(--faint); }
@@ -1404,7 +1402,6 @@ button.bot-execution-item:hover { background: var(--hover); border-color: var(--
 }
 .task-milestone-item.is-done .task-milestone-dot { background: var(--ok); }
 .task-milestone-item.is-alert .task-milestone-dot,
-.task-milestone-item.is-cooldown .task-milestone-dot,
 .task-milestone-item.is-lock .task-milestone-dot { background: var(--warn); }
 .task-milestone-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .task-milestone-item time { flex: none; font-size: 10.5px; opacity: 0.72; font-variant-numeric: tabular-nums; }

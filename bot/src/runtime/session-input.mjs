@@ -75,7 +75,16 @@ export async function submitConversation(runtime, options) {
 }
 
 export async function submitInput(runtime, { session, conversation: current, call, kind, input, beforeSubmit, signal }, forSession) {
-  if (kind === 'reply') throw runtimeFailure('unsupported', 'Pi has no pending protocol request for this input', 409);
+  if (kind === 'reply') {
+    const convId = forSession ? (session?.conversation_id || session?.id) : current?.id;
+    const activeNow = convId ? runtime.active.get(convId) : null;
+    throw runtimeFailure('unsupported', 'Pi has no pending_requests prompt for kind:"reply"; use kind:"steer" when running or kind:"next" when idle.', 409, {
+      current_status: activeNow ? 'running' : 'idle',
+      can_steer: Boolean(activeNow?.accepting),
+      can_continue: !activeNow,
+      pending_requests_count: 0,
+    });
+  }
   signal?.throwIfAborted();
   const details = forSession ? await runtime.firstRun(session) : runtime.locate(current.id);
   if (!details) throw runtimeFailure('execution_not_found', 'Pi conversation is unavailable', 404);
@@ -86,11 +95,23 @@ export async function submitInput(runtime, { session, conversation: current, cal
   const checkState = () => {
     const active = runtime.active.get(conversation.id);
     if (kind === 'steer') {
-      if (!active?.accepting) throw runtimeFailure('input_closed', 'The Pi run is no longer accepting live steer input', 409);
+      if (!active?.accepting) {
+        const lastRun = runtime.inputRun(inbox, conversation);
+        throw runtimeFailure('input_closed', 'The Pi run is no longer accepting live steer input; use kind:"next" to continue this session.', 409, {
+          current_status: lastRun?.state || 'idle',
+          can_steer: false,
+          can_continue: true,
+        });
+      }
       return active;
     }
     if (active || runtime.starting.has(conversation.id)) {
-      throw runtimeFailure('execution_busy', 'Wait for the current Pi turn to finish or use kind:"steer"', 409);
+      throw runtimeFailure('execution_busy', 'Wait for the current Pi turn to finish or use kind:"steer"', 409, {
+        current_status: 'running',
+        can_steer: Boolean(active?.accepting),
+        steer_mode: 'live',
+        can_continue: false,
+      });
     }
     return null;
   };
@@ -100,9 +121,12 @@ export async function submitInput(runtime, { session, conversation: current, cal
   let active;
   try { signal?.throwIfAborted(); active = checkState(); }
   catch (error) { error.beforeSubmit = true; throw error; }
+  const waitingRoomMain = !forSession && conversation.kind === 'room' && !conversation.session_id
+    ? inbox.runsInStates(['waiting', 'pending', 'retry'], conversation.id).find(r => !r.receipt_group)
+    : null;
   const last = kind === 'next' ? runtime.inputRun(inbox, conversation) : null;
   const resumeSuspended = last?.state === 'suspended' && (forSession || conversation.kind === 'room');
-  const continuation = resumeSuspended || forSession && last?.state === 'waiting' ? last : null;
+  const continuation = waitingRoomMain || (resumeSuspended || (forSession && last?.state === 'waiting') ? last : null);
   const { run } = runtime.acceptInput(details, call, input, kind, active?.runId ?? continuation?.id);
   runtime.wake();
   return { status: 'submitted', input_revision: run.input_revision, native: { conversation_id: conversation.id, run_id: run.id }, can_steer: true, can_continue: false };
@@ -125,7 +149,7 @@ export function acceptInput({ inbox, conversation }, call, input, kind, runId) {
   });
 }
 
-export function stageInputs(runtime, inbox, conversation, runId, status, result) {
+export function stageInputs(runtime, inbox, conversation, runId, status, result, options = {}) {
   const run = inbox.run(runId);
   const controls = [conversationRef(conversation.id), ...(conversation.session_id ? [sessionRef(conversation.session_id)] : [])];
   const resumed = status === 'completed' && run.state === 'completed' && controls.some(target => {
@@ -141,15 +165,24 @@ export function stageInputs(runtime, inbox, conversation, runId, status, result)
       const route = inbox.store.getRecord(R.route, recordKey(input.event_id, 'observation'));
       if (route?.run_id !== run.id || route.state !== 'processed') continue;
     }
-    runtime.stageInput(inbox, conversation, input, status, result);
+    runtime.stageInput(inbox, conversation, input, status, result, options);
   }
 }
 
-export function stageInput(inbox, conversation, input, status, result) {
+export function stageInput(inbox, conversation, input, status, result, options = {}) {
   const revision = inbox.conversation(conversation.id).input_revision;
-  const canContinue = status === 'completed' || (status === 'waiting' && Boolean(conversation.session_id));
-  const facts = { status, position: recordKey(input.run_id, status), native: { run_id: input.run_id }, output: result?.text,
-    can_steer: false, can_continue: canContinue, input_revision: revision };
+  const canContinue = status === 'completed' || (Boolean(conversation.session_id) && ['waiting', 'failed'].includes(status));
+  const facts = {
+    status,
+    position: recordKey(input.run_id, status),
+    native: { run_id: input.run_id },
+    output: result?.text,
+    can_steer: false,
+    can_continue: canContinue,
+    input_revision: revision,
+    ...(options.safeToDisconnect !== undefined ? { safe_to_disconnect: options.safeToDisconnect } : {}),
+    ...(options.error ? { error: options.error } : {}),
+  };
   if (input.receipt_pending === 'pending') {
     inbox.store.putRecord(R.input, { ...input, status, queued_receipts: [...(input.queued_receipts || []), facts] });
     return;

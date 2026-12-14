@@ -170,13 +170,12 @@ function buildStateSnapshots(intake, { bot, selfRole, roomId, pendingSet, curren
   const roomTasks = selfRole === eggbotRole
     ? []
     : (intake.platform.tasks?.listForRoom(roomId) || [])
-        .filter(t => ['active', 'waiting', 'cooling_down', 'awaiting_user'].includes(t.status))
+        .filter(t => ['active', 'waiting', 'awaiting_user'].includes(t.status))
         .map(task => ({
           id: String(task.id).slice(0, 8),
           title: clip(task.title || '', 100),
           intent: task.intent || 'inquiry',
           status: task.status,
-          ...(task.runtime_status ? { runtime_status: task.runtime_status } : {}),
           owner_bot_id: task.owner_bot_id,
           steps: (task.steps || [])
             .filter(s => !['done', 'completed', 'skipped'].includes(s.status))

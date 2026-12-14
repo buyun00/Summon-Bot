@@ -157,7 +157,7 @@ export class BotEngine {
     const isPiSession = Boolean(conversation.session_id);
     const isRoomConversation = conversation.kind === 'room' && !conversation.session_id;
     const isEggBot = (binding.built_in_role?.id || 'default') === eggbotRole;
-    const { tools, refreshToolProgress } = createTurnTools(this, job, model, { isPiSession, isRoomConversation, isEggBot });
+    const { tools, refreshToolProgress, isPiToolsExhausted } = createTurnTools(this, job, model, { isPiSession, isRoomConversation, isEggBot });
     const folderBundle = collectBotContextBundle(this.platform.dataRoot, conversation.bot_id);
     const systemBase = buildSystemMessage(
       { role: 'system', timestamp: Date.parse(conversation.created_at), toolsAdded: tools.map(toToolDeclaration) },
@@ -178,6 +178,7 @@ export class BotEngine {
     let currentCycleKey = null;
     let cycleSentMessage = false;
     let cycleClosedTask = false;
+    let cycleDispatchedWork = false;
     let nudgedUnsentCycleKey = null;
     let pendingUnsentCheckMessage = null;
     let compactPlan = null;
@@ -320,11 +321,15 @@ export class BotEngine {
         check();
         boundary = await refresh();
         check();
-        const nextCycleKey = (boundary.current || []).map(event => event.id).sort().join('|');
+        const nextCycleIds = (boundary.current || []).map(event => event.id);
+        job.currentCycleEventIds = nextCycleIds;
+        const nextCycleKey = [...nextCycleIds].sort().join('|');
         if (nextCycleKey !== currentCycleKey) {
           currentCycleKey = nextCycleKey;
           cycleSentMessage = false;
           cycleClosedTask = false;
+          cycleDispatchedWork = false;
+          job.cycleOpenedSession = false;
         }
         authorizedView = boundary.view_revision;
         if (inbox.run(runId).view_revision !== authorizedView) inbox.putRun({ id: runId, view_revision: authorizedView });
@@ -403,15 +408,24 @@ export class BotEngine {
         });
         const unsentReminder = pendingUnsentCheckMessage;
         pendingUnsentCheckMessage = null;
+        const piToolsExhausted = isPiSession && isPiToolsExhausted();
+        const requestTools = piToolsExhausted ? [] : tools;
         const tail = [
           ...newFacts,
           ...forkPublicTail,
           ...roomInputs,
           ...fresh,
           ...(unsentReminder ? [unsentReminder] : []),
+          ...(piToolsExhausted ? [{
+            ...textMessage({
+              type: 'pi_step_limit_reached',
+              note: '已达到轻量 Pi 会话单轮最大工具步数上限（16 步），工具调用已禁用。请立即基于已有证据按四段结构纯文本汇总交卷返回主对话：① 已核实事实与证据；② 盲区与已排除死胡同；③ 当前产出与状态；④ 明确说明是否建议主对话升级外部工作引擎。',
+            }),
+            view_revision: authorizedView,
+          }] : []),
         ];
         const system = buildSystemMessage(
-          systemBase,
+          piToolsExhausted ? { ...systemBase, toolsAdded: [] } : systemBase,
           { isRoomConversation, binding, duty, botId: conversation.bot_id, folderBundle: currentFolderBundle },
         );
         let promptTranscript = sameRun;
@@ -483,8 +497,8 @@ export class BotEngine {
           hasReceipt,
         });
         this.emit('engine.request', { bot_id: conversation.bot_id, conversation_id: conversation.id, run_id: runId, model: model.id,
-          thinking_level: binding.model.thinking_level, tool_count: tools.length, event_ids: modelEventIds });
-        return { context: { ...request.context, messages: prompt, tools } };
+          thinking_level: binding.model.thinking_level, tool_count: requestTools.length, event_ids: modelEventIds });
+        return { context: { ...request.context, messages: prompt, tools: requestTools } };
       } catch (error) { failure = error; throw error; }
     };
     agent.beforeToolCall = async () => {
@@ -501,17 +515,17 @@ export class BotEngine {
       if (message.stopReason === 'stop' && job.hasNewInput(boundary.current.map(event => event.id))) return { action: 'continue' };
       if (message.stopReason === 'stop') {
         const isPublicRoomSpace = isRoomConversation && conversation.space?.kind === 'room';
-        if (isPublicRoomSpace && nudgedUnsentCycleKey !== currentCycleKey && !cycleSentMessage && !inbox.hasOpenWaits(runId)) {
+        if (isPublicRoomSpace && nudgedUnsentCycleKey !== currentCycleKey && !cycleSentMessage) {
           const plainText = (message.content || [])
             .filter(part => part.type === 'text' && typeof part.text === 'string')
             .map(part => part.text)
             .join('')
             .trim();
           const looksIntentionalSilence = !plainText || /^(?:静默|保持静默|无需发言|无需回复|不打扰|已处理|跳过|silent|no reply)[\s。！.!]*$/i.test(plainText);
-          const claimsAsyncWaitWithoutWait = Boolean(plainText) && /(?:等待.{0,12}(?:回执|完成|跑完|结果)|已启动.{0,12}(?:后台|会话|执行)|waiting for.{0,20}(?:receipt|session|result))/i.test(plainText);
-          const wokenByUserOrReceipt = (boundary?.current || []).some(event =>
-            (event?.type === 'message' && event.author?.kind === 'user') ||
-            (event?.type === 'call.receipt' && event.status === 'completed'));
+          const hasOpenWaits = inbox.hasOpenWaits(runId);
+          const claimsAsyncWaitWithoutWait = !hasOpenWaits && Boolean(plainText) && /(?:等待.{0,12}(?:回执|完成|跑完|结果)|已启动.{0,12}(?:后台|会话|执行)|waiting for.{0,20}(?:receipt|session|result))/i.test(plainText);
+          const wokenByUser = (boundary?.current || []).some(event => event?.type === 'message' && event.author?.kind === 'user');
+          const wokenByUserOrReceipt = wokenByUser || (boundary?.current || []).some(event => event?.type === 'call.receipt' && event.status === 'completed');
           if (claimsAsyncWaitWithoutWait) {
             nudgedUnsentCycleKey = currentCycleKey;
             pendingUnsentCheckMessage = {
@@ -524,7 +538,9 @@ export class BotEngine {
             };
             return { action: 'continue' };
           }
-          if (!looksIntentionalSilence && (cycleClosedTask || (wokenByUserOrReceipt && plainText.length >= 40))) {
+          const needsUnsentNudge = (!hasOpenWaits && (cycleClosedTask || (wokenByUserOrReceipt && plainText.length >= 40)))
+            || (hasOpenWaits && wokenByUser && !cycleDispatchedWork && plainText.length >= 40);
+          if (!looksIntentionalSilence && needsUnsentNudge) {
             nudgedUnsentCycleKey = currentCycleKey;
             pendingUnsentCheckMessage = {
               ...textMessage({
@@ -550,6 +566,11 @@ export class BotEngine {
           if (part.name === 'update_task' && rec?.state === 'completed') {
             const nextStatus = rec.result?.status || part.arguments?.status;
             if (nextStatus === 'completed' || nextStatus === 'waiting' || nextStatus === 'awaiting_user') cycleClosedTask = true;
+          }
+          if ((part.name === 'open_session' || part.name === 'send_input' || part.name === 'stop_session') &&
+              ['completed', 'submitted'].includes(rec?.state) && rec?.result?.executed !== false) {
+            cycleDispatchedWork = true;
+            if (part.name === 'open_session') job.cycleOpenedSession = true;
           }
         }
         if (!job.hasNewInput(boundary.current.map(event => event.id))) {
@@ -928,6 +949,7 @@ export class BotEngine {
           ...(result.work_summary ? { work_summary: result.work_summary } : {}),
           input_revision: result.input_revision,
           can_steer: result.can_steer,
+          ...(result.steer_mode ? { steer_mode: result.steer_mode } : {}),
           can_continue: result.can_continue,
           ...(result.wait_guidance ? { wait_guidance: result.wait_guidance } : {}),
           ...(result.workspace_occupancy_notice ? { workspace_occupancy_notice: result.workspace_occupancy_notice } : {}),

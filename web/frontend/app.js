@@ -895,7 +895,7 @@ const icons = {
 const icon = (name, size = 18) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">${icons[name] || icons.chat}</svg>`;
 const labels = {
   queued:'待投递', pending:'待确认', sending:'传输中', submitted:'已提交', accepted:'已受理', received:'Bot 已接收',
-  processed:'本轮已处理', running:'正在运行', waiting:'等待结果', cooling_down:'配额冷却中',
+  processed:'本轮已处理', running:'正在运行', waiting:'等待结果',
   needs_input:'待输入', completed:'执行已结束', failed:'失败',
   cancelled:'已取消', interrupted:'已中断', active:'启用', idle:'空闲', paused:'已暂停', stopping:'停止中',
   stopped:'已停止', unknown:'状态未知', reception_unknown:'接收情况未知', unsupported:'连接不支持', limited:'达到资源限额',
@@ -8235,7 +8235,7 @@ function selectedMentions(room) {
   return (Array.isArray(value) ? value : value ? [value] : []).filter(id => room.members.includes(id));
 }
 
-const LIVE_EXEC_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'needs_input', 'awaiting_input']);
+const LIVE_EXEC_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'needs_input', 'awaiting_input']);
 
 function formatLiveStatusText(raw) {
   const cleaned = String(raw || '').replace(/\s+/g, ' ').trim().replace(/[。！？!?,，；;…\.]+$/u, '');
@@ -8450,17 +8450,6 @@ function selectedRoomTask(room) {
   return tasks[0];
 }
 
-function formatCooldownCountdown(untilIsoOrMs) {
-  const ms = typeof untilIsoOrMs === 'number' ? untilIsoOrMs : Date.parse(untilIsoOrMs || '');
-  if (!Number.isFinite(ms)) return '';
-  const remainSec = Math.max(0, Math.ceil((ms - Date.now()) / 1000));
-  if (remainSec <= 0) return '即将恢复';
-  if (remainSec < 60) return `${remainSec}s`;
-  const min = Math.floor(remainSec / 60);
-  const sec = remainSec % 60;
-  return sec ? `${min}m ${sec}s` : `${min}m`;
-}
-
 function taskHasAlert(task) {
   return Boolean(task?.alert && !task.alert.resolved);
 }
@@ -8585,7 +8574,7 @@ function renderRoomExecutionDrawer(room, liveItems) {
   const renderLiveExecRow = (ex, compact = true) => {
     const botId = ex.execution_actor?.id || ex.bot_id;
     const actorName = botId ? nameOf(botId) : executionLabel(ex);
-    const isWait = ['cooling_down', 'needs_input', 'awaiting_input'].includes(ex.status);
+    const isWait = ['needs_input', 'awaiting_input'].includes(ex.status);
     const quietMs = Number(ex.silent_ms || 0);
     const isQuiet = !isWait && quietMs >= 120_000;
     const tone = (isWait || isQuiet) ? 'warn' : 'ok';
@@ -8918,10 +8907,6 @@ function tickLiveWorkTimers() {
     const startedAt = Number(el.dataset.startedAt || 0);
     if (startedAt > 0) el.textContent = formatElapsedClock(nowMs - startedAt);
   }
-  for (const el of $$('[data-live-cooldown]')) {
-    const until = Number(el.dataset.until || 0);
-    if (until > 0) el.textContent = formatCooldownCountdown(until);
-  }
   for (const el of $$('[data-live-quiet-duration]')) {
     const updatedAt = Number(el.dataset.updatedAt || 0);
     if (updatedAt > 0) el.textContent = formatQuietDuration(nowMs - updatedAt);
@@ -8929,7 +8914,7 @@ function tickLiveWorkTimers() {
   if (ui.view !== 'chat' || !ui.roomId) return;
   const epoch = ui.roomWorkEpoch[ui.roomId];
   if (!epoch) {
-    if (!$('[data-live-timer],[data-live-cooldown]')) stopLiveWorkClock();
+    if (!$('[data-live-timer]')) stopLiveWorkClock();
     return;
   }
   const shouldBeQuiet = (nowMs - epoch.lastUpdateAt) >= WORK_QUIET_THRESHOLD_MS;
@@ -8938,13 +8923,13 @@ function tickLiveWorkTimers() {
   }
 }
 function ensureLiveWorkClock() {
-  const hasTimers = Boolean($('[data-live-timer],[data-live-cooldown]'));
+  const hasTimers = Boolean($('[data-live-timer]'));
   if (!hasTimers) { stopLiveWorkClock(); return; }
   tickLiveWorkTimers();
   if (!liveWorkClockTimer) {
     liveWorkClockTimer = setInterval(() => {
       if (document.hidden) return;
-      if (!$('[data-live-timer],[data-live-cooldown]')) { stopLiveWorkClock(); return; }
+      if (!$('[data-live-timer]')) { stopLiveWorkClock(); return; }
       tickLiveWorkTimers();
     }, 1000);
   }

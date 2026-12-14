@@ -2,7 +2,7 @@
 
 - 命令名：`agy`（Windows 下常见路径为 `%LOCALAPPDATA%\agy\bin\agy.exe` 或 `%LOCALAPPDATA%\Microsoft\WinGet\Links\agy.exe`；macOS/Linux 常见 `~/.local/bin/agy` 或 `/usr/local/bin/agy`）。
 
-`bridge.mjs` 通过双向 NDJSON 驱动 `agy --input-format stream-json --output-format stream-json --dangerously-skip-permissions --disable-slash-commands`，实时上报工具进度，用 `--conversation` 续接。运行中 `steer` 默认中断当前轮并按新要求续跑，`interrupt:false` 才排队追加。
+`bridge.mjs` 通过双向 NDJSON 驱动 `agy --input-format stream-json --output-format stream-json --dangerously-skip-permissions --disable-slash-commands`，实时上报工具进度，用 `--conversation` 续接。运行中普通 `steer` 会排队在当前轮结束后追加执行；若当前轮跑偏需立刻中断并原地改道，须传 `interrupt:true`。
 
 按 `work_engines` 中 AGY 当前的 `tiers` 选 `standard`（默认）、`deep` 或 `fast`。桥接按派单的模型和思考深度生成 CLI 参数。未传模型时先取 `SUMMON_AGY_DEFAULT_MODEL`，也未设置时才用 `gemini-4-hydrogen-high`。可在「设置 → 模型」调整档位。`agy models` 提供本机可列出的目录，标为 `source:"preset"` 的目录是预设值。
 

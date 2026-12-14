@@ -20,21 +20,18 @@ export function runtimeFactSignature(text) {
             title: task.title,
             done_criteria: task.done_criteria,
             status: task.status,
-            runtime_status: task.runtime_status ?? null,
             gate: task.gate ? [task.gate.current ?? 0, task.gate.total ?? null, Boolean(task.gate.locked)] : null,
             intent: task.intent || 'inquiry',
             owner_bot_id: task.owner_bot_id || null,
             alert_id: task.alert?.id ?? null,
-            cooldown_until: task.cooldown_until ?? null,
             waiting_reason: task.waiting_reason ?? null,
             stalled: Boolean(task.stalled),
             sessions: (task.sessions || [])
-              .filter(s => s.engine !== 'exec' || ['running', 'opening', 'submitted', 'queued', 'waiting', 'cooling_down', 'failed'].includes(s.status))
+              .filter(s => s.engine !== 'exec' || ['running', 'opening', 'submitted', 'queued', 'waiting', 'failed'].includes(s.status))
               .map(s => [
                 s.id,
                 ['opening', 'submitted', 'queued'].includes(s.status) ? 'running' : s.status,
                 Boolean(s.can_continue),
-                s.cooldown_until ?? null,
               ]),
             steps: (task.steps || []).map(step => [step.id, step.title, step.status, step.owner?.id ?? step.owner ?? null]),
           })),
@@ -170,12 +167,11 @@ export function runtimeFactSignature(text) {
         group: 'workbench_live',
         key: JSON.stringify({
           type: 'workbench_live',
-          engines: (parsed.engines || []).map(e => [e.id, e.status ?? null, e.cooldown?.until ?? null]),
+          engines: (parsed.engines || []).map(e => [e.id, e.status ?? null]),
           warm_sessions: (parsed.warm_sessions || []).map(s => [
             s.id,
             s.status ?? null,
             Boolean(s.can_continue),
-            s.cooldown_until ?? null,
             s.task_id ?? null,
             s.work_summary ?? null,
           ]),

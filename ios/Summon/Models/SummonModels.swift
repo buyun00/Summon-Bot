@@ -399,7 +399,6 @@ struct SummonRoomTask: Codable, Identifiable, Equatable, Sendable {
     var milestones: [SummonTaskMilestone]?
     var handoffs: [SummonTaskHandoff]?
     var alert: SummonTaskAlert?
-    var cooldown_until: String?
     var waiting_reason: String?
     var steps: [SummonTaskStep]
     var stalled: Bool?
@@ -413,7 +412,6 @@ struct SummonRoomTask: Codable, Identifiable, Equatable, Sendable {
     var isGateLocked: Bool { gate?.isLocked == true }
     var effectiveRuntimeStatus: String? {
         if let rt = runtime_status, !rt.isEmpty { return rt }
-        if status == "cooling_down" { return status }
         return nil
     }
     var hasUnresolvedAlert: Bool { alert != nil && alert?.resolved != true }
@@ -583,7 +581,7 @@ struct SummonRoomActivity: Codable, Equatable, Sendable, Identifiable {
     var started_at: String?
     var updated_at: String?
     var id: String { bot_id }
-    var isWorking: Bool { !["waiting_input", "cooling_down", "planned"].contains(phase ?? "") }
+    var isWorking: Bool { !["waiting_input", "planned"].contains(phase ?? "") }
 }
 
 struct SummonOptimisticWork: Equatable, Sendable {

@@ -184,7 +184,7 @@ private data class ActiveBotStatus(
     val ref: SummonReference?,
 )
 
-private val LIVE_EXECUTION_STATUSES = setOf("opening", "running", "submitted", "waiting", "queued", "needs_input", "awaiting_input", "cooling_down")
+private val LIVE_EXECUTION_STATUSES = setOf("opening", "running", "submitted", "waiting", "queued", "needs_input", "awaiting_input")
 
 private fun formatLiveProgress(raw: String?): String {
     val trimmed = raw?.trim().orEmpty()
@@ -307,7 +307,6 @@ fun ChatScreen(
                     val waiting = exec["waiting_summary"].string?.trim().orEmpty()
                     if (waiting.isEmpty()) "等待你的输入" else "等待输入：$waiting"
                 }
-                "cooling_down" -> exec["live_progress"].string?.takeIf { it.isNotBlank() } ?: "引擎额度冷却中，自动恢复"
                 else -> formatLiveProgress(exec["live_progress"].string ?: exec["work_summary"].string)
             }
             items += ActiveBotStatus(key, bot, name, status, ref)
@@ -1948,11 +1947,11 @@ private fun WorkPanelDrawer(
         val eng = formatWorkEngineLabel(ex)
         val actorName = botId?.let { store.name(it) } ?: eng
         val status = ex["status"].stringValue
-        val isWait = status in setOf("cooling_down", "needs_input", "awaiting_input")
+        val isWait = status in setOf("needs_input", "awaiting_input")
         val summaryText = if (isWait) {
             ex["waiting_reason"].string?.takeIf(String::isNotBlank)
                 ?: ex["pending_requests"].array?.firstOrNull()?.get("question")?.string?.takeIf(String::isNotBlank)
-                ?: if (status == "cooling_down") "配额冷却中" else "等待输入"
+                ?: "等待输入"
         } else {
             ex["work_summary"].string?.trim()?.takeIf(String::isNotBlank)
                 ?: ex["live_progress"].string?.trim()?.takeIf(String::isNotBlank)

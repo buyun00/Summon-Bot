@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
-import { activeControl } from '../bot-management/service.mjs';
+import { activeControl, botRecords } from '../bot-management/service.mjs';
+import { groupLeadRole } from '../bot-management/roles.mjs';
 import { defaultEngineTiers, modelError } from '../../bot/src/agent/connections.mjs';
 import { idOf, keyOf, reject, sameIdentity, sameRef } from './contract.mjs';
 import { callRecords, errorResult, mayAdvanceReceipt } from './calls.mjs';
@@ -376,10 +377,48 @@ export class Executions {
     return Boolean(record.origin_room && this.platform.canReadRoomHistory(context.actor, record.origin_room));
   }
 
+  canStop(target, record, context) {
+    if (this.permission(target, record, context)) return true;
+    if (!record || target.kind !== 'session' || record.private_work) return false;
+    const { actor } = context;
+    if (actor?.kind !== 'bot' || context.session) return false;
+    if (record.origin_room?.kind !== 'room') return false;
+    if (context.conversation?.kind !== 'room' || context.conversation.space?.kind !== 'room' ||
+        context.conversation.space.id !== record.origin_room.id) return false;
+    const room = this.store.get('rooms', record.origin_room.id);
+    if (!room || !this.platform.roomMembers(room.id).includes(actor.id)) return false;
+    if (room.lead_bot_id) return room.lead_bot_id === actor.id;
+    const callerBot = this.store.get(botRecords, actor.id);
+    return callerBot?.built_in_role?.id === groupLeadRole;
+  }
+
   require(target, context) {
     const record = this.record(target);
     if (!this.permission(target, record, context)) reject('execution_not_found', 'Execution is unavailable', 404);
     return record;
+  }
+
+  requireStoppable(target, context) {
+    const record = this.record(target);
+    if (!this.canStop(target, record, context)) reject('execution_not_found', 'Execution is unavailable', 404);
+    return record;
+  }
+
+  assertPiControlScope(target, context) {
+    if (context.session?.engine !== 'pi') return;
+    const selfId = context.session.id;
+    if (target?.kind !== 'session' || target.id === selfId) {
+      reject('pi_control_scope_forbidden', 'Pi sessions can only control child sessions they spawned directly; return your findings to the main Room conversation instead.', 403);
+    }
+    let cursor = this.record(target);
+    const visited = new Set();
+    while (cursor?.origin_execution) {
+      if (cursor.origin_execution.kind === 'session' && cursor.origin_execution.id === selfId) return;
+      if (cursor.origin_execution.kind !== 'session' || visited.has(cursor.origin_execution.id)) break;
+      visited.add(cursor.origin_execution.id);
+      cursor = this.record(cursor.origin_execution);
+    }
+    reject('pi_control_scope_forbidden', 'Pi sessions can only control child sessions they spawned directly; return your findings to the main Room conversation instead.', 403);
   }
 
   requireReadable(target, context) {
@@ -441,7 +480,6 @@ export class Executions {
       ...(record.access ? { access: record.access } : {}),
       ...(record.owner_conversation_id ? { owner_conversation_id: record.owner_conversation_id } : {}),
       ...(record.work_summary ? { work_summary: record.work_summary } : {}),
-      ...(record.cooldown_until ? { cooldown_until: record.cooldown_until } : {}),
       ...(record.waiting_reason ? { waiting_reason: record.waiting_reason } : {}),
       ...(Array.isArray(record.recent_progress) && record.recent_progress.length ? { recent_progress: record.recent_progress } : {}),
       ...(record.created_at || record.createdAt ? { created_at: record.created_at || record.createdAt } : {}),
@@ -459,9 +497,10 @@ export class Executions {
       ...sessionMeta,
       ...(pendingRequests.length ? { pending_requests: pendingRequests } : {}),
       can_steer: canSubmit && Boolean(observation?.can_steer ?? record.can_steer),
+      ...(!conversation ? { steer_mode: record.engine === 'pi' ? 'live' : (observation?.steer_mode ?? record.steer_mode ?? (record.can_steer ? 'live' : 'none')) } : {}),
       can_continue: canSubmit && Boolean(observation?.can_continue ?? record.can_continue),
       control, control_version: control.control_version, input_revision: record.input_revision,
-      can_stop: controlled, can_submit: canSubmit,
+      can_stop: this.canStop(target, record, context), can_submit: canSubmit,
     };
   }
 
@@ -577,7 +616,7 @@ export class Executions {
       throw error;
     }
     const updated = this.record(target);
-    const isAsyncActive = ['running', 'submitted', 'cooling_down', 'opening'].includes(facts.status);
+    const isAsyncActive = ['running', 'submitted', 'opening'].includes(facts.status);
     let workspace_occupancy_notice = null;
     if (context.actor.kind === 'bot' && updated?.access !== 'read' && (updated?.workspace?.path || updated?.workspace_ref?.id)) {
       const activeWriters = this.activeWorkspaceWriteSessions({
@@ -669,6 +708,7 @@ export class Executions {
 
   async submit(args, context, call) {
     const { target, kind, input, request_id, interrupt, resource_refs } = args;
+    this.assertPiControlScope(target, context);
     const current = this.require(target, context);
     if (input === undefined || input === null) reject('invalid_input', 'Input is required');
     this.active(current);
@@ -755,6 +795,7 @@ export class Executions {
 
   configure(args, context, call) {
     const target = { kind: 'session', id: idOf(args.target, 'session') };
+    this.assertPiControlScope(target, context);
     const current = this.require(target, context);
     const patch = { id: current.id };
     if (args.work_summary !== undefined) {
@@ -790,7 +831,7 @@ export class Executions {
       if (child.sharing) continue;
       const childTarget = { kind: 'session', id: child.id };
       if (keyOf(childTarget.kind, childTarget.id) === rootKey) continue;
-      if (!this.permission(childTarget, child, context)) continue;
+      if (!this.canStop(childTarget, child, context)) continue;
       let cursor = child;
       let matched = false;
       const visited = new Set([child.id]);
@@ -803,8 +844,8 @@ export class Executions {
         if (parentRef.kind !== 'session' || visited.has(parentRef.id)) break;
         visited.add(parentRef.id);
         const parent = this.record(parentRef);
-        // Never cross a shared session or an intermediate session the caller cannot control.
-        if (!parent || parent.sharing || !this.permission(parentRef, parent, context)) break;
+        // Never cross a shared session or an intermediate session the caller cannot stop.
+        if (!parent || parent.sharing || !this.canStop(parentRef, parent, context)) break;
         cursor = parent;
       }
       if (matched) {
@@ -817,8 +858,9 @@ export class Executions {
   async stop(args, context, call, options = {}) {
     const suppressReceipt = options.suppressReceipt === true;
     const suppressWake = options.suppressWake === true;
+    this.assertPiControlScope(args.target, context);
     const affected = this.store.transaction(() => {
-      const record = this.require(args.target, context);
+      const record = this.requireStoppable(args.target, context);
       const selected = [{ target: args.target, record }];
       if (args.scope === 'target_and_owned_calls') selected.push(...this.collectOwnedDescendants(args.target, context));
       const targets = selected.map(item => item.target);
@@ -927,7 +969,7 @@ export class Executions {
     this.store.transaction(() => {
       const call = this.calls.get(callId);
       if (call.result_ref?.kind === 'event' && terminal.has(call.status)) return;
-      const known = call.status === 'prepared' || error.beforeSubmit === true;
+      const known = call.status === 'prepared' || error.beforeSubmit === true || error.definiteFailure === true;
       const status = known ? 'failed' : 'unknown';
       const current = session && call.target && this.record(call.target);
       if (current?.latest_call_id === callId && call.result_ref?.kind !== 'event') {
@@ -963,8 +1005,8 @@ export class Executions {
       native: facts.native ? { ...session.native, ...facts.native } : session.native,
       pending_input: pendingInput,
       can_steer: facts.can_steer ?? (ended ? false : session.can_steer ?? false),
+      ...(facts.steer_mode ? { steer_mode: facts.steer_mode } : {}),
       can_continue: facts.can_continue ?? session.can_continue ?? false,
-      ...(facts.cooldown_until !== undefined ? { cooldown_until: facts.cooldown_until } : (ended || status === 'running' ? { cooldown_until: null } : {})),
       ...(facts.waiting_reason !== undefined ? { waiting_reason: facts.waiting_reason } : (ended || status === 'running' ? { waiting_reason: null } : {})),
       ...(Array.isArray(facts.recent_progress) && facts.recent_progress.length ? { recent_progress: facts.recent_progress } : {}),
       ...(ended ? { live_progress: null } : {}),
@@ -994,7 +1036,6 @@ export class Executions {
         status: 'stopped',
         live_progress: null,
         pending_input: [],
-        cooldown_until: null,
         waiting_reason: null,
         can_steer: false,
         safe_to_disconnect: true,

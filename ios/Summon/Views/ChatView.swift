@@ -98,7 +98,7 @@ struct ChatView: View {
     private var roomTasks: [SummonRoomTask] { room?.isCompanion == true ? [] : store.tasksForRoom(roomID) }
     private var activeTask: SummonRoomTask? { roomTasks.first }
     private var roomExecutions: [SummonJSONValue] { store.executionsForRoom(roomID) }
-    private static let liveExecutionStatuses: Set<String> = ["opening", "running", "submitted", "waiting", "queued", "cooling_down", "needs_input", "awaiting_input"]
+    private static let liveExecutionStatuses: Set<String> = ["opening", "running", "submitted", "waiting", "queued", "needs_input", "awaiting_input"]
     private var workingBotIDs: Set<String>? {
         room?.isArchived == true ? [] : store.workingBotIDsForRoom(roomID)
     }
@@ -772,12 +772,12 @@ struct ChatView: View {
         let eng = Self.executionEngineLabel(ex)
         let actorName = botID.map { store.name(for: $0) } ?? eng
         let status = ex["status"].stringValue
-        let isWait = ["cooling_down", "needs_input", "awaiting_input"].contains(status)
+        let isWait = ["needs_input", "awaiting_input"].contains(status)
         let summaryText: String = {
             if isWait {
                 if let r = ex["waiting_reason"].string, !r.isEmpty { return r }
                 if let q = ex["pending_requests"].array?.first?["question"].string, !q.isEmpty { return q }
-                return status == "cooling_down" ? "配额冷却中" : "等待输入"
+                return "等待输入"
             }
             if let ws = ex["work_summary"].string?.trimmingCharacters(in: .whitespacesAndNewlines), !ws.isEmpty { return ws }
             if let lp = ex["live_progress"].string?.trimmingCharacters(in: .whitespacesAndNewlines), !lp.isEmpty { return lp }

@@ -1066,7 +1066,7 @@ class SummonStore(private val app: Context) {
     }
     fun executionsForRoom(id: String): List<SummonJson> = roomExecutions[id].orEmpty()
     fun activeExecutionsForRoom(id: String): List<SummonJson> {
-        val live = setOf("opening", "running", "submitted", "waiting", "queued", "needs_input", "awaiting_input", "cooling_down")
+        val live = setOf("opening", "running", "submitted", "waiting", "queued", "needs_input", "awaiting_input")
         return roomExecutions[id].orEmpty().filter { it["status"].stringValue in live }
     }
     fun suspendedRunsForRoom(roomId: String): List<SummonJson> =

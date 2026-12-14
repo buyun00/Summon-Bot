@@ -613,7 +613,6 @@ data class SummonRoomTask(
     val runtimeStatus: String? = null,
     val runtimeReason: String? = null,
     val waitingReason: String? = null,
-    val cooldownUntil: String? = null,
     val ownerBotId: String? = null,
     val progress: SummonTaskProgress? = null,
     val gate: SummonTaskGate? = null,
@@ -635,7 +634,6 @@ data class SummonRoomTask(
     val isGateLocked: Boolean get() = gate?.locked == true
     val effectiveRuntimeStatus: String?
         get() = runtimeStatus?.takeIf { it.isNotBlank() }
-            ?: status.takeIf { it == "cooling_down" }
     val doneCount: Int get() = steps.count { it.status == "done" || it.status == "skipped" }
     val totalCount: Int get() = steps.size
     val currentStep: SummonTaskStep?
@@ -659,7 +657,6 @@ data class SummonRoomTask(
         "runtime_status" to runtimeStatus.strOrNull(),
         "runtime_reason" to runtimeReason.strOrNull(),
         "waiting_reason" to waitingReason.strOrNull(),
-        "cooldown_until" to cooldownUntil.strOrNull(),
         "owner_bot_id" to ownerBotId.strOrNull(),
         "progress" to (progress?.toJson() ?: SummonJson.Null),
         "gate" to (gate?.toJson() ?: SummonJson.Null),
@@ -692,7 +689,6 @@ data class SummonRoomTask(
                 runtimeStatus = json["runtime_status"].string,
                 runtimeReason = json["runtime_reason"].string,
                 waitingReason = json["waiting_reason"].string,
-                cooldownUntil = json["cooldown_until"].string,
                 ownerBotId = json["owner_bot_id"].string,
                 progress = SummonTaskProgress.parse(json["progress"]),
                 gate = SummonTaskGate.parse(json["gate"]),
@@ -1043,7 +1039,7 @@ data class SummonRoomActivity(
     val startedAt: String? = null,
     val updatedAt: String? = null,
 ) {
-    val isWorking: Boolean get() = phase != "waiting_input" && phase != "cooling_down" && phase != "planned"
+    val isWorking: Boolean get() = phase != "waiting_input" && phase != "planned"
 
     companion object {
         fun list(json: SummonJson): List<SummonRoomActivity> = json.array.orEmpty().mapNotNull {

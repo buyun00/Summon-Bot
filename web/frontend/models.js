@@ -127,17 +127,6 @@ globalThis.SummonModels = (() => {
     return { role: hasEngineOnly ? 'executor' : 'model', id: firstEng || tank?.id || '', provider: brandLower, kind: brandLower };
   }
 
-  function formatCooldownShort(cooldown) {
-    const remMs = cooldown?.until
-      ? Math.max(0, Date.parse(cooldown.until) - Date.now())
-      : Math.max(0, Number(cooldown?.remaining_ms || 0));
-    const mins = Math.max(1, Math.ceil(remMs / 60000));
-    if (mins < 60) return `${mins}m`;
-    const h = Math.floor(mins / 60);
-    const m = mins % 60;
-    return m ? `${h}h${m}m` : `${h}h`;
-  }
-
   function windowShortTag(window) {
     const mins = duration(window);
     if (mins === 300) return '5h';
@@ -150,31 +139,26 @@ globalThis.SummonModels = (() => {
   function tankMetrics(tank) {
     const usage = tank.usage;
     const windows = percents(usage);
-    const isCooldown = tank.status === 'cooling_down' || tank.kind === 'cooldown';
-    const isBalance = !isCooldown && tank.kind === 'balance';
-    const isLoading = !isCooldown && tank.status === 'loading' && !windows.length && !tank.balanceLabel;
-    const isErrorNoData = !isCooldown && tank.status === 'error' && !windows.length && !tank.balanceLabel;
+    const isBalance = tank.kind === 'balance';
+    const isLoading = tank.status === 'loading' && !windows.length && !tank.balanceLabel;
+    const isErrorNoData = tank.status === 'error' && !windows.length && !tank.balanceLabel;
     const primaryPoolWindows = windows.filter(window => window.limitId === 'primary' || window.limitId === 'codex');
     const primaryWindows = primaryPoolWindows.length ? primaryPoolWindows : windows;
     const weekly = primaryWindows.find(window => duration(window) === 10080) || null;
     const fiveHours = primaryWindows.find(window => duration(window) === 300) || null;
     const single = !weekly && !fiveHours ? (primaryWindows[0] || null) : null;
     const hasLow = Boolean(
-      isCooldown
-      || tank.alert
+      tank.alert
       || (fiveHours && fiveHours.remainingPercent <= 15)
       || (weekly && weekly.remainingPercent <= 15)
       || (single && single.remainingPercent <= 15)
       || (!fiveHours && !weekly && !single && typeof tank.primaryPercent === 'number' && tank.primaryPercent <= 15)
     );
-    return { isCooldown, isBalance, isLoading, isErrorNoData, weekly, fiveHours, single, hasLow };
+    return { isBalance, isLoading, isErrorNoData, weekly, fiveHours, single, hasLow };
   }
 
   function renderCardMeters(tank, esc) {
     const m = tankMetrics(tank);
-    if (m.isCooldown) {
-      return `<div class="quota-card-big is-cool">冷却 ${esc(formatCooldownShort(tank.cooldown))}</div><span class="quota-meter-track is-cool"><i style="width:100%"></i></span>`;
-    }
     if (m.isLoading) {
       return `<div class="quota-card-state"><i class="quota-mini-spinner" aria-hidden="true"></i><span>读取中…</span></div>`;
     }
@@ -213,7 +197,6 @@ globalThis.SummonModels = (() => {
     const label = tank.shortLabel || tank.brand || tank.name || '账号';
     const useSummary = Array.isArray(tank.uses) && tank.uses.length ? tank.uses.map(u => u.label).join(' / ') : '';
     const details = [roleLabel ? `${label}（${roleLabel}）` : label, tank.name !== label ? tank.name : '', useSummary];
-    if (m.isCooldown) details.push(`冷却中 · 剩 ${formatCooldownShort(tank.cooldown)}`);
     if (m.fiveHours) details.push(`5 小时剩余 ${Math.round(m.fiveHours.remainingPercent)}%`);
     if (m.weekly) details.push(`每周剩余 ${Math.round(m.weekly.remainingPercent)}%`);
     else if (m.single) details.push(`${m.single.name}剩余 ${Math.round(m.single.remainingPercent)}%`);
@@ -228,8 +211,7 @@ globalThis.SummonModels = (() => {
     const brandSvg = globalThis.SummonModelIcons.svg(tankIconDescriptor(tank), 13);
     const classes = [
       'quota-card',
-      m.isCooldown ? 'is-cool' : '',
-      !m.isCooldown && m.hasLow ? 'is-low' : '',
+      m.hasLow ? 'is-low' : '',
       m.isBalance ? 'is-balance' : '',
       tank.stale ? 'is-stale' : '',
       isPopoverOpen ? 'is-open' : '',
@@ -260,17 +242,13 @@ globalThis.SummonModels = (() => {
 
     const shownIds = new Set(shownSlots.map(s => s.tank.id));
     const hiddenTanks = allTanks.filter(t => !shownIds.has(t.id));
-    const hiddenCool = hiddenTanks.some(t => t.status === 'cooling_down' || t.kind === 'cooldown');
     const hiddenAlert = hiddenTanks.some(t => t.alert);
     const moreBadge = hiddenTanks.length > 0
-      ? `<span class="quota-more-badge ${hiddenCool ? 'is-cool' : hiddenAlert ? 'is-low' : ''}" aria-hidden="true">+${hiddenTanks.length}</span>`
+      ? `<span class="quota-more-badge ${hiddenAlert ? 'is-low' : ''}" aria-hidden="true">+${hiddenTanks.length}</span>`
       : '';
 
     const selected = view.quotaId ? (tankById.get(view.quotaId) || allTanks[0]) : null;
     const selectedUses = selected?.uses?.length ? selected.uses.map(u => u.label).join(' · ') : '已接入账号';
-    const cooldownNote = selected?.cooldown
-      ? `<p class="models-inline-error">配额冷却中 · 剩余约 ${esc(formatCooldownShort(selected.cooldown))}${selected.cooldown.reason ? `（${esc(selected.cooldown.reason)}）` : ''}</p>`
-      : '';
 
     const popover = selected ? `<aside class="quota-popover" id="model-quota-popover" role="dialog" aria-label="全部订阅与 API 额度">
       <header class="quota-popover-head">
@@ -287,8 +265,7 @@ globalThis.SummonModels = (() => {
           const cardCls = [
             'quota-popover-card',
             isCur ? 'is-current' : '',
-            m.isCooldown ? 'is-cool' : '',
-            !m.isCooldown && m.hasLow ? 'is-low' : '',
+            m.hasLow ? 'is-low' : '',
             t.stale ? 'is-stale' : '',
           ].filter(Boolean).join(' ');
           return `<button type="button" class="${cardCls}" data-action="models-quota-pick" data-id="${esc(t.id)}" aria-pressed="${isCur}">
@@ -302,7 +279,6 @@ globalThis.SummonModels = (() => {
           <span class="quota-popover-icon">${globalThis.SummonModelIcons.svg(tankIconDescriptor(selected), 18)}</span>
           <div><strong>${esc(selected.name || selected.shortLabel)}</strong><small>${esc(selectedUses)}${selected.identity ? ` · ${esc(selected.identity)}` : ''}</small></div>
         </div>
-        ${cooldownNote}
         <div class="quota-popover-usage">${usageBody(selected.usage, esc)}</div>
       </div>
       <footer><button type="button" data-action="open-settings" data-tab="models">模型与本机工具 ${icon('arrow', 14)}</button></footer>
@@ -783,14 +759,10 @@ globalThis.SummonModels = (() => {
     const overviewCards = tanks.length
       ? tanks.map(tank => {
           const usesText = (tank.uses || []).map(u => u.label).join(' · ') || '已接入';
-          const cooldownHtml = tank.cooldown
-            ? `<p class="models-inline-error">配额冷却中 · 剩 ${esc(formatCooldownShort(tank.cooldown))}</p>`
-            : '';
           return `<section class="models-engine-card">
             <div class="models-engine-title"><span class="model-source-dot ${tank.engineIds?.length && !tank.connectionIds?.length ? 'executor' : ''}"></span><h2>${esc(tank.shortLabel)}</h2><span>${esc(usesText)}</span></div>
             <strong>${esc(tank.name || tank.shortLabel)}</strong>
             ${tank.identity ? `<small class="model-usage-note">${esc(tank.identity)}</small>` : ''}
-            ${cooldownHtml}
             ${usageBody(tank.usage, esc)}
           </section>`;
         }).join('')
@@ -1234,9 +1206,7 @@ globalThis.SummonModels = (() => {
       const isToggling = view.togglingEngineId === eng.id;
       const badges = [];
       if (eng.protocol === 'acp') badges.push('<span class="models-badge is-acp">ACP</span>');
-      if (eng.cooldown?.until && Date.parse(eng.cooldown.until) > Date.now()) {
-        badges.push(`<span class="models-badge is-warn">冷却剩 ${esc(formatCooldownShort(eng.cooldown))}</span>`);
-      } else if (eng.available) {
+      if (eng.available) {
         const staminaBadge = eng.stamina?.text && eng.stamina.text !== 'ready'
           ? eng.stamina.text.replace(/^ready\s*·\s*/, '')
           : '已就绪';

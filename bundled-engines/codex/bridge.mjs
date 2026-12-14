@@ -76,8 +76,13 @@ async function runBridge(startPayload) {
     }, 250).unref();
   };
 
-  const interrupt = async () => {
-    if (turnId && !ending) await rpc('turn/interrupt', { threadId, turnId }).catch(() => {});
+  const interrupt = async ({ throwOnError = false } = {}) => {
+    if (!turnId || ending) return;
+    try {
+      await rpc('turn/interrupt', { threadId, turnId });
+    } catch (err) {
+      if (throwOnError) throw err;
+    }
   };
 
   function handleServerRequest({ method, params: p, id }) {
@@ -190,7 +195,10 @@ async function runBridge(startPayload) {
 
   globalThis.__handleInput = async msg => {
     if (msg.type === 'stop') { stopping = true; pendingRedirect = null; await interrupt(); return; }
-    if (!turnId || stopping || ending) return;
+    if (!turnId || stopping || ending) {
+      if (msg.id) emit('input_ack', { id: msg.id, ok: false, error: 'Codex 当前没有进行中的轮次，无法接收实时插话' });
+      return;
+    }
     if (msg.type === 'answer') {
       const pr = prompts.get(msg.requestId);
       if (pr) {
@@ -203,10 +211,25 @@ async function runBridge(startPayload) {
     if (msg.interrupt === true) {
       pendingRedirect = { id: msg.id, text: msg.text, resources: msg.materialized_resources || [] };
       emit('progress', { text: '收到硬改道指令，正在中断当前跑偏轮次…' });
-      await interrupt();
+      try {
+        await interrupt({ throwOnError: true });
+        if (msg.id) emit('input_ack', { id: msg.id, ok: true, mode: 'hard_redirected' });
+      } catch (err) {
+        pendingRedirect = null;
+        const errMsg = err?.message || 'Codex turn/interrupt failed';
+        emit('progress', { text: `Codex 硬中断失败：${errMsg.slice(0, 240)}` });
+        if (msg.id) emit('input_ack', { id: msg.id, ok: false, error: errMsg });
+      }
       return;
     }
-    await rpc('turn/steer', { threadId, expectedTurnId: turnId, input: buildUserInput(msg.text, msg.materialized_resources), clientUserMessageId: msg.id }).catch(() => {});
+    try {
+      await rpc('turn/steer', { threadId, expectedTurnId: turnId, input: buildUserInput(msg.text, msg.materialized_resources), clientUserMessageId: msg.id });
+      if (msg.id) emit('input_ack', { id: msg.id, ok: true, mode: 'delivered' });
+    } catch (err) {
+      const errMsg = err?.message || 'Codex turn/steer failed';
+      emit('progress', { text: `Codex 实时插话失败：${errMsg.slice(0, 240)}` });
+      if (msg.id) emit('input_ack', { id: msg.id, ok: false, error: errMsg });
+    }
   };
 
   try {

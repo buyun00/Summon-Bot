@@ -129,29 +129,7 @@ fun modelQuotaSidebarSlots(summary: SummonJson): List<ModelSidebarSlot> {
     }
 }
 
-private fun parseIsoEpochMillis(raw: String?): Long? {
-    if (raw.isNullOrBlank()) return null
-    return runCatching { java.time.Instant.parse(raw).toEpochMilli() }.getOrNull()
-}
-
-private fun modelCooldownShort(cooldown: SummonJson): String {
-    val untilMs = parseIsoEpochMillis(cooldown["until"].string)
-    val diffMs = if (untilMs != null) {
-        untilMs - System.currentTimeMillis()
-    } else {
-        cooldown["remaining_ms"].modelNumber()?.toLong() ?: 0L
-    }
-    if (diffMs <= 0L) return ""
-    val mins = ceil(diffMs / 60_000.0).toInt().coerceAtLeast(1)
-    if (mins < 60) return "${mins}m"
-    val h = mins / 60
-    val m = mins % 60
-    return if (m > 0) "${h}h${m}m" else "${h}h"
-}
-
 private data class ModelCardMetrics(
-    val isCooldown: Boolean = false,
-    val cooldownText: String = "",
     val isBalance: Boolean = false,
     val balanceText: String = "",
     val isLoading: Boolean = false,
@@ -183,15 +161,6 @@ private fun modelCardMetrics(item: SummonJson): ModelCardMetrics {
     val usage = item["usage"]
     val status = item["status"].stringValue.ifBlank { usage["status"].stringValue }
     val stale = item["stale"].bool == true || usage["stale"].bool == true
-    val coolShort = modelCooldownShort(item["cooldown"])
-    if (status == "cooling_down" || item["kind"].stringValue == "cooldown" || coolShort.isNotEmpty()) {
-        return ModelCardMetrics(
-            isCooldown = true,
-            cooldownText = coolShort.ifBlank { "冷却中" },
-            isLow = true,
-            isStale = stale,
-        )
-    }
     val windows = usage["windows"].array.orEmpty().filter { it["remainingPercent"].modelNumber() != null }
     val primaryPool = windows.filter { it["limitId"].stringValue in setOf("primary", "codex") }
     val primary = primaryPool.ifEmpty { windows }
@@ -315,17 +284,6 @@ private fun modelCardMetrics(item: SummonJson): ModelCardMetrics {
                 }
             }
             when {
-                m.isCooldown -> {
-                    Text(
-                        "冷却 ${m.cooldownText}",
-                        fontSize = 12.sp,
-                        lineHeight = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.error,
-                        maxLines = 1,
-                    )
-                    Box(Modifier.fillMaxWidth().height(3.5.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error.copy(alpha = 0.8f)))
-                }
                 m.isLoading -> {
                     Row(Modifier.heightIn(min = 24.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         CircularProgressIndicator(Modifier.size(11.dp), color = palette.ok, strokeWidth = 1.6.dp)
@@ -399,16 +357,12 @@ private fun modelCardMetrics(item: SummonJson): ModelCardMetrics {
         usesLabels.takeIf { it.isNotEmpty() }?.joinToString(" · "),
         identity.takeIf { it.isNotBlank() },
     ).joinToString(" · ").ifBlank { item["model"].stringValue }
-    val coolShort = modelCooldownShort(item["cooldown"])
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
         ModelBrand(item, Modifier.size(28.dp))
         Column {
             Text(titleText, style = MaterialTheme.typography.titleMedium)
             if (subtitle.isNotBlank()) Text(subtitle, color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
         }
-    }
-    if (coolShort.isNotEmpty()) {
-        Text("配额冷却中（剩余约 $coolShort）", color = palette.warn, style = MaterialTheme.typography.bodySmall)
     }
     (usage["balances"].array.orEmpty() + listOfNotNull(usage["balance"].takeIf { it is SummonJson.Obj })).forEach { Text(modelMoney(it), style = MaterialTheme.typography.headlineSmall, color = palette.ok) }
     usage["windows"].array.orEmpty().forEach { window ->
@@ -426,7 +380,7 @@ private fun modelCardMetrics(item: SummonJson): ModelCardMetrics {
     else if (usage["unsupported"].bool == true || usage["status"].stringValue == "unsupported") Text(usage["note"].stringValue.ifBlank { "已连接 · 未提供额度接口" }, color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
     else if (usage["status"].stringValue == "shared") Text(usage["note"].stringValue, color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
     else if (usage["status"].stringValue == "error") Text(if (usage["stale"].bool == true) "上次读取 · 当前暂未更新" else usage["error"].stringValue.ifBlank { "暂时无法读取" }, color = palette.warn)
-    else if (usage["windows"].array.orEmpty().isEmpty() && usage["balances"].array.orEmpty().isEmpty() && usage["balance"] !is SummonJson.Obj && usage["status"].stringValue != "cooling_down") Text("供应商未返回额度数值", color = palette.textSecondary)
+    else if (usage["windows"].array.orEmpty().isEmpty() && usage["balances"].array.orEmpty().isEmpty() && usage["balance"] !is SummonJson.Obj) Text("供应商未返回额度数值", color = palette.textSecondary)
     if (usage["checkedAt"].stringValue.isNotBlank()) Text("更新于 ${usage["checkedAt"].stringValue}", color = palette.textSecondary, style = MaterialTheme.typography.bodySmall)
 }
 
@@ -1172,10 +1126,8 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                         val isEnabled = eng["enabled"].bool == true
                         val isAvailable = eng["available"].bool == true
                         val runtimeError = eng["runtime_error"].stringValue
-                        val coolShort = modelCooldownShort(eng["cooldown"])
                         val staminaText = eng["stamina"]["text"].stringValue
                         val statusText = when {
-                            coolShort.isNotEmpty() -> "冷却剩 $coolShort"
                             isAvailable -> if (staminaText.isNotBlank() && staminaText != "ready") staminaText.removePrefix("ready · ") else "已就绪"
                             !isEnabled -> "已停用"
                             runtimeError.isNotBlank() -> "需重新认证"
@@ -1190,7 +1142,7 @@ private fun defaultApiDraft(): SummonJson = SummonJson.obj(
                                     ModelBrand(SummonJson.obj("role" to SummonJson.Str("executor"), "id" to SummonJson.Str(engId), "kind" to SummonJson.Str(engId)), Modifier.size(22.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(engName, style = MaterialTheme.typography.bodyMedium)
-                                        Text(statusText, color = if (coolShort.isNotEmpty()) palette.warn else if (isAvailable) palette.ok else palette.textSecondary, fontSize = 12.sp)
+                                        Text(statusText, color = if (isAvailable) palette.ok else palette.textSecondary, fontSize = 12.sp)
                                     }
                                     TextButton(enabled = !busy, onClick = {
                                         perform {

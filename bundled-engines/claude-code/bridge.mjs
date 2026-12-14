@@ -1,8 +1,28 @@
 import { spawn } from 'node:child_process';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const windows = process.platform === 'win32';
 const emit = (type, fields = {}) => process.stdout.write(JSON.stringify({ summonEvent: { type, ...fields } }) + '\n');
+
+function killChildTree(child) {
+  if (!child?.pid) {
+    try { child?.kill(); } catch {}
+    return;
+  }
+  if (windows) {
+    try {
+      const killer = spawn(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/pid', String(child.pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+      killer.on('error', () => { try { child.kill(); } catch {} });
+      return;
+    } catch {}
+  }
+  try { child.kill('SIGTERM'); } catch {}
+  setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 500).unref?.();
+}
 
 let activeChild = null;
 let stopping = false;
@@ -35,20 +55,46 @@ async function run(payload) {
   child.stdin.end(String(payload.text || ''));
 
   let stderrTail = '', finalText = '', error = null;
+  let resultSucceeded = false;
+  let exitGraceTimer = null;
+  let exitResolved = false;
+
   const errRl = createInterface({ input: child.stderr, crlfDelay: Infinity });
   errRl.on('line', line => {
     if (line.trim()) {
       stderrTail = (stderrTail ? `${stderrTail}\n${line}` : line).slice(-4000);
-      emit('progress', { text: line.slice(0, 4000), phase: 'stderr' });
+      emit('progress', { text: line.slice(0, 400), phase: 'stderr' });
     }
   });
 
-  const exitPromise = new Promise(resolve => {
-    child.once('error', err => resolve({ error: `无法启动 claude：${err.message}` }));
-    child.once('close', (code, signal) => resolve({ code, signal }));
-  });
-
+  let resolveExit;
+  const exitPromise = new Promise(resolve => { resolveExit = resolve; });
+  const finishExit = value => {
+    if (exitResolved) return;
+    exitResolved = true;
+    clearTimeout(exitGraceTimer);
+    resolveExit(value);
+  };
   const outRl = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const armExitGrace = (fallbackOutcome = null) => {
+    if (exitGraceTimer || exitResolved) return;
+    exitGraceTimer = setTimeout(() => {
+      if (exitResolved) return;
+      try { outRl.close(); } catch {}
+      try { errRl.close(); } catch {}
+      try { child.stdout?.destroy(); } catch {}
+      try { child.stderr?.destroy(); } catch {}
+      try { child.stdin?.destroy(); } catch {}
+      killChildTree(child);
+      finishExit(fallbackOutcome || { code: resultSucceeded ? 0 : null, signal: resultSucceeded ? null : 'SIGTERM', forced: true });
+    }, 1500);
+    exitGraceTimer.unref?.();
+  };
+
+  child.once('error', err => finishExit({ error: `无法启动 claude：${err.message}` }));
+  child.once('exit', (code, signal) => armExitGrace({ code, signal, forced: true }));
+  child.once('close', (code, signal) => finishExit({ code, signal }));
+
   for await (const line of outRl) {
     if (!line.trimStart().startsWith('{')) { finalText = (finalText + line + '\n').slice(-16000); continue; }
     let frame;
@@ -64,15 +110,20 @@ async function run(payload) {
     if (frame.type === 'result') {
       if (typeof frame.result === 'string') finalText = frame.result.slice(-16000);
       if (frame.is_error || (frame.subtype && frame.subtype !== 'success')) {
+        resultSucceeded = false;
         error ||= frame.errors?.join?.('\n') || frame.result || frame.subtype;
+      } else {
+        resultSucceeded = true;
       }
+      armExitGrace();
     }
   }
 
   const outcome = await exitPromise;
+  clearTimeout(exitGraceTimer);
   activeChild = null;
   error ||= outcome.error;
-  if (!error && !stopping && outcome.code !== 0) {
+  if (!error && !stopping && !resultSucceeded && outcome.code !== 0) {
     error = stderrTail.trim() || `claude exited with ${outcome.signal || `code ${outcome.code}`}`;
   }
   const result = finalText.trim();
@@ -91,6 +142,6 @@ stdinRl.on('line', line => {
     void run(msg.summonStart).finally(() => stdinRl.close());
   } else if (msg.summonInput?.type === 'stop') {
     stopping = true;
-    try { activeChild?.kill(); } catch {}
+    killChildTree(activeChild);
   }
 });

@@ -177,6 +177,7 @@ export function resolveExecutionTarget(platform, rawTarget, actionKind, context,
     const owned = candidates.filter(session =>
       !session.authority_revoked &&
       (!context.session?.id || session.id !== context.session.id) &&
+      (context.session?.engine !== 'pi' || (session.origin_execution?.kind === 'session' && session.origin_execution.id === context.session.id)) &&
       (session.execution_actor?.id === context.actor.id || session.owner?.id === context.actor.id) &&
       (!currentRoomId || session.origin_room?.id === currentRoomId));
     if (actionKind === 'next') {

@@ -125,7 +125,6 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         archivedBots: visible.filter(bot => Boolean(bot.archivedAt)).map(enrichBot),
         engines: engines.map(item => ({
           ...item,
-          cooldown: exec.engineCooldown(item.id),
           stamina: models.engineStaminaSummary?.(item, catalog, modelSettings?.tanks) || null,
         })),
         roles: roleCatalog,
@@ -446,7 +445,6 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         return {
           items: platform.engines.list({ fresh: true }).map(item => ({
             ...item,
-            cooldown: exec.engineCooldown(item.id),
             stamina: models.engineStaminaSummary?.(item, catalog) || null,
           })),
           discovered: platform.capabilityProfile?.discoveredTools?.() || [],
@@ -459,7 +457,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
         emit('models.changed');
         platform.nerves?.onEngineChanged?.(saved.id, { reason: 'acp_saved', enabled: Boolean(saved.enabled) });
         if (saved?.available) models.ensureEngineRouting(saved.id);
-        return { ...saved, cooldown: exec.engineCooldown(saved.id), stamina: models.engineStaminaSummary?.(saved) || null };
+        return { ...saved, stamina: models.engineStaminaSummary?.(saved) || null };
       }
     }
     if (path === '/api/capabilities' && method === 'GET') {
@@ -501,7 +499,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       const id = decodeURIComponent(match[1]);
       if (method === 'GET') {
         const item = platform.engines.get(id, { fresh: true });
-        return { ...item, cooldown: exec.engineCooldown(id), stamina: models.engineStaminaSummary?.(item) || null };
+        return { ...item, stamina: models.engineStaminaSummary?.(item) || null };
       }
       if (method === 'PATCH') {
         let updated = platform.engines.get(id, { fresh: true });
@@ -515,7 +513,7 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
           platform.nerves?.onEngineChanged?.(id, { reason: updated.enabled ? 'enabled' : 'disabled', enabled: Boolean(updated.enabled) });
         }
         if (updated?.available) models.ensureEngineRouting(id);
-        return { ...updated, cooldown: exec.engineCooldown(id), stamina: models.engineStaminaSummary?.(updated) || null };
+        return { ...updated, stamina: models.engineStaminaSummary?.(updated) || null };
       }
       if (method === 'DELETE') {
         const result = platform.engines.removeEngine(id);

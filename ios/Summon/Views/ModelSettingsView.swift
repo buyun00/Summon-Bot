@@ -97,25 +97,7 @@ func modelQuotaSidebarSlots(from summary: SummonJSONValue) -> [ModelSidebarSlot]
     }
 }
 
-private func modelCooldownShort(_ cooldown: SummonJSONValue) -> String {
-    if let until = SummonDate.parse(cooldown["until"].string) {
-        let mins = max(1, Int(ceil(until.timeIntervalSinceNow / 60)))
-        if mins < 60 { return "\(mins)m" }
-        let h = mins / 60, m = mins % 60
-        return m > 0 ? "\(h)h\(m)m" : "\(h)h"
-    }
-    if let remMs = cooldown["remaining_ms"].modelNumber, remMs > 0 {
-        let mins = max(1, Int(ceil(remMs / 60000)))
-        if mins < 60 { return "\(mins)m" }
-        let h = mins / 60, m = mins % 60
-        return m > 0 ? "\(h)h\(m)m" : "\(h)h"
-    }
-    return "冷却中"
-}
-
 private struct ModelCardMetrics {
-    var isCooldown = false
-    var cooldownText = ""
     var isBalance = false
     var balanceText = ""
     var isLoading = false
@@ -131,16 +113,6 @@ private struct ModelCardMetrics {
         let usage = item["usage"]
         let status = item["status"].stringValue.isEmpty ? usage["status"].stringValue : item["status"].stringValue
         isStale = item["stale"].bool == true || usage["stale"].bool == true
-
-        let hasCooldown = status == "cooling_down"
-            || item["kind"].stringValue == "cooldown"
-            || ((SummonDate.parse(item["cooldown"]["until"].string)?.timeIntervalSinceNow ?? 0) > 0)
-        if hasCooldown {
-            isCooldown = true
-            isLow = true
-            cooldownText = modelCooldownShort(item["cooldown"])
-            return
-        }
 
         let windows = (usage["windows"].array ?? []).filter { $0["remainingPercent"].modelNumber != nil }
         let primaryPool = windows.filter { ["primary", "codex"].contains($0["limitId"].stringValue) }
@@ -273,13 +245,7 @@ struct ModelQuotaCard: View {
                     }
                 }
 
-                if m.isCooldown {
-                    Text("冷却 \(m.cooldownText)")
-                        .font(.system(size: 12, weight: .bold).monospacedDigit())
-                        .foregroundStyle(.red)
-                        .lineLimit(1)
-                    Capsule().fill(Color.red.opacity(0.8)).frame(height: 3.5)
-                } else if m.isLoading {
+                if m.isLoading {
                     HStack(spacing: 5) {
                         ProgressView().controlSize(.mini).tint(modelTint)
                         Text("读取中…").font(.system(size: 10)).foregroundStyle(.secondary)
@@ -353,10 +319,6 @@ private struct ModelUsageDetails: View {
                     if !subtitle.isEmpty { Text(subtitle).summonFont(.caption).foregroundStyle(.secondary) }
                 }
             }
-            if let until = SummonDate.parse(item["cooldown"]["until"].string), until.timeIntervalSinceNow > 0 {
-                Text("配额冷却中（剩余约 \(modelCooldownShort(item["cooldown"])) · 预计恢复：\(until.formatted(date: .abbreviated, time: .shortened))）")
-                    .summonFont(.caption).foregroundStyle(.orange)
-            }
             ForEach(Array(((usage["balances"].array ?? []) + (usage["balance"].object != nil ? [usage["balance"]] : [])).enumerated()), id: \.offset) { _, balance in Text(modelMoney(balance)).summonFont(.title2).foregroundStyle(modelTint) }
             ForEach(Array((usage["windows"].array ?? []).enumerated()), id: \.offset) { _, window in
                 VStack(alignment: .leading, spacing: 6) {
@@ -373,7 +335,7 @@ private struct ModelUsageDetails: View {
             else if usage["unsupported"].bool == true || usage["status"].stringValue == "unsupported" { Text(usage["note"].stringValue.isEmpty ? "已连接 · 未提供额度接口" : usage["note"].stringValue).summonFont(.caption).foregroundStyle(.secondary) }
             else if usage["status"].stringValue == "shared" { Text(usage["note"].stringValue).summonFont(.caption).foregroundStyle(.secondary) }
             else if usage["status"].stringValue == "error" { Text(usage["stale"].bool == true ? "上次读取 · 当前暂未更新" : (usage["error"].stringValue.isEmpty ? "暂时无法读取" : usage["error"].stringValue)).summonFont(.caption).foregroundStyle(.orange) }
-            else if (usage["windows"].array ?? []).isEmpty && (usage["balances"].array ?? []).isEmpty && usage["balance"].object == nil && usage["status"].stringValue != "cooling_down" { Text("供应商未返回额度数值").summonFont(.caption).foregroundStyle(.secondary) }
+            else if (usage["windows"].array ?? []).isEmpty && (usage["balances"].array ?? []).isEmpty && usage["balance"].object == nil { Text("供应商未返回额度数值").summonFont(.caption).foregroundStyle(.secondary) }
             if let checked = SummonDate.parse(usage["checkedAt"].string) { Text("更新于 \(checked.formatted(date: .abbreviated, time: .shortened))").summonFont(.caption).foregroundStyle(.secondary) }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -1051,9 +1013,7 @@ private func formatModelTestNotice(_ res: SummonJSONValue) -> (text: String, isW
                 let isAvailable = eng["available"].bool == true
                 let runtimeError = eng["runtime_error"].stringValue
                 let staminaText = eng["stamina"]["text"].stringValue
-                let isCooling = eng["cooldown"]["until"].string != nil && (SummonDate.parse(eng["cooldown"]["until"].string)?.timeIntervalSinceNow ?? 0) > 0
                 let statusText: String = {
-                    if isCooling { return "冷却剩 \(modelCooldownShort(eng["cooldown"]))" }
                     if isAvailable {
                         if !staminaText.isEmpty && staminaText != "ready" {
                             return staminaText.replacingOccurrences(of: "ready · ", with: "")
@@ -1068,7 +1028,7 @@ private func formatModelTestNotice(_ res: SummonJSONValue) -> (text: String, isW
                         ModelBrandImage(item: .object(["role": .string("executor"), "id": .string(engID), "kind": .string(engID)]), size: 22)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(engName).summonFont(.subheadline)
-                            Text(statusText).summonFont(.caption).foregroundStyle(isCooling ? SummonTheme.warn : (isAvailable ? modelTint : .secondary))
+                            Text(statusText).summonFont(.caption).foregroundStyle(isAvailable ? modelTint : .secondary)
                         }
                         Spacer()
                         Menu("操作") {

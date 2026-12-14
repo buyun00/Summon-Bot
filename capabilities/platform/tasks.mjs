@@ -7,7 +7,7 @@ export const taskRecords = 'room-tasks';
 const TASK_STATUSES = new Set(['active', 'waiting', 'completed', 'cancelled']);
 const TASK_INTENTS = new Set(['inquiry', 'execute']);
 const STEP_STATUSES = new Set(['pending', 'in_progress', 'waiting', 'done', 'blocked', 'skipped']);
-const LIVE_SESSION_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'awaiting_input', 'needs_input', 'stopping']);
+const LIVE_SESSION_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'awaiting_input', 'needs_input', 'stopping']);
 const WORK_QUIET_THRESHOLD_MS = 120_000;
 const HEAVY_EXEC_THRESHOLD_MS = 6_000;
 const TASK_AUDIT_IDLE_MS = 120_000;
@@ -199,7 +199,7 @@ function normalizeBusinessStatusInput(rawStatus, rawReason, existing = null) {
   const lower = text.toLowerCase();
   if (lower === 'stopped') return { status: 'cancelled', waiting_reason: explicitReason };
   if (TASK_STATUSES.has(lower)) return { status: lower, waiting_reason: explicitReason };
-  if (lower === 'pending_verify' || lower === 'cooling_down') return { status: 'active', waiting_reason: explicitReason };
+  if (lower === 'pending_verify') return { status: 'active', waiting_reason: explicitReason };
   if (lower === 'awaiting_user') return { status: 'waiting', waiting_reason: explicitReason || '等你确认' };
   return { status: 'waiting', waiting_reason: explicitReason || cleanText(text, 120) };
 }
@@ -279,8 +279,6 @@ export class TaskManager {
       AND json_extract(data,'$.status') IN ('pending','received','unknown') AND (${pendingRoom})=? LIMIT 1`);
     this.roomPendingDeliveries = platform.store.db.prepare(`SELECT data FROM records INDEXED BY task_room_delivery
       WHERE kind='platform-deliveries' AND json_extract(data,'$.status') IN ('pending','received','unknown') AND (${pendingRoom})=?`);
-    this.coolingSessions = platform.store.db.prepare(`SELECT id FROM records INDEXED BY session_status
-      WHERE kind='platform-sessions' AND json_extract(data,'$.status')='cooling_down'`);
     const times = "json_extract(data,'$.updated_at') AS updated,json_extract(data,'$.created_at') AS created";
     this.taskSessionTimes = platform.store.db.prepare(`SELECT ${times} FROM records
       WHERE kind='platform-sessions' AND json_extract(data,'$.task_id')=?
@@ -499,7 +497,7 @@ export class TaskManager {
     ]);
     const activeCount = Array.isArray(activeTasks) ? activeTasks.length : 1;
     // Exclude session-projected phases (already measured with liveSilenceInfo above) so cooling/silent sessions never spoof green liveness!
-    const nonDialoguePhases = new Set(['fast_read', 'session', 'cooling_down', 'waiting_input', 'planned']);
+    const nonDialoguePhases = new Set(['fast_read', 'session', 'waiting_input', 'planned']);
     const activeBotActivities = (roomActivities || []).filter(act =>
       !nonDialoguePhases.has(act.phase) && (
         (act.task_id && act.task_id === task.id)
@@ -515,14 +513,29 @@ export class TaskManager {
       const silence = this.platform.exec?.liveSilenceInfo?.(s.id) || null;
       const updatedMs = Date.parse(s.updated_at || s.created_at || 0) || nowMs;
       const createdMs = Date.parse(s.created_at || 0) || nowMs;
-      const silentMs = silence ? silence.silentMs : Math.max(0, nowMs - updatedMs);
+      let silentMs = silence ? silence.silentMs : Math.max(0, nowMs - updatedMs);
+      let childProg = '';
+      if (s.engine === 'pi') {
+        const children = this.platform.executions?.openChildren?.(s.id) || [];
+        for (const child of children) {
+          const childSilence = this.platform.exec?.liveSilenceInfo?.(child.id) || null;
+          const childUpdatedMs = Date.parse(child.updated_at || child.created_at || 0) || nowMs;
+          const childSilentMs = childSilence ? childSilence.silentMs : Math.max(0, nowMs - childUpdatedMs);
+          if (childSilentMs < silentMs) {
+            silentMs = childSilentMs;
+            childProg = cleanDisplayText(child.live_progress || childSilence?.lastActivity || child.work_summary || '', 110);
+          } else if (!childProg) {
+            childProg = cleanDisplayText(child.live_progress || childSilence?.lastActivity || child.work_summary || '', 110);
+          }
+        }
+      }
       const botId = s.execution_actor?.id || s.owner?.id || s.bot_id || null;
       const workSummary = cleanDisplayText(s.work_summary || '', 90);
-      const liveProg = cleanDisplayText(s.live_progress || silence?.lastActivity || '', 110);
+      const liveProg = cleanDisplayText(s.live_progress || silence?.lastActivity || childProg || '', 110);
       // Prioritize Bot's clean work_summary over raw cut-off live_progress!
       const displayText = workSummary || liveProg || '运行中';
       const heavy = isHeavySession(s, nowMs);
-      const isWorkingSess = !['cooling_down', 'needs_input', 'awaiting_input'].includes(s.status);
+      const isWorkingSess = !['needs_input', 'awaiting_input'].includes(s.status);
       if (isWorkingSess && (silentMs < bestSilentMs || (heavy && bestSilentMs >= WORK_QUIET_THRESHOLD_MS && silentMs < WORK_QUIET_THRESHOLD_MS))) {
         bestSilentMs = silentMs;
         bestActivityText = displayText;
@@ -561,9 +574,8 @@ export class TaskManager {
       }
     }
 
-    const hasCooling = liveSessions.some(s => s.status === 'cooling_down');
     const hasNeedsInput = liveSessions.some(s => ['needs_input', 'awaiting_input'].includes(s.status));
-    const hasWorkingSession = liveSessions.some(s => !['cooling_down', 'needs_input', 'awaiting_input'].includes(s.status));
+    const hasWorkingSession = liveSessions.some(s => !['needs_input', 'awaiting_input'].includes(s.status));
     const hasLiveProcess = liveSessions.length > 0;
     const hasLiveWork = hasLiveProcess || hasLiveBot;
 
@@ -575,7 +587,7 @@ export class TaskManager {
     else if (task.status === 'cancelled') state = 'cancelled';
     else if (task.gate?.locked) state = 'waiting';
     else if (hasWorkingSession || hasLiveBot) state = silentMs >= WORK_QUIET_THRESHOLD_MS ? 'quiet' : 'working';
-    else if (task.status === 'waiting' || hasCooling || hasNeedsInput) state = 'waiting';
+    else if (task.status === 'waiting' || hasNeedsInput) state = 'waiting';
     else state = (task.stalled || silentMs >= WORK_QUIET_THRESHOLD_MS) ? 'stalled' : 'idle';
 
     return {
@@ -642,16 +654,11 @@ export class TaskManager {
         workspace: s.workspace?.path || null,
         work_summary: s.work_summary || null,
         live_progress: s.live_progress || null,
-        cooldown_until: s.cooldown_until || null,
         waiting_reason: s.waiting_reason || null,
         bot_id: s.execution_actor?.id || s.bot_id || null,
         created_at: s.created_at || null,
         updated_at: s.updated_at || s.created_at || null,
       }));
-    const liveCooling = sessions.find(s => s.status === 'cooling_down') || null;
-    const runtime_status = liveCooling ? 'cooling_down' : null;
-    const cooldown_until = liveCooling?.cooldown_until || null;
-    const runtime_reason = liveCooling?.waiting_reason || null;
     const activities = roomActivities ?? (this.platform.runtime?.roomActivities?.(task.room_id, activeSessions) || []);
     const liveness = this.computeTaskLiveness(task, activities, activeTasks, liveForTask);
     const status_label = task.gate?.locked ? '等你确认' : null;
@@ -661,8 +668,6 @@ export class TaskManager {
       gate: task.gate ?? null,
       intent: normalizeIntent(task.intent),
       status_label,
-      runtime_status,
-      runtime_reason,
       liveness,
       session_ids: sessionIds,
       sessions,
@@ -672,8 +677,7 @@ export class TaskManager {
       live_summary_scope: task.live_summary_scope || (task.live_summary ? 'task' : null),
       live_summary_updated_at: task.live_summary_updated_at || null,
       alert: task.alert || null,
-      cooldown_until,
-      waiting_reason: task.gate?.locked ? (task.gate.reason || task.waiting_reason || '已到达阶段确认点') : (task.waiting_reason || runtime_reason || null),
+      waiting_reason: task.gate?.locked ? (task.gate.reason || task.waiting_reason || '已到达阶段确认点') : (task.waiting_reason || null),
       progress: {
         done,
         total,
@@ -818,7 +822,7 @@ export class TaskManager {
       const silence = primaryExec?.execution_ref?.id ? this.platform.exec?.liveSilenceInfo?.(primaryExec.execution_ref.id) : null;
       const silentMs = silence?.silentMs ?? 0;
       const isQuiet = Boolean(primaryExec && silentMs >= WORK_QUIET_THRESHOLD_MS && !substantiveActs.length);
-      const isWaiting = Boolean(primaryExec && ['cooling_down', 'needs_input', 'awaiting_input'].includes(primaryExec.status));
+      const isWaiting = Boolean(primaryExec && ['needs_input', 'awaiting_input'].includes(primaryExec.status));
       const detail = isWaiting
         ? (primaryExec.waiting_reason || '等待处理')
         : isQuiet
@@ -840,7 +844,7 @@ export class TaskManager {
 
     // Priority 3: Union of ALL live working tasks, sessions, and thinking bots (BUG-LT-17 + BUG-LT-01 root fix!)
     const workingExecs = displayExecs.filter(e => {
-      if (['cooling_down', 'needs_input', 'awaiting_input'].includes(e.status)) return false;
+      if (['needs_input', 'awaiting_input'].includes(e.status)) return false;
       const silence = this.platform.exec?.liveSilenceInfo?.(e.execution_ref?.id);
       return !silence || silence.silentMs < WORK_QUIET_THRESHOLD_MS;
     });
@@ -923,14 +927,14 @@ export class TaskManager {
       };
     }
 
-    if (primary.status === 'waiting' || primary.runtime_status === 'cooling_down') {
+    if (primary.status === 'waiting') {
       return {
         visible: true,
         tone: 'warn',
         live: false,
         title: cleanText(primary.title, 60),
         progress: gp.progress,
-        detail: cleanDisplayText(primary.waiting_reason || primary.runtime_reason || '等待中', 90),
+        detail: cleanDisplayText(primary.waiting_reason || '等待中', 90),
         started_at: null,
         silent_ms: 0,
         rail_pct: gp.railPct,
@@ -1392,7 +1396,6 @@ export class TaskManager {
         : (existing?.alert && !existing.alert.resolved
             ? { ...existing.alert, resolved: true, resolved_at: nowIso }
             : (existing?.alert ?? null)),
-      cooldown_until: null,
       waiting_reason,
       audit_count: substantiveChange ? 0 : (existing?.audit_count ?? 0),
       last_audit_at: substantiveChange ? null : (existing?.last_audit_at ?? null),
@@ -1612,15 +1615,7 @@ export class TaskManager {
       updated_at: nowIso,
     };
 
-    if (status === 'cooling_down') {
-      const summary = cleanText(meta.live_progress || '引擎配额冷却中，到点自动续跑', 140);
-      if (task.status === 'active') {
-        patch.live_summary = summary;
-        patch.live_summary_scope = 'task';
-        patch.live_summary_updated_at = nowIso;
-      }
-      patch.milestones = this.appendMilestone(task, summary, 'cooldown');
-    } else if (status === 'running') {
+    if (status === 'running') {
       if (task.status === 'active') {
         patch.audit_count = 0;
         patch.last_audit_at = null;
@@ -2017,7 +2012,6 @@ export class TaskManager {
       status_label: null,
       steps,
       alert: null,
-      cooldown_until: null,
       waiting_reason: null,
       audit_count: 0,
       last_audit_at: null,
@@ -2158,7 +2152,6 @@ export class TaskManager {
 
     const rows = this.watchdogTasks.all().map(r => JSON.parse(r.data));
     if (!rows.length) return;
-    const coolingSet = new Set(this.coolingSessions.all().map(r => r.id));
     const roomActivitiesCache = new Map();
     const roomTasksCache = new Map();
     const roomOpenPromptsCache = new Map();
@@ -2185,7 +2178,6 @@ export class TaskManager {
       // Locked gates wait patiently for the user; never auto-delete any waiting/active task (BUG-LT-21)!
       if (task.gate?.locked || task.stalled) continue;
       if (this.platform.deliveries.roomChainState(room.id)?.paused) continue;
-      if (coolingSet.size && (task.session_ids || []).some(id => coolingSet.has(id))) continue;
 
       if (!roomOpenPromptsCache.has(room.id)) {
         roomOpenPromptsCache.set(room.id, this.platform.room?.listOpenPrompts?.(room.id) || []);

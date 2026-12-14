@@ -867,7 +867,6 @@ fun ConversationListScreen(
                     if (slots.isNotEmpty()) {
                         val shownIds = slots.map { it.tank["id"].stringValue }.toSet()
                         val hiddenTanks = quotaTanks.filter { it["id"].stringValue !in shownIds }
-                        val hiddenCool = hiddenTanks.any { it["status"].stringValue == "cooling_down" || it["kind"].stringValue == "cooldown" }
                         val hiddenAlert = hiddenTanks.any { it["alert"].bool == true }
                         Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -880,11 +879,7 @@ fun ConversationListScreen(
                                 }
                             }
                             if (hiddenTanks.isNotEmpty()) {
-                                val badgeColor = when {
-                                    hiddenCool -> MaterialTheme.colorScheme.error
-                                    hiddenAlert -> palette.warn
-                                    else -> palette.textSecondary
-                                }
+                                val badgeColor = if (hiddenAlert) palette.warn else palette.textSecondary
                                 Text(
                                     "+${hiddenTanks.size}",
                                     fontSize = 9.5.sp,

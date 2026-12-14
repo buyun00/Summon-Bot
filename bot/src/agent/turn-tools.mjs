@@ -242,7 +242,7 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
   const { inbox, conversation, runId } = job;
   const piWatch = isPiSession ? engine.getPiWatch(conversation.session_id) : null;
   let cycleExecCount = 0;
-  const piDisallowedTools = new Set(['send', 'create_bot', 'create_room', 'configure_room', 'configure_bot', 'set_wakeup', 'record_memory', 'manage_settings', 'manage_update', 'manage_hub', 'manage_webhooks']);
+  const piDisallowedTools = new Set(['send', 'configure_session', 'create_bot', 'create_room', 'configure_room', 'configure_bot', 'set_wakeup', 'record_memory', 'manage_settings', 'manage_update', 'manage_hub', 'manage_webhooks']);
   const eggbotAllowedTools = new Set(['find', 'read', 'send', 'create_bot', 'configure_bot', 'create_room', 'configure_room', 'save_file', 'record_memory', 'manage_field', 'manage_settings']);
   const specs = isPiSession
     ? engine.toolSpecs.filter(spec => !piDisallowedTools.has(spec.name))
@@ -409,5 +409,7 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
     }
   }
 
-  return { tools, refreshToolProgress };
+  const isPiToolsExhausted = () => Boolean(isPiSession && piWatch && piWatch.stepCount >= PI_STEP_HARD_LIMIT);
+
+  return { tools, refreshToolProgress, isPiToolsExhausted };
 }

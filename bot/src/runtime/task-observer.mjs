@@ -13,12 +13,9 @@ const FIRST_MUTATION_MIN_MS = 10_000;
 const BATCH_EVENT_THRESHOLD = 8;
 const ALERT_COOLDOWN_MS = 90_000;
 const ESCALATION_COOLDOWN_MS = 180_000;
-const SILENCE_CHECK_MS = 30_000;
-const SILENCE_WARN_MS = 180_000;
-const SILENCE_CRITICAL_MS = 360_000;
 const MAX_HISTORY_PAIRS = 24;
 const MAX_PENDING_DELTA = 28;
-const LIVE_SESSION_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'cooling_down', 'needs_input', 'awaiting_input']);
+const LIVE_SESSION_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'needs_input', 'awaiting_input']);
 
 // Immutable platform-shared system prompt across all rooms for maximum KV-Cache hit.
 const observerSystemPrompt = [
@@ -167,9 +164,7 @@ export class TaskObserver {
       lastAlertAtByKind: new Map(),
       lastEscalationAtByKind: new Map(),
       heartbeatTimer: null,
-      silenceTimer: null,
       lastSignalAtMs: Date.now(),
-      silenceAlertLevelBySession: new Map(),
       controller: null,
       lastSignalSessionByTask: new Map(),
       lastSignalSessionId: null,
@@ -228,7 +223,6 @@ export class TaskObserver {
     }
     const nowMs = Date.now();
     track.lastSignalAtMs = nowMs;
-    track.silenceAlertLevelBySession.delete(sessionId);
     const elapsedSec = Math.max(0, Math.round((nowMs - track.createdAtMs) / 1000));
 
     if (signal.type === 'started') {
@@ -236,7 +230,6 @@ export class TaskObserver {
         pushPendingDelta(track, `[+${elapsedSec}s ${sessionTag}] 启动`, false);
         this.armHeartbeat(track);
       }
-      this.armSilenceWatchdog(track);
       return;
     }
 
@@ -292,7 +285,6 @@ export class TaskObserver {
     } else {
       this.armHeartbeat(track);
     }
-    this.armSilenceWatchdog(track);
   }
 
   onStagedProposal(roomId, proposal) {
@@ -384,49 +376,6 @@ export class TaskObserver {
       }
     }, delayMs);
     track.heartbeatTimer.unref?.();
-  }
-
-  armSilenceWatchdog(track) {
-    if (track.silenceTimer || this.closed) return;
-    track.silenceTimer = setTimeout(() => this.checkTrackSilence(track), SILENCE_CHECK_MS);
-    track.silenceTimer.unref?.();
-  }
-
-  // Deterministic silence watchdog: writes panel & alert directly without re-feeding LLM (BUG-LT-28)
-  checkTrackSilence(track) {
-    track.silenceTimer = null;
-    if (this.closed || !this.tracks.has(track.roomId)) return;
-    const tasks = (this.platform.tasks?.rawForRoom?.(track.roomId) || []).filter(t => t.status === 'active');
-    if (!tasks.length) return;
-
-    let anyLive = false;
-    for (const task of tasks) {
-      for (const sid of task.session_ids || []) {
-        const info = this.platform.exec?.liveSilenceInfo?.(sid);
-        if (!info) continue;
-        anyLive = true;
-        const prevLevel = track.silenceAlertLevelBySession.get(info.sessionId) || 0;
-        const nextLevel = info.silentMs >= SILENCE_CRITICAL_MS ? 2 : info.silentMs >= SILENCE_WARN_MS ? 1 : 0;
-        if (nextLevel <= prevLevel) continue;
-        track.silenceAlertLevelBySession.set(info.sessionId, nextLevel);
-        const silentSec = Math.round(info.silentMs / 1000);
-        const silentMin = (info.silentMs / 60_000).toFixed(1);
-        const shortSid = String(info.sessionId).slice(0, 8);
-        const severity = nextLevel >= 2 ? 'critical' : 'warn';
-        const lastAct = (info.lastActivity || '未知').slice(0, 80);
-        const summary = `会话 ${info.engine}/${shortSid} 已连续 ${silentSec} 秒（约 ${silentMin} 分钟）无任何输出或工具信号，疑似子命令挂起或静默卡死（最后动作：${lastAct}）。`;
-        this.platform.tasks.recordObserverPanel(task.id, {
-          live_summary: `疑似静默卡滞（${silentSec}s 无输出）：${lastAct}`,
-        });
-        this.platform.tasks.deliverTaskAlert(task.id, {
-          severity,
-          kind: 'stall',
-          summary,
-          suggested_action: nextLevel >= 2 ? 'hard_redirect' : 'inspect',
-        }, { sessionId: info.sessionId });
-      }
-    }
-    if (anyLive) this.armSilenceWatchdog(track);
   }
 
   scheduleFlush(track, { minGapMs = MIN_FLUSH_GAP_MS, force = false } = {}) {
@@ -670,7 +619,6 @@ export class TaskObserver {
     const track = this.tracks.get(roomId);
     if (!track) return;
     clearTimeout(track.heartbeatTimer);
-    clearTimeout(track.silenceTimer);
     try { track.controller?.abort(); } catch {}
     this.tracks.delete(roomId);
   }

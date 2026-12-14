@@ -232,6 +232,8 @@ export class Calls {
       ...(Number.isInteger(receipt.exit_code) ? { exit_code: receipt.exit_code } : {}),
       ...(receipt.exit_signal ? { exit_signal: receipt.exit_signal } : {}),
       ...(receipt.code ? { code: receipt.code } : {}),
+      ...(Number.isFinite(receipt.retry_after_ms) ? { retry_after_ms: receipt.retry_after_ms } : {}),
+      ...(receipt.steer_note ? { steer_note: receipt.steer_note } : {}),
       ...(receipt.error ? { error: receipt.error } : {}) };
     const meta = this.sessionMeta?.(target) || null;
     return this.store.save('platform-events', { id: keyOf('call', call.id, position), kind: 'event', type: 'call.receipt',

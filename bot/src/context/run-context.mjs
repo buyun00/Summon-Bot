@@ -347,6 +347,7 @@ export async function contextBoundary(runtime, job) {
         ...(work.live_progress ? { live_progress: work.live_progress } : {}),
         ...(isLiveWork && Array.isArray(work.recent_progress) && work.recent_progress.length ? { recent_progress: work.recent_progress } : {}),
         can_steer: Boolean(work.can_steer),
+        steer_mode: work.engine === 'pi' ? 'live' : (work.steer_mode || (work.can_steer ? 'live' : 'none')),
         can_continue: Boolean(work.can_continue),
         control: work.control, latest_call_id: work.latest_call_id,
         ...(descendants.length ? { descendants: descendants.map(child => ({

@@ -58,7 +58,6 @@ export async function compactEnginesSnapshot(platform, { fresh = false } = {}) {
   const list = platform.engines.list({ fresh });
   return Promise.all(list.map(async item => {
     const tiers = platform.models.engineTiersFor(catalog, item.id);
-    const cooldown = platform.exec?.engineCooldown?.(item.id) || null;
     const stamina = platform.models.engineStaminaSummary?.(item, catalog) || null;
     let discovered = { source: 'preset', models: [] };
     if (item.available || item.installed) {
@@ -81,7 +80,6 @@ export async function compactEnginesSnapshot(platform, { fresh = false } = {}) {
       available: item.available,
       env_slots: item.env_slots,
       ...(item.runtime_error ? { runtime_error: item.runtime_error } : {}),
-      ...(cooldown ? { cooldown } : {}),
       ...(stamina ? { stamina } : {}),
       tiers,
       model_source: discovered.source,
@@ -257,7 +255,7 @@ export const modelEngineSettingActions = new Map(Object.entries({
     if (updated?.available) platform.models.ensureEngineRouting(args.engine_id);
     if (!platform.models.closing) void platform.models.refreshUsage(false).catch(() => {});
     return {
-      engine: { ...updated, cooldown: platform.exec?.engineCooldown?.(updated.id) || null },
+      engine: updated,
     };
   },
 
@@ -276,7 +274,7 @@ export const modelEngineSettingActions = new Map(Object.entries({
     platform.nerves?.onEngineChanged?.(saved.id, { reason: 'acp_saved', enabled: Boolean(saved.enabled) });
     if (saved?.available) platform.models.ensureEngineRouting(saved.id);
     return {
-      engine: { ...saved, cooldown: platform.exec?.engineCooldown?.(saved.id) || null },
+      engine: saved,
     };
   },
 

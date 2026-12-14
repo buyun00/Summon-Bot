@@ -1,10 +1,29 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const windows = process.platform === 'win32';
 const emit = (type, fields = {}) => process.stdout.write(JSON.stringify({ summonEvent: { type, ...fields } }) + '\n');
+
+function killChildTree(child) {
+  if (!child?.pid) {
+    try { child?.kill(); } catch {}
+    return;
+  }
+  if (windows) {
+    try {
+      const killer = spawn(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/pid', String(child.pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+      killer.on('error', () => { try { child.kill(); } catch {} });
+      return;
+    } catch {}
+  }
+  try { child.kill('SIGTERM'); } catch {}
+  setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 500).unref?.();
+}
 
 const EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/i;
 const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
@@ -117,6 +136,9 @@ async function runSingleProcess(payload, sessionId, initialText, initialResource
   let error = null;
   let lastProgressAt = 0;
   let lastSessionId = sessionId || null;
+  let resultSucceeded = false;
+  let exitGraceTimer = null;
+  let exitResolved = false;
 
   const errRl = createInterface({ input: child.stderr, crlfDelay: Infinity });
   errRl.on('line', line => {
@@ -127,16 +149,39 @@ async function runSingleProcess(payload, sessionId, initialText, initialResource
     emit('progress', { text: trimmed.slice(0, 400), phase: 'stderr' });
   });
 
-  const exitPromise = new Promise(resolve => {
-    child.once('error', err => resolve({ error: `无法启动 agy：${err.message}` }));
-    child.once('close', (code, signal) => resolve({ code, signal }));
-  });
+  let resolveExit;
+  const exitPromise = new Promise(resolve => { resolveExit = resolve; });
+  const finishExit = value => {
+    if (exitResolved) return;
+    exitResolved = true;
+    clearTimeout(exitGraceTimer);
+    resolveExit(value);
+  };
+  const outRl = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const armExitGrace = (fallbackOutcome = null) => {
+    if (exitGraceTimer || exitResolved) return;
+    exitGraceTimer = setTimeout(() => {
+      if (exitResolved) return;
+      try { outRl.close(); } catch {}
+      try { errRl.close(); } catch {}
+      try { child.stdout?.destroy(); } catch {}
+      try { child.stderr?.destroy(); } catch {}
+      try { child.stdin?.destroy(); } catch {}
+      killChildTree(child);
+      finishExit(fallbackOutcome || { code: resultSucceeded ? 0 : null, signal: resultSucceeded ? null : 'SIGTERM', forced: true });
+    }, 1500);
+    exitGraceTimer.unref?.();
+  };
+
+  child.once('error', err => finishExit({ error: `无法启动 agy：${err.message}` }));
+  child.once('exit', (code, signal) => armExitGrace({ code, signal, forced: true }));
+  child.once('close', (code, signal) => finishExit({ code, signal }));
 
   if (!writeUserTurn(child, initialText, initialResources)) {
     try { child.stdin.end(); } catch {}
+    armExitGrace();
   }
 
-  const outRl = createInterface({ input: child.stdout, crlfDelay: Infinity });
   for await (const line of outRl) {
     if (!line.trimStart().startsWith('{')) {
       turnDeltas = (turnDeltas + line + '\n').slice(-24_000);
@@ -194,9 +239,11 @@ async function runSingleProcess(payload, sessionId, initialText, initialResource
       turnDeltas = '';
 
       if (status !== 'SUCCESS') {
+        resultSucceeded = false;
         error = r.error || (status === 'CANCELED' || status === 'INTERRUPTED' ? null : `agy returned status ${status}`);
         if ((status === 'CANCELED' || status === 'INTERRUPTED') && !pendingInterruptText) stopping = true;
         try { child.stdin.end(); } catch {}
+        armExitGrace();
         continue;
       }
 
@@ -206,18 +253,23 @@ async function runSingleProcess(payload, sessionId, initialText, initialResource
         const nextRes = typeof nextItem === 'object' ? (nextItem.resources || []) : [];
         emit('progress', { text: '收到追加纠偏，继续执行…' });
         if (!writeUserTurn(child, nextText, nextRes)) {
+          resultSucceeded = true;
           try { child.stdin.end(); } catch {}
+          armExitGrace();
         }
       } else {
+        resultSucceeded = true;
         try { child.stdin.end(); } catch {}
+        armExitGrace();
       }
     }
   }
 
   const outcome = await exitPromise;
+  clearTimeout(exitGraceTimer);
   activeChild = null;
   turnInFlight = false;
-  return { outcome, lastSessionId, finalText, turnDeltas, error, stderrTail };
+  return { outcome, lastSessionId, finalText, turnDeltas, error, stderrTail, resultSucceeded };
 }
 
 async function run(payload) {
@@ -241,7 +293,7 @@ async function run(payload) {
 
   ending = true;
   let error = lastRun.error || lastRun.outcome.error;
-  if (!error && !stopping && lastRun.outcome.code !== 0) {
+  if (!error && !stopping && !lastRun.resultSucceeded && lastRun.outcome.code !== 0) {
     error = lastRun.stderrTail.trim() || `agy exited with ${lastRun.outcome.signal || `code ${lastRun.outcome.code}`}`;
   }
   const result = (lastRun.finalText || lastRun.turnDeltas).trim();
@@ -264,7 +316,7 @@ stdinRl.on('line', line => {
       pendingInterruptText = null;
       queuedMessages.length = 0;
       try { activeChild?.stdin?.end(); } catch {}
-      try { activeChild?.kill(); } catch {}
+      killChildTree(activeChild);
     } else if (!stopping && !ending && typeof msg.summonInput.text === 'string' && msg.summonInput.text.trim()) {
       const nextItem = {
         text: msg.summonInput.text.trim(),
@@ -275,7 +327,7 @@ stdinRl.on('line', line => {
         queuedMessages.length = 0;
         emit('progress', { text: '收到硬改道指令，正在中断当前跑偏轮次…' });
         try { activeChild.stdin?.end(); } catch {}
-        try { activeChild.kill(); } catch {}
+        killChildTree(activeChild);
       } else if (!turnInFlight && activeChild?.stdin?.writable) {
         writeUserTurn(activeChild, nextItem.text, nextItem.resources);
       } else {

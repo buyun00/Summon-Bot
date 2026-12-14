@@ -1090,7 +1090,6 @@ struct ConversationListView: View {
         let slots = modelQuotaSidebarSlots(from: store.modelSummary)
         let shownIDs = Set(slots.map { $0.tank["id"].stringValue })
         let hiddenTanks = allTanks.filter { !shownIDs.contains($0["id"].stringValue) }
-        let hiddenCool = hiddenTanks.contains { $0["status"].stringValue == "cooling_down" || $0["kind"].stringValue == "cooldown" }
         let hiddenAlert = hiddenTanks.contains { $0["alert"].bool == true }
         let columns = slots.count <= 1
             ? [GridItem(.flexible())]
@@ -1107,7 +1106,7 @@ struct ConversationListView: View {
                         }
                     }
                     if !hiddenTanks.isEmpty {
-                        let badgeColor: Color = hiddenCool ? .red : (hiddenAlert ? SummonTheme.warn : .secondary)
+                        let badgeColor: Color = hiddenAlert ? SummonTheme.warn : .secondary
                         Text("+\(hiddenTanks.count)")
                             .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
                             .foregroundStyle(badgeColor)

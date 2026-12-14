@@ -86,6 +86,7 @@ export class BotRuntime {
       }
     }
     this.recoverInputs();
+    this.reconcileOrphanPiSessions();
     this.interval = setInterval(() => this.wake(), 1000);
     this.interval.unref();
     this.wake();
@@ -161,10 +162,84 @@ export class BotRuntime {
     for (const id of owners) {
       const run = inbox.run(id);
       const conversation = inbox.conversation(run.conversation_id);
-      if (run.state !== 'waiting' || !run.result || conversation?.kind !== 'room' || inbox.hasOpenWaits(id) ||
+      if (run.state !== 'waiting' || !run.result || !['room', 'pi'].includes(conversation?.kind) || inbox.hasOpenWaits(id) ||
           run.route_ids.some(route => inbox.store.getRecord(R.route, route)?.state === 'pending')) continue;
       inbox.putRun({ id, state: 'completed' });
       this.stageInputs(inbox, conversation, id, 'completed', run.result);
+    }
+  }
+
+  reconcileOrphanPiSessions() {
+    const activeSessions = this.platform.activeSessionRecords?.() || [];
+    for (const session of activeSessions) {
+      if (session.engine !== 'pi') continue;
+      const botId = session.execution_actor?.id || session.bot_id;
+      const inbox = botId ? this.inboxes.get(botId) : null;
+      if (!inbox) continue;
+      const convId = session.conversation_id || session.id;
+      const conversation = inbox.conversation(convId) || null;
+      const activeRuns = conversation ? inbox.runsInStates([...activeRunStates], conversation.id) : [];
+      const isLiveRun = run => {
+        if (run.state !== 'waiting') return true;
+        if (inbox.hasOpenWaits(run.id)) return true;
+        return (run.route_ids || []).some(routeId => inbox.store.getRecord(R.route, routeId)?.state === 'pending');
+      };
+      if (conversation && activeRuns.length) {
+        const hollowWaiting = activeRuns.filter(run => run.state === 'waiting' && !isLiveRun(run));
+        if (hollowWaiting.length) {
+          inbox.store.transaction(() => {
+            for (const run of hollowWaiting) {
+              inbox.putRun({ id: run.id, state: run.result ? 'completed' : 'stopped' });
+            }
+          });
+        }
+      }
+      if (activeRuns.some(isLiveRun)) continue;
+
+      if (conversation) {
+        const danglingInputs = inbox.list(R.input, 'conversation_id', conversation.id)
+          .filter(inp => !terminalCallStates.has(inp.status) || inp.status === 'unknown');
+        if (danglingInputs.length) {
+          inbox.store.transaction(() => {
+            for (const inp of danglingInputs) {
+              inbox.store.putRecord(R.input, { ...inp, status: 'failed', receipt_pending: 'saved', queued_receipts: undefined });
+            }
+          });
+        }
+      }
+
+      const hasOpenChildren = (this.platform.executions?.openChildren?.(session.id) || []).length > 0;
+      const safeToDisconnect = !hasOpenChildren;
+      const errorText = '后台服务重启或异常中断后该 Pi 会话已无活跃任务，可按需用 send_input(kind:"next") 续跑或另开新会话。';
+      const ts = now();
+      const latestCall = session.latest_call_id ? this.platform.store.get('platform-calls', session.latest_call_id) : null;
+      if (latestCall && (!terminalCallStates.has(latestCall.status) || latestCall.status === 'unknown')) {
+        try {
+          this.platform.recordReceipt(latestCall.id, {
+            status: 'failed',
+            code: 'interrupted_by_restart',
+            safe_to_disconnect: safeToDisconnect,
+            can_steer: false,
+            can_continue: true,
+            error: errorText,
+            position: recordKey('pi', latestCall.id, 'recovered:orphan'),
+          }, session.id);
+        } catch {}
+      }
+      const refreshed = this.platform.store.get('platform-sessions', session.id);
+      if (refreshed && this.platform.isActiveSession(refreshed)) {
+        this.platform.store.save('platform-sessions', {
+          id: session.id,
+          status: 'failed',
+          live_progress: null,
+          pending_input: [],
+          can_steer: false,
+          can_continue: true,
+          safe_to_disconnect: safeToDisconnect,
+          last_error: { code: 'interrupted_by_restart', message: errorText },
+          updated_at: ts,
+        });
+      }
     }
   }
 
@@ -638,9 +713,16 @@ export class BotRuntime {
           error: diagnostic,
           ...(transportRetry && { transport_retry: transportRetry }),
           ...(transientRetry && { transient_retry: transientRetry }) });
+        const processedSet = new Set(latestRun.processed_event_ids || []);
+        const pendingRouteEventIds = inbox.pending()
+          .filter(route => route.run_id === run.id)
+          .map(route => route.event_id);
+        const unprocessedIds = [...new Set([
+          ...(Array.isArray(job.currentCycleEventIds) ? job.currentCycleEventIds : []),
+          ...pendingRouteEventIds,
+        ])].filter(id => !processedSet.has(id));
         if (finalState === 'suspended') {
-          const sourceIds = [...new Set([...(latestRun.injected_event_ids || []), ...(latestRun.pending_event_ids || [])])];
-          for (const eventId of sourceIds) {
+          for (const eventId of unprocessedIds) {
             this.platform.deliveries.recordWakeupOutcome(eventId, bot.id, { outcome: 'failed', error: code });
             const ev = inbox.event(eventId);
             if (ev?.type === 'call.receipt' && ev.target?.kind === 'session') {
@@ -659,7 +741,7 @@ export class BotRuntime {
         }
         if (roomRevoked) this.discard(inbox, inbox.pending().filter(route => route.run_id === run.id), 'access_revoked');
         if (!retry && !stopped && conversation.kind === 'room' && conversation.space.kind === 'room')
-          this.platform.deliveries.releaseSuspendedObservation(bot.id, conversation.space.id, inbox.run(run.id).pending_event_ids);
+          this.platform.deliveries.releaseSuspendedObservation(bot.id, conversation.space.id, unprocessedIds);
         if (suppressReceipt) {
           for (const input of inbox.list(R.input, 'run_id', run.id)) {
             if (!terminalCallStates.has(input.status)) {
@@ -668,7 +750,15 @@ export class BotRuntime {
           }
         } else if ((!retry && !stopped) || explicitInterrupt || (controlStopped && (this.targetPaused(conversationRef(conversation.id)) ||
             conversation.session_id && this.targetPaused(sessionRef(conversation.session_id))))) {
-          this.stageInputs(inbox, conversation, run.id, controlStopped ? 'stopped' : roomRevoked ? 'failed' : 'unknown');
+          const isSuspendedPi = Boolean(conversation.session_id && !controlStopped && !roomRevoked);
+          const stageStatus = controlStopped ? 'stopped' : (roomRevoked || isSuspendedPi) ? 'failed' : 'unknown';
+          const stageOptions = isSuspendedPi
+            ? {
+                safeToDisconnect: (this.platform.executions?.openChildren?.(conversation.session_id) || []).length === 0,
+                error: diagnostic?.message || code,
+              }
+            : {};
+          this.stageInputs(inbox, conversation, run.id, stageStatus, undefined, stageOptions);
           this.flushInputs(inbox);
         }
         if (piSessionId && !retry) {
@@ -695,10 +785,22 @@ export class BotRuntime {
       }
     }).catch(error => {
       const transient = error.status === 503;
-      if (!transient && conversation.kind === 'room' && conversation.space.kind === 'room')
-        this.platform.deliveries.releaseSuspendedObservation(bot.id, conversation.space.id, inbox.run(run.id).pending_event_ids);
+      const latestRun = inbox.run(run.id);
+      if (!transient && conversation.kind === 'room' && conversation.space.kind === 'room') {
+        const processedSet = new Set(latestRun?.processed_event_ids || []);
+        const pendingIds = inbox.pending().filter(route => route.run_id === run.id).map(route => route.event_id).filter(id => !processedSet.has(id));
+        this.platform.deliveries.releaseSuspendedObservation(bot.id, conversation.space.id, pendingIds);
+      }
       inbox.putRun({ id: run.id, state: transient ? 'retry' : 'suspended', retry_at: transient ? new Date(Date.now() + 30000).toISOString() : null,
         error: this.clean.error(cleanError(error)) });
+      if (!transient && conversation.session_id) {
+        const hasOpenChildren = (this.platform.executions?.openChildren?.(conversation.session_id) || []).length > 0;
+        this.stageInputs(inbox, conversation, run.id, 'failed', undefined, {
+          safeToDisconnect: !hasOpenChildren,
+          error: error?.message || error?.code || 'runtime_error',
+        });
+        this.flushInputs(inbox);
+      }
       this.emit('engine.runtime_error', { bot_id: bot.id, run_id: run.id, ...this.clean.error(cleanError(error)) });
     }).finally(() => { this.starting.delete(conversation.id); }));
   }
@@ -715,7 +817,10 @@ export class BotRuntime {
     if (session) controls.push({ target: session, control_version: authority?.control?.control_version });
     const context = () => {
       const latest = inbox.run(run.id);
-      const event_ids = latest.injected_event_ids;
+      const cycleIds = Array.isArray(job.currentCycleEventIds) && job.currentCycleEventIds.length
+        ? job.currentCycleEventIds
+        : null;
+      const event_ids = cycleIds || latest.injected_event_ids;
       const source = event_ids.map(id => inbox.event(id)).find(event => event?.author?.kind === 'user');
       return { actor, execution_actor: actor, controls, submitted_by: latest.submitted_by || source?.author || actor,
         input_refs: [], signal: controller.signal, origin: { bot_id: bot.id, conversation_id: conversation.id, run_id: run.id,
@@ -767,6 +872,8 @@ export class BotRuntime {
       pendingFastReadNotices: [],
       toolCallCount: 0,
       lastToolName: null,
+      currentCycleEventIds: [],
+      cycleOpenedSession: false,
       canRetainAuthorizationView: runContext.canRetainAuthorizationView,
       onModelStep: ({ toolCount, lastTool, hasReceipt }) => {
         let text;
@@ -875,12 +982,12 @@ export class BotRuntime {
     return sessionInput.acceptInput(destination, call, input, kind, runId);
   }
 
-  stageInputs(inbox, conversation, runId, status, result) {
-    return sessionInput.stageInputs(this, inbox, conversation, runId, status, result);
+  stageInputs(inbox, conversation, runId, status, result, options) {
+    return sessionInput.stageInputs(this, inbox, conversation, runId, status, result, options);
   }
 
-  stageInput(inbox, conversation, input, status, result) {
-    return sessionInput.stageInput(inbox, conversation, input, status, result);
+  stageInput(inbox, conversation, input, status, result, options) {
+    return sessionInput.stageInput(inbox, conversation, input, status, result, options);
   }
 
   flushInputs(inbox) {
