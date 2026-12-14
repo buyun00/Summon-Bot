@@ -1,6 +1,7 @@
 import { eggbotRole, summonHubRoomId } from '../bot-management/roles.mjs';
 import { validateBotRelPath, writeBotFolderFile } from '../bot-management/folders.mjs';
 import { writeHostProfile } from '../memory/store.mjs';
+import { detectPlaintextSecret } from '../shared/redaction.mjs';
 import { botRecords } from '../bot-management/service.mjs';
 import { waitRecords } from './calls.mjs';
 import { idOf, identity, readTools, reject, validateTool } from './contract.mjs';
@@ -217,6 +218,12 @@ export async function executeTool(platform, name, rawArgs, input) {
           break;
         }
       }
+      const hit = platform.redact?.detectSecret
+        ? platform.redact.detectSecret(content, { strict: false })
+        : detectPlaintextSecret(content, { strict: false });
+      if (hit) {
+        reject('plaintext_secret_forbidden', `共享知识库禁止写入明文密钥或凭据（检测到${hit.label}）；请改用 {{vault:<id>.<key>}} 句柄引用。`, 400);
+      }
       const written = platform.knowledge.write(targetPath, content);
       platform.rebuildKnowledgeIndex();
       platform.emit('knowledge');
@@ -254,6 +261,12 @@ export async function executeTool(platform, name, rawArgs, input) {
       }
       const content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
       if (typeof content !== 'string') reject('invalid_content', 'Provide text content when saving into a Bot folder');
+      const botSecretHit = platform.redact?.detectSecret
+        ? platform.redact.detectSecret(content, { strict: false })
+        : detectPlaintextSecret(content, { strict: false });
+      if (botSecretHit) {
+        reject('plaintext_secret_forbidden', `Bot 文件（技能/脚本/记忆）禁止写入明文密钥或凭据（检测到${botSecretHit.label}）；请改用 env / api_grants 或 {{vault:<id>.<key>}} 句柄。`, 400);
+      }
       const written = writeBotFolderFile(platform.dataRoot, targetBot.id, cleanPath, content);
       if (written.path.startsWith('skills/')) platform.rebuildKnowledgeIndex();
       if (written.path === 'instructions.md') {
@@ -292,6 +305,19 @@ export async function executeTool(platform, name, rawArgs, input) {
       return { result, call_id: record.id };
     }
     const source = name === 'save_file' ? args.content_or_source?.source : null;
+    const assertNoRoomSecretText = roomText => {
+      if (typeof roomText !== 'string' || !roomText) return;
+      const roomSecretHit = platform.redact?.detectSecret
+        ? platform.redact.detectSecret(roomText, { strict: false })
+        : detectPlaintextSecret(roomText, { strict: false });
+      if (roomSecretHit) {
+        reject('plaintext_secret_forbidden', `群共享文件禁止写入明文密钥或凭据（检测到${roomSecretHit.label}）；请改用 {{vault:<id>.<key>}} 句柄引用。`, 400);
+      }
+    };
+    if (name === 'save_file' && args.space?.kind === 'room' && !source) {
+      const roomText = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
+      assertNoRoomSecretText(roomText);
+    }
     let workspaceFile;
     if (source?.kind === 'workspace') {
       const workspace = platform.projectFileAccess(source, context);
@@ -299,6 +325,17 @@ export async function executeTool(platform, name, rawArgs, input) {
       if (platform.projectFileAccess(source, context).root !== workspace.root) {
         reject('workspace_changed', 'The execution directory grant changed while collecting the file', 409);
       }
+      if (name === 'save_file' && args.space?.kind === 'room' && workspaceFile?.bytes && workspaceFile.bytes.length <= 512 * 1024) {
+        const probeLen = Math.min(workspaceFile.bytes.length, 4096);
+        let looksBinary = false;
+        for (let i = 0; i < probeLen; i++) {
+          if (workspaceFile.bytes[i] === 0) { looksBinary = true; break; }
+        }
+        if (!looksBinary) assertNoRoomSecretText(workspaceFile.bytes.toString('utf8'));
+      }
+    } else if (name === 'save_file' && args.space?.kind === 'room' && source?.kind === 'file') {
+      const existingFile = platform.files.get(source.id);
+      if (typeof existingFile?.content === 'string') assertNoRoomSecretText(existingFile.content);
     }
     if (name === 'configure_bot' && args.model !== undefined) {
       if (context.session) reject('configuration_forbidden', 'This Session has no Bot configuration authority', 403);

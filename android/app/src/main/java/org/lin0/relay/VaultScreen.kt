@@ -46,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,8 +79,10 @@ private val VAULT_CATEGORIES = listOf(
 
 private data class VaultFieldDraft(
     val key: String = "",
+    val originalKey: String = "",
     val label: String = "",
     val value: String = "",
+    val hasExisting: Boolean = false,
     val secret: Boolean = true,
     val envName: String = "",
 )
@@ -95,21 +98,34 @@ fun VaultScreen(
     val clipboard = LocalClipboardManager.current
 
     var items by remember { mutableStateOf<List<SummonVaultItem>>(emptyList()) }
+    var protectionLabel by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var revealedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var revealedValues by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var notice by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var editingItem by remember { mutableStateOf<SummonVaultItem?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<SummonVaultItem?>(null) }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            revealedKeys = emptySet()
+            revealedValues = emptyMap()
+        }
+    }
+
     suspend fun reload() {
         if (!store.protocolReady) return
         loading = true
         error = null
         try {
-            items = store.fetchVaultItems()
+            val (label, loaded) = store.fetchVault()
+            protectionLabel = label
+            items = loaded
+            revealedKeys = emptySet()
+            revealedValues = emptyMap()
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             error = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "加载凭据保险箱失败。"
@@ -130,6 +146,7 @@ fun VaultScreen(
                 || item.id.lowercase().contains(needle)
                 || item.displayCategory.lowercase().contains(needle)
                 || item.note.orEmpty().lowercase().contains(needle)
+                || item.allowedHosts.any { it.lowercase().contains(needle) }
                 || item.fields.any { f ->
                     f.key.lowercase().contains(needle)
                         || f.displayLabel.lowercase().contains(needle)
@@ -157,7 +174,7 @@ fun VaultScreen(
                 ) {
                     Icon(Icons.Filled.Lock, null, tint = palette.ok, modifier = Modifier.padding(top = 2.dp).size(18.dp))
                     Text(
-                        "仅本人可在此查看明文。AI 只能看到目录与 {{vault:id.key}} 占位符，执行命令时由网关在受控执行边界内安全替换，明文绝不进入模型上下文。",
+                        "${protectionLabel ?: "本机加密存储"} · 点击小眼睛按需解密查看。AI 只能看到目录与 {{vault:id.key}} 占位符，执行命令或代理请求时由宿主机在安全边界内注入，明文绝不进入模型上下文。",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textSecondary,
                     )
@@ -235,10 +252,20 @@ fun VaultScreen(
                             if (!item.note.isNullOrBlank()) {
                                 Text(item.note, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
                             }
+                            if (item.allowedHosts.isNotEmpty()) {
+                                Text(
+                                    "代理白名单：${item.allowedHosts.joinToString(", ")}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = palette.textSecondary,
+                                )
+                            }
                             item.fields.forEach { field ->
                                 HorizontalDivider(color = palette.hairline)
                                 val revealKey = "${item.id}.${field.key}"
-                                val isMasked = field.secret && revealKey !in revealedKeys
+                                val isRevealed = !field.secret || (revealKey in revealedKeys && revealKey in revealedValues)
+                                val isMasked = field.secret && !isRevealed
+                                val displayValue = if (field.secret) revealedValues[revealKey].orEmpty() else field.value.orEmpty()
                                 val placeholder = field.placeholder?.takeIf { it.isNotBlank() } ?: "{{vault:${item.id}.${field.key}}}"
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(
@@ -263,13 +290,28 @@ fun VaultScreen(
                                         if (field.secret) {
                                             IconButton(
                                                 onClick = {
-                                                    revealedKeys = if (revealKey in revealedKeys) revealedKeys - revealKey else revealedKeys + revealKey
+                                                    if (revealKey in revealedKeys) {
+                                                        revealedKeys = revealedKeys - revealKey
+                                                        revealedValues = revealedValues - revealKey
+                                                    } else {
+                                                        scope.launch {
+                                                            error = null
+                                                            try {
+                                                                val value = store.revealVaultField(item.id, field.key)
+                                                                revealedValues = revealedValues + (revealKey to value)
+                                                                revealedKeys = revealedKeys + revealKey
+                                                            } catch (e: Exception) {
+                                                                if (e is CancellationException) throw e
+                                                                error = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "读取明文失败。"
+                                                            }
+                                                        }
+                                                    }
                                                 },
                                                 modifier = Modifier.size(28.dp),
                                             ) {
                                                 Icon(
                                                     if (isMasked) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
-                                                    if (isMasked) "显示明文" else "隐藏明文",
+                                                    if (isMasked) "按需显示明文" else "隐藏明文",
                                                     tint = palette.textSecondary,
                                                     modifier = Modifier.size(16.dp),
                                                 )
@@ -277,8 +319,21 @@ fun VaultScreen(
                                         }
                                         IconButton(
                                             onClick = {
-                                                clipboard.setText(AnnotatedString(field.value.orEmpty()))
-                                                notice = "已复制「${field.displayLabel}」明文"
+                                                scope.launch {
+                                                    error = null
+                                                    try {
+                                                        val value = when {
+                                                            !field.secret -> field.value.orEmpty()
+                                                            revealKey in revealedValues -> revealedValues[revealKey].orEmpty()
+                                                            else -> store.revealVaultField(item.id, field.key)
+                                                        }
+                                                        clipboard.setText(AnnotatedString(value))
+                                                        notice = "已复制「${field.displayLabel}」"
+                                                    } catch (e: Exception) {
+                                                        if (e is CancellationException) throw e
+                                                        error = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "读取明文失败。"
+                                                    }
+                                                }
                                             },
                                             modifier = Modifier.size(28.dp),
                                         ) {
@@ -286,7 +341,7 @@ fun VaultScreen(
                                         }
                                     }
                                     Text(
-                                        text = if (isMasked) "••••••••••••" else field.value.orEmpty().ifEmpty { "(空)" },
+                                        text = if (isMasked) "••••••••••••" else displayValue.ifEmpty { "(空)" },
                                         style = MaterialTheme.typography.bodySmall,
                                         fontFamily = FontFamily.Monospace,
                                         color = MaterialTheme.colorScheme.onSurface,
@@ -350,10 +405,11 @@ fun VaultScreen(
                 showCreateDialog = false
                 editingItem = null
             },
-            onSave = { id, name, category, note, fields ->
+            onSave = { id, name, category, note, allowedHosts, fields ->
+                val prevBaseUrl = editingItem?.baseUrl
                 scope.launch {
                     try {
-                        store.saveVaultItem(id, name, category, note, fields)
+                        store.saveVaultItem(id, name, category, note, fields, allowedHosts, prevBaseUrl)
                         showCreateDialog = false
                         editingItem = null
                         notice = "已保存凭据「$name」"
@@ -395,20 +451,23 @@ fun VaultScreen(
 private fun VaultEditorDialog(
     initial: SummonVaultItem?,
     onDismiss: () -> Unit,
-    onSave: (id: String?, name: String, category: String, note: String, fields: List<SummonVaultField>) -> Unit,
+    onSave: (id: String?, name: String, category: String, note: String, allowedHosts: List<String>, fields: List<SummonVaultField>) -> Unit,
 ) {
     val palette = LocalSummonPalette.current
     var name by remember(initial) { mutableStateOf(initial?.name.orEmpty()) }
     var category by remember(initial) { mutableStateOf(initial?.category ?: "account") }
     var note by remember(initial) { mutableStateOf(initial?.note.orEmpty()) }
+    var allowedHostsText by remember(initial) { mutableStateOf(initial?.allowedHosts.orEmpty().joinToString(", ")) }
     var fields by remember(initial) {
         mutableStateOf(
             if (initial != null && initial.fields.isNotEmpty()) {
                 initial.fields.map {
                     VaultFieldDraft(
                         key = it.key,
+                        originalKey = it.key,
                         label = it.displayLabel,
-                        value = it.value.orEmpty(),
+                        value = if (it.secret) "" else it.value.orEmpty(),
+                        hasExisting = it.hasValue,
                         secret = it.secret,
                         envName = it.envName.orEmpty(),
                     )
@@ -458,6 +517,14 @@ private fun VaultEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                OutlinedTextField(
+                    value = allowedHostsText,
+                    onValueChange = { allowedHostsText = it },
+                    label = { Text("允许 HTTP 代理域名（逗号分隔，选填）") },
+                    placeholder = { Text("如：api.openai.com, *.aliyuncs.com") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 HorizontalDivider(color = palette.hairline)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("字段列表", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
@@ -470,6 +537,7 @@ private fun VaultEditorDialog(
                     }
                 }
                 fields.forEachIndexed { idx, draft ->
+                    val keepBlank = draft.hasExisting && draft.secret
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = palette.surfaceElevated,
@@ -495,7 +563,7 @@ private fun VaultEditorDialog(
                             OutlinedTextField(
                                 value = draft.value,
                                 onValueChange = { next -> fields = fields.toMutableList().also { it[idx] = draft.copy(value = next) } },
-                                label = { Text("值") },
+                                label = { Text(if (keepBlank) "已加密保存（留空保持不变）" else "值") },
                                 singleLine = true,
                                 visualTransformation = if (draft.secret) PasswordVisualTransformation() else VisualTransformation.None,
                                 modifier = Modifier.fillMaxWidth(),
@@ -534,20 +602,28 @@ private fun VaultEditorDialog(
                 }
                 val parsed = fields.mapNotNull { f ->
                     val k = f.key.trim()
-                    if (k.isEmpty() && f.value.isEmpty()) null
+                    val keepExisting = f.hasExisting && f.value.isEmpty()
+                    if (k.isEmpty() && f.value.isEmpty() && !keepExisting) null
+                    else if (f.value.isEmpty() && !keepExisting) null
                     else SummonVaultField(
                         key = k.ifEmpty { "value" },
                         label = f.label.trim().ifEmpty { k.ifEmpty { "value" } },
-                        value = f.value,
+                        value = if (keepExisting) null else f.value,
                         secret = f.secret,
                         envName = f.envName.trim().ifEmpty { null },
+                        keepExisting = keepExisting,
+                        originalKey = f.originalKey.ifBlank { null },
                     )
                 }
                 if (parsed.isEmpty()) {
                     validationError = "至少需要填写一个字段"
                     return@Button
                 }
-                onSave(initial?.id, trimmedName, category, note, parsed)
+                val allowedHosts = allowedHostsText
+                    .split(Regex("""[,，;\s]+"""))
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                onSave(initial?.id, trimmedName, category, note, allowedHosts, parsed)
             }) { Text("保存") }
         },
         dismissButton = { OutlinedButton(onClick = onDismiss) { Text("取消") } },

@@ -617,6 +617,10 @@ export class Executions {
         const basePayload = typeof raw === 'string'
           ? { text: raw }
           : (raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : { text: String(raw ?? '') });
+        const sessionEnv = args.env !== undefined ? args.env : basePayload.env;
+        const sessionApiGrants = args.api_grants !== undefined ? args.api_grants : basePayload.api_grants;
+        delete basePayload.env;
+        delete basePayload.api_grants;
         // Never trust caller-supplied host paths; only platform-authorized resource_refs may populate these.
         delete basePayload.materialized_resources;
         delete basePayload.session_resources_dir;
@@ -690,6 +694,8 @@ export class Executions {
 
         execInput = {
           engine: session.work_engine.id,
+          ...(sessionEnv !== undefined ? { env: sessionEnv } : {}),
+          ...(sessionApiGrants !== undefined ? { api_grants: sessionApiGrants } : {}),
           ...(effectiveTierKey ? { tier: effectiveTierKey } : {}),
           ...(effectiveModel ? { model: effectiveModel } : {}),
           ...(effectiveEffort ? { effort: effectiveEffort } : {}),
@@ -722,6 +728,20 @@ export class Executions {
             }
           }
         } catch {}
+      } else if (session.engine === 'exec' && (args.env !== undefined || args.api_grants !== undefined)) {
+        if (typeof execInput === 'string') {
+          execInput = {
+            shell: execInput,
+            ...(args.env !== undefined ? { env: args.env } : {}),
+            ...(args.api_grants !== undefined ? { api_grants: args.api_grants } : {}),
+          };
+        } else if (execInput && typeof execInput === 'object' && !Array.isArray(execInput)) {
+          execInput = {
+            ...execInput,
+            ...(args.env !== undefined && execInput.env === undefined ? { env: args.env } : {}),
+            ...(args.api_grants !== undefined && execInput.api_grants === undefined ? { api_grants: args.api_grants } : {}),
+          };
+        }
       }
       if (session.experiment_id) {
         this.platform.attentionScheduler?.registerExperimentSession?.(session.experiment_id, session.id);

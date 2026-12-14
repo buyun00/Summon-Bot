@@ -271,6 +271,11 @@ export function normalizeToolArgs(platform, name, rawArgs, context) {
       break;
     }
     case 'open_session': {
+      for (const jsonKey of ['env', 'api_grants']) {
+        if (typeof args[jsonKey] === 'string' && /^[\s]*[\[{]/.test(args[jsonKey])) {
+          try { args[jsonKey] = JSON.parse(args[jsonKey]); } catch {}
+        }
+      }
       if (args.task_id != null) args.task_id = platform.resolveHandle(args.task_id, 'task', context, { roomId: currentRoomId });
       if (typeof args.workspace === 'string' && !/^[a-zA-Z]:[\\/]|^\//.test(args.workspace)) {
         args.workspace = platform.resolveHandle(args.workspace, 'workspace', context);

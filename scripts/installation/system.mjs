@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
@@ -17,18 +16,8 @@ export const bundledNode = releaseRoot => join(releaseRoot, 'runtime', process.p
 const transientStartupHandshake = error => error.code === 'SERVICE_IDENTITY_UNAVAILABLE'
   && ['SERVICE_HANDSHAKE_TIMEOUT', 'SERVICE_HANDSHAKE_INCOMPLETE', 'ECONNRESET', 'EPIPE'].includes(error.cause?.code);
 
-export async function deploymentEnvironment(config) {
-  const values = {};
-  if (config.environmentFile && existsSync(config.environmentFile)) {
-    for (const line of (await readFile(config.environmentFile, 'utf8')).split(/\r?\n/)) {
-      const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/);
-      if (!match) continue;
-      let value = match[2];
-      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
-      values[match[1]] = value;
-    }
-  }
-  const merged = { ...values, ...process.env };
+export async function deploymentEnvironment() {
+  const merged = { ...process.env };
   if (process.platform === 'darwin') {
     const home = homedir();
     const extraPaths = [

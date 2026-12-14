@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { botMaintenanceLeadId, eggbotRole } from '../bot-management/roles.mjs';
+import { redactText } from '../shared/redaction.mjs';
 import { assertRevision, keyOf, reject } from './contract.mjs';
 
 export const tensionRecords = 'attention-field';
@@ -51,25 +52,13 @@ const MAX_PULSE_ITEMS = 10;
 const PULSE_TTL_MS = 24 * 60 * 60 * 1000;
 const BACKOFF_MINUTES = [20, 45, 90, 180];
 
-const SECRET_RE = [
-  /\b(?:Bearer|Basic)\s+[^\s,"'\\}]{8,}/gi,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
-  /\b(?:sk-|xai-|ghp_|gho_|AIza|AKIA|xox[baprs]-)[A-Za-z0-9_-]{12,}\b/g,
-  /-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY-----/gi,
-  /(["']?(?:access_token|refresh_token|api_key|apiKey|password|passwd|secret|cookie|private_key|authorization)["']?\s*[:=]\s*["']?)[^\s,"'\\}]{6,}/gi,
-];
-
 function cleanStr(value, maxLen = 300) {
   if (typeof value !== 'string') return '';
   return value.replace(/\s+/g, ' ').trim().slice(0, maxLen);
 }
 
 function scrubSignalText(raw, maxLen = 140) {
-  let text = cleanStr(raw, maxLen);
-  for (const re of SECRET_RE) {
-    text = text.replace(re, '[redacted]');
-  }
-  return text;
+  return cleanStr(redactText(String(raw || '')), maxLen);
 }
 
 function clampEnergy(value, fallback = 0.7) {

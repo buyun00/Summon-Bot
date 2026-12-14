@@ -70,7 +70,7 @@ export class ModelConnections {
         provider: original.provider || 'openai-compatible', api: original.api || 'openai-completions', baseUrl: original.baseUrl, model: original.model,
         apiKeyEnv: original.apiKeyEnv, allowNoKey: original.allowNoKey, contextWindow: original.contextWindow,
         maxTokens: original.maxTokens, thinkingLevel: original.thinkingLevel ?? null }] : [];
-      await saveModelJson(this.path, normalizeModelCatalog({ schemaVersion: 3, activeId, environmentFile: join(this.dataRoot, 'config', 'runtime.env'), connections }));
+      await saveModelJson(this.path, normalizeModelCatalog({ schemaVersion: 3, activeId, connections }));
       if (activeId && original.apiKey) await this.credentials.modify(activeId, async () => ({ type: 'api_key', key: original.apiKey }));
     } else {
       try {

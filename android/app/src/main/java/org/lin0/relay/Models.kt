@@ -752,12 +752,21 @@ data class SummonVaultField(
     val secret: Boolean = true,
     val envName: String? = null,
     val placeholder: String? = null,
+    val hasValue: Boolean = true,
+    val masked: Boolean = false,
+    val keepExisting: Boolean = false,
+    val originalKey: String? = null,
 ) {
     val displayLabel: String get() = label?.takeIf { it.isNotBlank() } ?: key
     fun toJson(): SummonJson = SummonJson.Obj(buildMap {
         put("key", SummonJson.Str(key))
         put("label", SummonJson.Str(displayLabel))
-        put("value", SummonJson.Str(value.orEmpty()))
+        if (keepExisting) {
+            put("keep_existing", SummonJson.Bool(true))
+        } else {
+            put("value", SummonJson.Str(value.orEmpty()))
+        }
+        originalKey?.trim()?.takeIf { it.isNotEmpty() }?.let { put("original_key", SummonJson.Str(it)) }
         put("secret", SummonJson.Bool(secret))
         envName?.trim()?.takeIf { it.isNotEmpty() }?.let { put("env_name", SummonJson.Str(it)) }
     })
@@ -772,6 +781,8 @@ data class SummonVaultField(
                 secret = json["secret"].bool != false,
                 envName = json["env_name"].string,
                 placeholder = json["placeholder"].string,
+                hasValue = json["has_value"].bool != false,
+                masked = json["masked"].bool == true,
             )
         }
     }
@@ -784,12 +795,14 @@ data class SummonVaultItem(
     val note: String? = null,
     val fields: List<SummonVaultField> = emptyList(),
     val updatedAt: String? = null,
+    val allowedHosts: List<String> = emptyList(),
+    val baseUrl: String? = null,
 ) {
     val displayCategory: String
         get() = when (category) {
             "account" -> "账号密码"
-            "ssh" -> "SSH / 服务器"
-            "api" -> "API / Token"
+            "ssh", "server" -> "SSH / 服务器"
+            "api", "token" -> "API / Token"
             "url" -> "链接地址"
             "env" -> "环境变量"
             else -> "其他凭据"
@@ -806,6 +819,8 @@ data class SummonVaultItem(
                 note = json["note"].string,
                 fields = json["fields"].array.orEmpty().mapNotNull(SummonVaultField::parse),
                 updatedAt = json["updated_at"].string,
+                allowedHosts = json["http_policy"]["allowed_hosts"].array.orEmpty().mapNotNull { it.string },
+                baseUrl = json["http_policy"]["base_url"].string,
             )
         }
     }

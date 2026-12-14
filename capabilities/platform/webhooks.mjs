@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { summonHubRoomId } from '../bot-management/roles.mjs';
+import { redactData, redactText } from '../shared/redaction.mjs';
 import { idOf, keyOf, reject } from './contract.mjs';
 
 export const webhookRecords = 'room-webhooks';
@@ -78,10 +79,7 @@ function previewPayload(payload) {
     try { raw = JSON.stringify(payload); }
     catch { raw = String(payload ?? ''); }
   }
-  const redacted = raw
-    .replace(/(["']?(?:access_token|refresh_token|api_key|apiKey|password|passwd|secret|token|authorization)["']?\s*[:=]\s*["']?)[^\s,"'\\}]+/gi, '$1[redacted]')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const redacted = redactText(raw).replace(/\s+/g, ' ').trim();
   return redacted.length > 240 ? `${redacted.slice(0, 239)}…` : redacted;
 }
 
@@ -287,7 +285,7 @@ export class WebhookManager {
     return { hooks };
   }
 
-  create(roomId, input = {}) {
+  create(roomId, input = {}, { exposeSecret = true } = {}) {
     const room = this.resolveRoom(roomId);
     if (room.archivedAt) reject('room_archived', '已归档群聊不能创建 Webhook', 409);
     const name = cleanName(input.name);
@@ -323,9 +321,11 @@ export class WebhookManager {
     const view = this.sanitize(record);
     const exampleUrl = view.hub_url || `http://127.0.0.1:8787${view.ingest_path}`;
     const vaultId = `webhook_${view.short_id}`;
+    this.platform.secrets?.remember?.(token);
     void this.syncVaultEntry(room, view, token);
     this.platform.emit('room', { id: room.id });
     this.platform.emit('webhooks', { room_id: room.id, action: 'create', id: record.id });
+    const displayToken = exposeSecret ? token : `{{vault:${vaultId}.token}}`;
     return {
       webhook: {
         ...view,
@@ -335,7 +335,7 @@ export class WebhookManager {
           token: `{{vault:${vaultId}.token}}`,
         },
       },
-      token,
+      ...(exposeSecret ? { token } : {}),
       short_id: view.short_id,
       hub_url: view.hub_url,
       short_path: view.short_path,
@@ -345,11 +345,11 @@ export class WebhookManager {
         url: `{{vault:${vaultId}.url}}`,
         token: `{{vault:${vaultId}.token}}`,
       },
-      curl_example: buildCurlExample({ url: exampleUrl, token, mode }),
+      curl_example: buildCurlExample({ url: exampleUrl, token: displayToken, mode }),
     };
   }
 
-  update(roomId, webhookId, input = {}) {
+  update(roomId, webhookId, input = {}, { exposeSecret = true } = {}) {
     const room = this.resolveRoom(roomId);
     const existing = this.resolveWebhookInRoom(room, webhookId);
     const mode = input.mode !== undefined ? String(input.mode) : existing.mode;
@@ -385,12 +385,14 @@ export class WebhookManager {
     const exampleUrl = view.hub_url || `http://127.0.0.1:8787${view.ingest_path}`;
     const vaultId = `webhook_${view.short_id}`;
     if (rotatedToken) {
+      this.platform.secrets?.remember?.(rotatedToken);
       void this.syncVaultEntry(room, view, rotatedToken);
     } else {
       void this.syncVaultMetadataIfPresent(room, view);
     }
     this.platform.emit('room', { id: room.id });
     this.platform.emit('webhooks', { room_id: room.id, action: 'update', id: existing.id });
+    const displayToken = exposeSecret ? rotatedToken : `{{vault:${vaultId}.token}}`;
     return {
       webhook: rotatedToken ? {
         ...view,
@@ -401,7 +403,7 @@ export class WebhookManager {
         },
       } : view,
       ...(rotatedToken ? {
-        token: rotatedToken,
+        ...(exposeSecret ? { token: rotatedToken } : {}),
         short_id: view.short_id,
         hub_url: view.hub_url,
         short_path: view.short_path,
@@ -411,7 +413,7 @@ export class WebhookManager {
           url: `{{vault:${vaultId}.url}}`,
           token: `{{vault:${vaultId}.token}}`,
         },
-        curl_example: buildCurlExample({ url: exampleUrl, token: rotatedToken, mode }),
+        curl_example: buildCurlExample({ url: exampleUrl, token: displayToken, mode }),
       } : {}),
     };
   }
@@ -602,10 +604,11 @@ export class WebhookManager {
     }
 
     const nowIso = new Date().toISOString();
+    const safePayload = redactData(payload);
     let result;
 
     if (webhook.mode === 'notify') {
-      const text = formatNotifyPayload(payload);
+      const text = formatNotifyPayload(safePayload);
       if (!text) failAndLog('invalid_payload', '通知内容不能为空', 400);
       let authorId = 'system';
       if (webhook.bot_id && room.members.includes(webhook.bot_id)) {
@@ -681,7 +684,7 @@ export class WebhookManager {
         source,
         ...(cleanQueuedAt ? { queued_at: cleanQueuedAt } : {}),
         ...(cleanIdem ? { idempotency_key: cleanIdem } : {}),
-        payload,
+        payload: safePayload,
         guidance: `收到来自外部入站 Webhook「${webhook.name}」的结构化事件（本原始 JSON 仅私下投递给你，群内不可见）。${replayHint}${customHint}请结合你的长期记忆与上下文提炼重点，用自然简洁的人话通过 send 发到本群（不要原样粘贴 JSON，空字段直接略过绝不编造；若为无意义心跳或明显重复内容则保持静默）。若本群不是 Summon 主群，你发出的面向用户消息会在用户不在本群时自动上浮摘要卡到 Summon 主群（遵循用户「通知与上浮偏好」）；可在 send 时传 surface_to_summon 附 1 句更精炼的卡片摘要，或传 surface_to_summon: false 显式不上浮。`,
       });
       this.platform.deliveries.enqueue(

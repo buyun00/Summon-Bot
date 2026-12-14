@@ -44,6 +44,17 @@
     deps = { ...deps, ...options };
   }
 
+  const SENSITIVE_FIELD_RE = /(?:api[\s_-]?key|secret|token|password|passwd|pwd|auth|cred|cookie|private[\s_-]?key|pem|cert|密钥|密码|令牌|口令)/i;
+
+  function isPromptQuestionSecret(q) {
+    return q?.mode === 'secret'
+      || q?.secret === true
+      || SENSITIVE_FIELD_RE.test(String(q?.field || ''))
+      || SENSITIVE_FIELD_RE.test(String(q?.id || ''))
+      || SENSITIVE_FIELD_RE.test(String(q?.env_name || ''))
+      || SENSITIVE_FIELD_RE.test(String(q?.label || ''));
+  }
+
   function compactTargetHint(target) {
     if (!target?.kind) return '';
     if (target.kind === 'hub_login' || target.kind === 'hub_register' || target.kind === 'hub_password') {
@@ -51,7 +62,7 @@
       return raw.replace(/^https?:\/\//, '');
     }
     if (target.kind === 'vault') return target.vault_name || target.label || '凭据保险箱';
-    if (target.kind === 'env') return '凭据保险箱 · runtime.env';
+    if (target.kind === 'env') return '凭据保险箱 · 环境变量';
     if (target.kind === 'file_env') return target.path || '.env';
     if (target.kind === 'model_api_key') return target.name || '';
     if (target.kind === 'session_input') return target.label || '';
@@ -59,6 +70,8 @@
   }
 
   function wipeAndClose() {
+    if (state?.revealedValues) state.revealedValues.clear();
+    if (state?.revealedKeys) state.revealedKeys.clear();
     const root = document.getElementById('summon-secret-root');
     if (root) {
       for (const el of root.querySelectorAll('input, textarea')) {
@@ -140,7 +153,7 @@
     const prompt = s.prompt;
     const target = prompt.secret_target || { kind: 'vault' };
     const fieldsHtml = (prompt.questions || []).map((q, idx) => {
-      const isSecret = q.mode === 'secret' || q.secret === true;
+      const isSecret = isPromptQuestionSecret(q);
       const ac = q.field === 'password' || q.field === 'current_password' ? 'current-password'
         : q.field === 'new_password' ? 'new-password'
         : q.field === 'username' ? 'username'
@@ -158,7 +171,7 @@
       });
     }).join('');
     const showVaultBox = supportsVaultSave(target);
-    const isDirectVault = target.kind === 'vault';
+    const isDirectVault = target.kind === 'vault' || target.kind === 'env';
     const saveChecked = isDirectVault ? true : s.saveToVault !== false;
     const defaultVaultName = s.vaultName ?? (target.vault_name || target.label || prompt.title || '');
     const vaultSaveHtml = showVaultBox ? `
@@ -187,15 +200,23 @@
       name: '',
       category: 'server',
       note: '',
+      allowed_hosts: '',
+      base_url: '',
       fields: [
-        { key: 'host', label: '地址 / 链接', value: '', secret: false, env_name: '' },
-        { key: 'secret', label: '密码 / Token', value: '', secret: true, env_name: '' },
+        { key: 'host', originalKey: '', label: '地址 / 链接', value: '', hasExisting: false, secret: false, env_name: '' },
+        { key: 'secret', originalKey: '', label: '密码 / Token', value: '', hasExisting: false, secret: true, env_name: '' },
       ],
     };
   }
 
   function renderVaultEditor(draft) {
-    const rowsHtml = (draft.fields || []).map((f, idx) => `
+    const rowsHtml = (draft.fields || []).map((f, idx) => {
+      const isSecret = f.secret !== false;
+      const keepBlankOk = Boolean(f.hasExisting && isSecret);
+      const valPlaceholder = keepBlankOk
+        ? '已加密保存（留空保持不变，输入新值可覆盖）'
+        : '输入真实值（仅本机加密存储，AI 仅见替代符）';
+      return `
       <div class="vault-editor-field" data-vf-index="${idx}">
         <div class="vault-editor-row-top">
           <input type="text" class="secret-input" data-vf-label value="${esc(f.label || '')}" placeholder="字段名（如 密码 / 地址）" autocomplete="off" spellcheck="false" required>
@@ -204,19 +225,20 @@
         </div>
         <div class="vault-editor-row-val">
           <div class="secret-input-wrap">
-            <input id="vault-vf-val-${idx}" type="${f.secret !== false ? 'password' : 'text'}" class="secret-input ${f.secret !== false ? 'is-secret' : ''}"
-              data-vf-value value="${esc(f.value || '')}" placeholder="输入真实值（仅本机可见，AI 仅见替代符）" autocomplete="off" spellcheck="false" required>
+            <input id="vault-vf-val-${idx}" type="${isSecret ? 'password' : 'text'}" class="secret-input ${isSecret ? 'is-secret' : ''}"
+              data-vf-value value="${esc(f.value || '')}" placeholder="${esc(valPlaceholder)}" autocomplete="off" spellcheck="false" ${keepBlankOk ? '' : 'required'}>
             <button type="button" class="secret-eye-btn" data-secret-toggle="vault-vf-val-${idx}" aria-label="显示或隐藏">${SVG.eye}</button>
           </div>
         </div>
         <div class="vault-editor-row-meta">
           <label class="vault-inline-check">
-            <input type="checkbox" data-vf-secret ${f.secret !== false ? 'checked' : ''}>
+            <input type="checkbox" data-vf-secret ${isSecret ? 'checked' : ''}>
             <span>保密遮罩</span>
           </label>
           <input type="text" class="secret-input vault-env-mini" data-vf-env value="${esc(f.env_name || '')}" placeholder="可选环境变量名（如 GITHUB_TOKEN）" autocomplete="off" spellcheck="false">
         </div>
-      </div>`).join('');
+      </div>`;
+    }).join('');
 
     return `
       <div class="vault-editor-head">
@@ -247,6 +269,10 @@
             <input id="vault-note" name="note" type="text" class="secret-input" value="${esc(draft.note || '')}" placeholder="简短用途说明（勿写密码）">
           </div>
         </div>
+        <div class="secret-field">
+          <label class="secret-field-label" for="vault-allowed-hosts">允许 HTTP 代理域名 <span class="secret-field-tag">选填 · api_grants 域名白名单，逗号分隔</span></label>
+          <input id="vault-allowed-hosts" name="allowed_hosts" type="text" class="secret-input vault-mono-input" value="${esc(draft.allowed_hosts || '')}" placeholder="如：api.openai.com, *.aliyuncs.com（留空不限制）" autocomplete="off" spellcheck="false">
+        </div>
         <div class="vault-fields-list">${rowsHtml}</div>
         <button type="button" class="secret-add-row-btn" data-vault-action="add-field">+ 添加字段</button>
         <div id="secret-modal-error" class="secret-error" hidden></div>
@@ -258,25 +284,30 @@
     const allItems = s.vaultItems || [];
     const items = query
       ? allItems.filter(item => {
-          const hay = [item.id, item.name, item.category, item.note, ...(item.fields || []).flatMap(f => [f.key, f.label, f.env_name])].join(' ').toLowerCase();
+          const hay = [item.id, item.name, item.category, item.note, ...(item.http_policy?.allowed_hosts || []), ...(item.fields || []).flatMap(f => [f.key, f.label, f.env_name])].join(' ').toLowerCase();
           return hay.includes(query);
         })
       : allItems;
     const revealed = s.revealedKeys || new Set();
+    const revealedValues = s.revealedValues || new Map();
 
     const cardsHtml = items.length ? items.map(item => {
       const catLabel = VAULT_CAT_LABEL[item.category] || item.category || '其他';
+      const allowedHosts = Array.isArray(item.http_policy?.allowed_hosts) ? item.http_policy.allowed_hosts : [];
       const fieldsHtml = (item.fields || []).map(f => {
         const revealKey = `${item.id}.${f.key}`;
-        const isMasked = f.secret !== false && !revealed.has(revealKey);
+        const isSecret = f.secret !== false;
+        const isRevealed = !isSecret || (revealed.has(revealKey) && revealedValues.has(revealKey));
+        const isMasked = isSecret && !isRevealed;
+        const displayValue = isSecret ? (revealedValues.get(revealKey) ?? '') : (f.value ?? '');
         const placeholder = f.placeholder || `{{vault:${item.id}.${f.key}}}`;
         return `<div class="vault-field-row">
           <div class="vault-field-main">
             <span class="vault-field-label">${esc(f.label || f.key)}</span>
-            <code class="vault-field-val ${isMasked ? 'is-masked' : ''}">${isMasked ? '••••••••' : esc(f.value || '')}</code>
+            <code class="vault-field-val ${isMasked ? 'is-masked' : ''}">${isMasked ? '••••••••' : esc(displayValue)}</code>
           </div>
           <div class="vault-field-actions">
-            ${f.secret !== false ? `<button type="button" class="vault-mini-btn" data-vault-reveal="${esc(revealKey)}" title="${isMasked ? '查看明文' : '隐藏明文'}" aria-label="${isMasked ? '查看明文' : '隐藏明文'}">${isMasked ? SVG.eye : SVG.eyeOff}</button>` : ''}
+            ${isSecret ? `<button type="button" class="vault-mini-btn" data-vault-reveal="${esc(revealKey)}" title="${isMasked ? '按需查看明文' : '隐藏明文'}" aria-label="${isMasked ? '按需查看明文' : '隐藏明文'}">${isMasked ? SVG.eye : SVG.eyeOff}</button>` : ''}
             <button type="button" class="vault-mini-btn" data-vault-copy-val="${esc(revealKey)}" title="复制真实值" aria-label="复制真实值">${SVG.copy}</button>
             <button type="button" class="vault-placeholder-chip" data-vault-copy-ph="${esc(placeholder)}" title="复制 AI 替代符">${esc(placeholder)}</button>
           </div>
@@ -295,11 +326,12 @@
           </div>
         </div>
         ${item.note ? `<div class="vault-card-note">${esc(item.note)}</div>` : ''}
+        ${allowedHosts.length ? `<div class="vault-card-note">代理白名单：<code>${esc(allowedHosts.join(', '))}</code></div>` : ''}
         <div class="vault-card-fields">${fieldsHtml}</div>
       </div>`;
     }).join('') : `<div class="vault-empty">
       <p>${allItems.length ? '未找到匹配的保险箱条目' : '保险箱暂时为空'}</p>
-      <small>可在这里集中保存服务器 SSH、账号密码、API Token、链接地址；你随时可点小眼睛查看明文，AI 仅能看到替代符 <code>{{vault:代号.字段}}</code>。</small>
+      <small>可在这里集中加密保存服务器 SSH、账号密码、API Token、链接地址；点击小眼睛按需解密查看，AI 仅能看到替代符 <code>{{vault:代号.字段}}</code>。</small>
     </div>`;
 
     return `
@@ -461,7 +493,7 @@
             <div class="secret-head-title-row">
               <span class="secret-shield-dot">${SVG.shield}</span>
               <h2 class="secret-title">${esc(title)}</h2>
-              <span class="secret-zero-ai-pill">${isVaultTab ? '本机加密存储' : '不进 AI 上下文'}</span>
+              <span class="secret-zero-ai-pill">${isVaultTab ? esc(state.vaultProtection?.label || '本机加密存储') : '不进 AI 上下文'}</span>
             </div>
             ${targetHint ? `<p class="secret-subtitle">${esc(targetHint)}</p>` : ''}
           </div>
@@ -502,7 +534,7 @@
       const input = form.elements.namedItem(q.id);
       const val = typeof input?.value === 'string' ? input.value : '';
       const trimmed = val.trim();
-      const isSecret = q.mode === 'secret' || q.secret === true;
+      const isSecret = isPromptQuestionSecret(q);
       if (q.required !== false && !trimmed) {
         throw new Error(`请填写${q.label}`);
       }
@@ -538,7 +570,7 @@
 
     const saveCheckbox = form.elements.namedItem('__save_to_vault');
     const vaultNameInput = form.elements.namedItem('__vault_name');
-    const saveToVault = target.kind === 'vault'
+    const saveToVault = target.kind === 'vault' || target.kind === 'env'
       ? true
       : (supportsVaultSave(target) ? (saveCheckbox ? Boolean(saveCheckbox.checked) : true) : false);
     const vaultName = typeof vaultNameInput?.value === 'string' ? vaultNameInput.value.trim() : '';
@@ -617,19 +649,27 @@
 
   function snapshotVaultDraftFromDom(root) {
     if (!state?.vaultDraft) return null;
-    const fields = [...root.querySelectorAll('.vault-editor-field')].map(el => ({
-      label: el.querySelector('[data-vf-label]')?.value?.trim() || '',
-      key: el.querySelector('[data-vf-key]')?.value?.trim() || '',
-      value: el.querySelector('[data-vf-value]')?.value ?? '',
-      secret: Boolean(el.querySelector('[data-vf-secret]')?.checked),
-      env_name: el.querySelector('[data-vf-env]')?.value?.trim() || '',
-    }));
+    const prevFields = state.vaultDraft.fields || [];
+    const fields = [...root.querySelectorAll('.vault-editor-field')].map((el, i) => {
+      const idx = Number(el.dataset.vfIndex ?? i);
+      const prev = prevFields[idx] || {};
+      return {
+        label: el.querySelector('[data-vf-label]')?.value?.trim() || '',
+        key: el.querySelector('[data-vf-key]')?.value?.trim() || '',
+        originalKey: prev.originalKey || '',
+        hasExisting: Boolean(prev.hasExisting),
+        value: el.querySelector('[data-vf-value]')?.value ?? '',
+        secret: Boolean(el.querySelector('[data-vf-secret]')?.checked),
+        env_name: el.querySelector('[data-vf-env]')?.value?.trim() || '',
+      };
+    });
     return {
       ...state.vaultDraft,
       name: root.querySelector('#vault-name')?.value?.trim() || '',
       category: root.querySelector('#vault-category')?.value || state.vaultDraft.category || 'general',
       id: root.querySelector('#vault-id')?.value?.trim() || state.vaultDraft.id || '',
       note: root.querySelector('#vault-note')?.value?.trim() || '',
+      allowed_hosts: root.querySelector('#vault-allowed-hosts')?.value?.trim() || '',
       fields,
     };
   }
@@ -639,13 +679,27 @@
     if (tab === 'vault' && state.vaultDraft) {
       const snap = snapshotVaultDraftFromDom(root);
       if (!snap.name) throw new Error('请填写条目名称');
-      const fields = (snap.fields || []).filter(f => f.label || f.key || f.value);
-      if (!fields.length) throw new Error('请填写至少一个字段');
-      for (const f of fields) {
+      const rawFields = (snap.fields || []).filter(f => f.label || f.key || f.value || f.hasExisting);
+      if (!rawFields.length) throw new Error('请填写至少一个字段');
+      const fields = rawFields.map(f => {
         if (!f.label && !f.key) throw new Error('请填写字段名');
-        if (!f.value) throw new Error(`请填写「${f.label || f.key}」的值`);
-      }
-      return { tab: 'vault', payload: { id: snap.id || undefined, name: snap.name, category: snap.category, note: snap.note, fields } };
+        const keepExisting = Boolean(f.hasExisting && !f.value);
+        if (!f.value && !keepExisting) throw new Error(`请填写「${f.label || f.key}」的值`);
+        return {
+          key: f.key,
+          ...(f.originalKey ? { original_key: f.originalKey } : {}),
+          label: f.label,
+          ...(keepExisting ? { keep_existing: true } : { value: f.value }),
+          secret: f.secret,
+          env_name: f.env_name,
+        };
+      });
+      const allowedHosts = String(snap.allowed_hosts || '').split(/[,，;\s]+/).map(s => s.trim()).filter(Boolean);
+      const baseUrl = String(snap.base_url || '').trim();
+      const http_policy = (allowedHosts.length || baseUrl)
+        ? { ...(allowedHosts.length ? { allowed_hosts: allowedHosts } : {}), ...(baseUrl ? { base_url: baseUrl } : {}) }
+        : null;
+      return { tab: 'vault', payload: { id: snap.id || undefined, name: snap.name, category: snap.category, note: snap.note, http_policy, fields } };
     }
     if (tab === 'env') {
       const entries = [];
@@ -683,7 +737,12 @@
       callApi('/api/secrets/env'),
     ]);
     if (!state || state.mode !== 'standalone') return;
-    if (vaultRes.status === 'fulfilled') state.vaultItems = vaultRes.value?.items || [];
+    if (vaultRes.status === 'fulfilled') {
+      state.vaultItems = vaultRes.value?.items || [];
+      state.vaultProtection = vaultRes.value?.protection || null;
+      state.revealedKeys?.clear?.();
+      state.revealedValues?.clear?.();
+    }
     if (envRes.status === 'fulfilled') state.envKeys = envRes.value?.keys || [];
     render();
   }
@@ -781,15 +840,51 @@
       if (revealBtn && state) {
         const key = revealBtn.dataset.vaultReveal;
         if (!state.revealedKeys) state.revealedKeys = new Set();
-        if (state.revealedKeys.has(key)) state.revealedKeys.delete(key);
-        else state.revealedKeys.add(key);
-        render();
+        if (!state.revealedValues) state.revealedValues = new Map();
+        if (state.revealedKeys.has(key)) {
+          state.revealedKeys.delete(key);
+          state.revealedValues.delete(key);
+          render();
+        } else {
+          const dot = key.indexOf('.');
+          if (dot > 0) {
+            try {
+              const res = await callApi(`/api/vault/${encodeURIComponent(key.slice(0, dot))}/reveal`, 'POST', { key: key.slice(dot + 1) });
+              if (!state) return;
+              state.revealedValues.set(key, String(res.value ?? ''));
+              state.revealedKeys.add(key);
+              render();
+            } catch (err) {
+              showError(root, err.message || '读取明文失败');
+            }
+          }
+        }
         return;
       }
       const copyValBtn = event.target.closest('[data-vault-copy-val]');
       if (copyValBtn && state) {
-        const field = findVaultFieldByKey(copyValBtn.dataset.vaultCopyVal);
-        if (field) await copyText(field.value, `已复制「${field.label || field.key}」`);
+        const revealKey = copyValBtn.dataset.vaultCopyVal;
+        const field = findVaultFieldByKey(revealKey);
+        if (field) {
+          let value = field.value;
+          if (field.secret !== false && (value === null || value === undefined)) {
+            if (state.revealedValues?.has(revealKey)) {
+              value = state.revealedValues.get(revealKey);
+            } else {
+              const dot = revealKey.indexOf('.');
+              if (dot > 0) {
+                try {
+                  const res = await callApi(`/api/vault/${encodeURIComponent(revealKey.slice(0, dot))}/reveal`, 'POST', { key: revealKey.slice(dot + 1) });
+                  value = String(res.value ?? '');
+                } catch (err) {
+                  showError(root, err.message || '读取明文失败');
+                  return;
+                }
+              }
+            }
+          }
+          await copyText(value ?? '', `已复制「${field.label || field.key}」`);
+        }
         return;
       }
       const copyPhBtn = event.target.closest('[data-vault-copy-ph]');
@@ -807,10 +902,14 @@
             name: item.name,
             category: item.category || 'general',
             note: item.note || '',
+            allowed_hosts: (item.http_policy?.allowed_hosts || []).join(', '),
+            base_url: item.http_policy?.base_url || '',
             fields: (item.fields || []).map(f => ({
               key: f.key,
+              originalKey: f.key,
               label: f.label || f.key,
-              value: f.value || '',
+              value: f.secret !== false ? '' : (f.value || ''),
+              hasExisting: f.has_value !== false,
               secret: f.secret !== false,
               env_name: f.env_name || '',
             })),
@@ -1010,9 +1109,11 @@
       hubSub,
       kvRows: prefilledRows.length ? prefilledRows : [{ name: '' }],
       vaultItems: [],
+      vaultProtection: null,
       vaultQuery: '',
       vaultDraft: null,
       revealedKeys: new Set(),
+      revealedValues: new Map(),
       envKeys: [],
       modelConnections: [],
       workspaces: [],
@@ -1025,7 +1126,10 @@
       callApi('/api/workspaces'),
     ]);
     if (!state || state.mode !== 'standalone') return;
-    if (vaultRes.status === 'fulfilled') state.vaultItems = vaultRes.value?.items || [];
+    if (vaultRes.status === 'fulfilled') {
+      state.vaultItems = vaultRes.value?.items || [];
+      state.vaultProtection = vaultRes.value?.protection || null;
+    }
     if (envRes.status === 'fulfilled') state.envKeys = envRes.value?.keys || [];
     if (modelRes.status === 'fulfilled') state.modelConnections = modelRes.value?.connections || [];
     if (wsRes.status === 'fulfilled') state.workspaces = wsRes.value?.items || [];

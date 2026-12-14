@@ -1617,7 +1617,11 @@ async function sendLocalMessage(entry, scrollToEnd = false) {
       }
     }
   } catch (error) {
-    if (ui.localMessages[composerKey(entry.roomId, entry.nodeId)]?.[entry.clientId] === entry) {
+    if (error.code === 'plaintext_secret_blocked') {
+      const bucket = ui.localMessages[composerKey(entry.roomId, entry.nodeId)];
+      if (bucket?.[entry.clientId] === entry) delete bucket[entry.clientId];
+      toast(error.message || '检测到明文凭据，已拦截，请使用凭据保险箱安全提交', true);
+    } else if (ui.localMessages[composerKey(entry.roomId, entry.nodeId)]?.[entry.clientId] === entry) {
       entry.status = error.messageRejected ? 'rejected' : 'unconfirmed';
       entry.error = entry.status === 'rejected' ? '服务器未受理。' + error.message : error.message;
     }

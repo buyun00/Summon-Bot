@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix, resolve } from 'node:path';
 import { reject } from '../platform/contract.mjs';
+import { detectPlaintextSecret } from '../shared/redaction.mjs';
 
 export const MEMORY_SCOPES = Object.freeze(['room', 'host_experience', 'host_profile']);
 
@@ -50,13 +51,6 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const SAFE_SEMANTIC_ROOM_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
 const SLOT_LINE_RE = /^[-*•]\s+\[([a-z0-9\u4e00-\u9fff][a-z0-9\u4e00-\u9fff._-]{0,47})\]\s*(.+)$/i;
 const BULLET_LINE_RE = /^[-*•]\s+(.+)$/;
-
-const SECRET_PATTERNS = [
-  { label: '私钥块', re: /-----BEGIN\s+[A-Z0-9 ]*PRIVATE KEY-----/i },
-  { label: 'API Key / Token', re: /\b(?:sk-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{30,}|gho_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[0-9A-Za-z-]{16,}|AKIA[0-9A-Z]{16})\b/ },
-  { label: 'Bearer Token', re: /\bBearer\s+[A-Za-z0-9._-]{28,}\b/i },
-  { label: '明文密码/密钥赋值', re: /\b(?:password|passwd|api[_-]?key|secret[_-]?key|access[_-]?token|private[_-]?key)\s*[:=]\s*['"]?[A-Za-z0-9!@#$%^&*._-]{12,}['"]?/i },
-];
 
 const GLOBAL_SINGLE_PROJECT_PATTERNS = [
   { label: '单轮次编号', re: /(?:第\s*\d+\s*轮|\br\d{1,3}[a-z]?\b(?=[^a-z0-9]|$))/i },
@@ -255,11 +249,9 @@ export function normalizeSectionName(scope, rawSection) {
 }
 
 export function assertNoSecrets(text) {
-  const s = String(text || '');
-  for (const { label, re } of SECRET_PATTERNS) {
-    if (re.test(s)) {
-      reject('memory_secret_forbidden', `记忆中禁止写入明文密钥或凭据（检测到${label}）；请使用凭据保险箱（Credentials Vault）或 runtime.env 安全保存。`);
-    }
+  const hit = detectPlaintextSecret(String(text || ''), { strict: false });
+  if (hit) {
+    reject('memory_secret_forbidden', `记忆中禁止写入明文密钥或凭据（检测到${hit.label}）；请使用凭据保险箱（{{vault:<id>.<key>}}）引用，明文仅存保险箱。`);
   }
 }
 

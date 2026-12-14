@@ -3920,7 +3920,7 @@ private struct MessagePromptCardView: View {
                 if kind == "secret" {
                     let target = prompt["secret_target"]["kind"].string ?? "vault"
                     if !["hub_login", "hub_register", "hub_password", "model_api_key"].contains(target) {
-                        Toggle("保存到凭据保险箱", isOn: $saveToVault).disabled(target == "vault" || submitting)
+                        Toggle("保存到凭据保险箱", isOn: $saveToVault).disabled(target == "vault" || target == "env" || submitting)
                         if saveToVault { TextField("保险箱条目名称", text: $vaultName).textFieldStyle(.roundedBorder) }
                     }
                     if let deliveryError { InlineError(message: deliveryError) }

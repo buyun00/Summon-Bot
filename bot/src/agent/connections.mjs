@@ -18,6 +18,7 @@ import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.l
 import { openAICodexResponsesApi } from '@earendil-works/pi-ai/api/openai-codex-responses.lazy';
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy';
 import { readVisionCacheEntry } from '../../../capabilities/shared/vision-cache.mjs';
+import { redactText } from '../../../capabilities/shared/redaction.mjs';
 
 export const DEFAULT_IMAGE_RESIZE_LIMITS = Object.freeze({
   maxWidth: 2000,
@@ -627,8 +628,19 @@ async function readLocalModelAuth(path) {
   try { return JSON.parse(await readFile(path, 'utf8')); }
   catch { throw new Error('无法读取本机模型登录，请重新登录或使用订阅授权'); }
 }
+let vaultEnvResolver = null;
+export function setVaultEnvResolver(resolver) {
+  vaultEnvResolver = typeof resolver === 'function' ? resolver : null;
+}
+
 function envValue(name, file) {
   if (!name) return undefined;
+  if (vaultEnvResolver) {
+    try {
+      const fromVault = vaultEnvResolver(name);
+      if (typeof fromVault === 'string' && fromVault) return fromVault;
+    } catch {}
+  }
   if (process.env[name]) return process.env[name];
   if (!file || !existsSync(file)) return undefined;
   for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
@@ -783,12 +795,7 @@ export function connectionRuntime(connection, credentials = new ModelCredentialS
   return { model, models, provider, credentials };
 }
 export function modelError(error) {
-  const text = String(error?.message || error)
-    .replace(/\b(Bearer|Basic)\s+[^\s,"'\\}]+/gi, '$1 [redacted]')
-    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[redacted]')
-    .replace(/\b(?:sk-|xai-|ghp_|gho_|AIza)[A-Za-z0-9_-]{12,}\b/g, '[redacted]')
-    .replace(/(["']?authorization["']?\s*[:=]\s*["']?)(?:(?:Bearer|Basic|Token|Digest)\s+)?[^\s,"'\\}]+/gi, '$1[redacted]')
-    .replace(/(["']?(?:access_token|refresh_token|api_key|apiKey|password|passwd|secret|cookie)["']?\s*[:=]\s*["']?)[^\s,"'\\}]+/gi, '$1[redacted]');
+  const text = redactText(String(error?.message || error));
   if (text.length <= 16384) return text;
   return `${text.slice(0, 10000)}\n…[truncated ${text.length - 16000} chars]…\n${text.slice(-6000)}`;
 }

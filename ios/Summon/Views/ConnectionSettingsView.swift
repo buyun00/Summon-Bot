@@ -425,8 +425,10 @@ struct SummonConnectionGuideView: View {
 private struct VaultFieldDraft: Identifiable {
     let id = UUID()
     var key: String
+    var originalKey: String = ""
     var label: String
     var value: String
+    var hasExisting: Bool = false
     var isSecret: Bool
     var envName: String
 }
@@ -434,8 +436,10 @@ private struct VaultFieldDraft: Identifiable {
 struct VaultSettingsView: View {
     @Environment(SummonStore.self) private var store
     @State private var items: [SummonVaultItem] = []
+    @State private var protection: SummonVaultProtection?
     @State private var query = ""
     @State private var revealedKeys: Set<String> = []
+    @State private var revealedValues: [String: String] = [:]
     @State private var loading = false
     @State private var errorMessage: String?
     @State private var noticeText: String?
@@ -447,6 +451,7 @@ struct VaultSettingsView: View {
         guard !q.isEmpty else { return items }
         return items.filter { item in
             let hay = ([item.id, item.name, item.category ?? "", item.note ?? ""]
+                + (item.http_policy?.allowed_hosts ?? [])
                 + item.fields.flatMap { [$0.key, $0.displayLabel, $0.env_name ?? ""] }).joined(separator: " ").lowercased()
             return hay.contains(q)
         }
@@ -454,6 +459,17 @@ struct VaultSettingsView: View {
 
     var body: some View {
         List {
+            if let protection {
+                Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: "lock.shield")
+                            .foregroundStyle(SummonTheme.ok)
+                        Text("\(protection.label) · 点击小眼睛按需解密查看，AI 仅见替代符")
+                            .summonFont(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
             if let errorMessage {
                 Section { InlineError(message: errorMessage) }
             }
@@ -476,7 +492,7 @@ struct VaultSettingsView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(items.isEmpty ? "保险箱暂时为空" : "未找到匹配条目")
                             .summonFont(.subheadline, weight: .semibold)
-                        Text("集中保存服务器 SSH、账号密码、Token 与链接；自己随时可查看明文，AI 仅见 {{vault:代号.字段}} 替代符。")
+                        Text("集中加密保存服务器 SSH、账号密码、Token 与链接；点击小眼睛按需解密查看，AI 仅见 {{vault:代号.字段}} 替代符。")
                             .summonFont(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -490,9 +506,16 @@ struct VaultSettingsView: View {
                                 .summonFont(.caption)
                                 .foregroundStyle(.secondary)
                         }
+                        if let hosts = item.http_policy?.allowed_hosts, !hosts.isEmpty {
+                            Text("代理白名单：\(hosts.joined(separator: ", "))")
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
                         ForEach(item.fields) { field in
                             let revealKey = "\(item.id).\(field.key)"
-                            let isMasked = field.isSecret && !revealedKeys.contains(revealKey)
+                            let isRevealed = !field.isSecret || (revealedKeys.contains(revealKey) && revealedValues[revealKey] != nil)
+                            let isMasked = field.isSecret && !isRevealed
+                            let displayValue = field.isSecret ? (revealedValues[revealKey] ?? "") : (field.value ?? "")
                             let placeholder = field.placeholder ?? "{{vault:\(item.id).\(field.key)}}"
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
@@ -502,8 +525,12 @@ struct VaultSettingsView: View {
                                     Spacer()
                                     if field.isSecret {
                                         Button {
-                                            if revealedKeys.contains(revealKey) { revealedKeys.remove(revealKey) }
-                                            else { revealedKeys.insert(revealKey) }
+                                            if revealedKeys.contains(revealKey) {
+                                                revealedKeys.remove(revealKey)
+                                                revealedValues.removeValue(forKey: revealKey)
+                                            } else {
+                                                Task { await revealField(itemID: item.id, fieldKey: field.key, revealKey: revealKey) }
+                                            }
                                         } label: {
                                             Image(systemName: isMasked ? "eye" : "eye.slash")
                                                 .font(.system(size: 13))
@@ -511,15 +538,14 @@ struct VaultSettingsView: View {
                                         .buttonStyle(.plain)
                                     }
                                     Button {
-                                        UIPasteboard.general.string = field.value ?? ""
-                                        noticeText = "已复制「\(field.displayLabel)」"
+                                        Task { await copyFieldValue(itemID: item.id, field: field, revealKey: revealKey) }
                                     } label: {
                                         Image(systemName: "doc.on.doc")
                                             .font(.system(size: 13))
                                     }
                                     .buttonStyle(.plain)
                                 }
-                                Text(isMasked ? "••••••••" : (field.value ?? ""))
+                                Text(isMasked ? "••••••••" : displayValue)
                                     .font(.system(.caption, design: .monospaced))
                                     .foregroundStyle(isMasked ? .secondary : .primary)
                                     .textSelection(.enabled)
@@ -567,6 +593,10 @@ struct VaultSettingsView: View {
         }
         .refreshable { await reload() }
         .task { await reload() }
+        .onDisappear {
+            revealedKeys.removeAll()
+            revealedValues.removeAll()
+        }
         .sheet(isPresented: $showingNewEditor) {
             VaultItemEditorSheet(existing: nil) { await reload() }
         }
@@ -580,7 +610,40 @@ struct VaultSettingsView: View {
         errorMessage = nil
         defer { loading = false }
         do {
-            items = try await store.fetchVaultItems()
+            let result = try await store.fetchVault()
+            protection = result.protection
+            items = result.items
+            revealedKeys.removeAll()
+            revealedValues.removeAll()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func revealField(itemID: String, fieldKey: String, revealKey: String) async {
+        errorMessage = nil
+        do {
+            let value = try await store.revealVaultField(id: itemID, key: fieldKey)
+            revealedValues[revealKey] = value
+            revealedKeys.insert(revealKey)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func copyFieldValue(itemID: String, field: SummonVaultField, revealKey: String) async {
+        errorMessage = nil
+        do {
+            let value: String
+            if !field.isSecret {
+                value = field.value ?? ""
+            } else if let cached = revealedValues[revealKey] {
+                value = cached
+            } else {
+                value = try await store.revealVaultField(id: itemID, key: field.key)
+            }
+            UIPasteboard.general.string = value
+            noticeText = "已复制「\(field.displayLabel)」"
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -607,6 +670,7 @@ private struct VaultItemEditorSheet: View {
     @State private var name: String
     @State private var category: String
     @State private var note: String
+    @State private var allowedHostsText: String
     @State private var fields: [VaultFieldDraft]
     @State private var saving = false
     @State private var errorMessage: String?
@@ -618,9 +682,18 @@ private struct VaultItemEditorSheet: View {
         _name = State(initialValue: existing?.name ?? "")
         _category = State(initialValue: existing?.category ?? "server")
         _note = State(initialValue: existing?.note ?? "")
+        _allowedHostsText = State(initialValue: (existing?.http_policy?.allowed_hosts ?? []).joined(separator: ", "))
         if let existing, !existing.fields.isEmpty {
             _fields = State(initialValue: existing.fields.map {
-                VaultFieldDraft(key: $0.key, label: $0.displayLabel, value: $0.value ?? "", isSecret: $0.isSecret, envName: $0.env_name ?? "")
+                VaultFieldDraft(
+                    key: $0.key,
+                    originalKey: $0.key,
+                    label: $0.displayLabel,
+                    value: $0.isSecret ? "" : ($0.value ?? ""),
+                    hasExisting: $0.has_value != false,
+                    isSecret: $0.isSecret,
+                    envName: $0.env_name ?? ""
+                )
             })
         } else {
             _fields = State(initialValue: [
@@ -648,17 +721,27 @@ private struct VaultItemEditorSheet: View {
                         Text("其他").tag("general")
                     }
                     TextField("备注（AI 可见用途，勿写密码）", text: $note)
+                    TextField("允许 HTTP 代理域名（逗号分隔，选填）", text: $allowedHostsText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                 }
-                Section("字段（仅本机可见，AI 仅见替代符）") {
+                Section("字段（仅本机加密存储，AI 仅见替代符）") {
                     ForEach($fields) { $field in
+                        let keepBlank = field.hasExisting && field.isSecret
                         VStack(alignment: .leading, spacing: 8) {
                             TextField("字段名（如 密码 / 地址）", text: $field.label)
                             TextField("英文键（如 password）", text: $field.key)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
-                            TextField("真实值", text: $field.value)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
+                            if field.isSecret {
+                                SecureField(keepBlank ? "已加密保存（留空保持不变，输入可覆盖）" : "真实值", text: $field.value)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                            } else {
+                                TextField("真实值", text: $field.value)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                            }
                             Toggle("保密遮罩", isOn: $field.isSecret)
                             TextField("可选环境变量名（如 GITHUB_TOKEN）", text: $field.envName)
                                 .textInputAutocapitalization(.never)
@@ -699,21 +782,28 @@ private struct VaultItemEditorSheet: View {
         let validFields = fields.compactMap { f -> SummonVaultField? in
             let lbl = f.label.trimmingCharacters(in: .whitespacesAndNewlines)
             let k = f.key.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !f.value.isEmpty, (!lbl.isEmpty || !k.isEmpty) else { return nil }
+            let keepExisting = f.hasExisting && f.value.isEmpty
+            guard (!f.value.isEmpty || keepExisting), (!lbl.isEmpty || !k.isEmpty) else { return nil }
             let env = f.envName.trimmingCharacters(in: .whitespacesAndNewlines)
             return SummonVaultField(
                 key: k.isEmpty ? lbl : k,
                 label: lbl.isEmpty ? k : lbl,
-                value: f.value,
+                value: keepExisting ? nil : f.value,
                 secret: f.isSecret,
                 env_name: env.isEmpty ? nil : env,
-                placeholder: nil
+                placeholder: nil,
+                keep_existing: keepExisting ? true : nil,
+                original_key: f.originalKey.isEmpty ? nil : f.originalKey
             )
         }
         guard !validFields.isEmpty else {
             errorMessage = "请至少填写一个有效字段"
             return
         }
+        let hosts = allowedHostsText
+            .components(separatedBy: CharacterSet(charactersIn: ",，;\n\t "))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
         saving = true
         errorMessage = nil
         Task {
@@ -724,7 +814,9 @@ private struct VaultItemEditorSheet: View {
                     name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                     category: category,
                     note: note.trimmingCharacters(in: .whitespacesAndNewlines),
-                    fields: validFields
+                    fields: validFields,
+                    allowedHosts: hosts,
+                    baseUrl: existing?.http_policy?.base_url
                 )
                 await onSaved()
                 dismiss()

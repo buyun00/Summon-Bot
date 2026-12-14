@@ -1,6 +1,6 @@
 {
   "name": "@summon/capabilities",
-  "version": "0.8.50",
+  "version": "0.8.51",
   "private": true,
   "type": "module",
   "dependencies": {

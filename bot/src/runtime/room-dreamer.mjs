@@ -10,6 +10,7 @@ import {
   resolveRoomMemoryKey,
 } from '../../../capabilities/memory/store.mjs';
 import { validateKnowledgeRelPath } from '../../../capabilities/knowledge/service.mjs';
+import { detectPlaintextSecret } from '../../../capabilities/shared/redaction.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
 import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
 import {
@@ -42,14 +43,6 @@ const ROUND_LOG_FILENAME_RE = /(?:^|[/_-])(?:第?\d+轮|r\d{1,3}[a-z]?|cutover|�
 const LIVE_SESSION_STATUSES = new Set([
   'opening', 'running', 'submitted', 'waiting', 'queued', 'needs_input', 'awaiting_input',
 ]);
-
-const SECRET_PATTERNS = [
-  /\b(?:Bearer|Basic)\s+[^\s,"'\\}]{8,}/i,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
-  /\b(?:sk-|xai-|ghp_|gho_|AIza|AKIA|xox[baprs]-)[A-Za-z0-9_-]{12,}\b/,
-  /-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY-----/i,
-  /(?:["']?(?:access_token|refresh_token|api_key|apiKey|password|passwd|secret|cookie|private_key|authorization)["']?\s*[:=]\s*["']?)(?!\[redacted\]|null|none|false|true|\*+)[^\s,"'\\}]{6,}/i,
-];
 
 const TRANSIENT_HOST_PROFILE_PATTERNS = [
   /\b(?:127\.0\.0\.1|localhost|0\.0\.0\.0):\d{2,5}\b/i,
@@ -134,12 +127,10 @@ export class RoomDreamer {
 
   hasSecret(value) {
     if (typeof value !== 'string' || !value) return false;
-    if (SECRET_PATTERNS.some(re => re.test(value))) return true;
-    try {
-      const redacted = this.runtime.clean(value);
-      if (typeof redacted === 'string' && redacted !== value) return true;
-    } catch {}
-    return false;
+    if (typeof this.runtime.clean?.detectSecret === 'function') {
+      return Boolean(this.runtime.clean.detectSecret(value, { strict: false }));
+    }
+    return Boolean(detectPlaintextSecret(value, { strict: false }));
   }
 
   resolveModel() {
