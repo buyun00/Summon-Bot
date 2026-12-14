@@ -282,6 +282,7 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
         promptResponse = try c.decodeIfPresent(SummonJSONValue.self, forKey: .promptResponse)
         promptAnswer = try c.decodeIfPresent(SummonJSONValue.self, forKey: .promptAnswer)
         card = try c.decodeIfPresent(SummonJSONValue.self, forKey: .card)
+        delivery_meta = try c.decodeIfPresent(SummonDeliveryMeta.self, forKey: .delivery_meta)
     }
 }
 
