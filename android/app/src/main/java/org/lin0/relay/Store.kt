@@ -1490,7 +1490,7 @@ class SummonStore(private val app: Context) {
         if (batch.isEmpty() && (lastReadSeq == null || lastReadSeq <= 0)) return
         val api = client
         if (api == null || !protocolReady) {
-            prefs.edit().putString(queueKey, SummonJson.Arr(batch.map(SummonDeliveryMeta::toJson)).encode()).apply()
+            prefs.edit().putString(queueKey, SummonJson.Arr(batch.map(SummonDeliveryMeta::toJson)).encode().toString()).apply()
             return
         }
         // Server processes up to 64 items per batch; only clear the exact chunk actually sent on success!
@@ -1523,9 +1523,9 @@ class SummonStore(private val app: Context) {
                 sentKeys.forEach { latest.remove(it) }
                 val remaining = latest.values.toList()
                 if (remaining.isEmpty()) prefs.edit().remove(queueKey).apply()
-                else prefs.edit().putString(queueKey, SummonJson.Arr(remaining.map(SummonDeliveryMeta::toJson)).encode()).apply()
+                else prefs.edit().putString(queueKey, SummonJson.Arr(remaining.map(SummonDeliveryMeta::toJson)).encode().toString()).apply()
             } else {
-                prefs.edit().putString(queueKey, SummonJson.Arr(batch.map(SummonDeliveryMeta::toJson)).encode()).apply()
+                prefs.edit().putString(queueKey, SummonJson.Arr(batch.map(SummonDeliveryMeta::toJson)).encode().toString()).apply()
             }
         }
     }
