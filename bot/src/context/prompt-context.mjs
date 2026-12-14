@@ -475,12 +475,13 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
       facts.push({
         ...textMessage({
           type: 'vault_index',
-          usage: '在 exec 的 shell/node/args/stdin 中直接使用以下 {{vault:<id>.<key>}} 替代符，执行器运行前自动替换并脱敏，明文永不进上下文。',
+          usage: '调用 HTTP API 时优先在 open_session 传 api_grants（exec 与外部工作引擎通用，子进程零明文接触）；非 HTTP 工具优先通过 open_session 的 env: { KEY: "{{vault:<id>.<key>}}" } 绑定；仅在必要时于 exec 的 shell/node/args/stdin 直接写 {{vault:<id>.<key>}} 句柄。明文永不进上下文。',
           items: vaultItems.slice(0, 24).map(item => ({
             id: item.id,
             name: item.name,
             category: item.category,
             ...(item.note ? { note: item.note } : {}),
+            ...(item.http_policy?.allowed_hosts?.length ? { allowed_hosts: item.http_policy.allowed_hosts } : {}),
             fields: (item.fields || []).map(f => ({
               label: f.label,
               placeholder: f.placeholder,

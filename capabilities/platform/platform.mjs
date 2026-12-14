@@ -39,8 +39,8 @@ const activeSessionWhere = `kind='platform-sessions' AND COALESCE(json_extract(d
   AND NOT (json_extract(data,'$.status') IS 'unknown' AND json_extract(data,'$.safe_to_disconnect') IS 1)`;
 
 export class SummonPlatform {
-  constructor({ store, dataRoot, releaseRoot, models, attachments, workspaces = [], emit = () => {} }) {
-    Object.assign(this, { store, dataRoot, releaseRoot, models, attachments, emit });
+  constructor({ store, dataRoot, releaseRoot, models, attachments, workspaces = [], emit = () => {}, redact = null }) {
+    Object.assign(this, { store, dataRoot, releaseRoot, models, attachments, emit, redact });
     store.db.exec(`CREATE INDEX IF NOT EXISTS platform_active_sessions ON records(created_at) WHERE ${activeSessionWhere}`);
     this.draining = false;
     this.roomActivitySeq = new Map();
@@ -722,6 +722,7 @@ export class SummonPlatform {
     if (action === 'list') {
       return { action: 'list', room_id: room.id, items: this.webhooks.listForRoom(room.id) };
     }
+    const exposeSecret = context.actor.kind === 'user';
     if (action === 'create') {
       return {
         action: 'create',
@@ -732,7 +733,7 @@ export class SummonPlatform {
           push_apns: args.push_apns,
           enabled: args.enabled,
           instructions: args.instructions,
-        }),
+        }, { exposeSecret }),
       };
     }
     if (!args.webhook_id) reject('invalid_arguments', `action "${action}" 需要提供 webhook_id（支持 ID、短 ID 或唯一前缀）`);
@@ -745,7 +746,7 @@ export class SummonPlatform {
       if (args.enabled !== undefined) patch.enabled = args.enabled;
       if (args.instructions !== undefined) patch.instructions = args.instructions;
       if (action === 'rotate') patch.rotate = true;
-      return { action, ...this.webhooks.update(room.id, args.webhook_id, patch) };
+      return { action, ...this.webhooks.update(room.id, args.webhook_id, patch, { exposeSecret }) };
     }
     if (action === 'delete') {
       return { action: 'delete', ...this.webhooks.remove(room.id, args.webhook_id) };

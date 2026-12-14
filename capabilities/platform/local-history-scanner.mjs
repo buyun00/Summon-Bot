@@ -3,32 +3,21 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { detectHostCommand, expandHomePath } from '../engines/service.mjs';
+import { redactText as kernelRedactText } from '../shared/redaction.mjs';
 
 const BLACKLIST_DIRS = new Set([
   'node_modules', '.tmp', 'tmp', 'cache', 'Cache', 'GPUCache', 'Code Cache',
   'dist', 'build', 'target', '.git', 'secrets', 'logs', '__pycache__',
 ]);
 
-const CREDENTIAL_FILE_RE = /(?:^|[\\/])(?:\.env(?:\.[^\\/]+)?|auth\.json|credentials\.json|model-credentials\.json|deployment\.json|apns\.json|relay\.json|.*\.(?:key|pem|p8|p12|pfx|jks))$/i;
-
-const SECRET_SCRUB_PATTERNS = [
-  /\b(?:Bearer|Basic)\s+[^\s,"'\\}]{8,}/gi,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
-  /\b(?:sk-|xai-|ghp_|gho_|ghu_|github_pat_|AIza|AKIA|xox[baprs]-)[A-Za-z0-9_-]{10,}\b/g,
-  /-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY-----[\s\S]*?-----END[^\n]+-----/gi,
-  /(["']?(?:access_token|refresh_token|api_key|apiKey|password|passwd|secret|token|cookie|private_key|authorization)["']?\s*[:=]\s*["']?)[^\s,"'\\}]{6,}/gi,
-];
+const CREDENTIAL_FILE_RE = /(?:^|[\\/])(?:\.env(?:\.[^\\/]+)?|auth\.json|credentials\.json|model-credentials\.json|deployment\.json|vault\.(?:json|enc|key(?:\.dpapi)?)|apns\.json|relay\.json|.*\.(?:key|pem|p8|p12|pfx|jks))$/i;
 
 const DECISION_KEYWORD_RE = /(?:决定|约定|规则|不要|必须|改用|禁止|偏好|下次|优先|固定|统一|记住|红线|以后|不要再|别再|decided|decision|must|never|prefer|always|convention|rule|don't|do not)/i;
 
 const RECENT_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
 
 export function redactText(raw, maxLen = 600) {
-  let text = String(raw || '').replace(/\r\n/g, '\n');
-  for (const re of SECRET_SCRUB_PATTERNS) {
-    text = text.replace(re, '[redacted]');
-  }
-  text = text.trim();
+  const text = kernelRedactText(String(raw || '').replace(/\r\n/g, '\n')).trim();
   return text.length > maxLen ? `${text.slice(0, maxLen - 1)}…` : text;
 }
 

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { modelError } from '../../bot/src/agent/connections.mjs';
+import { redactData } from '../shared/redaction.mjs';
 import { keyOf, reject, sameIdentity } from './contract.mjs';
 
 export const callRecords = 'platform-calls';
@@ -15,21 +16,9 @@ export function isWaitOrigin(wait, origin) {
   return Boolean(wait && origin && wait.conversation_id === origin.conversation_id && wait.run_id === origin.run_id);
 }
 
-const sensitiveKeyPattern = /token|api[_-]?key|authorization|password|passwd|secret|cookie|credential|private[_-]?key|^(?:key|refresh)$/i;
-const tokenMetricKeyPattern = /(?:^(?:input|output|total|prompt|completion|cached|cache[_-]?(?:hit|miss|known[_-]?input)?|reasoning|max|min|avg|reserve|context|remaining|used|billed)[_-]?tokens?$|token[_-]?(?:count|limit|budget|usage|window|rate|price|cost)$)/i;
-
-function sanitizeDetails(value, depth = 0, key = '') {
+function sanitizeDetails(value) {
   if (value === null || value === undefined) return value;
-  if (depth > 32) return '[truncated]';
-  if (key && sensitiveKeyPattern.test(key) && !tokenMetricKeyPattern.test(key) && (typeof value === 'string' || typeof value === 'number')) return '[redacted]';
-  if (typeof value === 'string') return modelError(value);
-  if (Array.isArray(value)) return value.map(item => sanitizeDetails(item, depth + 1, key));
-  if (typeof value === 'object') {
-    const out = {};
-    for (const [k, v] of Object.entries(value)) out[k] = sanitizeDetails(v, depth + 1, k);
-    return out;
-  }
-  return value;
+  return redactData(value);
 }
 
 export function errorResult(error) {

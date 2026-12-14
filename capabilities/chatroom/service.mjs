@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../shared/validation.mjs';
+import { detectPlaintextSecret, redactText } from '../shared/redaction.mjs';
 import { assertRevision, idOf, identity } from '../platform/contract.mjs';
 import { userDisplayName } from '../platform/user-profile.mjs';
 import { botMaintenanceRoomId, groupLeadRole, isBuiltinSystemRoom, summonHubRoomId } from '../bot-management/roles.mjs';
@@ -82,7 +83,7 @@ function defaultSecretQuestions(targetKind) {
 
 function normalizeSecretTarget(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { kind: 'env', label: '本机凭据库 (runtime.env)' };
+    return { kind: 'vault', label: '凭据保险箱' };
   }
   const kind = SECRET_TARGET_KINDS.has(raw.kind) ? raw.kind : fail('隐私输入投递目标类型无效');
   const out = { kind };
@@ -132,7 +133,12 @@ function normalizePrompt(raw) {
     const label = typeof item.label === 'string' && item.label.trim() ? item.label.trim().slice(0, 300) : '';
     if (!label) fail('选择框问题标题不能为空');
     const fallbackMode = kind === 'secret' ? 'secret' : 'single';
-    const mode = ['single', 'multi', 'text', 'secret'].includes(item.mode) ? item.mode : fallbackMode;
+    let mode = ['single', 'multi', 'text', 'secret'].includes(item.mode) ? item.mode : fallbackMode;
+    const fieldHint = `${item.field || ''} ${item.env_name || ''} ${item.id || ''} ${label}`;
+    const looksSensitiveField = /(?:api[\s_-]?key|secret|token|password|passwd|pwd|auth|cred|cookie|private[\s_-]?key|pem|cert|密钥|密码|令牌|口令)/i.test(fieldHint);
+    if (kind === 'secret' && mode === 'text' && looksSensitiveField) {
+      mode = 'secret';
+    }
     const isSecret = mode === 'secret' || item.secret === true;
     const required = item.required !== false;
     const allow_custom = (mode === 'text' || mode === 'secret') ? false
@@ -421,8 +427,8 @@ function rowMessage(row, userName) {
 }
 
 export class ChatroomService {
-  constructor({ store, manager, attachments, platform, emit = () => {} }) {
-    Object.assign(this, { store, manager, attachments, platform, emit });
+  constructor({ store, manager, attachments, platform, emit = () => {}, redact = null }) {
+    Object.assign(this, { store, manager, attachments, platform, emit, redact });
     store.db.exec(`
       CREATE INDEX IF NOT EXISTS records_room ON records(kind,json_extract(data,'$.roomId'),created_at);
       CREATE INDEX IF NOT EXISTS room_message_sequence ON records(kind) WHERE kind='messages';
@@ -1362,13 +1368,41 @@ export class ChatroomService {
         const previous = rowMessage(this.messageByClient.get(id, actor, clientId), userName);
         if (previous) return this.messageReceipt(previous);
       }
-      const content = input.text === undefined ? '' : input.text;
+      let content = input.text === undefined ? '' : input.text;
       if (typeof content !== 'string' || content.length > 16000) fail('消息正文须为不超过 16000 个字符的文本');
-      const details = input.details === undefined || input.details === null ? '' : input.details;
+      let details = input.details === undefined || input.details === null ? '' : input.details;
       if (typeof details !== 'string' || details.length > 64000) fail('技术明细须为不超过 64000 个字符的文本');
-      const trimmedDetails = details.trim();
       const prompt = normalizePrompt(input.prompt);
       const promptRes = normalizePromptResponse(input.prompt_response, room, msgId => rowMessage(this.messageRow.get(msgId), userName));
+      if (actor === 'user') {
+        const checkSecret = sample => (
+          typeof sample === 'string' && sample
+            ? (this.redact?.detectSecret
+              ? this.redact.detectSecret(sample, { strict: true })
+              : detectPlaintextSecret(sample, { strict: true }))
+            : null
+        );
+        let hit = checkSecret(content);
+        if (!hit && promptRes?.value?.answers) {
+          for (const ans of promptRes.value.answers) {
+            if (!ans?.redacted && typeof ans?.custom_text === 'string' && ans.custom_text) {
+              hit = checkSecret(ans.custom_text);
+              if (hit) break;
+            }
+          }
+        }
+        if (hit) {
+          throw Object.assign(
+            new Error(`检测到明文凭据（${hit.label}），已拦截以防进入 AI 对话历史；请点击输入框旁「凭据保险箱 / 隐私输入」安全提交。`),
+            { status: 400, code: 'plaintext_secret_blocked' },
+          );
+        }
+      } else if (actor !== 'user') {
+        const scrub = s => (typeof this.redact?.string === 'function' ? this.redact.string(s) : redactText(s));
+        if (content) content = scrub(content);
+        if (details) details = scrub(details);
+      }
+      const trimmedDetails = details.trim();
       const rawMentions = list(input.mentions, '@成员').map(member => identity(member).id);
       if (promptRes && promptRes.promptMsg.senderId !== 'user' && promptRes.promptMsg.senderId !== 'system' &&
           room.members.includes(promptRes.promptMsg.senderId) && !rawMentions.includes(promptRes.promptMsg.senderId)) {

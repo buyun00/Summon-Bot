@@ -899,19 +899,38 @@ final class SummonStore {
             if let tasks = workState.tasks { archivedRooms[idx].tasks = tasks }
         }
     }
-    func fetchVaultItems() async throws -> [SummonVaultItem] {
-        struct Response: Decodable, Sendable { let items: [SummonVaultItem] }
-        return try await business(Response.self, "/api/vault", "GET", nil).items
+    func fetchVault() async throws -> (protection: SummonVaultProtection?, items: [SummonVaultItem]) {
+        struct Response: Decodable, Sendable {
+            let protection: SummonVaultProtection?
+            let items: [SummonVaultItem]
+        }
+        let res = try await business(Response.self, "/api/vault", "GET", nil)
+        return (res.protection, res.items)
     }
-    func saveVaultItem(id: String?, name: String, category: String, note: String, fields: [SummonVaultField]) async throws -> SummonVaultItem {
+    func fetchVaultItems() async throws -> [SummonVaultItem] {
+        try await fetchVault().items
+    }
+    func revealVaultField(id: String, key: String) async throws -> String {
+        struct Response: Decodable, Sendable { let value: String }
+        let path = "/api/vault/\(SummonAPIClient.component(id))/reveal"
+        return try await business(Response.self, path, "POST", .object(["key": .string(key)])).value
+    }
+    func saveVaultItem(id: String?, name: String, category: String, note: String, fields: [SummonVaultField], allowedHosts: [String]? = nil, baseUrl: String? = nil) async throws -> SummonVaultItem {
         struct Response: Decodable, Sendable { let item: SummonVaultItem }
         let fieldValues: [SummonJSONValue] = fields.map { f in
             var obj: [String: SummonJSONValue] = [
                 "key": .string(f.key),
                 "label": .string(f.displayLabel),
-                "value": .string(f.value ?? ""),
                 "secret": .bool(f.isSecret),
             ]
+            if f.keep_existing == true {
+                obj["keep_existing"] = .bool(true)
+            } else {
+                obj["value"] = .string(f.value ?? "")
+            }
+            if let orig = f.original_key, !orig.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                obj["original_key"] = .string(orig.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
             if let env = f.env_name, !env.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 obj["env_name"] = .string(env.trimmingCharacters(in: .whitespacesAndNewlines))
             }
@@ -925,6 +944,14 @@ final class SummonStore {
         ]
         if let id, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             payload["id"] = .string(id.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        if allowedHosts != nil || baseUrl != nil {
+            let cleaned = (allowedHosts ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            let trimmedBase = (baseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var policyObj: [String: SummonJSONValue] = [:]
+            if !cleaned.isEmpty { policyObj["allowed_hosts"] = .array(cleaned.map(SummonJSONValue.string)) }
+            if !trimmedBase.isEmpty { policyObj["base_url"] = .string(trimmedBase) }
+            payload["http_policy"] = policyObj.isEmpty ? .null : .object(policyObj)
         }
         return try await business(Response.self, "/api/vault", "POST", .object(payload)).item
     }
@@ -1659,8 +1686,10 @@ final class SummonStore {
             let raw = values[id].flatMap { $0.isEmpty ? nil : $0 } ?? chosen.joined(separator: ",")
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            let secret = q["mode"].string == "secret" || q["secret"].bool == true
             let key = q["field"].string ?? q["env_name"].string ?? id
+            let sensitiveMeta = [key, id, q["env_name"].string ?? "", q["label"].string ?? ""].joined(separator: " ")
+            let looksSensitive = sensitiveMeta.range(of: #"(?:api[\s_-]?key|secret|token|password|passwd|pwd|auth|cred|cookie|private[\s_-]?key|pem|cert|密钥|密码|令牌|口令)"#, options: [.regularExpression, .caseInsensitive]) != nil
+            let secret = q["mode"].string == "secret" || q["secret"].bool == true || looksSensitive
             fields[key] = secret ? raw : trimmed
             let inviteCode = kind == "hub_register" && ["invite_code", "inviteCode"].contains(key)
             if !secret, !inviteCode { visibleValues.append(trimmed) }
@@ -1827,6 +1856,12 @@ final class SummonStore {
             scheduleRefresh()
         } catch {
             guard connection == connectionGeneration, node == nodeGeneration else { return }
+            if submittingMessage, case SummonAPIError.http(_, _, code: let code) = error, code == "plaintext_secret_blocked" {
+                pendingMessages.removeAll { $0.clientID == id }
+                errorMessage = error.localizedDescription
+                persistComposer()
+                return
+            }
             var rejected = false
             if submittingMessage, case SummonAPIError.http(let status, _, _) = error { rejected = [400, 413, 415, 422].contains(status) }
             updatePending(id) { $0.status = rejected ? "rejected" : "failed"; $0.error = error.localizedDescription }

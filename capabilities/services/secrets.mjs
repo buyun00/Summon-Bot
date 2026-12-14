@@ -1,14 +1,17 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createPathAccess, pathWithin, sensitivePath } from '../../bot/src/capabilities/file-policy.mjs';
 import { protectedRuntimeDirs } from '../bot-management/folders.mjs';
 import { reject, user } from '../platform/contract.mjs';
+import { loadOrCreateVaultMasterKey, readEncryptedVault, writeEncryptedVaultAtomically } from './vault-crypto.mjs';
 
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const VAULT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const VAULT_FIELD_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const VAULT_PLACEHOLDER_RE = /\{\{vault:([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\.([A-Za-z0-9][A-Za-z0-9_-]{0,63}))?\}\}/g;
+const VAULT_REF_SINGLE_RE = /^(?:\{\{vault:)?([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\.([A-Za-z0-9][A-Za-z0-9_-]{0,63}))?(?:\}\})?$/;
+const HOST_PATTERN_RE = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*|localhost)$/;
 
 const RESERVED_ENV_NAMES = new Set([
   'PATH', 'PATHEXT', 'SYSTEMROOT', 'COMSPEC', 'WINDIR', 'TEMP', 'TMP',
@@ -83,7 +86,7 @@ function parseEnvEntries(content) {
   return { lines, keys };
 }
 
-async function writeEnvFileAtomically(filePath, updates = new Map(), removals = new Set()) {
+async function writeProjectEnvFileAtomically(filePath, updates = new Map(), removals = new Set()) {
   await mkdir(dirname(filePath), { recursive: true });
   let existing = '';
   if (existsSync(filePath)) {
@@ -119,28 +122,64 @@ async function writeEnvFileAtomically(filePath, updates = new Map(), removals = 
   await rename(tmpPath, filePath);
 }
 
-async function writeJsonFileAtomically(filePath, data) {
-  await mkdir(dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  await writeFile(tmpPath, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-  await rename(tmpPath, filePath);
+function normalizeHttpPolicy(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    reject('invalid_http_policy', 'http_policy 格式无效');
+  }
+  const out = {};
+  if (raw.allowed_hosts !== undefined) {
+    const rawList = Array.isArray(raw.allowed_hosts)
+      ? raw.allowed_hosts
+      : (typeof raw.allowed_hosts === 'string' ? raw.allowed_hosts.split(/[\s,;]+/) : null);
+    if (!rawList) reject('invalid_http_policy', 'allowed_hosts 须为域名数组或逗号分隔域名');
+    const hosts = [];
+    for (const entry of rawList) {
+      let host = String(entry || '').trim().toLowerCase();
+      if (!host) continue;
+      if (/^https?:\/\//i.test(host)) {
+        try { host = new URL(host).hostname.toLowerCase(); } catch { reject('invalid_http_policy', `无效的域名白名单项：${entry}`); }
+      }
+      host = host.replace(/\/.*$/, '').replace(/:\d+$/, '');
+      if (!HOST_PATTERN_RE.test(host)) {
+        reject('invalid_http_policy', `无效的域名白名单项：${entry}`);
+      }
+      if (!hosts.includes(host)) hosts.push(host);
+    }
+    if (hosts.length > 32) reject('invalid_http_policy', 'allowed_hosts 最多 32 个域名');
+    if (hosts.length) out.allowed_hosts = hosts;
+  }
+  if (typeof raw.base_url === 'string' && raw.base_url.trim()) {
+    let parsed;
+    try { parsed = new URL(raw.base_url.trim()); } catch { reject('invalid_http_policy', 'base_url 不是合法的 URL'); }
+    const isLoopback = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(parsed.hostname.toLowerCase());
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
+      reject('invalid_http_policy', 'base_url 须使用 https://（或本机回环地址）');
+    }
+    out.base_url = raw.base_url.trim().replace(/\/+$/, '');
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 /**
- * Direct host-side Vault & secret delivery service.
- * Secret values live in protected config/vault.json (+ synced runtime.env) and enter only via
- * user-authenticated HTTP routes. Bots only see catalog metadata & `{{vault:<id>.<key>}}`
- * placeholders; ExecRunner resolves placeholders right before process spawn and reverse-masks
- * any echoed values in outputs.
+ * Single Encrypted Host Vault & Secret Delivery Service (Pillar 1).
+ *
+ * - Single source of truth: `config/vault.enc` encrypted with AES-256-GCM under an OS-protected master key.
+ * - Zero `process.env` pollution: user secrets are NEVER written into Gateway's process.env or plaintext runtime.env.
+ * - Least-exposure user API: `GET /api/vault` returns masked metadata only; plaintext is fetched on-demand via `POST /api/vault/:id/reveal`.
+ * - AI only sees catalog metadata & `{{vault:<id>.<key>}}` handles; consumption happens via structured `env` or the local HTTP Secret Broker.
  */
 export class SecretService {
   constructor({ dataRoot, models, platform, emit = () => {} }) {
     this.dataRoot = resolve(dataRoot);
-    this.runtimeEnvPath = join(this.dataRoot, 'config', 'runtime.env');
-    this.vaultPath = join(this.dataRoot, 'config', 'vault.json');
+    this.vaultEncPath = join(this.dataRoot, 'config', 'vault.enc');
+    this.legacyVaultJsonPath = join(this.dataRoot, 'config', 'vault.json');
+    this.legacyRuntimeEnvPath = join(this.dataRoot, 'config', 'runtime.env');
     this.models = models;
     this.platform = platform;
     this.emit = emit;
+    this.masterKey = null;
+    this.protection = { backend: 'uninitialized', label: '本机加密存储' };
     this.registry = new Set();
     this.vaultItems = [];
     this.writeQueue = Promise.resolve();
@@ -164,71 +203,142 @@ export class SecretService {
     return this.registry;
   }
 
-  async hydrate() {
-    const envKeys = new Map();
-    if (existsSync(this.runtimeEnvPath)) {
-      try {
-        const content = await readFile(this.runtimeEnvPath, 'utf8');
-        const parsed = parseEnvEntries(content);
-        for (const [name, value] of parsed.keys.entries()) {
-          envKeys.set(name, value);
-          if (process.env[name] === undefined) process.env[name] = value;
-          this.remember(value);
-        }
-      } catch {}
-    }
-
-    let items = [];
-    let dirty = false;
-    if (existsSync(this.vaultPath)) {
-      try {
-        const parsed = JSON.parse(await readFile(this.vaultPath, 'utf8'));
-        if (Array.isArray(parsed?.items)) items = parsed.items;
-      } catch {}
-    }
-
-    // Register every secret field from vault.json into redactor registry & hydrate env_name values
-    const linkedEnvNames = new Set();
+  registerAllVaultSecrets(items = this.vaultItems) {
     for (const item of items) {
       if (!item || typeof item !== 'object' || !Array.isArray(item.fields)) continue;
       for (const f of item.fields) {
         if (!f || typeof f !== 'object') continue;
         if (f.secret !== false && typeof f.value === 'string') this.remember(f.value);
-        if (typeof f.env_name === 'string' && f.env_name.trim()) {
-          linkedEnvNames.add(f.env_name.trim());
-          if (process.env[f.env_name.trim()] === undefined && typeof f.value === 'string' && !/[\0\r\n]/.test(f.value)) {
-            process.env[f.env_name.trim()] = f.value;
-          }
-        }
       }
     }
+  }
 
-    // One-shot import any unlinked runtime.env keys into structured vault items
-    const existingIds = new Set(items.map(i => i.id));
-    const nowIso = new Date().toISOString();
-    for (const [envName, envVal] of envKeys.entries()) {
-      if (linkedEnvNames.has(envName)) continue;
-      let id = slugifyVaultToken(envName, 'env');
-      while (existingIds.has(id)) id = `${id}_${Math.random().toString(36).slice(2, 5)}`;
-      existingIds.add(id);
-      items.push({
-        id,
-        name: envName,
-        category: 'env',
-        note: '自动从 runtime.env 导入',
-        fields: [{ key: 'value', label: envName, value: envVal, secret: true, env_name: envName }],
-        created_at: nowIso,
-        updated_at: nowIso,
-      });
-      dirty = true;
+  async persistVaultUnlocked(items = this.vaultItems) {
+    await writeEncryptedVaultAtomically(this.vaultEncPath, this.masterKey, {
+      schemaVersion: 2,
+      items,
+    });
+  }
+
+  async hydrate() {
+    const keyInfo = await loadOrCreateVaultMasterKey(this.dataRoot);
+    this.masterKey = keyInfo.key;
+    this.protection = keyInfo.protection;
+
+    let items = [];
+    let dirty = false;
+
+    if (existsSync(this.vaultEncPath)) {
+      const decrypted = await readEncryptedVault(this.vaultEncPath, this.masterKey);
+      if (Array.isArray(decrypted?.items)) items = decrypted.items;
     }
 
-    this.vaultItems = items;
-    if (dirty) {
-      try {
-        await writeJsonFileAtomically(this.vaultPath, { schemaVersion: 1, items: this.vaultItems });
-      } catch {}
+    // One-time upgrade migration from legacy plaintext vault.json / runtime.env -> encrypted vault.enc.
+    // Never delete a legacy file unless it read & parsed cleanly AND every migrated entry is verified in vault.enc.
+    const hasLegacyJson = existsSync(this.legacyVaultJsonPath);
+    const hasLegacyEnv = existsSync(this.legacyRuntimeEnvPath);
+    if (hasLegacyJson || hasLegacyEnv) {
+      const existingIds = new Set(items.map(i => i.id));
+      const linkedEnvNames = new Set();
+      for (const item of items) {
+        for (const f of (item.fields || [])) {
+          if (typeof f?.env_name === 'string' && f.env_name.trim()) linkedEnvNames.add(f.env_name.trim());
+        }
+      }
+
+      let jsonMigratedOk = false;
+      const expectedJsonIds = [];
+      if (hasLegacyJson) {
+        try {
+          const parsed = JSON.parse(await readFile(this.legacyVaultJsonPath, 'utf8'));
+          if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.items)) {
+            console.warn('[vault-migration] legacy vault.json has unexpected structure; preserving source file');
+          } else {
+            let allEntriesValid = true;
+            for (const legacyItem of parsed.items) {
+              if (!legacyItem || typeof legacyItem !== 'object' || typeof legacyItem.id !== 'string' || !legacyItem.id.trim()) {
+                allEntriesValid = false;
+                continue;
+              }
+              expectedJsonIds.push(legacyItem.id);
+              if (!existingIds.has(legacyItem.id)) {
+                items.push(legacyItem);
+                existingIds.add(legacyItem.id);
+                dirty = true;
+                for (const f of (legacyItem.fields || [])) {
+                  if (typeof f?.env_name === 'string' && f.env_name.trim()) linkedEnvNames.add(f.env_name.trim());
+                }
+              }
+            }
+            jsonMigratedOk = allEntriesValid;
+            if (!allEntriesValid) {
+              console.warn('[vault-migration] legacy vault.json contained invalid entries; preserving source file');
+            }
+          }
+        } catch (err) {
+          console.warn(`[vault-migration] failed reading legacy vault.json (${err?.message || 'parse_error'}); preserving source file`);
+        }
+      }
+
+      let envMigratedOk = false;
+      const expectedEnvNames = [];
+      if (hasLegacyEnv) {
+        try {
+          const content = await readFile(this.legacyRuntimeEnvPath, 'utf8');
+          const { keys } = parseEnvEntries(content);
+          const nowIso = new Date().toISOString();
+          for (const [envName, envVal] of keys.entries()) {
+            if (!envVal) continue;
+            expectedEnvNames.push(envName);
+            if (linkedEnvNames.has(envName)) continue;
+            let id = slugifyVaultToken(envName, 'env');
+            while (existingIds.has(id)) id = `${id}_${Math.random().toString(36).slice(2, 5)}`;
+            existingIds.add(id);
+            linkedEnvNames.add(envName);
+            items.push({
+              id,
+              name: envName,
+              category: 'env',
+              note: '已迁移至加密保险箱',
+              fields: [{ key: 'value', label: envName, value: envVal, secret: true, env_name: envName }],
+              created_at: nowIso,
+              updated_at: nowIso,
+            });
+            dirty = true;
+          }
+          envMigratedOk = true;
+        } catch (err) {
+          console.warn(`[vault-migration] failed reading legacy runtime.env (${err?.message || 'read_error'}); preserving source file`);
+        }
+      }
+
+      if (dirty || !existsSync(this.vaultEncPath)) {
+        await this.persistVaultUnlocked(items);
+      }
+      this.vaultItems = items;
+
+      // Verify encrypted vault decrypts cleanly and contains every expected item/env before unlinking each legacy file.
+      const verified = await readEncryptedVault(this.vaultEncPath, this.masterKey);
+      if (Array.isArray(verified?.items)) {
+        const verifiedIds = new Set(verified.items.map(i => i?.id).filter(Boolean));
+        const verifiedEnvs = new Set();
+        for (const item of verified.items) {
+          for (const f of (item?.fields || [])) {
+            if (typeof f?.env_name === 'string' && f.env_name.trim()) verifiedEnvs.add(f.env_name.trim());
+          }
+        }
+        if (hasLegacyJson && jsonMigratedOk && expectedJsonIds.every(id => verifiedIds.has(id))) {
+          await unlink(this.legacyVaultJsonPath).catch(() => {});
+        }
+        if (hasLegacyEnv && envMigratedOk && expectedEnvNames.every(name => verifiedEnvs.has(name))) {
+          await unlink(this.legacyRuntimeEnvPath).catch(() => {});
+        }
+      }
+    } else {
+      this.vaultItems = items;
     }
+
+    this.registerAllVaultSecrets(this.vaultItems);
   }
 
   serialize(task) {
@@ -239,7 +349,7 @@ export class SecretService {
 
   /**
    * AI-safe Vault catalog: NEVER includes field values!
-   * Returns only item metadata, field names/labels, and `{{vault:<id>.<key>}}` placeholders.
+   * Returns only item metadata, optional http_policy, field names/labels, and `{{vault:<id>.<key>}}` handles.
    */
   listVaultCatalog() {
     return {
@@ -249,6 +359,7 @@ export class SecretService {
         name: item.name,
         category: item.category || 'general',
         ...(item.note ? { note: item.note } : {}),
+        ...(item.http_policy ? { http_policy: item.http_policy } : {}),
         fields: (item.fields || []).map(f => ({
           key: f.key,
           label: f.label || f.key,
@@ -262,11 +373,13 @@ export class SecretService {
   }
 
   /**
-   * User-only Vault listing (exposes plaintext values for the authenticated host/client user).
-   * Never invoke from Bot tools!
+   * Least-exposure user Vault listing.
+   * Secret fields are NEVER returned in plaintext here — only non-secret fields include `value`.
+   * Clients call `POST /api/vault/:id/reveal` on demand when the user explicitly clicks eye/copy/edit.
    */
   listVaultForUser() {
     return {
+      protection: this.protection,
       items: [...this.vaultItems]
         .sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')))
         .map(item => ({
@@ -274,14 +387,20 @@ export class SecretService {
           name: item.name,
           category: item.category || 'general',
           note: item.note || '',
-          fields: (item.fields || []).map(f => ({
-            key: f.key,
-            label: f.label || f.key,
-            value: f.value ?? '',
-            secret: f.secret !== false,
-            ...(f.env_name ? { env_name: f.env_name } : {}),
-            placeholder: `{{vault:${item.id}.${f.key}}}`,
-          })),
+          ...(item.http_policy ? { http_policy: item.http_policy } : {}),
+          fields: (item.fields || []).map(f => {
+            const isSecret = f.secret !== false;
+            return {
+              key: f.key,
+              label: f.label || f.key,
+              value: isSecret ? null : (f.value ?? ''),
+              secret: isSecret,
+              has_value: Boolean(f.value),
+              masked: isSecret,
+              ...(f.env_name ? { env_name: f.env_name } : {}),
+              placeholder: `{{vault:${item.id}.${f.key}}}`,
+            };
+          }),
           created_at: item.created_at || null,
           updated_at: item.updated_at || null,
         })),
@@ -289,9 +408,95 @@ export class SecretService {
   }
 
   /**
+   * User-only on-demand secret reveal for a single item or single field.
+   * Never expose to Bot tools!
+   */
+  revealVaultSecret(rawId, rawKey = null) {
+    const id = String(rawId || '').trim();
+    const item = this.vaultItems.find(entry => entry.id === id);
+    if (!item) reject('vault_item_not_found', `未找到保险箱条目：${id}`, 404);
+    const fields = Array.isArray(item.fields) ? item.fields : [];
+    if (rawKey !== null && rawKey !== undefined && String(rawKey).trim()) {
+      const key = String(rawKey).trim();
+      const field = fields.find(f => f.key === key);
+      if (!field) reject('vault_field_not_found', `未找到字段：${id}.${key}`, 404);
+      return { ok: true, id: item.id, key: field.key, value: field.value ?? '' };
+    }
+    return {
+      ok: true,
+      id: item.id,
+      values: Object.fromEntries(fields.map(f => [f.key, f.value ?? ''])),
+    };
+  }
+
+  /**
+   * Resolve a Vault reference (`{{vault:id.key}}`, `id.key`, `id`, or `{ vault: "..." }`).
+   * Returns `{ item, field, value, secret, placeholder, httpPolicy }`.
+   */
+  resolveRef(rawRef) {
+    const text = typeof rawRef === 'string'
+      ? rawRef.trim()
+      : (rawRef && typeof rawRef === 'object' && typeof rawRef.vault === 'string' ? rawRef.vault.trim() : '');
+    const match = text.match(VAULT_REF_SINGLE_RE);
+    if (!match) {
+      reject('invalid_vault_ref', `无效的保险箱引用格式："${text}"（应为 {{vault:<id>.<key>}} 或 <id>.<key>）`);
+    }
+    const [, itemId, fieldKey] = match;
+    const item = this.vaultItems.find(entry => entry.id === itemId);
+    if (!item) {
+      const available = this.vaultItems.slice(0, 12).map(i => i.id).join(', ');
+      reject('vault_ref_not_found', `保险箱中未找到条目 "${itemId}"${available ? `（可用条目：${available}）` : '（当前保险箱为空）'}`, 404);
+    }
+    const fields = Array.isArray(item.fields) ? item.fields : [];
+    let field = null;
+    if (fieldKey) {
+      field = fields.find(f => f.key === fieldKey || f.env_name === fieldKey);
+    } else if (fields.length === 1) {
+      field = fields[0];
+    } else {
+      field = fields.find(f => ['value', 'api_key', 'token', 'password', 'secret'].includes(f.key));
+    }
+    if (!field) {
+      const availFields = fields.map(f => `${item.id}.${f.key}`).join(', ');
+      reject('vault_field_not_found', `保险箱条目 "${itemId}" 中未找到字段 "${fieldKey || '(default)'}"（可用字段：${availFields}）`, 404);
+    }
+    const value = String(field.value ?? '');
+    const secret = field.secret !== false;
+    const placeholder = `{{vault:${item.id}.${field.key}}}`;
+    if (secret && value.length >= 6) this.remember(value);
+    return {
+      item,
+      field,
+      value,
+      secret,
+      placeholder,
+      httpPolicy: item.http_policy || null,
+    };
+  }
+
+  /**
+   * Look up a credential bound to an env_name directly from the encrypted Vault (never from Gateway process.env).
+   */
+  resolveEnvValue(rawName) {
+    const name = String(rawName || '').trim();
+    if (!name || !ENV_NAME_RE.test(name)) return null;
+    for (const item of this.vaultItems) {
+      for (const field of (item.fields || [])) {
+        if (field?.env_name === name) {
+          const value = String(field.value ?? '');
+          const secret = field.secret !== false;
+          const placeholder = `{{vault:${item.id}.${field.key}}}`;
+          if (secret && value.length >= 6) this.remember(value);
+          return { item, field, value, secret, placeholder, httpPolicy: item.http_policy || null };
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
    * Resolve `{{vault:<id>.<key>}}` (or single-field `{{vault:<id>}}`) placeholders right before execution.
-   * Returns { text, secrets, placeholderMap } where placeholderMap maps real values -> `{{vault:...}}`
-   * so outputs are automatically reverse-masked before returning to LLMs.
+   * Returns `{ text, secrets, placeholderMap }` so outputs are automatically reverse-masked before returning to LLMs.
    */
   resolvePlaceholders(rawText) {
     if (typeof rawText !== 'string' || !rawText.includes('{{vault:')) {
@@ -299,46 +504,28 @@ export class SecretService {
     }
     const secrets = [];
     const placeholderMap = new Map();
-    const byId = new Map(this.vaultItems.map(item => [item.id, item]));
     const resolved = rawText.replace(VAULT_PLACEHOLDER_RE, (full, itemId, fieldKey) => {
-      const item = byId.get(itemId);
-      if (!item) {
-        const available = this.vaultItems.slice(0, 12).map(i => i.id).join(', ');
-        reject('vault_ref_not_found', `保险箱中未找到条目 "${itemId}"${available ? `（可用条目：${available}）` : '（当前保险箱为空）'}`, 404);
-      }
-      const fields = Array.isArray(item.fields) ? item.fields : [];
-      let field = null;
-      if (fieldKey) {
-        field = fields.find(f => f.key === fieldKey || f.env_name === fieldKey);
-      } else if (fields.length === 1) {
-        field = fields[0];
-      } else {
-        field = fields.find(f => f.key === 'value' || f.key === 'token' || f.key === 'password');
-      }
-      if (!field) {
-        const availFields = fields.map(f => `${item.id}.${f.key}`).join(', ');
-        reject('vault_field_not_found', `保险箱条目 "${itemId}" 中未找到字段 "${fieldKey || '(default)'}"（可用字段：${availFields}）`, 404);
-      }
-      const val = String(field.value ?? '');
-      const canonicalPlaceholder = `{{vault:${item.id}.${field.key}}}`;
-      // Protect all substituted values >= 4 chars (and always remember secret fields globally)
-      if (val.length >= 4 && field.secret !== false) {
+      const res = this.resolveRef(fieldKey ? `${itemId}.${fieldKey}` : itemId);
+      const val = res.value;
+      if (val.length >= 4 && res.secret) {
         secrets.push(val);
-        placeholderMap.set(val, canonicalPlaceholder);
+        placeholderMap.set(val, res.placeholder);
         this.remember(val);
       } else if (val.length >= 6) {
-        // Also reverse-mask non-secret vault values (URLs, paths, hosts) so real values never leak back into LLM context
-        placeholderMap.set(val, canonicalPlaceholder);
+        placeholderMap.set(val, res.placeholder);
       }
       return val;
     });
     return { text: resolved, secrets, placeholderMap };
   }
 
-  normalizeVaultFields(rawFields) {
+  normalizeVaultFields(rawFields, existingItem = null) {
     if (!Array.isArray(rawFields) || !rawFields.length || rawFields.length > 30) {
       reject('invalid_vault_fields', '保险箱条目须包含 1 至 30 个字段');
     }
+    const existingByKey = new Map(
+      Array.isArray(existingItem?.fields) ? existingItem.fields.map(f => [f.key, f]) : [],
+    );
     const seenKeys = new Set();
     const out = [];
     for (let i = 0; i < rawFields.length; i++) {
@@ -349,7 +536,12 @@ export class SecretService {
       while (seenKeys.has(key)) key = `${key}_${i + 1}`;
       seenKeys.add(key);
       const label = String(f.label || key).trim().slice(0, 80) || key;
-      const value = typeof f.value === 'string' ? f.value : String(f.value ?? '');
+      const origKey = typeof f.original_key === 'string' && f.original_key.trim() ? f.original_key.trim() : '';
+      const existingField = origKey ? existingByKey.get(origKey) : existingByKey.get(key);
+      const keepExisting = f.keep_existing === true || ((f.value === undefined || f.value === null) && Boolean(existingField));
+      const value = keepExisting
+        ? String(existingField?.value ?? '')
+        : (typeof f.value === 'string' ? f.value : String(f.value ?? ''));
       if (!value.length || value.length > 16384) {
         reject('invalid_secret_value', `字段「${label}」的内容不能为空且不能超过 16384 字符`);
       }
@@ -385,7 +577,10 @@ export class SecretService {
     }
     const category = String(payload.category || existingById?.category || 'general').trim().slice(0, 32) || 'general';
     const note = String(payload.note ?? existingById?.note ?? '').trim().slice(0, 240);
-    const fields = this.normalizeVaultFields(payload.fields);
+    const http_policy = payload.http_policy !== undefined
+      ? normalizeHttpPolicy(payload.http_policy)
+      : existingById?.http_policy;
+    const fields = this.normalizeVaultFields(payload.fields, existingById);
     const nowIso = new Date().toISOString();
 
     const nextItem = {
@@ -393,36 +588,18 @@ export class SecretService {
       name,
       category,
       note,
+      ...(http_policy ? { http_policy } : {}),
       fields,
       created_at: existingById?.created_at || nowIso,
       updated_at: nowIso,
     };
 
-    const envUpdates = new Map();
-    const envRemovals = new Set();
-    if (existingById) {
-      const nextEnvNames = new Set(fields.map(f => f.env_name).filter(Boolean));
-      for (const prevField of (existingById.fields || [])) {
-        if (prevField.env_name && !nextEnvNames.has(prevField.env_name)) {
-          envRemovals.add(prevField.env_name);
-        }
-      }
-    }
-    for (const f of fields) {
-      if (f.env_name) envUpdates.set(f.env_name, f.value);
-    }
-
     await this.serialize(async () => {
       const nextList = existingById
         ? this.vaultItems.map(item => (item.id === existingById.id ? nextItem : item))
         : [nextItem, ...this.vaultItems.filter(item => item.id !== id)];
+      await this.persistVaultUnlocked(nextList);
       this.vaultItems = nextList;
-      await writeJsonFileAtomically(this.vaultPath, { schemaVersion: 1, items: this.vaultItems });
-      if (envUpdates.size || envRemovals.size) {
-        await writeEnvFileAtomically(this.runtimeEnvPath, envUpdates, envRemovals);
-        for (const key of envRemovals) delete process.env[key];
-        for (const [key, value] of envUpdates.entries()) process.env[key] = value;
-      }
       for (const f of fields) {
         if (f.secret !== false) this.remember(f.value);
       }
@@ -433,9 +610,25 @@ export class SecretService {
 
     return {
       ok: true,
+      protection: this.protection,
       item: {
-        ...nextItem,
-        fields: nextItem.fields.map(f => ({ ...f, placeholder: `{{vault:${nextItem.id}.${f.key}}}` })),
+        id: nextItem.id,
+        name: nextItem.name,
+        category: nextItem.category,
+        note: nextItem.note,
+        ...(nextItem.http_policy ? { http_policy: nextItem.http_policy } : {}),
+        fields: nextItem.fields.map(f => ({
+          key: f.key,
+          label: f.label,
+          value: f.secret !== false ? null : f.value,
+          secret: f.secret !== false,
+          has_value: true,
+          masked: f.secret !== false,
+          ...(f.env_name ? { env_name: f.env_name } : {}),
+          placeholder: `{{vault:${nextItem.id}.${f.key}}}`,
+        })),
+        created_at: nextItem.created_at,
+        updated_at: nextItem.updated_at,
       },
       placeholders: nextItem.fields.map(f => `{{vault:${nextItem.id}.${f.key}}}`),
     };
@@ -446,17 +639,9 @@ export class SecretService {
     const existing = this.vaultItems.find(item => item.id === id);
     if (!existing) reject('vault_item_not_found', `未找到保险箱条目：${id}`, 404);
     const remaining = this.vaultItems.filter(item => item.id !== id);
-    const stillUsedEnv = new Set(remaining.flatMap(item => (item.fields || []).map(f => f.env_name).filter(Boolean)));
-    const envRemovals = new Set(
-      (existing.fields || []).map(f => f.env_name).filter(name => name && !stillUsedEnv.has(name)),
-    );
     await this.serialize(async () => {
+      await this.persistVaultUnlocked(remaining);
       this.vaultItems = remaining;
-      await writeJsonFileAtomically(this.vaultPath, { schemaVersion: 1, items: this.vaultItems });
-      if (envRemovals.size && existsSync(this.runtimeEnvPath)) {
-        await writeEnvFileAtomically(this.runtimeEnvPath, new Map(), envRemovals);
-        for (const key of envRemovals) delete process.env[key];
-      }
     });
     try { this.platform?.rebuildKnowledgeIndex?.(); } catch {}
     this.emit('vault', { id, action: 'deleted' });
@@ -464,20 +649,28 @@ export class SecretService {
   }
 
   async listEnvKeys() {
-    if (!existsSync(this.runtimeEnvPath)) return { keys: [], path: 'runtime.env' };
-    const content = await readFile(this.runtimeEnvPath, 'utf8');
-    const { keys } = parseEnvEntries(content);
+    const seen = new Map();
+    for (const item of this.vaultItems) {
+      for (const f of (item.fields || [])) {
+        if (typeof f?.env_name === 'string' && f.env_name.trim() && !seen.has(f.env_name.trim())) {
+          const name = f.env_name.trim();
+          seen.set(name, {
+            name,
+            active: true,
+            source: 'vault',
+            vault_id: item.id,
+            placeholder: `{{vault:${item.id}.${f.key}}}`,
+          });
+        }
+      }
+    }
     return {
-      keys: [...keys.keys()].sort().map(name => ({
-        name,
-        active: process.env[name] !== undefined,
-        source: 'runtime.env',
-      })),
-      path: 'runtime.env',
+      keys: [...seen.values()].sort((a, b) => a.name.localeCompare(b.name)),
+      path: 'vault.enc',
     };
   }
 
-  async setEnvSecrets(entries, { saveToVault = true, vaultId = '', vaultName = '', vaultCategory = 'env', vaultNote = '' } = {}) {
+  async setEnvSecrets(entries, { vaultId = '', vaultName = '', vaultCategory = 'env', vaultNote = '' } = {}) {
     if (!Array.isArray(entries) || !entries.length || entries.length > 20) {
       reject('invalid_secret_entries', '请提供 1 至 20 项有效的环境变量凭据');
     }
@@ -488,74 +681,59 @@ export class SecretService {
       const value = validateEnvValue(String(item.value ?? ''));
       updates.set(name, value);
     }
-    await this.serialize(async () => {
-      await writeEnvFileAtomically(this.runtimeEnvPath, updates, new Set());
-      for (const [name, value] of updates.entries()) {
-        process.env[name] = value;
-        this.remember(value);
-      }
+    const fields = [...updates.entries()].map(([name, value]) => ({
+      key: slugifyVaultToken(name, 'key'),
+      label: name,
+      value,
+      secret: true,
+      env_name: name,
+    }));
+    const targetName = vaultName || (fields.length === 1 ? fields[0].label : `环境变量 (${fields.map(f => f.label).slice(0, 2).join(', ')})`);
+    const existingByEnv = !vaultId && fields.length === 1
+      ? this.vaultItems.find(item => (item.fields || []).length === 1 && item.fields[0].env_name === fields[0].env_name)
+      : null;
+    const savedVault = await this.saveVaultItem({
+      id: vaultId || existingByEnv?.id || undefined,
+      name: targetName,
+      category: vaultCategory || 'env',
+      note: vaultNote || '',
+      fields,
     });
-    let vaultReceipt = null;
-    if (saveToVault) {
-      const fields = [...updates.entries()].map(([name, value]) => ({
-        key: slugifyVaultToken(name, 'key'),
-        label: name,
-        value,
-        secret: true,
-        env_name: name,
-      }));
-      const targetName = vaultName || (fields.length === 1 ? fields[0].label : `环境变量 (${fields.map(f => f.label).slice(0, 2).join(', ')})`);
-      const existingByEnv = !vaultId && fields.length === 1
-        ? this.vaultItems.find(item => (item.fields || []).length === 1 && item.fields[0].env_name === fields[0].env_name)
-        : null;
-      const savedVault = await this.saveVaultItem({
-        id: vaultId || existingByEnv?.id || undefined,
-        name: targetName,
-        category: vaultCategory || 'env',
-        note: vaultNote || '',
-        fields,
-      });
-      vaultReceipt = { id: savedVault.item.id, name: savedVault.item.name, placeholders: savedVault.placeholders };
-    }
+    const vaultReceipt = { id: savedVault.item.id, name: savedVault.item.name, placeholders: savedVault.placeholders };
     const configuredKeys = [...updates.keys()];
     return {
       ok: true,
       target_kind: 'env',
-      target_label: '本机凭据保险箱 (runtime.env)',
+      target_label: `凭据保险箱（${this.protection.label}）`,
       configured_keys: configuredKeys,
-      ...(vaultReceipt ? { vault_item: vaultReceipt } : {}),
-      detail: vaultReceipt
-        ? `已安全写入 ${configuredKeys.join('、')} 并存入保险箱「${vaultReceipt.name}」（替代符：${vaultReceipt.placeholders.join('、')}）`
-        : `已安全写入 ${configuredKeys.join('、')} 并立即生效`,
+      vault_item: vaultReceipt,
+      detail: `已加密存入保险箱「${vaultReceipt.name}」（变量：${configuredKeys.join('、')}，替代符：${vaultReceipt.placeholders.join('、')}）`,
     };
   }
 
   async deleteEnvSecret(rawName) {
     const name = validateEnvName(String(rawName || '').trim());
+    let removed = false;
     await this.serialize(async () => {
-      if (existsSync(this.runtimeEnvPath)) {
-        await writeEnvFileAtomically(this.runtimeEnvPath, new Map(), new Set([name]));
-      }
-      delete process.env[name];
-      // Also clean single-field vault entry tied solely to this env_name
       const next = [];
-      let vaultChanged = false;
       for (const item of this.vaultItems) {
         const fields = (item.fields || []).filter(f => f.env_name !== name);
         if (fields.length !== (item.fields || []).length) {
-          vaultChanged = true;
+          removed = true;
           if (fields.length) next.push({ ...item, fields, updated_at: new Date().toISOString() });
         } else {
           next.push(item);
         }
       }
-      if (vaultChanged) {
+      if (removed) {
+        await this.persistVaultUnlocked(next);
         this.vaultItems = next;
-        await writeJsonFileAtomically(this.vaultPath, { schemaVersion: 1, items: this.vaultItems });
       }
     });
-    try { this.platform?.rebuildKnowledgeIndex?.(); } catch {}
-    this.emit('vault', { action: 'deleted_env', name });
+    if (removed) {
+      try { this.platform?.rebuildKnowledgeIndex?.(); } catch {}
+      this.emit('vault', { action: 'deleted_env', name });
+    }
     return { ok: true, deleted: name };
   }
 
@@ -588,7 +766,7 @@ export class SecretService {
       updates.set(name, value);
     }
     await this.serialize(async () => {
-      await writeEnvFileAtomically(fullPath, updates, new Set());
+      await writeProjectEnvFileAtomically(fullPath, updates, new Set());
       for (const value of updates.values()) this.remember(value);
     });
     const configuredKeys = [...updates.keys()];
@@ -649,6 +827,10 @@ export class SecretService {
   async deliverSessionInput(target, fields, clientId) {
     const sessionId = String(target?.session_id || '').trim();
     if (!sessionId) reject('invalid_session', '缺少目标执行会话 ID');
+    const session = this.platform?.store?.get?.('platform-sessions', sessionId);
+    if (session && (session.engine === 'work_engine' || session.work_engine)) {
+      reject('session_input_forbidden', '禁止直接向外部模型工作引擎会话注入明文凭据；请改用 api_grants 或结构化 env 授权', 400);
+    }
     const rawValues = Object.values(fields || {}).filter(v => typeof v === 'string' && v.length > 0);
     const secretText = typeof fields?.input === 'string' ? fields.input : rawValues.join('\n');
     if (!secretText) reject('invalid_secret_value', '请输入要发送给执行会话的凭据');
@@ -719,6 +901,7 @@ export class SecretService {
     const vaultName = String(payload.vault_name || target.vault_name || target.label || '').trim();
     const vaultCategory = String(payload.vault_category || target.vault_category || '').trim();
     const vaultNote = String(payload.vault_note || target.vault_note || '').trim();
+    const httpPolicy = payload.http_policy !== undefined ? payload.http_policy : target.http_policy;
 
     if (kind === 'vault') {
       const vaultFields = Array.isArray(payload.vault_fields) && payload.vault_fields.length
@@ -730,6 +913,7 @@ export class SecretService {
         name: vaultName || vaultFields[0].label,
         category: vaultCategory || 'general',
         note: vaultNote,
+        ...(httpPolicy !== undefined ? { http_policy: httpPolicy } : {}),
         fields: vaultFields,
       });
       return {
@@ -738,7 +922,7 @@ export class SecretService {
         target_label: `凭据保险箱 · ${saved.item.name}`,
         configured_keys: saved.item.fields.map(f => f.label),
         vault_item: { id: saved.item.id, name: saved.item.name, placeholders: saved.placeholders },
-        detail: `已安全存入保险箱「${saved.item.name}」（替代符：${saved.placeholders.join('、')}）`,
+        detail: `已加密存入保险箱「${saved.item.name}」（替代符：${saved.placeholders.join('、')}）`,
       };
     }
 
@@ -746,7 +930,7 @@ export class SecretService {
       const entries = Array.isArray(payload.entries)
         ? payload.entries
         : Object.entries(fields).map(([name, value]) => ({ name, value }));
-      return this.setEnvSecrets(entries, { saveToVault, vaultId, vaultName, vaultCategory: vaultCategory || 'env', vaultNote });
+      return this.setEnvSecrets(entries, { vaultId, vaultName, vaultCategory: vaultCategory || 'env', vaultNote });
     }
 
     let result;
@@ -772,10 +956,11 @@ export class SecretService {
             name: vaultName || result.target_label || vaultFields[0].label,
             category: vaultCategory || (kind === 'file_env' ? 'env' : 'account'),
             note: vaultNote,
+            ...(httpPolicy !== undefined ? { http_policy: httpPolicy } : {}),
             fields: vaultFields,
           });
           result.vault_item = { id: saved.item.id, name: saved.item.name, placeholders: saved.placeholders };
-          result.detail = `${result.detail}；已同步存入保险箱「${saved.item.name}」（替代符：${saved.placeholders.join('、')}）`;
+          result.detail = `${result.detail}；已同步加密存入保险箱「${saved.item.name}」（替代符：${saved.placeholders.join('、')}）`;
         }
       } catch {}
     }

@@ -49,7 +49,7 @@ public static class SummonSetupJob {
 export function cleanEnvironment() {
   return Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^SUMMON_/i.test(key) &&
-    !/(?:SECRET|TOKEN|PASSWORD|PASSWD|API[_-]?KEY|CREDENTIAL|AUTHORIZATION|PRIVATE[_-]?KEY)/i.test(key)));
+    !/(?:SECRET|TOKEN|PASSWORD|PASSWD|API[_-]?KEY|CREDENTIAL|AUTHORIZATION|PRIVATE[_-]?KEY|ACCESS[_-]?KEY|SIGNING[_-]?KEY|AUTH[_-]?TOKEN)/i.test(key)));
 }
 
 export function isProcessAlive(pid) {

@@ -431,6 +431,16 @@ struct SummonRoomTask: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+struct SummonVaultHttpPolicy: Codable, Equatable, Sendable {
+    var allowed_hosts: [String]?
+    var base_url: String?
+}
+
+struct SummonVaultProtection: Codable, Equatable, Sendable {
+    var backend: String
+    var label: String
+}
+
 struct SummonVaultField: Codable, Identifiable, Equatable, Sendable {
     var key: String
     var label: String?
@@ -438,6 +448,10 @@ struct SummonVaultField: Codable, Identifiable, Equatable, Sendable {
     var secret: Bool?
     var env_name: String?
     var placeholder: String?
+    var has_value: Bool? = nil
+    var masked: Bool? = nil
+    var keep_existing: Bool? = nil
+    var original_key: String? = nil
 
     var id: String { key }
     var isSecret: Bool { secret != false }
@@ -455,6 +469,7 @@ struct SummonVaultItem: Codable, Identifiable, Equatable, Sendable {
     var fields: [SummonVaultField]
     var created_at: String?
     var updated_at: String?
+    var http_policy: SummonVaultHttpPolicy? = nil
 }
 
 struct SummonRoomWebhook: Codable, Identifiable, Equatable, Sendable {

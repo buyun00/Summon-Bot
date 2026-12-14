@@ -30,6 +30,6 @@ env_slots: []
 
 ## 凭据与其他设置
 
-- `manage_settings` 的 `list_env_keys` 列出变量名，`delete_env_key` 按 `env_name` 删除。只通过 `send` 的 `message.prompt` 隐私窗收集密码、API Key 和令牌（`kind:"secret"`），敏感字段用 `mode:"secret"`。先保存模型连接的非敏感配置，再用 `secret_target:{kind:"model_api_key",connection_id:id}` 把 Key 存入宿主的对应连接。`env` 按问题字段的 `env_name` 写本机环境变量。`hub_login` 将凭据提交给中枢登录。
+- `manage_settings` 的 `list_env_keys` 列出已绑定环境变量名；删除凭据（`delete_env_key`）仅限用户在凭据保险箱亲自操作，Bot 不可直接删除。只通过 `send` 的 `message.prompt` 隐私窗收集密码、API Key 和令牌（`kind:"secret"`），敏感字段用 `mode:"secret"`。先保存模型连接的非敏感配置，再用 `secret_target:{kind:"model_api_key",connection_id:id}` 把 Key 存入宿主的对应连接。`env` 按问题字段的 `env_name` 加密写入凭据保险箱。`hub_login` 将凭据提交给中枢登录。
 - `set_wakeup` 管理提醒和订阅，删除传 `remove:true` 和 `subscription:id`。`configure_workspace` 管理执行目录。`manage_hub` 管理中枢和登录设备（`list_devices`、`revoke_device`）。`manage_update` 管理客户端和本机更新。
 - 仅在用户要求时移除已有模型连接、停用工作工具或撤销凭据。

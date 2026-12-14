@@ -5,7 +5,8 @@ import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { BotRuntime } from '../../bot/src/runtime/bot.mjs';
-import { createRedactor } from '../../bot/src/runtime/config.mjs';
+import { setVaultEnvResolver } from '../../bot/src/agent/connections.mjs';
+import { createRedactionKernel, setActiveRedactionKernel } from '../shared/redaction.mjs';
 import { readUsage, usageRange, finishUsageTotals, emptyUsageTotals, USAGE_PRICING } from '../../bot/src/agent/usage.mjs';
 import { assertInstallationWritable, readInstallationState } from '../../scripts/installation/installation-state.mjs';
 import { AttachmentStore, MAX_ATTACHMENT_REQUEST_BYTES } from '../chatroom/attachments.mjs';
@@ -15,6 +16,7 @@ import { protocolVersion, reject, user } from '../platform/contract.mjs';
 import { SummonPlatform } from '../platform/platform.mjs';
 import { ExecRunner } from '../services/exec-runner.mjs';
 import { runWebSearch } from '../services/web-search.mjs';
+import { SecretBroker } from '../services/secret-broker.mjs';
 import { SecretService } from '../services/secrets.mjs';
 import { RecordStore } from '../shared/store.mjs';
 import { IncrementalSync, syncPages } from '../shared/sync.mjs';
@@ -150,7 +152,7 @@ export async function startGateway(options = {}) {
   if (history?.status && history.status !== 'complete') throw new Error('Offline history maintenance is incomplete');
   const historyEpoch = history?.historyEpoch ?? null;
   const clients = new Set(), requests = new Set(), stores = [];
-  let platform, runtime, models, exec, push, server, url, timer, heartbeatTimer, usageTimer, activeTick, closeTask, installation;
+  let platform, runtime, models, exec, secretBroker, push, server, url, timer, heartbeatTimer, usageTimer, activeTick, closeTask, installation;
   let closing = false;
   let drainSnapshot;
   function store(name) {
@@ -216,8 +218,11 @@ export async function startGateway(options = {}) {
       server?.closeIdleConnections();
       await Promise.allSettled([...requests, activeTick]);
       try { platform?.nerves?.close?.(); } catch {}
+      try { secretBroker?.revokeAll?.(); } catch {}
       await Promise.allSettled([runtime?.close(), exec?.close(), models?.close(), push?.close()]);
       await Promise.allSettled([...(platform?.botStops || [])]);
+      setActiveRedactionKernel(null);
+      setVaultEnvResolver(null);
       await closed;
       for (const value of stores) value.close();
     })();
@@ -227,15 +232,18 @@ export async function startGateway(options = {}) {
     const records = store('chatroom');
     const sync = new IncrementalSync(store('gateway'));
     const attachments = new AttachmentStore(join(dataRoot, 'capabilities', 'chatroom'));
-    models = await new ModelConnections({ dataRoot, model: options.model, emit }).initialize();
-    const secrets = new SecretService({ dataRoot, models, emit });
+    const secrets = new SecretService({ dataRoot, emit });
     await secrets.hydrate();
+    setVaultEnvResolver(name => secrets.resolveEnvValue(name)?.value || null);
+    models = await new ModelConnections({ dataRoot, model: options.model, emit }).initialize();
     const model = { connectionStore: models.path };
-    const clean = createRedactor({ model, extraSecrets: () => secrets.secrets() });
+    const clean = createRedactionKernel({ model, configDir: join(dataRoot, 'config'), extraSecrets: () => secrets.secrets() });
+    setActiveRedactionKernel(clean);
+    secretBroker = new SecretBroker({ secrets, redact: clean });
     platform = new SummonPlatform({ store: records, dataRoot, releaseRoot, models, attachments, emit,
-      workspaces: options.workspaces });
+      workspaces: options.workspaces, redact: clean });
     secrets.attach({ platform, models });
-    const room = new ChatroomService({ store: records, manager: platform.manager, attachments, platform, emit });
+    const room = new ChatroomService({ store: records, manager: platform.manager, attachments, platform, emit, redact: clean });
     const emitSessionExecution = sessionId => {
       const s = sessionId ? platform.store.get('platform-sessions', sessionId) : null;
       const roomIds = new Set();
@@ -250,6 +258,8 @@ export async function startGateway(options = {}) {
     exec = new ExecRunner({ store: records, dataRoot, releaseRoot, workspace: options.defaultCwd || join(dataRoot, 'workspace'),
       redact: clean,
       secrets,
+      secretBroker,
+      getGatewayBaseUrl: () => url,
       ensureKnowledgeIndex: () => platform.rebuildKnowledgeIndex(),
       getNativeSearchConfig: () => (url ? { url: `${url}/api/internal/native-search`, token: nativeSearchToken } : null),
       onWorkEvent: (sessionId, callId, position, facts) => platform.roomWork.publish(sessionId, callId, position, facts),
@@ -268,7 +278,7 @@ export async function startGateway(options = {}) {
         emitSessionExecution(sessionId);
         return event;
       } });
-    runtime = new BotRuntime({ dataRoot, releaseRoot, model, platform, emit });
+    runtime = new BotRuntime({ dataRoot, releaseRoot, model, platform, emit, clean });
     platform.attach({ room, runtime, exec, secrets });
     models.attach({ engines: platform.engines, platform, getUsageDb: () => runtime.usage });
     platform.initializeDefaults();
@@ -337,6 +347,12 @@ export async function startGateway(options = {}) {
             const body = await requestBody(req, 64 * 1024);
             const result = await runWebSearch(platform, body || {});
             return json(res, 200, result);
+          }
+          const brokerMatch = path.match(/^\/api\/internal\/broker\/([a-f0-9]{16,64})(\/.*)?$/i);
+          if (brokerMatch) {
+            if (closing) reject('updating', 'Summon Bot is stopping', 503);
+            secretBroker.handleRequest(req, res, brokerMatch[1], brokerMatch[2] || '', params);
+            return;
           }
           const authorization = req.headers.authorization;
           if (!same(authorization, `Bearer ${token}`)) reject('unauthorized', 'Authorization required', 401);

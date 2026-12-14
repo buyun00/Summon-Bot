@@ -972,6 +972,9 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
     }
     if (path === '/api/vault' && method === 'GET') return secrets.listVaultForUser();
     if (path === '/api/vault' && method === 'POST') return secrets.saveVaultItem(args);
+    if ((match = path.match(/^\/api\/vault\/([^/]+)\/reveal$/)) && method === 'POST') {
+      return secrets.revealVaultSecret(decodeURIComponent(match[1]), args?.key ?? null);
+    }
     if ((match = path.match(/^\/api\/vault\/([^/]+)$/)) && method === 'DELETE') {
       return secrets.deleteVaultItem(decodeURIComponent(match[1]));
     }

@@ -4095,7 +4095,7 @@ private fun MessagePromptCard(store: SummonStore, roomID: String, message: Summo
                 }
                 if (kind == "secret" && targetKind !in setOf("hub_login", "hub_register", "hub_password", "model_api_key")) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        androidx.compose.material3.Checkbox(checked = saveToVault, onCheckedChange = { saveToVault = it }, enabled = !submitting && targetKind != "vault")
+                        androidx.compose.material3.Checkbox(checked = saveToVault, onCheckedChange = { saveToVault = it }, enabled = !submitting && targetKind != "vault" && targetKind != "env")
                         Text("保存到凭据保险箱")
                     }
                     if (saveToVault) OutlinedTextField(value = vaultName, onValueChange = { vaultName = it },

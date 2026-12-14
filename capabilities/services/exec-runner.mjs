@@ -179,12 +179,36 @@ export function detectQuotaExhausted(text) {
   };
 }
 
-function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId = null, releaseRoot = null, nativeSearch = null, originRoomId = null) {
+function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId = null, releaseRoot = null, nativeSearch = null, originRoomId = null, secretsService = null) {
   const env = cleanEnvironment();
   for (const key of ['CODEX_HOME', 'GROK_HOME', 'GROK_AUTH_PATH', 'CLAUDE_CONFIG_DIR', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) {
     if (process.env[key]) env[key] = process.env[key];
   }
   const secrets = [];
+  const placeholderMap = new Map();
+  const trackResolved = (val, placeholder = null, isSecret = true) => {
+    if (typeof val !== 'string' || !val) return;
+    if (isSecret && val.length >= 4) secrets.push(val);
+    if (placeholder && ((isSecret && val.length >= 4) || val.length >= 6)) {
+      placeholderMap.set(val, placeholder);
+    }
+  };
+  const resolveEnvSlot = (name, required) => {
+    const vaultHit = secretsService?.resolveEnvValue?.(name) || null;
+    if (vaultHit) {
+      trackResolved(vaultHit.value, vaultHit.placeholder, vaultHit.secret);
+      return vaultHit.value;
+    }
+    const hostVal = process.env[name];
+    if (hostVal !== undefined) {
+      if (hostVal) secrets.push(hostVal);
+      return hostVal;
+    }
+    if (required) {
+      reject('secret_missing', `环境变量 ${name} 尚未在凭据保险箱中配置（可通过 env: { ${name}: "{{vault:<id>.<key>}}" } 直接绑定保险箱字段）`, 409);
+    }
+    return undefined;
+  };
   if (dataRoot) {
     env.SUMMON_CAPABILITIES_DIR = capabilitiesDataRoot(dataRoot);
     env.SUMMON_KNOWLEDGE_DIR = knowledgeDataRoot(dataRoot);
@@ -214,29 +238,45 @@ function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId = null,
     for (const rawName of optionalEnv) {
       const name = String(rawName || '').trim();
       if (!envNameRe.test(name)) continue;
-      const val = process.env[name];
-      if (val !== undefined) {
-        env[name] = val;
-        if (val) secrets.push(val);
-      }
+      const val = resolveEnvSlot(name, false);
+      if (val !== undefined) env[name] = val;
     }
   }
-  if (rawEnv == null) return { env, secrets };
-  const pairs = Array.isArray(rawEnv)
-    ? rawEnv.map(name => [String(name || '').trim(), String(name || '').trim()])
+  if (rawEnv == null) return { env, secrets, placeholderMap };
+  const entries = Array.isArray(rawEnv)
+    ? rawEnv.map(name => [String(name || '').trim(), { env: String(name || '').trim() }])
     : plain(rawEnv)
-      ? Object.entries(rawEnv).map(([k, v]) => [k, typeof v === 'string' ? v : v?.env])
-      : reject('invalid_arguments', 'env must be an array of env names or { KEY: "VAR" } map');
-  for (const [key, ref] of pairs) {
-    if (!envNameRe.test(key) || typeof ref !== 'string' || !envNameRe.test(ref)) {
+      ? Object.entries(rawEnv)
+      : reject('invalid_arguments', 'env must be an array of env names or { KEY: "{{vault:<id>.<key>}}" | "VAR" } map');
+  for (const [rawKey, spec] of entries) {
+    const key = String(rawKey || '').trim();
+    if (!envNameRe.test(key)) {
       reject('invalid_arguments', `Invalid environment variable name: ${key}`);
     }
-    const val = process.env[ref];
-    if (val === undefined) reject('secret_missing', `Environment variable ${ref} is not configured in host secrets`, 409);
+    if (typeof spec === 'string' && spec.trim().startsWith('{{vault:')) {
+      if (!secretsService?.resolveRef) reject('secrets_unavailable', 'Vault service is unavailable', 503);
+      const hit = secretsService.resolveRef(spec.trim());
+      env[key] = hit.value;
+      trackResolved(hit.value, hit.placeholder, hit.secret);
+      continue;
+    }
+    if (plain(spec) && typeof spec.vault === 'string' && spec.vault.trim()) {
+      if (!secretsService?.resolveRef) reject('secrets_unavailable', 'Vault service is unavailable', 503);
+      const hit = secretsService.resolveRef(spec.vault.trim());
+      env[key] = hit.value;
+      trackResolved(hit.value, hit.placeholder, hit.secret);
+      continue;
+    }
+    const envRef = typeof spec === 'string'
+      ? spec.trim()
+      : (plain(spec) && typeof spec.env === 'string' ? spec.env.trim() : '');
+    if (!envRef || !envNameRe.test(envRef)) {
+      reject('invalid_arguments', `Invalid env binding for ${key}: pass a {{vault:<id>.<key>}} handle or configured env name`);
+    }
+    const val = resolveEnvSlot(envRef, true);
     env[key] = val;
-    if (val) secrets.push(val);
   }
-  return { env, secrets };
+  return { env, secrets, placeholderMap };
 }
 
 async function hostCredentialPaths(dataRoot) {
@@ -329,7 +369,7 @@ async function readLogTail(filePath, maxBytes = 12_288, maxLines = null) {
  * Two modes only: Bot `scripts/*.mjs` (via Summon's built-in Node) or native `shell`.
  */
 export class ExecRunner {
-  constructor({ store, dataRoot, releaseRoot = programRoot, workspace, onEvent, onWorkEvent, onProgressChange, onEngineHealth, onObserverSignal, onSessionStateChange, onShellSuccess, ensureKnowledgeIndex, getNativeSearchConfig = null, redact, secrets = null }) {
+  constructor({ store, dataRoot, releaseRoot = programRoot, workspace, onEvent, onWorkEvent, onProgressChange, onEngineHealth, onObserverSignal, onSessionStateChange, onShellSuccess, ensureKnowledgeIndex, getNativeSearchConfig = null, getGatewayBaseUrl = null, redact, secrets = null, secretBroker = null }) {
     Object.assign(this, {
       store,
       dataRoot: resolve(dataRoot),
@@ -344,7 +384,9 @@ export class ExecRunner {
       onShellSuccess,
       ensureKnowledgeIndex,
       getNativeSearchConfig,
+      getGatewayBaseUrl,
       secrets,
+      secretBroker,
       redact: typeof redact === 'function' ? redact : (v => v),
     });
     this.starting = new Map(); // sessionId -> callId while preparing a process
@@ -369,26 +411,27 @@ export class ExecRunner {
   }
 
   clean(value, runSecrets = [], placeholderMap = null) {
-    const mapEntries = placeholderMap instanceof Map && placeholderMap.size
-      ? [...placeholderMap.entries()].sort((a, b) => b[0].length - a[0].length)
-      : [];
-    const reverseMask = v => {
-      if (!mapEntries.length) return v;
-      if (typeof v === 'string') return mapEntries.reduce((acc, [val, ph]) => acc.split(val).join(ph), v);
-      if (Array.isArray(v)) return v.map(reverseMask);
-      if (plain(v)) return Object.fromEntries(Object.entries(v).map(([k, val]) => [reverseMask(k), reverseMask(val)]));
-      return v;
-    };
-    const preMasked = reverseMask(value);
-    const redacted = this.redact(preMasked);
-    if (!runSecrets.length) return redacted;
-    const sorted = [...new Set(runSecrets.filter(Boolean))].sort((a, b) => b.length - a.length);
-    const strip = s => sorted.reduce((acc, secret) => acc.split(secret).join('[redacted]'), s);
-    const visit = v => typeof v === 'string' ? strip(v)
-      : Array.isArray(v) ? v.map(visit)
-      : plain(v) ? Object.fromEntries(Object.entries(v).map(([k, val]) => [strip(k), visit(val)]))
-      : v;
-    return visit(redacted);
+    if (value === undefined) return undefined;
+    return this.redact(value, { runSecrets, placeholderMap });
+  }
+
+  attachBrokerGrants(sessionId, apiGrants, env, secrets) {
+    if (apiGrants === undefined || apiGrants === null) return [];
+    if (!this.secretBroker) {
+      reject('broker_unavailable', 'Local HTTP secret broker is unavailable', 503);
+    }
+    const issued = this.secretBroker.issueGrants({
+      sessionId,
+      apiGrants,
+      baseUrl: this.getGatewayBaseUrl?.() || null,
+    });
+    // Drop any colliding plaintext env_slots vars for credentials now routed via Broker.
+    for (const envName of (issued.supersededEnvNames || [])) {
+      if (envName && !(envName in issued.env)) delete env[envName];
+    }
+    Object.assign(env, issued.env);
+    for (const s of issued.ephemeralSecrets) secrets.push(s);
+    return issued.summaries;
   }
 
   logDir(opId) {
@@ -460,10 +503,11 @@ export class ExecRunner {
       const originRoomId = session.origin_room?.id || (session.space?.kind === 'room' ? session.space.id : null);
       const optionalSlots = Array.isArray(meta.env_slots) ? meta.env_slots : [];
       const nativeSearch = this.getNativeSearchConfig?.() || null;
-      const { env, secrets } = buildSafeEnv(data.env, optionalSlots, this.dataRoot, actorBotId, this.releaseRoot, nativeSearch, originRoomId);
+      const { env, secrets, placeholderMap } = buildSafeEnv(data.env, optionalSlots, this.dataRoot, actorBotId, this.releaseRoot, nativeSearch, originRoomId, this.secrets);
+      const brokerSummaries = this.attachBrokerGrants(session.id, data.api_grants, env, secrets);
       const rejectInlineSecrets = values => {
         if (secrets.length && values.some(v => typeof v === 'string' && secrets.some(s => v.includes(s)))) {
-          reject('inline_credential_forbidden', 'Pass secret env var names via env instead of inline values');
+          reject('inline_credential_forbidden', 'Pass secret handles via env or api_grants instead of inline plaintext values');
         }
       };
       const scriptArgs = Array.isArray(data.args) ? data.args.map(String) : [];
@@ -492,6 +536,12 @@ export class ExecRunner {
           if (contextBlocks.length) {
             basePayload.text = `${basePayload.text}\n\n${contextBlocks.join('\n')}`;
           }
+        }
+        if (brokerSummaries.length && !basePayload.text.includes('[本机安全 API 代理已挂载]')) {
+          const brokerLines = brokerSummaries.map(g =>
+            `- ${g.alias} → ${g.upstream}（基地址环境变量 \`${g.url_env}\`，临时令牌环境变量 \`${g.token_env}\`，鉴权方式 ${g.auth}；请求发往该本机代理地址并携带该临时令牌，宿主机自动注入真实密钥转发，无需明文 Key）`,
+          );
+          basePayload.text = `${basePayload.text}\n\n[本机安全 API 代理已挂载]\n${brokerLines.join('\n')}`;
         }
         if (Array.isArray(basePayload.materialized_resources) && basePayload.materialized_resources.length) {
           const lines = basePayload.materialized_resources.map(r =>
@@ -537,7 +587,7 @@ export class ExecRunner {
       return {
         file: process.execPath,
         args: [scriptPath, ...scriptArgs],
-        cwd, env, secrets,
+        cwd, env, secrets, placeholderMap,
         protocol: 'summon-jsonl',
         keepInput: true,
         canSteer,
@@ -550,7 +600,8 @@ export class ExecRunner {
         originExecInput: {
           engine: engineId,
           args: scriptArgs,
-          env: data.env,
+          ...(data.env !== undefined ? { env: data.env } : {}),
+          ...(data.api_grants !== undefined ? { api_grants: data.api_grants } : {}),
           ...(originTier ? { tier: originTier } : {}),
           ...(originModel ? { model: originModel } : {}),
           ...(originEffort ? { effort: originEffort } : {}),
@@ -560,12 +611,12 @@ export class ExecRunner {
 
     const actorBotId = session.execution_actor?.kind === 'bot' ? session.execution_actor.id : null;
     const originRoomId = session.origin_room?.id || (session.space?.kind === 'room' ? session.space.id : null);
-    const { env, secrets } = buildSafeEnv(data.env, null, this.dataRoot, actorBotId, this.releaseRoot, this.getNativeSearchConfig?.() || null, originRoomId);
-    const placeholderMap = new Map();
+    const { env, secrets, placeholderMap } = buildSafeEnv(data.env, null, this.dataRoot, actorBotId, this.releaseRoot, this.getNativeSearchConfig?.() || null, originRoomId, this.secrets);
+    this.attachBrokerGrants(session.id, data.api_grants, env, secrets);
     const resolveVault = value => this.resolveVaultText(value, secrets, placeholderMap);
     const rejectInlineSecrets = values => {
       if (secrets.length && values.some(v => typeof v === 'string' && secrets.some(s => v.includes(s)))) {
-        reject('inline_credential_forbidden', 'Pass secret env var names via env or {{vault:<id>.<key>}} placeholders instead of inline values');
+        reject('inline_credential_forbidden', 'Pass secret handles via env, api_grants, or {{vault:<id>.<key>}} placeholders instead of inline values');
       }
     };
 
@@ -614,7 +665,14 @@ export class ExecRunner {
         programLabel: `${ownerBotId}/${rel}`,
         resumable: data.resume ?? useJsonl,
         timeoutMs: (!useJsonl && data.keep_input !== true) ? resolveExecTimeoutMs(data) : 0,
-        originExecInput: { script: rel, bot: ownerBotId, args: rawScriptArgs, protocol: useJsonl ? 'summon-jsonl' : 'stdin', env: data.env },
+        originExecInput: {
+          script: rel,
+          bot: ownerBotId,
+          args: rawScriptArgs,
+          protocol: useJsonl ? 'summon-jsonl' : 'stdin',
+          ...(data.env !== undefined ? { env: data.env } : {}),
+          ...(data.api_grants !== undefined ? { api_grants: data.api_grants } : {}),
+        },
       };
     }
 
@@ -693,22 +751,27 @@ export class ExecRunner {
   }
 
   async prepareAndStart(session, call, input, beforeSubmit, prior, checkStarting) {
-    const launch = await this.prepareLaunch(session, call, input, prior);
-    if (prior && launch.cwd !== prior.cwd) {
-      reject('workspace_binding_changed', 'The original execution working directory changed', 409);
+    try {
+      const launch = await this.prepareLaunch(session, call, input, prior);
+      if (prior && launch.cwd !== prior.cwd) {
+        reject('workspace_binding_changed', 'The original execution working directory changed', 409);
+      }
+      const opId = call.id;
+      const inputRevision = (prior?.input_revision ?? session.input_revision ?? 0) + 1;
+      const startedAt = new Date().toISOString();
+      const engineId = launch.originExecInput?.engine || null;
+
+      checkStarting();
+      await beforeSubmit();
+      checkStarting();
+
+      return this.spawnRun(session, call, input, launch, {
+        prior, opId, inputRevision, startedAt, engineId,
+      });
+    } catch (error) {
+      this.secretBroker?.revokeSession?.(session.id);
+      throw error;
     }
-    const opId = call.id;
-    const inputRevision = (prior?.input_revision ?? session.input_revision ?? 0) + 1;
-    const startedAt = new Date().toISOString();
-    const engineId = launch.originExecInput?.engine || null;
-
-    checkStarting();
-    await beforeSubmit();
-    checkStarting();
-
-    return this.spawnRun(session, call, input, launch, {
-      prior, opId, inputRevision, startedAt, engineId,
-    });
   }
 
   spawnRun(session, call, input, launch, { prior, opId, inputRevision, startedAt, engineId }) {
@@ -791,8 +854,9 @@ export class ExecRunner {
     this.onObserverSignal?.(session.id, { type: 'started', opId, engine: engineId || session.engine, program: launch.programLabel, cwd: launch.cwd });
 
     const writeLog = (file, text) => { try { appendFileSync(join(dir, file), text); } catch {} };
+    const cleanRun = value => this.clean(value, live.secrets, live.placeholderMap);
     const pushStep = text => {
-      const cleaned = this.clean(String(text || ''), live.secrets).replace(/\s+/g, ' ').trim().slice(0, 160);
+      const cleaned = String(cleanRun(String(text || ''))).replace(/\s+/g, ' ').trim().slice(0, 160);
       if (!cleaned) return;
       live.lastSignalAtMs = Date.now();
       live.lastActivityLabel = cleaned;
@@ -805,7 +869,7 @@ export class ExecRunner {
       pushStep(`执行: ${launch.programLabel}`);
     }
     const emitProgress = text => {
-      const cleaned = this.clean(String(text || ''), live.secrets).replace(/\s+/g, ' ').trim().slice(0, 60);
+      const cleaned = String(cleanRun(String(text || ''))).replace(/\s+/g, ' ').trim().slice(0, 60);
       if (!cleaned) return;
       live.lastSignalAtMs = Date.now();
       live.lastActivityLabel = cleaned;
@@ -833,10 +897,10 @@ export class ExecRunner {
       let ev;
       try { ev = JSON.parse(rawLine)?.summonEvent; } catch { return; }
       if (!plain(ev) || typeof ev.type !== 'string') return;
-      writeLog('events.jsonl', JSON.stringify(this.clean({ at: new Date().toISOString(), ...ev }, live.secrets)) + '\n');
+      writeLog('events.jsonl', JSON.stringify(cleanRun({ at: new Date().toISOString(), ...ev })) + '\n');
 
       if (ev.type === 'session' && typeof ev.sessionId === 'string' && ev.sessionId) {
-        const cleanSid = this.clean(ev.sessionId, live.secrets).slice(0, 512);
+        const cleanSid = String(cleanRun(ev.sessionId)).slice(0, 512);
         this.store.save(operationRecords, { id: opId, native_session_id: cleanSid });
         this.syncSessionNative(session.id, { session_id: cleanSid });
       } else if (ev.type === 'turn' && ev.turnId) {
@@ -851,7 +915,7 @@ export class ExecRunner {
         live.hasReadableProgress = true;
         emitProgress(ev.text);
         pushStep(`进展: ${ev.text}`);
-        this.onObserverSignal?.(session.id, { type: 'progress', opId, text: this.clean(ev.text, live.secrets).slice(0, 600), phase: ev.phase || null });
+        this.onObserverSignal?.(session.id, { type: 'progress', opId, text: String(cleanRun(ev.text)).slice(0, 600), phase: ev.phase || null });
       } else if (ev.type === 'tool') {
         const summary = summarizeToolProgress(ev);
         if (summary) emitProgress(summary);
@@ -860,25 +924,27 @@ export class ExecRunner {
         } else if (ev.phase === 'completed' && ev.status === 'failed' && ev.text) {
           pushStep(`报错[${ev.tool || 'cmd'}]: ${ev.text}`);
         }
+        const safeCmd = String(cleanRun(String(ev.command || '')));
+        const safeText = typeof ev.text === 'string' ? String(cleanRun(ev.text)) : '';
         this.onObserverSignal?.(session.id, {
           type: 'tool',
           opId,
           tool: ev.tool || 'cmd',
           phase: ev.phase || 'call',
           status: ev.status || 'running',
-          command: this.clean(String(ev.command || ''), live.secrets).slice(0, 300),
-          text: typeof ev.text === 'string' ? this.clean(ev.text, live.secrets).slice(0, 600) : '',
+          command: safeCmd.slice(0, 300),
+          text: safeText.slice(0, 600),
         });
         this.onWorkEvent?.(session.id, opId, ['item', ev.itemId || randomUUID(), ev.phase || 'call', ev.status || 'running'], {
-          program: launch.programLabel, cwd: launch.cwd, phase: ev.phase, status: ev.status, tool: ev.tool, command: ev.command,
-          text: typeof ev.text === 'string' ? ev.text.slice(0, 8000) : undefined,
+          program: launch.programLabel, cwd: launch.cwd, phase: ev.phase, status: ev.status, tool: ev.tool, command: safeCmd,
+          text: typeof ev.text === 'string' ? safeText.slice(0, 8000) : undefined,
         });
       } else if (ev.type === 'request' && !live.stopping && typeof ev.id === 'string' && ev.id) {
-        const choices = Array.isArray(ev.choices) ? ev.choices.filter(c => c?.id && c?.label).map(c => ({ id: String(c.id), label: this.clean(String(c.label), live.secrets) })) : [];
+        const choices = Array.isArray(ev.choices) ? ev.choices.filter(c => c?.id && c?.label).map(c => ({ id: String(c.id), label: String(cleanRun(String(c.label))) })) : [];
         const req = {
           id: ev.id,
           kind: ['question', 'approval', 'login'].includes(ev.kind) ? ev.kind : 'question',
-          text: this.clean(String(ev.text || ''), live.secrets).slice(0, 16_000),
+          text: String(cleanRun(String(ev.text || ''))).slice(0, 16_000),
           choices,
           plain_text: !choices.length && ev.plain_text !== false,
         };
@@ -891,9 +957,9 @@ export class ExecRunner {
         live.pending = live.pending.filter(p => p.id !== ev.id);
         this.store.save(operationRecords, { id: opId, status: live.stopping ? 'stopping' : live.pending.length ? 'needs_input' : 'running', pending: live.pending });
       } else if (ev.type === 'result' && typeof ev.text === 'string' && ev.text.trim()) {
-        live.finalResult = { text: this.clean(ev.text, live.secrets).slice(0, 32_000), confirmed: ev.confirmed === true };
+        live.finalResult = { text: String(cleanRun(ev.text)).slice(0, 32_000), confirmed: ev.confirmed === true };
       } else if (ev.type === 'outcome' && settled(ev.status)) {
-        live.nativeOutcome = { status: ev.status, error: ev.error ? this.clean(String(ev.error), live.secrets).slice(0, 4000) : null };
+        live.nativeOutcome = { status: ev.status, error: ev.error ? String(cleanRun(String(ev.error))).slice(0, 4000) : null };
         live.drainTimer = setTimeout(() => {
           if (!live.settled) { void terminateTree(child).catch(() => {}); }
         }, 1500);
@@ -902,11 +968,24 @@ export class ExecRunner {
     };
 
     let stdoutBuf = '';
-    const onStdout = chunk => {
-      live.lastSignalAtMs = Date.now();
-      const cleaned = this.clean(chunk, live.secrets, live.placeholderMap);
+    const emitCleanStdout = cleaned => {
       writeLog('stdout.log', cleaned);
       live.stdoutTail = (live.stdoutTail + cleaned).slice(-32_000);
+    };
+    const emitCleanStderr = cleaned => {
+      writeLog('stderr.log', cleaned);
+      live.stderrTail = (live.stderrTail + cleaned).slice(-16_000);
+    };
+    const stdoutRedactor = typeof this.redact?.createStream === 'function'
+      ? this.redact.createStream({ runSecrets: live.secrets, placeholderMap: live.placeholderMap, onEmit: emitCleanStdout })
+      : { push: chunk => emitCleanStdout(cleanRun(chunk)), flush() {}, close() {} };
+    const stderrRedactor = typeof this.redact?.createStream === 'function'
+      ? this.redact.createStream({ runSecrets: live.secrets, placeholderMap: live.placeholderMap, onEmit: emitCleanStderr })
+      : { push: chunk => emitCleanStderr(cleanRun(chunk)), flush() {}, close() {} };
+
+    const onStdout = chunk => {
+      live.lastSignalAtMs = Date.now();
+      stdoutRedactor.push(chunk);
       if (live.protocol === 'summon-jsonl') {
         stdoutBuf += chunk;
         for (let nl = stdoutBuf.indexOf('\n'); nl >= 0; nl = stdoutBuf.indexOf('\n')) {
@@ -917,9 +996,7 @@ export class ExecRunner {
     };
     const onStderr = chunk => {
       live.lastSignalAtMs = Date.now();
-      const cleaned = this.clean(chunk, live.secrets, live.placeholderMap);
-      writeLog('stderr.log', cleaned);
-      live.stderrTail = (live.stderrTail + cleaned).slice(-16_000);
+      stderrRedactor.push(chunk);
     };
 
     if (live.protocol === 'summon-jsonl') {
@@ -951,6 +1028,9 @@ export class ExecRunner {
       clearTimeout(live.exitGraceTimer);
       clearTimeout(live.timeoutForceTimer);
       if (stdoutBuf.trim()) handleEvent(stdoutBuf);
+      stdoutRedactor.close();
+      stderrRedactor.close();
+      this.secretBroker?.revokeSession?.(session.id);
       if (this.running.get(session.id) === live) this.running.delete(session.id);
 
       const restarted = Boolean(live.interruptedByRestart);
@@ -973,7 +1053,7 @@ export class ExecRunner {
         : timedOut
           ? timeoutError
           : (live.nativeOutcome?.error
-            || (spawnError ? this.clean(spawnError.message, live.secrets) : null)
+            || (spawnError ? String(cleanRun(spawnError.message)) : null)
             || (status === 'failed' ? (cleanedStderr || `Exited with ${exitSignal || `code ${exitCode}`}`) : null));
 
       const quotaHit = !restarted && !live.stopping && !this.closing && status === 'failed' && live.engineId
@@ -1251,7 +1331,10 @@ export class ExecRunner {
 
     await beforeSubmit();
     if (live.settled || live.stopping || live.nativeOutcome || this.closing) rejectUnsubmitted('input_closed', 'The process stopped before the input was written');
-    let resolvedText = this.resolveVaultText(text, live.secrets, live.placeholderMap);
+    // Never expand {{vault:...}} handles into plaintext for external LLM work engines (summon-jsonl).
+    let resolvedText = live.protocol === 'summon-jsonl'
+      ? text
+      : this.resolveVaultText(text, live.secrets, live.placeholderMap);
     if (Array.isArray(materialized_resources) && materialized_resources.length) {
       const lines = materialized_resources.map(r =>
         `- ${r.name} (${r.mimeType || 'binary'}${r.media_kind ? `, ${r.media_kind}` : ''}${r.size != null ? `, ${r.size} bytes` : ''}): ${r.host_path}`
@@ -1494,6 +1577,7 @@ export class ExecRunner {
   async close() {
     this.closing = true;
     this.starting.clear();
+    this.secretBroker?.revokeAll?.();
     await Promise.allSettled([...this.running.values()].map(async live => {
       live.interruptedByRestart = true;
       live.firstCodexTurn?.resolve(false);

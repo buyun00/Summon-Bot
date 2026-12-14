@@ -864,9 +864,20 @@ class SummonStore(private val app: Context) {
         rooms = rooms.map { if (it.id == roomId) it.copy(workState = workState, tasks = wsTasks ?: it.tasks) else it }
         archivedRooms = archivedRooms.map { if (it.id == roomId) it.copy(workState = workState, tasks = wsTasks ?: it.tasks) else it }
     }
-    suspend fun fetchVaultItems(): List<SummonVaultItem> {
+    suspend fun fetchVault(): Pair<String?, List<SummonVaultItem>> {
         val data = request("/api/vault")
-        return data["items"].array.orEmpty().mapNotNull(SummonVaultItem::parse)
+        val label = data["protection"]["label"].string
+        val items = data["items"].array.orEmpty().mapNotNull(SummonVaultItem::parse)
+        return label to items
+    }
+    suspend fun fetchVaultItems(): List<SummonVaultItem> = fetchVault().second
+    suspend fun revealVaultField(id: String, key: String): String {
+        val data = request(
+            "/api/vault/${SummonApiClient.component(id)}/reveal",
+            "POST",
+            SummonJson.obj("key" to SummonJson.Str(key)),
+        )
+        return data["value"].string ?: throw SummonApiException.invalidResponse
     }
     suspend fun saveVaultItem(
         id: String?,
@@ -874,6 +885,8 @@ class SummonStore(private val app: Context) {
         category: String,
         note: String,
         fields: List<SummonVaultField>,
+        allowedHosts: List<String>? = null,
+        baseUrl: String? = null,
     ): SummonVaultItem {
         val body = SummonJson.Obj(buildMap {
             id?.trim()?.takeIf { it.isNotEmpty() }?.let { put("id", SummonJson.Str(it)) }
@@ -881,6 +894,16 @@ class SummonStore(private val app: Context) {
             put("category", SummonJson.Str(category.ifBlank { "custom" }))
             put("note", SummonJson.Str(note.trim()))
             put("fields", SummonJson.Arr(fields.map(SummonVaultField::toJson)))
+            if (allowedHosts != null || baseUrl != null) {
+                val cleaned = allowedHosts.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }
+                val trimmedBase = baseUrl?.trim().orEmpty()
+                val policyMap = buildMap<String, SummonJson> {
+                    if (cleaned.isNotEmpty()) put("allowed_hosts", cleaned.toJsonStrings())
+                    if (trimmedBase.isNotEmpty()) put("base_url", SummonJson.Str(trimmedBase))
+                }
+                if (policyMap.isEmpty()) put("http_policy", SummonJson.Null)
+                else put("http_policy", SummonJson.Obj(policyMap))
+            }
         })
         val data = request("/api/vault", "POST", body)
         return SummonVaultItem.parse(data["item"]) ?: throw SummonApiException.invalidResponse
@@ -1682,8 +1705,10 @@ class SummonStore(private val app: Context) {
                 val raw = values[id]?.takeIf { it.isNotEmpty() } ?: chosen.joinToString(",")
                 val trimmed = raw.trim()
                 if (trimmed.isEmpty()) continue
-                val secret = q["mode"].string == "secret" || q["secret"].bool == true
                 val key = q["field"].string ?: q["env_name"].string ?: id
+                val sensitiveMeta = listOf(key, id, q["env_name"].string.orEmpty(), q["label"].string.orEmpty()).joinToString(" ")
+                val looksSensitive = Regex("""(?:api[\s_-]?key|secret|token|password|passwd|pwd|auth|cred|cookie|private[\s_-]?key|pem|cert|密钥|密码|令牌|口令)""", RegexOption.IGNORE_CASE).containsMatchIn(sensitiveMeta)
+                val secret = q["mode"].string == "secret" || q["secret"].bool == true || looksSensitive
                 fields[key] = if (secret) raw else trimmed
                 val inviteCode = kind == "hub_register" && (key == "invite_code" || key == "inviteCode")
                 if (!secret && !inviteCode) visibleValues += trimmed
@@ -1854,10 +1879,17 @@ class SummonStore(private val app: Context) {
         } catch (error: CancellationException) { throw error }
         catch (error: Exception) {
             if (connection == connectionGeneration && node == nodeGeneration) {
-                val rejected = submittingMessage && (error as? SummonApiException)?.status in listOf(400, 413, 415, 422)
-                updatePending(id) { it.copy(status = if (rejected) "rejected" else "failed", error = error.localizedMessage) }
-                persistComposer()
-                if ((error as? SummonApiException)?.interruptsProtocol == true) handle(error)
+                val apiErr = error as? SummonApiException
+                if (submittingMessage && apiErr?.code == "plaintext_secret_blocked") {
+                    pendingMessages = pendingMessages.filterNot { it.clientID == id }
+                    errorMessage = error.localizedMessage
+                    persistComposer()
+                } else {
+                    val rejected = submittingMessage && apiErr?.status in listOf(400, 413, 415, 422)
+                    updatePending(id) { it.copy(status = if (rejected) "rejected" else "failed", error = error.localizedMessage) }
+                    persistComposer()
+                    if (apiErr?.interruptsProtocol == true) handle(error)
+                }
             }
         } finally {
             if (connection == connectionGeneration && node == nodeGeneration) {

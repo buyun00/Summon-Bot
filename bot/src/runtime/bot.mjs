@@ -29,13 +29,13 @@ import * as deliveryDispatch from './dispatch.mjs';
 const conversationRef = executionRef;
 
 export class BotRuntime {
-  constructor({ dataRoot, model = { connectionStore: connectionPath(dataRoot) }, platform, emit = () => {}, releaseRoot }) {
+  constructor({ dataRoot, model = { connectionStore: connectionPath(dataRoot) }, platform, emit = () => {}, releaseRoot, clean = null }) {
     this.dataRoot = resolve(dataRoot);
     this.releaseRoot = releaseRoot || platform.releaseRoot;
     this.model = model;
     this.platform = platform;
     this.emit = emit;
-    this.clean = createRedactor({ model });
+    this.clean = typeof clean === 'function' ? clean : createRedactor({ model, configDir: join(this.dataRoot, 'config') });
     this.inboxes = new Map();
     this.deliveryCheckpoints = new WeakMap();
     this.platformChanges = platform.store.db.prepare('SELECT total_changes() AS local,data_version AS external FROM pragma_data_version');

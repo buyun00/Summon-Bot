@@ -357,13 +357,16 @@ export class KnowledgeManager {
     // 5. Vault catalog (placeholders only — plaintext values NEVER enter _index.md)
     if (Array.isArray(vaultItems) && vaultItems.length) {
       lines.push('');
-      lines.push('## 凭据保险箱目录（仅列替代符，执行器运行前自动替换并脱敏，明文不入上下文）');
+      lines.push('## 凭据保险箱目录（仅列句柄；优先用 open_session 的 api_grants / env 安全注入，明文不入上下文）');
       for (const item of vaultItems.slice(0, 60)) {
         const fieldSummary = (item.fields || [])
           .map(f => `${f.label || f.key}=\`${f.placeholder || `{{vault:${item.id}.${f.key}}}`}\`${f.env_name ? `(env:${f.env_name})` : ''}`)
           .join('，');
         const notePart = item.note ? ` · ${cleanOneLine(item.note)}` : '';
-        lines.push(`- **${cleanOneLine(item.name)}** (\`${item.id}\`, ${cleanOneLine(item.category || 'general')})${notePart}：${fieldSummary}`);
+        const hostPart = item.http_policy?.allowed_hosts?.length
+          ? ` · allowed_hosts:${item.http_policy.allowed_hosts.join(',')}`
+          : '';
+        lines.push(`- **${cleanOneLine(item.name)}** (\`${item.id}\`, ${cleanOneLine(item.category || 'general')})${notePart}${hostPart}：${fieldSummary}`);
         count++;
       }
     }

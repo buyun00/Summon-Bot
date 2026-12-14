@@ -213,7 +213,7 @@ export async function manageSettings(platform, args, context) {
       };
     }
     if (want('secrets')) {
-      const envList = platform.secrets ? await platform.secrets.listEnvKeys() : { keys: [], path: 'runtime.env' };
+      const envList = platform.secrets ? await platform.secrets.listEnvKeys() : { keys: [], path: 'vault.enc' };
       out.secrets = {
         ...envList,
         vault_items: platform.secrets?.listVaultCatalog?.().items || [],
@@ -272,11 +272,14 @@ export async function manageSettings(platform, args, context) {
   }
 
   if (action === 'list_env_keys') {
-    const list = platform.secrets ? await platform.secrets.listEnvKeys() : { keys: [], path: 'runtime.env' };
+    const list = platform.secrets ? await platform.secrets.listEnvKeys() : { keys: [], path: 'vault.enc' };
     return { action, ...list };
   }
 
   if (action === 'delete_env_key') {
+    if (context?.actor?.kind !== 'user') {
+      reject('configuration_forbidden', '为防止误删凭据，Bot 不可直接删除已保存的凭据；请引导用户在「凭据保险箱」界面手动删除。', 403);
+    }
     if (!args.env_name) reject('invalid_arguments', '请提供要删除的环境变量名 env_name');
     if (!platform.secrets) reject('secrets_unavailable', '本机凭据服务暂不可用', 503);
     const res = await platform.secrets.deleteEnvSecret(args.env_name);
