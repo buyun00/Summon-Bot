@@ -2,7 +2,7 @@ English | [简体中文](MONOLITH_SPLIT_BLUEPRINT.zh-CN.md)
 
 # Behavior-preserving split blueprints for the four chat source files
 
-Line numbers refer to `34f2d45` (0.8.5, build 237). Each table follows the current source order. Each numbered sequence runs from the lowest to the highest risk of changing what users see. Arrows point from a caller to its dependency. The proposed filenames describe the physical boundaries of these four designs.
+The line ranges refer to `34f2d45` (0.8.5, build 237). Each table follows the original source order and links those responsibilities to the current implementation. The coupling analysis and extraction steps below each table retain the original design, including unlinked line numbers, state names and proposed filenames. Steps run from lowest to highest risk to users. Arrows point from a caller to its dependency.
 
 ## [T6-01] Web chat, rendering and room synchronization
 
@@ -40,29 +40,31 @@ Shared state lives at 578–593. Reply writes `ui.draftReplies[roomId]` and the 
 3. **Medium–high** Use `chat-composer.js → existing send action → room-outbox.js → api`. The composer and pending dock read the task, work state and anchors from one room snapshot. One outbox owns queueing, receipt lookup, submission and rejected-send restoration. Individual anchor cancellation keeps its existing focus action (2443, 4704, 5940–6025).
 4. **High** Let `room-sync.js → api + SummonCache` own the handshake, SSE, request sequences, snapshots and restoration. The entry point keeps one `state/ui`, its event subscriptions and the render callback. Startup remains `restoreCachedState → refresh` (1251, 6441–6453, 6529–6535). Deferred scripts load in dependency order with `clients.js` after the entry point. Each new script needs a URL, file and MIME entry on both the local Web and Hub servers or it can return 404 on one of them.
 
-Related entry points · [HTML L36](../web/frontend/index.html#L36) · [Web](../web/backend/server.mjs#L246) · [Relay](../relay/src/server.mjs#L150)
+Related entry points · [Entry script](../web/frontend/index.html#L71) · [Web](../web/backend/server.mjs#L246) · [Relay](../relay/src/server.mjs#L150)
 
 ## [T6-02] The Cybercab stylesheet cascade
 
 [web/frontend/cybercab.css](../web/frontend/cybercab.css)
 
-### Current source map
+### Original line ranges and current modules
 
-| Lines | Responsibility |
-| --- | --- |
-| [1–227](../web/frontend/cybercab.css#L1-L227) | Light tokens, `html.dark` overrides, avatars and wordmark |
-| [228–457](../web/frontend/cybercab.css#L228-L457) | Sidebar and floating header |
-| [458–741](../web/frontend/cybercab.css#L458-L741) | Timeline, quotes, receipts and cards |
-| [742–1300](../web/frontend/cybercab.css#L742-L1300) | Composer, mentions, reply glow, work strip and drawer |
-| [1301–1724](../web/frontend/cybercab.css#L1301-L1724) | Task steps and controls, with avatar cropping and webhook rules at 1429–1501 |
-| [1725–2094](../web/frontend/cybercab.css#L1725-L2094) | Details, administration, model and usage pages, dialogs and desktop overrides |
-| [2095–2273](../web/frontend/cybercab.css#L2095-L2273) | Pinned shelf, directory, compact menus and timestamps |
-| [2274–2493](../web/frontend/cybercab.css#L2274-L2493) | Chat lane, collapsed sidebar, 820px breakpoint and model/usage overrides |
-| [2494–2779](../web/frontend/cybercab.css#L2494-L2779) | Prompt cards and pending execution input |
-| [2780–3005](../web/frontend/cybercab.css#L2780-L3005) | New-group draft |
-| [3006–3476](../web/frontend/cybercab.css#L3006-L3476) | Settings shell, updates and embedded model pages |
-| [3477–4134](../web/frontend/cybercab.css#L3477-L4134) | Canvas, nodes, inspector and local media queries |
-| [4135–4426](../web/frontend/cybercab.css#L4135-L4426) | Message details, handoffs, drawer footer, prompt dock, badges and jump highlights |
+The [stylesheet order](../web/frontend/index.html#L31-L52) determines which equally specific rules take precedence. `cybercab.css` retains the theme, sidebar and floating header. The remaining pieces load in cascade order, ending with [diagnostics](../web/frontend/cybercab/diagnostics.css), [Hub](../web/frontend/cybercab/hub.css) and the [work panel](../web/frontend/cybercab/work-panel.css) before the separate [hub.css](../web/frontend/hub.css).
+
+| Original lines | Current modules | Responsibility |
+| --- | --- | --- |
+| 1–227 | [cybercab](../web/frontend/cybercab.css) | Light tokens, `html.dark` overrides, avatars and wordmark |
+| 228–457 | [cybercab](../web/frontend/cybercab.css) | Sidebar and floating header |
+| 458–741 | [messages](../web/frontend/cybercab/messages.css) | Timeline, quotes, receipts and cards |
+| 742–1300 | [composer](../web/frontend/cybercab/composer.css) · [activity](../web/frontend/cybercab/activity.css) · [work-panel](../web/frontend/cybercab/work-panel.css) | Composer, mentions, reply glow, work strip and drawer |
+| 1301–1724 | [activity](../web/frontend/cybercab/activity.css) · [profile-webhooks](../web/frontend/cybercab/profile-webhooks.css) · [goals](../web/frontend/cybercab/goals.css) · [editor](../web/frontend/cybercab/editor.css) | Task steps and controls, with avatar cropping and webhook rules at 1429–1501 |
+| 1725–2094 | [panels](../web/frontend/cybercab/panels.css) · [media](../web/frontend/cybercab/media.css) | Details, administration, model and usage pages, dialogs and desktop overrides |
+| 2095–2273 | [folders](../web/frontend/cybercab/folders.css) | Pinned shelf, directory, compact menus and timestamps |
+| 2274–2493 | [responsive](../web/frontend/cybercab/responsive.css) | Chat lane, collapsed sidebar, 820px breakpoint and model/usage overrides |
+| 2494–2779 | [prompts](../web/frontend/cybercab/prompts.css) | Prompt cards and pending execution input |
+| 2780–3005 | [group-draft](../web/frontend/cybercab/group-draft.css) | New-group draft |
+| 3006–3476 | [settings](../web/frontend/cybercab/settings.css) | Settings shell, updates and embedded model pages |
+| 3477–4134 | [canvas](../web/frontend/cybercab/canvas.css) · [inspector](../web/frontend/cybercab/inspector.css) | Canvas, nodes, inspector and local media queries |
+| 4135–4426 | [inspector](../web/frontend/cybercab/inspector.css) · [pending-reply](../web/frontend/cybercab/pending-reply.css) | Message details, handoffs, drawer footer, prompt dock, badges and jump highlights |
 
 ### Shared state and coupled calls
 
@@ -76,29 +78,31 @@ JS sets `is-awaiting-reply` on the wrapper and shell and `has-context` on the sh
 2. **Medium** Give prompt cards (2494–2779), group draft (2780–3005) and settings (3006–3476) one contiguous slot each. Keep the theme, sidebar, messages, details, menus and trailing rules at their table positions. View styles consume the theme tokens. Menu overrides (2139–2149) and narrow-screen overrides (2368–2382) keep their positions.
 3. **High** Preserve the interleaved rules in the composer and work strip (742–1724), followed later by the lane and responsive overrides (2274–2493). The browser loads `typography.css → Cybercab sections in original line order → hub.css`. Risk determines which section to extract first. The cascade determines the order of the stylesheet links. The HTML paths must resolve in both servers' asset registrations.
 
-Related entry points · [Base L197](../web/frontend/group-chat.css#L197) · [DOM](../web/frontend/app/composer.js#L373) · [Canvas L534](../web/frontend/canvas-overview.js#L534) · [HTML L24](../web/frontend/index.html#L24) · [CSS](../web/backend/frontend-assets.mjs)
+Related entry points · [Quote layout](../web/frontend/group-chat.css#L198-L200) · [Composer state](../web/frontend/app/composer.js#L373-L380) · [Canvas nodes](../web/frontend/canvas-overview/nodes.js#L18) · [Stylesheet order](../web/frontend/index.html#L31-L52) · [Stylesheet manifest](../web/backend/frontend-assets.mjs#L24-L31)
 
 ## [T6-03] Compose lifetimes on the Android chat screen
 
 [android/app/src/main/java/org/lin0/relay/ChatScreen.kt](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt)
 
-### Current source map
+### Original line ranges and current modules
 
-| Lines | Responsibility |
-| --- | --- |
-| [1–176](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L1-L176) | Imports, activity types and formatting |
-| [177–395](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L177-L395) | Room projection, selected task, drafts, pending items, attachment pickers and scroll effects |
-| [396–554](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L396-L554) | Timeline `LazyColumn`, rows and header |
-| [555–618](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L555-L618) | Bottom overlay, scroll-to-bottom button and measured composer height |
-| [619–1180](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L619-L1180) | Task plan and execution drawers |
-| [1181–1421](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L1181-L1421) | Activity ticker, task pager and work strip |
-| [1422–1618](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L1422-L1618) | Suspended work and prompt dock, attachments, draft tokens and read-only state |
-| [1619–1813](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L1619-L1813) | Inline message and task anchors, waiting glow, cancellation and send |
-| [1814–1868](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L1814-L1868) | Details, references and stop confirmation |
-| [1869–2036](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L1869-L2036) | Draft chips, paragraphs, links and code blocks |
-| [2037–2431](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L2037-L2431) | Message rows and attachments |
-| [2432–2827](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L2432-L2827) | Message and execution prompt cards |
-| [2828–2888](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L2828-L2888) | Waiting-border drawing |
+The [screen](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L111) owns room UI and list state and composes the timeline, draft and input dock. The work status band and execution drawer now cover the responsibilities of the original task pager. [ChatHub](../android/app/src/main/java/org/lin0/relay/ChatHub.kt) renders Hub questions and suggestions.
+
+| Original lines | Current modules | Responsibility |
+| --- | --- | --- |
+| 1–176 | [ChatScreen](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt) · [ChatActivity](../android/app/src/main/java/org/lin0/relay/ChatActivity.kt) · [ChatWork](../android/app/src/main/java/org/lin0/relay/ChatWork.kt) | Imports, activity types and formatting |
+| 177–395 | [ChatScreen](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt) · [ChatTimeline](../android/app/src/main/java/org/lin0/relay/ChatTimeline.kt) · [ChatDraft](../android/app/src/main/java/org/lin0/relay/ChatDraft.kt) · [ChatDock](../android/app/src/main/java/org/lin0/relay/ChatDock.kt) | Room projection, selected task, drafts, pending items, attachment pickers and scroll effects |
+| 396–554 | [ChatTimeline](../android/app/src/main/java/org/lin0/relay/ChatTimeline.kt) · [ChatMessage](../android/app/src/main/java/org/lin0/relay/ChatMessage.kt) · [ChatScreen](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt) | Timeline `LazyColumn`, rows and header |
+| 555–618 | [ChatScreen](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt) · [ChatDock](../android/app/src/main/java/org/lin0/relay/ChatDock.kt) | Bottom overlay, scroll-to-bottom button and measured composer height |
+| 619–1180 | [ChatActivity](../android/app/src/main/java/org/lin0/relay/ChatActivity.kt) · [ChatWorkDrawer](../android/app/src/main/java/org/lin0/relay/ChatWorkDrawer.kt) · [ChatWork](../android/app/src/main/java/org/lin0/relay/ChatWork.kt) | Task plan and execution drawers |
+| 1181–1421 | [ChatActivity](../android/app/src/main/java/org/lin0/relay/ChatActivity.kt) · [ChatWork](../android/app/src/main/java/org/lin0/relay/ChatWork.kt) | Activity ticker, task pager and work strip |
+| 1422–1618 | [ChatActivity](../android/app/src/main/java/org/lin0/relay/ChatActivity.kt) · [ChatDock](../android/app/src/main/java/org/lin0/relay/ChatDock.kt) · [ChatMedia](../android/app/src/main/java/org/lin0/relay/ChatMedia.kt) | Suspended work and prompt dock, attachments, draft tokens and read-only state |
+| 1619–1813 | [ChatComposer](../android/app/src/main/java/org/lin0/relay/ChatComposer.kt) · [ChatDraft](../android/app/src/main/java/org/lin0/relay/ChatDraft.kt) | Inline message and task anchors, waiting glow, cancellation and send |
+| 1814–1868 | [ChatScreen](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt) | Details, references and stop confirmation |
+| 1869–2036 | [ChatDock](../android/app/src/main/java/org/lin0/relay/ChatDock.kt) · [ChatText](../android/app/src/main/java/org/lin0/relay/ChatText.kt) | Draft chips, paragraphs, links and code blocks |
+| 2037–2431 | [ChatMessage](../android/app/src/main/java/org/lin0/relay/ChatMessage.kt) · [ChatMedia](../android/app/src/main/java/org/lin0/relay/ChatMedia.kt) | Message rows and attachments |
+| 2432–2827 | [ChatPrompt](../android/app/src/main/java/org/lin0/relay/ChatPrompt.kt) | Message and execution prompt cards |
+| 2828–2888 | [ChatComposer](../android/app/src/main/java/org/lin0/relay/ChatComposer.kt) | Waiting-border drawing |
 
 ### Shared state and coupled calls
 
@@ -113,29 +117,31 @@ Related entry points · [Base L197](../web/frontend/group-chat.css#L197) · [DOM
 3. **Medium–high** Give `ChatWorkPanel.kt` the selected task and the selection, stop and anchor callbacks. Give `ChatComposer.kt` the same selection, room draft, waiting state, attachment picker and send action. Both consume screen-owned values. Store serializes `reply_to` and `task_id` (`Store.kt` 1041–1056, 1170–1172).
 4. **High** Use `ChatScreen → timeline, work panel, composer`. Keep the navigation signature, room entry and exit, activity-result launchers, list state, bottom height and send-triggered scrolling on the screen. The timeline takes the original `LazyListState` and bottom inset. The parent composition retains the original effect keys and lifetimes.
 
-Related entry points · [MainActivity.kt L178](../android/app/src/main/java/org/lin0/relay/MainActivity.kt#L178) · [Store.kt L1041](../android/app/src/main/java/org/lin0/relay/Store.kt#L1041) · [Store.kt L1105](../android/app/src/main/java/org/lin0/relay/Store.kt#L1105) · [Store.kt L1170](../android/app/src/main/java/org/lin0/relay/Store.kt#L1170)
+Related entry points · [Navigation](../android/app/src/main/java/org/lin0/relay/MainActivity.kt#L179) · [Drafts and anchors](../android/app/src/main/java/org/lin0/relay/StoreOutbox.kt#L13-L36) · [Send message](../android/app/src/main/java/org/lin0/relay/StoreOutbox.kt#L38) · [Execution input](../android/app/src/main/java/org/lin0/relay/StoreOutbox.kt#L117-L126) · [Anchor encoding](../android/app/src/main/java/org/lin0/relay/StoreOutbox.kt#L183-L185)
 
 ## [T6-04] SwiftUI view identity and Store on iOS
 
 [ios/Summon/Views/ChatView.swift](../ios/Summon/Views/ChatView.swift)
 
-### Current source map
+### Original line ranges and current modules
 
-| Lines | Responsibility |
-| --- | --- |
-| [1–218](../ios/Summon/Views/ChatView.swift#L1-L218) | Screen environment and state, activity, pending-item and handoff projections |
-| [219–360](../ios/Summon/Views/ChatView.swift#L219-L360) | Row grouping, stable IDs, scrolling and jump targets |
-| [361–441](../ios/Summon/Views/ChatView.swift#L361-L441) | Page shell, toolbar, importer, sheets and room lifecycle |
-| [442–791](../ios/Summon/Views/ChatView.swift#L442-L791) | Task ordering, steps and plan drawer |
-| [792–1088](../ios/Summon/Views/ChatView.swift#L792-L1088) | Task summaries, paging and execution drawer |
-| [1089–1139](../ios/Summon/Views/ChatView.swift#L1089-L1139) | Pending prompt dock |
-| [1140–1539](../ios/Summon/Views/ChatView.swift#L1140-L1539) | Composer, both anchors, draft controls, send and file/photo staging |
-| [1540–1851](../ios/Summon/Views/ChatView.swift#L1540-L1851) | Button style, collapsible handoffs, message rows and context menu |
-| [1852–2045](../ios/Summon/Views/ChatView.swift#L1852-L2045) | Segments, main-actor cache, send progress and code blocks |
-| [2046–2092](../ios/Summon/Views/ChatView.swift#L2046-L2092) | Attachment preview and sharing |
-| [2093–2339](../ios/Summon/Views/ChatView.swift#L2093-L2339) | Message prompt card |
-| [2340–2446](../ios/Summon/Views/ChatView.swift#L2340-L2446) | Execution prompt card |
-| [2447–2495](../ios/Summon/Views/ChatView.swift#L2447-L2495) | Waiting glow and reduced motion |
+[ChatView](../ios/Summon/Views/ChatView.swift) owns screen state, input focus and file staging. Extensions of the same view implement the timeline, activity, work drawer and prompt dock. The work status band and execution drawer now cover the responsibilities of the original task pager. [ChatHubRows](../ios/Summon/Views/ChatHubRows.swift) renders Hub questions and suggestions.
+
+| Original lines | Current modules | Responsibility |
+| --- | --- | --- |
+| 1–218 | [ChatView](../ios/Summon/Views/ChatView.swift) · [ChatView+Activity](../ios/Summon/Views/ChatView+Activity.swift) · [ChatView+PromptDock](../ios/Summon/Views/ChatView+PromptDock.swift) · [ChatView+Timeline](../ios/Summon/Views/ChatView+Timeline.swift) | Screen environment and state, activity, pending-item and handoff projections |
+| 219–360 | [ChatView+Timeline](../ios/Summon/Views/ChatView+Timeline.swift) | Row grouping, stable IDs, scrolling and jump targets |
+| 361–441 | [ChatView](../ios/Summon/Views/ChatView.swift) | Page shell, toolbar, importer, sheets and room lifecycle |
+| 442–791 | [ChatView+WorkDrawer](../ios/Summon/Views/ChatView+WorkDrawer.swift) | Task ordering, steps and plan drawer |
+| 792–1088 | [ChatView+Activity](../ios/Summon/Views/ChatView+Activity.swift) · [ChatView+WorkDrawer](../ios/Summon/Views/ChatView+WorkDrawer.swift) | Task summaries, paging and execution drawer |
+| 1089–1139 | [ChatView+PromptDock](../ios/Summon/Views/ChatView+PromptDock.swift) | Pending prompt dock |
+| 1140–1539 | [ChatView](../ios/Summon/Views/ChatView.swift) · [ChatComposerLayout](../ios/Summon/Views/ChatComposerLayout.swift) · [ChatMedia](../ios/Summon/Views/ChatMedia.swift) | Composer, both anchors, draft controls, send and file/photo staging |
+| 1540–1851 | [SummonMotion](../ios/Summon/Components/SummonMotion.swift) · [ChatMessageRow](../ios/Summon/Views/ChatMessageRow.swift) | Button style, collapsible handoffs, message rows and context menu |
+| 1852–2045 | [ChatMessageContent](../ios/Summon/Views/ChatMessageContent.swift) · [ChatMessageRow](../ios/Summon/Views/ChatMessageRow.swift) | Segments, main-actor cache, send progress and code blocks |
+| 2046–2092 | [ChatMedia](../ios/Summon/Views/ChatMedia.swift) | Attachment preview and sharing |
+| 2093–2339 | [ChatPromptCard](../ios/Summon/Views/ChatPromptCard.swift) | Message prompt card |
+| 2340–2446 | [ChatView+PromptDock](../ios/Summon/Views/ChatView+PromptDock.swift) | Execution prompt card |
+| 2447–2495 | [ChatView](../ios/Summon/Views/ChatView.swift) | Waiting glow and reduced motion |
 
 ### Shared state and coupled calls
 
@@ -150,4 +156,4 @@ File and photo staging rechecks connection settings after `await` and uses the c
 3. **Medium–high** Give `ChatTaskPanel.swift` the selected task binding and existing actions. `ChatComposer.swift` takes draft and focus bindings plus file-picker and send callbacks. Child view inputs define the boundary, leaving `private` state on its owner. Store keeps draft persistence and `reply_to` and `task_id` encoding (1327–1335 and `SummonStore.swift` 1062–1077, 1195–1196).
 4. **High** Use `ChatView → timeline, task panel, composer`. Keep `ScrollViewReader` with its observers. The same page owns `.safeAreaInset`, `.task(id: roomID)`, `onDisappear`, the importer and sheets (361–441). Xcode already includes the synchronized `Summon` source group in the target (`project.pbxproj` 24–32, 77–79).
 
-Related entry points · [ConversationListView.swift L507](../ios/Summon/Views/ConversationListView.swift#L507) · [SummonStore.swift L1062](../ios/Summon/Store/SummonStore.swift#L1062) · [SummonStore.swift L1195](../ios/Summon/Store/SummonStore.swift#L1195) · [project.pbxproj L24](../ios/Summon.xcodeproj/project.pbxproj#L24) · [project.pbxproj L77](../ios/Summon.xcodeproj/project.pbxproj#L77)
+Related entry points · [Navigation](../ios/Summon/Views/ConversationListView.swift#L145) · [Drafts and anchors](../ios/Summon/Store/SummonStore.swift#L662-L680) · [Send message](../ios/Summon/Store/SummonStore+Outbox.swift#L24) · [Anchor encoding](../ios/Summon/Store/SummonStore+Outbox.swift#L110-L111) · [Synchronized source group](../ios/Summon.xcodeproj/project.pbxproj#L24-L32) · [Target membership](../ios/Summon.xcodeproj/project.pbxproj#L77-L79)

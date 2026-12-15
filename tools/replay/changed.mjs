@@ -11,6 +11,113 @@ function revision(ref) {
 }
 function paths(args) { return git(args).split('\0').filter(Boolean); }
 
+// Split files retain the replay hints of their original entry point.
+// Match only their exact paths, leaving coverage lookups on the actual filename.
+const androidDir = 'android/app/src/main/java/org/lin0/relay/';
+const iosViews = 'ios/Summon/Views/';
+const sourceOwners = new Map();
+function registerParts(owner, parts) {
+  const dir = owner.slice(0, owner.lastIndexOf('/') + 1);
+  for (const part of parts) sourceOwners.set(dir + part, owner);
+}
+registerParts(androidDir + 'ChatScreen.kt', [
+  'ChatActivity.kt', 'ChatComposer.kt', 'ChatDock.kt', 'ChatDraft.kt', 'ChatHub.kt', 'ChatMedia.kt',
+  'ChatMessage.kt', 'ChatPrompt.kt', 'ChatText.kt', 'ChatTimeline.kt', 'ChatWork.kt', 'ChatWorkDrawer.kt',
+]);
+registerParts(androidDir + 'DetailsScreens.kt', ['BotDetailsScreen.kt', 'FieldOverviewScreen.kt', 'RoomWebhooksScreen.kt']);
+registerParts(androidDir + 'Models.kt', ['IntegrationModels.kt', 'MessageModels.kt', 'RoomModels.kt', 'TaskModels.kt']);
+registerParts(androidDir + 'Store.kt', [
+  'StoreActivity.kt', 'StoreAttachments.kt', 'StoreHistory.kt', 'StoreHub.kt', 'StoreMentions.kt',
+  'StoreOutbox.kt', 'StorePersistence.kt', 'StorePresence.kt', 'StoreProfile.kt', 'StoreRequests.kt',
+  'StoreRooms.kt', 'StoreSync.kt', 'StoreTasks.kt', 'StoreVault.kt', 'StoreWebhooks.kt',
+]);
+registerParts(iosViews + 'ChatView.swift', [
+  'ChatComposerLayout.swift', 'ChatHubRows.swift', 'ChatMedia.swift', 'ChatMessageContent.swift',
+  'ChatMessageRow.swift', 'ChatPromptCard.swift', 'ChatView+Activity.swift', 'ChatView+PromptDock.swift',
+  'ChatView+Timeline.swift', 'ChatView+WorkDrawer.swift',
+]);
+registerParts(iosViews + 'DetailsViews.swift', ['BotDetailsView.swift', 'FieldOverviewSheetView.swift', 'RoomWebhooksView.swift']);
+registerParts(iosViews + 'ResourcesView.swift', ['ResourceExecutionView.swift', 'ResourceReferenceViews.swift', 'WorkspacePanelView.swift']);
+registerParts('ios/Summon/Store/SummonStore.swift', [
+  'SummonMentionParser.swift', 'SummonStore+Account.swift', 'SummonStore+Hub.swift', 'SummonStore+Outbox.swift',
+  'SummonStore+Persistence.swift', 'SummonStore+Presence.swift', 'SummonStore+Resources.swift',
+  'SummonStore+RoomHistory.swift', 'SummonStore+Rooms.swift', 'SummonStore+Secrets.swift',
+  'SummonStore+Sync.swift', 'SummonStore+Webhooks.swift', 'SummonStore+Work.swift',
+]);
+registerParts('desktop-tauri/src-tauri/src/lib.rs', [
+  'boot.rs', 'files.rs', 'menus.rs', 'quit.rs', 'runtime.rs', 'session.rs', 'state.rs', 'updates.rs',
+  'updates/download.rs', 'updates/installer.rs', 'updates/tests.rs', 'windows.rs', 'windows/smooth_drag.rs',
+]);
+
+registerParts('bot/src/runtime/bot.mjs', [
+  'bot-lifecycle.mjs', 'delivery-scheduling.mjs', 'room-activity.mjs', 'room-shutdown.mjs',
+  'run-job.mjs', 'run-launch.mjs', 'run-failure.mjs', 'run-recovery.mjs',
+]);
+registerParts('bot/src/agent/engine.mjs', [
+  'conversation-history.mjs', 'model-images.mjs', 'model-stream.mjs', 'model-turn.mjs',
+  'tool-invocation.mjs', 'turn-request.mjs', 'turn-results.mjs',
+]);
+registerParts('capabilities/platform/platform.mjs', [
+  'field-actions.mjs', 'platform-access.mjs', 'platform-startup.mjs', 'room-administration.mjs',
+  'room-notifications.mjs', 'session-preparation.mjs', 'summon-notifications.mjs',
+]);
+registerParts('capabilities/platform/executions.mjs', [
+  'execution-control.mjs', 'execution-input.mjs', 'execution-opening.mjs', 'execution-queries.mjs',
+  'execution-receipts.mjs', 'execution-records.mjs',
+]);
+registerParts('capabilities/platform/contract.mjs', [
+  'contract-arguments.mjs', 'contract-management.mjs', 'contract-rooms.mjs', 'contract-schema.mjs',
+  'contract-validation.mjs', 'contract-work.mjs',
+]);
+registerParts('capabilities/platform/delivery.mjs', [
+  'delivery-cleanup.mjs', 'delivery-events.mjs', 'delivery-guards.mjs', 'delivery-records.mjs',
+  'wakeup-rules.mjs',
+]);
+registerParts('capabilities/platform/cognition-store.mjs', [
+  'cognition-claims.mjs', 'cognition-decisions.mjs', 'cognition-evidence.mjs',
+  'cognition-mandates.mjs', 'cognition-results.mjs', 'cognition-work-cases.mjs',
+]);
+registerParts('capabilities/services/exec-runner.mjs', [
+  'exec-records.mjs', 'exec-shell.mjs', 'exec-environment.mjs', 'exec-launch.mjs', 'exec-logs.mjs',
+  'exec-protocol.mjs', 'exec-process.mjs', 'exec-input.mjs', 'exec-recovery.mjs',
+]);
+registerParts('capabilities/chatroom/service.mjs', [
+  'message-data.mjs', 'message-send.mjs', 'prompt-state.mjs', 'prompts.mjs', 'room-lifecycle.mjs',
+]);
+
+// A test suite can cover more than one entry point. Reuse those hints without duplicating target IDs.
+const testSources = new Map();
+function contract(name, ...owners) {
+  testSources.set('tools/contracts/' + name + '.test.mjs', owners);
+}
+contract('bot-runtime', 'bot/src/runtime/bot.mjs');
+contract('bot-engine', 'bot/src/agent/engine.mjs');
+contract('chatroom-service', 'capabilities/chatroom/service.mjs');
+contract('exec-runner', 'capabilities/services/exec-runner.mjs');
+contract('capability-profile', 'capabilities/engines/capability-profile.mjs');
+contract('platform-service', 'capabilities/platform/platform.mjs');
+contract('platform-contract', 'capabilities/platform/contract.mjs');
+contract('cognition-store', 'capabilities/platform/cognition-store.mjs');
+contract('delivery-queue', 'capabilities/platform/delivery.mjs');
+contract('executions-sessions', 'capabilities/platform/executions.mjs');
+testSources.set('tools/contracts/platform-fixture.mjs', [
+  'capabilities/chatroom/service.mjs', 'capabilities/platform/platform.mjs', 'capabilities/platform/cognition-store.mjs',
+  'capabilities/platform/executions.mjs', 'capabilities/platform/delivery.mjs',
+]);
+contract('web-avatars', 'web/frontend/avatars.js');
+contract('web-canvas', 'web/frontend/canvas-overview.js');
+contract('web-models', 'web/frontend/models.js');
+contract('web-secret-input', 'web/frontend/secret-input.js');
+contract('web-styles', 'web/frontend/cybercab.css', 'web/frontend/onboarding.css');
+contract('tauri-bridge', 'desktop-tauri/bridge.js', 'desktop-tauri/src-tauri/src/lib.rs');
+contract('ios-chat-store', iosViews + 'ChatView.swift', 'ios/Summon/Store/SummonStore.swift');
+contract('ios-views', iosViews + 'DetailsViews.swift', iosViews + 'ResourcesView.swift');
+contract('android-screens', androidDir + 'ChatScreen.kt');
+contract('android-store', androidDir + 'Store.kt');
+contract('android-domain', androidDir + 'Models.kt', androidDir + 'DetailsScreens.kt');
+testSources.set('tools/contracts/android-contracts.gradle', [androidDir + 'ChatScreen.kt', androidDir + 'Store.kt']);
+testSources.set('tools/contracts/android-jvm/Context.java', [androidDir + 'Store.kt']);
+
 // Paths suggest owning contracts. Only an explicit behavior selection enters the execution plan.
 const hints = [
   [/^(?:capabilities\/platform\/task-(?:activity|events|gates|lifecycle|observer|plan|records|update|watchdog)|tools\/contracts\/task-(?:fixture|(?:manager|runtime)\.test))\.mjs$/, ['06.01','06.03','06.05','06.06','21.01','21.02','21.03','21.12']],
@@ -73,8 +180,8 @@ const hints = [
   [/^web\/backend\/(?:release-meta|releases)\.mjs$/, ['19.01']],
   [/^web\/backend\//, ['16.01','16.04','16.05']],
   [/^web\/frontend\//, ['18.01','18.02','18.04']],
-  [/^web\/frontend\/(?:app(?:\/[\w/-]+)?\.js|(?:cybercab|group-chat)\.css)$/, ['18.09']],
-  [/^web\/frontend\/(?:hub|secret-input)\.js$/, ['17.01','18.05']],
+  [/^web\/frontend\/(?:app(?:\/[\w/-]+)?\.js|(?:cybercab(?:\/[\w-]+)?|group-chat)\.css)$/, ['18.09']],
+  [/^web\/frontend\/(?:hub|secret-input(?:\/[\w-]+)?)\.js$/, ['17.01','18.05']],
   [/^web\/frontend\/clients\.js$/, ['19.01','19.04']],
   [/^android\//, ['18.01','18.03','18.04','18.08','18.10']],
   [/^android\/app\/src\/main\/java\/org\/lin0\/relay\/(?:Api|Models|Store)\.kt$/, ['17.01','18.05']],
@@ -114,7 +221,8 @@ export function changedFiles(opt, caseTargets) {
       return { path, status: 'candidates', targets: ['01.06'] };
     if (!/^(bundled-bots|bundled-skills)\//.test(norm) && /(?:\.md$|^(docs\/|LICENSE(?:\.|$)))/i.test(norm))
       return { path, status: 'light-check' };
-    const matches = hints.filter(([pattern]) => pattern.test(norm)).flatMap(([, ids]) => ids);
+    const owners = testSources.get(norm) ?? [sourceOwners.get(norm) ?? norm];
+    const matches = hints.filter(([pattern]) => owners.some(file => pattern.test(file))).flatMap(([, ids]) => ids);
     return matches.length ? { path, status: 'candidates', targets: [...new Set(matches)] } : { path, status: 'needs-classification' };
   }) };
 }

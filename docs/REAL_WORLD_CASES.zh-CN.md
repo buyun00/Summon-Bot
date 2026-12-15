@@ -68,8 +68,8 @@
 
 ## 对应代码实现入口
 
-- 静默 `details` 内部交接纪律与前端可见性过滤：[system-prompt.mjs](../bot/src/agent/system-prompt.mjs#L27-L29) · [ChatroomService](../capabilities/chatroom/service.mjs#L304)
+- 静默 `details` 内部交接纪律与前端可见性过滤：[system-prompt.mjs](../bot/src/agent/system-prompt.mjs#L27-L29) · [isInternalOnlyMessage](../capabilities/chatroom/message-data.mjs#L150)
 - 实时写入 `host-profile.md`、Bot 私有记忆与共享知识库：[tool-execution.mjs](../capabilities/platform/tool-execution.mjs#L126-L206) · [folders.mjs](../capabilities/bot-management/folders.mjs#L185-L207)
 - 后台异步记忆整理（RoomDreamer）：[room-dreamer.mjs](../bot/src/runtime/room-dreamer.mjs#L138)
-- 交互卡片与答案校验：[ChatroomService](../capabilities/chatroom/service.mjs#L199-L290)
+- 交互卡片与答案校验：[normalizePromptResponse](../capabilities/chatroom/prompts.mjs#L139-L232)
 - 用量账本与缓存命中率口径：[usage.mjs 口径校验](../bot/src/agent/usage.mjs#L9-L33) · [usage.mjs 汇总](../bot/src/agent/usage.mjs#L95-L105) · [usage.js](../web/frontend/usage.js#L46)

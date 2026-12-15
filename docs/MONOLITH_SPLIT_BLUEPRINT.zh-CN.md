@@ -2,7 +2,7 @@
 
 # 四个聊天源码文件的零行为变更拆分蓝图
 
-行号取自 `34f2d45`（0.8.5，build 237）。每张表按源文件顺序列出现有区块。分步清单按拆错后的用户影响从低到高排列。箭头从调用方指向依赖。模块名是建议的物理边界，本专项交付这四份图纸。
+行号取自 `34f2d45`（0.8.5，build 237）。各表按原文件顺序列出当时的职责，链接指向当前实现。表后的耦合分析和拆分顺序保留原设计，文中未链接的行号、状态名和建议文件名均按当时的方案理解。步骤按用户影响风险从低到高排列，箭头从调用方指向依赖。
 
 ## [T6-01] Web 聊天、渲染和房间同步
 
@@ -40,29 +40,31 @@
 3. **中高**　`chat-composer.js → 现有发送动作 → room-outbox.js → api`。输入框和待答栏取同一房间快照中的任务、工作状态及引用。队列、查回执、提交和拒收恢复归同一个 outbox。取消单个引用后的焦点沿用现有动作（2443、4704、5940–6025）。
 4. **高**　`room-sync.js → api + SummonCache` 承接握手、SSE、请求序号、快照与恢复。入口持有唯一的 `state/ui`、事件监听和渲染回调，按 `restoreCachedState → refresh` 启动（1251、6441–6453、6529–6535）。浏览器的 `defer` 脚本须按依赖先后装载，`clients.js` 位于入口后。新增脚本须在本机 Web 和 Hub 的静态表同时登记 URL、文件与 MIME，缺一处会在相应入口返回 404。
 
-相关入口 · [HTML L36](../web/frontend/index.html#L36) · [Web](../web/backend/server.mjs#L246) · [Relay](../relay/src/server.mjs#L150)
+相关入口 · [入口脚本](../web/frontend/index.html#L71) · [Web](../web/backend/server.mjs#L246) · [Relay](../relay/src/server.mjs#L150)
 
 ## [T6-02] Cybercab 样式的层叠顺序
 
 [web/frontend/cybercab.css](../web/frontend/cybercab.css)
 
-### 现有区块
+### 原始行号与当前模块
 
-| 行号 | 职责 |
-| --- | --- |
-| [1–227](../web/frontend/cybercab.css#L1-L227) | 浅色变量、`html.dark` 覆盖、头像和字标 |
-| [228–457](../web/frontend/cybercab.css#L228-L457) | 侧栏、浮动顶栏 |
-| [458–741](../web/frontend/cybercab.css#L458-L741) | 消息流、引用、回执和卡片 |
-| [742–1300](../web/frontend/cybercab.css#L742-L1300) | 输入框、提及、等待辉光、工作带和抽屉 |
-| [1301–1724](../web/frontend/cybercab.css#L1301-L1724) | 任务步骤及输入控件，1429–1501 穿插头像裁剪和 Webhook |
-| [1725–2094](../web/frontend/cybercab.css#L1725-L2094) | 详情栏、管理页、模型页、用量页、弹窗与桌面覆盖 |
-| [2095–2273](../web/frontend/cybercab.css#L2095-L2273) | 置顶栏、目录、紧凑菜单与消息时间 |
-| [2274–2493](../web/frontend/cybercab.css#L2274-L2493) | 聊天列宽、收起侧栏、820px 断点及模型与用量页覆盖 |
-| [2494–2779](../web/frontend/cybercab.css#L2494-L2779) | 交互卡和待执行输入 |
-| [2780–3005](../web/frontend/cybercab.css#L2780-L3005) | 新建群草稿 |
-| [3006–3476](../web/frontend/cybercab.css#L3006-L3476) | 设置外壳、更新和模型内嵌页 |
-| [3477–4134](../web/frontend/cybercab.css#L3477-L4134) | 画布、节点、检查器和局部媒体查询 |
-| [4135–4426](../web/frontend/cybercab.css#L4135-L4426) | 消息明细、任务交接、抽屉页脚、待答栏、徽标与定位高亮 |
+[样式表加载顺序](../web/frontend/index.html#L31-L52)决定同优先级规则的覆盖关系。`cybercab.css` 保留主题、侧栏和浮动顶栏。后续样式按原有层叠顺序加载，末段依次是[诊断弹窗](../web/frontend/cybercab/diagnostics.css)、[Hub](../web/frontend/cybercab/hub.css) 和[工作面板](../web/frontend/cybercab/work-panel.css)，之后才加载独立的 [hub.css](../web/frontend/hub.css)。
+
+| 基线行号 | 当前模块 | 职责 |
+| --- | --- | --- |
+| 1–227 | [cybercab](../web/frontend/cybercab.css) | 浅色变量、`html.dark` 覆盖、头像和字标 |
+| 228–457 | [cybercab](../web/frontend/cybercab.css) | 侧栏、浮动顶栏 |
+| 458–741 | [messages](../web/frontend/cybercab/messages.css) | 消息流、引用、回执和卡片 |
+| 742–1300 | [composer](../web/frontend/cybercab/composer.css) · [activity](../web/frontend/cybercab/activity.css) · [work-panel](../web/frontend/cybercab/work-panel.css) | 输入框、提及、等待辉光、工作带和抽屉 |
+| 1301–1724 | [activity](../web/frontend/cybercab/activity.css) · [profile-webhooks](../web/frontend/cybercab/profile-webhooks.css) · [goals](../web/frontend/cybercab/goals.css) · [editor](../web/frontend/cybercab/editor.css) | 任务步骤及输入控件，1429–1501 穿插头像裁剪和 Webhook |
+| 1725–2094 | [panels](../web/frontend/cybercab/panels.css) · [media](../web/frontend/cybercab/media.css) | 详情栏、管理页、模型页、用量页、弹窗与桌面覆盖 |
+| 2095–2273 | [folders](../web/frontend/cybercab/folders.css) | 置顶栏、目录、紧凑菜单与消息时间 |
+| 2274–2493 | [responsive](../web/frontend/cybercab/responsive.css) | 聊天列宽、收起侧栏、820px 断点及模型与用量页覆盖 |
+| 2494–2779 | [prompts](../web/frontend/cybercab/prompts.css) | 交互卡和待执行输入 |
+| 2780–3005 | [group-draft](../web/frontend/cybercab/group-draft.css) | 新建群草稿 |
+| 3006–3476 | [settings](../web/frontend/cybercab/settings.css) | 设置外壳、更新和模型内嵌页 |
+| 3477–4134 | [canvas](../web/frontend/cybercab/canvas.css) · [inspector](../web/frontend/cybercab/inspector.css) | 画布、节点、检查器和局部媒体查询 |
+| 4135–4426 | [inspector](../web/frontend/cybercab/inspector.css) · [pending-reply](../web/frontend/cybercab/pending-reply.css) | 消息明细、任务交接、抽屉页脚、待答栏、徽标与定位高亮 |
 
 ### 共享状态与不能硬拆的调用
 
@@ -76,29 +78,31 @@ JS 同时给外壳与内层写 `is-awaiting-reply`，并给内层写 `has-contex
 2. **中**　提示卡（2494–2779）、群草稿（2780–3005）、设置（3006–3476）各占一个连续位置。按表给主题、侧栏、消息、详情、菜单及尾段各留原位。方向为各视图样式 → 主题变量。菜单覆盖（2139–2149）和窄屏覆盖（2368–2382）继续在各自的位置生效。
 3. **高**　输入框与工作栏（742–1724）按原顺序保留交错的规则，列宽与响应式覆盖（2274–2493）留在后方。浏览器按 `typography.css → Cybercab 各段（原行号升序）→ hub.css` 装载。拆出某段的先后由风险决定，`<link>` 的先后由层叠决定。两个服务的样式登记均须与 HTML 的实际路径相符。
 
-相关入口 · [Base L197](../web/frontend/group-chat.css#L197) · [DOM](../web/frontend/app/composer.js#L373) · [Canvas L534](../web/frontend/canvas-overview.js#L534) · [HTML L24](../web/frontend/index.html#L24) · [CSS](../web/backend/frontend-assets.mjs)
+相关入口 · [引用布局](../web/frontend/group-chat.css#L198-L200) · [输入区状态](../web/frontend/app/composer.js#L373-L380) · [画布节点](../web/frontend/canvas-overview/nodes.js#L18) · [样式顺序](../web/frontend/index.html#L31-L52) · [样式清单](../web/backend/frontend-assets.mjs#L24-L31)
 
 ## [T6-03] Android 聊天页的 Compose 生命周期
 
 [android/app/src/main/java/org/lin0/relay/ChatScreen.kt](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt)
 
-### 现有区块
+### 原始行号与当前模块
 
-| 行号 | 职责 |
-| --- | --- |
-| [1–176](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L1-L176) | 导入、活动类型和格式化 |
-| [177–395](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L177-L395) | 房间投影、任务选择、草稿、待答、附件选择器和滚动副作用 |
-| [396–554](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L396-L554) | `LazyColumn` 消息行和顶栏 |
-| [555–618](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L555-L618) | 底部遮罩、回到底部按钮和实测输入区高度 |
-| [619–1180](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L619-L1180) | 任务计划和执行抽屉 |
-| [1181–1421](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L1181-L1421) | 活动轮播、任务分页和工作带 |
-| [1422–1618](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L1422-L1618) | 中断与待答栏、附件、草稿标记和只读态 |
-| [1619–1813](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L1619-L1813) | 行内回复与任务引用、等待辉光、取消与发送 |
-| [1814–1868](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L1814-L1868) | 详情、引用与停止确认弹层 |
-| [1869–2036](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L1869-L2036) | 草稿标记、段落、链接与代码块 |
-| [2037–2431](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L2037-L2431) | 消息行和附件 |
-| [2432–2827](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L2432-L2827) | 消息提示卡和执行请求卡 |
-| [2828–2888](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L2828-L2888) | 等待边框绘制 |
+[页面入口](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt#L111)持有房间界面状态和列表状态，调用时间线、草稿和底部输入区。基线中的任务分页在当前版本对应工作状态栏和执行抽屉。Hub 的问答和建议单独由 [ChatHub](../android/app/src/main/java/org/lin0/relay/ChatHub.kt) 绘制。
+
+| 基线行号 | 当前模块 | 职责 |
+| --- | --- | --- |
+| 1–176 | [ChatScreen](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt) · [ChatActivity](../android/app/src/main/java/org/lin0/relay/ChatActivity.kt) · [ChatWork](../android/app/src/main/java/org/lin0/relay/ChatWork.kt) | 导入、活动类型和格式化 |
+| 177–395 | [ChatScreen](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt) · [ChatTimeline](../android/app/src/main/java/org/lin0/relay/ChatTimeline.kt) · [ChatDraft](../android/app/src/main/java/org/lin0/relay/ChatDraft.kt) · [ChatDock](../android/app/src/main/java/org/lin0/relay/ChatDock.kt) | 房间投影、任务选择、草稿、待答、附件选择器和滚动副作用 |
+| 396–554 | [ChatTimeline](../android/app/src/main/java/org/lin0/relay/ChatTimeline.kt) · [ChatMessage](../android/app/src/main/java/org/lin0/relay/ChatMessage.kt) · [ChatScreen](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt) | `LazyColumn` 消息行和顶栏 |
+| 555–618 | [ChatScreen](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt) · [ChatDock](../android/app/src/main/java/org/lin0/relay/ChatDock.kt) | 底部遮罩、回到底部按钮和实测输入区高度 |
+| 619–1180 | [ChatActivity](../android/app/src/main/java/org/lin0/relay/ChatActivity.kt) · [ChatWorkDrawer](../android/app/src/main/java/org/lin0/relay/ChatWorkDrawer.kt) · [ChatWork](../android/app/src/main/java/org/lin0/relay/ChatWork.kt) | 任务计划和执行抽屉 |
+| 1181–1421 | [ChatActivity](../android/app/src/main/java/org/lin0/relay/ChatActivity.kt) · [ChatWork](../android/app/src/main/java/org/lin0/relay/ChatWork.kt) | 活动轮播、任务分页和工作带 |
+| 1422–1618 | [ChatActivity](../android/app/src/main/java/org/lin0/relay/ChatActivity.kt) · [ChatDock](../android/app/src/main/java/org/lin0/relay/ChatDock.kt) · [ChatMedia](../android/app/src/main/java/org/lin0/relay/ChatMedia.kt) | 中断与待答栏、附件、草稿标记和只读态 |
+| 1619–1813 | [ChatComposer](../android/app/src/main/java/org/lin0/relay/ChatComposer.kt) · [ChatDraft](../android/app/src/main/java/org/lin0/relay/ChatDraft.kt) | 行内回复与任务引用、等待辉光、取消与发送 |
+| 1814–1868 | [ChatScreen](../android/app/src/main/java/org/lin0/relay/ChatScreen.kt) | 详情、引用与停止确认弹层 |
+| 1869–2036 | [ChatDock](../android/app/src/main/java/org/lin0/relay/ChatDock.kt) · [ChatText](../android/app/src/main/java/org/lin0/relay/ChatText.kt) | 草稿标记、段落、链接与代码块 |
+| 2037–2431 | [ChatMessage](../android/app/src/main/java/org/lin0/relay/ChatMessage.kt) · [ChatMedia](../android/app/src/main/java/org/lin0/relay/ChatMedia.kt) | 消息行和附件 |
+| 2432–2827 | [ChatPrompt](../android/app/src/main/java/org/lin0/relay/ChatPrompt.kt) | 消息提示卡和执行请求卡 |
+| 2828–2888 | [ChatComposer](../android/app/src/main/java/org/lin0/relay/ChatComposer.kt) | 等待边框绘制 |
 
 ### 共享状态与不能硬拆的调用
 
@@ -113,29 +117,31 @@ JS 同时给外壳与内层写 `is-awaiting-reply`，并给内层写 `has-contex
 3. **中高**　`ChatWorkPanel.kt` 接收当前选择及选择、停止、引用回调。`ChatComposer.kt` 接收同一个选择、房间草稿、等待状态和选附件/发送回调。两者共享屏幕提供的数据。`reply_to` 和 `task_id` 由 Store 生成（`Store.kt` 1041–1056、1170–1172）。
 4. **高**　`ChatScreen → 时间线、工作面板、输入框`。导航签名、进入/退出房间、活动结果 launcher、列表状态、底部高度和发送触发的滚动都归屏幕。时间线接受原 `LazyListState` 和底部间距。父组合的副作用保持原 key 和生命周期。
 
-相关入口 · [MainActivity.kt L178](../android/app/src/main/java/org/lin0/relay/MainActivity.kt#L178) · [Store.kt L1041](../android/app/src/main/java/org/lin0/relay/Store.kt#L1041) · [Store.kt L1105](../android/app/src/main/java/org/lin0/relay/Store.kt#L1105) · [Store.kt L1170](../android/app/src/main/java/org/lin0/relay/Store.kt#L1170)
+相关入口 · [页面导航](../android/app/src/main/java/org/lin0/relay/MainActivity.kt#L179) · [草稿与引用](../android/app/src/main/java/org/lin0/relay/StoreOutbox.kt#L13-L36) · [发送消息](../android/app/src/main/java/org/lin0/relay/StoreOutbox.kt#L38) · [执行请求回复](../android/app/src/main/java/org/lin0/relay/StoreOutbox.kt#L117-L126) · [引用编码](../android/app/src/main/java/org/lin0/relay/StoreOutbox.kt#L183-L185)
 
 ## [T6-04] iOS 聊天页的视图身份与 Store
 
 [ios/Summon/Views/ChatView.swift](../ios/Summon/Views/ChatView.swift)
 
-### 现有区块
+### 原始行号与当前模块
 
-| 行号 | 职责 |
-| --- | --- |
-| [1–218](../ios/Summon/Views/ChatView.swift#L1-L218) | 页面环境和状态，活动、待答与交接投影 |
-| [219–360](../ios/Summon/Views/ChatView.swift#L219-L360) | 行分组、稳定 ID、滚动与定位 |
-| [361–441](../ios/Summon/Views/ChatView.swift#L361-L441) | 页面外壳、工具栏、导入器、弹层和房间生命周期 |
-| [442–791](../ios/Summon/Views/ChatView.swift#L442-L791) | 任务排序、步骤与计划抽屉 |
-| [792–1088](../ios/Summon/Views/ChatView.swift#L792-L1088) | 任务摘要、分页与执行抽屉 |
-| [1089–1139](../ios/Summon/Views/ChatView.swift#L1089-L1139) | 待答栏 |
-| [1140–1539](../ios/Summon/Views/ChatView.swift#L1140-L1539) | 输入框、双引用、草稿控件、发送和文件/照片暂存 |
-| [1540–1851](../ios/Summon/Views/ChatView.swift#L1540-L1851) | 按钮样式、可折叠交接、消息行和上下文菜单 |
-| [1852–2045](../ios/Summon/Views/ChatView.swift#L1852-L2045) | 段落、主线程缓存、发送进度和代码块 |
-| [2046–2092](../ios/Summon/Views/ChatView.swift#L2046-L2092) | 附件预览与分享 |
-| [2093–2339](../ios/Summon/Views/ChatView.swift#L2093-L2339) | 消息提示卡 |
-| [2340–2446](../ios/Summon/Views/ChatView.swift#L2340-L2446) | 执行请求卡 |
-| [2447–2495](../ios/Summon/Views/ChatView.swift#L2447-L2495) | 等待辉光及减少动态效果 |
+[ChatView](../ios/Summon/Views/ChatView.swift) 持有页面状态、输入焦点和文件暂存流程。时间线、活动、工作抽屉和待答栏由同一视图的扩展实现。基线中的任务分页在当前版本对应工作状态栏和执行抽屉。Hub 问答和建议见 [ChatHubRows](../ios/Summon/Views/ChatHubRows.swift)。
+
+| 基线行号 | 当前模块 | 职责 |
+| --- | --- | --- |
+| 1–218 | [ChatView](../ios/Summon/Views/ChatView.swift) · [ChatView+Activity](../ios/Summon/Views/ChatView+Activity.swift) · [ChatView+PromptDock](../ios/Summon/Views/ChatView+PromptDock.swift) · [ChatView+Timeline](../ios/Summon/Views/ChatView+Timeline.swift) | 页面环境和状态，活动、待答与交接投影 |
+| 219–360 | [ChatView+Timeline](../ios/Summon/Views/ChatView+Timeline.swift) | 行分组、稳定 ID、滚动与定位 |
+| 361–441 | [ChatView](../ios/Summon/Views/ChatView.swift) | 页面外壳、工具栏、导入器、弹层和房间生命周期 |
+| 442–791 | [ChatView+WorkDrawer](../ios/Summon/Views/ChatView+WorkDrawer.swift) | 任务排序、步骤与计划抽屉 |
+| 792–1088 | [ChatView+Activity](../ios/Summon/Views/ChatView+Activity.swift) · [ChatView+WorkDrawer](../ios/Summon/Views/ChatView+WorkDrawer.swift) | 任务摘要、分页与执行抽屉 |
+| 1089–1139 | [ChatView+PromptDock](../ios/Summon/Views/ChatView+PromptDock.swift) | 待答栏 |
+| 1140–1539 | [ChatView](../ios/Summon/Views/ChatView.swift) · [ChatComposerLayout](../ios/Summon/Views/ChatComposerLayout.swift) · [ChatMedia](../ios/Summon/Views/ChatMedia.swift) | 输入框、双引用、草稿控件、发送和文件/照片暂存 |
+| 1540–1851 | [SummonMotion](../ios/Summon/Components/SummonMotion.swift) · [ChatMessageRow](../ios/Summon/Views/ChatMessageRow.swift) | 按钮样式、可折叠交接、消息行和上下文菜单 |
+| 1852–2045 | [ChatMessageContent](../ios/Summon/Views/ChatMessageContent.swift) · [ChatMessageRow](../ios/Summon/Views/ChatMessageRow.swift) | 段落、主线程缓存、发送进度和代码块 |
+| 2046–2092 | [ChatMedia](../ios/Summon/Views/ChatMedia.swift) | 附件预览与分享 |
+| 2093–2339 | [ChatPromptCard](../ios/Summon/Views/ChatPromptCard.swift) | 消息提示卡 |
+| 2340–2446 | [ChatView+PromptDock](../ios/Summon/Views/ChatView+PromptDock.swift) | 执行请求卡 |
+| 2447–2495 | [ChatView](../ios/Summon/Views/ChatView.swift) | 等待辉光及减少动态效果 |
 
 ### 共享状态与不能硬拆的调用
 
@@ -150,4 +156,4 @@ JS 同时给外壳与内层写 `is-awaiting-reply`，并给内层写 `has-contex
 3. **中高**　`ChatTaskPanel.swift` 接收同一所选任务的 `Binding` 和既有动作。`ChatComposer.swift` 接收草稿和焦点绑定、选择文件及发送闭包。用子视图所需输入划定边界，页面仍拥有其 `private` 状态。草稿持久化和 `reply_to`、`task_id` 的编码归 Store（1327–1335，`SummonStore.swift` 1062–1077、1195–1196）。
 4. **高**　`ChatView → 时间线、任务面板、输入框`。`ScrollViewReader` 与原观测器共存，`.safeAreaInset`、`.task(id: roomID)`、`onDisappear`、文件导入器和弹层继续挂在同一页面（361–441）。`Summon` 已由 Xcode 同步源目录纳入 target（`project.pbxproj` 24–32、77–79）。
 
-相关入口 · [ConversationListView.swift L507](../ios/Summon/Views/ConversationListView.swift#L507) · [SummonStore.swift L1062](../ios/Summon/Store/SummonStore.swift#L1062) · [SummonStore.swift L1195](../ios/Summon/Store/SummonStore.swift#L1195) · [project.pbxproj L24](../ios/Summon.xcodeproj/project.pbxproj#L24) · [project.pbxproj L77](../ios/Summon.xcodeproj/project.pbxproj#L77)
+相关入口 · [页面导航](../ios/Summon/Views/ConversationListView.swift#L145) · [草稿与引用](../ios/Summon/Store/SummonStore.swift#L662-L680) · [发送消息](../ios/Summon/Store/SummonStore+Outbox.swift#L24) · [引用编码](../ios/Summon/Store/SummonStore+Outbox.swift#L110-L111) · [同步源目录](../ios/Summon.xcodeproj/project.pbxproj#L24-L32) · [目标成员](../ios/Summon.xcodeproj/project.pbxproj#L77-L79)

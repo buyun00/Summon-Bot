@@ -8,18 +8,18 @@ Summon Bot organizes ongoing work around a group chat. A member can pick up “E
 
 | Stage | What happens to the export request | Implementation |
 | --- | --- | --- |
-| Receive | The client sends the message with a `clientId`. On retry, the room service looks up the room, sender and client ID and can return the receipt for the message already written. | [ChatroomService.send](../capabilities/chatroom/service.mjs#L1112) |
-| Pick up | Each receiving member's fast-read checks its duty, mentions and work already in progress. It chooses `quiet` or `main`. A member that takes the message into its main conversation can acknowledge it on the original message. | [Fast-read routing](../bot/src/runtime/fast-read.mjs) · [Main conversation intake](../bot/src/runtime/bot.mjs#L689-L694) |
-| Execute | The responsible member can start background work with `open_session`. The platform records the originating room, message, dispatching conversation and associated task. The user can keep discussing the output in the room. | [Dispatch contract](../capabilities/platform/contract.mjs#L535) · [Session ownership and origin](../capabilities/platform/platform.mjs#L573-L589) |
+| Receive | The client sends the message with a `clientId`. On retry, the room service looks up the room, sender and client ID and can return the receipt for the message already written. | [ChatroomService.send](../capabilities/chatroom/message-send.mjs#L236-L267) |
+| Pick up | Each receiving member's fast-read checks its duty, mentions and work already in progress. It chooses `quiet` or `main`. A member that takes the message into its main conversation can acknowledge it on the original message. | [Fast-read routing](../bot/src/runtime/fast-read.mjs) · [Main conversation intake](../bot/src/runtime/run-job.mjs#L90-L97) |
+| Execute | The responsible member can start background work with `open_session`. The platform records the originating room, message, dispatching conversation and associated task. The user can keep discussing the output in the room. | [Dispatch contract](../capabilities/platform/contract-work.mjs#L136) · [Session ownership and origin](../capabilities/platform/session-preparation.mjs#L127-L155) |
 | Deliver | The execution result returns to the dispatcher through a wait record. The responsible member checks the result and publishes it with `send`. Session progress, internal model text and delivery to the user each have their own records. | [Calls and receipts](../capabilities/platform/calls.mjs) · [Conversation engine](../bot/src/agent/engine.mjs) |
 
-If the user adds “Include one more column” while the export is running, fast-read still chooses `quiet` or `main` for the incoming message. The main conversation that takes it can use `send_input` to pass the change to an input target supported by the running engine. [Fast-read result](../bot/src/runtime/fast-read-decision.mjs#L161-L173) · [Input to active work](../capabilities/platform/contract.mjs#L566)
+If the user adds “Include one more column” while the export is running, fast-read still chooses `quiet` or `main` for the incoming message. The main conversation that takes it can use `send_input` to pass the change to an input target supported by the running engine. [Fast-read result](../bot/src/runtime/fast-read-decision.mjs#L161-L173) · [Input to active work](../capabilities/platform/contract-work.mjs#L177)
 
 ### Why a reply can precede the work
 
 After a short, complete answer, asking the model whether it is finished costs another inference. Ending any turn that only called `send` seemed attractive until conversations showed the opposite sequence. A Bot would first say “I'll check” and only open the work session on the next model step. A message receipt establishes delivery. The Bot still needs a way to express whether it has more to do this turn.
 
-A send or dispatch can now explicitly request `end_turn`. The runtime checks for new input, tool errors, persisted message records (`result.message.id`) for sends, and acceptance of work dispatched in that turn. Background work keeps its own completion receipt after the conversation turn ends. [Tool parameter](../capabilities/platform/contract.mjs#L297) · [End-of-turn conditions](../bot/src/agent/engine.mjs#L311-L333)
+A send or dispatch can now explicitly request `end_turn`. The runtime checks for new input, tool errors, persisted message records (`result.message.id`) for sends, and acceptance of work dispatched in that turn. Background work keeps its own completion receipt after the conversation turn ends. [Tool parameter](../capabilities/platform/contract-rooms.mjs#L131) · [End-of-turn conditions](../bot/src/agent/turn-results.mjs#L117-L142)
 
 ### When two members investigate at once
 
@@ -49,7 +49,7 @@ Memory is organized into **three scopes (Host Global / Room Project Playbook / B
 ## Where to read next
 
 - For a room with a missing specialist, see [EggBot and built-in roles](EGGBOT.md), which documents expected behavior across three staffing setups alongside an observed live counterexample.
-- For model selection and work dispatch, see [Model routing and execution connections](MODEL_CONNECTIONS.md). The [platform contract](../capabilities/platform/contract.mjs#L619) defines the tools and their validation, and the [conversation engine](../bot/src/agent/engine.mjs) selects the tools available in a given session.
+- For model selection and work dispatch, see [Model routing and execution connections](MODEL_CONNECTIONS.md). The [platform contract](../capabilities/platform/contract.mjs#L9) defines the tools and their validation, and the [conversation engine](../bot/src/agent/engine.mjs) selects the tools available in a given session.
 - For client requests, the web backend serves pages, authenticates clients and forwards requests. The local gateway hosts the business APIs and event stream for protocol 3. The relay routes remote clients to a paired node, where work executes. [Web and app authentication](WEB_AUTH.md) · [Gateway](../capabilities/gateway/index.mjs) · [Node relay](../relay/src/server.mjs)
 - For installation and distribution, see [Operations](OPERATIONS.md) and [Client releases](CLIENT_RELEASES.md).
 - For module split boundaries, see [Monolith split blueprint](MONOLITH_SPLIT_BLUEPRINT.md).

@@ -41,6 +41,19 @@ node --test "tools/contracts/*.test.mjs"
 | 任务 `TaskManager` 和 `buildWorkState` | `task-*.test.mjs` | 计划、阶段锁、待答、会话事件、故障恢复和巡检阈值 |
 | 模型 `ModelConnections` | `model-*.test.mjs` | 并发写入、凭据、选择与回退、额度、视觉能力和自动推荐 |
 | 网页入口、动作、输入和渲染 | `web-*.test.mjs` | 通过页面替身观察交互、请求与状态。检查共享资源清单、脚本加载和模块依赖 |
+| 模型回合与 Bot 运行时 | `bot-{engine,runtime}.test.mjs` | 合成回合、视图授权、图片预算、重试、回执和停止 |
+| 群聊、认知、投递、执行与平台 | `chatroom-service`、`cognition-store`、`delivery-queue`、`executions-sessions`、`platform-*` 对应的测试 | 内存数据库中的权限、顺序、事务、工具参数与失败恢复 |
+| 执行器与引擎能力 | `exec-runner.test.mjs`、`capability-profile.test.mjs` | 模拟进程流、输入确认、配额、重启与探测结果 |
+| Android、iOS 与桌面 | `android-*.test.mjs`、`ios-*.test.mjs`、`tauri-bridge.test.mjs` | 原生源码约束、桥接事件和命令。原生编译及界面交互需单独验证 |
+
+Android 的三组 JVM 用例使用编译后的调试类。需已安装 Android SDK、JDK 及缓存好的 Gradle 8.11.1 和 Android 依赖。在仓库根目录使用对应的 Gradle 可执行文件，示例使用 PowerShell。
+
+```powershell
+$env:SUMMON_HUB_URL = 'https://app.invalid'
+gradle --offline -p android -I "$PWD/tools/contracts/android-contracts.gradle" :app:androidScreenContracts :app:androidStoreContracts :app:androidDomainContracts
+```
+
+测试用的 `Context` 仅加入 Store 用例的 JVM 类路径。iOS 的 Node 用例检查源码约束，Swift 原生编译仍需 Xcode。桌面端还可以在准备好 Tauri 构建资源及 Rust 缓存的本机副本里执行 `cargo test --offline --lib --manifest-path desktop-tauri/src-tauri/Cargo.toml`。结果只覆盖当前目标平台。
 
 每个并行任务可以沿用这份简表。
 

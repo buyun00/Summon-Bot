@@ -41,6 +41,19 @@ node --test "tools/contracts/*.test.mjs"
 | Task `TaskManager` and `buildWorkState` | `task-*.test.mjs` | Planning, milestone locks, pending replies, session events, recovery and watchdog thresholds |
 | Model `ModelConnections` | `model-*.test.mjs` | Concurrent writes, credentials, selection and fallback, quotas, vision and automatic recommendations |
 | Web startup, actions, input and rendering | `web-*.test.mjs` | Observe interactions, requests and state on a simulated page. Check the shared asset list, script loading and module dependencies |
+| Model turns and Bot runtime | `bot-{engine,runtime}.test.mjs` | Scripted turns, view authorization, image budgets, retries, receipts and stops |
+| Rooms, cognition, delivery, executions and platform | Tests for `chatroom-service`, `cognition-store`, `delivery-queue`, `executions-sessions` and `platform-*` | Permissions, ordering, transactions, tool arguments and failure recovery with an in-memory database |
+| Process runner and engine capabilities | `exec-runner.test.mjs`, `capability-profile.test.mjs` | Simulated process streams, input acknowledgments, quota, restarts and probe results |
+| Android, iOS and desktop | `android-*.test.mjs`, `ios-*.test.mjs`, `tauri-bridge.test.mjs` | Native source constraints, bridge events and commands. Verify native builds and UI interactions separately. |
+
+The three Android JVM suites use compiled debug classes. Install the Android SDK and JDK and cache Gradle 8.11.1 and the Android dependencies first. Run the corresponding Gradle executable from the repository root. This example uses PowerShell.
+
+```powershell
+$env:SUMMON_HUB_URL = 'https://app.invalid'
+gradle --offline -p android -I "$PWD/tools/contracts/android-contracts.gradle" :app:androidScreenContracts :app:androidStoreContracts :app:androidDomainContracts
+```
+
+Only the Store suite adds the test `Context` to its JVM classpath. The iOS Node tests check source constraints. Native Swift compilation still requires Xcode. For desktop, run `cargo test --offline --lib --manifest-path desktop-tauri/src-tauri/Cargo.toml` in a local copy with Tauri build assets and cached Rust dependencies. Results apply only to the current target platform.
 
 Use this outline for each parallel assignment.
 
