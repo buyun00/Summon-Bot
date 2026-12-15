@@ -113,7 +113,8 @@ contract('platform-composition', 'capabilities/platform/platform.mjs', 'capabili
 contract('platform-host', 'capabilities/platform/host-settings.mjs', 'capabilities/platform/platform.mjs');
 contract('platform-lifecycle', 'capabilities/platform/execution-lifecycle.mjs', 'capabilities/platform/platform.mjs');
 contract('platform-messaging', 'capabilities/platform/platform.mjs', 'capabilities/platform/delivery.mjs',
-  'capabilities/chatroom/service.mjs', 'bot/src/runtime/bot.mjs');
+  'capabilities/chatroom/service.mjs', 'bot/src/runtime/bot.mjs', 'bot/src/storage/inbox.mjs');
+contract('replay-settlement', 'tools/replay/observe.mjs');
 contract('platform-contract', 'capabilities/platform/contract.mjs');
 contract('cognition-store', 'capabilities/platform/cognition-store.mjs');
 contract('delivery-queue', 'capabilities/platform/delivery.mjs');

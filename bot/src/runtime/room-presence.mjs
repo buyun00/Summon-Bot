@@ -59,15 +59,16 @@ export class RoomPresence {
       if (!inbox) continue;
       const routes = inbox.list(R.route, 'event_id', messageId);
       for (const route of routes) {
-        if (route.state === 'pending') {
-          if (route.run_id) {
-            const run = inbox.run(route.run_id);
-            if (run?.state === 'suspended') suspended = true;
-            else if (run && activeRunStates.has(run.state)) inFlight = true;
-          } else {
-            inFlight = true;
-          }
+        // Dispatch processes the original message before the same run handles the
+        // session receipt. That run still owns the reply, including during recovery.
+        if (route.state !== 'pending' && route.state !== 'processed') continue;
+        if (!route.run_id) {
+          if (route.state === 'pending') inFlight = true;
+          continue;
         }
+        const run = inbox.run(route.run_id);
+        if (activeRunStates.has(run?.state)) inFlight = true;
+        else if (route.state === 'pending' && run?.state === 'suspended') suspended = true;
       }
     }
     return { inFlight, suspended };

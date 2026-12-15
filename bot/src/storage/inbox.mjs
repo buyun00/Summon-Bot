@@ -153,7 +153,7 @@ export class Inbox {
       const candidateEventIds = new Set();
       for (const routeId of run.route_ids || []) {
         const route = this.store.getRecord(R.route, routeId);
-        if (!route || !settledRouteStates.has(route.state)) continue;
+        if (route?.run_id !== runId || !settledRouteStates.has(route.state)) continue;
         candidateEventIds.add(route.event_id);
         this.store.deleteRecord(R.route, route.id);
       }
@@ -371,7 +371,8 @@ export class Inbox {
       for (const id of eventIds) if (injected.has(id)) processed.add(id);
       for (const id of run.route_ids) {
         const route = this.store.getRecord(R.route, id);
-        if (!route || !processed.has(route.event_id) || route.state !== 'pending' || !canProcess(route)) continue;
+        // Reopened observations reuse the route key but leave the previous run.
+        if (route?.run_id !== runId || !processed.has(route.event_id) || route.state !== 'pending' || !canProcess(route)) continue;
         const event = route.wait_id && this.event(route.event_id);
         const routeState = event && !canReadEvent(event) ? 'access_revoked' : 'processed';
         this.store.putRecord(R.route, { ...route, state: routeState, processed_at: now() });
