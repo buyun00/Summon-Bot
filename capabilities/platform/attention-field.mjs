@@ -487,11 +487,10 @@ export class AttentionField {
           updated_at: nowIso,
         });
       }
-      // Note: claiming a sub-step NEVER occupies delivery_owner!
+      // A claim reserves this step only. Completion advances the progress clock in contributeStep.
       return this.store.save(tensionRecords, {
         id: current.id,
         contributions: list,
-        ...(cleanStatus === 'done' ? { last_progress_at: nowIso } : {}),
         revision: current.revision + 1,
         updated_at: nowIso,
       });
