@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { idOf, keyOf, reject } from './contract.mjs';
 import { sessionRecords } from './executions.mjs';
 import { gateVerificationCacheRecords } from './cognition-store.mjs';
+import { cleanDisplayText, cleanText, quantizeSilentMs, WORK_QUIET_THRESHOLD_MS } from './task-display.mjs';
+import { emptyWorkSummary, summarizeRoomWork } from './task-work-summary.mjs';
 
 export const taskRecords = 'room-tasks';
 
@@ -9,7 +11,6 @@ const TASK_STATUSES = new Set(['active', 'waiting', 'completed', 'cancelled']);
 const TASK_INTENTS = new Set(['inquiry', 'execute']);
 const STEP_STATUSES = new Set(['pending', 'in_progress', 'waiting', 'done', 'blocked', 'skipped']);
 const LIVE_SESSION_STATUSES = new Set(['opening', 'running', 'submitted', 'waiting', 'queued', 'awaiting_input', 'needs_input', 'stopping']);
-const WORK_QUIET_THRESHOLD_MS = 120_000;
 const HEAVY_EXEC_THRESHOLD_MS = 6_000;
 const TASK_AUDIT_IDLE_MS = 120_000;
 const TASK_AUDIT_REPEAT_MS = 180_000;
@@ -22,24 +23,6 @@ const MAX_STAGED_PER_ROOM = 32;
 
 function normalizeIntent(value, fallback = 'inquiry') {
   return TASK_INTENTS.has(value) ? value : fallback;
-}
-
-function cleanText(value, maxLen = 200) {
-  if (typeof value !== 'string') return '';
-  return value.replace(/\s+/g, ' ').trim().slice(0, maxLen);
-}
-
-function cleanDisplayText(value, maxLen = 90) {
-  if (typeof value !== 'string') return '';
-  const stripped = value
-    .replace(/\[([^\]\r\n]+)\]\([^)\r\n]*\)/g, '$1')
-    .replace(/\[([^\]\r\n]{1,40})$/g, '$1')
-    .replace(/(?:^|\s)#{1,6}\s+/g, ' ')
-    .replace(/(?:^|\s)[-*•]\s+/g, ' ')
-    .replace(/(\*\*|__|~~|`)/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return stripped.slice(0, maxLen);
 }
 
 function cleanErrorSummary(value, maxLen = 80) {
@@ -271,19 +254,6 @@ function taskPriority(task) {
   if (task.status === 'active' && task.stalled) return 3;
   if (task.status === 'waiting') return 4;
   return 5;
-}
-
-function formatShortQuiet(ms) {
-  const min = Math.max(1, Math.floor(ms / 60_000));
-  if (min < 60) return `${min} 分钟没动静`;
-  const h = Math.floor(min / 60);
-  const m = min % 60;
-  return m ? `${h} 小时 ${m} 分没动静` : `${h} 小时没动静`;
-}
-
-function quantizeSilentMs(ms) {
-  if (!Number.isFinite(ms) || ms < 60_000) return 0;
-  return Math.floor(ms / 60_000) * 60_000;
 }
 
 function isHeavySession(session, nowMs = Date.now()) {
@@ -730,7 +700,7 @@ export class TaskManager {
     const room = this.platform.store.get('rooms', roomId);
     const stop_epoch = this.platform.deliveries?.roomStopEpoch?.(roomId) ?? 0;
     if (!room || room.archivedAt) {
-      return { stop_epoch, tasks: [], open_prompts: [], live_executions: [], active_wakeups: [], summary: { visible: false, tone: 'idle', live: false, title: '', progress: '', detail: '', started_at: null, silent_ms: 0, rail_pct: null } };
+      return { stop_epoch, tasks: [], open_prompts: [], live_executions: [], active_wakeups: [], summary: emptyWorkSummary() };
     }
     const activeSessions = shared?.activeSessions || null;
     const activities = shared?.activities || this.platform.runtime?.roomActivities?.(roomId, activeSessions) || [];
@@ -780,216 +750,11 @@ export class TaskManager {
   }
 
   deriveWorkSummary(room, tasks, liveExecutions, activities, openPrompts = []) {
-    const visibleTasks = tasks.filter(t => t && t.status !== 'cancelled');
-    const substantiveActs = (activities || []).filter(a => a.phase !== 'fast_read');
-    const sessionExecs = (liveExecutions || []).filter(e => e.execution_ref?.kind === 'session');
-    const heavyOrAllSessions = sessionExecs.filter(e => e.is_heavy);
-    const displayExecs = heavyOrAllSessions.length ? heavyOrAllSessions : sessionExecs;
-
-    if (!visibleTasks.length && !sessionExecs.length && !substantiveActs.length && !openPrompts.length) {
-      return { visible: false, tone: 'idle', live: false, title: '', progress: '', detail: '', started_at: null, silent_ms: 0, rail_pct: null };
-    }
-
-    const activeGoals = visibleTasks.filter(t => t.status === 'active');
-    const lockedGoal = visibleTasks.find(t => t.gate?.locked) || null;
-
-    const goalProgressOf = goal => {
-      if (!goal) return { progress: '', railPct: null };
-      if (goal.gate?.total) {
-        const cur = Math.min(goal.gate.total, goal.gate.current ?? 0);
-        return {
-          progress: `${cur}/${goal.gate.total}`,
-          railPct: Math.max(6, Math.round((cur / goal.gate.total) * 100)),
-        };
-      }
-      if (goal.progress?.total > 1) {
-        const done = goal.progress.done ?? 0;
-        const total = goal.progress.total;
-        const idx = Math.min(total, goal.progress.current_step_index || (done + 1));
-        const inProg = goal.progress.current_step_status === 'in_progress' ? 0.45 : 0;
-        return {
-          progress: goal.status === 'completed' ? `${total}/${total} 阶段` : `阶段 ${idx}/${total}`,
-          railPct: goal.status === 'completed' ? 100 : Math.max(8, Math.min(96, Math.round(((done + inProg) / total) * 100))),
-        };
-      }
-      return { progress: '', railPct: goal.status === 'completed' ? 100 : null };
-    };
-
-    // Priority 1: Room-level open user prompt (completely decoupled from task lifecycle!)
-    if (openPrompts.length && !lockedGoal) {
-      const primary = activeGoals[0] || visibleTasks[0] || null;
-      const gp = activeGoals.length <= 1 ? goalProgressOf(primary) : { progress: '', railPct: null };
-      const p0 = openPrompts[0];
-      return {
-        visible: true,
-        tone: 'warn',
-        live: false,
-        title: cleanText(activeGoals.length > 1 ? `${activeGoals.length} 条主线进行中` : (primary?.title || p0.sender_name || '等你确认'), 60),
-        progress: gp.progress,
-        detail: cleanDisplayText(p0.title || p0.preview || '等你确认', 90),
-        started_at: null,
-        silent_ms: 0,
-        rail_pct: gp.railPct,
-      };
-    }
-
-    // Priority 2: Platform-locked milestone gate
-    if (lockedGoal) {
-      const gp = goalProgressOf(lockedGoal);
-      return {
-        visible: true,
-        tone: 'warn',
-        live: false,
-        title: cleanText(lockedGoal.title, 60),
-        progress: gp.progress,
-        detail: cleanDisplayText(lockedGoal.gate.reason || lockedGoal.waiting_reason || '已完成当前阶段，等你确认', 90),
-        started_at: null,
-        silent_ms: 0,
-        rail_pct: gp.railPct,
-      };
-    }
-
-    // Pure live execution fallback when no formal Goal exists (quick ad-hoc solo work!)
-    if (!visibleTasks.length) {
-      const primaryExec = displayExecs[0] || liveExecutions[0] || null;
-      const primaryAct = substantiveActs[0] || null;
-      const botId = primaryExec?.execution_actor?.id || primaryExec?.bot_id || primaryAct?.bot_id || null;
-      const botName = botId ? (this.platform.actorLabel?.(botId) || botId) : '执行中';
-      const silence = primaryExec?.execution_ref?.id ? this.platform.exec?.liveSilenceInfo?.(primaryExec.execution_ref.id) : null;
-      const silentMs = silence?.silentMs ?? 0;
-      const isQuiet = Boolean(primaryExec && silentMs >= WORK_QUIET_THRESHOLD_MS && !substantiveActs.length);
-      const isWaiting = Boolean(primaryExec && ['needs_input', 'awaiting_input'].includes(primaryExec.status));
-      const detail = isWaiting
-        ? (primaryExec.waiting_reason || '等待处理')
-        : isQuiet
-          ? formatShortQuiet(silentMs)
-          : (primaryExec?.work_summary || primaryExec?.live_progress || primaryAct?.text || '处理中');
-      const startedAt = Date.parse(primaryExec?.created_at || primaryAct?.started_at || 0) || Date.now();
-      return {
-        visible: true,
-        tone: (isWaiting || isQuiet) ? 'warn' : 'ok',
-        live: !isWaiting && !isQuiet,
-        title: cleanText(displayExecs.length > 1 ? `${displayExecs.length} 项进行中` : botName, 60),
-        progress: '',
-        detail: cleanDisplayText(detail, 90),
-        started_at: (!isWaiting && !isQuiet) ? startedAt : null,
-        silent_ms: quantizeSilentMs(silentMs),
-        rail_pct: null,
-      };
-    }
-
-    // Priority 3: Union of ALL live working tasks, sessions, and thinking bots (BUG-LT-17 + BUG-LT-01 root fix!)
-    const workingExecs = displayExecs.filter(e => {
-      if (['needs_input', 'awaiting_input'].includes(e.status)) return false;
-      const silence = this.platform.exec?.liveSilenceInfo?.(e.execution_ref?.id);
-      return !silence || silence.silentMs < WORK_QUIET_THRESHOLD_MS;
+    return summarizeRoomWork({
+      tasks, liveExecutions, activities, openPrompts,
+      actorLabel: id => this.platform.actorLabel?.(id),
+      liveSilenceInfo: id => this.platform.exec?.liveSilenceInfo?.(id),
     });
-    const workingTasks = visibleTasks.filter(t => t.liveness?.state === 'working');
-    const anyLive = workingTasks.length > 0 || workingExecs.length > 0 || substantiveActs.length > 0;
-
-    if (anyLive) {
-      const primary = workingTasks[0] || activeGoals[0] || visibleTasks[0];
-      const multiActive = activeGoals.length > 1;
-      const gp = multiActive ? { progress: '', railPct: null } : goalProgressOf(primary);
-      const title = multiActive ? `${activeGoals.length} 条主线并行` : primary.title;
-
-      // Atomic detail selection (BUG-LT-08 root fix: never stitch unrelated owner & summary!)
-      let detail = '';
-      const obsUpdatedMs = Date.parse(primary.live_summary_updated_at || 0) || 0;
-      const latestSessMs = primary.liveness?.latest_session_started_ms || 0;
-      const observerSummaryFresh = Boolean(primary.live_summary && primary.live_summary_scope === 'task' && obsUpdatedMs >= latestSessMs);
-      const multiLiveOnPrimary = (primary.liveness?.live_sessions || []).filter(s => s.is_heavy).length > 1;
-
-      if ((observerSummaryFresh || multiLiveOnPrimary) && primary.live_summary) {
-        // Whole-task synthesis from TaskObserver: display directly without prepending a single bot name!
-        detail = primary.live_summary;
-      } else if (primary.liveness?.active_bot_id && primary.liveness?.activity_text) {
-        const actorName = primary.liveness.active_bot_id !== 'user' ? (this.platform.actorLabel?.(primary.liveness.active_bot_id) || '') : '';
-        const text = primary.liveness.activity_text;
-        detail = actorName && !text.startsWith(actorName) ? `${actorName} · ${text}` : text;
-      } else if (workingExecs[0]) {
-        const ex = workingExecs[0];
-        const bid = ex.execution_actor?.id || ex.bot_id;
-        const actorName = bid ? (this.platform.actorLabel?.(bid) || '') : '';
-        const text = cleanDisplayText(ex.work_summary || ex.live_progress || '运行中', 80);
-        detail = actorName && !text.startsWith(actorName) ? `${actorName} · ${text}` : text;
-      } else if (primary.live_summary) {
-        detail = primary.live_summary;
-      } else if (substantiveActs[0]) {
-        const act = substantiveActs[0];
-        const actorName = act.bot_id ? (this.platform.actorLabel?.(act.bot_id) || '') : '';
-        const text = cleanDisplayText(act.text || '处理中', 80);
-        detail = actorName && !text.startsWith(actorName) ? `${actorName} · ${text}` : text;
-      } else {
-        detail = primary.progress?.current_step_title || '推进中';
-      }
-
-      const activeStarted = Date.parse(
-        workingExecs[0]?.created_at
-        || primary.liveness?.live_sessions?.[0]?.started_at
-        || primary.created_at
-        || 0,
-      ) || null;
-      return {
-        visible: true,
-        tone: 'ok',
-        live: true,
-        title: cleanText(title, 60),
-        progress: gp.progress,
-        detail: cleanDisplayText(detail, 90),
-        started_at: activeStarted,
-        silent_ms: 0,
-        rail_pct: gp.railPct,
-      };
-    }
-
-    // Priority 4: All work idle — completed / waiting / cooling / truly stalled
-    const primary = visibleTasks[0];
-    const gp = visibleTasks.length > 1 && activeGoals.length > 1
-      ? { progress: '', railPct: null }
-      : goalProgressOf(primary);
-
-    if (primary.status === 'completed') {
-      return {
-        visible: true,
-        tone: 'ok',
-        live: false,
-        title: cleanText(primary.title, 60),
-        progress: gp.progress,
-        detail: '已完成',
-        started_at: null,
-        silent_ms: 0,
-        rail_pct: 100,
-      };
-    }
-
-    if (primary.status === 'waiting') {
-      return {
-        visible: true,
-        tone: 'warn',
-        live: false,
-        title: cleanText(primary.title, 60),
-        progress: gp.progress,
-        detail: cleanDisplayText(primary.waiting_reason || '等待中', 90),
-        started_at: null,
-        silent_ms: 0,
-        rail_pct: gp.railPct,
-      };
-    }
-
-    const quietMs = primary.liveness?.silent_ms || WORK_QUIET_THRESHOLD_MS;
-    const quietText = formatShortQuiet(quietMs);
-    return {
-      visible: true,
-      tone: 'warn',
-      live: false,
-      title: cleanText(primary.title, 60),
-      progress: gp.progress,
-      detail: primary.audit_count > 0 ? `${quietText} · 核实中` : quietText,
-      started_at: null,
-      silent_ms: quantizeSilentMs(quietMs),
-      rail_pct: gp.railPct,
-    };
   }
 
   listHandoffs(taskId, roomId) {

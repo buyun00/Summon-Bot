@@ -14,6 +14,46 @@ npm ci --ignore-scripts
 
 安装后可在本机生成只读选测计划。实际执行所选回放时，使用配备 Docker 的一次性 Linux 运行机。
 
+## 拆分大文件的本机回归模板
+
+本节用于用户已要求测试的行为保持型重构。一次选一组有共同职责的行为。测试从现有调用入口进入，例如通过 `createApi` 发起请求。一个文件可以有多组测试，多个调用方也可以共用一组。
+
+1. **分析。** 列出调用方、业务输入、返回字段、错误码和副作用。标清状态归属、事务范围、执行顺序和不能发生的操作。先查调用点，再确定哪些方法可以移出类。
+2. **建立基线。** 在 `tools/contracts` 使用 Node 24 的 `node:test`。固定时间和合成输入，按需使用内存 SQLite 或替代外部请求。验证正常、空值、边界、重复、失败及相邻入口。先对原实现执行，分清用例写错和原有业务问题。已知问题单列，不在拆分时顺带修正。
+3. **规划。** 根据通过的基线写下保留入口、新模块和依赖方向。保留请求校验、事务和副作用的责任边界。按写入文件分工，同一入口和公共注册表各由一人负责。
+4. **拆分。** 先移出一项完整职责，再收窄依赖。保持接口字段、客户端可见顺序、错误传播与时机。确认新增文件能被装载，检查直接调用者和循环依赖。
+5. **回归与修复。** 用相同用例、输入和断言回归。出现差异时先找首个偏差，只修复导致差异的改动，再跑失败用例和整组。新增边界用例也要在原实现上验证。需要确认断言有效时，可在内存中故意改变一个边界，确认对应测试失败。
+6. **合并检查。** 并行模块汇合后一起运行本轮相关用例，检查共享入口。记录原版与新版结果、实际修复、未覆盖项。覆盖率只描述所选文件的执行范围。跨进程投递、真实客户端渲染和外部服务需要独立验证。
+
+在仓库根目录直接运行本机测试。以下命令分别用于单组基线、本组拆分后带覆盖率的回归，以及所有本机契约用例的联合回归。它们无需 Docker、监听端口、正式数据或模型连接。
+
+```sh
+node --test tools/contracts/gateway-webhooks.test.mjs
+node --test --experimental-test-coverage --test-coverage-include="capabilities/gateway/room-webhooks.mjs" tools/contracts/gateway-webhooks.test.mjs
+node --test "tools/contracts/*.test.mjs"
+```
+
+| 原入口 | 用例文件，位于 `tools/contracts/` | 重点观察 |
+| --- | --- | --- |
+| `createApi` 的群 Webhook 路由 | `gateway-webhooks.test.mjs` | 方法与参数、跨群拒绝、去重、日志和删除 |
+| `createApi` 的建议与卡片入口 | `gateway-ideas.test.mjs`、`gateway-cards.test.mjs` | 选群、派发、反馈来源、授权、提醒与更新顺序 |
+| Web 的 `act`、`renderDetailPanel` | `web-webhooks.test.mjs` | 通过脚本和模拟页面检查操作、弹窗、转义、刷新与错误 |
+| `TaskManager.deriveWorkSummary`、`buildWorkState` | `task-work-summary.test.mjs` | 阶段锁、待答、并行进度、静默阈值和显示来源 |
+| `ModelConnections` 的额度与摘要入口 | `model-quota.test.mjs` | 账户归并、排序、侧栏、可用额度与调度保留量 |
+
+每个并行任务可以沿用这份简表。
+
+```text
+目标行为与允许修改的文件
+原入口、调用方、禁止改变的结果和副作用
+原版用例命令及结果、已知问题
+拆分边界、新依赖、共享文件负责人
+首次回归差异、修复和复测结果
+合并结果与未覆盖的环境
+```
+
+下文的 `--plan` 只提供端到端候选。需要实际回放时再使用一次性 Linux 环境。
+
 ## 从改动找到案例
 
 1. **确定改动范围。** 在仓库根目录用 `npm run summon:replay -- --plan --changed` 查看暂存、未暂存和新增文件的候选编号。已提交的功能分支用 `--plan --base origin/main --head HEAD`，发版用 `--plan --from-release <上次发布标签> --head HEAD`。这些命令只读。文件提示为 `needs-classification` 时，根据实际调用方和行为手动选编号。

@@ -5,10 +5,13 @@ import { avatarOf } from '../shared/validation.mjs';
 import { botRecords } from '../bot-management/service.mjs';
 import { listBotFolderFiles, listBotMemoryItems, readBotFolderFile, writeBotFolderFile } from '../bot-management/folders.mjs';
 import { readHostExperience, readHostProfile, readRoomMemory, writeHostExperience, writeHostProfile, writeRoomMemory } from '../memory/store.mjs';
-import { roleCatalog, botMaintenanceRoomId, summonHubRoomId } from '../bot-management/roles.mjs';
+import { roleCatalog, summonHubRoomId } from '../bot-management/roles.mjs';
 import { assertRevision, protocolVersion, reject, user } from '../platform/contract.mjs';
 import { readUserProfile, writeUserProfile } from '../platform/user-profile.mjs';
 import { userExecutionPage } from '../platform/execution-pages.mjs';
+import { roomWebhookPath, routeRoomWebhooks } from './room-webhooks.mjs';
+import { runCardAction } from './card-actions.mjs';
+import { runIdeaAction } from './idea-actions.mjs';
 
 const routeRef = (kind, id) => ({ kind, id: decodeURIComponent(id) });
 const preservedModelSettings = '/api/model-settings';
@@ -220,198 +223,11 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       const id = decodeURIComponent(match[1]);
       return platform.field.dismissTension(id, args.revision, user, args.reason || '用户已取消关注');
     }
-    const runIdeaAction = async (ideaId, rawAction, { dispatch = true, snoozeHours = undefined } = {}) => {
-      const cleanAction = String(rawAction || '').trim().toLowerCase();
-      if (cleanAction === 'adopt' || cleanAction === 'adopted') {
-        const current = platform.field.getIdea(ideaId);
-        if (!current) reject('idea_not_found', `Idea not found: ${ideaId}`, 404);
-        if (current.status === 'adopted') {
-          platform.syncIdeaCard?.(current);
-          return { ...current, kind: 'idea', dispatched_room_id: current.dispatched_room_id || null, already_adopted: true };
-        }
-        let dispatchedRoomId = null;
-        let dispatchedRoomName = null;
-        let dispatchedMessageId = null;
-        if (dispatch !== false) {
-          const allRooms = room.rooms(user.id);
-          const preferred = current.room_id ? allRooms.find(r => r.id === current.room_id && !r.archived_at) : null;
-          const fallback = allRooms.find(r => r.id === summonHubRoomId && !r.archived_at)
-            || allRooms.find(r => r.id === botMaintenanceRoomId && !r.archived_at)
-            || allRooms.find(r => !r.archived_at);
-          const target = preferred || fallback;
-          if (!target) reject('room_unavailable', '未找到可用的活跃群聊来下发此建议', 409);
-          const members = Array.isArray(target.members) ? target.members : [];
-          const mentions = current.source_bot_id && members.includes(current.source_bot_id)
-            ? [{ kind: 'bot', id: current.source_bot_id }]
-            : [];
-          const actionText = current.suggested_action
-            ? `采纳后台建议「${current.title}」：${current.suggested_action}`
-            : `采纳后台建议「${current.title}」：${current.summary}`;
-          const sent = await mutation('send', {
-            to: { kind: 'room', id: target.id },
-            text: actionText,
-            ...(mentions.length ? { mentions } : {}),
-          }, clientId);
-          dispatchedRoomId = target.id;
-          dispatchedRoomName = target.name || null;
-          dispatchedMessageId = sent?.message?.id || sent?.id || null;
-        }
-        const saved = platform.field.actOnIdea(ideaId, 'adopt', { dispatchedRoomId, dispatchedMessageId });
-        // Close the learning loop using exact decision_id / tension_id & CognitionStore.recordDecisionOutcome schema!
-        try {
-          const targetDecisionId = saved?.decision_id || (() => {
-            if (!saved?.tension_id) return null;
-            const list = platform.cognitionStore?.listDecisions?.({ room_id: saved?.room_id || null, limit: 40 }) || [];
-            return list.find(d => d.tension_id === saved.tension_id && d.prediction)?.id || null;
-          })();
-          if (targetDecisionId) {
-            platform.cognitionStore.recordDecisionOutcome(targetDecisionId, {
-              verdict: 'hit',
-              aspect: 'topic',
-              source_kind: dispatchedMessageId ? 'user_message' : 'user_action',
-              source_id: dispatchedMessageId || `idea_adopt:${ideaId}`,
-              summary: `用户采纳了建议「${saved?.title || ideaId}」`,
-            });
-          }
-        } catch {}
-        return { ...saved, dispatched_room_id: dispatchedRoomId, dispatched_room_name: dispatchedRoomName };
-      }
-      const saved = platform.field.actOnIdea(ideaId, rawAction, { snoozeHours });
-      if (cleanAction === 'dismiss' || cleanAction === 'dismissed' || cleanAction === 'snooze') {
-        try {
-          const targetDecisionId = saved?.decision_id || (() => {
-            if (!saved?.tension_id) return null;
-            const list = platform.cognitionStore?.listDecisions?.({ room_id: saved?.room_id || null, limit: 40 }) || [];
-            return list.find(d => d.tension_id === saved.tension_id && d.prediction)?.id || null;
-          })();
-          if (targetDecisionId) {
-            const isSnooze = cleanAction === 'snooze';
-            platform.cognitionStore.recordDecisionOutcome(targetDecisionId, {
-              verdict: isSnooze ? 'partial' : 'miss',
-              aspect: isSnooze ? 'timing' : 'topic',
-              source_kind: 'user_action',
-              source_id: `idea_${cleanAction}:${ideaId}`,
-              summary: isSnooze
-                ? `用户延后了建议「${saved?.title || ideaId}」（时机欠佳）`
-                : `用户忽略/拒绝了建议「${saved?.title || ideaId}」`,
-            });
-          }
-        } catch {}
-      }
-      return { ...saved, dispatched_room_id: null, dispatched_room_name: null };
-    };
     if ((match = path.match(/^\/api\/field\/ideas\/([^/]+)\/action$/)) && method === 'POST') {
-      const id = decodeURIComponent(match[1]);
-      return await runIdeaAction(id, args.action, { dispatch: args.dispatch !== false, snoozeHours: args.snooze_hours });
+      return await runIdeaAction({ platform, room, mutation, clientId }, decodeURIComponent(match[1]), args);
     }
     if ((match = path.match(/^\/api\/messages\/([^/]+)\/card-action$/)) && method === 'POST') {
-      const messageId = decodeURIComponent(match[1]);
-      const msg = room.getMessage(messageId);
-      if (!msg || !msg.card) reject('card_not_found', '未找到对应卡片消息', 404);
-      const card = msg.card;
-      const cleanAction = String(args.action || '').trim().toLowerCase();
-      const nowIso = new Date().toISOString();
-      if (cleanAction === 'ack') {
-        const updated = room.updateMessageCard(messageId, {
-          status: 'acked',
-          status_label: '知道了',
-          acted_at: nowIso,
-        });
-        if (card.delivery_meta?.result_id) {
-          platform.cognitionStore?.markResultConfirmed?.({
-            user_id: user.id,
-            result_id: card.delivery_meta.result_id,
-            result_revision: card.delivery_meta.result_revision || 1,
-          });
-        }
-        return { ok: true, message: updated };
-      }
-      if (card.kind === 'mandate' && card.mandate_id && ['confirm_mandate', 'pause_mandate', 'revoke_mandate'].includes(cleanAction)) {
-        if (cleanAction === 'confirm_mandate') {
-          const mandate = platform.cognitionStore.confirmMandate(card.mandate_id, {
-            version: args.version ?? card.mandate_version ?? null,
-            actor: user,
-            source_message_id: messageId,
-          });
-          const updated = room.updateMessageCard(messageId, {
-            status: 'confirmed',
-            status_label: '已授权生效',
-            mandate_version: mandate.version,
-            acted_at: nowIso,
-          });
-          return { ok: true, mandate, message: updated };
-        }
-        const pauseOnly = cleanAction === 'pause_mandate';
-        const res = await platform.attentionScheduler.revokeMandateAndStopExperiments(card.mandate_id, {
-          actor: user,
-          reason: pauseOnly ? 'paused_from_card' : 'revoked_from_card',
-          pauseOnly,
-        });
-        const updated = room.updateMessageCard(messageId, {
-          status: pauseOnly ? 'paused' : 'revoked',
-          status_label: pauseOnly ? '已暂停' : '已撤销',
-          mandate_version: res.mandate.version,
-          acted_at: nowIso,
-        });
-        return { ok: true, ...res, message: updated };
-      }
-      if (cleanAction === 'snooze_reminder') {
-        const minutes = Math.max(5, Math.min(24 * 60, Number(args.minutes) || 60));
-        const dueIso = new Date(Date.now() + minutes * 60_000).toISOString();
-        const hubRoom = platform.store.get('rooms', summonHubRoomId) || room.ensureSummonHubRoom();
-        const leadBotId = hubRoom?.lead_bot_id || platform.manager.ensureSummonLead().id;
-        const noteText = String(card.summary || msg.content || '提醒事项').trim().slice(0, 360);
-        const wakeup = await mutation('set_wakeup', {
-          subscription: 'new',
-          bot: { kind: 'bot', id: leadBotId },
-          event_or_time: {
-            kind: 'time',
-            at: dueIso,
-            scope: { kind: 'room', id: summonHubRoomId },
-            note: `顺延提醒：${noteText}`,
-          },
-        }, clientId);
-        const label = minutes === 60 ? '已顺延 1 小时' : `已顺延 ${minutes} 分钟`;
-        const updated = room.updateMessageCard(messageId, {
-          status: 'snoozed',
-          status_label: label,
-          acted_at: nowIso,
-        });
-        return { ok: true, message: updated, wakeup };
-      }
-      if (cleanAction === 'less_like_this') {
-        const sourceLabel = card.source_room_name || card.title || card.source_bot_name || '该来源';
-        const customRule = typeof args.rule === 'string' && args.rule.trim()
-          ? args.rule.trim().slice(0, 160)
-          : `尽量减少「${sourceLabel}」常规动态上浮到 Summon 主群，仅保留真正需要处理或异常告警的消息`;
-        const prefRes = platform.addSurfacePreference(customRule);
-        const updated = room.updateMessageCard(messageId, {
-          status: 'dismissed',
-          status_label: '已记住少推这类',
-          acted_at: nowIso,
-        });
-        emit('host_profile');
-        return { ok: true, message: updated, preferences: prefRes.items, rule: customRule };
-      }
-      if (['adopt', 'adopted', 'snooze', 'snoozed', 'dismiss', 'dismissed'].includes(cleanAction)) {
-        if (card.idea_id) {
-          const ideaRes = await runIdeaAction(card.idea_id, cleanAction, {
-            dispatch: args.dispatch !== false,
-            snoozeHours: args.snooze_hours,
-          });
-          return { ok: true, idea: ideaRes, message: room.getMessage(messageId), dispatched_room_id: ideaRes.dispatched_room_id || null };
-        }
-        const statusMap = { adopt: 'adopted', adopted: 'adopted', snooze: 'snoozed', snoozed: 'snoozed', dismiss: 'dismissed', dismissed: 'dismissed' };
-        const labelMap = { adopted: '已采纳', snoozed: '已延后 24 小时', dismissed: '已忽略' };
-        const nextStatus = statusMap[cleanAction];
-        const updated = room.updateMessageCard(messageId, {
-          status: nextStatus,
-          status_label: labelMap[nextStatus],
-          acted_at: nowIso,
-        });
-        return { ok: true, message: updated };
-      }
-      reject('invalid_card_action', `不支持的卡片动作: ${cleanAction}`);
+      return runCardAction({ platform, room, mutation, clientId, emit }, decodeURIComponent(match[1]), args);
     }
     if (method === 'GET' && path === '/api/summon/detail') {
       const nowMs = Date.now();
@@ -831,19 +647,8 @@ export function createApi({ platform, room, attachments, models, exec, secrets, 
       }
       return mutation('update_task', { ...args, room: { kind: 'room', id }, ...(taskId ? { task_id: taskId } : {}) }, clientId);
     }
-    if ((match = path.match(/^\/api\/rooms\/([^/]+)\/webhooks(?:\/([^/]+)(?:\/(test|logs))?)?$/))) {
-      const roomId = decodeURIComponent(match[1]);
-      const webhookId = match[2] ? decodeURIComponent(match[2]) : null;
-      const subAction = match[3] || null;
-      if (!webhookId && method === 'GET') return { items: platform.webhooks.listForRoom(roomId) };
-      if (!webhookId && method === 'POST') return platform.webhooks.create(roomId, args);
-      if (webhookId && !subAction && method === 'PATCH') return platform.webhooks.update(roomId, webhookId, args);
-      if (webhookId && !subAction && method === 'DELETE') return platform.webhooks.remove(roomId, webhookId);
-      if (webhookId && subAction === 'test' && method === 'POST') return platform.webhooks.test(roomId, webhookId, args.payload);
-      if (webhookId && subAction === 'logs' && method === 'GET') {
-        const limit = params.has('limit') ? Number(params.get('limit')) : 20;
-        return platform.webhooks.listLogs(roomId, webhookId, { limit });
-      }
+    if ((match = path.match(roomWebhookPath))) {
+      return routeRoomWebhooks(platform.webhooks, { method, match, params, args });
     }
     if ((match = path.match(/^\/api\/rooms\/([^/]+)(?:\/(messages)(\/receipt)?)?$/))) {
       const ref = routeRef('room', match[1]);

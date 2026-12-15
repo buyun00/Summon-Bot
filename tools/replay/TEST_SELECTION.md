@@ -14,6 +14,46 @@ npm ci --ignore-scripts
 
 You can now generate read-only selection plans on your own machine. To execute the selected replays, use a disposable Linux runner with Docker.
 
+## Local regression template for splitting large files
+
+Use this workflow for behavior-preserving refactors when the user has requested testing. Pick one cohesive responsibility at a time. Enter through an existing caller, such as a request to `createApi`. A file can have several suites, and multiple callers can share one suite.
+
+1. **Analyze.** Identify callers, inputs, result fields, error codes and side effects. Locate state ownership, transaction boundaries, ordering and actions that must never occur. Check callers before moving methods out of a class.
+2. **Establish the baseline.** Use Node 24 and `node:test` in `tools/contracts`. Fix time and use synthetic inputs. Use in-memory SQLite or stand-ins for external requests where needed. Exercise success, empty values, boundaries, duplicates, failures and neighboring entry points. Run against the original first. Separate test mistakes from existing behavior issues and track the latter independently.
+3. **Plan.** With a passing baseline, identify the entry point to keep, the new module and dependency direction. Keep request validation, transactions and side effects with their owners. Divide work by files written, assigning each shared entry point and registry to a single owner.
+4. **Extract.** Move a cohesive responsibility and narrow its dependencies. Preserve fields, client-visible ordering, errors and timing. Check that new files load, inspect direct callers and look for import cycles.
+5. **Regress and repair.** Reuse the same inputs, tests and assertions. Trace any difference to its first cause, fix the change responsible, and rerun the failing example and suite. Check additional boundary tests against the original too. To check a sensitive assertion, change a boundary in memory and confirm the corresponding test fails.
+6. **Check the combined change.** Run the relevant suites together after parallel work and inspect shared entry points. Record results for both versions, actual fixes and gaps. Coverage describes only the selected files. Cross-process delivery, real client rendering and external services require separate verification.
+
+From the repository root, run a single baseline, its regression with targeted coverage, or all local contract tests together. These commands need no Docker, listening port, production data or model connection.
+
+```sh
+node --test tools/contracts/gateway-webhooks.test.mjs
+node --test --experimental-test-coverage --test-coverage-include="capabilities/gateway/room-webhooks.mjs" tools/contracts/gateway-webhooks.test.mjs
+node --test "tools/contracts/*.test.mjs"
+```
+
+| Existing entry point | Tests under `tools/contracts/` | Observations |
+| --- | --- | --- |
+| Room Webhook routes in `createApi` | `gateway-webhooks.test.mjs` | Methods and arguments, cross-room denial, deduplication, logs and deletion |
+| Idea and card actions in `createApi` | `gateway-ideas.test.mjs`, `gateway-cards.test.mjs` | Room selection, dispatch, feedback source, mandates, reminders and update order |
+| Web `act` and `renderDetailPanel` | `web-webhooks.test.mjs` | Scripts and a simulated page for actions, dialogs, escaping, refresh and errors |
+| `TaskManager.deriveWorkSummary` and `buildWorkState` | `task-work-summary.test.mjs` | Milestone locks, prompts, parallel progress, quiet thresholds and attribution |
+| `ModelConnections` quota and summary entry points | `model-quota.test.mjs` | Account merging, ranking, sidebar, available quota and scheduler reserve |
+
+Use this outline for each parallel assignment.
+
+```text
+Target behavior and files assigned for editing
+Entry points, callers, results and side effects to preserve
+Baseline command, results and existing issues
+Extraction boundary, new dependencies and shared file owner
+First regression differences, fixes and retest results
+Combined results and environments outside the test scope
+```
+
+The `--plan` commands below suggest end-to-end candidates only. Use a disposable Linux environment when actual replay is needed.
+
 ## Find the relevant cases
 
 1. **Identify the change.** From the repository root, use `npm run summon:replay -- --plan --changed` to see candidate IDs for staged, unstaged and new files. For a committed feature branch use `--plan --base origin/main --head HEAD`. For a release use `--plan --from-release <previous-release-tag> --head HEAD`. These commands are read-only. For a path marked `needs-classification`, select an ID from the behavior and its actual callers.
