@@ -1,0 +1,274 @@
+import { randomUUID } from 'node:crypto';
+import { toolObservation, toolObservationLimitFor } from '../context/projection.mjs';
+import { now, runtimeRecords as R } from '../storage/runtime-records.mjs';
+
+const readTools = new Set(['find', 'read']);
+export const asError = error => ({ code: error.code || 'operation_failed', message: error.message, status: error.status, details: error.details });
+
+function slimLocalCallArgs(tool, args) {
+  if (!args || typeof args !== 'object') return args;
+  if (readTools.has(tool)) return args;
+  const slim = {};
+  for (const key of ['to', 'target', 'engine', 'room', 'task_id', 'path', 'space', 'kind', 'scope', 'bot', 'action']) {
+    if (args[key] !== undefined) slim[key] = args[key];
+  }
+  if (typeof args.text === 'string' && args.text) slim.text = args.text.slice(0, 500);
+  if (typeof args.work_summary === 'string' && args.work_summary) slim.work_summary = args.work_summary.slice(0, 300);
+  if (typeof args.input === 'string' && args.input) {
+    slim.input = args.input.slice(0, 1500);
+  } else if (args.input && typeof args.input === 'object') {
+    const compact = {};
+    for (const k of ['engine', 'shell', 'script', 'command', 'text', 'node']) {
+      if (typeof args.input[k] === 'string' && args.input[k]) compact[k] = args.input[k].slice(0, 1000);
+    }
+    if (Object.keys(compact).length) slim.input = compact;
+  }
+  return slim;
+}
+
+function slimLocalCallResult(tool, id, result) {
+  if (readTools.has(tool)) return result;
+  if (!result || typeof result !== 'object') return { call_id_ref: id };
+  return {
+    call_id_ref: id,
+    ...(result.sent !== undefined ? { sent: result.sent } : {}),
+    ...(result.executed !== undefined ? { executed: result.executed } : {}),
+    ...(result.message?.id ? { message: { id: result.message.id, ...(result.message.sequence !== undefined ? { sequence: result.message.sequence } : {}) } } : {}),
+    ...(result.target ? { target: result.target } : {}),
+    ...(result.execution_ref ? { execution_ref: result.execution_ref } : {}),
+    ...(result.status ? { status: result.status } : {}),
+    ...(result.code ? { code: result.code } : {}),
+    ...(result.error ? { error: String(result.error).slice(0, 600) } : {}),
+  };
+}
+
+function compactUpdateTaskModelResult(result) {
+  if (!result || typeof result !== 'object') return result;
+  if (result.staged === true) {
+    return {
+      staged: true,
+      room_id: result.room_id,
+      proposal_id: result.proposal_id,
+      ...(result.task_id ? { task_id: result.task_id } : {}),
+      message: result.message,
+    };
+  }
+  if (result.cleared === true || result.cancelled === true) {
+    return {
+      room_id: result.room_id,
+      ...(result.cleared ? { cleared: true } : { cancelled: true }),
+      ...(result.task_id ? { task_id: result.task_id } : {}),
+      ...(result.cleared_count !== undefined ? { cleared_count: result.cleared_count } : {}),
+      ...(Array.isArray(result.remaining_waiting_tasks) && result.remaining_waiting_tasks.length ? { remaining_waiting_tasks: result.remaining_waiting_tasks } : {}),
+    };
+  }
+  if (result.kind !== 'task' || !result.id) return result;
+  return {
+    kind: 'task',
+    id: result.id,
+    title: result.title,
+    intent: result.intent,
+    ...(result.done_criteria ? { done_criteria: String(result.done_criteria).slice(0, 220) } : {}),
+    status: result.status,
+    ...(result.runtime_status ? { runtime_status: result.runtime_status } : {}),
+    ...(result.waiting_reason ? { waiting_reason: result.waiting_reason } : {}),
+    ...(result.gate ? { gate: result.gate } : {}),
+    owner_bot_id: result.owner_bot_id,
+    revision: result.revision,
+    progress: result.progress,
+    ...(Array.isArray(result.steps) ? {
+      steps: result.steps.map(step => ({
+        id: step.id,
+        title: typeof step.title === 'string' ? step.title.slice(0, 80) : step.title,
+        status: step.status,
+        ...(step.owner ? { owner: step.owner } : {}),
+        ...(step.gate_hint ? { gate_hint: step.gate_hint } : {}),
+        ...(typeof step.note === 'string' && step.note && step.status !== 'done' && step.status !== 'skipped'
+          ? { note: step.note.slice(0, 120) }
+          : {}),
+      })),
+    } : {}),
+    ...(result.alert && !result.alert.resolved ? { alert: result.alert } : {}),
+    ...(Array.isArray(result.remaining_waiting_tasks) && result.remaining_waiting_tasks.length ? { remaining_waiting_tasks: result.remaining_waiting_tasks } : {}),
+    ...(result.steward_note ? { steward_note: result.steward_note } : {}),
+    ...(result.prompt_warning ? { prompt_warning: result.prompt_warning } : {}),
+  };
+}
+
+function findLocalReadCall(inbox, runId, rawId) {
+  if (typeof rawId !== 'string') return null;
+  const trimmed = rawId.trim();
+  if (!trimmed) return null;
+  const exact = inbox.store.getRecord(R.call, trimmed);
+  if (exact && exact.run_id === runId && readTools.has(exact.tool) && Object.hasOwn(exact, 'result')) return exact;
+  if (trimmed.length < 6) return null;
+  const inRun = inbox.calls(runId).filter(c => c.run_id === runId && readTools.has(c.tool) && Object.hasOwn(c, 'result') && c.id.startsWith(trimmed));
+  return inRun.length === 1 ? inRun[0] : null;
+}
+
+function canRestoreLocalReadCall(platform, inbox, job, context, localCall, currentViewRevision) {
+  if (!localCall || localCall.run_id !== job.runId) return false;
+  if (localCall.view_revision != null && currentViewRevision != null &&
+      typeof job.canRetainAuthorizationView === 'function' &&
+      !job.canRetainAuthorizationView(localCall.view_revision, currentViewRevision)) {
+    return false;
+  }
+  const origRef = localCall.args?.ref;
+  if (!origRef || typeof origRef !== 'object') return true;
+  const resolvedRef = localCall.result?.execution_ref
+    || localCall.result?.ref
+    || (origRef.kind && typeof localCall.result?.id === 'string' ? { kind: origRef.kind, id: localCall.result.id } : origRef);
+  if (resolvedRef?.kind === 'conversation' && resolvedRef.id) {
+    const cloneConv = inbox.conversation(resolvedRef.id);
+    if (cloneConv && cloneConv.bot_id === job.conversation.bot_id) {
+      return !cloneConv.space || cloneConv.space.kind !== 'room' || platform.canReadSpace(context.actor, cloneConv.space, context);
+    }
+  }
+  if (typeof platform.canReadReference === 'function' && resolvedRef?.kind && resolvedRef?.id) {
+    return platform.canReadReference(resolvedRef, context);
+  }
+  return true;
+}
+
+function recordToolProgress(engine, job, name, args) {
+  job.toolCallCount = (job.toolCallCount || 0) + 1;
+  job.lastToolName = name;
+  job.onToolActivity?.(name, args);
+  if (job.conversation?.session_id && engine.platform.executions?.appendProgress) {
+    const piStep = name === 'open_session'
+      ? `子任务[${args.engine || 'exec'}]: ${args.work_summary || (typeof args.input === 'string' ? args.input : args.input?.shell || args.input?.script || '')}`
+      : name === 'read'
+        ? `读取[${args.ref?.kind || ''}]: ${args.path || args.ref?.id || ''}`
+        : name === 'find'
+          ? `检索[${args.kind || ''}]: ${args.query || '列表'}`
+          : `${name}`;
+    engine.platform.executions.appendProgress(job.conversation.session_id, piStep);
+  }
+}
+
+function localObservation(engine, job, args, model, context, persisted) {
+  const { inbox, runId } = job;
+  const { tool: name, id, view_revision: currentViewRevision } = persisted;
+  // Intra-Bot direct path: reading any clone/conversation belonging to this same Bot
+  // goes straight through this Bot's own local inbox without crossing platform boundaries.
+  const selfCloneConv = name === 'read' && args.ref?.kind === 'conversation' && inbox.conversation(args.ref.id);
+  if (selfCloneConv && selfCloneConv.bot_id === job.conversation.bot_id && engine.platform.runtime?.inspectCloneInternal) {
+    const directResult = engine.clean(engine.platform.runtime.inspectCloneInternal(inbox, selfCloneConv, args));
+    inbox.store.putRecord(R.call, { ...persisted, state: 'completed', result: directResult, finished_at: now() });
+    return toolObservation(id, directResult, false, toolObservationLimitFor(model?.contextWindow));
+  }
+  if (name === 'read' && args.ref?.kind === 'call' && typeof args.ref.id === 'string') {
+    const localReadCall = findLocalReadCall(inbox, runId, args.ref.id);
+    if (localReadCall && canRestoreLocalReadCall(engine.platform, inbox, job, context, localReadCall, currentViewRevision)) {
+      const directResult = engine.clean({
+        kind: 'call',
+        id: localReadCall.id,
+        tool: localReadCall.tool,
+        state: localReadCall.state,
+        ...(localReadCall.args ? { args: localReadCall.args } : {}),
+        result: localReadCall.result,
+      });
+      inbox.store.putRecord(R.call, { ...persisted, state: 'completed', result: directResult, finished_at: now() });
+      return toolObservation(id, directResult, false, toolObservationLimitFor(model?.contextWindow));
+    }
+  }
+}
+
+function trackRoomActivity(engine, job, name, id, result) {
+  if (result?.executed === false && result?.status === 'room_activity_changed' && Number.isSafeInteger(result.latest_activity_seq)) {
+    job.seenRoomActivitySeq = Math.max(job.seenRoomActivitySeq ?? 0, result.latest_activity_seq);
+  } else if (job.conversation?.kind === 'room' && job.conversation?.space?.kind === 'room' && !job.conversation?.session_id &&
+      (name === 'open_session' || name === 'create_bot' || name === 'create_room' || name === 'configure_room' || name === 'send')) {
+    job.ownRunActivityCallIds?.add(id);
+    const latestAct = engine.platform.currentRoomActivitySeq?.(job.conversation.space.id);
+    if (Number.isSafeInteger(latestAct)) job.seenRoomActivitySeq = Math.max(job.seenRoomActivitySeq ?? 0, latestAct);
+  }
+  if (name === 'send' && result) {
+    if (result.sent === false && result.status === 'room_sequence_changed' && Number.isSafeInteger(result.latest_sequence)) {
+      job.seenRoomSequence = Math.max(job.seenRoomSequence ?? 0, result.latest_sequence);
+    } else if (result.message?.id) {
+      job.ownRunSendCallIds?.add(id);
+      if (Number.isSafeInteger(result.message.sequence)) {
+        job.seenRoomSequence = Math.max(job.seenRoomSequence ?? 0, result.message.sequence);
+      }
+    }
+  }
+}
+
+function modelObservation(id, name, result, model) {
+  let modelResult = result;
+  if (name === 'send' && result?.message?.id) {
+    modelResult = {
+      sent: true,
+      message_id: result.message.id,
+      sequence: result.message.sequence,
+      ...(result.prompt_id ? { prompt_id: result.prompt_id } : {}),
+    };
+  } else if (name === 'open_session' && result?.kind === 'session' && result?.id) {
+    modelResult = {
+      kind: 'session',
+      id: result.id,
+      execution_ref: result.execution_ref,
+      engine: result.engine,
+      status: result.status,
+      ...(result.work_summary ? { work_summary: result.work_summary } : {}),
+      input_revision: result.input_revision,
+      can_steer: result.can_steer,
+      ...(result.steer_mode ? { steer_mode: result.steer_mode } : {}),
+      can_continue: result.can_continue,
+      ...(result.wait_guidance ? { wait_guidance: result.wait_guidance } : {}),
+      ...(result.workspace_occupancy_notice ? { workspace_occupancy_notice: result.workspace_occupancy_notice } : {}),
+      ...(result.next_step ? { next_step: result.next_step } : {}),
+      ...(result.output !== undefined ? { output: result.output } : {}),
+      ...(result.error ? { error: result.error } : {}),
+    };
+  } else if (name === 'update_task' && result && typeof result === 'object') {
+    modelResult = compactUpdateTaskModelResult(result);
+  }
+  return toolObservation(id, modelResult, false, toolObservationLimitFor(model?.contextWindow));
+}
+
+export async function invokeTool(engine, job, name, modelCallId, args, signal, model) {
+  const { inbox, runId } = job;
+  job.check();
+  signal?.throwIfAborted();
+  const context = job.context();
+  const currentViewRevision = job.view?.()?.view_revision ?? null;
+  const id = randomUUID();
+  const storedArgs = slimLocalCallArgs(name, engine.clean(args));
+  const original = { id, model_call_id: modelCallId, tool: name, run_id: runId, conversation_id: context.origin.conversation_id,
+    submitted_by: context.actor, execution_actor: context.execution_actor, source_event_ids: context.origin.event_ids,
+    controls: context.controls, view_revision: currentViewRevision, state: 'prepared', args: storedArgs, prepared_at: now() };
+  inbox.store.putRecord(R.call, original);
+  try {
+    job.inToolCall = true;
+    job.check();
+    const persisted = { ...original, state: 'submitting' };
+    inbox.store.putRecord(R.call, persisted);
+    recordToolProgress(engine, job, name, args);
+    const local = localObservation(engine, job, args, model, context, persisted);
+    if (local) return local;
+    const imageInput = name === 'read' && ['file', 'workspace', 'workspace_file'].includes(args.ref?.kind) && {
+      supported: model.input.includes('image'),
+      maxBytes: model.inputLimits?.images?.resize?.maxBytes,
+      resize: model.inputLimits?.images?.resize,
+    };
+    const result = engine.clean(await engine.platform.invoke(name, args, { ...context, call_id: id, signal: job.signal, imageInput }));
+    trackRoomActivity(engine, job, name, id, result);
+    const returnWaits = !readTools.has(name) && result?.call_id === id
+      ? (result.wait_refs ?? []).filter(wait => ['waiting', 'pending_delivery', 'received'].includes(wait.status)) : [];
+    const storedResult = slimLocalCallResult(name, id, result);
+    inbox.store.transaction(() => {
+      inbox.store.putRecord(R.call, { ...persisted, state: returnWaits.length ? 'submitted' : 'completed', result: storedResult, finished_at: now() });
+      inbox.attachReturnWaits(context.origin.conversation_id, runId, returnWaits);
+    });
+    return modelObservation(id, name, result, model);
+  } catch (error) {
+    const code = error.status && error.status < 500 ? 'failed' : 'unknown';
+    const result = { ...engine.clean.error(asError(error)), state: code, result_ref: { kind: 'call', id } };
+    inbox.store.putRecord(R.call, { ...original, state: code, result, finished_at: now() });
+    return toolObservation(id, result, true, toolObservationLimitFor(model?.contextWindow));
+  } finally {
+    job.inToolCall = false;
+  }
+}

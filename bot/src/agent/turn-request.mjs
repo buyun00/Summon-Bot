@@ -1,0 +1,273 @@
+import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
+import { buildSystemSections } from './system-prompt.mjs';
+import { collectPromptContext } from '../context/prompt-context.mjs';
+import {
+  contextTokens, eventInput, projectRoomInputs, repairRun, roomChatMessage, textMessage,
+} from '../context/projection.mjs';
+import {
+  SYNC_ROOM_HISTORY_CAP_TOKENS, compactResumedTranscript, fitRoomHistory,
+  supersededGroupedFactChars,
+} from '../context/room-history.mjs';
+
+const SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS = 24_000;
+const LONG_IDLE_COMPACT_MS = 30 * 60_000;
+const COMPACT_HIGH_WATERMARK_RATIO = 0.65;
+
+export function buildSystemMessage(base, sectionArgs) {
+  const { shared, identity } = buildSystemSections(sectionArgs);
+  const sections = [shared, identity].filter(Boolean);
+  return { ...base, content: sections.join('\n\n'), systemSections: sections };
+}
+
+function transcriptSliceFingerprint(messages, len) {
+  const count = Math.min(len, messages.length);
+  if (count <= 0) return '0';
+  const parts = [String(count)];
+  for (let i = 0; i < count; i++) {
+    const m = messages[i];
+    const text = Array.isArray(m?.content)
+      ? m.content.map(c => (c?.type === 'text' ? String(c.text || '').length : c?.type || '')).join(',')
+      : typeof m?.content === 'string'
+        ? String(m.content.length)
+        : '';
+    parts.push(`${m?.role || ''}:${m?.timestamp ?? ''}:${m?.toolCallId ?? ''}:${text}`);
+  }
+  return parts.join('|');
+}
+
+export async function prepareRequest(turn, request, compress) {
+  const { job, check, refresh, inbox, runId, inputBudget, engine, isRoomConversation, conversation, model, binding } = turn;
+  try {
+    await job.checkInstallation();
+    check();
+    turn.boundary = await refresh();
+    check();
+    const nextCycleIds = (turn.boundary.current || []).map(event => event.id);
+    job.currentCycleEventIds = nextCycleIds;
+    const nextCycleKey = [...nextCycleIds].sort().join('|');
+    if (nextCycleKey !== turn.currentCycleKey) {
+      turn.currentCycleKey = nextCycleKey;
+      turn.cycleSentMessage = false;
+      turn.cycleClosedTask = false;
+      turn.cycleDispatchedWork = false;
+      job.cycleOpenedSession = false;
+    }
+    turn.authorizedView = turn.boundary.view_revision;
+    if (inbox.run(runId).view_revision !== turn.authorizedView) inbox.putRun({ id: runId, view_revision: turn.authorizedView });
+    const inputs = collectRequestInputs(turn);
+    const { original, currentIds, history, callByModelId, sameRun, currentUserName } = inputs;
+    const { requestTools, system, tail } = buildRequestTail(turn, inputs);
+    const promptTranscript = selectPromptTranscript(turn, inputs, system, tail);
+    const prompt = turn.boundary.publicRoom
+      ? await fitRoomHistory(job, compress, system, promptTranscript, tail, inputBudget, turn.boundary, turn.calibrationRatio, currentUserName, callByModelId)
+      : await engine.fit(job, compress, system, history, promptTranscript, tail, inputBudget, turn.boundary, turn.calibrationRatio, callByModelId);
+    turn.lastRawEstimate = contextTokens(prompt, 1);
+    check();
+    const sharedPrefix = isRoomConversation ? prompt.filter(message => message.public_event_id && !message.fork_public_event) : [];
+    const cachePoint = sharedPrefix.at(-1);
+    const previousCacheId = inbox.conversation(conversation.id)?.room_cache_through_message_id ??
+      original.findLast(message => message.roomCacheThroughMessageId)?.roomCacheThroughMessageId;
+    turn.roomCache = cachePoint ? { current: cachePoint.content[0].text, throughMessageId: cachePoint.public_event_id,
+      previous: sharedPrefix.find(message => message.public_event_id === previousCacheId)?.content[0].text } : undefined;
+    turn.modelEventIds = [...new Set(prompt.flatMap(message => message.origin_event_ids || []).filter(id => currentIds.has(id)))];
+    turn.appendAtFetch = tail.filter(message => prompt.includes(message));
+    const hasReceipt = turn.boundary.current.some(event => event?.type === 'call.receipt' || event?.type === 'work.tool');
+    job.onModelStep?.({
+      toolCount: job.toolCallCount || 0,
+      lastTool: job.lastToolName || null,
+      hasReceipt,
+    });
+    engine.emit('engine.request', { bot_id: conversation.bot_id, conversation_id: conversation.id, run_id: runId, model: model.id,
+      thinking_level: binding.model.thinking_level, tool_count: requestTools.length, event_ids: turn.modelEventIds });
+    return { context: { ...request.context, messages: prompt, tools: requestTools } };
+  } catch (error) { turn.failure = error; throw error; }
+}
+
+function collectRequestInputs(turn) {
+  const { inbox, runId, job, conversation, engine, refreshToolProgress } = turn;
+  const rawTranscript = inbox.transcript(runId);
+  const original = rawTranscript.filter(message =>
+    message.view_revision == null || job.canRetainAuthorizationView(message.view_revision, turn.authorizedView));
+  const currentIds = new Set(turn.boundary.current.map(event => event.id));
+  const priorInputs = original.filter(message => message.origin_event_ids?.length).flatMap(message => message.origin_event_ids);
+  const originalIds = new Set([...currentIds, ...priorInputs]);
+  const asHistory = turn.boundary.publicRoom ? [] : turn.boundary.history.filter(event => !originalIds.has(event.id));
+  const history = asHistory.map(event => ({ ...textMessage(eventInput(event, false), Date.parse(event.time || event.createdAt) || 0),
+    public_event_id: event.id }));
+  const isPublicEvent = event => turn.boundary.publicRoom && event?.type === 'message' && event.space?.id === conversation.space.id;
+  const localMessages = original.filter(message =>
+    !(turn.boundary.publicRoom && !message.fork_public_event && !message.room_input_pointer &&
+      message.origin_event_ids?.every(id => isPublicEvent(inbox.event(id)))));
+  const runCalls = inbox.calls(runId);
+  const callByModelId = new Map(runCalls.map(call => [call.model_call_id, call]));
+  const sameRun = repairRun(localMessages, runCalls);
+  const seen = new Set(sameRun.flatMap(message => message.origin_event_ids || []));
+  const sentForkPublicIds = new Set(sameRun.filter(message => message.fork_public_event).map(message => message.public_event_id));
+  const sameRunToolCallIds = new Set(sameRun.filter(message => message.role === 'toolResult').map(message => message.toolCallId));
+  const sentOwnCallIds = new Set(runCalls
+    .filter(call => call.tool === 'send' && sameRunToolCallIds.has(call.model_call_id))
+    .map(call => call.id));
+  const currentUserName = userDisplayName(engine.platform.dataRoot);
+  const forkPublicTail = turn.boundary.publicRoom
+    ? turn.boundary.publicRoom.tailMessages
+        .filter(({ event, callId }) => !sentForkPublicIds.has(event.id) && (!callId || !sentOwnCallIds.has(callId)))
+        .map(({ event }) => ({
+          ...roomChatMessage(event, currentUserName),
+          public_event_id: event.id,
+          fork_public_event: true,
+          view_revision: turn.authorizedView,
+        }))
+    : [];
+  const unseenActiveRoomEvents = turn.boundary.publicRoom
+    ? turn.boundary.current.filter(event => isPublicEvent(event) && !seen.has(event.id))
+    : [];
+  const roomInputs = unseenActiveRoomEvents.length
+    ? projectRoomInputs({
+        events: unseenActiveRoomEvents, roomId: conversation.space.id, userName: currentUserName,
+        store: engine.platform.store, boundary: turn.boundary, viewRevision: turn.authorizedView,
+      })
+    : [];
+  const callResultIds = new Set();
+  for (const msg of turn.boundary.facts) {
+    const text = msg.content?.[0]?.text;
+    if (typeof text === 'string' && text.startsWith('{"type":"call_result"')) {
+      try { const parsed = JSON.parse(text); if (parsed.call_id) callResultIds.add(parsed.call_id); } catch {}
+    }
+  }
+  const freshEvents = turn.boundary.current.filter(event => !seen.has(event.id) && !isPublicEvent(event));
+  refreshToolProgress({ current: turn.boundary.current, seen, freshEvents, sameRun, callByModelId });
+  const fresh = freshEvents.map(event => {
+    const compactEvent = event.type === 'call.receipt' && event.call_id && callResultIds.has(event.call_id)
+      ? {
+          id: event.id,
+          kind: 'event',
+          type: 'call.receipt',
+          call_id: event.call_id,
+          status: event.status,
+          target: event.target,
+          result_position: event.result_position,
+          see_fact: 'call_result',
+        }
+      : event;
+    return {
+      ...textMessage(eventInput(compactEvent), Date.parse(event.time || event.createdAt) || Date.now()),
+      origin_event_ids: [event.id],
+      view_revision: turn.authorizedView,
+    };
+  });
+  return { original, currentIds, history, callByModelId, sameRun, currentUserName, forkPublicTail, roomInputs, fresh };
+}
+
+function buildRequestTail(turn, { sameRun, currentUserName, forkPublicTail, roomInputs, fresh }) {
+  const { engine, job, isRoomConversation, isPiSession, isEggBot, isPiToolsExhausted, tools, systemBase, binding, conversation } = turn;
+  const { newFacts, duty, currentFolderBundle } = collectPromptContext(engine.platform, job, {
+    boundaryFacts: turn.boundary.facts, authorizedView: turn.authorizedView, sameRun, currentUserName, isRoomConversation, isPiSession, isEggBot,
+  });
+  const unsentReminder = turn.pendingUnsentCheckMessage;
+  turn.pendingUnsentCheckMessage = null;
+  const piToolsExhausted = isPiSession && isPiToolsExhausted();
+  const requestTools = piToolsExhausted ? [] : tools;
+  const tail = [
+    ...newFacts,
+    ...forkPublicTail,
+    ...roomInputs,
+    ...fresh,
+    ...(unsentReminder ? [unsentReminder] : []),
+    ...(piToolsExhausted ? [{
+      ...textMessage({
+        type: 'pi_step_limit_reached',
+        note: '已达到轻量 Pi 会话单轮最大工具步数上限（16 步），工具调用已禁用。请立即基于已有证据按四段结构纯文本汇总交卷返回主对话：① 已核实事实与证据；② 盲区与已排除死胡同；③ 当前产出与状态；④ 明确说明是否建议主对话升级外部工作引擎。',
+      }),
+      view_revision: turn.authorizedView,
+    }] : []),
+  ];
+  const system = buildSystemMessage(
+    piToolsExhausted ? { ...systemBase, toolsAdded: [] } : systemBase,
+    { isRoomConversation, binding, duty, botId: conversation.bot_id, folderBundle: currentFolderBundle },
+  );
+  return { requestTools, system, tail };
+}
+
+function selectPromptTranscript(turn, { sameRun, currentUserName, callByModelId }, system, tail) {
+  const { isRoomConversation, inputBudget, inbox, conversation, runId } = turn;
+  let promptTranscript = sameRun;
+  if (isRoomConversation && sameRun.length) {
+    const effectiveBudget = Math.min(inputBudget, SYNC_ROOM_HISTORY_CAP_TOKENS);
+    const lastModelCallAt = inbox.conversation(conversation.id)?.last_model_call_at ?? 0;
+    const isLongIdle = !lastModelCallAt || (Date.now() - lastModelCallAt) >= LONG_IDLE_COMPACT_MS;
+    const planValid = Boolean(
+      turn.compactPlan &&
+      turn.compactPlan.authorizedView === turn.authorizedView &&
+      sameRun.length >= turn.compactPlan.prefixLen &&
+      transcriptSliceFingerprint(sameRun, turn.compactPlan.prefixLen) === turn.compactPlan.fingerprint,
+    );
+    if (turn.compactPlan && !planValid) {
+      turn.compactPlan = null;
+    }
+    const currentEffectiveTranscript = planValid
+      ? [...turn.compactPlan.prefixMessages, ...sameRun.slice(turn.compactPlan.prefixLen)]
+      : sameRun;
+    const publicPreview = turn.boundary.publicRoom
+      ? [
+          ...(turn.boundary.publicRoom.summary?.summary ? [textMessage({ type: 'derived_history', text: turn.boundary.publicRoom.summary.summary })] : []),
+          ...turn.boundary.history.filter(ev => ev.sequence > (turn.boundary.publicRoom.summary?.sequence ?? 0)).map(ev => roomChatMessage(ev, currentUserName)),
+        ]
+      : [];
+    const estimatedPromptTokens = contextTokens([system, ...publicPreview, ...currentEffectiveTranscript, ...tail], turn.calibrationRatio);
+    const isHighWatermark = estimatedPromptTokens >= Math.floor(effectiveBudget * COMPACT_HIGH_WATERMARK_RATIO);
+    const runStartCount = inbox.run(runId)?.start_count ?? 1;
+    const needsResumeCompact = runStartCount > 1 && turn.resumeCompactCheckedForStart < runStartCount;
+    const activeSuffix = planValid ? sameRun.slice(turn.compactPlan.prefixLen) : sameRun;
+    const needsBloatCompact = !needsResumeCompact && supersededGroupedFactChars(activeSuffix, tail) >= SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS;
+    if ((isHighWatermark || isLongIdle) && (needsResumeCompact || needsBloatCompact)) {
+      if (needsResumeCompact) turn.resumeCompactCheckedForStart = runStartCount;
+      const compacted = compactResumedTranscript(currentEffectiveTranscript, tail, { callByModelId, keepRecentReads: 3 });
+      const changed = compacted.removedFacts > 0 || compacted.foldedReads > 0;
+      if (changed) {
+        turn.compactPlan = {
+          prefixLen: sameRun.length,
+          fingerprint: transcriptSliceFingerprint(sameRun, sameRun.length),
+          authorizedView: turn.authorizedView,
+          prefixMessages: compacted.messages,
+          resumeStartCount: Math.max(turn.resumeCompactCheckedForStart, runStartCount),
+          persisted: false,
+        };
+      }
+    }
+    if (turn.compactPlan && turn.compactPlan.authorizedView === turn.authorizedView && sameRun.length >= turn.compactPlan.prefixLen &&
+        transcriptSliceFingerprint(sameRun, turn.compactPlan.prefixLen) === turn.compactPlan.fingerprint) {
+      promptTranscript = [...turn.compactPlan.prefixMessages, ...sameRun.slice(turn.compactPlan.prefixLen)];
+    }
+  }
+  return promptTranscript;
+}
+
+export function recordInjection(turn) {
+  const { inbox, runId } = turn;
+  inbox.store.transaction(() => {
+    if (turn.boundary.publicRoom) {
+      const patch = {};
+      if (!turn.boundary.publicRoom.locked) {
+        patch.public_prefix_end = turn.boundary.publicRoom.end;
+        patch.public_prefix_summary = turn.boundary.publicRoom.usedSummary ?? null;
+      } else if (turn.boundary.publicRoom.usedSummary &&
+          turn.boundary.publicRoom.usedSummary.through !== turn.boundary.publicRoom.summary?.through) {
+        patch.public_prefix_summary = turn.boundary.publicRoom.usedSummary;
+      }
+      if (Object.keys(patch).length) inbox.putRun({ id: runId, ...patch });
+    }
+    for (const message of turn.appendAtFetch) inbox.append(runId, message);
+    if (turn.compactPlan && !turn.compactPlan.persisted) {
+      inbox.putCompactedPrefix(runId, {
+        prefixLen: turn.compactPlan.prefixLen,
+        fingerprint: turn.compactPlan.fingerprint,
+        authorizedView: turn.compactPlan.authorizedView,
+        resumeStartCount: turn.compactPlan.resumeStartCount,
+        messages: turn.compactPlan.prefixMessages,
+      });
+      turn.compactPlan.persisted = true;
+    }
+    inbox.recordInjection(runId, turn.modelEventIds);
+  });
+  turn.appendAtFetch = [];
+}
