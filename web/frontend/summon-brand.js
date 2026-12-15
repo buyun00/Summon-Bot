@@ -1,3 +1,5 @@
+import './avatars.js';
+
 (() => {
   'use strict';
   const avatars = window.SummonAvatars;

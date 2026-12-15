@@ -22,6 +22,11 @@ test('the HTML loads Webhooks before both module entry points and serves the dec
 
 test('desktop and Relay allow every module reachable from a page, with no cycles or stale modules', async () => {
   const graph = new Map();
+  const html = readFileSync(new URL('index.html', frontend), 'utf8');
+  const entries = Array.from(html.matchAll(/<script type="module" src="\/([^"]+)"/g), m => m[1]);
+  assert.deepEqual(entries, [
+    'secret-input.js', 'avatars.js', 'summon-brand.js', 'models.js', 'canvas-overview.js', 'app.js', 'clients.js',
+  ]);
   const relative = url => new URL(url).href.slice(frontend.href.length).split('?')[0];
   const hooks = registerHooks({
     resolve(specifier, context, next) {
@@ -39,6 +44,16 @@ test('desktop and Relay allow every module reachable from a page, with no cycles
     const { context } = await page();
     assert.equal(typeof context.SummonClients.install, 'function');
     assert.equal(typeof context.SummonOpenSettings, 'function');
+    const elements = new Map();
+    context.HTMLElement = class {};
+    context.MutationObserver = class { observe() {} };
+    context.Path2D = class { constructor() { return new Proxy(this, { get: () => () => {} }); } };
+    context.customElements = { define(name, ctor) { elements.set(name, ctor); } };
+    for (const file of entries.slice(0, -2)) await import(new URL(file, frontend));
+    assert.equal(typeof elements.get('summon-wordmark'), 'function');
+    assert.equal(typeof context.SummonCanvasOverview.mount, 'function');
+    assert.equal(typeof context.SummonModels.load, 'function');
+    assert.equal(typeof context.SummonSecretInput.openForPrompt, 'function');
   } finally {
     hooks.deregister();
   }
@@ -50,7 +65,8 @@ test('desktop and Relay allow every module reachable from a page, with no cycles
     visited.add(file);
     for (const dep of graph.get(file) || []) visit(dep, [...stack, file]);
   }
-  visit('app.js');
-  visit('clients.js');
-  for (const [file] of frontendAssets.values()) if (file.startsWith('app/')) assert.ok(visited.has(file), file);
+  for (const entry of entries) visit(entry);
+  for (const [file, mime] of frontendAssets.values()) {
+    if (mime === 'text/javascript' && file.includes('/')) assert.ok(visited.has(file), file);
+  }
 });

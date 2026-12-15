@@ -1,0 +1,336 @@
+/* ==================== FULL-HEIGHT RIGHT DETAIL SIDEBAR ==================== */
+.detail-panel {
+  width: 392px;
+  background: var(--sidebar);
+  border-left: 1px solid var(--line);
+  box-shadow: -14px 0 42px rgba(0, 0, 0, 0.12);
+  animation: cybercabPanelIn 280ms var(--spring);
+}
+html.dark .detail-panel {
+  background: rgba(17, 20, 28, 0.96);
+  border-left-color: rgba(255, 255, 255, 0.10);
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.08), -20px 0 56px rgba(0, 0, 0, 0.52);
+}
+@keyframes cybercabPanelIn {
+  from { opacity: 0; transform: translateX(24px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.detail-panel-inner {
+  display: flex; flex-direction: column; min-height: 100%;
+}
+.detail-panel-toolbar {
+  height: auto; padding: 16px 18px 8px;
+  justify-content: space-between; align-items: center;
+}
+.detail-panel-body { flex: 1; padding: 0 20px 22px; }
+.detail-panel-footer {
+  position: sticky; bottom: 0;
+  padding: 12px 18px 16px;
+  border-top: 1px solid var(--line);
+  background: inherit;
+  display: flex; gap: 8px; flex-wrap: wrap;
+}
+.detail-panel-footer > button { flex: 1; min-width: 92px; }
+
+.profile-tabs {
+  display: inline-flex; align-self: center; gap: 2px;
+  padding: 3px; margin: 14px auto 18px;
+  border-radius: 999px;
+  background: var(--hover); border: 1px solid var(--line);
+}
+.profile-tabs button {
+  padding: 5px 13px; border-radius: 999px; color: var(--muted);
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+}
+.profile-tabs button.active {
+  background: var(--pill-bg); color: var(--ink); font-weight: 600;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.08);
+}
+html.dark .profile-tabs button.active {
+  background: rgba(255, 255, 255, 0.13);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+.profile-prompt {
+  padding: 13px 15px; border-radius: 15px;
+  background: var(--bubble-bot); border: 1px solid var(--bubble-bot-border);
+  color: var(--ink-2);
+}
+.profile-members > button {
+  border-radius: 13px; padding: 8px 10px;
+  transition: background 140ms ease;
+}
+.profile-members > button:hover { background: var(--hover); }
+.profile-section-heading { padding: 12px 2px 6px; color: var(--muted); font-weight: 550; }
+.wakeup-row { border-bottom-color: var(--line); padding: 11px 2px; }
+.wakeup-copy strong { color: var(--ink); font-weight: 550; }
+.wakeup-copy span, .wakeup-copy small { color: var(--muted); }
+
+/* Avatar Picker (8 Shapes × 12 Palettes) */
+.avatar-picker {
+  background: transparent; border: 0; box-shadow: none; margin-top: 8px;
+}
+.avatar-tabs { border-bottom-color: var(--line); padding: 6px 0 10px; }
+.avatar-tabs button { color: var(--muted); border-radius: 999px; padding: 4px 12px; }
+.avatar-tabs button.active { background: var(--active); color: var(--ink); font-weight: 550; }
+.shape-grid {
+  display: grid !important; grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  gap: 8px !important; padding: 12px 0 !important;
+}
+.shape-choice {
+  width: 100% !important; height: auto !important;
+  padding: 8px 4px 6px !important; border-radius: 14px !important;
+  background: var(--hover) !important; border: 1px solid transparent !important;
+  flex-direction: column; gap: 4px; color: var(--muted);
+}
+.shape-choice:hover { background: var(--active) !important; color: var(--ink); }
+.shape-choice.selected { background: var(--active) !important; border-color: var(--composer-focus-border) !important; color: var(--ink); }
+.shape-choice small { font-size: calc(11.5px * var(--ui-font-scale, 1)); }
+.avatar-palettes {
+  display: grid !important; grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+  gap: 8px !important; padding: 8px 0 12px !important;
+}
+.avatar-palettes button {
+  height: 34px !important; width: 100% !important; border-radius: 11px !important;
+  font-size: 0 !important; color: transparent !important;
+  border: 2px solid transparent !important;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.22);
+}
+.avatar-palettes button[aria-pressed="true"] { border-color: var(--ink) !important; transform: scale(1.06); }
+.avatar-custom { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 6px; color: var(--muted); }
+
+/* ==================== MANAGEMENT PAGES (ANTI-CARD CYBERCAB SINGLE CANVAS) ==================== */
+.page, .models-page, .usage-page {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 26px 32px 56px;
+  color: var(--ink);
+}
+.page-nav-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin-bottom: 22px;
+}
+.page-nav-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.page-nav-tabs {
+  display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px;
+  background: var(--pill-bg);
+  backdrop-filter: var(--pill-backdrop);
+  -webkit-backdrop-filter: var(--pill-backdrop);
+  border: 1px solid var(--pill-border);
+  box-shadow: var(--pill-specular), var(--pill-shadow);
+  max-width: 100%; overflow-x: auto; scrollbar-width: none;
+}
+.page-nav-tabs::-webkit-scrollbar { display: none; }
+.page-nav-tabs button {
+  padding: 5px 12px; border-radius: 999px; font-size: calc(12.5px * var(--ui-font-scale, 1));
+  color: var(--muted); white-space: nowrap;
+  transition: background 160ms ease, color 160ms ease;
+}
+.page-nav-tabs button:hover { color: var(--ink); }
+.page-nav-tabs button.active { background: var(--active); color: var(--ink); font-weight: 600; }
+
+.models-header, .usage-header {
+  padding-bottom: 18px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--line);
+}
+.models-header h1, .usage-header h1 { color: var(--ink); font-weight: 650; letter-spacing: -0.4px; }
+.models-header p, .usage-header p { color: var(--muted); }
+.execution-output {
+  background: var(--bubble-bot);
+  border: 1px solid var(--bubble-bot-border);
+  border-radius: 14px;
+  padding: 13px 15px;
+  color: var(--ink-2);
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+/* Models Page — Quiet Engine Strip + Hairline Configuration Split */
+.models-engine-card {
+  background: var(--pill-bg);
+  backdrop-filter: var(--pill-backdrop);
+  -webkit-backdrop-filter: var(--pill-backdrop);
+  border: 1px solid var(--pill-border);
+  box-shadow: var(--pill-specular);
+  border-radius: 20px;
+}
+.models-configuration {
+  background: transparent; border: 0; border-radius: 0; overflow: visible;
+  grid-template-columns: 280px minmax(0, 1fr); gap: 28px;
+}
+.models-connections {
+  background: transparent; border-right: 0; padding: 0;
+}
+.models-editor {
+  padding: 0 0 0 28px; border-left: 1px solid var(--line);
+}
+.models-add-types button {
+  background: var(--hover); border: 1px solid var(--line); color: var(--ink-2);
+  border-radius: 999px; padding: 6px 11px;
+}
+.models-add-types button:hover { background: var(--active); color: var(--ink); }
+.models-connection { border-radius: 13px; padding: 11px 12px; }
+.models-connection:hover { background: var(--hover); }
+.models-connection.selected { background: var(--active); border-color: transparent; }
+html.dark .models-connection.selected { border-color: rgba(255,255,255,0.08); }
+.models-provider-monogram { background: var(--hover); color: var(--ink); border: 1px solid var(--line); }
+.models-auth-panel {
+  background: var(--hover); border: 1px solid var(--line); border-radius: 16px;
+}
+.models-field > span, .models-field-heading > span { color: var(--ink-2); }
+.models-field input, .models-field select, .models-model-input {
+  background: var(--hover); border-color: var(--line); color: var(--ink); border-radius: 12px;
+}
+.models-field select { background-color: var(--pop-bg); }
+.models-field input:focus, .models-field select:focus, .models-model-input:focus {
+  border-color: var(--composer-focus-border); box-shadow: none;
+}
+.model-active-badge {
+  background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok);
+}
+
+/* Usage / Token Analytics Page — Single-Plane Metric Strip + Clean Hairline Table */
+.usage-periods, .usage-dimensions {
+  background: var(--hover); border: 1px solid var(--line); border-radius: 999px; padding: 3px;
+}
+.usage-periods button, .usage-dimensions button, .usage-sorts button {
+  color: var(--muted); border-radius: 999px; padding: 6px 12px;
+}
+.usage-periods button.active, .usage-dimensions button.active {
+  background: var(--pill-bg); color: var(--ink); font-weight: 600;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.08);
+}
+html.dark .usage-periods button.active, html.dark .usage-dimensions button.active {
+  background: rgba(255,255,255,0.13);
+}
+.usage-sorts button.active { background: var(--active); color: var(--ink); font-weight: 550; }
+
+.usage-metrics {
+  gap: 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+}
+.usage-metric {
+  background: transparent; border: 0; border-radius: 0;
+  padding: 16px 18px 16px 0;
+}
+.usage-metric:nth-child(3n+2), .usage-metric:nth-child(3n) {
+  padding-left: 18px; border-left: 1px solid var(--line);
+}
+.usage-metric:nth-child(n+4) { border-top: 1px solid var(--line); }
+.usage-metric > span { color: var(--muted); }
+.usage-metric > strong { color: var(--ink); }
+.usage-metric > small { color: var(--faint); }
+
+.usage-ranking, .usage-detail, .usage-billing {
+  background: transparent; border: 0; border-radius: 0; padding: 0;
+  margin-bottom: 28px;
+}
+.usage-table th, .usage-table td { border-bottom-color: var(--line); color: var(--ink-2); }
+.usage-table thead th { color: var(--faint); }
+.usage-table th button { color: var(--ink); font-weight: 550; }
+.usage-table tbody tr:hover { background: var(--hover); }
+.usage-table tr.selected { background: var(--active); }
+.usage-breakdown-row { border-bottom-color: var(--line); }
+.usage-request { border-top-color: var(--line); }
+.usage-request dl { background: var(--bubble-bot); border: 1px solid var(--bubble-bot-border); border-radius: 14px; }
+.usage-notice, .usage-billing-gap { background: var(--orange-soft); color: var(--warn); }
+.usage-footnote, .usage-billing-note { color: var(--muted); }
+
+/* ==================== BUTTONS, INPUTS & UNIFIED MODALS ==================== */
+.secondary-button, .small-button {
+  background: var(--pill-bg); color: var(--ink-2);
+  border: 1px solid var(--pill-border); box-shadow: var(--pill-specular);
+  border-radius: 999px;
+  transition: background 150ms ease, color 150ms ease;
+}
+.secondary-button:hover:not(:disabled), .small-button:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.primary-button {
+  background: var(--ink); color: var(--bg); border: 1px solid var(--ink);
+  box-shadow: none;
+  border-radius: 999px; font-weight: 550;
+  transition: transform 160ms var(--spring-pop), opacity 150ms ease;
+}
+.primary-button:hover:not(:disabled) { background: var(--ink); color: var(--bg); opacity: 0.9; transform: scale(1.015); }
+.primary-button:disabled, .primary-button:disabled:hover { background: var(--ink); color: var(--bg); opacity: 0.45; }
+.danger-button {
+  background: var(--red-soft); color: var(--red);
+  border: 1px solid color-mix(in srgb, var(--red) 32%, transparent);
+  box-shadow: none;
+  border-radius: 999px;
+  transition: background 150ms ease, color 150ms ease;
+}
+.danger-button:hover:not(:disabled) { background: color-mix(in srgb, var(--red) 20%, transparent); color: var(--red); }
+html.dark .create-bot-form .primary-button:disabled { background: var(--hover); color: var(--faint); border-color: var(--line); opacity: 1; }
+.text-button { color: var(--muted); }
+.text-button:hover { color: var(--ink); }
+.icon-button { color: var(--muted); }
+.icon-button:hover { background: var(--hover); color: var(--ink); }
+
+.modal {
+  background: var(--pop-bg);
+  backdrop-filter: var(--pill-backdrop);
+  -webkit-backdrop-filter: var(--pill-backdrop);
+  border: 1px solid var(--pill-border);
+  border-radius: 26px;
+  box-shadow: var(--pill-specular), var(--pop-shadow);
+  color: var(--ink);
+}
+.modal::backdrop {
+  background: rgba(24, 22, 18, 0.28);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+html.dark .modal::backdrop {
+  background: rgba(4, 5, 10, 0.62);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+}
+.modal.motion-opening::backdrop {
+  animation: summon-backdrop-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.modal.motion-closing::backdrop {
+  animation: summon-backdrop-out 200ms ease both;
+}
+.modal-header, .modal-footer { border-color: var(--line); }
+.form-field input:not([type=checkbox]),
+.form-field textarea,
+.form-field select,
+.create-bot-body > input {
+  background: var(--hover);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--ink);
+}
+.form-field select { background-color: var(--pop-bg); }
+.form-field input:focus, .form-field textarea:focus, .form-field select:focus, .create-bot-body > input:focus {
+  border-color: var(--composer-focus-border); outline: none;
+}
+.member-choice {
+  background: var(--hover); border: 1px solid transparent; border-radius: 13px;
+}
+.member-choice:has(input:checked) { background: var(--active); border-color: var(--composer-focus-border); }
+.member-choice input, .checkbox-line input { accent-color: var(--ink); }
+
+/* Display Settings Appearance Selector & Preview */
+.display-theme-bar {
+  display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px;
+  background: var(--hover); border: 1px solid var(--line);
+}
+.display-theme-bar button {
+  padding: 6px 13px; border-radius: 999px; font-size: calc(13px * var(--ui-font-scale, 1)); color: var(--muted);
+}
+.display-theme-bar button.active {
+  background: var(--pill-bg); color: var(--ink); font-weight: 600;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.08);
+}
+html.dark .display-theme-bar button.active { background: rgba(255,255,255,0.14); }
+.display-presets button {
+  padding: 5px 12px; border-radius: 999px; background: var(--hover); border: 1px solid var(--line); color: var(--ink-2);
+}
+.display-presets button:hover { background: var(--active); color: var(--ink); }
+.display-setting output { color: var(--ok); font-weight: 600; }
+.display-setting input[type=range] { accent-color: var(--ink); }
+.display-text-preview {
+  background: var(--bubble-bot); border: 1px solid var(--bubble-bot-border); border-radius: 16px;
+}
+
+/* Client Downloads Modal */
+.client-update-card { background: var(--hover); border: 1px solid var(--line); border-radius: 16px; }
+.client-release-row { border-top-color: var(--line); }
+.client-release-heading small, .client-release-actions span, .client-update-card p { color: var(--muted); }

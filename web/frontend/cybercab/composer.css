@@ -1,0 +1,349 @@
+/* ==================== ROCK-STEADY PILL COMPOSER + LIVE BOT ACTIVITY DOCK ==================== */
+.composer-wrap {
+  background: transparent;
+}
+.composer-wrap::before {
+  background: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--bg) 88%, transparent) 60%, var(--bg));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  mask-image: none;
+}
+
+/* ==================== INLINE @MENTION QUICK-ACK PILLS (FEISHU-STYLE) ==================== */
+.message-acks {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin-top: 7px;
+  justify-content: flex-start;
+}
+.message-ack-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  max-width: 100%;
+  padding: 2px 9px 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 76%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 125%, transparent);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  line-height: 1.3;
+  color: var(--ink-2);
+  user-select: none;
+  transform-origin: left center;
+}
+.message-ack-pill.is-fresh {
+  animation: ackPillPop 240ms var(--spring-pop) both;
+}
+@keyframes ackPillPop {
+  from { opacity: 0.25; transform: translateY(3px) scale(0.9); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+html.dark .message-ack-pill {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.11);
+}
+.message-ack-badge {
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--ok);
+  white-space: nowrap;
+}
+.message-ack-badge svg {
+  flex: none;
+  stroke-width: 2.4;
+}
+.message-ack-sep {
+  width: 1px; height: 11px; flex: none;
+  background: color-mix(in srgb, var(--muted) 32%, transparent);
+}
+.message-ack-pill .summon-bot-face {
+  width: 15px !important; height: 15px !important; flex: none;
+}
+.message-ack-name {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--ink-2); font-weight: 500;
+}
+
+/* ==================== UNIFIED COMPOSER SHELL + INTEGRATED WORK BAND ==================== */
+@keyframes liveWorkPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.36; transform: scale(0.76); }
+}
+@keyframes liveWorkRailSlide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(320%); }
+}
+
+@keyframes replyGlowSpin {
+  from { transform: translate3d(-50%, -50%, 0) rotate(0deg); }
+  to { transform: translate3d(-50%, -50%, 0) rotate(360deg); }
+}
+
+.composer-shell-wrap {
+  --shell-radius: 28px;
+  --reply-glow-conic: conic-gradient(
+    from 135deg,
+    #c48b52 0deg,
+    #bd7160 68deg,
+    #a87d91 138deg,
+    #658aa0 212deg,
+    #6e9170 286deg,
+    #c48b52 360deg
+  );
+  position: relative;
+  width: 100%;
+  border-radius: var(--shell-radius);
+}
+html.dark .composer-shell-wrap {
+  --reply-glow-conic: conic-gradient(
+    from 135deg,
+    #cfa065 0deg,
+    #c97b68 68deg,
+    #a288bf 138deg,
+    #6e9fc0 212deg,
+    #6fa17d 286deg,
+    #cfa065 360deg
+  );
+}
+.composer-shell-wrap.has-expanded-radius {
+  --shell-radius: 24px;
+}
+.composer-glow-fx {
+  display: none;
+  position: absolute;
+  inset: 0;
+  border-radius: var(--shell-radius);
+  pointer-events: none;
+}
+.composer-shell-wrap.is-awaiting-reply > .composer-glow-fx {
+  display: block;
+}
+.composer-glow-halo {
+  position: absolute;
+  inset: -11px;
+  border-radius: calc(var(--shell-radius) + 11px);
+  overflow: hidden;
+  opacity: 0.24;
+  z-index: 0;
+  pointer-events: none;
+  -webkit-mask-image:
+    linear-gradient(to bottom, transparent 0%, #000 12px, #000 calc(100% - 12px), transparent 100%),
+    linear-gradient(to right, transparent 0%, #000 12px, #000 calc(100% - 12px), transparent 100%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(to bottom, transparent 0%, #000 12px, #000 calc(100% - 12px), transparent 100%),
+    linear-gradient(to right, transparent 0%, #000 12px, #000 calc(100% - 12px), transparent 100%);
+  mask-composite: intersect;
+  transition: opacity 220ms ease;
+}
+.composer-shell-wrap.is-awaiting-reply:focus-within > .composer-glow-fx > .composer-glow-halo {
+  opacity: 0.31;
+}
+html.dark .composer-glow-halo {
+  opacity: 0.28;
+}
+html.dark .composer-shell-wrap.is-awaiting-reply:focus-within > .composer-glow-fx > .composer-glow-halo {
+  opacity: 0.36;
+}
+.composer-glow-ring {
+  position: absolute;
+  inset: -1.5px;
+  border-radius: calc(var(--shell-radius) + 1.5px);
+  padding: 2px;
+  overflow: hidden;
+  z-index: 2;
+  pointer-events: none;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+.composer-glow-halo::before,
+.composer-glow-ring::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: max(115%, 860px);
+  aspect-ratio: 1;
+  background: var(--reply-glow-conic);
+  will-change: transform;
+  animation: replyGlowSpin 7.5s linear infinite;
+}
+
+.composer-shell {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  display: flex; flex-direction: column;
+  border-radius: var(--shell-radius, 28px);
+  background: var(--composer-bg);
+  backdrop-filter: var(--pill-backdrop);
+  -webkit-backdrop-filter: var(--pill-backdrop);
+  border: 1px solid var(--composer-border);
+  box-shadow: var(--pill-specular), var(--composer-shadow);
+  transition: border-color 180ms ease, box-shadow 220ms ease, border-radius 220ms var(--spring), background 220ms ease;
+}
+.composer-shell:focus-within {
+  border-color: var(--composer-focus-border);
+}
+.composer-shell.has-work {
+  border-radius: var(--shell-radius, 24px);
+  border-color: color-mix(in srgb, var(--ok) 22%, var(--composer-border));
+}
+.composer-shell.has-context {
+  border-radius: var(--shell-radius, 24px);
+}
+.composer-shell.has-work.is-waiting,
+.composer-shell.has-work.is-quiet {
+  border-color: color-mix(in srgb, var(--warn) 34%, var(--composer-border));
+}
+.composer-shell.is-awaiting-reply,
+.composer-shell.has-work.is-awaiting-reply,
+.composer-shell.has-work.is-waiting.is-awaiting-reply,
+.composer-shell.is-awaiting-reply:focus-within {
+  border-color: transparent;
+}
+html.dark .composer-shell.is-awaiting-reply {
+  background: rgba(20, 23, 32, 0.90);
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-glow-halo::before,
+  .composer-glow-ring::before {
+    animation: none;
+  }
+}
+.composer-shell .composer {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border-radius: 0 0 23px 23px;
+}
+.composer-shell:not(.has-work):not(.has-context) .composer {
+  border-radius: 28px;
+}
+.composer-shell.has-context .composer {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  grid-template-rows: auto auto;
+  align-items: center;
+  row-gap: 10px;
+  column-gap: 8px;
+  min-height: 0;
+  padding: 10px 10px 10px 12px;
+}
+.composer-shell.has-context .composer textarea,
+.composer-shell.has-context .composer .composer-editor {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  width: 100%;
+  min-width: 0;
+  flex: none;
+  margin: 0;
+  padding: 2px 4px;
+  align-self: stretch;
+}
+.composer-shell.has-context .composer .composer-plus-anchor,
+.composer-shell.has-context .composer .composer-plus {
+  grid-column: 1;
+  grid-row: 2;
+  justify-self: start;
+}
+.composer-shell.has-context .composer .composer-tools {
+  grid-column: 3;
+  grid-row: 2;
+  justify-self: end;
+}
+.composer-shell.has-context .composer .composer-send {
+  grid-column: 4;
+  grid-row: 2;
+  justify-self: end;
+}
+
+/* Inline reply / task quote inside the composer box */
+.composer-context {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 10px 0;
+}
+.composer-inline-quote {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 7px 8px 7px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--ink) 11%, transparent);
+  background: color-mix(in srgb, var(--ink) 1.8%, transparent);
+  transition: background 140ms ease, border-color 140ms ease;
+}
+html.dark .composer-inline-quote {
+  border-color: rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.04);
+}
+.composer-inline-quote.is-reply:hover {
+  background: color-mix(in srgb, var(--ink) 4.5%, transparent);
+}
+html.dark .composer-inline-quote.is-reply:hover {
+  background: rgba(255, 255, 255, 0.075);
+}
+.composer-quote-jump,
+.composer-quote-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+.composer-quote-jump {
+  cursor: pointer;
+}
+.composer-quote-jump .summon-bot-face,
+.composer-quote-jump .bot-avatar {
+  width: 16px !important;
+  height: 16px !important;
+  flex: none;
+}
+.composer-quote-author {
+  flex: none;
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.composer-quote-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer-quote-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--muted);
+}
+.composer-quote-close:hover {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--ink);
+}
+@media (max-width: 640px) {
+  .composer-context { padding: 8px 8px 0; }
+  .composer-inline-quote { padding: 6px 6px 6px 10px; }
+  .composer-shell.has-context .composer { padding: 8px 8px 8px 10px; row-gap: 8px; }
+}

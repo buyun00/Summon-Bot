@@ -1,0 +1,142 @@
+/* Stage 2: Work Engine Chooser */
+.ob-engine-list {
+  display: grid;
+  gap: 9px;
+}
+
+.ob-engine-card {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 15px;
+  border-radius: 16px;
+  border: 1px solid var(--ob-card-border);
+  background: var(--ob-tile-bg);
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  transition: background 160ms ease, border-color 180ms ease, transform 180ms var(--ob-ease);
+}
+
+.ob-engine-card:hover:not(:disabled) {
+  background: var(--ob-tile-hover);
+  transform: translateY(-1px);
+}
+
+.ob-engine-card.is-selected {
+  border-color: var(--ink);
+  background: var(--ob-tile-hover);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 18%, transparent);
+}
+
+.ob-engine-card.is-skip {
+  border-style: dashed;
+}
+
+.ob-engine-card.is-skip.is-selected {
+  border-style: solid;
+}
+
+.ob-engine-radio {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  border-radius: 50%;
+  border: 1.5px solid var(--ob-card-border);
+  display: grid;
+  place-items: center;
+  background: var(--ob-card-bg);
+  transition: border-color 160ms ease, background 160ms ease;
+}
+
+.ob-engine-card.is-selected .ob-engine-radio {
+  border-color: var(--ink);
+  background: var(--ink);
+}
+
+.ob-engine-card.is-selected .ob-engine-radio::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ob-card-bg);
+}
+
+.ob-engine-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.ob-engine-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ob-engine-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 640;
+  color: var(--ink);
+}
+
+.ob-engine-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ob-engine-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 580;
+  background: var(--ob-card-bg);
+  border: 1px solid var(--ob-card-border);
+  color: var(--muted);
+}
+
+.ob-engine-tag.is-detected {
+  background: var(--ob-ok-soft);
+  border-color: transparent;
+  color: var(--ob-ok);
+}
+
+.ob-engine-tag.is-match {
+  background: color-mix(in srgb, var(--ob-accent) 16%, var(--ob-card-bg));
+  border-color: color-mix(in srgb, var(--ob-accent) 36%, var(--ob-card-border));
+  color: var(--ob-accent);
+}
+
+.ob-engine-summary {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink-2, var(--muted));
+}
+
+.ob-engine-cmd {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ob-engine-cmd code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.95em;
+}

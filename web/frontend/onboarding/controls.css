@@ -1,0 +1,123 @@
+/* Status & Buttons */
+.ob-status {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 14px;
+  border-radius: 13px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.ob-status.is-info {
+  background: var(--ob-tile-bg);
+  color: var(--ink-2, var(--muted));
+}
+
+.ob-status.is-ok {
+  background: var(--ob-ok-soft);
+  color: var(--ob-ok);
+  font-weight: 560;
+}
+
+.ob-status.is-error {
+  background: var(--ob-err-soft);
+  color: var(--ob-err);
+}
+
+.ob-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  flex: none;
+  animation: ob-spin 720ms linear infinite;
+}
+
+@keyframes ob-spin {
+  to { transform: rotate(360deg); }
+}
+
+.ob-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ob-primary-btn {
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  padding: 10px 20px;
+  background: var(--ob-btn-primary-bg);
+  color: var(--ob-btn-primary-ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 620;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  text-decoration: none;
+  transition: opacity 160ms ease, transform 180ms var(--ob-ease);
+}
+
+.ob-primary-btn:hover:not(:disabled) {
+  opacity: 0.9;
+  transform: translateY(-1px);
+}
+
+.ob-primary-btn:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.ob-secondary-btn {
+  appearance: none;
+  border: 1px solid var(--ob-btn-secondary-border);
+  border-radius: 999px;
+  padding: 8px 15px;
+  background: var(--ob-btn-secondary-bg);
+  color: var(--ob-btn-secondary-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 540;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background 160ms ease, border-color 160ms ease;
+}
+
+.ob-secondary-btn:hover:not(:disabled) {
+  background: var(--ob-btn-secondary-hover);
+}
+
+.ob-preview-existing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 15px;
+  background: var(--ob-ok-soft);
+  color: var(--ob-ok);
+  font-size: 13px;
+}
+
+@media (max-width: 560px) {
+  .ob-provider-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ob-stage,
+  .ob-root,
+  body.ob-revealing-main #contact-sidebar {
+    transition: none !important;
+    animation: none !important;
+  }
+}
