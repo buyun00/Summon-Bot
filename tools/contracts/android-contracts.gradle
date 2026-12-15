@@ -1,0 +1,32 @@
+import org.gradle.api.artifacts.type.ArtifactTypeDefinition
+
+// Opt-in JVM contracts. Use the app's compiled debug classes and cached Android
+// dependencies without installing an APK, adding a test framework or running a device.
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.project(':app')
+    def debug = app.tasks.named('compileDebugKotlin')
+    def tests = app.tasks.named('compileDebugUnitTestKotlin')
+    def jars = app.configurations.debugRuntimeClasspath.incoming.artifactView {
+        attributes.attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, 'android-classes-jar')
+    }.files
+    def context = app.tasks.register('compileContractContext', JavaCompile) {
+        source = app.fileTree('../../tools/contracts/android-jvm') { include '*.java' }
+        classpath = app.files(app.android.bootClasspath)
+        destinationDirectory = app.layout.buildDirectory.dir('contract-context')
+        sourceCompatibility = '17'
+        targetCompatibility = '17'
+    }
+    ['Screen', 'Store', 'Domain'].each { area ->
+        app.tasks.register("android${area}Contracts", JavaExec) {
+            group = 'verification'
+            dependsOn(tests)
+            if (area == 'Store') {
+                dependsOn(context)
+                classpath(context.map { it.destinationDirectory })
+            }
+            mainClass.set("org.lin0.relay.Android${area}Contracts")
+            classpath(tests.map { it.destinationDirectory }, debug.map { it.destinationDirectory },
+                jars, app.android.bootClasspath)
+        }
+    }
+}
