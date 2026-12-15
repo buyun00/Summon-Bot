@@ -1,0 +1,284 @@
+import { keyOf, reject } from './contract.mjs';
+import { deliveryResultRecords, subscriptionRecords, cleanShort } from './cognition-evidence.mjs';
+
+export function registerDeliveryResult(cognition, {
+  user_id = 'user',
+  result_id,
+  result_revision = 1,
+  room_id = null,
+  task_id = null,
+  goal_revision = null,
+  title = '',
+  summary = '',
+  unverified_items = [],
+  bundled_results = null,
+  channel = null,
+  message_id = null,
+  status = 'generated', // generated | pending | delivered | failed
+}) {
+  if (!result_id) reject('invalid_delivery_result', 'result_id is required');
+  const rev = Number.isSafeInteger(result_revision) && result_revision >= 1 ? result_revision : 1;
+  const id = cognition.deliveryKey(user_id, result_id, rev);
+  const nowIso = new Date().toISOString();
+  return cognition.store.transaction(() => {
+    const existing = cognition.store.get(deliveryResultRecords, id);
+    const deliveries = Array.isArray(existing?.deliveries) ? [...existing.deliveries] : [];
+    if (channel && message_id) {
+      const idx = deliveries.findIndex(d => d.channel === channel && d.message_id === message_id);
+      const attempt = { channel, message_id, status: status === 'generated' ? 'delivered' : status, at: nowIso };
+      if (idx >= 0) deliveries[idx] = attempt;
+      else deliveries.push(attempt);
+    }
+    const cleanBundled = Array.isArray(bundled_results) && bundled_results.length
+      ? bundled_results
+          .filter(b => b && typeof b.result_id === 'string' && b.result_id.trim())
+          .map(b => ({
+            result_id: b.result_id.trim(),
+            result_revision: Number.isSafeInteger(Number(b.result_revision)) && Number(b.result_revision) >= 1 ? Number(b.result_revision) : 1,
+            room_id: b.room_id || null,
+          }))
+          .slice(0, 20)
+      : (existing?.bundled_results || []);
+    return cognition.store.save(deliveryResultRecords, {
+      id,
+      user_id,
+      result_id,
+      result_revision: rev,
+      room_id: room_id || existing?.room_id || null,
+      task_id: task_id || existing?.task_id || null,
+      goal_revision: goal_revision ?? existing?.goal_revision ?? null,
+      title: cleanShort(title || existing?.title || '', 140),
+      summary: cleanShort(summary || existing?.summary || '', 400),
+      unverified_items: Array.isArray(unverified_items) ? unverified_items.slice(0, 12) : (existing?.unverified_items || []),
+      ...(cleanBundled.length ? { bundled_results: cleanBundled } : {}),
+      deliveries,
+      generated_at: existing?.generated_at || nowIso,
+      delivered_at: status === 'delivered' ? (existing?.delivered_at || nowIso) : (existing?.delivered_at || null),
+      displayed_at: existing?.displayed_at || null,
+      displayed_devices: existing?.displayed_devices || [],
+      read_at: existing?.read_at || null,
+      confirmed_at: existing?.confirmed_at || null,
+      adopted_state: existing?.adopted_state || 'unknown',
+      updated_at: nowIso,
+    });
+  });
+}
+
+/**
+ * Idempotent four-client visibility snapshot merge (Section 6.3 / R14).
+ * Only advances the exact reported (result_id, result_revision); older snapshots NEVER overwrite newer revisions.
+ */
+export function recordClientVisibilitySnapshot(cognition, { user_id = 'user', device_id = 'web-default', room_id = null, last_read_seq = null, visible_results = [] } = {}) {
+  const nowIso = new Date().toISOString();
+  const updated = [];
+  cognition.store.transaction(() => {
+    if (room_id && Number.isSafeInteger(last_read_seq) && last_read_seq > 0) {
+      const posKey = keyOf('room-read', user_id, room_id);
+      const prev = cognition.store.get('client-read-positions', posKey);
+      if (!prev || last_read_seq > (prev.last_read_seq || 0)) {
+        cognition.store.save('client-read-positions', {
+          id: posKey,
+          user_id,
+          room_id,
+          last_read_seq,
+          device_id,
+          updated_at: nowIso,
+        });
+      }
+    }
+    if (Array.isArray(visible_results)) {
+      for (const item of visible_results.slice(0, 64)) {
+        const resultId = typeof item?.result_id === 'string' ? item.result_id.trim() : '';
+        const resultRev = Number.isSafeInteger(Number(item?.result_revision)) ? Number(item.result_revision) : 1;
+        if (!resultId) continue;
+        const id = cognition.deliveryKey(user_id, resultId, resultRev);
+        const existing = cognition.store.get(deliveryResultRecords, id);
+        if (!existing) {
+          const created = cognition.store.save(deliveryResultRecords, {
+            id,
+            user_id,
+            result_id: resultId,
+            result_revision: resultRev,
+            room_id: item.room_id || room_id || null,
+            deliveries: [],
+            generated_at: nowIso,
+            delivered_at: nowIso,
+            displayed_at: nowIso,
+            displayed_devices: [device_id],
+            read_at: null,
+            confirmed_at: null,
+            adopted_state: 'unknown',
+            updated_at: nowIso,
+          });
+          updated.push(created);
+          continue;
+        }
+        const devices = [...new Set([...(existing.displayed_devices || []), device_id])].slice(-12);
+        if (!existing.displayed_at || devices.length !== (existing.displayed_devices || []).length) {
+          const saved = cognition.store.save(deliveryResultRecords, {
+            id: existing.id,
+            displayed_at: existing.displayed_at || nowIso,
+            displayed_devices: devices,
+            updated_at: nowIso,
+          });
+          updated.push(saved);
+        }
+        // When a Hub digest card is displayed, propagate displayed_at to each bundled result revision!
+        if (Array.isArray(existing.bundled_results) && existing.bundled_results.length) {
+          for (const sub of existing.bundled_results) {
+            const subKey = cognition.deliveryKey(user_id, sub.result_id, sub.result_revision || 1);
+            const subRec = cognition.store.get(deliveryResultRecords, subKey);
+            if (!subRec) continue;
+            const subDevices = [...new Set([...(subRec.displayed_devices || []), device_id])].slice(-12);
+            if (!subRec.displayed_at || subDevices.length !== (subRec.displayed_devices || []).length) {
+              cognition.store.save(deliveryResultRecords, {
+                id: subRec.id,
+                displayed_at: subRec.displayed_at || nowIso,
+                displayed_devices: subDevices,
+                updated_at: nowIso,
+              });
+            }
+          }
+        }
+      }
+    }
+  });
+  return { ok: true, updated_count: updated.length };
+}
+
+export function markResultConfirmed(cognition, { user_id = 'user', result_id, result_revision = 1, adopted_state = null } = {}) {
+  if (!result_id) return null;
+  const id = cognition.deliveryKey(user_id, result_id, result_revision);
+  const nowIso = new Date().toISOString();
+  const existing = cognition.store.get(deliveryResultRecords, id);
+  if (!existing) return null;
+  return cognition.store.save(deliveryResultRecords, {
+    id: existing.id,
+    read_at: existing.read_at || nowIso,
+    confirmed_at: existing.confirmed_at || nowIso,
+    ...(adopted_state ? { adopted_state } : {}),
+    updated_at: nowIso,
+  });
+}
+
+export function hasDeliveredOrDisplayed(cognition, { user_id = 'user', result_id, result_revision = 1, channel = null } = {}) {
+  if (!result_id) return false;
+  const rec = cognition.store.get(deliveryResultRecords, cognition.deliveryKey(user_id, result_id, result_revision));
+  if (!rec) return false;
+  if (rec.displayed_at || rec.confirmed_at) return true;
+  if (channel) return (rec.deliveries || []).some(d => d.channel === channel && d.status === 'delivered');
+  return Boolean(rec.delivered_at);
+}
+
+export function listUndisplayedResults(cognition, { user_id = 'user', room_id = null } = {}) {
+  const all = cognition.store.list(deliveryResultRecords)
+    .filter(r => r.user_id === user_id && (!room_id || r.room_id === room_id));
+  // Keep only the latest revision per result_id
+  const latestById = new Map();
+  for (const r of all) {
+    const prev = latestById.get(r.result_id);
+    if (!prev || (r.result_revision || 1) > (prev.result_revision || 1)) {
+      latestById.set(r.result_id, r);
+    }
+  }
+  return [...latestById.values()]
+    .filter(r => !r.displayed_at && !r.confirmed_at)
+    .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
+}
+
+// ==================== 7. External Source Subscriptions (Zero-Token Diff) ====================
+
+export function upsertSubscription(cognition, input = {}) {
+  const sourceId = cleanShort(input.source_id || '', 120);
+  if (!sourceId) reject('invalid_subscription', 'source_id is required');
+  const nowIso = new Date().toISOString();
+  const id = input.id || keyOf('sub', sourceId);
+  const existing = cognition.store.get(subscriptionRecords, id);
+  return cognition.store.save(subscriptionRecords, {
+    id,
+    source_id: sourceId,
+    source_type: input.source_type || existing?.source_type || 'model_catalog',
+    room_id: input.room_id ?? existing?.room_id ?? null,
+    mandate_id: input.mandate_id ?? existing?.mandate_id ?? null,
+    cursor: input.cursor !== undefined ? input.cursor : (existing?.cursor ?? null),
+    item_versions: input.item_versions && typeof input.item_versions === 'object'
+      ? input.item_versions
+      : (existing?.item_versions || {}),
+    baseline_established: input.baseline_established ?? existing?.baseline_established ?? false,
+    last_success_at: input.last_success_at ?? existing?.last_success_at ?? null,
+    next_check_at: input.next_check_at ?? existing?.next_check_at ?? nowIso,
+    interval_minutes: Number.isSafeInteger(input.interval_minutes) ? Math.max(5, Math.min(10080, input.interval_minutes)) : (existing?.interval_minutes || 60),
+    backoff_minutes: Number.isSafeInteger(input.backoff_minutes) ? input.backoff_minutes : (existing?.backoff_minutes || 0),
+    failure_count: Number.isSafeInteger(input.failure_count) ? input.failure_count : (existing?.failure_count || 0),
+    last_error: input.last_error !== undefined ? input.last_error : (existing?.last_error || null),
+    invalidation_conditions: Array.isArray(input.invalidation_conditions) ? input.invalidation_conditions : (existing?.invalidation_conditions || []),
+    enabled: input.enabled !== undefined ? Boolean(input.enabled) : (existing?.enabled !== false),
+    created_at: existing?.created_at || nowIso,
+    updated_at: nowIso,
+  });
+}
+
+export function listDueSubscriptions(cognition, nowMs = Date.now()) {
+  return cognition.store.list(subscriptionRecords).filter(sub => {
+    if (!sub.enabled) return false;
+    const due = sub.next_check_at ? Date.parse(sub.next_check_at) : 0;
+    return !due || due <= nowMs;
+  });
+}
+
+/**
+ * Apply a polled batch of items to a subscription:
+ * - First run establishes baseline (no false wakeups).
+ * - Unchanged/reposted/duplicate item versions return changed: [] (zero LLM calls).
+ */
+export function applySubscriptionPoll(cognition, subId, items = [], { nowMs = Date.now(), cursor = undefined } = {}) {
+  const nowIso = new Date(nowMs).toISOString();
+  return cognition.store.transaction(() => {
+    const sub = cognition.store.get(subscriptionRecords, subId);
+    if (!sub) return { changed: [], baseline: false };
+    const prevVersions = { ...(sub.item_versions || {}) };
+    const nextVersions = { ...prevVersions };
+    const changed = [];
+    for (const item of items) {
+      const key = String(item?.id || '').trim();
+      const ver = String(item?.version ?? item?.fingerprint ?? '1').trim();
+      if (!key) continue;
+      if (prevVersions[key] !== ver) {
+        nextVersions[key] = ver;
+        if (sub.baseline_established) changed.push({ id: key, version: ver, prev_version: prevVersions[key] ?? null, item });
+      }
+    }
+    const nextCheckAt = new Date(nowMs + (sub.interval_minutes || 60) * 60_000).toISOString();
+    cognition.store.save(subscriptionRecords, {
+      id: sub.id,
+      item_versions: nextVersions,
+      baseline_established: true,
+      ...(cursor !== undefined ? { cursor } : {}),
+      last_success_at: nowIso,
+      next_check_at: nextCheckAt,
+      backoff_minutes: 0,
+      failure_count: 0,
+      last_error: null,
+      updated_at: nowIso,
+    });
+    return { changed, baseline: !sub.baseline_established };
+  });
+}
+
+export function recordSubscriptionFailure(cognition, subId, errorMsg, { nowMs = Date.now() } = {}) {
+  const nowIso = new Date(nowMs).toISOString();
+  return cognition.store.transaction(() => {
+    const sub = cognition.store.get(subscriptionRecords, subId);
+    if (!sub) return null;
+    const failures = (sub.failure_count || 0) + 1;
+    const backoff = Math.min(360, (sub.interval_minutes || 60) * Math.pow(2, Math.min(4, failures - 1)));
+    return cognition.store.save(subscriptionRecords, {
+      id: sub.id,
+      failure_count: failures,
+      backoff_minutes: backoff,
+      next_check_at: new Date(nowMs + backoff * 60_000).toISOString(),
+      last_error: cleanShort(errorMsg || 'poll_failed', 220),
+      updated_at: nowIso,
+    });
+  });
+}

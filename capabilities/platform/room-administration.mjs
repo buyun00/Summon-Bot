@@ -1,0 +1,165 @@
+import { botMaintenanceLeadId, eggbotRole, groupLeadRole, isBuiltinSystemRoom } from '../bot-management/roles.mjs';
+import { mutateMemory, mutateRoomMemory } from '../memory/store.mjs';
+import { botRecords } from '../bot-management/service.mjs';
+import { idOf, reject } from './contract.mjs';
+
+export function canWriteGlobalMemory(platform, actor, roomId = null) {
+  if (!actor) return false;
+  if (actor.kind === 'user' || actor.kind === 'platform' || actor.kind === 'system') return true;
+  if (actor.kind !== 'bot') return false;
+  if (actor.id === botMaintenanceLeadId) return true;
+  const caller = platform.store.get(botRecords, actor.id);
+  if (caller?.built_in_role?.id === eggbotRole || caller?.built_in_role?.id === groupLeadRole) return true;
+  if (roomId) {
+    const room = platform.store.get('rooms', roomId);
+    if (room?.lead_bot_id === actor.id) return true;
+  }
+  return false;
+}
+
+export function recordMemory(platform, args, context) {
+  if (context.session) {
+    reject('memory_session_forbidden', '执行会话无权直接修改记忆；请将结论、避坑或变更建议返回给群主对话沉淀。', 403);
+  }
+  const scope = args.scope || 'room';
+  const currentRoomId = context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null;
+  const op = {
+    topic: args.topic,
+    ...(args.section !== undefined ? { section: args.section } : {}),
+    ...(args.text !== undefined ? { text: args.text } : {}),
+    ...(args.replaces !== undefined ? { replaces: args.replaces } : {}),
+    ...(args.remove === true ? { remove: true } : {}),
+  };
+
+  if (scope === 'room') {
+    const roomId = args.room !== undefined ? idOf(args.room, 'room') : currentRoomId;
+    if (!roomId) {
+      reject('invalid_arguments', '请指定目标群（群名或 8 位短 ID），或在群对话中省略 room 自动写入当前群。');
+    }
+    const room = platform.store.get('rooms', roomId);
+    if (!room) reject('room_not_found', '找不到目标群聊', 404);
+    if (context.actor.kind === 'bot' && !platform.canWriteSpace(context.actor, { kind: 'room', id: room.id }, context)) {
+      reject('room_forbidden', '仅当前群聊成员可写入该群的项目活规矩板。', 403);
+    }
+    const saved = mutateRoomMemory(platform.dataRoot, room.id, op, { strict: true });
+    if (saved.changed) {
+      platform.emit('room_memory', { roomId: room.id });
+    }
+    const applied = saved.applied?.[0] || null;
+    return {
+      scope: 'room',
+      room_name: room.name || '',
+      topic: applied?.topic || args.topic,
+      section: applied?.section || null,
+      ...(args.remove === true ? { removed: !applied?.unchanged } : {}),
+      changed: Boolean(saved.changed),
+      entry_count: saved.entry_count,
+      updated_at: saved.updated_at,
+    };
+  }
+
+  if (!platform.canWriteGlobalMemory(context.actor, currentRoomId)) {
+    reject(
+      'memory_scope_forbidden',
+      '普通领域专员无权直接写入全局记忆（host_experience / host_profile）；单项目基线、生效口径与实操避坑请改用 record_memory({ topic, section, text })（默认 scope:"room"）写入本项目活规矩板，跨项目全局原则由群主、EggBot 或后台做梦统一归并。',
+      403,
+    );
+  }
+
+  const saved = mutateMemory(platform.dataRoot, scope, op, { strict: true });
+  if (saved.changed) {
+    platform.rebuildKnowledgeIndex();
+    platform.emit(scope);
+  }
+  const applied = saved.applied?.[0] || null;
+  return {
+    scope,
+    topic: applied?.topic || args.topic,
+    section: applied?.section || null,
+    ...(args.remove === true ? { removed: !applied?.unchanged } : {}),
+    changed: Boolean(saved.changed),
+    entry_count: saved.entry_count,
+    updated_at: saved.updated_at,
+  };
+}
+
+export function applyAutoGroupNaming(platform, roomId, botId, { roomTitle } = {}) {
+  let updatedRoom = null;
+  platform.store.transaction(() => {
+    const room = platform.store.get('rooms', roomId);
+    if (!room || room.archivedAt || room.mode !== 'group' || isBuiltinSystemRoom(room.id)) return;
+    const effectiveLeadId = room.lead_bot_id || (room.members || []).find(member =>
+      member !== 'user' && platform.store.get(botRecords, member)?.built_in_role?.id === groupLeadRole);
+    if (botId && effectiveLeadId && botId !== effectiveLeadId) return;
+
+    const cleanRoomTitle = typeof roomTitle === 'string' ? roomTitle.trim().slice(0, 80) : '';
+    if (room.auto_title_pending && cleanRoomTitle) {
+      const finalRoomName = platform.room.uniqueGroupTitle(cleanRoomTitle, room.id);
+      updatedRoom = platform.store.save('rooms', {
+        id: room.id,
+        name: finalRoomName,
+        auto_title_pending: false,
+        revision: (room.revision ?? 0) + 1,
+      });
+    }
+  });
+  if (updatedRoom) {
+    platform.room.emit('room', platform.room.projectRoom(updatedRoom));
+  }
+  return {
+    room: updatedRoom ? platform.room.projectRoom(updatedRoom) : null,
+    bot: null,
+  };
+}
+
+export function manageWebhooks(platform, args, context) {
+  if (context.session) reject('webhook_forbidden', '执行会话无权直接修改入站 Webhook', 403);
+  const defaultRoomId = context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null;
+  const roomId = args.room !== undefined ? idOf(args.room, 'room') : defaultRoomId;
+  if (!roomId) reject('invalid_arguments', '请指定目标群聊 room（在群内对话时可省略）');
+  const room = platform.store.get('rooms', roomId);
+  if (!room) reject('room_not_found', '会话不存在', 404);
+  if (context.actor.kind !== 'user' && !room.members.includes(context.actor.id)) {
+    reject('webhook_forbidden', '仅当前群聊成员可管理该群的入站 Webhook', 403);
+  }
+  const action = args.action;
+  if (action === 'list') {
+    return { action: 'list', room_id: room.id, items: platform.webhooks.listForRoom(room.id) };
+  }
+  const exposeSecret = context.actor.kind === 'user';
+  if (action === 'create') {
+    return {
+      action: 'create',
+      ...platform.webhooks.create(room.id, {
+        name: args.name,
+        mode: args.mode,
+        bot_id: args.bot_id === null || args.bot_id === undefined ? args.bot_id : idOf(args.bot_id, 'bot'),
+        push_apns: args.push_apns,
+        enabled: args.enabled,
+        instructions: args.instructions,
+      }, { exposeSecret }),
+    };
+  }
+  if (!args.webhook_id) reject('invalid_arguments', `action "${action}" 需要提供 webhook_id（支持 ID、短 ID 或唯一前缀）`);
+  if (action === 'update' || action === 'rotate') {
+    const patch = {};
+    if (args.name !== undefined) patch.name = args.name;
+    if (args.mode !== undefined) patch.mode = args.mode;
+    if (args.bot_id !== undefined) patch.bot_id = args.bot_id === null ? null : idOf(args.bot_id, 'bot');
+    if (args.push_apns !== undefined) patch.push_apns = args.push_apns;
+    if (args.enabled !== undefined) patch.enabled = args.enabled;
+    if (args.instructions !== undefined) patch.instructions = args.instructions;
+    if (action === 'rotate') patch.rotate = true;
+    return { action, ...platform.webhooks.update(room.id, args.webhook_id, patch, { exposeSecret }) };
+  }
+  if (action === 'delete') {
+    return { action: 'delete', ...platform.webhooks.remove(room.id, args.webhook_id) };
+  }
+  if (action === 'test') {
+    return { action: 'test', ...platform.webhooks.test(room.id, args.webhook_id, args.payload) };
+  }
+  if (action === 'logs') {
+    return { action: 'logs', ...platform.webhooks.listLogs(room.id, args.webhook_id, { limit: args.limit }) };
+  }
+  reject('invalid_arguments', `不支持的 manage_webhooks action: ${action}`);
+}

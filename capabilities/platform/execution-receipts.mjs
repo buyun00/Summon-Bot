@@ -1,0 +1,250 @@
+import { keyOf, reject } from './contract.mjs';
+import { callRecords, errorResult, mayAdvanceReceipt } from './calls.mjs';
+import { operationRecords } from '../services/exec-runner.mjs';
+import { sessionRecords, terminal, settledStop, compactPendingInput, extractSessionError } from './execution-records.mjs';
+
+function unconfirmedPiSubmission(call) {
+  if (call.status === 'submitted') return !call.result_ref;
+  if (call.status !== 'unknown') return false;
+  return call.result?.code === 'pi_submission_unconfirmed' ||
+    call.result_ref?.id === keyOf('call', call.id, keyOf('submission', call.id, 'unknown'));
+}
+
+export function bindSubmission(executions, callId, session, context) {
+  if (!session || session.engine === 'pi') {
+    executions.calls.bind(callId, { status: 'submitted', pi_writer_pid: process.pid });
+    return;
+  }
+  executions.store.transaction(() => {
+    executions.calls.reserveExternal(callId);
+    const priority = (session.source_kind === 'autonomous' || session.experiment_id) ? 'autonomous' : 'foreground';
+    const resource = executions.resources.acquire('external', executions.platform.resourceSource(context, session), {
+      id: callId,
+      priority,
+      goal_id: session.task_id || null,
+      mandate_id: session.mandate_id || null,
+      engine_id: session.work_engine?.id || session.engine || null,
+    });
+    executions.calls.bind(callId, { lease_id: resource.id });
+  });
+}
+
+export function pendingPiSubmissions(executions) {
+  return executions.store.db.prepare(`SELECT data FROM records INDEXED BY platform_unfinished_calls WHERE kind='platform-calls'
+    AND json_extract(data,'$.status') IN ('prepared','submitted','unknown') AND json_extract(data,'$.tool') IN ('open_session','send_input')
+    ORDER BY created_at,rowid`).all().flatMap(row => {
+    const call = JSON.parse(row.data);
+    if (!call.target || !unconfirmedPiSubmission(call) || !['open_session', 'send_input'].includes(call.tool)) return [];
+    const target = executions.record(call.target);
+    if (!target) return [];
+    if (call.target.kind === 'session' && target.engine === 'pi' && target.execution_actor?.id) {
+      return [{ call_id: call.id, writer_pid: call.pi_writer_pid, bot_id: target.execution_actor.id, session_id: target.id, conversation_id: target.conversation_id || target.id }];
+    }
+    if (call.target.kind === 'conversation' && target.bot_id) {
+      return [{ call_id: call.id, writer_pid: call.pi_writer_pid, bot_id: target.bot_id, conversation_id: target.id }];
+    }
+    return [];
+  });
+}
+
+export function reconcilePiSubmission(executions, submission, outcome, facts) {
+  return executions.store.transaction(() => {
+    const call = executions.calls.get(submission.call_id);
+    if (!unconfirmedPiSubmission(call)) return true;
+    if (outcome === 'unknown') {
+      if (!call.result_ref) executions.calls.bind(call.id, { status: 'unknown', result: { status: 'unknown', code: 'pi_submission_unconfirmed' }, result_ref: { kind: 'call', id: call.id } });
+      return false;
+    }
+    const session = submission.session_id && executions.record(call.target);
+    if (outcome === 'not_submitted') {
+      const receipt = { status: outcome, position: keyOf('pi', call.id, outcome), safe_to_disconnect: true };
+      if (session?.latest_call_id === call.id) executions.saveFacts(session.id, call.id, receipt);
+      executions.calls.recordReceipt(call.id, receipt, call.target);
+    } else {
+      if (call.status === 'unknown') executions.calls.bind(call.id, { status: 'submitted', result_ref: null });
+      executions.applyResponse(session, call.id, { status: 'submitted', ...facts });
+    }
+    return true;
+  });
+}
+
+export function applyResponse(executions, session, callId, result) {
+  if (typeof result?.status !== 'string') throw new Error('Execution runner did not return a status');
+  const facts = result;
+  executions.store.transaction(() => {
+    const call = executions.calls.get(callId);
+    if (call.result_ref?.kind === 'event') return;
+    if (session) executions.saveFacts(session.id, callId, facts);
+    if (facts.status === 'unknown' && call.status === 'submitted') {
+      executions.calls.recordReceipt(callId, { ...facts, position: keyOf('submission', callId, 'unknown') }, call.target);
+      if (call.lease_id && facts.safe_to_disconnect === true) executions.resources.finish(call.lease_id, { outcome: 'unknown' });
+      return;
+    }
+    if (terminal.has(facts.status)) {
+      executions.calls.bind(callId, { safe_to_disconnect: facts.safe_to_disconnect });
+      executions.calls.finish(callId, facts.status, facts);
+      if (call.lease_id) executions.resources.finish(call.lease_id, { outcome: facts.status });
+    } else {
+      executions.calls.bind(callId, { result: facts, result_ref: { kind: 'call', id: callId } });
+    }
+  });
+  return facts;
+}
+
+export function failedSubmission(executions, session, callId, error) {
+  executions.store.transaction(() => {
+    const call = executions.calls.get(callId);
+    if (call.result_ref?.kind === 'event' && terminal.has(call.status)) return;
+    const known = call.status === 'prepared' || error.beforeSubmit === true || error.definiteFailure === true;
+    const status = known ? 'failed' : 'unknown';
+    const current = session && call.target && executions.record(call.target);
+    if (current?.latest_call_id === callId && call.result_ref?.kind !== 'event') {
+      executions.saveFacts(session.id, callId, { status, safe_to_disconnect: known, code: error?.code, error: error?.message });
+    }
+    if (known) {
+      executions.calls.bind(callId, { status: 'prepared', ...(call.result_ref?.kind !== 'event' && { submission_outcome: 'not_submitted' }) });
+      executions.calls.fail(callId, error);
+      if (current?.group_work && current.engine !== 'pi' && !executions.store.get(operationRecords, callId)) {
+        executions.platform.roomWork.publish(current.id, callId, ['status', 'not_submitted'], { phase: 'execution', status: 'not_submitted', code: error.code, text: error.message?.slice(0, 2000) });
+      }
+    } else if (call.status === 'submitted') {
+      executions.calls.recordReceipt(callId, { status: 'unknown', position: keyOf('submission', callId, 'unknown'), output: errorResult(error) }, call.target);
+    }
+    if (call.lease_id && known) executions.resources.finish(call.lease_id, { outcome: status });
+  });
+}
+
+export function saveFacts(executions, sessionId, callId, facts) {
+  const session = executions.record({ kind: 'session', id: sessionId });
+  if (!session) return;
+  if (Number.isSafeInteger(facts.input_revision) && facts.input_revision < session.input_revision) return session;
+  const status = facts.session_status || facts.status;
+  const ended = settledStop(status, session.engine === 'pi' || facts.safe_to_disconnect === true);
+  const stop_status = ended ? 'stopped' : status === 'unknown' && session.control.stop_status === 'pending' ? 'unknown' : session.control.stop_status;
+  const control = session.control.state === 'paused' ? { ...session.control, stop_status } : session.control;
+  const call = callId ? executions.store.get(callRecords, callId) : null;
+  const pendingInput = facts.pending_input !== undefined ? compactPendingInput(facts.pending_input) : (ended ? [] : session.pending_input || []);
+  const nextError = extractSessionError(facts, status);
+  const clearError = ['completed', 'running', 'submitted', 'idle'].includes(status) && !nextError;
+  const updated = executions.store.save(sessionRecords, {
+    id: sessionId, status, control, submitted_by: call?.submitted_by ?? session.submitted_by ?? null,
+    native: facts.native ? { ...session.native, ...facts.native } : session.native,
+    pending_input: pendingInput,
+    can_steer: facts.can_steer ?? (ended ? false : session.can_steer ?? false),
+    ...(facts.steer_mode ? { steer_mode: facts.steer_mode } : {}),
+    can_continue: facts.can_continue ?? session.can_continue ?? false,
+    ...(facts.waiting_reason !== undefined ? { waiting_reason: facts.waiting_reason } : (ended || status === 'running' ? { waiting_reason: null } : {})),
+    ...(Array.isArray(facts.recent_progress) && facts.recent_progress.length ? { recent_progress: facts.recent_progress } : {}),
+    ...(ended ? { live_progress: null } : {}),
+    ...(nextError ? { last_error: nextError } : clearError ? { last_error: null } : {}),
+    safe_to_disconnect: facts.safe_to_disconnect,
+    ...(session.authority_revoked && ended ? { revocation_stop: 'stopped' } : {}),
+    updated_at: new Date().toISOString(),
+    input_revision: facts.input_revision ?? session.input_revision,
+    latest_call_id: callId || session.latest_call_id || null,
+  });
+  if (control.stop_status !== session.control.stop_status) executions.projectStop({ kind: 'session', id: sessionId }, control);
+  if (ended && !updated.can_continue) executions.cleanupSessionResources(sessionId);
+  return updated;
+}
+
+export function forceStopStaleRoomSessions(executions, roomId, sessionIds = null) {
+  if (!roomId) return 0;
+  const filterSet = Array.isArray(sessionIds) ? new Set(sessionIds) : null;
+  const nowIso = new Date().toISOString();
+  let count = 0;
+  for (const s of executions.liveSessions()) {
+    if (filterSet && !filterSet.has(s.id)) continue;
+    const inRoom = s.origin_room?.id === roomId || (s.space?.kind === 'room' && s.space.id === roomId);
+    if (!inRoom) continue;
+    if (terminal.has(s.status)) continue;
+    executions.store.save(sessionRecords, {
+      id: s.id,
+      status: 'stopped',
+      live_progress: null,
+      pending_input: [],
+      waiting_reason: null,
+      can_steer: false,
+      safe_to_disconnect: true,
+      control: { ...(s.control || {}), stop_status: 'stopped' },
+      updated_at: nowIso,
+    });
+    if (s.latest_call_id) {
+      const c = executions.store.get(callRecords, s.latest_call_id);
+      if (c && !terminal.has(c.status)) {
+        executions.store.save(callRecords, { id: c.id, status: 'stopped', safe_to_disconnect: true });
+        if (c.lease_id) executions.resources.finish(c.lease_id, { outcome: 'stopped' });
+      }
+    }
+    executions.cleanupSessionResources(s.id);
+    count++;
+  }
+  if (count) {
+    executions.platform.emit('execution', { room_id: roomId });
+    executions.platform.emit('room', { id: roomId });
+  }
+  return count;
+}
+
+export function receipt(executions, sessionId, callId, facts) {
+  return executions.store.transaction(() => {
+    const call = executions.calls.get(callId);
+    const target = call.target;
+    const source = sessionId ? { kind: 'session', id: sessionId } : target;
+    if (!executions.sameOperationTarget(source, target, Boolean(facts.native?.run_id))) {
+      reject('call_target_conflict', 'Execution result belongs to another call target', 409);
+    }
+    const eventId = keyOf('call', callId, facts.position ?? facts.id);
+    const existing = executions.store.get('platform-events', eventId);
+    if (existing) return existing;
+    if (call.result_ref?.id === eventId) return executions.calls.synthesizeReceiptEvent(call, eventId);
+    if (call.status === 'not_submitted' || call.status === 'stopped') {
+      return executions.calls.saveReceiptEvent(call, facts, target, facts.position ?? facts.id);
+    }
+    // stop_epoch & goal_revision fences + WorkCase structured turn receipt persistence
+    const currentSession = target?.kind === 'session' ? executions.record(target) : null;
+    const sessionRoomId = currentSession?.origin_room?.id || (currentSession?.space?.kind === 'room' ? currentSession.space.id : null);
+    if (currentSession && terminal.has(facts.status)) {
+      try { executions.platform.cognitionStore?.recordEngineTurnReceipt?.(currentSession, callId, facts); } catch {}
+      try { executions.platform.cognitionResolver?.revokeSessionQueryTokens?.(currentSession.id); } catch {}
+    }
+    const effectiveEpoch = Number.isSafeInteger(call.stop_epoch) ? call.stop_epoch : currentSession?.stop_epoch;
+    if (currentSession && sessionRoomId && Number.isSafeInteger(effectiveEpoch)) {
+      const roomEpoch = executions.platform.deliveries?.roomStopEpoch?.(sessionRoomId) ?? 0;
+      if (effectiveEpoch < roomEpoch) {
+        if (!terminal.has(currentSession.status) && currentSession.latest_call_id === callId) {
+          executions.saveFacts(currentSession.id, callId, { status: 'stopped', session_status: 'stopped', safe_to_disconnect: true, live_progress: null, pending_input: [] });
+        }
+        if (call.lease_id) executions.resources.finish(call.lease_id, { outcome: 'stopped' });
+        return executions.calls.saveReceiptEvent(call, { ...facts, status: 'stopped', stale_stop_epoch: true }, target, facts.position ?? facts.id);
+      }
+    }
+    const effectiveGoalRev = Number.isSafeInteger(call.goal_revision) ? call.goal_revision : currentSession?.goal_revision;
+    const liveTaskForFence = currentSession?.task_id ? executions.platform.tasks?.get?.(currentSession.task_id) : null;
+    if (currentSession && liveTaskForFence && Number.isSafeInteger(effectiveGoalRev) && (liveTaskForFence.goal_revision || 1) > effectiveGoalRev) {
+      if (call.lease_id && terminal.has(facts.status)) executions.resources.finish(call.lease_id, { outcome: facts.status });
+      return executions.calls.saveReceiptEvent(call, { ...facts, stale_goal_revision: true, superseded_by_goal_revision: liveTaskForFence.goal_revision }, target, facts.position ?? facts.id);
+    }
+    const advances = mayAdvanceReceipt(call, facts.status);
+    const session = advances && target?.kind === 'session' ? executions.saveFacts(target.id, callId, facts) : null;
+    const event = executions.calls.recordReceipt(callId, facts, target);
+    if (!advances) return event;
+    if (session?.origin_room) executions.platform.deliveries.noteRoomActivity(session.origin_room.id, 'tool_progress');
+    if (session && terminal.has(facts.status) && facts.status !== 'unknown' && session.origin_room && session.owner?.kind === 'bot') {
+      const ownerBot = executions.platform.store.get('platform-bots', session.owner.id);
+      const roomExists = Boolean(executions.platform.store.get('rooms', session.origin_room.id));
+      const canReachOrigin = roomExists && ownerBot?.enabled && !ownerBot.archivedAt &&
+        executions.platform.canReadSpace(session.owner, session.origin_room);
+      if (!canReachOrigin) {
+        executions.platform.deliverResultToHost?.({
+          reason: !roomExists ? 'origin_room_deleted' : (!ownerBot?.enabled || ownerBot.archivedAt ? 'owner_bot_paused' : 'origin_room_unavailable'),
+          session, callId, status: facts.status, receipt: { kind: 'event', id: event.id },
+        });
+      }
+    }
+    if (call.lease_id && (terminal.has(facts.status) || ['needs_input', 'awaiting_input'].includes(facts.status))) {
+      executions.resources.finish(call.lease_id, { outcome: facts.status });
+    }
+    return event;
+  });
+}

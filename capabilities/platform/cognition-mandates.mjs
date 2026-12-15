@@ -1,0 +1,275 @@
+import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
+import { reject } from './contract.mjs';
+import { mandateRecords, redactText, cleanShort } from './cognition-evidence.mjs';
+
+export function createMandateDraft(cognition, input = {}, actor = { kind: 'user', id: 'user' }) {
+  const title = cleanShort(input.title || '', 120);
+  if (!title) reject('invalid_mandate', 'Mandate title is required');
+  const nowIso = new Date().toISOString();
+  const id = input.mandate_id || `mnd_${randomUUID().slice(0, 12)}`;
+  const validUntil = input.valid_until && Number.isFinite(Date.parse(input.valid_until))
+    ? new Date(Date.parse(input.valid_until)).toISOString()
+    : new Date(Date.now() + 30 * 86_400_000).toISOString();
+  const rec = cognition.store.save(mandateRecords, {
+    id,
+    mandate_id: id,
+    version: 1,
+    title,
+    summary: redactText(input.summary || title, 600),
+    granter: 'user',
+    created_by: actor,
+    source_message_id: input.source_message_id || null,
+    source_card_message_id: input.source_card_message_id || null,
+    room_id: input.room_id || null,
+    scope: {
+      rooms: Array.isArray(input.scope?.rooms) ? input.scope.rooms : [],
+      projects: Array.isArray(input.scope?.projects) ? input.scope.projects : [],
+      workspaces: Array.isArray(input.scope?.workspaces) ? input.scope.workspaces : [],
+      experiment_only: input.scope?.experiment_only !== false,
+    },
+    allowed_actions: Array.isArray(input.allowed_actions) && input.allowed_actions.length
+      ? input.allowed_actions
+      : ['discover', 'local_experiment', 'evaluate'],
+    forbidden_actions: Array.isArray(input.forbidden_actions) && input.forbidden_actions.length
+      ? input.forbidden_actions
+      : ['modify_prod_project', 'publish', 'push_remote', 'extra_billing'],
+    resources: {
+      engines: Array.isArray(input.resources?.engines) ? input.resources.engines : [],
+      yield_to_foreground: input.resources?.yield_to_foreground !== false,
+      max_cost_usd: Number.isFinite(Number(input.resources?.max_cost_usd)) ? Number(input.resources.max_cost_usd) : 0,
+    },
+    frequency_limit: {
+      max_per_period: Number.isSafeInteger(input.frequency_limit?.max_per_period) && input.frequency_limit.max_per_period >= 1
+        ? input.frequency_limit.max_per_period
+        : 1,
+      period_hours: Number.isSafeInteger(input.frequency_limit?.period_hours) && input.frequency_limit.period_hours >= 1
+        ? input.frequency_limit.period_hours
+        : 168,
+    },
+    duration_limit_minutes: Number.isSafeInteger(input.duration_limit_minutes) && input.duration_limit_minutes >= 5
+      ? Math.min(480, input.duration_limit_minutes)
+      : 120,
+    delivery_target: input.delivery_target || 'summon_hub',
+    valid_from: input.valid_from || nowIso,
+    valid_until: validUntil,
+    revocation_rule: cleanShort(input.revocation_rule || '用户随时可暂停或撤销，立即生效并回收在途实验', 200),
+    status: actor?.kind === 'user' && input.activate === true ? 'active' : 'draft',
+    confirmed_at: actor?.kind === 'user' && input.activate === true ? nowIso : null,
+    usage_ledger: { runs: [], total_runs: 0, total_minutes: 0 },
+    created_at: nowIso,
+    updated_at: nowIso,
+  });
+  cognition.emit('mandate', { action: 'created', id: rec.id, status: rec.status });
+  return rec;
+}
+
+export function getMandate(cognition, id) {
+  return id ? (cognition.store.get(mandateRecords, id) || null) : null;
+}
+
+export function listMandates(cognition, { status = null, room_id = null } = {}) {
+  const nowMs = Date.now();
+  return cognition.store.list(mandateRecords)
+    .map(m => (m.status === 'active' && m.valid_until && Date.parse(m.valid_until) <= nowMs ? { ...m, status: 'expired' } : m))
+    .filter(m => (!status || m.status === status) && (!room_id || !m.room_id || m.room_id === room_id))
+    .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
+}
+
+export function confirmMandate(cognition, mandateId, { version = null, actor = { kind: 'user', id: 'user' }, source_message_id = null } = {}) {
+  if (actor?.kind !== 'user') reject('mandate_forbidden', 'Only the user can confirm a standing mandate', 403);
+  const nowIso = new Date().toISOString();
+  const saved = cognition.store.transaction(() => {
+    const current = cognition.store.get(mandateRecords, mandateId);
+    if (!current) reject('mandate_not_found', `Mandate not found: ${mandateId}`, 404);
+    if (version !== null && version !== undefined && current.version !== Number(version)) {
+      reject('mandate_stale', 'Mandate version does not match the version shown to the user', 409, { version: current.version });
+    }
+    if (['revoked', 'expired'].includes(current.status)) {
+      reject('mandate_closed', `Mandate is already ${current.status} and cannot be reactivated`, 409);
+    }
+    if (current.valid_until && Date.parse(current.valid_until) <= Date.now()) {
+      cognition.store.save(mandateRecords, { id: current.id, status: 'expired', updated_at: nowIso });
+      reject('mandate_expired', 'Mandate has expired', 409);
+    }
+    return cognition.store.save(mandateRecords, {
+      id: current.id,
+      status: 'active',
+      confirmed_at: nowIso,
+      confirmed_by: actor,
+      ...(source_message_id ? { confirmed_message_id: source_message_id } : {}),
+      version: current.version + 1,
+      updated_at: nowIso,
+    });
+  });
+  cognition.emit('mandate', { action: 'confirmed', id: saved.id, version: saved.version });
+  return saved;
+}
+
+export function pauseMandate(cognition, mandateId, { actor = { kind: 'user', id: 'user' }, reason = 'paused_by_user' } = {}) {
+  const nowIso = new Date().toISOString();
+  const saved = cognition.store.transaction(() => {
+    const current = cognition.store.get(mandateRecords, mandateId);
+    if (!current) reject('mandate_not_found', `Mandate not found: ${mandateId}`, 404);
+    if (current.status === 'revoked') reject('mandate_revoked', 'Revoked mandate cannot be paused', 409);
+    return cognition.store.save(mandateRecords, {
+      id: current.id,
+      status: 'paused',
+      paused_reason: cleanShort(reason, 180),
+      paused_by: actor,
+      paused_at: nowIso,
+      version: (current.version || 1) + 1,
+      updated_at: nowIso,
+    });
+  });
+  cognition.emit('mandate', { action: 'paused', id: saved.id });
+  return saved;
+}
+
+export function resumeMandate(cognition, mandateId, { version = null, actor = { kind: 'user', id: 'user' } } = {}) {
+  if (actor?.kind !== 'user') reject('mandate_forbidden', 'Only the user can resume a paused mandate', 403);
+  const nowIso = new Date().toISOString();
+  const saved = cognition.store.transaction(() => {
+    const current = cognition.store.get(mandateRecords, mandateId);
+    if (!current) reject('mandate_not_found', `Mandate not found: ${mandateId}`, 404);
+    if (current.status !== 'paused') reject('mandate_not_paused', `Mandate is ${current.status}, not paused`, 409);
+    if (version !== null && version !== undefined && current.version !== Number(version)) {
+      reject('mandate_stale', 'Mandate version mismatch', 409, { version: current.version });
+    }
+    if (current.valid_until && Date.parse(current.valid_until) <= Date.now()) {
+      cognition.store.save(mandateRecords, { id: current.id, status: 'expired', updated_at: nowIso });
+      reject('mandate_expired', 'Mandate has expired', 409);
+    }
+    return cognition.store.save(mandateRecords, {
+      id: current.id,
+      status: 'active',
+      paused_reason: null,
+      version: (current.version || 1) + 1,
+      updated_at: nowIso,
+    });
+  });
+  cognition.emit('mandate', { action: 'resumed', id: saved.id });
+  return saved;
+}
+
+export function revokeMandate(cognition, mandateId, { actor = { kind: 'user', id: 'user' }, reason = 'revoked_by_user' } = {}) {
+  const nowIso = new Date().toISOString();
+  const saved = cognition.store.transaction(() => {
+    const current = cognition.store.get(mandateRecords, mandateId);
+    if (!current) reject('mandate_not_found', `Mandate not found: ${mandateId}`, 404);
+    return cognition.store.save(mandateRecords, {
+      id: current.id,
+      status: 'revoked',
+      revoked_reason: cleanShort(reason, 180),
+      revoked_by: actor,
+      revoked_at: nowIso,
+      version: (current.version || 1) + 1,
+      updated_at: nowIso,
+    });
+  });
+  cognition.emit('mandate', { action: 'revoked', id: saved.id });
+  return saved;
+}
+
+export function checkMandateAuthority(cognition, mandateId, {
+  action = 'local_experiment',
+  expectedVersion = null,
+  engineId = null,
+  roomId = null,
+  workspacePath = null,
+  experimentId = null,
+  nowMs = Date.now(),
+} = {}) {
+  const mandate = cognition.getMandate(mandateId);
+  if (!mandate) return { allowed: false, code: 'mandate_not_found', reason: 'Mandate not found' };
+  if (mandate.status !== 'active') return { allowed: false, code: `mandate_${mandate.status}`, reason: `Mandate status is ${mandate.status}` };
+  if (expectedVersion != null && mandate.version !== expectedVersion) {
+    return { allowed: false, code: 'mandate_version_mismatch', reason: 'Mandate version changed since selection' };
+  }
+  if (mandate.valid_from && Date.parse(mandate.valid_from) > nowMs) {
+    return { allowed: false, code: 'mandate_not_yet_valid', reason: 'Mandate is not yet effective' };
+  }
+  if (mandate.valid_until && Date.parse(mandate.valid_until) <= nowMs) {
+    cognition.store.save(mandateRecords, { id: mandate.id, status: 'expired', updated_at: new Date(nowMs).toISOString() });
+    return { allowed: false, code: 'mandate_expired', reason: 'Mandate has expired' };
+  }
+  if (Array.isArray(mandate.forbidden_actions) && mandate.forbidden_actions.includes(action)) {
+    return { allowed: false, code: 'mandate_action_forbidden', reason: `Action "${action}" is explicitly forbidden by mandate` };
+  }
+  if (Array.isArray(mandate.allowed_actions) && mandate.allowed_actions.length && !mandate.allowed_actions.includes(action)) {
+    return { allowed: false, code: 'mandate_action_not_allowed', reason: `Action "${action}" is outside mandate scope` };
+  }
+  if (engineId && Array.isArray(mandate.resources?.engines) && mandate.resources.engines.length && !mandate.resources.engines.includes(engineId)) {
+    return { allowed: false, code: 'mandate_engine_not_allowed', reason: `Engine "${engineId}" is outside mandate resources` };
+  }
+  // Enforce room scope when the mandate restricts rooms
+  const allowedRooms = Array.isArray(mandate.scope?.rooms) && mandate.scope.rooms.length
+    ? mandate.scope.rooms
+    : (mandate.room_id ? [mandate.room_id] : []);
+  if (allowedRooms.length && roomId && !allowedRooms.includes(roomId)) {
+    return { allowed: false, code: 'mandate_room_forbidden', reason: `Room "${roomId}" is outside mandate scope` };
+  }
+  // Enforce workspace isolation when experiment_only or explicit workspaces are configured
+  if (workspacePath) {
+    const normPath = resolve(String(workspacePath)).toLowerCase();
+    const allowedWorkspaces = Array.isArray(mandate.scope?.workspaces) ? mandate.scope.workspaces.filter(Boolean) : [];
+    const inExperimentDir = normPath.includes('\\experiments\\') || normPath.includes('/experiments/');
+    if (mandate.scope?.experiment_only !== false && !inExperimentDir && !allowedWorkspaces.length) {
+      return { allowed: false, code: 'mandate_workspace_forbidden', reason: 'Mandate restricts writes to isolated experiment directories' };
+    }
+    if (allowedWorkspaces.length && !inExperimentDir) {
+      const permitted = allowedWorkspaces.some(rootDir => {
+        const normRoot = resolve(String(rootDir)).toLowerCase();
+        return normPath === normRoot || normPath.startsWith(normRoot + '\\') || normPath.startsWith(normRoot + '/');
+      });
+      if (!permitted) {
+        return { allowed: false, code: 'mandate_workspace_forbidden', reason: `Workspace "${workspacePath}" is outside mandate scope` };
+      }
+    }
+  }
+  // Check frequency limit in rolling window (allow continuing an already-registered running experimentId!)
+  const runs = Array.isArray(mandate.usage_ledger?.runs) ? mandate.usage_ledger.runs : [];
+  const continuingSameExperiment = Boolean(experimentId && runs.some(r => r.run_id === experimentId && r.status === 'running'));
+  if (!continuingSameExperiment) {
+    const periodMs = (mandate.frequency_limit?.period_hours || 168) * 3_600_000;
+    const maxRuns = mandate.frequency_limit?.max_per_period || 1;
+    const recentRuns = runs.filter(r => (nowMs - Date.parse(r.started_at || 0)) < periodMs);
+    if (recentRuns.length >= maxRuns) {
+      return { allowed: false, code: 'mandate_frequency_exhausted', reason: `Mandate frequency cap reached (${recentRuns.length}/${maxRuns} per ${mandate.frequency_limit.period_hours}h)` };
+    }
+  }
+  return { allowed: true, mandate };
+}
+
+export function recordMandateRun(cognition, mandateId, { run_id = randomUUID(), goal_id = null, duration_minutes = 0, status = 'started', nowIso = new Date().toISOString() } = {}) {
+  return cognition.store.transaction(() => {
+    const current = cognition.store.get(mandateRecords, mandateId);
+    if (!current) return null;
+    const ledger = current.usage_ledger || { runs: [], total_runs: 0, total_minutes: 0 };
+    const runs = Array.isArray(ledger.runs) ? [...ledger.runs] : [];
+    const idx = runs.findIndex(r => r.run_id === run_id);
+    if (idx >= 0) {
+      const deltaMin = Math.max(0, (Number(duration_minutes) || 0) - (runs[idx].duration_minutes || 0));
+      runs[idx] = { ...runs[idx], status, duration_minutes: Number(duration_minutes) || runs[idx].duration_minutes || 0, updated_at: nowIso };
+      return cognition.store.save(mandateRecords, {
+        id: current.id,
+        usage_ledger: {
+          runs: runs.slice(-50),
+          total_runs: ledger.total_runs,
+          total_minutes: Number(((ledger.total_minutes || 0) + deltaMin).toFixed(2)),
+        },
+        updated_at: nowIso,
+      });
+    }
+    runs.push({ run_id, goal_id, status, started_at: nowIso, duration_minutes: Number(duration_minutes) || 0 });
+    return cognition.store.save(mandateRecords, {
+      id: current.id,
+      usage_ledger: {
+        runs: runs.slice(-50),
+        total_runs: (ledger.total_runs || 0) + 1,
+        total_minutes: Number(((ledger.total_minutes || 0) + (Number(duration_minutes) || 0)).toFixed(2)),
+      },
+      updated_at: nowIso,
+    });
+  });
+}

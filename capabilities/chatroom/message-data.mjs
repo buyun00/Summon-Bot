@@ -1,0 +1,235 @@
+import { fail } from '../shared/validation.mjs';
+import { idOf, identity } from '../platform/contract.mjs';
+import { summonHubRoomId } from '../bot-management/roles.mjs';
+
+export function list(value, label, maximum = 100) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > maximum) fail(label + '格式无效');
+  return value;
+}
+
+export function identifier(value, label) {
+  if (typeof value !== 'string' || !value.trim() || value.length > 240) fail(label + '无效');
+  return value;
+}
+
+export function references(value, label, kind) {
+  return list(value, label).map(ref => {
+    if (kind) return { kind, id: idOf(ref, kind) };
+    if (!ref || typeof ref !== 'object' || Array.isArray(ref)) fail(label + '格式无效');
+    const refKind = identifier(ref.kind, '引用类型');
+    if (refKind === 'workspace_file') {
+      const workspace_id = identifier(ref.workspace_id, '工作区 ID');
+      const path = typeof ref.path === 'string' && ref.path.trim() && ref.path.length <= 500 && !/[\\:\p{Cc}]/u.test(ref.path) &&
+        !ref.path.split('/').some(part => !part || part === '.' || part === '..')
+        ? ref.path.trim()
+        : fail('工作区文件路径无效');
+      return { kind: 'workspace_file', workspace_id, path };
+    }
+    return { kind: refKind, id: identifier(ref.id, '引用 ID') };
+  });
+}
+
+export function titleOf(value, fallback) {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'string' || !value.trim() || value.length > 160) fail('会话名称须为 1 至 160 个字符');
+  return value.trim();
+}
+
+export function normalizeRoomNameKey(name) {
+  return String(name ?? '').trim().toLowerCase();
+}
+
+export const refKey = ref => ref?.kind === 'workspace_file'
+  ? JSON.stringify([ref.kind, ref.workspace_id, ref.path])
+  : JSON.stringify([ref?.kind, ref?.id]);
+const VALID_CARD_KINDS = new Set(['relay', 'reminder', 'idea', 'mandate']);
+const VALID_CARD_STATUSES = new Set(['open', 'acked', 'adopted', 'dismissed', 'snoozed', 'confirmed', 'paused', 'revoked']);
+export const VALID_INITIATIVE_POLICIES = new Set(['important_only', 'ambient', 'off']);
+export const VALID_ROOM_PRESENTATIONS = new Set(['work', 'companion']);
+
+export function normalizeDeliveryMeta(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const result_id = cleanCardText(raw.result_id, 200);
+  if (!result_id) return undefined;
+  const rev = Number(raw.result_revision);
+  const result_revision = Number.isSafeInteger(rev) && rev >= 1 ? rev : 1;
+  return { result_id, result_revision };
+}
+
+export function defaultInitiativePolicy(roomId) {
+  return roomId === summonHubRoomId ? 'ambient' : 'important_only';
+}
+
+export function defaultRoomPresentation(roomId) {
+  return roomId === summonHubRoomId ? 'companion' : 'work';
+}
+
+export function migrateLegacyRoomPolicy(room) {
+  const isHub = room.id === summonHubRoomId;
+  const legacy = room.proactivity_tier;
+  let initiative_policy = VALID_INITIATIVE_POLICIES.has(room.initiative_policy) ? room.initiative_policy : null;
+  let room_presentation = VALID_ROOM_PRESENTATIONS.has(room.room_presentation) ? room.room_presentation : null;
+  if (!initiative_policy) {
+    if (legacy === 'engineering') initiative_policy = 'important_only';
+    else if (legacy === 'companion') initiative_policy = 'ambient';
+    else if (legacy === 'off') initiative_policy = 'off';
+    else initiative_policy = defaultInitiativePolicy(room.id);
+  }
+  if (!room_presentation) {
+    if (legacy === 'companion') room_presentation = 'companion';
+    else if (legacy === 'engineering') room_presentation = 'work';
+    else room_presentation = isHub ? 'companion' : 'work';
+  }
+  return { initiative_policy, room_presentation };
+}
+
+function cleanCardText(value, maxLen = 600) {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, maxLen) : undefined;
+}
+
+export function normalizeCard(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) fail('卡片格式无效');
+  const kind = VALID_CARD_KINDS.has(raw.kind) ? raw.kind : fail('卡片类型无效');
+  const status = VALID_CARD_STATUSES.has(raw.status) ? raw.status : 'open';
+  const items = Array.isArray(raw.items)
+    ? raw.items.slice(-10).map(item => {
+        if (!item || typeof item !== 'object') return null;
+        const summary = cleanCardText(item.summary, 400);
+        if (!summary) return null;
+        const itemDeliveryMeta = normalizeDeliveryMeta(item.delivery_meta);
+        return {
+          summary,
+          ...(cleanCardText(item.at, 64) ? { at: cleanCardText(item.at, 64) } : {}),
+          ...(cleanCardText(item.source_message_id, 200) ? { source_message_id: cleanCardText(item.source_message_id, 200) } : {}),
+          ...(cleanCardText(item.source_bot_name, 80) ? { source_bot_name: cleanCardText(item.source_bot_name, 80) } : {}),
+          ...(itemDeliveryMeta ? { delivery_meta: itemDeliveryMeta } : {}),
+        };
+      }).filter(Boolean)
+    : undefined;
+  const cardDeliveryMeta = normalizeDeliveryMeta(raw.delivery_meta);
+  return {
+    kind,
+    status,
+    ...(cleanCardText(raw.title, 140) ? { title: cleanCardText(raw.title, 140) } : {}),
+    ...(cleanCardText(raw.summary, 1600) ? { summary: cleanCardText(raw.summary, 1600) } : {}),
+    ...(cleanCardText(raw.badge, 40) ? { badge: cleanCardText(raw.badge, 40) } : {}),
+    ...(raw.urgent === true ? { urgent: true } : {}),
+    ...(cleanCardText(raw.source_room_id, 200) ? { source_room_id: cleanCardText(raw.source_room_id, 200) } : {}),
+    ...(cleanCardText(raw.source_room_name, 120) ? { source_room_name: cleanCardText(raw.source_room_name, 120) } : {}),
+    ...(cleanCardText(raw.source_message_id, 200) ? { source_message_id: cleanCardText(raw.source_message_id, 200) } : {}),
+    ...(cleanCardText(raw.source_bot_id, 200) ? { source_bot_id: cleanCardText(raw.source_bot_id, 200) } : {}),
+    ...(cleanCardText(raw.source_bot_name, 80) ? { source_bot_name: cleanCardText(raw.source_bot_name, 80) } : {}),
+    ...(cleanCardText(raw.source_key, 200) ? { source_key: cleanCardText(raw.source_key, 200) } : {}),
+    ...(cleanCardText(raw.idea_id, 200) ? { idea_id: cleanCardText(raw.idea_id, 200) } : {}),
+    ...(cleanCardText(raw.mandate_id, 120) ? { mandate_id: cleanCardText(raw.mandate_id, 120) } : {}),
+    ...(Number.isSafeInteger(Number(raw.mandate_version)) ? { mandate_version: Number(raw.mandate_version) } : {}),
+    ...(cleanCardText(raw.suggested_action, 320) ? { suggested_action: cleanCardText(raw.suggested_action, 320) } : {}),
+    ...(cleanCardText(raw.wakeup_id, 200) ? { wakeup_id: cleanCardText(raw.wakeup_id, 200) } : {}),
+    ...(cleanCardText(raw.created_from_at, 64) ? { created_from_at: cleanCardText(raw.created_from_at, 64) } : {}),
+    ...(cleanCardText(raw.status_label, 80) ? { status_label: cleanCardText(raw.status_label, 80) } : {}),
+    ...(cleanCardText(raw.acted_at, 64) ? { acted_at: cleanCardText(raw.acted_at, 64) } : {}),
+    ...(cardDeliveryMeta ? { delivery_meta: cardDeliveryMeta } : {}),
+    ...(items && items.length ? { items } : {}),
+  };
+}
+
+export const directMembers = members => members.length === 2 && members.includes('user');
+export const roomActivity = "(kind='messages' OR (kind='platform-events' AND json_extract(data,'$.type')='work.tool'))";
+export const visibleToUserMessage = `(
+  COALESCE(TRIM(json_extract(data,'$.content')), '') != ''
+  OR COALESCE(TRIM(json_extract(data,'$.details')), '') = ''
+  OR json_array_length(COALESCE(json_extract(data,'$.attachments'), '[]')) > 0
+  OR json_extract(data,'$.prompt') IS NOT NULL
+  OR json_extract(data,'$.promptResponse') IS NOT NULL
+  OR json_extract(data,'$.card') IS NOT NULL
+)`;
+export function isInternalOnlyMessage(message) {
+  if (!message || typeof message !== 'object') return false;
+  const text = String(message.content ?? message.text ?? '').trim();
+  const details = String(message.details ?? '').trim();
+  if (text || !details) return false;
+  if (Array.isArray(message.attachments) && message.attachments.length) return false;
+  if (message.prompt || message.promptResponse || message.prompt_response || message.card) return false;
+  return true;
+}
+
+const IMAGE_MIME_BY_EXT = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+};
+function inferImageMime(name) {
+  if (typeof name !== 'string') return null;
+  const match = name.trim().toLowerCase().match(/(\.[a-z0-9]+)$/);
+  return match ? (IMAGE_MIME_BY_EXT[match[1]] || null) : null;
+}
+export function enrichAttachmentMedia(item) {
+  if (!item || typeof item !== 'object') return item;
+  const inferred = inferImageMime(item.name);
+  const mimeType = item.mimeType || inferred || undefined;
+  let previewUrl = item.previewUrl;
+  if (!previewUrl && !item.unavailable && typeof item.url === 'string' && item.url.startsWith('/api/files/') && (mimeType?.startsWith('image/') || inferred)) {
+    previewUrl = item.url + (item.url.includes('?') ? '&' : '?') + 'preview=1';
+  }
+  return {
+    ...item,
+    ...(mimeType ? { mimeType } : {}),
+    ...(previewUrl ? { previewUrl } : {}),
+  };
+}
+
+export function rowMessage(row, userName) {
+  if (!row) return null;
+  const message = JSON.parse(row.data);
+  const { id, roomId, senderId, senderName, content, details, createdAt, clientId, replyTo, replyAuthorId, callId,
+    forSessionId, originMessageId, taskId, awaitingReply, prompt, promptResponse, promptAnswer, card, excludeFromContext } = message;
+  const author = message.author ?? message.source ?? identity(senderId);
+  const resolvedSenderName = senderId === 'user'
+    ? (typeof userName === 'string' && userName.trim() ? userName.trim() : '用户')
+    : senderName;
+  const normalizedDetails = typeof details === 'string' && details.trim() ? details.trim() : '';
+  const internalOnly = isInternalOnlyMessage(message);
+  return { id, ref: { kind: 'event', id }, kind: 'message', roomId, senderId, ...(resolvedSenderName ? { senderName: resolvedSenderName } : {}), content,
+    ...(normalizedDetails ? { details: normalizedDetails } : {}),
+    ...(internalOnly ? { internalOnly: true } : {}),
+    ...(card ? { card } : {}),
+    ...(excludeFromContext ? { excludeFromContext: true } : {}),
+    createdAt, sequence: row.sequence,
+    author, space: { kind: 'room', id: roomId }, clientId, replyTo, replyAuthorId, callId,
+    ...(forSessionId ? { forSessionId } : {}),
+    ...(originMessageId ? { originMessageId } : {}),
+    ...(taskId ? { taskId } : {}),
+    ...(awaitingReply ? { awaitingReply: true } : {}),
+    ...(prompt ? { prompt } : {}),
+    ...(promptResponse ? { promptResponse } : {}),
+    ...(promptAnswer ? { promptAnswer } : {}),
+    ...(Array.isArray(message.acks) && message.acks.length ? { acks: message.acks } : {}),
+    attachments: (message.attachments ?? []).map(({ id: fileId, name, mimeType, size, revision, url, previewUrl, openUrl, unavailable }) =>
+      enrichAttachmentMedia({ id: fileId, ref: { kind: 'file', id: fileId }, name, mimeType, size, ...(revision !== undefined ? { revision } : {}), url, previewUrl, openUrl, unavailable })),
+    references: message.references ?? [], mentions: message.mentions ?? [] };
+}
+
+export function messageEvent(message) {
+  const author = message.senderId === 'system' ? { kind: 'platform', id: 'platform' } : identity(message.senderId);
+  return { id: message.id, type: 'message', kind: 'event', roomId: message.roomId, space: message.space,
+    author, ...(message.senderName ? { sender_name: message.senderName } : {}), time: message.createdAt, sequence: message.sequence, text: message.content, content: message.content,
+    ...(message.details ? { details: message.details } : {}),
+    ...(message.internalOnly ? { internal_only: true } : {}),
+    mentions: message.mentions, reply_to: message.replyTo, replyAuthorId: message.replyAuthorId,
+    ...(message.forSessionId ? { for_session_id: message.forSessionId } : {}),
+    ...(message.originMessageId ? { origin_message_id: message.originMessageId } : {}),
+    ...(message.taskId ? { task_id: message.taskId } : {}),
+    ...(message.awaitingReply ? { awaiting_reply: true } : {}),
+    ...(message.card ? { card: message.card } : {}),
+    ...(message.excludeFromContext ? { exclude_from_context: true } : {}),
+    ...(message.prompt ? { prompt: message.prompt } : {}),
+    ...(message.promptResponse ? { prompt_response: message.promptResponse } : {}),
+    ...(message.promptAnswer ? { prompt_answer: message.promptAnswer } : {}),
+    attachments: message.attachments, references: message.references, call_id: message.callId };
+}
