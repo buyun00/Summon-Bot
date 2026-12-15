@@ -1,3 +1,4 @@
+import { rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { activeControl, botRecords } from '../bot-management/service.mjs';
 import { groupLeadRole } from '../bot-management/roles.mjs';
@@ -75,11 +76,24 @@ function extractSessionError(facts, status) {
     || (failed && typeof facts.output === 'string' ? facts.output : null);
   const code = facts.code || (typeof facts.output?.code === 'string' ? facts.output.code : null);
   if (!failed && !rawMsg && !code) return null;
-  const message = rawMsg ? modelError(rawMsg) : (exitCode != null ? `退出码 ${exitCode}` : code || `执行状态：${status}`);
+  const message = rawMsg ? modelError(rawMsg).slice(0, 2000) : (exitCode != null ? `退出码 ${exitCode}` : code || `执行状态：${status}`);
   return {
     code: code || (exitCode != null ? `exit_${exitCode}` : status === 'unknown' ? 'execution_unknown' : 'execution_failed'),
     message,
     ...(exitCode != null ? { exit_code: exitCode } : {}),
+  };
+}
+
+function slimStopControl(control) {
+  if (!control || typeof control !== 'object') return control;
+  return {
+    state: control.state,
+    control_version: control.control_version,
+    ...(control.stop_id ? { stop_id: control.stop_id } : {}),
+    ...(control.stop_status ? { stop_status: control.stop_status } : {}),
+    ...(control.requested_by ? { requested_by: control.requested_by } : {}),
+    ...(control.scope ? { scope: control.scope } : {}),
+    ...(control.interrupted_at ? { interrupted_at: control.interrupted_at } : {}),
   };
 }
 
@@ -1088,9 +1102,16 @@ export class Executions {
   projectStop(target, control) {
     const call = control.stop_id && this.store.get('platform-calls', control.stop_id);
     if (call?.tool !== 'stop_session' || !call.result?.targets?.some(item => sameRef(item.target, target))) return;
-    const targets = call.result.targets.map(item => sameRef(item.target, target) ? { ...item, control } : item);
-    const status = targets.every(item => item.control.stop_status === 'stopped') ? 'stopped' : 'stop_requested';
+    const compact = slimStopControl(control);
+    const targets = call.result.targets.map(item => sameRef(item.target, target) ? { ...item, control: compact } : item);
+    const status = targets.every(item => item.control?.stop_status === 'stopped') ? 'stopped' : 'stop_requested';
     this.calls.bind(call.id, { result: { ...call.result, status, targets } });
+  }
+
+  cleanupSessionResources(sessionId) {
+    if (!sessionId || !this.platform?.dataRoot) return;
+    const dir = sessionResourcesDir(this.platform.dataRoot, sessionId);
+    void rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 
   collectOwnedDescendants(rootTarget, context) {
@@ -1178,7 +1199,7 @@ export class Executions {
         };
         this.saveControl(target, control);
       }
-      this.calls.bind(call.id, { target: args.target, status: 'submitted', result: { status: 'interrupting', targets: targets.map(t => ({ target: t, control: this.record(t).control })) } });
+      this.calls.bind(call.id, { target: args.target, status: 'submitted', result: { status: 'interrupting', targets: targets.map(t => ({ target: t, control: slimStopControl(this.record(t).control) })) } });
       return selected;
     });
 
@@ -1238,8 +1259,9 @@ export class Executions {
         this.platform.emit('execution', { ...(roomId ? { room_id: roomId } : {}), session_id: latest.id });
         if (roomId) this.platform.emit('room', { id: roomId });
         try { this.platform.cognitionResolver?.revokeSessionQueryTokens?.(latest.id); } catch {}
+        this.cleanupSessionResources(latest.id);
       }
-      results.push({ target, status: stopStatus, control });
+      results.push({ target, status: stopStatus, control: slimStopControl(control) });
     }
     if (!suppressWake) this.platform.runtime?.wake();
     return this.calls.finish(call.id, 'completed', { status: 'stopped', targets: results });
@@ -1321,6 +1343,7 @@ export class Executions {
       latest_call_id: callId || session.latest_call_id || null,
     });
     if (control.stop_status !== session.control.stop_status) this.projectStop({ kind: 'session', id: sessionId }, control);
+    if (ended && !updated.can_continue) this.cleanupSessionResources(sessionId);
     return updated;
   }
 
@@ -1352,6 +1375,7 @@ export class Executions {
           if (c.lease_id) this.resources.finish(c.lease_id, { outcome: 'stopped' });
         }
       }
+      this.cleanupSessionResources(s.id);
       count++;
     }
     if (count) {
@@ -1372,6 +1396,7 @@ export class Executions {
       const eventId = keyOf('call', callId, facts.position ?? facts.id);
       const existing = this.store.get('platform-events', eventId);
       if (existing) return existing;
+      if (call.result_ref?.id === eventId) return this.calls.synthesizeReceiptEvent(call, eventId);
       if (call.status === 'not_submitted' || call.status === 'stopped') {
         return this.calls.saveReceiptEvent(call, facts, target, facts.position ?? facts.id);
       }

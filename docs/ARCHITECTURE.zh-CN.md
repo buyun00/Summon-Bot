@@ -41,10 +41,10 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 
 | 范围 | 保存什么 | 实现入口 |
 | --- | --- | --- |
-| 群与平台 | `capabilities/chatroom/state.sqlite` 保存群、成员关系、消息，以及平台调用、任务和会话记录。网页和原生端看到的是同一实例的状态。 | [网关中的共享存储](../capabilities/gateway/index.mjs#L212) · [任务状态](../capabilities/platform/tasks.mjs) |
-| 单个 Bot | `bots/<id>/.local/state.sqlite` 保存该成员的收件、主对话和等待记录。同一个 Bot 可以参与多个群，每个群保有单独的对话上下文。 | [Bot 收件箱](../bot/src/storage/inbox.mjs) · [群历史](../bot/src/context/room-history.mjs) |
+| 群与平台 | `capabilities/chatroom/state.sqlite`（启用 `auto_vacuum=INCREMENTAL`）保存群、成员关系、消息，以及精简的平台调用、任务、会话与待办队列（投递与等待按 ID 引用、结算即出队）；二进制及大文本文件按 SHA-256 内容寻址去重落盘至 `capabilities/chatroom/file-blobs/`；增量同步缓存（`IncrementalSync`）与并发配额租约（`HostResources`）仅驻留进程内存；`capabilities/exec-logs/` 按容量与时间上限滚动裁剪，终态临时副本 `capabilities/session-resources/` 随会话结束清理。 | [网关中的共享存储](../capabilities/gateway/index.mjs#L232) · [任务状态](../capabilities/platform/tasks.mjs) · [内容寻址文件](../capabilities/filesystem/files.mjs) |
+| 单个 Bot | `bots/<id>/.local/state.sqlite`（启用 `auto_vacuum=INCREMENTAL`）仅保存活跃收件路由、对话/运行元数据与在途 Run 的按步追加 `transcript_entries`（事件与工具结果在同进程内按引用回查平台单真值，Run 终结后释放过期草稿与已结算路由）。 | [Bot 存储](../bot/src/storage/store.mjs) · [Bot 收件箱](../bot/src/storage/inbox.mjs) · [群历史](../bot/src/context/room-history.mjs) |
 | 长期知识与记忆 | 成员有自己的资料和技能；各群通过 `memory/rooms/<shortKey>.md` 维护项目活规矩板并与工作引擎通过 `SUMMON_PROJECT_MEMORY_FILE` 共读；全局层由 `host-profile.md`、`host-experience.md` 与跨项目长青 `knowledge/` 构成；整理群历史时保留近期原文并以四区配额保底。 | [统一记忆内核](../capabilities/memory/store.mjs) · [成员资料目录](../capabilities/bot-management/folders.mjs) · [共享知识库](../capabilities/knowledge/service.mjs) · [RoomDreamer](../bot/src/runtime/room-dreamer.mjs) |
-| 用量 | `usage.sqlite` 记录 Summon 自身模型调用的用途、模型及可得的 token 数据。供应商的剩余额度来自单独的查询。 | [用量账本](../bot/src/agent/usage.mjs) · [模型连接](MODEL_CONNECTIONS.zh-CN.md) |
+| 用量 | `usage.sqlite`（列化 `model_usage` 表 + `auto_vacuum=INCREMENTAL`）记录 Summon 自身模型调用的用途、模型、归属会话及可得的 token 数据，汇总统计通过原生 SQL `GROUP BY` 聚合。供应商的剩余额度来自单独的查询。 | [用量账本](../bot/src/agent/usage.mjs#L56) · [模型连接](MODEL_CONNECTIONS.zh-CN.md) |
 
 ## 从这里继续读
 

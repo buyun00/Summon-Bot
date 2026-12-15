@@ -300,18 +300,17 @@ export class TaskManager {
     this.platform = platform;
     this.migrated = false;
     this.stagedByRoom = new Map(); // roomId -> Proposal[]
-    const pendingRoom = `CASE WHEN json_extract(data,'$.event.space.kind')='room' THEN json_extract(data,'$.event.space.id')
-      ELSE json_extract(data,'$.event.roomId') END`;
+    const pendingRoom = "json_extract(data,'$.room_id')";
     platform.store.db.exec(`CREATE INDEX IF NOT EXISTS room_tasks_room ON records(json_extract(data,'$.room_id'),created_at) WHERE kind='room-tasks';
       CREATE INDEX IF NOT EXISTS task_session ON records(json_extract(data,'$.task_id')) WHERE kind='platform-sessions';
-      CREATE INDEX IF NOT EXISTS task_room_delivery ON records((${pendingRoom})) WHERE kind='platform-deliveries'
+      CREATE INDEX IF NOT EXISTS task_room_delivery_v2 ON records(${pendingRoom}) WHERE kind='platform-deliveries'
         AND json_extract(data,'$.status') IN ('pending','received','unknown');
       CREATE INDEX IF NOT EXISTS task_handoffs ON records(json_extract(data,'$.taskId'),json_extract(data,'$.roomId'),created_at)
         WHERE kind='messages' AND json_extract(data,'$.taskId') IS NOT NULL`);
-    this.pendingDelivery = platform.store.db.prepare(`SELECT 1 FROM records INDEXED BY task_room_delivery WHERE kind='platform-deliveries'
-      AND json_extract(data,'$.status') IN ('pending','received','unknown') AND (${pendingRoom})=? LIMIT 1`);
-    this.roomPendingDeliveries = platform.store.db.prepare(`SELECT data FROM records INDEXED BY task_room_delivery
-      WHERE kind='platform-deliveries' AND json_extract(data,'$.status') IN ('pending','received','unknown') AND (${pendingRoom})=?`);
+    this.pendingDelivery = platform.store.db.prepare(`SELECT 1 FROM records INDEXED BY task_room_delivery_v2 WHERE kind='platform-deliveries'
+      AND json_extract(data,'$.status') IN ('pending','received','unknown') AND ${pendingRoom}=? LIMIT 1`);
+    this.roomPendingDeliveries = platform.store.db.prepare(`SELECT data FROM records INDEXED BY task_room_delivery_v2
+      WHERE kind='platform-deliveries' AND json_extract(data,'$.status') IN ('pending','received','unknown') AND ${pendingRoom}=?`);
     const times = "json_extract(data,'$.updated_at') AS updated,json_extract(data,'$.created_at') AS created";
     this.taskSessionTimes = platform.store.db.prepare(`SELECT ${times} FROM records
       WHERE kind='platform-sessions' AND json_extract(data,'$.task_id')=?
@@ -2716,12 +2715,10 @@ export class TaskManager {
     const pendingRows = this.roomPendingDeliveries.all(roomId);
     for (const row of pendingRows) {
       const item = JSON.parse(row.data);
-      const ev = item.event;
-      const evRoom = ev?.space?.kind === 'room' ? ev.space.id : ev?.roomId;
-      if (evRoom !== roomId) continue;
-      if (ev?.task_id === task.id) return true;
-      if (ev?.target?.kind === 'session' && sessionSet.has(ev.target.id)) return true;
-      if (ev?.session_id && sessionSet.has(ev.session_id)) return true;
+      if (item.room_id !== roomId) continue;
+      if (item.task_id === task.id || item.parent_task_id === task.id) return true;
+      if (item.target?.kind === 'session' && sessionSet.has(item.target.id)) return true;
+      if (item.session_id && sessionSet.has(item.session_id)) return true;
     }
     return false;
   }

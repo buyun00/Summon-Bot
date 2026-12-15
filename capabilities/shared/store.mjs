@@ -9,7 +9,8 @@ export class RecordStore {
     this.path = path;
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY; PRAGMA wal_autocheckpoint=1000;
+    this.closed = false;
+    this.db.exec(`PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY; PRAGMA wal_autocheckpoint=1000;
       CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id));
       CREATE INDEX IF NOT EXISTS records_kind ON records(kind,created_at);
       CREATE INDEX IF NOT EXISTS records_kind_updated ON records(kind,updated_at);`);
@@ -54,5 +55,10 @@ export class RecordStore {
     try { const value = fn(); if (value?.then) throw new Error('Transactions must be synchronous'); this.db.exec('COMMIT'); return value; }
     catch (error) { this.db.exec('ROLLBACK'); throw error; } finally { this.inTransaction = false; }
   }
-  close() { this.db.close(); }
+  reclaimFreePages(maxPages = 256) {
+    if (this.closed) return;
+    const pages = Math.max(1, Math.min(4096, Math.floor(Number(maxPages) || 256)));
+    try { this.db.exec(`PRAGMA incremental_vacuum(${pages})`); } catch {}
+  }
+  close() { if (!this.closed) { this.db.close(); this.closed = true; } }
 }

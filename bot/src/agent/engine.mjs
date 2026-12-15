@@ -15,6 +15,43 @@ import { createTurnTools, getPiWatch } from './turn-tools.mjs';
 
 const readTools = new Set(['find', 'read']);
 const asError = error => ({ code: error.code || 'operation_failed', message: error.message, status: error.status, details: error.details });
+
+function slimLocalCallArgs(tool, args) {
+  if (!args || typeof args !== 'object') return args;
+  if (readTools.has(tool)) return args;
+  const slim = {};
+  for (const key of ['to', 'target', 'engine', 'room', 'task_id', 'path', 'space', 'kind', 'scope', 'bot', 'action']) {
+    if (args[key] !== undefined) slim[key] = args[key];
+  }
+  if (typeof args.text === 'string' && args.text) slim.text = args.text.slice(0, 500);
+  if (typeof args.work_summary === 'string' && args.work_summary) slim.work_summary = args.work_summary.slice(0, 300);
+  if (typeof args.input === 'string' && args.input) {
+    slim.input = args.input.slice(0, 1500);
+  } else if (args.input && typeof args.input === 'object') {
+    const compact = {};
+    for (const k of ['engine', 'shell', 'script', 'command', 'text', 'node']) {
+      if (typeof args.input[k] === 'string' && args.input[k]) compact[k] = args.input[k].slice(0, 1000);
+    }
+    if (Object.keys(compact).length) slim.input = compact;
+  }
+  return slim;
+}
+
+function slimLocalCallResult(tool, id, result) {
+  if (readTools.has(tool)) return result;
+  if (!result || typeof result !== 'object') return { call_id_ref: id };
+  return {
+    call_id_ref: id,
+    ...(result.sent !== undefined ? { sent: result.sent } : {}),
+    ...(result.executed !== undefined ? { executed: result.executed } : {}),
+    ...(result.message?.id ? { message: { id: result.message.id, ...(result.message.sequence !== undefined ? { sequence: result.message.sequence } : {}) } } : {}),
+    ...(result.target ? { target: result.target } : {}),
+    ...(result.execution_ref ? { execution_ref: result.execution_ref } : {}),
+    ...(result.status ? { status: result.status } : {}),
+    ...(result.code ? { code: result.code } : {}),
+    ...(result.error ? { error: String(result.error).slice(0, 600) } : {}),
+  };
+}
 const SUPERSEDED_FACT_COMPACT_THRESHOLD_CHARS = 24_000;
 const LONG_IDLE_COMPACT_MS = 30 * 60_000;
 const COMPACT_HIGH_WATERMARK_RATIO = 0.65;
@@ -790,12 +827,28 @@ export class BotEngine {
       context = { ...context, messages: workingMessages };
     }
     const lease = this.platform.acquireModel(job.context(), { reserve_tokens: estimate + maxTokens });
+    const inboundRoomId = () => {
+      const candidates = Array.isArray(currentInboundEvents) && currentInboundEvents.length
+        ? currentInboundEvents
+        : (() => {
+            const runRec = job.inbox.run(job.runId);
+            const ids = [...new Set([...(runRec?.injected_event_ids || []), ...(runRec?.pending_event_ids || [])])];
+            return ids.map(id => job.inbox.event(id)).filter(Boolean);
+          })();
+      for (const ev of candidates) {
+        if (typeof ev?.roomId === 'string' && ev.roomId) return ev.roomId;
+        if (ev?.space?.kind === 'room' && typeof ev.space.id === 'string' && ev.space.id) return ev.space.id;
+        if (typeof ev?.origin_room?.id === 'string' && ev.origin_room.id) return ev.origin_room.id;
+      }
+      return null;
+    };
     const usageRoomId = job.conversation.space?.kind === 'room'
       ? job.conversation.space.id
       : (job.conversation.origin_room?.id
         || (job.conversation.session_id
           ? this.platform.executions.record({ kind: 'session', id: job.conversation.session_id })?.origin_room?.id
           : null)
+        || inboundRoomId()
         || null);
     const streamController = purpose === 'conversation' ? new AbortController() : null;
     const streamSignal = streamController ? AbortSignal.any([job.signal, streamController.signal]) : job.signal;
@@ -856,9 +909,10 @@ export class BotEngine {
     const context = job.context();
     const currentViewRevision = job.view?.()?.view_revision ?? null;
     const id = randomUUID();
+    const storedArgs = slimLocalCallArgs(name, this.clean(args));
     const original = { id, model_call_id: modelCallId, tool: name, run_id: runId, conversation_id: context.origin.conversation_id,
       submitted_by: context.actor, execution_actor: context.execution_actor, source_event_ids: context.origin.event_ids,
-      controls: context.controls, view_revision: currentViewRevision, state: 'prepared', args: this.clean(args), prepared_at: now() };
+      controls: context.controls, view_revision: currentViewRevision, state: 'prepared', args: storedArgs, prepared_at: now() };
     inbox.store.putRecord(R.call, original);
     try {
       job.inToolCall = true;
@@ -927,8 +981,9 @@ export class BotEngine {
       }
       const returnWaits = !readTools.has(name) && result?.call_id === id
         ? (result.wait_refs ?? []).filter(wait => ['waiting', 'pending_delivery', 'received'].includes(wait.status)) : [];
+      const storedResult = slimLocalCallResult(name, id, result);
       inbox.store.transaction(() => {
-        inbox.store.putRecord(R.call, { ...persisted, state: returnWaits.length ? 'submitted' : 'completed', result, finished_at: now() });
+        inbox.store.putRecord(R.call, { ...persisted, state: returnWaits.length ? 'submitted' : 'completed', result: storedResult, finished_at: now() });
         inbox.attachReturnWaits(context.origin.conversation_id, runId, returnWaits);
       });
       let modelResult = result;

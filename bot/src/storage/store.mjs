@@ -6,18 +6,26 @@ import { runtimeRecords as R } from './runtime-records.mjs';
 const decode = row => row ? JSON.parse(row.data) : null;
 const historyRecordKinds = [R.event, R.delivery, R.route, R.conversation, R.run, R.wait, R.call, R.transcript, R.checkpoint, R.input, R.fastRead];
 
-/** SQLite stores original transcript entries and their independent processing positions. */
+/** SQLite stores active run transcript entries and independent processing positions. */
 export class BotStore {
   constructor(path, { readOnly = false } = {}) {
     if (path !== ':memory:' && !readOnly) mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path, { readOnly });
+    this.closed = false;
+    this._nextSeq = new Map();
     try {
       this.db.exec('PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;');
       const version = this.db.prepare('PRAGMA user_version').get().user_version;
-      if (version > 1) throw new Error(`Unsupported Bot data schema ${version}`);
+      if (version > 2) throw new Error(`Unsupported Bot data schema ${version}`);
       if (!readOnly) {
-        this.db.exec(`PRAGMA journal_mode=WAL;
+        this.db.exec(`PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL;
           CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(kind,id));
+          CREATE TABLE IF NOT EXISTS transcript_entries(
+            run_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            data TEXT NOT NULL,
+            PRIMARY KEY(run_id, seq)
+          ) WITHOUT ROWID;
           CREATE INDEX IF NOT EXISTS runtime_route_state ON records(json_extract(data,'$.state')) WHERE kind='inbox-route';
           CREATE INDEX IF NOT EXISTS runtime_route_event ON records(json_extract(data,'$.event_id')) WHERE kind='inbox-route';
           CREATE INDEX IF NOT EXISTS runtime_run_conversation ON records(json_extract(data,'$.conversation_id')) WHERE kind='run';
@@ -34,9 +42,20 @@ export class BotStore {
           CREATE INDEX IF NOT EXISTS runtime_call_run ON records(json_extract(data,'$.run_id')) WHERE kind='call';
           CREATE INDEX IF NOT EXISTS runtime_delivery_event ON records(json_extract(data,'$.event_id')) WHERE kind='inbox-delivery';
           CREATE INDEX IF NOT EXISTS runtime_input_pending ON records(json_extract(data,'$.receipt_pending')) WHERE kind='pi-input';
-          PRAGMA user_version=1;`);
+          PRAGMA user_version=2;`);
         this.indexCompletedEvents();
+        this._putRecordStmt = this.db.prepare('INSERT INTO records(kind,id,data) VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data');
+        this._deleteRecordStmt = this.db.prepare('DELETE FROM records WHERE kind=? AND id=?');
+        this._insertTranscriptStmt = this.db.prepare('INSERT INTO transcript_entries(run_id,seq,data) VALUES(?,?,?)');
+        this._deleteTranscriptStmt = this.db.prepare('DELETE FROM transcript_entries WHERE run_id=?');
       }
+      this._getRecordStmt = this.db.prepare('SELECT data FROM records WHERE kind=? AND id=?');
+      this._listRecordsStmt = this.db.prepare('SELECT data FROM records WHERE kind=? ORDER BY rowid');
+      this._maxTranscriptSeqStmt = this.db.prepare('SELECT COALESCE(MAX(seq), -1) AS max_seq FROM transcript_entries WHERE run_id=?');
+      this._getTranscriptStmt = this.db.prepare('SELECT data FROM transcript_entries WHERE run_id=? ORDER BY seq');
+      this._countTranscriptStmt = this.db.prepare('SELECT COUNT(*) AS cnt FROM transcript_entries WHERE run_id=?');
+      this._sliceTranscriptStmt = this.db.prepare('SELECT seq, data FROM transcript_entries WHERE run_id=? AND seq>=? ORDER BY seq LIMIT ?');
+      this._tailTranscriptStmt = this.db.prepare('SELECT seq, data FROM transcript_entries WHERE run_id=? ORDER BY seq DESC LIMIT ?');
     } catch (error) { this.db.close(); throw error; }
   }
 
@@ -95,15 +114,54 @@ export class BotStore {
 
   putRecord(kind, record) {
     if (typeof kind !== 'string' || !kind || typeof record?.id !== 'string' || !record.id) throw new TypeError('Record requires kind and ID');
-    this.db.prepare('INSERT INTO records(kind,id,data) VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data')
-      .run(kind, record.id, JSON.stringify(record));
+    this._putRecordStmt.run(kind, record.id, JSON.stringify(record));
     return record;
   }
 
-  getRecord(kind, id) { return decode(this.db.prepare('SELECT data FROM records WHERE kind=? AND id=?').get(kind, id)); }
+  getRecord(kind, id) { return decode(this._getRecordStmt.get(kind, id)); }
 
-  deleteRecord(kind, id) { return this.db.prepare('DELETE FROM records WHERE kind=? AND id=?').run(kind, id).changes > 0; }
-  listRecords(kind) { return this.db.prepare('SELECT data FROM records WHERE kind=? ORDER BY rowid').all(kind).map(decode); }
+  deleteRecord(kind, id) { return this._deleteRecordStmt.run(kind, id).changes > 0; }
+  listRecords(kind) { return this._listRecordsStmt.all(kind).map(decode); }
+
+  appendTranscriptEntry(runId, message) {
+    let seq = this._nextSeq.get(runId);
+    if (seq === undefined) {
+      seq = Number(this._maxTranscriptSeqStmt.get(runId)?.max_seq ?? -1) + 1;
+    }
+    this._insertTranscriptStmt.run(runId, seq, JSON.stringify(message));
+    this._nextSeq.set(runId, seq + 1);
+    return seq;
+  }
+
+  getTranscript(runId) {
+    return this._getTranscriptStmt.all(runId).map(decode);
+  }
+
+  countTranscript(runId) {
+    return Number(this._countTranscriptStmt.get(runId)?.cnt ?? 0);
+  }
+
+  countTranscriptForRuns(runIds) {
+    if (!runIds?.length) return 0;
+    const placeholders = runIds.map(() => '?').join(',');
+    const row = this.db.prepare(`SELECT COUNT(*) AS cnt FROM transcript_entries WHERE run_id IN (${placeholders})`).get(...runIds);
+    return Number(row?.cnt ?? 0);
+  }
+
+  getTranscriptSlice(runId, fromSeq = 0, limit = 25) {
+    return this._sliceTranscriptStmt.all(runId, fromSeq, limit).map(row => ({ seq: row.seq, message: JSON.parse(row.data) }));
+  }
+
+  getTranscriptTail(runId, limit = 3) {
+    return this._tailTranscriptStmt.all(runId, limit).reverse().map(row => ({ seq: row.seq, message: JSON.parse(row.data) }));
+  }
+
+  deleteTranscript(runId) {
+    this._nextSeq.delete(runId);
+    const changes = Number(this._deleteTranscriptStmt.run(runId).changes);
+    this.deleteRecord(R.transcript, runId);
+    return changes;
+  }
 
   clearHistory() {
     return this.transaction(() => {
@@ -113,8 +171,17 @@ export class BotStore {
         const count = Number(remove.run(kind).changes);
         if (count) records[kind] = count;
       }
+      const entriesRemoved = Number(this.db.prepare('DELETE FROM transcript_entries').run().changes);
+      this._nextSeq.clear();
+      if (entriesRemoved) tables.transcript_entries = entriesRemoved;
       return { tables, records };
     });
+  }
+
+  reclaimFreePages(maxPages = 256) {
+    if (this.closed) return;
+    const pages = Math.max(1, Math.min(4096, Math.floor(Number(maxPages) || 256)));
+    try { this.db.exec(`PRAGMA incremental_vacuum(${pages})`); } catch {}
   }
 
   close() { if (!this.closed) { this.db.close(); this.closed = true; } }

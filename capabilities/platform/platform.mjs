@@ -48,7 +48,7 @@ export class SummonPlatform {
     this.draining = false;
     this.roomActivitySeq = new Map();
     this.roomActivityLog = new Map();
-    this.resources = new HostResources(store);
+    this.resources = new HostResources();
     this.manager = new BotManager({ store, dataRoot, releaseRoot, models, canUseModel: (actor, id) => this.canUseModel(actor, id) });
     this.engines = new EngineManager({ store, dataRoot, releaseRoot });
     this.capabilities = new CapabilityManager({ dataRoot, releaseRoot });
@@ -80,7 +80,8 @@ export class SummonPlatform {
           origin_message_id: session.origin_message_id ?? null,
           owner_conversation_id: session.owner_conversation_id ?? null,
         };
-      } });
+      },
+      resolveMessage: id => this.room?.projectMessage?.(this.room.messageRow.get(id)) || null });
     this.executions = new Executions({ store, platform: this, calls: this.calls, resources: this.resources });
     this.roomWork = new RoomWork(this);
     this.tasks = new TaskManager(this);

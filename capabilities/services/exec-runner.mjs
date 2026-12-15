@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { open, realpath } from 'node:fs/promises';
+import { open, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +27,54 @@ const settled = s => ['completed', 'failed', 'stopped', 'unknown', 'unsupported'
 const DEFAULT_EXEC_TIMEOUT_MS = 180_000;
 const MIN_EXEC_TIMEOUT_MS = 5_000;
 const MAX_EXEC_TIMEOUT_MS = 1_800_000;
+const EXEC_LOG_MAX_BYTES = 100 * 1024 * 1024;
+const EXEC_LOG_MAX_AGE_MS = 14 * 24 * 3600_000;
+const SESSION_RESOURCE_STALE_MS = 24 * 3600_000;
+
+function trimHeadTail(text, headChars, tailChars) {
+  if (typeof text !== 'string' || text.length <= headChars + tailChars) return { text, truncated: false };
+  return {
+    text: `${text.slice(0, headChars)}\n...[truncated ${text.length - headChars - tailChars} chars; read full log via session cursor]...\n${text.slice(-tailChars)}`,
+    truncated: true,
+    total_chars: text.length,
+  };
+}
+
+function slimOperationResult(result, opId, maxText = 4096) {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
+  const head = Math.floor(maxText * 0.35);
+  const tail = maxText - head;
+  const out = { ...result };
+  let truncated = false;
+  if (typeof out.text === 'string' && out.text.length > maxText) {
+    const trimmed = trimHeadTail(out.text, head, tail);
+    out.text = trimmed.text;
+    out.total_chars = trimmed.total_chars;
+    truncated = true;
+  }
+  if (typeof out.stderr === 'string' && out.stderr.length > 2048) {
+    out.stderr = out.stderr.slice(-2048);
+    truncated = true;
+  }
+  const serialized = JSON.stringify(out);
+  if (serialized.length > maxText + 2048) {
+    return {
+      ...(typeof out.text === 'string' ? { text: trimHeadTail(out.text, head, tail).text } : {}),
+      ...(typeof out.stderr === 'string' ? { stderr: out.stderr.slice(-2048) } : {}),
+      ...(out.status ? { status: out.status } : {}),
+      ...(out.code ? { code: out.code } : {}),
+      ...(out.error ? { error: String(out.error).slice(0, 1024) } : {}),
+      truncated: true,
+      log_op_id: opId,
+      total_chars: out.total_chars ?? serialized.length,
+    };
+  }
+  if (truncated) {
+    out.truncated = true;
+    out.log_op_id = opId;
+  }
+  return out;
+}
 
 function rejectUnsubmitted(code, message) {
   throw Object.assign(new Error(message), { code, status: 409, beforeSubmit: true });
@@ -179,8 +227,21 @@ export function detectQuotaExhausted(text) {
   };
 }
 
+const PS_UTF8_PREAMBLE = 'try { [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}; $OutputEncoding = [System.Text.UTF8Encoding]::new($false)';
+const PS_PARAM_PREFIX_RE = /^(?:\s*(?:<#[\s\S]*?#>|#[^\r\n]*(?:\r?\n|$)))*\s*(?:\[CmdletBinding\b|param\s*\()/i;
+const PS_USING_PREFIX_RE = /^(?:\s*(?:<#[\s\S]*?#>|#[^\r\n]*(?:\r?\n|$)))*\s*using\s+(?:namespace|module|assembly)\b/i;
+
+function wrapWindowsPowerShellUtf8(script) {
+  if (!windows || typeof script !== 'string' || !script) return script;
+  if (PS_USING_PREFIX_RE.test(script)) return script;
+  if (PS_PARAM_PREFIX_RE.test(script)) return `${PS_UTF8_PREAMBLE}\n& {\n${script}\n}`;
+  return `${PS_UTF8_PREAMBLE}\n${script}`;
+}
+
 function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId = null, releaseRoot = null, nativeSearch = null, originRoomId = null, secretsService = null, { cognitionQuery = null, autonomousIsolation = false } = {}) {
   const env = cleanEnvironment();
+  if (env.PYTHONUTF8 === undefined) env.PYTHONUTF8 = '1';
+  if (env.PYTHONIOENCODING === undefined) env.PYTHONIOENCODING = 'utf-8';
   for (const key of ['CODEX_HOME', 'GROK_HOME', 'GROK_AUTH_PATH', 'CLAUDE_CONFIG_DIR', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) {
     if (process.env[key]) env[key] = process.env[key];
   }
@@ -753,7 +814,7 @@ export class ExecRunner {
         ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
         : '/bin/sh',
       args: windows
-        ? ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(shellText, 'utf16le').toString('base64')]
+        ? ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(wrapWindowsPowerShellUtf8(shellText), 'utf16le').toString('base64')]
         : ['-c', shellText],
       cwd, env, secrets, placeholderMap,
       protocol: 'stdin',
@@ -1057,7 +1118,7 @@ export class ExecRunner {
 
     if (live.protocol === 'summon-jsonl') {
       child.stdout.setEncoding('utf8'); child.stdout.on('data', onStdout);
-      child.stderr.setEncoding('utf8'); child.stderr.on('data', onStderr);
+      pipeNativeText(child.stderr, onStderr);
     } else {
       pipeNativeText(child.stdout, onStdout);
       pipeNativeText(child.stderr, onStderr);
@@ -1121,6 +1182,9 @@ export class ExecRunner {
         const text = live.stdoutTail.trim(), stderr = cleanedStderr;
         if (text || stderr) result = { ...(text ? { text } : {}), ...(stderr ? { stderr } : {}) };
       }
+      const storedError = typeof error === 'string' && error.length > 2048 ? error.slice(0, 2048) : error;
+      const storedResult = slimOperationResult(result, opId, 4096);
+      const liveReceiptResult = slimOperationResult(result, opId, 12_288);
 
       const saved = this.store.save(operationRecords, {
         id: opId, status, pending: [],
@@ -1130,11 +1194,12 @@ export class ExecRunner {
         ...(timedOut ? { timed_out: true } : {}),
         ...(quotaHit ? { quota_exhausted: true, ...(quotaHit.retryAfterMs ? { retry_after_ms: quotaHit.retryAfterMs } : {}) } : {}),
         ...(live.recentProgress.length ? { recent_progress: live.recentProgress } : {}),
-        error, result,
+        error: storedError, result: storedResult,
         finished_at: new Date().toISOString(),
       });
       if (!live.suppressReceipt) {
-        void this.publishReceipt(saved, restarted ? 'terminal:interrupted_by_restart' : timedOut ? 'terminal:timeout' : quotaHit ? 'terminal:quota_exhausted' : `terminal:${status}`);
+        const receiptOp = liveReceiptResult && liveReceiptResult !== storedResult ? { ...saved, result: liveReceiptResult } : saved;
+        void this.publishReceipt(receiptOp, restarted ? 'terminal:interrupted_by_restart' : timedOut ? 'terminal:timeout' : quotaHit ? 'terminal:quota_exhausted' : `terminal:${status}`);
       }
       const finishedEngineId = launch.originExecInput?.engine;
       if (finishedEngineId && !restarted && (status === 'completed' || status === 'failed')) {
@@ -1640,6 +1705,87 @@ export class ExecRunner {
       if (!this.running.has(session_id)) active.push({ kind: 'exec', id, session_id, status: 'starting', safe_to_disconnect: false });
     }
     return { active, ready: active.length === 0 };
+  }
+
+  async pruneExecLogs({ maxBytes = EXEC_LOG_MAX_BYTES, maxAgeMs = EXEC_LOG_MAX_AGE_MS } = {}) {
+    if (this.closing || !this.dataRoot) return { removedOps: 0, removedResources: 0 };
+    const activeOpIds = new Set([
+      ...[...this.running.values()].map(live => live.opId),
+      ...this.starting.values(),
+    ]);
+    const nowMs = Date.now();
+    let removedOps = 0;
+    const logsRoot = join(this.dataRoot, 'capabilities', 'exec-logs');
+    if (existsSync(logsRoot)) {
+      const entries = [];
+      let totalBytes = 0;
+      let dirents = [];
+      try { dirents = await readdir(logsRoot, { withFileTypes: true }); } catch {}
+      for (const dirent of dirents) {
+        if (!dirent.isDirectory()) continue;
+        const opId = dirent.name;
+        const dirPath = join(logsRoot, opId);
+        let dirBytes = 0;
+        let newestMtime = 0;
+        try {
+          const dirStat = await stat(dirPath);
+          newestMtime = dirStat.mtimeMs;
+          const files = await readdir(dirPath, { withFileTypes: true });
+          for (const f of files) {
+            if (!f.isFile()) continue;
+            try {
+              const st = await stat(join(dirPath, f.name));
+              dirBytes += st.size;
+              if (st.mtimeMs > newestMtime) newestMtime = st.mtimeMs;
+            } catch {}
+          }
+        } catch { continue; }
+        totalBytes += dirBytes;
+        if (!activeOpIds.has(opId)) {
+          entries.push({ opId, dirPath, bytes: dirBytes, mtimeMs: newestMtime });
+        }
+      }
+      entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+      for (const item of entries) {
+        const expired = (nowMs - item.mtimeMs) > maxAgeMs;
+        if (!expired && totalBytes <= maxBytes) break;
+        try {
+          await rm(item.dirPath, { recursive: true, force: true });
+          totalBytes = Math.max(0, totalBytes - item.bytes);
+          removedOps++;
+        } catch {}
+      }
+    }
+
+    let removedResources = 0;
+    const resourcesRoot = join(this.dataRoot, 'capabilities', 'session-resources');
+    if (existsSync(resourcesRoot)) {
+      let dirents = [];
+      try { dirents = await readdir(resourcesRoot, { withFileTypes: true }); } catch {}
+      for (const dirent of dirents) {
+        if (!dirent.isDirectory()) continue;
+        const sid = dirent.name;
+        if (this.running.has(sid) || this.starting.has(sid)) continue;
+        const sess = this.store.get(executionRecords, sid);
+        const isTerminal = !sess || settled(sess.status) || sess.status === 'idle';
+        if (!isTerminal) continue;
+        const dirPath = join(resourcesRoot, sid);
+        let stale = !sess || !sess.can_continue;
+        if (!stale) {
+          try {
+            const st = await stat(dirPath);
+            if (nowMs - st.mtimeMs > SESSION_RESOURCE_STALE_MS) stale = true;
+          } catch {}
+        }
+        if (stale) {
+          try {
+            await rm(dirPath, { recursive: true, force: true });
+            removedResources++;
+          } catch {}
+        }
+      }
+    }
+    return { removedOps, removedResources };
   }
 
   async close() {

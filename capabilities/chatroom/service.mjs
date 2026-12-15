@@ -1505,6 +1505,9 @@ export class ChatroomService {
         });
       });
       if (!content.trim() && !trimmedDetails && !attachments.length && !refs.length && !prompt && !promptRes && !card) fail('请填写正文或技术明细，或添加附件、引用或选择框');
+      if (actor !== 'user' && actor !== 'system' && (Boolean(prompt) || input.awaiting_reply === true) && !content.trim()) {
+        fail('发送交互选择框（prompt）或等待用户回复（awaiting_reply: true）时，必须在 text 中填写 1–2 句面向用户的简明背景或结论，不要留空或把摘要藏在折叠的 details 里');
+      }
       const forSessionId = input.for_session_id ? identifier(input.for_session_id, '关联会话 ID') : null;
       const [originRef] = input.origin_message_id === undefined ? [] : references([input.origin_message_id], '关联原消息', 'event');
       const originMessageId = originRef?.id ?? parent?.originMessageId ?? (parent?.senderId === 'user' ? parent.id : null);

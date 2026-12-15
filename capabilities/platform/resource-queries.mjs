@@ -760,7 +760,7 @@ export async function read(platform, args, context) {
       return platform.room.read(roomReadArgs, context.actor.id, { allowCrossRoomGroup: context.actor.kind === 'bot' });
     }
     case 'event': {
-      const event = platform.store.get('platform-events', ref.id);
+      const event = platform.store.get('platform-events', ref.id) ?? platform.calls.resolveReceiptEvent(ref.id);
       return event ?? platform.room.read(args, context.actor.id, { allowCrossRoomGroup: context.actor.kind === 'bot' });
     }
     case 'file': return platform.files.readObject(ref.id, context, args.cursor, args.limit, args.revision);

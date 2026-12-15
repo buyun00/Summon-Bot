@@ -136,106 +136,80 @@ function readCursor(cursor) {
   } catch { return null; }
 }
 
-/** Durable transport cache; never modifies the underlying business records. */
+/** In-memory incremental transport cache; never writes to SQLite or modifies business records. */
 export class IncrementalSync {
-  constructor(store, { historyLimit = 1024, maxScopeBytes = 4 * 1024 * 1024 } = {}) {
-    this.store = store;
-    this.historyLimit = Math.max(1, Math.min(4096, Math.floor(Number(historyLimit) || 1024)));
+  constructor({ historyLimit = 512, maxScopeBytes = 4 * 1024 * 1024, maxScopes = 32 } = {}) {
+    this.historyLimit = Math.max(1, Math.min(4096, Math.floor(Number(historyLimit) || 512)));
     this.maxScopeBytes = Math.max(256 * 1024, Math.floor(Number(maxScopeBytes) || 4 * 1024 * 1024));
-    this.scopeBytes = new Map();
-    this.scopeCache = new Map();
-    store.db.exec(`
-      CREATE TABLE IF NOT EXISTS sync_scopes_v1 (
-        scope TEXT PRIMARY KEY, epoch TEXT NOT NULL, revision INTEGER NOT NULL, snapshot TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS sync_journal_v1 (
-        scope TEXT NOT NULL, revision INTEGER NOT NULL, patch TEXT NOT NULL,
-        PRIMARY KEY (scope, revision)
-      );
-    `);
-    this.readScope = store.db.prepare('SELECT epoch, revision, snapshot FROM sync_scopes_v1 WHERE scope = ?');
-    this.writeScope = store.db.prepare(`INSERT INTO sync_scopes_v1(scope,epoch,revision,snapshot) VALUES(?,?,?,?)
-      ON CONFLICT(scope) DO UPDATE SET epoch=excluded.epoch, revision=excluded.revision, snapshot=excluded.snapshot`);
-    this.writePatch = store.db.prepare('INSERT INTO sync_journal_v1(scope,revision,patch) VALUES(?,?,?)');
-    this.readPatches = store.db.prepare(`SELECT revision,octet_length(patch) AS bytes,
-      CASE WHEN octet_length(patch)<=? THEN patch END AS patch FROM sync_journal_v1
-      WHERE scope=? AND revision>? AND revision<=? ORDER BY revision`);
-    this.scopeJournalSizes = store.db.prepare('SELECT revision, octet_length(patch) AS bytes FROM sync_journal_v1 WHERE scope = ? ORDER BY revision DESC');
-    this.prunePatches = store.db.prepare('DELETE FROM sync_journal_v1 WHERE scope = ? AND revision <= ?');
-    for (const { scope } of store.db.prepare('SELECT DISTINCT scope FROM sync_journal_v1').all()) {
-      this.pruneScopeBudget(scope);
-    }
+    this.maxScopes = Math.max(4, Math.min(256, Math.floor(Number(maxScopes) || 32)));
+    this.scopes = new Map();
   }
 
-  pruneScopeBudget(scope) {
-    let used = 0;
-    let cutoff = null;
-    for (const row of this.scopeJournalSizes.iterate(scope)) {
-      if (used + row.bytes > this.maxScopeBytes) {
-        cutoff = row.revision;
-        break;
+  touchScope(scope, state) {
+    this.scopes.delete(scope);
+    this.scopes.set(scope, state);
+    if (this.scopes.size > this.maxScopes) {
+      for (const key of this.scopes.keys()) {
+        if (key !== 'state') {
+          this.scopes.delete(key);
+          if (this.scopes.size <= this.maxScopes) break;
+        }
       }
-      used += row.bytes;
     }
-    if (cutoff !== null) this.prunePatches.run(scope, cutoff);
-    this.scopeBytes.set(scope, used);
   }
 
   respond(scope, snapshot, since, { taskDeltas = false } = {}) {
     const collectionPaths = scope === 'state' ? STATE_COLLECTIONS
       : scope.startsWith('room:') ? ROOM_COLLECTIONS : null;
     if (!collectionPaths) throw new TypeError('Unknown incremental sync scope');
-    // Normalize once so undefined fields cannot differ from their persisted JSON.
+    // Normalize once so undefined fields cannot differ from their JSON representation.
     const serialized = JSON.stringify(snapshot);
     let normalized;
     const current = () => normalized ??= JSON.parse(serialized);
-    return this.store.transaction(() => {
-      let state = this.scopeCache.get(scope) || this.readScope.get(scope);
-      if (!state) {
-        state = { epoch: randomUUID(), revision: 1, snapshot: serialized };
-        this.writeScope.run(scope, state.epoch, state.revision, serialized);
-        this.scopeCache.set(scope, state);
-      } else if (state.snapshot !== serialized) {
-        const patch = diffSnapshots(JSON.parse(state.snapshot), current(), collectionPaths);
-        if (patch.taskPatches || Object.keys(patch.values).length || Object.keys(patch.collections).length) {
-          state = { epoch: state.epoch, revision: state.revision + 1, snapshot: serialized };
-          const patchJson = JSON.stringify(patch);
-          this.writePatch.run(scope, state.revision, patchJson);
-          this.prunePatches.run(scope, state.revision - this.historyLimit);
-          const tracked = this.scopeBytes.get(scope);
-          const nextBytes = tracked === undefined ? Infinity : tracked + Buffer.byteLength(patchJson);
-          if (nextBytes > this.maxScopeBytes) this.pruneScopeBudget(scope);
-          else this.scopeBytes.set(scope, nextBytes);
-        } else {
-          state = { epoch: state.epoch, revision: state.revision, snapshot: serialized };
+
+    let state = this.scopes.get(scope);
+    if (!state) {
+      state = { epoch: randomUUID(), revision: 1, snapshot: serialized, patches: [], totalBytes: 0 };
+      this.touchScope(scope, state);
+    } else if (state.snapshot !== serialized) {
+      const patch = diffSnapshots(JSON.parse(state.snapshot), current(), collectionPaths);
+      if (patch.taskPatches || Object.keys(patch.values).length || Object.keys(patch.collections).length) {
+        state.revision += 1;
+        const bytes = Buffer.byteLength(JSON.stringify(patch));
+        state.patches.push({ revision: state.revision, bytes, patch });
+        state.totalBytes += bytes;
+        while (state.patches.length > this.historyLimit || state.totalBytes > this.maxScopeBytes) {
+          const dropped = state.patches.shift();
+          if (!dropped) break;
+          state.totalBytes = Math.max(0, state.totalBytes - dropped.bytes);
         }
-        this.writeScope.run(scope, state.epoch, state.revision, serialized);
-        this.scopeCache.set(scope, state);
-      } else if (!this.scopeCache.has(scope)) {
-        this.scopeCache.set(scope, state);
       }
-      if (this.scopeCache.size > 32) {
-        const oldest = this.scopeCache.keys().next().value;
-        if (oldest && oldest !== 'state') this.scopeCache.delete(oldest);
-      }
-      const cursor = Buffer.from(JSON.stringify({ v: 1, s: scope, e: state.epoch, r: state.revision })).toString('base64url');
-      const sync = { version: 1, scope, cursor, reset: false };
-      const requested = readCursor(since);
-      const reset = () => ({ sync: { ...sync, reset: true }, snapshot: current() });
-      if (!requested || requested.s !== scope || requested.e !== state.epoch || requested.r > state.revision) return reset();
-      if (requested.r === state.revision) return { sync, patch: emptyPatch() };
-      // A reconnect can span many large revisions written by an older client.
-      // Stop reading as soon as the current snapshot costs less than the journal.
-      const budget = Buffer.byteLength(serialized), patches = [];
-      let bytes = 0, revision = requested.r;
-      for (const row of this.readPatches.iterate(budget, scope, requested.r, state.revision)) {
-        bytes += row.bytes;
-        revision++;
-        if (row.revision !== revision || bytes > budget) return reset();
-        patches.push(JSON.parse(row.patch));
-      }
-      if (revision !== state.revision) return reset();
-      return { sync, patch: combinePatches(patches, current(), taskDeltas) };
-    });
+      state.snapshot = serialized;
+      this.touchScope(scope, state);
+    } else {
+      this.touchScope(scope, state);
+    }
+
+    const cursor = Buffer.from(JSON.stringify({ v: 1, s: scope, e: state.epoch, r: state.revision })).toString('base64url');
+    const sync = { version: 1, scope, cursor, reset: false };
+    const requested = readCursor(since);
+    const reset = () => ({ sync: { ...sync, reset: true }, snapshot: current() });
+    if (!requested || requested.s !== scope || requested.e !== state.epoch || requested.r > state.revision) return reset();
+    if (requested.r === state.revision) return { sync, patch: emptyPatch() };
+
+    const budget = Buffer.byteLength(serialized);
+    const patches = [];
+    let bytes = 0;
+    let revision = requested.r;
+    for (const entry of state.patches) {
+      if (entry.revision <= requested.r) continue;
+      if (entry.revision > state.revision) break;
+      revision++;
+      bytes += entry.bytes;
+      if (entry.revision !== revision || bytes > budget) return reset();
+      patches.push(entry.patch);
+    }
+    if (revision !== state.revision) return reset();
+    return { sync, patch: combinePatches(patches, current(), taskDeltas) };
   }
 }

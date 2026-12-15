@@ -1,5 +1,5 @@
 import { chmod, copyFile, lstat, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { closeSync, createReadStream, lstatSync, openSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, posix, resolve } from 'node:path';
@@ -12,6 +12,8 @@ import { assertRevision, keyOf, reject, sameRef } from '../platform/contract.mjs
 export const files = 'platform-files';
 export const fileRevisions = 'platform-file-revisions';
 const maximumFileBytes = 20 * 1024 * 1024;
+const INLINE_TEXT_MAX_BYTES = 16 * 1024;
+const SHA256_RE = /^[0-9a-f]{64}$/;
 
 function rejectFileSize(size) {
   reject('file_too_large', `File exceeds the storage size limit of ${maximumFileBytes} bytes`, 413,
@@ -31,13 +33,16 @@ export class Files {
     this.modelImgCacheDir = dataRoot
       ? join(resolve(dataRoot), 'capabilities', 'chatroom', 'model-img-cache')
       : (attachments?.root ? join(dirname(attachments.root), 'model-img-cache') : join(tmpdir(), 'summon-model-img-cache'));
+    this.blobRoot = dataRoot
+      ? join(resolve(dataRoot), 'capabilities', 'chatroom', 'file-blobs')
+      : (attachments?.root ? join(dirname(attachments.root), 'file-blobs') : join(tmpdir(), 'summon-file-blobs'));
     store.db.exec(`CREATE INDEX IF NOT EXISTS platform_files_by_space ON records(
       json_extract(data,'$.space.kind'),json_extract(data,'$.space.id'),created_at) WHERE kind='platform-files';
       CREATE INDEX IF NOT EXISTS platform_files_shared ON records(created_at)
       WHERE kind='platform-files' AND json_array_length(json_extract(data,'$.shared_rooms'))>0;
       CREATE INDEX IF NOT EXISTS platform_file_revisions_by_file ON records(
       json_extract(data,'$.file_id'),created_at) WHERE kind='platform-file-revisions'`);
-    const metadata = "json_remove(data,'$.blob','$.content') AS data";
+    const metadata = "json_remove(data,'$.content') AS data";
     this.fileMetadata = store.db.prepare(`SELECT ${metadata} FROM records WHERE kind='platform-files' ORDER BY created_at,rowid`);
     this.spaceFileMetadata = store.db.prepare(`SELECT ${metadata} FROM records
       WHERE kind='platform-files' AND json_extract(data,'$.space.kind')=? AND json_extract(data,'$.space.id')=?
@@ -71,6 +76,78 @@ export class Files {
   }
 
   get(id) { return this.store.get(files, id); }
+
+  blobPath(sha256) {
+    if (typeof sha256 !== 'string' || !SHA256_RE.test(sha256)) {
+      reject('file_not_found', 'File content reference is invalid', 404);
+    }
+    return join(this.blobRoot, sha256.slice(0, 2), sha256);
+  }
+
+  writeBlobSync(bytes) {
+    const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes, 'utf8');
+    const sha256 = createHash('sha256').update(buf).digest('hex');
+    const target = this.blobPath(sha256);
+    if (!existsSync(target)) {
+      const dir = dirname(target);
+      mkdirSync(dir, { recursive: true });
+      const temp = join(dir, `.tmp-${randomUUID()}`);
+      let committed = false;
+      try {
+        writeFileSync(temp, buf);
+        try {
+          renameSync(temp, target);
+          committed = true;
+        } catch (err) {
+          if (existsSync(target)) committed = true;
+          else throw err;
+        }
+      } finally {
+        if (!committed) { try { unlinkSync(temp); } catch {} }
+        else { try { if (existsSync(temp)) unlinkSync(temp); } catch {} }
+      }
+    }
+    return sha256;
+  }
+
+  readBlobSync(sha256) {
+    try { return readFileSync(this.blobPath(sha256)); }
+    catch (error) {
+      if (error.code === 'ENOENT') reject('file_not_found', 'File content is unavailable', 404);
+      throw error;
+    }
+  }
+
+  async readBlob(sha256) {
+    try { return await readFile(this.blobPath(sha256)); }
+    catch (error) {
+      if (error.code === 'ENOENT') reject('file_not_found', 'File content is unavailable', 404);
+      throw error;
+    }
+  }
+
+  async readBlobHeader(sha256, maxBytes = 64) {
+    let handle;
+    try { handle = await open(this.blobPath(sha256), 'r'); }
+    catch (error) {
+      if (error.code === 'ENOENT') reject('file_not_found', 'File content is unavailable', 404);
+      throw error;
+    }
+    try {
+      const buf = Buffer.alloc(maxBytes);
+      const { bytesRead } = await handle.read(buf, 0, maxBytes, 0);
+      return buf.subarray(0, bytesRead);
+    } finally { await handle.close(); }
+  }
+
+  readTextContentSync(file) {
+    if (!file) return undefined;
+    if (typeof file.content === 'string') return file.content;
+    if (file.blob_sha256 && file.blob_encoding === 'utf8') {
+      return this.readBlobSync(file.blob_sha256).toString('utf8');
+    }
+    return undefined;
+  }
 
   async collectWorkspaceFile(source, path, workspace, protectedDirectories) {
     const name = filePath(path);
@@ -371,15 +448,20 @@ export class Files {
 
   read(id, context, cursor, limit, revision = undefined) {
     const { file, projection } = this.getProjection(id, context, revision);
-    return this.pageText(projection, file?.content, cursor, limit);
+    return this.pageText(projection, this.readTextContentSync(file), cursor, limit);
   }
 
   async readObject(id, context, cursor, limit, revision = undefined) {
     const { file, projection } = this.getProjection(id, context, revision);
-    if (file && !file.attachment_id && file.blob == null) return this.pageText(projection, file.content, cursor, limit);
+    if (file && !file.attachment_id && (!file.blob_sha256 || file.blob_encoding === 'utf8')) {
+      const text = typeof file.content === 'string'
+        ? file.content
+        : (file.blob_sha256 ? (await this.readBlob(file.blob_sha256)).toString('utf8') : undefined);
+      return this.pageText(projection, text, cursor, limit);
+    }
     if (context.imageInput) {
       const attachment = file?.attachment_id ? this.attachments.get(file.attachment_id) : projection;
-      const mimeType = file?.blob != null ? rasterType(Buffer.from(file.blob.slice(0, 64), 'base64'))
+      const mimeType = file?.blob_sha256 ? rasterType(await this.readBlobHeader(file.blob_sha256, 64))
         : attachment.previewUrl && attachment.mimeType;
       if (mimeType) {
         if (cursor != null) reject('file_text_unavailable', 'Images do not have a text cursor', 409);
@@ -400,7 +482,7 @@ export class Files {
     }
     let content;
     try {
-      content = file?.blob != null ? documentText(projection.name, Buffer.from(file.blob, 'base64'))
+      content = file?.blob_sha256 ? documentText(projection.name, await this.readBlob(file.blob_sha256))
         : await this.attachments.text(file?.attachment_id || id);
     }
     catch (error) {
@@ -448,7 +530,7 @@ export class Files {
     }
     const { file, projection } = this.getProjection(result.id, context);
     if (projection.revision !== result.revision) reject('file_changed', 'Read the new File revision before viewing its image', 409);
-    const bytes = file?.blob != null ? Buffer.from(file.blob, 'base64')
+    const bytes = file?.blob_sha256 ? await this.readBlob(file.blob_sha256)
       : (await this.attachments.read(file?.attachment_id || result.id, true)).bytes;
     if (!this.canRead(result.id, context)) reject('file_not_found', 'File is unavailable', 404);
     const detected = rasterType(bytes);
@@ -488,8 +570,8 @@ export class Files {
   async loadAttachmentImage(fileId, context, resizeOptions = {}) {
     try {
       const { file, projection } = this.getProjection(fileId, context);
-      const bytes = file?.blob != null
-        ? Buffer.from(file.blob, 'base64')
+      const bytes = file?.blob_sha256
+        ? await this.readBlob(file.blob_sha256)
         : (await this.attachments.read(file?.attachment_id || fileId, true)).bytes;
       if (!this.canRead(fileId, context)) return null;
       const detected = rasterType(bytes);
@@ -572,13 +654,14 @@ export class Files {
       if (!this.canReadReference(ref, context)) reject('file_source_forbidden', 'File source reference is unavailable', 403);
     }
     let content = typeof supplied === 'string' ? supplied : supplied.text;
-    let attachment_id = null, blob = null;
+    let attachment_id = null, blob_sha256 = null, blob_encoding = null;
     let size;
     if (source) {
       if (source.kind === 'workspace') {
         if (!sameRef(source, collected?.source) || supplied.path !== collected.path) reject('workspace_forbidden', 'The workspace file was not collected', 403);
-        blob = collected.bytes.toString('base64');
         size = collected.bytes.length;
+        if (!Number.isSafeInteger(size) || size > maximumFileBytes) rejectFileSize(size);
+        blob_sha256 = this.writeBlobSync(collected.bytes);
         content = null;
       } else {
         if (space.kind === 'room') this.assertShareable(source, { actor: context.actor.id, room: this.room.room(space.id, context.actor.id), context });
@@ -589,17 +672,27 @@ export class Files {
           size = this.attachments.get(attachment).size;
           content = null;
         } else {
-          content = original.content;
-          blob = original.blob ?? null;
+          content = original.content ?? null;
+          blob_sha256 = original.blob_sha256 ?? null;
+          blob_encoding = original.blob_encoding ?? null;
           size = original.size;
         }
       }
     }
-    if (typeof content === 'string') size = Buffer.byteLength(content);
+    if (typeof content === 'string') {
+      size = Buffer.byteLength(content);
+      if (!Number.isSafeInteger(size) || size > maximumFileBytes) rejectFileSize(size);
+      if (size > INLINE_TEXT_MAX_BYTES) {
+        blob_sha256 = this.writeBlobSync(Buffer.from(content, 'utf8'));
+        blob_encoding = 'utf8';
+        content = null;
+      }
+    }
     if (!Number.isSafeInteger(size) || size > maximumFileBytes) rejectFileSize(size);
     const id = before?.id || callId;
     const revision = (before?.revision || 0) + 1;
-    const saved = this.store.save(files, { id, space, path, revision, size, author: context.actor, sources, content, attachment_id, blob,
+    const saved = this.store.save(files, { id, space, path, revision, size, author: context.actor, sources, content, attachment_id, blob_sha256,
+      blob_encoding: blob_encoding ?? null,
       created_in: before?.created_in ?? (context.session ? { kind: 'session', id: context.session.id } : null), call_id: callId });
     this.store.save(fileRevisions, { ...saved, id: keyOf(id, revision), file_id: id });
     this._metaCache = null;
@@ -615,7 +708,7 @@ export class Files {
       if (!this.canRead(id, context)) reject('file_not_found', 'File is unavailable', 404);
       return value;
     }
-    const bytes = file.blob == null ? Buffer.from(file.content, 'utf8') : Buffer.from(file.blob, 'base64');
+    const bytes = file.blob_sha256 ? await this.readBlob(file.blob_sha256) : Buffer.from(file.content ?? '', 'utf8');
     const name = encodeURIComponent(posix.basename(file.path)).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
     const detected = preview ? rasterType(bytes) : null;
     if (preview && detected) {
@@ -669,10 +762,21 @@ export class Files {
         host_path: hostPath,
       };
     }
-    const bytes = file.blob == null ? Buffer.from(file.content ?? '', 'utf8') : Buffer.from(file.blob, 'base64');
-    await writeFile(hostPath, bytes);
-    try { await chmod(hostPath, 0o444); } catch {}
-    const detected = rasterType(bytes);
+    let detected = null;
+    let size = file.size ?? 0;
+    if (file.blob_sha256) {
+      const srcPath = this.blobPath(file.blob_sha256);
+      await copyFile(srcPath, hostPath);
+      try { await chmod(hostPath, 0o444); } catch {}
+      detected = rasterType(await this.readBlobHeader(file.blob_sha256, 64));
+      if (!Number.isSafeInteger(size) || size <= 0) size = (await stat(hostPath)).size;
+    } else {
+      const bytes = Buffer.from(file.content ?? '', 'utf8');
+      await writeFile(hostPath, bytes);
+      try { await chmod(hostPath, 0o444); } catch {}
+      detected = rasterType(bytes);
+      size = bytes.length;
+    }
     const name = projection.name || destName;
     const mimeType = detected || projection.mimeType || 'application/octet-stream';
     return {
@@ -680,7 +784,7 @@ export class Files {
       name,
       mimeType,
       media_kind: mediaKindOf(mimeType, name),
-      size: bytes.length,
+      size,
       host_path: hostPath,
     };
   }

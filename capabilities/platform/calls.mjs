@@ -21,6 +21,158 @@ function sanitizeDetails(value) {
   return redactData(value);
 }
 
+function slimControl(control) {
+  if (!control || typeof control !== 'object') return control;
+  return {
+    state: control.state,
+    control_version: control.control_version,
+    ...(control.stop_id ? { stop_id: control.stop_id } : {}),
+    ...(control.stop_status ? { stop_status: control.stop_status } : {}),
+    ...(control.requested_by ? { requested_by: control.requested_by } : {}),
+    ...(control.scope ? { scope: control.scope } : {}),
+    ...(control.interrupted_at ? { interrupted_at: control.interrupted_at } : {}),
+  };
+}
+
+function slimOrigin(origin) {
+  if (!origin || typeof origin !== 'object') return null;
+  return {
+    ...(origin.bot_id ? { bot_id: origin.bot_id } : {}),
+    ...(origin.conversation_id ? { conversation_id: origin.conversation_id } : {}),
+    ...(origin.run_id ? { run_id: origin.run_id } : {}),
+    ...(origin.control_version !== undefined ? { control_version: origin.control_version } : {}),
+    ...(origin.session_id ? { session_id: origin.session_id } : {}),
+  };
+}
+
+function capHeadTailText(text, maxChars = 4096) {
+  if (typeof text !== 'string' || text.length <= maxChars) return text;
+  const head = Math.floor(maxChars * 0.35);
+  const tail = maxChars - head;
+  return `${text.slice(0, head)}\n...[truncated ${text.length - maxChars} chars]...\n${text.slice(-tail)}`;
+}
+
+export function slimReceiptOutput(output, maxChars = 4096) {
+  if (output === null || output === undefined) return output;
+  if (typeof output === 'string') return capHeadTailText(output, maxChars);
+  if (typeof output !== 'object' || Array.isArray(output)) return output;
+  const next = { ...output };
+  if (typeof next.text === 'string' && next.text.length > maxChars) {
+    next.total_chars ??= next.text.length;
+    next.text = capHeadTailText(next.text, maxChars);
+    next.truncated = true;
+  }
+  if (typeof next.stdout === 'string' && next.stdout.length > maxChars) {
+    next.stdout = capHeadTailText(next.stdout, maxChars);
+    next.truncated = true;
+  }
+  if (typeof next.stderr === 'string' && next.stderr.length > 2048) {
+    next.stderr = next.stderr.slice(-2048);
+    next.truncated = true;
+  }
+  const serialized = JSON.stringify(next);
+  if (serialized.length > maxChars + 2048) {
+    return {
+      ...(typeof next.text === 'string' ? { text: capHeadTailText(next.text, maxChars) } : {}),
+      ...(typeof next.stderr === 'string' ? { stderr: next.stderr.slice(-2048) } : {}),
+      ...(next.log_op_id ? { log_op_id: next.log_op_id } : {}),
+      ...(next.status ? { status: next.status } : {}),
+      ...(next.code ? { code: next.code } : {}),
+      ...(next.error ? { error: String(next.error).slice(0, 1024) } : {}),
+      truncated: true,
+      total_chars: next.total_chars ?? serialized.length,
+    };
+  }
+  return next;
+}
+
+export function archiveCallResult(tool, result) {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
+  if (tool === 'update_task') {
+    if (result.staged === true) {
+      return {
+        staged: true,
+        room_id: result.room_id,
+        proposal_id: result.proposal_id,
+        ...(result.task_id ? { task_id: result.task_id } : {}),
+        ...(typeof result.message === 'string' ? { message: result.message.slice(0, 400) } : {}),
+      };
+    }
+    if (result.cleared === true || result.cancelled === true) {
+      return {
+        room_id: result.room_id,
+        ...(result.cleared ? { cleared: true } : { cancelled: true }),
+        ...(result.task_id ? { task_id: result.task_id } : {}),
+        ...(result.cleared_count !== undefined ? { cleared_count: result.cleared_count } : {}),
+      };
+    }
+    if (result.kind === 'task' || result.id) {
+      return {
+        kind: 'task',
+        id: result.id,
+        ...(result.room_id ? { room_id: result.room_id } : {}),
+        ...(result.title ? { title: String(result.title).slice(0, 160) } : {}),
+        status: result.status,
+        ...(result.revision !== undefined ? { revision: result.revision } : {}),
+        ...(result.progress ? { progress: result.progress } : {}),
+        ...(result.owner_bot_id ? { owner_bot_id: result.owner_bot_id } : {}),
+        ...(Array.isArray(result.steps) ? { step_count: result.steps.length } : {}),
+      };
+    }
+  }
+  if (tool === 'send') {
+    if (result.message?.id) {
+      return {
+        sent: true,
+        message: {
+          id: result.message.id,
+          roomId: result.message.roomId,
+          sequence: result.message.sequence,
+          senderId: result.message.senderId,
+          ...(result.message.taskId ? { taskId: result.message.taskId } : {}),
+        },
+        ...(result.prompt_id ? { prompt_id: result.prompt_id } : {}),
+      };
+    }
+    if (result.sent === false) {
+      return {
+        sent: false,
+        status: result.status,
+        ...(result.expected_sequence !== undefined ? { expected_sequence: result.expected_sequence } : {}),
+        ...(result.latest_sequence !== undefined ? { latest_sequence: result.latest_sequence } : {}),
+      };
+    }
+  }
+  if (tool === 'stop_session' && Array.isArray(result.targets)) {
+    return {
+      status: result.status,
+      targets: result.targets.map(item => ({
+        target: item.target,
+        ...(item.status ? { status: item.status } : {}),
+        ...(item.control ? { control: slimControl(item.control) } : {}),
+      })),
+    };
+  }
+  const slimmed = { ...result };
+  if (slimmed.output !== undefined) slimmed.output = slimReceiptOutput(slimmed.output);
+  if (typeof slimmed.error === 'string' && slimmed.error.length > 2048) slimmed.error = slimmed.error.slice(0, 2048);
+  const serialized = JSON.stringify(slimmed);
+  if (serialized.length <= 24_576) return slimmed;
+  return {
+    ...(slimmed.kind ? { kind: slimmed.kind } : {}),
+    ...(slimmed.id ? { id: slimmed.id } : {}),
+    ...(slimmed.status ? { status: slimmed.status } : {}),
+    ...(slimmed.target ? { target: slimmed.target } : {}),
+    ...(slimmed.execution_ref ? { execution_ref: slimmed.execution_ref } : {}),
+    ...(slimmed.ref ? { ref: slimmed.ref } : {}),
+    ...(slimmed.error ? { error: String(slimmed.error).slice(0, 2048) } : {}),
+    ...(slimmed.code ? { code: slimmed.code } : {}),
+    archived_summary: serialized.slice(0, 4096),
+    archived_truncated: true,
+    archived_chars: serialized.length,
+  };
+}
+
 export function errorResult(error) {
   const message = modelError(error?.message || error || 'The operation failed in the host');
   if (error?.status && error?.code) return { code: error.code, error: message, status: error.status, details: sanitizeDetails(error.details) };
@@ -29,8 +181,8 @@ export function errorResult(error) {
 }
 
 export class Calls {
-  constructor({ store, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner }) {
-    Object.assign(this, { store, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner });
+  constructor({ store, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner, resolveMessage }) {
+    Object.assign(this, { store, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner, resolveMessage });
     store.db.exec(`CREATE INDEX IF NOT EXISTS platform_unfinished_calls ON records(json_extract(data,'$.origin.conversation_id'),created_at)
       WHERE kind='platform-calls' AND json_extract(data,'$.status') IN ('prepared','submitted','unknown');
       CREATE INDEX IF NOT EXISTS platform_active_waits ON records(created_at)
@@ -124,10 +276,11 @@ export class Calls {
         if (!retryableClientFailure) return { record: prior, existing: true };
       }
       const id = context.call_id || randomUUID();
+      const sourceEvents = Array.isArray(context.origin?.event_ids) ? context.origin.event_ids.slice(-8) : [];
       const record = this.store.save(callRecords, { id, tool: name, submitted_by: context.actor, execution_actor: context.actor,
         initiating_principal: context.submitted_by || context.actor,
-        origin_bot: context.actor.kind === 'bot' ? context.actor.id : null, origin: context.origin || null,
-        source_event_ids: context.origin?.event_ids ?? [], target: null, controls: context.controls || [],
+        origin_bot: context.actor.kind === 'bot' ? context.actor.id : null, origin: slimOrigin(context.origin),
+        source_event_ids: sourceEvents, target: null, controls: context.controls || [],
         client_id: context.clientId || null, charge_account: 'host', status: 'prepared', result_ref: null, return_refs: [],
         created_at: new Date().toISOString() });
       if (context.clientId) this.store.save('platform-client-calls', { id: keyOf(context.actor.kind, context.actor.id, context.clientId), call_id: id });
@@ -155,10 +308,13 @@ export class Calls {
         session_id: origin.session_id || null,
         ...(origin.input_call_id ? { input_call_id: origin.input_call_id, initiating_principal: origin.initiating_principal } : {}),
         target: call.target, status: 'waiting', result_position: null, created_at: nowIso, updated_at: nowIso });
-      this.store.save(callRecords, { id, return_refs: [...call.return_refs, wait.id] });
+      const sharedWith = origin.bot_id && call.submitted_by?.id !== origin.bot_id
+        ? [...new Set([...(call.shared_with || []), origin.bot_id])]
+        : call.shared_with;
+      this.store.save(callRecords, { id, return_refs: [...call.return_refs, wait.id], ...(sharedWith ? { shared_with: sharedWith } : {}) });
       if (origin.input_call_id && receiptOutcomes.has(call.status)) {
-        const event = call.result_ref?.kind === 'event' ? this.store.get('platform-events', call.result_ref.id)
-          : call.result_ref?.kind === 'call' ? this.inlineEvent(call) : null;
+        const event = (call.result_ref?.kind === 'event' ? this.store.get('platform-events', call.result_ref.id) : null)
+          || this.inlineEvent(call);
         if (event?.call_id === id && receiptOutcomes.has(event.status)) this.deliverWaits(event, [wait], false);
       }
       return this.store.get(waitRecords, wait.id);
@@ -194,13 +350,21 @@ export class Calls {
 
   finish(id, status, result) {
     return this.store.transaction(() => {
-      const call = this.store.save(callRecords, { id, status, result, result_ref: { kind: 'call', id } });
+      const prior = this.get(id);
+      const archived = archiveCallResult(prior.tool, result);
       const linked = [];
-      for (const id of call.return_refs) {
-        const wait = this.store.get(waitRecords, id);
+      for (const waitId of prior.return_refs) {
+        const wait = this.store.get(waitRecords, waitId);
         if (wait?.input_call_id) linked.push(wait);
-        else this.store.save(waitRecords, { id, status: 'inline', target: call.target, result_position: 'inline' });
+        else this.store.remove(waitRecords, waitId);
       }
+      const call = this.store.save(callRecords, {
+        id,
+        status,
+        result: archived,
+        result_ref: { kind: 'call', id },
+        return_refs: linked.map(w => w.id),
+      });
       if (linked.length) this.deliverWaits(this.inlineEvent(call), linked, false);
       return result;
     });
@@ -213,7 +377,9 @@ export class Calls {
   }
 
   saveReceiptEvent(call, receipt, target, position) {
-    const result = { kind: 'call', id: call.id, status: receipt.status, target, output: receipt.output,
+    const output = slimReceiptOutput(receipt.output, 12_288);
+    const errorText = typeof receipt.error === 'string' && receipt.error.length > 2048 ? receipt.error.slice(0, 2048) : receipt.error;
+    const result = { kind: 'call', id: call.id, status: receipt.status, target, output,
       native: receipt.native, safe_to_disconnect: receipt.safe_to_disconnect,
       ...(receipt.input_status ? { input_status: receipt.input_status } : {}),
       ...(receipt.session_status ? { session_status: receipt.session_status } : {}),
@@ -223,7 +389,7 @@ export class Calls {
       ...(receipt.code ? { code: receipt.code } : {}),
       ...(Number.isFinite(receipt.retry_after_ms) ? { retry_after_ms: receipt.retry_after_ms } : {}),
       ...(receipt.steer_note ? { steer_note: receipt.steer_note } : {}),
-      ...(receipt.error ? { error: receipt.error } : {}) };
+      ...(errorText ? { error: errorText } : {}) };
     const meta = this.sessionMeta?.(target) || null;
     return this.store.save('platform-events', { id: keyOf('call', call.id, position), kind: 'event', type: 'call.receipt',
       author: { kind: 'platform', id: 'platform' }, call_id: call.id, target, space: this.spaceFor(target),
@@ -247,6 +413,44 @@ export class Calls {
     });
   }
 
+  synthesizeReceiptEvent(call, eventId) {
+    let position = call.result?.position || 'terminal';
+    try {
+      const parsed = JSON.parse(eventId);
+      if (Array.isArray(parsed) && parsed[0] === 'call' && parsed[1] === call.id && parsed.length >= 3) {
+        position = parsed[2];
+      }
+    } catch {}
+    const meta = this.sessionMeta?.(call.target) || null;
+    return {
+      id: eventId,
+      kind: 'event',
+      type: 'call.receipt',
+      author: { kind: 'platform', id: 'platform' },
+      call_id: call.id,
+      target: call.target,
+      space: this.spaceFor(call.target),
+      ...(meta?.origin_room ? { origin_room: meta.origin_room } : {}),
+      ...(meta?.origin_message_id ? { origin_message_id: meta.origin_message_id } : {}),
+      ...(meta?.owner_conversation_id ? { owner_conversation_id: meta.owner_conversation_id } : {}),
+      result_position: position,
+      status: call.status,
+      result: call.result ?? { kind: 'call', id: call.id, status: call.status, target: call.target },
+      time: call.updatedAt || call.createdAt || new Date().toISOString(),
+    };
+  }
+
+  resolveReceiptEvent(eventId) {
+    if (typeof eventId !== 'string' || !eventId.startsWith('["call",')) return null;
+    try {
+      const parsed = JSON.parse(eventId);
+      if (!Array.isArray(parsed) || parsed[0] !== 'call' || typeof parsed[1] !== 'string') return null;
+      const call = this.store.get(callRecords, parsed[1]);
+      if (!call) return null;
+      return this.synthesizeReceiptEvent(call, eventId);
+    } catch { return null; }
+  }
+
   replay(call, context) {
     if (call.status === 'failed' && !call.external && call.result?.error) {
       const { code, error, status, details } = call.result;
@@ -254,6 +458,10 @@ export class Calls {
     }
     if (call.target && !this.canReadTarget(context.actor, call.target, context, call)) {
       return { status: call.status, result_access: 'revoked', ref: { kind: 'call', id: call.id } };
+    }
+    if (call.tool === 'send' && call.result?.message?.id) {
+      const fullMessage = this.resolveMessage?.(call.result.message.id);
+      if (fullMessage) return { ...call.result, message: fullMessage };
     }
     return call.result ?? { status: call.status, ref: { kind: 'call', id: call.id } };
   }
@@ -266,11 +474,12 @@ export class Calls {
       const eventId = keyOf('call', call.id, position);
       const existing = this.store.get('platform-events', eventId);
       if (existing) return existing;
+      if (call.result_ref?.id === eventId) return this.synthesizeReceiptEvent(call, eventId);
       const event = this.saveReceiptEvent(call, receipt, target || call.target, position);
       const terminal = receiptOutcomes.has(receipt.status);
       const canAdvance = mayAdvanceReceipt(call, receipt.status);
       if (canAdvance) this.store.save(callRecords, { id, status: terminal ? receipt.status : 'submitted', safe_to_disconnect: receipt.safe_to_disconnect,
-        result: { ...event.result, event: { kind: 'event', id: event.id } }, result_ref: { kind: 'event', id: event.id } });
+        result: { ...event.result, output: slimReceiptOutput(event.result?.output, 4096), event: { kind: 'event', id: event.id } }, result_ref: { kind: 'event', id: event.id } });
       const waits = canAdvance ? call.return_refs.map(waitId => this.store.get(waitRecords, waitId)).filter(wait => wait &&
         (wait.status !== 'inline' || call.status === 'unknown' || terminal && event.target?.kind === 'session')) : [];
       this.deliverWaits(event, waits, matchWakeups);

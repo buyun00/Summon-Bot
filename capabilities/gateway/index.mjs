@@ -152,7 +152,7 @@ export async function startGateway(options = {}) {
   if (history?.status && history.status !== 'complete') throw new Error('Offline history maintenance is incomplete');
   const historyEpoch = history?.historyEpoch ?? null;
   const clients = new Set(), requests = new Set(), stores = [];
-  let platform, runtime, models, exec, secretBroker, push, server, url, timer, heartbeatTimer, usageTimer, activeTick, closeTask, installation;
+  let platform, runtime, models, exec, secretBroker, push, server, url, timer, heartbeatTimer, usageTimer, maintenanceTimer, activeTick, closeTask, installation;
   let closing = false;
   let drainSnapshot;
   function store(name) {
@@ -213,6 +213,7 @@ export async function startGateway(options = {}) {
       clearInterval(timer);
       clearInterval(heartbeatTimer);
       clearInterval(usageTimer);
+      clearInterval(maintenanceTimer);
       for (const client of clients) client.end();
       const closed = server?.listening ? new Promise(done => server.close(done)) : null;
       server?.closeIdleConnections();
@@ -224,13 +225,16 @@ export async function startGateway(options = {}) {
       setActiveRedactionKernel(null);
       setVaultEnvResolver(null);
       await closed;
-      for (const value of stores) value.close();
+      for (const value of stores) {
+        value.reclaimFreePages?.(512);
+        value.close();
+      }
     })();
   }
 
   try {
     const records = store('chatroom');
-    const sync = new IncrementalSync(store('gateway'));
+    const sync = new IncrementalSync();
     const attachments = new AttachmentStore(join(dataRoot, 'capabilities', 'chatroom'));
     const secrets = new SecretService({ dataRoot, emit });
     await secrets.hydrate();
@@ -283,7 +287,6 @@ export async function startGateway(options = {}) {
     platform.attach({ room, runtime, exec, secrets });
     models.attach({ engines: platform.engines, platform, getUsageDb: () => runtime.usage });
     platform.initializeDefaults();
-    platform.resources.recoverModels();
     platform.recoverCalls();
     await runtime.initialize();
     push = await new PushService({ openStore: () => store('push'), messages: records, dataRoot, historyEpoch, redact: clean,
@@ -478,6 +481,14 @@ export async function startGateway(options = {}) {
     usageTimer = setInterval(warmUsage, 120_000);
     usageTimer.unref();
     warmUsage();
+    const runMaintenance = () => {
+      if (closing || platform.draining) return;
+      for (const value of stores) value.reclaimFreePages?.(256);
+      runtime?.reclaimFreePages?.(128);
+      void exec?.pruneExecLogs?.().catch(() => {});
+    };
+    maintenanceTimer = setInterval(runMaintenance, 600_000);
+    maintenanceTimer.unref();
     void models.probeActiveChatModelsOnStartup().catch(() => {});
     queueTick();
     setTimeout(() => {

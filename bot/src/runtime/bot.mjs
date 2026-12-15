@@ -123,7 +123,13 @@ export class BotRuntime {
         await mkdir(dirname(file), { recursive: true });
       }
       store = new BotStore(file);
-      inbox = new Inbox(store, botId);
+      const resolvePlatformEvent = eventId => {
+        const ev = this.platform.store.get('platform-events', eventId);
+        if (ev) return ev;
+        const msg = this.platform.room?.getMessage?.(eventId);
+        return msg ? this.platform.room.messageEventFor(msg) : null;
+      };
+      inbox = new Inbox(store, botId, { resolvePlatformEvent });
       store.transaction(() => {
         for (const run of inbox.list(R.run, 'state', 'running')) inbox.putRun({ id: run.id, state: 'interrupted' });
         for (const conversation of store.listRecords(R.conversation)) this.syncConversationControl(inbox, conversation);
@@ -169,6 +175,7 @@ export class BotRuntime {
           run.route_ids.some(route => inbox.store.getRecord(R.route, route)?.state === 'pending')) continue;
       inbox.putRun({ id, state: 'completed' });
       this.stageInputs(inbox, conversation, id, 'completed', run.result);
+      inbox.cleanupTerminalRun(run.conversation_id, id);
     }
   }
 
@@ -193,6 +200,7 @@ export class BotRuntime {
           inbox.store.transaction(() => {
             for (const run of hollowWaiting) {
               inbox.putRun({ id: run.id, state: run.result ? 'completed' : 'stopped' });
+              inbox.cleanupTerminalRun(run.conversation_id, run.id);
             }
           });
         }
@@ -485,8 +493,11 @@ export class BotRuntime {
 
   targetPaused(target) { return Boolean(target && this.platform.executions.record(target)?.control?.state === 'paused'); }
   localCallTarget(inbox, callId) {
-    const result = callId && inbox.store.getRecord(R.call, callId)?.result;
-    return result?.target || result?.execution_ref;
+    if (!callId) return undefined;
+    const result = inbox.store.getRecord(R.call, callId)?.result;
+    if (result?.target || result?.execution_ref) return result.target || result.execution_ref;
+    const platformCall = this.platform.store.get('platform-calls', callId);
+    return platformCall?.target || platformCall?.result?.execution_ref;
   }
 
   discard(inbox, routes, status) {
@@ -624,6 +635,7 @@ export class BotRuntime {
             }
           }
         }
+        const cancelledPriorIds = [];
         const state = inbox.store.transaction(() => {
           inbox.complete(run.id, 'running', result.eventIds, { result: { text: result.text, model: result.model, response_id: result.response_id } },
             canProcess, view.canReadEvent);
@@ -652,6 +664,7 @@ export class BotRuntime {
                   cancelledProgress.push(route.event_id);
                 }
               }
+              cancelledPriorIds.push(prior.id);
             }
           }
           if (next === 'completed' || next === 'waiting') this.stageInputs(inbox, conversation, run.id, next, result);
@@ -659,6 +672,8 @@ export class BotRuntime {
         });
         this.flushInputs(inbox);
         this.consumeDeliveries(inbox, [...result.eventIds, ...cancelledProgress]);
+        for (const priorId of cancelledPriorIds) inbox.cleanupTerminalRun(conversation.id, priorId);
+        if (state === 'completed') inbox.cleanupTerminalRun(conversation.id, run.id);
         if (piSessionId && state === 'completed') {
           this.taskObserver?.onSignal(piSessionId, {
             type: 'finished',
@@ -743,6 +758,7 @@ export class BotRuntime {
           }
         }
         if (roomRevoked) this.discard(inbox, inbox.pending().filter(route => route.run_id === run.id), 'access_revoked');
+        if (finalState === 'stopped' || finalState === 'access_revoked') inbox.cleanupTerminalRun(conversation.id, run.id);
         if (!retry && !stopped && conversation.kind === 'room' && conversation.space.kind === 'room')
           this.platform.deliveries.releaseSuspendedObservation(bot.id, conversation.space.id, unprocessedIds);
         if (suppressReceipt) {
@@ -953,7 +969,13 @@ export class BotRuntime {
       if (actual) {
         inbox.store.transaction(() => {
           const status = actual.status === 'prepared' ? 'unknown' : actual.status;
-          inbox.store.putRecord(R.call, { ...record, state: status, result: actual.result ?? actual, recovered_at: now() });
+          const slimRecovered = {
+            call_id_ref: record.id,
+            ...(actual.target ? { target: actual.target } : {}),
+            ...(actual.result?.execution_ref ? { execution_ref: actual.result.execution_ref } : {}),
+            status,
+          };
+          inbox.store.putRecord(R.call, { ...record, state: status, result: slimRecovered, recovered_at: now() });
           for (const wait of actual.wait_refs || []) {
             if (wait.run_id !== runId) continue;
             const prior = inbox.wait(wait.id);
@@ -1433,6 +1455,11 @@ export class BotRuntime {
     if (this.draining) throw runtimeFailure('updating', 'New model or tool calls are paused for the update window', 503);
   }
 
+  reclaimFreePages(maxPages = 128) {
+    this.usage?.reclaimFreePages?.(maxPages);
+    for (const inbox of this.inboxes.values()) inbox.store.reclaimFreePages(maxPages);
+  }
+
   async close() {
     this.draining = true;
     this.closed = true;
@@ -1446,6 +1473,7 @@ export class BotRuntime {
     const dreamerClose = this.roomDreamer?.close();
     this.engine?.stop();
     await Promise.allSettled([this.pumpTask, fastReadClose, pulseGlanceClose, reflectionClose, observerClose, dreamerClose, ...this.opening.values(), ...this.starting.values()]);
+    this.reclaimFreePages(256);
     for (const inbox of this.inboxes.values()) inbox.store.close();
     this.usage?.close();
   }

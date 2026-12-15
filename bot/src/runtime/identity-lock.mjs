@@ -1,5 +1,6 @@
 import net from 'node:net';
 import { statSync } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
 
 const handshakeError = (message, code) => Object.assign(new Error(message), { code });
 const retryableHandshake = new Set(['IDENTITY_HANDSHAKE_INCOMPLETE', 'ECONNRESET', 'EPIPE']);
@@ -18,6 +19,7 @@ function addressFor(instanceDir) {
 function queryIdentity(address, timeoutMs = 1200, strict = false) {
   return new Promise((resolve, reject) => {
     let data = '';
+    const decoder = new StringDecoder('utf8');
     let settled = false;
     const socket = net.createConnection(address);
     const finish = (value, error) => {
@@ -31,22 +33,28 @@ function queryIdentity(address, timeoutMs = 1200, strict = false) {
         reject(failure);
       } else resolve(value);
     };
+    const tryParseLine = () => {
+      if (!data.includes('\n')) return false;
+      try {
+        const identity = JSON.parse(data.split('\n')[0]);
+        if (!identity || typeof identity !== 'object' || Array.isArray(identity) || identity.protocol !== 'summon-instance-lock-v1') {
+          throw handshakeError('Instance lock is occupied by an unknown protocol; stopped state cannot be verified', 'IDENTITY_PROTOCOL_INVALID');
+        }
+        finish(identity);
+      } catch (error) { finish(null, error); }
+      return true;
+    };
     // An idle timeout can be prolonged forever by incomplete trickle data.
     const timer = setTimeout(() => finish(null, handshakeError('Identity handshake timed out', 'IDENTITY_HANDSHAKE_TIMEOUT')), timeoutMs);
     socket.on('error', error => finish(null, error));
-    socket.on('end', () => finish(null, handshakeError('Identity handshake ended without a response', 'IDENTITY_HANDSHAKE_INCOMPLETE')));
+    socket.on('end', () => {
+      data += decoder.end();
+      if (!tryParseLine()) finish(null, handshakeError('Identity handshake ended without a response', 'IDENTITY_HANDSHAKE_INCOMPLETE'));
+    });
     socket.on('data', chunk => {
-      data += chunk.toString('utf8');
+      data += decoder.write(chunk);
       if (data.length > 16384) return finish(null, new Error('Identity handshake exceeds the size limit'));
-      if (data.includes('\n')) {
-        try {
-          const identity = JSON.parse(data.split('\n')[0]);
-          if (!identity || typeof identity !== 'object' || Array.isArray(identity) || identity.protocol !== 'summon-instance-lock-v1') {
-            throw handshakeError('Instance lock is occupied by an unknown protocol; stopped state cannot be verified', 'IDENTITY_PROTOCOL_INVALID');
-          }
-          finish(identity);
-        } catch (error) { finish(null, error); }
-      }
+      tryParseLine();
     });
   });
 }

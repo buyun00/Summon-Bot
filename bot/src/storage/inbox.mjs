@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { conversationControl, eventOrder, matchSources, now, recordKey, runtimeFailure, runtimeRecords as R, terminalCallStates } from './runtime-records.mjs';
 
 const settledRouteStates = new Set(['processed', 'cancelled', 'access_revoked']);
+const terminalRunStates = new Set(['completed', 'stopped', 'cancelled', 'access_revoked', 'archived']);
 
-/** Per-Bot inbox. The event is stored once; observation and each wait have independent processing positions. */
+/** Per-Bot inbox. Platform-persisted events are resolved by reference in-process; only active run transcripts & overlays are stored locally. */
 export class Inbox {
-  constructor(store, botId) {
+  constructor(store, botId, { resolvePlatformEvent = null } = {}) {
     this.store = store;
     this.botId = botId;
+    this.resolvePlatformEvent = typeof resolvePlatformEvent === 'function' ? resolvePlatformEvent : null;
     this.changes = store.db.prepare('SELECT total_changes() AS local,data_version AS external FROM pragma_data_version');
     this.processedByOtherRun = null;
   }
@@ -22,10 +24,7 @@ export class Inbox {
       const priorSources = new Set((prior?.match_sources || []).map(source => recordKey(source.id, source.revision, source.kind)));
       const hasNewFallback = match_sources.some(source => source.kind === 'unanswered_fallback' &&
         !priorSources.has(recordKey(source.id, source.revision, source.kind)));
-      const reopenObservation = Boolean(
-        prior && revision > (prior.revision ?? 1) &&
-        (hasNewFallback || event.fallback_reason === 'host_manual_fallback')
-      );
+      const reopenObservation = Boolean(hasNewFallback || event.fallback_reason === 'host_manual_fallback');
       const waitIds = [];
       for (const wait of wait_refs) {
         if (!wait?.id || wait.bot_id !== this.botId || !wait.run_id || !wait.conversation_id || !wait.call_id)
@@ -46,10 +45,38 @@ export class Inbox {
       const canExpand = prior && revision > (prior.revision ?? 1) && previous?.result_access === 'revoked' && event.result_access !== 'revoked' &&
         event.type === 'call.receipt' && previous.type === event.type && previous.call_id === event.call_id &&
         previous.result_position === event.result_position && previous.author?.kind === event.author?.kind && previous.author?.id === event.author?.id;
-      const projection = (canExpand || reopenObservation) ? event : previous || event;
-      this.store.putRecord(R.event, { id: event.id, event: projection, received_at: saved?.received_at || savedAt });
-      this.store.putRecord(R.delivery, { id, event_id: event.id, bot_id, state: 'received', received_at: savedAt, revision: Math.max(prior?.revision || 0, revision),
-        match_sources: matchSources(prior?.match_sources || [], match_sources), wait_refs: [...new Set([...(prior?.wait_refs || []), ...waitIds])] });
+
+      if (!this.resolvePlatformEvent) {
+        const projection = (canExpand || reopenObservation) ? event : previous || event;
+        this.store.putRecord(R.event, { id: event.id, event: projection, received_at: saved?.received_at || savedAt });
+      } else if (event.result_access === 'revoked') {
+        if (!saved || canExpand || reopenObservation) {
+          this.store.putRecord(R.event, { id: event.id, event, received_at: saved?.received_at || savedAt });
+        }
+      } else if (event.type === 'message' && (event.fallback_reason || event.fallback_guidance)) {
+        this.store.putRecord(R.event, {
+          id: event.id,
+          ref_type: 'message',
+          overlay: {
+            ...(event.fallback_reason ? { fallback_reason: event.fallback_reason } : {}),
+            ...(event.fallback_guidance ? { fallback_guidance: event.fallback_guidance } : {}),
+          },
+          received_at: saved?.received_at || savedAt,
+        });
+      } else if (canExpand && saved?.event?.result_access === 'revoked') {
+        this.store.deleteRecord(R.event, event.id);
+      }
+
+      this.store.putRecord(R.delivery, {
+        id,
+        event_id: event.id,
+        bot_id,
+        state: 'received',
+        received_at: savedAt,
+        revision: Math.max(prior?.revision || 0, revision),
+        match_sources: matchSources(prior?.match_sources || [], match_sources),
+        wait_refs: [...new Set([...(prior?.wait_refs || []), ...waitIds])],
+      });
       return this.receipt(id);
     });
   }
@@ -63,7 +90,17 @@ export class Inbox {
       match_sources: matchSources(existing?.match_sources || [], patch.match_sources || []) });
   }
 
-  event(eventId) { return this.store.getRecord(R.event, eventId)?.event; }
+  event(eventId) {
+    const local = this.store.getRecord(R.event, eventId);
+    if (local?.event) return local.event;
+    if (this.resolvePlatformEvent) {
+      const base = this.resolvePlatformEvent(eventId);
+      if (!base) return undefined;
+      return local?.overlay ? { ...base, ...local.overlay } : base;
+    }
+    return undefined;
+  }
+
   receipt(deliveryId) {
     const record = this.store.getRecord(R.delivery, deliveryId);
     if (!record) return null;
@@ -76,6 +113,125 @@ export class Inbox {
       result_access: this.event(record.event_id)?.result_access,
       processed: routes.length > 0 && waits.length === waitRefs.size && routes.every(route => settledRouteStates.has(route.state)), waits };
   }
+
+  pruneSettledDelivery(deliveryId, eventId) {
+    return this.store.transaction(() => {
+      if (deliveryId) this.store.deleteRecord(R.delivery, deliveryId);
+      if (!eventId) return;
+      const routes = this.list(R.route, 'event_id', eventId);
+      if (!routes.length) {
+        const localEv = this.store.getRecord(R.event, eventId);
+        if (localEv && localEv.event?.type !== 'pi.input') this.store.deleteRecord(R.event, eventId);
+        return;
+      }
+      if (!routes.every(route => settledRouteStates.has(route.state))) return;
+      const inActiveRun = routes.some(route => {
+        if (!route.run_id) return false;
+        const run = this.run(route.run_id);
+        return run && !terminalRunStates.has(run.state);
+      });
+      if (inActiveRun) return;
+      for (const route of routes) this.store.deleteRecord(R.route, route.id);
+      for (const del of this.list(R.delivery, 'event_id', eventId)) this.store.deleteRecord(R.delivery, del.id);
+      const localEv = this.store.getRecord(R.event, eventId);
+      if (localEv && localEv.event?.type !== 'pi.input') this.store.deleteRecord(R.event, eventId);
+    });
+  }
+
+  cleanupTerminalRun(conversationId, runId) {
+    if (!conversationId || !runId) return;
+    return this.store.transaction(() => {
+      const run = this.run(runId);
+      if (!run || !terminalRunStates.has(run.state)) return;
+
+      for (const wait of this.waits(runId)) {
+        if (wait.status === 'inline' || wait.status === 'access_revoked' || terminalCallStates.has(wait.status)) {
+          this.store.deleteRecord(R.wait, wait.id);
+        }
+      }
+
+      const candidateEventIds = new Set();
+      for (const routeId of run.route_ids || []) {
+        const route = this.store.getRecord(R.route, routeId);
+        if (!route || !settledRouteStates.has(route.state)) continue;
+        candidateEventIds.add(route.event_id);
+        this.store.deleteRecord(R.route, route.id);
+      }
+      for (const eventId of candidateEventIds) {
+        if (this.list(R.route, 'event_id', eventId).length === 0) {
+          for (const del of this.list(R.delivery, 'event_id', eventId)) this.store.deleteRecord(R.delivery, del.id);
+          const localEv = this.store.getRecord(R.event, eventId);
+          if (localEv && localEv.event?.type !== 'pi.input') this.store.deleteRecord(R.event, eventId);
+        }
+      }
+
+      // Drop in-run read/find cached results immediately on terminal run.
+      for (const c of this.calls(runId)) {
+        if (c.tool === 'read' || c.tool === 'find') this.store.deleteRecord(R.call, c.id);
+      }
+
+      const conv = this.conversation(conversationId);
+      // Retain transcript entries for active runs + at most the latest 1 terminal run per conversation;
+      // query only runs that actually still have transcript_entries rows (avoids scanning all historical runs).
+      const convTranscriptRuns = this.store.db.prepare(`
+        SELECT DISTINCT t.run_id AS id,
+          COALESCE(json_extract(r.data,'$.updated_at'),'') AS updated_at,
+          json_extract(r.data,'$.state') AS state
+        FROM transcript_entries t
+        JOIN records r ON r.kind='run' AND r.id=t.run_id
+        WHERE json_extract(r.data,'$.conversation_id')=?
+        ORDER BY updated_at DESC
+      `).all(conversationId);
+      let keptConvTerminal = 0;
+      for (const row of convTranscriptRuns) {
+        if (!row.state || terminalRunStates.has(row.state)) {
+          keptConvTerminal++;
+          if (keptConvTerminal > 1) this.store.deleteTranscript(row.id);
+        }
+      }
+      if (conv && (conv.kind === 'pi' || conv.session_id)) {
+        const piTranscriptRuns = this.store.db.prepare(`
+          SELECT DISTINCT t.run_id AS id,
+            COALESCE(json_extract(r.data,'$.updated_at'),'') AS updated_at,
+            json_extract(r.data,'$.state') AS state
+          FROM transcript_entries t
+          LEFT JOIN records r ON r.kind='run' AND r.id=t.run_id
+          LEFT JOIN records c ON c.kind='conversation' AND c.id=json_extract(r.data,'$.conversation_id')
+          WHERE json_extract(c.data,'$.kind')='pi' OR json_extract(c.data,'$.session_id') IS NOT NULL
+          ORDER BY updated_at DESC
+        `).all();
+        let keptCompletedPi = 0;
+        for (const row of piTranscriptRuns) {
+          if (!row.state || terminalRunStates.has(row.state)) {
+            keptCompletedPi++;
+            if (keptCompletedPi > 3) this.store.deleteTranscript(row.id);
+          }
+        }
+      }
+
+      // Retain slim write-tool R.call summaries only for active runs + latest 5 runs of this conversation (single SQL sweep).
+      const recentRunIds = this.store.db.prepare(`
+        SELECT id FROM records WHERE kind='run' AND json_extract(data,'$.conversation_id')=?
+        ORDER BY rowid DESC LIMIT 5
+      `).all(conversationId).map(r => r.id);
+      const activeRunIds = this.store.db.prepare(`
+        SELECT id FROM records WHERE kind='run' AND json_extract(data,'$.conversation_id')=?
+          AND json_extract(data,'$.state') NOT IN ('completed','stopped','cancelled','access_revoked','archived')
+      `).all(conversationId).map(r => r.id);
+      const keepCallRuns = [...new Set([...recentRunIds, ...activeRunIds])];
+      if (keepCallRuns.length) {
+        const placeholders = keepCallRuns.map(() => '?').join(',');
+        this.store.db.prepare(`
+          DELETE FROM records WHERE kind='call'
+            AND json_extract(data,'$.conversation_id')=?
+            AND json_extract(data,'$.run_id') NOT IN (${placeholders})
+        `).run(conversationId, ...keepCallRuns);
+      } else {
+        this.store.db.prepare("DELETE FROM records WHERE kind='call' AND json_extract(data,'$.conversation_id')=?").run(conversationId);
+      }
+    });
+  }
+
   conversation(id) { return this.store.getRecord(R.conversation, id); }
   run(id) { return this.store.getRecord(R.run, id); }
   wait(id) { return this.store.getRecord(R.wait, id); }
@@ -217,32 +373,21 @@ export class Inbox {
         const route = this.store.getRecord(R.route, id);
         if (!route || !processed.has(route.event_id) || route.state !== 'pending' || !canProcess(route)) continue;
         const event = route.wait_id && this.event(route.event_id);
-        const state = event && !canReadEvent(event) ? 'access_revoked' : 'processed';
-        this.store.putRecord(R.route, { ...route, state, processed_at: now() });
-        this.settleWait(route, state);
+        const routeState = event && !canReadEvent(event) ? 'access_revoked' : 'processed';
+        this.store.putRecord(R.route, { ...route, state: routeState, processed_at: now() });
+        this.settleWait(route, routeState);
       }
       return this.putRun({ id: run.id, state, processed_event_ids: [...processed], ...boundaries });
     });
   }
 
-  transcript(runId) { return this.store.getRecord(R.transcript, runId)?.messages || []; }
+  transcript(runId) { return this.store.getTranscript(runId); }
   compactedPrefix(runId) { return this.store.getRecord(R.transcript, runId)?.compacted_prefix || null; }
   append(runId, message) {
-    return this.store.transaction(() => {
-      const previous = this.store.getRecord(R.transcript, runId);
-      const messages = previous?.messages || [];
-      this.store.putRecord(R.transcript, { ...previous, id: runId, messages: [...messages, message] });
-    });
+    this.store.appendTranscriptEntry(runId, message);
   }
   putCompactedPrefix(runId, compactedPrefix) {
-    return this.store.transaction(() => {
-      const previous = this.store.getRecord(R.transcript, runId);
-      this.store.putRecord(R.transcript, {
-        ...previous,
-        id: runId,
-        messages: previous?.messages || [],
-        compacted_prefix: compactedPrefix ?? null,
-      });
-    });
+    if (compactedPrefix == null) this.store.deleteRecord(R.transcript, runId);
+    else this.store.putRecord(R.transcript, { id: runId, compacted_prefix: compactedPrefix });
   }
 }

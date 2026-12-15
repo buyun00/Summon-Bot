@@ -97,7 +97,9 @@ export function canReadReference(platform, ref, context) {
         !record.archivedAt && platform.canFindTeam(context)));
     }
     case 'event': {
-      const event = platform.store.get('platform-events', ref.id) ?? platform.store.get('messages', ref.id);
+      const event = platform.store.get('platform-events', ref.id)
+        ?? platform.calls.resolveReceiptEvent(ref.id)
+        ?? platform.store.get('messages', ref.id);
       return Boolean(event && platform.canReadEvent(event, context));
     }
     case 'file': return platform.files.canRead(ref.id, context);

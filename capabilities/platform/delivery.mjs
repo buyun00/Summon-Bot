@@ -26,6 +26,7 @@ const positionOf = ({ id, sequence }) => ({ id, sequence });
 const MAX_DELIVERY_RETRIES = 8;
 const MAX_DELIVERY_BACKOFF_MS = 60000;
 const BOT_TEXT_CHAIN_FUSE = 16;
+const TRANSIENT_EVENT_TYPES = new Set(['call.receipt', 'task.alert', 'field.activate', 'wakeup.time', 'session.alert']);
 
 function publicWakeup({ observation, ...wakeup }, recentRuns = undefined) {
   return { ...wakeup, kind: 'wakeup', ...(recentRuns ? { recent_runs: recentRuns } : {}) };
@@ -43,7 +44,12 @@ function dedupeKeyFor(botId, rule, at = null) {
 }
 
 function hasTerminalReturn(delivery) {
-  return delivery.event.type === 'call.receipt' && receiptOutcomes.has(delivery.event.status) && delivery.wait_refs?.length > 0;
+  return delivery.event_type === 'call.receipt' && receiptOutcomes.has(delivery.event_status) && delivery.wait_refs?.length > 0;
+}
+
+function deliveryRoomId(event) {
+  if (!event) return null;
+  return event.space?.kind === 'room' ? event.space.id : (event.roomId || null);
 }
 
 function deliveryBackoffMs(attempts) {
@@ -54,7 +60,7 @@ export class Deliveries {
   constructor({ store, resources, emit, canReadEvent, canReadWait, canReadReference, manager, chatroom, onEnqueue }) {
     Object.assign(this, { store, resources, emit, canReadEvent, canReadWait, canReadReference, manager, chatroom, onEnqueue });
     store.db.exec(`CREATE INDEX IF NOT EXISTS platform_delivery_status ON records (json_extract(data,'$.status')) WHERE kind='platform-deliveries';
-      CREATE INDEX IF NOT EXISTS platform_delivery_event ON records (json_extract(data,'$.event.id')) WHERE kind='platform-deliveries';
+      CREATE INDEX IF NOT EXISTS platform_delivery_event_id ON records (json_extract(data,'$.event_id')) WHERE kind='platform-deliveries';
       CREATE INDEX IF NOT EXISTS platform_received_bot ON records(json_extract(data,'$.bot_id'),created_at)
         WHERE kind='platform-deliveries' AND json_extract(data,'$.status')='received';
       CREATE INDEX IF NOT EXISTS platform_wakeup_run_rule ON records (json_extract(data,'$.wakeup_id')) WHERE kind='platform-wakeup-runs';
@@ -75,7 +81,7 @@ export class Deliveries {
       AND json_extract(data,'$.status') IN ('pending','received','unknown') ORDER BY rowid`);
     this.receivedByBot = store.db.prepare(`SELECT data FROM records WHERE kind='platform-deliveries'
       AND json_extract(data,'$.status')='received' AND json_extract(data,'$.bot_id')=? ORDER BY created_at,rowid`);
-    this.eventRecords = store.db.prepare(`SELECT data FROM records WHERE kind='platform-deliveries' AND json_extract(data,'$.event.id')=? ORDER BY rowid`);
+    this.eventRecords = store.db.prepare(`SELECT data FROM records WHERE kind='platform-deliveries' AND json_extract(data,'$.event_id')=? ORDER BY rowid`);
     this.wakeupRunsByRule = store.db.prepare(`SELECT data FROM records WHERE kind='platform-wakeup-runs'
       AND json_extract(data,'$.wakeup_id')=? ORDER BY rowid DESC LIMIT 5`);
     this.dueWakeups = store.db.prepare(`SELECT data FROM records WHERE kind='platform-wakeups'
@@ -84,6 +90,31 @@ export class Deliveries {
   }
 
   deliveriesFor(eventId) { return this.eventRecords.all(eventId).map(row => JSON.parse(row.data)); }
+
+  resolveEvent(delivery) {
+    if (!delivery?.event_id) return null;
+    if (delivery.event_type === 'message') {
+      const msg = this.chatroom?.()?.getMessage?.(delivery.event_id);
+      if (!msg) return null;
+      const base = messageEvent(msg);
+      return (delivery.fallback_reason || delivery.fallback_guidance)
+        ? {
+            ...base,
+            ...(delivery.fallback_reason ? { fallback_reason: delivery.fallback_reason } : {}),
+            ...(delivery.fallback_guidance ? { fallback_guidance: delivery.fallback_guidance } : {}),
+          }
+        : base;
+    }
+    return this.store.get('platform-events', delivery.event_id) || null;
+  }
+
+  dequeueDelivery(delivery) {
+    if (!delivery?.id) return;
+    this.store.remove(deliveryRecords, delivery.id);
+    if (delivery.event_id && TRANSIENT_EVENT_TYPES.has(delivery.event_type) && this.deliveriesFor(delivery.event_id).length === 0) {
+      this.store.remove('platform-events', delivery.event_id);
+    }
+  }
 
   roomMembers(roomId) { return this.store.get('rooms', roomId)?.members ?? []; }
 
@@ -308,8 +339,8 @@ export class Deliveries {
     }
     for (const row of this.pendingDeliveries.all()) {
       const delivery = JSON.parse(row.data);
-      if (delivery.bot_id === botId && delivery.event.roomId === roomId && !delivery.wait_refs?.length && delivery.status === 'pending') {
-        this.store.save(deliveryRecords, { id: delivery.id, status: 'access_revoked' });
+      if (delivery.bot_id === botId && delivery.room_id === roomId && !delivery.wait_refs?.length && delivery.status === 'pending') {
+        this.dequeueDelivery(delivery);
       }
     }
   }
@@ -337,14 +368,13 @@ export class Deliveries {
   }
 
   cancelRulePendingDeliveries(wakeupId, botId, reason = 'wakeup_updated') {
-    const nowIso = new Date().toISOString();
     let cancelled = 0;
     for (const row of this.pendingDeliveries.all()) {
       const delivery = JSON.parse(row.data);
       if (delivery.bot_id !== botId || delivery.status !== 'pending' || delivery.wait_refs?.length) continue;
       const sources = delivery.match_sources || [];
       if (!sources.length || !sources.every(src => src.id === wakeupId)) continue;
-      this.store.save(deliveryRecords, { id: delivery.id, status: 'cancelled', code: reason, processed_at: nowIso, retry_at: null });
+      this.dequeueDelivery(delivery);
       cancelled++;
     }
     return cancelled;
@@ -644,13 +674,40 @@ export class Deliveries {
   }
 
   enqueue(botId, event, matches, waits, deliveries = this.deliveriesFor(event.id)) {
-    const previous = deliveries.find(item => item.bot_id === botId && item.event.id === event.id);
+    if (event.type !== 'message' && !this.store.get('platform-events', event.id)) {
+      this.store.save('platform-events', event);
+    }
+    const previous = deliveries.find(item => item.bot_id === botId && item.event_id === event.id);
     const match_sources = unique([...(previous?.match_sources || []), ...matches], item => keyOf(item.id, item.revision, item.kind));
     const wait_refs = unique([...(previous?.wait_refs || []), ...waits], item => item.id);
     if (previous && match_sources.length === (previous.match_sources?.length || 0) && wait_refs.length === (previous.wait_refs?.length || 0)) return previous;
-    const saved = this.store.save(deliveryRecords, { id: previous?.id ?? keyOf('delivery', botId, event.id), bot_id: botId, event, match_sources, wait_refs,
-      revision: (previous ? previous.revision ?? 1 : 0) + 1, status: 'pending', received_at: null, processed_at: null,
-      sent_wait_access: null, retry_at: null, retry_count: 0 });
+    const roomId = deliveryRoomId(event);
+    const saved = this.store.save(deliveryRecords, {
+      id: previous?.id ?? keyOf('delivery', botId, event.id),
+      bot_id: botId,
+      event_id: event.id,
+      event_type: event.type,
+      ...(roomId ? { room_id: roomId } : {}),
+      ...(event.task_id ? { task_id: event.task_id } : {}),
+      ...(event.parent_task_id ? { parent_task_id: event.parent_task_id } : {}),
+      ...(event.target ? { target: event.target } : {}),
+      ...(event.session_id ? { session_id: event.session_id } : {}),
+      ...(event.origin_room ? { origin_room: event.origin_room } : {}),
+      ...(event.owner_conversation_id ? { owner_conversation_id: event.owner_conversation_id } : {}),
+      ...(event.status ? { event_status: event.status } : {}),
+      ...(event.result_position ? { result_position: event.result_position } : {}),
+      ...(event.fallback_reason ? { fallback_reason: event.fallback_reason } : {}),
+      ...(event.fallback_guidance ? { fallback_guidance: event.fallback_guidance } : {}),
+      match_sources,
+      wait_refs,
+      revision: (previous ? previous.revision ?? 1 : 0) + 1,
+      status: 'pending',
+      received_at: null,
+      processed_at: null,
+      sent_wait_access: null,
+      retry_at: null,
+      retry_count: 0,
+    });
     this.onEnqueue?.();
     return saved;
   }
@@ -734,7 +791,6 @@ export class Deliveries {
   }
 
   purgePausedDeliveries(botId = null) {
-    const now = new Date().toISOString();
     let purged = 0;
     this.store.transaction(() => {
       for (const row of this.activeDeliveries.all()) {
@@ -743,7 +799,7 @@ export class Deliveries {
         if (item.wait_refs?.length) continue;
         const bot = this.store.get('platform-bots', item.bot_id);
         if (bot && bot.enabled && !bot.archivedAt) continue;
-        this.store.save(deliveryRecords, { id: item.id, status: 'skipped_while_paused', processed_at: now, retry_at: null });
+        this.dequeueDelivery(item);
         purged++;
       }
     });
@@ -752,14 +808,13 @@ export class Deliveries {
   }
 
   purgeArchivedRoomDeliveries(roomId) {
-    const now = new Date().toISOString();
     let purged = 0;
     this.store.transaction(() => {
       for (const row of this.activeDeliveries.all()) {
         const item = JSON.parse(row.data);
-        if (item.event?.roomId !== roomId) continue;
+        if (item.room_id !== roomId) continue;
         if (item.wait_refs?.length) continue;
-        this.store.save(deliveryRecords, { id: item.id, status: 'skipped_while_paused', processed_at: now, retry_at: null });
+        this.dequeueDelivery(item);
         purged++;
       }
     });
@@ -768,7 +823,6 @@ export class Deliveries {
   }
 
   purgeStoppedRoomDeliveries(roomId) {
-    const now = new Date().toISOString();
     let purged = 0;
     this.store.transaction(() => {
       const roomConvIds = new Set(
@@ -785,19 +839,17 @@ export class Deliveries {
         const inRoom = (wait.conversation_id && roomConvIds.has(wait.conversation_id))
           || (wait.target?.kind === 'session' && roomSessionIds.has(wait.target.id));
         if (!inRoom) continue;
-        this.store.save(waitRecords, { id: wait.id, status: 'cancelled', updated_at: now });
+        this.store.remove(waitRecords, wait.id);
         purged++;
       }
       for (const row of this.activeDeliveries.all()) {
         const item = JSON.parse(row.data);
-        const ev = item.event;
-        const inRoom = ev?.roomId === roomId
-          || (ev?.space?.kind === 'room' && ev.space.id === roomId)
-          || ev?.origin_room?.id === roomId
-          || (ev?.owner_conversation_id && roomConvIds.has(ev.owner_conversation_id))
-          || (ev?.target?.kind === 'session' && roomSessionIds.has(ev.target.id));
+        const inRoom = item.room_id === roomId
+          || item.origin_room?.id === roomId
+          || (item.owner_conversation_id && roomConvIds.has(item.owner_conversation_id))
+          || (item.target?.kind === 'session' && roomSessionIds.has(item.target.id));
         if (!inRoom) continue;
-        this.store.save(deliveryRecords, { id: item.id, status: 'cancelled', processed_at: now, retry_at: null });
+        this.dequeueDelivery(item);
         purged++;
       }
     });
@@ -883,7 +935,6 @@ export class Deliveries {
     const taskSet = new Set(Array.isArray(taskIds) ? taskIds : [taskIds].filter(Boolean));
     const sessionSet = new Set(Array.isArray(sessionIds) ? sessionIds : []);
     if (!taskSet.size && !sessionSet.size) return 0;
-    const nowIso = new Date().toISOString();
     let purged = 0;
     this.store.transaction(() => {
       if (sessionSet.size) {
@@ -891,21 +942,20 @@ export class Deliveries {
             AND json_extract(data,'$.status') IN ('waiting','pending_delivery','received') ORDER BY created_at,rowid`).all()) {
           const wait = JSON.parse(row.data);
           if (wait.target?.kind === 'session' && sessionSet.has(wait.target.id)) {
-            this.store.save(waitRecords, { id: wait.id, status: 'cancelled', updated_at: nowIso });
+            this.store.remove(waitRecords, wait.id);
             purged++;
           }
         }
       }
       for (const row of this.activeDeliveries.all()) {
         const item = JSON.parse(row.data);
-        const ev = item.event;
-        const matchesTask = Boolean(ev?.task_id && taskSet.has(ev.task_id))
-          || Boolean(ev?.parent_task_id && taskSet.has(ev.parent_task_id));
-        const matchesSession = Boolean(ev?.target?.kind === 'session' && sessionSet.has(ev.target.id))
-          || Boolean(ev?.session_id && sessionSet.has(ev.session_id));
+        const matchesTask = Boolean(item.task_id && taskSet.has(item.task_id))
+          || Boolean(item.parent_task_id && taskSet.has(item.parent_task_id));
+        const matchesSession = Boolean(item.target?.kind === 'session' && sessionSet.has(item.target.id))
+          || Boolean(item.session_id && sessionSet.has(item.session_id));
         if (!matchesTask && !matchesSession) continue;
-        if (roomId && ev?.roomId && ev.roomId !== roomId && ev?.space?.id !== roomId) continue;
-        this.store.save(deliveryRecords, { id: item.id, status: 'cancelled', processed_at: nowIso, retry_at: null });
+        if (roomId && item.room_id && item.room_id !== roomId) continue;
+        this.dequeueDelivery(item);
         purged++;
       }
     });
@@ -935,29 +985,35 @@ export class Deliveries {
       const processed_at = new Date().toISOString();
       const included = new Map((item.wait_refs || []).map(wait => [wait.id, wait]));
       const outcomes = new Map(Object.entries(item.wait_receipts ?? {}));
+      const event = item.wait_refs?.length ? this.resolveEvent(item) : null;
       let changed = false;
       for (const wait of receipt.waits || []) {
         const link = included.get(wait.id);
         const prior = outcomes.get(wait.id);
         if (!link || !handledWaitStates.has(wait.state) || handledWaitStates.has(prior?.state)) continue;
         const live = this.store.get(waitRecords, wait.id);
-        const latest = live?.latest_event_id === item.event.id;
+        const latest = live?.latest_event_id === item.event_id;
         const accessRevoked = wait.state === 'access_revoked' || wait.result_access === 'revoked' ||
-          (link.input_call_id && !this.canReadWait(link, item.event));
+          (link.input_call_id && event && !this.canReadWait(link, event));
         const availability = accessRevoked ? 'revoked' : prior?.availability ?? (latest ? live.availability : undefined);
         outcomes.set(wait.id, { state: wait.state, availability, processed_at });
         changed = true;
         if (latest) {
-          this.store.save(waitRecords, { id: wait.id, status: wait.state, availability, processed_at,
-            ...(wait.state === 'processed' ? { result_position: item.event.result_position ?? item.event.id } : {}) });
+          const waitTerminal = wait.state === 'cancelled' || wait.state === 'access_revoked' || receiptOutcomes.has(item.event_status);
+          if (waitTerminal) {
+            this.store.remove(waitRecords, wait.id);
+          } else {
+            this.store.save(waitRecords, { id: wait.id, status: wait.state, availability, processed_at,
+              ...(wait.state === 'processed' ? { result_position: item.result_position ?? item.event_id } : {}) });
+          }
         }
       }
-      if (changed || receipt.processed === true) {
-        this.store.save(deliveryRecords, { id, wait_receipts: Object.fromEntries(outcomes),
-          ...(receipt.processed === true ? { status: 'processed', processed_at } : {}) });
-        if (receipt.processed === true) {
-          this.recordWakeupOutcome(item.event.id, botId, { outcome: 'quiet_no_action' });
-        }
+      if (receipt.processed === true) {
+        this.dequeueDelivery(item);
+        this.recordWakeupOutcome(item.event_id, botId, { outcome: 'quiet_no_action' });
+        this.emit('delivery');
+      } else if (changed) {
+        this.store.save(deliveryRecords, { id, wait_receipts: Object.fromEntries(outcomes) });
         this.emit('delivery');
       }
     });
@@ -975,17 +1031,16 @@ export class Deliveries {
     const cancelled = [];
     const waits = current.wait_refs.filter(link => {
       const wait = this.store.get(waitRecords, link.id);
-      if (wait?.latest_event_id !== current.event.id || !['pending_delivery', 'received'].includes(wait.status)) return false;
+      if (wait?.latest_event_id !== current.event_id || !['pending_delivery', 'received'].includes(wait.status)) return false;
       if (runtime.retainReturnWait(wait, current, inboxChecked)) return true;
       cancelled.push(wait.id);
       return false;
     });
     if (waits.length === current.wait_refs.length) return current;
     return this.store.transaction(() => {
-      const processed_at = new Date().toISOString();
-      for (const id of cancelled) this.store.save(waitRecords, { id, status: 'cancelled', processed_at });
+      for (const id of cancelled) this.store.remove(waitRecords, id);
       if (waits.length) return this.store.save(deliveryRecords, { id: current.id, wait_refs: waits });
-      this.store.save(deliveryRecords, { id: current.id, status: 'cancelled', code: 'wait_closed', retry_at: null, processed_at });
+      this.dequeueDelivery(current);
       return null;
     });
   }
@@ -1005,8 +1060,8 @@ export class Deliveries {
         dead_letter_at: deadAt,
       });
       if (!dead) return;
-      this.recordWakeupOutcome(delivery.event.id, delivery.bot_id, { outcome: 'failed', error: code });
-      this.emit('delivery.dead_letter', { id: delivery.id, bot_id: delivery.bot_id, event_id: delivery.event.id, code });
+      this.recordWakeupOutcome(delivery.event_id, delivery.bot_id, { outcome: 'failed', error: code });
+      this.emit('delivery.dead_letter', { id: delivery.id, bot_id: delivery.bot_id, event_id: delivery.event_id, code });
       return;
     }
     this.updateDelivery(delivery.id, revision, {
@@ -1025,7 +1080,15 @@ export class Deliveries {
       const deliveries = [...this.returningRecords.all(now), ...this.pendingRecords.all(now, 512)];
       for (const row of deliveries) {
         let delivery = JSON.parse(row.data);
-        const { id, bot_id, event, revision = 1, match_sources = [] } = delivery;
+        const { id, bot_id, revision = 1, match_sources = [] } = delivery;
+        const event = this.resolveEvent(delivery);
+        if (!event) {
+          this.store.transaction(() => {
+            const current = this.store.get(deliveryRecords, id);
+            if (current && (current.revision ?? 1) === revision) this.dequeueDelivery(current);
+          });
+          continue;
+        }
         const extendedRetry = delivery.retry_count >= MAX_DELIVERY_RETRIES;
         if (extendedRetry && delivery.retry_at > now) {
           this.retainOpenReceiptWaits(delivery, runtime);
@@ -1059,7 +1122,7 @@ export class Deliveries {
           continue;
         }
         if (!read && !wait_refs.length) {
-          if (!this.updateDelivery(id, revision, { status: 'access_revoked' })) continue;
+          if (!this.dropDelivery(id, revision)) continue;
           this.recordWakeupOutcome(event.id, bot_id, { outcome: 'failed', error: 'access_revoked' });
           continue;
         }
@@ -1070,7 +1133,7 @@ export class Deliveries {
         try { result = await runtime.receive({ id, bot_id, event: body, match_sources, wait_refs, revision }); }
         catch (error) {
           if ([400, 403, 404, 409].includes(error.status)) {
-            if (!this.updateDelivery(id, revision, { status: 'rejected', code: error.code || 'delivery_rejected' })) continue;
+            if (!this.dropDelivery(id, revision)) continue;
             this.recordWakeupOutcome(event.id, bot_id, { outcome: 'failed', error: error.code || 'delivery_rejected' });
           } else this.scheduleDeliveryRetry(runtime, delivery, error.code || 'receive_failed', true);
           continue;
@@ -1078,11 +1141,20 @@ export class Deliveries {
         if (result?.accepted) this.markReceived(delivery, waitAccess, result);
         else if (result?.retryable !== false) this.scheduleDeliveryRetry(runtime, delivery, result?.code || 'delivery_deferred', false);
         else {
-          if (!this.updateDelivery(id, revision, { status: 'rejected', code: result.code || 'delivery_rejected' })) continue;
+          if (!this.dropDelivery(id, revision)) continue;
           this.recordWakeupOutcome(event.id, bot_id, { outcome: 'failed', error: result.code || 'delivery_rejected' });
         }
       }
     } finally { this.flushing = false; }
+  }
+
+  dropDelivery(id, revision) {
+    return this.store.transaction(() => {
+      const current = this.store.get(deliveryRecords, id);
+      if (!current || (current.revision ?? 1) !== revision || !['pending', 'unknown'].includes(current.status)) return false;
+      this.dequeueDelivery(current);
+      return true;
+    });
   }
 
   updateDelivery(id, revision, value, expectedStatus) {
@@ -1103,12 +1175,12 @@ export class Deliveries {
         if (handledWaitStates.has(outcomes.get(wait.id)?.state)) continue;
         const availability = waitAccess.get(wait.id) && receipt?.result_access !== 'revoked' ? 'available' : 'revoked';
         outcomes.set(wait.id, { state: 'received', availability });
-        if (current?.latest_event_id === record.event.id && ['pending_delivery', 'received'].includes(current.status)) {
+        if (current?.latest_event_id === record.event_id && ['pending_delivery', 'received'].includes(current.status)) {
           this.store.save(waitRecords, { id: wait.id, status: 'received', availability });
         }
       }
       if (outcomes.size) this.store.save(deliveryRecords, { id: record.id, wait_receipts: Object.fromEntries(outcomes) });
-      this.emit('delivery', { id: record.id, event_id: record.event.id, bot_id: record.bot_id, status: record.status });
+      this.emit('delivery', { id: record.id, event_id: record.event_id, bot_id: record.bot_id, status: record.status });
       this.consume(record.bot_id, record.id, receipt);
     });
   }

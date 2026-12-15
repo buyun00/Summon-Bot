@@ -233,22 +233,54 @@ function selectRunningTailEntries(output, budgetChars, maxEntries = 3) {
   return selected;
 }
 
+function parseTranscriptCursorKey(entryId) {
+  try {
+    const parsed = JSON.parse(entryId);
+    if (Array.isArray(parsed) && parsed.length === 2 && typeof parsed[0] === 'string' && Number.isSafeInteger(parsed[1]) && parsed[1] >= 0) {
+      return { runId: parsed[0], seq: parsed[1] };
+    }
+  } catch {}
+  return null;
+}
+
+function collectTranscriptTail(store, runs, maxEntries = 3) {
+  const entries = [];
+  for (let i = runs.length - 1; i >= 0 && entries.length < maxEntries; i--) {
+    const run = runs[i];
+    const needed = maxEntries - entries.length;
+    const rows = store.getTranscriptTail(run.id, needed);
+    for (let j = rows.length - 1; j >= 0 && entries.length < maxEntries; j--) {
+      entries.unshift({ id: recordKey(run.id, rows[j].seq), run_id: run.id, message: rows[j].message });
+    }
+  }
+  return entries;
+}
+
+function collectTranscriptSlice(store, runs, startRunIndex, startSeq, maxEntries) {
+  const entries = [];
+  for (let i = startRunIndex; i < runs.length && entries.length < maxEntries; i++) {
+    const run = runs[i];
+    const fromSeq = i === startRunIndex ? startSeq : 0;
+    const needed = maxEntries - entries.length;
+    const rows = store.getTranscriptSlice(run.id, fromSeq, needed);
+    for (const row of rows) {
+      entries.push({ id: recordKey(run.id, row.seq), run_id: run.id, message: row.message });
+    }
+  }
+  return entries;
+}
+
 export function inspectLocal(runtime, inbox, conversation, { cursor, limit, sessionInput = false, modelPage = false } = {}) {
   const explicitLimit = Number.isSafeInteger(limit) && limit > 0;
   const effectiveLimit = explicitLimit ? limit : 25;
   const runs = inbox.runs(conversation.id);
   const last = runtime.inputRun(inbox, conversation, runs);
   const state = runtime.localInputState(inbox, conversation, sessionInput, last);
-  const output = runs.flatMap(run => {
-    const record = inbox.store.getRecord(R.transcript, run.id);
-    const originals = record?.original_messages || [];
-    const previous = originals.map((message, index) => ({ id: recordKey(run.id, 'original', index), run_id: run.id, message }));
-    const current = (record?.messages || []).map((message, index) => ({ id: recordKey(run.id, index), run_id: run.id, message }));
-    return [...previous, ...current];
-  });
+  const totalEntries = inbox.store.countTranscriptForRuns(runs.map(r => r.id));
+
   // When a parent Bot reads a Pi work Session without a pagination cursor,
   // return the concise final output (or last few entries while running)
-  // within a strict character budget instead of flooding chat context with 48-68KB raw tool JSON.
+  // within a strict character budget instead of loading all runs into memory.
   if (modelPage && sessionInput && !cursor && !explicitLimit) {
     const rawFinal = typeof last?.result?.text === 'string' && last.result.text.trim()
       ? last.result.text.trim()
@@ -259,15 +291,16 @@ export function inspectLocal(runtime, inbox, conversation, { cursor, limit, sess
         ...state,
         output: truncated ? `${rawFinal.slice(0, MODEL_FINAL_OUTPUT_ONLY_CAP)}…[truncated]` : rawFinal,
         ...(truncated ? { output_truncated: true, output_characters: rawFinal.length } : {}),
-        transcript_entries: output.length,
-        next_cursor: output.length ? 'start' : null,
+        transcript_entries: totalEntries,
+        next_cursor: totalEntries ? 'start' : null,
         note: '已返回该子会话的最终总结输出；仅在确需核查中间工具日志时再传 cursor:"start" 分页读取。',
       };
     }
     const stateSize = JSON.stringify(state).length;
     const tailBudget = Math.max(4_000, MODEL_PAGE_BUDGET_CHARS - stateSize);
-    const recentEntries = selectRunningTailEntries(output, tailBudget, 3);
-    const page = transcriptPage(recentEntries, null, recentEntries.length || 3, output.length > recentEntries.length ? 'start' : null, {
+    const tailRaw = collectTranscriptTail(inbox.store, runs, 3);
+    const recentEntries = selectRunningTailEntries(tailRaw, tailBudget, 3);
+    const page = transcriptPage(recentEntries, null, recentEntries.length || 3, totalEntries > recentEntries.length ? 'start' : null, {
       maxChars: tailBudget,
       fragmentChars: Math.min(8_000, tailBudget),
       compactMiddleTools: true,
@@ -275,12 +308,41 @@ export function inspectLocal(runtime, inbox, conversation, { cursor, limit, sess
     return {
       ...state,
       transcript_page: true,
-      transcript_entries: output.length,
+      transcript_entries: totalEntries,
       ...page,
     };
   }
+
   const isFragmentCursor = typeof cursor === 'string' && cursor.startsWith('fragment:');
   const normalizedCursor = cursor === 'start' ? null : cursor;
+  let startRunIndex = 0;
+  let startSeq = 0;
+  let innerCursor = null;
+
+  if (isFragmentCursor) {
+    let entryId, offset = -1;
+    try { [entryId, offset] = JSON.parse(cursor.slice(9)); } catch {}
+    if (!Number.isSafeInteger(offset) || offset <= 0) throw runtimeFailure('cursor_expired', 'Invalid transcript offset');
+    const parsed = parseTranscriptCursorKey(entryId);
+    const runIndex = parsed ? runs.findIndex(r => r.id === parsed.runId) : -1;
+    if (runIndex === -1) throw runtimeFailure('cursor_expired', 'The transcript cursor is not available');
+    startRunIndex = runIndex;
+    startSeq = parsed.seq;
+    innerCursor = cursor;
+  } else if (normalizedCursor != null) {
+    const parsed = parseTranscriptCursorKey(normalizedCursor);
+    const runIndex = parsed ? runs.findIndex(r => r.id === parsed.runId) : -1;
+    if (runIndex === -1) throw runtimeFailure('cursor_expired', 'The transcript cursor is not available');
+    const exact = inbox.store.getTranscriptSlice(parsed.runId, parsed.seq, 1);
+    if (!exact.length || exact[0].seq !== parsed.seq) {
+      throw runtimeFailure('cursor_expired', 'The transcript cursor is not available');
+    }
+    startRunIndex = runIndex;
+    startSeq = parsed.seq + 1;
+  }
+
+  const windowEntries = collectTranscriptSlice(inbox.store, runs, startRunIndex, startSeq, effectiveLimit + 1);
+
   if (modelPage || isFragmentCursor) {
     const rawFinal = !cursor && typeof last?.result?.text === 'string' && last.result.text.trim()
       ? last.result.text.trim()
@@ -295,20 +357,24 @@ export function inspectLocal(runtime, inbox, conversation, { cursor, limit, sess
     return {
       ...state,
       transcript_page: true,
-      transcript_entries: output.length,
+      transcript_entries: totalEntries,
       ...(outputText !== undefined ? { output: outputText } : {}),
-      ...transcriptPage(output, normalizedCursor, effectiveLimit, null, {
+      ...transcriptPage(windowEntries, innerCursor, effectiveLimit, null, {
         maxChars: pageBudget,
         fragmentChars: Math.min(8_000, pageBudget),
         compactMiddleTools: modelPage && !isFragmentCursor,
       }),
     };
   }
-  const after = normalizedCursor == null ? 0 : output.findIndex(entry => entry.id === normalizedCursor) + 1;
-  if (normalizedCursor && !after) throw runtimeFailure('cursor_expired', 'The transcript cursor is not available');
-  const slice = output.slice(after, after + effectiveLimit);
+
+  const hasMore = windowEntries.length > effectiveLimit;
+  const slice = windowEntries.slice(0, effectiveLimit);
   const rawOutput = last?.result?.text;
   const text = cursor || typeof rawOutput !== 'string' ? undefined : rawOutput.slice(0, 256_000);
-  return { ...state, messages: slice, output: text,
-    next_cursor: after + slice.length < output.length ? slice.at(-1)?.id : null };
+  return {
+    ...state,
+    messages: slice,
+    output: text,
+    next_cursor: hasMore ? slice.at(-1)?.id : null,
+  };
 }

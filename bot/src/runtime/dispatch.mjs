@@ -359,7 +359,8 @@ export function reconcileRoomReply(runtime, inbox, event) {
 export function reconcileDeliveries(runtime, inbox) {
   for (const row of runtime.platform.deliveries.receivedByBot.all(inbox.botId)) {
     const delivery = JSON.parse(row.data);
-    runtime.reconcileRoomReply(inbox, delivery.event);
+    const ev = runtime.platform.deliveries.resolveEvent(delivery);
+    if (ev) runtime.reconcileRoomReply(inbox, ev);
     const receipt = inbox.receipt(delivery.id);
     if (receipt?.revision === (delivery.revision ?? 1)) runtime.syncDelivery(inbox, receipt);
   }
@@ -367,6 +368,7 @@ export function reconcileDeliveries(runtime, inbox) {
 
 export function syncDelivery(runtime, inbox, receipt) {
   if (!receipt?.accepted || (!receipt.processed && !receipt.waits.length)) return;
-  const { delivery_id, revision, processed, waits, result_access } = receipt;
+  const { delivery_id, event_id, revision, processed, waits, result_access } = receipt;
   runtime.platform.consumeDelivery(inbox.botId, delivery_id, { revision, processed, waits, result_access });
+  if (processed === true) inbox.pruneSettledDelivery(delivery_id, event_id);
 }
