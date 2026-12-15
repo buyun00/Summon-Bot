@@ -1,0 +1,263 @@
+import { roleIds } from '../bot-management/roles.mjs';
+import { sendPlatformArgs } from './contract-arguments.mjs';
+import {
+  array, eventOrId, flag, integer, kinds, mObj, mRef, nullableText, object, oneOf,
+  principal, ref, refOrId, roomOrId, text, typedRef,
+} from './contract-schema.mjs';
+
+// Build independent prompt trees for the model and runtime from the same field order.
+function promptSchema(makeObject) {
+  const secretTarget = makeObject({
+    kind: oneOf('hub_login', 'hub_register', 'hub_password', 'env', 'vault', 'model_api_key', 'file_env', 'session_input'),
+    label: text,
+    hub_url: text,
+    connection_id: text,
+    provider: text,
+    base_url: text,
+    model: text,
+    name: text,
+    activate: flag,
+    workspace: text,
+    path: text,
+    session_id: text,
+    request_id: text,
+    control_version: integer,
+    vault_id: text,
+    vault_name: text,
+    vault_category: text,
+    vault_note: text,
+  }, ['kind']);
+  const promptOption = makeObject({
+    id: text,
+    label: text,
+    description: text,
+    recommended: flag,
+    tone: oneOf('default', 'primary', 'danger'),
+  }, ['id', 'label']);
+  const promptQuestion = makeObject({
+    id: text,
+    label: text,
+    mode: oneOf('single', 'multi', 'text', 'secret'),
+    required: flag,
+    allow_custom: flag,
+    custom_placeholder: text,
+    secret: flag,
+    field: text,
+    env_name: text,
+    default_value: text,
+    hint: text,
+    options: array(promptOption),
+  }, ['id', 'label', 'mode']);
+  return makeObject({
+    kind: oneOf('question', 'permission', 'confirm', 'secret'),
+    title: text,
+    description: text,
+    submit_label: text,
+    secret_target: secretTarget,
+    questions: array(promptQuestion),
+  });
+}
+
+const references = array(ref);
+const promptAnswerItem = object({
+  question_id: text,
+  label: text,
+  selected_ids: array(text),
+  selected_labels: array(text),
+  custom_text: text,
+  redacted: flag,
+}, ['question_id']);
+const secretDeliveryReceipt = object({
+  target_kind: text,
+  target_label: text,
+  configured_keys: array(text),
+  detail: text,
+});
+const messagePromptResponse = object({
+  prompt_message_id: text,
+  skipped: flag,
+  answers: array(promptAnswerItem),
+  secret_delivery: secretDeliveryReceipt,
+}, ['prompt_message_id', 'answers']);
+const closePromptItem = {
+  anyOf: [
+    eventOrId,
+    object({ message_id: eventOrId, reason: text }, ['message_id']),
+  ],
+};
+const roomMessageFields = {
+  text,
+  details: text,
+  attachments: array(refOrId),
+  references,
+  mentions: array(principal),
+  reply_to: eventOrId,
+  for_session_id: text,
+  task_id: text,
+  origin_message_id: eventOrId,
+  awaiting_reply: flag,
+  surface_to_summon: { anyOf: [flag, text] },
+  end_turn: flag,
+  prompt: promptSchema(object),
+  prompt_response: messagePromptResponse,
+  close_prompts: array(closePromptItem),
+};
+
+const createRoomOpeningMessage = {
+  anyOf: [
+    text,
+    object({
+      text,
+      mentions: array(principal),
+      references,
+      attachments: array(refOrId),
+    }, ['text']),
+  ],
+};
+
+const mReadRef = mObj({ kind: text, id: text }, ['kind']);
+const mSendMessage = mObj({
+  to: { type: 'string', description: 'Optional target Room id/name (omit to send to current Room).' },
+  text: { type: 'string', description: 'Concise user-facing plain text (1–3 sentences). Server-enforced REQUIRED (non-empty) whenever attaching prompt or setting awaiting_reply:true — never leave text blank or hide the decision/question inside collapsed details.' },
+  details: { type: 'string', description: 'Technical details / peer handoff (COLLAPSED by default in UI; NEVER put questions or decision lists awaiting the user inside details). Omit text for silent peer-only handoffs.' },
+  attachments: array(text),
+  references: array(mRef),
+  mentions: array(text),
+  reply_to: { type: 'string', description: 'Message #seq (e.g. "#8550") or id.' },
+  task_id: { type: 'string', description: 'Optional 8-char task id (auto-bound when room has one active task).' },
+  awaiting_reply: { type: 'boolean', description: 'Set true ONLY on genuine open-ended questions where you actually need the user’s reply to proceed (never on polite closings like "anything else?").' },
+  surface_to_summon: { anyOf: [flag, text], description: 'Optional (non-Summon rooms): set true or a concise 1-sentence summary when a notification update (external event/alert, completed long job) should surface as a calm bubble in the main Summon room while the user is away. Blocking prompts/awaiting_reply surface automatically as live bubbles; set false to explicitly suppress.' },
+  close_prompts: { type: 'array', items: { description: 'Message id/#seq or {message_id, reason?} of earlier open prompts in this room that have now been answered in prose or superseded.' }, description: 'Optional list of earlier open prompt message ids in this room to close cleanly as resolved/superseded.' },
+  end_turn: { type: 'boolean', description: 'True to end turn after sending this non-empty message (never send an empty message for end_turn; default false).' },
+  prompt: promptSchema(mObj),
+});
+
+const purposeModelOverride = object({ connection_id: text, id: text, thinking_level: nullableText });
+const model = { anyOf: [
+  refOrId,
+  object({ mode: oneOf('follow_default') }, ['mode']),
+  object({ mode: oneOf('follow_connection'), connection_id: text }, ['mode', 'connection_id']),
+  object({
+    mode: oneOf('custom'),
+    connection_id: text,
+    id: text,
+    thinking_level: nullableText,
+    purposes: object({ fast_read: purposeModelOverride, task_observer: purposeModelOverride, conversation: purposeModelOverride, pi_session: purposeModelOverride, reflection: purposeModelOverride }),
+  }, ['mode', 'connection_id']),
+  object({
+    connection_id: text,
+    id: text,
+    thinking_level: nullableText,
+    purposes: object({ fast_read: purposeModelOverride, task_observer: purposeModelOverride, conversation: purposeModelOverride, pi_session: purposeModelOverride, reflection: purposeModelOverride }),
+  }, ['connection_id']),
+  { type: 'null' },
+] };
+
+const mModel = mObj({
+  mode: oneOf('follow_default', 'follow_connection', 'custom'),
+  connection_id: text,
+  id: text,
+  thinking_level: text,
+  purposes: { type: 'object', description: 'Optional per-purpose overrides: fast_read, task_observer, conversation, pi_session.' },
+});
+
+export const roomTools = [
+  ['find', 'Find accessible objects (bot, room, event, file, session, wakeup, conversation, call, wait, workspace, engine, capability, knowledge, vault, tension, idea). Passing query with kind:"capability" performs unified goal-driven discovery across all tools, native capabilities, CLIs, MCPs, SKILL.md bodies, host living experience, and current room playbook. Omit scope on kind:"event" for cross-room search.',
+    mObj({ kind: oneOf(...kinds), scope: mRef, query: text, cursor: text }, ['kind']),
+    object({ kind: oneOf(...kinds), scope: ref, query: text, cursor: text }, ['kind'])],
+  ['read', 'Read an object, history/output (session defaults to latest tail without cursor), file/attachment (supports viewing images directly), workspace file/dir (supports viewing PNG/JPEG/WebP/GIF images directly; put path/directory at top level, not inside ref), knowledge, capability, Bot folder, Room playbook ({kind:"room",id?}, path:"playbook.md"), host profile/experience ({kind:"user",id:"user"}, path:"host-profile.md"|"host-experience.md"), or engine file. Supports 8-char short ids and #seq.',
+    mObj({ ref: mReadRef, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['ref']),
+    object({ ref, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['ref'])],
+  ['send', 'Publish a non-empty Room message (`message:{text?,details?,...}`). Omit `to` to send to current Room. Put concise user text in `text` (1–3 sentences); `details` is COLLAPSED by default for technical/peer handoffs (omit `text` for silent peer handoffs; NEVER hide user decisions/questions inside `details`). When genuinely waiting on the user to confirm/choose/approve, attach `prompt` (`confirm`/`permission`/`question`/`secret`) WITH 1–2 sentences of `text` (server-enforced non-empty `text` required); for genuine blocking open-text questions set `awaiting_reply:true` WITH non-empty `text` (never on polite closing remarks). Use `close_prompts` when earlier open prompts in this Room are already answered in prose or superseded. In non-Summon rooms, pass `surface_to_summon:true` (or a 1-sentence summary) for milestone deliveries, external event reports, or alerts while the user is away (pass `false` to suppress; blocking prompts/awaiting_reply surface automatically as live bubbles). Set `end_turn:true` when done with tools this turn.',
+    mObj({ message: mSendMessage }, ['message']),
+    object({ to: roomOrId, ...roomMessageFields }),
+    sendPlatformArgs],
+  ['save_file', 'Save UTF-8 text or copy a File/Workspace source into a Room, Workspace, knowledge ({kind:"knowledge",id:"shared"}), Bot/capability/engine folder, or host profile ({kind:"user",id:"user"}, path:"host-profile.md", lead/EggBot only). Use record_memory (not save_file) for project playbooks and host-experience.md. Never write secrets.',
+    mObj({
+      space: mRef,
+      path: text,
+      content_or_source: { description: 'UTF-8 string, {text}, or {source:{kind:"file"|"workspace",id},path?}.' },
+      revision: integer,
+      sources: array(mRef),
+    }, ['space', 'path', 'content_or_source']),
+    object({
+      space: ref,
+      path: text,
+      content_or_source: { anyOf: [
+        text,
+        object({ text }, ['text']),
+        object({ source: object({ kind: oneOf('file'), id: text }, ['kind', 'id']) }, ['source']),
+        object({ source: object({ kind: oneOf('workspace'), id: text }, ['kind', 'id']), path: text }, ['source', 'path']),
+      ] },
+      revision: integer,
+      sources: array(ref),
+    }, ['space', 'path', 'content_or_source'])],
+  ['create_bot', 'Create a standalone Bot folder (name, public_duty, instructions, optional model, role_id, env_slots).',
+    mObj({ name: text, public_duty: text, instructions: text, model: mModel, role_id: oneOf(...roleIds), env_slots: array(text) }, ['name']),
+    object({ name: text, public_duty: text, instructions: text, model, role_id: oneOf(...roleIds), env_slots: array(text) }, ['name'])],
+  ['configure_bot', 'Update a Bot configuration (including paper avatar color/shape) at its current revision.',
+    mObj({
+      bot: text,
+      revision: integer,
+      name: text,
+      public_duty: text,
+      instructions: text,
+      model: mModel,
+      enabled: flag,
+      role_id: oneOf(...roleIds, null),
+      env_slots: array(text),
+      avatar: { description: 'Optional paper avatar color id/hex string (e.g. "violet", "#867399") or {color?, shape?, secondary?, ink?, paper?, image?}.' },
+    }, ['bot', 'revision']),
+    object({
+      bot: refOrId,
+      revision: integer,
+      name: text,
+      public_duty: text,
+      instructions: text,
+      model,
+      enabled: flag,
+      role_id: oneOf(...roleIds, null),
+      env_slots: array(text),
+      avatar: { anyOf: [
+        text,
+        object({
+          color: text,
+          shape: text,
+          secondary: text,
+          ink: text,
+          paper: text,
+          image: nullableText,
+        }),
+      ] },
+    }, ['bot', 'revision'])],
+  ['create_room', 'Create a Room with members, optional title, workspace, lead_bot, origin_room, initiative_policy, room_presentation, and opening_message.',
+    mObj({
+      members: array(text),
+      title: text,
+      mode: oneOf('group', 'direct'),
+      workspace: text,
+      lead_bot: text,
+      origin_room: text,
+      initiative_policy: oneOf('important_only', 'ambient', 'off'),
+      room_presentation: oneOf('work', 'companion'),
+      opening_message: { description: 'Opening text string, or {text, mentions?, references?, attachments?}.' },
+      skip_welcome: flag,
+      auto_title: flag,
+    }, ['members']),
+    object({
+      members: array(principal),
+      title: text,
+      mode: oneOf('group', 'direct'),
+      workspace: refOrId,
+      lead_bot: { anyOf: [typedRef('bot'), text] },
+      origin_room: roomOrId,
+      initiative_policy: oneOf('important_only', 'ambient', 'off'),
+      room_presentation: oneOf('work', 'companion'),
+      opening_message: createRoomOpeningMessage,
+      skip_welcome: flag,
+      auto_title: flag,
+    }, ['members'])],
+  ['configure_room', 'Update Room title, membership, pins, initiative_policy, room_presentation, or project workspace at its current revision (omit room for current Room).',
+    mObj({ room: text, revision: integer, title: text, workspace: nullableText, initiative_policy: oneOf('important_only', 'ambient', 'off'), room_presentation: oneOf('work', 'companion'), add_members: array(text), remove_members: array(text), pin_add: array(mRef), pin_remove: array(mRef) }, ['revision']),
+    object({ room: refOrId, revision: integer, title: text, workspace: { anyOf: [ref, text, { type: 'null' }] }, initiative_policy: oneOf('important_only', 'ambient', 'off'), room_presentation: oneOf('work', 'companion'), add_members: array(principal), remove_members: array(principal), pin_add: array(ref), pin_remove: array(ref) }, ['revision'])],
+];
