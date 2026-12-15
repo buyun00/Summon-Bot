@@ -3,221 +3,233 @@ import {
   activeRunStates, botRef, now, recordKey, runtimeRecords as R, sessionRef, terminalCallStates,
 } from '../storage/runtime-records.mjs';
 
-export function reconcileReturnWaits(runtime, inbox) {
-  const owners = new Set();
-  for (const wait of inbox.list(R.wait, 'status', 'waiting')) {
-    const published = runtime.platform.store.get(waitRecords, wait.id);
-    if (!published || published.bot_id !== inbox.botId || published.run_id !== wait.run_id ||
-        published.call_id !== wait.call_id || published.conversation_id !== wait.conversation_id ||
-        inbox.run(wait.run_id)?.conversation_id !== wait.conversation_id) continue;
-    if (published.status === 'pending_delivery') {
-      runtime.platform.deliveries.resumeAwaitedReceipt(published);
-    } else if (published.status === 'inline') {
-      inbox.store.putRecord(R.wait, { ...wait, status: 'inline', result_position: published.result_position });
-      owners.add(wait.run_id);
-    } else if (published.status === 'access_revoked' && published.latest_event_id === wait.latest_event_id) {
-      const route = inbox.store.getRecord(R.route, recordKey(published.latest_event_id, wait.id));
-      if (route?.state === 'access_revoked') {
-        inbox.settleWait(route, route.state);
+export class RunRecovery {
+  constructor({ platform, inboxes, controls, receipts, inspection, wake, readFor }) {
+    this.platform = platform;
+    this.inboxes = inboxes;
+    this.controls = controls;
+    this.receipts = receipts;
+    this.inspection = inspection;
+    this.wake = wake;
+    this.readFor = readFor;
+  }
+
+  reconcileReturnWaits(inbox) {
+    const owners = new Set();
+    for (const wait of inbox.list(R.wait, 'status', 'waiting')) {
+      const published = this.platform.store.get(waitRecords, wait.id);
+      if (!published || published.bot_id !== inbox.botId || published.run_id !== wait.run_id ||
+          published.call_id !== wait.call_id || published.conversation_id !== wait.conversation_id ||
+          inbox.run(wait.run_id)?.conversation_id !== wait.conversation_id) continue;
+      if (published.status === 'pending_delivery') {
+        this.platform.deliveries.resumeAwaitedReceipt(published);
+      } else if (published.status === 'inline') {
+        inbox.store.putRecord(R.wait, { ...wait, status: 'inline', result_position: published.result_position });
         owners.add(wait.run_id);
+      } else if (published.status === 'access_revoked' && published.latest_event_id === wait.latest_event_id) {
+        const route = inbox.store.getRecord(R.route, recordKey(published.latest_event_id, wait.id));
+        if (route?.state === 'access_revoked') {
+          inbox.settleWait(route, route.state);
+          owners.add(wait.run_id);
+        }
       }
+    }
+    for (const id of owners) {
+      const run = inbox.run(id);
+      const conversation = inbox.conversation(run.conversation_id);
+      if (run.state !== 'waiting' || !run.result || !['room', 'pi'].includes(conversation?.kind) || inbox.hasOpenWaits(id) ||
+          run.route_ids.some(route => inbox.store.getRecord(R.route, route)?.state === 'pending')) continue;
+      inbox.putRun({ id, state: 'completed' });
+      this.receipts.stageInputs(inbox, conversation, id, 'completed', run.result);
+      inbox.cleanupTerminalRun(run.conversation_id, id);
     }
   }
-  for (const id of owners) {
-    const run = inbox.run(id);
-    const conversation = inbox.conversation(run.conversation_id);
-    if (run.state !== 'waiting' || !run.result || !['room', 'pi'].includes(conversation?.kind) || inbox.hasOpenWaits(id) ||
-        run.route_ids.some(route => inbox.store.getRecord(R.route, route)?.state === 'pending')) continue;
-    inbox.putRun({ id, state: 'completed' });
-    runtime.stageInputs(inbox, conversation, id, 'completed', run.result);
-    inbox.cleanupTerminalRun(run.conversation_id, id);
-  }
-}
 
-export function reconcileOrphanPiSessions(runtime) {
-  const activeSessions = runtime.platform.activeSessionRecords?.() || [];
-  for (const session of activeSessions) {
-    if (session.engine !== 'pi') continue;
-    const botId = session.execution_actor?.id || session.bot_id;
-    const inbox = botId ? runtime.inboxes.get(botId) : null;
-    if (!inbox) continue;
-    const convId = session.conversation_id || session.id;
-    const conversation = inbox.conversation(convId) || null;
-    const activeRuns = conversation ? inbox.runsInStates([...activeRunStates], conversation.id) : [];
-    const isLiveRun = run => {
-      if (run.state !== 'waiting') return true;
-      if (inbox.hasOpenWaits(run.id)) return true;
-      return (run.route_ids || []).some(routeId => inbox.store.getRecord(R.route, routeId)?.state === 'pending');
-    };
-    if (conversation && activeRuns.length) {
-      const hollowWaiting = activeRuns.filter(run => run.state === 'waiting' && !isLiveRun(run));
-      if (hollowWaiting.length) {
-        inbox.store.transaction(() => {
-          for (const run of hollowWaiting) {
-            inbox.putRun({ id: run.id, state: run.result ? 'completed' : 'stopped' });
-            inbox.cleanupTerminalRun(run.conversation_id, run.id);
-          }
-        });
+  reconcileOrphanPiSessions() {
+    const activeSessions = this.platform.activeSessionRecords?.() || [];
+    for (const session of activeSessions) {
+      if (session.engine !== 'pi') continue;
+      const botId = session.execution_actor?.id || session.bot_id;
+      const inbox = botId ? this.inboxes.get(botId) : null;
+      if (!inbox) continue;
+      const convId = session.conversation_id || session.id;
+      const conversation = inbox.conversation(convId) || null;
+      const activeRuns = conversation ? inbox.runsInStates([...activeRunStates], conversation.id) : [];
+      const isLiveRun = run => {
+        if (run.state !== 'waiting') return true;
+        if (inbox.hasOpenWaits(run.id)) return true;
+        return (run.route_ids || []).some(routeId => inbox.store.getRecord(R.route, routeId)?.state === 'pending');
+      };
+      if (conversation && activeRuns.length) {
+        const hollowWaiting = activeRuns.filter(run => run.state === 'waiting' && !isLiveRun(run));
+        if (hollowWaiting.length) {
+          inbox.store.transaction(() => {
+            for (const run of hollowWaiting) {
+              inbox.putRun({ id: run.id, state: run.result ? 'completed' : 'stopped' });
+              inbox.cleanupTerminalRun(run.conversation_id, run.id);
+            }
+          });
+        }
       }
-    }
-    if (activeRuns.some(isLiveRun)) continue;
+      if (activeRuns.some(isLiveRun)) continue;
 
-    if (conversation) {
-      const danglingInputs = inbox.list(R.input, 'conversation_id', conversation.id)
-        .filter(inp => !terminalCallStates.has(inp.status) || inp.status === 'unknown');
-      if (danglingInputs.length) {
-        inbox.store.transaction(() => {
-          for (const inp of danglingInputs) {
-            inbox.store.putRecord(R.input, { ...inp, status: 'failed', receipt_pending: 'saved', queued_receipts: undefined });
-          }
-        });
+      if (conversation) {
+        const danglingInputs = inbox.list(R.input, 'conversation_id', conversation.id)
+          .filter(inp => !terminalCallStates.has(inp.status) || inp.status === 'unknown');
+        if (danglingInputs.length) {
+          inbox.store.transaction(() => {
+            for (const inp of danglingInputs) {
+              inbox.store.putRecord(R.input, { ...inp, status: 'failed', receipt_pending: 'saved', queued_receipts: undefined });
+            }
+          });
+        }
       }
-    }
 
-    const hasOpenChildren = (runtime.platform.executions?.openChildren?.(session.id) || []).length > 0;
-    const safeToDisconnect = !hasOpenChildren;
-    const errorText = '后台服务重启或异常中断后该 Pi 会话已无活跃任务，可按需用 send_input(kind:"next") 续跑或另开新会话。';
-    const ts = now();
-    const latestCall = session.latest_call_id ? runtime.platform.store.get('platform-calls', session.latest_call_id) : null;
-    if (latestCall && (!terminalCallStates.has(latestCall.status) || latestCall.status === 'unknown')) {
-      try {
-        runtime.platform.recordReceipt(latestCall.id, {
+      const hasOpenChildren = (this.platform.executions?.openChildren?.(session.id) || []).length > 0;
+      const safeToDisconnect = !hasOpenChildren;
+      const errorText = '后台服务重启或异常中断后该 Pi 会话已无活跃任务，可按需用 send_input(kind:"next") 续跑或另开新会话。';
+      const ts = now();
+      const latestCall = session.latest_call_id ? this.platform.store.get('platform-calls', session.latest_call_id) : null;
+      if (latestCall && (!terminalCallStates.has(latestCall.status) || latestCall.status === 'unknown')) {
+        try {
+          this.platform.recordReceipt(latestCall.id, {
+            status: 'failed',
+            code: 'interrupted_by_restart',
+            safe_to_disconnect: safeToDisconnect,
+            can_steer: false,
+            can_continue: true,
+            error: errorText,
+            position: recordKey('pi', latestCall.id, 'recovered:orphan'),
+          }, session.id);
+        } catch {}
+      }
+      const refreshed = this.platform.store.get('platform-sessions', session.id);
+      if (refreshed && this.platform.isActiveSession(refreshed)) {
+        this.platform.store.save('platform-sessions', {
+          id: session.id,
           status: 'failed',
-          code: 'interrupted_by_restart',
-          safe_to_disconnect: safeToDisconnect,
+          live_progress: null,
+          pending_input: [],
           can_steer: false,
           can_continue: true,
-          error: errorText,
-          position: recordKey('pi', latestCall.id, 'recovered:orphan'),
-        }, session.id);
-      } catch {}
-    }
-    const refreshed = runtime.platform.store.get('platform-sessions', session.id);
-    if (refreshed && runtime.platform.isActiveSession(refreshed)) {
-      runtime.platform.store.save('platform-sessions', {
-        id: session.id,
-        status: 'failed',
-        live_progress: null,
-        pending_input: [],
-        can_steer: false,
-        can_continue: true,
-        safe_to_disconnect: safeToDisconnect,
-        last_error: { code: 'interrupted_by_restart', message: errorText },
-        updated_at: ts,
-      });
+          safe_to_disconnect: safeToDisconnect,
+          last_error: { code: 'interrupted_by_restart', message: errorText },
+          updated_at: ts,
+        });
+      }
     }
   }
-}
 
-export function runMatchesRecoveryScope(runtime, inbox, conversation, run, bot, scope) {
-  if (!scope?.kind) return false;
-  const actor = botRef(bot.id);
-  const details = run.error?.details;
-  const convSession = conversation.session_id ? runtime.platform.executions.record(sessionRef(conversation.session_id)) : null;
-  if (scope.kind === 'model') {
-    if (scope.id && !runtime.platform.canUseModel(actor, scope.id)) return false;
+  runMatchesRecoveryScope(inbox, conversation, run, bot, scope) {
+    if (!scope?.kind) return false;
+    const actor = botRef(bot.id);
+    const details = run.error?.details;
+    const convSession = conversation.session_id ? this.platform.executions.record(sessionRef(conversation.session_id)) : null;
+    if (scope.kind === 'model') {
+      if (scope.id && !this.platform.canUseModel(actor, scope.id)) return false;
+      const purpose = conversation.kind === 'fast_read' ? 'fast_read' : 'conversation';
+      const runModelId = conversation.binding?.model?.connection_id || run.binding?.model?.connection_id ||
+        this.platform.models.resolveForBot(bot, purpose)?.connection_id || null;
+      return !scope.id || details?.connection_id === scope.id || runModelId === scope.id;
+    }
+    if (scope.kind === 'bot_access') {
+      if (bot.id !== scope.bot_id) return false;
+      const room = conversation.space?.kind === 'room' ? this.platform.store.get('rooms', conversation.space.id) : null;
+      return Boolean(scope.model_ids?.length && (run.error?.code === 'connection_forbidden' || scope.model_ids.includes(details?.connection_id))) ||
+        Boolean(scope.workspace_ids?.length && (scope.workspace_ids.includes(details?.workspace_id) ||
+          scope.workspace_ids.includes(convSession?.workspace_ref?.id) || scope.workspace_ids.includes(room?.workspace?.id)));
+    }
+    if (scope.kind === 'workspace') {
+      if (!scope.id || !this.platform.workspaceAvailable(scope.id, actor)) return false;
+      const room = conversation.space?.kind === 'room' ? this.platform.store.get('rooms', conversation.space.id) : null;
+      return details?.workspace_id === scope.id || convSession?.workspace_ref?.id === scope.id || room?.workspace?.id === scope.id;
+    }
+    return false;
+  }
+
+  resumeAuthorizedRuns(inbox, conversation, bot, recoveryScope = null) {
+    const recoverableCodes = new Set(['connection_forbidden', 'connection_unavailable', 'access_changed', 'updating', 'auth_expired', 'quota_exhausted']);
+    const candidates = inbox.runsInStates(recoveryScope ? ['suspended', 'retry'] : ['suspended'], conversation.id).filter(run =>
+      (recoveryScope ? recoverableCodes.has(run.error?.code) : run.error?.code === 'connection_forbidden') &&
+      (inbox.hasOpenWaits(run.id) || run.route_ids.some(id => inbox.store.getRecord(R.route, id)?.state === 'pending')));
+    if (!candidates.length) return;
+    const actor = botRef(bot.id);
+    const fixedConnection = conversation.binding?.model?.connection_id || null;
     const purpose = conversation.kind === 'fast_read' ? 'fast_read' : 'conversation';
-    const runModelId = conversation.binding?.model?.connection_id || run.binding?.model?.connection_id ||
-      runtime.platform.models.resolveForBot(bot, purpose)?.connection_id || null;
-    return !scope.id || details?.connection_id === scope.id || runModelId === scope.id;
-  }
-  if (scope.kind === 'bot_access') {
-    if (bot.id !== scope.bot_id) return false;
-    const room = conversation.space?.kind === 'room' ? runtime.platform.store.get('rooms', conversation.space.id) : null;
-    return Boolean(scope.model_ids?.length && (run.error?.code === 'connection_forbidden' || scope.model_ids.includes(details?.connection_id))) ||
-      Boolean(scope.workspace_ids?.length && (scope.workspace_ids.includes(details?.workspace_id) ||
-        scope.workspace_ids.includes(convSession?.workspace_ref?.id) || scope.workspace_ids.includes(room?.workspace?.id)));
-  }
-  if (scope.kind === 'workspace') {
-    if (!scope.id || !runtime.platform.workspaceAvailable(scope.id, actor)) return false;
-    const room = conversation.space?.kind === 'room' ? runtime.platform.store.get('rooms', conversation.space.id) : null;
-    return details?.workspace_id === scope.id || convSession?.workspace_ref?.id === scope.id || room?.workspace?.id === scope.id;
-  }
-  return false;
-}
-
-export function resumeAuthorizedRuns(runtime, inbox, conversation, bot, recoveryScope = null) {
-  const recoverableCodes = new Set(['connection_forbidden', 'connection_unavailable', 'access_changed', 'updating', 'auth_expired', 'quota_exhausted']);
-  const candidates = inbox.runsInStates(recoveryScope ? ['suspended', 'retry'] : ['suspended'], conversation.id).filter(run =>
-    (recoveryScope ? recoverableCodes.has(run.error?.code) : run.error?.code === 'connection_forbidden') &&
-    (inbox.hasOpenWaits(run.id) || run.route_ids.some(id => inbox.store.getRecord(R.route, id)?.state === 'pending')));
-  if (!candidates.length) return;
-  const actor = botRef(bot.id);
-  const fixedConnection = conversation.binding?.model?.connection_id || null;
-  const purpose = conversation.kind === 'fast_read' ? 'fast_read' : 'conversation';
-  const resolved = fixedConnection ? null : runtime.platform.models.resolveForBot(bot, purpose);
-  const resolvedAuthorized = Boolean(resolved && runtime.platform.canUseModel(actor, resolved.connection_id));
-  for (const run of candidates) {
-    const runConnection = fixedConnection || run.binding?.model?.connection_id || null;
-    const keepBinding = Boolean(runConnection && runtime.platform.canUseModel(actor, runConnection));
-    if (!recoveryScope) {
-      // Normal scheduling scan must never clear backoff timers/counts on retry runs
-      // or wake non-authorization suspended runs without an explicit recovery event.
-      if (run.state !== 'suspended' || run.error?.code !== 'connection_forbidden') continue;
-      if (!keepBinding && (fixedConnection || !resolvedAuthorized)) continue;
-    } else {
-      if (run.error?.code === 'connection_forbidden' && !keepBinding && (fixedConnection || !resolvedAuthorized)) continue;
-      if (!runtime.runMatchesRecoveryScope(inbox, conversation, run, bot, recoveryScope)) continue;
-    }
-    inbox.putRun({ id: run.id, state: 'pending', retry_at: null, error: null, transient_retry: null,
-      ...(!keepBinding && run.binding ? { binding: null } : {}) });
-  }
-}
-
-export function resumeRecoveredRuns(runtime, scope = null) {
-  if (!scope || !scope.kind) return;
-  for (const [botId, inbox] of runtime.inboxes) {
-    if (scope.kind === 'bot_access' && scope.bot_id && botId !== scope.bot_id) continue;
-    const bot = runtime.platform.store.get('platform-bots', botId);
-    if (!bot?.enabled || bot.archivedAt) continue;
-    for (const conversation of inbox.store.listRecords(R.conversation)) {
-      if (!runtime.conversationActive(conversation)) continue;
-      runtime.resumeAuthorizedRuns(inbox, conversation, bot, scope);
+    const resolved = fixedConnection ? null : this.platform.models.resolveForBot(bot, purpose);
+    const resolvedAuthorized = Boolean(resolved && this.platform.canUseModel(actor, resolved.connection_id));
+    for (const run of candidates) {
+      const runConnection = fixedConnection || run.binding?.model?.connection_id || null;
+      const keepBinding = Boolean(runConnection && this.platform.canUseModel(actor, runConnection));
+      if (!recoveryScope) {
+        // Normal scheduling scan must never clear backoff timers/counts on retry runs
+        // or wake non-authorization suspended runs without an explicit recovery event.
+        if (run.state !== 'suspended' || run.error?.code !== 'connection_forbidden') continue;
+        if (!keepBinding && (fixedConnection || !resolvedAuthorized)) continue;
+      } else {
+        if (run.error?.code === 'connection_forbidden' && !keepBinding && (fixedConnection || !resolvedAuthorized)) continue;
+        if (!this.runMatchesRecoveryScope(inbox, conversation, run, bot, recoveryScope)) continue;
+      }
+      inbox.putRun({ id: run.id, state: 'pending', retry_at: null, error: null, transient_retry: null,
+        ...(!keepBinding && run.binding ? { binding: null } : {}) });
     }
   }
-  runtime.wake();
-}
 
-export async function recoverCalls(runtime, job) {
-  const { inbox, runId } = job;
-  for (const record of inbox.calls(runId).filter(call => ['prepared', 'submitting', 'submitted', 'unknown'].includes(call.state))) {
-    const actual = await runtime.readFor(job, { kind: 'call', id: record.id });
-    if (actual) {
-      inbox.store.transaction(() => {
-        const status = actual.status === 'prepared' ? 'unknown' : actual.status;
-        const slimRecovered = {
-          call_id_ref: record.id,
-          ...(actual.target ? { target: actual.target } : {}),
-          ...(actual.result?.execution_ref ? { execution_ref: actual.result.execution_ref } : {}),
-          status,
-        };
-        inbox.store.putRecord(R.call, { ...record, state: status, result: slimRecovered, recovered_at: now() });
-        for (const wait of actual.wait_refs || []) {
-          if (wait.run_id !== runId) continue;
-          const prior = inbox.wait(wait.id);
-          inbox.store.putRecord(R.wait, { ...wait, ...prior, target: wait.target || prior?.target,
-            ...(wait.status === 'inline' && { status: 'inline', result_position: wait.result_position }) });
-        }
-      });
-    } else if (record.state === 'prepared') inbox.store.putRecord(R.call, { ...record, state: 'not_submitted' });
+  resumeRecoveredRuns(scope = null) {
+    if (!scope || !scope.kind) return;
+    for (const [botId, inbox] of this.inboxes) {
+      if (scope.kind === 'bot_access' && scope.bot_id && botId !== scope.bot_id) continue;
+      const bot = this.platform.store.get('platform-bots', botId);
+      if (!bot?.enabled || bot.archivedAt) continue;
+      for (const conversation of inbox.store.listRecords(R.conversation)) {
+        if (!this.controls.conversationActive(conversation)) continue;
+        this.resumeAuthorizedRuns(inbox, conversation, bot, scope);
+      }
+    }
+    this.wake();
   }
-}
 
-export function retrySuspended(runtime, conversationId, runId) {
-  const item = runtime.locate(conversationId);
-  if (!item) return null;
-  const { inbox, conversation } = item;
-  const runs = inbox.runs(conversation.id);
-  const target = runId ? runs.find(run => run.id === runId) : runs.findLast(run => run.state === 'suspended');
-  if (!target || target.state !== 'suspended') return null;
-  inbox.putRun({
-    id: target.id,
-    state: 'pending',
-    error: null,
-    retry_at: null,
-    transport_retry: null,
-    transient_retry: null,
-  });
-  runtime.wake();
-  return { conversation_id: conversation.id, run_id: target.id, bot_id: inbox.botId, state: 'pending' };
+  async recoverCalls(job) {
+    const { inbox, runId } = job;
+    for (const record of inbox.calls(runId).filter(call => ['prepared', 'submitting', 'submitted', 'unknown'].includes(call.state))) {
+      const actual = await this.readFor(job, { kind: 'call', id: record.id });
+      if (actual) {
+        inbox.store.transaction(() => {
+          const status = actual.status === 'prepared' ? 'unknown' : actual.status;
+          const slimRecovered = {
+            call_id_ref: record.id,
+            ...(actual.target ? { target: actual.target } : {}),
+            ...(actual.result?.execution_ref ? { execution_ref: actual.result.execution_ref } : {}),
+            status,
+          };
+          inbox.store.putRecord(R.call, { ...record, state: status, result: slimRecovered, recovered_at: now() });
+          for (const wait of actual.wait_refs || []) {
+            if (wait.run_id !== runId) continue;
+            const prior = inbox.wait(wait.id);
+            inbox.store.putRecord(R.wait, { ...wait, ...prior, target: wait.target || prior?.target,
+              ...(wait.status === 'inline' && { status: 'inline', result_position: wait.result_position }) });
+          }
+        });
+      } else if (record.state === 'prepared') inbox.store.putRecord(R.call, { ...record, state: 'not_submitted' });
+    }
+  }
+
+  retrySuspended(conversationId, runId) {
+    const item = this.inspection.locate(conversationId);
+    if (!item) return null;
+    const { inbox, conversation } = item;
+    const runs = inbox.runs(conversation.id);
+    const target = runId ? runs.find(run => run.id === runId) : runs.findLast(run => run.state === 'suspended');
+    if (!target || target.state !== 'suspended') return null;
+    inbox.putRun({
+      id: target.id,
+      state: 'pending',
+      error: null,
+      retry_at: null,
+      transport_retry: null,
+      transient_retry: null,
+    });
+    this.wake();
+    return { conversation_id: conversation.id, run_id: target.id, bot_id: inbox.botId, state: 'pending' };
+  }
 }

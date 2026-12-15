@@ -2,163 +2,193 @@ import { botRecords } from '../bot-management/service.mjs';
 import { isWaitOrigin, waitRecords } from './calls.mjs';
 import { identity, reject, sameIdentity, sameRef } from './contract.mjs';
 
-export function canReadRoomHistory(platform, actor, space) {
-  if (!space || space.kind !== 'room') return false;
-  const room = platform.store.get('rooms', space.id);
-  if (!room) return false;
-  if (actor.kind === 'user' || room.members.includes(actor.id)) return true;
-  return actor.kind === 'bot' && room.mode === 'group' && !room.archivedAt;
+export function canFindTeam(context) {
+  return context.actor.kind === 'user' || context.actor.kind === 'bot';
 }
 
-export function canReadSpace(platform, actor, space, context = {}) {
-  if (!space) return false;
-  if (space.kind === 'room') {
-    const room = platform.store.get('rooms', space.id);
-    return Boolean(room && (actor.kind === 'user' || room.members.includes(actor.id)));
+export class ResourceVisibility {
+  constructor({
+    store, calls, deliveries, executions, roomWork, engines, capabilities, knowledge, field,
+    getFiles, getAttachments, roomMembers, projectRoom, workspaceAvailable, visibleBot,
+  }) {
+    this.store = store;
+    this.calls = calls;
+    this.deliveries = deliveries;
+    this.executions = executions;
+    this.roomWork = roomWork;
+    this.engines = engines;
+    this.capabilities = capabilities;
+    this.knowledge = knowledge;
+    this.field = field;
+    this.getFiles = getFiles;
+    this.getAttachments = getAttachments;
+    this.roomMembers = roomMembers;
+    this.projectRoom = projectRoom;
+    this.workspaceAvailable = workspaceAvailable;
+    this.visibleBot = visibleBot;
   }
-  if (space.kind === 'user') return sameIdentity(actor, space);
-  if (space.kind === 'bot') {
-    const bot = platform.store.get(botRecords, space.id);
-    return Boolean(bot && (actor.kind === 'user' || sameIdentity(actor, space)));
+
+  canReadRoomHistory(actor, space) {
+    if (!space || space.kind !== 'room') return false;
+    const room = this.store.get('rooms', space.id);
+    if (!room) return false;
+    if (actor.kind === 'user' || room.members.includes(actor.id)) return true;
+    return actor.kind === 'bot' && room.mode === 'group' && !room.archivedAt;
   }
-  return false;
-}
 
-export function canWriteSpace(platform, actor, space, context = {}) {
-  return platform.canReadSpace(actor, space, context);
-}
-
-export function canReadReturnWait(platform, wait, target) {
-  const actor = { kind: 'bot', id: wait.bot_id };
-  const context = { actor };
-  const source = { kind: 'conversation', id: wait.conversation_id };
-  const conversation = platform.executions.record(source);
-  const session = wait.session_id && platform.executions.record({ kind: 'session', id: wait.session_id });
-  if (!conversation || (conversation.session_id ?? null) !== (wait.session_id ?? null) ||
-      wait.session_id && !session || !platform.executions.permission(source, conversation, { ...context, origin: { conversation_id: wait.conversation_id } })) return false;
-  const principal = wait.initiating_principal;
-  const sourceContext = { actor, conversation, session, resource_refs: session?.resource_refs ?? [] };
-  return platform.canReadReference(target, sourceContext) && (!principal || sameIdentity(principal, actor) ||
-    platform.canReadReference(target, { actor: principal, project_room: platform.projectRoom(sourceContext) }));
-}
-
-export function canReadCallResult(platform, call, target, context) {
-  if (!platform.canReadReference(target, context)) return false;
-  if (!context.origin) return true;
-  const wait = call?.return_refs.map(id => platform.store.get(waitRecords, id)).find(item => item?.input_call_id && item.bot_id === context.actor.id &&
-    isWaitOrigin(item, context.origin));
-  return !wait || platform.canReadReturnWait(wait, target);
-}
-
-export function canReadEvent(platform, event, context) {
-  if (event.result_access === 'revoked') return false;
-  if (event.type === 'work.tool') return platform.roomWork.readable(event, context);
-  if (Array.isArray(event.shared_rooms) && event.shared_rooms.some(rid =>
-    platform.canReadSpace(context.actor, { kind: 'room', id: rid }, context))) {
-    return true;
+  canReadSpace(actor, space, context = {}) {
+    if (!space) return false;
+    if (space.kind === 'room') {
+      const room = this.store.get('rooms', space.id);
+      return Boolean(room && (actor.kind === 'user' || room.members.includes(actor.id)));
+    }
+    if (space.kind === 'user') return sameIdentity(actor, space);
+    if (space.kind === 'bot') {
+      const bot = this.store.get(botRecords, space.id);
+      return Boolean(bot && (actor.kind === 'user' || sameIdentity(actor, space)));
+    }
+    return false;
   }
-  if (event.call_id && event.target) {
-    const call = platform.store.get('platform-calls', event.call_id);
+
+  canReadReturnWait(wait, target) {
+    const actor = { kind: 'bot', id: wait.bot_id };
+    const source = { kind: 'conversation', id: wait.conversation_id };
+    const conversation = this.executions.record(source);
+    const session = wait.session_id && this.executions.record({ kind: 'session', id: wait.session_id });
+    if (!conversation || (conversation.session_id ?? null) !== (wait.session_id ?? null)) return false;
+    if (wait.session_id && !session) return false;
+    const caller = { actor, origin: { conversation_id: wait.conversation_id } };
+    if (!this.executions.permission(source, conversation, caller)) return false;
+    const principal = wait.initiating_principal;
+    const sourceContext = { actor, conversation, session, resource_refs: session?.resource_refs ?? [] };
+    return this.canReadReference(target, sourceContext) && (!principal || sameIdentity(principal, actor) ||
+      this.canReadReference(target, { actor: principal, project_room: this.projectRoom(sourceContext) }));
+  }
+
+  canReadCallResult(call, target, context) {
+    if (!this.canReadReference(target, context)) return false;
+    if (!context.origin) return true;
+    const wait = call?.return_refs
+      .map(id => this.store.get(waitRecords, id))
+      .find(item => item?.input_call_id && item.bot_id === context.actor.id && isWaitOrigin(item, context.origin));
+    return !wait || this.canReadReturnWait(wait, target);
+  }
+
+  #watchingCall(call, event, context) {
     const waits = call?.return_refs || [];
-    const watching = context.actor.kind === 'user' || sameIdentity(context.actor, call?.submitted_by) || call?.origin_bot === context.actor.id ||
-      waits.some(id => {
-        const wait = platform.store.get(waitRecords, id);
-        return wait?.bot_id === context.actor.id && (!wait.input_call_id || (context.origin ? isWaitOrigin(wait, context.origin)
-          : platform.canReadReturnWait(wait, event.target)));
-      }) ||
-      platform.store.list('platform-wakeups').some(rule =>
-        rule.bot_id === context.actor.id && platform.deliveries.matches(rule, event));
-    return watching && platform.canReadCallResult(call, event.target, context);
+    const { actor } = context;
+    if (actor.kind === 'user' || sameIdentity(actor, call?.submitted_by) || call?.origin_bot === actor.id) return true;
+    const watching = waits.some(id => {
+      const wait = this.store.get(waitRecords, id);
+      if (wait?.bot_id !== actor.id) return false;
+      if (!wait.input_call_id) return true;
+      return context.origin ? isWaitOrigin(wait, context.origin) : this.canReadReturnWait(wait, event.target);
+    });
+    return watching || this.store.list('platform-wakeups').some(rule =>
+      rule.bot_id === actor.id && this.deliveries.matches(rule, event));
   }
-  if (event.bot_id && event.bot_id !== context.actor.id && context.actor.kind !== 'user') return false;
-  const resource = context.resource_refs?.some(ref => sameRef(ref, { kind: 'event', id: event.id }));
-  const targetSpace = event.space || (event.roomId ? { kind: 'room', id: event.roomId } : null);
-  if ((event.type === 'message' || event.kind === 'message') && targetSpace?.kind === 'room') {
-    return platform.canReadRoomHistory(context.actor, targetSpace);
-  }
-  return platform.canReadSpace(context.actor, targetSpace, resource ? {} : context);
-}
 
-export function canReadReference(platform, ref, context) {
-  if (!ref) return false;
-  const { actor } = context;
-  if (ref.kind === 'workspace_file') {
-    const p = typeof ref.path === 'string' ? ref.path.trim() : '';
-    const safePath = Boolean(p) && !/^(?:[a-zA-Z]:|[/\\])/.test(p) && !p.split(/[/\\]/).some(part => !part || part === '.' || part === '..');
-    return safePath && Boolean(ref.workspace_id && platform.workspaceAvailable(ref.workspace_id, actor, context));
+  canReadEvent(event, context) {
+    if (event.result_access === 'revoked') return false;
+    if (event.type === 'work.tool') return this.roomWork.readable(event, context);
+    if (Array.isArray(event.shared_rooms) && event.shared_rooms.some(rid =>
+      this.canReadSpace(context.actor, { kind: 'room', id: rid }, context))) {
+      return true;
+    }
+    if (event.call_id && event.target) {
+      const call = this.store.get('platform-calls', event.call_id);
+      return this.#watchingCall(call, event, context) && this.canReadCallResult(call, event.target, context);
+    }
+    if (event.bot_id && event.bot_id !== context.actor.id && context.actor.kind !== 'user') return false;
+    const resource = context.resource_refs?.some(ref => sameRef(ref, { kind: 'event', id: event.id }));
+    const targetSpace = event.space || (event.roomId ? { kind: 'room', id: event.roomId } : null);
+    if ((event.type === 'message' || event.kind === 'message') && targetSpace?.kind === 'room') {
+      return this.canReadRoomHistory(context.actor, targetSpace);
+    }
+    return this.canReadSpace(context.actor, targetSpace, resource ? {} : context);
   }
-  if (!ref.id) return false;
-  switch (ref.kind) {
-    case 'room': return platform.canReadRoomHistory(actor, ref);
-    case 'user': return platform.canReadSpace(actor, ref, context);
-    case 'bot': {
-      const record = platform.store.get(botRecords, ref.id);
-      return Boolean(record && (platform.visibleBot(record, context) ||
-        !record.archivedAt && platform.canFindTeam(context)));
-    }
-    case 'event': {
-      const event = platform.store.get('platform-events', ref.id)
-        ?? platform.calls.resolveReceiptEvent(ref.id)
-        ?? platform.store.get('messages', ref.id);
-      return Boolean(event && platform.canReadEvent(event, context));
-    }
-    case 'file': return platform.files.canRead(ref.id, context);
-    case 'session': return platform.executions.canRead(ref, platform.executions.record(ref), context);
-    case 'conversation': return platform.executions.permission(ref, platform.executions.record(ref), context);
-    case 'call': {
-      const call = platform.store.get('platform-calls', ref.id);
-      return Boolean(call && platform.calls.canRead(actor, call, context));
-    }
-    case 'workspace': return platform.workspaceAvailable(ref.id, actor, context);
-    case 'engine': return platform.engines.list().some(item => item.id === ref.id);
-    case 'capability': return Boolean(platform.capabilities.readEntry(ref.id));
-    case 'knowledge': return ref.id === 'shared' || platform.knowledge.exists(ref.id);
-    case 'wakeup': return platform.deliveries.list(context).some(item => item.id === ref.id);
-    case 'tension': {
-      const t = platform.field?.getTension(ref.id);
-      return Boolean(t && platform.field.canReadTension(t, actor, platform));
-    }
-    case 'idea': return Boolean(platform.field?.getIdea(ref.id));
-    default: return false;
-  }
-}
 
-export function assertShareable(platform, ref, { actor, room, context = {} }) {
-  const principal = identity(actor);
-  const caller = { ...context, actor: principal };
-  const file = ref.kind === 'file' ? platform.files.get(ref.id) : null;
-  if (file && file.space?.kind === 'bot' && principal.kind !== 'user' && file.space.id !== principal.id) {
-    reject('share_forbidden', 'Cannot share another Bot’s private memory file', 403);
-  }
-  if (file && file.space?.kind === 'bot' && room?.id && !file.shared_rooms?.includes(room.id)) {
-    platform.store.save('platform-files', { id: file.id, shared_rooms: [...(file.shared_rooms || []), room.id] });
-  }
-  if (ref.kind === 'call' && room?.id) {
-    const call = platform.store.get('platform-calls', ref.id);
-    if (call && !call.shared_rooms?.includes(room.id)) {
-      platform.store.save('platform-calls', { id: call.id, shared_rooms: [...(call.shared_rooms || []), room.id] });
+  canReadReference(ref, context) {
+    if (!ref) return false;
+    const { actor } = context;
+    if (ref.kind === 'workspace_file') {
+      const p = typeof ref.path === 'string' ? ref.path.trim() : '';
+      const safePath = Boolean(p) && !/^(?:[a-zA-Z]:|[/\\])/.test(p) && !p.split(/[/\\]/).some(part => !part || part === '.' || part === '..');
+      return safePath && Boolean(ref.workspace_id && this.workspaceAvailable(ref.workspace_id, actor, context));
     }
-    return call || ref;
-  }
-  const msg = ref.kind === 'event' ? platform.store.get('messages', ref.id) : null;
-  const platformEvent = ref.kind === 'event' && !msg ? platform.store.get('platform-events', ref.id) : null;
-  const event = msg || platformEvent;
-  if (event) {
-    if (principal.kind !== 'user' && !platform.canReadEvent(event, caller)) {
-      reject('share_forbidden', 'Cannot share an inaccessible event', 403);
+    if (!ref.id) return false;
+    switch (ref.kind) {
+      case 'room': return this.canReadRoomHistory(actor, ref);
+      case 'user': return this.canReadSpace(actor, ref, context);
+      case 'bot': {
+        const record = this.store.get(botRecords, ref.id);
+        return Boolean(record && (this.visibleBot(record, context) ||
+          !record.archivedAt && canFindTeam(context)));
+      }
+      case 'event': {
+        const event = this.store.get('platform-events', ref.id)
+          ?? this.calls.resolveReceiptEvent(ref.id)
+          ?? this.store.get('messages', ref.id);
+        return Boolean(event && this.canReadEvent(event, context));
+      }
+      case 'file': return this.getFiles().canRead(ref.id, context);
+      case 'session': return this.executions.canRead(ref, this.executions.record(ref), context);
+      case 'conversation': return this.executions.permission(ref, this.executions.record(ref), context);
+      case 'call': {
+        const call = this.store.get('platform-calls', ref.id);
+        return Boolean(call && this.calls.canRead(actor, call, context));
+      }
+      case 'workspace': return this.workspaceAvailable(ref.id, actor, context);
+      case 'engine': return this.engines.list().some(item => item.id === ref.id);
+      case 'capability': return Boolean(this.capabilities.readEntry(ref.id));
+      case 'knowledge': return ref.id === 'shared' || this.knowledge.exists(ref.id);
+      case 'wakeup': return this.deliveries.list(context).some(item => item.id === ref.id);
+      case 'tension': {
+        const t = this.field?.getTension(ref.id);
+        return Boolean(t && this.field.canReadTension(t, actor, { store: this.store, roomMembers: this.roomMembers }));
+      }
+      case 'idea': return Boolean(this.field?.getIdea(ref.id));
+      default: return false;
     }
-    const nativeRoomId = event.roomId || (event.space?.kind === 'room' ? event.space.id : null);
-    if (room?.id && nativeRoomId !== room.id && !event.shared_rooms?.includes(room.id)) {
-      platform.store.save(msg ? 'messages' : 'platform-events', {
-        id: event.id,
-        shared_rooms: [...(event.shared_rooms || []), room.id],
-      });
+  }
+
+  #shareWithRoom(kind, item, roomId) {
+    if (item.shared_rooms?.includes(roomId)) return;
+    this.store.save(kind, { id: item.id, shared_rooms: [...(item.shared_rooms || []), roomId] });
+  }
+
+  assertShareable(ref, { actor, room, context = {} }) {
+    const principal = identity(actor);
+    const caller = { ...context, actor: principal };
+    const file = ref.kind === 'file' ? this.getFiles().get(ref.id) : null;
+    if (file && file.space?.kind === 'bot') {
+      if (principal.kind !== 'user' && file.space.id !== principal.id) {
+        reject('share_forbidden', 'Cannot share another Bot’s private memory file', 403);
+      }
+      if (room?.id) this.#shareWithRoom('platform-files', file, room.id);
     }
-    return event;
+    if (ref.kind === 'call' && room?.id) {
+      const call = this.store.get('platform-calls', ref.id);
+      if (call) this.#shareWithRoom('platform-calls', call, room.id);
+      return call || ref;
+    }
+    if (ref.kind === 'event') {
+      const message = this.store.get('messages', ref.id);
+      const event = message || this.store.get('platform-events', ref.id);
+      if (event) {
+        if (principal.kind !== 'user' && !this.canReadEvent(event, caller)) {
+          reject('share_forbidden', 'Cannot share an inaccessible event', 403);
+        }
+        const nativeRoomId = event.roomId || (event.space?.kind === 'room' ? event.space.id : null);
+        if (room?.id && nativeRoomId !== room.id) {
+          this.#shareWithRoom(message ? 'messages' : 'platform-events', event, room.id);
+        }
+        return event;
+      }
+    }
+    if (file) return this.getFiles().view(file);
+    // Reference checks may throw. Both boolean outcomes still allow a local attachment lookup.
+    this.canReadReference(ref, caller);
+    return this.getAttachments()?.find(ref.id) || ref;
   }
-  if (file) return platform.files.view(file);
-  if (!platform.canReadReference(ref, caller)) {
-    return platform.attachments?.find(ref.id) || ref;
-  }
-  return platform.attachments?.find(ref.id) || ref;
 }

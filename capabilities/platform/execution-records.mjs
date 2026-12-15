@@ -5,6 +5,22 @@ export const conversationRecords = 'platform-conversations';
 export const terminal = new Set(['completed', 'failed', 'stopped', 'unknown', 'unsupported', 'idle', 'cancelled', 'not_submitted']);
 export const settledStop = (status, safe) => status === 'idle' || ['completed', 'failed', 'stopped', 'not_submitted'].includes(status) && safe === true;
 
+const inactiveSessions = new Set(['completed', 'failed', 'stopped', 'unsupported', 'cancelled', 'not_submitted', 'idle']);
+const activeSessionWhere = `kind='platform-sessions' AND COALESCE(json_extract(data,'$.status'),'') NOT IN (${[...inactiveSessions].map(s => `'${s}'`).join(',')})
+  AND NOT (json_extract(data,'$.status') IS 'unknown' AND json_extract(data,'$.safe_to_disconnect') IS 1)`;
+
+export function indexActiveSessions(db) {
+  db.exec(`CREATE INDEX IF NOT EXISTS platform_active_sessions ON records(created_at) WHERE ${activeSessionWhere}`);
+}
+
+export function activeSessionRecords(db) {
+  return db.prepare(`SELECT data FROM records INDEXED BY platform_active_sessions WHERE ${activeSessionWhere} ORDER BY created_at,rowid`).all().map(row => JSON.parse(row.data));
+}
+
+export function isActiveSession(session) {
+  return !inactiveSessions.has(session.status) && (session.status !== 'unknown' || session.safe_to_disconnect !== true);
+}
+
 export function deduplicateSessionOutput(output, outputPage) {
   if (output === undefined) return undefined;
   const pageText = typeof outputPage?.text === 'string' ? outputPage.text : null;

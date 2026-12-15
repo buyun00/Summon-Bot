@@ -23,19 +23,19 @@ function fixture() {
     putRun(patch) { Object.assign(run, patch); log.push(patch.state); },
     cleanupTerminalRun: () => log.push('cleanup'),
   };
-  Object.assign(runtime, {
-    authorizationView: () => ({ view_revision: 'v' }),
-    engine: { execute: async () => ({ text: 'ok', eventIds: ['first'] }) },
-    recoverCalls: async () => log.push('recover'),
-    consumeDeliveries: (_, ids) => log.push('consume:' + ids),
-    stageInputs: (_, __, id, state) => log.push('stage:' + state),
-    flushInputs: () => log.push('flush'), clearLiveActivity: () => log.push('clear'),
-  });
+  const { launcher } = runtime.scheduler.dispatcher;
+  launcher.factory.authorizationView = () => ({ view_revision: 'v' });
+  runtime.workers.engine = { execute: async () => ({ text: 'ok', eventIds: ['first'] }) };
+  runtime.recovery.recoverCalls = async () => log.push('recover');
+  runtime.ledger.consumeDeliveries = (_, ids) => log.push('consume:' + ids);
+  runtime.receipts.stageInputs = (_, __, id, state) => log.push('stage:' + state);
+  runtime.receipts.flushInputs = () => log.push('flush');
+  runtime.presence.clearLiveActivity = () => log.push('clear');
   const launch = () => {
-    runtime.launch(inbox, conversation, run, bot);
-    return runtime.starting.get(conversation.id);
+    launcher.launch(inbox, conversation, run, bot);
+    return runtime.jobs.starting.get(conversation.id);
   };
-  const newJob = () => runtime.job(inbox, conversation, run, bot, run.binding, new AbortController());
+  const newJob = () => launcher.factory.job(inbox, conversation, run, bot, run.binding, new AbortController());
   return { runtime, conversation, bot, platform, run, inbox, log, launch, newJob };
 }
 
@@ -74,7 +74,7 @@ for (const waiting of [false, true]) test('launch settles and flushes before cle
   await launch();
   assert.deepEqual(log, ['running', 'engine.started', 'recover', 'complete', state, 'stage:' + state,
     'flush', 'consume:first', ...(waiting ? [] : ['cleanup']), 'engine.finished', 'clear']);
-  assert.equal(runtime.active.size + runtime.starting.size, 0);
+  assert.equal(runtime.active.size + runtime.jobs.starting.size, 0);
 });
 
 for (const [code, key] of [['model_transport_interrupted', 'transport_retry'], ['access_changed', 'transient_retry']]) {
@@ -118,12 +118,12 @@ test('an explicit interruption settles the job and suppresses pending receipts w
 test('draining between launch and microtask skips work while reporting existing writers', async () => {
   const { launch, runtime, log } = fixture();
   const starting = launch();
-  runtime.opening.set('b', {});
-  runtime.pumping = true;
+  runtime.directory.opening.set('b', {});
+  runtime.scheduler.pumping = true;
   runtime.beginDrain();
   await starting;
   assert.deepEqual(log, []);
-  assert.equal(runtime.starting.size, 0);
+  assert.equal(runtime.jobs.starting.size, 0);
   assert.deepEqual(runtime.drainStatus().active.map(a => a.status), ['writing', 'opening']);
 });
 
@@ -133,10 +133,10 @@ test('routine scheduling keeps retry backoff, explicit model recovery requires t
   inbox.runsInStates = () => [run];
   inbox.hasOpenWaits = () => true;
   conversation.binding = run.binding;
-  runtime.resumeAuthorizedRuns(inbox, conversation, bot);
-  runtime.resumeAuthorizedRuns(inbox, conversation, bot, { kind: 'model', id: 'another' });
+  runtime.recovery.resumeAuthorizedRuns(inbox, conversation, bot);
+  runtime.recovery.resumeAuthorizedRuns(inbox, conversation, bot, { kind: 'model', id: 'another' });
   assert.equal(run.retry_at, 'later');
-  runtime.resumeAuthorizedRuns(inbox, conversation, bot, { kind: 'model', id: 'model' });
+  runtime.recovery.resumeAuthorizedRuns(inbox, conversation, bot, { kind: 'model', id: 'model' });
   assert.equal(run.state, 'pending');
   assert.equal(run.retry_at, null);
   assert.equal(run.binding, conversation.binding);
@@ -144,20 +144,20 @@ test('routine scheduling keeps retry backoff, explicit model recovery requires t
 
 test('call recovery separates unsubmitted work from persisted calls and keeps only waits for this run', async () => {
   const { runtime, inbox, log } = fixture();
-  delete runtime.recoverCalls;
+  delete runtime.recovery.recoverCalls;
   inbox.calls = () => [{ id: 'a', state: 'prepared' }, { id: 'b', state: 'submitting' }];
   inbox.wait = () => null;
-  runtime.readFor = (_, ref) => ref.id === 'a' ? null : {
+  runtime.recovery.readFor = (_, ref) => ref.id === 'a' ? null : {
     status: 'prepared', wait_refs: [{ run_id: 'other', id: 'wrong' }, { run_id: 'r', id: 'right', status: 'inline' }],
   };
   inbox.store.putRecord = (_, item) => log.push([item.id, item.state ?? item.status]);
-  await runtime.recoverCalls({ inbox, runId: 'r' });
+  await runtime.recovery.recoverCalls({ inbox, runId: 'r' });
   assert.deepEqual(log, [['a', 'not_submitted'], ['b', 'unknown'], ['right', 'inline']]);
 });
 
 test('explicit retry targets the latest suspended run and clears both retry counters', () => {
   const { runtime, inbox, run, conversation, log } = fixture();
-  runtime.locate = () => ({ inbox, conversation });
+  runtime.inspection.locate = () => ({ inbox, conversation });
   runtime.wake = () => log.push('wake');
   run.state = 'suspended';
   inbox.runs = () => [run, { id: 'new', state: 'running' }];
@@ -169,8 +169,8 @@ test('explicit retry targets the latest suspended run and clears both retry coun
 
 test('stopping a waiting conversation stages a terminal receipt and flushes once', async () => {
   const { runtime, inbox, run, conversation, log } = fixture();
-  runtime.locate = () => ({ inbox, conversation });
-  runtime.syncConversationControl = () => log.push('sync');
+  runtime.inspection.locate = () => ({ inbox, conversation });
+  runtime.controls.syncConversationControl = () => log.push('sync');
   run.state = 'waiting';
   inbox.runs = () => [run];
   assert.deepEqual(await runtime.stopConversation('c'), { status: 'stopped' });

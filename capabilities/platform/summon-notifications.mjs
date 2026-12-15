@@ -3,12 +3,12 @@ import { readHostProfile, writeHostProfile } from '../memory/store.mjs';
 import { botRecords } from '../bot-management/service.mjs';
 import { reject } from './contract.mjs';
 
-function registerDelivery(platform, result, messageId, bundledResults = null) {
+function registerDelivery(cognitionStore, result, messageId, bundledResults = null) {
   const {
     resolvedResultId, resolvedResultRev, sourceRoomId, taskId, goalRevision,
     title, roomLabel, cleanSummary, unverifiedItems,
   } = result;
-  platform.cognitionStore?.registerDeliveryResult?.({
+  cognitionStore?.registerDeliveryResult?.({
     user_id: 'user',
     result_id: resolvedResultId,
     result_revision: resolvedResultRev,
@@ -25,9 +25,9 @@ function registerDelivery(platform, result, messageId, bundledResults = null) {
   });
 }
 
-function foldRelay(platform, result, { foldKey, nowIso, sourceMessageId, botLabel, deliveryMeta }) {
+function foldRelay({ room, cognitionStore }, result, { foldKey, nowIso, sourceMessageId, botLabel, deliveryMeta }) {
   const { cleanSummary } = result;
-  const latest = platform.room.latestVisibleMessage(summonHubRoomId);
+  const latest = room.latestVisibleMessage(summonHubRoomId);
   const latestCard = latest?.card;
   const ageMs = latest?.createdAt ? (Date.now() - Date.parse(latest.createdAt)) : Infinity;
   if (latestCard?.kind === 'relay' && latestCard.status === 'open' && !latestCard.urgent
@@ -49,20 +49,20 @@ function foldRelay(platform, result, { foldKey, nowIso, sourceMessageId, botLabe
       ...(botLabel ? { source_bot_name: botLabel } : {}),
       ...(deliveryMeta ? { delivery_meta: deliveryMeta } : {}),
     }].slice(-10);
-    const updated = platform.room.updateMessageCard(latest.id, {
+    const updated = room.updateMessageCard(latest.id, {
       summary: cleanSummary,
       ...(sourceMessageId ? { source_message_id: sourceMessageId } : {}),
       ...(botLabel ? { source_bot_name: botLabel } : {}),
       ...(deliveryMeta ? { delivery_meta: deliveryMeta } : {}),
       items: nextItems,
     }, { content: cleanSummary });
-    if (result.resolvedResultId) registerDelivery(platform, result, updated?.id || latest.id);
+    if (result.resolvedResultId) registerDelivery(cognitionStore, result, updated?.id || latest.id);
     return { surfaced: true, folded: true, message: updated, delivery_meta: deliveryMeta };
   }
   return null;
 }
 
-function sendCard(platform, {
+function sendCard(room, {
   kind, title, cleanSummary, badge, urgent, sourceRoomId, roomLabel, sourceMessageId,
   sourceBotId, botLabel, foldKey, ideaId, suggestedAction, wakeupId, createdFromAt,
   deliveryMeta, webhookNotify,
@@ -86,7 +86,7 @@ function sendCard(platform, {
     ...(createdFromAt ? { created_from_at: createdFromAt } : {}),
     ...(deliveryMeta ? { delivery_meta: deliveryMeta } : {}),
   };
-  return platform.room.send(summonHubRoomId, {
+  return room.send(summonHubRoomId, {
     text: cleanSummary,
     card,
     ...(deliveryMeta ? { delivery_meta: deliveryMeta } : {}),
@@ -98,7 +98,7 @@ function sendCard(platform, {
   });
 }
 
-export function surfaceToSummon(platform, {
+export function surfaceToSummon({ room, store, nerves, cognitionStore }, {
   kind = 'relay',
   title = '',
   summary = '',
@@ -128,13 +128,13 @@ export function surfaceToSummon(platform, {
   if (kind === 'relay' && sourceRoomId === summonHubRoomId) {
     return { surfaced: false, reason: 'already_in_summon' };
   }
-  if (kind === 'relay' && respectPresence && sourceRoomId && platform.nerves?.isUserActivelyViewingRoom?.(sourceRoomId)) {
+  if (kind === 'relay' && respectPresence && sourceRoomId && nerves?.isUserActivelyViewingRoom?.(sourceRoomId)) {
     return { surfaced: false, reason: 'user_viewing_source_room' };
   }
   const resolvedResultId = resultId || (sourceMessageId ? `msg:${sourceMessageId}` : (ideaId ? `idea:${ideaId}` : (taskId ? `task:${taskId}` : null)));
   const resolvedResultRev = Number.isSafeInteger(Number(resultRevision)) && Number(resultRevision) >= 1 ? Number(resultRevision) : 1;
   // Deduplicate across Summon Hub & return briefings by user + result_id + result_revision (Section 6.3 / R10 & R14)
-  if (resolvedResultId && platform.cognitionStore?.hasDeliveredOrDisplayed?.({
+  if (resolvedResultId && cognitionStore?.hasDeliveredOrDisplayed?.({
     user_id: 'user',
     result_id: resolvedResultId,
     result_revision: resolvedResultRev,
@@ -143,12 +143,12 @@ export function surfaceToSummon(platform, {
     return { surfaced: false, reason: 'already_delivered_revision', result_id: resolvedResultId, result_revision: resolvedResultRev };
   }
   const deliveryMeta = resolvedResultId ? { result_id: resolvedResultId, result_revision: resolvedResultRev } : null;
-  if (!platform.store.get('rooms', summonHubRoomId)) {
-    platform.room.ensureSummonHubRoom();
+  if (!store.get('rooms', summonHubRoomId)) {
+    room.ensureSummonHubRoom();
   }
-  const resolvedSourceRoom = sourceRoomId ? platform.store.get('rooms', sourceRoomId) : null;
+  const resolvedSourceRoom = sourceRoomId ? store.get('rooms', sourceRoomId) : null;
   const roomLabel = sourceRoomName || resolvedSourceRoom?.name || '';
-  const botLabel = sourceBotName || (sourceBotId ? platform.store.get(botRecords, sourceBotId)?.name : '') || '';
+  const botLabel = sourceBotName || (sourceBotId ? store.get(botRecords, sourceBotId)?.name : '') || '';
   const foldKey = sourceKey || (sourceRoomId ? `room:${sourceRoomId}` : null);
   const nowIso = new Date().toISOString();
   const result = {
@@ -158,20 +158,20 @@ export function surfaceToSummon(platform, {
 
   // Fold consecutive non-urgent relay cards from the same source within 20 minutes, preserving per-item delivery_meta!
   if (kind === 'relay' && !urgent && foldKey) {
-    const folded = foldRelay(platform, result, { foldKey, nowIso, sourceMessageId, botLabel, deliveryMeta });
+    const folded = foldRelay({ room, cognitionStore }, result, { foldKey, nowIso, sourceMessageId, botLabel, deliveryMeta });
     if (folded) return folded;
   }
-  const receipt = sendCard(platform, {
+  const receipt = sendCard(room, {
     kind, title, cleanSummary, badge, urgent, sourceRoomId, roomLabel, sourceMessageId,
     sourceBotId, botLabel, foldKey, ideaId, suggestedAction, wakeupId, createdFromAt,
     deliveryMeta, webhookNotify,
   });
-  if (resolvedResultId) registerDelivery(platform, result, receipt.message?.id || null, bundledResults);
+  if (resolvedResultId) registerDelivery(cognitionStore, result, receipt.message?.id || null, bundledResults);
   return { surfaced: true, folded: false, message: receipt.message, delivery_meta: deliveryMeta };
 }
 
-export function readSurfacePreferences(platform) {
-  const { content } = readHostProfile(platform.dataRoot);
+export function readSurfacePreferences(dataRoot) {
+  const { content } = readHostProfile(dataRoot);
   if (!content) return [];
   const lines = content.replace(/\r\n/g, '\n').split('\n');
   const headingIdx = lines.findIndex(line => /^##\s*通知与上浮偏好\s*$/.test(line.trim()));
@@ -186,12 +186,12 @@ export function readSurfacePreferences(platform) {
   return items;
 }
 
-export function isSurfaceMuted(platform, labels = [], { urgent = false } = {}) {
+export function isSurfaceMuted(dataRoot, labels = [], { urgent = false } = {}) {
   const cleanLabels = (Array.isArray(labels) ? labels : [labels])
     .map(v => String(v || '').trim())
     .filter(Boolean);
   if (!cleanLabels.length) return false;
-  const prefs = platform.readSurfacePreferences();
+  const prefs = readSurfacePreferences(dataRoot);
   if (!prefs.length) return false;
   return prefs.some(line => {
     if (!cleanLabels.some(label => line.includes(label))) return false;
@@ -203,32 +203,32 @@ export function isSurfaceMuted(platform, labels = [], { urgent = false } = {}) {
   });
 }
 
-export function addSurfacePreference(platform, rawRule) {
+export function addSurfacePreference(dataRoot, emit, rawRule) {
   const rule = String(rawRule || '').replace(/\s+/g, ' ').trim().slice(0, 160);
   if (!rule) reject('invalid_preference', '偏好内容不能为空');
-  const current = readHostProfile(platform.dataRoot).content || '';
-  const existing = platform.readSurfacePreferences();
+  const current = readHostProfile(dataRoot).content || '';
+  const existing = readSurfacePreferences(dataRoot);
   if (existing.some(item => item === rule)) return { items: existing, added: false };
   const lines = current ? current.replace(/\r\n/g, '\n').split('\n') : [];
   const headingIdx = lines.findIndex(line => /^##\s*通知与上浮偏好\s*$/.test(line.trim()));
   if (headingIdx < 0) {
     const next = `${current.trim() ? `${current.trim()}\n\n` : ''}## 通知与上浮偏好\n- ${rule}`;
-    writeHostProfile(platform.dataRoot, next);
+    writeHostProfile(dataRoot, next);
   } else {
     let insertAt = headingIdx + 1;
     while (insertAt < lines.length && !/^##\s+/.test(lines[insertAt].trim())) insertAt++;
     while (insertAt > headingIdx + 1 && !lines[insertAt - 1].trim()) insertAt--;
     lines.splice(insertAt, 0, `- ${rule}`);
-    writeHostProfile(platform.dataRoot, lines.join('\n'));
+    writeHostProfile(dataRoot, lines.join('\n'));
   }
-  platform.emit('host_profile');
-  return { items: platform.readSurfacePreferences(), added: true };
+  emit('host_profile');
+  return { items: readSurfacePreferences(dataRoot), added: true };
 }
 
-export function removeSurfacePreference(platform, rawRule) {
+export function removeSurfacePreference(dataRoot, emit, rawRule) {
   const target = String(rawRule || '').trim();
-  if (!target) return { items: platform.readSurfacePreferences(), removed: false };
-  const current = readHostProfile(platform.dataRoot).content || '';
+  if (!target) return { items: readSurfacePreferences(dataRoot), removed: false };
+  const current = readHostProfile(dataRoot).content || '';
   if (!current) return { items: [], removed: false };
   const lines = current.replace(/\r\n/g, '\n').split('\n');
   const headingIdx = lines.findIndex(line => /^##\s*通知与上浮偏好\s*$/.test(line.trim()));
@@ -245,12 +245,12 @@ export function removeSurfacePreference(platform, rawRule) {
     }
     sectionLines.push(lines[i]);
   }
-  if (!removed) return { items: platform.readSurfacePreferences(), removed: false };
+  if (!removed) return { items: readSurfacePreferences(dataRoot), removed: false };
   const hasRemainingBullets = sectionLines.some(line => /^[-*]\s+/.test(line.trim()));
   const nextLines = hasRemainingBullets
     ? [...lines.slice(0, headingIdx + 1), ...sectionLines, ...lines.slice(endIdx)]
     : [...lines.slice(0, headingIdx), ...lines.slice(endIdx)];
-  writeHostProfile(platform.dataRoot, nextLines.join('\n').replace(/\n{3,}/g, '\n\n'));
-  platform.emit('host_profile');
-  return { items: platform.readSurfacePreferences(), removed: true };
+  writeHostProfile(dataRoot, nextLines.join('\n').replace(/\n{3,}/g, '\n\n'));
+  emit('host_profile');
+  return { items: readSurfacePreferences(dataRoot), removed: true };
 }

@@ -1,0 +1,233 @@
+import { eggbotRole } from '../bot-management/roles.mjs';
+import { validateBotRelPath, writeBotFolderFile } from '../bot-management/folders.mjs';
+import { writeHostProfile } from '../memory/store.mjs';
+import { detectPlaintextSecret } from '../shared/redaction.mjs';
+import { botRecords } from '../bot-management/service.mjs';
+import { canConfigureCapability, canConfigureEngine, canWriteGlobalMemory } from './room-administration.mjs';
+import { reject } from './contract.mjs';
+
+export class ToolFileWrites {
+  constructor({ store, dataRoot, calls, manager, engines, knowledge, capabilities, nerves, redact,
+    emit, rebuildKnowledgeIndex, projects, visibility, getRoom, getFiles }) {
+    Object.assign(this, { store, dataRoot, calls, manager, engines, knowledge, capabilities, nerves, redact,
+      emit, rebuildKnowledgeIndex, projects, visibility, getRoom, getFiles });
+  }
+
+  // These targets own their persistence and call receipts. Room files use the shared transaction.
+  saveDirect(args, context, record) {
+    switch (args.space.kind) {
+      case 'user':
+        if (args.space.id === 'user' && ['host-profile.md', 'host-experience.md'].includes(String(args.path || '').trim())) {
+          return this.#host(args, context, record);
+        }
+        break;
+      case 'engine': return this.#engine(args, context, record);
+      case 'knowledge': return this.#knowledge(args, context, record);
+      case 'capability': return this.#capability(args, context, record);
+      case 'bot': return this.#bot(args, context, record);
+    }
+    return null;
+  }
+
+  #host(args, context, record) {
+    const targetName = String(args.path || '').trim();
+    if (context.session) {
+      reject('configuration_forbidden', `Work Sessions cannot directly modify ${targetName}; return insights to the Room conversation`, 403);
+    }
+    if (targetName === 'host-experience.md') {
+      reject(
+        'memory_write_bypass_forbidden',
+        '禁止通过 save_file 整文件覆写 host-experience.md；请改用 record_memory({ scope: "host_experience", topic, section, text }) 按主题槽位精准更新（单项目基线与避坑请用默认 scope:"room"）。',
+        403,
+      );
+    }
+    const currentRoomId = context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null;
+    if (!canWriteGlobalMemory(this.store, context.actor, currentRoomId)) {
+      reject(
+        'memory_scope_forbidden',
+        '普通领域专员无权修改全局个人画像 host-profile.md；单项目规矩请用 record_memory({ topic, section, text }) 写入本项目活规矩板。',
+        403,
+      );
+    }
+    const content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
+    if (typeof content !== 'string') reject('invalid_content', `Provide text content when updating ${targetName}`);
+    const written = writeHostProfile(this.dataRoot, content);
+    this.rebuildKnowledgeIndex();
+    this.emit('host_profile');
+    const result = this.store.transaction(() => {
+      this.calls.bind(record.id, { target: args.space });
+      return this.calls.finish(record.id, 'completed', { kind: 'host_profile', path: targetName, ...written });
+    });
+    return { result, call_id: record.id };
+  }
+
+  #engine(args, context, record) {
+    if (!canConfigureEngine(context.actor)) {
+      reject('configuration_forbidden', 'Only the host or the Summon maintenance lead can modify work engine files', 403);
+    }
+    const content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
+    if (typeof content !== 'string') reject('invalid_content', 'Provide text content when saving into an engine folder');
+    this.nerves?.suppressSelfWrite?.(`engine:${args.space.id}`);
+    this.nerves?.suppressSelfWrite?.(`${this.dataRoot}/engines/${args.space.id}`);
+    const written = this.engines.writeFile(args.space.id, args.path, content);
+    this.emit('engine');
+    const result = this.store.transaction(() => {
+      this.calls.bind(record.id, { target: args.space });
+      return this.calls.finish(record.id, 'completed', { kind: 'engine_file', engine_id: args.space.id, ...written });
+    });
+    return { result, call_id: record.id };
+  }
+
+  #knowledge(args, context, record) {
+    let content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
+    if (typeof content !== 'string') reject('invalid_content', 'Provide text content when saving into shared knowledge');
+    const targetPath = String(args.path || (args.space.id !== 'shared' ? args.space.id : '')).trim();
+    // Defensively unwrap accidental {"text":"..."} JSON shell when saving non-JSON knowledge docs
+    if (!/\.json$/i.test(targetPath)) {
+      for (let depth = 0; depth < 2; depth++) {
+        const trimmed = content.trim();
+        if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) break;
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.text === 'string' && Object.keys(parsed).length === 1) {
+            content = parsed.text;
+            continue;
+          }
+        } catch {}
+        break;
+      }
+    }
+    const hit = this.redact?.detectSecret
+      ? this.redact.detectSecret(content, { strict: false })
+      : detectPlaintextSecret(content, { strict: false });
+    if (hit) {
+      reject('plaintext_secret_forbidden', `共享知识库禁止写入明文密钥或凭据（检测到${hit.label}）；请改用 {{vault:<id>.<key>}} 句柄引用。`, 400);
+    }
+    const written = this.knowledge.write(targetPath, content);
+    this.rebuildKnowledgeIndex();
+    this.emit('knowledge');
+    const result = this.store.transaction(() => {
+      this.calls.bind(record.id, { target: { kind: 'knowledge', id: written.id } });
+      return this.calls.finish(record.id, 'completed', written);
+    });
+    return { result, call_id: record.id };
+  }
+
+  #capability(args, context, record) {
+    if (!canConfigureCapability({ store: this.store, capabilities: this.capabilities }, context.actor, args.space.id)) {
+      reject('configuration_forbidden', 'Cannot modify this platform capability folder', 403);
+    }
+    const content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
+    if (typeof content !== 'string') reject('invalid_content', 'Provide text content when saving into a capability folder');
+    this.nerves?.suppressSelfWrite?.(`${this.dataRoot}/skills/${args.space.id}`);
+    const written = this.capabilities.writeFile(args.space.id, args.path, content);
+    this.rebuildKnowledgeIndex();
+    this.emit('capability');
+    const result = this.store.transaction(() => {
+      this.calls.bind(record.id, { target: args.space });
+      return this.calls.finish(record.id, 'completed', { kind: 'capability_file', capability_id: args.space.id, ...written });
+    });
+    return { result, call_id: record.id };
+  }
+
+  #bot(args, context, record) {
+    const targetBot = this.manager.get(args.space.id);
+    const cleanPath = validateBotRelPath(args.path);
+    const callerBot = context.actor.kind === 'bot' ? this.store.get(botRecords, context.actor.id) : null;
+    const eggHandoffWrite = callerBot?.built_in_role?.id === eggbotRole
+      && targetBot.built_in_role?.id !== eggbotRole
+      && /^(skills|scripts|\.local\/memory)\//.test(cleanPath);
+    if (!this.manager.canConfigure(context.actor, targetBot) && !eggHandoffWrite) {
+      reject('configuration_forbidden', 'Cannot write files into another Bot’s folder', 403);
+    }
+    const content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
+    if (typeof content !== 'string') reject('invalid_content', 'Provide text content when saving into a Bot folder');
+    const botSecretHit = this.redact?.detectSecret
+      ? this.redact.detectSecret(content, { strict: false })
+      : detectPlaintextSecret(content, { strict: false });
+    if (botSecretHit) {
+      reject('plaintext_secret_forbidden', `Bot 文件（技能/脚本/记忆）禁止写入明文密钥或凭据（检测到${botSecretHit.label}）；请改用 env / api_grants 或 {{vault:<id>.<key>}} 句柄。`, 400);
+    }
+    const written = writeBotFolderFile(this.dataRoot, targetBot.id, cleanPath, content);
+    if (written.path.startsWith('skills/')) this.rebuildKnowledgeIndex();
+    if (written.path === 'instructions.md') {
+      this.store.save(botRecords, { id: targetBot.id, instructions: content, revision: targetBot.revision + 1 });
+      this.emit('bot');
+    }
+    const result = this.store.transaction(() => {
+      this.calls.bind(record.id, { target: args.space });
+      return this.calls.finish(record.id, 'completed', { kind: 'bot_file', bot_id: targetBot.id, ...written });
+    });
+    return { result, call_id: record.id };
+  }
+
+  async saveWorkspace(args, context, record) {
+    const source = args.content_or_source?.source;
+    const authorize = () => {
+      const selected = this.projects.fileAccess(args.space, context, true);
+      if (source) {
+        if (source.kind !== 'file' || !this.visibility.canReadReference(source, context))
+          reject('file_source_forbidden', 'Choose an accessible File to copy into the project directory', 403);
+        const room = this.projects.projectRoom(context);
+        if (room) this.visibility.assertShareable(source, { actor: context.actor, room: this.getRoom().room(room.id, context.actor), context });
+      }
+      return selected;
+    };
+    const workspace = authorize();
+    const content = source ? (await this.getFiles().download(source.id, context)).bytes :
+      typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
+    const commit = await this.getFiles().prepareWorkspaceWrite(args, content, workspace, this.projects.protectedDirectories(), () => {
+      if (authorize().root !== workspace.root) reject('workspace_changed', 'The project directory has moved', 409);
+    });
+    const result = this.store.transaction(() => {
+      const value = commit();
+      this.calls.bind(record.id, { target: args.space });
+      return this.calls.finish(record.id, 'completed', value);
+    });
+    return { result, call_id: record.id };
+  }
+
+  #assertSafeText(roomText) {
+    if (typeof roomText !== 'string' || !roomText) return;
+    const roomSecretHit = this.redact?.detectSecret
+      ? this.redact.detectSecret(roomText, { strict: false })
+      : detectPlaintextSecret(roomText, { strict: false });
+    if (roomSecretHit) {
+      reject('plaintext_secret_forbidden', `群共享文件禁止写入明文密钥或凭据（检测到${roomSecretHit.label}）；请改用 {{vault:<id>.<key>}} 句柄引用。`, 400);
+    }
+  }
+
+  checkRoomSource(args) {
+    const source = args.content_or_source?.source;
+    if (args.space?.kind !== 'room') return;
+    if (!source) {
+      const roomText = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
+      this.#assertSafeText(roomText);
+    } else if (source.kind === 'file') {
+      const existingFile = this.getFiles().get(source.id);
+      if (typeof existingFile?.content === 'string') this.#assertSafeText(existingFile.content);
+    }
+  }
+
+  collectWorkspaceSource(args, context) {
+    const source = args.content_or_source.source;
+    const workspace = this.projects.fileAccess(source, context);
+    const pending = this.getFiles().collectWorkspaceFile(source, args.content_or_source.path, workspace, this.projects.protectedDirectories());
+    return { source, workspace, pending };
+  }
+
+  // Recheck after the asynchronous read, in the same turn as the write transaction.
+  verifyWorkspaceSource({ source, workspace }, workspaceFile, args, context) {
+    if (this.projects.fileAccess(source, context).root !== workspace.root) {
+      reject('workspace_changed', 'The execution directory grant changed while collecting the file', 409);
+    }
+    if (args.space?.kind === 'room' && workspaceFile?.bytes && workspaceFile.bytes.length <= 512 * 1024) {
+      const probeLen = Math.min(workspaceFile.bytes.length, 4096);
+      let looksBinary = false;
+      for (let i = 0; i < probeLen; i++) {
+        if (workspaceFile.bytes[i] === 0) { looksBinary = true; break; }
+      }
+      if (!looksBinary) this.#assertSafeText(workspaceFile.bytes.toString('utf8'));
+    }
+  }
+}

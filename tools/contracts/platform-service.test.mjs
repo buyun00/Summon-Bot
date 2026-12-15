@@ -99,7 +99,8 @@ test('only readable tensions can transfer delivery and notify another owner afte
   const saved = { id: 't', revision: 2 };
   platform.field = {
     getTension: () => saved,
-    canReadTension: (target, actor, owner) => owner === platform && actor === worker,
+    canReadTension: (target, actor, access) => access.store === platform.store &&
+      access.roomMembers(room.id).includes(actor.id) && actor === worker,
     transferDelivery: (...args) => { record('save')(...args); return saved; },
     contributeStep: () => ({ ...saved, delivery_owner: lead.id }),
   };

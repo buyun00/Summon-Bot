@@ -1,33 +1,25 @@
 import { join, resolve } from 'node:path';
-import { readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
-import {
-  activeRunStates, botRef, executionRef, runtimeFailure, runtimeRecords as R, sessionRef,
-} from '../storage/runtime-records.mjs';
-import { bindModel } from '../agent/model.mjs';
+import { assertInstallationWritable } from '../../../scripts/installation/installation-state.mjs';
+import { inspectServiceLock } from '../../../scripts/installation/service-lock.mjs';
+import { botRef, runtimeFailure, runtimeRecords as R } from '../storage/runtime-records.mjs';
+import { protectedEvent } from '../context/run-context.mjs';
 import { connectionPath } from '../agent/connections.mjs';
 import { createRedactor } from './config.mjs';
-import * as runContext from '../context/run-context.mjs';
-import * as conversationInspection from './conversation-inspection.mjs';
-import * as roomPresence from './room-presence.mjs';
-import * as sessionInput from './session-input.mjs';
-import * as deliveryDispatch from './dispatch.mjs';
-import {
-  alignBotOnEnable, checkInstallation, close, disposeBot, inbox, initialize, open,
-  reclaimFreePages, stopBot,
-} from './bot-lifecycle.mjs';
-import { deliveryRuns, pump, receive, retainReturnWait, roomDeliveryDetails, wake } from './delivery-scheduling.mjs';
-import {
-  activeRoomMainJob, applyFastReadDirective, notifyRoomActivity, roomIdForConversation,
-} from './room-activity.mjs';
-import {
-  dismissSuspendedRuns, purgeArchivedRoom, stopConversation, stopRoom, stopRoomBots,
-} from './room-shutdown.mjs';
-import { createRunJob } from './run-job.mjs';
-import { launch } from './run-launch.mjs';
-import {
-  reconcileOrphanPiSessions, reconcileReturnWaits, recoverCalls, resumeAuthorizedRuns,
-  resumeRecoveredRuns, retrySuspended, runMatchesRecoveryScope,
-} from './run-recovery.mjs';
+import { BotInboxes, RuntimeGate } from './bot-lifecycle.mjs';
+import { BotWorkers } from './bot-workers.mjs';
+import { ConversationControls } from './conversation-controls.mjs';
+import { ConversationInspector } from './conversation-inspection.mjs';
+import { DeliveryLedger } from './delivery-ledger.mjs';
+import { DeliveryScheduler } from './delivery-scheduling.mjs';
+import { DeliveryDispatcher } from './dispatch.mjs';
+import { RunningJobs } from './room-activity.mjs';
+import { RoomPresence } from './room-presence.mjs';
+import { RoomShutdown } from './room-shutdown.mjs';
+import { RunFailures } from './run-failure.mjs';
+import { RunJobFactory } from './run-job.mjs';
+import { RunLauncher } from './run-launch.mjs';
+import { RunRecovery } from './run-recovery.mjs';
+import { InputReceipts, SessionInputs } from './session-input.mjs';
 
 export class BotRuntime {
   constructor({ dataRoot, model = { connectionStore: connectionPath(dataRoot) }, platform, emit = () => {}, releaseRoot, clean = null }) {
@@ -37,435 +29,312 @@ export class BotRuntime {
     this.platform = platform;
     this.emit = emit;
     this.clean = typeof clean === 'function' ? clean : createRedactor({ model, configDir: join(this.dataRoot, 'config') });
-    this.inboxes = new Map();
-    this.deliveryCheckpoints = new WeakMap();
-    this.platformChanges = platform.store.db.prepare('SELECT total_changes() AS local,data_version AS external FROM pragma_data_version');
-    this.active = new Map();
-    this.liveActivities = new Map();
-    this.conversationActivities = new Map();
-    this.starting = new Map();
-    this.opening = new Map();
-    this.recoveringInputs = new Map();
-    this.missingRecoveryInboxes = new Set();
-    this.draining = false;
-    this.closed = false;
-    this.pi = { start: options => this.startPi(options), inspect: (session, options) => this.inspectPi(session, options),
-      submit: options => this.submitInput(options, true), stop: ({ session, suppressReceipt = false }) => this.stopConversation(session.conversation_id || session.id, { suppressReceipt }) };
+
+    this.workers = new BotWorkers();
+    const gate = new RuntimeGate({ dataRoot: this.dataRoot, beginDrain: () => this.beginDrain() });
+    const jobs = new RunningJobs();
+    const controls = new ConversationControls({ platform });
+    const directory = new BotInboxes({
+      dataRoot: this.dataRoot, releaseRoot: this.releaseRoot, platform, gate, controls, emit,
+      reconcileReturnWaits: inbox => this.recovery.reconcileReturnWaits(inbox),
+    });
+    const { inboxes } = directory;
+    const { active } = jobs;
+    const fastRead = () => this.fastRead;
+    const taskObserver = () => this.taskObserver;
+    const wake = () => this.wake();
+    const ledger = new DeliveryLedger({ platform, inboxes, active, controls });
+    const receipts = new InputReceipts({ platform, emit, clean: this.clean });
+    const presence = new RoomPresence({ platform, active, inboxes, emit, fastRead });
+    const inspection = new ConversationInspector({ platform, dataRoot: this.dataRoot, directory, jobs });
+    const factory = new RunJobFactory({
+      platform, model, dataRoot: this.dataRoot, gate, controls, ledger, presence, inspection, inboxes,
+    });
+    const recovery = new RunRecovery({
+      platform, inboxes, controls, receipts, inspection, wake, readFor: (job, ref) => factory.readFor(job, ref),
+    });
+    const inputs = new SessionInputs({
+      platform, model, gate, jobs, directory, controls, inspection, wake, emit, clean: this.clean,
+    });
+    const failures = new RunFailures({ platform, ledger, controls, receipts, taskObserver, emit, clean: this.clean });
+    const launcher = new RunLauncher({
+      platform, gate, jobs, factory, recovery, presence, ledger, receipts, failures,
+      engine: () => this.engine, taskObserver, emit,
+    });
+    const dispatcher = new DeliveryDispatcher({
+      platform, jobs, controls, ledger, recovery, launcher, fastRead, pulseGlance: () => this.pulseGlance,
+    });
+    this.scheduler = new DeliveryScheduler({
+      platform, gate, clean: this.clean, emit, inboxes, inputs, receipts, ledger, dispatcher,
+    });
+    this.shutdown = new RoomShutdown({
+      platform, directory, active, inspection, controls, receipts, ledger, fastRead, reflection: () => this.reflection,
+    });
+    this.gate = gate;
+    this.jobs = jobs;
+    this.controls = controls;
+    this.directory = directory;
+    this.inspection = inspection;
+    this.presence = presence;
+    this.ledger = ledger;
+    this.recovery = recovery;
+    this.inputs = inputs;
+    this.receipts = receipts;
+    this.pi = {
+      start: async options => inputs.startPi(options),
+      inspect: async (session, options) => inspection.inspectPi(session, options),
+      submit: async options => inputs.submitInput(options, true),
+      stop: ({ session, suppressReceipt = false }) =>
+        this.stopConversation(session.conversation_id || session.id, { suppressReceipt }),
+    };
   }
+
+  get active() { return this.jobs.active; }
+  get inboxes() { return this.directory.inboxes; }
+  get usage() { return this.directory.usage; }
+  get usageRecoveryFailed() { return this.directory.usageRecoveryFailed; }
+  get closed() { return this.gate.closed; }
+  get engine() { return this.workers.engine; }
+  get usageIncomplete() { return this.workers.usageIncomplete; }
+  get fastRead() { return this.workers.fastRead; }
+  get pulseGlance() { return this.workers.pulseGlance; }
+  get reflection() { return this.workers.reflection; }
+  get taskObserver() { return this.workers.taskObserver; }
+  get roomDreamer() { return this.workers.roomDreamer; }
+  get disambiguateGateRelease() { return this.workers.disambiguateGateRelease; }
 
   async initialize() {
-    return initialize(this);
-  }
-
-  async inbox(botId, { create = true } = {}) {
-    return inbox(this, botId, { create });
-  }
-
-  async open(botId, create) {
-    return open(this, botId, create);
-  }
-
-  reconcileReturnWaits(inbox) {
-    return reconcileReturnWaits(this, inbox);
-  }
-
-  reconcileOrphanPiSessions() {
-    return reconcileOrphanPiSessions(this);
-  }
-
-  inputWriterFinished(pid) {
-    return sessionInput.inputWriterFinished(this, pid);
-  }
-
-  recoverInputs() {
-    return sessionInput.recoverInputs(this);
+    await assertInstallationWritable(this.dataRoot, this.releaseRoot);
+    this.directory.openUsage();
+    this.workers.start({
+      model: this.model, platform: this.platform, usage: this.usage, emit: this.emit, clean: this.clean,
+      gate: this.gate, jobs: this.jobs, presence: this.presence, ledger: this.ledger, wake: () => this.wake(),
+    });
+    const submissions = this.platform.executions.pendingPiSubmissions();
+    if (submissions.length) {
+      try { this.inputs.ownsGateway = (await inspectServiceLock(this.dataRoot, 'gateway'))?.pid === process.pid; }
+      catch { this.inputs.ownsGateway = false; }
+    }
+    for (const item of submissions) {
+      this.inputs.recoveringInputs.set(item.call_id, { ...item, writer_finished: this.inputs.inputWriterFinished(item.writer_pid) });
+    }
+    const recoveringBots = new Set(submissions.map(item => item.bot_id));
+    for (const bot of this.platform.manager.list()) {
+      try {
+        const inbox = await this.directory.inbox(bot.id, { create: false });
+        if (!inbox && recoveringBots.has(bot.id)) this.inputs.missingRecoveryInboxes.add(bot.id);
+      }
+      catch (error) {
+        if (error.code !== 'bot_inbox_unavailable') throw error;
+        this.emit('engine.inbox_unavailable', { bot_id: bot.id });
+      }
+    }
+    this.inputs.recoverInputs();
+    this.recovery.reconcileOrphanPiSessions();
+    this.interval = setInterval(() => this.wake(), 1000);
+    this.interval.unref();
+    this.wake();
+    return this;
   }
 
   async receive(delivery) {
-    return receive(this, delivery);
+    if (this.closed) return { accepted: false, retryable: true, code: 'runtime_closed' };
+    this.platform.getBot(delivery.bot_id);
+    const inbox = this.inboxes.get(delivery.bot_id) || await this.directory.inbox(delivery.bot_id);
+    if (protectedEvent(delivery.event) &&
+        !this.platform.canReadEvent(delivery.event, { actor: botRef(delivery.bot_id) }))
+      return { accepted: false, retryable: false, code: 'access_revoked' };
+    const receipt = inbox.receive(delivery);
+    if (receipt.processed || receipt.waits.length) setImmediate(() => {
+      if (!this.closed) this.ledger.consumeDeliveries(this.inboxes.get(delivery.bot_id), [receipt.event_id]);
+    });
+    this.wake();
+    return receipt;
   }
 
-  async inboxReceipt(botId, deliveryId) { return (await this.inbox(botId, { create: false }))?.receipt(deliveryId) || null; }
+  async inboxReceipt(botId, deliveryId) {
+    return (await this.directory.inbox(botId, { create: false }))?.receipt(deliveryId) || null;
+  }
 
   retainReturnWait(wait, delivery, inboxChecked) {
-    return retainReturnWait(this, wait, delivery, inboxChecked);
+    return this.ledger.retainReturnWait(wait, delivery, inboxChecked);
   }
 
   deliveryRuns(botId, eventId) {
-    return deliveryRuns(this, botId, eventId);
+    return this.ledger.deliveryRuns(botId, eventId);
   }
 
   roomDeliveryDetails(botId, eventId) {
-    return roomDeliveryDetails(this, botId, eventId);
+    return this.ledger.roomDeliveryDetails(botId, eventId);
   }
 
   wake() {
-    return wake(this);
-  }
-
-  async pump() {
-    return pump(this);
-  }
-
-  registered(conversation) {
-    return this.platform.executions.record(executionRef(conversation.id));
-  }
-
-  register(inbox, conversation) {
-    const current = this.platform.executions.registerConversation(conversation);
-    return inbox.putConversation({ ...conversation, registered: true, control: current.control });
-  }
-
-  syncConversationControl(inbox, conversation) {
-    if (!conversation) return;
-    const control = this.registered(conversation)?.control;
-    if (!control || JSON.stringify(control) === JSON.stringify(conversation.control)) return;
-    inbox.store.transaction(() => {
-      inbox.putConversation({ id: conversation.id, control });
-      if (control.state !== 'active') return;
-      for (const run of inbox.runs(conversation.id)) {
-        if (activeRunStates.has(run.state) && run.control_version !== control.control_version)
-          inbox.putRun({ id: run.id, control_version: control.control_version });
-      }
-    });
+    this.scheduler.wake();
   }
 
   controlChanged(record) {
     const inbox = this.inboxes.get(record.bot_id);
-    if (inbox) this.syncConversationControl(inbox, inbox.conversation(record.id));
-  }
-
-  async dispatch(inbox, bot) {
-    return deliveryDispatch.dispatch(this, inbox, bot);
-  }
-
-  waitReady(inbox, run) {
-    return deliveryDispatch.waitReady(this, inbox, run);
-  }
-
-  routePaused(inbox, route) {
-    return deliveryDispatch.routePaused(this, inbox, route);
-  }
-
-  routeReady(inbox, route) {
-    return deliveryDispatch.routeReady(this, inbox, route);
-  }
-
-  supersededProgress(inbox, route) {
-    return deliveryDispatch.supersededProgress(this, inbox, route);
-  }
-
-  settledProgress(inbox, route) {
-    return deliveryDispatch.settledProgress(this, inbox, route);
-  }
-
-  deadWaitRoute(inbox, route) {
-    return deliveryDispatch.deadWaitRoute(this, inbox, route);
-  }
-
-  deadPiInputRoute(inbox, route) {
-    return deliveryDispatch.deadPiInputRoute(this, inbox, route);
-  }
-
-  runMatchesRecoveryScope(inbox, conversation, run, bot, scope) {
-    return runMatchesRecoveryScope(this, inbox, conversation, run, bot, scope);
-  }
-
-  resumeAuthorizedRuns(inbox, conversation, bot, recoveryScope = null) {
-    return resumeAuthorizedRuns(this, inbox, conversation, bot, recoveryScope);
+    if (inbox) this.controls.syncConversationControl(inbox, inbox.conversation(record.id));
   }
 
   resumeRecoveredRuns(scope = null) {
-    return resumeRecoveredRuns(this, scope);
-  }
-
-  conversationActive(conversation) {
-    const control = this.registered(conversation)?.control || conversation.control;
-    return control.state === 'active' && !this.targetPaused(conversation.session_id && sessionRef(conversation.session_id));
-  }
-
-  targetPaused(target) { return Boolean(target && this.platform.executions.record(target)?.control?.state === 'paused'); }
-  localCallTarget(inbox, callId) {
-    if (!callId) return undefined;
-    const result = inbox.store.getRecord(R.call, callId)?.result;
-    if (result?.target || result?.execution_ref) return result.target || result.execution_ref;
-    const platformCall = this.platform.store.get('platform-calls', callId);
-    return platformCall?.target || platformCall?.result?.execution_ref;
-  }
-
-  discard(inbox, routes, status) {
-    return deliveryDispatch.discard(this, inbox, routes, status);
-  }
-
-  consumeDeliveries(inbox, eventIds) {
-    return deliveryDispatch.consumeDeliveries(this, inbox, eventIds);
-  }
-
-  findCompletedRoomReply(botId, roomId, eventId) {
-    return deliveryDispatch.findCompletedRoomReply(this, botId, roomId, eventId);
-  }
-
-  reconcileRoomReply(inbox, event) {
-    return deliveryDispatch.reconcileRoomReply(this, inbox, event);
-  }
-
-  reconcileDeliveries(inbox) {
-    return deliveryDispatch.reconcileDeliveries(this, inbox);
-  }
-
-  syncDelivery(inbox, receipt) {
-    return deliveryDispatch.syncDelivery(this, inbox, receipt);
-  }
-
-  binding(bot, conversation) {
-    if (conversation.binding) return conversation.binding;
-    const purpose = conversation.kind === 'fast_read' ? 'fast_read' : 'conversation';
-    const resolved = this.platform.models.resolveForBot(bot, purpose);
-    const blocker = this.platform.modelAccessBlocker(botRef(bot.id), resolved?.connection_id);
-    if (blocker) throw runtimeFailure('connection_forbidden', blocker.message, 403);
-    return { name: bot.name, instructions: readBotInstructions(this.dataRoot, bot), public_duty: bot.public_duty || '', revision: bot.revision,
-      built_in_role: bot.built_in_role ?? null, model: bindModel(this.model, resolved, purpose) };
-  }
-
-  activeRoomMainJob(botId, roomId) {
-    return activeRoomMainJob(this, botId, roomId);
-  }
-
-  roomLivePresence(roomId) {
-    return roomPresence.roomLivePresence(this, roomId);
-  }
-
-  applyFastReadDirective(botId, roomId, { runId, action, reason, source = 'fast_read' } = {}) {
-    return applyFastReadDirective(this, botId, roomId, { runId, action, reason, source });
+    return this.recovery.resumeRecoveredRuns(scope);
   }
 
   notifyRoomActivity(roomId, activity) {
-    return notifyRoomActivity(this, roomId, activity);
-  }
-
-  launch(inbox, conversation, run, bot) {
-    return launch(this, inbox, conversation, run, bot);
-  }
-
-  job(inbox, conversation, run, bot, binding, controller) {
-    return createRunJob(this, inbox, conversation, run, bot, binding, controller);
-  }
-
-  authorizationView(context, conversation, inbox, run) {
-    return runContext.authorizationView(this, context, conversation, inbox, run);
-  }
-
-  canReadPiInput(event, session) {
-    return runContext.canReadPiInput(this, event, session);
-  }
-
-  async contextBoundary(job) {
-    return runContext.contextBoundary(this, job);
-  }
-
-  sessionHistory(inbox, conversation, runId, view) {
-    return runContext.sessionHistory(inbox, conversation, runId, view);
-  }
-
-  async readFor(job, ref) {
-    try { return await this.platform.invoke('read', { ref }, job.context()); }
-    catch (error) { if (error.status === 404 || error.status === 403) return null; throw error; }
-  }
-
-  async recoverCalls(job) {
-    return recoverCalls(this, job);
-  }
-
-  async firstRun(session) {
-    return sessionInput.firstRun(this, session);
-  }
-
-  async startPi(options) {
-    return sessionInput.startPi(this, options);
+    if (!roomId || !activity || this.closed || this.gate.draining) return;
+    // No blind stream aborts on peer chat messages: fast_read governs live coordination.
+    // When a peer launches a non-exec work session (pi/codex/agy), let active room main bots'
+    // fast_read inspect the live room state and optionally hint/interrupt their own work.
+    if (activity.tool === 'open_session' && activity.engine && activity.engine !== 'exec') {
+      this.fastRead?.watchPeerActivity?.(roomId, activity);
+    }
   }
 
   async submitConversation(options) {
-    return sessionInput.submitConversation(this, options);
-  }
-
-  async submitInput(options, forSession) {
-    return sessionInput.submitInput(this, options, forSession);
-  }
-
-  acceptInput(destination, call, input, kind, runId) {
-    return sessionInput.acceptInput(destination, call, input, kind, runId);
-  }
-
-  stageInputs(inbox, conversation, runId, status, result, options) {
-    return sessionInput.stageInputs(this, inbox, conversation, runId, status, result, options);
-  }
-
-  stageInput(inbox, conversation, input, status, result, options) {
-    return sessionInput.stageInput(inbox, conversation, input, status, result, options);
-  }
-
-  flushInputs(inbox) {
-    return sessionInput.flushInputs(this, inbox);
-  }
-
-  locate(id) {
-    return conversationInspection.locate(this, id);
+    return this.inputs.submitConversation(options);
   }
 
   inspectConversation(id, options) {
-    return conversationInspection.inspectConversation(this, id, options);
+    return this.inspection.inspectConversation(id, options);
   }
 
   conversationSummary(id) {
-    return conversationInspection.conversationSummary(this, id);
-  }
-
-  inputRun(inbox, conversation, runs) {
-    return conversationInspection.inputRun(this, inbox, conversation, runs);
-  }
-
-  latestRun(runs, id) {
-    return conversationInspection.latestRun(this, runs, id);
-  }
-
-  runSummary(id, run) {
-    return conversationInspection.runSummary(this, id, run);
-  }
-
-  async inspectPi(session, options) {
-    return conversationInspection.inspectPi(this, session, options);
-  }
-
-  piAtRest(session) {
-    return conversationInspection.piAtRest(this, session);
-  }
-
-  localInputState(inbox, conversation, sessionInput, last = this.inputRun(inbox, conversation)) {
-    return conversationInspection.localInputState(this, inbox, conversation, sessionInput, last);
-  }
-
-  collectSelfClones(inbox, currentConversation, activeRoomId = null, originRoomId = null) {
-    return conversationInspection.collectSelfClones(this, inbox, currentConversation, activeRoomId, originRoomId);
+    return this.inspection.conversationSummary(id);
   }
 
   inspectCloneInternal(inbox, conversation, options = {}) {
-    return conversationInspection.inspectCloneInternal(this, inbox, conversation, options);
-  }
-
-  inspectLocal(inbox, conversation, options = {}) {
-    return conversationInspection.inspectLocal(this, inbox, conversation, options);
+    return this.inspection.inspectCloneInternal(inbox, conversation, options);
   }
 
   async stopConversation(id, { suppressReceipt = false } = {}) {
-    return stopConversation(this, id, { suppressReceipt });
+    return this.shutdown.stopConversation(id, { suppressReceipt });
   }
 
   async stopRoomBots(roomId, botIds = []) {
-    return stopRoomBots(this, roomId, botIds);
+    return this.shutdown.stopRoomBots(roomId, botIds);
   }
 
   async stopRoom(roomId, memberIds = []) {
-    return stopRoom(this, roomId, memberIds);
+    return this.shutdown.stopRoom(roomId, memberIds);
   }
 
   async dismissSuspendedRuns(roomId, { runId = null, botId = null } = {}) {
-    return dismissSuspendedRuns(this, roomId, { runId, botId });
+    return this.shutdown.dismissSuspendedRuns(roomId, { runId, botId });
   }
 
   async purgeArchivedRoom(roomId, memberIds = []) {
-    return purgeArchivedRoom(this, roomId, memberIds);
+    return this.shutdown.purgeArchivedRoom(roomId, memberIds);
   }
 
   stopBot(id) {
-    return stopBot(this, id);
+    const jobs = [...this.active.values()].filter(job => job.inbox.botId === id);
+    for (const job of jobs) job.controller.abort(runtimeFailure('bot_paused', 'Bot was explicitly stopped'));
+    return Promise.all([...jobs.map(job => job.done), this.fastRead?.stopBot(id), this.pulseGlance?.stopBot(id)]).then(() => ({ status: 'stopped' }));
   }
 
   async disposeBot(id) {
-    return disposeBot(this, id);
+    await this.stopBot(id);
+    if (this.scheduler.pumpTask) await this.scheduler.pumpTask.catch(() => {});
+    return this.directory.dispose(id);
   }
 
   async alignBotOnEnable(botId) {
-    return alignBotOnEnable(this, botId);
+    const inbox = await this.directory.inbox(botId, { create: false }).catch(() => null);
+    if (!inbox) return;
+    const now = new Date().toISOString();
+    const cancelledEventIds = [];
+    inbox.store.transaction(() => {
+      for (const item of inbox.pending()) {
+        if (item.wait_id || item.event?.type === 'call.receipt') continue;
+        const { event, ...route } = item;
+        inbox.store.putRecord(R.route, { ...route, state: 'cancelled' });
+        cancelledEventIds.push(route.event_id);
+      }
+      for (const room of this.platform.room.rooms(botId)) {
+        const latest = this.platform.room.lastSavedMessage.get(room.id);
+        if (!latest) continue;
+        const prior = inbox.store.getRecord(R.fastRead, room.id);
+        if ((prior?.read_through_sequence ?? 0) >= latest.sequence) continue;
+        inbox.store.putRecord(R.fastRead, {
+          ...prior,
+          id: room.id,
+          bot_id: botId,
+          room_id: room.id,
+          read_through_id: latest.id,
+          read_through_sequence: latest.sequence,
+          updated_at: now,
+        });
+      }
+    });
+    if (cancelledEventIds.length) this.ledger.consumeDeliveries(inbox, cancelledEventIds);
   }
 
   retrySuspended(conversationId, runId) {
-    return retrySuspended(this, conversationId, runId);
+    return this.recovery.retrySuspended(conversationId, runId);
   }
 
   messageActivity(roomId, messageId) {
-    return roomPresence.messageActivity(this, roomId, messageId);
-  }
-
-  roomIdForConversation(conversation) {
-    return roomIdForConversation(this, conversation);
-  }
-
-  setLiveActivity(botId, roomId, options = {}) {
-    return roomPresence.setLiveActivity(this, botId, roomId, options);
-  }
-
-  clearLiveActivity(botId, roomId, phases = null, conversation_id = null) {
-    return roomPresence.clearLiveActivity(this, botId, roomId, phases, conversation_id);
+    return this.presence.messageActivity(roomId, messageId);
   }
 
   conversationLiveProgress(conversationId) {
-    return roomPresence.conversationLiveProgress(this, conversationId);
+    return this.presence.conversationLiveProgress(conversationId);
   }
 
   roomActivities(roomId, sessions) {
-    return roomPresence.roomActivities(this, roomId, sessions);
-  }
-
-  roomHasActiveWork(roomId) {
-    return roomPresence.roomHasActiveWork(this, roomId);
+    return this.presence.roomActivities(roomId, sessions);
   }
 
   botActivityState(bot, sessions) {
-    return roomPresence.botActivityState(this, bot, sessions);
+    return this.presence.botActivityState(bot, sessions);
   }
 
   suspendedRunsForRoom(roomId) {
-    return roomPresence.suspendedRunsForRoom(this, roomId);
+    return this.presence.suspendedRunsForRoom(roomId);
   }
 
-  setDraining(value) { this.draining = value; if (!value) this.wake(); }
+  setDraining(value) { this.gate.draining = value; if (!value) this.wake(); }
   beginDrain() {
     this.setDraining(true);
     return {
       running: [...this.active.values()].map(job => job.runId),
-      fast_read: this.fastRead ? this.fastRead.drainActive().map(item => item.id) : [],
-      pulse_glance: this.pulseGlance ? this.pulseGlance.drainActive().map(item => item.id) : [],
-      reflection: this.reflection ? this.reflection.activeList().map(item => item.id) : [],
+      ...this.workers.drainSnapshot(),
     };
   }
 
   drainStatus() {
     const active = [
       ...this.activeRuns().map(job => ({ ...job, id: job.run_id, kind: 'run', status: 'running' })),
-      ...(this.fastRead ? this.fastRead.drainActive() : []),
-      ...(this.pulseGlance ? this.pulseGlance.drainActive() : []),
-      ...(this.reflection ? this.reflection.activeList() : []),
+      ...this.workers.drainActive(),
     ];
-    if (this.pumping) active.push({ id: 'bot-runtime', kind: 'runtime', status: 'writing' });
+    if (this.scheduler.pumping) active.push({ id: 'bot-runtime', kind: 'runtime', status: 'writing' });
     for (const inbox of this.inboxes.values()) {
-      this.flushInputs(inbox);
+      this.receipts.flushInputs(inbox);
       for (const input of inbox.list(R.input, 'receipt_pending', 'pending')) active.push({ id: input.id, kind: 'call_receipt', status: 'pending' });
     }
-    for (const id of this.opening.keys()) active.push({ id, kind: 'bot', status: 'opening' });
+    for (const id of this.directory.opening.keys()) active.push({ id, kind: 'bot', status: 'opening' });
     return { active };
   }
 
-  activeRuns() { return [...this.active.values()].map(job => ({ run_id: job.runId, bot_id: job.inbox.botId, conversation_id: job.conversation.id })); }
-
-  async checkInstallation() {
-    return checkInstallation(this);
+  activeRuns() {
+    return this.jobs.activeRuns();
   }
 
   reclaimFreePages(maxPages = 128) {
-    return reclaimFreePages(this, maxPages);
+    this.directory.reclaimFreePages(maxPages);
   }
 
   async close() {
-    return close(this);
+    this.gate.draining = true;
+    this.gate.closed = true;
+    clearInterval(this.interval);
+    clearImmediate(this.scheduler.scheduled);
+    for (const job of this.active.values()) job.controller.abort(runtimeFailure('runtime_closed', 'Bot runtime is closing', 503));
+    const closing = this.workers.close();
+    await Promise.allSettled([
+      this.scheduler.pumpTask, ...closing, ...this.directory.opening.values(), ...this.jobs.starting.values(),
+    ]);
+    this.directory.close();
   }
 }

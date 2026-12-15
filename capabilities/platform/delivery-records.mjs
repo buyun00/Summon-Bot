@@ -18,6 +18,10 @@ export const MAX_DELIVERY_BACKOFF_MS = 60000;
 export const BOT_TEXT_CHAIN_FUSE = 16;
 export const TRANSIENT_EVENT_TYPES = new Set(['call.receipt', 'task.alert', 'field.activate', 'wakeup.time', 'session.alert']);
 
+export function roomMembers(store, roomId) {
+  return store.get('rooms', roomId)?.members ?? [];
+}
+
 export function publicWakeup({ observation, ...wakeup }, recentRuns = undefined) {
   return { ...wakeup, kind: 'wakeup', ...(recentRuns ? { recent_runs: recentRuns } : {}) };
 }

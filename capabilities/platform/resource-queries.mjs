@@ -6,6 +6,7 @@ import { botRecords, directoryEntry } from '../bot-management/service.mjs';
 import { supportsSearchSource } from '../services/web-search.mjs';
 import { waitRecords } from './calls.mjs';
 import { page, reject, sameRef } from './contract.mjs';
+import { canFindTeam } from './resource-visibility.mjs';
 
 function goalDrivenCapabilitySearch(platform, rawQuery, context = null) {
   const query = String(rawQuery || '').trim();
@@ -233,14 +234,14 @@ function goalDrivenCapabilitySearch(platform, rawQuery, context = null) {
   return candidates.slice(0, 8).map(({ _score, ...rest }) => rest);
 }
 
-export function sessionReceiptPreview(platform, session, context) {
+function sessionReceiptPreview(platform, session, context) {
   if (!session?.latest_call_id) return '';
   const call = platform.store.get('platform-calls', session.latest_call_id);
   if (!call) return '';
   const texts = [];
   if (call.result_ref?.kind === 'event') {
     const event = platform.store.get('platform-events', call.result_ref.id);
-    if (event && platform.canReadEvent(event, context)) {
+    if (event && platform.visibility.canReadEvent(event, context)) {
       const out = event.result?.output;
       if (typeof out === 'string') texts.push(out);
       else if (out && typeof out === 'object') {
@@ -260,7 +261,7 @@ export function sessionReceiptPreview(platform, session, context) {
   return texts.join('\n').slice(0, 8000);
 }
 
-export function searchableTexts(platform, kind, item, context) {
+function searchableTexts(platform, kind, item, context) {
   switch (kind) {
     case 'event': {
       const out = item.result?.output;
@@ -276,7 +277,7 @@ export function searchableTexts(platform, kind, item, context) {
       return [
         item.id, item.engine, item.work_summary, item.status,
         item.origin_room?.id, item.origin_room_name, item.last_error?.message,
-        platform.sessionReceiptPreview(item, context),
+        sessionReceiptPreview(platform, item, context),
       ];
     case 'conversation':
       return [item.id, item.room_name, item.space?.id, item.status];
@@ -357,7 +358,7 @@ function scanBoundedRecords(store, kind, { orderColumn = 'created_at', direction
 
 export async function find(platform, { kind, scope, query, cursor }, context) {
   const { actor } = context;
-  if (scope && !platform.canReadReference(scope, context)) reject('scope_unavailable', 'Search scope is unavailable', 404);
+  if (scope && !platform.visibility.canReadReference(scope, context)) reject('scope_unavailable', 'Search scope is unavailable', 404);
   const pageLimit = kind === 'session' ? 15 : ['call', 'event', 'wait', 'wakeup'].includes(kind) ? 20 : 50;
   const hasQuery = Boolean(query?.trim());
   const fastFirstPage = !hasQuery && !cursor;
@@ -389,8 +390,8 @@ export async function find(platform, { kind, scope, query, cursor }, context) {
       break;
     }
     case 'bot': {
-      const team = platform.canFindTeam(context);
-      const members = scope?.kind === 'room' ? new Set(platform.roomMembers(scope.id)) : null;
+      const team = canFindTeam(context);
+      const members = scope?.kind === 'room' ? new Set(platform.audience.roomMembers(scope.id)) : null;
       items = platform.manager.list().filter(bot => (!scope || members?.has(bot.id)) &&
         (team ? !bot.archivedAt : platform.visibleBot(bot, context)))
         .map(bot => team ? directoryEntry(bot) : platform.manager.view(bot, actor, { details: !context.session }));
@@ -424,9 +425,9 @@ export async function find(platform, { kind, scope, query, cursor }, context) {
       );
       const platformEvents = fastFirstPage
         ? scanBoundedRecords(platform.store, 'platform-events', { orderColumn: 'created_at', direction: 'DESC', targetCount: 25 }, event =>
-            platform.canReadEvent(event, context) && (!scope || sameRef(event.space || event.target, scope)) ? formatEvent(event) : null)
+            platform.visibility.canReadEvent(event, context) && (!scope || sameRef(event.space || event.target, scope)) ? formatEvent(event) : null)
         : platform.store.list('platform-events')
-          .filter(event => platform.canReadEvent(event, context) && (!scope || sameRef(event.space || event.target, scope)))
+          .filter(event => platform.visibility.canReadEvent(event, context) && (!scope || sameRef(event.space || event.target, scope)))
           .map(formatEvent);
       items = [...messages, ...platformEvents].sort((left, right) => {
         const lt = Date.parse(left.createdAt || left.time || 0) || 0;
@@ -439,7 +440,7 @@ export async function find(platform, { kind, scope, query, cursor }, context) {
       break;
     }
     case 'file':
-      if (scope?.kind === 'workspace') return platform.workspaceEntries({ ref: scope, query, cursor }, context);
+      if (scope?.kind === 'workspace') return platform.projects.entries({ ref: scope, query, cursor }, context);
       items = platform.files.list(context, scope);
       break;
     case 'session': case 'conversation':
@@ -463,10 +464,10 @@ export async function find(platform, { kind, scope, query, cursor }, context) {
       }
       break;
     case 'workspace': {
-      const origin = platform.projectRoom(context);
+      const origin = platform.projects.projectRoom(context);
       const room = scope?.kind === 'room' && (actor.kind === 'user' || sameRef(origin, scope)) ? platform.store.get('rooms', scope.id) : null;
-      items = platform.workspaceRecords().filter(item => (!scope || room?.workspace?.id === item.id) &&
-        platform.workspaceAvailable(item.id, actor, room ? { ...context, project_room: scope } : context))
+      items = platform.projects.records().filter(item => (!scope || room?.workspace?.id === item.id) &&
+        platform.projects.available(item.id, actor, room ? { ...context, project_room: scope } : context))
         .map(({ id, name, path, write, revision }) => ({ id, name, path, write, revision, kind: 'workspace' }));
       break;
     }
@@ -506,14 +507,14 @@ export async function find(platform, { kind, scope, query, cursor }, context) {
     case 'tension':
       items = platform.field ? platform.field.listTensions({
         actor,
-        platform,
+        platform: platform.audience,
         room_id: scope?.kind === 'room' ? scope.id : null,
       }) : [];
       break;
     case 'idea':
       items = platform.field ? platform.field.listIdeas({
         actor,
-        platform,
+        platform: platform.audience,
         room_id: scope?.kind === 'room' ? scope.id : null,
       }) : [];
       break;
@@ -522,7 +523,7 @@ export async function find(platform, { kind, scope, query, cursor }, context) {
   if (items?.items) items = items.items;
   const tokens = (query?.trim().toLowerCase() || '').split(/\s+/).filter(Boolean);
   const filtered = (tokens.length ? items.filter(item => {
-    const haystack = platform.searchableTexts(kind, item, context)
+    const haystack = searchableTexts(platform, kind, item, context)
       .filter(value => typeof value === 'string' && value.length > 0)
       .join('\n')
       .toLowerCase();
@@ -664,7 +665,7 @@ export async function read(platform, args, context) {
       return { ref, kind: 'host_experience', path: 'host-experience.md', ...readHostExperience(platform.dataRoot) };
     }
   }
-  if (ref.kind === 'file' && !platform.canReadReference(ref, context) && platform.capabilities) {
+  if (ref.kind === 'file' && !platform.visibility.canReadReference(ref, context) && platform.capabilities) {
     const candidateRaw = String(args.path || args.directory || ref.id || '').trim().replace(/\\/g, '/');
     const dataSkillsPrefix = `${resolve(platform.dataRoot).replace(/\\/g, '/').replace(/\/+$/, '')}/skills`;
     let skillRel = null;
@@ -699,10 +700,10 @@ export async function read(platform, args, context) {
       }
     }
   }
-  if (!platform.canReadReference(ref, context)) reject('object_not_found', 'Object is unavailable', 404);
+  if (!platform.visibility.canReadReference(ref, context)) reject('object_not_found', 'Object is unavailable', 404);
   switch (ref.kind) {
     case 'bot': {
-      const bot = platform.getBot(ref.id);
+      const bot = platform.manager.get(ref.id);
       const targetPath = args.path ?? args.directory;
       if (targetPath !== undefined) {
         const cleanTarget = validateBotRelPath(targetPath);
@@ -764,35 +765,35 @@ export async function read(platform, args, context) {
       return event ?? platform.room.read(args, context.actor.id, { allowCrossRoomGroup: context.actor.kind === 'bot' });
     }
     case 'file': return platform.files.readObject(ref.id, context, args.cursor, args.limit, args.revision);
-    case 'workspace_file': return platform.read({ ...args, ref: { kind: 'workspace', id: ref.workspace_id }, path: ref.path }, context);
+    case 'workspace_file': return read(platform, { ...args, ref: { kind: 'workspace', id: ref.workspace_id }, path: ref.path }, context);
     case 'session': case 'conversation': return platform.executions.read(ref, context, args);
     case 'call': return platform.calls.view(platform.calls.get(ref.id), context);
     case 'wakeup': return platform.deliveries.list(context).find(item => item.id === ref.id);
     case 'tension': {
       const t = platform.field?.getTension(ref.id);
-      if (!t || !platform.field.canReadTension(t, context.actor, platform)) reject('object_not_found', 'Tension is unavailable', 404);
+      if (!t || !platform.field.canReadTension(t, context.actor, platform.audience)) reject('object_not_found', 'Tension is unavailable', 404);
       return platform.field.projectTension(t);
     }
     case 'idea': {
       const idea = platform.field?.getIdea(ref.id);
-      if (!idea || !platform.field.canReadIdea(idea, context.actor, platform)) reject('object_not_found', 'Idea is unavailable', 404);
+      if (!idea || !platform.field.canReadIdea(idea, context.actor, platform.audience)) reject('object_not_found', 'Idea is unavailable', 404);
       return { ...idea, kind: 'idea' };
     }
     case 'workspace': {
-      if (args.directory !== undefined) return platform.workspaceEntries(args, context);
+      if (args.directory !== undefined) return platform.projects.entries(args, context);
       if (args.path === undefined) {
-        const record = platform.workspaceRecords().find(item => item.id === ref.id);
+        const record = platform.projects.records().find(item => item.id === ref.id);
         if (record) return record;
-        const ws = platform.workspace(ref, context);
+        const ws = platform.projects.workspace(ref, context);
         return { id: ws.path, kind: 'workspace', name: basename(ws.path) || ws.path, path: ws.path, write: ws.write };
       }
-      const workspace = platform.projectFileAccess(ref, context);
+      const workspace = platform.projects.fileAccess(ref, context);
       try {
-        return await platform.files.readWorkspace(args, workspace, platform.projectFileDirectories(), () => {}, context);
+        return await platform.files.readWorkspace(args, workspace, platform.projects.protectedDirectories(), () => {}, context);
       } catch (error) {
         if (error.status !== 404) throw error;
         let listing;
-        try { listing = await platform.workspaceEntries({ ref, limit: 12 }, context); }
+        try { listing = await platform.projects.entries({ ref, limit: 12 }, context); }
         catch (failure) {
           if (![403, 404].includes(failure.status) && !['ENOENT', 'EACCES', 'EPERM'].includes(failure.code)) throw failure;
         }

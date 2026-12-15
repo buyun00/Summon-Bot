@@ -8,8 +8,8 @@ Summon Bot organizes ongoing work around a group chat. A member can pick up “E
 
 | Stage | What happens to the export request | Implementation |
 | --- | --- | --- |
-| Receive | The client sends the message with a `clientId`. On retry, the room service looks up the room, sender and client ID and can return the receipt for the message already written. | [ChatroomService.send](../capabilities/chatroom/message-send.mjs#L236-L267) |
-| Pick up | Each receiving member's fast-read checks its duty, mentions and work already in progress. It chooses `quiet` or `main`. A member that takes the message into its main conversation can acknowledge it on the original message. | [Fast-read routing](../bot/src/runtime/fast-read.mjs) · [Main conversation intake](../bot/src/runtime/run-job.mjs#L90-L97) |
+| Receive | The client sends the message with a `clientId`. On retry, the room service looks up the room, sender and client ID and can return the receipt for the message already written. | [ChatroomService.send](../capabilities/chatroom/service.mjs#L306-L341) |
+| Pick up | Each receiving member's fast-read checks its duty, mentions and work already in progress. It chooses `quiet` or `main`. A member that takes the message into its main conversation can acknowledge it on the original message. | [Fast-read routing](../bot/src/runtime/fast-read.mjs) · [Main conversation intake](../bot/src/runtime/run-job.mjs#L137-L146) |
 | Execute | The responsible member can start background work with `open_session`. The platform records the originating room, message, dispatching conversation and associated task. The user can keep discussing the output in the room. | [Dispatch contract](../capabilities/platform/contract-work.mjs#L136) · [Session ownership and origin](../capabilities/platform/session-preparation.mjs#L127-L155) |
 | Deliver | The execution result returns to the dispatcher through a wait record. The responsible member checks the result and publishes it with `send`. Session progress, internal model text and delivery to the user each have their own records. | [Calls and receipts](../capabilities/platform/calls.mjs) · [Conversation engine](../bot/src/agent/engine.mjs) |
 
@@ -23,7 +23,7 @@ A send or dispatch can now explicitly request `end_turn`. The runtime checks for
 
 ### When two members investigate at once
 
-An earlier room activity check could block a second member's read-only investigation as soon as the first member started work. Fast-read now uses responsibilities and live sessions to decide whether another member should get involved. Creating Bots or rooms and changing membership still check for concurrent structural changes. Ordinary `open_session` calls proceed in parallel without a repo-wide workspace write lock; shared-file or cross-end boundaries are coordinated at the orchestration layer and monitored by Task Observer. [Room activity checks](../capabilities/platform/room-activity.mjs#L128-L143) · [Task Observer](../bot/src/runtime/task-observer.mjs)
+An earlier room activity check could block a second member's read-only investigation as soon as the first member started work. Fast-read now uses responsibilities and live sessions to decide whether another member should get involved. Creating Bots or rooms and changing membership still check for concurrent structural changes. Ordinary `open_session` calls proceed in parallel without a repo-wide workspace write lock; shared-file or cross-end boundaries are coordinated at the orchestration layer and monitored by Task Observer. [Room activity checks](../capabilities/platform/room-activity.mjs#L143-L176) · [Task Observer](../bot/src/runtime/task-observer.mjs)
 
 ### Task panel and room-level TaskObserver fast-read
 

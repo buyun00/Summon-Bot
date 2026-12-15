@@ -53,15 +53,15 @@ export async function compactModelsSettingsSnapshot(models) {
   };
 }
 
-export async function compactEnginesSnapshot(platform, { fresh = false } = {}) {
-  const catalog = platform.models.catalog();
-  const list = platform.engines.list({ fresh });
+export async function compactEnginesSnapshot({ models, engines }, { fresh = false } = {}) {
+  const catalog = models.catalog();
+  const list = engines.list({ fresh });
   return Promise.all(list.map(async item => {
-    const tiers = platform.models.engineTiersFor(catalog, item.id);
-    const stamina = platform.models.engineStaminaSummary?.(item, catalog) || null;
+    const tiers = models.engineTiersFor(catalog, item.id);
+    const stamina = models.engineStaminaSummary?.(item, catalog) || null;
     let discovered = { source: 'preset', models: [] };
     if (item.available || item.installed) {
-      try { discovered = await platform.engines.discoverModels(item.id, { fresh: false }); } catch {}
+      try { discovered = await engines.discoverModels(item.id, { fresh: false }); } catch {}
     }
     return {
       id: item.id,
@@ -89,14 +89,14 @@ export async function compactEnginesSnapshot(platform, { fresh = false } = {}) {
 }
 
 export const modelEngineSettingActions = new Map(Object.entries({
-  async import_local_subscription(platform, args) {
+  async import_local_subscription({ models, initializeDefaults, nerves, getRuntime }, args) {
     if (!['codex', 'grok'].includes(args.kind)) {
       reject('invalid_arguments', '导入本机订阅时 kind 必须是 "codex" 或 "grok"');
     }
-    const result = await platform.models.importLocal(args.kind, { activate: args.activate === true });
-    platform.initializeDefaults();
-    platform.nerves?.onConnectionChanged?.(result?.importedId, { reason: 'import_local' });
-    platform.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: result?.importedId || null });
+    const result = await models.importLocal(args.kind, { activate: args.activate === true });
+    initializeDefaults();
+    nerves?.onConnectionChanged?.(result?.importedId, { reason: 'import_local' });
+    getRuntime()?.resumeRecoveredRuns?.({ kind: 'model', id: result?.importedId || null });
     const imported = result.connections?.find(c => c.id === result.importedId) || null;
     return {
       imported_id: result.importedId,
@@ -108,8 +108,8 @@ export const modelEngineSettingActions = new Map(Object.entries({
     };
   },
 
-  async save_model_connection(platform, args) {
-    const catalog = platform.models.catalog();
+  async save_model_connection({ models, initializeDefaults, nerves, getRuntime }, args) {
+    const catalog = models.catalog();
     const existing = args.connection_id ? catalog.connections.find(c => c.id === args.connection_id) : null;
     const kind = args.kind || existing?.kind;
     if (!['api', 'codex', 'grok'].includes(kind)) {
@@ -132,10 +132,10 @@ export const modelEngineSettingActions = new Map(Object.entries({
       ...(args.balance_currency !== undefined ? { balanceCurrency: args.balance_currency } : {}),
       ...(args.activate !== undefined ? { activate: args.activate } : {}),
     };
-    const result = await platform.models.save(payload);
-    if (args.activate === true) platform.initializeDefaults();
-    platform.nerves?.onConnectionChanged?.(result?.savedId || args.connection_id, { reason: 'saved' });
-    platform.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: result?.savedId || args.connection_id || null });
+    const result = await models.save(payload);
+    if (args.activate === true) initializeDefaults();
+    nerves?.onConnectionChanged?.(result?.savedId || args.connection_id, { reason: 'saved' });
+    getRuntime()?.resumeRecoveredRuns?.({ kind: 'model', id: result?.savedId || args.connection_id || null });
     const saved = result.connections?.find(c => c.id === result.savedId) || null;
     const needsApiKey = Boolean(saved && saved.kind === 'api' && !saved.configured && !saved.allowNoKey);
     const needsOauth = Boolean(saved && saved.kind !== 'api' && !saved.configured);
@@ -160,71 +160,71 @@ export const modelEngineSettingActions = new Map(Object.entries({
     };
   },
 
-  async set_active_model(platform, args) {
+  async set_active_model({ models, initializeDefaults, getRuntime }, args) {
     const id = args.connection_id === undefined ? null : args.connection_id;
-    const result = await platform.models.select(id);
-    platform.initializeDefaults();
-    platform.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: id || null });
+    const result = await models.select(id);
+    initializeDefaults();
+    getRuntime()?.resumeRecoveredRuns?.({ kind: 'model', id: id || null });
     return { active_id: result.activeId ?? null, chat: result.chat, role_routing: result.roleRouting };
   },
 
-  async remove_model_connection(platform, args) {
+  async remove_model_connection({ models, revokeSessions }, args) {
     if (!args.connection_id) reject('invalid_arguments', '请提供要删除的 connection_id');
-    const result = await platform.models.remove(args.connection_id);
-    await platform.revokeSessions({ kind: 'model', id: args.connection_id });
+    const result = await models.remove(args.connection_id);
+    await revokeSessions({ kind: 'model', id: args.connection_id });
     return { removed_id: args.connection_id, active_id: result.activeId ?? null, remaining_count: result.connections?.length ?? 0 };
   },
 
-  test_model_connection(platform, args) {
+  test_model_connection({ models }, args) {
     if (!args.connection_id) reject('invalid_arguments', '请提供要测试的 connection_id');
-    return platform.models.testConnection(args.connection_id);
+    return models.testConnection(args.connection_id);
   },
 
-  async discover_model_choices(platform, args) {
+  async discover_model_choices({ models }, args) {
     if (!args.connection_id) reject('invalid_arguments', '请提供 connection_id');
-    const result = await platform.models.choices(args.connection_id, args.discover !== false);
+    const result = await models.choices(args.connection_id, args.discover !== false);
     return { connection_id: args.connection_id, source: result.source, models: (result.models || []).slice(0, 60) };
   },
 
-  async start_model_oauth(platform, args) {
+  async start_model_oauth({ models }, args) {
     if (!args.connection_id) reject('invalid_arguments', '请提供 connection_id');
-    platform.models.startLogin(args.connection_id);
+    models.startLogin(args.connection_id);
     const deadline = Date.now() + 3000;
-    let status = platform.models.loginStatus(args.connection_id);
+    let status = models.loginStatus(args.connection_id);
     while (status.status === 'starting' && Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 150));
-      status = platform.models.loginStatus(args.connection_id);
+      status = models.loginStatus(args.connection_id);
     }
     return { login: status };
   },
 
-  check_model_oauth(platform, args) {
+  check_model_oauth({ models }, args) {
     if (!args.connection_id) reject('invalid_arguments', '请提供 connection_id');
-    return { login: platform.models.loginStatus(args.connection_id) };
+    return { login: models.loginStatus(args.connection_id) };
   },
 
-  cancel_model_oauth(platform, args) {
+  cancel_model_oauth({ models }, args) {
     if (!args.connection_id) reject('invalid_arguments', '请提供 connection_id');
-    platform.models.cancelLogin(args.connection_id);
-    return { login: platform.models.loginStatus(args.connection_id) };
+    models.cancelLogin(args.connection_id);
+    return { login: models.loginStatus(args.connection_id) };
   },
 
-  refresh_usage(platform, args) {
-    return platform.models.refreshUsage(args.force !== false);
+  refresh_usage({ models }, args) {
+    return models.refreshUsage(args.force !== false);
   },
 
-  async set_model_routing(platform, args) {
+  async set_model_routing({ models, getRuntime }, args) {
     if (args.work_style === undefined && args.role_routing === undefined && args.engine_routing === undefined && args.search_routing === undefined) {
       reject('invalid_arguments', '请至少提供 work_style、role_routing、engine_routing 或 search_routing 之一');
     }
-    const result = await platform.models.saveRouting({
+    const result = await models.saveRouting({
       ...(args.work_style !== undefined ? { workStyle: args.work_style } : {}),
       ...(args.role_routing !== undefined ? { roleRouting: args.role_routing } : {}),
       ...(args.engine_routing !== undefined ? { engineRouting: args.engine_routing } : {}),
       ...(args.search_routing !== undefined ? { searchRouting: args.search_routing } : {}),
       merge: args.merge !== false,
     });
-    platform.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: null });
+    getRuntime()?.resumeRecoveredRuns?.({ kind: 'model', id: null });
     return {
       active_id: result.activeId ?? null,
       work_style: result.workStyle || 'balanced',
@@ -235,9 +235,9 @@ export const modelEngineSettingActions = new Map(Object.entries({
     };
   },
 
-  async auto_recommend_models(platform, args) {
-    const result = await platform.models.autoRecommend({ apply: args.apply !== false, reason: 'manual' });
-    platform.runtime?.resumeRecoveredRuns?.({ kind: 'model', id: null });
+  async auto_recommend_models({ models, getRuntime }, args) {
+    const result = await models.autoRecommend({ apply: args.apply !== false, reason: 'manual' });
+    getRuntime()?.resumeRecoveredRuns?.({ kind: 'model', id: null });
     return {
       recommendation: result.autoRecommendation,
       active_id: result.activeId ?? null,
@@ -246,21 +246,21 @@ export const modelEngineSettingActions = new Map(Object.entries({
     };
   },
 
-  async set_engine_enabled(platform, args) {
+  async set_engine_enabled({ engines, emit, nerves, models }, args) {
     if (!args.engine_id) reject('invalid_arguments', '请提供工作引擎 engine_id');
-    const updated = platform.engines.setEnabled(args.engine_id, args.enabled === undefined ? true : args.enabled);
-    platform.emit('engine');
-    platform.emit('models.changed');
-    platform.nerves?.onEngineChanged?.(args.engine_id, { reason: updated.enabled ? 'enabled' : 'disabled', enabled: Boolean(updated.enabled) });
-    if (updated?.available) platform.models.ensureEngineRouting(args.engine_id);
-    if (!platform.models.closing) void platform.models.refreshUsage(false).catch(() => {});
+    const updated = engines.setEnabled(args.engine_id, args.enabled === undefined ? true : args.enabled);
+    emit('engine');
+    emit('models.changed');
+    nerves?.onEngineChanged?.(args.engine_id, { reason: updated.enabled ? 'enabled' : 'disabled', enabled: Boolean(updated.enabled) });
+    if (updated?.available) models.ensureEngineRouting(args.engine_id);
+    if (!models.closing) void models.refreshUsage(false).catch(() => {});
     return {
       engine: updated,
     };
   },
 
-  save_acp_engine(platform, args) {
-    const saved = platform.engines.saveAcpEngine({
+  save_acp_engine({ engines, emit, nerves, models }, args) {
+    const saved = engines.saveAcpEngine({
       id: args.engine_id || undefined,
       name: args.name,
       command: args.command,
@@ -269,66 +269,66 @@ export const modelEngineSettingActions = new Map(Object.entries({
       env_slots: args.env_slots,
       model_provider: args.provider,
     });
-    platform.emit('engine');
-    platform.emit('models.changed');
-    platform.nerves?.onEngineChanged?.(saved.id, { reason: 'acp_saved', enabled: Boolean(saved.enabled) });
-    if (saved?.available) platform.models.ensureEngineRouting(saved.id);
+    emit('engine');
+    emit('models.changed');
+    nerves?.onEngineChanged?.(saved.id, { reason: 'acp_saved', enabled: Boolean(saved.enabled) });
+    if (saved?.available) models.ensureEngineRouting(saved.id);
     return {
       engine: saved,
     };
   },
 
-  async remove_engine(platform, args) {
+  async remove_engine({ engines, emit }, args) {
     if (!args.engine_id) reject('invalid_arguments', '请提供要移除的工作引擎 engine_id');
-    const result = platform.engines.removeEngine(args.engine_id);
-    platform.emit('engine');
-    platform.emit('models.changed');
+    const result = engines.removeEngine(args.engine_id);
+    emit('engine');
+    emit('models.changed');
     return result;
   },
 
-  discover_engine_models(platform, args) {
+  discover_engine_models({ engines }, args) {
     if (!args.engine_id) reject('invalid_arguments', '请提供工作引擎 engine_id');
-    return platform.engines.discoverModels(args.engine_id, { fresh: args.fresh !== false });
+    return engines.discoverModels(args.engine_id, { fresh: args.fresh !== false });
   },
 
-  check_work_engine(platform, args, context) {
+  check_work_engine({ checkWorkEngine }, args, context) {
     if (!args.engine_id) reject('invalid_arguments', '请提供工作引擎 engine_id');
     const roomId = context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null;
-    return { ...platform.checkWorkEngine(args.engine_id, { roomId, wake: args.wake === true }) };
+    return { ...checkWorkEngine(args.engine_id, { roomId, wake: args.wake === true }) };
   },
 
-  async probe_capabilities(platform, args) {
+  async probe_capabilities({ capabilityProfile, engines, nerves, rebuildKnowledgeIndex }, args) {
     if (args.engine_id) {
-      const profile = platform.capabilityProfile.probeEngine(args.engine_id, { write: true });
+      const profile = capabilityProfile.probeEngine(args.engine_id, { write: true });
       if (args.verify_vision === true) {
-        const vision_probe = await platform.capabilityProfile.probeEngineVisionCanary(args.engine_id);
-        const updated = platform.capabilityProfile.read().engines?.[args.engine_id] || profile;
+        const vision_probe = await capabilityProfile.probeEngineVisionCanary(args.engine_id);
+        const updated = capabilityProfile.read().engines?.[args.engine_id] || profile;
         return { engine_id: args.engine_id, profile: updated, vision_probe };
       }
       return { engine_id: args.engine_id, profile };
     }
-    const discoveredTools = discoverLocalTools({ registeredEngines: platform.engines.list({ fresh: true }) });
-    const profile = platform.capabilityProfile.probeAll({ write: true, discoveredTools });
-    platform.nerves?.setupDeclarationWatchers?.();
-    platform.rebuildKnowledgeIndex();
+    const discoveredTools = discoverLocalTools({ registeredEngines: engines.list({ fresh: true }) });
+    const profile = capabilityProfile.probeAll({ write: true, discoveredTools });
+    nerves?.setupDeclarationWatchers?.();
+    rebuildKnowledgeIndex();
     return { profile };
   },
 
-  record_capability_memory(platform, args) {
+  record_capability_memory({ engines, capabilityProfile, nerves, emit, rebuildKnowledgeIndex }, args) {
     const out = {};
     let didWork = false;
 
     if (args.discover === true) {
-      const discoveredTools = discoverLocalTools({ registeredEngines: platform.engines.list({ fresh: true }) });
-      const profile = platform.capabilityProfile.probeAll({ write: true, discoveredTools });
-      platform.nerves?.setupDeclarationWatchers?.();
+      const discoveredTools = discoverLocalTools({ registeredEngines: engines.list({ fresh: true }) });
+      const profile = capabilityProfile.probeAll({ write: true, discoveredTools });
+      nerves?.setupDeclarationWatchers?.();
       out.discovered_tools = profile.discovered_tools || [];
       didWork = true;
     }
 
     const toolName = args.tool_name || args.name || args.command;
     if (toolName && typeof toolName === 'string' && toolName.trim()) {
-      const savedTool = platform.capabilityProfile.recordHostTool({
+      const savedTool = capabilityProfile.recordHostTool({
         name: toolName,
         path: args.tool_path || args.path || '',
         version: args.tool_version || '',
@@ -340,27 +340,27 @@ export const modelEngineSettingActions = new Map(Object.entries({
         reject('invalid_arguments', '无效的本机工具记录参数（路径不存在或工具名不合法）');
       }
       out.tool = savedTool;
-      out.known_tools = platform.capabilityProfile.knownHostTools();
+      out.known_tools = capabilityProfile.knownHostTools();
       didWork = true;
     }
 
     if (args.engine_id) {
-      platform.nerves?.suppressSelfWrite?.(`engine:${args.engine_id}`, 30_000);
-      out.engine_profile = platform.capabilityProfile.recordVerifiedEngineCheck(args.engine_id, {
+      nerves?.suppressSelfWrite?.(`engine:${args.engine_id}`, 30_000);
+      out.engine_profile = capabilityProfile.recordVerifiedEngineCheck(args.engine_id, {
         ...(Array.isArray(args.capabilities) ? { capabilities: args.capabilities } : {}),
         ...(Array.isArray(args.input_modalities) ? { input_modalities: args.input_modalities } : {}),
         ...(typeof args.best_for === 'string' ? { best_for: args.best_for } : {}),
         ...(Array.isArray(args.mcp_servers) ? { mcp_servers: args.mcp_servers } : {}),
         check: { capability: 'verified_check', ok: true },
       });
-      platform.emit('engine');
+      emit('engine');
       didWork = true;
     }
 
     if (!didWork) {
       reject('invalid_arguments', '请至少提供 tool_name、engine_id 或 discover:true 之一（项目规矩与本机活经验请改用 record_memory 工具）');
     }
-    platform.rebuildKnowledgeIndex();
+    rebuildKnowledgeIndex();
     return out;
   },
 }));

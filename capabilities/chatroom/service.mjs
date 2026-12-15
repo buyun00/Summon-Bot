@@ -1,104 +1,82 @@
+import { randomUUID } from 'node:crypto';
 import { fail } from '../shared/validation.mjs';
 import { idOf, identity } from '../platform/contract.mjs';
 import { userDisplayName } from '../platform/user-profile.mjs';
-import { botMaintenanceRoomId, groupLeadRole, isBuiltinSystemRoom, summonHubRoomId } from '../bot-management/roles.mjs';
-import { identifier, VALID_INITIATIVE_POLICIES, VALID_ROOM_PRESENTATIONS, migrateLegacyRoomPolicy, normalizeCard, roomActivity, visibleToUserMessage, rowMessage, messageEvent } from './message-data.mjs';
-import * as promptState from './prompt-state.mjs';
-import * as roomLifecycle from './room-lifecycle.mjs';
-import * as outgoing from './message-send.mjs';
+import { botMaintenanceRoomId, isBuiltinSystemRoom, summonHubRoomId } from '../bot-management/roles.mjs';
+import { identifier, migrateLegacyRoomPolicy, normalizeCard, rowMessage, messageEvent } from './message-data.mjs';
+import { MessageIndex } from './message-index.mjs';
+import { MessageAccess } from './message-access.mjs';
+import { MessageWriter } from './message-send.mjs';
+import { RoomHistory } from './room-history.mjs';
+import { RoomPrompts, dismissalNotice } from './prompt-state.mjs';
+import { RoomLifecycle } from './room-lifecycle.mjs';
 
 export { isInternalOnlyMessage, messageEvent } from './message-data.mjs';
 
-function prepareMessageQueries(service, store) {
-  service.messageSummaryRows = store.db.prepare(`
-    SELECT data FROM records
-    WHERE kind='room-message-summaries' AND json_extract(data,'$.roomId')=? AND json_extract(data,'$.messageId')=?
-    ORDER BY rowid
-  `);
-  service.roomMessages = store.db.prepare(`
-    SELECT rowid AS sequence,data FROM records
-    WHERE kind='messages' AND json_extract(data,'$.roomId')=? ORDER BY created_at,rowid
-  `);
-  service.publicMessages = store.db.prepare(`
-    SELECT rowid AS sequence,data FROM records WHERE kind='messages' AND json_extract(data,'$.roomId')=?
-    AND rowid>? AND rowid<=? ORDER BY rowid
-  `);
-  service.messagePage = store.db.prepare(`
-    SELECT rowid AS sequence,data FROM records
-    WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND (? IS NULL OR (created_at,rowid)<(?,?))
-    ORDER BY created_at DESC,rowid DESC LIMIT ?
-  `);
-  service.userMessagePage = store.db.prepare(`
-    SELECT rowid AS sequence,data FROM records
-    WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND ${visibleToUserMessage}
-      AND (? IS NULL OR (created_at,rowid)<(?,?))
-    ORDER BY created_at DESC,rowid DESC LIMIT ?
-  `);
-  service.latestMessage = store.db.prepare(`
-    SELECT rowid AS sequence,data FROM records
-    WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND json_extract(data,'$.promptResponse') IS NULL
-      AND ${visibleToUserMessage}
-    ORDER BY created_at DESC,rowid DESC LIMIT 1
-  `);
-  service.recentVisibleMessages = store.db.prepare(`
-    SELECT rowid AS sequence,data FROM records
-    WHERE kind='messages' AND json_extract(data,'$.roomId')=? AND ${visibleToUserMessage}
-    ORDER BY created_at DESC,rowid DESC LIMIT 25
-  `);
-  service.openPromptMessages = store.db.prepare(`
-    SELECT rowid AS sequence,data FROM records
-    WHERE kind='messages' AND json_extract(data,'$.roomId')=?
-      AND json_extract(data,'$.prompt') IS NOT NULL
-      AND json_extract(data,'$.promptAnswer') IS NULL
-    ORDER BY rowid DESC LIMIT 12
-  `);
-  service.messageRow = store.db.prepare("SELECT rowid AS sequence,created_at,data FROM records WHERE kind='messages' AND id=?");
-  service.sentReply = store.db.prepare(`SELECT rowid AS sequence,data FROM records WHERE kind='messages'
-    AND json_extract(data,'$.roomId')=? AND json_extract(data,'$.senderId')=? AND json_extract(data,'$.replyTo')=?
-    ORDER BY rowid LIMIT 1`);
-  store.db.exec(`CREATE INDEX IF NOT EXISTS room_observation_activity ON records(json_extract(data,'$.roomId')) WHERE ${roomActivity}`);
-  const roomRange = `FROM records WHERE ${roomActivity} AND json_extract(data,'$.roomId')=?`;
-  service.lastActivity = store.db.prepare(`SELECT id,rowid AS sequence ${roomRange} ORDER BY rowid DESC LIMIT 1`);
-  service.lastSavedMessage = store.db.prepare(`SELECT id,rowid AS sequence FROM records
-    WHERE ${roomActivity} AND json_extract(data,'$.roomId')=? AND kind='messages' ORDER BY rowid DESC LIMIT 1`);
-  service.lastMessageChange = store.db.prepare(`SELECT updated_at FROM records WHERE kind='messages'
-    AND json_extract(data,'$.roomId')=? ORDER BY updated_at DESC LIMIT 1`);
-  service.activityRange = store.db.prepare(`SELECT kind,rowid AS sequence,data ${roomRange}
-    AND rowid>? AND rowid<=? AND (kind='messages' OR rowid>?) ORDER BY rowid`);
-  service.countMessage = store.db.prepare(`SELECT rowid AS sequence,data ${roomRange}
-    AND kind='messages' AND rowid>? AND json_extract(data,'$.senderId') NOT IN ('system',?)
-    ORDER BY rowid LIMIT 1 OFFSET ?`);
-  service.messageByClient = store.db.prepare(`
-    SELECT rowid AS sequence,data FROM records WHERE kind='messages'
-    AND json_extract(data,'$.roomId')=? AND json_extract(data,'$.senderId')=? AND json_extract(data,'$.clientId')=?
-    ORDER BY created_at,rowid LIMIT 1
-  `);
-  service.attachmentMessages = store.db.prepare(`
-    SELECT DISTINCT json_extract(records.data,'$.roomId') AS roomId
-    FROM records,json_each(records.data,'$.attachments') AS attachment
-    WHERE records.kind='messages' AND json_extract(attachment.value,'$.id')=?
-      AND COALESCE(json_extract(attachment.value,'$.grants_room_access'),1)=1
-  `);
-}
-
 export class ChatroomService {
+  #dataRoot;
+  #index;
+  #access;
+  #writer;
+  #prompts;
+  #lifecycle;
+
   constructor({ store, manager, attachments, platform, emit = () => {}, redact = null }) {
-    Object.assign(this, { store, manager, attachments, platform, emit, redact });
-    store.db.exec(`
-      CREATE INDEX IF NOT EXISTS records_room ON records(kind,json_extract(data,'$.roomId'),created_at);
-      CREATE INDEX IF NOT EXISTS room_message_sequence ON records(kind) WHERE kind='messages';
-      CREATE INDEX IF NOT EXISTS room_message_updated ON records(json_extract(data,'$.roomId'),updated_at) WHERE kind='messages';
-      CREATE INDEX IF NOT EXISTS records_message_client ON records(
-        json_extract(data,'$.roomId'),json_extract(data,'$.senderId'),json_extract(data,'$.clientId')
-      ) WHERE kind='messages' AND json_extract(data,'$.clientId') IS NOT NULL;
-      CREATE INDEX IF NOT EXISTS records_room_summary ON records(
-        json_extract(data,'$.roomId'),json_extract(data,'$.messageId')
-      ) WHERE kind='room-message-summaries';
-      CREATE INDEX IF NOT EXISTS records_room_reply ON records(
-        json_extract(data,'$.roomId'),json_extract(data,'$.senderId'),json_extract(data,'$.replyTo')
-      ) WHERE kind='messages' AND json_extract(data,'$.replyTo') IS NOT NULL;
-    `);
-    prepareMessageQueries(this, store);
+    this.store = store;
+    this.attachments = attachments;
+    this.#dataRoot = () => platform?.dataRoot;
+    this.emit = emit;
+    const currentUserName = () => this.currentUserName();
+    const requireRoom = (id, actor) => this.room(id, actor);
+    this.#index = new MessageIndex(store.db);
+    const { messageRow } = this.#index;
+    this.history = new RoomHistory({
+      store, messageRow, currentUserName, requireRoom,
+      canReadEvent: (event, context) => platform.canReadEvent(event, context),
+      emit: (...args) => this.emit(...args),
+    });
+    // Active run and notification readers also use these statements directly.
+    this.messageRow = messageRow;
+    this.roomMessages = this.#index.roomMessages;
+    this.latestMessage = this.#index.latestMessage;
+    this.lastSavedMessage = this.history.lastSavedMessage;
+    this.lastMessageChange = this.history.lastMessageChange;
+
+    this.#access = new MessageAccess({
+      store, attachments, messageRow, currentUserName,
+      deletedName: id => manager.deletedName(id),
+      platformFile: id => platform.files.get(id),
+      checkShare: (ref, options) => platform.assertShareable(ref, options),
+    });
+    this.#prompts = new RoomPrompts({
+      store, messageRow,
+      projectMessage: (row, name) => this.projectMessage(row, name),
+      roomTasks: id => platform?.tasks?.rawForRoom ? platform.tasks.rawForRoom(id) : [],
+      dismissWaiting: (id, taskId) => taskId && platform.tasks?.dismissWaiting
+        ? platform.tasks.dismissWaiting(id, taskId)
+        : { count: 0, botIds: [], removedTaskIds: [] },
+    });
+    this.#writer = new MessageWriter({
+      store, messageRow, access: this.#access, currentUserName, redact,
+      resolveTask: (id, actor, draft) => platform.tasks?.resolveMessageTask
+        ? platform.tasks.resolveMessageTask(id, actor, draft)
+        : null,
+      recordActivity: message => platform.recordRoomMessageActivity?.(message),
+      queueMessage: message => platform.queueMessage(message),
+      deliveries: id => platform.messageDeliveries(id),
+    });
+    this.#lifecycle = new RoomLifecycle({
+      store, requireRoom,
+      getBot: id => manager.get(id),
+      ensureLead: () => manager.ensureSummonLead(),
+      eggBot: () => manager.eggBot(),
+      canReadSpace: (actor, ref) => platform.canReadSpace(actor, ref),
+      bindWorkspace: (workspace, actor, mode) => platform.bindRoomWorkspace(workspace, actor, mode),
+      ensureBase: (member, id) => platform.ensureRoomBase(member, id),
+      removeBase: (member, id) => platform.removeRoomBase(member, id),
+      retainResults: id => platform.executions.retainRoomResults(id),
+      assertShareable: this.#access.assertShareable.bind(this.#access),
+    });
   }
 
   room(id, actor, { allowCrossRoomGroup = false } = {}) {
@@ -116,51 +94,25 @@ export class ChatroomService {
   }
 
   currentUserName() {
-    return userDisplayName(this.platform?.dataRoot);
+    return userDisplayName(this.#dataRoot());
   }
 
   hasUnansweredMessagePrompt(roomId, userName = undefined) {
-    return promptState.hasUnansweredMessagePrompt(this, roomId, userName);
-  }
-
-  listOpenPromptsForRoom(room, userName = undefined) {
-    return promptState.listOpenPromptsForRoom(this, room, userName);
+    return this.listOpenPrompts(roomId, userName).length > 0;
   }
 
   listOpenPrompts(roomId, userName = undefined) {
-    return promptState.listOpenPrompts(this, roomId, userName);
-  }
-
-  pendingPromptsForRoom(room, userName = undefined, options = {}) {
-    return promptState.pendingPromptsForRoom(this, room, userName, options);
-  }
-
-  pendingPromptForRoom(room, userName = undefined, options = {}) {
-    return promptState.pendingPromptForRoom(this, room, userName, options);
-  }
-
-  ensureRoomsMigrated() {
-    if (this._roomsMigrated) return;
-    this._roomsMigrated = true;
-    try {
-      this.store.transaction(() => {
-        for (const room of this.store.list('rooms')) {
-          if (room.proactivity_tier === undefined && VALID_INITIATIVE_POLICIES.has(room.initiative_policy) && VALID_ROOM_PRESENTATIONS.has(room.room_presentation)) {
-            continue;
-          }
-          const { initiative_policy, room_presentation } = migrateLegacyRoomPolicy(room);
-          const { proactivity_tier: _dropped, ...rest } = room;
-          this.store.replace('rooms', { ...rest, initiative_policy, room_presentation });
-        }
-      });
-    } catch {}
+    if (userName === undefined) userName = this.currentUserName();
+    if (!roomId) return [];
+    const room = this.store.get('rooms', roomId);
+    return this.#prompts.open(room, userName);
   }
 
   projectRoom(room, userName = this.currentUserName()) {
-    this.ensureRoomsMigrated();
+    this.#lifecycle.ensureRoomsMigrated();
     const { id, name, members, mode, pins, revision, createdAt, updatedAt, lead_bot_id, archivedAt, auto_title_pending, origin_room } = room;
     const { initiative_policy, room_presentation } = migrateLegacyRoomPolicy(room);
-    const pendingPrompts = this.pendingPromptsForRoom(room, userName);
+    const pendingPrompts = this.#prompts.pending(room, userName);
     const pendingPrompt = pendingPrompts.length ? { ...pendingPrompts[0], count: pendingPrompts.length } : null;
     return { id, ref: { kind: 'room', id }, name, members, mode, pins,
       is_hub: id === summonHubRoomId,
@@ -180,22 +132,7 @@ export class ChatroomService {
   }
 
   projectMessage(row, userName = this.currentUserName()) {
-    const message = rowMessage(row, userName);
-    if (!message) return null;
-    if (!message.senderName && message.senderId && message.senderId !== 'user' && message.senderId !== 'system') {
-      const live = this.store.get('platform-bots', message.senderId);
-      message.senderName = live?.name || this.manager.deletedName(message.senderId) || null;
-    }
-    message.attachments = message.attachments.map(file => {
-      if (!file.url) return file;
-      if (file.url.startsWith('/api/files/')) {
-        const stored = this.platform.files.get(file.id);
-        return stored ? file : { ...file, unavailable: true };
-      }
-      const stored = this.attachments.find(file.id);
-      return stored ? file : { ...file, unavailable: true };
-    });
-    return message;
+    return this.#access.project(row, userName);
   }
 
   rooms(actor) {
@@ -223,55 +160,20 @@ export class ChatroomService {
   recentMessages(id, actor, limit = 25, options = {}) {
     const room = this.room(id, actor, options);
     const userName = this.currentUserName();
-    return this.messagePage.all(room.id, null, null, null, limit).map(row => rowMessage(row, userName));
+    return this.#index.messagePage.all(room.id, null, null, null, limit).map(row => rowMessage(row, userName));
   }
 
   replyBy(roomId, senderId, eventId) {
-    return rowMessage(this.sentReply.get(roomId, senderId, eventId), this.currentUserName());
+    return rowMessage(this.#index.sentReply.get(roomId, senderId, eventId), this.currentUserName());
   }
 
   repliesTo(roomId, eventId) {
     const userName = this.currentUserName();
-    return this.store.db.prepare(`SELECT rowid AS sequence,data FROM records WHERE kind='messages'
-      AND json_extract(data,'$.roomId')=? AND (json_extract(data,'$.replyTo')=? OR json_extract(data,'$.originMessageId')=?)
-      ORDER BY rowid`).all(roomId, eventId, eventId).map(row => rowMessage(row, userName));
-  }
-
-  latestSequence(roomId) {
-    return this.lastSavedMessage.get(roomId)?.sequence ?? 0;
+    return this.#index.replies.all(roomId, eventId, eventId).map(row => rowMessage(row, userName));
   }
 
   messageEventFor(message) {
     return messageEvent(message);
-  }
-
-  filterContextMessages(roomId, messages, userName) {
-    if (!messages.length) return messages;
-    const referencedIds = new Set();
-    for (const msg of messages) {
-      if (!msg.excludeFromContext && msg.replyTo) referencedIds.add(msg.replyTo);
-    }
-    const kept = [];
-    const seenIds = new Set();
-    for (const msg of messages) {
-      if (msg.excludeFromContext && !referencedIds.has(msg.id)) continue;
-      kept.push(msg);
-      seenIds.add(msg.id);
-    }
-    // If a non-excluded message explicitly replied to an older passive card before the current range,
-    // pull that card in right before the reply so the Bot understands what card the user is asking about.
-    const missingRefs = [...referencedIds].filter(refId => !seenIds.has(refId));
-    if (missingRefs.length) {
-      const extra = [];
-      for (const refId of missingRefs) {
-        const refMsg = rowMessage(this.messageRow.get(refId), userName);
-        if (refMsg && refMsg.roomId === roomId && refMsg.excludeFromContext) extra.push(refMsg);
-      }
-      if (extra.length) {
-        return [...extra, ...kept].sort((a, b) => (a.sequence || 0) - (b.sequence || 0));
-      }
-    }
-    return kept;
   }
 
   publicHistory(id, actor, end = this.observationEnd(id, actor)) {
@@ -279,16 +181,14 @@ export class ChatroomService {
     const stored = this.store.get('room-public-history', id);
     const summary = stored && stored.sequence <= end ? stored : null;
     const userName = this.currentUserName();
-    const raw = this.publicMessages.all(id, summary?.sequence ?? 0, end).map(row => rowMessage(row, userName));
-    const messages = this.filterContextMessages(id, raw, userName);
+    const messages = this.history.range(id, summary?.sequence ?? 0, end, userName);
     return { summary, messages, end };
   }
 
   publicMessagesRange(id, actor, afterSequence = 0, end = this.observationEnd(id, actor)) {
     this.room(id, actor);
     const userName = this.currentUserName();
-    const raw = end > afterSequence ? this.publicMessages.all(id, afterSequence, end).map(row => rowMessage(row, userName)) : [];
-    const messages = this.filterContextMessages(id, raw, userName);
+    const messages = end > afterSequence ? this.history.range(id, afterSequence, end, userName) : [];
     return { messages, end };
   }
 
@@ -297,112 +197,27 @@ export class ChatroomService {
     if (!room) return null;
     const end = latest?.sequence ?? 0;
     const userName = this.currentUserName();
-    const raw = end > (summary?.sequence ?? 0)
-      ? this.publicMessages.all(roomId, summary?.sequence ?? 0, end).map(row => rowMessage(row, userName))
-      : [];
-    const messages = this.filterContextMessages(roomId, raw, userName);
+    const after = summary?.sequence ?? 0;
+    const messages = end > after ? this.history.range(roomId, after, end, userName) : [];
     return { room, summary, messages, end, latest };
   }
 
   savePublicSummary(roomId, actor, previous, through, summary, meta = null) {
-    return this.store.transaction(() => {
-      const isPlatform = actor === 'platform' || actor?.kind === 'platform';
-      if (isPlatform) {
-        if (!this.store.get('rooms', roomId)) fail('会话不存在', 404);
-      } else {
-        this.room(roomId, actor);
-      }
-      const current = this.store.get('room-public-history', roomId);
-      if ((current?.through ?? null) !== (previous?.through ?? null)) return current;
-      const row = this.messageRow.get(through);
-      if (!row || rowMessage(row).roomId !== roomId || row.sequence <= (current?.sequence ?? 0))
-        fail('群公共摘要的原文位置已经变化', 409);
-      const next = {
-        id: roomId,
-        through,
-        sequence: row.sequence,
-        summary,
-        time: Date.now(),
-        ...(meta && typeof meta === 'object' ? {
-          ...(meta.lastDreamAt ? { lastDreamAt: meta.lastDreamAt } : {}),
-          ...(Number.isSafeInteger(meta.dreamCount) ? { dreamCount: meta.dreamCount } : {}),
-          ...(Array.isArray(meta.updatedKnowledgePaths) ? { updatedKnowledgePaths: meta.updatedKnowledgePaths } : {}),
-          ...(meta.updatedHostProfile !== undefined ? { updatedHostProfile: Boolean(meta.updatedHostProfile) } : {}),
-        } : {}),
-      };
-      return this.store.save('room-public-history', next);
-    });
-  }
-
-  saveMessageSummary(roomId, messageId, botId, summary) {
-    roomId = idOf(roomId, 'room');
-    messageId = identifier(messageId, '消息 ID');
-    botId = identity(botId).id;
-    let text = typeof summary === 'string' ? summary.replace(/\s+/g, ' ').trim() : '';
-    const saved = this.store.transaction(() => {
-      const message = rowMessage(this.messageRow.get(messageId));
-      if (message?.roomId !== roomId) return null;
-      this.room(roomId, botId);
-      const missingNames = (message.attachments ?? []).map(file => file.name).filter(name => name && !text.includes(name));
-      if (missingNames.length) {
-        const suffix = `附件${missingNames.map(name => `「${name}」`).join('、')}`;
-        text = text ? `${text} ${suffix}` : suffix;
-      }
-      if (!text && message.references?.length) text = `附有 ${message.references.length} 项引用`;
-      text = text.slice(0, 240);
-      if (!text) return null;
-      const id = JSON.stringify([roomId, messageId, botId]);
-      const updated_at = new Date().toISOString();
-      return this.store.save('room-message-summaries', { id, roomId, messageId, bot_id: botId, summary: text, updated_at });
-    });
-    if (saved) this.emit('delivery');
-    return saved;
-  }
-
-  messageSummaries(roomId, messageIds) {
-    const result = {};
-    if (!Array.isArray(messageIds) || !messageIds.length) return result;
-    for (const messageId of messageIds) {
-      const rows = this.messageSummaryRows.all(roomId, messageId);
-      if (!rows.length) continue;
-      result[messageId] = rows.map(row => {
-        const { bot_id, summary, updated_at } = JSON.parse(row.data);
-        return { bot_id, summary, updated_at };
-      });
-    }
-    return result;
+    return this.history.advanceSummary(roomId, actor, previous, through, summary, meta);
   }
 
   observationEnd(roomId, botId) {
     this.room(roomId, botId);
-    return this.lastActivity.get(roomId)?.sequence ?? 0;
+    return this.history.lastActivity.get(roomId)?.sequence ?? 0;
   }
 
   observationStart(roomId, botId) {
-    const work_start = this.observationEnd(roomId, botId);
-    const through = this.lastSavedMessage.get(roomId) ?? null;
-    const room = this.store.get('rooms', roomId);
-    const hasLead = Boolean(room?.lead_bot_id) || (room?.members || []).some(member =>
-      member !== 'user' && this.store.get('platform-bots', member)?.built_in_role?.id === groupLeadRole);
-    return { through, start_sequence: through?.sequence ?? 0, work_start, first_user: !through && !hasLead, pending: null };
+    return this.history.start(roomId, this.observationEnd(roomId, botId));
   }
 
   countedMessage(roomId, botId, after, count) {
     this.room(roomId, botId);
-    return rowMessage(this.countMessage.get(roomId, after, botId, count - 1), this.currentUserName());
-  }
-
-  observationPage(roomId, context, after, until, workStart, limit = 64) {
-    this.room(roomId, context.actor);
-    const userName = this.currentUserName();
-    const events = [];
-    for (const row of this.activityRange.iterate(roomId, after, until, workStart)) {
-      const event = row.kind === 'messages' ? messageEvent(rowMessage(row, userName)) : { ...JSON.parse(row.data), sequence: row.sequence };
-      if (!this.platform.canReadEvent(event, context)) continue;
-      if (events.length === limit) return { events, more: true };
-      events.push(event);
-    }
-    return { events, more: false };
+    return rowMessage(this.history.countMessage.get(roomId, after, botId, count - 1), this.currentUserName());
   }
 
   read({ ref, cursor, limit = 40 }, actor, options = {}) {
@@ -412,11 +227,7 @@ export class ChatroomService {
       if (!event) fail('消息不存在', 404);
       const actorId = identity(actor).id;
       const raw = JSON.parse(row.data);
-      const shared = Array.isArray(raw.shared_rooms) && raw.shared_rooms.some(rid => {
-        const sharedRoom = this.store.get('rooms', rid);
-        return sharedRoom && (actorId === 'user' || sharedRoom.members.includes(actorId));
-      });
-      if (!shared) this.room(event.roomId, actor, options);
+      if (!this.#access.sharedWith(raw, actorId)) this.room(event.roomId, actor, options);
       return event;
     }
     if (ref?.kind !== 'room') fail('需要会话或消息引用');
@@ -424,84 +235,144 @@ export class ChatroomService {
     const room = this.room(ref.id, actor, options);
     const before = cursor == null ? null : this.messageRow.get(identifier(cursor, '消息游标'));
     if (cursor != null && (!before || rowMessage(before).roomId !== room.id)) fail('消息游标已失效', 409);
-    const pageQuery = identity(actor).kind === 'user' ? this.userMessagePage : this.messagePage;
-    const rows = pageQuery.all(room.id, before?.sequence ?? null, before?.created_at ?? null, before?.sequence ?? null, limit + 1);
+    const rows = this.#index.page(room.id, before, limit, identity(actor).kind === 'user');
     const userName = this.currentUserName();
     const messages = rows.slice(0, limit).map(row => this.projectMessage(row, userName)).reverse();
     return { room: this.projectRoom(room, userName), messages, cursor: rows.length > limit ? messages[0].id : null };
   }
 
-  validateMembers(members, actor) {
-    return roomLifecycle.validateMembers(this, members, actor);
-  }
-
   ensureMaintenanceRoom(input = {}) {
-    return roomLifecycle.ensureMaintenanceRoom(this, input);
+    const { defaultWorkspaceId = null } = input;
+    return this.#ensureBuiltin(botMaintenanceRoomId, defaultWorkspaceId);
   }
 
   ensureSummonHubRoom() {
-    return roomLifecycle.ensureSummonHubRoom(this);
+    return this.#ensureBuiltin(summonHubRoomId);
   }
 
-  findDuplicateGroup(name, excludeId = null) {
-    return roomLifecycle.findDuplicateGroup(this, name, excludeId);
+  #ensureBuiltin(id, workspaceId) {
+    const { create, room, changed } = this.#lifecycle.prepareBuiltin(id, workspaceId);
+    if (create) return this.createRoom(create, 'user', { id });
+    if (changed) this.emit('room', this.projectRoom(room));
+    return this.projectRoom(room);
   }
 
   uniqueGroupTitle(baseTitle, excludeId = null) {
-    return roomLifecycle.uniqueGroupTitle(this, baseTitle, excludeId);
+    return this.#lifecycle.uniqueGroupTitle(baseTitle, excludeId);
   }
 
   createRoom(input, actor, options = {}) {
-    return roomLifecycle.createRoom(this, input, actor, options);
+    const { saved, openingMessage } = this.#lifecycle.create(input, actor, options, opening => {
+      const { opening_message, room, actor, included, id, leadBotId, boundWorkspace } = opening;
+      return opening_message != null
+        ? this.#writer.opening(opening_message, room, actor, included, id)
+        : this.#writer.welcome(leadBotId, boundWorkspace, id);
+    });
+    const projection = this.#publishRoom(saved);
+    if (openingMessage) this.emit('message', openingMessage);
+    return projection;
+  }
+
+  #publishRoom(saved) {
+    const room = this.projectRoom(saved);
+    this.emit('room', room);
+    return room;
   }
 
   configureRoom(id, input, actor) {
-    return roomLifecycle.configureRoom(this, id, input, actor);
+    return this.#publishRoom(this.#lifecycle.configure(id, input, actor));
   }
 
   archiveRoom(id, revision, actor) {
-    return roomLifecycle.archiveRoom(this, id, revision, actor);
+    return this.#publishRoom(this.#lifecycle.archive(id, revision, actor));
   }
 
   restoreRoom(id, revision, actor) {
-    return roomLifecycle.restoreRoom(this, id, revision, actor);
+    return this.#publishRoom(this.#lifecycle.restore(id, revision, actor));
   }
 
   deleteGroup(id, revision, actor) {
-    return roomLifecycle.deleteGroup(this, id, revision, actor);
-  }
-
-  assertShareable(ref, room, actor, members = room.members) {
-    if (ref.kind === 'event') {
-      const message = rowMessage(this.messageRow.get(ref.id), this.currentUserName());
-      if (message?.roomId === room.id) return message;
-    }
-    return this.platform.assertShareable(ref, { actor, room, members });
+    return this.#lifecycle.deleteGroup(id, revision, actor);
   }
 
   attachmentRooms(id) {
-    return this.attachmentMessages.all(id).map(row => this.store.get('rooms', row.roomId)).filter(Boolean);
+    return this.#access.attachmentRooms(id);
   }
 
   attachment(id, actor) {
-    actor = identity(actor).id;
-    const file = this.attachments.get(id);
-    const owned = file.ownerId === actor;
-    const shared = this.attachmentRooms(id).some(room => room.members.includes(actor));
-    if (!owned && !shared) fail('无权读取这个附件', 403);
-    return file;
+    return this.#access.requireAttachment(id, actor);
   }
 
   send(id, input, actor, options = {}) {
-    return outgoing.send(this, id, input, actor, options);
+    id = idOf(id, 'room');
+    actor = identity(actor).id;
+    const clientId = input.clientId === undefined ? undefined : identifier(input.clientId, '客户端发送 ID');
+    const callId = options.callId;
+    let promptChanges;
+    const result = this.store.transaction(() => {
+      const card = normalizeCard(input.card ?? options.card);
+      const excludeFromContext = Boolean(options.excludeFromContext || input.exclude_from_context);
+      const room = actor === 'system' && (options.webhookNotify !== undefined || Boolean(card))
+        ? this.store.get('rooms', id) || fail('会话不存在', 404)
+        : this.room(id, actor);
+      if (room.archivedAt) fail('该群聊已归档，请先移出归档后再发送消息', 409);
+      const userName = this.currentUserName();
+      const eventId = options.eventId || callId || randomUUID();
+      const existing = rowMessage(this.messageRow.get(eventId), userName);
+      if (existing) {
+        if (existing.roomId !== id || existing.senderId !== actor || existing.callId !== callId) fail('发送身份已被占用', 409);
+        return this.#writer.receipt(existing);
+      }
+      if (clientId) {
+        const previous = rowMessage(this.#index.messageByClient.get(id, actor, clientId), userName);
+        if (previous) return this.#writer.receipt(previous);
+      }
+      const draft = this.#writer.prepare({ input, actor, room, userName, id, card });
+      const conflict = this.history.sequenceConflict(id, actor, options, userName);
+      if (conflict) return conflict;
+      const { message, taskId } = this.#writer.insert(draft, {
+        id, actor, options, input, eventId, callId, clientId, card, excludeFromContext,
+      });
+      const { prompt, promptRes, awaitingReply } = draft;
+      promptChanges = this.#prompts.applySend({ id, actor, userName, eventId, promptRes, prompt, taskId, awaitingReply });
+      const saved = rowMessage(this.messageRow.get(message.id), userName);
+      this.#writer.enqueue(saved, excludeFromContext, options);
+      return this.#writer.receipt(saved);
+    });
+    if (!promptChanges) return result;
+    const { updatedPromptMessage, supersededMessages, shouldEmitRoomState } = promptChanges;
+    if (updatedPromptMessage) this.emit('message', updatedPromptMessage);
+    for (const msg of supersededMessages) {
+      if (!msg.internalOnly) this.emit('message', msg);
+    }
+    if (!result.message.internalOnly) this.emit('message', result.message);
+    if (shouldEmitRoomState) this.emit('room', { id });
+    return result;
   }
 
   closePrompts(roomId, items, options = {}) {
-    return promptState.closePrompts(this, roomId, items, options);
+    const { by = 'platform', defaultReason = '已随对话翻篇', allowedSenderId = null } = options;
+    if (!roomId || !Array.isArray(items) || !items.length) return [];
+    const room = this.store.get('rooms', roomId);
+    if (!room) return [];
+    const closed = this.#prompts.close(roomId, items, this.currentUserName(), { by, defaultReason, allowedSenderId });
+    if (!closed.length) return [];
+    for (const msg of closed) {
+      if (!msg.internalOnly) this.emit('message', msg);
+    }
+    this.emit('room', { id: roomId });
+    return closed;
   }
 
   closeTaskPrompts(roomId, taskId, options = {}) {
-    return promptState.closeTaskPrompts(this, roomId, taskId, options);
+    const { reason = '任务已结束', by = 'platform' } = options;
+    if (!roomId || !taskId) return [];
+    const open = this.listOpenPrompts(roomId);
+    const matching = open
+      .filter(item => item.task_id === taskId)
+      .map(item => ({ message_id: item.message_id, reason }));
+    if (!matching.length) return [];
+    return this.closePrompts(roomId, matching, { by, defaultReason: reason });
   }
 
   latestVisibleMessage(roomId) {
@@ -514,59 +385,51 @@ export class ChatroomService {
 
   updateMessageCard(messageId, cardPatch, { content = undefined } = {}) {
     if (!messageId || !cardPatch || typeof cardPatch !== 'object') return null;
-    const userName = this.currentUserName();
-    let updated = null;
-    this.store.transaction(() => {
-      const row = this.messageRow.get(messageId);
-      if (!row) return;
-      const existing = JSON.parse(row.data);
-      if (!existing?.card) return;
-      const mergedCard = normalizeCard({ ...existing.card, ...cardPatch });
-      const patch = { id: messageId, card: mergedCard };
-      if (typeof content === 'string') patch.content = content.slice(0, 16000);
-      this.store.save('messages', patch);
-      updated = this.projectMessage(this.messageRow.get(messageId), userName);
-    });
+    const updated = this.#writer.updateCard(messageId, cardPatch, content);
     if (updated && !updated.internalOnly) this.emit('message', updated);
     return updated;
   }
 
   ackMessage(roomId, messageId, botId, label = '收到') {
     if (!roomId || !messageId || !botId) return null;
-    let updated = null;
-    this.store.transaction(() => {
-      const row = this.messageRow.get(messageId);
-      if (!row) return;
-      const msg = JSON.parse(row.data);
-      if (msg.roomId !== roomId || msg.senderId === botId) return;
-      const mentions = Array.isArray(msg.mentions) ? msg.mentions : [];
-      // User messages are acknowledged by any Bot whose fast-read routes them into its main run;
-      // Bot-to-bot messages stay quiet unless explicitly @mentioned to avoid noisy receipt spam.
-      if (msg.senderId !== 'user' && !mentions.includes(botId)) return;
-      const current = Array.isArray(msg.acks) ? msg.acks : [];
-      if (current.some(item => item && item.botId === botId)) return;
-      const nextAcks = [...current, { botId, label: String(label || '收到').slice(0, 16), at: new Date().toISOString() }];
-      this.store.save('messages', { id: messageId, acks: nextAcks });
-      updated = this.projectMessage(this.messageRow.get(messageId));
-    });
+    const updated = this.#writer.acknowledge(roomId, messageId, botId, label);
     if (updated && !updated.internalOnly) this.emit('message', updated);
     return updated;
   }
 
   dismissAwaitingReply(id, actor, options = {}) {
-    return promptState.dismissAwaitingReply(this, id, actor, options);
-  }
+    const { taskId = null, messageId = null } = options;
+    id = idOf(id, 'room');
+    actor = identity(actor).id;
+    const room = this.room(id, actor);
+    const userName = this.currentUserName();
+    const { updatedMessages, targetBotIds, latestReplyMsg, taskResult } =
+      this.#prompts.dismissReplies(id, userName, { taskId, messageId });
 
-  messageReceipt(message) {
-    return { message, deliveries: this.platform.messageDeliveries(message.id) };
+    for (const msg of updatedMessages) {
+      if (!msg.internalOnly) this.emit('message', msg);
+    }
+    this.emit('room', { id });
+
+    const dismissed = updatedMessages.length + (taskResult.count || 0) > 0;
+    const notice = dismissed ? dismissalNotice(room, targetBotIds, latestReplyMsg) : null;
+    if (notice) this.send(id, notice, actor);
+
+    return {
+      room_id: id,
+      dismissed,
+      dismissed_messages: updatedMessages.length,
+      dismissed_tasks: taskResult.count || 0,
+      notified: Boolean(notice),
+    };
   }
 
   receipt(id, clientId, actor) {
     id = idOf(id, 'room');
     actor = identity(actor).id;
     this.room(id, actor);
-    const message = this.projectMessage(this.messageByClient.get(id, actor, identifier(clientId, '客户端发送 ID')));
+    const message = this.projectMessage(this.#index.messageByClient.get(id, actor, identifier(clientId, '客户端发送 ID')));
     if (!message) fail('尚无此发送记录', 404);
-    return this.messageReceipt(message);
+    return this.#writer.receipt(message);
   }
 }

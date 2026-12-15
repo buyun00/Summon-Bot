@@ -50,7 +50,8 @@ registerParts('desktop-tauri/src-tauri/src/lib.rs', [
 ]);
 
 registerParts('bot/src/runtime/bot.mjs', [
-  'bot-lifecycle.mjs', 'delivery-scheduling.mjs', 'room-activity.mjs', 'room-shutdown.mjs',
+  'bot-lifecycle.mjs', 'bot-workers.mjs', 'conversation-controls.mjs', 'conversation-inspection.mjs',
+  'delivery-ledger.mjs', 'delivery-scheduling.mjs', 'dispatch.mjs', 'room-activity.mjs', 'room-presence.mjs', 'room-shutdown.mjs',
   'run-job.mjs', 'run-launch.mjs', 'run-failure.mjs', 'run-recovery.mjs',
 ]);
 registerParts('bot/src/agent/engine.mjs', [
@@ -58,9 +59,15 @@ registerParts('bot/src/agent/engine.mjs', [
   'tool-invocation.mjs', 'turn-request.mjs', 'turn-results.mjs',
 ]);
 registerParts('capabilities/platform/platform.mjs', [
-  'field-actions.mjs', 'platform-access.mjs', 'platform-startup.mjs', 'room-administration.mjs',
+  'call-routing.mjs', 'field-actions.mjs', 'platform-access.mjs', 'platform-services.mjs', 'platform-startup.mjs',
+  'platform-tools.mjs', 'project-workspaces.mjs', 'resource-queries.mjs', 'resource-visibility.mjs',
+  'room-activity.mjs', 'room-administration.mjs',
   'room-notifications.mjs', 'session-preparation.mjs', 'summon-notifications.mjs',
 ]);
+registerParts('capabilities/platform/tool-execution.mjs', [
+  'tool-arguments.mjs', 'tool-files.mjs', 'tool-handles.mjs', 'tool-messages.mjs',
+]);
+registerParts('capabilities/platform/host-settings.mjs', ['model-engine-settings.mjs']);
 registerParts('capabilities/platform/executions.mjs', [
   'execution-control.mjs', 'execution-input.mjs', 'execution-opening.mjs', 'execution-queries.mjs',
   'execution-receipts.mjs', 'execution-records.mjs',
@@ -71,7 +78,7 @@ registerParts('capabilities/platform/contract.mjs', [
 ]);
 registerParts('capabilities/platform/delivery.mjs', [
   'delivery-cleanup.mjs', 'delivery-events.mjs', 'delivery-guards.mjs', 'delivery-records.mjs',
-  'wakeup-rules.mjs',
+  'delivery-ledger.mjs', 'delivery-observations.mjs', 'delivery-receipts.mjs', 'wakeup-rules.mjs',
 ]);
 registerParts('capabilities/platform/cognition-store.mjs', [
   'cognition-claims.mjs', 'cognition-decisions.mjs', 'cognition-evidence.mjs',
@@ -82,7 +89,8 @@ registerParts('capabilities/services/exec-runner.mjs', [
   'exec-protocol.mjs', 'exec-process.mjs', 'exec-input.mjs', 'exec-recovery.mjs',
 ]);
 registerParts('capabilities/chatroom/service.mjs', [
-  'message-data.mjs', 'message-send.mjs', 'prompt-state.mjs', 'prompts.mjs', 'room-lifecycle.mjs',
+  'message-access.mjs', 'message-data.mjs', 'message-index.mjs', 'message-send.mjs',
+  'prompt-state.mjs', 'prompts.mjs', 'room-history.mjs', 'room-lifecycle.mjs',
 ]);
 
 // A test suite can cover more than one entry point. Reuse those hints without duplicating target IDs.
@@ -91,11 +99,21 @@ function contract(name, ...owners) {
   testSources.set('tools/contracts/' + name + '.test.mjs', owners);
 }
 contract('bot-runtime', 'bot/src/runtime/bot.mjs');
+contract('bot-runtime-behavior', 'bot/src/runtime/bot.mjs', 'bot/src/runtime/session-input.mjs');
+contract('bot-runtime-lifecycle', 'bot/src/runtime/bot.mjs');
 contract('bot-engine', 'bot/src/agent/engine.mjs');
 contract('chatroom-service', 'capabilities/chatroom/service.mjs');
 contract('exec-runner', 'capabilities/services/exec-runner.mjs');
 contract('capability-profile', 'capabilities/engines/capability-profile.mjs');
 contract('platform-service', 'capabilities/platform/platform.mjs');
+contract('attention-steps', 'capabilities/platform/attention-field.mjs');
+contract('platform-access', 'capabilities/platform/platform.mjs');
+contract('platform-arguments', 'capabilities/platform/tool-execution.mjs');
+contract('platform-composition', 'capabilities/platform/platform.mjs', 'capabilities/platform/tool-execution.mjs');
+contract('platform-host', 'capabilities/platform/host-settings.mjs', 'capabilities/platform/platform.mjs');
+contract('platform-lifecycle', 'capabilities/platform/execution-lifecycle.mjs', 'capabilities/platform/platform.mjs');
+contract('platform-messaging', 'capabilities/platform/platform.mjs', 'capabilities/platform/delivery.mjs',
+  'capabilities/chatroom/service.mjs', 'bot/src/runtime/bot.mjs');
 contract('platform-contract', 'capabilities/platform/contract.mjs');
 contract('cognition-store', 'capabilities/platform/cognition-store.mjs');
 contract('delivery-queue', 'capabilities/platform/delivery.mjs');

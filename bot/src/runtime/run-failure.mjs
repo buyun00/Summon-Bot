@@ -38,103 +38,115 @@ function retrySchedule(inbox, run, controller, error, code, latestRun) {
   return { transportRetry, transientRetry, retry, retryAt };
 }
 
-function markFailedWakeups(runtime, inbox, bot, code, unprocessedIds) {
-  for (const eventId of unprocessedIds) {
-    runtime.platform.deliveries.recordWakeupOutcome(eventId, bot.id, { outcome: 'failed', error: code });
-    const ev = inbox.event(eventId);
-    if (ev?.type === 'call.receipt' && ev.target?.kind === 'session') {
-      const sess = runtime.platform.executions.record(ev.target);
-      if (sess && sess.origin_room) {
-        runtime.platform.deliverResultToHost?.({
-          reason: 'owner_run_suspended',
-          session: sess,
-          callId: ev.call_id,
-          status: ev.status,
-          receipt: { kind: 'event', id: ev.id },
-        });
-      }
-    }
+export class RunFailures {
+  constructor({ platform, ledger, controls, receipts, taskObserver, emit, clean }) {
+    this.platform = platform;
+    this.ledger = ledger;
+    this.controls = controls;
+    this.receipts = receipts;
+    this.taskObserver = taskObserver;
+    this.emit = emit;
+    this.clean = clean;
   }
-}
 
-export function handleRunFailure(runtime, { inbox, conversation, run, bot, job, controller, piSessionId, piStartedAtMs, refs }, error) {
-  const code = error.code || 'runtime_error';
-  const latestRun = inbox.run(run.id);
-  const { transportRetry, transientRetry, retry, retryAt } = retrySchedule(inbox, run, controller, error, code, latestRun);
-  const roomRevoked = code === 'execution_not_found' && conversation.kind === 'room' &&
-    !runtime.platform.canReadSpace(botRef(bot.id), conversation.space);
-  const explicitInterrupt = controller.signal.aborted && controller.signal.reason?.code === 'execution_interrupted';
-  const suppressReceipt = Boolean(controller.signal.reason?.suppressReceipt);
-  const controlStopped = controller.signal.aborted && ['execution_paused', 'bot_paused', 'execution_interrupted'].includes(controller.signal.reason?.code);
-  const stopped = controller.signal.aborted || code === 'execution_paused' || code === 'bot_paused' || code === 'execution_interrupted';
-  const diagnostic = runtime.clean.error(cleanError(error));
-  const finalState = retry ? 'retry' : roomRevoked ? 'access_revoked' : explicitInterrupt ? 'stopped' : stopped ? 'interrupted' : 'suspended';
-  inbox.putRun({ id: run.id, state: finalState,
-    retry_at: retryAt ? new Date(retryAt).toISOString() : null,
-    error: diagnostic,
-    ...(transportRetry && { transport_retry: transportRetry }),
-    ...(transientRetry && { transient_retry: transientRetry }) });
-  const processedSet = new Set(latestRun.processed_event_ids || []);
-  const pendingRouteEventIds = inbox.pending()
-    .filter(route => route.run_id === run.id)
-    .map(route => route.event_id);
-  const unprocessedIds = [...new Set([
-    ...(Array.isArray(job.currentCycleEventIds) ? job.currentCycleEventIds : []),
-    ...pendingRouteEventIds,
-  ])].filter(id => !processedSet.has(id));
-  if (finalState === 'suspended') markFailedWakeups(runtime, inbox, bot, code, unprocessedIds);
-  if (roomRevoked) runtime.discard(inbox, inbox.pending().filter(route => route.run_id === run.id), 'access_revoked');
-  if (finalState === 'stopped' || finalState === 'access_revoked') inbox.cleanupTerminalRun(conversation.id, run.id);
-  if (!retry && !stopped && conversation.kind === 'room' && conversation.space.kind === 'room')
-    runtime.platform.deliveries.releaseSuspendedObservation(bot.id, conversation.space.id, unprocessedIds);
-  if (suppressReceipt) {
-    for (const input of inbox.list(R.input, 'run_id', run.id)) {
-      if (!terminalCallStates.has(input.status)) {
-        inbox.store.putRecord(R.input, { ...input, status: 'stopped', receipt_pending: 'saved', queued_receipts: undefined });
-      }
-    }
-  } else if ((!retry && !stopped) || explicitInterrupt || (controlStopped && (runtime.targetPaused(executionRef(conversation.id)) ||
-      conversation.session_id && runtime.targetPaused(sessionRef(conversation.session_id))))) {
-    const isSuspendedPi = Boolean(conversation.session_id && !controlStopped && !roomRevoked);
-    const stageStatus = controlStopped ? 'stopped' : (roomRevoked || isSuspendedPi) ? 'failed' : 'unknown';
-    const stageOptions = isSuspendedPi
-      ? {
-          safeToDisconnect: (runtime.platform.executions?.openChildren?.(conversation.session_id) || []).length === 0,
-          error: diagnostic?.message || code,
+  markFailedWakeups(inbox, bot, code, unprocessedIds) {
+    for (const eventId of unprocessedIds) {
+      this.platform.deliveries.recordWakeupOutcome(eventId, bot.id, { outcome: 'failed', error: code });
+      const ev = inbox.event(eventId);
+      if (ev?.type === 'call.receipt' && ev.target?.kind === 'session') {
+        const sess = this.platform.executions.record(ev.target);
+        if (sess && sess.origin_room) {
+          this.platform.deliverResultToHost?.({
+            reason: 'owner_run_suspended',
+            session: sess,
+            callId: ev.call_id,
+            status: ev.status,
+            receipt: { kind: 'event', id: ev.id },
+          });
         }
-      : {};
-    runtime.stageInputs(inbox, conversation, run.id, stageStatus, undefined, stageOptions);
-    runtime.flushInputs(inbox);
+      }
+    }
   }
-  if (piSessionId && !retry) {
-    runtime.taskObserver?.onSignal(piSessionId, {
-      type: 'finished',
-      engine: 'pi',
-      status: finalState === 'stopped' ? 'stopped' : 'failed',
-      duration_ms: Date.now() - piStartedAtMs,
-      error: diagnostic?.message || code,
-    });
-  }
-  runtime.emit('engine.interrupted', { ...refs, ...diagnostic });
-}
 
-export function handleLaunchFailure(runtime, inbox, conversation, run, bot, error) {
-  const transient = error.status === 503;
-  const latestRun = inbox.run(run.id);
-  if (!transient && conversation.kind === 'room' && conversation.space.kind === 'room') {
-    const processedSet = new Set(latestRun?.processed_event_ids || []);
-    const pendingIds = inbox.pending().filter(route => route.run_id === run.id).map(route => route.event_id).filter(id => !processedSet.has(id));
-    runtime.platform.deliveries.releaseSuspendedObservation(bot.id, conversation.space.id, pendingIds);
+  handleRunFailure({ inbox, conversation, run, bot, job, controller, piSessionId, piStartedAtMs, refs }, error) {
+    const code = error.code || 'runtime_error';
+    const latestRun = inbox.run(run.id);
+    const { transportRetry, transientRetry, retry, retryAt } = retrySchedule(inbox, run, controller, error, code, latestRun);
+    const roomRevoked = code === 'execution_not_found' && conversation.kind === 'room' &&
+      !this.platform.canReadSpace(botRef(bot.id), conversation.space);
+    const explicitInterrupt = controller.signal.aborted && controller.signal.reason?.code === 'execution_interrupted';
+    const suppressReceipt = Boolean(controller.signal.reason?.suppressReceipt);
+    const controlStopped = controller.signal.aborted && ['execution_paused', 'bot_paused', 'execution_interrupted'].includes(controller.signal.reason?.code);
+    const stopped = controller.signal.aborted || code === 'execution_paused' || code === 'bot_paused' || code === 'execution_interrupted';
+    const diagnostic = this.clean.error(cleanError(error));
+    const finalState = retry ? 'retry' : roomRevoked ? 'access_revoked' : explicitInterrupt ? 'stopped' : stopped ? 'interrupted' : 'suspended';
+    inbox.putRun({ id: run.id, state: finalState,
+      retry_at: retryAt ? new Date(retryAt).toISOString() : null,
+      error: diagnostic,
+      ...(transportRetry && { transport_retry: transportRetry }),
+      ...(transientRetry && { transient_retry: transientRetry }) });
+    const processedSet = new Set(latestRun.processed_event_ids || []);
+    const pendingRouteEventIds = inbox.pending()
+      .filter(route => route.run_id === run.id)
+      .map(route => route.event_id);
+    const unprocessedIds = [...new Set([
+      ...(Array.isArray(job.currentCycleEventIds) ? job.currentCycleEventIds : []),
+      ...pendingRouteEventIds,
+    ])].filter(id => !processedSet.has(id));
+    if (finalState === 'suspended') this.markFailedWakeups(inbox, bot, code, unprocessedIds);
+    if (roomRevoked) this.ledger.discard(inbox, inbox.pending().filter(route => route.run_id === run.id), 'access_revoked');
+    if (finalState === 'stopped' || finalState === 'access_revoked') inbox.cleanupTerminalRun(conversation.id, run.id);
+    if (!retry && !stopped && conversation.kind === 'room' && conversation.space.kind === 'room')
+      this.platform.deliveries.releaseSuspendedObservation(bot.id, conversation.space.id, unprocessedIds);
+    if (suppressReceipt) {
+      for (const input of inbox.list(R.input, 'run_id', run.id)) {
+        if (!terminalCallStates.has(input.status)) {
+          inbox.store.putRecord(R.input, { ...input, status: 'stopped', receipt_pending: 'saved', queued_receipts: undefined });
+        }
+      }
+    } else if ((!retry && !stopped) || explicitInterrupt || (controlStopped && (this.controls.targetPaused(executionRef(conversation.id)) ||
+        conversation.session_id && this.controls.targetPaused(sessionRef(conversation.session_id))))) {
+      const isSuspendedPi = Boolean(conversation.session_id && !controlStopped && !roomRevoked);
+      const stageStatus = controlStopped ? 'stopped' : (roomRevoked || isSuspendedPi) ? 'failed' : 'unknown';
+      const stageOptions = isSuspendedPi
+        ? {
+            safeToDisconnect: (this.platform.executions?.openChildren?.(conversation.session_id) || []).length === 0,
+            error: diagnostic?.message || code,
+          }
+        : {};
+      this.receipts.stageInputs(inbox, conversation, run.id, stageStatus, undefined, stageOptions);
+      this.receipts.flushInputs(inbox);
+    }
+    if (piSessionId && !retry) {
+      this.taskObserver()?.onSignal(piSessionId, {
+        type: 'finished',
+        engine: 'pi',
+        status: finalState === 'stopped' ? 'stopped' : 'failed',
+        duration_ms: Date.now() - piStartedAtMs,
+        error: diagnostic?.message || code,
+      });
+    }
+    this.emit('engine.interrupted', { ...refs, ...diagnostic });
   }
-  inbox.putRun({ id: run.id, state: transient ? 'retry' : 'suspended', retry_at: transient ? new Date(Date.now() + 30000).toISOString() : null,
-    error: runtime.clean.error(cleanError(error)) });
-  if (!transient && conversation.session_id) {
-    const hasOpenChildren = (runtime.platform.executions?.openChildren?.(conversation.session_id) || []).length > 0;
-    runtime.stageInputs(inbox, conversation, run.id, 'failed', undefined, {
-      safeToDisconnect: !hasOpenChildren,
-      error: error?.message || error?.code || 'runtime_error',
-    });
-    runtime.flushInputs(inbox);
+
+  handleLaunchFailure(inbox, conversation, run, bot, error) {
+    const transient = error.status === 503;
+    const latestRun = inbox.run(run.id);
+    if (!transient && conversation.kind === 'room' && conversation.space.kind === 'room') {
+      const processedSet = new Set(latestRun?.processed_event_ids || []);
+      const pendingIds = inbox.pending().filter(route => route.run_id === run.id).map(route => route.event_id).filter(id => !processedSet.has(id));
+      this.platform.deliveries.releaseSuspendedObservation(bot.id, conversation.space.id, pendingIds);
+    }
+    inbox.putRun({ id: run.id, state: transient ? 'retry' : 'suspended', retry_at: transient ? new Date(Date.now() + 30000).toISOString() : null,
+      error: this.clean.error(cleanError(error)) });
+    if (!transient && conversation.session_id) {
+      const hasOpenChildren = (this.platform.executions?.openChildren?.(conversation.session_id) || []).length > 0;
+      this.receipts.stageInputs(inbox, conversation, run.id, 'failed', undefined, {
+        safeToDisconnect: !hasOpenChildren,
+        error: error?.message || error?.code || 'runtime_error',
+      });
+      this.receipts.flushInputs(inbox);
+    }
+    this.emit('engine.runtime_error', { bot_id: bot.id, run_id: run.id, ...this.clean.error(cleanError(error)) });
   }
-  runtime.emit('engine.runtime_error', { bot_id: bot.id, run_id: run.id, ...runtime.clean.error(cleanError(error)) });
 }
