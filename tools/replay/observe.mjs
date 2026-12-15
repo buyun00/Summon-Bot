@@ -122,11 +122,22 @@ export async function snapshot(run) {
 }
 export async function settled(run) {
   const { messages, conversations } = await snapshot(run);
-  if (run.jobs.some(j => !j.delivery)) return false;
+  // Keep the blocking condition from the same poll, without retaining message or tool payloads.
+  const pending = (kind, details) => {
+    run.last.pending = { kind, ...details };
+    return false;
+  };
+  const undelivered = run.jobs.find(j => !j.delivery);
+  if (undelivered) return pending('room_reply', { job: undelivered.alias });
   for (const j of run.jobs) {
     check(j.starts.length === j.expect.engine_starts, 'Wrong engine start count for ' + j.alias);
     if (j.dispatch) {
-      if (!j.terminal || !j.call.wait_refs?.length || j.call.wait_refs.some(w => !['processed','inline'].includes(w.status))) return false;
+      if (!j.terminal) return pending('terminal_receipt', { job: j.alias, call_id: j.call?.id });
+      const waits = j.call.wait_refs ?? [];
+      if (!waits.length || waits.some(w => !['processed','inline'].includes(w.status))) {
+        return pending('return_waits', { job: j.alias, call_id: j.call.id,
+          waits: waits.map(({ id, status, availability }) => ({ id, status, ...(availability && { availability }) })) });
+      }
       check(j.call.status === j.expect.session_status && j.sessionState === j.expect.session_status &&
         j.session.origin_message_id === j.messageId, 'Unfinished session ' + j.alias);
     }
@@ -144,11 +155,18 @@ export async function settled(run) {
     for (const message of relevant) {
       const { deliveries } = await run.api.get('/events/' + apiId(message.id) + '/deliveries');
       const expected = message.senderId === 'user' ? Object.values(run.bots) : [];
-      if (expected.some(bot => !deliveries.some(d => d.bot_id === bot)) || deliveries.some(d => d.status !== 'processed')) return false;
+      const missing = expected.filter(bot => !deliveries.some(d => d.bot_id === bot));
+      if (missing.length || deliveries.some(d => d.status !== 'processed')) {
+        return pending('message_deliveries', { job: j.alias, message_id: message.id, missing,
+          deliveries: deliveries.map(({ bot_id, status, runs }) => ({ bot_id, status,
+            runs: runs?.map(({ run_id, state }) => ({ run_id, state })) })) });
+      }
     }
   }
-  if (conversations.some(c => !['idle','completed'].includes(c.status))) return false;
-  if (run.usage.some(r => r.status === 'pending')) return false;
+  const active = conversations.find(c => !['idle','completed'].includes(c.status));
+  if (active) return pending('conversation', { id: active.id, status: active.status });
+  const request = run.usage.find(r => r.status === 'pending');
+  if (request) return pending('usage', { id: request.id, purpose: request.purpose });
   for (const j of run.jobs) await verifyEvidence(run, j, conversations);
   return true;
 }
