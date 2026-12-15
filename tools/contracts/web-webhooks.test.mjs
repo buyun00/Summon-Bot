@@ -1,54 +1,13 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { createContext, runInContext, Script } from 'node:vm';
+import { page } from './web-page.mjs';
 
-const frontend = new URL('../../web/frontend/', import.meta.url);
-const html = readFileSync(new URL('index.html', frontend), 'utf8');
-const scripts = Array.from(html.matchAll(/<script defer src="\/((?:app|webhooks)\.js)"/g), ([, name]) => {
-  const filename = fileURLToPath(new URL(name, frontend));
-  return new Script(readFileSync(filename, 'utf8'), { filename });
-});
 const base = '/api/rooms/r%2F1/webhooks';
 const path = base + '/id%252F2';
 
-// Run the actual deferred scripts in order. Pause startup at Hub initialization, before any I/O.
-function page({ reply = {}, enabled = true } = {}) {
-  const context = createContext({
-    location: { origin: 'https://app.invalid', hash: '' }, navigator: {},
-    document: {
-      hidden: true, addEventListener() {}, querySelectorAll: () => [],
-      querySelector: selector => selector === '#modal' ? { addEventListener() {} } : null,
-      documentElement: { style: { setProperty() {} }, classList: { toggle() {}, contains: () => false } },
-    },
-    addEventListener() {}, setInterval() {}, matchMedia: () => ({ matches: false, addEventListener() {} }),
-    SummonHub: { init: () => new Promise(() => {}) },
-  });
-  context.window = context;
-  for (const script of scripts) script.runInContext(context);
-  const { ui, state } = runInContext('({ ui, state })', context);
-  const room = { id: 'r/1', name: 'Team', members: ['user'] };
-  const item = { id: 'id%2F2', short_id: 'short01', name: '<CI>', enabled, mode: 'event', short_path: '/h/short01' };
-  state.rooms = [room];
-  ui.roomId = room.id;
-  ui.roomWebhooks = [item];
-  const events = [], dialogs = [], timers = [];
-  const act = (action, data = {}) => context.act(action, { dataset: { id: item.id, ...data } });
-  Object.assign(context, {
-    api: async (...args) => { events.push(structuredClone(args)); return reply; },
-    toast: text => events.push(text),
-    loadCurrent: async () => { events.push('reload'); },
-    render: () => { events.push('render'); },
-    openModal: (title, description, content, save, label) => { dialogs.push({ title, description, content, save, label }); },
-    setTimeout: (fn, ms) => { events.push(ms); timers.push(fn); },
-  });
-  return { act, ui, state, room, item, events, dialogs, timers, context };
-}
-
 test('creation normalizes fields, reloads and displays the returned token after confirmation', async () => {
   const reply = { token: 'sample<1>', hub_url: 'https://hub.invalid/h/1', ingest_path: '/local', webhook: { name: 'Deploy' } };
-  const { act, state, room, events, dialogs, timers } = page({ reply });
+  const { act, state, room, events, dialogs, timers } = await page({ reply });
   state.bots = [{ id: 'one', name: '<Bot>' }];
   room.members.push('one', 'missing');
   room.lead_bot_id = 'one';
@@ -67,7 +26,7 @@ test('creation normalizes fields, reloads and displays the returned token after 
 });
 
 test('edit preserves the existing mode, explicitly clears the bot and handles an unchecked option', async () => {
-  const { act, item, events, dialogs } = page();
+  const { act, item, events, dialogs } = await page();
   item.push_apns = false;
   item.bot_id = null;
   item.token_preview = 'masked<1>';
@@ -82,7 +41,7 @@ test('edit preserves the existing mode, explicitly clears the bot and handles an
 });
 
 test('token rotation waits for confirmation and uses the response short path', async () => {
-  const { act, dialogs, timers, events } = page({ reply: { token: 'demo', webhook: { short_path: '/h/new' } } });
+  const { act, dialogs, timers, events } = await page({ reply: { token: 'demo', webhook: { short_path: '/h/new' } } });
   await act('rotate-webhook-token');
   assert.deepEqual(events, []);
   assert.equal(dialogs[0].label, '确认轮换');
@@ -95,7 +54,7 @@ test('token rotation waits for confirmation and uses the response short path', a
 
 test('rotation uses the supplied example and skips the dialog when the response omits the token', async () => {
   const reply = { token: 'demo', ingest_path: '/ingest', curl_example: 'curl <url>' };
-  const { act, dialogs, timers, events } = page({ reply });
+  const { act, dialogs, timers, events } = await page({ reply });
   await act('rotate-webhook-token');
   await dialogs[0].save();
   timers.shift()();
@@ -110,7 +69,7 @@ test('rotation uses the supplied example and skips the dialog when the response 
 });
 
 test('delete waits for confirmation and only reloads after success', async () => {
-  const { act, dialogs, events } = page();
+  const { act, dialogs, events } = await page();
   await act('delete-webhook');
   assert.deepEqual(events, []);
   assert.equal(dialogs[0].label, '确认删除');
@@ -120,7 +79,7 @@ test('delete waits for confirmation and only reloads after success', async () =>
 
 for (const [mode, notice] of [['event', '已发送测试事件，等待 Bot 处理'], ['notify', '已发送测试通知到本群']]) {
   test('test-webhook uses the button room and reports ' + mode, async () => {
-    const { act, ui, events } = page({ reply: { mode } });
+    const { act, ui, events } = await page({ reply: { mode } });
     ui.roomId = 'other';
     await act('test-webhook', { room: 'r/1' });
     assert.deepEqual(events, [[path + '/test', 'POST', {}], notice, 'reload', 'render']);
@@ -129,11 +88,11 @@ for (const [mode, notice] of [['event', '已发送测试事件，等待 Bot 处�
 
 test('enable and disable use the displayed state, with no false success on failure', async () => {
   for (const enabled of [true, false]) {
-    const { act, events } = page({ enabled });
+    const { act, events } = await page({ enabled });
     await act('toggle-webhook');
     assert.deepEqual(events, [[path, 'PATCH', { enabled: !enabled }], enabled ? 'Webhook 已停用' : 'Webhook 已启用', 'reload', 'render']);
   }
-  const { act, events, context } = page();
+  const { act, events, context } = await page();
   const failure = new Error('unavailable');
   context.api = async () => { throw failure; };
   await assert.rejects(act('toggle-webhook'), error => error === failure);
@@ -147,7 +106,7 @@ test('logs use the 20-entry endpoint and escape untrusted text', async () => {
     { status: 'error', http_status: 403, error_message: '<disabled>' },
     { source: 'custom', error_code: 'not_ready' },
   ] };
-  const { act, dialogs, events } = page({ reply });
+  const { act, dialogs, events } = await page({ reply });
   await act('webhook-logs');
   assert.deepEqual(events, [[path + '/logs?limit=20']]);
   for (const text of ['测试', '成功', '已去重', '中枢补推', '离线暂存', '失败（403）', '失败（not_ready）', '&lt;disabled&gt;', '&lt;preview&gt;']) {
@@ -161,7 +120,7 @@ test('logs use the 20-entry endpoint and escape untrusted text', async () => {
 });
 
 test('copy prefers an explicit URL, falls back to the local path and tolerates clipboard rejection', async () => {
-  const { act, context, events } = page();
+  const { act, context, events } = await page();
   context.navigator.clipboard = { writeText: async url => { events.push(url); } };
   await act('copy-webhook-url', { url: 'https://hub.invalid/h/1', path: '/local' });
   context.navigator.clipboard = { writeText: async () => { throw new Error('denied'); } };
@@ -171,7 +130,7 @@ test('copy prefers an explicit URL, falls back to the local path and tolerates c
 });
 
 test('missing selection and archived form targets make no requests or dialogs', async () => {
-  const { act, room, ui, events, dialogs } = page();
+  const { act, room, ui, events, dialogs } = await page();
   room.archived_at = '2025-01-01';
   await act('add-webhook');
   await act('edit-webhook');
@@ -189,7 +148,7 @@ test('missing selection and archived form targets make no requests or dialogs', 
 });
 
 test('room and hub panels choose the right links and available actions', async () => {
-  const { act, room, item, events, context } = page();
+  const { act, room, item, events, context } = await page();
   const hub = { ...room, id: 'room-default-summon' };
   assert.doesNotMatch(context.renderDetailPanel(hub), /data-action="add-webhook"/);
   item.hub_url = 'https://hub.invalid/h/1';
@@ -210,8 +169,8 @@ test('room and hub panels choose the right links and available actions', async (
   assert.match(context.renderDetailPanel(room), /data-url="https:\/\/app\.invalid\/ingest"/);
 });
 
-test('incomplete and disabled hooks keep their room metadata without fabricating a URL', () => {
-  const { room, item, ui, context } = page({ enabled: false });
+test('incomplete and disabled hooks keep their room metadata without fabricating a URL', async () => {
+  const { room, item, ui, context } = await page({ enabled: false });
   delete item.short_path;
   Object.assign(item, { mode: 'notify', bot_id: 'owner', last_triggered_at: '2025-01-01', trigger_count: 3 });
   const panel = context.renderDetailPanel(room);

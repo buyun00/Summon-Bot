@@ -1,0 +1,29 @@
+// Both the desktop host and Relay serve the same browser module graph.
+const scripts = [
+  'app', 'hub', 'onboarding', 'secret-input', 'cache', 'avatars', 'motion', 'clients', 'usage', 'models',
+  'model-icons', 'summon-brand', 'canvas-overview', 'webhooks',
+  'app/actions/attention', 'app/actions/composer', 'app/actions/hub', 'app/actions/navigation',
+  'app/actions/prompt', 'app/actions/room', 'app/actions/task', 'app/appearance', 'app/attachments',
+  'app/attention', 'app/avatars', 'app/bot-editor', 'app/chat', 'app/client', 'app/commands',
+  'app/composer', 'app/conversation-list', 'app/dispatch', 'app/dom', 'app/editor-events',
+  'app/execution-drawer', 'app/execution-prompts', 'app/forms', 'app/hub-feed', 'app/identity',
+  'app/input-size', 'app/media', 'app/menus', 'app/message-parts', 'app/messages', 'app/modals',
+  'app/navigation', 'app/outbox', 'app/presence', 'app/profile', 'app/prompt-card', 'app/prompts',
+  'app/reconcile', 'app/references', 'app/render', 'app/room-data', 'app/room-details', 'app/room-editor',
+  'app/scroll', 'app/send-message', 'app/session', 'app/settings', 'app/sidebar', 'app/state', 'app/sync',
+  'app/timeline', 'app/viewport', 'app/wakeups', 'app/work-band', 'app/work-state',
+];
+const styles = [
+  'style', 'group-chat', 'typography', 'summon-brand', 'motion', 'clients', 'usage', 'models',
+  'cybercab', 'hub', 'onboarding', 'secret-input',
+];
+
+export const frontendAssets = new Map([
+  ['/', ['index.html', 'text/html']],
+  ...scripts.map(name => ['/' + name + '.js', [name + '.js', 'text/javascript']]),
+  ...styles.map(name => ['/' + name + '.css', [name + '.css', 'text/css']]),
+  ['/icons/owner-paper-frame.png', ['icons/owner-paper-frame.png', 'image/png']],
+  ['/icons/ai-brands.svg', ['icons/ai-brands.svg', 'image/svg+xml']],
+  ['/icons/ai-brands-LICENSE.txt', ['icons/ai-brands-LICENSE.txt', 'text/plain']],
+  ['/icons/icon-192.png', ['icons/icon-192.png', 'image/png']],
+]);

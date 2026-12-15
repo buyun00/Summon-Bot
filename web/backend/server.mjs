@@ -9,17 +9,9 @@ import { matchesOrigin, originForHost, instanceOrigin } from './origins.mjs';
 import { instanceProof } from './instance-probe.mjs';
 import { createGameExports, gamePrefix } from './game-exports.mjs';
 import { RelayConnector } from './relay-connector.mjs';
+import { frontendAssets as assets } from './frontend-assets.mjs';
 
 const defaultFrontend = fileURLToPath(new URL('../frontend/', import.meta.url));
-const assets = new Map([
-  ['/', ['index.html', 'text/html']],
-  ...['app', 'hub', 'onboarding', 'secret-input', 'cache', 'avatars', 'motion', 'clients', 'usage', 'models', 'model-icons', 'summon-brand', 'canvas-overview', 'webhooks'].map(name => [`/${name}.js`, [`${name}.js`, 'text/javascript']]),
-  ...['style', 'group-chat', 'typography', 'summon-brand', 'motion', 'clients', 'usage', 'models', 'cybercab', 'hub', 'onboarding', 'secret-input'].map(name => [`/${name}.css`, [`${name}.css`, 'text/css']]),
-  ['/icons/owner-paper-frame.png', ['icons/owner-paper-frame.png', 'image/png']],
-  ['/icons/ai-brands.svg', ['icons/ai-brands.svg', 'image/svg+xml']],
-  ['/icons/ai-brands-LICENSE.txt', ['icons/ai-brands-LICENSE.txt', 'text/plain']],
-  ['/icons/icon-192.png', ['icons/icon-192.png', 'image/png']],
-]);
 const hopHeaders = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade']);
 const json = (res, status, value) => {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store, no-transform', 'X-Content-Type-Options': 'nosniff' });

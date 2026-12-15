@@ -10,24 +10,15 @@ import { TunnelManager } from './tunnel.mjs';
 import { createHubAccounts } from './hub-accounts.mjs';
 import { json, readJsonBody, readRawBody, clientIp, createRateLimiter } from './http.mjs';
 import { readGithubRelease, releaseTargets } from '../../web/backend/release-meta.mjs';
+import { frontendAssets } from '../../web/backend/frontend-assets.mjs';
 
 const defaultFrontend = fileURLToPath(new URL('../../web/frontend/', import.meta.url));
 const HUB_VERSION = '0.5.5';
 const PROTOCOL_VERSION = 3;
 const GITHUB_REPO = 'buyun00/Summon-Bot';
 
-const staticAssets = new Map([
-  ['/', ['index.html', 'text/html']],
-  ...['app', 'hub', 'cache', 'avatars', 'motion', 'clients', 'usage', 'models', 'model-icons', 'summon-brand', 'canvas-overview', 'onboarding', 'secret-input']
-    .map(name => [`/${name}.js`, [`${name}.js`, 'text/javascript']]),
-  ...['style', 'group-chat', 'typography', 'summon-brand', 'motion', 'clients', 'usage', 'models', 'cybercab', 'hub', 'onboarding', 'secret-input']
-    .map(name => [`/${name}.css`, [`${name}.css`, 'text/css']]),
-  ['/icons/user-avatar.jpg', ['icons/user-avatar.jpg', 'image/jpeg']],
-  ['/icons/owner-paper-frame.png', ['icons/owner-paper-frame.png', 'image/png']],
-  ['/icons/ai-brands.svg', ['icons/ai-brands.svg', 'image/svg+xml']],
-  ['/icons/ai-brands-LICENSE.txt', ['icons/ai-brands-LICENSE.txt', 'text/plain']],
-  ['/icons/icon-192.png', ['icons/icon-192.png', 'image/png']],
-]);
+const staticAssets = new Map(frontendAssets);
+staticAssets.set('/icons/user-avatar.jpg', ['icons/user-avatar.jpg', 'image/jpeg']);
 
 function createGithubReleaseCatalog(repo = GITHUB_REPO) {
   let cache = { at: 0, value: null };

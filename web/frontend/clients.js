@@ -1,3 +1,6 @@
+import { toast } from './app/dom.js';
+import { persistClientSession } from './app/session.js';
+
 (() => {
   'use strict';
   const platformNames = { windows: 'Windows', macos: 'macOS', android: 'Android' };
