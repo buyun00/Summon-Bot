@@ -20,7 +20,7 @@
 
 - `exec` 运行一项确定的本机命令或脚本，例如查一个版本号。
 - `pi` 启动一个独立、轻量的多步会话，例如综合多份日志后给负责人结论。
-- 外部工作引擎全部平等协作（不设全局主引擎），按 ID 选择，例如把涉及多个文件的开发任务交给 `codex`、`agy`、`claude-code`、`grok-build` 或 `opencode`。负责人通过 `open_session` 指定工具与工作区，或续接近期温热会话（`can_continue`），需要纠偏时通过 `send_input` 向在途会话追加指令；若某工具进入配额冷却，收到私密冷却提醒后可选择等待自动恢复，或先 `stop_session` 停掉冷却会话再交棒其他可用工具。引擎可分别配置 `standard`、`deep`、`fast` 三档模型与思考强度。[派工与追加输入](../capabilities/platform/contract.mjs) · [引擎分档](../capabilities/models/service.mjs#L125)
+- 外部工作引擎全部平等协作（不设全局主引擎），按 ID 选择，例如把涉及多个文件的开发任务交给 `codex`、`agy`、`claude-code`、`grok-build` 或 `opencode`。负责人通过 `open_session` 指定工具与工作区，或续接近期温热会话（`can_continue`），需要纠偏时通过 `send_input` 向在途会话追加指令；若某工具进入配额冷却，收到私密冷却提醒后可选择等待自动恢复，或先 `stop_session` 停掉冷却会话再交棒其他可用工具。引擎可分别配置 `standard`、`deep`、`fast` 三档模型与思考强度。[派工与追加输入](../capabilities/platform/contract.mjs) · [引擎分档](../capabilities/models/routing.mjs#L15)
 
 仓库随附 `agy`、`claude-code`、`codex`、`grok-build` 和 `opencode` 的声明式适配清单（含技能目录、MCP 配置、监听路径与模型探测方式），开机时同步刷新本机客观能力档案（`capabilities-memory.json`）并做高信号本地 CLI 轻感知。用户的工具取向、套餐原则与本机实操避坑统一沉淀在 `host-experience.md`，由 Bot 与所有工作工具共同直读；工作工具亦可直接通过宿主原生搜索桥调用 `web_search` / `x_search`（支持精确指定 `connection`）。[随附适配器](../bundled-engines/) · [本机发现与状态](../capabilities/engines/service.mjs) · [能力档案](../capabilities/engines/capability-profile.mjs)
 

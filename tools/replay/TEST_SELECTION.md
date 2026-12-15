@@ -16,7 +16,9 @@ You can now generate read-only selection plans on your own machine. To execute t
 
 ## Local regression template for splitting large files
 
-Use this workflow for behavior-preserving refactors when the user has requested testing. Pick one cohesive responsibility at a time. Enter through an existing caller, such as a request to `createApi`. A file can have several suites, and multiple callers can share one suite.
+Use this workflow for behavior-preserving refactors when the user has requested testing. Enter through an existing caller, such as a request to `createApi`. A file can have several suites, and multiple callers can share one suite.
+
+Plan the entire file first, then extract each cohesive responsibility. Keep assembly or coordination at the entry point and move rules, state and side effects to their owners. Compare the entry point, largest file, classes and longest function before and after. Check that large branches have a clear owner. Aim for at most 1,000 lines per file and roughly 80 lines or fewer per function. Explain rare exceptions. Avoid squeezing lines together, adding forwarding layers or introducing import cycles to meet a target.
 
 1. **Analyze.** Identify callers, inputs, result fields, error codes and side effects. Locate state ownership, transaction boundaries, ordering and actions that must never occur. Check callers before moving methods out of a class.
 2. **Establish the baseline.** Use Node 24 and `node:test` in `tools/contracts`. Fix time and use synthetic inputs. Use in-memory SQLite or stand-ins for external requests where needed. Exercise success, empty values, boundaries, duplicates, failures and neighboring entry points. Run against the original first. Separate test mistakes from existing behavior issues and track the latter independently.
@@ -35,11 +37,10 @@ node --test "tools/contracts/*.test.mjs"
 
 | Existing entry point | Tests under `tools/contracts/` | Observations |
 | --- | --- | --- |
-| Room Webhook routes in `createApi` | `gateway-webhooks.test.mjs` | Methods and arguments, cross-room denial, deduplication, logs and deletion |
-| Idea and card actions in `createApi` | `gateway-ideas.test.mjs`, `gateway-cards.test.mjs` | Room selection, dispatch, feedback source, mandates, reminders and update order |
-| Web `act` and `renderDetailPanel` | `web-webhooks.test.mjs` | Scripts and a simulated page for actions, dialogs, escaping, refresh and errors |
-| `TaskManager.deriveWorkSummary` and `buildWorkState` | `task-work-summary.test.mjs` | Milestone locks, prompts, parallel progress, quiet thresholds and attribution |
-| `ModelConnections` quota and summary entry points | `model-quota.test.mjs` | Account merging, ranking, sidebar, available quota and scheduler reserve |
+| Gateway `createApi` and resource routes | `gateway-*.test.mjs` | Paths and methods, permissions, idempotency keys, cards and Webhooks, storage failures and notification order |
+| Task `TaskManager` and `buildWorkState` | `task-*.test.mjs` | Planning, milestone locks, pending replies, session events, recovery and watchdog thresholds |
+| Model `ModelConnections` | `model-*.test.mjs` | Concurrent writes, credentials, selection and fallback, quotas, vision and automatic recommendations |
+| Web startup, actions, input and rendering | `web-*.test.mjs` | Observe interactions, requests and state on a simulated page. Check the shared asset list, script loading and module dependencies |
 
 Use this outline for each parallel assignment.
 
@@ -49,6 +50,7 @@ Entry points, callers, results and side effects to preserve
 Baseline command, results and existing issues
 Extraction boundary, new dependencies and shared file owner
 First regression differences, fixes and retest results
+Before and after line counts for the entry point, largest file, largest class and longest function, plus import cycles
 Combined results and environments outside the test scope
 ```
 

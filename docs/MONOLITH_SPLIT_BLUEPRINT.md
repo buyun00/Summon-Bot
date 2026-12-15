@@ -8,22 +8,24 @@ Line numbers refer to `34f2d45` (0.8.5, build 237). Each table follows the curre
 
 [web/frontend/app.js](../web/frontend/app.js)
 
-### Current source map
+### Original line ranges and current modules
 
-| Lines | Responsibility |
-| --- | --- |
-| [1–497](../web/frontend/app.js#L1-L497) | DOM access, theme, display scale, server preferences and settings dialogs |
-| [498–598](../web/frontend/app.js#L498-L598) | Escaping, icons, labels, shared `state` and `ui`, desktop update event |
-| [599–875](../web/frontend/app.js#L599-L875) | Attachment drafts, optimistic messages, outbox, receipts and work state |
-| [876–1231](../web/frontend/app.js#L876-L1231) | Dialogs, transport, scroll anchoring, focus and the render pass |
-| [1232–1603](../web/frontend/app.js#L1232-L1603) | Handshake, SSE, room snapshots, history pagination, generations and session cache |
-| [1604–2461](../web/frontend/app.js#L1604-L2461) | Navigation, group drafts, member and file editors, references and rejected-send restoration |
-| [2462–3484](../web/frontend/app.js#L2462-L3484) | `act`, menus, delegated events, IME, file drops and form submission |
-| [3485–4320](../web/frontend/app.js#L3485-L4320) | Icon overrides, avatars, profiles, webhooks, read markers and sidebar |
-| [4321–5194](../web/frontend/app.js#L4321-L5194) | Rich text, references, prompt cards, pending dock, receipts, rows and group-draft preview |
-| [5195–6034](../web/frontend/app.js#L5195-L6034) | Chat layout, activity, task selection and drawers, timers, swipes and composer |
-| [6035–6372](../web/frontend/app.js#L6035-L6372) | Detail views, avatar editing and change events |
-| [6373–6548](../web/frontend/app.js#L6373-L6548) | Viewport, startup, connectivity and persistence |
+The table retains the original ranges and links to the extracted code. The [entry point](../web/frontend/app.js) now wires [shared callbacks](../web/frontend/app/commands.js) before installing listeners and starting synchronization. The [dispatcher](../web/frontend/app/dispatch.js) looks up handlers by action name. Web and Relay share a [static asset list](../web/backend/frontend-assets.mjs). The coupling analysis and sequence below preserve the original design for reference.
+
+| Original lines | Current modules | Responsibility |
+| --- | --- | --- |
+| 1–497 | [appearance](../web/frontend/app/appearance.js) · [settings](../web/frontend/app/settings.js) | DOM access, theme, display scale, server preferences and settings dialogs |
+| 498–598 | [dom](../web/frontend/app/dom.js) · [state](../web/frontend/app/state.js) | Escaping, icons, labels, shared `state` and `ui`, desktop update event |
+| 599–875 | [attachments](../web/frontend/app/attachments.js) · [outbox](../web/frontend/app/outbox.js) | Attachment drafts, optimistic messages, outbox, receipts and work state |
+| 876–1231 | [modals](../web/frontend/app/modals.js) · [client](../web/frontend/app/client.js) · [scroll](../web/frontend/app/scroll.js) · [render](../web/frontend/app/render.js) | Dialogs, transport, scroll anchoring, focus and the render pass |
+| 1232–1603 | [sync](../web/frontend/app/sync.js) · [room-data](../web/frontend/app/room-data.js) · [session](../web/frontend/app/session.js) | Handshake, SSE, room snapshots, history pagination, generations and session cache |
+| 1604–2461 | [navigation](../web/frontend/app/navigation.js) · [room-editor](../web/frontend/app/room-editor.js) · [references](../web/frontend/app/references.js) | Navigation, group drafts, member and file editors, references and rejected-send restoration |
+| 2462–3484 | [dispatch](../web/frontend/app/dispatch.js) · [editor-events](../web/frontend/app/editor-events.js) · [forms](../web/frontend/app/forms.js) | `act`, menus, delegated events, IME, file drops and form submission |
+| 3485–4320 | [avatars](../web/frontend/app/avatars.js) · [profile](../web/frontend/app/profile.js) · [sidebar](../web/frontend/app/sidebar.js) · [webhooks](../web/frontend/webhooks.js) | Icon overrides, avatars, profiles, webhooks, read markers and sidebar |
+| 4321–5194 | [message-parts](../web/frontend/app/message-parts.js) · [prompt-card](../web/frontend/app/prompt-card.js) · [messages](../web/frontend/app/messages.js) | Rich text, references, prompt cards, pending dock, receipts, rows and group-draft preview |
+| 5195–6034 | [chat](../web/frontend/app/chat.js) · [work-state](../web/frontend/app/work-state.js) · [execution-drawer](../web/frontend/app/execution-drawer.js) · [composer](../web/frontend/app/composer.js) | Chat layout, activity, task selection and drawers, timers, swipes and composer |
+| 6035–6372 | [room-details](../web/frontend/app/room-details.js) · [avatars](../web/frontend/app/avatars.js) | Detail views, avatar editing and change events |
+| 6373–6548 | [viewport](../web/frontend/app/viewport.js) · [presence](../web/frontend/app/presence.js) | Viewport, startup, connectivity and persistence |
 
 ### Shared state and coupled calls
 
@@ -38,7 +40,7 @@ Shared state lives at 578–593. Reply writes `ui.draftReplies[roomId]` and the 
 3. **Medium–high** Use `chat-composer.js → existing send action → room-outbox.js → api`. The composer and pending dock read the task, work state and anchors from one room snapshot. One outbox owns queueing, receipt lookup, submission and rejected-send restoration. Individual anchor cancellation keeps its existing focus action (2443, 4704, 5940–6025).
 4. **High** Let `room-sync.js → api + SummonCache` own the handshake, SSE, request sequences, snapshots and restoration. The entry point keeps one `state/ui`, its event subscriptions and the render callback. Startup remains `restoreCachedState → refresh` (1251, 6441–6453, 6529–6535). Deferred scripts load in dependency order with `clients.js` after the entry point. Each new script needs a URL, file and MIME entry on both the local Web and Hub servers or it can return 404 on one of them.
 
-Related entry points · [HTML L36](../web/frontend/index.html#L36) · [Web L14](../web/backend/server.mjs#L14) · [Web L241](../web/backend/server.mjs#L241) · [Hub L19](../relay/src/server.mjs#L19) · [Hub L157](../relay/src/server.mjs#L157)
+Related entry points · [HTML L36](../web/frontend/index.html#L36) · [Web](../web/backend/server.mjs#L246) · [Relay](../relay/src/server.mjs#L150)
 
 ## [T6-02] The Cybercab stylesheet cascade
 
@@ -74,7 +76,7 @@ JS sets `is-awaiting-reply` on the wrapper and shell and `has-context` on the sh
 2. **Medium** Give prompt cards (2494–2779), group draft (2780–3005) and settings (3006–3476) one contiguous slot each. Keep the theme, sidebar, messages, details, menus and trailing rules at their table positions. View styles consume the theme tokens. Menu overrides (2139–2149) and narrow-screen overrides (2368–2382) keep their positions.
 3. **High** Preserve the interleaved rules in the composer and work strip (742–1724), followed later by the lane and responsive overrides (2274–2493). The browser loads `typography.css → Cybercab sections in original line order → hub.css`. Risk determines which section to extract first. The cascade determines the order of the stylesheet links. The HTML paths must resolve in both servers' asset registrations.
 
-Related entry points · [Base L197](../web/frontend/group-chat.css#L197) · [DOM L6019](../web/frontend/app.js#L6019) · [Canvas L534](../web/frontend/canvas-overview.js#L534) · [HTML L24](../web/frontend/index.html#L24) · [Web L17](../web/backend/server.mjs#L17) · [Hub L23](../relay/src/server.mjs#L23)
+Related entry points · [Base L197](../web/frontend/group-chat.css#L197) · [DOM](../web/frontend/app/composer.js#L373) · [Canvas L534](../web/frontend/canvas-overview.js#L534) · [HTML L24](../web/frontend/index.html#L24) · [CSS](../web/backend/frontend-assets.mjs)
 
 ## [T6-03] Compose lifetimes on the Android chat screen
 

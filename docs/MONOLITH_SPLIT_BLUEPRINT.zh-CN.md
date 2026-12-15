@@ -8,22 +8,24 @@
 
 [web/frontend/app.js](../web/frontend/app.js)
 
-### 现有区块
+### 原始行号与当前模块
 
-| 行号 | 职责 |
-| --- | --- |
-| [1–497](../web/frontend/app.js#L1-L497) | DOM、主题、界面缩放、服务端偏好与设置弹层 |
-| [498–598](../web/frontend/app.js#L498-L598) | 转义、图标、标签、全局 `state` 与 `ui`、桌面更新事件 |
-| [599–875](../web/frontend/app.js#L599-L875) | 附件草稿、乐观消息、发送队列、回执与工作状态 |
-| [876–1231](../web/frontend/app.js#L876-L1231) | 弹窗、API、滚动锚点、焦点和总渲染 |
-| [1232–1603](../web/frontend/app.js#L1232-L1603) | 握手、SSE、房间快照、历史分页、代次与会话缓存 |
-| [1604–2461](../web/frontend/app.js#L1604-L2461) | 切群、新群草稿、成员和文件编辑、引用、拒收后恢复草稿 |
-| [2462–3484](../web/frontend/app.js#L2462-L3484) | `act`、菜单、事件委托、输入法、附件拖放、表单提交 |
-| [3485–4320](../web/frontend/app.js#L3485-L4320) | 图标覆盖、头像、资料、Webhook、已读标记与侧栏 |
-| [4321–5194](../web/frontend/app.js#L4321-L5194) | 富文本、消息引用、交互卡、待答栏、回执、消息行与群草稿预览 |
-| [5195–6034](../web/frontend/app.js#L5195-L6034) | 聊天布局、工作活动、任务选择与抽屉、计时、滑动和输入框 |
-| [6035–6372](../web/frontend/app.js#L6035-L6372) | 详情、头像编辑和 change 事件 |
-| [6373–6548](../web/frontend/app.js#L6373-L6548) | 视口、启动、在线/离线和持久化 |
+下表保留设计基线的行号，链接指向已拆分的代码。现在由 [入口](../web/frontend/app.js) 装配模块，连接[共享回调](../web/frontend/app/commands.js)，再安装监听并启动同步。[分发器](../web/frontend/app/dispatch.js) 按动作名查找处理函数。网页和 Relay 共用[静态资源清单](../web/backend/frontend-assets.mjs)。下方的耦合分析和拆分顺序保留原方案，便于回查。
+
+| 基线行号 | 当前模块 | 职责 |
+| --- | --- | --- |
+| 1–497 | [appearance](../web/frontend/app/appearance.js) · [settings](../web/frontend/app/settings.js) | DOM、主题、界面缩放、服务端偏好与设置弹层 |
+| 498–598 | [dom](../web/frontend/app/dom.js) · [state](../web/frontend/app/state.js) | 转义、图标、标签、全局 `state` 与 `ui`、桌面更新事件 |
+| 599–875 | [attachments](../web/frontend/app/attachments.js) · [outbox](../web/frontend/app/outbox.js) | 附件草稿、乐观消息、发送队列、回执与工作状态 |
+| 876–1231 | [modals](../web/frontend/app/modals.js) · [client](../web/frontend/app/client.js) · [scroll](../web/frontend/app/scroll.js) · [render](../web/frontend/app/render.js) | 弹窗、API、滚动锚点、焦点和总渲染 |
+| 1232–1603 | [sync](../web/frontend/app/sync.js) · [room-data](../web/frontend/app/room-data.js) · [session](../web/frontend/app/session.js) | 握手、SSE、房间快照、历史分页、代次与会话缓存 |
+| 1604–2461 | [navigation](../web/frontend/app/navigation.js) · [room-editor](../web/frontend/app/room-editor.js) · [references](../web/frontend/app/references.js) | 切群、新群草稿、成员和文件编辑、引用、拒收后恢复草稿 |
+| 2462–3484 | [dispatch](../web/frontend/app/dispatch.js) · [editor-events](../web/frontend/app/editor-events.js) · [forms](../web/frontend/app/forms.js) | `act`、菜单、事件委托、输入法、附件拖放、表单提交 |
+| 3485–4320 | [avatars](../web/frontend/app/avatars.js) · [profile](../web/frontend/app/profile.js) · [sidebar](../web/frontend/app/sidebar.js) · [webhooks](../web/frontend/webhooks.js) | 图标覆盖、头像、资料、Webhook、已读标记与侧栏 |
+| 4321–5194 | [message-parts](../web/frontend/app/message-parts.js) · [prompt-card](../web/frontend/app/prompt-card.js) · [messages](../web/frontend/app/messages.js) | 富文本、消息引用、交互卡、待答栏、回执、消息行与群草稿预览 |
+| 5195–6034 | [chat](../web/frontend/app/chat.js) · [work-state](../web/frontend/app/work-state.js) · [execution-drawer](../web/frontend/app/execution-drawer.js) · [composer](../web/frontend/app/composer.js) | 聊天布局、工作活动、任务选择与抽屉、计时、滑动和输入框 |
+| 6035–6372 | [room-details](../web/frontend/app/room-details.js) · [avatars](../web/frontend/app/avatars.js) | 详情、头像编辑和 change 事件 |
+| 6373–6548 | [viewport](../web/frontend/app/viewport.js) · [presence](../web/frontend/app/presence.js) | 视口、启动、在线/离线和持久化 |
 
 ### 共享状态与不能硬拆的调用
 
@@ -38,7 +40,7 @@
 3. **中高**　`chat-composer.js → 现有发送动作 → room-outbox.js → api`。输入框和待答栏取同一房间快照中的任务、工作状态及引用。队列、查回执、提交和拒收恢复归同一个 outbox。取消单个引用后的焦点沿用现有动作（2443、4704、5940–6025）。
 4. **高**　`room-sync.js → api + SummonCache` 承接握手、SSE、请求序号、快照与恢复。入口持有唯一的 `state/ui`、事件监听和渲染回调，按 `restoreCachedState → refresh` 启动（1251、6441–6453、6529–6535）。浏览器的 `defer` 脚本须按依赖先后装载，`clients.js` 位于入口后。新增脚本须在本机 Web 和 Hub 的静态表同时登记 URL、文件与 MIME，缺一处会在相应入口返回 404。
 
-相关入口 · [HTML L36](../web/frontend/index.html#L36) · [Web L14](../web/backend/server.mjs#L14) · [Web L241](../web/backend/server.mjs#L241) · [Hub L19](../relay/src/server.mjs#L19) · [Hub L157](../relay/src/server.mjs#L157)
+相关入口 · [HTML L36](../web/frontend/index.html#L36) · [Web](../web/backend/server.mjs#L246) · [Relay](../relay/src/server.mjs#L150)
 
 ## [T6-02] Cybercab 样式的层叠顺序
 
@@ -74,7 +76,7 @@ JS 同时给外壳与内层写 `is-awaiting-reply`，并给内层写 `has-contex
 2. **中**　提示卡（2494–2779）、群草稿（2780–3005）、设置（3006–3476）各占一个连续位置。按表给主题、侧栏、消息、详情、菜单及尾段各留原位。方向为各视图样式 → 主题变量。菜单覆盖（2139–2149）和窄屏覆盖（2368–2382）继续在各自的位置生效。
 3. **高**　输入框与工作栏（742–1724）按原顺序保留交错的规则，列宽与响应式覆盖（2274–2493）留在后方。浏览器按 `typography.css → Cybercab 各段（原行号升序）→ hub.css` 装载。拆出某段的先后由风险决定，`<link>` 的先后由层叠决定。两个服务的样式登记均须与 HTML 的实际路径相符。
 
-相关入口 · [Base L197](../web/frontend/group-chat.css#L197) · [DOM L6019](../web/frontend/app.js#L6019) · [Canvas L534](../web/frontend/canvas-overview.js#L534) · [HTML L24](../web/frontend/index.html#L24) · [Web L17](../web/backend/server.mjs#L17) · [Hub L23](../relay/src/server.mjs#L23)
+相关入口 · [Base L197](../web/frontend/group-chat.css#L197) · [DOM](../web/frontend/app/composer.js#L373) · [Canvas L534](../web/frontend/canvas-overview.js#L534) · [HTML L24](../web/frontend/index.html#L24) · [CSS](../web/backend/frontend-assets.mjs)
 
 ## [T6-03] Android 聊天页的 Compose 生命周期
 
