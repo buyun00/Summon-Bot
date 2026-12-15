@@ -183,12 +183,20 @@ export function errorResult(error) {
 export class Calls {
   constructor({ store, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner, resolveMessage }) {
     Object.assign(this, { store, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner, resolveMessage });
+    this._settledWaitWrites = 0;
     store.db.exec(`CREATE INDEX IF NOT EXISTS platform_unfinished_calls ON records(json_extract(data,'$.origin.conversation_id'),created_at)
       WHERE kind='platform-calls' AND json_extract(data,'$.status') IN ('prepared','submitted','unknown');
       CREATE INDEX IF NOT EXISTS platform_active_waits ON records(created_at)
       WHERE kind='platform-waits' AND json_extract(data,'$.status') IN ('waiting','pending_delivery','received');
       CREATE INDEX IF NOT EXISTS platform_waits_linked_run ON records(json_extract(data,'$.run_id'))
-      WHERE kind='platform-waits' AND json_extract(data,'$.input_call_id') IS NOT NULL`);
+      WHERE kind='platform-waits' AND json_extract(data,'$.input_call_id') IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS recent_settled_waits(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT UNIQUE NOT NULL,
+        call_id TEXT NOT NULL,
+        data TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS recent_settled_waits_call ON recent_settled_waits(call_id)`);
     this.linkedWaits = store.db.prepare(`SELECT data FROM records INDEXED BY platform_waits_linked_run WHERE kind='platform-waits'
       AND json_extract(data,'$.run_id')=? AND json_extract(data,'$.input_call_id') IS NOT NULL`);
     this.activeWaits = store.db.prepare(`SELECT data FROM records INDEXED BY platform_active_waits WHERE kind='platform-waits'
@@ -198,6 +206,11 @@ export class Calls {
         AND json_extract(data,'$.status') IN ('prepared','submitted','unknown')
         AND json_extract(data,'$.submitted_by.kind')=? AND json_extract(data,'$.submitted_by.id')=?
       ORDER BY created_at,rowid`);
+    this.upsertSettledWaitStmt = store.db.prepare(`INSERT INTO recent_settled_waits(id, call_id, data) VALUES(?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET call_id=excluded.call_id, data=excluded.data`);
+    this.selectSettledWaitsStmt = store.db.prepare(`SELECT data FROM recent_settled_waits WHERE call_id=? ORDER BY seq`);
+    this.trimSettledWaitsStmt = store.db.prepare(`DELETE FROM recent_settled_waits
+      WHERE seq <= (SELECT COALESCE(MAX(seq), 0) - 500 FROM recent_settled_waits)`);
   }
 
   activeWaitGraph() {
@@ -348,6 +361,25 @@ export class Calls {
     return call;
   }
 
+  recordSettledWait(wait, status, resultPosition = null, availability = undefined) {
+    if (!wait?.call_id || !wait?.id) return;
+    const summary = {
+      id: wait.id,
+      call_id: wait.call_id,
+      bot_id: wait.bot_id,
+      conversation_id: wait.conversation_id,
+      run_id: wait.run_id,
+      session_id: wait.session_id || null,
+      target: wait.target || null,
+      status,
+      ...(resultPosition ? { result_position: resultPosition } : {}),
+      ...(availability !== undefined ? { availability } : {}),
+    };
+    this.upsertSettledWaitStmt.run(wait.id, wait.call_id, JSON.stringify(summary));
+    this._settledWaitWrites++;
+    if (this._settledWaitWrites % 64 === 0) this.trimSettledWaitsStmt.run();
+  }
+
   finish(id, status, result) {
     return this.store.transaction(() => {
       const prior = this.get(id);
@@ -356,7 +388,10 @@ export class Calls {
       for (const waitId of prior.return_refs) {
         const wait = this.store.get(waitRecords, waitId);
         if (wait?.input_call_id) linked.push(wait);
-        else this.store.remove(waitRecords, waitId);
+        else {
+          if (wait) this.recordSettledWait({ ...wait, target: prior.target }, 'inline', 'inline');
+          this.store.remove(waitRecords, waitId);
+        }
       }
       const call = this.store.save(callRecords, {
         id,
@@ -436,7 +471,7 @@ export class Calls {
       result_position: position,
       status: call.status,
       result: call.result ?? { kind: 'call', id: call.id, status: call.status, target: call.target },
-      time: call.updatedAt || call.createdAt || new Date().toISOString(),
+      time: call.receipt_time || call.created_at || new Date().toISOString(),
     };
   }
 
@@ -479,7 +514,8 @@ export class Calls {
       const terminal = receiptOutcomes.has(receipt.status);
       const canAdvance = mayAdvanceReceipt(call, receipt.status);
       if (canAdvance) this.store.save(callRecords, { id, status: terminal ? receipt.status : 'submitted', safe_to_disconnect: receipt.safe_to_disconnect,
-        result: { ...event.result, output: slimReceiptOutput(event.result?.output, 4096), event: { kind: 'event', id: event.id } }, result_ref: { kind: 'event', id: event.id } });
+        result: { ...event.result, output: slimReceiptOutput(event.result?.output, 4096), event: { kind: 'event', id: event.id } }, result_ref: { kind: 'event', id: event.id },
+        receipt_time: event.time });
       const waits = canAdvance ? call.return_refs.map(waitId => this.store.get(waitRecords, waitId)).filter(wait => wait &&
         (wait.status !== 'inline' || call.status === 'unknown' || terminal && event.target?.kind === 'session')) : [];
       this.deliverWaits(event, waits, matchWakeups);
@@ -504,7 +540,16 @@ export class Calls {
     const own = context.actor.kind === 'user' || sameIdentity(context.actor, submitted_by);
     const shared = call.shared_with?.includes(context.actor.id) ||
       Boolean(call.shared_rooms?.length && this.inSharedRoom?.(context.actor, call.shared_rooms));
-    const wait_refs = call.return_refs.map(key => this.store.get(waitRecords, key)).filter(wait => wait &&
+    const waitMap = new Map();
+    for (const row of this.selectSettledWaitsStmt.all(id)) {
+      const settledWait = JSON.parse(row.data);
+      waitMap.set(settledWait.id, settledWait);
+    }
+    for (const key of call.return_refs || []) {
+      const liveWait = this.store.get(waitRecords, key);
+      if (liveWait) waitMap.set(key, liveWait);
+    }
+    const wait_refs = [...waitMap.values()].filter(wait => wait &&
       (context.actor.kind === 'user' || wait.bot_id === context.actor.id) && (!context.session || wait.session_id === context.session.id));
     const summaryResult = !call.result ? call.result : {
       status: call.status, output: call.result.output, native: call.result.native,

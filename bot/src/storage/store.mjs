@@ -73,7 +73,10 @@ export class BotStore {
             conversation_id TEXT NOT NULL,event_id TEXT NOT NULL,run_id TEXT NOT NULL,
             PRIMARY KEY(conversation_id,event_id,run_id)) WITHOUT ROWID;
           CREATE INDEX runtime_completed_events_by_run ON runtime_completed_events(run_id);
+          CREATE INDEX runtime_completed_events_by_event ON runtime_completed_events(event_id);
           ${insertEvents};`);
+      } else {
+        this.db.exec('CREATE INDEX IF NOT EXISTS runtime_completed_events_by_event ON runtime_completed_events(event_id);');
       }
       const triggerSql = this.db.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='runtime_completed_events_insert'").get()?.sql || '';
       if (!triggerSql.includes("json_extract(r.data,'$.conversation_id') IS NOT NULL")) {

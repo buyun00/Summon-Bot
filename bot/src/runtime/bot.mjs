@@ -303,6 +303,9 @@ export class BotRuntime {
     const inbox = this.inboxes.get(botId);
     if (!inbox) return [];
     const ids = new Set(inbox.list(R.route, 'event_id', eventId).map(route => route.run_id).filter(Boolean));
+    for (const row of inbox.store.db.prepare('SELECT run_id FROM runtime_completed_events WHERE event_id=?').all(eventId)) {
+      if (row.run_id) ids.add(row.run_id);
+    }
     return [...ids].flatMap(id => {
       const run = inbox.run(id);
       return run ? [{ run_id: id, state: run.state, starts: run.start_count ?? null, first_started_at: run.first_started_at ?? null }] : [];

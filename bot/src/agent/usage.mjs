@@ -91,6 +91,11 @@ export class UsageLedger {
         session_id TEXT,
         run_id TEXT,
         response_id TEXT,
+        connection_id TEXT,
+        http_status INTEGER,
+        sent_model TEXT,
+        response_model TEXT,
+        usage_source TEXT,
         error TEXT,
         PRIMARY KEY (bot_id, id)
       );
@@ -98,6 +103,10 @@ export class UsageLedger {
       CREATE INDEX IF NOT EXISTS model_usage_room ON model_usage(room_id, started_at);
       CREATE TABLE IF NOT EXISTS usage_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS provider_usage(id TEXT PRIMARY KEY,day TEXT NOT NULL,data TEXT NOT NULL);`);
+      const existingCols = new Set(this.db.prepare('PRAGMA table_info(model_usage)').all().map(c => c.name));
+      for (const [col, def] of [['connection_id', 'TEXT'], ['http_status', 'INTEGER'], ['sent_model', 'TEXT'], ['response_model', 'TEXT'], ['usage_source', 'TEXT']]) {
+        if (!existingCols.has(col)) this.db.exec(`ALTER TABLE model_usage ADD COLUMN ${col} ${def}`);
+      }
       this.db.prepare("INSERT OR IGNORE INTO usage_meta VALUES('collectionStartedAt',?)").run(new Date().toISOString());
       this.upsertStmt = this.db.prepare(`INSERT INTO model_usage(
         id, bot_id, started_at, purpose, model, status, room_id,
@@ -105,8 +114,9 @@ export class UsageLedger {
         cache_hit_tokens, cache_miss_tokens, reasoning_tokens,
         cost_min, cost_max, latency_ms, finish_reason,
         message_count, tool_count, system_chars, tool_def_chars,
-        historical, session_id, run_id, response_id, error
-      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        historical, session_id, run_id, response_id,
+        connection_id, http_status, sent_model, response_model, usage_source, error
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(bot_id, id) DO UPDATE SET
         model=excluded.model,
         status=excluded.status,
@@ -130,6 +140,11 @@ export class UsageLedger {
         session_id=COALESCE(excluded.session_id, model_usage.session_id),
         run_id=COALESCE(excluded.run_id, model_usage.run_id),
         response_id=COALESCE(excluded.response_id, model_usage.response_id),
+        connection_id=COALESCE(excluded.connection_id, model_usage.connection_id),
+        http_status=COALESCE(excluded.http_status, model_usage.http_status),
+        sent_model=COALESCE(excluded.sent_model, model_usage.sent_model),
+        response_model=COALESCE(excluded.response_model, model_usage.response_model),
+        usage_source=COALESCE(excluded.usage_source, model_usage.usage_source),
         error=excluded.error`);
     } catch (error) { this.db.close(); throw error; }
   }
@@ -163,6 +178,11 @@ export class UsageLedger {
       cleanText(record.sessionId, 240),
       cleanText(record.runId, 240),
       cleanText(record.responseId, 240),
+      cleanText(record.connectionId, 160),
+      count(record.httpStatus),
+      cleanText(record.sentModel, 200),
+      cleanText(record.responseModel, 200),
+      cleanText(record.usageSource, 80),
       cleanText(record.error, 2000),
     );
   }
@@ -320,6 +340,11 @@ function rowToRequest(row) {
     sessionId: row.session_id ?? null,
     runId: row.run_id ?? null,
     responseId: row.response_id ?? null,
+    connectionId: row.connection_id ?? null,
+    httpStatus: row.http_status ?? null,
+    sentModel: row.sent_model ?? null,
+    responseModel: row.response_model ?? null,
+    usageSource: row.usage_source ?? null,
     error: row.error ?? null,
   };
 }
@@ -362,7 +387,8 @@ export function readUsage(db, range, { offset = 0, limit = 25, detail = true, ro
     cache_hit_tokens, cache_miss_tokens, reasoning_tokens,
     cost_min, cost_max, latency_ms, finish_reason,
     message_count, tool_count, system_chars, tool_def_chars,
-    historical, session_id, run_id, response_id, error
+    historical, session_id, run_id, response_id,
+    connection_id, http_status, sent_model, response_model, usage_source, error
     FROM model_usage WHERE ${where} ORDER BY started_at DESC, bot_id, id DESC LIMIT ? OFFSET ?`)
     .all(...args, limit + 1, offset)
     .map(rowToRequest);

@@ -55,6 +55,7 @@ export class SummonPlatform {
     this.knowledge = new KnowledgeManager({ dataRoot });
     this.deliveries = new Deliveries({ store, resources: this.resources, manager: this.manager, emit, chatroom: () => this.room,
       onEnqueue: () => this.scheduleFlush(),
+      onWaitSettled: (wait, status, pos, availability) => this.calls?.recordSettledWait?.(wait, status, pos, availability),
       canReadEvent: (botId, event) => this.canReadEvent(event, { actor: { kind: 'bot', id: botId } }),
       canReadWait: (wait, event) => this.canReadReturnWait(wait, event.target),
       canReadReference: (ref, context) => this.canReadReference(ref, context) });
