@@ -5,7 +5,7 @@ import { manageWebhooks, recordMemory } from './room-administration.mjs';
 import { runWebSearch } from '../services/web-search.mjs';
 
 // This is the transaction boundary for writes which do not manage their own receipts.
-function write(changes, name, args, context, call, workspaceFile) {
+function write(changes, name, args, context, call, workspaceFile, postCommit = null) {
   const { actor } = context;
   const members = values => values?.map(value => identity(value).id);
   if (name === 'create_room') {
@@ -73,7 +73,14 @@ function write(changes, name, args, context, call, workspaceFile) {
     const explicitTask = args.task_id ? changes.tasks.get(args.task_id) : null;
     if ((rawStatus === 'cancelled' || rawStatus === 'stopped') && explicitTask && explicitTask.room_id === roomId && changes.tasks.isStewardActor(roomRec, context.actor, explicitTask)) {
       changes.calls.bind(call.id, { target: { kind: 'room', id: roomId } });
-      return changes.tasks.cancel(roomId, explicitTask.id, context.actor);
+      const syncResult = changes.tasks.cancelSyncSubtree(roomId, explicitTask.id, context.actor);
+      postCommit?.push(() => changes.tasks.finishCancel(roomId, explicitTask.id, context.actor, syncResult));
+      return {
+        room_id: roomId,
+        cancelled_task_ids: syncResult.cancelledIds,
+        stopped_sessions: syncResult.sessionIds.length,
+        work_state: changes.tasks.buildWorkState(roomId, { actor: context.actor }),
+      };
     }
     const value = changes.tasks.update(args, context);
     changes.calls.bind(call.id, { target: { kind: 'room', id: roomId } });
@@ -291,7 +298,15 @@ export class ToolExecutor {
           break;
         }
       }
-      const result = this.#commit(name, args, context, record, workspaceFile);
+      const postCommit = [];
+      const result = this.#commit(name, args, context, record, workspaceFile, postCommit);
+      for (const hook of postCommit) {
+        const updated = await hook();
+        if (updated && name === 'update_task') {
+          this.calls.bind(record.id, { result: updated });
+          return completedWrite(name, updated, record, trackedActivity);
+        }
+      }
       if (name === 'configure_bot' && result.control && Object.keys(args).some(key => !['bot', 'revision', 'role_id', 'avatar'].includes(key))) {
         return await this.#finishBot(result, args, context, record);
       }
@@ -309,9 +324,9 @@ export class ToolExecutor {
     }
   }
 
-  #commit(name, args, context, record, workspaceFile) {
+  #commit(name, args, context, record, workspaceFile, postCommit = null) {
     return this.store.transaction(() => {
-      const value = write(this.changes, name, args, context, record, workspaceFile);
+      const value = write(this.changes, name, args, context, record, workspaceFile, postCommit);
       this.calls.finish(record.id, 'completed', value);
       return value;
     });

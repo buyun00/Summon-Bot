@@ -690,8 +690,7 @@ export class TaskManager {
     });
   }
 
-  async cancel(roomId, taskId = null, actor = { kind: 'user', id: 'user' }) {
-    const syncResult = this.cancelSyncSubtree(roomId, taskId, actor);
+  async finishCancel(roomId, taskId = null, actor = { kind: 'user', id: 'user' }, syncResult) {
     const { stopPromises, stoppedSessions } = beginSessionStops(this.platform, roomId, actor, syncResult);
     await Promise.allSettled(stopPromises);
     this.platform.deliveries?.purgeTaskDeliveries?.(roomId, syncResult.cancelledIds, syncResult.sessionIds);
@@ -703,6 +702,11 @@ export class TaskManager {
       stopped_sessions: stoppedSessions,
       work_state: this.buildWorkState(roomId, { actor }),
     };
+  }
+
+  async cancel(roomId, taskId = null, actor = { kind: 'user', id: 'user' }) {
+    const syncResult = this.cancelSyncSubtree(roomId, taskId, actor);
+    return this.finishCancel(roomId, taskId, actor, syncResult);
   }
 
   async stop(roomId, taskId = null, actor = { kind: 'user', id: 'user' }) {

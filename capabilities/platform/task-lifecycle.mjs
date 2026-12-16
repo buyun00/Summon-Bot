@@ -87,8 +87,11 @@ export function beginSessionStops(platform, roomId, actor, syncResult) {
     }
   });
 
-  if (syncResult.affectedBotIds.length && platform.runtime?.stopRoomBots) {
-    stopPromises.push(platform.runtime.stopRoomBots(roomId, syncResult.affectedBotIds).catch(() => {}));
+  const botsToStop = actor?.kind === 'bot'
+    ? syncResult.affectedBotIds.filter(id => id !== actor.id)
+    : syncResult.affectedBotIds;
+  if (botsToStop.length && platform.runtime?.stopRoomBots) {
+    stopPromises.push(platform.runtime.stopRoomBots(roomId, botsToStop).catch(() => {}));
   }
 
   return { stopPromises, stoppedSessions: liveSessionsToStop.length };
