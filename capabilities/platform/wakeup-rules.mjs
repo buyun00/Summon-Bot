@@ -166,7 +166,12 @@ export class WakeupRules {
   matches(wakeup, event) {
     const { rule, bot_id } = wakeup;
     if (!wakeup.enabled || wakeup.member_active === false || wakeup.archived === true || rule.kind === 'time' || !ruleUsable(this.store, rule, bot_id)) return false;
-    if (event.type === 'message' && event.author.id === bot_id && event.author.kind === 'bot') return false;
+    const isCrossRoomKickoff = Boolean(
+      event.type === 'message'
+      && event.room_kickoff === true
+      && (!event.handoff_source_room_id || event.handoff_source_room_id !== event.roomId),
+    );
+    if (event.type === 'message' && event.author.id === bot_id && event.author.kind === 'bot' && !isCrossRoomKickoff) return false;
     if (rule.kind === 'room_base') {
       return event.type === 'message' && event.roomId === rule.room && (rule.mode === 'all' ||
         event.mentions?.includes(bot_id) || event.replyAuthorId === bot_id);

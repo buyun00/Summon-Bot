@@ -185,7 +185,7 @@ export class MessageWriter {
     });
   }
 
-  opening(opening_message, room, actor, included, id) {
+  opening(opening_message, room, actor, included, id, { sourceRoomId = null } = {}) {
     let rawOpening = opening_message;
     if (typeof opening_message === 'string') {
       const trimmedOpening = opening_message.trim();
@@ -208,6 +208,7 @@ export class MessageWriter {
     for (const ref of openingRefs) this.access.assertShareable(ref, room, actor, included);
     const openingAttachments = this.access.resolveAttachments(rawOpening, actor, room, { members: included });
     const senderName = actor === 'user' ? null : this.store.get('platform-bots', actor)?.name || null;
+    const handoffSourceRoomId = sourceRoomId && sourceRoomId !== id ? sourceRoomId : null;
     const openId = randomUUID();
     this.store.save('messages', {
       id: openId,
@@ -221,6 +222,8 @@ export class MessageWriter {
       references: openingRefs,
       mentions: openingMentions,
       replyTo: null,
+      roomKickoff: true,
+      ...(handoffSourceRoomId ? { handoffSourceRoomId } : {}),
     });
     const userName = this.currentUserName();
     const savedOpening = rowMessage(this.messageRow.get(openId), userName);

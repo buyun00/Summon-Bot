@@ -263,9 +263,9 @@ export class ChatroomService {
 
   createRoom(input, actor, options = {}) {
     const { saved, openingMessage } = this.#lifecycle.create(input, actor, options, opening => {
-      const { opening_message, room, actor, included, id, leadBotId, boundWorkspace } = opening;
+      const { opening_message, room, actor, included, id, leadBotId, boundWorkspace, sourceRoomId } = opening;
       return opening_message != null
-        ? this.#writer.opening(opening_message, room, actor, included, id)
+        ? this.#writer.opening(opening_message, room, actor, included, id, { sourceRoomId })
         : this.#writer.welcome(leadBotId, boundWorkspace, id);
     });
     const projection = this.#publishRoom(saved);

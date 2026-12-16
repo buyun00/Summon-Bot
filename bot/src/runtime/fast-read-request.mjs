@@ -68,6 +68,8 @@ const roomEvent = message => ({
   ...(message.forSessionId ? { for_session_id: message.forSessionId } : {}),
   ...(message.originMessageId ? { origin_message_id: message.originMessageId } : {}),
   ...(message.taskId ? { task_id: message.taskId } : {}),
+  ...(message.roomKickoff ? { room_kickoff: true } : {}),
+  ...(message.handoffSourceRoomId ? { handoff_source_room_id: message.handoffSourceRoomId } : {}),
   ...(message.prompt ? { prompt: message.prompt } : {}),
   ...(message.promptResponse ? { prompt_response: message.promptResponse } : {}),
   ...(message.promptAnswer ? { prompt_answer: message.promptAnswer } : {}),
@@ -300,9 +302,10 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
 
   const hasSpecialistMember = members.some(m => m.kind === 'bot' && m.role !== groupLeadRole && m.role !== eggbotRole);
   const isSummonHub = room.id === summonHubRoomId;
+  const isHubOrigin = room.origin_room?.id === summonHubRoomId;
   const isNewEmptyGroup = room.mode === 'group'
     && !isBuiltinSystemRoom(room.id)
-    && !room.origin_room
+    && (!room.origin_room || isHubOrigin)
     && !hasSpecialistMember
     && rawHistoryEvents.length <= 4;
   const roomMemberIdSet = new Set(members.map(m => m.id));

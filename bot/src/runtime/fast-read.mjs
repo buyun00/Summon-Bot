@@ -92,11 +92,12 @@ function buildTaskOwnershipMaps(roomTasks) {
   return { taskOwnerById, taskStepOwnersById };
 }
 
-function classifyBatchTargets(batch, botId, msgById, roomTasks, { isGroupLead = false } = {}) {
+function classifyBatchTargets(batch, botId, msgById, roomTasks, { isGroupLead = false, hasSpecialistMember = false } = {}) {
   const directMainIds = new Set();
   const directQuietIds = new Set();
   const needsEvalRoutes = [];
   let directFromUser = false;
+  let directFromKickoff = false;
   let allDirectedToOthers = true;
   let allExplicitlyMentionedOthersUnrelated = batch.length > 0;
   const { taskOwnerById, taskStepOwnersById } = buildTaskOwnershipMaps(roomTasks);
@@ -118,29 +119,32 @@ function classifyBatchTargets(batch, botId, msgById, roomTasks, { isGroupLead = 
       && !(ev?.text || stored?.content || '').trim()
       && Boolean((ev?.details || stored?.details || '').trim());
     const isUnmentionedInternalHandoff = isPureDetailsBot && mentions.length === 0;
+    const isKickoff = Boolean(ev?.room_kickoff || stored?.roomKickoff);
 
     const mentionedSelf = mentions.includes(botId);
     const repliedSelf = repliedAuthor === botId || promptAuthor === botId;
     const isLeadMultiMentionHandoff = Boolean(
       isGroupLead && isPureDetailsBot && mentionedSelf && mentions.length >= 2 && !repliedSelf,
     );
+    const isUnclaimedLeadKickoff = Boolean(isGroupLead && !hasSpecialistMember && isKickoff && mentions.length === 0);
     const anchoredToSelf = Boolean(isSelfTask && authorKind === 'user');
     const anchoredToOther = Boolean(taskOwner && taskOwner !== botId && !isStepOwner && !mentionedSelf && !repliedSelf && !isUnmentionedInternalHandoff);
     const explicitMentionOthers = mentions.length > 0 && !mentionedSelf && !repliedSelf;
 
-    if ((mentionedSelf && !isLeadMultiMentionHandoff) || repliedSelf || anchoredToSelf) {
+    if ((mentionedSelf && !isLeadMultiMentionHandoff) || repliedSelf || anchoredToSelf || isUnclaimedLeadKickoff) {
       directMainIds.add(route.event_id);
       if (authorKind === 'user') directFromUser = true;
+      if (isKickoff) directFromKickoff = true;
     } else if (explicitMentionOthers || anchoredToOther) {
       directQuietIds.add(route.event_id);
     } else {
       needsEvalRoutes.push(route);
     }
-    const directedElsewhere = !anchoredToSelf && (explicitMentionOthers || anchoredToOther);
+    const directedElsewhere = !anchoredToSelf && !isUnclaimedLeadKickoff && (explicitMentionOthers || anchoredToOther);
     if (!directedElsewhere) {
       allDirectedToOthers = false;
     }
-    if (!explicitMentionOthers || isSelfTask) {
+    if (!explicitMentionOthers || isSelfTask || isUnclaimedLeadKickoff) {
       allExplicitlyMentionedOthersUnrelated = false;
     }
   }
@@ -149,6 +153,7 @@ function classifyBatchTargets(batch, botId, msgById, roomTasks, { isGroupLead = 
     directQuietIds,
     needsEvalRoutes,
     directFromUser,
+    directFromKickoff,
     allDirectedToOthers,
     allExplicitlyMentionedOthersUnrelated,
   };
@@ -463,14 +468,20 @@ export class FastReadRuntime {
 
       if (!namingContext) {
         const activeSessions = this.listActiveSessions(bot, roomId);
+        const hasSpecialistMember = (room.members || []).some(memberId => {
+          if (memberId === 'user') return false;
+          const memberRole = this.platform.store.get('platform-bots', memberId)?.built_in_role?.id || 'default';
+          return memberRole !== groupLeadRole && memberRole !== eggbotRole;
+        });
         const {
           directMainIds,
           directQuietIds,
           needsEvalRoutes,
           directFromUser,
+          directFromKickoff,
           allDirectedToOthers,
           allExplicitlyMentionedOthersUnrelated,
-        } = classifyBatchTargets(batch, bot.id, msgById, roomTasks, { isGroupLead });
+        } = classifyBatchTargets(batch, bot.id, msgById, roomTasks, { isGroupLead, hasSpecialistMember });
 
         if (allExplicitlyMentionedOthersUnrelated) {
           const quietDecisions = new Map(eventIds.map(id => [id, { route: 'quiet', activity: null, fallback: false }]));
@@ -478,7 +489,9 @@ export class FastReadRuntime {
           return;
         }
         if (!selfMainJobEarly && directMainIds.size > 0) {
-          const activity = directFromUser ? '正在查看你的消息' : '正在承接同伴交接';
+          const activity = directFromUser
+            ? '正在查看你的消息'
+            : (directFromKickoff ? '正在承接新群开场任务' : '正在承接同伴交接');
           const resolvedMap = new Map();
           for (const id of directMainIds) resolvedMap.set(id, { route: 'main', activity, fallback: false });
           for (const id of directQuietIds) resolvedMap.set(id, { route: 'quiet', activity: null, fallback: false });

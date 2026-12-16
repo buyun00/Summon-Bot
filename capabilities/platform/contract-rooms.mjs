@@ -230,7 +230,7 @@ export const roomTools = [
         }),
       ] },
     }, ['bot', 'revision'])],
-  ['create_room', 'Create a Room with members, optional title, workspace, lead_bot, origin_room, initiative_policy, room_presentation, and opening_message.',
+  ['create_room', 'Create a Room with members, optional title, workspace, lead_bot, origin_room (auto-defaults to current Room when called from a Room), initiative_policy, room_presentation, and opening_message. When called from a Room with opening_message, the platform automatically delivers the kickoff to the new Room’s mentioned members or lead clone (and EggBot if unstaffed) so work runs inside the new Room — do NOT also open or continue work sessions for that new Room in the origin Room.',
     mObj({
       members: array(text),
       title: text,
@@ -240,7 +240,7 @@ export const roomTools = [
       origin_room: text,
       initiative_policy: oneOf('important_only', 'ambient', 'off'),
       room_presentation: oneOf('work', 'companion'),
-      opening_message: { description: 'Opening text string, or {text, mentions?, references?, attachments?}.' },
+      opening_message: { description: 'Opening kickoff text string, or {text, mentions?, references?, attachments?}. Include the full goal/clues here so the new Room executes directly; mention a specific specialist if already added, or omit mentions to wake the new Room’s Summon lead.' },
       skip_welcome: flag,
       auto_title: flag,
     }, ['members']),

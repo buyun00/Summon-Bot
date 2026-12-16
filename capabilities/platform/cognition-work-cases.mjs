@@ -167,12 +167,20 @@ export function archiveWorkCase(cognition, task, {
   }
 }
 
+const TERMINAL_STATUSES = new Set(['completed', 'failed', 'stopped', 'cancelled']);
+
+function isChildExecProbe(session) {
+  return Boolean(session?.engine === 'exec' && session?.origin_execution?.kind === 'session');
+}
+
 /**
  * Append structured per-turn receipt keyed by session_id + call_id.
  * Late receipts enrich historical work_cases without ever reviving closed tasks.
  */
 export function recordEngineTurnReceipt(cognition, session, callId, facts = {}) {
   if (!session?.id) return null;
+  if (isChildExecProbe(session)) return null;
+  const isStandaloneSession = !session.task_id;
   const goalId = session.task_id || `session_${session.id}`;
   const caseId = cognition.workCaseIdForGoal(goalId);
   const nowIso = new Date().toISOString();
@@ -182,6 +190,9 @@ export function recordEngineTurnReceipt(cognition, session, callId, facts = {}) 
     const existing = cognition.store.get(workCaseRecords, caseId);
     const turns = Array.isArray(existing?.turns) ? [...existing.turns] : [];
     const idx = turns.findIndex(t => t.turn_key === turnKey);
+    const factStatus = facts.status || session.status || 'unknown';
+    const isTerminalFact = TERMINAL_STATUSES.has(factStatus);
+    const engineId = session.work_engine?.id || session.engine || 'unknown';
     const reportedModel = typeof facts.reported_model === 'string' && facts.reported_model.trim()
       ? facts.reported_model.trim()
       : (typeof facts.model === 'string' && facts.model.trim() ? facts.model.trim() : 'unknown');
@@ -192,14 +203,14 @@ export function recordEngineTurnReceipt(cognition, session, callId, facts = {}) 
       turn_key: turnKey,
       session_id: session.id,
       call_id: callId || null,
-      engine: session.work_engine?.id || session.engine || 'unknown',
+      engine: engineId,
       goal_revision: session.goal_revision ?? existing?.goal_revision ?? 1,
       requested_tier: session.requested_tier || null,
       resolved_model: session.effective_model || session.model?.id || null,
       resolved_effort: session.effective_effort || session.model?.thinking_level || null,
       reported_model: reportedModel,
       reported_effort: reportedEffort,
-      status: facts.status || session.status || 'unknown',
+      status: factStatus,
       is_repair: Boolean(facts.is_repair || (idx < 0 && turns.some(t => t.status === 'failed'))),
       first_pass: idx === 0 || (idx < 0 && turns.length === 0),
       artifacts: Array.isArray(facts.artifacts) ? facts.artifacts.slice(0, 20) : (idx >= 0 ? turns[idx].artifacts || [] : []),
@@ -207,7 +218,7 @@ export function recordEngineTurnReceipt(cognition, session, callId, facts = {}) 
       tokens_estimated: Number.isSafeInteger(facts.tokens_estimated) ? facts.tokens_estimated : (idx >= 0 ? turns[idx].tokens_estimated ?? null : null),
       cost_scope: facts.tokens_measured != null ? 'measured' : (facts.tokens_estimated != null ? 'estimated' : 'unknown'),
       error: facts.error ? cleanShort(String(facts.error), 220) : null,
-      late_receipt: Boolean(existing?.terminal_status && ['completed', 'cancelled', 'stopped'].includes(existing.terminal_status)),
+      late_receipt: Boolean(!isStandaloneSession && existing?.terminal_status && ['completed', 'cancelled', 'stopped'].includes(existing.terminal_status)),
       recorded_at: nowIso,
     };
     if (idx >= 0) turns[idx] = { ...turns[idx], ...entry };
@@ -215,18 +226,41 @@ export function recordEngineTurnReceipt(cognition, session, callId, facts = {}) 
 
     const sessionIds = [...new Set([...(existing?.session_ids || []), session.id])];
     const reworkCount = turns.filter(t => t.status === 'failed' || t.is_repair).length;
+    const originMessageId = existing?.origin_message_id || session.origin_message_id || null;
+    const originMessage = !existing?.original_request_snapshot && originMessageId
+      ? cognition.store.get('messages', originMessageId)
+      : null;
+    const origSnap = originalRequest(session, existing, originMessage, nowIso);
+    const resolvedTerminal = isStandaloneSession && isTerminalFact
+      ? factStatus
+      : (existing?.terminal_status ?? null);
+    const resolvedUsability = existing?.usability_status && existing.usability_status !== 'unknown'
+      ? existing.usability_status
+      : (isStandaloneSession && factStatus === 'failed' ? 'failed' : (existing?.usability_status || 'unknown'));
+    const tags = [...new Set([
+      ...(existing?.capability_tags || []),
+      ...(engineId && engineId !== 'unknown' ? [engineId] : []),
+    ])].slice(0, 20);
     const saved = cognition.store.save(workCaseRecords, {
       id: caseId,
       goal_id: goalId,
       goal_revision: existing?.goal_revision ?? session.goal_revision ?? 1,
       room_id: existing?.room_id || session.origin_room?.id || (session.space?.kind === 'room' ? session.space.id : null),
       visibility: existing?.visibility || 'domain_private',
+      source_kind: existing?.source_kind || session.source_kind || 'user',
+      owner_bot_id: existing?.owner_bot_id || session.owner?.id || session.bot_id || null,
+      intent: existing?.intent || (session.access === 'read' ? 'inquiry' : 'execute'),
       title: existing?.title || cleanShort(session.work_summary || `Session ${session.id.slice(0, 8)}`, 140),
-      origin_message_id: existing?.origin_message_id || session.origin_message_id || null,
+      origin_message_id: originMessageId,
+      ...(origSnap ? { original_request_snapshot: origSnap } : {}),
       session_ids: sessionIds,
       turns: turns.slice(-60),
       first_pass_status: existing?.first_pass_status || turns[0]?.status || null,
       repair_count: Math.max(existing?.repair_count || 0, reworkCount),
+      ...(resolvedTerminal ? { terminal_status: resolvedTerminal } : {}),
+      usability_status: resolvedUsability,
+      capability_tags: tags,
+      ...(resolvedTerminal ? { archived_at: existing?.archived_at || nowIso } : {}),
       revision: (existing?.revision || 0) + 1,
       updated_at: nowIso,
       created_at: existing?.created_at || session.created_at || nowIso,

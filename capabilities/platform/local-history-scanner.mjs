@@ -2,6 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { zstdDecompressSync } from 'node:zlib';
 import { detectHostCommand, expandHomePath } from '../engines/service.mjs';
 import { redactText as kernelRedactText } from '../shared/redaction.mjs';
 
@@ -75,46 +78,216 @@ function readGitMeta(dirPath) {
   }
 }
 
+function cleanHostPath(raw) {
+  if (typeof raw !== 'string') return '';
+  let p = raw.trim();
+  if (!p) return '';
+  if (p.startsWith('\\\\?\\UNC\\')) p = `\\\\${p.slice(8)}`;
+  else if (p.startsWith('\\\\?\\')) p = p.slice(4);
+  return p.replace(/[\\/]+$/, '');
+}
+
 function normalizeCwdKey(cwd) {
-  if (typeof cwd !== 'string' || !cwd.trim()) return '';
-  const cleaned = cwd.trim().replace(/[\\/]+$/, '');
+  const cleaned = cleanHostPath(cwd);
+  if (!cleaned) return '';
   return process.platform === 'win32' ? cleaned.toLowerCase() : cleaned;
 }
 
-function readCodexSessionsPreview(codexHome, maxEntries = 120) {
-  const sessions = [];
+function parseTimestampIso(value) {
+  if (value == null || value === '') return null;
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    const ms = value < 1e12 ? value * 1000 : value;
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  }
+  const str = String(value).trim();
+  if (!str || str.startsWith('0001-01-01')) return null;
+  if (/^\d{10,13}$/.test(str)) return parseTimestampIso(Number(str));
+  const ms = Date.parse(str);
+  return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null;
+}
+
+function parseWorkspaceUri(uri) {
+  if (typeof uri !== 'string' || !uri.trim()) return '';
+  const trimmed = uri.trim();
+  if (!trimmed.toLowerCase().startsWith('file://')) return cleanHostPath(trimmed);
+  try {
+    return cleanHostPath(fileURLToPath(trimmed));
+  } catch {
+    try {
+      const decoded = decodeURIComponent(trimmed.replace(/^file:\/\/\/?/i, ''));
+      return cleanHostPath(decoded);
+    } catch {
+      return '';
+    }
+  }
+}
+
+function pickPrimaryWorkspaceFromUris(rawUris) {
+  let uris = [];
+  if (Array.isArray(rawUris)) uris = rawUris;
+  else if (typeof rawUris === 'string' && rawUris.trim()) {
+    try {
+      const parsed = JSON.parse(rawUris);
+      if (Array.isArray(parsed)) uris = parsed;
+    } catch {}
+  }
+  const homeKey = normalizeCwdKey(homedir());
+  let fallback = '';
+  for (const uri of uris) {
+    const path = parseWorkspaceUri(uri);
+    if (!path) continue;
+    if (!fallback) fallback = path;
+    if (normalizeCwdKey(path) !== homeKey) return path;
+  }
+  return fallback;
+}
+
+function openReadOnlySqlite(dbPath) {
+  if (!dbPath || !existsSync(dbPath)) return null;
+  try {
+    return new DatabaseSync(dbPath, { readOnly: true });
+  } catch {
+    return null;
+  }
+}
+
+function findLatestCodexStateDb(codexHome) {
+  if (!codexHome || !existsSync(codexHome)) return null;
+  try {
+    const candidates = readdirSync(codexHome)
+      .map(name => {
+        const match = /^state_(\d+)\.sqlite$/i.exec(name);
+        return match ? { name, version: Number(match[1]), path: join(codexHome, name) } : null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.version - a.version);
+    return candidates[0]?.path || null;
+  } catch {
+    return null;
+  }
+}
+
+function countCodexDiskRollouts(codexHome) {
+  const archivedDir = join(codexHome, 'archived_sessions');
+  let archivedFiles = 0;
+  if (existsSync(archivedDir)) {
+    try {
+      archivedFiles = readdirSync(archivedDir).filter(f => f.endsWith('.jsonl') || f.endsWith('.jsonl.zst')).length;
+    } catch {}
+  }
+  return { archived_files: archivedFiles };
+}
+
+function isAutomatedCodexThread(source, title) {
+  const src = String(source || '').trim().toLowerCase();
+  const cleanTitle = String(title || '').trim();
+  if (src === 'exec' || src.startsWith('{"subagent"')) return true;
+  if (/^summon-exec\b/i.test(cleanTitle)) return true;
+  return false;
+}
+
+function readCodexSessionsPreview(codexHome, maxEntries = 200) {
+  const diskCounts = countCodexDiskRollouts(codexHome);
+  const stateDbPath = findLatestCodexStateDb(codexHome);
+  const db = openReadOnlySqlite(stateDbPath);
+  if (db) {
+    try {
+      const hasThreads = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='threads'").get();
+      if (hasThreads) {
+        const stats = db.prepare(`
+          SELECT
+            COUNT(*) AS total_threads,
+            SUM(CASE WHEN archived = 1 THEN 1 ELSE 0 END) AS archived_threads,
+            SUM(CASE WHEN LOWER(COALESCE(source,'')) NOT IN ('exec')
+              AND COALESCE(source,'') NOT LIKE '{"subagent"%'
+              AND LOWER(COALESCE(title,'')) NOT LIKE 'summon-exec%' THEN 1 ELSE 0 END) AS interactive_threads
+          FROM threads
+        `).get();
+        const rows = db.prepare(`
+          SELECT id, title, cwd, source, archived, created_at, updated_at, rollout_path
+          FROM threads
+          WHERE LOWER(COALESCE(source,'')) NOT IN ('exec')
+            AND COALESCE(source,'') NOT LIKE '{"subagent"%'
+            AND LOWER(COALESCE(title,'')) NOT LIKE 'summon-exec%'
+          ORDER BY updated_at DESC
+          LIMIT ?
+        `).all(maxEntries);
+        const sessions = rows.map(row => ({
+          tool: 'codex',
+          id: String(row.id || ''),
+          title: redactText(String(row.title || '').split('\n')[0], 120),
+          cwd: cleanHostPath(row.cwd || ''),
+          updated_at: parseTimestampIso(row.updated_at || row.created_at),
+          archived: Boolean(row.archived),
+          rollout_path: cleanHostPath(row.rollout_path || ''),
+        }));
+        const totalInteractive = Number(stats?.interactive_threads || 0);
+        const totalAll = Number(stats?.total_threads || 0);
+        const archivedThreads = Number(stats?.archived_threads || 0);
+        return {
+          sessions,
+          total_count: totalInteractive,
+          returned_count: sessions.length,
+          truncated: totalInteractive > sessions.length,
+          details: {
+            source_backend: 'state_db',
+            total_threads_all: totalAll,
+            interactive_threads: totalInteractive,
+            active_threads: Math.max(0, totalAll - archivedThreads),
+            archived_threads: archivedThreads,
+            archived_rollout_files: diskCounts.archived_files,
+          },
+        };
+      }
+    } catch {} finally {
+      try { db.close(); } catch {}
+    }
+  }
+
+  const allInteractive = [];
   const indexPath = join(codexHome, 'session_index.jsonl');
   if (existsSync(indexPath)) {
     try {
       const lines = readFileSync(indexPath, 'utf8').split(/\r?\n/).filter(Boolean);
-      for (const line of lines.slice(-maxEntries)) {
+      for (const line of lines) {
         try {
           const item = JSON.parse(line);
           if (!item || typeof item !== 'object') continue;
           const title = String(item.thread_name || item.title || '').trim();
-          const source = String(item.source || '').toLowerCase();
-          // Exclude exec-spawned automated sessions
-          if (source === 'exec' || /^summon-exec\b/i.test(title)) continue;
-          sessions.push({
+          if (isAutomatedCodexThread(item.source, title)) continue;
+          allInteractive.push({
             tool: 'codex',
             id: String(item.id || ''),
             title: redactText(title, 120),
-            cwd: typeof item.cwd === 'string' ? item.cwd.trim() : '',
-            updated_at: item.updated_at || item.created_at || null,
+            cwd: cleanHostPath(item.cwd || ''),
+            updated_at: parseTimestampIso(item.updated_at || item.created_at),
           });
         } catch {}
       }
     } catch {}
   }
-  return sessions;
+  const sessions = allInteractive.slice(-maxEntries).reverse();
+  return {
+    sessions,
+    total_count: allInteractive.length,
+    returned_count: sessions.length,
+    truncated: allInteractive.length > sessions.length,
+    details: {
+      source_backend: 'session_index',
+      archived_rollout_files: diskCounts.archived_files,
+    },
+  };
 }
 
 function readClaudeProjectsPreview(claudeHome, maxProjects = 40) {
-  const sessions = [];
+  const all = [];
   const projectsDir = join(claudeHome, 'projects');
-  if (!existsSync(projectsDir)) return sessions;
+  if (!existsSync(projectsDir)) {
+    return { sessions: [], total_count: 0, returned_count: 0, truncated: false };
+  }
   try {
-    const entries = readdirSync(projectsDir, { withFileTypes: true }).slice(0, maxProjects);
+    const entries = readdirSync(projectsDir, { withFileTypes: true });
     for (const entry of entries) {
       if (!entry.isDirectory() || BLACKLIST_DIRS.has(entry.name)) continue;
       const dir = join(projectsDir, entry.name);
@@ -130,64 +303,188 @@ function readClaudeProjectsPreview(claudeHome, maxProjects = 40) {
       } catch {}
       if (!count) continue;
       const decodedName = entry.name.replace(/--+/g, '/').replace(/^-/, '');
-      sessions.push({
+      all.push({
         tool: 'claude-code',
         id: entry.name,
         title: redactText(decodedName.split('/').at(-1) || entry.name, 100),
-        cwd: existsSync(decodedName) ? decodedName : '',
+        cwd: existsSync(decodedName) ? cleanHostPath(decodedName) : '',
         updated_at: latestMs ? new Date(latestMs).toISOString() : null,
         session_count: count,
         raw_dir: dir,
       });
     }
   } catch {}
-  return sessions;
+  all.sort((a, b) => (Date.parse(b.updated_at || 0) || 0) - (Date.parse(a.updated_at || 0) || 0));
+  const sessions = all.slice(0, maxProjects);
+  return {
+    sessions,
+    total_count: all.length,
+    returned_count: sessions.length,
+    truncated: all.length > sessions.length,
+  };
 }
 
-function readAgyConversationsPreview(agyHome, maxItems = 40) {
-  const sessions = [];
-  const brainDir = join(agyHome, 'brain');
-  if (!existsSync(brainDir)) return sessions;
+function extractBrainFallbackTitle(dirPath) {
+  if (!dirPath || !existsSync(dirPath)) return '';
   try {
-    const entries = readdirSync(brainDir, { withFileTypes: true })
-      .filter(e => e.isDirectory() && !e.name.startsWith('.') && !BLACKLIST_DIRS.has(e.name));
-    const withStat = entries.map(e => {
-      const full = join(brainDir, e.name);
-      let mtimeMs = 0;
-      try { mtimeMs = statSync(full).mtimeMs; } catch {}
-      return { name: e.name, full, mtimeMs };
-    }).sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, maxItems);
-
-    for (const item of withStat) {
-      let title = '';
-      // Prefer reading lightweight .md artifact titles or first line without scanning full logs
-      try {
-        const mdFiles = readdirSync(item.full).filter(f => f.endsWith('.md') && !CREDENTIAL_FILE_RE.test(f));
-        for (const f of mdFiles.slice(0, 2)) {
-          const head = safeReadText(join(item.full, f), 400);
-          const heading = head.split('\n').map(l => l.trim()).find(l => l.startsWith('#'));
-          if (heading) {
-            title = heading.replace(/^#+\s*/, '').trim();
-            break;
-          }
-        }
-      } catch {}
-      if (!title) continue;
-      sessions.push({
-        tool: 'agy',
-        id: item.name,
-        title: redactText(title, 120),
-        cwd: '',
-        updated_at: item.mtimeMs ? new Date(item.mtimeMs).toISOString() : null,
-        raw_dir: item.full,
-      });
+    const mdFiles = readdirSync(dirPath).filter(f => f.endsWith('.md') && !CREDENTIAL_FILE_RE.test(f));
+    for (const f of mdFiles.slice(0, 3)) {
+      const head = safeReadText(join(dirPath, f), 500);
+      const lines = head.split('\n').map(l => l.trim()).filter(Boolean);
+      const heading = lines.find(l => l.startsWith('#'));
+      if (heading) return heading.replace(/^#+\s*/, '').trim();
+      if (lines[0]) return lines[0].replace(/^[-*>\s]+/, '').trim();
     }
   } catch {}
-  return sessions;
+  return '';
 }
 
-function findCodexRolloutFile(codexHome, sessionId) {
+function agyHomesList(agyHome) {
+  const home = homedir();
+  const roots = [
+    { kind: 'desktop', dir: agyHome || join(home, '.gemini', 'antigravity') },
+    { kind: 'cli', dir: join(home, '.gemini', 'antigravity-cli') },
+  ];
+  return roots.filter(r => r.dir && existsSync(r.dir));
+}
+
+function readAgyConversationsPreview(agyHome, maxItems = 120) {
+  const roots = agyHomesList(agyHome);
+  const byId = new Map();
+  let desktopCount = 0;
+  let cliCount = 0;
+  let brainOnlyCount = 0;
+
+  const mergeConv = item => {
+    if (!item?.id) return;
+    const prev = byId.get(item.id);
+    if (!prev) {
+      byId.set(item.id, item);
+      return;
+    }
+    const prevTs = Date.parse(prev.updated_at || 0) || 0;
+    const nextTs = Date.parse(item.updated_at || 0) || 0;
+    byId.set(item.id, {
+      ...prev,
+      ...(nextTs >= prevTs ? { updated_at: item.updated_at || prev.updated_at } : {}),
+      title: prev.title || item.title,
+      cwd: prev.cwd || item.cwd,
+      raw_dir: prev.raw_dir || item.raw_dir,
+      step_count: Math.max(prev.step_count || 0, item.step_count || 0),
+    });
+  };
+
+  for (const root of roots) {
+    const dbPath = join(root.dir, 'conversation_summaries.db');
+    const db = openReadOnlySqlite(dbPath);
+    if (db) {
+      try {
+        const hasSummaries = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_summaries'").get();
+        if (hasSummaries) {
+          const hasFts = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations_fts'").get());
+          const ftsFirstById = new Map();
+          if (hasFts) {
+            try {
+              for (const row of db.prepare('SELECT conversation_id, title, workspace, substr(user_body, 1, 200) AS user_head FROM conversations_fts WHERE chunk_index = 0').all()) {
+                if (row?.conversation_id) ftsFirstById.set(row.conversation_id, row);
+              }
+            } catch {}
+          }
+          const rows = db.prepare(`
+            SELECT conversation_id, title, preview, step_count, last_modified_time, workspace_uris,
+                   parent_conversation_id, nesting_depth, last_user_input_time
+            FROM conversation_summaries
+            ORDER BY last_modified_time DESC
+          `).all();
+          for (const row of rows) {
+            const cid = String(row.conversation_id || '').trim();
+            if (!cid) continue;
+            if ((row.nesting_depth || 0) > 0 && row.parent_conversation_id) continue;
+            const fts = ftsFirstById.get(cid);
+            const brainDir = join(root.dir, 'brain', cid);
+            const hasBrain = existsSync(brainDir);
+            let title = String(row.title || '').trim()
+              || String(fts?.title || '').trim()
+              || String(row.preview || '').split('\n').map(l => l.trim()).find(Boolean)
+              || String(fts?.user_head || '').split('\n').map(l => l.trim()).find(Boolean)
+              || (hasBrain ? extractBrainFallbackTitle(brainDir) : '');
+            const stepCount = Number(row.step_count || 0);
+            if (!title && stepCount <= 0 && !hasBrain) continue;
+            const cwd = pickPrimaryWorkspaceFromUris(row.workspace_uris) || cleanHostPath(fts?.workspace || '');
+            const updatedAt = parseTimestampIso(row.last_modified_time) || parseTimestampIso(row.last_user_input_time);
+            if (root.kind === 'desktop') desktopCount++;
+            else cliCount++;
+            mergeConv({
+              tool: 'agy',
+              id: cid,
+              title: redactText(title || `AGY 会话 ${cid.slice(0, 8)}`, 120),
+              cwd,
+              updated_at: updatedAt,
+              step_count: stepCount,
+              raw_dir: hasBrain ? brainDir : null,
+            });
+          }
+        }
+      } catch {} finally {
+        try { db.close(); } catch {}
+      }
+    }
+
+    const brainRoot = join(root.dir, 'brain');
+    if (existsSync(brainRoot)) {
+      try {
+        for (const e of readdirSync(brainRoot, { withFileTypes: true })) {
+          if (!e.isDirectory() || e.name.startsWith('.') || BLACKLIST_DIRS.has(e.name)) continue;
+          if (byId.has(e.name)) continue;
+          const full = join(brainRoot, e.name);
+          let mtimeMs = 0;
+          try { mtimeMs = statSync(full).mtimeMs; } catch {}
+          const title = extractBrainFallbackTitle(full);
+          if (!title) continue;
+          brainOnlyCount++;
+          mergeConv({
+            tool: 'agy',
+            id: e.name,
+            title: redactText(title, 120),
+            cwd: '',
+            updated_at: mtimeMs ? new Date(mtimeMs).toISOString() : null,
+            raw_dir: full,
+          });
+        }
+      } catch {}
+    }
+  }
+
+  const all = [...byId.values()].sort((a, b) => (Date.parse(b.updated_at || 0) || 0) - (Date.parse(a.updated_at || 0) || 0));
+  const sessions = all.slice(0, maxItems);
+  const withWorkspaceCount = all.filter(item => Boolean(item.cwd)).length;
+  return {
+    sessions,
+    total_count: all.length,
+    returned_count: sessions.length,
+    truncated: all.length > sessions.length,
+    details: {
+      desktop_summaries: desktopCount,
+      cli_summaries: cliCount,
+      brain_only: brainOnlyCount,
+      with_workspace_count: withWorkspaceCount,
+    },
+  };
+}
+
+function findCodexRolloutFile(codexHome, sessionId, hintedPath = '') {
+  if (hintedPath) {
+    const cleaned = cleanHostPath(hintedPath);
+    if (cleaned && existsSync(cleaned)) return cleaned;
+  }
   if (!sessionId) return null;
+  const archivedDir = join(codexHome, 'archived_sessions');
+  if (existsSync(archivedDir)) {
+    try {
+      const hit = readdirSync(archivedDir).find(name => (name.endsWith('.jsonl') || name.endsWith('.jsonl.zst')) && name.includes(sessionId));
+      if (hit) return join(archivedDir, hit);
+    } catch {}
+  }
   const sessionsRoot = join(codexHome, 'sessions');
   if (!existsSync(sessionsRoot)) return null;
   const queue = [sessionsRoot];
@@ -201,7 +498,7 @@ function findCodexRolloutFile(codexHome, sessionId) {
       if (BLACKLIST_DIRS.has(e.name)) continue;
       const full = join(dir, e.name);
       if (e.isDirectory()) queue.push(full);
-      else if (e.isFile() && e.name.endsWith('.jsonl') && e.name.includes(sessionId)) return full;
+      else if (e.isFile() && (e.name.endsWith('.jsonl') || e.name.endsWith('.jsonl.zst')) && e.name.includes(sessionId)) return full;
     }
   }
   return null;
@@ -213,7 +510,12 @@ function extractTurnsFromJsonl(filePath, maxTurns = 12) {
   try {
     const info = statSync(filePath);
     if (!info.isFile() || info.size > 12 * 1024 * 1024) return [];
-    raw = readFileSync(filePath, 'utf8');
+    if (filePath.endsWith('.zst')) {
+      const compressed = readFileSync(filePath);
+      raw = zstdDecompressSync(compressed).toString('utf8').slice(0, 16 * 1024 * 1024);
+    } else {
+      raw = readFileSync(filePath, 'utf8');
+    }
   } catch {
     return [];
   }
@@ -252,6 +554,41 @@ function extractTurnsFromJsonl(filePath, maxTurns = 12) {
     if (DECISION_KEYWORD_RE.test(userMessages[i].text)) add(i);
   }
   return [...picked.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
+}
+
+function readAgyFtsTurns(agyHome, conversationId, maxTurns = 10) {
+  if (!conversationId) return [];
+  for (const root of agyHomesList(agyHome)) {
+    const db = openReadOnlySqlite(join(root.dir, 'conversation_summaries.db'));
+    if (!db) continue;
+    try {
+      const hasFts = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations_fts'").get();
+      if (!hasFts) continue;
+      const rows = db.prepare('SELECT user_body, last_modified_time FROM conversations_fts WHERE conversation_id = ? ORDER BY chunk_index ASC LIMIT 8').all(conversationId);
+      if (!rows.length) continue;
+      const lines = [];
+      for (const row of rows) {
+        const body = String(row.user_body || '');
+        for (const chunk of body.split(/\r?\n+/).map(s => s.trim()).filter(s => s.length >= 4)) {
+          lines.push({ at: parseTimestampIso(row.last_modified_time), text: redactText(chunk, 420) });
+        }
+      }
+      if (!lines.length) continue;
+      if (lines.length <= maxTurns) return lines;
+      const picked = new Map();
+      const add = idx => { if (idx >= 0 && idx < lines.length && !picked.has(idx)) picked.set(idx, lines[idx]); };
+      add(0);
+      add(1);
+      for (let i = Math.max(0, lines.length - 3); i < lines.length; i++) add(i);
+      for (let i = 2; i < lines.length - 3 && picked.size < maxTurns; i++) {
+        if (DECISION_KEYWORD_RE.test(lines[i].text)) add(i);
+      }
+      return [...picked.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
+    } catch {} finally {
+      try { db.close(); } catch {}
+    }
+  }
+  return [];
 }
 
 const HIGH_SIGNAL_LOCAL_TOOLS = Object.freeze([
@@ -411,27 +748,53 @@ export function quickPreview({ sources = null, dataRoot = null } = {}) {
   };
 
   if (allow('codex') && existsSync(codexHome)) {
-    const list = readCodexSessionsPreview(codexHome);
-    rawSessions.push(...list);
+    const res = readCodexSessionsPreview(codexHome);
+    rawSessions.push(...res.sessions);
     collectRule('codex', join(codexHome, 'AGENTS.md'));
-    tools.push({ id: 'codex', name: 'Codex', available: true, items_count: list.length });
+    tools.push({
+      id: 'codex',
+      name: 'Codex',
+      available: true,
+      items_count: res.returned_count,
+      total_count: res.total_count,
+      returned_count: res.returned_count,
+      truncated: res.truncated,
+      ...(res.details ? { details: res.details } : {}),
+    });
   }
   if (allow('claude-code') && existsSync(claudeHome)) {
-    const list = readClaudeProjectsPreview(claudeHome);
-    rawSessions.push(...list);
+    const res = readClaudeProjectsPreview(claudeHome);
+    rawSessions.push(...res.sessions);
     collectRule('claude-code', join(claudeHome, 'CLAUDE.md'));
-    tools.push({ id: 'claude-code', name: 'Claude Code', available: true, items_count: list.length });
+    tools.push({
+      id: 'claude-code',
+      name: 'Claude Code',
+      available: true,
+      items_count: res.returned_count,
+      total_count: res.total_count,
+      returned_count: res.returned_count,
+      truncated: res.truncated,
+    });
   }
-  if (allow('agy') && existsSync(agyHome)) {
-    const list = readAgyConversationsPreview(agyHome);
-    rawSessions.push(...list);
-    tools.push({ id: 'agy', name: 'Antigravity (AGY)', available: true, items_count: list.length });
+  if (allow('agy') && agyHomesList(agyHome).length) {
+    const res = readAgyConversationsPreview(agyHome);
+    rawSessions.push(...res.sessions);
+    tools.push({
+      id: 'agy',
+      name: 'Antigravity (AGY)',
+      available: true,
+      items_count: res.returned_count,
+      total_count: res.total_count,
+      returned_count: res.returned_count,
+      truncated: res.truncated,
+      ...(res.details ? { details: res.details } : {}),
+    });
   }
   if (allow('opencode') && existsSync(opencodeHome)) {
-    tools.push({ id: 'opencode', name: 'OpenCode', available: true, items_count: 0 });
+    tools.push({ id: 'opencode', name: 'OpenCode', available: true, items_count: 0, total_count: 0, returned_count: 0, truncated: false });
   }
   if (allow('grok') && existsSync(grokHome)) {
-    tools.push({ id: 'grok', name: 'Grok', available: true, items_count: 0 });
+    tools.push({ id: 'grok', name: 'Grok', available: true, items_count: 0, total_count: 0, returned_count: 0, truncated: false });
   }
 
   // Cluster by normalized cwd when present, otherwise preserve as standalone discussion topic.
@@ -472,6 +835,7 @@ export function quickPreview({ sources = null, dataRoot = null } = {}) {
     }
   }
 
+  const totalProjects = clusters.size;
   const projects = [...clusters.values()]
     .sort((a, b) => (b._lastMs - a._lastMs) || (b.session_count - a.session_count))
     .slice(0, 16)
@@ -480,10 +844,16 @@ export function quickPreview({ sources = null, dataRoot = null } = {}) {
       activity: _lastMs && (nowMs - _lastMs <= RECENT_DAYS_MS) ? 'recent' : 'frequent',
       session_refs: _session_ids.slice(0, 6).map(r => `${r.tool}:${r.id}`),
     }));
+  const anyToolTruncated = tools.some(t => t.truncated);
 
   return {
     scanned_at: new Date().toISOString(),
     elapsed_ms: Date.now() - startedMs,
+    total_count: tools.reduce((sum, t) => sum + (t.total_count ?? t.items_count ?? 0), 0),
+    returned_count: tools.reduce((sum, t) => sum + (t.returned_count ?? t.items_count ?? 0), 0),
+    truncated: anyToolTruncated || totalProjects > projects.length,
+    total_projects: totalProjects,
+    returned_projects: projects.length,
     tools,
     global_rules: globalRules.map(r => ({ source: r.source, path: r.path, chars: r.chars })),
     projects,
@@ -535,12 +905,15 @@ export function readProjectDeep(projectSelections = [], { sources = null, includ
     }
   }
 
-  const codexIndex = allowSource('codex') && existsSync(codexHome) ? readCodexSessionsPreview(codexHome, 250) : [];
+  const codexPreview = allowSource('codex') && existsSync(codexHome) ? readCodexSessionsPreview(codexHome, 600) : { sessions: [] };
+  const codexIndex = codexPreview.sessions;
+  const agyPreview = allowSource('agy') && agyHomesList(agyHome).length ? readAgyConversationsPreview(agyHome, 400) : { sessions: [] };
+  const agyIndex = agyPreview.sessions;
   const results = [];
 
   for (const sel of selections) {
     const name = typeof sel === 'string' ? sel : String(sel?.name || sel?.cwd || sel?.id || '').trim();
-    const cwd = typeof sel === 'object' && typeof sel.cwd === 'string' && sel.cwd.trim() ? sel.cwd.trim() : (typeof sel === 'string' && existsSync(sel) ? sel : '');
+    const cwd = cleanHostPath(typeof sel === 'object' && typeof sel.cwd === 'string' && sel.cwd.trim() ? sel.cwd.trim() : (typeof sel === 'string' && existsSync(sel) ? sel : ''));
     const entry = {
       name: name || (cwd ? basename(cwd) : 'project'),
       ...(cwd ? { cwd } : {}),
@@ -561,16 +934,18 @@ export function readProjectDeep(projectSelections = [], { sources = null, includ
       }
     }
 
-    // Match relevant Codex sessions by cwd or name
+    // Match relevant Codex sessions by cwd or name (newest first from state_db / session_index)
     const cwdKey = normalizeCwdKey(cwd);
     const nameLower = name.toLowerCase();
     const matchedCodex = codexIndex.filter(s =>
       (cwdKey && normalizeCwdKey(s.cwd) === cwdKey)
       || (!cwdKey && nameLower && s.title.toLowerCase().includes(nameLower))
-    ).slice(-maxSessionsPerProject);
+    ).slice(0, maxSessionsPerProject);
 
+    const seenCodexIds = new Set();
     for (const s of matchedCodex) {
-      const rollout = findCodexRolloutFile(codexHome, s.id);
+      seenCodexIds.add(s.id);
+      const rollout = findCodexRolloutFile(codexHome, s.id, s.rollout_path);
       const turns = rollout ? extractTurnsFromJsonl(rollout, 10) : [];
       entry.session_excerpts.push({
         source: `codex:${s.id}`,
@@ -580,25 +955,62 @@ export function readProjectDeep(projectSelections = [], { sources = null, includ
       });
     }
 
-    // Match explicit session_refs (e.g. agy:<id> or claude-code:<dir>)
+    // Match AGY conversations by cwd or name as well as explicit session_refs
+    const seenAgyIds = new Set();
+    const appendAgyExcerpt = (cid, fallbackTitle = '', updatedAt = null) => {
+      if (!cid || seenAgyIds.has(cid)) return;
+      seenAgyIds.add(cid);
+      const ftsTurns = readAgyFtsTurns(agyHome, cid, 10);
+      if (ftsTurns.length) {
+        entry.session_excerpts.push({
+          source: `agy:${cid}`,
+          title: fallbackTitle || `AGY ${cid.slice(0, 8)}`,
+          updated_at: updatedAt,
+          turns: ftsTurns,
+        });
+        return;
+      }
+      for (const root of agyHomesList(agyHome)) {
+        const dir = join(root.dir, 'brain', cid);
+        if (!existsSync(dir)) continue;
+        try {
+          const md = readdirSync(dir).find(f => f.endsWith('.md') && !CREDENTIAL_FILE_RE.test(f));
+          if (md) {
+            entry.session_excerpts.push({
+              source: `agy:${cid}/${md}`,
+              title: fallbackTitle || md,
+              updated_at: updatedAt,
+              turns: [{ at: updatedAt, text: redactText(safeReadText(join(dir, md), 3000), 1200) }],
+            });
+            return;
+          }
+        } catch {}
+      }
+    };
+
+    // Match explicit session_refs (e.g. codex:<id>, agy:<id>, or claude-code:<dir>)
     const refs = typeof sel === 'object' && Array.isArray(sel.session_refs) ? sel.session_refs : [];
     for (const ref of refs.slice(0, maxSessionsPerProject)) {
       const str = String(ref || '');
-      if (str.startsWith('agy:') && allowSource('agy')) {
-        const cid = str.replace(/^(?:agy:)+/, '');
-        const dir = join(agyHome, 'brain', cid);
-        if (existsSync(dir)) {
-          try {
-            const md = readdirSync(dir).find(f => f.endsWith('.md') && !CREDENTIAL_FILE_RE.test(f));
-            if (md) {
-              entry.session_excerpts.push({
-                source: `agy:${cid}/${md}`,
-                title: md,
-                turns: [{ at: null, text: redactText(safeReadText(join(dir, md), 3000), 1200) }],
-              });
-            }
-          } catch {}
+      if (str.startsWith('codex:') && allowSource('codex')) {
+        const sid = str.replace(/^(?:codex:)+/, '');
+        if (!sid || seenCodexIds.has(sid)) continue;
+        seenCodexIds.add(sid);
+        const meta = codexIndex.find(item => item.id === sid);
+        const rollout = findCodexRolloutFile(codexHome, sid, meta?.rollout_path);
+        const turns = rollout ? extractTurnsFromJsonl(rollout, 10) : [];
+        if (turns.length || meta) {
+          entry.session_excerpts.push({
+            source: `codex:${sid}`,
+            title: meta?.title || sid,
+            updated_at: meta?.updated_at || null,
+            turns,
+          });
         }
+      } else if (str.startsWith('agy:') && allowSource('agy')) {
+        const cid = str.replace(/^(?:agy:)+/, '');
+        const meta = agyIndex.find(item => item.id === cid);
+        appendAgyExcerpt(cid, meta?.title || '', meta?.updated_at || null);
       } else if (str.startsWith('claude-code:') && allowSource('claude-code')) {
         const dirName = str.replace(/^claude-code:(?:claude:)?/, '');
         const projDir = join(claudeHome, 'projects', dirName);
@@ -622,6 +1034,17 @@ export function readProjectDeep(projectSelections = [], { sources = null, includ
             }
           } catch {}
         }
+      }
+    }
+
+    if (allowSource('agy') && seenAgyIds.size < maxSessionsPerProject) {
+      const matchedAgy = agyIndex.filter(s =>
+        !seenAgyIds.has(s.id)
+        && ((cwdKey && normalizeCwdKey(s.cwd) === cwdKey) || (!cwdKey && nameLower && s.title.toLowerCase().includes(nameLower)))
+      );
+      for (const s of matchedAgy) {
+        if (seenAgyIds.size >= maxSessionsPerProject) break;
+        appendAgyExcerpt(s.id, s.title, s.updated_at);
       }
     }
 

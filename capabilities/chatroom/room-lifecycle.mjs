@@ -183,7 +183,7 @@ export class RoomLifecycle {
   create({
     title, members, mode, workspace, lead_bot, skip_welcome, auto_title,
     origin_room, opening_message, initiative_policy, room_presentation,
-  }, actor, { id = randomUUID() } = {}, writeOpening) {
+  }, actor, { id = randomUUID(), sourceRoomId = null } = {}, writeOpening) {
     actor = identity(actor).id;
     const explicitMembers = [...new Set(list(members, '成员').map(member => identity(member).id))];
     const explicitLeadId = lead_bot != null ? identity(lead_bot).id : null;
@@ -228,7 +228,16 @@ export class RoomLifecycle {
       });
       for (const member of included) if (member !== 'user') this.ensureBase(member, id);
       if (opening_message != null || (isStandardGroup && leadBotId && !skip_welcome)) {
-        openingMessage = writeOpening({ opening_message, room, actor, included, id, leadBotId, boundWorkspace });
+        openingMessage = writeOpening({
+          opening_message,
+          room,
+          actor,
+          included,
+          id,
+          leadBotId,
+          boundWorkspace,
+          sourceRoomId: sourceRoomId || originRoomRef?.id || null,
+        });
       }
       return room;
     });

@@ -11,9 +11,10 @@ function buildFastReadRoleRules(role) {
       '  d) 专员间纯 `details` 内部交接同时抄送了你（多人 `@`），若同伴规格已对齐、无需你拍板仲裁或收口，直接判 `quiet` 保持静默，不发复读裁决单。',
       '- 判 `main` 的典型场景：',
       '  a) 用户发出通用需求、跨多领域需要统筹拍板、开场提问（且群内无明确对口专员）、回复你的消息或提交面向你的交互卡片；',
-      '  b) 领域专员刚汇报完跨线结果或局部贡献、需要主控综合拍板或收口交付；',
-      '  c) 群内有人出现方向跑偏、跨端契约冲突或卡在等待用户拍板的取舍，需要你出面收口（**不要**对专员正在推进的内部实现细节反复插手或二次拍板）；',
-      '  d) 你名下担任 `owner_bot_id` 的 `room_tasks` 或 `delivery_owner` 的 `active_tensions` 需要推进下一步。',
+      '  b) 收到标记为「建群开场交接」的跨群交办消息且未点名具体专员（或群内无对口专员）——这是来源群交给本新群的新任务，请立刻判 `main` 在本新群接手推进，切勿当成自己已发过的历史消息而静默；',
+      '  c) 领域专员刚汇报完跨线结果或局部贡献、需要主控综合拍板或收口交付；',
+      '  d) 群内有人出现方向跑偏、跨端契约冲突或卡在等待用户拍板的取舍，需要你出面收口（**不要**对专员正在推进的内部实现细节反复插手或二次拍板）；',
+      '  e) 你名下担任 `owner_bot_id` 的 `room_tasks` 或 `delivery_owner` 的 `active_tensions` 需要推进下一步。',
     ].join('\n');
   }
   if (role === eggbotRole) {
@@ -22,7 +23,7 @@ function buildFastReadRoleRules(role) {
       '- 日常业务顺畅时一律判 `quiet`；群主控 Summon 和领域专员处理具体业务时你绝不抢活。',
       '- 仅在以下场景判 `main`：',
       '  1) 被明确 `@`、被直接回复，或群内明确在讨论建新群、增配长期岗位、调整分工、发现明显长期专业缺口；',
-      '  2) **空白新群首次配人评估（`room.is_new_group === true`）**：即使群主控 Summon 正在接手首轮业务，只要用户刚描述了明确的长期业务方向/项目维护目标（而非纯寒暄或一次性轻问答），且 `room.available_team_bots` 中有对口已有专员（如运维等）可复用，或明显需要增配一个长期领域专员，判 `main` 进场做一次纯配人评估（`activity` 如「正在评估本群所需专业成员」）；若只是纯寒暄或完全不需要额外专员，一律判 `quiet`。',
+      '  2) **空白新群首次配人评估（`room.is_new_group === true`）**：即使群主控 Summon 正在接手首轮业务，只要用户刚描述了明确的长期业务方向/项目维护目标，或刚收到来自主群的「建群开场交接」（含明确长期项目目标，而非纯寒暄或一次性轻问答），且 `room.available_team_bots` 中有对口已有专员（如运维等）可复用，或明显需要增配一个长期领域专员，判 `main` 进场做一次纯配人评估（`activity` 如「正在评估本群所需专业成员」）；若只是纯寒暄或完全不需要额外专员，一律判 `quiet`。',
       '- **特别注意（`room.is_summon_hub === true` 个人总入口）**：此群专门承载日常零散杂项，绝不要因为单次日常提问判 `main` 抢建专员；除非被明确 `@`、直接回复或用户主动要求分工/拆群，一律判 `quiet`。',
     ].join('\n');
   }
@@ -125,6 +126,7 @@ export function classifyFallbackRoute(route, { botId, msgById = null, store = nu
     || (stored?.senderId === 'user' ? 'user' : stored?.senderId === 'system' ? 'platform' : 'bot');
   if (authorKind === 'user') return 'main';
   const mentions = ev?.mentions || stored?.mentions || [];
+  if ((ev?.room_kickoff || stored?.roomKickoff) && (!mentions.length || (botId && mentions.includes(botId)))) return 'main';
   if (botId && mentions.includes(botId)) return 'main';
   const replyToId = typeof ev?.reply_to === 'string' ? ev.reply_to : (ev?.reply_to?.id || stored?.replyTo || null);
   const repliedMsg = replyToId ? (msgById?.get?.(replyToId) || (store ? store.get('messages', replyToId) : null)) : null;

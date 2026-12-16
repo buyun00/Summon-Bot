@@ -1,6 +1,7 @@
 import { botMaintenanceLeadId, eggbotRole, groupLeadRole, isBuiltinSystemRoom } from '../bot-management/roles.mjs';
 import { mutateMemory, mutateRoomMemory } from '../memory/store.mjs';
 import { botRecords } from '../bot-management/service.mjs';
+import { claimRecords } from './cognition-evidence.mjs';
 import { idOf, reject } from './contract.mjs';
 
 export function canConfigureEngine(actor) {
@@ -84,6 +85,9 @@ export function recordMemory(platform, args, context) {
   const saved = mutateMemory(platform.dataRoot, scope, op, { strict: true });
   if (saved.changed) {
     platform.rebuildKnowledgeIndex();
+    if (scope === 'host_profile') {
+      syncHostProfileClaim(platform, saved, op, context);
+    }
     platform.emit(scope);
   }
   const applied = saved.applied?.[0] || null;
@@ -96,6 +100,68 @@ export function recordMemory(platform, args, context) {
     entry_count: saved.entry_count,
     updated_at: saved.updated_at,
   };
+}
+
+function syncHostProfileClaim(platform, saved, op, context) {
+  const cognition = platform.cognitionStore;
+  if (!cognition) return;
+  const applied = saved.applied?.[0] || null;
+  const topic = applied?.topic || op?.topic;
+  if (!topic) return;
+  const subject = `host_profile:${String(topic).toLowerCase()}`;
+  const nowIso = new Date().toISOString();
+  try {
+    const matchingActive = cognition.listClaims({ scope_key: 'global:*', status: 'active' })
+      .filter(c => c.subject.toLowerCase() === subject);
+    if (op?.remove === true || applied?.op === 'remove') {
+      if (!matchingActive.length) return;
+      cognition.store.transaction(() => {
+        for (const claim of matchingActive) {
+          const updated = cognition.store.save(claimRecords, {
+            id: claim.id,
+            status: 'revoked',
+            revoked_reason: 'host_profile_removed',
+            revoked_at: nowIso,
+            revision: (claim.revision || 1) + 1,
+            updated_at: nowIso,
+          });
+          cognition._indexClaim(updated);
+        }
+      });
+      return;
+    }
+    const entry = (saved.entries || []).find(e => e.topic === topic);
+    const proposition = entry?.text || op?.text;
+    if (!proposition) return;
+    const section = applied?.section || entry?.section || '';
+    const claimType = section === '通用工程与交互红线' ? 'instruction' : 'preference';
+    const supersedesIds = matchingActive.filter(c => c.claim_type !== claimType).map(c => c.id);
+    let userMsg = null;
+    if (Array.isArray(context?.origin?.event_ids)) {
+      for (const evId of [...context.origin.event_ids].reverse()) {
+        const msg = platform.store?.get?.('messages', evId);
+        if (msg && msg.senderId === 'user') {
+          userMsg = msg;
+          break;
+        }
+      }
+    }
+    const evidence = userMsg
+      ? { source_kind: 'user_message', source_id: userMsg.id, room_id: userMsg.roomId || null, observed_at: userMsg.createdAt || nowIso }
+      : { source_kind: 'user_action', source_id: subject, observed_at: nowIso };
+    cognition.upsertClaim({
+      claim_type: claimType,
+      subject,
+      scope: { kind: 'global', id: null },
+      scope_label: 'host_profile',
+      proposition,
+      visibility: 'shared_signal',
+      allowed_reuse: true,
+      positive_evidence: [evidence],
+      capability_tags: ['host_profile', String(topic)],
+      ...(supersedesIds.length ? { supersedes_ids: supersedesIds } : {}),
+    });
+  } catch {}
 }
 
 export function applyAutoGroupNaming(platform, roomId, botId, { roomTitle } = {}) {

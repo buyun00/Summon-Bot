@@ -1,4 +1,4 @@
-import { botMaintenanceRoomId, defaultPublicDuty, eggbotRole, groupLeadRole } from '../../../capabilities/bot-management/roles.mjs';
+import { botMaintenanceRoomId, defaultPublicDuty, eggbotRole, groupLeadRole, isBuiltinSystemRoom, summonHubRoomId } from '../../../capabilities/bot-management/roles.mjs';
 import { mediaKindOf } from '../../../capabilities/shared/media-image.mjs';
 import { repairTranscript } from './recovery.mjs';
 import { runtimeFailure } from '../storage/runtime-records.mjs';
@@ -106,6 +106,8 @@ export function normalizeRoomMessage(event) {
     mentions: event.mentions ?? [],
     reply_to: event.reply_to ?? event.replyTo ?? null,
     ...(event.task_id || event.taskId ? { task_id: event.task_id ?? event.taskId } : {}),
+    ...(event.room_kickoff || event.roomKickoff ? { room_kickoff: true } : {}),
+    ...(event.handoff_source_room_id || event.handoffSourceRoomId ? { handoff_source_room_id: event.handoff_source_room_id ?? event.handoffSourceRoomId } : {}),
     ...(event.prompt ? { prompt: event.prompt } : {}),
     ...(event.prompt_response || event.promptResponse ? { prompt_response: event.prompt_response ?? event.promptResponse } : {}),
     ...(event.prompt_answer || event.promptAnswer ? { prompt_answer: event.prompt_answer ?? event.promptAnswer } : {}),
@@ -135,6 +137,9 @@ export function formatRoomMessage(event, displayName, { includeDetails = false }
   }
   if (msg.task_id) {
     meta.push(`任务: ${String(msg.task_id).slice(0, 8)}`);
+  }
+  if (msg.room_kickoff) {
+    meta.push(msg.handoff_source_room_id ? `建群开场交接，来自群: ${msg.handoff_source_room_id}` : '建群开场交接');
   }
   if (msg.mentions?.length) {
     const targets = msg.mentions.map(item => (typeof item === 'string' ? item : item?.id)).filter(Boolean);
@@ -263,11 +268,13 @@ export function projectRoomInputs({ events, roomId, userName, store, boundary, v
   const isMaintenanceRoom = roomId === botMaintenanceRoomId;
   const hasSpecialistMember = roomMembers.some(member => member.id !== 'user' && member.role !== groupLeadRole && member.role !== eggbotRole);
   const publicMessageCount = (boundary.history?.length || 0) + (boundary.publicRoom?.tailMessages?.length || 0);
+  const isHubOrigin = roomRecord?.origin_room?.id === summonHubRoomId;
   const isNewEmptyGroup = roomRecord?.mode === 'group'
-    && !isMaintenanceRoom
-    && !roomRecord?.origin_room
+    && !isBuiltinSystemRoom(roomId)
+    && (!roomRecord?.origin_room || isHubOrigin)
     && !hasSpecialistMember
     && publicMessageCount <= 4;
+  const hasRoomKickoff = events.some(event => Boolean(event.room_kickoff || event.roomKickoff));
   const roomMemberIdSet = new Set(roomMembers.map(m => m.id));
   const availableTeamBots = isNewEmptyGroup
     ? (store.list('platform-bots') || [])
@@ -287,6 +294,10 @@ export function projectRoomInputs({ events, roomId, userName, store, boundary, v
       ...(roomRecord?.name ? { room_name: roomRecord.name } : {}),
       ...(isMaintenanceRoom ? { is_maintenance_room: true } : {}),
       ...(isNewEmptyGroup ? { is_new_group: true } : {}),
+      ...(hasRoomKickoff ? {
+        room_kickoff: true,
+        kickoff_guidance: '本轮消息是来源群建群时交办给本新群的开场任务；请直接在本新群上下文中承接并启动实际工作，不要误以为已处理或退回来源群。',
+      } : {}),
       ...(availableTeamBots.length ? { available_team_bots: availableTeamBots } : {}),
       message_ids: messageIds,
       ...(roomMembers.length ? { members: roomMembers } : {}),

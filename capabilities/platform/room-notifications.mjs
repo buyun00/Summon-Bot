@@ -150,11 +150,11 @@ export class RoomNotifications {
   }
 
   #roomMessageStatus(roomId, message) {
-    if (!message || message.senderId !== 'user') return null;
+    if (!message || (message.senderId !== 'user' && !message.roomKickoff)) return null;
     const room = this.store.get('rooms', roomId);
     if (!room) return null;
     const deliveries = this.deliveries.deliveriesFor(message.id);
-    const replies = this.getRoom().repliesTo(roomId, message.id).filter(item => item.senderId !== 'user');
+    const replies = this.getRoom().repliesTo(roomId, message.id).filter(item => item.senderId !== 'user' && item.id !== message.id);
     const relatedSessions = this.store.db.prepare(`SELECT data FROM records WHERE kind='platform-sessions'
       AND json_extract(data,'$.origin_message_id')=? AND json_extract(data,'$.origin_room.id')=? ORDER BY created_at,rowid`)
       .all(message.id, roomId).map(row => JSON.parse(row.data));
@@ -213,7 +213,7 @@ export class RoomNotifications {
       if (!recent) continue;
       const latest = JSON.parse(recent.data);
       const createdMs = Date.parse(latest.createdAt || 0);
-      if (latest.senderId !== 'user' || createdMs < cutoff || latest.mentions?.length) continue;
+      if ((latest.senderId !== 'user' && !latest.roomKickoff) || createdMs < cutoff || latest.mentions?.length) continue;
       if (this.store.get('unanswered-fallbacks', latest.id)) continue;
       const msg = this.getRoom().projectMessage(recent);
       const status = this.#roomMessageStatus(room.id, msg);

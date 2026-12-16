@@ -10,9 +10,24 @@ function write(changes, name, args, context, call, workspaceFile) {
   const members = values => values?.map(value => identity(value).id);
   if (name === 'create_room') {
     if (context.session) reject('room_forbidden', 'A Session cannot create Room membership', 403);
-    const room = changes.getRoom().createRoom({ ...args, members: members(args.members) }, actor.id,
-      { id: call.id });
+    const sourceRoomId = actor.kind === 'bot' && context.conversation?.kind === 'room' && context.conversation?.space?.kind === 'room'
+      ? context.conversation.space.id
+      : null;
+    const createArgs = {
+      ...args,
+      ...(sourceRoomId && args.origin_room === undefined ? { origin_room: sourceRoomId } : {}),
+      members: members(args.members),
+    };
+    const room = changes.getRoom().createRoom(createArgs, actor.id, { id: call.id, sourceRoomId });
     changes.calls.bind(call.id, { target: { kind: 'room', id: room.id } });
+    if (sourceRoomId && sourceRoomId !== room.id) {
+      return {
+        ...room,
+        handoff_guidance: args.opening_message != null
+          ? '新群已创建，开场交接消息已投递给新群成员（含新群主控分身与 EggBot）在新群内承接推进。请勿在当前群继续开启会话、续接当前群热会话或代办新群事务，直接在本群用 1 句简明人话告知用户已建好并引导前往新群，同时带 end_turn:true 结束本轮。'
+          : '新群已创建；如要立刻在新群开工，请向新群交办或建群时传 opening_message，切勿在当前群代办新群事务。',
+      };
+    }
     return room;
   }
   if (name === 'configure_room') {

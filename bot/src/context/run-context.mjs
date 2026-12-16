@@ -44,6 +44,8 @@ const roomEvent = message => ({
   ...(message.forSessionId ? { for_session_id: message.forSessionId } : {}),
   ...(message.originMessageId ? { origin_message_id: message.originMessageId } : {}),
   ...(message.taskId ? { task_id: message.taskId } : {}),
+  ...(message.roomKickoff ? { room_kickoff: true } : {}),
+  ...(message.handoffSourceRoomId ? { handoff_source_room_id: message.handoffSourceRoomId } : {}),
   ...(message.prompt ? { prompt: message.prompt } : {}),
   ...(message.promptResponse ? { prompt_response: message.promptResponse } : {}),
   ...(message.promptAnswer ? { prompt_answer: message.promptAnswer } : {}),
