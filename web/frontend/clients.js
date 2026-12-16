@@ -46,13 +46,23 @@ import { persistClientSession } from './app/session.js';
     if (customDragBound || !desktop?.customDragRegion) return;
     customDragBound = true;
     const isMac = desktop?.platform === 'darwin';
+    const DRAG_THRESHOLD_PX = 4;
     let macDblPos = null;
+    let pendingDrag = null;
+    const clearPendingDrag = () => {
+      if (!pendingDrag) return;
+      window.removeEventListener('mousemove', pendingDrag.onMove, true);
+      window.removeEventListener('mouseup', clearPendingDrag, true);
+      window.removeEventListener('blur', clearPendingDrag);
+      pendingDrag = null;
+    };
     const canDragTarget = target => {
       if (!target || typeof target.closest !== 'function') return false;
       if (target.closest(NO_DRAG_SELECTOR)) return false;
       return Boolean(target.closest(DRAG_SELECTOR));
     };
     document.addEventListener('mousedown', event => {
+      clearPendingDrag();
       if (event.button !== 0 || (event.detail !== 1 && event.detail !== 2) || !canDragTarget(event.target)) return;
       if (isMac && event.detail === 2) {
         macDblPos = { x: event.clientX, y: event.clientY };
@@ -62,8 +72,24 @@ import { persistClientSession } from './app/session.js';
       event.stopImmediatePropagation();
       if (event.detail === 2) {
         void window.SummonDesktop?.toggleMaximize?.().then(max => updateMaximizeButton(Boolean(max))).catch(() => {});
-      } else {
+      } else if (isMac) {
         void window.SummonDesktop?.startDragging?.();
+      } else {
+        const startX = event.screenX;
+        const startY = event.screenY;
+        const onMove = moveEvent => {
+          if ((moveEvent.buttons & 1) === 0) {
+            clearPendingDrag();
+            return;
+          }
+          if (Math.hypot(moveEvent.screenX - startX, moveEvent.screenY - startY) < DRAG_THRESHOLD_PX) return;
+          clearPendingDrag();
+          void window.SummonDesktop?.startDragging?.();
+        };
+        pendingDrag = { onMove };
+        window.addEventListener('mousemove', onMove, true);
+        window.addEventListener('mouseup', clearPendingDrag, true);
+        window.addEventListener('blur', clearPendingDrag);
       }
     }, true);
     if (isMac) {

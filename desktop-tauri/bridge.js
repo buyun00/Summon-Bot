@@ -107,7 +107,7 @@
       setTheme: dark => invoke('set_theme', { dark: Boolean(dark) }),
       checkForUpdates: () => invoke('check_update'),
       installUpdate: () => invoke('install_update'),
-      startDragging: () => invoke('plugin:window|start_dragging'),
+      startDragging: () => invoke('window_start_dragging'),
       minimizeWindow: () => invoke('window_minimize'),
       toggleMaximize: () => invoke('window_toggle_maximize'),
       closeWindow: () => invoke('window_close'),

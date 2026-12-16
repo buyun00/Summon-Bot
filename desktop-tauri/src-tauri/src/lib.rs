@@ -20,7 +20,10 @@ use state::{AppState, UpdateState};
 use updates::{
     launch_downloaded_installer_and_quit, open_manual_update_download, perform_check_update,
 };
-use windows::{animate_window_to_stage, hide_main_to_tray, show_main_window, theme_bg_color};
+use windows::{
+    animate_window_to_stage, hide_main_to_tray, show_main_window, start_window_dragging,
+    theme_bg_color,
+};
 
 #[tauri::command]
 fn desktop_info(
@@ -165,7 +168,7 @@ async fn install_update(
 #[tauri::command]
 fn window_start_dragging(window: WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
     verify_sender(&window, &state, false, true)?;
-    window.start_dragging().map_err(|e| e.to_string())
+    start_window_dragging(&window)
 }
 
 #[tauri::command]

@@ -409,6 +409,17 @@ pub(super) fn hide_main_to_tray(win: &WebviewWindow) {
     let _ = win.hide();
 }
 
+pub(super) fn start_window_dragging(win: &WebviewWindow) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        smooth_drag::start_dragging(win)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        win.start_dragging().map_err(|e| e.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

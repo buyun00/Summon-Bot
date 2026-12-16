@@ -59,7 +59,7 @@ test('intro bridge exposes only startup and shared update commands', async () =>
   assert.equal(desktop('popup-1').main, undefined);
 });
 
-test('main bridge preserves command arguments, one session retry, and the native drag plugin', async () => {
+test('main bridge preserves command arguments, one session retry, and custom window drag command', async () => {
   const { boot, main, calls, handlers } = desktop('main');
   assert.equal(boot, undefined);
   assert.equal(main.initialOnboardingStage, 'bot');
@@ -82,11 +82,11 @@ test('main bridge preserves command arguments, one session retry, and the native
   assert.deepEqual(calls, [
     ['desktop_ensure_session', {}], ['desktop_info', {}], ['set_theme', { dark: true }], ['pick_directory', {}],
     ['open_attachment', { url: '/api/attachments/file', name: 'file' }], ['morph_window', { stage: 'engine', duration: 500 }],
-    ['preview_desktop_intro', {}], ['check_update', {}], ['install_update', {}], ['plugin:window|start_dragging', {}],
+    ['preview_desktop_intro', {}], ['check_update', {}], ['install_update', {}], ['window_start_dragging', {}],
     ['window_minimize', {}], ['window_toggle_maximize', {}], ['window_close', {}], ['window_is_maximized', {}],
     ['read_dropped_file', { dropId: 'drop-2' }],
   ]);
-  const names = calls.map(([name]) => name === 'plugin:window|start_dragging' ? 'window_start_dragging' : name);
+  const names = calls.map(([name]) => name);
   assert.deepEqual(names.sort(), permissions('main').sort());
 });
 
