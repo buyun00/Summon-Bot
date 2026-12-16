@@ -213,6 +213,7 @@ export function expandHomePath(rawPath) {
 const BUNDLED_SYNC_META_FIELDS = Object.freeze([
   'short_label',
   'runtime_shape',
+  'supports_read_only',
   'protocol',
   'quota_script',
   'quota_mode',
@@ -273,6 +274,7 @@ function readEngineMeta(dir, fallbackId) {
       name,
       short_label: shortLabel,
       runtime_shape: runtimeShape,
+      ...(typeof raw.supports_read_only === 'boolean' ? { supports_read_only: raw.supports_read_only } : {}),
       summary: typeof raw.summary === 'string' ? raw.summary.trim() : '',
       protocol,
       command: typeof raw.command === 'string' && raw.command.trim() ? raw.command.trim() : null,

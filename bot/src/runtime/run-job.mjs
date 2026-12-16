@@ -7,7 +7,7 @@ import { roomIdForConversation } from './room-activity.mjs';
 import { stageInput } from './session-input.mjs';
 
 export class RunJobFactory {
-  constructor({ platform, model, dataRoot, gate, controls, ledger, presence, inspection, inboxes }) {
+  constructor({ platform, model, dataRoot, gate, controls, ledger, presence, inspection, inboxes, deepTrack = null }) {
     this.platform = platform;
     this.model = model;
     this.dataRoot = dataRoot;
@@ -15,6 +15,7 @@ export class RunJobFactory {
     this.controls = controls;
     this.ledger = ledger;
     this.presence = presence;
+    this.deepTrack = deepTrack;
     // Context projection has its own, smaller set of read and settlement operations.
     this.boundary = {
       platform, inboxes, stageInput, sessionHistory: runContext.sessionHistory,
@@ -28,6 +29,39 @@ export class RunJobFactory {
 
   binding(bot, conversation) {
     if (conversation.binding) return conversation.binding;
+    const isDeep = conversation.kind === 'room' && !conversation.session_id && conversation.track === 'deep';
+    if (isDeep) {
+      const roomId = conversation.space?.kind === 'room' ? conversation.space.id : null;
+      const sticky = roomId ? this.deepTrack?.get?.(roomId) : null;
+      const lockedTarget = sticky?.lead_bot_id === bot.id && sticky?.backend === 'chat'
+        ? sticky.target_snapshot
+        : this.platform.models.resolveDeepTrack?.(bot, { roomId });
+      if (lockedTarget?.mode === 'chat' && !this.platform.modelAccessBlocker(botRef(bot.id), lockedTarget.connection_id)) {
+        try {
+          const selection = {
+            connection_id: lockedTarget.connection_id,
+            id: lockedTarget.model_id,
+            thinking_level: lockedTarget.thinking_level ?? null,
+          };
+          const beforePct = lockedTarget.tank_id ? this.platform.models.tankPercentFor?.(lockedTarget.tank_id) : null;
+          return {
+            name: bot.name,
+            instructions: readBotInstructions(this.dataRoot, bot),
+            public_duty: bot.public_duty || '',
+            revision: bot.revision,
+            built_in_role: bot.built_in_role ?? null,
+            model: bindModel(this.model, selection, 'deep_discuss'),
+            deep_meta: {
+              candidate_key: lockedTarget.candidate_key || null,
+              tank_id: lockedTarget.tank_id || null,
+              before_tank_pct: beforePct,
+            },
+          };
+        } catch {
+          // Fall back gracefully to the normal conversation binding if the deep target became unavailable.
+        }
+      }
+    }
     const purpose = conversation.kind === 'fast_read' ? 'fast_read' : 'conversation';
     const resolved = this.platform.models.resolveForBot(bot, purpose);
     const blocker = this.platform.modelAccessBlocker(botRef(bot.id), resolved?.connection_id);
@@ -50,6 +84,7 @@ export class RunJobFactory {
   }
 
   activityCallbacks(bot, roomId, conversation, activityRef) {
+    const isDeep = conversation.kind === 'room' && !conversation.session_id && conversation.track === 'deep';
     return {
       onModelStep: ({ toolCount, lastTool, hasReceipt }) => {
         let text;
@@ -58,7 +93,7 @@ export class RunJobFactory {
             text = '正在核验执行结果';
           } else {
             const existing = roomId && this.presence.liveActivities.get(recordKey(roomId, bot.id));
-            text = existing?.phase === 'planned' && existing.text ? existing.text : '正在分析需求';
+            text = existing?.phase === 'planned' && existing.text ? existing.text : (isDeep ? '正在深度推演方案' : '正在分析需求');
           }
         } else if (lastTool === 'open_session') {
           const existing = roomId && this.presence.liveActivities.get(recordKey(roomId, bot.id));
@@ -66,7 +101,7 @@ export class RunJobFactory {
         } else if (lastTool === 'send') {
           text = '正在收尾';
         } else {
-          text = '正在分析结果，整理结论';
+          text = isDeep ? '正在综合线索深度推演方案' : '正在分析结果，整理结论';
         }
         this.presence.setLiveActivity(bot.id, roomId, {
           phase: 'thinking',
@@ -74,6 +109,9 @@ export class RunJobFactory {
           execution_ref: activityRef,
           conversation_id: conversation.id,
         });
+      },
+      onThinkingHeartbeat: () => {
+        this.presence.touchLiveActivity?.(bot.id, roomId, conversation.id);
       },
       onToolActivity: (name, args) => {
         const text = describeToolActivity(name, args, this.platform);

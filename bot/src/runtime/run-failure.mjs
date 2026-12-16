@@ -39,12 +39,14 @@ function retrySchedule(inbox, run, controller, error, code, latestRun) {
 }
 
 export class RunFailures {
-  constructor({ platform, ledger, controls, receipts, taskObserver, emit, clean }) {
+  constructor({ platform, ledger, controls, receipts, taskObserver, deepTrack = null, wake = null, emit, clean }) {
     this.platform = platform;
     this.ledger = ledger;
     this.controls = controls;
     this.receipts = receipts;
     this.taskObserver = taskObserver;
+    this.deepTrack = deepTrack;
+    this.wake = wake;
     this.emit = emit;
     this.clean = clean;
   }
@@ -79,6 +81,35 @@ export class RunFailures {
     const controlStopped = controller.signal.aborted && ['execution_paused', 'bot_paused', 'execution_interrupted'].includes(controller.signal.reason?.code);
     const stopped = controller.signal.aborted || code === 'execution_paused' || code === 'bot_paused' || code === 'execution_interrupted';
     const diagnostic = this.clean.error(cleanError(error));
+    const deepRecoverableCodes = new Set(['quota_exhausted', 'auth_expired', 'connection_forbidden', 'model_binding_changed', 'vision_unsupported_for_chat']);
+    if (!retry && !stopped && !roomRevoked && conversation.kind === 'room' && !conversation.session_id &&
+        conversation.track === 'deep' && deepRecoverableCodes.has(code)) {
+      const roomId = conversation.space?.id || null;
+      if (job.binding?.deep_meta?.candidate_key) {
+        this.platform.models?.markDeepCooldown?.(job.binding.deep_meta.candidate_key, code);
+      }
+      if (roomId) this.deepTrack?.exit?.(roomId, `fallback_${code}`, { onlyIfBotId: bot.id });
+      const pendingDeepRoutes = inbox.pending().filter(route => route.run_id === run.id && !route.wait_id);
+      if (pendingDeepRoutes.length && !inbox.hasOpenWaits(run.id)) {
+        inbox.store.transaction(() => {
+          for (const route of pendingDeepRoutes) {
+            const { event: _ev, ...stored } = route;
+            inbox.store.putRecord(R.route, {
+              ...stored,
+              run_id: null,
+              fast_read_decision: 'main',
+              fast_read_track: 'normal',
+              fast_read_deep_backend: null,
+            });
+          }
+          inbox.putRun({ id: run.id, state: 'cancelled', retry_at: null, error: diagnostic });
+        });
+        inbox.cleanupTerminalRun(conversation.id, run.id);
+        this.emit('engine.interrupted', { ...refs, ...diagnostic, deep_fallback: 'normal' });
+        this.wake?.();
+        return;
+      }
+    }
     const finalState = retry ? 'retry' : roomRevoked ? 'access_revoked' : explicitInterrupt ? 'stopped' : stopped ? 'interrupted' : 'suspended';
     inbox.putRun({ id: run.id, state: finalState,
       retry_at: retryAt ? new Date(retryAt).toISOString() : null,

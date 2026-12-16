@@ -34,6 +34,7 @@ internal fun ModelEditor.Routing() {
                     }
                     if (configuredConnections.isNotEmpty()) {
                         WorkStyle()
+                        DeepDiscuss(configuredConnections, enabledEngines)
                         Roles(routing, configuredConnections)
                     }
                     if (enabledEngines.isNotEmpty()) EngineTiers(enabledEngines)
@@ -73,6 +74,90 @@ private fun ModelEditor.WorkStyle() {
                                 "/api/model-settings/routing",
                                 "POST",
                                 SummonJson.obj("workStyle" to SummonJson.Str(styleKey), "merge" to SummonJson.Bool(true)),
+                            )
+                        }
+                    })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelEditor.DeepDiscuss(configuredConnections: List<SummonJson>, enabledEngines: List<SummonJson>) {
+    with(form) {
+        val deepLabel = data["effectiveDeepTrack"]["label"].string.orEmpty().ifBlank { "自动托管（推荐）" }
+        var menuOpen by remember { mutableStateOf(false) }
+        Box {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(palette.surfaceElevated)
+                    .clickable(enabled = !busy) { menuOpen = true }.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("方案深思", style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.width(12.dp))
+                Text(deepLabel, color = palette.textSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, modifier = Modifier.heightIn(max = 320.dp)) {
+                DropdownMenuItem(text = { Text("自动托管（推荐 · 按家底与油箱择优）") }, onClick = {
+                    menuOpen = false
+                    perform {
+                        data = store.request(
+                            "/api/model-settings/routing",
+                            "POST",
+                            SummonJson.obj("deepDiscuss" to SummonJson.obj("mode" to SummonJson.Str("auto")), "merge" to SummonJson.Bool(true)),
+                        )
+                    }
+                })
+                DropdownMenuItem(text = { Text("关闭（始终仅用常规主脑）") }, onClick = {
+                    menuOpen = false
+                    perform {
+                        data = store.request(
+                            "/api/model-settings/routing",
+                            "POST",
+                            SummonJson.obj("deepDiscuss" to SummonJson.obj("mode" to SummonJson.Str("off")), "merge" to SummonJson.Bool(true)),
+                        )
+                    }
+                })
+                configuredConnections.filter { !isVisionUnsupported(it) }.forEach { conn ->
+                    val cid = conn["id"].stringValue
+                    val cname = conn["name"].stringValue
+                    val cmodel = conn["model"].stringValue
+                    DropdownMenuItem(text = { Text("聊天 · $cname · $cmodel") }, onClick = {
+                        menuOpen = false
+                        perform {
+                            data = store.request(
+                                "/api/model-settings/routing",
+                                "POST",
+                                SummonJson.obj(
+                                    "deepDiscuss" to SummonJson.obj(
+                                        "mode" to SummonJson.Str("chat"),
+                                        "connection_id" to SummonJson.Str(cid),
+                                        "model" to SummonJson.Str(cmodel),
+                                        "thinking_level" to SummonJson.Null,
+                                    ),
+                                    "merge" to SummonJson.Bool(true),
+                                ),
+                            )
+                        }
+                    })
+                }
+                enabledEngines.forEach { eng ->
+                    val eid = eng["id"].stringValue
+                    val ename = eng["name"].stringValue
+                    DropdownMenuItem(text = { Text("工作引擎只读热会话 · $ename") }, onClick = {
+                        menuOpen = false
+                        perform {
+                            data = store.request(
+                                "/api/model-settings/routing",
+                                "POST",
+                                SummonJson.obj(
+                                    "deepDiscuss" to SummonJson.obj(
+                                        "mode" to SummonJson.Str("engine"),
+                                        "engine_id" to SummonJson.Str(eid),
+                                    ),
+                                    "merge" to SummonJson.Bool(true),
+                                ),
                             )
                         }
                     })

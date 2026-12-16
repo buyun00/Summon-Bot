@@ -82,6 +82,34 @@ function permissionFallback(stage, connectionId) {
       `发送快读请求前，模型连接 ${connectionId} 的权限检查未通过（平台 403）。消息已转交群主对话。` };
 }
 
+const TRIVIAL_ACK_RE = /^(?:好(?:的|吧|呀|啊|滴)?|行(?:的|吧)?|收到|明白|了解|知道了|ok|okay|yes|yep|no|nope|嗯+|哦+|谢谢|多谢|辛苦了?|可以|没问题|继续|改吧|发吧|开工|执行|动手|开始吧?)[!！。.~～?？]*$/i;
+const DEEP_CUE_RE = /(?:方案|架构|设计|重构|权衡|对比|比较|取舍|怎么(?:设计|做|搞|实现|兼顾|解决|选|规划|拆)|如何(?:设计|实现|兼顾|选型|重构)|思路|讨论|聊一?聊|想法|建议|优缺点|利弊|策略|机制|原理|评估|评审|根因|为什么会)/i;
+
+function looksWorthDeepEval(batch, directMainIds, msgById, activeSelfDeep) {
+  if (activeSelfDeep) return true;
+  for (const route of batch) {
+    if (!directMainIds.has(route.event_id)) continue;
+    const ev = route.event;
+    const stored = msgById.get(route.event_id);
+    const authorKind = ev?.author?.kind || (stored?.senderId === 'user' ? 'user' : 'other');
+    if (authorKind !== 'user') continue;
+    const text = String(ev?.text ?? stored?.content ?? '').trim();
+    if (!text) continue;
+    if (TRIVIAL_ACK_RE.test(text)) continue;
+    if (DEEP_CUE_RE.test(text) || text.length >= 18) return true;
+  }
+  return false;
+}
+
+function batchHasImages(batch, msgById, room) {
+  if (Array.isArray(room?.pins) && room.pins.some(p => p?.kind === 'file' || p?.kind === 'workspace_file')) return true;
+  for (const route of batch) {
+    const atts = route.event?.attachments || msgById?.get?.(route.event_id)?.attachments || [];
+    if (Array.isArray(atts) && atts.some(a => String(a?.mimeType || a?.mime_type || '').startsWith('image/'))) return true;
+  }
+  return false;
+}
+
 function buildTaskOwnershipMaps(roomTasks) {
   const list = Array.isArray(roomTasks) ? roomTasks : [];
   const taskOwnerById = new Map(list.map(t => [t.id, t.owner_bot_id]));
@@ -462,9 +490,11 @@ export class FastReadRuntime {
       const fallbackContext = { msgById, roomTasks };
       const fallbackRouteForId = this.makeFallbackRouteResolver(bot.id, roomId, batch, fallbackContext);
       const selfMainJobEarly = this.runtime.activeRoomMainJob?.(bot.id, roomId) || null;
+      const selfRoleEarly = liveBot.built_in_role?.id || 'default';
       let preResolvedDecisions = null;
       let evalBatch = batch;
       let evalEventIds = eventIds;
+      const forcedMainIds = new Set();
 
       if (!namingContext) {
         const activeSessions = this.listActiveSessions(bot, roomId);
@@ -484,32 +514,48 @@ export class FastReadRuntime {
         } = classifyBatchTargets(batch, bot.id, msgById, roomTasks, { isGroupLead, hasSpecialistMember });
 
         if (allExplicitlyMentionedOthersUnrelated) {
-          const quietDecisions = new Map(eventIds.map(id => [id, { route: 'quiet', activity: null, fallback: false }]));
+          const quietDecisions = new Map(eventIds.map(id => [id, { route: 'quiet', track: 'normal', activity: null, fallback: false }]));
           await this.commitDecisions(inbox, bot, room, batch, quietDecisions, null, check);
           return;
         }
         if (!selfMainJobEarly && directMainIds.size > 0) {
-          const activity = directFromUser
-            ? '正在查看你的消息'
-            : (directFromKickoff ? '正在承接新群开场任务' : '正在承接同伴交接');
-          const resolvedMap = new Map();
-          for (const id of directMainIds) resolvedMap.set(id, { route: 'main', activity, fallback: false });
-          for (const id of directQuietIds) resolvedMap.set(id, { route: 'quiet', activity: null, fallback: false });
-          if (needsEvalRoutes.length === 0) {
-            await this.commitDecisions(inbox, bot, room, batch, resolvedMap, null, check);
-            return;
+          const existingDeep = this.runtime.deepTrack?.get?.(roomId) || null;
+          const activeSelfDeep = Boolean(existingDeep && existingDeep.lead_bot_id === bot.id);
+          const deepAvailable = selfRoleEarly !== eggbotRole && directFromUser && (
+            activeSelfDeep || (this.platform.models?.resolveDeepTrack?.(liveBot, { roomId })?.mode !== 'none')
+          );
+          const needsDeepClassify = deepAvailable && looksWorthDeepEval(batch, directMainIds, msgById, activeSelfDeep);
+
+          if (needsDeepClassify) {
+            for (const id of directMainIds) forcedMainIds.add(id);
+            const resolvedQuiet = new Map();
+            for (const id of directQuietIds) resolvedQuiet.set(id, { route: 'quiet', track: 'normal', activity: null, fallback: false });
+            if (resolvedQuiet.size) preResolvedDecisions = resolvedQuiet;
+            evalBatch = batch.filter(r => !directQuietIds.has(r.event_id));
+            evalEventIds = evalBatch.map(r => r.event_id);
+          } else {
+            const activity = directFromUser
+              ? '正在查看你的消息'
+              : (directFromKickoff ? '正在承接新群开场任务' : '正在承接同伴交接');
+            const resolvedMap = new Map();
+            for (const id of directMainIds) resolvedMap.set(id, { route: 'main', track: 'normal', activity, fallback: false });
+            for (const id of directQuietIds) resolvedMap.set(id, { route: 'quiet', track: 'normal', activity: null, fallback: false });
+            if (needsEvalRoutes.length === 0) {
+              await this.commitDecisions(inbox, bot, room, batch, resolvedMap, null, check);
+              return;
+            }
+            // Mixed batch: preserve directMain/directQuiet decisions and run fast_read only on remaining ambiguous items.
+            preResolvedDecisions = resolvedMap;
+            evalBatch = needsEvalRoutes;
+            evalEventIds = needsEvalRoutes.map(r => r.event_id);
           }
-          // Mixed batch: preserve directMain/directQuiet decisions and run fast_read only on remaining ambiguous items.
-          preResolvedDecisions = resolvedMap;
-          evalBatch = needsEvalRoutes;
-          evalEventIds = needsEvalRoutes.map(r => r.event_id);
         } else if (allDirectedToOthers && activeSessions.length === 0 && !selfMainJobEarly) {
-          const quietDecisions = new Map(eventIds.map(id => [id, { route: 'quiet', activity: null, fallback: false }]));
+          const quietDecisions = new Map(eventIds.map(id => [id, { route: 'quiet', track: 'normal', activity: null, fallback: false }]));
           await this.commitDecisions(inbox, bot, room, batch, quietDecisions, null, check);
           return;
         } else if (!selfMainJobEarly && activeSessions.length === 0 && directQuietIds.size > 0 && needsEvalRoutes.length > 0) {
           const resolvedMap = new Map();
-          for (const id of directQuietIds) resolvedMap.set(id, { route: 'quiet', activity: null, fallback: false });
+          for (const id of directQuietIds) resolvedMap.set(id, { route: 'quiet', track: 'normal', activity: null, fallback: false });
           preResolvedDecisions = resolvedMap;
           evalBatch = needsEvalRoutes;
           evalEventIds = needsEvalRoutes.map(r => r.event_id);
@@ -671,8 +717,14 @@ export class FastReadRuntime {
 
       const parsed = parseFastReadResponse(answer, evalEventIds, namingContext, fallbackRouteForId, openPromptIds);
       const mergedDecisions = preResolvedDecisions ? new Map(preResolvedDecisions) : new Map();
-      for (const [id, decision] of parsed.decisions.entries()) mergedDecisions.set(id, decision);
-      const commitResult = await this.commitDecisions(inbox, bot, room, batch, mergedDecisions, answer.roomCacheThroughMessageId, check, parsed.reason, null, parsed.ok ? parsed.naming : null);
+      for (const [id, decision] of parsed.decisions.entries()) {
+        if (forcedMainIds.has(id) && decision.route !== 'main') {
+          mergedDecisions.set(id, { ...decision, route: 'main', activity: decision.activity || '正在查看你的消息' });
+        } else {
+          mergedDecisions.set(id, decision);
+        }
+      }
+      const commitResult = await this.commitDecisions(inbox, bot, room, batch, mergedDecisions, answer.roomCacheThroughMessageId, check, parsed.reason, null, parsed.ok ? parsed.naming : null, msgById);
       const committedSet = new Set(commitResult?.committedEventIds || []);
       const allEvalCommitted = evalEventIds.length > 0 && evalEventIds.every(id => committedSet.has(id));
 
@@ -792,7 +844,7 @@ export class FastReadRuntime {
     await this.commitDecisions(inbox, bot, room, batch, decisions, null, check, `${code}: ${message}`, diagnostic);
   }
 
-  async commitDecisions(inbox, bot, room, batch, decisions, cacheThroughMessageId, check, fallbackReason = null, diagnostic = null, naming = null) {
+  async commitDecisions(inbox, bot, room, batch, decisions, cacheThroughMessageId, check, fallbackReason = null, diagnostic = null, naming = null, msgById = null) {
     const roomId = room.id;
     check();
 
@@ -803,13 +855,59 @@ export class FastReadRuntime {
     let maxQuietPos = null;
     let plannedActivity = null;
 
+    const liveBot = this.platform.store.get('platform-bots', bot.id) || bot;
+    const isEggBot = (liveBot.built_in_role?.id || 'default') === eggbotRole;
+    const liveRoom = this.platform.store.get('rooms', roomId) || room;
+    let batchWantsDeep = false;
+    let batchHasMain = false;
+    let explicitlyAddressed = false;
+    for (const route of batch) {
+      const dec = decisions.get(route.event_id);
+      if (dec?.route === 'main') {
+        batchHasMain = true;
+        if (dec.track === 'deep') batchWantsDeep = true;
+        const mentions = route.event?.mentions || msgById?.get?.(route.event_id)?.mentions || [];
+        if (Array.isArray(mentions) && mentions.includes(bot.id)) explicitlyAddressed = true;
+      }
+    }
+
+    let resolvedTrack = 'normal';
+    let resolvedDeepBackend = null;
+    const deepTrack = this.runtime.deepTrack || null;
+    if (!isEggBot && batchHasMain && deepTrack) {
+      if (batchWantsDeep) {
+        const existing = deepTrack.get(roomId);
+        const occupiedByPeer = Boolean(existing && existing.lead_bot_id !== bot.id);
+        if (!occupiedByPeer || explicitlyAddressed) {
+          if (existing && existing.lead_bot_id === bot.id) {
+            deepTrack.touch(roomId);
+            resolvedTrack = 'deep';
+            resolvedDeepBackend = existing.backend;
+          } else {
+            const hasImages = batchHasImages(batch, msgById, liveRoom);
+            const target = this.platform.models?.resolveDeepTrack?.(liveBot, { roomId, hasImages });
+            if (target && target.mode !== 'none') {
+              const entered = deepTrack.enter(roomId, bot.id, target);
+              if (entered) {
+                resolvedTrack = 'deep';
+                resolvedDeepBackend = entered.backend;
+              }
+            }
+          }
+        }
+      } else {
+        // Explicit normal route for the current deep lead cleanly exits the sticky deep window.
+        deepTrack.exit(roomId, 'switched_to_normal', { onlyIfBotId: bot.id });
+      }
+    }
+
     inbox.store.transaction(() => {
       for (const route of batch) {
         const live = inbox.store.getRecord(R.route, route.id);
         if (!live || live.state !== 'pending' || live.run_id || live.fast_read_decision) continue;
         const seq = route.event?.sequence ?? 0;
         if (!maxSeqRoute || seq > (maxSeqRoute.event?.sequence ?? 0)) maxSeqRoute = route;
-        const decision = decisions.get(route.event_id) || { route: 'main', activity: null, fallback: true };
+        const decision = decisions.get(route.event_id) || { route: 'main', track: 'normal', activity: null, fallback: true };
         if (decision.route === 'quiet') {
           inbox.store.putRecord(R.route, {
             ...live,
@@ -827,6 +925,8 @@ export class FastReadRuntime {
           inbox.store.putRecord(R.route, {
             ...live,
             fast_read_decision: 'main',
+            fast_read_track: resolvedTrack,
+            ...(resolvedDeepBackend ? { fast_read_deep_backend: resolvedDeepBackend } : {}),
             ...(decision.fallback ? { fast_read_fallback: true } : {}),
             ...(decision.fallback && diagnostic ? { fast_read_diagnostic: diagnostic } : {}),
             fast_read_at: now(),
@@ -864,9 +964,15 @@ export class FastReadRuntime {
       for (const eventId of mainEventIds) {
         this.platform.room?.ackMessage?.(roomId, eventId, bot.id, '收到');
       }
+      const deepDefaultActivity = resolvedDeepBackend === 'engine' && liveRoom?.workspace
+        ? '正在结合源码深度推演方案'
+        : '正在深度推演方案';
+      const displayActivity = resolvedTrack === 'deep'
+        ? (plannedActivity && /深|推演|方案|架构/.test(plannedActivity) ? plannedActivity : deepDefaultActivity)
+        : (plannedActivity || '正在分析需求');
       this.runtime.setLiveActivity?.(bot.id, roomId, {
         phase: 'planned',
-        text: plannedActivity || '正在分析需求',
+        text: displayActivity,
       });
     } else {
       this.runtime.clearLiveActivity?.(bot.id, roomId, ['fast_read']);

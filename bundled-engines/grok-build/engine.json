@@ -3,6 +3,7 @@
   "name": "Grok Build",
   "short_label": "Grok",
   "runtime_shape": "session",
+  "supports_read_only": true,
   "summary": "xAI Grok Build CLI：代码开发、实时工程调研与自动化脚本任务",
   "command": "grok",
   "script": "bridge.mjs",

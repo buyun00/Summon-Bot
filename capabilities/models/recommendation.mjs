@@ -1,6 +1,7 @@
 import { connectionModel, connectionRuntime, grokProxyHeaders, modelChoices, modelPurposes, engineTiers,
   defaultEngineTiers, INTERNAL_MANAGED_PURPOSES, resolveSemanticThinkingLevel, resolveModelSemanticThinking,
   validateModelPurpose } from '../../bot/src/agent/connections.mjs';
+import { pickBalancedChatModel } from './deep-resolver.mjs';
 import { validThinkingLevel } from './routing.mjs';
 
 const VISION_REQUIRED_PURPOSES = new Set(['conversation', 'pi_session']);
@@ -20,7 +21,9 @@ function suggestRoles(chatInventory, catalog) {
     } else if (role === 'pi_session') {
       chosen = findRe(/reasoner|sol|opus|pro|sonnet|flash|terra/i) || models.find(m => m.id === conn.currentModel) || models[0];
     } else {
-      chosen = models.find(m => m.id === conn.currentModel) || findRe(/terra|sonnet|flash|chat|grok-4/i) || models[0];
+      chosen = pickBalancedChatModel(models, { requireVision: true, currentModel: conn.currentModel })
+        || models.find(m => m.id === conn.currentModel)
+        || models[0];
     }
     const modelId = chosen?.id || conn.currentModel || ids[0] || '';
     const rawConn = catalog.connections.find(c => c.id === conn.id);

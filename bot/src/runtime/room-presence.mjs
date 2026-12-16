@@ -105,6 +105,25 @@ export class RoomPresence {
     if (changed) this.emit('execution', roomId ? { room_id: roomId } : null);
   }
 
+  touchLiveActivity(botId, roomId, conversation_id = null) {
+    const timestamp = now();
+    let changed = false;
+    if (conversation_id && this.conversationActivities.has(conversation_id)) {
+      const entry = this.conversationActivities.get(conversation_id);
+      entry.updated_at = timestamp;
+      changed = true;
+    }
+    if (roomId && botId) {
+      const key = recordKey(roomId, botId);
+      const entry = this.liveActivities.get(key);
+      if (entry) {
+        entry.updated_at = timestamp;
+        changed = true;
+      }
+    }
+    if (changed) this.emit('execution', roomId ? { room_id: roomId } : null);
+  }
+
   clearLiveActivity(botId, roomId, phases = null, conversation_id = null) {
     let changed = false;
     if (conversation_id && this.conversationActivities.has(conversation_id)) {
@@ -157,6 +176,7 @@ export class RoomPresence {
     // 1. Live active sessions in this room (Codex, CLI, MCP, Pi)
     for (const session of sessions || this.platform.executions.liveSessions()) {
       if (session.authority_revoked || session.control?.state !== 'active') continue;
+      if (session.internal_deep_discuss === true) continue;
       if (!liveSessionStatuses.has(session.status)) continue;
       const matchRoom = session.origin_room?.id === roomId
         || (session.source_space?.kind === 'room' && session.source_space.id === roomId)

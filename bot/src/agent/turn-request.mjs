@@ -51,6 +51,7 @@ export async function prepareRequest(turn, request, compress) {
       turn.cycleClosedTask = false;
       turn.cycleDispatchedWork = false;
       job.cycleOpenedSession = false;
+      job.cycleEnteredExecution = false;
     }
     turn.authorizedView = turn.boundary.view_revision;
     if (inbox.run(runId).view_revision !== turn.authorizedView) inbox.putRun({ id: runId, view_revision: turn.authorizedView });
@@ -159,7 +160,7 @@ function collectRequestInputs(turn) {
 }
 
 function buildRequestTail(turn, { sameRun, currentUserName, forkPublicTail, roomInputs, fresh }) {
-  const { engine, job, isRoomConversation, isPiSession, isEggBot, isPiToolsExhausted, tools, systemBase, binding, conversation } = turn;
+  const { engine, job, isRoomConversation, isDeepDiscuss, isPiSession, isEggBot, isPiToolsExhausted, tools, systemBase, binding, conversation } = turn;
   const { newFacts, duty, currentFolderBundle } = collectPromptContext(engine.platform, job, {
     boundaryFacts: turn.boundary.facts, authorizedView: turn.authorizedView, sameRun, currentUserName, isRoomConversation, isPiSession, isEggBot,
   });
@@ -183,7 +184,7 @@ function buildRequestTail(turn, { sameRun, currentUserName, forkPublicTail, room
   ];
   const system = buildSystemMessage(
     piToolsExhausted ? { ...systemBase, toolsAdded: [] } : systemBase,
-    { isRoomConversation, binding, duty, botId: conversation.bot_id, folderBundle: currentFolderBundle },
+    { isRoomConversation, isDeepDiscuss, binding, duty, botId: conversation.bot_id, folderBundle: currentFolderBundle },
   );
   return { requestTools, system, tail };
 }

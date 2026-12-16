@@ -163,10 +163,26 @@ function syncRoutingDraft(data) {
       };
     }
   }
+  const rawDeep = data?.deepDiscuss && typeof data.deepDiscuss === 'object' ? data.deepDiscuss : { mode: 'auto' };
+  const deepMode = ['auto', 'off', 'chat', 'engine'].includes(rawDeep.mode) ? rawDeep.mode : 'auto';
+  const deepConn = deepMode === 'chat'
+    ? (configured.find(c => c.id === rawDeep.connection_id) || defaultConn)
+    : defaultConn;
+  const deepEngine = deepMode === 'engine'
+    ? ((data?.enabledEngines || []).find(e => e.id === rawDeep.engine_id) || (data?.enabledEngines || [])[0] || null)
+    : ((data?.enabledEngines || [])[0] || null);
   view.routingDraft = {
     workStyle,
     roles,
     engines,
+    deepDiscuss: {
+      mode: deepMode,
+      connection_id: deepConn?.id || '',
+      model: deepMode === 'chat' ? (rawDeep.model || deepConn?.model || '') : (deepMode === 'engine' ? (rawDeep.model || '') : ''),
+      thinking_level: deepMode === 'chat' ? (rawDeep.thinking_level || '') : '',
+      engine_id: deepEngine?.id || '',
+      effort: deepMode === 'engine' ? (rawDeep.effort || '') : '',
+    },
     autoGrantPurposeConnections: data?.autoGrantPurposeConnections !== false,
   };
 }

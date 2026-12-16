@@ -43,7 +43,7 @@ function stopRoomRuns(inbox, roomConvIds, message) {
 }
 
 export class RoomShutdown {
-  constructor({ platform, directory, active, inspection, controls, receipts, ledger, fastRead, reflection }) {
+  constructor({ platform, directory, active, inspection, controls, receipts, ledger, fastRead, reflection, deepEngineRunner = null, deepTrack = null }) {
     this.platform = platform;
     this.directory = directory;
     this.active = active;
@@ -53,6 +53,8 @@ export class RoomShutdown {
     this.ledger = ledger;
     this.fastRead = fastRead;
     this.reflection = reflection;
+    this.deepEngineRunner = deepEngineRunner;
+    this.deepTrack = deepTrack;
   }
 
   async stopConversation(id, { suppressReceipt = false } = {}) {
@@ -121,6 +123,8 @@ export class RoomShutdown {
     if (!roomId) return;
     await this.fastRead()?.stopRoom?.(roomId);
     await this.reflection()?.stopRoom?.(roomId);
+    await this.deepEngineRunner?.()?.stopRoom?.(roomId);
+    this.deepTrack?.clearRoom?.(roomId);
     const botIds = new Set([...this.directory.inboxes.keys(), ...memberIds.filter(id => id && id !== 'user')]);
     const latestMsg = this.platform.room?.lastSavedMessage?.get(roomId) ?? null;
     const ts = now();

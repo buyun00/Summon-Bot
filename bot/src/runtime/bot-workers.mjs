@@ -7,7 +7,7 @@ import { TaskObserver } from './task-observer.mjs';
 import { RoomDreamer } from './room-dreamer.mjs';
 
 export class BotWorkers {
-  start({ model, platform, usage, clean, emit, gate, jobs, presence, ledger, wake }) {
+  start({ model, platform, usage, clean, emit, gate, jobs, presence, ledger, deepTrack = null, wake }) {
     this.engine = new BotEngine({
       model, platform, usage, toolSpecs: tools, emit, clean,
       reportUsageError: () => {
@@ -18,7 +18,7 @@ export class BotWorkers {
     const shared = { platform, model, engine: this.engine };
     const consumeDeliveries = (inbox, ids) => ledger.consumeDeliveries(inbox, ids);
     this.fastRead = new FastReadRuntime({
-      ...shared, clean, emit, wake, consumeDeliveries,
+      ...shared, clean, emit, wake, consumeDeliveries, deepTrack,
       get draining() { return gate.draining; },
       get closed() { return gate.closed; },
       checkInstallation: () => gate.checkInstallation(),

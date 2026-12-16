@@ -16,10 +16,12 @@ async function run(payload) {
   const promptFile = join(tmpdir(), `summon-grok-${randomUUID()}.txt`);
   await writeFile(promptFile, String(payload.text || ''), { mode: 0o600 });
 
+  const readOnly = payload.sandbox === 'read-only' || payload.readOnly === true;
   const args = [
     '--prompt-file', promptFile,
     '--output-format', payload.outputFormat || 'streaming-json',
     '--no-auto-update',
+    ...(readOnly ? ['--permission-mode', 'plan', '--sandbox', 'enabled'] : []),
     ...(payload.sessionId ? ['--resume', String(payload.sessionId)] : []),
     ...(Array.isArray(payload.extraArgs) ? payload.extraArgs.map(String) : []),
   ];

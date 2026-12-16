@@ -153,8 +153,9 @@ export class ExecutionLifecycle {
     this.emit('room', { id: room.id });
     this.emit('execution', { room_id: room.id });
 
-    // Stop fast reads before taking a snapshot. Conversations may stop their own sessions.
+    // Stop fast reads and internal deep-discuss engine runs before taking a snapshot.
     await this.getRuntime()?.fastRead?.stopRoom?.(room.id);
+    await this.getRuntime()?.deepEngineRunner?.stopRoom?.(room.id);
 
     const conversations = this.store.db.prepare(`SELECT data FROM records WHERE kind='platform-conversations'
       AND json_extract(data,'$.space.kind')='room' AND json_extract(data,'$.space.id')=? ORDER BY created_at,rowid`)

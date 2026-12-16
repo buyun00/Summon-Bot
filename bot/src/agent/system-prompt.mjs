@@ -88,7 +88,13 @@ function buildBotIdentityHeader({ binding, botId, roleId, isRoomConversation }) 
   return `## 你的唯一身份（不可串台）\n${lines.join('\n')}`;
 }
 
-export function buildSystemSections({ isRoomConversation, binding, duty, botId, folderBundle }) {
+const deepDiscussPresentationRule = [
+  '## 深度方案讨论模式（自动触发，充分思考、绝不刷屏）',
+  '- 当前处于**深度方案讨论轨**：请从第一性原理彻底推演方案边界、关键取舍、隐蔽隐患与长期账单，不要为省字数而敷衍略过。',
+  '- **直出防刷屏分层纪律**：简短追问回应（约 ≤600 字）直接放 `text` 自然对话；长篇结构化方案、多方案对比表或完整架构设计稿，**`text` 只写 3–6 行精炼核心结论、工程立场与需要用户拍板的问题（绝不把待拍板问题藏进折叠区）**，把完整结构化方案、详细推导、利弊对比与技术细节全部放进默认折叠的 `details` 字段。',
+].join('\n');
+
+export function buildSystemSections({ isRoomConversation, isDeepDiscuss = false, binding, duty, botId, folderBundle }) {
   const roleId = binding.built_in_role?.id || 'default';
   const identityHeader = buildBotIdentityHeader({ binding, botId, roleId, isRoomConversation });
 
@@ -104,7 +110,12 @@ export function buildSystemSections({ isRoomConversation, binding, duty, botId, 
   }
 
   if (isRoomConversation) {
-    const shared = [hardBoundaries, chatMainBrainPrompt, roomProtocolCompact].join('\n\n');
+    const shared = [
+      hardBoundaries,
+      chatMainBrainPrompt,
+      roomProtocolCompact,
+      ...(isDeepDiscuss ? [deepDiscussPresentationRule] : []),
+    ].join('\n\n');
     const identityParts = [identityHeader];
     if (binding.instructions) identityParts.push(`## 你的个人性格、视角与专属指令\n${binding.instructions}`);
     if (duty) identityParts.push(`## 你的角色定位与职责边界\n${duty}`);

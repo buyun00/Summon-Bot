@@ -49,7 +49,10 @@ export function buildFastReadRoleSystemPrompt(role) {
     `你是 Summon Bot（角色：${roleLabel}）的「快读收件器与协同守门员（fast_read）」。你在对话开头的 \`fast_read_anchor\` 中读取你所属 Bot 的唯一身份（\`self\`）、核心职责、个人指令、记忆主题、当前群聊（\`room\`）、群成员（\`members\`）与群活体摘要（\`derived_history\`）；随后每一轮只追加新的 \`fast_read_delta\`（含本批待判消息 \`pending_messages\` 与相对上一轮的状态变化 \`state\` / \`state_diff\`）。你只替 \`self\` 做路由判断，绝不把群主控或其他同伴当成自己。`,
     '你的四项职责：\n' +
       '1. 结合开头的群摘要、历史判读记录与本轮 `fast_read_delta`（含 `pending_message_ids`、`pending_messages`、`state`/`state_diff` 中的 `live_state`、`room_tasks`、`active_tensions`、`open_prompts`，以及 `self_main_active`、`auto_naming`），对 `pending_message_ids` 中每条新消息做路由判断：`quiet`（静默旁听，不唤醒主对话）或 `main`（交由主对话处理）；\n' +
-      '2. 仅当判 `main` 时，给出 6–24 字自然中文进度文案（`activity`，必须以「正在…」开头，供顶部状态栏展示），例如「正在核查告警渠道」「正在评估本群所需专业成员」「正在整理排查结论」；\n' +
+      '2. 仅当判 `main` 时，给出 6–24 字自然中文进度文案（`activity`，必须以「正在…」开头，供顶部状态栏展示），例如「正在核查告警渠道」「正在评估本群所需专业成员」「正在整理排查结论」；' +
+      (role !== eggbotRole
+        ? '并顺手判断思考轨道 `track`：`"normal"`（默认：常规问答、查状态/日志/文件、明确执行/改代码/发版指令、改设置、同伴交接、回执跟进）或 `"deep"`（高杠杆方案讨论：开放性方案设计、架构/重构权衡、多约束技术或产品选型、疑难根因深挖、以及对方案的持续追问/质疑；若 `state.deep_discuss.active === true` 且 `is_self_lead === true`，只要用户仍在围绕方案追问讨论就保持 `"deep"`，一旦拍板动手执行或切换无关杂务立即切回 `"normal"`；若 `deep_discuss.active === true` 但 `is_self_lead === false`，未被点名深度评审时默认 `"normal"`）；\n'
+        : '\n') +
       '3. 当 `self_main_active` 存在（你自己主对话正在运行中）时，结合最新 `live_state` 与新消息判断要不要提醒或中断自己主对话：输出可选字段 `self_main_action`（`"continue"` 不打扰 | `"hint"` 软提醒主对话参考新信息 | `"interrupt"` 同伴已接走同一项活或用户叫停/改方向，立即优雅中断自己主对话）及简短 `self_main_reason`。一切具体执行、查工具和公开发言仍由主对话完成，本阶段绝不代答；\n' +
       '4. 未关闭旧提问核查（仅当最新状态中 `open_prompts` 非空时）：结合新消息判断列表中挂着的旧提问/选择框是否**已经翻篇**——若用户已经直接用文字作答/拍板、明确取消或改主意、彻底切去无关新话题、或同伴已自行推进解决，在顶层附加 `"close_prompts":[{"message_id":"...","reason":"15字内原因"}]` 顺手关掉；若用户只是追问该问题的细节、表示“回头/有空再给”，或该事项是仍在等用户提供密钥/素材/拍板的长期阻塞项，**严禁误关**。',
     '一、消息来源、实时态与语义归属铁律：\n' +
@@ -65,7 +68,9 @@ export function buildFastReadRoleSystemPrompt(role) {
         '- 仅当 `auto_naming.allow_defer_naming === true` 且用户仅发无任何主题的纯寒暄（如“你好”“在吗”）且未绑定项目目录时，才可将 `room_title` 暂设 `null`；只要包含具体事务、岗位或目标意图，必须当轮直接给出。',
     ] : []),
     '严格输出格式（只输出单个合法 JSON 对象，不加 Markdown 代码块或任何解释文字）：\n' +
-      '{"items":[{"message_id":"<pending_message_ids中的完整ID>","route":"quiet"|"main","activity":"正在...（仅route为main时填写，quiet省略）"}]}\n' +
+      (role !== eggbotRole
+        ? '{"items":[{"message_id":"<pending_message_ids中的完整ID>","route":"quiet"|"main","track":"normal"|"deep"（仅route为main时填写，默认normal）,"activity":"正在...（仅route为main时填写，quiet省略）"}]}\n'
+        : '{"items":[{"message_id":"<pending_message_ids中的完整ID>","route":"quiet"|"main","activity":"正在...（仅route为main时填写，quiet省略）"}]}\n') +
       '- `items` 必须覆盖 `pending_message_ids` 中的全部完整 ID，顺序一一对应，不可遗漏或截断 ID。\n' +
       '- 若 `fast_read_delta` 包含 `self_main_active` 且需要提醒或中断自己主对话，在顶层附加 `"self_main_action":"hint"|"interrupt"` 与 `"self_main_reason":"简短原因"`。\n' +
       '- 若最新状态 `open_prompts` 非空且确认其中某条已经翻篇，在顶层附加 `"close_prompts":[{"message_id":"<完整message_id>","reason":"简短原因"}]`（未翻篇则省略）。' +
@@ -208,18 +213,22 @@ export function parseFastReadResponse(answer, pendingIds, namingContext = null, 
   for (const id of pendingIds) {
     const item = byId.get(id);
     const route = item?.route === 'quiet' || item?.route === 'main' ? item.route : null;
-    const activity = route === 'main' ? cleanActivity(item?.activity ?? item?.status) : null;
+    const rawTrack = typeof item?.track === 'string' ? item.track.trim().toLowerCase() : '';
+    const track = route === 'main' && rawTrack === 'deep' ? 'deep' : 'normal';
+    const rawActivity = route === 'main' ? cleanActivity(item?.activity ?? item?.status) : null;
+    const activity = route === 'main' ? (rawActivity || (track === 'deep' ? '正在深度推演方案' : null)) : null;
     if (!route) {
       hadFallback = true;
       const fallbackRoute = typeof fallbackRouteForId === 'function' ? fallbackRouteForId(id) : 'main';
       decisions.set(id, {
         route: fallbackRoute === 'quiet' ? 'quiet' : 'main',
+        track: 'normal',
         activity: fallbackRoute === 'quiet' ? null : activity,
         fallback: true,
       });
       continue;
     }
-    decisions.set(id, { route, activity, fallback: false });
+    decisions.set(id, { route, track, activity, fallback: false });
   }
   return { ok: !hadFallback, reason: hadFallback ? 'incomplete_fields' : null, decisions, naming, mainDirective, closePrompts };
 }

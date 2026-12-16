@@ -207,6 +207,8 @@ private func formatModelTestNotice(_ res: SummonJSONValue) -> (text: String, isW
                     }
                     .disabled(busy)
 
+                    deepDiscussRow(configured: configured)
+
                     let routing = data["roleRouting"]
                     ForEach(modelChatRoleDefs) { role in
                         chatRoleRow(key: role.id, title: role.title, optionalFollowFast: role.optionalFollowFast, routing: routing, configured: configured)
@@ -222,6 +224,85 @@ private func formatModelTestNotice(_ res: SummonJSONValue) -> (text: String, isW
                 Text("聊天角色用于群聊与快读；工作引擎分档用于后台写代码与工程任务。")
             }
         }
+    }
+
+    @ViewBuilder
+    private func deepDiscussRow(configured: [SummonJSONValue]) -> some View {
+        let deepLabel = data["effectiveDeepTrack"]["label"].stringValue
+        let displayLabel = deepLabel.isEmpty ? "自动托管（推荐）" : deepLabel
+        Menu {
+            Button("自动托管（推荐 · 按家底与油箱择优）") {
+                run {
+                    data = try await store.request(
+                        path: "/api/model-settings/routing",
+                        method: "POST",
+                        body: .object(["deepDiscuss": .object(["mode": .string("auto")]), "merge": .bool(true)])
+                    )
+                }
+            }
+            Button("关闭（始终仅用常规主脑）") {
+                run {
+                    data = try await store.request(
+                        path: "/api/model-settings/routing",
+                        method: "POST",
+                        body: .object(["deepDiscuss": .object(["mode": .string("off")]), "merge": .bool(true)])
+                    )
+                }
+            }
+            ForEach(Array(configured.enumerated()), id: \.offset) { _, conn in
+                let cid = conn["id"].stringValue
+                let cname = conn["name"].stringValue
+                let cmodel = conn["model"].stringValue
+                if !isVisionUnsupported(conn) {
+                    Button("聊天 · \(cname) · \(cmodel)") {
+                        run {
+                            data = try await store.request(
+                                path: "/api/model-settings/routing",
+                                method: "POST",
+                                body: .object([
+                                    "deepDiscuss": .object([
+                                        "mode": .string("chat"),
+                                        "connection_id": .string(cid),
+                                        "model": .string(cmodel),
+                                        "thinking_level": .null,
+                                    ]),
+                                    "merge": .bool(true),
+                                ])
+                            )
+                        }
+                    }
+                }
+            }
+            ForEach(Array(enabledEngines.enumerated()), id: \.offset) { _, eng in
+                let eid = eng["id"].stringValue
+                let ename = eng["name"].stringValue
+                Button("工作引擎只读热会话 · \(ename)") {
+                    run {
+                        data = try await store.request(
+                            path: "/api/model-settings/routing",
+                            method: "POST",
+                            body: .object([
+                                "deepDiscuss": .object([
+                                    "mode": .string("engine"),
+                                    "engine_id": .string(eid),
+                                ]),
+                                "merge": .bool(true),
+                            ])
+                        )
+                    }
+                }
+            }
+        } label: {
+            HStack {
+                Text("方案深思").foregroundStyle(.primary)
+                Spacer()
+                Text(displayLabel)
+                    .summonFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .disabled(busy)
     }
 
     @ViewBuilder

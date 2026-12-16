@@ -75,6 +75,9 @@ function settingsSchema(makeObject) {
     search_routing: modelFacing
       ? { type: 'object', description: 'Optional map of web_search | x_search -> {prefer?: string[], disable?: string[]} or null.' }
       : { anyOf: [{ type: 'object', additionalProperties: true }, { type: 'null' }] },
+    deep_discuss: modelFacing
+      ? { type: 'object', description: 'Optional deep discussion override: {mode:"auto"|"off"} | {mode:"chat", connection_id, model?, thinking_level?} | {mode:"engine", engine_id, model?, effort?}.' }
+      : { anyOf: [{ type: 'object', additionalProperties: true }, { type: 'string' }, { type: 'null' }] },
     merge: flag,
     apply: flag,
     engine_id: nullableText,

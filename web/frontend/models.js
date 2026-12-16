@@ -267,10 +267,30 @@ async function submitRouting() {
       }
       if (Object.keys(packed).length) engineRouting[engId] = packed;
     }
+    const rawDeep = view.routingDraft.deepDiscuss || { mode: 'auto' };
+    let deepDiscuss = { mode: 'auto' };
+    if (rawDeep.mode === 'off') {
+      deepDiscuss = { mode: 'off' };
+    } else if (rawDeep.mode === 'chat' && rawDeep.connection_id) {
+      deepDiscuss = {
+        mode: 'chat',
+        connection_id: rawDeep.connection_id,
+        ...(rawDeep.model?.trim() ? { model: rawDeep.model.trim() } : {}),
+        thinking_level: rawDeep.thinking_level?.trim() || null,
+      };
+    } else if (rawDeep.mode === 'engine' && rawDeep.engine_id) {
+      deepDiscuss = {
+        mode: 'engine',
+        engine_id: rawDeep.engine_id,
+        ...(rawDeep.model?.trim() ? { model: rawDeep.model.trim() } : {}),
+        ...(rawDeep.effort?.trim() ? { effort: rawDeep.effort.trim() } : {}),
+      };
+    }
     view.data = await bindings.api('/api/model-settings/routing', 'POST', {
       workStyle: view.routingDraft.workStyle || 'balanced',
       roleRouting,
       engineRouting,
+      deepDiscuss,
       autoGrantPurposeConnections: view.routingDraft.autoGrantPurposeConnections !== false,
     });
     view.summary = view.data;
@@ -578,6 +598,44 @@ document.addEventListener('input', event => {
 });
 document.addEventListener('change', event => {
   if (event.target.closest('#model-routing-form') && view.routingDraft) {
+    if (event.target.dataset.deepField) {
+      const field = event.target.dataset.deepField;
+      if (!view.routingDraft.deepDiscuss) {
+        view.routingDraft.deepDiscuss = { mode: 'auto', connection_id: '', model: '', thinking_level: '', engine_id: '', effort: '' };
+      }
+      const deep = view.routingDraft.deepDiscuss;
+      deep[field] = event.target.value;
+      if (field === 'mode') {
+        if (deep.mode === 'chat') {
+          const configured = (view.data?.connections || []).filter(c => c.configured === true);
+          const conn = configured.find(c => c.id === deep.connection_id) || configured.find(c => c.id === view.data?.activeId) || configured[0];
+          deep.connection_id = conn?.id || '';
+          const models = deep.connection_id ? modelsForConnection(view.data, deep.connection_id) : [];
+          deep.model = models[0]?.id || conn?.model || '';
+          deep.thinking_level = '';
+        } else if (deep.mode === 'engine') {
+          const engines = view.data?.enabledEngines || [];
+          const eng = engines.find(e => e.id === deep.engine_id) || engines[0];
+          deep.engine_id = eng?.id || '';
+          deep.model = '';
+          deep.effort = '';
+        }
+        notifyRender(true);
+      } else if (field === 'connection_id') {
+        const models = modelsForConnection(view.data, deep.connection_id);
+        const conn = (view.data?.connections || []).find(c => c.id === deep.connection_id);
+        deep.model = models[0]?.id || conn?.model || '';
+        deep.thinking_level = '';
+        notifyRender(true);
+      } else if (field === 'model' || field === 'engine_id') {
+        if (field === 'engine_id') { deep.model = ''; deep.effort = ''; }
+        else if (deep.mode === 'chat') { deep.thinking_level = ''; }
+        notifyRender(true);
+      } else {
+        notifyRender(true);
+      }
+      return;
+    }
     if (event.target.dataset.roleKey) {
       const roleKey = event.target.dataset.roleKey;
       const field = event.target.dataset.roleField;

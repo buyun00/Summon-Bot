@@ -215,11 +215,16 @@ function buildStateSnapshots(intake, { bot, selfRole, roomId, pendingSet, curren
       }))
     : [];
 
+  const deepDiscussState = selfRole === eggbotRole
+    ? null
+    : (intake.runtime.deepTrack?.snapshotForFastRead?.(roomId, bot.id) || null);
+
   const sections = {
     live_state: liveState,
     room_tasks: roomTasks,
     active_tensions: activeTensions,
     open_prompts: openPrompts,
+    deep_discuss: deepDiscussState,
   };
   const sigs = {};
   const nonEmpty = {};

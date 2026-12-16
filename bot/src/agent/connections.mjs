@@ -114,6 +114,8 @@ const SEMANTIC_TIER_PRIORITIES = Object.freeze({
   balanced: ['medium', 'high', 'low'],
   work_standard: ['high', 'medium', 'low'],
   deep_chat: ['high', 'xhigh', 'medium'],
+  deep_discuss_high: ['xhigh', 'high', 'medium'],
+  deep_discuss_max: ['max', 'xhigh', 'high', 'medium'],
 });
 
 export function normalizeWorkStyle(style) {
@@ -124,6 +126,9 @@ export function normalizeWorkStyle(style) {
 export function semanticTierForPurpose(purpose = 'conversation', { workStyle = 'balanced', sessionTier = null } = {}) {
   if (INTERNAL_MANAGED_PURPOSES.has(purpose)) return 'lowest';
   const style = normalizeWorkStyle(workStyle);
+  if (purpose === 'deep_discuss') {
+    return style === 'economy' ? 'work_standard' : 'deep_discuss_max';
+  }
   if (purpose === 'pi_session') {
     if (String(sessionTier || '').trim().toLowerCase() === 'fast') return 'light';
     return style === 'economy' ? 'balanced' : 'work_standard';
@@ -163,6 +168,12 @@ export function resolveSemanticThinkingLevel(thinkingLevels, semanticTier = 'bal
     return lowestSupported;
   }
   if (semanticTier === 'deep_chat') {
+    return HIGHEST_NON_MAX_ORDER.find(level => levels.includes(level)) || nonOff[0] || lowestSupported;
+  }
+  if (semanticTier === 'deep_discuss_max') {
+    return ['max', ...HIGHEST_NON_MAX_ORDER].find(level => levels.includes(level)) || nonOff[0] || lowestSupported;
+  }
+  if (semanticTier === 'deep_discuss_high') {
     return HIGHEST_NON_MAX_ORDER.find(level => levels.includes(level)) || nonOff[0] || lowestSupported;
   }
   return lowestSupported;
@@ -318,6 +329,26 @@ export function normalizeModelCatalog(catalog) {
     rationale: typeof rawAuto.rationale === 'string' ? rawAuto.rationale.slice(0, 600) : '',
   };
 
+  let deepDiscuss = { mode: 'auto' };
+  const rawDeep = catalog?.deepDiscuss;
+  if (rawDeep && typeof rawDeep === 'object' && !Array.isArray(rawDeep)) {
+    const mode = typeof rawDeep.mode === 'string' ? rawDeep.mode.trim().toLowerCase() : 'auto';
+    if (mode === 'off') {
+      deepDiscuss = { mode: 'off' };
+    } else if (mode === 'chat' && typeof rawDeep.connection_id === 'string' && connById.has(rawDeep.connection_id.trim())) {
+      const connection_id = rawDeep.connection_id.trim();
+      const model = typeof rawDeep.model === 'string' && rawDeep.model.trim() ? rawDeep.model.trim() : null;
+      const thinking_level = typeof rawDeep.thinking_level === 'string' && rawDeep.thinking_level.trim()
+        ? rawDeep.thinking_level.trim().toLowerCase() : null;
+      deepDiscuss = { mode: 'chat', connection_id, ...(model ? { model } : {}), thinking_level };
+    } else if (mode === 'engine' && typeof rawDeep.engine_id === 'string' && rawDeep.engine_id.trim()) {
+      const engine_id = rawDeep.engine_id.trim();
+      const model = typeof rawDeep.model === 'string' && rawDeep.model.trim() ? rawDeep.model.trim() : null;
+      const effort = typeof rawDeep.effort === 'string' && rawDeep.effort.trim() ? rawDeep.effort.trim().toLowerCase() : null;
+      deepDiscuss = { mode: 'engine', engine_id, ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+    }
+  }
+
   const { fastId, purposeDefaults, connectionPurposes, externalEngines, primaryEngineId: _ignoredPrimary, ...rest } = catalog || {};
   return {
     ...rest,
@@ -329,6 +360,7 @@ export function normalizeModelCatalog(catalog) {
     roleRouting,
     engineRouting,
     searchRouting,
+    deepDiscuss,
     autoConfig,
   };
 }

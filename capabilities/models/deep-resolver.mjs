@@ -1,0 +1,582 @@
+import { connectionModel, modelChoices, normalizeWorkStyle, resolveSemanticThinkingLevel } from '../../bot/src/agent/connections.mjs';
+
+const BUILTIN_READ_ONLY_ENGINES = new Set(['codex', 'agy', 'claude-code', 'grok-build', 'opencode']);
+
+// Capability tiers (0-100) for flagship deep-thinking vs balanced chat selection.
+// Newer models outside this table fall back to structured heuristic scoring below.
+const MODEL_SCORE_RULES = [
+  [/^gpt-6\.3-astra\b/i, 99],
+  [/^gpt-6\.2-astra\b/i, 97],
+  [/^gpt-6(?:\.\d+)?-astra\b/i, 95],
+  [/^gemini-4(?:\.\d+)?-neon\b/i, 98],
+  [/^claude-opus-4(?:[-.]\d+)?\b/i, 96],
+  [/^claude-opus\b/i, 94],
+  [/^gpt-5\.\d+-pro\b/i, 94],
+  [/^o3-pro\b|^o4-pro\b/i, 94],
+  [/^gpt-6\.2-sol\b/i, 87],
+  [/^gpt-6\.1-sol\b|^gpt-6-sol\b/i, 85],
+  [/^gemini-4(?:\.\d+)?-hydrogen\b/i, 88],
+  [/^claude-sonnet-4(?:[-.]\d+)?\b/i, 87],
+  [/^deepseek-v4(?:\.\d+)?-pro\b/i, 85],
+  [/^deepseek-reasoner\b/i, 82],
+  [/^grok-4(?:\.\d+)?\b/i, 84],
+  [/^qwen3\.8-max\b/i, 83],
+  [/^kimi-k3\b/i, 82],
+  [/^glm-5\.3\b(?!-flash)/i, 80],
+  [/^gpt-5\.\d+\b/i, 82],
+  [/^gpt-6(?:\.\d+)?-terra\b/i, 74],
+  [/^gpt-6(?:\.\d+)?-luna\b/i, 72],
+  [/^gemini-3\.8-flash\b/i, 73],
+  [/^deepseek-v4(?:\.\d+)?-flash\b/i, 73],
+  [/^claude-haiku/i, 70],
+  [/^qwen3\.8-flash\b|^glm-5\.3-flash\b/i, 70],
+];
+
+const EFFORT_BONUS = Object.freeze({
+  max: 6,
+  xhigh: 5,
+  high: 3,
+  medium: 1,
+  low: 0,
+  minimal: 0,
+  off: 0,
+});
+
+const EFFORT_RANK = Object.freeze({
+  off: 0,
+  minimal: 1,
+  low: 2,
+  medium: 3,
+  high: 4,
+  xhigh: 5,
+  max: 6,
+});
+
+export function stripProviderPrefix(modelId) {
+  const s = String(modelId || '').trim();
+  const idx = s.lastIndexOf('/');
+  return idx >= 0 ? s.slice(idx + 1) : s;
+}
+
+export function scoreModelCapability(modelId, { effort = null, thinkingLevels = null } = {}) {
+  const raw = String(modelId || '').trim();
+  if (!raw) return 0;
+  const bare = stripProviderPrefix(raw).replace(/-(low|medium|high|xhigh|max)$/i, '');
+  let base = null;
+  for (const [re, score] of MODEL_SCORE_RULES) {
+    if (re.test(bare) || re.test(raw)) {
+      base = score;
+      break;
+    }
+  }
+  if (base === null) {
+    if (/(?:astra|neon|opus|o3|o4|reasoner)/i.test(bare)) base = 92;
+    else if (/(?:pro|max|ultra)(?:$|[-_.])/i.test(bare)) base = 85;
+    else if (/(?:sonnet|sol|hydrogen|grok-4|gpt-6|gpt-5|kimi-k3)/i.test(bare)) base = 83;
+    else if (/(?:terra|luna|chat|v4)/i.test(bare)) base = 74;
+    else if (/(?:flash|mini|haiku|nano|lite|fast)/i.test(bare)) base = 68;
+    else base = 72;
+  }
+  let resolvedEffort = effort ? String(effort).trim().toLowerCase() : null;
+  if (!resolvedEffort && Array.isArray(thinkingLevels) && thinkingLevels.length) {
+    resolvedEffort = resolveSemanticThinkingLevel(thinkingLevels, 'deep_discuss_max', { fallbackLevel: null, reasoning: true });
+  }
+  const bonus = resolvedEffort && Object.hasOwn(EFFORT_BONUS, resolvedEffort) ? EFFORT_BONUS[resolvedEffort] : 0;
+  return base + bonus;
+}
+
+export function pickFlagshipModel(models, { requireVision = false } = {}) {
+  const list = Array.isArray(models) ? models.filter(m => m?.id) : [];
+  if (!list.length) return null;
+  const pool = requireVision
+    ? (list.filter(m => m.vision !== 'unsupported').length ? list.filter(m => m.vision !== 'unsupported') : list)
+    : list;
+  let best = null;
+  let bestScore = -1;
+  for (const item of pool) {
+    const score = scoreModelCapability(item.id, { thinkingLevels: item.thinkingLevels || item.efforts });
+    if (score > bestScore) {
+      bestScore = score;
+      best = item;
+    }
+  }
+  return best;
+}
+
+export function pickBalancedChatModel(models, { requireVision = true, currentModel = '' } = {}) {
+  const list = Array.isArray(models) ? models.filter(m => m?.id) : [];
+  if (!list.length) return null;
+  const pool = requireVision
+    ? (list.filter(m => m.vision !== 'unsupported').length ? list.filter(m => m.vision !== 'unsupported') : list)
+    : list;
+  // Prefer responsive mid-to-upper models (72..90) for everyday group chat over ultra-heavy flagship or bare tiny models.
+  const ranked = pool.map(item => {
+    const raw = scoreModelCapability(item.id);
+    const idealDist = Math.abs(raw - 84);
+    const tooHeavyPenalty = raw >= 95 ? 14 : 0;
+    const tooWeakPenalty = raw < 70 ? 8 : 0;
+    const currentBonus = currentModel && item.id === currentModel && raw >= 74 && raw < 94 ? 2 : 0;
+    return { item, fit: 100 - idealDist - tooHeavyPenalty - tooWeakPenalty + currentBonus, raw };
+  }).sort((a, b) => b.fit - a.fit || b.raw - a.raw);
+  return ranked[0]?.item || pool[0];
+}
+
+export function normalizeDeepDiscussConfig(raw, connById = null) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { mode: 'auto' };
+  const mode = typeof raw.mode === 'string' ? raw.mode.trim().toLowerCase() : 'auto';
+  if (mode === 'off') return { mode: 'off' };
+  if (mode === 'chat') {
+    const connection_id = typeof raw.connection_id === 'string' ? raw.connection_id.trim() : '';
+    if (!connection_id || (connById && !connById.has(connection_id))) return { mode: 'auto' };
+    const model = typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim() : null;
+    const thinking_level = typeof raw.thinking_level === 'string' && raw.thinking_level.trim()
+      ? raw.thinking_level.trim().toLowerCase()
+      : null;
+    return { mode: 'chat', connection_id, ...(model ? { model } : {}), thinking_level };
+  }
+  if (mode === 'engine') {
+    const engine_id = typeof raw.engine_id === 'string' ? raw.engine_id.trim() : '';
+    if (!engine_id) return { mode: 'auto' };
+    const model = typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim() : null;
+    const effort = typeof raw.effort === 'string' && raw.effort.trim() ? raw.effort.trim().toLowerCase() : null;
+    return { mode: 'engine', engine_id, ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+  }
+  return { mode: 'auto' };
+}
+
+export function engineSupportsReadOnly(eng) {
+  if (!eng || typeof eng !== 'object') return false;
+  if (eng.supports_read_only === true) return true;
+  if (eng.supports_read_only === false) return false;
+  return BUILTIN_READ_ONLY_ENGINES.has(eng.id);
+}
+
+/** Tracks per-tank quota burn deltas and short-lived candidate cooldowns in memory. */
+export class DeepBurnTracker {
+  constructor() {
+    this.samples = new Map();   // tankId -> [{ at, drop }]
+    this.cooldowns = new Map(); // candidateKey -> { until, reason }
+  }
+
+  recordBurn(tankId, beforePercent, afterPercent) {
+    if (!tankId || !Number.isFinite(beforePercent) || !Number.isFinite(afterPercent)) return;
+    const drop = Math.max(0, beforePercent - afterPercent);
+    const nowMs = Date.now();
+    const list = (this.samples.get(tankId) || []).filter(item => nowMs - item.at < 6 * 3600_000);
+    list.push({ at: nowMs, drop });
+    if (list.length > 8) list.splice(0, list.length - 8);
+    this.samples.set(tankId, list);
+  }
+
+  averageDrop(tankId) {
+    if (!tankId) return 0;
+    const nowMs = Date.now();
+    const list = (this.samples.get(tankId) || []).filter(item => nowMs - item.at < 6 * 3600_000);
+    if (!list.length) return 0;
+    return list.reduce((sum, item) => sum + item.drop, 0) / list.length;
+  }
+
+  markCooldown(candidateKey, reason = 'unavailable', durationMs = 15 * 60_000) {
+    if (!candidateKey) return;
+    this.cooldowns.set(candidateKey, { until: Date.now() + durationMs, reason: String(reason || 'unavailable') });
+  }
+
+  isCoolingDown(candidateKey) {
+    if (!candidateKey) return false;
+    const entry = this.cooldowns.get(candidateKey);
+    if (!entry) return false;
+    if (Date.now() >= entry.until) {
+      this.cooldowns.delete(candidateKey);
+      return false;
+    }
+    return true;
+  }
+
+  clearCooldown(candidateKey) {
+    if (candidateKey) this.cooldowns.delete(candidateKey);
+  }
+}
+
+function capThinkingForBudget(levels, desiredCeiling, fallbackLevel = 'high') {
+  const list = Array.isArray(levels) && levels.length ? levels : [];
+  if (!list.length) return desiredCeiling || fallbackLevel;
+  if (desiredCeiling === 'max') {
+    return resolveSemanticThinkingLevel(list, 'deep_discuss_max', { fallbackLevel, reasoning: true });
+  }
+  if (desiredCeiling === 'xhigh') {
+    return resolveSemanticThinkingLevel(list, 'deep_discuss_high', { fallbackLevel, reasoning: true });
+  }
+  if (desiredCeiling === 'high') {
+    return resolveSemanticThinkingLevel(list, 'work_standard', { fallbackLevel, reasoning: true });
+  }
+  return resolveSemanticThinkingLevel(list, 'balanced', { fallbackLevel, reasoning: true });
+}
+
+function evaluateTankPolicy(tank, workStyle, burnTracker) {
+  const style = normalizeWorkStyle(workStyle);
+  const pct = tank && Number.isFinite(tank.primaryPercent) ? tank.primaryPercent : null;
+  const avgDrop = tank?.id ? (burnTracker?.averageDrop?.(tank.id) || 0) : 0;
+  const isWindowTank = Boolean(tank && tank.kind === 'window' && pct !== null);
+
+  if (style === 'economy') {
+    if (isWindowTank && pct < 35) return { allowed: false, ceiling: 'high', degraded: true, reason: `油箱余量 ${pct}% < 35%` };
+    return { allowed: true, ceiling: 'high', allowCrossModelUpgrade: false, degraded: false, reason: '省流模式（仅同模型提档，禁用 max）' };
+  }
+
+  if (style === 'deep') {
+    if (isWindowTank && pct < 10) return { allowed: false, ceiling: 'high', degraded: true, reason: `油箱余量 ${pct}% < 10%` };
+    if (isWindowTank && pct < 15) return { allowed: true, ceiling: 'high', allowCrossModelUpgrade: true, degraded: true, reason: `油箱余量 ${pct}% 偏低，暂收至 high` };
+    return { allowed: true, ceiling: 'max', allowCrossModelUpgrade: true, degraded: false, reason: '深度优先' };
+  }
+
+  // balanced (default)
+  if (isWindowTank && pct < 20) {
+    return { allowed: false, ceiling: 'high', degraded: true, reason: `油箱余量 ${pct}% < 20%` };
+  }
+  if ((isWindowTank && pct < 40) || avgDrop >= 6) {
+    const why = avgDrop >= 6 ? `单轮消耗偏快（均约 ${avgDrop.toFixed(1)}%）` : `油箱余量 ${pct}%`;
+    return { allowed: true, ceiling: 'high', allowCrossModelUpgrade: true, degraded: true, reason: `${why}，平滑收至 high` };
+  }
+  return { allowed: true, ceiling: 'max', allowCrossModelUpgrade: true, degraded: false, reason: '均衡模式（油箱充裕）' };
+}
+
+function modelsForChatConnection(conn, connModelsMap) {
+  const cached = connModelsMap?.get?.(conn.id)?.models;
+  const builtins = modelChoices(conn.kind, conn.provider);
+  const byId = new Map();
+  for (const m of builtins) byId.set(m.id, { ...m });
+  if (Array.isArray(cached)) {
+    for (const m of cached) {
+      if (!m?.id) continue;
+      const prev = byId.get(m.id);
+      byId.set(m.id, {
+        id: m.id,
+        name: m.name || prev?.name || m.id,
+        thinkingLevels: m.thinkingLevels?.length ? m.thinkingLevels : prev?.thinkingLevels,
+        vision: m.vision || prev?.vision,
+      });
+    }
+  }
+  if (conn.model && !byId.has(conn.model)) {
+    try {
+      const info = connectionModel(conn);
+      byId.set(conn.model, { id: conn.model, name: info.name || conn.model, thinkingLevels: info.thinkingLevels, vision: info.visionStatus });
+    } catch {
+      byId.set(conn.model, { id: conn.model, name: conn.model });
+    }
+  }
+  return [...byId.values()];
+}
+
+function thinkingLevelsOfChatModel(conn, modelId, modelEntry) {
+  if (Array.isArray(modelEntry?.thinkingLevels) && modelEntry.thinkingLevels.length) return modelEntry.thinkingLevels;
+  try {
+    const info = connectionModel({ ...conn, model: modelId });
+    if (Array.isArray(info.thinkingLevels) && info.thinkingLevels.length) return info.thinkingLevels;
+    if (info.thinkingLevelMap && typeof info.thinkingLevelMap === 'object') {
+      return Object.entries(info.thinkingLevelMap).filter(([, mapped]) => mapped !== null).map(([lv]) => lv);
+    }
+  } catch {}
+  return [];
+}
+
+function buildChatCandidate({ conn, modelId, explicitThinking, ceiling, visionStatus, tank, policy, connModelsMap }) {
+  const list = modelsForChatConnection(conn, connModelsMap);
+  const modelEntry = list.find(m => m.id === modelId) || { id: modelId, name: modelId };
+  const vision = visionStatus?.(conn, modelId)?.status || modelEntry.vision || 'unprobed';
+  const levels = thinkingLevelsOfChatModel(conn, modelId, modelEntry);
+  const thinking_level = explicitThinking !== undefined && explicitThinking !== null && explicitThinking !== ''
+    ? explicitThinking
+    : capThinkingForBudget(levels, ceiling, levels.includes('high') ? 'high' : (levels[0] || null));
+  const score = scoreModelCapability(modelId, { effort: thinking_level, thinkingLevels: levels });
+  return {
+    mode: 'chat',
+    candidate_key: `chat:${conn.id}:${modelId}`,
+    connection_id: conn.id,
+    connection_name: conn.name || conn.provider || conn.kind,
+    model_id: modelId,
+    thinking_level: thinking_level || null,
+    vision,
+    score,
+    tank_id: tank?.id || null,
+    tank_percent: tank?.primaryPercent ?? null,
+    tank_kind: tank?.kind || null,
+    degraded: Boolean(policy?.degraded),
+    policy_reason: policy?.reason || '',
+  };
+}
+
+function buildEngineCandidate({ eng, tiers, explicitModel, explicitEffort, ceiling, tank, policy }) {
+  const deepTier = tiers?.deep || tiers?.standard || null;
+  const modelId = explicitModel || deepTier?.model || '';
+  if (!modelId) return null;
+  const rawEffort = explicitEffort || deepTier?.effort || 'high';
+  let effort = rawEffort;
+  if (!explicitEffort && ceiling === 'high' && ['max', 'xhigh'].includes(String(rawEffort || '').toLowerCase())) {
+    effort = 'high';
+  } else if (!explicitEffort && ceiling === 'max' && eng.id === 'codex' && /astra/i.test(modelId) && String(rawEffort || '').toLowerCase() === 'xhigh') {
+    effort = 'max';
+  }
+  const score = scoreModelCapability(modelId, { effort });
+  return {
+    mode: 'engine',
+    candidate_key: `engine:${eng.id}:${modelId}`,
+    engine_id: eng.id,
+    engine_name: eng.short_label || eng.name || eng.id,
+    model_id: modelId,
+    effort: effort || null,
+    score,
+    tank_id: tank?.id || null,
+    tank_percent: tank?.primaryPercent ?? null,
+    tank_kind: tank?.kind || null,
+    degraded: Boolean(policy?.degraded),
+    policy_reason: policy?.reason || '',
+  };
+}
+
+function isMeaningfulUpgrade(candidate, baseSelection) {
+  if (!candidate) return false;
+  if (candidate.mode === 'engine') return true;
+  if (!baseSelection?.connection_id || !baseSelection?.id) return true;
+  if (candidate.connection_id !== baseSelection.connection_id || candidate.model_id !== baseSelection.id) return true;
+  const baseRank = EFFORT_RANK[String(baseSelection.thinking_level || 'off').toLowerCase()] ?? 0;
+  const nextRank = EFFORT_RANK[String(candidate.thinking_level || 'off').toLowerCase()] ?? 0;
+  return nextRank > baseRank;
+}
+
+export function resolveDeepTrackTarget({
+  catalog,
+  bot = null,
+  baseConversationSelection = null,
+  hasWorkspace = false,
+  hasImages = false,
+  configuredCheck = () => true,
+  canBotUseConnection = () => true,
+  visionStatus = null,
+  enginesList = [],
+  engineTiersFor = () => ({}),
+  tanks = [],
+  burnTracker = null,
+  connModelsMap = null,
+} = {}) {
+  if (!catalog) return { mode: 'none', reason: 'catalog_unavailable' };
+  const workStyle = normalizeWorkStyle(catalog.workStyle);
+  const connById = new Map((catalog.connections || []).map(c => [c.id, c]));
+  const deepCfg = normalizeDeepDiscussConfig(catalog.deepDiscuss, connById);
+  const tankForConn = connId => (tanks || []).find(t => (t.connectionIds || []).includes(connId)) || null;
+  const tankForEngine = engId => (tanks || []).find(t => (t.engineIds || []).includes(engId)) || null;
+
+  // 1. Per-Bot explicit deep_discuss override (if configured on bot.model.purposes)
+  const botOverride = bot?.model?.mode === 'custom' ? bot.model.purposes?.deep_discuss : null;
+  if (botOverride && (botOverride.connection_id || botOverride.id || botOverride.thinking_level !== undefined)) {
+    const connId = botOverride.connection_id || bot.model.connection_id;
+    const conn = connById.get(connId);
+    if (conn && configuredCheck(conn) && canBotUseConnection(conn.id)) {
+      const modelId = botOverride.id || bot.model.id || conn.model;
+      const cand = buildChatCandidate({
+        conn, modelId,
+        explicitThinking: botOverride.thinking_level,
+        ceiling: 'max',
+        visionStatus,
+        tank: tankForConn(conn.id),
+        policy: { reason: 'Bot 专属深度讨论覆盖' },
+        connModelsMap,
+      });
+      if (!hasImages || cand.vision !== 'unsupported') {
+        return { ...cand, source: 'bot_override' };
+      }
+    }
+  }
+
+  // 2. Host-level explicit deepDiscuss setting
+  if (deepCfg.mode === 'off') {
+    return { mode: 'none', source: 'manual_off', reason: '已在高级设置中关闭自动深度讨论' };
+  }
+  if (deepCfg.mode === 'chat') {
+    const conn = connById.get(deepCfg.connection_id);
+    if (conn && configuredCheck(conn) && canBotUseConnection(conn.id)) {
+      const list = modelsForChatConnection(conn, connModelsMap);
+      const modelId = deepCfg.model || pickFlagshipModel(list, { requireVision: hasImages })?.id || conn.model;
+      const cand = buildChatCandidate({
+        conn, modelId,
+        explicitThinking: deepCfg.thinking_level,
+        ceiling: 'max',
+        visionStatus,
+        tank: tankForConn(conn.id),
+        policy: { reason: '高级设置手动指定聊天模型' },
+        connModelsMap,
+      });
+      if (!burnTracker?.isCoolingDown?.(cand.candidate_key) && (!hasImages || cand.vision !== 'unsupported')) {
+        return { ...cand, source: 'manual_chat' };
+      }
+    }
+  }
+  if (deepCfg.mode === 'engine') {
+    const eng = (enginesList || []).find(e => e.id === deepCfg.engine_id && e.available && !e.runtime_error && engineSupportsReadOnly(e));
+    if (eng) {
+      const cand = buildEngineCandidate({
+        eng,
+        tiers: engineTiersFor(catalog, eng.id),
+        explicitModel: deepCfg.model,
+        explicitEffort: deepCfg.effort,
+        ceiling: 'max',
+        tank: tankForEngine(eng.id),
+        policy: { reason: '高级设置手动指定工作引擎' },
+      });
+      if (cand && !burnTracker?.isCoolingDown?.(cand.candidate_key)) {
+        return { ...cand, source: 'manual_engine' };
+      }
+    }
+  }
+
+  // 3. Auto-Pilot: compare all healthy chat connections and read-only work engines
+  const chatCandidates = [];
+  for (const conn of (catalog.connections || [])) {
+    if (!configuredCheck(conn) || !canBotUseConnection(conn.id)) continue;
+    if (workStyle === 'economy' && baseConversationSelection?.connection_id && conn.id !== baseConversationSelection.connection_id) {
+      continue;
+    }
+    const tank = tankForConn(conn.id);
+    const policy = evaluateTankPolicy(tank, workStyle, burnTracker);
+    if (!policy.allowed) continue;
+
+    const list = modelsForChatConnection(conn, connModelsMap);
+    let chosenModelId;
+    if (workStyle === 'economy' && baseConversationSelection?.connection_id === conn.id && baseConversationSelection?.id) {
+      chosenModelId = baseConversationSelection.id;
+    } else {
+      const picked = pickFlagshipModel(list, { requireVision: true });
+      chosenModelId = picked?.id || conn.model;
+    }
+    if (!chosenModelId) continue;
+    const cand = buildChatCandidate({
+      conn,
+      modelId: chosenModelId,
+      explicitThinking: null,
+      ceiling: policy.ceiling,
+      visionStatus,
+      tank,
+      policy,
+      connModelsMap,
+    });
+    if (cand.vision === 'unsupported') continue;
+    if (burnTracker?.isCoolingDown?.(cand.candidate_key)) continue;
+    if (!isMeaningfulUpgrade(cand, baseConversationSelection)) continue;
+    chatCandidates.push(cand);
+  }
+  chatCandidates.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    // Prefer subscription window tank over pay-per-token API when capability ties
+    const aw = a.tank_kind === 'window' ? 1 : 0;
+    const bw = b.tank_kind === 'window' ? 1 : 0;
+    if (bw !== aw) return bw - aw;
+    return (b.tank_percent ?? 50) - (a.tank_percent ?? 50);
+  });
+
+  const engineCandidates = [];
+  if (workStyle !== 'economy') {
+    for (const eng of (enginesList || [])) {
+      if (!eng?.available || eng.runtime_error || !engineSupportsReadOnly(eng)) continue;
+      const tank = tankForEngine(eng.id);
+      const policy = evaluateTankPolicy(tank, workStyle, burnTracker);
+      if (!policy.allowed) continue;
+      const cand = buildEngineCandidate({
+        eng,
+        tiers: engineTiersFor(catalog, eng.id),
+        explicitModel: null,
+        explicitEffort: null,
+        ceiling: policy.ceiling,
+        tank,
+        policy,
+      });
+      if (!cand) continue;
+      if (burnTracker?.isCoolingDown?.(cand.candidate_key)) continue;
+      engineCandidates.push(cand);
+    }
+    engineCandidates.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return (b.tank_percent ?? 50) - (a.tank_percent ?? 50);
+    });
+  }
+
+  const bestChat = chatCandidates[0] || null;
+  const bestEngine = engineCandidates[0] || null;
+
+  if (!bestChat && !bestEngine) {
+    return { mode: 'none', source: 'auto', reason: '当前无更高档位或油箱余量偏低，保持常规轨' };
+  }
+  if (bestEngine && !bestChat) {
+    return { ...bestEngine, source: 'auto', fallback: null };
+  }
+  if (bestChat && !bestEngine) {
+    return { ...bestChat, source: 'auto', fallback: null };
+  }
+
+  // Both exist:
+  // 1) Engine clearly stronger than chat -> engine read-only hot session.
+  // 2) Room has a code workspace AND both are in the same top tier (within 8 pts) -> prefer engine so it can read live source code while discussing!
+  // 3) Otherwise -> prefer chat deep track (zero subprocess cold start + native platform tools).
+  const engineClearlyStronger = bestEngine.score >= bestChat.score + 8;
+  const workspaceTiePrefersEngine = Boolean(hasWorkspace) && bestEngine.score >= bestChat.score - 4 && bestEngine.score >= 85;
+  if (engineClearlyStronger || workspaceTiePrefersEngine) {
+    return {
+      ...bestEngine,
+      source: 'auto',
+      reason: engineClearlyStronger ? '工作引擎能力高于聊天连接' : '代码项目群优先用工作引擎结合源码深思',
+      fallback: bestChat,
+    };
+  }
+  return {
+    ...bestChat,
+    source: 'auto',
+    reason: hasWorkspace ? '聊天模型显著更强' : '无代码仓纯讨论优先走聊天深思轨',
+    fallback: bestEngine,
+  };
+}
+
+export function describeDeepTrackSummary(resolved, catalog) {
+  const cfg = normalizeDeepDiscussConfig(catalog?.deepDiscuss);
+  if (cfg.mode === 'off') {
+    return { mode: 'off', label: '已关闭（仅使用常规主脑）', target: null };
+  }
+  if (!resolved || resolved.mode === 'none') {
+    return {
+      mode: cfg.mode,
+      label: `${cfg.mode === 'auto' ? '自动托管' : '手动配置'}（当前保持常规轨${resolved?.reason ? `：${resolved.reason}` : ''}）`,
+      target: null,
+    };
+  }
+  const prefix = cfg.mode === 'auto' ? '自动托管' : '手动指定';
+  if (resolved.mode === 'engine') {
+    const effortPart = resolved.effort ? ` ${resolved.effort}` : '';
+    return {
+      mode: cfg.mode,
+      backend: 'engine',
+      label: `${prefix}（当前：${resolved.engine_name} · ${resolved.model_id}${effortPart}，只读热会话）`,
+      target: {
+        backend: 'engine',
+        engine_id: resolved.engine_id,
+        engine_name: resolved.engine_name,
+        model_id: resolved.model_id,
+        effort: resolved.effort,
+        degraded: resolved.degraded,
+        policy_reason: resolved.policy_reason || resolved.reason || '',
+      },
+    };
+  }
+  const thinkPart = resolved.thinking_level ? ` ${resolved.thinking_level}` : '';
+  return {
+    mode: cfg.mode,
+    backend: 'chat',
+    label: `${prefix}（当前：${resolved.connection_name} · ${resolved.model_id}${thinkPart}）`,
+    target: {
+      backend: 'chat',
+      connection_id: resolved.connection_id,
+      connection_name: resolved.connection_name,
+      model_id: resolved.model_id,
+      thinking_level: resolved.thinking_level,
+      degraded: resolved.degraded,
+      policy_reason: resolved.policy_reason || resolved.reason || '',
+    },
+  };
+}

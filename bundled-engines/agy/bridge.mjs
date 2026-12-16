@@ -109,10 +109,11 @@ function writeUserTurn(child, text, resources = []) {
 
 async function runSingleProcess(payload, sessionId, initialText, initialResources = []) {
   const exe = payload.executable || (windows ? 'agy.exe' : 'agy');
+  const readOnly = payload.sandbox === 'read-only' || payload.readOnly === true;
   const args = [
     '--input-format', 'stream-json',
     '--output-format', 'stream-json',
-    '--dangerously-skip-permissions',
+    ...(readOnly ? ['--mode', 'plan', '--sandbox'] : ['--dangerously-skip-permissions']),
     '--disable-slash-commands',
     ...resolveModelArgs(payload),
     ...collectAddDirArgs(payload),

@@ -33,10 +33,12 @@ async function run(payload) {
   const rawEffort = typeof payload.effort === 'string' && payload.effort.trim() ? payload.effort.trim().toLowerCase() : '';
   const effortMap = { minimal: 'low', low: 'low', medium: 'medium', high: 'high', xhigh: 'max', max: 'max' };
   const effort = effortMap[rawEffort] || '';
+  const readOnly = payload.sandbox === 'read-only' || payload.readOnly === true;
   const args = [
     '--print',
     '--output-format', payload.outputFormat || 'stream-json',
     '--verbose',
+    ...(readOnly ? ['--permission-mode', 'plan', '--disallowedTools', 'Edit,Write,NotebookEdit,MultiEdit'] : []),
     ...(model ? ['--model', model] : []),
     ...(effort ? ['--effort', effort] : []),
     ...(payload.sessionId ? ['--resume', String(payload.sessionId)] : []),

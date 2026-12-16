@@ -54,7 +54,7 @@ export function modelBinding(selection, readCatalog) {
   let purposes;
   if (selection.purposes && typeof selection.purposes === 'object' && !Array.isArray(selection.purposes)) {
     const next = {};
-    for (const purpose of modelPurposes) {
+    for (const purpose of [...modelPurposes, 'deep_discuss']) {
       const item = selection.purposes[purpose];
       if (!item || typeof item !== 'object') continue;
       const targetConnId = item.connection_id ? idOf(item.connection_id, 'connection') : connectionId;
@@ -142,13 +142,25 @@ function roleSelection(catalog, purpose, slot, { merge, styleChanged = false, wo
 export function* routingVisionTargets(catalog, change) {
   const { roleRouting } = change.input;
   const probedKeys = new Set();
-  for (const purpose of ['conversation', 'pi_session']) {
-    if (!Object.hasOwn(roleRouting, purpose) || !roleRouting[purpose]) continue;
-    const { conn, modelId } = roleSelection(catalog, purpose, roleRouting[purpose], change);
+  if (roleRouting && typeof roleRouting === 'object') {
+    for (const purpose of ['conversation', 'pi_session']) {
+      if (!Object.hasOwn(roleRouting, purpose) || !roleRouting[purpose]) continue;
+      const { conn, modelId } = roleSelection(catalog, purpose, roleRouting[purpose], change);
+      const dedup = `${conn.id}|${modelId}`;
+      if (!probedKeys.has(dedup)) {
+        probedKeys.add(dedup);
+        yield { conn, modelId, roleLabel: purpose === 'pi_session' ? 'Pi 工作会话' : '主聊天' };
+      }
+    }
+  }
+  const deep = change.input.deepDiscuss ?? change.input.deep_discuss;
+  if (deep && typeof deep === 'object' && String(deep.mode || '').trim().toLowerCase() === 'chat' && deep.connection_id) {
+    const conn = requireConnection(catalog, String(deep.connection_id).trim());
+    const modelId = typeof deep.model === 'string' && deep.model.trim() ? deep.model.trim() : conn.model;
     const dedup = `${conn.id}|${modelId}`;
-    if (!probedKeys.has(dedup)) {
+    if (modelId && !probedKeys.has(dedup)) {
       probedKeys.add(dedup);
-      yield { conn, modelId, roleLabel: purpose === 'pi_session' ? 'Pi 工作会话' : '主聊天' };
+      yield { conn, modelId, roleLabel: '方案深思轨' };
     }
   }
 }
@@ -273,6 +285,50 @@ function applySearchRouting(catalog, rawSearchInput, merge) {
   }
 }
 
+function applyDeepDiscuss(catalog, rawDeep) {
+  if (rawDeep === null || rawDeep === 'auto') {
+    catalog.deepDiscuss = { mode: 'auto' };
+    return;
+  }
+  if (rawDeep === 'off') {
+    catalog.deepDiscuss = { mode: 'off' };
+    return;
+  }
+  if (!rawDeep || typeof rawDeep !== 'object' || Array.isArray(rawDeep)) {
+    reject('invalid_model_routing', '方案深思配置 deepDiscuss 格式无效');
+  }
+  const mode = typeof rawDeep.mode === 'string' ? rawDeep.mode.trim().toLowerCase() : 'auto';
+  if (!['auto', 'off', 'chat', 'engine'].includes(mode)) {
+    reject('invalid_model_routing', 'deepDiscuss.mode 无效，可选：auto / off / chat / engine');
+  }
+  if (mode === 'auto' || mode === 'off') {
+    catalog.deepDiscuss = { mode };
+    return;
+  }
+  if (mode === 'chat') {
+    const connId = typeof rawDeep.connection_id === 'string' ? rawDeep.connection_id.trim() : '';
+    const conn = requireConnection(catalog, connId);
+    const modelId = typeof rawDeep.model === 'string' && rawDeep.model.trim() ? rawDeep.model.trim() : conn.model;
+    if (!validModelId(modelId)) reject('invalid_model_id', '方案深思聊天模型 ID 无效');
+    const thinking = rawDeep.thinking_level === undefined || rawDeep.thinking_level === '' || rawDeep.thinking_level === null
+      ? null
+      : String(rawDeep.thinking_level).trim().toLowerCase();
+    if (!validThinkingLevel(thinking)) reject('invalid_thinking_level', '方案深思思考强度无效');
+    validateModelPurpose(conn, modelId, thinking, 'deepDiscuss.thinking_level');
+    catalog.deepDiscuss = { mode: 'chat', connection_id: conn.id, model: modelId, thinking_level: thinking };
+    return;
+  }
+  const engineId = typeof rawDeep.engine_id === 'string' ? rawDeep.engine_id.trim() : '';
+  if (!engineId) reject('invalid_model_routing', '指定工作引擎深思模式时必须填写 engine_id');
+  const model = typeof rawDeep.model === 'string' && rawDeep.model.trim() ? rawDeep.model.trim() : null;
+  if (model !== null && !validModelId(model)) reject('invalid_model_id', '方案深思引擎模型 ID 无效');
+  const effort = rawDeep.effort === undefined || rawDeep.effort === '' || rawDeep.effort === null
+    ? null
+    : String(rawDeep.effort).trim().toLowerCase();
+  if (effort !== null && !validThinkingLevel(effort)) reject('invalid_thinking_level', '方案深思引擎思考深度无效');
+  catalog.deepDiscuss = { mode: 'engine', engine_id: engineId, ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+}
+
 export function applyRouting(catalog, { input, merge, nextWorkStyle }) {
   const style = applyStyle(catalog, input, nextWorkStyle);
   if (input.autoGrantPurposeConnections !== undefined) {
@@ -282,6 +338,8 @@ export function applyRouting(catalog, { input, merge, nextWorkStyle }) {
   if (input.engineRouting !== undefined) applyEngineRouting(catalog, input, merge);
   const search = input.searchRouting ?? input.search_routing;
   if (search !== undefined) applySearchRouting(catalog, search, merge);
+  const deep = input.deepDiscuss ?? input.deep_discuss;
+  if (deep !== undefined) applyDeepDiscuss(catalog, deep);
   catalog.autoConfig = {
     ...catalog.autoConfig,
     customized: input.markCustomized !== false,

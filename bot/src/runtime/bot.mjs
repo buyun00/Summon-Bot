@@ -12,6 +12,8 @@ import { ConversationInspector } from './conversation-inspection.mjs';
 import { DeliveryLedger } from './delivery-ledger.mjs';
 import { DeliveryScheduler } from './delivery-scheduling.mjs';
 import { DeliveryDispatcher } from './dispatch.mjs';
+import { DeepEngineRunner } from './deep-engine-runner.mjs';
+import { RoomDeepTrackState } from './deep-track-state.mjs';
 import { RunningJobs } from './room-activity.mjs';
 import { RoomPresence } from './room-presence.mjs';
 import { RoomShutdown } from './room-shutdown.mjs';
@@ -46,9 +48,13 @@ export class BotRuntime {
     const ledger = new DeliveryLedger({ platform, inboxes, active, controls });
     const receipts = new InputReceipts({ platform, emit, clean: this.clean });
     const presence = new RoomPresence({ platform, active, inboxes, emit, fastRead });
+    const deepTrack = new RoomDeepTrackState();
+    const deepEngineRunner = new DeepEngineRunner({
+      platform, runtime: this, deepTrack, presence, ledger, emit, clean: this.clean,
+    });
     const inspection = new ConversationInspector({ platform, dataRoot: this.dataRoot, directory, jobs });
     const factory = new RunJobFactory({
-      platform, model, dataRoot: this.dataRoot, gate, controls, ledger, presence, inspection, inboxes,
+      platform, model, dataRoot: this.dataRoot, gate, controls, ledger, presence, inspection, inboxes, deepTrack,
     });
     const recovery = new RunRecovery({
       platform, inboxes, controls, receipts, inspection, wake, readFor: (job, ref) => factory.readFor(job, ref),
@@ -56,20 +62,30 @@ export class BotRuntime {
     const inputs = new SessionInputs({
       platform, model, gate, jobs, directory, controls, inspection, wake, emit, clean: this.clean,
     });
-    const failures = new RunFailures({ platform, ledger, controls, receipts, taskObserver, emit, clean: this.clean });
+    const failures = new RunFailures({
+      platform, ledger, controls, receipts, taskObserver, deepTrack, wake, emit, clean: this.clean,
+    });
     const launcher = new RunLauncher({
       platform, gate, jobs, factory, recovery, presence, ledger, receipts, failures,
-      engine: () => this.engine, taskObserver, emit,
+      engine: () => this.engine, taskObserver, deepTrack, emit,
     });
     const dispatcher = new DeliveryDispatcher({
-      platform, jobs, controls, ledger, recovery, launcher, fastRead, pulseGlance: () => this.pulseGlance,
+      platform, jobs, controls, ledger, recovery, launcher, fastRead,
+      pulseGlance: () => this.pulseGlance,
+      deepTrack,
+      deepEngineRunner: () => this.deepEngineRunner,
     });
     this.scheduler = new DeliveryScheduler({
       platform, gate, clean: this.clean, emit, inboxes, inputs, receipts, ledger, dispatcher,
     });
     this.shutdown = new RoomShutdown({
-      platform, directory, active, inspection, controls, receipts, ledger, fastRead, reflection: () => this.reflection,
+      platform, directory, active, inspection, controls, receipts, ledger, fastRead,
+      reflection: () => this.reflection,
+      deepEngineRunner: () => this.deepEngineRunner,
+      deepTrack,
     });
+    this.deepTrack = deepTrack;
+    this.deepEngineRunner = deepEngineRunner;
     this.gate = gate;
     this.jobs = jobs;
     this.controls = controls;
@@ -108,7 +124,8 @@ export class BotRuntime {
     this.directory.openUsage();
     this.workers.start({
       model: this.model, platform: this.platform, usage: this.usage, emit: this.emit, clean: this.clean,
-      gate: this.gate, jobs: this.jobs, presence: this.presence, ledger: this.ledger, wake: () => this.wake(),
+      gate: this.gate, jobs: this.jobs, presence: this.presence, ledger: this.ledger,
+      deepTrack: this.deepTrack, wake: () => this.wake(),
     });
     const submissions = this.platform.executions.pendingPiSubmissions();
     if (submissions.length) {
@@ -230,7 +247,12 @@ export class BotRuntime {
   stopBot(id) {
     const jobs = [...this.active.values()].filter(job => job.inbox.botId === id);
     for (const job of jobs) job.controller.abort(runtimeFailure('bot_paused', 'Bot was explicitly stopped'));
-    return Promise.all([...jobs.map(job => job.done), this.fastRead?.stopBot(id), this.pulseGlance?.stopBot(id)]).then(() => ({ status: 'stopped' }));
+    return Promise.all([
+      ...jobs.map(job => job.done),
+      this.fastRead?.stopBot(id),
+      this.pulseGlance?.stopBot(id),
+      this.deepEngineRunner?.stopBot(id),
+    ]).then(() => ({ status: 'stopped' }));
   }
 
   async disposeBot(id) {
@@ -333,7 +355,7 @@ export class BotRuntime {
     for (const job of this.active.values()) job.controller.abort(runtimeFailure('runtime_closed', 'Bot runtime is closing', 503));
     const closing = this.workers.close();
     await Promise.allSettled([
-      this.scheduler.pumpTask, ...closing, ...this.directory.opening.values(), ...this.jobs.starting.values(),
+      this.scheduler.pumpTask, this.deepEngineRunner?.close?.(), ...closing, ...this.directory.opening.values(), ...this.jobs.starting.values(),
     ]);
     this.directory.close();
   }

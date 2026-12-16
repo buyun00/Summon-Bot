@@ -38,6 +38,7 @@ async function runBridge(startPayload) {
   const filesByItem = new Map();
   let nextId = 0, threadId = null, turnId = null, finalText = null, lastMessage = null;
   let ending = false, stopping = false, pendingRedirect = null, threadModel = null, threadEffort = null;
+  const readOnly = startPayload.sandbox === 'read-only' || startPayload.readOnly === true;
 
   const send = msg => {
     if (!server.stdin.writable) throw new Error('Codex app-server stdin is closed');
@@ -94,6 +95,10 @@ async function runBridge(startPayload) {
     if (p?.threadId !== threadId || !turnId) return send({ id, error: { code: -32602, message: 'Outside active turn' } });
     const key = String(id);
     if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
+      if (readOnly) {
+        send({ id, result: { decision: 'decline' } });
+        return;
+      }
       const isCmd = method === 'item/commandExecution/requestApproval';
       const text = [isCmd ? 'Codex 请求执行命令' : 'Codex 请求修改文件', isCmd ? p.command : (filesByItem.get(p.itemId) || []).join('\n'), p.cwd, p.reason].filter(Boolean).join('\n');
       const choices = [{ id: 'accept', label: '允许' }, { id: 'decline', label: '拒绝' }, { id: 'cancel', label: '取消' }];

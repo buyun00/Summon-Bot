@@ -72,9 +72,11 @@ function renderRoleChoices(configuredConns, data, esc) {
   // 2. Model Routing (Work Style + Chat roles + Advanced thinking override + Enabled Work Engines tiers)
   const activeWorkStyle = view.routingDraft.workStyle || 'balanced';
   const activeWorkStyleMeta = workStyleMeta.find(item => item.key === activeWorkStyle) || workStyleMeta[0];
+  const deepStatusLabel = data?.effectiveDeepTrack?.label || '';
   const workStylePicker = configuredConns.length ? `<div class="models-workstyle-bar">
       <div class="models-workstyle-pills" role="radiogroup" aria-label="工作风格">${workStyleMeta.map(item => `<button type="button" class="models-workstyle-pill ${activeWorkStyle === item.key ? 'is-active' : ''}" data-action="models-work-style" data-style="${item.key}" aria-pressed="${activeWorkStyle === item.key ? 'true' : 'false'}"><span>${esc(item.title)}</span>${item.badge ? `<em>${esc(item.badge)}</em>` : ''}</button>`).join('')}</div>
       <small class="models-workstyle-desc">${esc(activeWorkStyleMeta.desc)}</small>
+      ${deepStatusLabel ? `<small class="models-workstyle-desc" title="群聊进入方案讨论时由系统幕后自动切换独立深思轨，不破坏常规对话 KV 缓存，拍板开工自动回落"><strong>方案深思：</strong>${esc(deepStatusLabel)}</small>` : ''}
     </div>` : '';
 
   const chatRoleRows = configuredConns.length ? roleMeta.map(({ key, title, optionalFollowFast, managedThinking }) => {
@@ -103,9 +105,48 @@ function renderRoleChoices(configuredConns, data, esc) {
   }).join('') : '<p class="models-empty-note">请先在下方「聊天模型来源」接入订阅或 API</p>';
 
   const overrideRoles = roleMeta.filter(item => !item.managedThinking);
+  const deepDraft = view.routingDraft.deepDiscuss || { mode: 'auto', connection_id: '', model: '', thinking_level: '', engine_id: '', effort: '' };
+  const hasManualDeepOverride = deepDraft.mode !== 'auto';
   const hasManualThinkingOverride = overrideRoles.some(({ key }) => Boolean(view.routingDraft.roles[key]?.thinking_level));
-  const advancedThinkingHtml = configuredConns.length ? `<details class="models-advanced-thinking" ${hasManualThinkingOverride ? 'open' : ''}>
-      <summary>高级思考深度覆写（可选）${hasManualThinkingOverride ? ' · 已启用手动覆写' : ''}</summary>
+  const enabledEngines = data.enabledEngines || [];
+  const deepChatModels = deepDraft.mode === 'chat' ? modelsForConnection(data, deepDraft.connection_id) : [];
+  const deepChatOpts = deepChatModels.some(m => m.id === deepDraft.model) || !deepDraft.model
+    ? deepChatModels
+    : [{ id: deepDraft.model, name: deepDraft.model }, ...deepChatModels];
+  const deepChatThinkingOpts = deepDraft.mode === 'chat'
+    ? thinkingForRole(data, deepDraft.connection_id, deepDraft.model, deepDraft.thinking_level)
+    : [];
+  const deepSelectedEng = deepDraft.mode === 'engine' ? enabledEngines.find(e => e.id === deepDraft.engine_id) : null;
+  const deepEngModels = deepSelectedEng?.models || [];
+  const deepEngOpts = deepEngModels.some(m => m.id === deepDraft.model) || !deepDraft.model
+    ? deepEngModels
+    : [{ id: deepDraft.model, name: deepDraft.model }, ...deepEngModels];
+  const deepOverrideHtml = `<div class="models-advanced-row">
+      <span class="models-role-label">方案深思</span>
+      <select data-deep-field="mode" aria-label="方案深思模式">
+        <option value="auto" ${deepDraft.mode === 'auto' ? 'selected' : ''}>自动托管（按家底与油箱自动择优）</option>
+        <option value="chat" ${deepDraft.mode === 'chat' ? 'selected' : ''}>手动指定聊天模型</option>
+        ${enabledEngines.length ? `<option value="engine" ${deepDraft.mode === 'engine' ? 'selected' : ''}>手动指定工作引擎（只读热会话）</option>` : ''}
+        <option value="off" ${deepDraft.mode === 'off' ? 'selected' : ''}>关闭（始终仅用常规主脑）</option>
+      </select>
+    </div>${deepDraft.mode === 'chat' ? `<div class="models-advanced-row">
+      <span class="models-role-label">深思聊天</span>
+      <div class="models-role-controls">
+        <select data-deep-field="connection_id" aria-label="深思聊天连接">${configuredConns.map(c => `<option value="${esc(c.id)}" ${deepDraft.connection_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+        <select data-deep-field="model" aria-label="深思聊天模型">${deepChatOpts.map(m => `<option value="${esc(m.id)}" ${deepDraft.model === m.id ? 'selected' : ''}>${esc(m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id)}</option>`).join('')}</select>
+        <select data-deep-field="thinking_level" aria-label="深思聊天思考深度"><option value="" ${!deepDraft.thinking_level ? 'selected' : ''}>自动最强（含 max）</option>${deepChatThinkingOpts.map(lv => `<option value="${esc(lv)}" ${deepDraft.thinking_level === lv ? 'selected' : ''}>${esc(thinkingLabel(lv))}</option>`).join('')}</select>
+      </div>
+    </div>` : ''}${deepDraft.mode === 'engine' && enabledEngines.length ? `<div class="models-advanced-row">
+      <span class="models-role-label">深思引擎</span>
+      <div class="models-role-controls">
+        <select data-deep-field="engine_id" aria-label="深思工作引擎">${enabledEngines.map(e => `<option value="${esc(e.id)}" ${deepDraft.engine_id === e.id ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}</select>
+        <select data-deep-field="model" aria-label="深思引擎模型"><option value="" ${!deepDraft.model ? 'selected' : ''}>沿用引擎深度档模型</option>${deepEngOpts.map(m => `<option value="${esc(m.id)}" ${deepDraft.model === m.id ? 'selected' : ''}>${esc(m.name && m.name !== m.id ? m.name : m.id)}</option>`).join('')}</select>
+        <select data-deep-field="effort" aria-label="深思引擎思考深度">${effortOptions.map(lv => `<option value="${esc(lv)}" ${deepDraft.effort === lv ? 'selected' : ''}>${lv || '沿用深度档'}</option>`).join('')}</select>
+      </div>
+    </div>` : ''}`;
+
+  const advancedThinkingHtml = configuredConns.length ? `<details class="models-advanced-thinking" ${hasManualThinkingOverride || hasManualDeepOverride ? 'open' : ''}>
+      <summary>高级思考深度与方案深思覆写（可选）${hasManualThinkingOverride || hasManualDeepOverride ? ' · 已启用手动覆写' : ''}</summary>
       <div class="models-advanced-thinking-body">
         ${overrideRoles.map(({ key, title }) => {
         const draft = view.routingDraft.roles[key] || { connection_id: '', model: '', thinking_level: '' };
@@ -116,7 +157,8 @@ function renderRoleChoices(configuredConns, data, esc) {
             <select data-role-key="${key}" data-role-field="thinking_level" aria-label="${esc(title)}高级思考深度覆写"><option value="" ${!draft.thinking_level ? 'selected' : ''}>${esc(autoLevel ? `跟随工作风格（${thinkingLabel(autoLevel)}）` : '跟随工作风格（推荐）')}</option>${thinkingOpts.map(lv => `<option value="${esc(lv)}" ${draft.thinking_level === lv ? 'selected' : ''}>${esc(thinkingLabel(lv))}</option>`).join('')}</select>
           </div>`;
       }).join('')}
-        <small class="models-empty-note">快读与任务监督固定由系统托管最低思考档；切换模型或工作风格会自动恢复「跟随工作风格」。</small>
+        ${deepOverrideHtml}
+        <small class="models-empty-note">快读与任务监督固定由系统托管最低思考档；方案深思默认由系统幕后自动匹配最强可用脑子，并随油箱余量自适应收放。</small>
       </div>
     </details>` : '';
   return { workStylePicker, chatRoleRows, advancedThinkingHtml };

@@ -14,12 +14,13 @@ function createTurn(engine, job) {
   const model = boundModel(engine.model, binding.model);
   const isPiSession = Boolean(conversation.session_id);
   const isRoomConversation = conversation.kind === 'room' && !conversation.session_id;
+  const isDeepDiscuss = Boolean(isRoomConversation && conversation.track === 'deep');
   const isEggBot = (binding.built_in_role?.id || 'default') === eggbotRole;
   const { tools, refreshToolProgress, isPiToolsExhausted } = createTurnTools(engine, job, model, { isPiSession, isRoomConversation, isEggBot });
   const folderBundle = collectBotContextBundle(engine.platform.dataRoot, conversation.bot_id);
   const systemBase = buildSystemMessage(
     { role: 'system', timestamp: Date.parse(conversation.created_at), toolsAdded: tools.map(toToolDeclaration) },
-    { isRoomConversation, binding, duty: '', botId: conversation.bot_id, folderBundle },
+    { isRoomConversation, isDeepDiscuss, binding, duty: '', botId: conversation.bot_id, folderBundle },
   );
   const outputReserve = Math.max(128, Math.min(model.maxTokens, 65536, Math.floor(model.contextWindow * 0.15)));
   const outputTokens = outputReserve;
@@ -46,7 +47,7 @@ function createTurn(engine, job) {
   // The SDK hooks share state for this turn only. Parallel jobs get separate cursors and retry state.
   return {
     engine, job, inbox, conversation, binding, runId, signal, refresh, check, model, isPiSession,
-    isRoomConversation, isEggBot, tools, refreshToolProgress, isPiToolsExhausted, systemBase,
+    isRoomConversation, isDeepDiscuss, isEggBot, tools, refreshToolProgress, isPiToolsExhausted, systemBase,
     outputReserve, outputTokens, inputBudget, calibrationRatio, lastReportedInputTokens,
     lastRawEstimate: 0,
     last: undefined,
@@ -71,10 +72,11 @@ function createTurn(engine, job) {
 }
 
 function createAgent(turn) {
-  const { conversation, engine, job, outputTokens, model, outputReserve, systemBase, tools, binding, check } = turn;
+  const { conversation, engine, job, outputTokens, model, outputReserve, systemBase, tools, binding, check, isDeepDiscuss } = turn;
   const inject = () => recordInjection(turn);
   const requestPurpose = conversation.kind === 'fast_read' ? 'fast_read'
-    : conversation.session_id ? 'pi_session' : 'conversation';
+    : conversation.session_id ? 'pi_session'
+    : isDeepDiscuss ? 'deep_discuss' : 'conversation';
   const onBeforeFetchError = error => { turn.failure = error; };
   const streamFn = (selected, context, options) => engine.stream(job, selected, context,
     {
@@ -83,7 +85,7 @@ function createAgent(turn) {
       inject,
       neededView: turn.authorizedView,
       onBeforeFetchError,
-      currentInboundEvents: requestPurpose === 'conversation' || requestPurpose === 'pi_session' ? (turn.boundary?.current || []) : [],
+      currentInboundEvents: requestPurpose === 'conversation' || requestPurpose === 'deep_discuss' || requestPurpose === 'pi_session' ? (turn.boundary?.current || []) : [],
     }, outputTokens, requestPurpose)
     .catch(error => { turn.failure = error; throw error; });
   const compressReasoning = lowestThinkingLevel(model);

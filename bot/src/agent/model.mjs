@@ -18,10 +18,10 @@ export function bindModel(config, selection, purpose = 'conversation') {
   if (!selection) throw runtimeFailure('connection_unconfigured', 'An explicit model connection is required', 409);
   const connection = selectedConnection(config, selection, purpose);
   const model = connectionModel(connection);
-  if ((purpose === 'conversation' || purpose === 'pi_session') && model.visionStatus === 'unsupported') {
+  if ((purpose === 'conversation' || purpose === 'deep_discuss' || purpose === 'pi_session') && model.visionStatus === 'unsupported') {
     throw runtimeFailure(
       'vision_unsupported_for_chat',
-      `当前${purpose === 'pi_session' ? ' Pi 工作会话' : '主聊天'}模型「${model.id}」实测不支持看图，已按多模态门禁停止盲跑，请在模型设置中更换支持看图的模型。`,
+      `当前${purpose === 'pi_session' ? ' Pi 工作会话' : purpose === 'deep_discuss' ? '深度方案讨论' : '主聊天'}模型「${model.id}」实测不支持看图，已按多模态门禁停止盲跑，请在模型设置中更换支持看图的模型。`,
       422,
     );
   }

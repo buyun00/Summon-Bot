@@ -1,3 +1,5 @@
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { bindModel } from '../../bot/src/agent/model.mjs';
 import { activeControl } from '../bot-management/service.mjs';
 import { keyOf, reject, sameRef } from './contract.mjs';
@@ -46,6 +48,23 @@ function prepareResources(platform, args, context, project_room, engine) {
     }
   }
   const inherited = context.session?.workspace?.path;
+  const isInternalDeep = args.internal_deep_discuss === true;
+  if (isInternalDeep && !roomWorkspace && !args.workspace) {
+    const safeKey = String(project_room?.id || context.conversation?.space?.id || 'general')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 16) || 'general';
+    const scratchDir = join(platform.dataRoot, 'workspace', 'deep-discuss', safeKey);
+    try { mkdirSync(scratchDir, { recursive: true }); } catch {}
+    const resource_refs = [...new Map(selected.map(ref => [
+      ref.kind === 'workspace_file' ? keyOf(ref.kind, ref.workspace_id, ref.path) : keyOf(ref.kind, ref.id),
+      ref,
+    ])).values()];
+    return {
+      roomWorkspace: null,
+      workspace: { path: scratchDir, root: scratchDir, write: false, ref: null },
+      resource_refs,
+    };
+  }
   const fallbackWorkspace = platform.workspaceRecords()[0]?.id;
   const workspaceSelection = args.workspace ?? (inherited || roomWorkspace || fallbackWorkspace);
   if (engine !== 'pi' && !workspaceSelection) reject('workspace_required', `Specify a working directory for ${engine}`, 409);
@@ -160,6 +179,7 @@ function createSession(platform, args, context, call, {
       ...(experimentId ? { experiment_id: experimentId } : {}),
       ...(sandbox ? { sandbox } : {}),
       ...(private_work ? { private_work: true } : {}),
+      ...(args.internal_deep_discuss === true ? { internal_deep_discuss: true } : {}),
       ...(access ? { access } : {}),
       ...(explicitTaskId ? { task_id: explicitTaskId } : {}),
       pending_input: [],
@@ -219,7 +239,7 @@ export function prepareSession(platform, args, context, call, options) {
     platform.emit('room', { id: origin_room.id });
     platform.emit('execution', { room_id: origin_room.id, task_id: unlockedGateTaskId });
   }
-  const boundTaskId = platform.tasks.bindSession(created, explicitTaskId);
+  const boundTaskId = args.internal_deep_discuss === true ? null : platform.tasks.bindSession(created, explicitTaskId);
   if (boundTaskId) {
     const boundTask = platform.tasks.get(boundTaskId);
     const syncedGoalRevision = boundTask?.goal_revision || created.goal_revision || 1;

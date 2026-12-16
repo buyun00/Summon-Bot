@@ -39,6 +39,7 @@ export function roomLiveViews(executions, scope, context, precomputed = null) {
   const items = [];
   const sessions = Array.isArray(precomputed?.activeSessions) ? precomputed.activeSessions : executions.liveSessions();
   for (const record of sessions) {
+    if (record.internal_deep_discuss === true) continue;
     const target = { kind: 'session', id: record.id };
     if (matchesExecutionScope(record, scope) && executions.canRead(target, record, context)) items.push(executions.baseView(target, record, context));
   }
@@ -60,6 +61,7 @@ export function activeRoomSessions(executions, botId, roomId) {
   if (!botId || !roomId) return [];
   return executions.platform.activeSessionRecords().filter(s =>
     !s.authority_revoked &&
+    s.internal_deep_discuss !== true &&
     s.owner?.id === botId &&
     s.origin_room?.id === roomId &&
     s.origin_execution?.kind === 'conversation' &&
@@ -71,6 +73,7 @@ export function activeAllRoomSessions(executions, roomId) {
   if (!roomId) return [];
   return executions.platform.activeSessionRecords().filter(s =>
     !s.authority_revoked &&
+    s.internal_deep_discuss !== true &&
     s.origin_room?.id === roomId &&
     s.origin_execution?.kind === 'conversation' &&
     s.control?.state === 'active' &&

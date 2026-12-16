@@ -71,17 +71,17 @@ export async function streamModel(engine, job, model, context, { inject, neededV
   const platformCtx = engine.platform.context(job.context());
   const resizeOpts = model.inputLimits?.images?.resize || {};
   const liveBound = boundModel(engine.model, job.binding.model);
-  if ((purpose === 'conversation' || purpose === 'pi_session') && liveBound.visionStatus === 'unsupported') {
+  if ((purpose === 'conversation' || purpose === 'deep_discuss' || purpose === 'pi_session') && liveBound.visionStatus === 'unsupported') {
     throw runtimeFailure(
       'vision_unsupported_for_chat',
-      `当前${purpose === 'pi_session' ? ' Pi 工作会话' : '主聊天'}模型「${liveBound.id}」已确认不支持看图，拒绝继续纯文本盲跑，请在模型设置中更换支持多模态的模型。`,
+      `当前${purpose === 'pi_session' ? ' Pi 工作会话' : purpose === 'deep_discuss' ? '深度方案讨论' : '主聊天'}模型「${liveBound.id}」已确认不支持看图，拒绝继续纯文本盲跑，请在模型设置中更换支持多模态的模型。`,
       422,
     );
   }
   const allowImageInput = Array.isArray(liveBound.input) && liveBound.input.includes('image');
 
   let workingMessages = context.messages || [];
-  if (allowImageInput && (purpose === 'conversation' || purpose === 'pi_session') && Array.isArray(currentInboundEvents) && currentInboundEvents.length) {
+  if (allowImageInput && (purpose === 'conversation' || purpose === 'deep_discuss' || purpose === 'pi_session') && Array.isArray(currentInboundEvents) && currentInboundEvents.length) {
     const attachments = inboundAttachments(engine, currentInboundEvents);
     if (attachments.size) {
       workingMessages = await injectInboundImages(engine, workingMessages, attachments, images, platformCtx, resizeOpts);
@@ -95,10 +95,21 @@ export async function streamModel(engine, job, model, context, { inject, neededV
   }
   const lease = engine.platform.acquireModel(job.context(), { reserve_tokens: estimate + maxTokens });
   const usageRoomId = usageRoom(engine, job, currentInboundEvents);
-  const streamController = purpose === 'conversation' ? new AbortController() : null;
+  const isChatMainPurpose = purpose === 'conversation' || purpose === 'deep_discuss';
+  const streamController = isChatMainPurpose ? new AbortController() : null;
   const streamSignal = streamController ? AbortSignal.any([job.signal, streamController.signal]) : job.signal;
   if (streamController) job.activeStream = { controller: streamController };
+  let heartbeatTimer = null;
+  if (purpose === 'deep_discuss' && typeof job.onThinkingHeartbeat === 'function') {
+    heartbeatTimer = setInterval(() => {
+      if (!streamSignal.aborted) {
+        try { job.onThinkingHeartbeat(); } catch {}
+      }
+    }, 20_000);
+    heartbeatTimer.unref?.();
+  }
   const clearActiveStream = () => {
+    if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
     if (streamController && job.activeStream?.controller === streamController) job.activeStream = null;
   };
   try {

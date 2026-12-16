@@ -107,11 +107,17 @@ function finishRoomTools(turn, message, toolResults) {
     if (part.name === 'update_task' && rec?.state === 'completed') {
       const nextStatus = rec.result?.status || part.arguments?.status;
       if (nextStatus === 'completed' || nextStatus === 'waiting' || nextStatus === 'awaiting_user') turn.cycleClosedTask = true;
+      const nextIntent = rec.result?.intent || part.arguments?.intent;
+      if (nextIntent === 'execute') job.cycleEnteredExecution = true;
     }
     if ((part.name === 'open_session' || part.name === 'send_input' || part.name === 'stop_session') &&
         ['completed', 'submitted'].includes(rec?.state) && rec?.result?.executed !== false) {
       turn.cycleDispatchedWork = true;
-      if (part.name === 'open_session') job.cycleOpenedSession = true;
+      if (part.name === 'open_session') {
+        job.cycleOpenedSession = true;
+        const eng = String(part.arguments?.engine || '').trim().toLowerCase();
+        if (part.arguments?.access !== 'read' && eng !== 'exec') job.cycleEnteredExecution = true;
+      }
     }
   }
   if (!job.hasNewInput(turn.boundary.current.map(event => event.id))) {

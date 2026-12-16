@@ -127,7 +127,7 @@ export async function engineOverview(eng, engines, stamina, tiers) {
   };
 }
 
-export function settingsSnapshot(catalog, summary, connections, enabledEngines, localSubscriptions) {
+export function settingsSnapshot(catalog, summary, connections, enabledEngines, localSubscriptions, { effectiveDeepTrack = null } = {}) {
   const mapChoice = ({ id, name, contextWindow, maxTokens, thinkingLevels }) => ({ id, name, contextWindow, maxTokens, thinkingLevels });
   const resolvedRoleThinking = Object.fromEntries(modelPurposes.map(purpose => {
     try {
@@ -147,6 +147,8 @@ export function settingsSnapshot(catalog, summary, connections, enabledEngines, 
     roleRouting: catalog.roleRouting,
     engineRouting: catalog.engineRouting,
     searchRouting: catalog.searchRouting || {},
+    deepDiscuss: catalog.deepDiscuss || { mode: 'auto' },
+    ...(effectiveDeepTrack ? { effectiveDeepTrack } : {}),
     enabledEngines,
     autoConfig: catalog.autoConfig,
     autoGrantPurposeConnections: catalog.autoGrantPurposeConnections,

@@ -3,6 +3,7 @@
   "name": "OpenCode (ACP)",
   "short_label": "OpenCode",
   "runtime_shape": "session",
+  "supports_read_only": true,
   "summary": "OpenCode CLI（ACP 标准协议）：支持 OpenCode Go / Zen 及多模型编码开发、工程重构与实机排障",
   "protocol": "acp",
   "command": "opencode",

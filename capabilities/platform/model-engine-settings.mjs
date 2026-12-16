@@ -37,6 +37,8 @@ export async function compactModelsSettingsSnapshot(models) {
     role_routing: snap.roleRouting,
     engine_routing: snap.engineRouting,
     search_routing: snap.searchRouting || {},
+    deep_discuss: snap.deepDiscuss || { mode: 'auto' },
+    ...(snap.effectiveDeepTrack ? { effective_deep_track: snap.effectiveDeepTrack } : {}),
     enabled_engines: (snap.enabledEngines || []).map(eng => ({
       id: eng.id,
       name: eng.name,
@@ -214,14 +216,15 @@ export const modelEngineSettingActions = new Map(Object.entries({
   },
 
   async set_model_routing({ models, getRuntime }, args) {
-    if (args.work_style === undefined && args.role_routing === undefined && args.engine_routing === undefined && args.search_routing === undefined) {
-      reject('invalid_arguments', '请至少提供 work_style、role_routing、engine_routing 或 search_routing 之一');
+    if (args.work_style === undefined && args.role_routing === undefined && args.engine_routing === undefined && args.search_routing === undefined && args.deep_discuss === undefined) {
+      reject('invalid_arguments', '请至少提供 work_style、role_routing、engine_routing、search_routing 或 deep_discuss 之一');
     }
     const result = await models.saveRouting({
       ...(args.work_style !== undefined ? { workStyle: args.work_style } : {}),
       ...(args.role_routing !== undefined ? { roleRouting: args.role_routing } : {}),
       ...(args.engine_routing !== undefined ? { engineRouting: args.engine_routing } : {}),
       ...(args.search_routing !== undefined ? { searchRouting: args.search_routing } : {}),
+      ...(args.deep_discuss !== undefined ? { deepDiscuss: args.deep_discuss } : {}),
       merge: args.merge !== false,
     });
     getRuntime()?.resumeRecoveredRuns?.({ kind: 'model', id: null });
@@ -232,6 +235,8 @@ export const modelEngineSettingActions = new Map(Object.entries({
       role_routing: result.roleRouting,
       engine_routing: result.engineRouting,
       search_routing: result.searchRouting || {},
+      deep_discuss: result.deepDiscuss || { mode: 'auto' },
+      ...(result.effectiveDeepTrack ? { effective_deep_track: result.effectiveDeepTrack } : {}),
     };
   },
 

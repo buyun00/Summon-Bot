@@ -3,6 +3,7 @@
   "name": "Antigravity (AGY)",
   "short_label": "AGY",
   "runtime_shape": "session",
+  "supports_read_only": true,
   "summary": "Google Antigravity CLI（agy）：支持多步工程开发、实机排障与多模态调研",
   "command": "agy",
   "script": "bridge.mjs",

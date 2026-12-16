@@ -3,6 +3,7 @@
   "name": "Codex",
   "short_label": "Codex",
   "runtime_shape": "session",
+  "supports_read_only": true,
   "summary": "OpenAI Codex CLI（app-server）：多文件编码、工程重构、构建排障与本机技能",
   "command": "codex",
   "script": "bridge.mjs",

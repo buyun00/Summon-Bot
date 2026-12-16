@@ -25,6 +25,13 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 
 群活动序号曾把并行开工也视为冲突，先启动的工作可能挡住另一个成员的只读调查。现在快读根据职责和在途会话判断是否重复介入。建 Bot、建群和修改成员仍检查并发结构变化。普通 `open_session` 可以并行启动，内核不再对工作区加整仓写锁；跨端或共文件协作由编排层划清边界，并由 Task Observer 监控异常冲突。[群活动检查](../capabilities/platform/room-activity.mjs#L143-L176) · [任务观察轨](../bot/src/runtime/task-observer.mjs)
 
+### 自动幕后双轨方案深思（零手动开关、不炸 KV 缓存）
+
+日常群聊中，主对话（`conversation`）保持稳定中轻模型与思考档，确保前缀 KV 缓存不因频繁变挡而失效；当 `fast_read` 识别到开放性方案设计、架构权衡或持续追问时，系统自动开启本房**粘性深思窗口（20 分钟静默或拍板转入执行自动回落）**，在幕后切到独立深思轨：
+
+- **聊天连接已具顶配且为纯讨论群**：沿同一群公共历史 `publicRoom` 在独立 `track:"deep"` 会话上直跑顶配深思模型（放开 `max` 思考档并附带 20s 思考心跳防误报静默）。
+- **工作引擎明显更强或绑定了代码仓库的项目群**：自动复用硬只读（`sandbox:"read-only"` / `plan` 模式）工作引擎热会话，首轮注入摘要与近期群历史，后续追问仅通过 `send_input(kind:"next")` 增量喂新消息吃满引擎缓存，思考与翻源码进度实时映射到顶部状态栏，结果经防刷屏分层（精炼结论+待拍板点在前台 `text`，完整长方案默认折叠在 `details`）直接以该 Bot 身份发出，零弱脑转述损耗；异常时无缝回退聊天轨。[深思后端解析](../capabilities/models/deep-resolver.mjs) · [房级粘性状态](../bot/src/runtime/deep-track-state.mjs) · [引擎深思直出](../bot/src/runtime/deep-engine-runner.mjs)
+
 ### 任务面板与房级 TaskObserver 快读
 
 群任务统一采用**顶层并行目标 + 宏观阶段路线图**，不再维护多层 `parent_id` 子任务树，阶段更新默认按 `id` 增量合并以防误删前后阶段。非群主专员调用 `update_task` 时，变更进入本房**任务暂存池**，由一房一轨的 `TaskObserver`（群主的任务专属快读）统一分流：小进展（`live_summary`、里程碑、单调前进的阶段推进）直接更新面板而不唤醒群主；新建/改写目标、阶段拍板与统一收官则通过 `task.escalation` 升级给群主裁决。待答确认卡（`open_prompts`）与任务生命周期彻底解耦，网页、Tauri 桌面端、SwiftUI iOS 与 Compose Android 共享同一份 `work_state` 与垂直路线图面板，当前阶段下缩进直显重型活会话的 `work_summary`、耗时与日志入口。[任务状态机](../capabilities/platform/tasks.mjs) · [房级观察轨](../bot/src/runtime/task-observer.mjs)

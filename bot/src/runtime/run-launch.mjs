@@ -4,7 +4,7 @@ import { roomIdForConversation } from './room-activity.mjs';
 import { isSupersededSuspendedRun } from './room-presence.mjs';
 
 export class RunLauncher {
-  constructor({ platform, gate, jobs, factory, recovery, presence, ledger, receipts, failures, engine, taskObserver, emit }) {
+  constructor({ platform, gate, jobs, factory, recovery, presence, ledger, receipts, failures, engine, taskObserver, deepTrack = null, emit }) {
     this.platform = platform;
     this.gate = gate;
     this.jobs = jobs;
@@ -16,6 +16,7 @@ export class RunLauncher {
     this.failures = failures;
     this.engine = engine;
     this.taskObserver = taskObserver;
+    this.deepTrack = deepTrack;
     this.emit = emit;
   }
 
@@ -91,6 +92,21 @@ export class RunLauncher {
         duration_ms: Date.now() - piStartedAtMs,
         resultPreview: typeof result?.text === 'string' ? result.text.slice(0, 260) : '',
       });
+    }
+    if (conversation.kind === 'room' && conversation.space?.kind === 'room' && !conversation.session_id && conversation.track === 'deep' && this.deepTrack) {
+      const roomId = conversation.space.id;
+      const meta = job.binding?.deep_meta;
+      if (meta?.tank_id && Number.isFinite(meta.before_tank_pct)) {
+        const afterPct = this.platform.models?.tankPercentFor?.(meta.tank_id);
+        if (Number.isFinite(afterPct)) {
+          this.platform.models?.recordDeepBurn?.(meta.tank_id, meta.before_tank_pct, afterPct);
+        }
+      }
+      if (job.cycleEnteredExecution) {
+        this.deepTrack.exit(roomId, 'entered_execution', { onlyIfBotId: bot.id });
+      } else {
+        this.deepTrack.touch(roomId);
+      }
     }
     this.emit('engine.finished', { ...refs, state, model: result.model });
   }

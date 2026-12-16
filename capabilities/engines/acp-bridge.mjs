@@ -314,6 +314,7 @@ async function runAcpBridge(startPayload) {
   const cwd = startPayload.cwd || process.cwd();
   const engineLabel = startPayload.engineName || startPayload.engineId || exe;
   const approvalPolicy = startPayload.approvalPolicy || 'never';
+  const readOnly = startPayload.sandbox === 'read-only' || startPayload.readOnly === true;
 
   const child = spawn(exe, spawnArgs, {
     cwd,
@@ -409,10 +410,28 @@ async function runAcpBridge(startPayload) {
     if (sessionId && !ending) notify('session/cancel', { sessionId });
   };
 
+  function isReadOnlyAcpTool(toolCall) {
+    const kind = String(toolCall?.kind || '').toLowerCase();
+    const title = String(toolCall?.title || '').toLowerCase();
+    if (/edit|write|delete|remove|patch|create|rename|move|execute|bash|shell|terminal|run/i.test(kind)) return false;
+    if (/edit|write|delete|remove|patch|create|modify|shell|bash|terminal|exec/i.test(title)) return false;
+    return /read|search|find|grep|glob|list|view|fetch|web|think|inspect|stat/i.test(`${kind} ${title}`);
+  }
+
   function handleAgentRequest(msg) {
     const { id, method, params: p = {} } = msg;
     if (method === 'session/request_permission') {
       const options = Array.isArray(p.options) ? p.options : [];
+      if (readOnly) {
+        const allow = isReadOnlyAcpTool(p.toolCall) ? pickAutoAllowOption(options) : null;
+        send({
+          id,
+          result: allow
+            ? { outcome: { outcome: 'selected', optionId: allow.optionId } }
+            : { outcome: { outcome: 'cancelled' } },
+        });
+        return;
+      }
       if (approvalPolicy !== 'ask') {
         const chosen = pickAutoAllowOption(options);
         send({
@@ -759,6 +778,21 @@ async function runAcpBridge(startPayload) {
     emit('session', { sessionId });
     if (stopping) return finish('stopped');
 
+    if (readOnly) {
+      const modeOpt = findConfigOption(
+        configOptions,
+        opt => String(opt.category || '').toLowerCase() === 'mode' || String(opt.id || '').toLowerCase() === 'mode',
+      );
+      if (modeOpt) {
+        const planOpt = flattenConfigOptions(modeOpt).find(item => /^plan$/i.test(String(item?.value || item?.name || '')));
+        if (planOpt && planOpt.value !== modeOpt.currentValue) {
+          try {
+            const res = await rpc('session/set_config_option', { sessionId, configId: modeOpt.id, value: planOpt.value }, 20_000);
+            if (Array.isArray(res?.configOptions)) configOptions = res.configOptions;
+          } catch {}
+        }
+      }
+    }
     await applyModelAndEffort(startPayload.model, startPayload.effort);
     if (stopping) return finish('stopped');
 

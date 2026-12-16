@@ -8,13 +8,14 @@ A chat model lets a Bot read a room and decide what to do. Editing a project in 
 
 | Purpose | When it runs |
 | --- | --- |
-| `fast_read` | A member reads incoming room messages and decides whether to stay quiet or enter the main conversation. |
-| `conversation` | A Bot understands a request, makes decisions, invokes tools and replies in a room or direct chat. |
+| `fast_read` | A member reads incoming room messages and decides whether to stay quiet, enter the normal main conversation, or enter the automatic deep-discussion track. |
+| `conversation` | A Bot understands everyday requests, makes decisions, invokes tools, dispatches work and replies in a room or direct chat. |
+| `deep_discuss` | Automatic deep-discussion track: when a room enters open-ended design, architecture trade-offs, or sustained follow-up analysis, the runtime stickily switches behind the scenes onto an isolated cache track (unlocking `max` reasoning) without invalidating the normal chat KV cache; when local work engines outrank chat or a code workspace is attached, it automatically runs a hard read-only work-engine warm session with direct folded output. |
 | `pi_session` | An independent Pi session handles lightweight, multi-step background work such as synthesizing several documents. |
 | `task_observer` | Room-level task fast-read: watches live work and staged specialist proposals, applies minor panel updates directly, escalates major goal changes to the Room Lead, and privately alerts owners on anomalies. |
 | `room_dream` | RoomDreamer summarizes older room messages in the background. It uses the task observer's model selection and records its usage separately as `room_dream`. |
 
-The instance's `roleRouting` assigns connections and models by purpose. For fast-read, main conversation and standalone Pi, a Bot can follow instance defaults, follow a specific connection or supply its own overrides. The task observer resolves its own explicit route first, then the instance fast-read route, then the active connection's default. A running Pi session keeps its starting model binding and reports incompatible changes to the provider, protocol or endpoint. [Purpose resolution](../bot/src/agent/connections.mjs#L347) · [Session bindings](../bot/src/agent/model.mjs#L30) · [Task observer](../bot/src/runtime/task-observer.mjs)
+The instance's `roleRouting` assigns connections and models by purpose. For fast-read, main conversation and standalone Pi, a Bot can follow instance defaults, follow a specific connection or supply its own overrides. The deep-discussion track is governed by `deepDiscuss`, defaulting to `auto`: the platform combines capability ranking, room workspace presence, `workStyle`, and live tank headroom/burn rate to pick between a dedicated chat deep track and a hard read-only work-engine warm session (with optional manual override/off in advanced settings). The task observer resolves its own explicit route first, then the instance fast-read route, then the active connection's default. A running Pi session keeps its starting model binding and reports incompatible changes to the provider, protocol or endpoint. [Purpose resolution](../bot/src/agent/connections.mjs#L347) · [Deep track resolver](../capabilities/models/deep-resolver.mjs) · [Session bindings](../bot/src/agent/model.mjs#L30) · [Task observer](../bot/src/runtime/task-observer.mjs)
 
 ## Choosing an executor
 

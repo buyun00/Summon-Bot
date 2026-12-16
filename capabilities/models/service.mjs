@@ -13,6 +13,7 @@ import { initialCatalog, catalogUpdate, connectionIdForSave, initialModelLookup,
   planActivation, activationError, applyConnectionSave, reportActivationError } from './connection-settings.mjs';
 import { connectionChoices, cachedConnectionModels, engineOverview, settingsSnapshot, localLogins, localSubscription } from './directory.mjs';
 import { recommendRouting, applyRecommendation } from './recommendation.mjs';
+import { DeepBurnTracker, describeDeepTrackSummary, resolveDeepTrackTarget } from './deep-resolver.mjs';
 import { ModelVision } from './vision.mjs';
 
 const requireEntry = (catalog, id) => { const entry = catalog.connections.find(item => item.id === id); if (!entry) throw new Error('找不到这个模型连接'); return entry; };
@@ -33,6 +34,7 @@ export class ModelConnections {
     this.getUsageDb = null;
     this.connModelsCache = new Map();
     this.autoRecommendInFlight = null;
+    this.deepBurn = new DeepBurnTracker();
     this._recentEngineStatsCache = null;
     this._engineStatsIndexed = false;
   }
@@ -129,6 +131,73 @@ export class ModelConnections {
     } catch {
       return { fast_read: null, conversation: null, pi_session: null };
     }
+  }
+  resolveDeepTrack(bot = null, { roomId = null, hasWorkspace = null, hasImages = false, catalog = null, availableEngines = null, tanks = null } = {}) {
+    try {
+      const cat = catalog || this.catalog();
+      const enginesList = Array.isArray(availableEngines) ? availableEngines : (this.engines?.available?.() || []);
+      const liveTanks = Array.isArray(tanks) ? tanks : this.buildQuotaTanks(cat, enginesList);
+      let roomHasWorkspace = hasWorkspace;
+      if (roomHasWorkspace === null && roomId) {
+        const room = this.platform?.store?.get?.('rooms', roomId);
+        roomHasWorkspace = Boolean(room?.workspace);
+      }
+      const actor = bot?.id ? { kind: 'bot', id: bot.id } : null;
+      const baseConv = bot ? this.resolveForBot(bot, 'conversation') : resolveBotModelSelection(cat, { mode: 'follow_default' }, 'conversation');
+      return resolveDeepTrackTarget({
+        catalog: cat,
+        bot,
+        baseConversationSelection: baseConv,
+        hasWorkspace: Boolean(roomHasWorkspace),
+        hasImages: Boolean(hasImages),
+        configuredCheck: entry => this.isConfigured(entry),
+        canBotUseConnection: connId => (!actor || !this.platform?.canUseModel ? true : this.platform.canUseModel(actor, connId)),
+        visionStatus: (conn, modelId) => this.vision.status(conn, modelId),
+        enginesList,
+        engineTiersFor: (c, engId) => this.engineTiersFor(c, engId),
+        tanks: liveTanks,
+        burnTracker: this.deepBurn,
+        connModelsMap: this.connModelsCache,
+      });
+    } catch {
+      return { mode: 'none', reason: 'resolve_error' };
+    }
+  }
+  recordDeepBurn(tankId, beforePct, afterPct) {
+    this.deepBurn.recordBurn(tankId, beforePct, afterPct);
+  }
+  markDeepCooldown(candidateKey, reason = 'unavailable', durationMs = 15 * 60_000) {
+    this.deepBurn.markCooldown(candidateKey, reason, durationMs);
+  }
+  tankPercentFor(tankId, catalog = null) {
+    if (!tankId) return null;
+    try {
+      const cat = catalog || this.catalog();
+      const tanks = this.buildQuotaTanks(cat, this.engines?.available?.() || []);
+      const tank = tanks.find(t => t.id === tankId);
+      return tank && Number.isFinite(tank.primaryPercent) ? tank.primaryPercent : null;
+    } catch { return null; }
+  }
+  effectiveDeepTrackOverview(catalog, availableEngines, tanks) {
+    const general = this.resolveDeepTrack(null, { hasWorkspace: false, catalog, availableEngines, tanks });
+    const withWs = this.resolveDeepTrack(null, { hasWorkspace: true, catalog, availableEngines, tanks });
+    const baseSummary = describeDeepTrackSummary(general, catalog);
+    const wsSummary = describeDeepTrackSummary(withWs, catalog);
+    if (baseSummary.mode === 'auto' && baseSummary.target && wsSummary.target &&
+        (baseSummary.target.backend !== wsSummary.target.backend || baseSummary.target.model_id !== wsSummary.target.model_id)) {
+      const fmt = t => t.backend === 'engine'
+        ? `${t.engine_name} · ${t.model_id}${t.effort ? ` ${t.effort}` : ''}（只读热会话）`
+        : `${t.connection_name} · ${t.model_id}${t.thinking_level ? ` ${t.thinking_level}` : ''}`;
+      return {
+        ...baseSummary,
+        workspaceTarget: wsSummary.target,
+        label: `自动托管（纯讨论：${fmt(baseSummary.target)}；代码项目群：${fmt(wsSummary.target)}）`,
+      };
+    }
+    return {
+      ...baseSummary,
+      ...(wsSummary.target ? { workspaceTarget: wsSummary.target } : {}),
+    };
   }
   engineTiersFor(catalog, engineId) { return engineTiersFor(catalog, engineId); }
   engineTiers(engineId) {
@@ -338,12 +407,13 @@ export class ModelConnections {
         () => this.engineStaminaSummary(eng, catalog), () => this.engineTiersFor(catalog, eng.id)))),
       this.localLogins().catch(() => ({ scope: 'host', sources: [] })),
     ]);
-    return settingsSnapshot(catalog, summary, connections, enabledEngines, localSubscriptions);
+    const effectiveDeepTrack = this.effectiveDeepTrackOverview(catalog, rawEnabled, summary.tanks);
+    return settingsSnapshot(catalog, summary, connections, enabledEngines, localSubscriptions, { effectiveDeepTrack });
   }
 
   async saveRouting(input) {
     const change = routingChange(input);
-    if (input.roleRouting !== undefined) {
+    if (input.roleRouting !== undefined || input.deepDiscuss !== undefined || input.deep_discuss !== undefined) {
       for (const { conn, modelId, roleLabel } of routingVisionTargets(this.catalog(), change)) {
         await this.vision.ensure(conn, modelId, { roleLabel });
       }

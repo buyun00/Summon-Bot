@@ -268,7 +268,10 @@ export async function startGateway(options = {}) {
       getNativeSearchConfig: () => (url ? { url: `${url}/api/internal/native-search`, token: nativeSearchToken } : null),
       getCognitionQueryUrl: () => (url ? `${url}/api/internal/cognition-query` : null),
       onWorkEvent: (sessionId, callId, position, facts) => platform.roomWork.publish(sessionId, callId, position, facts),
-      onProgressChange: sessionId => emitSessionExecution(sessionId),
+      onProgressChange: sessionId => {
+        runtime?.deepEngineRunner?.onProgress?.(sessionId);
+        emitSessionExecution(sessionId);
+      },
       onObserverSignal: (sessionId, signal) => runtime?.taskObserver?.onSignal(sessionId, signal),
       onSessionStateChange: (sessionId, status, meta) => {
         platform.tasks?.onSessionStateChange(sessionId, status, meta);
@@ -280,6 +283,7 @@ export async function startGateway(options = {}) {
       },
       onEvent: (sessionId, callId, facts) => {
         const event = platform.recordReceipt(callId, facts, sessionId);
+        runtime?.deepEngineRunner?.onSessionEvent?.(sessionId, callId, facts);
         emitSessionExecution(sessionId);
         return event;
       } });

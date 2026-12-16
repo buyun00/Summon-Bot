@@ -3,6 +3,7 @@
   "name": "Claude Code",
   "short_label": "Claude",
   "runtime_shape": "session",
+  "supports_read_only": true,
   "summary": "Anthropic Claude Code CLI：多文件代码实现、架构重构与深度排障",
   "command": "claude",
   "script": "bridge.mjs",

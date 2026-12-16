@@ -20,7 +20,7 @@ function routePriority(inbox, route) {
 }
 
 export class DeliveryDispatcher {
-  constructor({ platform, jobs, controls, ledger, recovery, launcher, fastRead, pulseGlance }) {
+  constructor({ platform, jobs, controls, ledger, recovery, launcher, fastRead, pulseGlance, deepTrack = null, deepEngineRunner = null }) {
     this.platform = platform;
     this.jobs = jobs;
     this.controls = controls;
@@ -29,6 +29,8 @@ export class DeliveryDispatcher {
     this.launcher = launcher;
     this.fastRead = fastRead;
     this.pulseGlance = pulseGlance;
+    this.deepTrack = deepTrack;
+    this.deepEngineRunner = deepEngineRunner;
   }
 
   async dispatch(inbox, bot) {
@@ -40,13 +42,15 @@ export class DeliveryDispatcher {
     const pending = snapshot.filter(route => !settled.has(route));
     const unassigned = new Map();
     const fastReadBatches = new Map();
-    for (const route of pending) this.classifyRoute(inbox, bot, route, unassigned, fastReadBatches);
+    const deepEngineBatches = new Map();
+    for (const route of pending) this.classifyRoute(inbox, bot, route, unassigned, fastReadBatches, deepEngineBatches);
     this.enqueueFastRead(inbox, bot, fastReadBatches);
+    this.enqueueDeepEngine(inbox, bot, deepEngineBatches);
     for (const group of unassigned.values()) this.assignGroup(inbox, bot, group);
     this.launchReadyRuns(inbox, bot);
   }
 
-  classifyRoute(inbox, bot, route, unassigned, fastReadBatches) {
+  classifyRoute(inbox, bot, route, unassigned, fastReadBatches, deepEngineBatches) {
     if (route.run_id) return;
     if (!route.wait_id && route.event.type === 'message' && route.event.space?.kind === 'room' &&
         route.event.fallback_reason !== 'host_manual_fallback' &&
@@ -101,9 +105,40 @@ export class DeliveryDispatcher {
       ? (route.pulse_glance_mode === 'room' && route.event.roomId ? { kind: 'room', id: route.event.roomId } : botRef(bot.id))
       : (route.event.space || botRef(bot.id));
     const related = route.event.ref?.kind === 'conversation' ? route.event.ref : null;
-    const key = recordKey(refKey(space), refKey(related));
-    if (!unassigned.has(key)) unassigned.set(key, { space, related, routes: [] });
+    if (!related && space.kind === 'room' && route.fast_read_decision === 'main' && route.fast_read_track === 'deep') {
+      const deepRunner = typeof this.deepEngineRunner === 'function' ? this.deepEngineRunner() : this.deepEngineRunner;
+      if (route.fast_read_deep_backend === 'engine' && deepRunner) {
+        if (!deepEngineBatches.has(space.id)) deepEngineBatches.set(space.id, []);
+        deepEngineBatches.get(space.id).push(route);
+        return;
+      }
+      const key = recordKey(refKey(space), refKey(related), 'deep');
+      if (!unassigned.has(key)) unassigned.set(key, { space, related, track: 'deep', routes: [] });
+      unassigned.get(key).routes.push(route);
+      return;
+    }
+    const key = recordKey(refKey(space), refKey(related), 'normal');
+    if (!unassigned.has(key)) unassigned.set(key, { space, related, track: 'normal', routes: [] });
     unassigned.get(key).routes.push(route);
+  }
+
+  enqueueDeepEngine(inbox, bot, deepEngineBatches) {
+    if (!deepEngineBatches.size) return;
+    const deepRunner = typeof this.deepEngineRunner === 'function' ? this.deepEngineRunner() : this.deepEngineRunner;
+    if (!deepRunner) return;
+    for (const [roomId, routes] of deepEngineBatches) {
+      if (this.platform.isRoomArchived?.(roomId)) {
+        this.ledger.discard(inbox, routes, 'cancelled');
+        continue;
+      }
+      if (!this.platform.canReadSpace(botRef(bot.id), { kind: 'room', id: roomId }, { actor: botRef(bot.id) })) {
+        this.ledger.discard(inbox, routes, 'access_revoked');
+        continue;
+      }
+      // Wait for any active room main conversation of this bot to settle before launching engine deep turn.
+      if (this.jobs.activeRoomMainJob?.(bot.id, roomId)) continue;
+      deepRunner.enqueue(inbox, bot, roomId, routes);
+    }
   }
 
   routeReturn(inbox, bot, route, unassigned) {
@@ -139,7 +174,7 @@ export class DeliveryDispatcher {
     }
   }
 
-  assignGroup(inbox, bot, { space, routes, related, receiptGroup }) {
+  assignGroup(inbox, bot, { space, routes, related, receiptGroup, track = 'normal' }) {
     if (space.kind === 'room' && this.platform.isRoomArchived?.(space.id)) {
       this.ledger.discard(inbox, routes, 'cancelled');
       return;
@@ -148,12 +183,19 @@ export class DeliveryDispatcher {
       this.ledger.discard(inbox, routes, 'access_revoked');
       return;
     }
+    const targetTrack = track === 'deep' ? 'deep' : 'normal';
     const retained = related?.kind === 'conversation' ? inbox.conversation(related.id) : null;
-    const conversations = inbox.list(R.conversation, 'space.id', space.id).filter(item => item.kind === 'room' && sameRef(item.space, space));
+    const conversations = inbox.list(R.conversation, 'space.id', space.id).filter(item =>
+      item.kind === 'room' && sameRef(item.space, space) && (item.track || 'normal') === targetTrack);
     const available = conversation => this.controls.conversationActive(conversation);
     let conversation = retained ? (available(retained) ? retained : null) : conversations.reverse().find(available);
     if (!conversation && (retained || conversations.length)) return;
-    if (!conversation) conversation = this.controls.register(inbox, inbox.putConversation({ id: randomUUID(), kind: 'room', space, owner: botRef(bot.id) }));
+    if (!conversation) {
+      conversation = this.controls.register(inbox, inbox.putConversation({
+        id: randomUUID(), kind: 'room', space, owner: botRef(bot.id),
+        ...(targetTrack === 'deep' ? { track: 'deep' } : {}),
+      }));
+    }
     const prioritized = routes
       .map((route, index) => ({ route, index, priority: routePriority(inbox, route) }))
       .sort((left, right) => left.priority - right.priority || left.index - right.index)
@@ -217,6 +259,15 @@ export class DeliveryDispatcher {
       if (!this.controls.registered(conversation)) this.controls.register(inbox, conversation);
       if (this.jobs.active.has(conversation.id) || this.jobs.starting.has(conversation.id)) continue;
       if (!this.controls.conversationActive(conversation)) continue;
+      if (conversation.kind === 'room' && conversation.space?.kind === 'room' && !conversation.session_id) {
+        const roomId = conversation.space.id;
+        const deepRunner = typeof this.deepEngineRunner === 'function' ? this.deepEngineRunner() : this.deepEngineRunner;
+        if (deepRunner?.isActive?.(bot.id, roomId)) continue;
+        const peerTrackBusy = [...this.jobs.active.values()].some(j =>
+          j.botId === bot.id && j.conversation?.kind === 'room' && !j.conversation?.session_id &&
+          j.conversation?.space?.id === roomId && j.conversation?.id !== conversation.id);
+        if (peerTrackBusy) continue;
+      }
       this.recovery.resumeAuthorizedRuns(inbox, conversation, bot);
       let runs = inbox.runsInStates([...activeRunStates], conversation.id);
       if (runs.length && conversation.kind === 'room' && conversation.space?.kind === 'room' &&
