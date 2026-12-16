@@ -119,13 +119,7 @@ export function settleSession(executions, target, latest, call, suppressReceipt)
         safe_to_disconnect: true,
         output: { status: 'interrupted_by_user', message: 'Interrupted by user.' },
       };
-      executions.store.save(callRecords, {
-        id: latest.latest_call_id,
-        status: 'stopped',
-        safe_to_disconnect: true,
-        result: stoppedResult,
-        result_ref: { kind: 'call', id: latest.latest_call_id },
-      });
+      executions.calls.settleSilently(latest.latest_call_id, 'stopped', stoppedResult);
       if (latestCall.lease_id) executions.resources.finish(latestCall.lease_id, { outcome: 'stopped' });
     } else {
       executions.calls.recordReceipt(latest.latest_call_id, {

@@ -172,7 +172,7 @@ export function forceStopStaleRoomSessions(executions, roomId, sessionIds = null
     if (s.latest_call_id) {
       const c = executions.store.get(callRecords, s.latest_call_id);
       if (c && !terminal.has(c.status)) {
-        executions.store.save(callRecords, { id: c.id, status: 'stopped', safe_to_disconnect: true });
+        executions.calls.settleSilently(c.id, 'stopped', { status: 'stopped', safe_to_disconnect: true });
         if (c.lease_id) executions.resources.finish(c.lease_id, { outcome: 'stopped' });
       }
     }
@@ -215,19 +215,22 @@ export function receipt(executions, sessionId, callId, facts) {
         if (!terminal.has(currentSession.status) && currentSession.latest_call_id === callId) {
           executions.saveFacts(currentSession.id, callId, { status: 'stopped', session_status: 'stopped', safe_to_disconnect: true, live_progress: null, pending_input: [] });
         }
+        const staleFacts = { ...facts, status: 'stopped', stale_stop_epoch: true, safe_to_disconnect: true };
+        const event = executions.calls.saveReceiptEvent(call, staleFacts, target, facts.position ?? facts.id);
+        executions.calls.settleSilently(callId, 'stopped', { ...event.result, event: { kind: 'event', id: event.id } });
         if (call.lease_id) executions.resources.finish(call.lease_id, { outcome: 'stopped' });
-        return executions.calls.saveReceiptEvent(call, { ...facts, status: 'stopped', stale_stop_epoch: true }, target, facts.position ?? facts.id);
+        return event;
       }
     }
     const effectiveGoalRev = Number.isSafeInteger(call.goal_revision) ? call.goal_revision : currentSession?.goal_revision;
     const liveTaskForFence = currentSession?.task_id ? executions.platform.tasks?.get?.(currentSession.task_id) : null;
-    if (currentSession && liveTaskForFence && Number.isSafeInteger(effectiveGoalRev) && (liveTaskForFence.goal_revision || 1) > effectiveGoalRev) {
-      if (call.lease_id && terminal.has(facts.status)) executions.resources.finish(call.lease_id, { outcome: facts.status });
-      return executions.calls.saveReceiptEvent(call, { ...facts, stale_goal_revision: true, superseded_by_goal_revision: liveTaskForFence.goal_revision }, target, facts.position ?? facts.id);
-    }
-    const advances = mayAdvanceReceipt(call, facts.status);
-    const session = advances && target?.kind === 'session' ? executions.saveFacts(target.id, callId, facts) : null;
-    const event = executions.calls.recordReceipt(callId, facts, target);
+    const goalChanged = currentSession && liveTaskForFence && Number.isSafeInteger(effectiveGoalRev) && (liveTaskForFence.goal_revision || 1) > effectiveGoalRev
+      ? { from: effectiveGoalRev, to: liveTaskForFence.goal_revision }
+      : null;
+    const effectiveFacts = goalChanged ? { ...facts, goal_revision_changed: goalChanged } : facts;
+    const advances = mayAdvanceReceipt(call, effectiveFacts.status);
+    const session = advances && target?.kind === 'session' ? executions.saveFacts(target.id, callId, effectiveFacts) : null;
+    const event = executions.calls.recordReceipt(callId, effectiveFacts, target);
     if (!advances) return event;
     if (session?.origin_room) executions.platform.deliveries.noteRoomActivity(session.origin_room.id, 'tool_progress');
     if (session && terminal.has(facts.status) && facts.status !== 'unknown' && session.origin_room && session.owner?.kind === 'bot') {

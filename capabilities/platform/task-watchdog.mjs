@@ -4,10 +4,66 @@ import { taskRecords } from './task-records.mjs';
 import { notifyTaskState } from './task-events.mjs';
 
 const TASK_AUDIT_IDLE_MS = 120_000;
+const TASK_AUDIT_UNREPORTED_FINISH_MS = 15_000;
 const TASK_AUDIT_REPEAT_MS = 180_000;
 const STALE_WAITING_AUDIT_MS = 15 * 60_000;
 const MAX_TASK_AUDITS = 2;
 const COMPLETED_CLEAR_MS = 20_000;
+const SESSION_RECONCILE_GRACE_MS = 15_000;
+const TERMINAL_OP_STATUSES = new Set(['completed', 'failed', 'stopped', 'cancelled', 'not_submitted', 'unsupported']);
+
+function reconcileStaleRunningSessions(manager, task, nowMs) {
+  const { platform } = manager;
+  const exec = platform.exec;
+  if (!exec?.running || typeof exec.operations !== 'function') return;
+  const liveSessions = manager.liveSessionsForTask(task);
+  let reconciled = false;
+  for (const session of liveSessions) {
+    if (!session || session.engine === 'pi') continue;
+    const updatedMs = Date.parse(session.updated_at || session.created_at || 0) || nowMs;
+    if (nowMs - updatedMs < SESSION_RECONCILE_GRACE_MS) continue;
+    if (exec.running.has(session.id) || exec.starting?.has(session.id)) continue;
+    const latestOp = exec.operations(session.id)?.at(-1);
+    if (!latestOp || !TERMINAL_OP_STATUSES.has(latestOp.status)) continue;
+    const facts = exec.factsFor(latestOp);
+    try {
+      platform.executions.receipt(session.id, latestOp.id, {
+        ...facts,
+        position: keyOf('reconcile', latestOp.id, latestOp.status),
+      });
+    } catch {}
+    const refreshed = platform.store.get('platform-sessions', session.id);
+    if (refreshed && !TERMINAL_OP_STATUSES.has(refreshed.status)) {
+      try { platform.executions.saveFacts(session.id, latestOp.id, facts); } catch {}
+    }
+    reconciled = true;
+  }
+  if (reconciled) platform.runtime?.wake?.();
+}
+
+function latestHeavySessionFinishMs(manager, task) {
+  const { platform } = manager;
+  const ids = Array.isArray(task.session_ids) ? task.session_ids : [];
+  let latest = 0;
+  for (const sid of ids) {
+    const s = platform.store.get('platform-sessions', sid);
+    if (!s || !['completed', 'failed'].includes(s.status)) continue;
+    const isHeavy = (s.engine && s.engine !== 'exec') || s.access === 'write';
+    if (!isHeavy) continue;
+    const ts = Date.parse(s.updated_at || s.created_at || 0) || 0;
+    if (ts > latest) latest = ts;
+  }
+  return latest;
+}
+
+function latestPublicBotMessageMs(store, roomId) {
+  const row = store.db.prepare(`SELECT created_at FROM records WHERE kind='messages'
+    AND json_extract(data,'$.roomId')=?
+    AND json_extract(data,'$.senderId') != 'user'
+    AND COALESCE(TRIM(json_extract(data,'$.content')), '') != ''
+    ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(roomId);
+  return row ? (Date.parse(row.created_at || 0) || 0) : 0;
+}
 
 export function pendingTimeWakeup(deliveries, roomId, task, nowMs) {
   const wakeups = deliveries?.listRoomTimeWakeups?.(roomId) || [];
@@ -77,19 +133,25 @@ function auditWaiting(manager, room, task, activeInRoom, nowMs, nowIso) {
 
 function auditActive(manager, room, task, activities, activeInRoom, nowMs, nowIso) {
   const { platform } = manager;
+  reconcileStaleRunningSessions(manager, task, nowMs);
   const liveness = manager.computeTaskLiveness(task, activities, activeInRoom);
   if (liveness.has_live_work) return;
   if (manager.taskHasPendingDeliveries(room.id, task)) return;
   if (manager.roomHasPendingTimeWakeup(room.id, task, nowMs)) return;
 
   const lastAuditMs = Date.parse(task.last_audit_at || 0) || 0;
+  const heavyFinishMs = latestHeavySessionFinishMs(manager, task);
+  const lastPublicBotMs = heavyFinishMs > 0 ? latestPublicBotMessageMs(platform.store, room.id) : 0;
+  const hasUnreportedHeavyFinish = heavyFinishMs > 0 && heavyFinishMs > lastPublicBotMs;
   const lastActivityMs = Math.max(
     Date.parse(task.last_progress_at || 0) || 0,
     Date.parse(task.updated_at || 0) || 0,
     manager.latestTaskSessionFinishMs(task),
   );
   const auditCount = task.audit_count || 0;
-  const requiredGapMs = auditCount === 0 ? TASK_AUDIT_IDLE_MS : TASK_AUDIT_REPEAT_MS;
+  const requiredGapMs = auditCount === 0
+    ? (hasUnreportedHeavyFinish ? TASK_AUDIT_UNREPORTED_FINISH_MS : TASK_AUDIT_IDLE_MS)
+    : TASK_AUDIT_REPEAT_MS;
   if (nowMs - Math.max(lastActivityMs, lastAuditMs) < requiredGapMs) return;
 
   const stewardId = manager.stewardBotId(room, task);
@@ -120,7 +182,9 @@ function auditActive(manager, room, task, activities, activeInRoom, nowMs, nowIs
     updated_at: nowIso,
   });
 
-  const guidance = `定时活性巡检（${nextAudit}/${MAX_TASK_AUDITS}）：目标「${task.title}」（task_id: ${task.id.slice(0, 8)}，当前负责：${assigneeName}）名下已无任何活进程且静默 ${silentMin} 分钟。请核实进展：若尚未完成请 @${assigneeName} 确认是否遇到卡点或推进执行；若已实际完成请调 update_task(task_id:"${task.id.slice(0, 8)}", status:"completed") 结案；若需暂停等待外部条件请标 status:"waiting"。`;
+  const guidance = hasUnreportedHeavyFinish
+    ? `完工未汇报提醒（${nextAudit}/${MAX_TASK_AUDITS}）：目标「${task.title}」（task_id: ${task.id.slice(0, 8)}，当前负责：${assigneeName}）名下重型会话已到达终态且当前已无活跃进程，但群内尚未发出面向用户的新正文回复。请立即核实成果：如已达标直接向用户汇报并结案，如未完则立刻推进下一棒。`
+    : `定时活性巡检（${nextAudit}/${MAX_TASK_AUDITS}）：目标「${task.title}」（task_id: ${task.id.slice(0, 8)}，当前负责：${assigneeName}）名下已无任何活进程且静默 ${silentMin} 分钟。请核实进展：若尚未完成请 @${assigneeName} 确认是否遇到卡点或推进执行；若已实际完成请调 update_task(task_id:"${task.id.slice(0, 8)}", status:"completed") 结案；若需暂停等待外部条件请标 status:"waiting"。`;
 
   manager.enqueueStewardEvent(room, stewardId, {
     id: keyOf('task.audit', task.id, task.revision, nextAudit, nowMs),

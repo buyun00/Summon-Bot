@@ -258,6 +258,28 @@ export class TaskManager {
     }
   }
 
+  findArchivedTaskCase(roomId, explicitId) {
+    const cognition = this.platform?.cognitionStore;
+    if (!cognition || !roomId || !explicitId) return null;
+    const raw = String(explicitId).trim();
+    if (!raw) return null;
+    const direct = cognition.getWorkCase(raw);
+    if (direct && !direct.deleted && direct.room_id === roomId && (direct.archived_at || direct.terminal_status)) {
+      return direct;
+    }
+    if (raw.length < 6) return null;
+    const cases = cognition.listWorkCases({ room_id: roomId, limit: 100 });
+    return cases.find(wc => (
+      (wc.archived_at || wc.terminal_status)
+      && (
+        wc.goal_id === raw
+        || wc.id === raw
+        || wc.id === `wc_${raw}`
+        || (typeof wc.goal_id === 'string' && wc.goal_id.startsWith(raw))
+      )
+    )) || null;
+  }
+
   evaluateNaturalLanguageRelease({ roomId, task, releaseMessageId, actor = null, semanticDecision = null } = {}) {
     return evaluateRelease(this.platform, id => this.rawForRoom(id), { roomId, task, releaseMessageId, semanticDecision });
   }
@@ -425,6 +447,15 @@ export class TaskManager {
     const explicitId = typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : null;
     let existing = explicitId ? this.get(explicitId) : null;
     if (explicitId && (!existing || existing.room_id !== roomId)) {
+      const archivedCase = this.findArchivedTaskCase(roomId, explicitId);
+      if (archivedCase) {
+        reject(
+          'task_already_completed',
+          `目标「${archivedCase.title || explicitId}」已结案归档，不再接受修改；若开启新一轮交付，请不传该旧 task_id 直接新建目标。`,
+          409,
+          { archived_task_id: archivedCase.goal_id || explicitId, terminal_status: archivedCase.terminal_status || 'completed' },
+        );
+      }
       reject('task_not_found', `Task not found in this Room: ${explicitId}`, 404);
     }
 
@@ -470,24 +501,6 @@ export class TaskManager {
     notifyTaskState(this.platform, roomId, record.id);
     const view = this.view(saved);
     return plan.status === 'completed' ? completionView(this, roomId, record.id, view) : view;
-  }
-
-  interruptStaleWriteSessions(task, nextGoalRevision) {
-    if (!task?.id || !Number.isSafeInteger(nextGoalRevision)) return;
-    const sessionIds = Array.isArray(task.session_ids) ? task.session_ids : [];
-    const active = this.platform.activeSessionRecords?.() || [];
-    const staleSessions = active.filter(s =>
-      (s.task_id === task.id || sessionIds.includes(s.id))
-      && s.access !== 'read'
-      && Number.isSafeInteger(s.goal_revision)
-      && s.goal_revision < nextGoalRevision
-    );
-    for (const sess of staleSessions) {
-      void this.platform.executions?.stopStaleSession?.(sess.id, {
-        reason: 'goal_revision_changed',
-        goalRevision: nextGoalRevision,
-      })?.catch?.(() => {});
-    }
   }
 
   findIdleWaitingTasks(roomId, excludeTaskId = null) {

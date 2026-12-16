@@ -53,6 +53,10 @@ export function createCallRouting({
       const room = getRoom();
       return room?.projectMessage?.(room.messageRow.get(id)) || null;
     },
+    onSilentSettle(botIds) {
+      const runtime = getRuntime();
+      if (runtime && !runtime.closed) runtime.reconcileBotWaits?.(botIds);
+    },
   });
   return { calls, deliveries };
 }

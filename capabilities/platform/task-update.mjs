@@ -271,11 +271,6 @@ export function notifyTaskChange(manager, saved, existing, goalScopeChanged, unl
   if (unlockedPriorGateTaskId) {
     try { platform.room?.closeTaskPrompts?.(roomId, unlockedPriorGateTaskId, { reason: '用户已在对话中确认放行' }); } catch {}
   }
-  if (goalScopeChanged) {
-    // Immediately invalidate stale session query tokens AND stop active write sessions bound to older goal_revision (R01 / R15)
-    try { platform.cognitionResolver?.revokeTokensForGoal?.(saved.id, goal_revision); } catch {}
-    try { manager.interruptStaleWriteSessions(saved, goal_revision); } catch {}
-  }
   recordFeedback(platform, existing, saved, goalScopeChanged);
   if (status === 'completed') completeTask(platform, saved, existing);
 }

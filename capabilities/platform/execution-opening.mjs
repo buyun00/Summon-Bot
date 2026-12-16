@@ -25,10 +25,7 @@ export function assertCanStart(executions, target, context) {
   if (liveSession?.task_id && Number.isSafeInteger(liveSession?.goal_revision)) {
     const liveTask = executions.platform.tasks?.get?.(liveSession.task_id);
     if (liveTask && (liveTask.goal_revision || 1) > liveSession.goal_revision) {
-      reject('goal_revision_stale', `目标「${liveTask.title}」在会话启动备料期间已更新至 g${liveTask.goal_revision}（当前会话绑定 g${liveSession.goal_revision}），启动已拦截。`, 409, {
-        current_goal_revision: liveTask.goal_revision,
-        session_goal_revision: liveSession.goal_revision,
-      });
+      executions.store.save(sessionRecords, { id: liveSession.id, goal_revision: liveTask.goal_revision });
     }
   }
 }

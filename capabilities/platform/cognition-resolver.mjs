@@ -526,20 +526,6 @@ export class CognitionResolver {
     return count;
   }
 
-  revokeTokensForGoal(goalId, newGoalRevision = null) {
-    if (!goalId) return 0;
-    let count = 0;
-    for (const [token, b] of this.sessionTokens.entries()) {
-      if (b.goal_id === goalId && (newGoalRevision == null || b.goal_revision < newGoalRevision)) {
-        b.revoked = true;
-        this.sessionTokens.delete(token);
-        this.tokensBySession.get(b.session_id)?.delete(token);
-        count++;
-      }
-    }
-    return count;
-  }
-
   revokeTokensForRoom(roomId) {
     if (!roomId) return 0;
     let count = 0;
@@ -591,12 +577,8 @@ export class CognitionResolver {
     }
     if (matched.goal_id) {
       const liveTask = this.platform.tasks?.get?.(matched.goal_id);
-      if (liveTask && (liveTask.goal_revision || 1) !== matched.goal_revision) {
-        this.revokeSessionQueryTokens(matched.session_id);
-        reject('cognition_goal_revised', 'Goal revision changed; stale cognition query token invalidated', 409, {
-          current_goal_revision: liveTask.goal_revision || 1,
-          token_goal_revision: matched.goal_revision,
-        });
+      if (liveTask && Number.isSafeInteger(liveTask.goal_revision) && liveTask.goal_revision > matched.goal_revision) {
+        matched.goal_revision = liveTask.goal_revision;
       }
     }
     return { binding: matched, session };

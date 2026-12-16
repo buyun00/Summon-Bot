@@ -400,38 +400,6 @@ export class Executions {
     return stopping.collectOwnedDescendants(this, rootTarget, context);
   }
 
-  async stopStaleSession(sessionId, { reason = 'goal_revision_changed', goalRevision = null } = {}) {
-    if (!sessionId) return false;
-    const record = this.record({ kind: 'session', id: sessionId });
-    if (!record || terminal.has(record.status)) return false;
-    try { this.platform.cognitionResolver?.revokeSessionQueryTokens?.(sessionId); } catch {}
-    const syntheticCall = { id: `stale_${sessionId}_${goalRevision ?? 'next'}` };
-    let stoppedOk = false;
-    try {
-      if (record.engine === 'pi') {
-        await this.platform.runtime?.pi?.stop?.({ session: record, call: syntheticCall, suppressReceipt: false });
-      } else {
-        await this.platform.exec?.stop?.({ session: record, call: syntheticCall, suppressReceipt: false });
-      }
-      stoppedOk = true;
-    } catch {
-      stoppedOk = false;
-    }
-    if (!stoppedOk) return false;
-    const latest = this.record({ kind: 'session', id: sessionId });
-    if (latest && !terminal.has(latest.status)) {
-      this.saveFacts(latest.id, latest.latest_call_id || syntheticCall.id, {
-        status: 'stopped',
-        session_status: 'stopped',
-        code: reason,
-        safe_to_disconnect: true,
-        live_progress: null,
-        pending_input: [],
-      });
-    }
-    return true;
-  }
-
   async stop(args, context, call, options = {}) {
     const suppressReceipt = options.suppressReceipt === true;
     const suppressWake = options.suppressWake === true;

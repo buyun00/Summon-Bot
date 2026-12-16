@@ -181,8 +181,8 @@ export function errorResult(error) {
 }
 
 export class Calls {
-  constructor({ store, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner, resolveMessage }) {
-    Object.assign(this, { store, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner, resolveMessage });
+  constructor({ store, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner, resolveMessage, onSilentSettle }) {
+    Object.assign(this, { store, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner, resolveMessage, onSilentSettle });
     this._settledWaitWrites = 0;
     store.db.exec(`CREATE INDEX IF NOT EXISTS platform_unfinished_calls ON records(json_extract(data,'$.origin.conversation_id'),created_at)
       WHERE kind='platform-calls' AND json_extract(data,'$.status') IN ('prepared','submitted','unknown');
@@ -405,6 +405,35 @@ export class Calls {
     });
   }
 
+  settleSilently(id, status, result) {
+    const botIds = new Set();
+    const saved = this.store.transaction(() => {
+      const prior = this.store.get(callRecords, id);
+      if (!prior) return null;
+      const archived = archiveCallResult(prior.tool, result);
+      for (const waitId of prior.return_refs || []) {
+        const wait = this.store.get(waitRecords, waitId);
+        if (wait) {
+          if (wait.bot_id) botIds.add(wait.bot_id);
+          this.recordSettledWait({ ...wait, target: prior.target }, 'cancelled');
+        }
+        this.store.remove(waitRecords, waitId);
+      }
+      return this.store.save(callRecords, {
+        id,
+        status,
+        safe_to_disconnect: true,
+        result: archived,
+        result_ref: { kind: 'call', id },
+        return_refs: [],
+      });
+    });
+    if (botIds.size) {
+      try { this.onSilentSettle?.([...botIds]); } catch {}
+    }
+    return saved;
+  }
+
   inlineEvent(call) {
     const position = 'inline';
     return this.store.get('platform-events', keyOf('call', call.id, position)) ??
@@ -424,6 +453,7 @@ export class Calls {
       ...(receipt.code ? { code: receipt.code } : {}),
       ...(Number.isFinite(receipt.retry_after_ms) ? { retry_after_ms: receipt.retry_after_ms } : {}),
       ...(receipt.steer_note ? { steer_note: receipt.steer_note } : {}),
+      ...(receipt.goal_revision_changed ? { goal_revision_changed: receipt.goal_revision_changed } : {}),
       ...(errorText ? { error: errorText } : {}) };
     const meta = this.sessionMeta?.(target) || null;
     return this.store.save('platform-events', { id: keyOf('call', call.id, position), kind: 'event', type: 'call.receipt',

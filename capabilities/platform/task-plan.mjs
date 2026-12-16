@@ -82,7 +82,7 @@ function upsertSteps(existingSteps, incomingSteps, roomMembers, nowIso, memberNa
 
   if (replace) {
     if (!incomingSteps.length || incomingSteps.length > MAX_STAGES) {
-      reject('invalid_task', `Task steps must contain 1 to ${MAX_STAGES} items`);
+      reject('invalid_task', `Task steps must contain 1 to ${MAX_STAGES} items（长期项目请按里程碑结案后新建下阶段目标）`);
     }
     const seen = new Set();
     next = incomingSteps.map((raw, idx) => {
@@ -101,7 +101,7 @@ function upsertSteps(existingSteps, incomingSteps, roomMembers, nowIso, memberNa
         continue;
       }
       if (next.length >= MAX_STAGES) {
-        reject('invalid_task', `Task cannot exceed ${MAX_STAGES} macro stages`);
+        reject('invalid_task', `Task cannot exceed ${MAX_STAGES} macro stages（请将已完成阶段收口结案，为下一里程碑新建目标）`);
       }
       const existingIds = new Set(next.map(s => s.id));
       const added = normalizeStep(raw, next.length, roomMembers, nowIso, null, memberNameMap);

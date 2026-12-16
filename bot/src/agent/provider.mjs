@@ -12,7 +12,7 @@ const budgetThinkingLevels = new Set(['minimal', 'low', 'medium', 'high']);
 const codexTerminalEvents = new Set(['response.done', 'response.completed', 'response.incomplete', 'response.failed']);
 const timeoutError = phase => Object.assign(new Error(`Model request timed out during ${phase}`), { code: 'MODEL_DEADLINE' });
 const transientNetworkCodes = new Set(['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'ENETUNREACH',
-  'EHOSTUNREACH', 'EPIPE', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_SOCKET']);
+  'EHOSTUNREACH', 'EPIPE', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_SOCKET', 'UND_ERR_CLOSED']);
 
 function serializedReasoning(payload) {
   const fields = [['reasoning.effort', payload?.reasoning?.effort], ['reasoning_effort', payload?.reasoning_effort],
@@ -392,8 +392,14 @@ export class ModelProvider {
             let response;
             try { response = await fetch(input, { ...init, redirect: 'error' }); }
             catch (error) {
-              const causes = [error, error.cause, ...(error.cause instanceof AggregateError ? error.cause.errors : [])];
-              fetchErrorText = causes.map(cause => cause?.message || '').filter(Boolean).join('\n');
+              const causes = [error, error.cause, error.cause?.cause, ...(error.cause instanceof AggregateError ? error.cause.errors : [])];
+              const parts = [];
+              for (const cause of causes) {
+                if (!cause) continue;
+                const label = [cause.code, cause.message].filter(Boolean).join(': ');
+                if (label && !parts.includes(label)) parts.push(label);
+              }
+              fetchErrorText = parts.join(' | ');
               if (causes.some(cause => transientNetworkCodes.has(cause?.code))) transportFault = 'network-before-headers';
               throw error;
             }
@@ -447,7 +453,10 @@ export class ModelProvider {
               status: event.type === 'done' ? 'succeeded' : signal.aborted ? 'cancelled' : 'failed',
               finishedAt: new Date().toISOString(), latencyMs: Date.now() - started });
             if (event.type === 'error') {
-              const rawMsg = received.errorMessage || '模型调用失败';
+              const baseMsg = received.errorMessage || '模型调用失败';
+              const rawMsg = fetchErrorText && fetchErrorText !== baseMsg && !baseMsg.includes(fetchErrorText)
+                ? `${baseMsg} (${fetchErrorText})`
+                : baseMsg;
               received.errorMessage = decorateError(cleanError(rawMsg)); record.error = received.errorMessage;
               recordFailure(received, rawMsg);
             }

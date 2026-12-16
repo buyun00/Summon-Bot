@@ -220,6 +220,7 @@ export class RoomNotifications {
       if (!status || status.state !== 'unanswered') continue;
       const fallbackBot = this.#naturalFallbackBot(room);
       if (!fallbackBot) continue;
+      if (latest.roomKickoff && latest.senderId === fallbackBot.id) continue;
       this.store.save('unanswered-fallbacks', {
         id: latest.id,
         room_id: room.id,

@@ -1,4 +1,4 @@
-import { waitRecords } from '../../../capabilities/platform/calls.mjs';
+import { callRecords, waitRecords } from '../../../capabilities/platform/calls.mjs';
 import {
   activeRunStates, botRef, now, recordKey, runtimeRecords as R, sessionRef, terminalCallStates,
 } from '../storage/runtime-records.mjs';
@@ -18,13 +18,22 @@ export class RunRecovery {
     const owners = new Set();
     for (const wait of inbox.list(R.wait, 'status', 'waiting')) {
       const published = this.platform.store.get(waitRecords, wait.id);
-      if (!published || published.bot_id !== inbox.botId || published.run_id !== wait.run_id ||
+      if (!published) {
+        if (inbox.run(wait.run_id)?.conversation_id !== wait.conversation_id) continue;
+        const call = this.platform.store.get(callRecords, wait.call_id);
+        if (call && terminalCallStates.has(call.status)) {
+          inbox.store.putRecord(R.wait, { ...wait, status: call.status, result_position: call.result_ref?.id || call.status });
+          owners.add(wait.run_id);
+        }
+        continue;
+      }
+      if (published.bot_id !== inbox.botId || published.run_id !== wait.run_id ||
           published.call_id !== wait.call_id || published.conversation_id !== wait.conversation_id ||
           inbox.run(wait.run_id)?.conversation_id !== wait.conversation_id) continue;
       if (published.status === 'pending_delivery') {
         this.platform.deliveries.resumeAwaitedReceipt(published);
-      } else if (published.status === 'inline') {
-        inbox.store.putRecord(R.wait, { ...wait, status: 'inline', result_position: published.result_position });
+      } else if (published.status === 'inline' || terminalCallStates.has(published.status)) {
+        inbox.store.putRecord(R.wait, { ...wait, status: published.status, result_position: published.result_position || published.status });
         owners.add(wait.run_id);
       } else if (published.status === 'access_revoked' && published.latest_event_id === wait.latest_event_id) {
         const route = inbox.store.getRecord(R.route, recordKey(published.latest_event_id, wait.id));

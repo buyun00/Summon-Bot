@@ -77,13 +77,11 @@ function write(changes, name, args, context, call, workspaceFile) {
     }
     const value = changes.tasks.update(args, context);
     changes.calls.bind(call.id, { target: { kind: 'room', id: roomId } });
-    if (context.actor.kind === 'bot' && value?.status === 'waiting' && !value?.staged) {
-      const waitText = `${value.waiting_reason || ''}`;
-      const waitingForUser = Boolean(value.gate?.locked) || /(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|意见|决定)/i.test(waitText);
-      if (waitingForUser && !changes.getRoom().hasUnansweredMessagePrompt(roomId)) {
+    if (context.actor.kind === 'bot' && value?.status === 'waiting' && !value?.staged && value?.gate?.locked) {
+      if (!changes.getRoom().hasUnansweredMessagePrompt(roomId)) {
         return {
           ...value,
-          prompt_warning: '你已将任务设为等待用户，但群里目前没有任何未回答的 send.prompt 交互卡片或 awaiting_reply:true 消息（注意：message.details 默认折叠隐藏，用户不展开完全看不到里面写的待拍板清单）。如果确实需要用户拍板、选择或回答，请本轮立刻补发一条带 1–2 句简明 text + 结构化 prompt（或开放追问带 awaiting_reply:true）的 send 消息。',
+          prompt_warning: '你已对阶段门控上锁（gate.locked:true），但群里目前没有任何未回答的 send.prompt 交互卡片或 awaiting_reply:true 消息（注意：message.details 默认折叠隐藏）。仅在确实需要用户拍板、选择或提供真实不可替代的外部授权时，补发 1–2 句简明 text + 结构化 prompt；若缺的是本机入口、历史凭据或主对话原生能力，先自行查透或原生办妥，勿动辄向用户弹卡。',
         };
       }
     }

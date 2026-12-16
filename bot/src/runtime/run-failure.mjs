@@ -22,15 +22,16 @@ function retrySchedule(inbox, run, controller, error, code, latestRun) {
     error.details?.phase === 'rate-limited' ||
     /\b429\b|overloaded|rate.?limit/i.test(String(error.message || ''))
   );
-  const maxTransportAttempts = isRateLimited ? 5 : 2;
+  const maxTransportAttempts = isRateLimited ? 5 : 4;
   const maxTransientAttempts = 5;
   const retry = !controller.signal.aborted &&
     (transportRetry?.attempts <= maxTransportAttempts || (transientRetry && transientRetry.attempts <= maxTransientAttempts));
   const rateLimitDelays = [5000, 15000, 30000, 60000, 120000];
+  const transportDelays = [2000, 8000, 20000, 45000];
   const retryDelayMs = transportRetry
     ? (isRateLimited
         ? (rateLimitDelays[Math.min(rateLimitDelays.length - 1, Math.max(0, transportRetry.attempts - 1))])
-        : (transportRetry.attempts === 2 ? 15000 : 5000))
+        : (transportDelays[Math.min(transportDelays.length - 1, Math.max(0, transportRetry.attempts - 1))]))
     : transientRetry
       ? Math.min(160000, 10000 * (2 ** (transientRetry.attempts - 1)))
       : 10000;

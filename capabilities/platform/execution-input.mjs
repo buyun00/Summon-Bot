@@ -24,16 +24,11 @@ export function authorizeInput(executions, args, context, { target, kind, curren
       }
     }
     const linkedTask = current.task_id ? executions.platform.tasks?.get?.(current.task_id) : null;
-    if (linkedTask && Number.isSafeInteger(current.goal_revision) && (linkedTask.goal_revision || 1) > current.goal_revision && kind !== 'steer' && !args.acknowledge_goal_revision) {
-      reject('goal_revision_stale', `目标「${linkedTask.title}」已更新到版本 g${linkedTask.goal_revision}（当前会话绑定 g${current.goal_revision}），请先按新目标改道或中断重开。`, 409, {
-        current_goal_revision: linkedTask.goal_revision,
-        session_goal_revision: current.goal_revision,
-      });
-    }
-    // Lock the expected goal revision BEFORE async resource materialization so a mid-flight goal change is caught at commit!
-    capturedGoalRevision = (kind === 'steer' || args.acknowledge_goal_revision)
-      ? (linkedTask?.goal_revision ?? current.goal_revision ?? 1)
-      : (current.goal_revision ?? linkedTask?.goal_revision ?? 1);
+    // Automatically align session goal_revision with latest task revision during normal evolution
+    capturedGoalRevision = Math.max(
+      Number.isSafeInteger(current.goal_revision) ? current.goal_revision : 1,
+      Number.isSafeInteger(linkedTask?.goal_revision) ? linkedTask.goal_revision : 1,
+    );
     if (kind !== 'reply' && context.actor.kind === 'bot' && sessionRoomId && current.access !== 'read') {
       const lockedGate = executions.platform.tasks?.findLockedGateForRoom?.(sessionRoomId, current.task_id || null);
       if (lockedGate && !release_message_id) {
@@ -59,19 +54,12 @@ export function bindInput(executions, call, { target, current, sessionRoomId, ca
   return { callStopEpoch, callGoalRevision };
 }
 
-function assertCurrentSession(executions, latest, { sessionRoomId, callStopEpoch, callGoalRevision, kind, args }) {
+function assertCurrentSession(executions, latest, { sessionRoomId, callStopEpoch }) {
   if (sessionRoomId) {
     const liveEpoch = executions.platform.deliveries?.roomStopEpoch?.(sessionRoomId) ?? 0;
     if (liveEpoch > callStopEpoch) {
       reject('stop_epoch_stale', 'Room was stopped before input could be submitted', 409);
     }
-  }
-  const liveTask = latest.task_id ? executions.platform.tasks?.get?.(latest.task_id) : null;
-  if (liveTask && (liveTask.goal_revision || 1) > callGoalRevision && kind !== 'steer' && !args.acknowledge_goal_revision) {
-    reject('goal_revision_stale', `目标「${liveTask.title}」在备料期间已更新至 g${liveTask.goal_revision}（当前输入针对 g${callGoalRevision}），提交已拦截。`, 409, {
-      current_goal_revision: liveTask.goal_revision,
-      call_goal_revision: callGoalRevision,
-    });
   }
   if (latest.mandate_id) {
     const mAuth = executions.platform.cognitionStore?.checkMandateAuthority?.(latest.mandate_id, {

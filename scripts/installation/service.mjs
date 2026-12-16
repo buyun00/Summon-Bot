@@ -21,6 +21,9 @@ async function shutdown() {
   await writeJson(runPath, { ...record, state: 'stopped', stoppedAt: new Date().toISOString() });
   await new Promise(resolveClose => { control.close(resolveClose); control.closeAllConnections?.(); });
   try { processLog?.close(); } finally { await ownership.close(); }
+  // Guard against dangling timers/handles keeping an old gateway process alive after ownership release.
+  const exitCode = typeof process.exitCode === 'number' ? process.exitCode : 0;
+  setTimeout(() => process.exit(exitCode), 1500).unref();
 }
 try {
   const { options } = parseArgs(process.argv.slice(2));

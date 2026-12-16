@@ -296,6 +296,15 @@ export class BotRuntime {
     return this.recovery.retrySuspended(conversationId, runId);
   }
 
+  reconcileBotWaits(botIds) {
+    for (const botId of botIds || []) {
+      const inbox = this.inboxes.get(botId);
+      if (inbox) {
+        try { this.recovery.reconcileReturnWaits(inbox); } catch {}
+      }
+    }
+  }
+
   messageActivity(roomId, messageId) {
     return this.presence.messageActivity(roomId, messageId);
   }
