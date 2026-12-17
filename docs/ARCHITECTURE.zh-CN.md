@@ -38,7 +38,7 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 
 ### 双工作区模型（群默认工作区 × 附属项目工作区）
 
-每个群都自动拥有独立的**群默认工作区**（`ws-room-<roomId>`，位于 `<SUMMON_DATA_ROOT>/workspace/rooms/<roomId>/`，预置 `docs/`、`refs/`、`artifacts/`），用于沉淀本群的 Summon 协作文档、调研资料、参考图、截图录屏与临时产出；同时普通群聊可按需挂载 0 至多个外部**附属项目工作区**（`attached_workspaces`），专门承载干净的项目源码与工程资产，避免 Summon 文件污染代码仓。启动 `pi`、`exec` 或外部工作引擎会话时，两类工作区同时挂载并向引擎开放（注入 `SUMMON_ROOM_WORKSPACE`、`SUMMON_CODE_WORKSPACE`、`SUMMON_ATTACHED_WORKSPACES`、`SUMMON_MOUNTED_WORKSPACES`，并为支持目录沙箱的引擎自动追加授权目录）；未显式传 `workspace` 时，有附属工作区默认以主附属工作区为 `cwd`，否则以群默认工作区为 `cwd`。[工作区与权限](../capabilities/platform/project-workspaces.mjs) · [会话准备](../capabilities/platform/session-preparation.mjs) · [引擎启动装配](../capabilities/services/exec-launch.mjs)
+每个群都自动拥有独立的**群默认工作区**（`ws-room-<roomId>`，位于 `<SUMMON_DATA_ROOT>/workspace/rooms/<roomId>/`，预置 `docs/`、`refs/`、`artifacts/`），用于沉淀本群的 Summon 协作文档、调研资料、参考图、截图录屏与临时产出；同时普通群聊可按需挂载 0 至多个外部**附属项目工作区**（`attached_workspaces`），专门承载干净的项目源码与工程资产，避免 Summon 文件污染代码仓。群默认工作区 `docs/` 下的现成文档会自动生成路径与标题薄索引（`room_workspace_docs`），按需直读无需手工在记忆里补指针，且 `save_file` 支持在工作区之间直接拷贝。启动 `pi`、`exec` 或外部工作引擎会话时，两类工作区同时挂载并向引擎开放（注入 `SUMMON_ROOM_WORKSPACE`、`SUMMON_CODE_WORKSPACE`、`SUMMON_ATTACHED_WORKSPACES`、`SUMMON_MOUNTED_WORKSPACES`、`docs/` 文档清单，并为支持目录沙箱的引擎自动追加授权目录）；未显式传 `workspace` 时，有附属工作区默认以主附属工作区为 `cwd`，否则以群默认工作区为 `cwd`。[工作区与权限](../capabilities/platform/project-workspaces.mjs) · [会话准备](../capabilities/platform/session-preparation.mjs) · [引擎启动装配](../capabilities/services/exec-launch.mjs)
 
 ### 三层作用域记忆与统一写入内核
 

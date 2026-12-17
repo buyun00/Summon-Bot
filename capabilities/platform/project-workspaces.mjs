@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { protectedRuntimeDirs } from '../bot-management/folders.mjs';
@@ -27,6 +27,66 @@ export function roomWorkspaceDir(dataRoot, roomId) {
   const id = typeof roomId === 'string' ? roomId.trim() : '';
   if (!id || !SAFE_ROOM_ID_RE.test(id)) reject('invalid_workspace', 'Invalid Room ID for room workspace');
   return join(resolve(dataRoot), 'workspace', 'rooms', id);
+}
+
+function readMarkdownHeadingSync(absPath) {
+  let fd = null;
+  try {
+    fd = openSync(absPath, 'r');
+    const buf = Buffer.alloc(512);
+    const bytesRead = readSync(fd, buf, 0, buf.length, 0);
+    if (!bytesRead) return '';
+    const head = buf.subarray(0, bytesRead).toString('utf8').replace(/^\uFEFF/, '');
+    for (const rawLine of head.split(/\r?\n/)) {
+      const m = rawLine.trim().match(/^#{1,3}\s+(.+)$/);
+      if (m) return m[1].replace(/\s+/g, ' ').trim().slice(0, 120);
+    }
+  } catch {
+    return '';
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch {}
+    }
+  }
+  return '';
+}
+
+export function listRoomWorkspaceDocs(roomWorkspacePath, { maxFiles = 24, maxDepth = 4 } = {}) {
+  if (typeof roomWorkspacePath !== 'string' || !roomWorkspacePath.trim()) return { docs: [], total: 0 };
+  const docsDir = join(resolve(roomWorkspacePath), 'docs');
+  if (!existsSync(docsDir)) return { docs: [], total: 0 };
+  const entries = [];
+  const walk = (dir, relBase, depth) => {
+    if (depth > maxDepth) return;
+    let items;
+    try { items = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of items) {
+      if (!entry?.name || entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      if (entry.isSymbolicLink()) continue;
+      const full = join(dir, entry.name);
+      const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        walk(full, rel, depth + 1);
+      } else if (entry.isFile()) {
+        try {
+          const st = statSync(full);
+          entries.push({ path: `docs/${rel}`, abs: full, size: st.size });
+        } catch {}
+      }
+    }
+  };
+  walk(docsDir, '', 0);
+  entries.sort((a, b) => a.path.localeCompare(b.path));
+  const total = entries.length;
+  const docs = entries.slice(0, maxFiles).map(item => {
+    const title = /\.(?:md|markdown)$/i.test(item.path) ? readMarkdownHeadingSync(item.abs) : '';
+    return {
+      path: item.path,
+      ...(title ? { title } : {}),
+      size: item.size,
+    };
+  });
+  return { docs, total };
 }
 
 const inside = (root, path) => {
@@ -122,6 +182,13 @@ export class ProjectWorkspaces {
       ...attachedWorkspaces,
     ];
     return { roomWorkspace, attachedWorkspaces, all };
+  }
+
+  roomWorkspaceDocs(roomOrId, options = {}) {
+    const desc = this.roomWorkspaceDescriptor(roomOrId);
+    if (!desc?.path) return { workspace_id: null, root: null, docs: [], total: 0 };
+    const listed = listRoomWorkspaceDocs(desc.path, options);
+    return { workspace_id: desc.id, root: desc.path, ...listed };
   }
 
   records() {

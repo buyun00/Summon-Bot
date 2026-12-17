@@ -176,7 +176,7 @@ export const roomTools = [
     mObj({
       space: mRef,
       path: text,
-      content_or_source: { description: 'UTF-8 string, {text}, or {source:{kind:"file"|"workspace",id},path?}.' },
+      content_or_source: { description: 'UTF-8 string, {text}, {source:{kind:"file",id}}, or {source:{kind:"workspace",id},path} (direct copy works into both Room and Workspace targets).' },
       revision: integer,
       sources: array(mRef),
     }, ['space', 'path', 'content_or_source']),

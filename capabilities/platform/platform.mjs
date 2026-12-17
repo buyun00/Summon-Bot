@@ -254,6 +254,10 @@ export class SummonPlatform {
     return this.projects.roomWorkspaces(roomOrId);
   }
 
+  roomWorkspaceDocs(roomOrId, options = {}) {
+    return this.projects.roomWorkspaceDocs(roomOrId, options);
+  }
+
   projectRoom(context) {
     return this.projects.projectRoom(context);
   }

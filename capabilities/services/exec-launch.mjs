@@ -3,6 +3,7 @@ import { join, resolve, sep } from 'node:path';
 import { botRootDir, validateBotRelPath } from '../bot-management/folders.mjs';
 import { acpBridgeScriptPath, detectHostCommand, engineRootDir, validateEngineRelPath } from '../engines/service.mjs';
 import { reject } from '../platform/contract.mjs';
+import { listRoomWorkspaceDocs } from '../platform/project-workspaces.mjs';
 import { windows, plain, validText, resolveExecTimeoutMs } from './exec-records.mjs';
 import { sanitizeWindowsPowerShell, normalizeExecInput, wrapWindowsPowerShellUtf8 } from './exec-shell.mjs';
 import { buildSafeEnv } from './exec-environment.mjs';
@@ -69,6 +70,13 @@ function appendEngineContext(runner, basePayload, env, cognitionQuery, session =
     if (cwd) wsLines.push(`- 当前默认工作目录 (cwd)：${cwd}`);
     if (roomWs?.path) {
       wsLines.push(`- 群默认工作区 ($SUMMON_ROOM_WORKSPACE)：${roomWs.path}（存放本群协作文档 docs/、参考资料 refs/、截图录屏与临时产出 artifacts/；Summon 过程文件与非代码资料一律放此目录，严禁污染附属代码仓）`);
+      const docsSnap = listRoomWorkspaceDocs(roomWs.path, { maxFiles: 12 });
+      if (docsSnap.docs.length) {
+        wsLines.push(`  - 群工作区现有文档（docs/，开工前按需直读${docsSnap.total > docsSnap.docs.length ? `，共 ${docsSnap.total} 份，列前 ${docsSnap.docs.length} 份` : ''}）：`);
+        for (const doc of docsSnap.docs) {
+          wsLines.push(`    - ${doc.path}${doc.title ? ` — ${doc.title}` : ''}`);
+        }
+      }
     }
     if (attachedWs.length) {
       wsLines.push(`- 附属项目工作区（${attachedWs.length === 1 ? '$SUMMON_CODE_WORKSPACE' : '$SUMMON_ATTACHED_WORKSPACES'}）：`);

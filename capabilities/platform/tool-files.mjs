@@ -163,21 +163,43 @@ export class ToolFileWrites {
 
   async saveWorkspace(args, context, record) {
     const source = args.content_or_source?.source;
+    const sourcePath = args.content_or_source?.path;
     const authorize = () => {
       const selected = this.projects.fileAccess(args.space, context, true);
+      let srcWorkspace = null;
       if (source) {
-        if (source.kind !== 'file' || !this.visibility.canReadReference(source, context))
-          reject('file_source_forbidden', 'Choose an accessible File to copy into the project directory', 403);
-        const room = this.projects.projectRoom(context);
-        if (room) this.visibility.assertShareable(source, { actor: context.actor, room: this.getRoom().room(room.id, context.actor), context });
+        if (source.kind === 'file') {
+          if (!this.visibility.canReadReference(source, context)) {
+            reject('file_source_forbidden', 'Choose an accessible File to copy into the project directory', 403);
+          }
+          const room = this.projects.projectRoom(context);
+          if (room) this.visibility.assertShareable(source, { actor: context.actor, room: this.getRoom().room(room.id, context.actor), context });
+        } else if (source.kind === 'workspace') {
+          if (typeof sourcePath !== 'string' || !sourcePath.trim()) {
+            reject('invalid_arguments', 'Specify path when copying from a Workspace source');
+          }
+          srcWorkspace = this.projects.fileAccess(source, context, false);
+        } else {
+          reject('file_source_forbidden', 'Choose an accessible File or Workspace file to copy into the project directory', 403);
+        }
       }
-      return selected;
+      return { workspace: selected, srcWorkspace };
     };
-    const workspace = authorize();
-    const content = source ? (await this.getFiles().download(source.id, context)).bytes :
-      typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
+    const { workspace, srcWorkspace } = authorize();
+    let content;
+    if (source?.kind === 'file') {
+      content = (await this.getFiles().download(source.id, context)).bytes;
+    } else if (source?.kind === 'workspace') {
+      content = (await this.getFiles().collectWorkspaceFile(source, sourcePath, srcWorkspace, this.projects.protectedDirectories())).bytes;
+    } else {
+      content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;
+    }
     const commit = await this.getFiles().prepareWorkspaceWrite(args, content, workspace, this.projects.protectedDirectories(), () => {
-      if (authorize().root !== workspace.root) reject('workspace_changed', 'The project directory has moved', 409);
+      const rechecked = authorize();
+      if (rechecked.workspace.root !== workspace.root) reject('workspace_changed', 'The project directory has moved', 409);
+      if (srcWorkspace && rechecked.srcWorkspace?.root !== srcWorkspace.root) {
+        reject('workspace_changed', 'The source workspace directory has changed', 409);
+      }
     });
     const result = this.store.transaction(() => {
       const value = commit();

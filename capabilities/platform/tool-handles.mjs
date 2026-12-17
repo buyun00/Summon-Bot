@@ -125,8 +125,16 @@ export class ToolHandles {
     if (roomId && /^(?:room|room_workspace|room-workspace|群工作区|群默认工作区)$/i.test(cleaned || exact)) {
       return wrap(roomWorkspaceId(roomId));
     }
-    if (isRoomWorkspaceId(exact)) return wrap(exact);
-    if (cleaned && isRoomWorkspaceId(cleaned)) return wrap(cleaned);
+    const candidateRoomWs = isRoomWorkspaceId(exact) ? exact : (cleaned && isRoomWorkspaceId(cleaned) ? cleaned : null);
+    if (candidateRoomWs) {
+      const targetRoomPart = candidateRoomWs.slice('ws-room-'.length);
+      if (this.store.get('rooms', targetRoomPart)) return wrap(candidateRoomWs);
+      if (targetRoomPart.length >= 6) {
+        const matched = this.store.list('rooms').filter(room => room.id.startsWith(targetRoomPart));
+        if (matched.length === 1) return wrap(roomWorkspaceId(matched[0].id));
+      }
+      return wrap(candidateRoomWs);
+    }
     const list = this.workspaceRecords();
     if (list.some(ws => ws.id === exact)) return wrap(exact);
     if (cleaned && list.some(ws => ws.id === cleaned)) return wrap(cleaned);

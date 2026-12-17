@@ -447,6 +447,24 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
       });
     }
   }
+  const alreadyHasRoomDocsFact = sameRun.some(message => message.runtime_fact && message.content[0]?.text?.startsWith('{"type":"room_workspace_docs"'));
+  if ((isRoomConversation || isPiSession) && effectiveRoomWs?.roomWorkspace && !alreadyHasRoomDocsFact && platform.roomWorkspaceDocs) {
+    const docsSnap = platform.roomWorkspaceDocs(effectiveRoomRec.id, { maxFiles: 24 });
+    if (docsSnap?.docs?.length) {
+      const omittedDocs = Math.max(0, docsSnap.total - docsSnap.docs.length);
+      facts.push({
+        ...textMessage({
+          type: 'room_workspace_docs',
+          workspace_id: docsSnap.workspace_id,
+          room_name: effectiveRoomRec?.name || '',
+          usage: `当前群默认工作区 docs/ 下的现成项目文档清单；按需直接用 read({ref:{kind:"workspace",id:"${docsSnap.workspace_id}"},path}) 直读全文，勿重复盲查。`,
+          docs: docsSnap.docs,
+          ...(omittedDocs > 0 ? { more_hint: `docs/ 下共 ${docsSnap.total} 份文件（以上仅列前 ${docsSnap.docs.length} 份），其余可用 read({ref:{kind:"workspace",id:"${docsSnap.workspace_id}"},directory:"docs"}) 查看。` } : {}),
+        }),
+        view_revision: authorizedView,
+      });
+    }
+  }
   if (!isEggBot && isRoomConversation && roomId && platform.roomSharedResults) {
     const shared = platform.roomSharedResults(roomId, { excludeBotId: conversation.bot_id, limit: 10 });
     if (shared.files.length || shared.sessions.length) {
