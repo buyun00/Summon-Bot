@@ -25,7 +25,26 @@ export function assertCanStart(executions, target, context) {
   if (liveSession?.task_id && Number.isSafeInteger(liveSession?.goal_revision)) {
     const liveTask = executions.platform.tasks?.get?.(liveSession.task_id);
     if (liveTask && (liveTask.goal_revision || 1) > liveSession.goal_revision) {
-      executions.store.save(sessionRecords, { id: liveSession.id, goal_revision: liveTask.goal_revision });
+      reject('goal_revision_stale', `目标范围已更新至 g${liveTask.goal_revision}（会话原版本为 g${liveSession.goal_revision}），拒绝沿用旧版本启动。`, 409, {
+        expected_goal_revision: liveSession.goal_revision,
+        live_goal_revision: liveTask.goal_revision,
+      });
+    }
+  }
+  if (liveSession) {
+    const boundary = executions.platform.cognitionStore?.checkExecutionProposalBoundary?.({
+      roomId: liveRoomId,
+      goalId: liveSession.task_id || null,
+      actor: context.actor,
+      access: liveSession.access || null,
+      isSample: Boolean(liveSession.sample_scope || liveSession.experiment_id),
+      experimentId: liveSession.experiment_id || null,
+      turnId: context.origin?.run_id || null,
+      stopEpoch: Number.isSafeInteger(liveSession.stop_epoch) ? liveSession.stop_epoch : null,
+      liveStopEpoch: liveRoomId ? (executions.platform.deliveries?.roomStopEpoch?.(liveRoomId) ?? 0) : null,
+    });
+    if (boundary && !boundary.allowed) {
+      reject(boundary.code || 'proposal_review_pending', boundary.reason, 409, boundary);
     }
   }
 }
@@ -66,6 +85,10 @@ export function prepareEngineInput(executions, session, args) {
   const effectiveEffort = typeof basePayload.effort === 'string' && basePayload.effort.trim() ? basePayload.effort.trim().toLowerCase() : null;
   if (effectiveEffort) basePayload.effort = effectiveEffort;
   if (session.sandbox) basePayload.sandbox = session.sandbox;
+  if (session.access === 'read') {
+    basePayload.readOnly = true;
+    if (!basePayload.sandbox) basePayload.sandbox = 'read-only';
+  }
   session = executions.platform.store.save(sessionRecords, {
     id: session.id,
     requested_tier: rawTier || null,
@@ -91,29 +114,54 @@ export function withSessionResources(executions, prepared, matBatch, context) {
   }
   basePayload.session_resources_dir = sessionResourcesDir(executions.platform.dataRoot, session.id);
 
-  // Assemble versioned primary-source snapshot & issue short-lived session-scoped cognition query token (Section 3.4)
+  let preparedGoalRevision = null;
+  // Assemble versioned primary-source snapshot & issue short-lived session-scoped cognition query token (Section 3.4 & 6)
   if (executions.platform.cognitionResolver) {
     try {
       const linkedTask = session.task_id ? executions.platform.tasks?.get?.(session.task_id) : null;
+      const deliveredRev = session.goal_revision || linkedTask?.goal_revision || 1;
       const packet = executions.platform.cognitionResolver.assembleWorkerPacket({
         actor: context.actor,
         session,
         task: linkedTask,
         roomId: session.origin_room?.id || null,
-        goalRevision: session.goal_revision || linkedTask?.goal_revision || 1,
+        goalRevision: deliveredRev,
       });
       const snap = executions.platform.cognitionResolver.writeSessionSnapshotFile(session, packet);
       if (snap?.path) basePayload.cognition_snapshot_path = snap.path;
+      basePayload.goal_revision = deliveredRev;
+      // Inject concise three-layer handoff highlights directly so ADE cannot miss rejected approaches, unsettled choices, or first_feedback_point
+      const handoffLines = [];
+      if (packet.first_feedback_point) {
+        handoffLines.push(`- 首个可见反馈点：${packet.first_feedback_point}`);
+      }
+      if (Array.isArray(packet.validated_direction) && packet.validated_direction.length) {
+        handoffLines.push(`- 已认可的方向：${packet.validated_direction.slice(-3).map(v => v.choice).join('；')}`);
+      }
+      if (Array.isArray(packet.unsettled_choices) && packet.unsettled_choices.length) {
+        handoffLines.push(`- 尚未确定的选择（勿先按单边假设全面铺开）：${packet.unsettled_choices.slice(-3).map(u => `${u.choice}[${u.status}]`).join('；')}`);
+      }
+      if (Array.isArray(packet.rejected_approaches) && packet.rejected_approaches.length) {
+        handoffLines.push(`- 已被否决/撤销的做法（避免重复，如与上游建议冲突以用户原话与否定记录为准）：${packet.rejected_approaches.slice(-3).map(r => `${r.choice || r.summary}${r.reason ? `(${r.reason})` : ''}`).join('；')}`);
+      }
+      if (handoffLines.length && typeof basePayload.text === 'string' && !basePayload.text.includes('[三层交接与反馈要点]')) {
+        basePayload.text = `${basePayload.text}\n\n[三层交接与反馈要点]\n${handoffLines.join('\n')}\n- 交付回传时请标明实际验证过的效果、已知缺口和仍待判断的地方，不只回报退出码 0。`;
+      }
+      // #06: Do NOT persist delivered_goal_revision here before the engine process actually starts & accepts input!
+      // Return it as prepared_goal_revision so open() commits delivered_goal_revision ONLY after confirmed acceptance.
+      preparedGoalRevision = deliveredRev;
       const issued = executions.platform.cognitionResolver.issueSessionQueryToken({
         session,
         actor: context.actor,
         goalId: session.task_id || null,
-        goalRevision: session.goal_revision || linkedTask?.goal_revision || 1,
+        goalRevision: deliveredRev,
         roomId: session.origin_room?.id || null,
         stopEpoch: session.stop_epoch || 0,
       });
       if (issued?.token) basePayload.cognition_query_token = issued.token;
-    } catch {}
+    } catch {
+      preparedGoalRevision = null;
+    }
   }
 
   return {
@@ -123,6 +171,7 @@ export function withSessionResources(executions, prepared, matBatch, context) {
     ...(effectiveTierKey ? { tier: effectiveTierKey } : {}),
     ...(effectiveModel ? { model: effectiveModel } : {}),
     ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+    ...(preparedGoalRevision != null ? { _prepared_goal_revision: preparedGoalRevision } : {}),
     payload: basePayload,
   };
 }

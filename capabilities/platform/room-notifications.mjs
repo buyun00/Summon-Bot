@@ -90,8 +90,8 @@ export class RoomNotifications {
       const originRoomId = latest.origin_room?.id || null;
       const originRoom = originRoomId ? this.store.get('rooms', originRoomId) : null;
       const ownerBot = latest.owner?.id ? this.store.get(botRecords, latest.owner.id) : null;
-      const eggbot = this.listBots().find(bot => bot.built_in_role?.id === 'eggbot' && !bot.archivedAt);
-      const senderBot = (ownerBot && !ownerBot.archivedAt) ? ownerBot : (eggbot || this.listBots().find(bot => !bot.archivedAt));
+      const summonLead = this.listBots().find(bot => (bot.id === 'bot-default-summon-lead' || bot.built_in_role?.id === groupLeadRole) && !bot.archivedAt);
+      const senderBot = (ownerBot && !ownerBot.archivedAt) ? ownerBot : (summonLead || this.listBots().find(bot => !bot.archivedAt));
       if (!senderBot) return null;
 
       let direct = this.store.list('rooms').find(r =>
@@ -145,7 +145,7 @@ export class RoomNotifications {
     if (!available.length) return null;
     return (room?.lead_bot_id && available.find(bot => bot.id === room.lead_bot_id))
       || available.find(bot => bot.built_in_role?.id === groupLeadRole)
-      || available.find(bot => bot.built_in_role?.id === 'eggbot')
+      || available.find(bot => bot.id === 'bot-default-summon-lead')
       || available[0];
   }
 

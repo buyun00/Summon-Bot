@@ -28,6 +28,7 @@ private let modelWorkStyleDefs: [ModelWorkStyleDef] = [
 private let modelChatRoleDefs: [ModelChatRoleDef] = [
     ModelChatRoleDef(id: "fast_read", title: "快读", optionalFollowFast: false),
     ModelChatRoleDef(id: "task_observer", title: "任务监督", optionalFollowFast: true),
+    ModelChatRoleDef(id: "room_dream", title: "后台记忆整理", optionalFollowFast: true),
     ModelChatRoleDef(id: "conversation", title: "主对话", optionalFollowFast: false),
     ModelChatRoleDef(id: "pi_session", title: "独立 Pi", optionalFollowFast: false),
 ]
@@ -340,7 +341,7 @@ private func formatModelTestNotice(_ res: SummonJSONValue) -> (text: String, isW
             }
         } label: {
             let resolvedLevel = data["resolvedRoleThinking"][key].string ?? ""
-            let isManaged = key == "fast_read" || key == "task_observer"
+            let isManaged = key == "task_observer"
             let baseText = currentConnID.isEmpty && optionalFollowFast ? "跟随快读（默认）" : (currentModel.isEmpty ? connName : "\(connName) · \(currentModel)")
             let thinkingTag = resolvedLevel.isEmpty ? "" : (isManaged ? " · 系统托管(\(resolvedLevel))" : " · \(resolvedLevel)")
             HStack {

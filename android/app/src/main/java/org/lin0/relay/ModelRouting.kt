@@ -175,6 +175,7 @@ private fun ModelEditor.Roles(routing: SummonJson, configuredConnections: List<S
         listOf(
             Triple("fast_read", "快读", false),
             Triple("task_observer", "任务监督", true),
+            Triple("room_dream", "后台记忆整理", true),
             Triple("conversation", "主对话", false),
             Triple("pi_session", "独立 Pi", false),
         ).forEach { (roleKey, roleTitle, optionalFollowFast) ->
@@ -182,7 +183,7 @@ private fun ModelEditor.Roles(routing: SummonJson, configuredConnections: List<S
             val currentConnId = slot["connection_id"].string.orEmpty()
             val currentModel = slot["model"].string.orEmpty()
             val resolvedThinking = resolvedThinkingMap[roleKey].string.orEmpty()
-            val isManagedRole = roleKey == "fast_read" || roleKey == "task_observer"
+            val isManagedRole = roleKey == "task_observer"
             val thinkingSuffix = if (resolvedThinking.isBlank()) "" else if (isManagedRole) " · 系统托管($resolvedThinking)" else " · $resolvedThinking"
             val choices = buildList {
                 if (optionalFollowFast) add("__follow_fast__" to "跟随快读（默认）")

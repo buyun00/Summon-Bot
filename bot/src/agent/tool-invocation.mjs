@@ -203,6 +203,8 @@ function modelObservation(id, name, result, model) {
       message_id: result.message.id,
       sequence: result.message.sequence,
       ...(result.prompt_id ? { prompt_id: result.prompt_id } : {}),
+      ...(result.deduplicated ? { deduplicated: true, note: result.note } : {}),
+      ...(result.handoff_warning ? { handoff_warning: result.handoff_warning } : {}),
     };
   } else if (name === 'open_session' && result?.kind === 'session' && result?.id) {
     modelResult = {
@@ -211,6 +213,7 @@ function modelObservation(id, name, result, model) {
       execution_ref: result.execution_ref,
       engine: result.engine,
       status: result.status,
+      ...(result.deduplicated ? { deduplicated: true, already_running: true, note: result.note } : {}),
       ...(result.work_summary ? { work_summary: result.work_summary } : {}),
       input_revision: result.input_revision,
       can_steer: result.can_steer,
@@ -226,6 +229,172 @@ function modelObservation(id, name, result, model) {
     modelResult = compactUpdateTaskModelResult(result);
   }
   return toolObservation(id, modelResult, false, toolObservationLimitFor(model?.contextWindow));
+}
+
+function normalizeReadSignature(args) {
+  if (!args || typeof args !== 'object') return '';
+  const ref = args.ref && typeof args.ref === 'object'
+    ? { kind: args.ref.kind || '', id: args.ref.id || '', ...(args.ref.workspace_id ? { workspace_id: args.ref.workspace_id } : {}), ...(args.ref.path ? { path: args.ref.path } : {}) }
+    : (typeof args.ref === 'string' ? args.ref : null);
+  return JSON.stringify({
+    ref,
+    path: args.path ?? null,
+    directory: args.directory ?? null,
+    revision: args.revision ?? null,
+    cursor: args.cursor ?? null,
+    limit: args.limit ?? null,
+    stream: args.stream ?? null,
+    offset: args.offset ?? null,
+    start_line: args.start_line ?? null,
+    end_line: args.end_line ?? null,
+  });
+}
+
+function readResultVersion(args, result) {
+  if (!result || typeof result !== 'object') return null;
+  if (result.revision !== undefined && result.revision !== null) return `rev:${result.revision}`;
+  if (result.input_revision !== undefined && result.input_revision !== null) return `irev:${result.input_revision}:${result.status || ''}:${result.updated_at || ''}`;
+  if (result.sequence !== undefined && result.sequence !== null) return `seq:${result.sequence}:${result.updatedAt || result.updated_at || ''}`;
+  if (Array.isArray(result.messages)) {
+    const last = result.messages.at(-1);
+    return `room:${result.messages.length}:${last?.id || ''}:${last?.sequence ?? ''}`;
+  }
+  if (result.updatedAt || result.updated_at) return `upd:${result.updatedAt || result.updated_at}`;
+  if (result.mtime_ms !== undefined) return `mtime:${result.mtime_ms}:${result.size ?? ''}`;
+  if (args?.ref?.kind === 'event' && result.id) return `ev:${result.id}:${result.updatedAt || ''}`;
+  return `len:${JSON.stringify(result).length}`;
+}
+
+function liveReadVersion(platform, args) {
+  const ref = args?.ref;
+  if (!ref || typeof ref !== 'object' || !ref.kind || !ref.id) return null;
+  try {
+    if (ref.kind === 'event') {
+      const msg = platform.store?.get?.('messages', ref.id);
+      if (msg) return `seq:${msg.sequence ?? ''}:${msg.updatedAt || ''}`;
+      const ev = platform.store?.get?.('platform-events', ref.id);
+      if (ev) return `ev:${ev.id}:${ev.updatedAt || ''}`;
+    } else if (ref.kind === 'file') {
+      const file = platform.files?.get?.(ref.id);
+      if (file) return `rev:${file.revision ?? file.updatedAt ?? ''}`;
+    } else if (ref.kind === 'room') {
+      const latest = platform.room?.latestMessage?.get?.(ref.id);
+      if (latest) return `room_latest:${latest.sequence ?? latest.rowid ?? ''}:${latest.updated_at || ''}`;
+    } else if (ref.kind === 'session') {
+      const sess = platform.executions?.record?.(ref);
+      if (sess) return `irev:${sess.input_revision ?? 0}:${sess.status || ''}:${sess.updated_at || ''}`;
+    }
+  } catch {}
+  return null;
+}
+
+function hasFreshUserOrWakeupInput(job) {
+  const ids = Array.isArray(job.currentCycleEventIds) ? job.currentCycleEventIds : [];
+  return [...ids].sort().join('|');
+}
+
+function checkDuplicateRead(engine, job, args, model, persisted) {
+  if (persisted.tool !== 'read') return null;
+  const sig = normalizeReadSignature(args);
+  if (!sig) return null;
+  const cache = job.readDedupState || (job.readDedupState = new Map());
+  const entry = cache.get(sig);
+  if (!entry) return null;
+  const cycleKey = hasFreshUserOrWakeupInput(job);
+  if (entry.cycleKey !== cycleKey) {
+    // New user prompt / wakeup / inbound event arrived — allow fresh read cleanly.
+    cache.delete(sig);
+    return null;
+  }
+  const liveVer = liveReadVersion(engine.platform, args);
+  if (liveVer !== null && entry.liveVersion !== null && liveVer !== entry.liveVersion) {
+    cache.delete(sig);
+    return null;
+  }
+  // #16: When we cannot verify a trustworthy live version, let the read execute cleanly rather than returning stale cached output!
+  if (liveVer === null) {
+    return null;
+  }
+  entry.repeatCount = (entry.repeatCount || 1) + 1;
+  entry.lastAt = now();
+  const { inbox } = job;
+  if (entry.repeatCount >= 3) {
+    const blocked = {
+      duplicate_read_blocked: true,
+      repeat_count: entry.repeatCount,
+      previous_call_id: entry.callId,
+      result_ref: { kind: 'call', id: entry.callId },
+      version_unchanged: true,
+      previous_preview: entry.preview,
+      instruction: '已连续多次用完全相同的参数读取同一未变化对象且未产生新信息，已阻断本次重复读取。请直接基于上次结果推进下一步、改换其他取证方式或说明阻塞，不要继续重复调用同一 read。',
+    };
+    inbox.store.putRecord(R.call, { ...persisted, state: 'completed', result: blocked, finished_at: now() });
+    return toolObservation(persisted.id, blocked, false, toolObservationLimitFor(model?.contextWindow));
+  }
+  const coalesced = (entry.result && typeof entry.result === 'object' && !Array.isArray(entry.result))
+    ? {
+        ...entry.result,
+        duplicate_read_coalesced: true,
+        repeat_count: entry.repeatCount,
+        previous_call_id: entry.callId,
+        version_unchanged: true,
+        note: '该对象自上次读取以来内容与版本均未变化，已直接返回上次结果；请基于现有内容继续下一步，不要重复读取同一对象。',
+      }
+    : {
+        duplicate_read_coalesced: true,
+        repeat_count: entry.repeatCount,
+        previous_call_id: entry.callId,
+        version_unchanged: true,
+        value: entry.result,
+      };
+  inbox.store.putRecord(R.call, { ...persisted, state: 'completed', result: coalesced, finished_at: now() });
+  return toolObservation(persisted.id, coalesced, false, toolObservationLimitFor(model?.contextWindow));
+}
+
+function recordCompletedRead(engine, job, args, callId, result, model, persisted) {
+  if (persisted.tool !== 'read') return null;
+  const sig = normalizeReadSignature(args);
+  if (!sig) return null;
+  const cache = job.readDedupState || (job.readDedupState = new Map());
+  const cycleKey = hasFreshUserOrWakeupInput(job);
+  const resVer = readResultVersion(args, result);
+  const liveVer = liveReadVersion(engine.platform, args);
+  const preview = (() => {
+    try { return JSON.stringify(result).slice(0, 420); } catch { return ''; }
+  })();
+  const prev = cache.get(sig);
+  if (prev && prev.cycleKey === cycleKey && prev.resultVersion === resVer) {
+    prev.repeatCount = (prev.repeatCount || 1) + 1;
+    prev.lastAt = now();
+    if (prev.repeatCount >= 3) {
+      const blocked = {
+        duplicate_read_blocked: true,
+        repeat_count: prev.repeatCount,
+        previous_call_id: prev.callId,
+        result_ref: { kind: 'call', id: prev.callId },
+        version_unchanged: true,
+        previous_preview: prev.preview,
+        instruction: '已连续多次读取到同一未变化内容且未产生新信息。请停止重复读取该对象，改换其他取证方式或基于已有内容推进下一步。',
+      };
+      return toolObservation(callId, blocked, false, toolObservationLimitFor(model?.contextWindow));
+    }
+  } else {
+    cache.set(sig, {
+      callId,
+      cycleKey,
+      liveVersion: liveVer,
+      resultVersion: resVer,
+      repeatCount: 1,
+      preview,
+      result,
+      lastAt: now(),
+    });
+    if (cache.size > 48) {
+      const firstKey = cache.keys().next().value;
+      if (firstKey !== undefined) cache.delete(firstKey);
+    }
+  }
+  return null;
 }
 
 export async function invokeTool(engine, job, name, modelCallId, args, signal, model) {
@@ -248,6 +417,8 @@ export async function invokeTool(engine, job, name, modelCallId, args, signal, m
     recordToolProgress(engine, job, name, args);
     const local = localObservation(engine, job, args, model, context, persisted);
     if (local) return local;
+    const dedupRead = checkDuplicateRead(engine, job, args, model, persisted);
+    if (dedupRead) return dedupRead;
     const imageInput = name === 'read' && ['file', 'workspace', 'workspace_file'].includes(args.ref?.kind) && {
       supported: model.input.includes('image'),
       maxBytes: model.inputLimits?.images?.resize?.maxBytes,
@@ -262,6 +433,8 @@ export async function invokeTool(engine, job, name, modelCallId, args, signal, m
       inbox.store.putRecord(R.call, { ...persisted, state: returnWaits.length ? 'submitted' : 'completed', result: storedResult, finished_at: now() });
       inbox.attachReturnWaits(context.origin.conversation_id, runId, returnWaits);
     });
+    const loopBroken = recordCompletedRead(engine, job, args, id, result, model, persisted);
+    if (loopBroken) return loopBroken;
     return modelObservation(id, name, result, model);
   } catch (error) {
     const code = error.status && error.status < 500 ? 'failed' : 'unknown';

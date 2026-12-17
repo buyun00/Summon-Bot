@@ -22,11 +22,10 @@ const observerSystemPrompt = [
   '你是 Summon Bot 平台托管的房级「任务专属快读（Room TaskObserver）」。你独立于各业务 Bot，绝不发群聊消息，只输出单个合法 JSON 对象。',
   '你的职责像消息层的 fast_read：统一审理本群的任务暂存池（专员暂存的 update_task 提报、重型引擎 work_summary 与工具进展、用户与 Bot 关键发言/交接），并把变化精准分成“自己直接消化的小变更”和“必须升级给群主 Summon 裁决的大变更”：',
   '1. `panel_updates`（数组，小变更直接落盘，0 唤醒群主；无更新则输出 `[]`）：',
-  '   每项针对本群一个已有正式目标：`{"task_id":"<8位id>","worth_showing":true|false,"live_summary":"..."|null,"milestone":"..."|null,"step_updates":[{"id":"...","status":"in_progress"|"done","note":"..."}]|null,"complete_solo_task":false|true}`',
+  '   每项针对本群一个已有正式目标：`{"task_id":"<8位id>","worth_showing":true|false,"live_summary":"..."|null,"milestone":"..."|null,"step_updates":[{"id":"...","status":"in_progress"|"done","note":"..."}]|null}`',
   '   - `live_summary`：8–42 字自然中文概括该目标此刻整体在推进什么（融合多路并行 work_summary 与真实进展；无底层命令堆砌、不因旁路只读小查证倒退主线表述；不要在开头硬加单个人名除非此刻确实只有一人在动）。',
   '   - `milestone`：仅在出现明确阶段节点（如“已定位根因”“r13 实机通过”“抖音包压至 16.95MB”）时输出 8–48 字，否则必须为 null。',
-  '   - `step_updates`：仅针对已有阶段 id 做小进展注记或明确完结推进，绝不臆造新阶段或删除阶段。',
-  '   - `complete_solo_task`：仅当该目标是**单步、无门控（gate:null）**且负责专员已在群里明确向用户交付完结、且无活会话时设为 true；多阶段大目标或带门控目标必须为 false（升级给群主裁决）。',
+  '   - `step_updates`：仅针对已有阶段 id 做小进展注记或明确完结推进，绝不臆造新阶段、删除阶段或擅自将整个目标结案（目标结案与方向判断一律交回 Summon 主对话）。',
   '2. `escalate_to_lead`（对象或 null，大变更升级给群主 Summon 裁决；默认必须为 null，极度克制防刷屏）：',
   '   仅在发现以下 5 类真正大变更且群主尚未处理时输出：`{"kind":"new_goal"|"scope_change"|"stage_ready"|"wrap_up"|"conflict_or_stall","task_id":"<8位id>"|null,"summary":"具体事实与建议（<=180字）"}`',
   '   - `new_goal`：用户或团队开启了需要长期跟踪的新独立主线（如新增抖音小游戏打包线），但正式目标表里尚未立项；',
@@ -76,6 +75,40 @@ function compactWorkspaceLabel(session) {
   if (!raw) return '';
   const parts = String(raw).replace(/\\/g, '/').split('/').filter(Boolean);
   return parts.length ? parts.slice(-2).join('/') : '';
+}
+
+function normalizeObserverErrorKey(raw) {
+  return String(raw || 'error')
+    .toLowerCase()
+    .replace(/\b0x[0-9a-f]+\b/g, '#')
+    .replace(/\b\d+\b/g, '#')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 96);
+}
+
+function getSessionBookkeeping(track, sessionId) {
+  let state = track.sessionBookkeeping.get(sessionId);
+  if (!state) {
+    state = {
+      sessionId,
+      startedAtMs: Date.now(),
+      lastActivityMs: Date.now(),
+      routineCount: 0,
+      lastProgressText: '',
+      errorBuckets: new Map(), // errorKey -> { firstAtMs, lastAtMs, count, recovered }
+    };
+    track.sessionBookkeeping.set(sessionId, state);
+    if (track.sessionBookkeeping.size > 64) {
+      const oldest = track.sessionBookkeeping.keys().next().value;
+      if (oldest !== undefined) track.sessionBookkeeping.delete(oldest);
+    }
+  }
+  return state;
+}
+
+function hasCriticalPending(track) {
+  return Array.isArray(track?.pendingDelta) && track.pendingDelta.some(item => item?.critical === true);
 }
 
 function trimPendingDelta(items) {
@@ -168,6 +201,7 @@ export class TaskObserver {
       controller: null,
       lastSignalSessionByTask: new Map(),
       lastSignalSessionId: null,
+      sessionBookkeeping: new Map(),
     };
     this.tracks.set(room.id, track);
     return track;
@@ -224,36 +258,72 @@ export class TaskObserver {
     const nowMs = Date.now();
     track.lastSignalAtMs = nowMs;
     const elapsedSec = Math.max(0, Math.round((nowMs - track.createdAtMs) / 1000));
+    const book = getSessionBookkeeping(track, sessionId);
+    book.lastActivityMs = nowMs;
 
     if (signal.type === 'started') {
       if (!isReadOnlyExec) {
-        pushPendingDelta(track, `[+${elapsedSec}s ${sessionTag}] 启动`, false);
-        this.armHeartbeat(track);
+        book.routineCount++;
+        if (boundTaskId) this.platform.tasks?.noteDeterministicProgress?.(roomId, boundTaskId, { sessionId });
       }
       return;
     }
 
     if (signal.type === 'progress' && signal.text) {
       if (isReadOnlyExec) return;
-      pushPendingDelta(track, `[+${elapsedSec}s ${sessionTag}] 进展：${signal.text.slice(0, 200)}`, false);
+      const trimmedText = String(signal.text).trim();
+      // Routine identical/heartbeat progress updates are absorbed deterministically with 0 LLM calls (P0.7)
+      const isArtifactOrMilestone = Boolean(
+        signal.deliverable_ready === true
+        || (Array.isArray(signal.artifacts) && signal.artifacts.length > 0)
+        || /(?:首版|首个可玩|首剪|成品|产出已就绪|已生成|里程碑|阻塞|blocker|first.?playable|deliverable)/i.test(trimmedText),
+      );
+      if (boundTaskId) this.platform.tasks?.noteDeterministicProgress?.(roomId, boundTaskId, { sessionId });
+      if (!isArtifactOrMilestone) {
+        book.routineCount++;
+        book.lastProgressText = trimmedText.slice(0, 180);
+        return;
+      }
+      pushPendingDelta(track, `[+${elapsedSec}s ${sessionTag}] 关键进展：${trimmedText.slice(0, 200)}`, true);
+      this.scheduleFlush(track, { minGapMs: RESPONSIVE_FLUSH_GAP_MS });
+      return;
     } else if (signal.type === 'tool') {
       const failed = signal.status === 'failed';
       if (isReadOnlyExec && !failed) return;
-      const detail = failed ? (signal.text || signal.command || '') : (signal.command || '');
-      pushPendingDelta(track, `[+${elapsedSec}s ${sessionTag}] ${failed ? '报错' : '工具'}[${signal.tool}]: ${String(detail).slice(0, 180)}`, failed);
-      if (failed) track.errorCountInBatch++;
-      if (!track.sawFirstMutation && isMutationTool(signal.tool, signal.command)) {
-        track.sawFirstMutation = true;
-        if (nowMs - track.createdAtMs >= FIRST_MUTATION_MIN_MS) {
-          this.scheduleFlush(track, { minGapMs: MIN_FLUSH_GAP_MS });
-          return;
+      if (boundTaskId) this.platform.tasks?.noteDeterministicProgress?.(roomId, boundTaskId, { sessionId, recovered: !failed });
+      if (!failed) {
+        // Routine successful commands/tools are absorbed deterministically; mark prior open errors as recovered if any.
+        book.routineCount++;
+        for (const bucket of book.errorBuckets.values()) bucket.recovered = true;
+        if (!track.sawFirstMutation && isMutationTool(signal.tool, signal.command)) {
+          track.sawFirstMutation = true;
         }
+        return;
       }
+      const detail = String(signal.text || signal.command || '').slice(0, 180);
+      const errKey = normalizeObserverErrorKey(`${signal.tool || ''}:${detail}`);
+      const bucket = book.errorBuckets.get(errKey) || { firstAtMs: nowMs, lastAtMs: nowMs, count: 0, recovered: false };
+      bucket.count++;
+      bucket.lastAtMs = nowMs;
+      bucket.recovered = false;
+      book.errorBuckets.set(errKey, bucket);
+      if (boundTaskId) this.platform.tasks?.noteDeterministicProgress?.(roomId, boundTaskId, { sessionId, lastError: `${signal.tool}: ${detail}` });
+      // First single transient tool error may auto-recover; escalate to observer model only when repeated (new blocker / stall)
+      if (bucket.count >= 2) {
+        track.errorCountInBatch++;
+        pushPendingDelta(track, `[+${elapsedSec}s ${sessionTag}] 重复报错(×${bucket.count})[${signal.tool}]: ${detail}`, true);
+        this.scheduleFlush(track, { minGapMs: RESPONSIVE_FLUSH_GAP_MS });
+      }
+      return;
     } else if (signal.type === 'finished') {
       const durationMs = Number(signal.duration_ms || 0);
       const failed = Boolean(signal.error || signal.status === 'failed');
-      // BUG-LT-28 root fix: Short clean read-only exec NEVER force-flushes the observer (even after everEvaluated)!
-      if (isReadOnlyExec && !failed && durationMs < SHORT_RUN_BYPASS_MS && signal.status === 'completed') {
+      const hasArtifacts = Array.isArray(signal.artifacts) && signal.artifacts.length > 0;
+      const expectedFeedbackPoint = session?.first_feedback_point || null;
+      // #19: Plain text resultPreview does NOT prove an agreed deliverable/artifact was produced!
+      const expectedMissing = Boolean(expectedFeedbackPoint && !failed && !hasArtifacts);
+      // Short clean read-only exec NEVER wakes the observer model!
+      if (isReadOnlyExec && !failed && !hasArtifacts && !expectedFeedbackPoint && durationMs < SHORT_RUN_BYPASS_MS && signal.status === 'completed') {
         return;
       }
       const stateTag = failed
@@ -261,29 +331,26 @@ export class TaskObserver {
         : signal.status === 'completed'
           ? '状态:完成'
           : `状态:${signal.status || '结束'}`;
+      const artifactTag = hasArtifacts ? ` [产物:${signal.artifacts.length}项]` : '';
+      const feedbackTag = expectedMissing
+        ? ` [约定首个可看成果未附产物: ${expectedFeedbackPoint}]`
+        : (expectedFeedbackPoint ? ` [首个可看成果节点: ${expectedFeedbackPoint}]` : '');
       const preview = signal.error
         ? `失败：${signal.error.slice(0, 220)}`
         : (signal.resultPreview ? `摘要：${signal.resultPreview.slice(0, 220)}` : `结束(${signal.status})`);
-      const isHeavyFinish = engine !== 'exec' || durationMs >= SHORT_RUN_BYPASS_MS;
-      pushPendingDelta(track, `[+${elapsedSec}s ${sessionTag}] [${stateTag}] ${preview}`, failed || isHeavyFinish);
-      if (failed || isHeavyFinish) {
+      const isHeavyFinish = engine !== 'exec' || durationMs >= SHORT_RUN_BYPASS_MS || hasArtifacts || Boolean(expectedFeedbackPoint);
+      if (boundTaskId) this.platform.tasks?.noteDeterministicProgress?.(roomId, boundTaskId, { sessionId, recovered: !failed });
+      // #10: Delivery version registration happens ONLY in execution-receipts.mjs (single authoritative registrar) to avoid double-bumping revisions!
+      if (failed || isHeavyFinish || expectedMissing) {
+        pushPendingDelta(track, `[+${elapsedSec}s ${sessionTag}] [${stateTag}]${artifactTag}${feedbackTag} ${preview}`, true);
         this.scheduleFlush(track, { minGapMs: RESPONSIVE_FLUSH_GAP_MS });
-      } else {
-        this.armHeartbeat(track);
       }
       return;
     }
 
-    const sinceLast = nowMs - (track.lastFlushMs || track.createdAtMs);
-    const shouldFlush =
-      (track.errorCountInBatch >= 2 && sinceLast >= RESPONSIVE_FLUSH_GAP_MS) ||
-      (track.pendingDelta.length >= BATCH_EVENT_THRESHOLD && sinceLast >= MIN_FLUSH_GAP_MS) ||
-      (sinceLast >= HEARTBEAT_FLUSH_MS && track.pendingDelta.length > 0);
-
-    if (shouldFlush) {
+    // Only flush if critical judgment events are queued — routine noise never triggers observer LLM calls (P0.7).
+    if (hasCriticalPending(track)) {
       this.scheduleFlush(track, { minGapMs: MIN_FLUSH_GAP_MS });
-    } else {
-      this.armHeartbeat(track);
     }
   }
 
@@ -367,11 +434,11 @@ export class TaskObserver {
   }
 
   armHeartbeat(track, delayMs = HEARTBEAT_FLUSH_MS) {
-    if (track.heartbeatTimer || this.closed) return;
+    if (track.heartbeatTimer || this.closed || !hasCriticalPending(track)) return;
     track.heartbeatTimer = setTimeout(() => {
       track.heartbeatTimer = null;
       if (this.closed || !this.tracks.has(track.roomId)) return;
-      if (track.pendingDelta.length > 0 && !track.inFlight) {
+      if (hasCriticalPending(track) && !track.inFlight) {
         this.scheduleFlush(track, { minGapMs: MIN_FLUSH_GAP_MS });
       }
     }, delayMs);
@@ -383,6 +450,7 @@ export class TaskObserver {
     clearTimeout(track.heartbeatTimer);
     track.heartbeatTimer = null;
     if (track.inFlight) return;
+    if (!hasCriticalPending(track) && !force) return;
     if (!track.pendingDelta.length) return;
     const nowMs = Date.now();
     const gap = track.lastFlushMs > 0 ? (nowMs - track.lastFlushMs) : Infinity;
@@ -556,13 +624,11 @@ export class TaskObserver {
         const liveSummary = worth && typeof upd.live_summary === 'string' && upd.live_summary.trim() ? upd.live_summary.trim() : null;
         const milestone = typeof upd.milestone === 'string' && upd.milestone.trim() ? upd.milestone.trim() : null;
         const stepUpdates = Array.isArray(upd.step_updates) ? upd.step_updates : null;
-        const completeSolo = upd.complete_solo_task === true;
-        if (liveSummary || milestone || stepUpdates?.length || completeSolo) {
+        if (liveSummary || milestone || stepUpdates?.length) {
           this.platform.tasks.recordObserverUpdate(track.roomId, targetId, {
             live_summary: liveSummary,
             milestone,
             step_updates: stepUpdates,
-            complete_solo_task: completeSolo,
             expected_revision: taskRevisionSnapshot.has(targetId) ? taskRevisionSnapshot.get(targetId) : null,
           });
         }

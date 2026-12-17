@@ -162,8 +162,10 @@ export function groupRooms() {
 }
 
 export function eggBotMember() {
-  return state.bots.find(bot => bot.role_id === 'eggbot' && bot.enabled)
-    || state.bots.find(bot => bot.role_id === 'eggbot')
+  return state.bots.find(bot => bot.id === 'bot-default-summon-lead' && bot.enabled)
+    || state.bots.find(bot => bot.role_id === 'group-lead' && bot.enabled)
+    || state.bots.find(bot => bot.role_id === 'eggbot' && bot.enabled)
+    || state.bots.find(bot => bot.id === 'bot-default-summon-lead' || bot.role_id === 'group-lead' || bot.role_id === 'eggbot')
     || null;
 }
 

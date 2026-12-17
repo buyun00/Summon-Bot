@@ -391,8 +391,9 @@ internal fun HubIdeaBubbleRow(
     var busy by remember(ideaId) { mutableStateOf(false) }
     var feedback by remember(ideaId) { mutableStateOf<String?>(null) }
 
-    val senderBot = idea["source_bot_id"].string?.let { store.bot(it) } ?: store.bots.firstOrNull { it.roleId == "eggbot" }
-    val senderName = idea["source_bot_name"].string ?: senderBot?.name ?: "EggBot"
+    val senderBot = idea["source_bot_id"].string?.let { store.bot(it) }
+        ?: store.bots.firstOrNull { it.id == "bot-default-summon-lead" || it.roleId == "group-lead" || it.roleId == "eggbot" }
+    val senderName = idea["source_bot_name"].string ?: senderBot?.name ?: "Summon"
     val sourceRoomId = idea["room_id"].string?.takeIf { it.isNotBlank() && store.room(it) != null }
     val sourceRoomName = idea["source_room_name"].string ?: sourceRoomId?.let { store.room(it)?.name }
     val bubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp)

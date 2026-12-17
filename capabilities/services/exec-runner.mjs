@@ -199,6 +199,9 @@ export class ExecRunner {
       ...(Number.isInteger(op.exit_code) ? { exit_code: op.exit_code } : {}),
       ...(op.exit_signal ? { exit_signal: op.exit_signal } : {}),
       ...(op.result ? { output: op.result } : {}),
+      ...((Array.isArray(op.artifacts) && op.artifacts.length)
+        ? { artifacts: op.artifacts }
+        : (Array.isArray(op.result?.artifacts) && op.result.artifacts.length ? { artifacts: op.result.artifacts } : {})),
       ...(op.error ? { error: op.error } : {}),
       ...((live?.recentProgress?.length || op.recent_progress?.length) ? { recent_progress: live?.recentProgress?.length ? live.recentProgress : op.recent_progress } : {}),
       ...(op.pending?.length ? { pending_input: op.pending } : {}),

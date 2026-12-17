@@ -3,11 +3,96 @@ import { idOf, identity, reject } from './contract.mjs';
 
 const normalize = (value, kind) => typeof value === 'string' ? { kind, id: value } : value;
 
+function normalizeReplyForDedup(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]+/gu, '');
+}
+
+function extractNumericTokens(text) {
+  const matches = String(text || '').match(/\d+(?:\.\d+)?%?/g) || [];
+  return matches.join('|');
+}
+
+function bigramSimilarity(a, b) {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.length < 4 || b.length < 4) return a === b ? 1 : 0;
+  const grams = s => {
+    const set = new Set();
+    for (let i = 0; i < s.length - 1; i++) set.add(s.slice(i, i + 2));
+    return set;
+  };
+  const sa = grams(a);
+  const sb = grams(b);
+  let overlap = 0;
+  for (const g of sa) if (sb.has(g)) overlap++;
+  const union = sa.size + sb.size - overlap;
+  return union > 0 ? overlap / union : 0;
+}
+
 export class RoomMessageTool {
   constructor({ store, calls, tasks, resources, deliveries, nerves, visibility, resourceSource,
     getRoom, getRuntime, isSurfaceMuted, surfaceToSummon }) {
     Object.assign(this, { store, calls, tasks, resources, deliveries, nerves, visibility,
       resourceSource, getRoom, getRuntime, isSurfaceMuted, surfaceToSummon });
+  }
+
+  #findRecentDuplicateReply(roomId, actor, args, context) {
+    if (actor.kind !== 'bot') return null;
+    if (args.prompt || args.awaiting_reply === true || args.attachments?.length || args.references?.length || args.card) return null;
+    const rawText = typeof args.text === 'string' ? args.text.trim() : '';
+    const rawDetails = typeof args.details === 'string' ? args.details.trim() : '';
+    if (!rawText || rawDetails) return null;
+    const roomSvc = this.getRoom?.();
+    if (!roomSvc?.recentMessages) return null;
+    let recent = [];
+    try { recent = roomSvc.recentMessages(roomId, actor.id, 12) || []; } catch { return null; }
+    if (!recent.length) return null;
+    // Only consider messages AFTER the latest user message (so if the user asked again, always allow answering!)
+    const sorted = [...recent].sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0));
+    let lastUserIdx = -1;
+    for (let i = sorted.length - 1; i >= 0; i--) {
+      if (sorted[i]?.senderId === 'user') { lastUserIdx = i; break; }
+    }
+    const sinceUser = sorted.slice(lastUserIdx + 1);
+    const hasFreshReceiptTrigger = Array.isArray(context.origin?.event_ids) && context.origin.event_ids.some(evId => {
+      const ev = this.store.get('platform-events', evId);
+      return ev && ['call.receipt', 'wakeup.time', 'external.event', 'goal.gate_approved'].includes(ev.type);
+    });
+    if (hasFreshReceiptTrigger) return null;
+    const extractPolarityTokens = text => (String(text || '').match(/(?:不建议|不要|不能|不可|不行|不对|别|勿|暂停|先停|停止|取消|拒绝|反对|否决|改为|换成|不同意|不赞成|\b(?:not|no|don't|do not|never|stop|cancel|reject|disagree|instead)\b)/gi) || [])
+      .map(s => s.toLowerCase())
+      .join('|');
+    const nextNorm = normalizeReplyForDedup(rawText);
+    const nextNums = extractNumericTokens(rawText);
+    const nextPolarity = extractPolarityTokens(rawText);
+    const nextReplyTo = args.reply_to ? (typeof args.reply_to === 'string' ? args.reply_to : args.reply_to.id || null) : null;
+    const nextTaskId = args.task_id || null;
+    const nextMentions = Array.isArray(args.mentions)
+      ? [...new Set(args.mentions.map(m => (typeof m === 'string' ? m : m?.id)).filter(Boolean))].sort().join(',')
+      : '';
+    if (!nextNorm) return null;
+    const nowMs = Date.now();
+    for (let i = sinceUser.length - 1; i >= 0; i--) {
+      const prev = sinceUser[i];
+      if (!prev || prev.senderId !== actor.id || prev.internalOnly || prev.prompt || prev.details) continue;
+      const prevMs = Date.parse(prev.createdAt || '');
+      if (Number.isFinite(prevMs) && nowMs - prevMs > 5 * 60_000) continue;
+      // #16: Different reply target, different task, different mentions, numeric change, OR polarity/negation change is NEVER a duplicate!
+      if ((prev.replyTo || null) !== nextReplyTo) continue;
+      if ((prev.taskId || null) !== nextTaskId) continue;
+      const prevMentions = Array.isArray(prev.mentions) ? [...new Set(prev.mentions)].sort().join(',') : '';
+      if (prevMentions !== nextMentions) continue;
+      const prevNorm = normalizeReplyForDedup(prev.content || '');
+      const prevNums = extractNumericTokens(prev.content || '');
+      const prevPolarity = extractPolarityTokens(prev.content || '');
+      if (nextNums !== prevNums || nextPolarity !== prevPolarity) continue;
+      if (nextNorm === prevNorm || bigramSimilarity(nextNorm, prevNorm) >= 0.90) {
+        return prev;
+      }
+    }
+    return null;
   }
 
   send(args, context, call) {
@@ -25,6 +110,18 @@ export class RoomMessageTool {
       if (check && !check.allowed) {
         reject('proactive_send_blocked', `Outbound proactive room message blocked (${check.reason}); update attention-field or record_idea silently instead.`, 409);
       }
+    }
+    const existingDuplicate = this.#findRecentDuplicateReply(id, actor, args, context);
+    if (existingDuplicate) {
+      this.calls.bind(call.id, { target: space });
+      return {
+        sent: true,
+        deduplicated: true,
+        duplicate_of_message_id: existingDuplicate.id,
+        message: existingDuplicate,
+        deliveries: [],
+        note: '本群在当前用户消息后已发出过内容等价的答复且关键数值未变，已返回既有回执避免重复发言；如有新数字、新证据或不同意见，请明确写出变化点。',
+      };
     }
     const attachments = args.attachments?.map(ref => normalize(ref, 'file'));
     if (context.session) for (const ref of [...(attachments || []), ...(args.references || [])]) {

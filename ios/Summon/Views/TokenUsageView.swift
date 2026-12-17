@@ -36,7 +36,7 @@ struct TokenUsageView: View {
     @State private var detail: SummonJSONValue = .null
     @State private var loading = false
     @State private var errorMessage: String?
-    private let purposes = ["fast_read": "① 快读收件", "conversation": "② 群主对话", "pi_session": "③ 独立 Pi", "compression": "公开历史压缩", "chat": "聊天", "activity": "快速任务说明", "work": "工作执行", "routing": "群聊路由", "compress": "上下文压缩", "compact": "上下文压缩", "organize": "记忆整理", "assemble": "上下文组装", "other": "其他调用"]
+    private let purposes = ["fast_read": "① 快读收件", "conversation": "② 群主对话", "pi_session": "③ 独立 Pi", "task_observer": "任务监督", "room_dream": "后台记忆整理", "compression": "公开历史压缩", "chat": "聊天", "activity": "快速任务说明", "work": "工作执行", "routing": "群聊路由", "compress": "上下文压缩", "compact": "上下文压缩", "organize": "记忆整理", "assemble": "上下文组装", "other": "其他调用"]
     private let statuses = ["succeeded": "完成", "failed": "失败", "cancelled": "取消", "pending": "调用中", "unknown": "结果未知"]
     private var endpoint: String { store.settings.baseURL }
     private var requestKey: String { "\(endpoint):\(period):\(selectedKind ?? "all"):\(selectedID):\(offset):\(revision)" }

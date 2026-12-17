@@ -197,7 +197,25 @@ function prepareEngine(runner, session, call, data, prior, cwd) {
   const scriptArgs = Array.isArray(data.args) ? data.args.map(String) : [];
   const resumeSessionId = prior?.native_session_id ?? data.payload?.sessionId ?? null;
   if (typeof basePayload.text === 'string' && basePayload.text.trim()) {
-    if (!resumeSessionId) appendEngineContext(runner, basePayload, env, cognitionQuery, session, cwd);
+    if (!resumeSessionId) {
+      appendEngineContext(runner, basePayload, env, cognitionQuery, session, cwd);
+    } else {
+      // P4.3: Even when resuming an existing native ADE session, explicitly deliver refreshed snapshot / goal_revision / query CLI if updated!
+      const resumeBlocks = [];
+      const currentGoalRev = Number.isSafeInteger(session?.goal_revision) ? session.goal_revision : 1;
+      const prevDeliveredRev = Number.isSafeInteger(session?.delivered_goal_revision) ? session.delivered_goal_revision : 0;
+      if (basePayload.cognition_snapshot_path && existsSync(basePayload.cognition_snapshot_path) && !basePayload.text.includes(basePayload.cognition_snapshot_path)) {
+        resumeBlocks.push(`[续接目标与约束同步 g${prevDeliveredRev || currentGoalRev} -> g${currentGoalRev}] 最新一手需求、生效约束及已撤销选择已写入 ${basePayload.cognition_snapshot_path}，请先以新版快照与本轮新增要求为准，勿沿用已撤销方案。`);
+      } else if (currentGoalRev > prevDeliveredRev && !basePayload.text.includes('[目标版本与需求变更同步')) {
+        resumeBlocks.push(`[续接目标版本提醒] 当前目标已更新至 g${currentGoalRev}（此前送达 g${prevDeliveredRev}），请优先按本轮最新要求与生效约束执行。`);
+      }
+      if (cognitionQuery && env.SUMMON_COGNITION_QUERY_CLI && !basePayload.text.includes('SUMMON_COGNITION_QUERY_CLI') && !basePayload.text.includes(env.SUMMON_COGNITION_QUERY_CLI)) {
+        resumeBlocks.push(`[只读认知回查通道已续期] 可通过 node "${env.SUMMON_COGNITION_QUERY_CLI}" --op packet|messages|attachments|constraints|search 回查最新原话与约束。`);
+      }
+      if (resumeBlocks.length) {
+        basePayload.text = `${basePayload.text}\n\n${resumeBlocks.join('\n')}`;
+      }
+    }
     appendEngineResources(basePayload, brokerSummaries);
   }
   const { originModel, originEffort, originTier, acpDefaults } = engineDefaults(data, prior, basePayload, engineId, meta, isAcp);

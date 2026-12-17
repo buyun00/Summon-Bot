@@ -781,7 +781,8 @@ export class ActivationNerves {
     counters.room_deliveries[task.room_id] = { count: 0, items: [] };
     this.platform.store.save('platform-settings', counters);
 
-    const targetBotId = this.eggBotId() || botMaintenanceLeadId;
+    // P2: Route team reflection directly to Summon SuperBot instead of standalone EggBot.
+    const targetBotId = botMaintenanceLeadId;
     const roomName = this.platform.store.get('rooms', task.room_id)?.name || task.room_id;
     const summaryList = items.map(i => `「${i.title}」(${i.task_id.slice(0, 8)})`).join('、');
     const roomShort = String(task.room_id).slice(0, 8);
@@ -816,7 +817,8 @@ export class ActivationNerves {
     counters.last_platform_reflect_at = nowIso;
     this.platform.store.save('platform-settings', counters);
 
-    const targetBotId = this.eggBotId() || botMaintenanceLeadId;
+    // P2: Route team reflection directly to Summon SuperBot instead of standalone EggBot.
+    const targetBotId = botMaintenanceLeadId;
     const roomName = this.platform.store.get('rooms', roomId)?.name || roomId;
     const parts = [`群「${roomName}」刚完成新一轮记忆沉淀`];
     if (summaryMeta.updatedProjectMemory) parts.push('更新了项目活规矩板');
@@ -863,8 +865,8 @@ export class ActivationNerves {
       if (hinted) return hinted;
     }
     if (tension.domain === 'team.reflect') {
-      const egg = usable(this.eggBotId());
-      if (egg) return egg;
+      const lead = usable(botMaintenanceLeadId);
+      if (lead) return lead;
     }
     if (tension.domain === 'host.onboarding' || tension.domain === 'capability') {
       const lead = usable(botMaintenanceLeadId);

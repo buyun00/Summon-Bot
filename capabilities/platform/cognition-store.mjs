@@ -245,6 +245,26 @@ export class CognitionStore {
     return decisions.hasCompletedShadow(this, problemId, evidenceVersion);
   }
 
+  recordProposalDecision(input = {}) {
+    return decisions.recordProposalDecision(this, input);
+  }
+
+  addDecisionObjection(decisionIdOrInput, input = {}) {
+    return decisions.addDecisionObjection(this, decisionIdOrInput, input);
+  }
+
+  addDecisionFeedback(decisionId, input = {}) {
+    return decisions.addDecisionFeedback(this, decisionId, input);
+  }
+
+  reopenDecisionsForGoal(input = {}) {
+    return decisions.reopenDecisionsForGoal(this, input);
+  }
+
+  checkExecutionProposalBoundary(input = {}) {
+    return decisions.checkExecutionProposalBoundary(this, input);
+  }
+
   createMandateDraft(input = {}, actor = { kind: 'user', id: 'user' }) {
     return mandates.createMandateDraft(this, input, actor);
   }

@@ -1,5 +1,7 @@
 import { collectBotContextBundle, selectBotMemoryItems } from '../../../capabilities/bot-management/folders.mjs';
 import { builtInInstructions } from '../../../capabilities/bot-management/roles.mjs';
+import { listMemberTemporaryFocus } from '../../../capabilities/bot-management/service.mjs';
+import { buildRoomStateSummary } from '../../../capabilities/platform/room-state-summary.mjs';
 import { readHostExperience, readHostProfile, readRoomMemory } from '../../../capabilities/memory/store.mjs';
 import { runtimeRecords as R } from '../storage/runtime-records.mjs';
 import { textMessage } from './projection.mjs';
@@ -210,6 +212,13 @@ export function runtimeFactSignature(text) {
           room: parsed.room?.id ?? null,
           ids: (parsed.prompts || []).map(p => p.message_id),
         }),
+      };
+    case 'cognition_context':
+    case 'member_temporary_focus':
+    case 'room_state_summary':
+      return {
+        group: `${parsed.type}:${parsed.room_id ?? ''}`,
+        key: text,
       };
     default:
       return { group: null, key: text };
@@ -433,7 +442,7 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
       maxEvergreen: 20,
       maxProject: 10,
     });
-    if (split.evergreen.length || split.projectDocs.length) {
+    if (split.evergreen.length || split.projectDocs.length || split.projectCandidates?.length) {
       const shownCount = split.evergreen.length + split.projectDocs.length;
       const omittedKnowledge = Math.max(0, split.totalCount - shownCount);
       facts.push({
@@ -441,6 +450,10 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
           type: 'shared_knowledge_index',
           ...(split.evergreen.length ? { evergreen: split.evergreen } : {}),
           ...(split.projectDocs.length ? { project_docs: split.projectDocs } : {}),
+          ...(split.projectCandidates?.length ? {
+            project_candidates: split.projectCandidates,
+            project_candidates_note: '以下文档仅因群名相近列出为候选，请先核对是否属于同一项目再引用。',
+          } : {}),
           ...(omittedKnowledge > 0 ? { more_hint: `共 ${split.totalCount} 份知识文档（以上仅列跨项目长青目录与当前项目文档标题），其余按需 find({kind:"knowledge",query}) 检索。` } : {}),
         }),
         view_revision: authorizedView,
@@ -653,19 +666,83 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
         });
       }
     }
-    // Scoped cognition context (active instructions, counterexamples, related work cases) via CognitionResolver
+    // Recoverable Room State Summary derived from authoritative records (P2 / Section 5)
+    if (roomId && platform.store) {
+      try {
+        const roomState = buildRoomStateSummary(platform, roomId, { actor: { kind: 'bot', id: conversation.bot_id } });
+        if (roomState && roomState.state_version !== (job.lastRoomStateSummarySig ?? null)) {
+          job.lastRoomStateSummarySig = roomState.state_version;
+          const { state_version: _sig, ...compactSummary } = roomState;
+          facts.push({
+            ...textMessage({
+              ...compactSummary,
+              note: '由平台权威记录实时生成的可恢复群状态摘要；派工、扩围、纠偏或结案前请核对 goal_revision、stop_epoch 与待决决定。',
+            }),
+            view_revision: authorizedView,
+          });
+        }
+      } catch {}
+    }
+    // Per-room, per-matter temporary focus directives (isolated from long-term Bot instructions; P1.5 & P3)
+    if (roomId && platform.store) {
+      try {
+        const focusItems = listMemberTemporaryFocus(platform.store, { roomId, botId: conversation.bot_id });
+        const focusSig = JSON.stringify(focusItems.map(f => `${f.id}:v${f.version}`));
+        if (focusSig !== (job.lastTemporaryFocusSig ?? null)) {
+          job.lastTemporaryFocusSig = focusSig;
+          if (focusItems.length) {
+            facts.push({
+              ...textMessage({
+                type: 'member_temporary_focus',
+                room_id: roomId,
+                note: '以下为当前群/事项的临时关注指令（随事项结束自动清除，不影响长期身份与跨群复用；你始终保留独立专业判断与异议权）。',
+                items: focusItems.map(f => ({
+                  matter_key: f.matter_key,
+                  version: f.version,
+                  ...(f.goal ? { goal: f.goal } : {}),
+                  ...(f.watch_changes ? { watch_changes: f.watch_changes } : {}),
+                  ...(f.allowed_actions ? { allowed_actions: f.allowed_actions } : {}),
+                  ...(f.stop_conditions ? { stop_conditions: f.stop_conditions } : {}),
+                })),
+              }),
+              view_revision: authorizedView,
+            });
+          } else if (hadNonEmptyFactInRun(sameRun, 'member_temporary_focus', 'items')) {
+            facts.push({
+              ...textMessage({ type: 'member_temporary_focus', room_id: roomId, items: [], note: '此前临时关注指令已清除。' }),
+              view_revision: authorizedView,
+            });
+          }
+        }
+      } catch {}
+    }
+    // Scoped cognition context (active instructions, counterexamples, related work cases & rejected versions) via CognitionResolver
     if (platform.cognitionResolver && roomId) {
       try {
         const activeRoomTasks = platform.tasks?.rawForRoom?.(roomId)?.filter(t => ['active', 'waiting'].includes(t.status)) || [];
         const primaryTask = activeRoomTasks[0] || null;
-        const qText = [primaryTask?.title, primaryTask?.done_criteria, roomRec?.name].filter(Boolean).join(' ');
+        const recentUserTexts = (platform.room?.recentMessages?.(roomId, conversation.bot_id, 6) || [])
+          .filter(m => m?.senderId === 'user' && typeof m.content === 'string' && m.content.trim())
+          .slice(-3)
+          .map(m => m.content.trim().slice(0, 180));
+        // #14: Include titles/criteria of ALL active parallel room tasks (not only activeRoomTasks[0]) so parallel matters both recall relevant docs!
+        const taskTerms = activeRoomTasks.slice(0, 4).flatMap(t => [
+          t.title,
+          t.done_criteria,
+          t.original_request_snapshot?.text?.slice?.(0, 140),
+        ]);
+        const qText = [
+          ...taskTerms,
+          ...recentUserTexts,
+          roomRec?.name,
+        ].filter(Boolean).join(' ');
         const cog = platform.cognitionResolver.resolveForQuery({
           actor: { kind: 'bot', id: conversation.bot_id },
           roomId,
           goalId: primaryTask?.id || null,
           query: qText,
           limit: 6,
-          budgetChars: 1800,
+          budgetChars: 2000,
         });
         const activePrefs = (platform.cognitionResolver.resolvePreferences({
           actor: { kind: 'bot', id: conversation.bot_id },
@@ -677,14 +754,14 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
             cog.instructions.map(i => `${i.id}:${i.revision}`),
             activePrefs.map(p => `${p.id}:${p.estimate}`),
             cog.counterexamples.map(c => c.id),
-            cog.related_cases.map(rc => rc.id),
+            cog.related_cases.map(rc => `${rc.id}:${rc.rejected_versions?.length || 0}`),
           ]);
           if (cogSig !== (job.lastCognitionSig ?? null)) {
             job.lastCognitionSig = cogSig;
             facts.push({
               ...textMessage({
                 type: 'cognition_context',
-                note: '按当前权限与目标作用域召回的生效指令、已验证偏好估计、反例与相关历史案例（局部例外不覆盖全局；反例不可忽略）。',
+                note: '按当前权限、项目关联与当前问题召回的生效指令、偏好、反例、历史案例与被否决版本（反例与被否决理由不可忽略；跨群结论须先核实当前环境）。',
                 instructions: cog.instructions.slice(0, 5).map(i => ({ scope: i.scope, subject: i.subject, proposition: i.proposition })),
                 ...(activePrefs.length ? {
                   preferences: activePrefs.map(p => ({
@@ -695,7 +772,14 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
                   })),
                 } : {}),
                 counterexamples: cog.counterexamples.slice(0, 4).map(c => ({ subject: c.subject, proposition: c.proposition })),
-                related_cases: cog.related_cases.slice(0, 3).map(rc => ({ title: rc.title, status: rc.terminal_status, repair_count: rc.repair_count, feedback: rc.feedback_summary })),
+                related_cases: cog.related_cases.slice(0, 3).map(rc => ({
+                  title: rc.title,
+                  status: rc.terminal_status,
+                  usability: rc.usability_status,
+                  repair_count: rc.repair_count,
+                  ...(rc.rejected_versions?.length ? { rejected_versions: rc.rejected_versions } : {}),
+                  feedback: rc.feedback_summary,
+                })),
               }),
               view_revision: authorizedView,
             });

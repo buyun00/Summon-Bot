@@ -101,9 +101,10 @@ const codexSupplementalModels = Object.freeze([
     compat: { supportsOpenAIGrammarTools: true, supportsAdditionalTools: true, supportsToolSearch: true, supportsMidConvoSystemMessages: true } },
 ]);
 
-export const modelPurposes = Object.freeze(['fast_read', 'task_observer', 'conversation', 'pi_session', 'reflection']);
+export const modelPurposes = Object.freeze(['fast_read', 'task_observer', 'room_dream', 'conversation', 'pi_session', 'reflection']);
 export const workStyles = Object.freeze(['balanced', 'economy', 'deep']);
-export const INTERNAL_MANAGED_PURPOSES = Object.freeze(new Set(['fast_read', 'task_observer', 'room_dream', 'compression']));
+// #7: Keep task_observer & compression forced lowest, while fast_read & room_dream preserve explicit user thinking_level choices!
+export const INTERNAL_MANAGED_PURPOSES = Object.freeze(new Set(['task_observer', 'compression']));
 export const engineTiers = Object.freeze(['standard', 'deep', 'fast']);
 
 const LOWEST_ORDER = Object.freeze(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
@@ -126,6 +127,8 @@ export function normalizeWorkStyle(style) {
 export function semanticTierForPurpose(purpose = 'conversation', { workStyle = 'balanced', sessionTier = null } = {}) {
   if (INTERNAL_MANAGED_PURPOSES.has(purpose)) return 'lowest';
   const style = normalizeWorkStyle(workStyle);
+  if (purpose === 'fast_read') return 'lowest';
+  if (purpose === 'room_dream') return style === 'deep' ? 'balanced' : 'light';
   if (purpose === 'deep_discuss') {
     return style === 'economy' ? 'work_standard' : 'deep_discuss_max';
   }
@@ -274,7 +277,7 @@ export function normalizeModelCatalog(catalog) {
         model: modelId,
         thinking_level: thinkingLevel,
       };
-    } else if (purpose === 'task_observer') {
+    } else if (purpose === 'task_observer' || purpose === 'room_dream') {
       // Null means "follow fast_read" (default behavior unless explicitly overridden).
       roleRouting[purpose] = null;
     } else if (activeId) {
@@ -512,7 +515,40 @@ function resolveEffectiveThinkingForSelection(normalized, connectionId, modelId,
   if (!entry) return rawThinking ?? null;
   const workStyle = normalized.workStyle || 'balanced';
   const sessionTier = options?.sessionTier || options?.tier || null;
+  const requestedEffort = typeof options?.requestedEffort === 'string' && options.requestedEffort.trim()
+    ? options.requestedEffort.trim().toLowerCase()
+    : null;
+  // P3.4: Support autonomous member effort escalation & unlock fast_read from hardcoded 'lowest' when explicit/critical effort is requested.
+  if (requestedEffort) {
+    try {
+      const info = connectionModel({ ...entry, model: modelId });
+      const levels = info.thinkingLevels;
+      if (!Array.isArray(levels) || !levels.length || levels.includes(requestedEffort)) {
+        return requestedEffort;
+      }
+      // Clamp down to nearest supported level if exact requested level is unsupported by this model.
+      const order = ['max', 'xhigh', 'high', 'medium', 'low', 'minimal', 'off'];
+      const startIdx = order.indexOf(requestedEffort);
+      if (startIdx >= 0) {
+        for (let i = startIdx; i < order.length; i++) {
+          if (levels.includes(order[i])) return order[i];
+        }
+      }
+    } catch {
+      return requestedEffort;
+    }
+  }
   if (INTERNAL_MANAGED_PURPOSES.has(purpose)) {
+    // Allow explicit user-configured thinking level on fast_read (no longer hard-locked to 'lowest'), defaulting to low-latency 'lowest' when unset.
+    if (purpose === 'fast_read' && rawThinking && rawThinking !== 'off' && options?.critical !== false && options?.allowConfiguredFastRead !== false) {
+      try {
+        const info = connectionModel({ ...entry, model: modelId });
+        const levels = info.thinkingLevels;
+        if (!Array.isArray(levels) || !levels.length || levels.includes(rawThinking)) {
+          return rawThinking;
+        }
+      } catch {}
+    }
     return resolveModelSemanticThinking(entry, modelId, purpose, { workStyle });
   }
   if (purpose === 'pi_session' && String(sessionTier || '').trim().toLowerCase() === 'fast') {
@@ -532,13 +568,33 @@ function resolveEffectiveThinkingForSelection(normalized, connectionId, modelId,
   return resolveModelSemanticThinking(entry, modelId, purpose, { workStyle, sessionTier });
 }
 
+function withEffortAudit(normalized, connectionId, modelId, rawThinking, effectiveThinking, purpose, options = {}) {
+  const entry = normalized.connections.find(item => item.id === connectionId);
+  const workStyle = normalized.workStyle || 'balanced';
+  const sessionTier = options?.sessionTier || options?.tier || null;
+  const policyThinking = entry ? resolveModelSemanticThinking(entry, modelId, purpose, { workStyle, sessionTier }) : null;
+  const userThinking = (typeof options?.requestedEffort === 'string' && options.requestedEffort.trim())
+    ? options.requestedEffort.trim().toLowerCase()
+    : (rawThinking !== null && rawThinking !== undefined && rawThinking !== '' ? String(rawThinking).trim().toLowerCase() : null);
+  return {
+    thinking_level: effectiveThinking,
+    user_thinking_level: userThinking,
+    policy_thinking_level: policyThinking,
+  };
+}
+
 export function resolveConnectionPurpose(catalog, connectionId, purpose = 'conversation', options = {}) {
   const normalized = normalizeModelCatalog(catalog);
   const entry = normalized.connections.find(item => item.id === connectionId);
   if (!entry) return null;
   const fallback = defaultRoleSlot(entry, purpose, normalized.workStyle);
   const thinking_level = resolveEffectiveThinkingForSelection(normalized, entry.id, fallback.model, fallback.thinking_level, purpose, options);
-  return { connection_id: entry.id, id: fallback.model, thinking_level, source: 'connection_default' };
+  return {
+    connection_id: entry.id,
+    id: fallback.model,
+    ...withEffortAudit(normalized, entry.id, fallback.model, fallback.thinking_level, thinking_level, purpose, options),
+    source: 'connection_default',
+  };
 }
 export function resolveTaskObserverSelection(catalog) {
   const normalized = normalizeModelCatalog(catalog);
@@ -555,6 +611,29 @@ export function resolveTaskObserverSelection(catalog) {
   return normalized.activeId ? resolveConnectionPurpose(normalized, normalized.activeId, 'task_observer') : null;
 }
 
+/**
+ * Independent model selection for background room memory consolidation (P2: decoupled from TaskObserver).
+ */
+export function resolveRoomDreamerSelection(catalog) {
+  const normalized = normalizeModelCatalog(catalog);
+  const direct = normalized.roleRouting?.room_dream;
+  if (direct && direct.connection_id && direct.model && normalized.connections.some(c => c.id === direct.connection_id)) {
+    const thinking_level = resolveEffectiveThinkingForSelection(normalized, direct.connection_id, direct.model, direct.thinking_level, 'room_dream');
+    return { connection_id: direct.connection_id, id: direct.model, thinking_level, source: 'room_dream_override' };
+  }
+  const fast = normalized.roleRouting?.fast_read;
+  if (fast && fast.connection_id && fast.model && normalized.connections.some(c => c.id === fast.connection_id)) {
+    const thinking_level = resolveEffectiveThinkingForSelection(normalized, fast.connection_id, fast.model, fast.thinking_level, 'room_dream');
+    return { connection_id: fast.connection_id, id: fast.model, thinking_level, source: 'room_dream_fast_read' };
+  }
+  const conv = normalized.roleRouting?.conversation;
+  if (conv && conv.connection_id && conv.model && normalized.connections.some(c => c.id === conv.connection_id)) {
+    const thinking_level = resolveEffectiveThinkingForSelection(normalized, conv.connection_id, conv.model, conv.thinking_level, 'room_dream');
+    return { connection_id: conv.connection_id, id: conv.model, thinking_level, source: 'room_dream_conversation' };
+  }
+  return normalized.activeId ? resolveConnectionPurpose(normalized, normalized.activeId, 'room_dream') : null;
+}
+
 export function resolveBotModelSelection(catalog, botModel, purpose = 'conversation', options = {}) {
   if (!botModel) return null;
   const normalized = normalizeModelCatalog(catalog);
@@ -565,7 +644,12 @@ export function resolveBotModelSelection(catalog, botModel, purpose = 'conversat
     const routed = normalized.roleRouting?.[purpose];
     if (routed && routed.connection_id && routed.model && normalized.connections.some(c => c.id === routed.connection_id)) {
       const thinking_level = resolveEffectiveThinkingForSelection(normalized, routed.connection_id, routed.model, routed.thinking_level, purpose, options);
-      return { connection_id: routed.connection_id, id: routed.model, thinking_level, source: 'role_routing' };
+      return {
+        connection_id: routed.connection_id,
+        id: routed.model,
+        ...withEffortAudit(normalized, routed.connection_id, routed.model, routed.thinking_level, thinking_level, purpose, options),
+        source: 'role_routing',
+      };
     }
     return normalized.activeId ? resolveConnectionPurpose(normalized, normalized.activeId, purpose, options) : null;
   }
@@ -582,7 +666,12 @@ export function resolveBotModelSelection(catalog, botModel, purpose = 'conversat
     const rawThinking = override.thinking_level !== undefined ? override.thinking_level
       : override.id ? null : (override.connection_id ? (base?.thinking_level ?? null) : (botModel.thinking_level ?? base?.thinking_level ?? null));
     const thinking_level = resolveEffectiveThinkingForSelection(normalized, connId, id, rawThinking, purpose, options);
-    return { connection_id: connId, id, thinking_level, source: 'bot_purpose_override' };
+    return {
+      connection_id: connId,
+      id,
+      ...withEffortAudit(normalized, connId, id, rawThinking, thinking_level, purpose, options),
+      source: 'bot_purpose_override',
+    };
   }
   if (!botModel.connection_id) return null;
   const entry = normalized.connections.find(item => item.id === botModel.connection_id);
@@ -590,13 +679,22 @@ export function resolveBotModelSelection(catalog, botModel, purpose = 'conversat
   if (botModel.id) {
     const rawThinking = botModel.thinking_level ?? null;
     const thinking_level = resolveEffectiveThinkingForSelection(normalized, botModel.connection_id, botModel.id, rawThinking, purpose, options);
-    return { connection_id: botModel.connection_id, id: botModel.id, thinking_level, source: 'bot_custom' };
+    return {
+      connection_id: botModel.connection_id,
+      id: botModel.id,
+      ...withEffortAudit(normalized, botModel.connection_id, botModel.id, rawThinking, thinking_level, purpose, options),
+      source: 'bot_custom',
+    };
   }
   const base = resolveConnectionPurpose(normalized, botModel.connection_id, purpose, options);
   if (!base) return null;
   const rawThinking = botModel.thinking_level !== undefined && botModel.thinking_level !== null ? botModel.thinking_level : null;
   const thinking_level = resolveEffectiveThinkingForSelection(normalized, botModel.connection_id, base.id, rawThinking, purpose, options);
-  return { ...base, thinking_level, source: 'bot_custom' };
+  return {
+    ...base,
+    ...withEffortAudit(normalized, botModel.connection_id, base.id, rawThinking, thinking_level, purpose, options),
+    source: 'bot_custom',
+  };
 }
 export function modelChoices(kind, provider) {
   const models = (factories[kind === 'api' ? provider : kind]?.().getModels() || []).filter(model => Object.hasOwn(apis, model.api));

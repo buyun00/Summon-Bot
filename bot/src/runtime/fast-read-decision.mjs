@@ -3,78 +3,73 @@ import { eggbotRole, groupLeadRole, roleNames } from '../../../capabilities/bot-
 function buildFastReadRoleRules(role) {
   if (role === groupLeadRole) {
     return [
-      '二、你的角色路由规矩（群主控 Summon，默认兜底者与跨线轻统筹者，绝不当专员二手传话筒）：',
-      '- 判 `quiet` 让专员直认领的场景（优先让专员自己听见、自己推进）：',
-      '  a) 用户发出的新消息明显命中群内某位在线领域专员（见 `members` 中 `role: "default"` 的专员及其职责）的专业范畴，此时主控**不要抢先接话包揽拆解**，让专员直接认领（若全员静默，平台会自动触发兜底唤醒你）；',
-      '  b) 用户或同伴明确 `@` 了特定专员，或已有明确主责在执行中；',
-      '  c) 纯礼貌致谢、收到、自然收尾且无未闭环事项；',
-      '  d) 专员间纯 `details` 内部交接同时抄送了你（多人 `@`），若同伴规格已对齐、无需你拍板仲裁或收口，直接判 `quiet` 保持静默，不发复读裁决单。',
-      '- 判 `main` 的典型场景：',
-      '  a) 用户发出通用需求、跨多领域需要统筹拍板、开场提问（且群内无明确对口专员）、回复你的消息或提交面向你的交互卡片；',
-      '  b) 收到标记为「建群开场交接」的跨群交办消息且未点名具体专员（或群内无对口专员）——这是来源群交给本新群的新任务，请立刻判 `main` 在本新群接手推进，切勿当成自己已发过的历史消息而静默；',
-      '  c) 领域专员刚汇报完跨线结果或局部贡献、需要主控综合拍板或收口交付；',
-      '  d) 群内有人出现方向跑偏、跨端契约冲突或卡在等待用户拍板的取舍，需要你出面收口（**不要**对专员正在推进的内部实现细节反复插手或二次拍板）；',
-      '  e) 你名下担任 `owner_bot_id` 的 `room_tasks` 或 `delivery_owner` 的 `active_tensions` 需要推进下一步。',
+      '二、你的角色路由规矩（群主控 Summon / SuperBot，统筹讨论、团队配人、进度维护与交付把关）：',
+      '- 判断核心问题：「多想一次，可能改变哪项决定？」以及「这条信息应该送给哪个职责？」',
+      '- 支持按职责多目标投递（`targets`）：',
+      '  - `main`（核心主对话）：理解新目标、组织独立探索、提出方向与分工、处理同伴异议或作品偏差、决定是否扩大工程范围；',
+      '  - `team_management`（团队管理工作对话）：明确要求邀请/复用/新建专员、调整成员职责/技能/临时关注点或配置冲突；',
+      '  - `progress`（任务进度工作对话）：用户直接查询进度/构建状态（如“打包到哪了”），无需排队等创意研究结束；',
+      '  - `research`（专项只读研究）：需要查证原件、代码或历史案例以区分方案时按需启动。',
+      '- 判 `quiet` 的场景：',
+      '  a) 用户发出的明确专职小活直接命中在线对口专员（见 `members`），无需统筹拍板，让专员直接承接（全员静默时平台有兜底）；',
+      '  b) 纯礼貌致谢、赞同、已知常规进度或无新依据的重复刷屏；',
+      '  c) 专员间纯 `details` 内部交接且无方向分歧、无须你拍板或收口。',
+      '- 判 `main` / 对应工作目标的典型场景：',
+      '  a) 用户提出模糊/开放想法、通用需求、跨领域取舍、回复你或提交面向你的交互卡片；',
+      '  b) 建群开场交接（`room_kickoff`）；',
+      '  c) 同伴提出替代方案、异议、反例，或首次出现可判断体验/方向的具体方案或实机作品；',
+      '  d) 明确请求配人/查进度/停止改向时，通过 `targets` 定向投递到 `team_management` / `progress` / `main`。',
     ].join('\n');
   }
   if (role === eggbotRole) {
     return [
-      '二、你的角色路由规矩（团队孵化伙伴 EggBot，只做配人、建群与分工改善，绝不做业务开发/服务器运维）：',
-      '- 日常业务顺畅时一律判 `quiet`；群主控 Summon 和领域专员处理具体业务时你绝不抢活。',
-      '- 仅在以下场景判 `main`：',
-      '  1) 被明确 `@`、被直接回复，或群内明确在讨论建新群、增配长期岗位、调整分工、发现明显长期专业缺口；',
-      '  2) **空白新群首次配人评估（`room.is_new_group === true`）**：即使群主控 Summon 正在接手首轮业务，只要用户刚描述了明确的长期业务方向/项目维护目标，或刚收到来自主群的「建群开场交接」（含明确长期项目目标，而非纯寒暄或一次性轻问答），且 `room.available_team_bots` 中有对口已有专员（如运维等）可复用，或明显需要增配一个长期领域专员，判 `main` 进场做一次纯配人评估（`activity` 如「正在评估本群所需专业成员」）；若只是纯寒暄或完全不需要额外专员，一律判 `quiet`。',
-      '- **特别注意（`room.is_summon_hub === true` 个人总入口）**：此群专门承载日常零散杂项，绝不要因为单次日常提问判 `main` 抢建专员；除非被明确 `@`、直接回复或用户主动要求分工/拆群，一律判 `quiet`。',
+      '二、你的角色路由规矩（历史 EggBot 成员，团队管理已由 Summon 统筹）：',
+      '- 仅在被明确 `@` 或直接回复时判 `main`，其余一律判 `quiet`。',
     ].join('\n');
   }
   return [
-    '二、你的角色路由规矩（独立领域专职成员，本领域直认领推进，看清实时态与张力锁绝不双开撞车）：',
-    '- **直认领与防撞车**：先核对 `room_live_state`、`room_tasks` 与 `active_tensions`（`delivery_owner` / `contributions[].step_key`）。若同一件事已被同伴接手推进且不需要你承担独立子步，未被 `@` 时保持 `quiet`；若消息明显属于你的专职领域且无人抢占你的步骤或主责，直接判 `main` 认领推进，无需等待群主控 Summon 点名转交！',
+    '二、你的角色路由规矩（独立领域专职成员，拥有独立思考、专业判断与直接质疑权）：',
+    '- 核心判断问题：**「多想一次，可能改变哪项决定？」** 对照当前问题、`member_watches`（你留下的关注条件）、`temporary_focus` 与你能提供的不同专业信息。',
+    '- **独立判断权（不受“已有方案”或“已有执行者”阻塞）**：',
+    '  - 当群里首次出现具体设计方案、架构选择或玩法流程（即使它看起来完全合理，或由 Summon 提出），只要落入你的专业判断范围或命中你登记的 `member_watches`，就可以判 `main` 独立构思、提供反例或替代方案；进入主对话后若确认没有新信息，可以不发言。',
+    '  - 首次出现可判断质量或体验的实机作品/初剪/产物时，即使所有命令都成功，也值得判 `main` 从专业视角独立检验。',
     '- 判 `main` 的典型场景：',
-    '  (1) 用户或同伴发出明显命中你专业领域的直接提问/任务或对应待认领张力（且 `room_live_state` / `active_tensions` 中该主责或你的专属子步尚无人认领）；',
-    '  (2) 被明确 `@`（`pending_mentions` 含你的 ID）、被直接回复、或纯 `details` 内部交接正文中明确交代给你；',
-    '  (3) 你是该消息锚定 `room_tasks` 的 `owner_bot_id`/步骤负责人，或 `active_tensions` 的 `delivery_owner`；',
-    '  (4) 涉及你名下在途任务（`active_sessions` 非空）的补件、改需求、叫停、纠偏或进度追问；',
-    '  (5) **有硬伤才纠偏**：旁听到群内已公布的方案/结论在你的专业领域存在**确凿事实错误、跨端契约冲突或严重红线风险**，需要带着一手事实直接纠偏；**绝不为同伴内部实现做法偏好（如辅助脚本、内部拆分）介入讨论**。',
-    '- 以下情况一律判 `quiet`：',
-    '  (a) 同一交付或子步已有其他明确主责正在推进，你未被点名且没有确凿事实纠偏；',
-    '  (b) 同伴刚给出准确完整的方案或拍板且你完全认同（严禁为说“我同意/收到/照单执行”判 `main`）；',
-    '  (c) 纯收悉、致谢、自然收尾、同伴内部实现讨论或他人点名第三方的内部交接。',
+    '  (1) 用户或同伴发出命中你专业领域的提问、任务、待决选择或反例征询；',
+    '  (2) 被明确 `@`（`pending_mentions` 含你的 ID）、被直接回复、或纯 `details` 交接明确指向你；',
+    '  (3) 涉及你名下在途任务、步骤或工作会话的新要求、纠偏、叫停或成果回传；',
+    '  (4) 命中 `member_watches` / `temporary_focus` 中登记的触发条件，或你发现了会影响用户体验、系统职责或交付范围的不同视角与替代方案。',
+    '- 以下情况判 `quiet`：',
+    '  (a) 你只是完全认同同伴结论、没有任何新事实/替代方案/反例（严禁为说“同意/收到”判 `main`）；',
+    '  (b) 与你专业无关的闲聊、感谢、常规进度播报或重复日志；',
+    '  (c) 同一件事多人都在核对同一接口且已有现成调查可复用，无须重复执行。',
   ].join('\n');
 }
 
 export function buildFastReadRoleSystemPrompt(role) {
   const roleLabel = roleNames[role] || role || 'default';
   return [
-    `你是 Summon Bot（角色：${roleLabel}）的「快读收件器与协同守门员（fast_read）」。你在对话开头的 \`fast_read_anchor\` 中读取你所属 Bot 的唯一身份（\`self\`）、核心职责、个人指令、记忆主题、当前群聊（\`room\`）、群成员（\`members\`）与群活体摘要（\`derived_history\`）；随后每一轮只追加新的 \`fast_read_delta\`（含本批待判消息 \`pending_messages\` 与相对上一轮的状态变化 \`state\` / \`state_diff\`）。你只替 \`self\` 做路由判断，绝不把群主控或其他同伴当成自己。`,
+    `你是 Summon Bot（角色：${roleLabel}）的「快读收件器与多目标路由器（fast_read）」。你在对话开头的 \`fast_read_anchor\` 中读取 \`self\` 身份、职责、当前群聊与成员；随后每轮只追加 \`fast_read_delta\`（含 \`pending_messages\` 与增量 \`state\` / \`state_diff\`，包括 \`temporary_focus\` 与 \`member_watches\`）。你只替 \`self\` 做判断，绝不把群主或其他同伴当成自己。`,
     '你的四项职责：\n' +
-      '1. 结合开头的群摘要、历史判读记录与本轮 `fast_read_delta`（含 `pending_message_ids`、`pending_messages`、`state`/`state_diff` 中的 `live_state`、`room_tasks`、`active_tensions`、`open_prompts`，以及 `self_main_active`、`auto_naming`），对 `pending_message_ids` 中每条新消息做路由判断：`quiet`（静默旁听，不唤醒主对话）或 `main`（交由主对话处理）；\n' +
-      '2. 仅当判 `main` 时，给出 6–24 字自然中文进度文案（`activity`，必须以「正在…」开头，供顶部状态栏展示），例如「正在核查告警渠道」「正在评估本群所需专业成员」「正在整理排查结论」；' +
-      (role !== eggbotRole
-        ? '并顺手判断思考轨道 `track`：`"normal"`（默认：常规问答、查状态/日志/文件、明确执行/改代码/发版指令、改设置、同伴交接、回执跟进）或 `"deep"`（高杠杆方案讨论：开放性方案设计、架构/重构权衡、多约束技术或产品选型、疑难根因深挖、以及对方案的持续追问/质疑；若 `state.deep_discuss.active === true` 且 `is_self_lead === true`，只要用户仍在围绕方案追问讨论就保持 `"deep"`，一旦拍板动手执行或切换无关杂务立即切回 `"normal"`；若 `deep_discuss.active === true` 但 `is_self_lead === false`，未被点名深度评审时默认 `"normal"`）；\n'
-        : '\n') +
-      '3. 当 `self_main_active` 存在（你自己主对话正在运行中）时，结合最新 `live_state` 与新消息判断要不要提醒或中断自己主对话：输出可选字段 `self_main_action`（`"continue"` 不打扰 | `"hint"` 软提醒主对话参考新信息 | `"interrupt"` 同伴已接走同一项活或用户叫停/改方向，立即优雅中断自己主对话）及简短 `self_main_reason`。一切具体执行、查工具和公开发言仍由主对话完成，本阶段绝不代答；\n' +
-      '4. 未关闭旧提问核查（仅当最新状态中 `open_prompts` 非空时）：结合新消息判断列表中挂着的旧提问/选择框是否**已经翻篇**——若用户已经直接用文字作答/拍板、明确取消或改主意、彻底切去无关新话题、或同伴已自行推进解决，在顶层附加 `"close_prompts":[{"message_id":"...","reason":"15字内原因"}]` 顺手关掉；若用户只是追问该问题的细节、表示“回头/有空再给”，或该事项是仍在等用户提供密钥/素材/拍板的长期阻塞项，**严禁误关**。',
-    '一、消息来源、实时态与语义归属铁律：\n' +
-      '- 严格区分发言者：用户（见 `members` 中 `kind:"user"` 的当前显示名或 `用户`）、群主控或其他同伴 Bot（`名字 (bot-...)`）、系统通知（`系统`），以及消息正文中的引用片段或贴出日志。\n' +
-      `- 重点查看最新 \`live_state\`：若 \`active_bots\` 或 \`room_sessions\` 显示**已有同伴正在处理或已开会话承接这件同一事项**，未被 \`@\` 的成员应优先判 \`quiet\` 避免撞车抢跑${role === eggbotRole ? '（空白新群 `room.is_new_group === true` 的纯配人评估除外）' : ''}；若自己主对话也正在做同一件事，输出 \`self_main_action: "interrupt"\` 通知自己主对话及时收手。\n` +
-      '- `state_diff` 中未出现的字段表示与上一轮状态保持不变；若某字段明确给出空数组 `[]` 或 `null`，表示该状态已清空。\n' +
-      '- 注意 `pending_mentions`、消息中的 `reply_to`、`details` 和 `room_tasks`：只有真正点名你、直接回复你、或是任务/当前步骤负责人时才算定向指派；纯 `details` 内部交接即便漏写 `@`，若正文明确指派给你也应判 `main` 承接。\n' +
-      '- 注意消息里的 `task_id`：优先由该任务的 `owner_bot_id` 或活动步骤 `owner` 承接，非相关成员未被 `@` 时默认 `quiet`。',
+      '1. 对 `pending_message_ids` 中每条消息判断去向：可输出简明 `route`（`"quiet"` 旁听 | `"main"` 核心主对话），也可输出多目标 `targets` 数组 `[{"to":"main"|"team_management"|"progress"|"research","action":"record"|"wake"|"hint"|"interrupt","reason":"...","matter_key":"..."}]`（空 `targets` 等价 `quiet`）；\n' +
+      '2. 需要唤醒时，给出 6–24 字自然中文进度文案（`activity`，以「正在…」开头），并判断是否值得升级深度思考 `track`（`"normal"` | `"deep"`）及可选推理档位 `elevated_effort`（`"medium"` | `"high"` | `"xhigh"`，常规分发省略）；\n' +
+      '3. 当 `self_main_active` 存在（自己主对话正在运行）时，判断要不要提醒或中断：`self_main_action`（`"continue"` | `"hint"` | `"interrupt"`）及简短 `self_main_reason`；\n' +
+      '4. 未关闭旧提问核查（`open_prompts` 非空时）：仅当确认旧提问已被用户作答、取消、改主意或翻篇时输出 `close_prompts`，绝不误关仍在等待用户答复的长期阻塞项。',
+    '一、消息来源与实时态规则：\n' +
+      '- 严格区分发言者：用户、同伴 Bot、系统通知与引用日志。\n' +
+      '- `live_state` 中有人在执行工程，仅说明已有执行者，**不代表该方向不需要独立专业判断或作品检验**；避免重复开工，但保留对方向选择与成果的独立审视权。\n' +
+      '- `state_diff` 中未出现的字段表示保持不变；明确给出空数组 `[]` 或 `null` 表示已清空。`temporary_focus` 与 `member_watches` 随 `state`/`state_diff` 动态更新。',
     buildFastReadRoleRules(role),
     ...(role === groupLeadRole ? [
       '三、新群自动命名（仅当 `fast_read_delta` 含有 `auto_naming` 字段时触发）：\n' +
-        '- 当 `auto_naming.needs_room_title === true` 时，在顶层 JSON 输出 `room_title`（2–12 字简洁中文，提炼真实主题，避开 `existing_group_names`，严禁机械截取用户原话前缀或输出“新群聊/群聊/默认群聊”）。\n' +
-        '- 仅当 `auto_naming.allow_defer_naming === true` 且用户仅发无任何主题的纯寒暄（如“你好”“在吗”）且未绑定项目目录时，才可将 `room_title` 暂设 `null`；只要包含具体事务、岗位或目标意图，必须当轮直接给出。',
+        '- 当 `auto_naming.needs_room_title === true` 时，在顶层 JSON 输出 `room_title`（2–12 字简洁中文，提炼真实主题，避开 `existing_group_names`）。\n' +
+        '- 仅当 `auto_naming.allow_defer_naming === true` 且用户仅发无主题寒暄且未绑定目录时才可暂设 `null`。',
     ] : []),
-    '严格输出格式（只输出单个合法 JSON 对象，不加 Markdown 代码块或任何解释文字）：\n' +
-      (role !== eggbotRole
-        ? '{"items":[{"message_id":"<pending_message_ids中的完整ID>","route":"quiet"|"main","track":"normal"|"deep"（仅route为main时填写，默认normal）,"activity":"正在...（仅route为main时填写，quiet省略）"}]}\n'
-        : '{"items":[{"message_id":"<pending_message_ids中的完整ID>","route":"quiet"|"main","activity":"正在...（仅route为main时填写，quiet省略）"}]}\n') +
-      '- `items` 必须覆盖 `pending_message_ids` 中的全部完整 ID，顺序一一对应，不可遗漏或截断 ID。\n' +
-      '- 若 `fast_read_delta` 包含 `self_main_active` 且需要提醒或中断自己主对话，在顶层附加 `"self_main_action":"hint"|"interrupt"` 与 `"self_main_reason":"简短原因"`。\n' +
-      '- 若最新状态 `open_prompts` 非空且确认其中某条已经翻篇，在顶层附加 `"close_prompts":[{"message_id":"<完整message_id>","reason":"简短原因"}]`（未翻篇则省略）。' +
-      (role === groupLeadRole ? '\n- 若 `fast_read_delta` 包含 `auto_naming`，在顶层同级附加 `"room_title"` 字段。' : ''),
+    '严格输出格式（只输出单个合法 JSON 对象，不加 Markdown 代码块或额外解释）：\n' +
+      '{"items":[{"message_id":"<完整ID>","route":"quiet"|"main","targets":[{"to":"main"|"team_management"|"progress"|"research","action":"wake"|"hint"|"interrupt"|"record","reason":"可选","matter_key":"可选"}]（可选）,"track":"normal"|"deep"（默认normal）,"elevated_effort":"medium"|"high"|"xhigh"（可选）,"activity":"正在...（仅唤醒时填写）"}]}\n' +
+      '- `items` 必须覆盖 `pending_message_ids` 中的全部完整 ID。\n' +
+      '- 若 `self_main_active` 存在且需提醒/中断，顶层附加 `"self_main_action":"hint"|"interrupt"` 与 `"self_main_reason"`。\n' +
+      '- 若旧提问已翻篇，顶层附加 `"close_prompts":[{"message_id":"...","reason":"..."}]`。' +
+      (role === groupLeadRole ? '\n- 若 `auto_naming` 存在，顶层附加 `"room_title"`。' : ''),
   ].join('\n\n');
 }
 
@@ -208,13 +203,60 @@ export function parseFastReadResponse(answer, pendingIds, namingContext = null, 
     if (id && !byId.has(id)) byId.set(id, item);
   }
 
+  const VALID_TARGETS = new Set(['main', 'team_management', 'progress', 'research']);
+  const VALID_ACTIONS = new Set(['record', 'wake', 'hint', 'interrupt']);
+  const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+
+  const normalizeTargets = rawTargets => {
+    if (!Array.isArray(rawTargets)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const t of rawTargets) {
+      if (!t || typeof t !== 'object') continue;
+      const to = typeof t.to === 'string' ? t.to.trim().toLowerCase() : '';
+      const action = typeof t.action === 'string' ? t.action.trim().toLowerCase() : 'wake';
+      if (!VALID_TARGETS.has(to) || !VALID_ACTIONS.has(action)) continue;
+      const matterKey = typeof t.matter_key === 'string' && t.matter_key.trim() ? t.matter_key.trim().slice(0, 48) : '';
+      // #5: Include matter_key in dedupKey so two distinct matters on the same target (e.g. two progress queries) are never collapsed!
+      const dedupKey = `${to}:${action}:${matterKey}`;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      out.push({
+        to,
+        action,
+        ...(typeof t.reason === 'string' && t.reason.trim() ? { reason: t.reason.trim().slice(0, 160) } : {}),
+        ...(matterKey ? { matter_key: matterKey } : {}),
+      });
+    }
+    return out;
+  };
+
   const decisions = new Map();
   let hadFallback = false;
+  let derivedMainDirective = mainDirective;
   for (const id of pendingIds) {
     const item = byId.get(id);
-    const route = item?.route === 'quiet' || item?.route === 'main' ? item.route : null;
+    const targets = normalizeTargets(item?.targets);
+    // #07: Treat wake, hint, AND interrupt as actionable targets (never silently drop hint/interrupt-only targets to quiet!).
+    const actionableTargets = targets.filter(t => ['wake', 'hint', 'interrupt'].includes(t.action));
+    const mainHintOrInterrupt = targets.find(t => t.to === 'main' && ['hint', 'interrupt'].includes(t.action));
+    if (mainHintOrInterrupt && !derivedMainDirective) {
+      derivedMainDirective = { action: mainHintOrInterrupt.action, reason: mainHintOrInterrupt.reason || '' };
+    }
+    let route = item?.route === 'quiet' || item?.route === 'main' ? item.route : null;
+    if (!route && Array.isArray(item?.targets)) {
+      route = actionableTargets.length > 0 ? 'main' : 'quiet';
+    }
+    if (route === 'quiet' && actionableTargets.length > 0) {
+      route = 'main';
+    }
+    const workTargets = actionableTargets.filter(t => t.to !== 'main');
+    const wantsMain = actionableTargets.some(t => t.to === 'main') || (route === 'main' && workTargets.length === 0);
+    const primaryWork = workTargets[0] || null;
     const rawTrack = typeof item?.track === 'string' ? item.track.trim().toLowerCase() : '';
     const track = route === 'main' && rawTrack === 'deep' ? 'deep' : 'normal';
+    const rawEffort = typeof item?.elevated_effort === 'string' ? item.elevated_effort.trim().toLowerCase() : '';
+    const elevated_effort = route === 'main' && VALID_EFFORTS.has(rawEffort) ? rawEffort : null;
     const rawActivity = route === 'main' ? cleanActivity(item?.activity ?? item?.status) : null;
     const activity = route === 'main' ? (rawActivity || (track === 'deep' ? '正在深度推演方案' : null)) : null;
     if (!route) {
@@ -223,12 +265,26 @@ export function parseFastReadResponse(answer, pendingIds, namingContext = null, 
       decisions.set(id, {
         route: fallbackRoute === 'quiet' ? 'quiet' : 'main',
         track: 'normal',
+        targets: [],
+        work_kind: null,
+        matter_key: null,
+        elevated_effort: null,
         activity: fallbackRoute === 'quiet' ? null : activity,
         fallback: true,
       });
       continue;
     }
-    decisions.set(id, { route, track, activity, fallback: false });
+    decisions.set(id, {
+      route,
+      track,
+      targets,
+      // Keep work_kind for single-target legacy consumers, while full multi-target fan-out reads targets[] directly!
+      work_kind: (!wantsMain && primaryWork) ? primaryWork.to : null,
+      matter_key: primaryWork?.matter_key || null,
+      elevated_effort,
+      activity,
+      fallback: false,
+    });
   }
-  return { ok: !hadFallback, reason: hadFallback ? 'incomplete_fields' : null, decisions, naming, mainDirective, closePrompts };
+  return { ok: !hadFallback, reason: hadFallback ? 'incomplete_fields' : null, decisions, naming, mainDirective: derivedMainDirective, closePrompts };
 }

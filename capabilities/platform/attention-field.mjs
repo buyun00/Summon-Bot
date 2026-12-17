@@ -196,7 +196,7 @@ export class AttentionField {
       return true;
     }
     const bot = platform?.store?.get('platform-bots', actor.id);
-    if (tension.domain === 'team.reflect' && bot?.built_in_role?.id === eggbotRole) return true;
+    if (tension.domain === 'team.reflect' && (actor.id === botMaintenanceLeadId || bot?.built_in_role?.id === 'group-lead' || bot?.built_in_role?.id === eggbotRole)) return true;
     if (['host.onboarding', 'capability'].includes(tension.domain) && actor.id === botMaintenanceLeadId) return true;
     return false;
   }
@@ -211,7 +211,7 @@ export class AttentionField {
       return true;
     }
     const bot = platform?.store?.get('platform-bots', actor.id);
-    if (idea.domain === 'team.reflect' && bot?.built_in_role?.id === eggbotRole) return true;
+    if (idea.domain === 'team.reflect' && (actor.id === botMaintenanceLeadId || bot?.built_in_role?.id === 'group-lead' || bot?.built_in_role?.id === eggbotRole)) return true;
     if (['host.onboarding', 'capability'].includes(idea.domain) && actor.id === botMaintenanceLeadId) return true;
     return false;
   }

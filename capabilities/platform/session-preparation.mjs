@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { bindModel } from '../../bot/src/agent/model.mjs';
 import { activeControl } from '../bot-management/service.mjs';
 import { keyOf, reject, sameRef } from './contract.mjs';
+import { resolveGoalOrigins } from './cognition-origin.mjs';
 import { sessionRecords } from './executions.mjs';
 
 function selectEngine(platform, args, context) {
@@ -103,8 +104,9 @@ function prepareResources(platform, args, context, project_room, engine) {
   const workspaceSelection = args.workspace ?? (isInternalDeep ? primaryDefault : (inherited || primaryDefault || fallbackWorkspace));
   if (engine !== 'pi' && !workspaceSelection) reject('workspace_required', `Specify a working directory for ${engine}`, 409);
   const resolvedWorkspace = workspaceSelection ? platform.workspace(workspaceSelection, projectContext) : null;
-  const workspace = resolvedWorkspace && isInternalDeep ? { ...resolvedWorkspace, write: false } : resolvedWorkspace;
-  const mountedWorkspaces = buildMountedWorkspaces(roomWs, workspace, isInternalDeep);
+  const isReadOnlyOpen = isInternalDeep || args.access === 'read';
+  const workspace = resolvedWorkspace && isReadOnlyOpen ? { ...resolvedWorkspace, write: false } : resolvedWorkspace;
+  const mountedWorkspaces = buildMountedWorkspaces(roomWs, workspace, isReadOnlyOpen);
   if (workspace?.ref && !selected.some(ref => sameRef(ref, workspace.ref))) selected.push(workspace.ref);
   for (const mounted of mountedWorkspaces) {
     const ref = { kind: 'workspace', id: mounted.id };
@@ -173,6 +175,28 @@ function sessionPolicy(platform, args, context, { actor, origin_room, engine, wo
       reject(mAuth.code || 'mandate_denied', `委托权限核验未通过：${mAuth.reason}`, 403);
     }
   }
+  const isSample = Boolean(args.sample_scope === true || experimentId);
+  const expectedGoalRevision = Number.isSafeInteger(Number(args.expected_goal_revision))
+    ? Number(args.expected_goal_revision)
+    : (Number.isSafeInteger(Number(args.goal_revision)) ? Number(args.goal_revision) : null);
+  const liveGoalRevision = linkedTask?.goal_revision ?? null;
+  const liveStopEpoch = origin_room?.id ? (platform.deliveries?.roomStopEpoch?.(origin_room.id) ?? 0) : null;
+  const proposalBoundary = platform.cognitionStore?.checkExecutionProposalBoundary?.({
+    roomId: origin_room?.id || null,
+    goalId: explicitTaskId || linkedTask?.id || null,
+    actor,
+    access,
+    isSample,
+    experimentId,
+    turnId: context.origin?.run_id || null,
+    expectedGoalRevision,
+    liveGoalRevision,
+    stopEpoch: Number.isSafeInteger(Number(args.stop_epoch)) ? Number(args.stop_epoch) : null,
+    liveStopEpoch,
+  });
+  if (proposalBoundary && !proposalBoundary.allowed) {
+    reject(proposalBoundary.code || 'proposal_review_pending', proposalBoundary.reason, 409, proposalBoundary);
+  }
   const lockedGateForOpen = (actor.kind === 'bot' && origin_room?.id && access !== 'read')
     ? platform.tasks?.findLockedGateForRoom?.(origin_room.id, explicitTaskId)
     : null;
@@ -180,24 +204,26 @@ function sessionPolicy(platform, args, context, { actor, origin_room, engine, wo
     reject('gate_locked', `目标「${lockedGateForOpen.title}」已命中用户确认门禁，正在等待用户验收放行，暂不可发起下一阶段写型会话（只读排查请传 access:"read"，如用户已在群内明确放行请附带 release_message_id）。`, 409, { gate_id: lockedGateForOpen.gate?.gate_id });
   }
   const goal_revision = linkedTask?.goal_revision ?? (Number.isSafeInteger(Number(args.goal_revision)) ? Number(args.goal_revision) : 1);
-  const sandbox = args.sandbox
-    || ((sourceKind === 'autonomous' || sourceKind === 'mandate' || experimentId) && engine === 'codex' ? 'workspace-write' : null);
+  // #1: Enforce hard read-only sandbox whenever access === 'read' so Codex/engines never default to danger-full-access on read-only research!
+  const sandbox = access === 'read'
+    ? 'read-only'
+    : (args.sandbox || ((sourceKind === 'autonomous' || sourceKind === 'mandate' || experimentId) && engine === 'codex' ? 'workspace-write' : null));
   const private_work = Boolean(args.private_work || context.session?.private_work);
   return {
-    access, explicitTaskId, sourceKind, mandateId, experimentId, lockedGateForOpen,
+    access, explicitTaskId, sourceKind, mandateId, experimentId, isSample, lockedGateForOpen,
     goal_revision, sandbox, private_work,
   };
 }
 
 function createSession(platform, args, context, call, {
-  actor, space, sharing, group_work, project_room, origin_room, origin_message_id,
+  actor, space, sharing, group_work, project_room, origin_room, origin_message_id, goal_origin_message_id, trigger_message_id,
   owner_conversation_id, work_summary, selected, resources, modelConfig, policy, stop_epoch, nowIso,
 }) {
   const { engine, work_engine } = selected;
   const { roomWorkspace, attachedWorkspaces = [], mountedWorkspaces = [], workspace, resource_refs } = resources;
   const { bot, rawRequestedTier, piTier, model, binding } = modelConfig;
   const {
-    access, explicitTaskId, sourceKind, mandateId, experimentId, lockedGateForOpen,
+    access, explicitTaskId, sourceKind, mandateId, experimentId, isSample, lockedGateForOpen,
     goal_revision, sandbox, private_work,
   } = policy;
   let unlockedGateTaskId = null;
@@ -216,13 +242,18 @@ function createSession(platform, args, context, call, {
     }
     const session = platform.store.save(sessionRecords, { id: call.id, engine, space, owner: actor, bot_id: bot?.id ?? null,
       source_space: project_room || context.conversation?.space || null, project_room,
-      origin_room, origin_message_id, owner_conversation_id, owner_run_id: context.origin?.run_id ?? null, work_summary,
+      origin_room, origin_message_id,
+      ...(goal_origin_message_id ? { goal_origin_message_id } : {}),
+      ...(trigger_message_id ? { trigger_message_id } : {}),
+      ...(typeof args.first_feedback_point === 'string' && args.first_feedback_point.trim() ? { first_feedback_point: args.first_feedback_point.trim().slice(0, 320) } : {}),
+      owner_conversation_id, owner_run_id: context.origin?.run_id ?? null, work_summary,
       stop_epoch,
       goal_revision,
       source_kind: sourceKind,
       ...(mandateId ? { mandate_id: mandateId } : {}),
       ...(args.mandate_version != null ? { mandate_version: Number(args.mandate_version) } : {}),
       ...(experimentId ? { experiment_id: experimentId } : {}),
+      ...(isSample ? { sample_scope: true } : {}),
       ...(sandbox ? { sandbox } : {}),
       ...(private_work ? { private_work: true } : {}),
       ...(args.internal_deep_discuss === true ? { internal_deep_discuss: true } : {}),
@@ -256,7 +287,35 @@ function createSession(platform, args, context, call, {
 }
 
 export function prepareSession(platform, args, context, call, options) {
-  if (platform.draining) reject('updating', 'New execution Sessions are temporarily paused', 503);
+  if (platform.draining) {
+    const blockedRoomId = context.session?.origin_room?.id
+      || (context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null)
+      || null;
+    const stopEpoch = blockedRoomId ? (platform.deliveries?.roomStopEpoch?.(blockedRoomId) ?? 0) : 0;
+    const linkedTask = typeof args.task_id === 'string' && args.task_id.trim()
+      ? platform.tasks?.get?.(args.task_id.trim())
+      : null;
+    const blockRecord = {
+      id: call?.id || `blk_${Date.now()}`,
+      tool: 'open_session',
+      status: 'blocked_by_update',
+      last_confirmed_state: 'not_submitted',
+      reason: '客户端正在更新或重启排空，新执行会话已暂缓启动',
+      next_action: '更新重启完成后自动核对授权与目标版本，有效则提醒续接，无效则取消旧安排',
+      room_id: blockedRoomId,
+      bot_id: context.actor?.kind === 'bot' ? context.actor.id : null,
+      task_id: linkedTask?.id || (typeof args.task_id === 'string' ? args.task_id : null),
+      goal_revision: linkedTask?.goal_revision ?? (Number.isSafeInteger(Number(args.goal_revision)) ? Number(args.goal_revision) : 1),
+      stop_epoch: stopEpoch,
+      engine: typeof args.engine === 'string' ? args.engine.trim() : null,
+      work_summary: typeof args.work_summary === 'string' ? args.work_summary.trim().slice(0, 240) : null,
+      blocked_at: new Date().toISOString(),
+    };
+    try { platform.store?.save?.('dispatch-blocks', blockRecord); } catch {}
+    reject('updating', '客户端正在更新排空，新执行会话暂未启动；重启后会自动核对授权与目标版本并明确提示状态。', 503, {
+      dispatch_status: blockRecord,
+    });
+  }
   const { actor } = context;
   const selected = selectEngine(platform, args, context);
   const { engine } = selected;
@@ -268,7 +327,21 @@ export function prepareSession(platform, args, context, call, options) {
   const modelConfig = selectModel(platform, args, context, actor, engine);
   const origin_room = context.session?.origin_room ??
     (context.conversation?.space?.kind === 'room' ? context.conversation.space : null) ?? project_room ?? group_work?.room ?? null;
-  const origin_message_id = platform.roomWork.origin(args, context, origin_room, group_work);
+  const trigger_message_id = platform.roomWork.origin(args, context, origin_room, group_work);
+  const linkedTaskForOrigin = typeof args.task_id === 'string' && args.task_id.trim()
+    ? platform.tasks?.get?.(args.task_id.trim())
+    : null;
+  const resolvedOrigin = origin_room?.id
+    ? resolveGoalOrigins(platform.store, {
+        roomId: origin_room.id,
+        originMessageId: trigger_message_id,
+        triggerMessageId: trigger_message_id,
+        task: linkedTaskForOrigin,
+        roomService: platform.room || null,
+      })
+    : { goal_origin_message_id: null, trigger_message_id };
+  const goal_origin_message_id = resolvedOrigin.goal_origin_message_id || null;
+  const origin_message_id = goal_origin_message_id || trigger_message_id;
   if (group_work && sameRef(group_work.room, origin_room) && origin_message_id)
     group_work.source = { kind: 'event', id: origin_message_id };
   const owner_conversation_id = context.origin?.conversation_id ?? null;
@@ -279,7 +352,7 @@ export function prepareSession(platform, args, context, call, options) {
   if (origin_room?.id) platform.deliveries.noteRoomActivity(origin_room.id, 'tool_progress');
   const nowIso = new Date().toISOString();
   const { created, unlockedGateTaskId } = createSession(platform, args, context, call, {
-    actor, space, sharing, group_work, project_room, origin_room, origin_message_id,
+    actor, space, sharing, group_work, project_room, origin_room, origin_message_id, goal_origin_message_id, trigger_message_id,
     owner_conversation_id, work_summary, selected, resources, modelConfig, policy, stop_epoch, nowIso,
   });
   if (unlockedGateTaskId && origin_room?.id) {

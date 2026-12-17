@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { listBotMemoryItems, readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
 import { defaultPublicDuty, eggbotRole, groupLeadRole, isBuiltinSystemRoom, summonHubRoomId } from '../../../capabilities/bot-management/roles.mjs';
+import { listMemberTemporaryFocus, listMemberWatches, resolveScopedBotInstructions } from '../../../capabilities/bot-management/service.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
 import { buildFastReadRoleSystemPrompt } from './fast-read-decision.mjs';
 import { auxiliaryOutputBudget } from '../agent/model.mjs';
@@ -20,11 +21,16 @@ export function resolveFastReadAuthAndWorkspace(platform, botId, room, connectio
   const rw = platform.roomWorkspaces?.(room.id) || { roomWorkspace: null, attachedWorkspaces: [] };
   const roomWorkspaceId = rw.roomWorkspace?.id || null;
   const roomWorkspaceDisplay = rw.roomWorkspace?.name || rw.roomWorkspace?.path || roomWorkspaceId;
+  const roomWorkspacePath = rw.roomWorkspace?.path || null;
   const attachedWorkspaces = [];
+  const attachedWorkspacePaths = [];
   for (const item of (rw.attachedWorkspaces || [])) {
     try {
       const ws = platform.workspace?.({ kind: 'workspace', id: item.id }, { actor, project_room: { kind: 'room', id: room.id } });
-      if (ws) attachedWorkspaces.push({ id: item.id, name: ws.name || ws.path || item.id });
+      if (ws) {
+        attachedWorkspaces.push({ id: item.id, name: ws.name || ws.path || item.id });
+        if (ws.path) attachedWorkspacePaths.push(ws.path);
+      }
     } catch {}
   }
   const primaryAttached = attachedWorkspaces[0] || null;
@@ -43,7 +49,9 @@ export function resolveFastReadAuthAndWorkspace(platform, botId, room, connectio
   return {
     roomWorkspaceId,
     roomWorkspaceDisplay,
+    roomWorkspacePath,
     attachedWorkspaces,
+    attachedWorkspacePaths,
     workspaceId,
     workspaceDisplay,
     workspaceAuthorized,
@@ -133,7 +141,7 @@ function mergeRoomLiveState(intake, { bot, selfRole, roomId, memberNameById }) {
       });
     }
   }
-  for (const s of intake.listAllRoomSessions(roomId, memberNameById)) {
+  for (const s of intake.listAllRoomSessions(roomId, memberNameById, bot.id)) {
     if (!s?.session_id) continue;
     const prev = mergedById.get(s.session_id);
     if (prev) {
@@ -225,12 +233,34 @@ function buildStateSnapshots(intake, { bot, selfRole, roomId, pendingSet, curren
     ? null
     : (intake.runtime.deepTrack?.snapshotForFastRead?.(roomId, bot.id) || null);
 
+  // P3: Inject temporary focus & member watches via state / state_diff with independent versions so static anchor/prefix stays KV-cached!
+  const temporaryFocus = intake.platform.store
+    ? listMemberTemporaryFocus(intake.platform.store, { roomId, botId: bot.id }).map(f => ({
+        matter_key: f.matter_key,
+        version: f.version,
+        ...(f.goal ? { goal: clip(f.goal, 140) } : {}),
+        ...(f.watch_changes ? { watch_changes: clip(f.watch_changes, 140) } : {}),
+        ...(f.stop_conditions ? { stop_conditions: clip(f.stop_conditions, 120) } : {}),
+      }))
+    : [];
+  const memberWatches = intake.platform.store
+    ? listMemberWatches(intake.platform.store, { roomId, botId: bot.id }).map(w => ({
+        watch_key: w.watch_key,
+        version: w.version,
+        wait_for: clip(w.wait_for, 140),
+        ...(w.question_to_answer ? { question: clip(w.question_to_answer, 140) } : {}),
+        ...(w.expires_condition ? { expires: clip(w.expires_condition, 100) } : {}),
+      }))
+    : [];
+
   const sections = {
     live_state: liveState,
     room_tasks: roomTasks,
     active_tensions: activeTensions,
     open_prompts: openPrompts,
     deep_discuss: deepDiscussState,
+    temporary_focus: temporaryFocus,
+    member_watches: memberWatches,
   };
   const sigs = {};
   const nonEmpty = {};
@@ -335,7 +365,9 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
   const {
     roomWorkspaceId,
     roomWorkspaceDisplay,
+    roomWorkspacePath,
     attachedWorkspaces,
+    attachedWorkspacePaths,
     workspaceId,
     workspaceDisplay,
     workspaceAuthorized,
@@ -354,7 +386,17 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
       name: liveBot.name,
       role: selfRole,
       ...(selfDuty ? { duty: selfDuty } : {}),
-      ...(rawInstructions ? { instructions: rawInstructions.slice(0, 320) } : {}),
+      ...(() => {
+        // #13 & #15: Pass exact workspaceNames & workspacePaths expected by resolveScopedBotInstructions so current-project paths are NEVER stripped!
+        if (!rawInstructions) return {};
+        const wsList = Array.isArray(attachedWorkspaces) ? attachedWorkspaces : [];
+        const scoped = resolveScopedBotInstructions(rawInstructions, {
+          roomName: room.name || '',
+          workspaceNames: [roomWorkspaceDisplay, ...wsList.map(w => w?.name || w?.id)].filter(Boolean),
+          workspacePaths: [roomWorkspacePath, ...(Array.isArray(attachedWorkspacePaths) ? attachedWorkspacePaths : [])].filter(Boolean),
+        });
+        return scoped.instructions ? { instructions: scoped.instructions.slice(0, 320) } : {};
+      })(),
       ...(memoryTopics.length ? { memory_topics: memoryTopics } : {}),
     },
     room: {

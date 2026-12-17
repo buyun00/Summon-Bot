@@ -6,6 +6,10 @@ import { detectPlaintextSecret } from '../shared/redaction.mjs';
 
 export const MEMORY_SCOPES = Object.freeze(['room', 'host_experience', 'host_profile']);
 
+export const MEMORY_ENTRY_KINDS = Object.freeze(['user_rule', 'env_fact', 'assistant_proposal', 'transient_failure']);
+
+const TRANSIENT_FAILURE_RULE_RE = /(?:刚才|刚刚|本次|此次|一次|偶发|临时).{0,16}(?:报错|失败|超时|拒答|限流|429|503|timeout|rate.?limit|refused)/i;
+
 export const ROOM_SECTIONS = Object.freeze([
   '项目基线与现状',
   '生效口径与红线',
@@ -271,6 +275,16 @@ export function assertGlobalScopeHygiene(scope, topic, text) {
       'memory_scope_mismatch',
       '个人画像（host_profile）不记录临时本机/局域网端口；若属项目基线请写入 scope: "room"，若属跨项目本机工具经验请写入 scope: "host_experience"。',
     );
+  }
+}
+
+export function assertMemoryEntryPolicy(scope, section, text, { entryKind = null } = {}) {
+  const isRuleSection = section === '生效口径与红线' || section === '通用工程与交互红线' || scope === 'host_profile';
+  if (entryKind === 'transient_failure' && isRuleSection) {
+    reject('transient_failure_not_rule', '一次临时失败或偶发拒答不能直接升级为长期用户规则或红线；请核实真实权限/环境后再记录到实操避坑或保留在案例中。');
+  }
+  if (isRuleSection && TRANSIENT_FAILURE_RULE_RE.test(String(text || ''))) {
+    reject('transient_failure_not_rule', '检测到单次偶发失败/限流/拒答表述，禁止自动写入长期规则或红线；请确认属于明确用户规则或复现的稳定环境事实后再写入。');
   }
 }
 
@@ -619,9 +633,12 @@ export function mutateMemory(dataRoot, scope, opsInput, {
       continue;
     }
 
+    const sectionForPolicy = normalizeSectionName(scope, rawOp.section);
+    const entryKind = MEMORY_ENTRY_KINDS.includes(rawOp.entry_kind) ? rawOp.entry_kind : null;
     try {
       assertNoSecrets(text);
       if (!allowGlobalHygieneBypass) assertGlobalScopeHygiene(scope, topic, text);
+      assertMemoryEntryPolicy(scope, sectionForPolicy, text, { entryKind });
     } catch (err) {
       handleFailure(err.code || 'invalid_memory_content', err.message, rawOp);
       continue;

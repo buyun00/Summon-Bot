@@ -24,7 +24,7 @@ function write(changes, name, args, context, call, workspaceFile, postCommit = n
       return {
         ...room,
         handoff_guidance: args.opening_message != null
-          ? '新群已创建，开场交接消息已投递给新群成员（含新群主控分身与 EggBot）在新群内承接推进。请勿在当前群继续开启会话、续接当前群热会话或代办新群事务，直接在本群用 1 句简明人话告知用户已建好并引导前往新群，同时带 end_turn:true 结束本轮。'
+          ? '新群已创建，开场交接消息已投递给新群成员在新群内承接推进。请勿在当前群继续开启会话、续接当前群热会话或代办新群事务，直接在本群用简明人话告知用户已建好并引导前往新群，同时带 end_turn:true 结束本轮。'
           : '新群已创建；如要立刻在新群开工，请向新群交办或建群时传 opening_message，切勿在当前群代办新群事务。',
       };
     }
@@ -231,6 +231,35 @@ export class ToolExecutor {
       this.authority.assertRunAllowed(context);
     }
     if (!readTools.has(name) && this.isDraining() && !(context.actor.kind === 'user' && (name === 'send' || context.allowDraining))) {
+      // #18: Persist dispatch-blocks record BEFORE rejecting on update-drain so post-restart recovery & status cards see blocked dispatches!
+      if (context.actor.kind === 'bot' && (name === 'open_session' || (name === 'send_input' && args.kind !== 'reply'))) {
+        const blockedRoomId = context.session?.origin_room?.id
+          || (context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null)
+          || null;
+        const linkedTask = typeof args.task_id === 'string' && args.task_id.trim()
+          ? this.sessions?.tasks?.get?.(args.task_id.trim())
+          : null;
+        const stopEpoch = blockedRoomId ? (this.sessions?.deliveries?.roomStopEpoch?.(blockedRoomId) ?? 0) : 0;
+        const blockRecord = {
+          id: context.call_id || `blk_${Date.now()}`,
+          tool: name,
+          status: 'blocked_by_update',
+          last_confirmed_state: 'not_submitted',
+          reason: '客户端正在更新或重启排空，执行派单已暂缓启动',
+          next_action: '更新重启完成后自动核对授权与目标版本，有效则提醒续接，无效则取消旧安排',
+          room_id: blockedRoomId,
+          bot_id: context.actor.id,
+          task_id: linkedTask?.id || (typeof args.task_id === 'string' ? args.task_id : null),
+          target_session_id: name === 'send_input' ? (typeof args.target === 'string' ? args.target : args.target?.id || null) : null,
+          goal_revision: linkedTask?.goal_revision ?? (Number.isSafeInteger(Number(args.goal_revision)) ? Number(args.goal_revision) : 1),
+          stop_epoch: stopEpoch,
+          engine: typeof args.engine === 'string' ? args.engine.trim() : null,
+          work_summary: typeof args.work_summary === 'string' ? args.work_summary.trim().slice(0, 240) : null,
+          blocked_at: new Date().toISOString(),
+        };
+        try { this.store?.save?.('dispatch-blocks', blockRecord); } catch {}
+        reject('updating', '客户端正在更新排空，执行操作暂未提交；重启后会自动核对授权与目标版本并提示状态。', 503, { dispatch_status: blockRecord });
+      }
       reject('updating', 'This operation is temporarily unavailable during the update', 503);
     }
     return { context, args };
@@ -283,7 +312,10 @@ export class ToolExecutor {
         case 'save_file': {
           const direct = fileWrites.saveDirect(args, context, record);
           if (direct) return direct;
-          if (args.space.kind === 'workspace') return await fileWrites.saveWorkspace(args, context, record);
+          if (args.space.kind === 'workspace') {
+            fileWrites.checkWorkspaceProposalBoundary?.(args, context);
+            return await fileWrites.saveWorkspace(args, context, record);
+          }
           fileWrites.checkRoomSource(args);
           if (args.content_or_source?.source?.kind === 'workspace') {
             const read = fileWrites.collectWorkspaceSource(args, context);

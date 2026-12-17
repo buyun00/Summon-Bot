@@ -36,7 +36,7 @@ function dismissSubmittedIdea(tweakingIdea) {
   scheduleHubItemExit(`idea:${tweakingIdea.id}`, {
     kind: 'idea',
     item: buildHubIdeaVirtual(tweakingIdea),
-    statusText: '已交由 EggBot 微调',
+    statusText: '已交由 Summon 微调',
     tone: 'ok',
     holdMs: 950,
   });

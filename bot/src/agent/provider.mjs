@@ -276,7 +276,16 @@ export class ModelProvider {
           purpose: usageContext?.purpose || 'other', provider: connection.kind === 'api' ? connection.provider : connection.kind,
           connectionId: connection.id, billingMode: connection.kind === 'api' ? 'api' : 'subscription',
           model: model.id, requestedModel: model.id, sentModel: null, responseModel: null, startedAt: new Date(started).toISOString(), status: 'pending', ...reportedUsage(null),
-          thinking, thinkingLevel: requestedReasoning, sentReasoningEffort: null, sentReasoningEffortSource: null, sentTopLevelReasoningEffort: null,
+          thinking, thinkingLevel: requestedReasoning,
+          requestedEffort: requestedReasoning,
+          policyEffort: usageContext?.policyEffort ?? requestedReasoning,
+          userRequestedEffort: usageContext?.userRequestedEffort ?? null,
+          supportedEfforts: model.thinkingLevelMap ? Object.keys(model.thinkingLevelMap).filter(k => model.thinkingLevelMap[k] !== null) : null,
+          effortDowngraded: Boolean(unsupportedLevel),
+          sentReasoningEffort: null, sentReasoningEffortSource: null, sentTopLevelReasoningEffort: null,
+          reasoningStatus: unsupportedLevel ? 'downgraded_unsupported' : (requestedReasoning === 'off' ? 'explicit_off' : requestedReasoning === null ? 'provider_default' : 'pending'),
+          turnKind: null,
+          pruneStage: usageContext?.pruneStage ?? null,
           api: model.api, contextWindow: model.contextWindow, requestedOutputTokens: maxTokens,
           messageCount: context.messages?.length || 0, toolCount: getCurrentTools(normalizeContext(context).messages).length, maxOutputTokens: null };
         persist();
@@ -449,7 +458,17 @@ export class ModelProvider {
             }
             received.generationBudget = { requested: maxTokens, sent: record.maxOutputTokens, contextWindow: model.contextWindow,
               input: record.inputTokens, output: record.outputTokens, reasoning: record.reasoningTokens, httpStatus: record.httpStatus || null };
+            const turnKind = received.stopReason === 'toolUse' ? 'tool_use'
+              : received.stopReason === 'stop' ? 'final_answer'
+              : 'other';
+            const reasoningStatus = record.effortDowngraded ? 'downgraded_unsupported'
+              : record.requestedEffort === 'off' || record.sentReasoningEffort === 'disabled' || record.sentReasoningEffort === 'none' ? 'explicit_off'
+              : record.requestedEffort === null && !record.sentReasoningEffort ? 'provider_default'
+              : record.reasoningTokens === null ? 'active_unreported'
+              : record.reasoningTokens > 0 ? 'active_reported'
+              : 'active_reported_zero';
             Object.assign(record, { finishReason: received.stopReason, responseId: received.responseId || null,
+              turnKind, reasoningStatus,
               status: event.type === 'done' ? 'succeeded' : signal.aborted ? 'cancelled' : 'failed',
               finishedAt: new Date().toISOString(), latencyMs: Date.now() - started });
             if (event.type === 'error') {

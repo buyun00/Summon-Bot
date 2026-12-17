@@ -9,11 +9,11 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 | 环节 | 以导出战报为例 | 实现入口 |
 | --- | --- | --- |
 | 收到请求 | 客户端用 `clientId` 发送消息。断线重试时，群服务按房间、发送者和这个 ID 查找已写入的消息，可以返回原回执。 | [ChatroomService.send](../capabilities/chatroom/service.mjs#L306-L341) |
-| 决定谁接 | 收到消息的成员各自快读，结合职责、点名和群内在途工作选择 `quiet` 或 `main`。转入主对话的成员可以给原消息标记“收到”。 | [快读路由](../bot/src/runtime/fast-read.mjs) · [主对话接手](../bot/src/runtime/run-job.mjs#L137-L146) |
-| 开工 | 接手的成员可通过 `open_session` 启动后台工作。平台保存来源群、原消息、派工对话以及关联任务，用户在群里可以继续补充导出要求。 | [派工契约](../capabilities/platform/contract-work.mjs#L136) · [会话与来源记录](../capabilities/platform/session-preparation.mjs#L127-L155) |
-| 交付 | 执行结果沿等待记录回到派工方。负责成员核对结果，通过 `send` 向群里交付。后台进度、模型写下的总结和用户实际收到的消息各有各的记录。 | [调用与回执](../capabilities/platform/calls.mjs) · [主对话引擎](../bot/src/agent/engine.mjs) |
+| 决定谁接 | 收到消息的成员各自独立快读（取消群主优先等待），围绕“多想一次能否改变决定”输出多目标分发列表（`main` / `team_management` / `progress` / `research` × `record` / `wake` / `hint` / `interrupt`），并在需要时登记独立升档（`elevated_effort`）。 | [快读路由](../bot/src/runtime/fast-read.mjs) · [判读与多目标](../bot/src/runtime/fast-read-decision.mjs) |
+| 开工 | 接手的成员在工作入口经过统一边界检查（目标版本 `goal_revision`、`stop_epoch`、用户授权范围及未决/争议大范围提议约束）后，通过 `open_session` 启动后台工作，同时区分引发消息与目标原始用户消息，并向执行端注入三层交接信息与首个反馈点。 | [派工契约](../capabilities/platform/contract-work.mjs) · [会话与边界检查](../capabilities/platform/session-preparation.mjs) · [提议与异议](../capabilities/platform/cognition-decisions.mjs) |
+| 交付 | 常规命令与心跳由程序记账消化，不连环唤醒模型；关键失败、里程碑或首个可见成果关联产物版本回到关注成员。若目标范围变化或续接原生会话，`send_input` 与引擎启动会自动向原会话显式送达变更摘要、原话引用、生效约束与已撤销做法。 | [执行回执](../capabilities/platform/execution-receipts.mjs) · [追加输入同步](../capabilities/platform/execution-input.mjs) · [引擎续接装配](../capabilities/services/exec-launch.mjs) |
 
-如果用户在制作中补一句“导出时再加一列”，现行快读仍对消息作 `quiet` 或 `main` 判断。需要改变在途工作时，接手的主对话用 `send_input` 向引擎支持的输入目标追加要求。[快读结果](../bot/src/runtime/fast-read-decision.mjs#L161-L173) · [运行中输入](../capabilities/platform/contract-work.mjs#L177)
+如果用户在制作中补一句“导出时再加一列”，快读会按职责把变更送达相关主对话或工作对话，接手成员通过 `send_input` 把最新 `goal_revision` 变更明细与原话引用送回原会话；纯粹的“？”催进度不会覆盖原始目标。[快读结果](../bot/src/runtime/fast-read-decision.mjs) · [原话溯源](../capabilities/platform/cognition-origin.mjs) · [运行中输入](../capabilities/platform/contract-work.mjs)
 
 ### 为什么“我来查”之后还要继续运行
 
@@ -25,16 +25,18 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 
 群活动序号曾把并行开工也视为冲突，先启动的工作可能挡住另一个成员的只读调查。现在快读根据职责和在途会话判断是否重复介入。建 Bot、建群和修改成员仍检查并发结构变化。普通 `open_session` 可以并行启动，内核不再对工作区加整仓写锁；跨端或共文件协作由编排层划清边界，并由 Task Observer 监控异常冲突。[群活动检查](../capabilities/platform/room-activity.mjs#L143-L176) · [任务观察轨](../bot/src/runtime/task-observer.mjs)
 
-### 自动幕后双轨方案深思（零手动开关、不炸 KV 缓存）
+### 统一核心主对话、工作对话与按需深度研究
 
-日常群聊中，主对话（`conversation`）保持稳定中轻模型与思考档，确保前缀 KV 缓存不因频繁变挡而失效；当 `fast_read` 识别到开放性方案设计、架构权衡或持续追问时，系统自动开启本房**粘性深思窗口（20 分钟静默或拍板转入执行自动回落）**，在幕后切到独立深思轨：
+每个成员在每个群只保留**一条核心主对话**作为对外公开表达、解释意图和决定方向的唯一身份，不再把常规聊与深聊裂成两个互相抢活的公开会话；高难度判断在原核心主对话内通过 `elevated_deep` / `requested_effort` 动态升档，且解除“每群同一时间仅一人可深思”的独占限制。与此同时，统筹成员（Summon）与相关专员可按具体事项（`matter_key`）并行打开可恢复的内部**工作对话**（`team_management` 团队配人、`progress` 进度核对、`research` 深度调研），让查进度、邀请成员和深度讨论互不阻塞：
 
-- **聊天连接已具顶配且为纯讨论群**：沿同一群公共历史 `publicRoom` 在独立 `track:"deep"` 会话上直跑顶配深思模型（放开 `max` 思考档并附带 20s 思考心跳防误报静默）。
-- **工作引擎明显更强或绑定了代码仓库的项目群**：自动复用硬只读（`sandbox:"read-only"` / `plan` 模式）工作引擎热会话，首轮注入摘要与近期群历史，后续追问仅通过 `send_input(kind:"next")` 增量喂新消息吃满引擎缓存，思考与翻源码进度实时映射到顶部状态栏，结果经防刷屏分层（精炼结论+待拍板点在前台 `text`，完整长方案默认折叠在 `details`）直接以该 Bot 身份发出，零弱脑转述损耗；异常时无缝回退聊天轨。[深思后端解析](../capabilities/models/deep-resolver.mjs) · [房级粘性状态](../bot/src/runtime/deep-track-state.mjs) · [引擎深思直出](../bot/src/runtime/deep-engine-runner.mjs)
+- **群状态摘要（单一事实投影）**：每次上下文组装直接从群成员、目标、在途会话、提议与异议、未决问题、交付版本、临时关注点及更新阻塞记录生成紧凑可恢复的 `room_state_summary`，无需成员之间反复长文复述状态。[群状态摘要](../capabilities/platform/room-state-summary.mjs) · [统一分发](../bot/src/runtime/dispatch.mjs)
+- **按需只读研究助手**：需要查源码或深度对比时，平台结合是否需读工程原件、可用工作区、研究价值与配额在增强推理与硬只读工作引擎之间择优（记录明确的选择/降级原因），研究结论交回原核心主对话，不再单独对外作承诺或另起竞争工程线。[深思后端解析](../capabilities/models/deep-resolver.mjs) · [成员级深思状态](../bot/src/runtime/deep-track-state.mjs) · [只读引擎研究](../bot/src/runtime/deep-engine-runner.mjs)
 
-### 任务面板与房级 TaskObserver 快读
+### 任务面板、程序优先记账与执行入口边界
 
-群任务统一采用**顶层并行目标 + 宏观阶段路线图**，不再维护多层 `parent_id` 子任务树，阶段更新默认按 `id` 增量合并以防误删前后阶段。非群主专员调用 `update_task` 时，变更进入本房**任务暂存池**，由一房一轨的 `TaskObserver`（群主的任务专属快读）统一分流：小进展（`live_summary`、里程碑、单调前进的阶段推进）直接更新面板而不唤醒群主；新建/改写目标、阶段拍板与统一收官则通过 `task.escalation` 升级给群主裁决。待答确认卡（`open_prompts`）与任务生命周期彻底解耦，网页、Tauri 桌面端、SwiftUI iOS 与 Compose Android 共享同一份 `work_state` 与垂直路线图面板，当前阶段下缩进直显重型活会话的 `work_summary`、耗时与日志入口。[任务状态机](../capabilities/platform/tasks.mjs) · [房级观察轨](../bot/src/runtime/task-observer.mjs)
+群任务统一采用**顶层并行目标 + 宏观阶段路线图**，阶段更新默认按 `id` 增量合并。`TaskObserver` 实行**程序优先记账**：普通命令、心跳与正常工具进度直接更新任务活动时间与计数而不触发模型；仅在连续重复报错、终态失败、重型完成、首个反馈点/产物到达或暂存变更时唤醒观察模型，且移除观察器单方面结案（`complete_solo_task`）权力，后台 `RoomDreamer` 也已与任务监督器解耦为独立选模。[任务状态机](../capabilities/platform/tasks.mjs) · [程序优先观察轨](../bot/src/runtime/task-observer.mjs)
+
+为防止 AI 在需求只说清一小部分时就大面积施工，平台在 `open_session`、`send_input` 及直写附属代码工作区共享同一条**工作入口边界检查**：重大 AI 补出选择先以 `proposal` 记录落盘并公开到群里；在收到独立同伴反馈、小样证据或用户明确取舍之前，同一轮次、换其他 Bot 或向既有 ADE 追加大单均被暂缓，而只读调研（`access:"read"`）与局部小样（`sample_scope:true`）可并行推进；任何专员均可直接对在途目标挂出独立异议（`object_decision`），且完成交付与用户采纳分开记账，版本被否决时自动重开受影响选择。[提议与边界检查](../capabilities/platform/cognition-decisions.mjs) · [任务更新与重开](../capabilities/platform/task-update.mjs)
 
 ### 双工作区模型（群默认工作区 × 附属项目工作区）
 
@@ -44,22 +46,22 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 
 记忆系统采用**三层作用域（全局层 / 项目群活体层 / 专员个体层）× 单一写入内核**设计，并通过一等工具 `record_memory`（`[topic]` 主题槽位原地覆写、超长 400 拒收禁静默截断、原子重命名与 `mtime` 并发保护）收口所有活体记忆写入：
 
-- **全局层（Host Global，仅群主 / EggBot / `RoomDreamer` / 用户可写）**：`host-profile.md` 保存跨项目用户画像、红线与通知上浮偏好；`host-experience.md` 保存跨项目工具/资源取向与宿主机通用避坑；`capabilities-memory.json` 仅存客观工作引擎与可执行本机 CLI；`knowledge/` 根目录只存跨项目长青文档；直连搜索优先级与禁用清单由 `model-connections.json` 的结构化 `searchRouting` 控制。
-- **项目 / 群活体层（Room Scope，同群成员与工作引擎共读）**：每个群绑定一份 `memory/rooms/<shortKey>.md` 项目活规矩板（8 位短键或内置群名，上下文与回执绝不暴露 36 位长 UUID），由 `record_memory`（默认 `scope:"room"`）或 `RoomDreamer` 的 `project_memory_ops` 维护，并在启动工作引擎时自动通过 `SUMMON_PROJECT_MEMORY_FILE` 挂载；`room-public-history` 维持四区独立配额与保底，防止单区挤爆；单项目大型专题文档归档在 `knowledge/projects/<slug>/`。
-- **专员个体层（Bot Private）**：`bots/<id>/skills/` 保存稳定岗位手册；`.local/memory/` 按 `updated_at` 静态择优注入极薄目录清单，避免长程对话倾倒过程流水账并保护前缀 KV 缓存。[统一记忆内核](../capabilities/memory/store.mjs) · [RoomDreamer](../bot/src/runtime/room-dreamer.mjs) · [上下文拼装](../bot/src/context/prompt-context.mjs)
+- **全局层（Host Global，仅 Summon / 群主 / `RoomDreamer` / 用户可写）**：`host-profile.md` 保存跨项目用户画像、红线与通知上浮偏好；`host-experience.md` 保存跨项目工具/资源取向与宿主机通用避坑（阻断单次临时失败/拒答直接升级为永久红线）；`capabilities-memory.json` 仅存客观工作引擎与可执行本机 CLI；`knowledge/` 根目录只存跨项目长青文档；直连搜索优先级与禁用清单由 `model-connections.json` 的结构化 `searchRouting` 控制。
+- **项目 / 群活体层（Room Scope，同群成员与工作引擎共读）**：每个群绑定一份 `memory/rooms/<shortKey>.md` 项目活规矩板（8 位短键或内置群名，上下文与回执绝不暴露 36 位长 UUID），由 `record_memory`（默认 `scope:"room"`）或 `RoomDreamer` 的 `project_memory_ops` 维护，并在启动工作引擎时自动通过 `SUMMON_PROJECT_MEMORY_FILE` 挂载；`room-public-history` 维持四区独立配额与保底，防止单区挤爆；单项目大型专题文档归档在 `knowledge/projects/<slug>/`（显式关联项目直出，群名相似仅作候选），且交付结果与被否决版本及原因自动绑定回查。
+- **专员个体层与临时关注点（Bot Private + Scoped Focus）**：`bots/<id>/skills/` 保存稳定岗位手册，跨项目复用专员时自动隔离旧项目专属路径与单仓约束；`.local/memory/` 按 `updated_at` 静态择优注入极薄目录清单；按群与事项设置的临时关注点（`set_temporary_focus`）和专员自登记关注项（`register_watch`）通过独立版本号随 `state_diff` 下发并随事项结束清除，不破坏固定前缀缓存。[统一记忆内核](../capabilities/memory/store.mjs) · [RoomDreamer](../bot/src/runtime/room-dreamer.mjs) · [上下文拼装](../bot/src/context/prompt-context.mjs)
 
 ## 状态由谁保存
 
 | 范围 | 保存什么 | 实现入口 |
 | --- | --- | --- |
 | 群与平台 | `capabilities/chatroom/state.sqlite`（启用 `auto_vacuum=INCREMENTAL`）保存群、成员关系、消息，以及精简的平台调用、任务、会话与待办队列（投递与等待按 ID 引用、结算即出队）；二进制及大文本文件按 SHA-256 内容寻址去重落盘至 `capabilities/chatroom/file-blobs/`；增量同步缓存（`IncrementalSync`）与并发配额租约（`HostResources`）仅驻留进程内存；`capabilities/exec-logs/` 按容量与时间上限滚动裁剪，终态临时副本 `capabilities/session-resources/` 随会话结束清理。 | [网关中的共享存储](../capabilities/gateway/index.mjs#L232) · [任务状态](../capabilities/platform/tasks.mjs) · [内容寻址文件](../capabilities/filesystem/files.mjs) |
-| 单个 Bot | `bots/<id>/.local/state.sqlite`（启用 `auto_vacuum=INCREMENTAL`）仅保存活跃收件路由、对话/运行元数据与在途 Run 的按步追加 `transcript_entries`（事件与工具结果在同进程内按引用回查平台单真值，Run 终结后释放过期草稿与已结算路由）。 | [Bot 存储](../bot/src/storage/store.mjs) · [Bot 收件箱](../bot/src/storage/inbox.mjs) · [群历史](../bot/src/context/room-history.mjs) |
-| 长期知识与记忆 | 成员有自己的资料和技能；各群通过 `memory/rooms/<shortKey>.md` 维护项目活规矩板并与工作引擎通过 `SUMMON_PROJECT_MEMORY_FILE` 共读；全局层由 `host-profile.md`、`host-experience.md` 与跨项目长青 `knowledge/` 构成；整理群历史时保留近期原文并以四区配额保底。 | [统一记忆内核](../capabilities/memory/store.mjs) · [成员资料目录](../capabilities/bot-management/folders.mjs) · [共享知识库](../capabilities/knowledge/service.mjs) · [RoomDreamer](../bot/src/runtime/room-dreamer.mjs) |
-| 用量 | `usage.sqlite`（列化 `model_usage` 表 + `auto_vacuum=INCREMENTAL`）记录 Summon 自身模型调用的用途、模型、归属会话及可得的 token 数据，汇总统计通过原生 SQL `GROUP BY` 聚合。供应商的剩余额度来自单独的查询。 | [用量账本](../bot/src/agent/usage.mjs#L56) · [模型连接](MODEL_CONNECTIONS.zh-CN.md) |
+| 单个 Bot | `bots/<id>/.local/state.sqlite`（启用 `auto_vacuum=INCREMENTAL`）保存活跃收件路由、统一核心主对话与可恢复工作对话元数据、在途 Run 的按步追加 `transcript_entries` 及超长裁剪续做状态（按实际报文结构估算 token、整组保留最近完整工具调用与回执、读图事实与重载状态分离、防重复读/发/派工）。 | [Bot 存储](../bot/src/storage/store.mjs) · [动作保留裁剪](../bot/src/context/room-history.mjs) · [读图事实保护](../bot/src/agent/model-images.mjs) |
+| 长期知识与记忆 | 成员保留长期岗位与个人经验，跨群复用时隔离旧项目路径；各群通过 `memory/rooms/<shortKey>.md` 维护项目活规矩板并与工作引擎通过 `SUMMON_PROJECT_MEMORY_FILE` 共读；本地历史导入支持双向问答、大文件头尾有界读取与增量索引。 | [统一记忆内核](../capabilities/memory/store.mjs) · [成员资料目录](../capabilities/bot-management/folders.mjs) · [共享知识库](../capabilities/knowledge/service.mjs) · [本地历史扫描](../capabilities/platform/local-history-scanner.mjs) |
+| 用量与推理审计 | `usage.sqlite`（列化 `model_usage` 表 + `auto_vacuum=INCREMENTAL`）记录 Summon 模型调用的用途、模型、归属会话、可得 token 及端到端推理档位审计（`requested_effort`、`policy_effort`、`sent_effort`、`reasoning_status`、`turn_kind`、`prune_stage`），汇总通过原生 SQL `GROUP BY` 聚合。 | [用量账本](../bot/src/agent/usage.mjs) · [模型连接](MODEL_CONNECTIONS.zh-CN.md) |
 
 ## 从这里继续读
 
-- 想知道群里原先没人负责时会发生什么，读 [EggBot 与内置角色](EGGBOT.zh-CN.md)。其中列出了同一条需求在三种人员配置下的预期行为与一次实跑反例。
+- 想知道 Summon 如何统一统筹团队配人、专员如何跨项目复用，读 [内置角色与团队管理（含历史 EggBot 演进）](EGGBOT.zh-CN.md)。
 - 想知道一个 Bot 怎么选模型、怎么派给执行引擎，读[模型路由与执行连接](MODEL_CONNECTIONS.zh-CN.md)。工具清单和各参数的校验定义在[平台契约](../capabilities/platform/contract.mjs#L9)，Bot 在每种会话中可用的工具由[主对话引擎](../bot/src/agent/engine.mjs)选取。
 - 想追踪客户端请求，Web 后端负责页面、认证和转发。本机网关承载业务 API 和事件流，客户端使用协议 3。异地访问由中转服务定位已配对的节点，工作仍在所选节点上执行。[Web 与 App 认证](WEB_AUTH.zh-CN.md) · [网关](../capabilities/gateway/index.mjs) · [节点中转](../relay/src/server.mjs)
 - 想运行或发布项目，读[运行维护](OPERATIONS.zh-CN.md)和[客户端发行与更新](CLIENT_RELEASES.zh-CN.md)。

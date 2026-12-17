@@ -350,6 +350,8 @@ export function resolveDeepTrackTarget({
   baseConversationSelection = null,
   hasWorkspace = false,
   hasImages = false,
+  needsCodeInspection = false,
+  originalsToInspect = null,
   configuredCheck = () => true,
   canBotUseConnection = () => true,
   visionStatus = null,
@@ -503,33 +505,63 @@ export function resolveDeepTrackTarget({
   const bestEngine = engineCandidates[0] || null;
 
   if (!bestChat && !bestEngine) {
-    return { mode: 'none', source: 'auto', reason: '当前无更高档位或油箱余量偏低，保持常规轨' };
+    return {
+      mode: 'none',
+      source: 'auto',
+      reason: '当前无更高档位或油箱余量偏低，保持常规轨',
+      selection_reason: 'no_higher_tier_available',
+      downgrade_reason: workStyle === 'economy' ? 'economy_budget_policy' : 'quota_or_cooldown_limit',
+    };
   }
   if (bestEngine && !bestChat) {
-    return { ...bestEngine, source: 'auto', fallback: null };
-  }
-  if (bestChat && !bestEngine) {
-    return { ...bestChat, source: 'auto', fallback: null };
-  }
-
-  // Both exist:
-  // 1) Engine clearly stronger than chat -> engine read-only hot session.
-  // 2) Room has a code workspace AND both are in the same top tier (within 8 pts) -> prefer engine so it can read live source code while discussing!
-  // 3) Otherwise -> prefer chat deep track (zero subprocess cold start + native platform tools).
-  const engineClearlyStronger = bestEngine.score >= bestChat.score + 8;
-  const workspaceTiePrefersEngine = Boolean(hasWorkspace) && bestEngine.score >= bestChat.score - 4 && bestEngine.score >= 85;
-  if (engineClearlyStronger || workspaceTiePrefersEngine) {
     return {
       ...bestEngine,
       source: 'auto',
-      reason: engineClearlyStronger ? '工作引擎能力高于聊天连接' : '代码项目群优先用工作引擎结合源码深思',
+      reason: hasWorkspace ? '可用只读工作引擎且可直查工程原件' : '无更强聊天连接，由只读引擎基于已授权资料深研',
+      selection_reason: hasWorkspace ? 'engine_only_with_workspace' : 'engine_only_authorized_materials',
+      downgrade_reason: hasWorkspace ? null : 'no_attached_workspace_materials_only',
+      fallback: null,
+    };
+  }
+  if (bestChat && !bestEngine) {
+    return {
+      ...bestChat,
+      source: 'auto',
+      reason: workStyle === 'economy' ? '经济档优先聊天深思以控成本' : '当前无可用只读工作引擎，采用聊天深思模型',
+      selection_reason: 'chat_only_available',
+      downgrade_reason: workStyle === 'economy' ? 'engine_skipped_for_economy_cost' : 'no_read_only_engine_available',
+      fallback: null,
+    };
+  }
+
+  // P3.5 Need-driven read-only engine selection weighing:
+  // (1) primary artifacts/source inspection needs, (2) workspace availability, (3) independent research value, (4) cost/quota.
+  const wantsCodeInspection = Boolean(needsCodeInspection || (Array.isArray(originalsToInspect) && originalsToInspect.length));
+  const engineClearlyStronger = bestEngine.score >= bestChat.score + 8;
+  const workspaceResearchValue = Boolean(hasWorkspace) && bestEngine.score >= bestChat.score - 4 && bestEngine.score >= 85;
+  const targetedOriginalsInspection = wantsCodeInspection && Boolean(hasWorkspace) && bestEngine.score >= bestChat.score - 8;
+  if (engineClearlyStronger || workspaceResearchValue || targetedOriginalsInspection) {
+    return {
+      ...bestEngine,
+      source: 'auto',
+      reason: targetedOriginalsInspection
+        ? '需直查绑定工程原件与代码证据，启用只读研究引擎'
+        : (engineClearlyStronger ? '只读研究引擎能力显著高于聊天连接' : '已绑定项目工程，用只读研究引擎结合源码核实方案'),
+      selection_reason: targetedOriginalsInspection
+        ? 'primary_source_code_inspection'
+        : (engineClearlyStronger ? 'engine_capability_advantage' : 'workspace_research_value'),
+      downgrade_reason: null,
       fallback: bestChat,
     };
   }
   return {
     ...bestChat,
     source: 'auto',
-    reason: hasWorkspace ? '聊天模型显著更强' : '无代码仓纯讨论优先走聊天深思轨',
+    reason: hasWorkspace
+      ? '聊天强模型已足够覆盖当前讨论且无子进程冷启动成本'
+      : '未绑定项目工程，基于已授权资料由聊天强模型推进讨论（确需查源码时先定位可访问工程）',
+    selection_reason: hasWorkspace ? 'chat_higher_value_lower_cost' : 'no_workspace_authorized_discussion',
+    downgrade_reason: wantsCodeInspection && !hasWorkspace ? 'missing_accessible_workspace' : null,
     fallback: bestEngine,
   };
 }

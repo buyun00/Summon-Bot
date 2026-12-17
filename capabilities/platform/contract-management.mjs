@@ -67,7 +67,7 @@ function settingsSchema(makeObject) {
     force: flag,
     work_style: oneOf('balanced', 'economy', 'deep'),
     role_routing: modelFacing
-      ? { type: 'object', description: 'Optional map of fast_read | task_observer | conversation | pi_session | reflection -> {connection_id?, model?, thinking_level?} or null.' }
+      ? { type: 'object', description: 'Optional map of fast_read | task_observer | room_dream | conversation | pi_session | reflection -> {connection_id?, model?, thinking_level?} or null.' }
       : { type: 'object', additionalProperties: true },
     engine_routing: modelFacing
       ? { type: 'object', description: 'Optional map of <engineId> -> {standard?, deep?, fast?} where each tier is {model?, effort?, when?} or null.' }
@@ -103,7 +103,8 @@ function settingsSchema(makeObject) {
     tool_version: text,
     tool_status: oneOf('available', 'missing', 'remove'),
     tool_note: text,
-    stage: oneOf('preview', 'deep'),
+    stage: oneOf('preview', 'deep', 'import'),
+    only_changed: flag,
     sources: array(text),
     projects: array(value),
   }, ['action']);
@@ -112,8 +113,14 @@ function settingsSchema(makeObject) {
 function fieldSchema(makeObject) {
   const modelFacing = makeObject === mObj;
   return makeObject({
-    action: oneOf('post', 'claim_delivery', 'release_delivery', 'transfer_delivery', 'claim_step', 'contribute_step', 'resolve', 'dismiss', 'record_idea', 'signal'),
+    action: oneOf(
+      'post', 'claim_delivery', 'release_delivery', 'transfer_delivery',
+      'claim_step', 'contribute_step', 'resolve', 'dismiss', 'record_idea', 'signal',
+      'propose_decision', 'object_decision', 'decision_feedback',
+      'register_watch', 'clear_watch', 'set_temporary_focus', 'clear_temporary_focus',
+    ),
     id: text,
+    decision_id: text,
     revision: integer,
     domain: oneOf('host.onboarding', 'capability', 'external.watch', 'personal.rhythm', 'team.reflect', 'room.work'),
     tension_type: oneOf('cognitive', 'action', 'interaction'),
@@ -122,6 +129,8 @@ function fieldSchema(makeObject) {
     visibility: oneOf('domain_private', 'shared_signal'),
     room_id: modelFacing ? text : roomOrId,
     origin_message_id: modelFacing ? text : eventOrId,
+    public_message_id: modelFacing ? text : eventOrId,
+    message_id: modelFacing ? text : eventOrId,
     deliverable: text,
     task_id: text,
     goal_id: text,
@@ -130,12 +139,14 @@ function fieldSchema(makeObject) {
     reactivation_conditions: array(text),
     owner_hint: modelFacing ? text : { anyOf: [typedRef('bot'), text] },
     to_bot_id: modelFacing ? text : { anyOf: [typedRef('bot'), text] },
+    target_bot_id: modelFacing ? text : { anyOf: [typedRef('bot'), text] },
     step_key: text,
     step_status: oneOf('claimed', 'done', 'released'),
     artifact_refs: array(modelFacing ? mRef : ref),
     needs_external_check: flag,
     check_hint: text,
     expires_in_hours: number,
+    expires_at: text,
     energy: number,
     evidence_refs: array(makeObject({ kind: oneOf('user_message', 'user_action', 'external_event', 'tool_result', 'test_result', 'engine_receipt'), id: text, at: text }, ['kind', 'id'])),
     resolution: text,
@@ -147,6 +158,28 @@ function fieldSchema(makeObject) {
     mandate_ref: text,
     tag: text,
     ttl_hours: number,
+    ai_introduced_choice: text,
+    original_request_excerpt: text,
+    authorization_scope: oneOf('discuss_only', 'partial_sample', 'full_execute'),
+    impact_scope: oneOf('local_sample', 'broad_engineering', 'architecture', 'scope_expansion'),
+    affected_operations: array(text),
+    alternatives: array(value),
+    rationale: text,
+    unresolved_reason: text,
+    impact: text,
+    alternative: text,
+    source_kind: oneOf('peer_bot', 'sample_evidence', 'user_decision', 'tool_result'),
+    verdict: oneOf('approve', 'revise', 'reject', 'object', 'note'),
+    revised_choice: text,
+    artifact_version: text,
+    watch_key: text,
+    watch_for: text,
+    question: text,
+    matter_key: text,
+    goal: text,
+    watch_changes: text,
+    allowed_actions: text,
+    stop_conditions: text,
   }, ['action']);
 }
 
@@ -212,7 +245,7 @@ export const managementTools = [
       payload: value,
       limit: { type: 'integer', minimum: 1, maximum: 50 },
     }, ['action'])],
-  ['manage_field', 'Interact with the shared attention-field, silent platform-ideas, and desensitized recent-pulse signals: post lightweight tensions (with unambiguous subject anchor), CAS claim/release/transfer final delivery_owner, claim/contribute sub-steps (without locking delivery_owner), resolve/dismiss tensions, record_idea silently, or emit a desensitized shared signal.',
+  ['manage_field', 'Interact with the shared attention-field, proposals/objections/feedback (propose_decision | object_decision | decision_feedback), specialist watches (register_watch | clear_watch), per-room temporary focus (set_temporary_focus | clear_temporary_focus), silent platform-ideas, and desensitized recent-pulse signals.',
     fieldSchema(mObj),
     fieldSchema(object)],
   ['web_search', 'Isolated real-time search on the open web or X (Twitter) using host native search connections (no custom tools mixed in, returns exact connection receipt). Pass optional connection (id or name) to pin a specific account — when pinned, errors return directly without silently spending another account’s quota.',

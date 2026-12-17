@@ -62,10 +62,10 @@ export class RoomLifecycle {
   prepareBuiltin(id, defaultWorkspaceId = null) {
     const existing = this.store.get('rooms', id);
     const summon = this.ensureLead();
-    const egg = this.eggBot();
     const hub = id === summonHubRoomId;
     if (!existing) {
-      const members = [summon.id, ...(egg?.enabled ? [egg.id] : [])];
+      // P2: Summon SuperBot handles team management directly; no separate EggBot injection into builtin rooms.
+      const members = [summon.id];
       const create = {
         title: hub ? 'Summon' : '系统维护',
         members,
@@ -95,7 +95,6 @@ export class RoomLifecycle {
       next.lead_bot_id = summon.id;
       changed = true;
     }
-    if (egg?.enabled && !members.includes(egg.id)) { members.push(egg.id); changed = true; }
     if (hub && next.archivedAt) { next.archivedAt = null; changed = true; }
     if (!hub && (!Array.isArray(next.attached_workspaces) || !next.attached_workspaces.length) && defaultWorkspaceId) {
       try {
@@ -182,8 +181,7 @@ export class RoomLifecycle {
         included.splice(insertAt, 0, summon.id);
       }
       leadBotId = explicitLeadId || (included.includes(summon.id) ? summon.id : included.find(m => m !== 'user') || null);
-      const egg = this.eggBot();
-      if (egg?.enabled && !included.includes(egg.id)) included.push(egg.id);
+      // P2: Summon SuperBot owns team management; do NOT auto-inject standalone EggBot into new groups.
     }
     return { included, leadBotId };
   }

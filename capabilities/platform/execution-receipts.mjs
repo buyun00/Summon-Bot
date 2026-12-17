@@ -135,6 +135,8 @@ export function saveFacts(executions, sessionId, callId, facts) {
     can_continue: facts.can_continue ?? session.can_continue ?? false,
     ...(facts.waiting_reason !== undefined ? { waiting_reason: facts.waiting_reason } : (ended || status === 'running' ? { waiting_reason: null } : {})),
     ...(Array.isArray(facts.recent_progress) && facts.recent_progress.length ? { recent_progress: facts.recent_progress } : {}),
+    ...(Number.isSafeInteger(facts.delivered_goal_revision) ? { delivered_goal_revision: facts.delivered_goal_revision } : {}),
+    ...(facts.feedback_delivery_status ? { feedback_delivery_status: facts.feedback_delivery_status } : {}),
     ...(ended ? { live_progress: null } : {}),
     ...(nextError ? { last_error: nextError } : clearError ? { last_error: null } : {}),
     safe_to_disconnect: facts.safe_to_disconnect,
@@ -227,8 +229,55 @@ export function receipt(executions, sessionId, callId, facts) {
     const goalChanged = currentSession && liveTaskForFence && Number.isSafeInteger(effectiveGoalRev) && (liveTaskForFence.goal_revision || 1) > effectiveGoalRev
       ? { from: effectiveGoalRev, to: liveTaskForFence.goal_revision }
       : null;
-    const effectiveFacts = goalChanged ? { ...facts, goal_revision_changed: goalChanged } : facts;
-    const advances = mayAdvanceReceipt(call, effectiveFacts.status);
+    // #19: Distinct delivery status — NEVER mark failed/unknown/not_submitted as 'delivered'!
+    const feedback_delivery_status = facts.status === 'stopped' || facts.status === 'cancelled'
+      ? 'stopped'
+      : ['needs_input', 'awaiting_input'].includes(facts.status)
+        ? 'waiting'
+        : facts.status === 'completed'
+          ? 'delivered'
+          : (facts.status === 'failed' || facts.status === 'not_submitted')
+            ? 'failed'
+            : facts.status === 'unknown'
+              ? 'unknown'
+              : null;
+    const advances = mayAdvanceReceipt(call, facts.status);
+    let deliveryVersion = null;
+    // #19: Only register a new delivery version AFTER mayAdvanceReceipt, when status==='completed', not stale goalChanged, and REAL artifacts/files exist!
+    if (advances && !goalChanged && currentSession && facts.status === 'completed' && sessionRoomId && executions.platform.cognitionStore?.registerDeliveryResult) {
+      const artifactList = Array.isArray(facts.artifacts) && facts.artifacts.length
+        ? facts.artifacts
+        : (Array.isArray(facts.files) && facts.files.length ? facts.files : []);
+      if (artifactList.length > 0) {
+        try {
+          const resultId = currentSession.task_id ? `task:${currentSession.task_id}` : `session:${currentSession.id}`;
+          const existingDeliveries = (executions.store.list('delivery-results') || [])
+            .filter(r => r && r.room_id === sessionRoomId && r.result_id === resultId);
+          const nextRev = existingDeliveries.reduce((max, r) => Math.max(max, Number(r.result_revision) || 0), 0) + 1;
+          const reg = executions.platform.cognitionStore.registerDeliveryResult({
+            room_id: sessionRoomId,
+            task_id: currentSession.task_id || null,
+            result_id: resultId,
+            result_revision: nextRev,
+            title: currentSession.work_summary || liveTaskForFence?.title || `${currentSession.work_engine?.id || currentSession.engine} 产物`,
+            summary: typeof facts.summary === 'string'
+              ? facts.summary.slice(0, 320)
+              : (typeof facts.output === 'string' ? facts.output.slice(0, 320) : ''),
+            source_call_id: callId,
+            source_session_id: currentSession.id,
+            goal_revision: effectiveGoalRev || 1,
+            artifacts: artifactList,
+          });
+          if (reg) deliveryVersion = { result_id: resultId, revision: nextRev };
+        } catch {}
+      }
+    }
+    const effectiveFacts = {
+      ...facts,
+      ...(goalChanged ? { goal_revision_changed: goalChanged } : {}),
+      ...(feedback_delivery_status ? { feedback_delivery_status } : {}),
+      ...(deliveryVersion ? { delivery_version: deliveryVersion } : {}),
+    };
     const session = advances && target?.kind === 'session' ? executions.saveFacts(target.id, callId, effectiveFacts) : null;
     const event = executions.calls.recordReceipt(callId, effectiveFacts, target);
     if (!advances) return event;

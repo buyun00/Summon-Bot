@@ -134,12 +134,15 @@ export class RoomDreamer {
   }
 
   resolveModel() {
-    const observer = this.platform.models?.resolveTaskObserver?.();
-    if (observer?.connection_id && observer?.id) return observer;
+    // P2: Independent model binding for background memory consolidation (no longer coupled to TaskObserver)
+    const dreamer = this.platform.models?.resolveRoomDreamer?.();
+    if (dreamer?.connection_id && dreamer?.id) return dreamer;
     try {
       const catalog = this.platform.models?.catalog?.();
       const fastSlot = catalog?.roleRouting?.fast_read;
-      if (fastSlot?.connection_id && fastSlot?.id) return fastSlot;
+      if (fastSlot?.connection_id && fastSlot?.model) {
+        return { connection_id: fastSlot.connection_id, id: fastSlot.model, thinking_level: fastSlot.thinking_level ?? null };
+      }
     } catch {}
     return null;
   }
@@ -267,7 +270,7 @@ export class RoomDreamer {
 
     let modelSelection, model;
     try {
-      modelSelection = bindModel(this.runtime.model, resolved, 'task_observer');
+      modelSelection = bindModel(this.runtime.model, resolved, 'room_dream');
       model = boundModel(this.runtime.model, modelSelection);
     } catch {
       return;

@@ -77,6 +77,7 @@ function saveTerminalReceipt(runner, live, opId, exitCode, exitSignal, outcome) 
   const storedResult = slimOperationResult(result, opId, 4096);
   const liveReceiptResult = slimOperationResult(result, opId, 12_288);
 
+  const artifacts = Array.isArray(result?.artifacts) && result.artifacts.length ? result.artifacts.slice(0, 20) : null;
   const saved = runner.store.save(operationRecords, {
     id: opId, status, pending: [],
     exit_code: Number.isInteger(exitCode) ? exitCode : null,
@@ -85,6 +86,7 @@ function saveTerminalReceipt(runner, live, opId, exitCode, exitSignal, outcome) 
     ...(timedOut ? { timed_out: true } : {}),
     ...(quotaHit ? { quota_exhausted: true, ...(quotaHit.retryAfterMs ? { retry_after_ms: quotaHit.retryAfterMs } : {}) } : {}),
     ...(live.recentProgress.length ? { recent_progress: live.recentProgress } : {}),
+    ...(artifacts ? { artifacts } : {}),
     error: storedError, result: storedResult,
     finished_at: new Date().toISOString(),
   });
@@ -108,6 +110,7 @@ function notifyFinished(runner, session, live, { launch, opId, exitCode }, outco
     duration_ms: Date.now() - live.startedMs,
     error,
   });
+  const finishedArtifacts = Array.isArray(result?.artifacts) && result.artifacts.length ? result.artifacts.slice(0, 20) : null;
   runner.onObserverSignal?.(session.id, {
     type: 'finished',
     opId,
@@ -115,6 +118,7 @@ function notifyFinished(runner, session, live, { launch, opId, exitCode }, outco
     duration_ms: Date.now() - live.startedMs,
     error: error ? String(error).slice(0, 600) : null,
     resultPreview: result?.text ? String(result.text).slice(0, 800) : null,
+    ...(finishedArtifacts ? { artifacts: finishedArtifacts } : {}),
   });
   if (session.group_work) {
     runner.onWorkEvent?.(session.id, opId, ['status', status], {

@@ -10,7 +10,13 @@ function selectedConnection(config, selection, purpose) {
   const current = modelConnection(config, resolved.connection_id);
   const model = resolved.id ?? current.model;
   const thinkingLevel = resolved.thinking_level !== undefined ? resolved.thinking_level : (current.thinkingLevel ?? null);
-  return { ...current, model, thinkingLevel };
+  return {
+    ...current,
+    model,
+    thinkingLevel,
+    userThinkingLevel: resolved.user_thinking_level ?? null,
+    policyThinkingLevel: resolved.policy_thinking_level ?? null,
+  };
 }
 
 // Bind the actual model and routing facts. Credential material remains in the host catalog.
@@ -29,6 +35,8 @@ export function bindModel(config, selection, purpose = 'conversation') {
     connection_id: connection.id, model_id: model.id, provider: connection.provider ?? null,
     kind: connection.kind, api: model.api, base_url: model.baseUrl ?? null,
     reasoning: connection.reasoning !== false, thinking_level: connection.thinkingLevel,
+    ...(connection.userThinkingLevel !== null ? { user_thinking_level: connection.userThinkingLevel } : {}),
+    ...(connection.policyThinkingLevel !== null ? { policy_thinking_level: connection.policyThinkingLevel } : {}),
     context_window: model.contextWindow,
     max_tokens: model.maxTokens, output_token_limit: model.outputTokenLimit,
   };
@@ -49,8 +57,8 @@ export function lowestThinkingLevel(model) {
   return 'off';
 }
 
-export function auxiliaryOutputBudget(model, { targetOutputTokens = 1024, reasoningHeadroom = 4096, cap = 32768 } = {}) {
-  const level = lowestThinkingLevel(model);
+export function auxiliaryOutputBudget(model, { targetOutputTokens = 1024, reasoningHeadroom = 4096, cap = 32768, reasoning = null } = {}) {
+  const level = reasoning ?? model?.thinkingLevel ?? lowestThinkingLevel(model);
   const needsReasoningHeadroom = Boolean(model?.reasoning) && level !== 'off';
   const headroom = needsReasoningHeadroom
     ? (['high', 'xhigh', 'max'].includes(level) ? Math.max(reasoningHeadroom, 12288) : reasoningHeadroom)
@@ -72,5 +80,13 @@ export function boundModel(config, binding) {
       actual.api !== binding.api || (actual.baseUrl ?? null) !== binding.base_url) {
     throw runtimeFailure('model_binding_changed', 'The bound model connection is no longer available for this execution', 403);
   }
-  return { ...actual, maxTokens: binding.max_tokens, outputTokenLimit: binding.output_token_limit };
+  return {
+    ...actual,
+    // #7: Expose bound thinkingLevel directly on the model object so fast_read / peer_watch / auxiliaryOutputBudget read the exact bound effort!
+    thinkingLevel: binding.thinking_level ?? null,
+    maxTokens: binding.max_tokens,
+    outputTokenLimit: binding.output_token_limit,
+    ...(binding.user_thinking_level !== undefined ? { user_thinking_level: binding.user_thinking_level } : {}),
+    ...(binding.policy_thinking_level !== undefined ? { policy_thinking_level: binding.policy_thinking_level } : {}),
+  };
 }

@@ -41,6 +41,7 @@ export function createToolExecutor(host) {
   const fileWrites = new ToolFileWrites({
     store, dataRoot, calls, manager, engines, knowledge, capabilities, nerves, redact,
     emit, rebuildKnowledgeIndex, projects, visibility, getRoom, getFiles,
+    cognitionStore: host.cognitionStore, tasks, deliveries,
   });
   return new ToolExecutor({
     store, calls, authority, activity, toolArguments, queries, fileWrites, isDraining: () => host.draining,

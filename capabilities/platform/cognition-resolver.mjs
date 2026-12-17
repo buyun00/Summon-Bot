@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { claimRecords, cleanShort, decayWeight, openQuestionRecords, redactText, workCaseRecords } from './cognition-store.mjs';
+import { isCorrectionOrStopMessage, isLowSignalNudgeMessage, resolveGoalOrigins } from './cognition-origin.mjs';
 import { reject } from './contract.mjs';
 import { sessionResourcesDir } from './session-work.mjs';
 
@@ -207,7 +208,8 @@ export class CognitionResolver {
       if (!sameGoal && ftsScore === 0 && tagOverlap === 0) continue;
 
       const canReadRaw = this.canActorReadRoom(actor, wc.room_id);
-      const score = (sameGoal ? 2.0 : 0) + ftsScore * 1.1 + tagOverlap * 0.55 + Math.min(0.6, (wc.repair_count || 0) * 0.2);
+      const rejectedVersions = Array.isArray(wc.rejected_versions) ? wc.rejected_versions.slice(-3) : [];
+      const score = (sameGoal ? 2.0 : 0) + ftsScore * 1.1 + tagOverlap * 0.55 + Math.min(0.6, (wc.repair_count || 0) * 0.2) + (rejectedVersions.length ? 0.35 : 0);
       scoredCases.push({
         kind: 'work_case',
         id: wc.id,
@@ -221,12 +223,22 @@ export class CognitionResolver {
         repair_count: wc.repair_count || 0,
         verified_scope: wc.verified_scope || null,
         capability_tags: wc.capability_tags || [],
+        ...(wc.original_request_snapshot?.text ? { original_request_preview: cleanShort(wc.original_request_snapshot.text, 180) } : {}),
+        ...(rejectedVersions.length ? {
+          rejected_versions: rejectedVersions.map(rv => ({
+            version: rv.artifact_version,
+            chosen_direction: rv.chosen_direction || null,
+            rejection_reason: rv.rejection_reason,
+            ...(rv.follow_up_change ? { follow_up_change: rv.follow_up_change } : {}),
+          })),
+        } : {}),
         feedback_summary: (wc.user_feedback || []).slice(-3).map(f => `[${f.aspect}/${f.polarity}] ${f.summary}`),
         score: Number(score.toFixed(4)),
         why_relevant: [
           ...(sameGoal ? ['same_goal'] : []),
           ...(ftsScore > 0 ? ['fts_match'] : []),
           ...(tagOverlap > 0 ? ['capability_tag_match'] : []),
+          ...(rejectedVersions.length ? ['has_rejected_versions'] : []),
         ],
       });
     }
@@ -285,6 +297,10 @@ export class CognitionResolver {
     const upstream_suggestions = [];
     const allAttachmentRefs = [];
     const unavailable_refs = [];
+    let trigger_message = null;
+    let goal_origin_message_id = null;
+    let original_request_gap = false;
+    let original_request_gap_reason = null;
 
     if (canReadRoom && this.platform.room) {
       let messages = [];
@@ -293,11 +309,30 @@ export class CognitionResolver {
       } catch {
         messages = [];
       }
-      const filtered = messages.filter(m => beforeCutoff(m.createdAt, asOfMs));
-      const originIdx = task?.origin_message_id
-        ? filtered.findIndex(m => m.id === task.origin_message_id)
-        : (session?.origin_message_id ? filtered.findIndex(m => m.id === session.origin_message_id) : -1);
-      const windowMsgs = originIdx >= 0 ? filtered.slice(Math.max(0, originIdx - 2)) : filtered.slice(-24);
+      const originResolution = resolveGoalOrigins(this.platform.store, {
+        roomId: targetRoomId,
+        originMessageId: task?.origin_message_id || session?.origin_message_id || null,
+        triggerMessageId: session?.trigger_message_id || task?.trigger_message_id || session?.origin_message_id || null,
+        task,
+        session,
+        asOfMs,
+        messages,
+      });
+      goal_origin_message_id = originResolution.goal_origin_message_id;
+      original_request_gap = originResolution.original_request_gap;
+      original_request_gap_reason = originResolution.gap_reason;
+      if (originResolution.trigger_message) {
+        const tm = originResolution.trigger_message;
+        trigger_message = {
+          message_id: tm.id,
+          sender_id: tm.senderId || 'user',
+          seq: tm.sequence ?? null,
+          created_at: tm.createdAt || null,
+          is_nudge_or_ping: tm.senderId === 'user' && isLowSignalNudgeMessage(tm.content || ''),
+          text: redactText(tm.content || '', 600),
+        };
+      }
+      const windowMsgs = originResolution.window_messages;
 
       for (const m of windowMsgs) {
         if (Array.isArray(m.attachments)) {
@@ -316,10 +351,15 @@ export class CognitionResolver {
           }
         }
         if (m.senderId === 'user') {
+          const isNudge = isLowSignalNudgeMessage(m.content || '') && !(Array.isArray(m.attachments) && m.attachments.length) && !m.promptResponse;
+          // Exclude pure "?" / progress-nudge messages from displacing substantive user_originals when substantive originals exist.
+          if (isNudge && goal_origin_message_id && m.id !== goal_origin_message_id) continue;
           user_originals.push({
             message_id: m.id,
             seq: m.sequence ?? null,
             created_at: m.createdAt || null,
+            is_goal_origin: m.id === goal_origin_message_id,
+            ...(isCorrectionOrStopMessage(m) ? { is_correction: true } : {}),
             text: redactText(m.content || '', 1200),
             ...(m.promptResponse ? { prompt_response: m.promptResponse } : {}),
             ...(Array.isArray(m.attachments) && m.attachments.length ? { attachment_ids: m.attachments.map(a => a.id) } : {}),
@@ -340,6 +380,8 @@ export class CognitionResolver {
       }
     } else if (targetRoomId && !canReadRoom) {
       unavailable_refs.push({ kind: 'room', id: targetRoomId, reason: 'access_denied' });
+      original_request_gap = true;
+      original_request_gap_reason = 'room_access_denied';
     }
 
     // Check explicitly requested session resource_refs (both file AND workspace_file) for pagination & denied/missing items
@@ -427,10 +469,66 @@ export class CognitionResolver {
       .slice(0, 6)
       .map(q => ({ id: q.id, decision_impact: q.decision_impact, unresolved_reason: q.unresolved_reason }));
 
-    // Preserve earliest origin requirements + most recent messages so long threads never drop the original user goal!
-    const compactOriginals = user_originals.length > 16
-      ? [...user_originals.slice(0, 2), ...user_originals.slice(-14)]
-      : user_originals;
+    // P4.3: Structured Section 6 handoff layers (validated direction, unsettled choices, rejected approaches, first feedback point)
+    const roomDecisions = targetRoomId
+      ? (this.cognitionStore.listDecisions({ room_id: targetRoomId, limit: 24 }) || [])
+          .filter(d => d && d.decision_type === 'proposal' && (!d.goal_id || !task?.id || d.goal_id === task.id))
+      : [];
+    const validated_direction = roomDecisions
+      .filter(d => ['approved', 'revised'].includes(d.proposal_status))
+      .slice(0, 6)
+      .map(d => ({
+        decision_id: d.id,
+        status: d.proposal_status,
+        choice: d.ai_introduced_choice || d.chosen_option,
+        impact_scope: d.impact_scope || 'broad_engineering',
+        ...(d.public_message_id ? { public_message_id: d.public_message_id } : {}),
+      }));
+    const unsettled_choices = roomDecisions
+      .filter(d => ['pending_review', 'contested'].includes(d.proposal_status))
+      .slice(0, 6)
+      .map(d => ({
+        decision_id: d.id,
+        status: d.proposal_status,
+        choice: d.ai_introduced_choice || d.chosen_option,
+        impact_scope: d.impact_scope || 'broad_engineering',
+        ...(Array.isArray(d.affected_operations) && d.affected_operations.length ? { affected_operations: d.affected_operations } : {}),
+        ...(Array.isArray(d.objections) && d.objections.length
+          ? { objections: d.objections.slice(-3).map(o => ({ by: o.bot_id || o.actor_kind, impact: o.impact, alternative: o.alternative || null })) }
+          : {}),
+      }));
+    const rejected_approaches = [
+      ...roomDecisions
+        .filter(d => d.proposal_status === 'rejected')
+        .slice(0, 4)
+        .map(d => ({
+          source: 'rejected_proposal',
+          decision_id: d.id,
+          choice: d.ai_introduced_choice || d.chosen_option,
+          reason: d.independent_feedback?.at(-1)?.summary || d.objections?.at(-1)?.impact || '用户或评审否决',
+        })),
+      ...resolved.related_cases.flatMap(rc => (Array.isArray(rc.rejected_versions) ? rc.rejected_versions : []).map(rv => ({
+        source: 'rejected_artifact_version',
+        case_id: rc.id,
+        version: rv.version,
+        choice: rv.chosen_direction || rc.title,
+        reason: rv.rejection_reason,
+        ...(rv.follow_up_change ? { follow_up_change: rv.follow_up_change } : {}),
+      }))).slice(0, 6),
+    ];
+    const first_feedback_point = session?.first_feedback_point || task?.first_feedback_point || null;
+
+    // Preserve goal-defining origin + all corrections + most recent user requirements so long threads never lose original intent or rejections!
+    let compactOriginals = user_originals;
+    if (user_originals.length > 16) {
+      const mustKeep = new Set();
+      for (let i = 0; i < Math.min(2, user_originals.length); i++) mustKeep.add(i);
+      for (let i = 0; i < user_originals.length; i++) {
+        if (user_originals[i].is_goal_origin || user_originals[i].is_correction) mustKeep.add(i);
+      }
+      for (let i = Math.max(0, user_originals.length - 10); i < user_originals.length; i++) mustKeep.add(i);
+      compactOriginals = [...mustKeep].sort((a, b) => a - b).map(i => user_originals[i]);
+    }
 
     return {
       schema: 'summon.primary_source_packet.v1',
@@ -438,6 +536,10 @@ export class CognitionResolver {
       goal_revision: goalRevision ?? task?.goal_revision ?? 1,
       room_id: canReadRoom ? targetRoomId : null,
       generated_at: new Date().toISOString(),
+      goal_origin_message_id,
+      ...(trigger_message ? { trigger_message } : {}),
+      original_request_gap,
+      ...(original_request_gap_reason ? { original_request_gap_reason } : {}),
       user_originals: compactOriginals,
       user_originals_total: user_originals.length,
       user_originals_truncated: user_originals.length > compactOriginals.length,
@@ -452,6 +554,10 @@ export class CognitionResolver {
           observed_at: i.observed_at,
         })),
       ],
+      ...(validated_direction.length ? { validated_direction } : {}),
+      ...(unsettled_choices.length ? { unsettled_choices } : {}),
+      ...(rejected_approaches.length ? { rejected_approaches } : {}),
+      ...(first_feedback_point ? { first_feedback_point } : {}),
       upstream_suggestions: upstream_suggestions.slice(-10),
       open_items: openQuestions,
       counterexamples: resolved.counterexamples,
@@ -465,7 +571,8 @@ export class CognitionResolver {
         items: attachmentBatch,
       },
       unavailable_refs,
-      grounding_note: 'user_originals 和 active_constraints 为用户一手原始需求与生效约束；upstream_suggestions 仅为上游 Bot 建议，如与一手原件冲突须以用户原话与实际核查为准。若 attachments.has_more 为 true，可通过认知回查通道按 offset 分批获取其余附件，禁止跳过未读材料宣称已核对。',
+      delivery_guidance: '回传结果时不仅回报命令成功或退出码 0，还须说明实际观察到的效果、已知缺口及仍待群里或用户判断的地方；如发现任务书本身与用户原话或已否决做法冲突，直接标出并优先改掉受影响部分。',
+      grounding_note: 'user_originals 和 active_constraints 为用户一手原始需求与生效约束；validated_direction 为已认可方向，unsettled_choices 为尚未最终确定的选择，rejected_approaches 为历史被否决做法；upstream_suggestions 仅为上游 Bot 建议，如与一手原件或否定记录冲突须以用户原话与实际核查为准。若 attachments.has_more 为 true，可通过认知回查通道按 offset 分批获取其余附件，禁止跳过未读材料宣称已核对。',
     };
   }
 

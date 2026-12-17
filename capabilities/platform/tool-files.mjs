@@ -8,9 +8,41 @@ import { reject } from './contract.mjs';
 
 export class ToolFileWrites {
   constructor({ store, dataRoot, calls, manager, engines, knowledge, capabilities, nerves, redact,
-    emit, rebuildKnowledgeIndex, projects, visibility, getRoom, getFiles }) {
+    emit, rebuildKnowledgeIndex, projects, visibility, getRoom, getFiles,
+    cognitionStore = null, tasks = null, deliveries = null }) {
     Object.assign(this, { store, dataRoot, calls, manager, engines, knowledge, capabilities, nerves, redact,
-      emit, rebuildKnowledgeIndex, projects, visibility, getRoom, getFiles });
+      emit, rebuildKnowledgeIndex, projects, visibility, getRoom, getFiles, cognitionStore, tasks, deliveries });
+  }
+
+  checkWorkspaceProposalBoundary(args, context) {
+    if (!this.cognitionStore || context.actor?.kind !== 'bot' || args.space?.kind !== 'workspace') return;
+    const roomId = context.session?.origin_room?.id
+      || (context.conversation?.space?.kind === 'room' ? context.conversation.space.id : null)
+      || null;
+    if (!roomId) return;
+    const roomWs = this.projects?.roomWorkspaces?.(roomId);
+    const isAttachedCodeWs = Boolean(roomWs?.attachedWorkspaces?.some(w => w.id === args.space.id));
+    if (!isAttachedCodeWs) return; // Room default workspace (docs/refs/artifacts) remains writable for discussion notes
+    const liveTask = (() => {
+      if (context.session?.task_id) return this.tasks?.get?.(context.session.task_id) || null;
+      const live = (this.tasks?.rawForRoom?.(roomId) || []).filter(t => ['active', 'waiting'].includes(t.status));
+      return live.length === 1 ? live[0] : null;
+    })();
+    const boundary = this.cognitionStore.checkExecutionProposalBoundary({
+      roomId,
+      goalId: liveTask?.id || null,
+      actor: context.actor,
+      access: 'write',
+      isSample: Boolean(args.sample_scope === true || context.session?.sample_scope === true || context.session?.experiment_id),
+      experimentId: context.session?.experiment_id || null,
+      turnId: context.origin?.run_id || null,
+      liveGoalRevision: liveTask?.goal_revision ?? null,
+      stopEpoch: Number.isSafeInteger(context.session?.stop_epoch) ? context.session.stop_epoch : null,
+      liveStopEpoch: this.deliveries?.roomStopEpoch?.(roomId) ?? 0,
+    });
+    if (boundary && !boundary.allowed) {
+      reject(boundary.code || 'proposal_review_pending', boundary.reason, 409, boundary);
+    }
   }
 
   // These targets own their persistence and call receipts. Room files use the shared transaction.
@@ -134,10 +166,11 @@ export class ToolFileWrites {
     const targetBot = this.manager.get(args.space.id);
     const cleanPath = validateBotRelPath(args.path);
     const callerBot = context.actor.kind === 'bot' ? this.store.get(botRecords, context.actor.id) : null;
-    const eggHandoffWrite = callerBot?.built_in_role?.id === eggbotRole
-      && targetBot.built_in_role?.id !== eggbotRole
+    const isTeamLead = callerBot?.id === 'bot-default-summon-lead' || callerBot?.built_in_role?.id === 'group-lead' || callerBot?.built_in_role?.id === eggbotRole;
+    const teamHandoffWrite = isTeamLead
+      && targetBot.id !== callerBot?.id
       && /^(skills|scripts|\.local\/memory)\//.test(cleanPath);
-    if (!this.manager.canConfigure(context.actor, targetBot) && !eggHandoffWrite) {
+    if (!this.manager.canConfigure(context.actor, targetBot) && !teamHandoffWrite) {
       reject('configuration_forbidden', 'Cannot write files into another Bot’s folder', 403);
     }
     const content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;

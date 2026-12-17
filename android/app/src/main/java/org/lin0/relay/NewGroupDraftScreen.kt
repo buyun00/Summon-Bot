@@ -106,8 +106,10 @@ fun NewGroupDraftScreen(
     val scope = rememberCoroutineScope()
     val draft = remember { NewGroupDraft() }
     val eggBot = remember(store.bots) {
-        store.bots.firstOrNull { it.roleId == "eggbot" && !it.isPaused }
-            ?: store.bots.firstOrNull { it.roleId == "eggbot" }
+        store.bots.firstOrNull { it.id == "bot-default-summon-lead" && !it.isPaused }
+            ?: store.bots.firstOrNull { it.roleId == "group-lead" && !it.isPaused }
+            ?: store.bots.firstOrNull { it.roleId == "eggbot" && !it.isPaused }
+            ?: store.bots.firstOrNull { it.id == "bot-default-summon-lead" || it.roleId == "group-lead" || it.roleId == "eggbot" }
     }
     val eggAvatar = eggBot?.resolvedAvatar ?: SummonAvatar.defaultFor("bot-default-eggbot-local")
     val writableWorkspaces = remember(draft.workspaces) {
@@ -213,7 +215,7 @@ private fun ColumnScope.DraftSuggestions(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    "${eggBot?.name ?: "EggBot"} · 团队孵化",
+                    "${eggBot?.name ?: "Summon"} · 团队统筹",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = palette.ok,
                 )
@@ -223,7 +225,7 @@ private fun ColumnScope.DraftSuggestions(
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    if (draft.busy) "群主控与 EggBot 正在就位，马上进入对话。"
+                    if (draft.busy) "Summon 正在就位，马上进入对话。"
                     else "直接告诉我你想推进的项目、长期事务或想要的专员，我会立刻建群、命名并为你配齐团队。",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.textSecondary,

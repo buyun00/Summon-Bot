@@ -8,14 +8,14 @@
 
 | 用途 | 在什么时候用 |
 | --- | --- |
-| `fast_read` | 成员快速读到来的群消息，判断保持安静、进常规主对话还是进入自动方案深思轨。 |
-| `conversation` | Bot 在群或私聊中理解日常需求、作决定、调用工具、派工与收口回复。 |
-| `deep_discuss` | 自动方案深思轨：在群聊进入开放性方案设计、架构权衡或持续深挖讨论时由系统幕后粘性切入独立缓存轨（放开 `max` 思考档），既不破坏常规主脑 KV 缓存，又在聊天连接弱于本地工作引擎或处于代码项目群时自动借道硬只读工作引擎热会话直出结果。 |
+| `fast_read` | 成员独立快读到来的群消息，判断“多想一次能否改变决定”，输出多目标分发（`main` / `team_management` / `progress` / `research`）与按需升档请求；不再强行锁死在最低思考档。 |
+| `conversation` | Bot 在统一核心主对话中理解需求、作决定、调用工具、派工与收口回复；遇到关键判断或成员自主升档时，在同一对话上下文内动态提高推理深度（按模型支持档位夹紧）。 |
+| `deep_discuss` | 按需只读深度研究：当确实需要翻阅工程原件或深度对比时，结合是否需要查代码/原件、可用工作区、独立研究价值与油箱余量在增强聊天与硬只读工作引擎间择优（记录明确的选择或降级原因），研究结果回到原主对话，解除每群单人独占限制。 |
 | `pi_session` | 独立 Pi 会话处理需要多步而又较轻的后台工作，例如整理几份资料。 |
-| `task_observer` | 房级任务专属快读：汇总在途工作与专员暂存提报，消化小状态更新面板，大目标变更升级群主裁决，异常时私下提醒执行者。 |
-| `room_dream` | RoomDreamer 在后台整理较早的群消息，沿用任务观察器的选模配置，用量以 `room_dream` 单独记账。 |
+| `task_observer` | 程序优先的房级任务观察器：常规命令与心跳零模型消化，仅在连续重复报错、终态失败、重型完成、首个可见成果到达或暂存变更时唤醒，不拥有单方面完结用户目标的权力。 |
+| `room_dream` | RoomDreamer 在后台整理较早的群消息与项目活规矩，拥有独立的 `roleRouting.room_dream` 选模配置（回退链：`room_dream` → `fast_read` → `conversation` → 默认连接），不再耦合任务观察器。 |
 
-实例的 `roleRouting` 可为不同用途指定连接和模型。对快读、主对话和独立 Pi，Bot 可以跟随实例默认、跟随指定连接或使用自己的覆盖项。方案深思轨由 `deepDiscuss` 控制，默认为 `auto` 全自动托管：平台结合模型能力天梯、是否绑定代码仓库、`workStyle` 与实时油箱余量/消耗率自动在「聊天深思轨」与「硬只读工作引擎热会话」之间择优并平滑限高（高级设置支持手动指定或关闭）。任务观察器优先用它的显式配置，其次跟随实例的快读路由，再取活动连接的默认值。已经启动的 Pi 会话记录启动时的模型绑定。绑定的提供方、协议或地址发生不兼容变化时会报错。[用途解析](../bot/src/agent/connections.mjs#L347) · [深思后端解析](../capabilities/models/deep-resolver.mjs) · [会话绑定](../bot/src/agent/model.mjs#L30) · [任务观察器](../bot/src/runtime/task-observer.mjs)
+实例的 `roleRouting` 可为不同用途指定连接和模型。对快读、主对话、后台记忆整理和独立 Pi，配置均尊重用户手动指定、模型真实能力与预算。成员发现新问题时可在授权范围内请求提高推理深度（`requestedEffort`），更换或升档沿用原核心对话上下文，不另开工程线。`deepDiscuss` 默认为 `auto`，结合需查原件、工作区、模型能力天梯、`workStyle` 与油箱余量给出明确的 `selection_reason` / `downgrade_reason`（高级设置支持手动指定或关闭）。已经启动的 Pi 会话记录启动时的模型绑定，提供方、协议或地址发生不兼容变化时会报错。[用途解析](../bot/src/agent/connections.mjs) · [深思后端解析](../capabilities/models/deep-resolver.mjs) · [会话绑定](../bot/src/agent/model.mjs) · [任务观察器](../bot/src/runtime/task-observer.mjs)
 
 ## 派工作业时选什么
 
@@ -33,8 +33,8 @@
 
 实例数据根里的 `config/model-connections.json`（schema 3）保存模型与路由设置，`config/model-credentials.json` 保存单独管理的凭据，`config/runtime.env` 可按显式环境变量名提供凭据。群对话使用配置好的连接引用。[模型配置与凭据](../bot/src/agent/connections.mjs) · [设置服务](../capabilities/models/service.mjs)
 
-`usage.sqlite` 按 Summon 自身发起的模型请求记录用途和可得的用量。供应商额度快照保存在 `config/model-usage.json`，支持查询额度的工作引擎通过各自 `quota.mjs` 或本地订阅接口统一刷新，并按真实账号/凭据去重合并为前端与移动端展示的真实油箱（`tanks`）。要回答“这个群用了多少”可看调用记录，“各账号还剩多少”则取决于最近一次全量油箱额度查询。[模型账本](../bot/src/agent/usage.mjs#L43) · [额度与配置服务](../capabilities/models/service.mjs) · [引擎额度脚本示例](../bundled-engines/agy/quota.mjs)
+`usage.sqlite` 按 Summon 自身发起的每次模型请求记录用途、可得用量及端到端推理档位审计字段（`requested_effort`、`policy_effort`、`sent_effort`、`reasoning_status` 区分显式关闭/不支持降档/未报告/报告为零、`turn_kind` 区分工具调用轮与终答轮、`prune_stage`），便于核对策略意图与实际发出档位的真实差异。供应商额度快照保存在 `config/model-usage.json`，支持查询额度的工作引擎通过各自 `quota.mjs` 或本地订阅接口统一刷新，并按真实账号/凭据去重合并为前端与移动端展示的真实油箱（`tanks`）。[模型账本](../bot/src/agent/usage.mjs) · [额度与配置服务](../capabilities/models/service.mjs) · [引擎额度脚本示例](../bundled-engines/agy/quota.mjs)
 
-比较快读的缓存表现时，选同一时段、连接和用途，再看有用量回执的调用数、已知缓存口径的输入量和缓存命中量。只有供应商给出相应计数的请求才进入命中率分母。[汇总口径](../bot/src/agent/usage.mjs#L95)
+比较快读的缓存表现时，选同一时段、连接和用途，再看有用量回执的调用数、已知缓存口径的输入量和缓存命中量。只有供应商给出相应计数的请求才进入命中率分母；临时关注点通过独立版本随 `state_diff` 增量更新，避免日常调整重写静态前缀。[汇总口径](../bot/src/agent/usage.mjs)
 
-[系统总体架构](ARCHITECTURE.zh-CN.md) · [EggBot 与群成员](EGGBOT.zh-CN.md) · [其他 Agent 的接入调研](AGENT_CONNECTION_SUPPORT.zh-CN.md)
+[系统总体架构](ARCHITECTURE.zh-CN.md) · [内置角色与团队管理](EGGBOT.zh-CN.md) · [其他 Agent 的接入调研](AGENT_CONNECTION_SUPPORT.zh-CN.md)

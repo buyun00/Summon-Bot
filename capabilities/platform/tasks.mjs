@@ -205,6 +205,21 @@ export class TaskManager {
       bot_name: this.platform.actorLabel?.(w.bot_id) || w.bot_id,
     }));
 
+    const blocked_dispatches = (this.platform.store.list('dispatch-blocks') || [])
+      .filter(b => b?.room_id === roomId && ['blocked_by_update', 'ready_to_resume'].includes(b.status))
+      .slice(-8)
+      .map(b => ({
+        id: b.id,
+        status: b.status,
+        last_confirmed_state: b.last_confirmed_state,
+        reason: b.reason,
+        next_action: b.next_action,
+        engine: b.engine || null,
+        work_summary: b.work_summary || null,
+        task_id: b.task_id || null,
+        blocked_at: b.blocked_at || null,
+      }));
+
     const summary = this.deriveWorkSummary(room, tasks, live_executions, activities, open_prompts);
     return {
       stop_epoch,
@@ -212,6 +227,7 @@ export class TaskManager {
       open_prompts,
       live_executions,
       active_wakeups,
+      ...(blocked_dispatches.length ? { blocked_dispatches } : {}),
       summary,
     };
   }
@@ -445,18 +461,56 @@ export class TaskManager {
     }
 
     const explicitId = typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : null;
+    const isReopeningWithFeedback = Boolean(
+      (typeof args.reopen_reason === 'string' && args.reopen_reason.trim())
+      || (typeof args.rejection_reason === 'string' && args.rejection_reason.trim())
+      || (typeof args.rejected_artifact_version === 'string' && args.rejected_artifact_version.trim()),
+    );
     let existing = explicitId ? this.get(explicitId) : null;
     if (explicitId && (!existing || existing.room_id !== roomId)) {
       const archivedCase = this.findArchivedTaskCase(roomId, explicitId);
       if (archivedCase) {
-        reject(
-          'task_already_completed',
-          `目标「${archivedCase.title || explicitId}」已结案归档，不再接受修改；若开启新一轮交付，请不传该旧 task_id 直接新建目标。`,
-          409,
-          { archived_task_id: archivedCase.goal_id || explicitId, terminal_status: archivedCase.terminal_status || 'completed' },
-        );
+        if (isReopeningWithFeedback) {
+          // #20: When the user rejects a recently completed deliverable on the very next turn (after recordUserReply archived+removed the completed task),
+          // allow reopening the original task cleanly instead of rejecting with task_already_completed!
+          const nowIsoReopen = new Date().toISOString();
+          existing = {
+            id: archivedCase.goal_id || explicitId,
+            room_id: roomId,
+            title: archivedCase.title || args.title || '重新打开的任务',
+            intent: archivedCase.intent || 'execute',
+            done_criteria: archivedCase.done_criteria || '',
+            goal_revision: archivedCase.goal_revision || 1,
+            source_kind: archivedCase.source_kind || 'user',
+            active_constraints: Array.isArray(archivedCase.active_constraints) ? archivedCase.active_constraints : [],
+            constraint_changes: Array.isArray(archivedCase.constraint_changes) ? archivedCase.constraint_changes : [],
+            status: 'active',
+            gate: null,
+            owner_bot_id: archivedCase.owner_bot_id || (context.actor.kind === 'bot' ? context.actor.id : room.lead_bot_id || null),
+            origin_message_id: archivedCase.origin_message_id || archivedCase.goal_origin_message_id || null,
+            goal_origin_message_id: archivedCase.goal_origin_message_id || archivedCase.origin_message_id || null,
+            original_request_snapshot: archivedCase.original_request_snapshot || null,
+            session_ids: Array.isArray(archivedCase.session_ids) ? archivedCase.session_ids : [],
+            // #11: Restore archived steps from `steps_snapshot` (the field saved by archiveWorkCase) so reopening preserves prior stages & ownership!
+            steps: Array.isArray(archivedCase.steps_snapshot) && archivedCase.steps_snapshot.length
+              ? archivedCase.steps_snapshot.map(s => ({ ...s }))
+              : (Array.isArray(archivedCase.steps) ? archivedCase.steps.map(s => ({ ...s })) : []),
+            milestones: Array.isArray(archivedCase.milestones) ? archivedCase.milestones : [],
+            revision: (archivedCase.revision || 1),
+            created_at: archivedCase.created_at || nowIsoReopen,
+            updated_at: nowIsoReopen,
+          };
+        } else {
+          reject(
+            'task_already_completed',
+            `目标「${archivedCase.title || explicitId}」已结案归档，不再接受修改；若因用户否决某版需重开，请附带 reopen_reason / rejection_reason / rejected_artifact_version；若开启全新交付请不传旧 task_id。`,
+            409,
+            { archived_task_id: archivedCase.goal_id || explicitId, terminal_status: archivedCase.terminal_status || 'completed' },
+          );
+        }
+      } else {
+        reject('task_not_found', `Task not found in this Room: ${explicitId}`, 404);
       }
-      reject('task_not_found', `Task not found in this Room: ${explicitId}`, 404);
     }
 
     const isSteward = this.isStewardActor(room, context.actor, existing);
@@ -487,6 +541,19 @@ export class TaskManager {
     const plan = taskPlan(args, existing, {
       ...details, actor, room, nowIso, hasLiveSessions: task => this.taskHasLiveSessions(task),
     });
+    // #20: Block Bots from closing a task while an unresolved contested direction objection specifically bound to this goal is active!
+    if (plan.status === 'completed' && actor.kind === 'bot' && existing?.id && this.platform.cognitionStore?.listDecisions) {
+      const contestedForTask = this.platform.cognitionStore.listDecisions({ room_id: roomId, goal_id: existing.id, limit: 12 })
+        .find(d => d && d.decision_type === 'proposal' && d.proposal_status === 'contested');
+      if (contestedForTask) {
+        reject(
+          'proposal_contested',
+          `目标「${existing.title}」仍存在未解决的方向异议（${contestedForTask.ai_introduced_choice}），暂不可直接结案；请先消解异议或取得用户拍板后再完成。`,
+          409,
+          { proposal_id: contestedForTask.id, objections: (contestedForTask.objections || []).slice(-3) },
+        );
+      }
+    }
     if (plan.status === 'cancelled' && existing) {
       void this.cancel(roomId, existing.id, context.actor).catch(() => {});
       return { room_id: roomId, task_id: existing.id, cancelled: true, task: null };
@@ -497,7 +564,7 @@ export class TaskManager {
       appendMilestone: (task, text, kind) => this.appendMilestone(task, text, kind),
     });
     const saved = this.platform.store.save(taskRecords, record);
-    notifyTaskChange(this, saved, existing, goalScopeChanged, unlocked);
+    notifyTaskChange(this, saved, existing, goalScopeChanged, unlocked, args);
     notifyTaskState(this.platform, roomId, record.id);
     const view = this.view(saved);
     return plan.status === 'completed' ? completionView(this, roomId, record.id, view) : view;
@@ -662,6 +729,25 @@ export class TaskManager {
 
   onRoomActivity(roomId, kind = 'activity', taskId = null) {
     recordRoomActivity(this, roomId, kind, taskId);
+  }
+
+  noteDeterministicProgress(roomId, taskId, { sessionId = null, eventCount = 1, lastError = null, recovered = false } = {}) {
+    if (!roomId || !taskId) return null;
+    const task = this.get(taskId);
+    if (!task || task.room_id !== roomId || !['active', 'waiting'].includes(task.status)) return null;
+    const nowIso = new Date().toISOString();
+    const prev = task.deterministic_progress && typeof task.deterministic_progress === 'object' ? task.deterministic_progress : {};
+    const nextStats = {
+      event_count: (prev.event_count || 0) + eventCount,
+      last_session_id: sessionId || prev.last_session_id || null,
+      last_activity_at: nowIso,
+      ...(lastError ? { last_error: lastError } : recovered ? { last_error: null } : (prev.last_error ? { last_error: prev.last_error } : {})),
+    };
+    return this.platform.store.save(taskRecords, {
+      id: task.id,
+      last_progress_at: nowIso,
+      deterministic_progress: nextStats,
+    });
   }
 
   cancelSyncSubtree(roomId, taskId = null, _actor = { kind: 'user', id: 'user' }, { pauseWakeups = true, includeAllRoomSessions = false } = {}) {

@@ -134,11 +134,79 @@ export function recoverCalls({ store, calls, manager, deliveries, getExec }) {
     for (const row of recoveringSessions) {
       const session = JSON.parse(row.data);
       const call = store.get('platform-calls', session.latest_call_id);
-      if (session.status === 'opening' && call?.status === 'not_submitted') store.save(sessionRecords, { id: session.id, status: 'not_submitted' });
+      const op = session.latest_call_id ? store.get('session-operations', session.latest_call_id) : null;
+      if (session.status === 'opening') {
+        if (op || session.native?.session_id) {
+          store.save(sessionRecords, {
+            id: session.id,
+            status: 'unknown',
+            recovery_status: 'reconcile_needed',
+            waiting_reason: '重启前检测到可能已启动的原生执行记录，恢复后需先核对状态避免重复启动。',
+          });
+        } else if (call?.status === 'not_submitted') {
+          store.save(sessionRecords, { id: session.id, status: 'not_submitted', recovery_status: 'confirmed_not_submitted' });
+        }
+      }
       if (session.control?.stop_status === 'pending') {
         const { affected_targets: _ignored, ...restControl } = session.control;
         store.save(sessionRecords, { id: session.id, control: { ...restControl, state: 'active', stop_status: 'stopped' } });
       }
+    }
+    // Reconcile dispatch blocks recorded during update drain / restart window (P0.5)
+    for (const block of store.list('dispatch-blocks')) {
+      if (!block || block.status !== 'blocked_by_update') continue;
+      const room = block.room_id ? store.get('rooms', block.room_id) : null;
+      const bot = block.bot_id ? store.get(botRecords, block.bot_id) : null;
+      const liveEpoch = block.room_id ? (deliveries.roomStopEpoch?.(block.room_id) ?? 0) : 0;
+      const task = block.task_id ? store.get('room-tasks', block.task_id) : null;
+      const taskInvalid = task && (['completed', 'cancelled', 'stopped'].includes(task.status) || (task.goal_revision || 1) > (block.goal_revision || 1));
+      const authInvalid = !room || room.archivedAt || !bot || bot.archivedAt || bot.enabled === false || !room.members?.includes(bot.id);
+      if (liveEpoch > (block.stop_epoch ?? 0) || taskInvalid || authInvalid) {
+        store.save('dispatch-blocks', {
+          id: block.id,
+          status: 'cancelled_stale',
+          resolved_at: new Date().toISOString(),
+          resolution_reason: liveEpoch > (block.stop_epoch ?? 0)
+            ? '更新期间该群已收到停止指令，取消旧派工安排'
+            : taskInvalid
+              ? '原目标已结束或版本已变更，取消旧派工安排'
+              : '原群或成员权限已变化，取消旧派工安排',
+        });
+        continue;
+      }
+      const existingCall = store.get('platform-calls', block.id);
+      if (existingCall?.session_id && store.get(sessionRecords, existingCall.session_id)) {
+        store.save('dispatch-blocks', {
+          id: block.id,
+          status: 'reattached',
+          session_id: existingCall.session_id,
+          resolved_at: new Date().toISOString(),
+        });
+        continue;
+      }
+      const nowIso = new Date().toISOString();
+      store.save('dispatch-blocks', {
+        id: block.id,
+        status: 'ready_to_resume',
+        resolved_at: nowIso,
+      });
+      const recoveryEvent = store.save('platform-events', {
+        id: `dispatch.recovery:${block.id}`,
+        kind: 'event',
+        type: 'dispatch.recovery',
+        author: { kind: 'platform', id: 'platform' },
+        bot_id: bot.id,
+        space: { kind: 'room', id: room.id },
+        roomId: room.id,
+        time: nowIso,
+        blocked_call_id: block.id,
+        task_id: block.task_id || null,
+        engine: block.engine || null,
+        work_summary: block.work_summary || null,
+        last_confirmed_state: 'not_submitted',
+        guidance: `更新重启已完成。重启前被排空拦下的派工（${block.engine || 'session'}${block.work_summary ? `: ${block.work_summary}` : ''}）经核对确认尚未启动且原授权与目标版本仍有效；请先核对当前群内最新消息，确认仍需推进后再补交一次，不要重复创建。`,
+      });
+      deliveries.enqueue(bot.id, recoveryEvent, [{ id: `dispatch_recovery:${block.id}`, revision: 1, kind: 'dispatch_recovery' }], []);
     }
     const recoveringConvs = store.db.prepare(`SELECT data FROM records WHERE kind='platform-conversations'
       AND (json_extract(data,'$.control.stop_status')='pending' OR json_extract(data,'$.control.state')='paused') ORDER BY created_at,rowid`).all();

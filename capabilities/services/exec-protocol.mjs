@@ -145,8 +145,16 @@ function eventHandler(runner, session, live, { opId, launch, writeLog, cleanRun,
     } else if ((ev.type === 'resolved' || ev.type === 'withdrawn') && ev.id) {
       live.pending = live.pending.filter(p => p.id !== ev.id);
       runner.store.save(operationRecords, { id: opId, status: live.stopping ? 'stopping' : live.pending.length ? 'needs_input' : 'running', pending: live.pending });
-    } else if (ev.type === 'result' && typeof ev.text === 'string' && ev.text.trim()) {
-      live.finalResult = { text: String(cleanRun(ev.text)).slice(0, 32_000), confirmed: ev.confirmed === true };
+    } else if (ev.type === 'result' && (typeof ev.text === 'string' && ev.text.trim() || Array.isArray(ev.artifacts) || Array.isArray(ev.files))) {
+      // #10: Preserve engine-reported artifacts/files alongside result text so execution-receipts & TaskObserver receive real deliverable refs!
+      const rawArtifacts = Array.isArray(ev.artifacts) && ev.artifacts.length
+        ? ev.artifacts
+        : (Array.isArray(ev.files) && ev.files.length ? ev.files : null);
+      live.finalResult = {
+        text: typeof ev.text === 'string' ? String(cleanRun(ev.text)).slice(0, 32_000) : '',
+        confirmed: ev.confirmed === true,
+        ...(rawArtifacts ? { artifacts: rawArtifacts.slice(0, 20) } : {}),
+      };
     } else if (ev.type === 'outcome' && settled(ev.status)) {
       recordOutcome(runner, live, ev, opId, cleanRun, child);
     }

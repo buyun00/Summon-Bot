@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
+import { resolveScopedBotInstructions } from '../../../capabilities/bot-management/service.mjs';
 import { readRoomMemory } from '../../../capabilities/memory/store.mjs';
 import { keyOf } from '../../../capabilities/platform/contract.mjs';
 import { wakeupRecords } from '../../../capabilities/platform/delivery.mjs';
@@ -116,9 +117,18 @@ function formatHistoryLine(msg, currentUserName) {
   return formatRoomMessage(ev, currentUserName, { includeDetails: true });
 }
 
-function buildFirstTurnPrompt({ bot, room, snapshot, projectMemory, currentUserName, batchText, hasWorkspace }) {
+function buildFirstTurnPrompt({ bot, room, snapshot, projectMemory, currentUserName, batchText, hasWorkspace, roomWorkspaces = [] }) {
   const duty = bot.public_duty ? `核心职责：${bot.public_duty}` : '';
-  const instructions = bot.instructions ? `个人风格与指令：\n${bot.instructions.slice(0, 2000)}` : '';
+  // #13 & #15: Pass exact workspaceNames & workspacePaths expected by resolveScopedBotInstructions so current-project paths are NEVER stripped!
+  const wsList = Array.isArray(roomWorkspaces) ? roomWorkspaces : [];
+  const scoped = bot.instructions
+    ? resolveScopedBotInstructions(bot.instructions, {
+        roomName: room?.name || '',
+        workspaceNames: wsList.map(w => w?.name || w?.id).filter(Boolean),
+        workspacePaths: wsList.map(w => w?.path).filter(Boolean),
+      })
+    : { instructions: '' };
+  const instructions = scoped.instructions ? `个人风格与指令：\n${scoped.instructions.slice(0, 2000)}` : '';
   const summaryText = snapshot.summary?.summary ? `【本群前期对话活体摘要】\n${snapshot.summary.summary}` : '';
   const recentMessages = (snapshot.messages || []).slice(-18).map(m => formatHistoryLine(m, currentUserName)).join('\n');
   const workspaceRule = hasWorkspace
@@ -129,9 +139,9 @@ function buildFirstTurnPrompt({ bot, room, snapshot, projectMemory, currentUserN
     `你是工作群「${room.name || room.id}」里的成员「${bot.name}」，正在和 ${currentUserName || '用户'} 进行深度方案讨论。`,
     duty,
     instructions,
-    '【硬边界与只读铁律】',
-    `1. 当前是**硬只读方案讨论模式**：严禁修改任何文件、严禁执行有副作用的写命令或启动外部服务；${workspaceRule}`,
-    `2. 像懂行的真实同事一样直接交流（称呼用户「${currentUserName && currentUserName !== '用户' ? currentUserName : '你'}」），反官腔、反套娃免责声明；从第一性原理彻底推演方案边界、关键取舍、隐患与长期代价。`,
+    '【硬边界与只读研究铁律】',
+    `1. 当前是**硬只读深度研究与方案讨论模式**：严禁修改任何文件、严禁执行有副作用的写命令、严禁另开工程执行线或对外擅自做出范围承诺；所有工程改动仍归属原主对话与原 ADE 会话。${workspaceRule}`,
+    `2. 像懂行的真实同事一样直接交流（称呼用户「${currentUserName && currentUserName !== '用户' ? currentUserName : '你'}」），给出证据、替代方案、分歧与未核实的缺口；把影响取舍的关键理由和分歧直接写进正文，技术明细可折叠。`,
     '3. 【输出防刷屏分层格式（必须遵守）】：',
     '   - 若本轮只是简短回应或追问（约 ≤500 字），直接输出正文即可；',
     '   - 若本轮输出较长的结构化方案、多方案对比表或完整设计稿：先写 3–6 行精炼核心结论、明确工程立场以及需要用户拍板的问题（**待拍板问题必须放在前面，绝不藏在折叠区**），随后独占一行写 `<!-- SUMMON_DETAILS -->`，再在下方展开完整结构化方案、详细推导、表格与源码依据（下方内容将在聊天窗中默认折叠，不刷屏）。',
@@ -243,10 +253,11 @@ export class DeepEngineRunner {
     const room = this.platform.room.room(roomId, bot.id);
     const hasWorkspace = Boolean(room?.attached_workspaces?.length);
     entry.hasWorkspace = hasWorkspace;
-    const sticky = this.deepTrack.get(roomId);
+    // #10: Always pass bot.id to deepTrack.get so concurrent peer researchers never overwrite or read each other's sessions!
+    const sticky = this.deepTrack.get(roomId, Date.now(), bot.id);
     const target = sticky?.lead_bot_id === bot.id && sticky?.backend === 'engine'
       ? sticky.target_snapshot
-      : this.platform.models?.resolveDeepTrack?.(liveBot, { roomId });
+      : this.platform.models?.resolveDeepTrack?.(liveBot, { roomId, needsCodeInspection: hasWorkspace });
 
     if (!target || target.mode !== 'engine') {
       this.fallbackRoutes(inbox, bot, roomId, batch, target?.mode === 'chat' ? target : null, 'target_changed');
@@ -292,8 +303,10 @@ export class DeepEngineRunner {
     try {
       const existingSessionId = sticky?.engine_session_id || null;
       const existingSession = existingSessionId ? this.platform.executions.record({ kind: 'session', id: existingSessionId }) : null;
+      // #10: Verify existingSession actually belongs to THIS bot before reusing!
       const canReuse = Boolean(
         existingSession &&
+        (existingSession.bot_id === bot.id || existingSession.owner?.id === bot.id) &&
         existingSession.internal_deep_discuss === true &&
         existingSession.engine === target.engine_id &&
         existingSession.control?.state === 'active' &&
@@ -353,6 +366,7 @@ export class DeepEngineRunner {
       } else {
         let projectMemory = '';
         try { projectMemory = readRoomMemory(this.platform.dataRoot, roomId)?.content || ''; } catch {}
+        const roomWs = this.platform.roomWorkspaces?.(roomId)?.all || [];
         const prompt = buildFirstTurnPrompt({
           bot: botWithInstructions,
           room,
@@ -361,6 +375,7 @@ export class DeepEngineRunner {
           currentUserName,
           batchText: batchLines,
           hasWorkspace,
+          roomWorkspaces: roomWs,
         });
         const resourceRefs = collectBatchResourceRefs(batch, msgById, room, true);
         const { record: call } = this.platform.calls.begin('open_session', execContext);
@@ -393,7 +408,7 @@ export class DeepEngineRunner {
           entry.sessionId = activeSessionId;
           this.bySessionId.set(activeSessionId, entry);
         }
-        this.deepTrack.updateEngineSession(roomId, { sessionId: activeSessionId });
+        this.deepTrack.updateEngineSession(roomId, { sessionId: activeSessionId, botId: bot.id });
         if (terminal.has(openRes?.status)) immediateFacts = openRes;
       }
 
@@ -408,7 +423,7 @@ export class DeepEngineRunner {
       if (facts?.status !== 'completed' || (!formatted.text && !formatted.details)) {
         const failCode = facts?.code || (facts?.status === 'stopped' ? 'execution_interrupted' : 'deep_engine_failed');
         if (failCode === 'execution_interrupted' || facts?.status === 'stopped') return;
-        this.deepTrack.resetEngineSession(roomId);
+        this.deepTrack.resetEngineSession(roomId, bot.id);
         if (['quota_exhausted', 'auth_expired', 'exec_timeout', 'deep_engine_failed'].includes(failCode)) {
           this.platform.models?.markDeepCooldown?.(target.candidate_key, failCode);
         }
@@ -417,11 +432,31 @@ export class DeepEngineRunner {
       }
 
       const originMsg = batch.find(r => r.event?.author?.kind === 'user')?.event_id || batch.at(-1)?.event_id || null;
-      const sendReceipt = this.platform.room.send(roomId, {
-        text: formatted.text,
-        ...(formatted.details ? { details: formatted.details } : {}),
-        ...(originMsg ? { origin_message_id: originMsg } : {}),
-      }, bot.id);
+      const isInternalResearchWork = batch.every(r => r.fast_read_work_kind === 'research');
+      let sendReceipt = null;
+      if (isInternalResearchWork && this.platform.tasks?.enqueueStewardEvent) {
+        // #09: Research work-conversation findings return privately to THIS Bot's core main conversation instead of bypassing main with public room.send!
+        const roomRec = this.platform.store?.get?.('rooms', roomId);
+        if (roomRec) {
+          this.platform.tasks.enqueueStewardEvent(roomRec, bot.id, {
+            id: `research_findings:${roomId}:${bot.id}:${Date.now()}`,
+            type: 'research.findings',
+            session_id: activeSessionId,
+            origin_message_id: originMsg,
+            summary: formatted.text.slice(0, 600),
+            ...(formatted.details ? { details: formatted.details.slice(0, 4000) } : {}),
+            guidance: '只读深度研究已完成并传回证据、分歧与缺口；请由你的核心主对话结合群状态与用户原话决定公开发言、纠偏或后续行动。',
+            revision: 1,
+          });
+          this.runtime?.wake?.();
+        }
+      } else {
+        sendReceipt = this.platform.room.send(roomId, {
+          text: formatted.text,
+          ...(formatted.details ? { details: formatted.details } : {}),
+          ...(originMsg ? { origin_message_id: originMsg } : {}),
+        }, bot.id);
+      }
       const sentSeq = sendReceipt?.message?.sequence;
       const newSyncedSeq = Math.max(maxBatchSeq, Number.isSafeInteger(sentSeq) ? sentSeq : 0);
 
@@ -456,7 +491,7 @@ export class DeepEngineRunner {
         }
       }
 
-      this.deepTrack.updateEngineSession(roomId, { sessionId: activeSessionId, syncedSeq: newSyncedSeq });
+      this.deepTrack.updateEngineSession(roomId, { sessionId: activeSessionId, syncedSeq: newSyncedSeq, botId: bot.id });
       if (target.tank_id && Number.isFinite(beforePct)) {
         const afterPct = this.platform.models?.tankPercentFor?.(target.tank_id);
         if (Number.isFinite(afterPct)) {
@@ -479,7 +514,7 @@ export class DeepEngineRunner {
       if (entry.controller.signal.aborted || ['execution_interrupted', 'bot_paused', 'updating', 'runtime_closed', 'cancelled'].includes(error?.code)) {
         return;
       }
-      this.deepTrack.resetEngineSession(roomId);
+      this.deepTrack.resetEngineSession(roomId, bot.id);
       if (target?.candidate_key) {
         this.platform.models?.markDeepCooldown?.(target.candidate_key, error?.code || 'launch_failed');
       }

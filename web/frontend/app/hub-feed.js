@@ -36,7 +36,7 @@ export function buildHubIdeaVirtual(idea) {
     ideaId: idea.id,
     idea,
     senderId: eggId,
-    senderName: idea.source_bot_name || nameOf(eggId) || 'EggBot',
+    senderName: idea.source_bot_name || nameOf(eggId) || 'Summon',
     sourceRoomId: idea.room_id || null,
     sourceRoomName: idea.source_room_name || (idea.room_id ? roomById(idea.room_id)?.name : '') || '',
     createdAt: idea.updated_at || idea.created_at || new Date().toISOString(),

@@ -24,11 +24,48 @@ export function authorizeInput(executions, args, context, { target, kind, curren
       }
     }
     const linkedTask = current.task_id ? executions.platform.tasks?.get?.(current.task_id) : null;
-    // Automatically align session goal_revision with latest task revision during normal evolution
-    capturedGoalRevision = Math.max(
-      Number.isSafeInteger(current.goal_revision) ? current.goal_revision : 1,
-      Number.isSafeInteger(linkedTask?.goal_revision) ? linkedTask.goal_revision : 1,
+    const liveGoalRevision = Number.isSafeInteger(linkedTask?.goal_revision)
+      ? linkedTask.goal_revision
+      : (Number.isSafeInteger(current.goal_revision) ? current.goal_revision : 1);
+    const expectedGoalRevision = Number.isSafeInteger(Number(args.expected_goal_revision))
+      ? Number(args.expected_goal_revision)
+      : (Number.isSafeInteger(Number(args.goal_revision)) ? Number(args.goal_revision) : null);
+    const liveStopEpoch = sessionRoomId ? (executions.platform.deliveries?.roomStopEpoch?.(sessionRoomId) ?? 0) : null;
+
+    // P4.2 unified boundary check BEFORE advancing version or staging any files:
+    // Checks stale expected_goal_revision, stop_epoch, discuss_only scope, and pending/contested broad proposals
+    // even when another Bot appends work onto an existing ADE session!
+    // #05: Only inherit current.sample_scope if no new contested/pending proposal arrived AFTER this sample session started.
+    const inheritedSampleValid = Boolean(current.sample_scope === true) && !(
+      sessionRoomId && (executions.platform.cognitionStore?.listDecisions?.({ room_id: sessionRoomId, limit: 16 }) || []).some(d =>
+        d && d.decision_type === 'proposal'
+        && ['pending_review', 'contested', 'rejected'].includes(d.proposal_status)
+        && (!d.goal_id || !current.task_id || d.goal_id === current.task_id)
+        && Date.parse(d.created_at || '') > Date.parse(current.created_at || ''),
+      )
     );
+    if (kind !== 'reply') {
+      const isSessionOwner = context.actor.kind === 'bot' && (current.owner?.id === context.actor.id || current.bot_id === context.actor.id);
+      const isInFlightSteer = kind === 'steer' && executions.platform.isActiveSession(current) && (args.interrupt === true || isSessionOwner);
+      const proposalBoundary = executions.platform.cognitionStore?.checkExecutionProposalBoundary?.({
+        roomId: sessionRoomId,
+        goalId: current.task_id || null,
+        actor: context.actor,
+        access: current.access || null,
+        isSample: Boolean(args.sample_scope === true || inheritedSampleValid || current.experiment_id),
+        isInFlightSteer,
+        experimentId: current.experiment_id || null,
+        turnId: context.origin?.run_id || null,
+        expectedGoalRevision: args.acknowledge_goal_revision === true ? null : expectedGoalRevision,
+        liveGoalRevision,
+        stopEpoch: Number.isSafeInteger(Number(args.stop_epoch)) ? Number(args.stop_epoch) : null,
+        liveStopEpoch,
+      });
+      if (proposalBoundary && !proposalBoundary.allowed) {
+        reject(proposalBoundary.code || 'proposal_review_pending', proposalBoundary.reason, 409, proposalBoundary);
+      }
+    }
+    capturedGoalRevision = liveGoalRevision;
     if (kind !== 'reply' && context.actor.kind === 'bot' && sessionRoomId && current.access !== 'read') {
       const lockedGate = executions.platform.tasks?.findLockedGateForRoom?.(sessionRoomId, current.task_id || null);
       if (lockedGate && !release_message_id) {
@@ -108,13 +145,44 @@ export function submissionGuard(executions, state) {
       executions.platform.assertRunAllowed(context, { allowUser: true });
       if (target.kind === 'session') {
         assertCurrentSession(executions, latest, state);
+        if (kind !== 'reply') {
+          const liveTask = latest.task_id ? executions.platform.tasks?.get?.(latest.task_id) : null;
+          const liveGoalRev = Number.isSafeInteger(liveTask?.goal_revision) ? liveTask.goal_revision : (latest.goal_revision ?? 1);
+          const isSessionOwner = context.actor.kind === 'bot' && (latest.owner?.id === context.actor.id || latest.bot_id === context.actor.id);
+          const isInFlightSteer = kind === 'steer' && executions.platform.isActiveSession(latest) && (state.args?.interrupt === true || isSessionOwner);
+          const boundary = executions.platform.cognitionStore?.checkExecutionProposalBoundary?.({
+            roomId: sessionRoomId,
+            goalId: latest.task_id || null,
+            actor: context.actor,
+            access: latest.access || null,
+            isSample: Boolean(state.args?.sample_scope === true || latest.sample_scope === true || latest.experiment_id),
+            isInFlightSteer,
+            experimentId: latest.experiment_id || null,
+            turnId: context.origin?.run_id || null,
+            expectedGoalRevision: state.args?.acknowledge_goal_revision === true ? null : callGoalRevision,
+            liveGoalRevision: liveGoalRev,
+            stopEpoch: callStopEpoch,
+            liveStopEpoch: sessionRoomId ? (executions.platform.deliveries?.roomStopEpoch?.(sessionRoomId) ?? 0) : null,
+          });
+          if (boundary && !boundary.allowed) {
+            reject(boundary.code || 'proposal_review_pending', boundary.reason, 409, boundary);
+          }
+        }
         const unlockedId = releaseInputGate(executions, latest, state);
         if (unlockedId !== null) unlockedInSubmitTaskId = unlockedId;
       }
+      // #06: Do NOT advance delivered_goal_revision inside beforeSubmit before actual stdin/process submission succeeds!
       if (target.kind === 'session' && kind === 'next' && !executions.platform.isActiveSession(latest)) {
-        executions.store.save(sessionRecords, { id: target.id, status: 'submitted', latest_call_id: call.id, stop_epoch: callStopEpoch, goal_revision: callGoalRevision });
+        executions.store.save(sessionRecords, {
+          id: target.id, status: 'submitted', latest_call_id: call.id, stop_epoch: callStopEpoch,
+          goal_revision: callGoalRevision,
+        });
       } else if (target.kind === 'session' && sessionRoomId && ((latest.stop_epoch ?? 0) < callStopEpoch || (latest.goal_revision ?? 1) < callGoalRevision)) {
-        executions.store.save(sessionRecords, { id: target.id, stop_epoch: Math.max(latest.stop_epoch ?? 0, callStopEpoch), goal_revision: callGoalRevision });
+        executions.store.save(sessionRecords, {
+          id: target.id,
+          stop_epoch: Math.max(latest.stop_epoch ?? 0, callStopEpoch),
+          goal_revision: callGoalRevision,
+        });
       }
       executions.bindSubmission(call.id, target.kind === 'session' ? latest : null, context);
     });
@@ -126,10 +194,90 @@ export function submissionGuard(executions, state) {
   };
 }
 
+function buildGoalRevisionDeltaBlock(packet, prevRev, nextRev, snapPath, task) {
+  const lines = [`[目标版本与需求变更同步 g${prevRev} -> g${nextRev}]`];
+  if (task?.title) lines.push(`- 当前目标：${task.title}${task.done_criteria ? `（完成标准：${task.done_criteria}）` : ''}`);
+  const changes = Array.isArray(task?.constraint_changes)
+    ? task.constraint_changes.filter(c => (c.goal_revision || 0) > prevRev).slice(-4)
+    : [];
+  if (changes.length) {
+    lines.push('- 新增/调整记录：');
+    for (const c of changes) {
+      lines.push(`  - g${c.goal_revision}: ${c.title || ''}${c.done_criteria ? ` / ${c.done_criteria}` : ''}${c.note ? `（${c.note}）` : ''}`);
+    }
+  }
+  const constraints = Array.isArray(packet?.active_constraints) ? packet.active_constraints.slice(-8) : [];
+  if (constraints.length) {
+    lines.push('- 当前仍生效的约束：');
+    for (const c of constraints) lines.push(`  - ${c.text || c}`);
+  }
+  const originals = Array.isArray(packet?.user_originals) ? packet.user_originals.slice(-4) : [];
+  if (originals.length) {
+    lines.push('- 相关用户原话引用：');
+    for (const u of originals) {
+      lines.push(`  - [${String(u.message_id || '').slice(0, 8)}${u.is_correction ? '/纠偏' : ''}] ${String(u.text || '').slice(0, 220)}`);
+    }
+  }
+  const rejected = Array.isArray(packet?.rejected_approaches) ? packet.rejected_approaches.slice(-4) : [];
+  if (rejected.length) {
+    lines.push('- 已撤销/否决的做法（请勿沿用）：');
+    for (const r of rejected) lines.push(`  - ${r.summary || r.rejection_reason || r.choice}${r.reason ? `（原因：${r.reason}）` : ''}`);
+  }
+  const unsettled = Array.isArray(packet?.unsettled_choices) ? packet.unsettled_choices.slice(-4) : [];
+  if (unsettled.length) {
+    lines.push('- 尚未最终拍板的选择（先勿按单边假设全面铺开）：');
+    for (const u of unsettled) lines.push(`  - ${u.choice} [${u.status}]`);
+  }
+  if (snapPath) lines.push(`- 最新完整一手快照已写入：${snapPath}`);
+  return lines.join('\n');
+}
+
 export function effectiveInput(executions, current, {
   target, kind, input, resource_refs, context, callGoalRevision, sessionRoomId, callStopEpoch,
 }) {
   let effectiveInput = input;
+  let preparedGoalRevision = null;
+  const attachText = (val, note) => {
+    if (!note) return val;
+    if (typeof val === 'string') return `${val}\n\n${note}`;
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      return { ...val, text: `${val.text || ''}\n\n${note}`.trim() };
+    }
+    return { text: `${String(val ?? '')}\n\n${note}`.trim() };
+  };
+  // P4.3: Deliver explicit goal_revision delta directly in-band whenever goal_revision advanced past last delivered version!
+  // #06: Only mark preparedGoalRevision when delta was actually assembled (or no delta was needed); if assembly fails, leave null so next retry re-attempts!
+  if (target.kind === 'session' && kind !== 'reply' && current.engine !== 'pi' && executions.platform.cognitionResolver) {
+    const prevDelivered = Number.isSafeInteger(current.delivered_goal_revision) ? current.delivered_goal_revision : 0;
+    const needsDelta = callGoalRevision > prevDelivered && (prevDelivered > 0 || callGoalRevision > 1);
+    if (needsDelta) {
+      try {
+        const linkedTask = current.task_id ? executions.platform.tasks?.get?.(current.task_id) : null;
+        const packet = executions.platform.cognitionResolver.assembleWorkerPacket({
+          actor: context.actor,
+          session: current,
+          task: linkedTask,
+          roomId: sessionRoomId,
+          goalRevision: callGoalRevision,
+        });
+        const snap = executions.platform.cognitionResolver.writeSessionSnapshotFile(current, packet);
+        const deltaNote = buildGoalRevisionDeltaBlock(packet, prevDelivered, callGoalRevision, snap?.path || null, linkedTask);
+        effectiveInput = attachText(effectiveInput, deltaNote);
+        if (snap?.path) {
+          effectiveInput = typeof effectiveInput === 'string'
+            ? { text: effectiveInput, cognition_snapshot_path: snap.path }
+            : (effectiveInput && typeof effectiveInput === 'object' && !Array.isArray(effectiveInput)
+              ? { ...effectiveInput, cognition_snapshot_path: snap.path }
+              : effectiveInput);
+        }
+        preparedGoalRevision = callGoalRevision;
+      } catch {
+        preparedGoalRevision = null;
+      }
+    } else if (callGoalRevision > prevDelivered) {
+      preparedGoalRevision = callGoalRevision;
+    }
+  }
   // Re-issue a fresh short-lived cognition query token on `kind: 'next'` since ended turns revoke prior tokens
   if (target.kind === 'session' && kind === 'next' && current.engine !== 'pi' && executions.platform.cognitionResolver) {
     try {
@@ -155,9 +303,11 @@ export function effectiveInput(executions, current, {
       ? `- workspace_file ${r.workspace_id}:${r.path}`
       : `- ${r.kind}:${r.id}`).join('\n');
     const note = `\n\n[随本轮追加附带的资源引用（请直接调 read 查看）]\n${refLines}`;
-    effectiveInput = typeof input === 'string'
-      ? `${input}${note}`
-      : (input && typeof input === 'object' && !Array.isArray(input) ? { ...input, text: `${input.text || ''}${note}` } : input);
+    effectiveInput = typeof effectiveInput === 'string'
+      ? `${effectiveInput}${note}`
+      : (effectiveInput && typeof effectiveInput === 'object' && !Array.isArray(effectiveInput)
+        ? { ...effectiveInput, text: `${effectiveInput.text || ''}${note}` }
+        : effectiveInput);
   }
-  return effectiveInput;
+  return { payload: effectiveInput, preparedGoalRevision };
 }

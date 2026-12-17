@@ -118,7 +118,7 @@ const createRoomOpeningMessage = {
 const mReadRef = mObj({ kind: text, id: text }, ['kind']);
 const mSendMessage = mObj({
   to: { type: 'string', description: 'Optional target Room id/name (omit to send to current Room).' },
-  text: { type: 'string', description: 'Concise user-facing plain text (1–3 sentences). Server-enforced REQUIRED (non-empty) whenever attaching prompt or setting awaiting_reply:true — never leave text blank or hide the decision/question inside collapsed details.' },
+  text: { type: 'string', description: 'User-facing plain text (keep progress brief; explain decision rationale, trade-offs, or disagreements clearly when they matter). Server-enforced REQUIRED (non-empty) whenever attaching prompt or setting awaiting_reply:true — never leave text blank or hide the decision/question inside collapsed details.' },
   details: { type: 'string', description: 'Technical details / peer handoff (COLLAPSED by default in UI; NEVER put questions or decision lists awaiting the user inside details). Omit text for silent peer-only handoffs.' },
   attachments: array(text),
   references: array(mRef),
@@ -142,13 +142,13 @@ const model = { anyOf: [
     connection_id: text,
     id: text,
     thinking_level: nullableText,
-    purposes: object({ fast_read: purposeModelOverride, task_observer: purposeModelOverride, conversation: purposeModelOverride, pi_session: purposeModelOverride, reflection: purposeModelOverride }),
+    purposes: object({ fast_read: purposeModelOverride, task_observer: purposeModelOverride, room_dream: purposeModelOverride, conversation: purposeModelOverride, pi_session: purposeModelOverride, reflection: purposeModelOverride }),
   }, ['mode', 'connection_id']),
   object({
     connection_id: text,
     id: text,
     thinking_level: nullableText,
-    purposes: object({ fast_read: purposeModelOverride, task_observer: purposeModelOverride, conversation: purposeModelOverride, pi_session: purposeModelOverride, reflection: purposeModelOverride }),
+    purposes: object({ fast_read: purposeModelOverride, task_observer: purposeModelOverride, room_dream: purposeModelOverride, conversation: purposeModelOverride, pi_session: purposeModelOverride, reflection: purposeModelOverride }),
   }, ['connection_id']),
   { type: 'null' },
 ] };
@@ -168,17 +168,18 @@ export const roomTools = [
   ['read', 'Read an object, history/output (session defaults to latest tail without cursor), file/attachment (supports viewing images directly), workspace file/dir (supports viewing PNG/JPEG/WebP/GIF images directly; put path/directory at top level, not inside ref), knowledge, capability, Bot folder, Room playbook ({kind:"room",id?}, path:"playbook.md"), host profile/experience ({kind:"user",id:"user"}, path:"host-profile.md"|"host-experience.md"), or engine file. Supports 8-char short ids and #seq.',
     mObj({ ref: mReadRef, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['ref']),
     object({ ref, path: text, directory: text, revision: { type: 'integer', minimum: 1 }, cursor: text, limit: { type: 'integer', minimum: 1, maximum: 100 } }, ['ref'])],
-  ['send', 'Publish a non-empty Room message (`message:{text?,details?,...}`). Omit `to` to send to current Room. Put concise user text in `text` (1–3 sentences); `details` is COLLAPSED by default for technical/peer handoffs (omit `text` for silent peer handoffs; NEVER hide user decisions/questions inside `details`). Before sending `prompt` (`secret`/`confirm`/`permission`) or asking the user for credentials/entries/manual steps, exhaust local tools, vault/capability lookup, local history/memory, and main-chat native tools first, and state what was checked in 1 sentence. When genuinely waiting on the user to confirm/choose/approve, attach `prompt` (`confirm`/`permission`/`question`/`secret`) WITH 1–2 sentences of `text` (server-enforced non-empty `text` required); for genuine blocking open-text questions set `awaiting_reply:true` WITH non-empty `text` (never on polite closing remarks). Use `close_prompts` when earlier open prompts in this Room are already answered in prose or superseded. In non-Summon rooms, pass `surface_to_summon:true` (or a 1-sentence summary) for milestone deliveries, external event reports, or alerts while the user is away (pass `false` to suppress; blocking prompts/awaiting_reply surface automatically as live bubbles). Set `end_turn:true` when done with tools this turn.',
+  ['send', 'Publish a non-empty Room message (`message:{text?,details?,...}`). Omit `to` to send to current Room. Put user-facing conclusions, key trade-offs, and disagreements directly in `text` (keep routine progress crisp); `details` is COLLAPSED by default for technical/peer handoffs (omit `text` for silent peer handoffs; NEVER hide user decisions/questions inside `details`). Before sending `prompt` (`secret`/`confirm`/`permission`) or asking the user for credentials/entries/manual steps, exhaust local tools, vault/capability lookup, local history/memory, and main-chat native tools first, and state what was checked concisely. When genuinely waiting on the user to confirm/choose/approve, attach `prompt` (`confirm`/`permission`/`question`/`secret`) WITH non-empty `text`; for genuine blocking open-text questions set `awaiting_reply:true` WITH non-empty `text` (never on polite closing remarks). Use `close_prompts` when earlier open prompts in this Room are already answered in prose or superseded. In non-Summon rooms, pass `surface_to_summon:true` (or a concise summary) for milestone deliveries, external event reports, or alerts while the user is away (pass `false` to suppress; blocking prompts/awaiting_reply surface automatically as live bubbles). Set `end_turn:true` when done with tools this turn.',
     mObj({ message: mSendMessage }, ['message']),
     object({ to: roomOrId, ...roomMessageFields }),
     sendPlatformArgs],
-  ['save_file', 'Save UTF-8 text or copy a File/Workspace source into a Room, Workspace, knowledge ({kind:"knowledge",id:"shared"}), Bot/capability/engine folder, or host profile ({kind:"user",id:"user"}, path:"host-profile.md", lead/EggBot only). Use record_memory (not save_file) for project playbooks and host-experience.md. Never write secrets.',
+  ['save_file', 'Save UTF-8 text or copy a File/Workspace source into a Room, Workspace, knowledge ({kind:"knowledge",id:"shared"}), Bot/capability/engine folder, or host profile ({kind:"user",id:"user"}, path:"host-profile.md", Summon/lead only). Use record_memory (not save_file) for project playbooks and host-experience.md. Never write secrets.',
     mObj({
       space: mRef,
       path: text,
       content_or_source: { description: 'UTF-8 string, {text}, {source:{kind:"file",id}}, or {source:{kind:"workspace",id},path} (direct copy works into both Room and Workspace targets).' },
       revision: integer,
       sources: array(mRef),
+      sample_scope: flag,
     }, ['space', 'path', 'content_or_source']),
     object({
       space: ref,
@@ -191,6 +192,7 @@ export const roomTools = [
       ] },
       revision: integer,
       sources: array(ref),
+      sample_scope: flag,
     }, ['space', 'path', 'content_or_source'])],
   ['create_bot', 'Create a standalone Bot folder (name, public_duty, instructions, optional model, role_id, env_slots).',
     mObj({ name: text, public_duty: text, instructions: text, model: mModel, role_id: oneOf(...roleIds), env_slots: array(text) }, ['name']),
@@ -230,7 +232,7 @@ export const roomTools = [
         }),
       ] },
     }, ['bot', 'revision'])],
-  ['create_room', 'Create a Room with members, optional title, attached_workspaces (external host code/project directories; every Room also gets its own automatic default Room workspace for Summon docs/refs/artifacts), lead_bot, origin_room (auto-defaults to current Room when called from a Room), initiative_policy, room_presentation, and opening_message. When called from a Room with opening_message, the platform automatically delivers the kickoff to the new Room’s mentioned members or lead clone (and EggBot if unstaffed) so work runs inside the new Room — do NOT also open or continue work sessions for that new Room in the origin Room.',
+  ['create_room', 'Create a Room with members, optional title, attached_workspaces (external host code/project directories; every Room also gets its own automatic default Room workspace for Summon docs/refs/artifacts), lead_bot, origin_room (auto-defaults to current Room when called from a Room), initiative_policy, room_presentation, and opening_message. When called from a Room with opening_message, the platform automatically delivers the kickoff to the new Room’s mentioned members or Summon lead so work runs inside the new Room — do NOT also open or continue work sessions for that new Room in the origin Room.',
     mObj({
       members: array(text),
       title: text,

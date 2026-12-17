@@ -29,8 +29,9 @@ const view = {
 
 const kinds = { codex: 'Codex 订阅', grok: 'Grok 订阅', api: '通用 API' };
 const roleMeta = [
-  { key: 'fast_read', title: '快读', managedThinking: true },
+  { key: 'fast_read', title: '快读' },
   { key: 'task_observer', title: '任务监督', optionalFollowFast: true, managedThinking: true },
+  { key: 'room_dream', title: '后台记忆整理', optionalFollowFast: true },
   { key: 'conversation', title: '主对话' },
   { key: 'pi_session', title: '独立 Pi' },
 ];

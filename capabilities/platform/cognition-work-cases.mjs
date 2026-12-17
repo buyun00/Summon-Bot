@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { workCaseRecords, redactText, cleanShort } from './cognition-evidence.mjs';
+import { buildOriginalRequestSnapshot, isDegradedOriginalSnapshot, resolveGoalOrigins } from './cognition-origin.mjs';
 
 export function getWorkCase(cognition, goalOrCaseId) {
   if (!goalOrCaseId) return null;
@@ -16,17 +17,55 @@ export function listWorkCases(cognition, { room_id = null, limit = 100 } = {}) {
     .slice(0, limit);
 }
 
-function originalRequest(task, existing, originMessage, nowIso) {
-  return existing?.original_request_snapshot || (originMessage ? {
-    message_id: originMessage.id,
-    sender_id: originMessage.senderId || 'user',
-    text: redactText(originMessage.content || '', 2000),
-    attachments: Array.isArray(originMessage.attachments)
-      ? originMessage.attachments.map(a => ({ id: a.id, name: a.name, mimeType: a.mimeType })).slice(0, 32)
-      : [],
-    observed_at: originMessage.createdAt || task.created_at || nowIso,
-    learned_at: task.created_at || nowIso,
-  } : (task.original_request_snapshot || null));
+function originalRequest(cognition, task, existing, originMessage, nowIso) {
+  const existingSnap = existing?.original_request_snapshot || null;
+  if (existingSnap && !isDegradedOriginalSnapshot(existingSnap)) {
+    return {
+      snapshot: existingSnap,
+      goalOriginMessageId: existing?.goal_origin_message_id || existingSnap.message_id || null,
+      triggerMessageId: task?.trigger_message_id || existing?.trigger_message_id || task?.origin_message_id || null,
+      gap: false,
+    };
+  }
+  const taskSnap = task?.original_request_snapshot || null;
+  if (taskSnap && !isDegradedOriginalSnapshot(taskSnap)) {
+    return {
+      snapshot: taskSnap,
+      goalOriginMessageId: task?.goal_origin_message_id || taskSnap.message_id || null,
+      triggerMessageId: task?.trigger_message_id || existing?.trigger_message_id || task?.origin_message_id || null,
+      gap: false,
+    };
+  }
+  const roomId = task?.room_id || task?.origin_room?.id || existing?.room_id || null;
+  const resolved = resolveGoalOrigins(cognition.store, {
+    roomId,
+    originMessageId: originMessage?.id || task?.origin_message_id || existing?.origin_message_id || null,
+    triggerMessageId: task?.trigger_message_id || existing?.trigger_message_id || originMessage?.id || null,
+    task: task?.room_id ? task : null,
+    session: task?.engine ? task : null,
+  });
+  if (resolved.goal_origin_message) {
+    return {
+      snapshot: buildOriginalRequestSnapshot(resolved.goal_origin_message, task?.created_at || existing?.created_at, nowIso),
+      goalOriginMessageId: resolved.goal_origin_message_id,
+      triggerMessageId: resolved.trigger_message_id,
+      gap: false,
+    };
+  }
+  if (originMessage && !isDegradedOriginalSnapshot(buildOriginalRequestSnapshot(originMessage, task?.created_at, nowIso))) {
+    return {
+      snapshot: buildOriginalRequestSnapshot(originMessage, task?.created_at, nowIso),
+      goalOriginMessageId: originMessage.id,
+      triggerMessageId: resolved.trigger_message_id || originMessage.id,
+      gap: false,
+    };
+  }
+  return {
+    snapshot: existingSnap || taskSnap || null,
+    goalOriginMessageId: null,
+    triggerMessageId: resolved.trigger_message_id || task?.origin_message_id || null,
+    gap: true,
+  };
 }
 
 function mergeTurns(existing, sessions, nowIso) {
@@ -63,7 +102,8 @@ function saveWorkCase(cognition, task, id, {
   reason, terminalStatus, originMessage, sessions, usabilityStatus, verifiedScope, capabilityTags, nowIso,
 }) {
   const existing = cognition.store.get(workCaseRecords, id);
-  const origSnap = originalRequest(task, existing, originMessage, nowIso);
+  const origResolved = originalRequest(cognition, task, existing, originMessage, nowIso);
+  const origSnap = origResolved.snapshot;
   const mergedSessionIds = [...new Set([
     ...(existing?.session_ids || []),
     ...(Array.isArray(task.session_ids) ? task.session_ids : []),
@@ -77,8 +117,11 @@ function saveWorkCase(cognition, task, id, {
     ? task.constraint_changes
     : (existing?.constraint_changes || []);
   const existingTurns = mergeTurns(existing, sessions, nowIso);
-  const resolvedTerminal = terminalStatus
-    || (['completed', 'cancelled', 'failed', 'stopped'].includes(task.status) ? task.status : existing?.terminal_status || null);
+  // #11: When a reopened task returns to active/waiting, clear stale terminal_status & archived_at instead of keeping 'completed'!
+  const isReopenedActive = !terminalStatus && ['active', 'waiting'].includes(task.status);
+  const resolvedTerminal = isReopenedActive
+    ? null
+    : (terminalStatus || (['completed', 'cancelled', 'failed', 'stopped'].includes(task.status) ? task.status : existing?.terminal_status || null));
   const reworkCount = existingTurns.filter(t => t.status === 'failed' || t.is_repair === true).length;
   const firstPassTurn = existingTurns.find(t => t.first_pass) || existingTurns[0] || null;
   const tags = [...new Set([
@@ -96,7 +139,10 @@ function saveWorkCase(cognition, task, id, {
     source_kind: task.source_kind || existing?.source_kind || 'user',
     mandate_id: task.mandate_id || existing?.mandate_id || null,
     mandate_version: task.mandate_version ?? existing?.mandate_version ?? null,
-    origin_message_id: task.origin_message_id || existing?.origin_message_id || null,
+    origin_message_id: origResolved.goalOriginMessageId || task.origin_message_id || existing?.origin_message_id || null,
+    goal_origin_message_id: origResolved.goalOriginMessageId || existing?.goal_origin_message_id || null,
+    trigger_message_id: origResolved.triggerMessageId || existing?.trigger_message_id || null,
+    original_request_gap: origResolved.gap,
     title: cleanShort(task.title || existing?.title || 'Untitled Goal', 140),
     intent: task.intent || existing?.intent || 'execute',
     done_criteria: redactText(task.done_criteria || existing?.done_criteria || '', 600),
@@ -116,7 +162,7 @@ function saveWorkCase(cognition, task, id, {
     capability_tags: tags,
     archive_reason: reason,
     archive_pending: false,
-    archived_at: resolvedTerminal ? (existing?.archived_at || nowIso) : (existing?.archived_at || null),
+    archived_at: isReopenedActive ? null : (resolvedTerminal ? (existing?.archived_at || nowIso) : (existing?.archived_at || null)),
     revision: (existing?.revision || 0) + 1,
     created_at: existing?.created_at || task.created_at || nowIso,
     updated_at: nowIso,
@@ -227,10 +273,11 @@ export function recordEngineTurnReceipt(cognition, session, callId, facts = {}) 
     const sessionIds = [...new Set([...(existing?.session_ids || []), session.id])];
     const reworkCount = turns.filter(t => t.status === 'failed' || t.is_repair).length;
     const originMessageId = existing?.origin_message_id || session.origin_message_id || null;
-    const originMessage = !existing?.original_request_snapshot && originMessageId
+    const originMessage = originMessageId
       ? cognition.store.get('messages', originMessageId)
       : null;
-    const origSnap = originalRequest(session, existing, originMessage, nowIso);
+    const origResolved = originalRequest(cognition, session, existing, originMessage, nowIso);
+    const origSnap = origResolved.snapshot;
     const resolvedTerminal = isStandaloneSession && isTerminalFact
       ? factStatus
       : (existing?.terminal_status ?? null);
@@ -251,7 +298,10 @@ export function recordEngineTurnReceipt(cognition, session, callId, facts = {}) 
       owner_bot_id: existing?.owner_bot_id || session.owner?.id || session.bot_id || null,
       intent: existing?.intent || (session.access === 'read' ? 'inquiry' : 'execute'),
       title: existing?.title || cleanShort(session.work_summary || `Session ${session.id.slice(0, 8)}`, 140),
-      origin_message_id: originMessageId,
+      origin_message_id: origResolved.goalOriginMessageId || originMessageId,
+      goal_origin_message_id: origResolved.goalOriginMessageId || existing?.goal_origin_message_id || null,
+      trigger_message_id: origResolved.triggerMessageId || session.trigger_message_id || existing?.trigger_message_id || null,
+      original_request_gap: origResolved.gap,
       ...(origSnap ? { original_request_snapshot: origSnap } : {}),
       session_ids: sessionIds,
       turns: turns.slice(-60),
@@ -278,6 +328,13 @@ export function recordWorkCaseFeedback(cognition, goalOrCaseId, {
   source_id = null,
   usability_status = null,
   verified_scope = null,
+  artifact_version = null,
+  result_id = null,
+  result_revision = null,
+  chosen_direction = null,
+  rejection_reason = null,
+  follow_up_change = null,
+  user_message_id = null,
   observed_at = new Date().toISOString(),
 } = {}) {
   const wc = cognition.getWorkCase(goalOrCaseId);
@@ -287,23 +344,74 @@ export function recordWorkCaseFeedback(cognition, goalOrCaseId, {
     const current = cognition.store.get(workCaseRecords, wc.id);
     if (!current) return null;
     const list = Array.isArray(current.user_feedback) ? [...current.user_feedback] : [];
-    if (source_id && list.some(f => f.source_kind === source_kind && f.source_id === source_id && f.aspect === aspect)) {
-      return current;
+    const cleanAspect = ['topic', 'scope', 'quality', 'style', 'timing', 'direction'].includes(aspect) ? aspect : 'quality';
+    const cleanPolarity = ['positive', 'negative', 'correction', 'unknown'].includes(polarity) ? polarity : 'unknown';
+    const existingIdx = source_id
+      ? list.findIndex(f => f.source_kind === source_kind && f.source_id === source_id && f.aspect === cleanAspect)
+      : -1;
+    let entry;
+    if (existingIdx >= 0) {
+      // #21: Merge newly supplied version/result metadata instead of dropping follow-up enrichment from the same source!
+      const prev = list[existingIdx];
+      const merged = {
+        ...prev,
+        ...(user_message_id && !prev.user_message_id ? { user_message_id } : {}),
+        ...(artifact_version && !prev.artifact_version ? { artifact_version: cleanShort(String(artifact_version), 64) } : {}),
+        ...(result_id && !prev.result_id ? { result_id: cleanShort(String(result_id), 120) } : {}),
+        ...(Number.isSafeInteger(Number(result_revision)) && !prev.result_revision ? { result_revision: Number(result_revision) } : {}),
+        ...(chosen_direction && !prev.chosen_direction ? { chosen_direction: cleanShort(chosen_direction, 260) } : {}),
+        ...(rejection_reason && !prev.rejection_reason ? { rejection_reason: cleanShort(rejection_reason, 300) } : {}),
+        ...(follow_up_change && !prev.follow_up_change ? { follow_up_change: cleanShort(follow_up_change, 260) } : {}),
+      };
+      if (JSON.stringify(merged) === JSON.stringify(prev)) return current;
+      list[existingIdx] = merged;
+      entry = merged;
+    } else {
+      entry = {
+        id: `fb_${randomUUID().slice(0, 8)}`,
+        aspect: cleanAspect,
+        polarity: cleanPolarity,
+        summary: cleanShort(summary || rejection_reason || '', 300),
+        source_kind,
+        source_id: source_id || null,
+        ...(user_message_id ? { user_message_id } : {}),
+        ...(artifact_version ? { artifact_version: cleanShort(String(artifact_version), 64) } : {}),
+        ...(result_id ? { result_id: cleanShort(String(result_id), 120) } : {}),
+        ...(Number.isSafeInteger(Number(result_revision)) ? { result_revision: Number(result_revision) } : {}),
+        ...(chosen_direction ? { chosen_direction: cleanShort(chosen_direction, 260) } : {}),
+        ...(rejection_reason ? { rejection_reason: cleanShort(rejection_reason, 300) } : {}),
+        ...(follow_up_change ? { follow_up_change: cleanShort(follow_up_change, 260) } : {}),
+        observed_at,
+        learned_at: nowIso,
+      };
+      list.push(entry);
     }
-    list.push({
-      id: `fb_${randomUUID().slice(0, 8)}`,
-      aspect: ['topic', 'scope', 'quality', 'style', 'timing'].includes(aspect) ? aspect : 'quality',
-      polarity: ['positive', 'negative', 'correction', 'unknown'].includes(polarity) ? polarity : 'unknown',
-      summary: cleanShort(summary, 300),
-      source_kind,
-      source_id: source_id || null,
-      observed_at,
-      learned_at: nowIso,
-    });
+
+    // Preserve rejected artifact versions explicitly so future similar tasks recall what failed and why (P1.4)
+    const rejectedVersions = Array.isArray(current.rejected_versions) ? [...current.rejected_versions] : [];
+    if (cleanPolarity === 'negative' || usability_status === 'rejected' || rejection_reason) {
+      rejectedVersions.push({
+        feedback_id: entry.id,
+        artifact_version: entry.artifact_version || (entry.result_revision ? `v${entry.result_revision}` : `g${current.goal_revision || 1}`),
+        ...(entry.result_id ? { result_id: entry.result_id } : {}),
+        ...(entry.user_message_id ? { user_message_id: entry.user_message_id } : {}),
+        ...(entry.chosen_direction ? { chosen_direction: entry.chosen_direction } : {}),
+        rejection_reason: entry.rejection_reason || entry.summary,
+        ...(entry.follow_up_change ? { follow_up_change: entry.follow_up_change } : {}),
+        observed_at,
+      });
+    }
+
+    // Only record usability_status='adopted' when backed by explicit positive user evidence (P1.4)
+    let nextUsability = usability_status;
+    if (nextUsability === 'adopted' && !(cleanPolarity === 'positive' && (source_kind === 'user_message' || source_kind === 'user_action'))) {
+      nextUsability = current.usability_status || 'delivered';
+    }
     const saved = cognition.store.save(workCaseRecords, {
       id: current.id,
       user_feedback: list.slice(-40),
-      ...(usability_status ? { usability_status } : {}),
+      ...(rejectedVersions.length ? { rejected_versions: rejectedVersions.slice(-20) } : {}),
+      ...(nextUsability ? { usability_status: nextUsability } : {}),
       ...(verified_scope ? { verified_scope: cleanShort(verified_scope, 400) } : {}),
       revision: (current.revision || 0) + 1,
       updated_at: nowIso,

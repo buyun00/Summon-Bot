@@ -13,40 +13,92 @@ function formatHumanBytes(size) {
 
 // Derived from earendil-works/pi v1.3.0 (MIT, Copyright (c) 2025 Mario Zechner).
 const ESTIMATED_IMAGE_CHARS = 4800;
-function estimateTextAndImageContentChars(content) {
-  if (typeof content === 'string') return content.length;
-  let chars = 0;
+const ESTIMATED_IMAGE_TOKENS = 1200;
+const OPAQUE_SIGNATURE_OVERHEAD_CHARS = 64;
+
+function estimateTextAndImageContent(content) {
+  if (typeof content === 'string') return { textChars: content.length, imageCount: 0 };
+  let textChars = 0;
+  let imageCount = 0;
   for (const block of content || []) {
-    if (block.type === 'text' && block.text) chars += block.text.length;
-    else if (block.type === 'image') chars += ESTIMATED_IMAGE_CHARS;
+    if (!block || typeof block !== 'object') continue;
+    if (block.type === 'text' && typeof block.text === 'string') textChars += block.text.length;
+    else if (block.type === 'image') imageCount++;
   }
-  return chars;
+  return { textChars, imageCount };
+}
+
+function estimateTextAndImageContentChars(content) {
+  const { textChars, imageCount } = estimateTextAndImageContent(content);
+  return textChars + imageCount * ESTIMATED_IMAGE_CHARS;
+}
+
+function safeJsonLength(value) {
+  if (value == null) return 0;
+  if (typeof value === 'string') return value.length;
+  try { return JSON.stringify(value).length; } catch { return 0; }
 }
 
 export function estimateTokens(message) {
-  let chars = 0;
+  let textChars = 0;
+  let imageCount = 0;
   switch (message?.role) {
-    case 'system':
-      chars = estimateTextAndImageContentChars(message.content);
-      if (message.sections) for (const section of Object.values(message.sections)) if (section) chars += section.length;
-      if (message.toolsAdded) chars += JSON.stringify(message.toolsAdded).length;
-      return Math.ceil(chars / 4);
-    case 'user':
-    case 'custom':
-    case 'toolResult':
-      return Math.ceil(estimateTextAndImageContentChars(message.content) / 4);
-    case 'assistant':
-      for (const block of message.content || []) {
-        if (block.type === 'text') chars += block.text.length;
-        else if (block.type === 'thinking') chars += block.thinking.length;
-        else if (block.type === 'toolCall') chars += block.name.length + JSON.stringify(block.arguments).length;
+    case 'system': {
+      const contentStats = estimateTextAndImageContent(message.content);
+      textChars = contentStats.textChars;
+      imageCount = contentStats.imageCount;
+      if (!textChars && message.sections) {
+        for (const section of Object.values(message.sections)) if (typeof section === 'string') textChars += section.length;
       }
-      return Math.ceil(chars / 4);
+      if (!textChars && Array.isArray(message.systemSections)) {
+        for (const section of message.systemSections) if (typeof section === 'string') textChars += section.length;
+      }
+      if (message.toolsAdded) textChars += safeJsonLength(message.toolsAdded);
+      return Math.ceil(textChars / 3.5) + imageCount * ESTIMATED_IMAGE_TOKENS;
+    }
+    case 'user':
+    case 'custom': {
+      const stats = estimateTextAndImageContent(message.content);
+      return Math.ceil((stats.textChars + 16) / 3.5) + stats.imageCount * ESTIMATED_IMAGE_TOKENS;
+    }
+    case 'toolResult': {
+      // Count body text once; never double-count duplicated `details` or internal metadata.
+      const stats = estimateTextAndImageContent(message.content);
+      const toolMetaChars = (typeof message.toolName === 'string' ? message.toolName.length : 0)
+        + (typeof message.toolCallId === 'string' ? message.toolCallId.length : 0)
+        + 32;
+      const pendingReadImage = stats.imageCount === 0
+        && message.toolName === 'read'
+        && message.details?.content_status === 'image'
+        ? 1
+        : 0;
+      return Math.ceil((stats.textChars + toolMetaChars) / 3.5) + (stats.imageCount + pendingReadImage) * ESTIMATED_IMAGE_TOKENS;
+    }
+    case 'assistant': {
+      let structChars = 16;
+      for (const block of message.content || []) {
+        if (!block || typeof block !== 'object') continue;
+        if (block.type === 'text' && typeof block.text === 'string') {
+          textChars += block.text.length;
+        } else if (block.type === 'thinking') {
+          if (typeof block.thinking === 'string') textChars += block.thinking.length;
+          if (block.thinkingSignature || block.signature || block.encrypted_content) {
+            structChars += OPAQUE_SIGNATURE_OVERHEAD_CHARS;
+          }
+        } else if (block.type === 'toolCall') {
+          textChars += (typeof block.name === 'string' ? block.name.length : 0) + safeJsonLength(block.arguments);
+          structChars += 28;
+        } else if (block.type === 'image') {
+          imageCount++;
+        }
+      }
+      return Math.ceil((textChars + structChars) / 3.5) + imageCount * ESTIMATED_IMAGE_TOKENS;
+    }
     case 'bashExecution':
-      return Math.ceil((message.command.length + message.output.length) / 4);
+      return Math.ceil(((message.command?.length || 0) + (message.output?.length || 0) + 24) / 3.5);
     case 'branchSummary':
     case 'compactionSummary':
-      return Math.ceil(message.summary.length / 4);
+      return Math.ceil(((message.summary?.length || 0) + 24) / 3.5);
   }
   return 0;
 }
@@ -56,13 +108,7 @@ export const textMessage = (value, timestamp = Date.now()) => ({ role: 'user', t
 
 export const contextTokens = (messages, calibrationRatio = 1) => {
   const ratio = Number.isFinite(calibrationRatio) && calibrationRatio >= 0.6 && calibrationRatio <= 2.5 ? calibrationRatio : 1;
-  const raw = messages.reduce((total, message) => {
-    const wireMessage = message?.role === 'system' && Object.hasOwn(message, 'systemSections')
-      ? { role: 'system', content: message.content }
-      : message;
-    return total + Math.max(estimateTokens(wireMessage), Math.ceil(JSON.stringify(wireMessage).length / 3)) +
-      (message.role === 'toolResult' && message.toolName === 'read' && message.details?.content_status === 'image' ? 1200 : 0);
-  }, 0);
+  const raw = (messages || []).reduce((total, message) => total + estimateTokens(message), 0);
   return Math.ceil(raw * ratio);
 };
 

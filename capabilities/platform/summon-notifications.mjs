@@ -94,7 +94,7 @@ function sendCard(room, {
     skipDelivery: true,
     excludeFromContext: true,
     webhookNotify: Boolean(webhookNotify),
-    senderName: title || roomLabel || botLabel || (kind === 'idea' ? 'EggBot 建议' : kind === 'reminder' ? '提醒' : '系统动态'),
+    senderName: title || roomLabel || botLabel || (kind === 'idea' ? 'Summon 建议' : kind === 'reminder' ? '提醒' : '系统动态'),
   });
 }
 

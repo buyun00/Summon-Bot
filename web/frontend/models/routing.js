@@ -97,11 +97,13 @@ function resolveSemanticThinkingPreview(data, connId, modelId, roleKey, workStyl
     }
     return '';
   }
-  const tier = roleKey === 'fast_read' || roleKey === 'task_observer'
+  const tier = roleKey === 'task_observer'
     ? 'lowest'
-    : roleKey === 'pi_session'
-      ? (workStyle === 'economy' ? 'balanced' : 'work_standard')
-      : (workStyle === 'economy' ? 'light' : workStyle === 'deep' ? 'deep_chat' : 'balanced');
+    : roleKey === 'fast_read' || roleKey === 'room_dream'
+      ? (workStyle === 'deep' ? 'balanced' : 'light')
+      : roleKey === 'pi_session'
+        ? (workStyle === 'economy' ? 'balanced' : 'work_standard')
+        : (workStyle === 'economy' ? 'light' : workStyle === 'deep' ? 'deep_chat' : 'balanced');
   const priorities = {
     lowest: ['off', 'low', 'minimal', 'medium', 'high'],
     light: ['low', 'minimal', 'medium', 'high'],

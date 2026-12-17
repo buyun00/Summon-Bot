@@ -283,8 +283,11 @@ export class SummonPlatform {
   }
 
   manageField(args, context) {
-    const { store, nerves, field } = this;
-    return fieldActions.manageField({ store, nerves, field, roomMembers: id => this.roomMembers(id) }, args, context);
+    const { store, nerves, field, cognitionStore, manager, tasks, deliveries, room, runtime, executions } = this;
+    return fieldActions.manageField({
+      store, nerves, field, cognitionStore, manager, tasks, deliveries, room, runtime, executions,
+      roomMembers: id => this.roomMembers(id),
+    }, args, context);
   }
 
   configureAccess(id, input, context) {

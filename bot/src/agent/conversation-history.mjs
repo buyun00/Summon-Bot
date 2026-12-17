@@ -97,19 +97,37 @@ export async function fitConversation(job, compress, system, history, transcript
     messages = [system, ...prefix(summary), ...prior, ...current];
   }
 
-  if (contextTokens(messages, calibrationRatio) <= budget) return messages;
+  if (contextTokens(messages, calibrationRatio) <= budget) {
+    job.lastPruneMeta = null;
+    return messages;
+  }
 
   // 2) Only if prior history is fully compacted and the active turn's transcript still exceeds the physical ceiling,
-  // progressively deduplicate superseded runtime_fact snapshots, fold oversized tool/call outputs, and finally collapse.
+  // share the exact same action-preserving pruning stages (0 -> 4) as room conversations.
   let pruneStage = 0;
-  while (currentTranscript.length && pruneStage <= 3 && contextTokens(messages, calibrationRatio) > budget) {
+  let lastPruneMeta = null;
+  let lastContinuationState = null;
+  while (currentTranscript.length && pruneStage <= 4 && contextTokens(messages, calibrationRatio) > budget) {
     const pruned = pruneOversizedTranscript(job, currentTranscript, tail, pruneStage, callByModelId);
     pruneStage = pruned.nextStage;
+    lastPruneMeta = pruned.pruneMeta || lastPruneMeta;
+    if (pruned.continuationState) lastContinuationState = pruned.continuationState;
     currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
     current = pruned.privateTurn;
     messages = [system, ...prefix(summary), ...prior, ...current];
   }
 
+  job.lastPruneMeta = lastPruneMeta;
   if (contextTokens(messages, calibrationRatio) <= budget) return messages;
-  throw runtimeFailure('context_limit', 'The active turn exceeds the model context window', 413);
+  if (lastContinuationState && job?.inbox?.putRun && job?.runId) {
+    try {
+      job.inbox.putRun({ id: job.runId, continuation_state: lastContinuationState });
+    } catch {}
+  }
+  throw runtimeFailure(
+    'context_limit',
+    '当前关键工作依据超出模型物理上下文上限，已保存续做状态并暂停当前动作，避免空白重试。',
+    413,
+    { ...(lastPruneMeta ? { prune_meta: lastPruneMeta } : {}), ...(lastContinuationState ? { continuation_state: lastContinuationState } : {}) },
+  );
 }

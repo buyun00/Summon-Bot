@@ -27,12 +27,12 @@ export class RunJobFactory {
     };
   }
 
-  binding(bot, conversation) {
+  binding(bot, conversation, run = null) {
     if (conversation.binding) return conversation.binding;
-    const isDeep = conversation.kind === 'room' && !conversation.session_id && conversation.track === 'deep';
+    const isDeep = conversation.kind === 'room' && !conversation.session_id && (run?.elevated_deep === true || conversation.track === 'deep');
     if (isDeep) {
       const roomId = conversation.space?.kind === 'room' ? conversation.space.id : null;
-      const sticky = roomId ? this.deepTrack?.get?.(roomId) : null;
+      const sticky = roomId ? this.deepTrack?.get?.(roomId, Date.now(), bot.id) : null;
       const lockedTarget = sticky?.lead_bot_id === bot.id && sticky?.backend === 'chat'
         ? sticky.target_snapshot
         : this.platform.models.resolveDeepTrack?.(bot, { roomId });
@@ -41,7 +41,7 @@ export class RunJobFactory {
           const selection = {
             connection_id: lockedTarget.connection_id,
             id: lockedTarget.model_id,
-            thinking_level: lockedTarget.thinking_level ?? null,
+            thinking_level: run?.requested_effort || lockedTarget.thinking_level || null,
           };
           const beforePct = lockedTarget.tank_id ? this.platform.models.tankPercentFor?.(lockedTarget.tank_id) : null;
           return {
@@ -66,8 +66,11 @@ export class RunJobFactory {
     const resolved = this.platform.models.resolveForBot(bot, purpose);
     const blocker = this.platform.modelAccessBlocker(botRef(bot.id), resolved?.connection_id);
     if (blocker) throw runtimeFailure('connection_forbidden', blocker.message, 403);
+    const effectiveSelection = run?.requested_effort && resolved
+      ? { ...resolved, thinking_level: run.requested_effort }
+      : resolved;
     return { name: bot.name, instructions: readBotInstructions(this.dataRoot, bot), public_duty: bot.public_duty || '', revision: bot.revision,
-      built_in_role: bot.built_in_role ?? null, model: bindModel(this.model, resolved, purpose) };
+      built_in_role: bot.built_in_role ?? null, model: bindModel(this.model, effectiveSelection, purpose) };
   }
 
   async readFor(job, ref) {

@@ -93,9 +93,30 @@ export class RunLauncher {
         resultPreview: typeof result?.text === 'string' ? result.text.slice(0, 260) : '',
       });
     }
-    if (conversation.kind === 'room' && conversation.space?.kind === 'room' && !conversation.session_id && conversation.track === 'deep' && this.deepTrack) {
+    // #6: Deliver completed chat-mode `research` work-conversation findings back to THIS Bot's core main conversation!
+    if (conversation.kind === 'room' && conversation.work_kind === 'research' && conversation.space?.kind === 'room' && state === 'completed') {
+      const findingText = typeof result?.text === 'string' ? result.text.trim() : '';
+      if (findingText && this.platform.tasks?.enqueueStewardEvent) {
+        try {
+          const roomRec = this.platform.store?.get?.('rooms', conversation.space.id);
+          if (roomRec && !roomRec.archivedAt) {
+            this.platform.tasks.enqueueStewardEvent(roomRec, bot.id, {
+              id: `research_findings:${run.id}`,
+              type: 'research.findings',
+              matter_key: conversation.matter_key || 'default',
+              summary: findingText.slice(0, 600),
+              ...(findingText.length > 600 ? { details: findingText.slice(0, 4000) } : {}),
+              guidance: '专项只读研究工作对话已完成并传回结论；请由你的核心主对话结合群状态与用户原话决定是否公开发言、提出异议或调整工程方向。',
+              revision: 1,
+            });
+            this.platform.runtime?.wake?.();
+          }
+        } catch {}
+      }
+    }
+    if (conversation.kind === 'room' && conversation.space?.kind === 'room' && !conversation.session_id && job.binding?.deep_meta && this.deepTrack) {
       const roomId = conversation.space.id;
-      const meta = job.binding?.deep_meta;
+      const meta = job.binding.deep_meta;
       if (meta?.tank_id && Number.isFinite(meta.before_tank_pct)) {
         const afterPct = this.platform.models?.tankPercentFor?.(meta.tank_id);
         if (Number.isFinite(afterPct)) {
@@ -105,7 +126,7 @@ export class RunLauncher {
       if (job.cycleEnteredExecution) {
         this.deepTrack.exit(roomId, 'entered_execution', { onlyIfBotId: bot.id });
       } else {
-        this.deepTrack.touch(roomId);
+        this.deepTrack.touch(roomId, Date.now(), bot.id);
       }
     }
     this.emit('engine.finished', { ...refs, state, model: result.model });
@@ -113,7 +134,7 @@ export class RunLauncher {
 
   async launchAttempt(inbox, conversation, run, bot) {
     if (this.gate.draining || this.gate.closed || this.platform.draining) return;
-    const binding = run.binding || this.factory.binding(bot, conversation);
+    const binding = run.binding || this.factory.binding(bot, conversation, run);
     const controller = new AbortController();
     const refs = { conversation_id: conversation.id, bot_id: bot.id, run_id: run.id };
     const job = this.factory.job(inbox, conversation, run, bot, binding, controller);

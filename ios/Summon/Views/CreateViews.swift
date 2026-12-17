@@ -194,8 +194,10 @@ struct NewGroupDraftView: View {
     @FocusState private var inputFocused: Bool
 
     private var eggBot: SummonBot? {
-        store.bots.first { $0.role_id == "eggbot" && !$0.isPaused }
-            ?? store.bots.first { $0.role_id == "eggbot" }
+        store.bots.first { $0.id == "bot-default-summon-lead" && !$0.isPaused }
+            ?? store.bots.first { $0.role_id == "group-lead" && !$0.isPaused }
+            ?? store.bots.first { $0.role_id == "eggbot" && !$0.isPaused }
+            ?? store.bots.first { $0.id == "bot-default-summon-lead" || $0.role_id == "group-lead" || $0.role_id == "eggbot" }
     }
 
     private var eggAvatar: SummonAvatar {
@@ -228,14 +230,14 @@ struct NewGroupDraftView: View {
                     .padding(.top, 20)
 
                 VStack(spacing: 8) {
-                    Text("\(eggBot?.name ?? "EggBot") · 团队孵化")
+                    Text("\(eggBot?.name ?? "Summon") · 团队统筹")
                         .summonFont(.caption, weight: .semibold)
                         .foregroundStyle(Color(summonHex: eggAvatar.color))
                     Text(busy ? "正在为你建群并安排伙伴…" : "你想要建一个什么群呢？")
                         .summonFont(.title3, weight: .bold)
                         .foregroundStyle(.primary)
                         .multilineTextAlignment(.center)
-                    Text(busy ? "群主控与 EggBot 正在就位，马上进入对话。" : "直接告诉我你想推进的项目、长期事务或想要的专员，我会立刻建群、命名并为你配齐团队。")
+                    Text(busy ? "Summon 正在就位，马上进入对话。" : "直接告诉我你想推进的项目、长期事务或想要的专员，我会立刻建群、命名并为你配齐团队。")
                         .summonFont(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)

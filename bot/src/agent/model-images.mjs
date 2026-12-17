@@ -82,7 +82,37 @@ export async function injectInboundImages(engine, workingMessages, inboundById, 
   return nextMessages;
 }
 
-export async function injectReadImages(engine, job, workingMessages, images, platformCtx, resizeOpts) {
+function readImageDescriptor(result) {
+  if (!result || typeof result !== 'object') return { target: null, version: null, mimeType: null, size: null };
+  const target = result.path
+    ? (result.workspace_id ? `${result.workspace_id}:${result.path}` : result.path)
+    : (result.name || (result.ref?.kind && result.ref?.id ? `${result.ref.kind}:${result.ref.id}` : (result.id || null)));
+  const version = result.revision ?? result.version ?? result.mtime_ms ?? null;
+  return {
+    target,
+    version,
+    mimeType: result.mimeType || null,
+    size: result.size ?? null,
+  };
+}
+
+function buildImageReloadNote(status, result) {
+  const { target, version } = readImageDescriptor(result);
+  const label = [target ? `对象: ${target}` : null, version != null ? `当时版本: ${version}` : null].filter(Boolean).join('，');
+  const suffix = label ? `（${label}）` : '';
+  if (status === 409) {
+    return `[图片重载说明] 此前已成功读取该图片${suffix}，但原路径现已更新为新版本，旧版图像此刻不可重载；请区分“当时已看过旧版”与“新版尚未审阅”，勿把新版当作旧版证据，如需审阅新版请重新调用 read。`;
+  }
+  if (status === 404) {
+    return `[图片重载说明] 此前已成功读取该图片${suffix}，但原文件现已删除或移动，此刻无法重新加载图像像素。`;
+  }
+  if (status === 413) {
+    return `[图片重载说明] 此前已成功读取该图片${suffix}，但图像体积超出当前重载限制，此刻未附带图像像素。`;
+  }
+  return `[图片重载说明] 此前曾有该图片读取记录，但当前访问权限已撤销，无法重载图像或沿用旧缓存内容。`;
+}
+
+export async function injectReadImages(engine, job, workingMessages, images, platformCtx, resizeOpts, { allowImageInput = true } = {}) {
   // 2. Dynamically attach read(file / workspace / workspace_file) toolResult images (retain most recent 6 per Run)
   const MAX_RECENT_READ_IMAGES = 6;
   const calls = new Map(job.inbox.calls(job.runId).filter(call => call.tool === 'read' && call.state === 'completed' &&
@@ -101,10 +131,17 @@ export async function injectReadImages(engine, job, workingMessages, images, pla
     const msg = workingMessages[i];
     const result = msg.role === 'toolResult' && msg.toolName === 'read' && msg.details?.content_status === 'image' && calls.get(msg.toolCallId);
     if (!result) { nextMessages.push(msg); continue; }
+    if (!allowImageInput) {
+      nextMessages.push({
+        ...msg,
+        content: [...msg.content, { type: 'text', text: '[图片重载说明] 此前已成功读取该图片，但当前模型不支持图像输入，此刻仅保留历史读取记录。' }],
+      });
+      continue;
+    }
     if (!keepIndices.has(i)) {
       nextMessages.push({
         ...msg,
-        content: [...msg.content, { type: 'text', text: '[此前已查看的图片已折叠以控制上下文预算，如需重看请再次 read]' }],
+        content: [...msg.content, { type: 'text', text: '[此前已成功查看的图片已折叠以控制上下文预算，如需重看请再次 read]' }],
       });
       continue;
     }
@@ -114,7 +151,36 @@ export async function injectReadImages(engine, job, workingMessages, images, pla
       nextMessages.push({ ...msg, content: [...msg.content, image] });
     } catch (error) {
       if (![403, 404, 409, 413].includes(error.status)) throw error;
-      nextMessages.push({ ...msg, ...toolObservation(null, { content_status: 'unavailable', message: '原图当前不可读、体积超限或版本已更改。' }, true) });
+      const reloadReason = error.status === 409 ? 'version_changed'
+        : error.status === 404 ? 'deleted_or_missing'
+        : error.status === 413 ? 'too_large'
+        : 'permission_revoked';
+      const note = buildImageReloadNote(error.status, result);
+      if (error.status === 403) {
+        // Never allow cached metadata/previews to bypass revoked permissions, while still keeping historical status distinct from a past read error.
+        nextMessages.push({
+          ...msg,
+          ...toolObservation(null, {
+            historical_read_succeeded: true,
+            content_status: 'permission_revoked',
+            reload_status: reloadReason,
+            message: note,
+          }, false),
+        });
+      } else {
+        const desc = readImageDescriptor(result);
+        nextMessages.push({
+          ...msg,
+          isError: false,
+          details: {
+            ...(msg.details && typeof msg.details === 'object' ? msg.details : {}),
+            historical_read_succeeded: true,
+            read_version: desc.version,
+            reload_status: reloadReason,
+          },
+          content: [...msg.content, { type: 'text', text: note }],
+        });
+      }
     }
   }
   return nextMessages;

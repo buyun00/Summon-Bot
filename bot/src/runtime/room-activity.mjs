@@ -9,7 +9,8 @@ export class RunningJobs {
   activeRoomMainJob(botId, roomId) {
     if (!botId || !roomId) return null;
     for (const job of this.active.values()) {
-      if (job.botId === botId && job.conversation?.kind === 'room' && job.conversation?.space?.id === roomId && !job.conversation?.session_id && !job.signal?.aborted) {
+      // #5: Exclude internal work conversations (work_kind) so main-conversation interrupts/hints never hit progress/research/team_management!
+      if (job.botId === botId && job.conversation?.kind === 'room' && job.conversation?.space?.id === roomId && !job.conversation?.session_id && !job.conversation?.work_kind && !job.signal?.aborted) {
         return job;
       }
     }

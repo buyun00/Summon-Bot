@@ -1,26 +1,27 @@
 English | [简体中文](EGGBOT.zh-CN.md)
 
-# EggBot and Built-in Roles
+# Built-in Roles and Team Management (Summon SuperBot Takeover of EggBot)
 
-“Let's settle on a video production process we can reuse” can call for three different responses. One room needs a long-term owner, another can invite someone already on the team, and a third has a specialist who has already taken the work. EggBot looks for that gap. The room lead and domain specialists handle the work itself. [Role definitions](../capabilities/bot-management/roles.mjs#L8) · [EggBot’s role instructions](../bundled-bots/eggbot/instructions.en.md)
+“Let's settle on a video production process we can reuse” can call for three different responses. One room needs a long-term owner, another can invite someone already on the team, and a third has a specialist who has already taken the work. Earlier versions separated staffing into a standalone EggBot; those team-management responsibilities are now handled directly by **Summon (SuperBot, `group-lead`)** inside a parallel resumable `team_management` work conversation, without auto-injecting a second coordinator into new rooms. [Role definitions](../capabilities/bot-management/roles.mjs) · [Bot service](../capabilities/bot-management/service.mjs) · [Room lifecycle](../capabilities/chatroom/room-lifecycle.mjs)
 
 ## Who joins a room
 
 | Built-in role | Held by | Responsibility |
 | --- | --- | --- |
-| `group-lead` | Summon, the standing lead | Takes requests, distinguishes an inquiry from authorization to act, dispatches work, checks results and delivers them to the originating room. In the maintenance room it also coordinates engine maintenance. |
-| `eggbot` | EggBot, a standing team member | Looks for existing ownership, searches the team directory, invites available specialists and creates lasting roles where needed. It can stay quiet when someone has the work. |
-| `default` | A specialist created for a particular duty | Keeps a specific `public_duty`, individual instructions, materials and skills, and takes responsibility for work in that domain. |
+| `group-lead` | Summon (SuperBot), the standing lead | Communicates with the user, separates inquiry from execution authority, coordinates goals and delivery, and runs parallel `team_management` work to search the directory, invite or create specialists, maintain specialist skills/scripts/experience, and coordinate local engine maintenance in the system room. |
+| `default` | A specialist created for a particular duty | Keeps durable craft in `public_duty` and instructions, accumulates personal skills and experience, owns domain work, and retains independent watch registration (`register_watch`) and direct objection rights (`object_decision`) without proposer approval. |
+| `eggbot` (legacy preserved) | Pre-existing EggBot records on upgraded hosts | Fresh installs and new rooms no longer create or auto-inject a standalone EggBot. Historical EggBot messages keep their original author attribution on upgraded hosts, while team reflections and idea cards route to Summon. |
 
-At initialization, the instance creates or reuses Summon and EggBot. Creating an ordinary group normally adds both enabled members. Rooms can share the same member and have different specialists. Conversation context is per room, while identity, materials and work records belong to the Bot. [Default members](../capabilities/bot-management/service.mjs#L147) · [Room creation](../capabilities/chatroom/room-lifecycle.mjs#L167-L193)
+Rooms can reuse the same specialist or create dedicated ones. Conversation context is per room, while durable craft and materials belong to the Bot without leaking legacy foreign-project paths into new rooms. [Default members & four-layer isolation](../capabilities/bot-management/service.mjs) · [Room creation](../capabilities/chatroom/room-lifecycle.mjs)
 
-Early room examples feature a dedicated “Tool Bot”. Summon now coordinates local work engine onboarding and maintenance in the system maintenance room. A member leading a task in an ordinary room can select an enabled engine directly. [Current maintenance duty](../capabilities/bot-management/roles.mjs#L6) · [Dispatch entry point](../capabilities/platform/contract-work.mjs#L136)
+## Four-layer separation and cross-project specialist reuse
 
-## Why EggBot has its own identity and tools
+To reuse specialists cleanly across projects, member context is separated into four layers:
 
-Members originally shared the beginning of their system prompt to allow prompt-cache reuse. When a new room needed a long-term owner, EggBot took itself for the room lead and started investigating the business problem. Appending an identity reminder to the latest message would still leave it with two conflicting descriptions of its job.
-
-The system prompt now opens with the current member's identity and duty. EggBot's room tools cover finding and creating members, organizing rooms, sending messages, recording scoped living memory (`record_memory`, covering both room playbooks and cross-project host experience) and saving materials. The member responsible for the business task invokes work engines. Ordinary specialists write single-project rules and pitfalls to the current room's Project Playbook by default, while global layers (`host_experience` / `host_profile`) are maintained by Room Leads, EggBot, and `RoomDreamer`. EggBot first searches with `find`, invites an existing match with `configure_room`, and uses `create_bot` only for a continuing gap, with a concrete first assignment. [Identity assembly](../bot/src/agent/system-prompt.mjs) · [Room tool selection](../bot/src/agent/turn-tools.mjs) · [Role-aware fast-read](../bot/src/runtime/fast-read-decision.mjs#L18-L25)
+1. **Durable craft & long-term identity**: Role capability and explicit user long-term boundaries stay with the member.
+2. **Personal experience**: Skills and operational lessons under `skills/` and `.local/memory/`. Summon as team lead can hand off files directly into a specialist's `skills/`, `scripts/`, and `.local/memory/`.
+3. **Project-bound rules and paths**: Repository paths, product conventions, room playbooks (`memory/rooms/<shortKey>.md`), and `knowledge/projects/<slug>/` stay bound to their project/room. When reusing a specialist whose older instructions contain foreign-project paths or single-repo exclusive clauses, the runtime isolates those lines automatically instead of applying them cross-room.
+4. **Scoped temporary focus & independent watches**: Summon can assign versioned per-room temporary focus via `manage_field(action:"set_temporary_focus")`, delivered incrementally via `state_diff` and cleared explicitly when the matter concludes without affecting other rooms. Specialists can register their own watches via `register_watch`; convenors cannot erase specialist-owned watches or suppress independent objections. [Identity assembly](../bot/src/agent/system-prompt.mjs) · [Focus, watch & objection actions](../capabilities/platform/field-actions.mjs)
 
 ## One request, three expected outcomes
 
@@ -28,10 +29,8 @@ The same final request about settling on a video-production workflow calls for t
 
 | Branch | When the user asks about the video workflow | Observable outcome |
 | --- | --- | --- |
-| G01-A | No video specialist inside or outside the room | Search the directory, create one suitable long-term role, add that member and hand off a concrete first task. |
-| G01-B | A suitable specialist already exists outside the room | Invite that specialist by the same member ID and hand off the task. |
-| G01-D | The specialist in the room has explicitly taken the work | Stay quiet and leave membership as it is. |
-
-In the original incident behind G01-A, fast-read selected `main` but the main conversation ended with zero tool calls. Verification therefore focuses on routing, tool receipts, the identity of the invitee and the resulting membership.
+| G01-A | No video specialist inside or outside the room | Summon searches the directory, creates one suitable long-term role, adds that member, and hands off a concrete first task. |
+| G01-B | A suitable specialist already exists outside the room | Summon invites that specialist by the same member ID (isolating foreign-project paths) and hands off the task. |
+| G01-D | The specialist in the room has explicitly taken the work | No duplicate role or invitation; membership stays unchanged while members remain free to raise independent design objections if warranted. |
 
 [System architecture](ARCHITECTURE.md) · [Model routing and execution connections](MODEL_CONNECTIONS.md)

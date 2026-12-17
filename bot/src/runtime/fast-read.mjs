@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { botMaintenanceRoomId, eggbotRole, groupLeadRole, roleNames } from '../../../capabilities/bot-management/roles.mjs';
+import { listMemberWatches } from '../../../capabilities/bot-management/service.mjs';
 import { keyOf } from '../../../capabilities/platform/contract.mjs';
 import { wakeupRecords } from '../../../capabilities/platform/delivery.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
@@ -277,7 +278,7 @@ export class FastReadRuntime {
         ...(activity.workspace ? { workspace: activity.workspace } : {}),
         summary: activity.summary,
       },
-      room_sessions: this.listAllRoomSessions(room.id, memberNameById),
+      room_sessions: this.listAllRoomSessions(room.id, memberNameById, bot.id),
       room_tasks: (this.platform.tasks?.listForRoom(room.id) || [])
         .filter(t => ['active', 'waiting', 'awaiting_user'].includes(t.status))
         .map(t => ({ id: String(t.id).slice(0, 8), title: t.title, status: t.status, owner_bot_id: t.owner_bot_id })),
@@ -301,9 +302,10 @@ export class FastReadRuntime {
     try {
       const stream = this.runtime.engine.provider.stream(model, { messages }, {
         signal: controller.signal,
-        maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 256, reasoningHeadroom: 3584, cap: 4096 }),
+        maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 256, reasoningHeadroom: 3584, cap: 4096, reasoning: model.thinkingLevel || lowestThinkingLevel(model) }),
         timeoutMs: PEER_WATCH_TIMEOUT_MS,
-        reasoning: lowestThinkingLevel(model),
+        // #12: Honor configured fast_read thinkingLevel instead of hard-locking to lowestThinkingLevel!
+        reasoning: model.thinkingLevel || lowestThinkingLevel(model),
         cacheSessionId: peerSessionKey,
         usageContext: {
           purpose: 'fast_read',
@@ -360,9 +362,19 @@ export class FastReadRuntime {
     }));
   }
 
-  listAllRoomSessions(roomId, memberNameById) {
+  listAllRoomSessions(roomId, memberNameById, viewerBotId = null) {
     const list = this.platform.executions.activeAllRoomSessions?.(roomId) || [];
-    return list.slice(0, 12).map(session => {
+    // #8: Filter out private_work sessions (and verify canRead) so private sessions never leak into another Bot's fast_read / peer_watch!
+    const visible = list.filter(session => {
+      if (!session) return false;
+      const ownerId = session.owner?.id || session.bot_id || session.execution_actor?.id || null;
+      if (session.private_work && viewerBotId && ownerId !== viewerBotId) return false;
+      if (viewerBotId && this.platform.executions.canRead) {
+        return this.platform.executions.canRead({ kind: 'session', id: session.id }, session, { actor: { kind: 'bot', id: viewerBotId } });
+      }
+      return !session.private_work;
+    });
+    return visible.slice(0, 12).map(session => {
       const ownerId = session.owner?.id || session.bot_id || null;
       return {
         session_id: String(session.id || '').slice(0, 8),
@@ -513,13 +525,17 @@ export class FastReadRuntime {
           allExplicitlyMentionedOthersUnrelated,
         } = classifyBatchTargets(batch, bot.id, msgById, roomTasks, { isGroupLead, hasSpecialistMember });
 
-        if (allExplicitlyMentionedOthersUnrelated) {
+        // #08: Check active member watches BEFORE early-quiet shortcuts so specialists with registered watches still evaluate incoming messages!
+        const activeWatches = listMemberWatches(this.platform.store, { roomId, botId: bot.id });
+        const hasActiveWatches = activeWatches.length > 0;
+
+        if (allExplicitlyMentionedOthersUnrelated && !hasActiveWatches) {
           const quietDecisions = new Map(eventIds.map(id => [id, { route: 'quiet', track: 'normal', activity: null, fallback: false }]));
           await this.commitDecisions(inbox, bot, room, batch, quietDecisions, null, check);
           return;
         }
         if (!selfMainJobEarly && directMainIds.size > 0) {
-          const existingDeep = this.runtime.deepTrack?.get?.(roomId) || null;
+          const existingDeep = this.runtime.deepTrack?.get?.(roomId, Date.now(), bot.id) || null;
           const activeSelfDeep = Boolean(existingDeep && existingDeep.lead_bot_id === bot.id);
           const deepAvailable = selfRoleEarly !== eggbotRole && directFromUser && (
             activeSelfDeep || (this.platform.models?.resolveDeepTrack?.(liveBot, { roomId })?.mode !== 'none')
@@ -549,11 +565,11 @@ export class FastReadRuntime {
             evalBatch = needsEvalRoutes;
             evalEventIds = needsEvalRoutes.map(r => r.event_id);
           }
-        } else if (allDirectedToOthers && activeSessions.length === 0 && !selfMainJobEarly) {
+        } else if (allDirectedToOthers && activeSessions.length === 0 && !selfMainJobEarly && !hasActiveWatches) {
           const quietDecisions = new Map(eventIds.map(id => [id, { route: 'quiet', track: 'normal', activity: null, fallback: false }]));
           await this.commitDecisions(inbox, bot, room, batch, quietDecisions, null, check);
           return;
-        } else if (!selfMainJobEarly && activeSessions.length === 0 && directQuietIds.size > 0 && needsEvalRoutes.length > 0) {
+        } else if (!selfMainJobEarly && activeSessions.length === 0 && directQuietIds.size > 0 && needsEvalRoutes.length > 0 && !hasActiveWatches) {
           const resolvedMap = new Map();
           for (const id of directQuietIds) resolvedMap.set(id, { route: 'quiet', track: 'normal', activity: null, fallback: false });
           preResolvedDecisions = resolvedMap;
@@ -562,22 +578,7 @@ export class FastReadRuntime {
         }
       }
 
-      // Lead-first T+0 stagger: when a specialist evaluates an unmentioned room message while the room's
-      // group-lead fast_read is currently running, wait briefly (<=4s) for the lead to commit so this
-      // specialist sees the updated live room presence instead of racing from an empty snapshot.
-      const leadBotId = this.leadBotIdForRoom(room);
-      if (!isGroupLead && leadBotId && leadBotId !== bot.id) {
-        const directlyAddressed = evalBatch.some(route => (route.event?.mentions || []).includes(bot.id));
-        const leadEntry = !directlyAddressed ? this.active.get(recordKey(leadBotId, roomId)) : null;
-        if (leadEntry?.done) {
-          await Promise.race([
-            leadEntry.done.catch(() => {}),
-            new Promise(resolveWait => setTimeout(resolveWait, 4000)),
-          ]);
-          check();
-        }
-      }
-
+      // P3: No lead-first T+0 stagger wait — each room member's fast_read evaluates independently!
       const resolved = this.platform.models.resolveForBot(bot, 'fast_read');
       const blocker = this.platform.modelAccessBlocker(actor, resolved?.connection_id);
       if (!resolved || blocker) {
@@ -655,7 +656,8 @@ export class FastReadRuntime {
               signal: controller.signal,
               maxTokens,
               timeoutMs: FAST_READ_TIMEOUT_MS,
-              reasoning: lowestThinkingLevel(model),
+              // #12: Honor configured fast_read thinkingLevel instead of hard-locking to lowestThinkingLevel!
+              reasoning: model.thinkingLevel || lowestThinkingLevel(model),
               cacheSessionId,
               usageContext: {
                 purpose: 'fast_read',
@@ -876,27 +878,36 @@ export class FastReadRuntime {
     const deepTrack = this.runtime.deepTrack || null;
     if (!isEggBot && batchHasMain && deepTrack) {
       if (batchWantsDeep) {
-        const existing = deepTrack.get(roomId);
-        const occupiedByPeer = Boolean(existing && existing.lead_bot_id !== bot.id);
-        if (!occupiedByPeer || explicitlyAddressed) {
-          if (existing && existing.lead_bot_id === bot.id) {
-            deepTrack.touch(roomId);
-            resolvedTrack = 'deep';
-            resolvedDeepBackend = existing.backend;
-          } else {
-            const hasImages = batchHasImages(batch, msgById, liveRoom);
-            const target = this.platform.models?.resolveDeepTrack?.(liveBot, { roomId, hasImages });
-            if (target && target.mode !== 'none') {
-              const entered = deepTrack.enter(roomId, bot.id, target);
-              if (entered) {
-                resolvedTrack = 'deep';
-                resolvedDeepBackend = entered.backend;
-              }
+        // P3: Every member can independently elevate reasoning / deep research without being blocked by a peer monopoly!
+        const existing = deepTrack.get(roomId, Date.now(), bot.id);
+        if (existing) {
+          deepTrack.touch(roomId, Date.now(), bot.id);
+          resolvedTrack = 'deep';
+          resolvedDeepBackend = existing.backend;
+        } else {
+          const hasImages = batchHasImages(batch, msgById, liveRoom);
+          // #12: Derive needsCodeInspection & originalsToInspect from batch content + attached workspaces so deep-resolver chooses engine vs chat by real inspection need!
+          const batchTexts = batch.map(r => String(r.event?.text || msgById?.get?.(r.event_id)?.content || '')).join('\n');
+          const hasAttachedWs = Boolean(liveRoom?.attached_workspaces?.length);
+          const mentionsCode = /\b(?:repo|src|code|bug|stack|error|diff|commit|branch|build|test|api|schema|function|class|\.mjs|\.js|\.ts|\.py|\.swift|\.kt|\.rs|\.cpp)\b|源码|代码|仓库|架构|重构|报错|排查|接口|文件|工程/i.test(batchTexts);
+          const needsCodeInspection = hasAttachedWs && mentionsCode;
+          const originalsToInspect = needsCodeInspection ? ['workspace_code'] : (hasImages ? ['attachments'] : []);
+          const target = this.platform.models?.resolveDeepTrack?.(liveBot, {
+            roomId,
+            hasImages,
+            needsCodeInspection,
+            originalsToInspect,
+          });
+          if (target && target.mode !== 'none') {
+            const entered = deepTrack.enter(roomId, bot.id, target);
+            if (entered) {
+              resolvedTrack = 'deep';
+              resolvedDeepBackend = entered.backend;
             }
           }
         }
       } else {
-        // Explicit normal route for the current deep lead cleanly exits the sticky deep window.
+        // Explicit normal route for this member cleanly exits its own deep elevation window.
         deepTrack.exit(roomId, 'switched_to_normal', { onlyIfBotId: bot.id });
       }
     }
@@ -913,6 +924,7 @@ export class FastReadRuntime {
             ...live,
             state: 'processed',
             fast_read_decision: 'quiet',
+            ...(Array.isArray(decision.targets) && decision.targets.length ? { fast_read_targets: decision.targets } : {}),
             ...(decision.fallback ? { fast_read_fallback: true } : {}),
             processed_at: now(),
           });
@@ -922,11 +934,19 @@ export class FastReadRuntime {
             maxQuietPos = { id: route.event_id, sequence: seq };
           }
         } else {
+          // #12: Only stamp deep track onto routes that actually asked for deep (or research) rather than smearing across unrelated items in the same batch!
+          const routeTrack = (decision.track === 'deep' || (Array.isArray(decision.targets) && decision.targets.some(t => t.to === 'research' && t.action === 'wake')))
+            ? resolvedTrack
+            : 'normal';
           inbox.store.putRecord(R.route, {
             ...live,
             fast_read_decision: 'main',
-            fast_read_track: resolvedTrack,
-            ...(resolvedDeepBackend ? { fast_read_deep_backend: resolvedDeepBackend } : {}),
+            fast_read_track: routeTrack,
+            ...(routeTrack === 'deep' && resolvedDeepBackend ? { fast_read_deep_backend: resolvedDeepBackend } : {}),
+            ...(decision.work_kind ? { fast_read_work_kind: decision.work_kind } : {}),
+            ...(decision.matter_key ? { fast_read_matter_key: decision.matter_key } : {}),
+            ...(decision.elevated_effort ? { elevated_effort: decision.elevated_effort } : {}),
+            ...(Array.isArray(decision.targets) && decision.targets.length ? { fast_read_targets: decision.targets } : {}),
             ...(decision.fallback ? { fast_read_fallback: true } : {}),
             ...(decision.fallback && diagnostic ? { fast_read_diagnostic: diagnostic } : {}),
             fast_read_at: now(),

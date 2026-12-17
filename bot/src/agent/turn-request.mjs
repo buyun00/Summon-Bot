@@ -63,6 +63,7 @@ export async function prepareRequest(turn, request, compress) {
       ? await fitRoomHistory(job, compress, system, promptTranscript, tail, inputBudget, turn.boundary, turn.calibrationRatio, currentUserName, callByModelId)
       : await engine.fit(job, compress, system, history, promptTranscript, tail, inputBudget, turn.boundary, turn.calibrationRatio, callByModelId);
     turn.lastRawEstimate = contextTokens(prompt, 1);
+    turn.lastPruneMeta = job.lastPruneMeta || null;
     check();
     const sharedPrefix = isRoomConversation ? prompt.filter(message => message.public_event_id && !message.fork_public_event) : [];
     const cachePoint = sharedPrefix.at(-1);
@@ -79,7 +80,8 @@ export async function prepareRequest(turn, request, compress) {
       hasReceipt,
     });
     engine.emit('engine.request', { bot_id: conversation.bot_id, conversation_id: conversation.id, run_id: runId, model: model.id,
-      thinking_level: binding.model.thinking_level, tool_count: requestTools.length, event_ids: turn.modelEventIds });
+      thinking_level: binding.model.thinking_level, tool_count: requestTools.length, event_ids: turn.modelEventIds,
+      ...(turn.lastPruneMeta ? { prune_meta: turn.lastPruneMeta } : {}) });
     return { context: { ...request.context, messages: prompt, tools: requestTools } };
   } catch (error) { turn.failure = error; throw error; }
 }
@@ -166,9 +168,18 @@ function buildRequestTail(turn, { sameRun, currentUserName, forkPublicTail, room
   });
   const unsentReminder = turn.pendingUnsentCheckMessage;
   turn.pendingUnsentCheckMessage = null;
+  const savedContinuation = turn.inbox?.run?.(turn.runId)?.continuation_state || null;
+  const continuationFacts = savedContinuation && !sameRun.some(m => m?.content?.[0]?.text?.includes('"context_continuation_state"'))
+    ? [{
+        ...textMessage(savedContinuation),
+        runtime_fact: true,
+        view_revision: turn.authorizedView,
+      }]
+    : [];
   const piToolsExhausted = isPiSession && isPiToolsExhausted();
   const requestTools = piToolsExhausted ? [] : tools;
   const tail = [
+    ...continuationFacts,
     ...newFacts,
     ...forkPublicTail,
     ...roomInputs,
@@ -182,9 +193,18 @@ function buildRequestTail(turn, { sameRun, currentUserName, forkPublicTail, room
       view_revision: turn.authorizedView,
     }] : []),
   ];
+  const roomIdForScope = conversation.space?.kind === 'room' ? conversation.space.id : null;
+  const roomRecForScope = roomIdForScope ? engine.platform.store?.get?.('rooms', roomIdForScope) : null;
+  const roomWsForScope = roomIdForScope ? (engine.platform.roomWorkspaces?.(roomIdForScope) || null) : null;
+  const roomScope = roomRecForScope ? {
+    roomId: roomRecForScope.id,
+    roomName: roomRecForScope.name || '',
+    workspaceNames: (roomWsForScope?.attachedWorkspaces || []).map(w => w?.name).filter(Boolean),
+    workspacePaths: (roomWsForScope?.attachedWorkspaces || []).map(w => w?.path).filter(Boolean),
+  } : null;
   const system = buildSystemMessage(
     piToolsExhausted ? { ...systemBase, toolsAdded: [] } : systemBase,
-    { isRoomConversation, isDeepDiscuss, binding, duty, botId: conversation.bot_id, folderBundle: currentFolderBundle },
+    { isRoomConversation, isDeepDiscuss, binding, duty, botId: conversation.bot_id, folderBundle: currentFolderBundle, roomScope },
   );
   return { requestTools, system, tail };
 }

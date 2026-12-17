@@ -244,14 +244,33 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
   let cycleExecCount = 0;
   const piDisallowedTools = new Set(['send', 'configure_session', 'create_bot', 'create_room', 'configure_room', 'configure_bot', 'set_wakeup', 'record_memory', 'manage_settings', 'manage_update', 'manage_hub', 'manage_webhooks']);
   const eggbotAllowedTools = new Set(['find', 'read', 'send', 'create_bot', 'configure_bot', 'create_room', 'configure_room', 'save_file', 'record_memory', 'manage_field', 'manage_settings']);
+  // #09: Scope internal work conversations by work_kind so research/progress/team_management cannot bypass main conversation authority!
+  const workKind = conversation?.work_kind || null;
+  const workKindAllowedTools = {
+    team_management: new Set(['find', 'read', 'send', 'create_bot', 'configure_bot', 'create_room', 'configure_room', 'save_file', 'record_memory', 'manage_field', 'manage_settings']),
+    progress: new Set(['find', 'read', 'send', 'update_task', 'manage_field', 'set_wakeup', 'web_search']),
+    research: new Set(['find', 'read', 'web_search', 'manage_field', 'open_session']),
+  };
   const specs = isPiSession
     ? engine.toolSpecs.filter(spec => !piDisallowedTools.has(spec.name))
-    : (isRoomConversation && isEggBot)
-      ? engine.toolSpecs.filter(spec => eggbotAllowedTools.has(spec.name))
-      : engine.toolSpecs;
+    : (workKind && workKindAllowedTools[workKind])
+      ? engine.toolSpecs.filter(spec => workKindAllowedTools[workKind].has(spec.name))
+      : (isRoomConversation && isEggBot)
+        ? engine.toolSpecs.filter(spec => eggbotAllowedTools.has(spec.name))
+        : engine.toolSpecs;
   const tools = specs.map(({ name, description, inputSchema, toPlatformArgs }) => ({ name, label: name, description, parameters: inputSchema,
     execute: async (modelId, args, toolSignal) => {
       const platformArgs = toPlatformArgs ? toPlatformArgs(args) : args;
+      if (workKind === 'research' && name === 'open_session' && platformArgs?.access !== 'read') {
+        return {
+          content: [{ type: 'text', text: JSON.stringify({
+            code: 'research_readonly_only',
+            message: '研究工作对话仅允许只读调研（open_session 须传 access:"read"）；写型工程与对外拍板必须交回核心主对话。',
+          }) }],
+          details: { code: 'research_readonly_only' },
+          isError: true,
+        };
+      }
       const targetEngine = name === 'open_session' ? String(platformArgs?.engine || '').trim() : '';
       const isMainExec = isRoomConversation && name === 'open_session' && targetEngine === 'exec';
       if (isMainExec && cycleExecCount + 1 >= MAIN_EXEC_HARD_LIMIT) {

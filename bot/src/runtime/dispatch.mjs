@@ -105,19 +105,115 @@ export class DeliveryDispatcher {
       ? (route.pulse_glance_mode === 'room' && route.event.roomId ? { kind: 'room', id: route.event.roomId } : botRef(bot.id))
       : (route.event.space || botRef(bot.id));
     const related = route.event.ref?.kind === 'conversation' ? route.event.ref : null;
-    if (!related && space.kind === 'room' && route.fast_read_decision === 'main' && route.fast_read_track === 'deep') {
-      const deepRunner = typeof this.deepEngineRunner === 'function' ? this.deepEngineRunner() : this.deepEngineRunner;
-      if (route.fast_read_deep_backend === 'engine' && deepRunner) {
-        if (!deepEngineBatches.has(space.id)) deepEngineBatches.set(space.id, []);
-        deepEngineBatches.get(space.id).push(route);
-        return;
+    // #5 & #6: True order-independent multi-target fan-out — allocate a distinct secondary R.route for ANY target after primaryAssigned
+    // (including when [progress, main] puts main second!), and keep research vs main deep-engine batches separated!
+    const pushDeepBatch = (roomIdKey, modeKey, item) => {
+      const bKey = `${roomIdKey}:${modeKey}`;
+      if (!deepEngineBatches.has(bKey)) deepEngineBatches.set(bKey, { roomId: roomIdKey, routes: [] });
+      deepEngineBatches.get(bKey).routes.push(item);
+    };
+    const allocateSecondaryRoute = (targetTo, matterKey, tgt) => {
+      const fanoutId = recordKey('fanout', route.id, targetTo, matterKey || 'main');
+      const existingFanout = inbox.store.getRecord(R.route, fanoutId);
+      if (existingFanout) return null;
+      const { event: _ev, ...storedBase } = route;
+      const fanoutRecord = {
+        ...storedBase,
+        id: fanoutId,
+        state: 'pending',
+        run_id: null,
+        fast_read_decision: 'main',
+        fast_read_work_kind: targetTo === 'main' ? null : targetTo,
+        fast_read_matter_key: targetTo === 'main' ? null : (matterKey || 'default'),
+        fast_read_targets: [tgt],
+        secondary_fanout_of: route.id,
+      };
+      inbox.store.putRecord(R.route, fanoutRecord);
+      return { ...fanoutRecord, event: route.event };
+    };
+    const rawTargets = !related && space.kind === 'room' && Array.isArray(route.fast_read_targets)
+      ? route.fast_read_targets.filter(t => t && ['wake', 'hint', 'interrupt'].includes(t.action))
+      : [];
+    if (rawTargets.length > 0) {
+      const dispatchedKeys = new Set();
+      let primaryAssigned = false;
+      for (const tgt of rawTargets) {
+        if (tgt.to === 'main') {
+          if (dispatchedKeys.has('main')) continue;
+          dispatchedKeys.add('main');
+          let mainEntry = { ...route, fast_read_work_kind: null };
+          if (primaryAssigned) {
+            const secondary = allocateSecondaryRoute('main', null, tgt);
+            if (!secondary) continue;
+            mainEntry = secondary;
+          }
+          if (route.fast_read_decision === 'main' && route.fast_read_track === 'deep' && route.fast_read_deep_backend === 'engine') {
+            const deepRunner = typeof this.deepEngineRunner === 'function' ? this.deepEngineRunner() : this.deepEngineRunner;
+            if (deepRunner) {
+              pushDeepBatch(space.id, 'main', mainEntry);
+              primaryAssigned = true;
+              continue;
+            }
+          }
+          const key = recordKey(refKey(space), refKey(related), 'main');
+          if (!unassigned.has(key)) unassigned.set(key, { space, related, track: 'normal', routes: [] });
+          unassigned.get(key).routes.push(mainEntry);
+          primaryAssigned = true;
+        } else if (['team_management', 'progress', 'research'].includes(tgt.to)) {
+          const matterKey = String(tgt.matter_key || route.fast_read_matter_key || 'default').slice(0, 48);
+          const targetDedup = `${tgt.to}:${matterKey}`;
+          if (dispatchedKeys.has(targetDedup)) continue;
+          dispatchedKeys.add(targetDedup);
+          let routedEntry = { ...route, fast_read_work_kind: tgt.to, fast_read_matter_key: matterKey };
+          if (primaryAssigned) {
+            const secondary = allocateSecondaryRoute(tgt.to, matterKey, tgt);
+            if (!secondary) continue;
+            routedEntry = secondary;
+          }
+          if (tgt.to === 'research' && route.fast_read_deep_backend === 'engine') {
+            const deepRunner = typeof this.deepEngineRunner === 'function' ? this.deepEngineRunner() : this.deepEngineRunner;
+            if (deepRunner) {
+              pushDeepBatch(space.id, 'research', routedEntry);
+              primaryAssigned = true;
+              continue;
+            }
+          }
+          const key = recordKey(refKey(space), 'work', tgt.to, matterKey);
+          if (!unassigned.has(key)) unassigned.set(key, { space, related, workKind: tgt.to, matterKey, routes: [] });
+          unassigned.get(key).routes.push(routedEntry);
+          primaryAssigned = true;
+        }
       }
-      const key = recordKey(refKey(space), refKey(related), 'deep');
-      if (!unassigned.has(key)) unassigned.set(key, { space, related, track: 'deep', routes: [] });
+      if (primaryAssigned) return;
+    }
+    // P2: Single work_kind fallback when targets[] was not supplied
+    const workKind = !related && space.kind === 'room' && typeof route.fast_read_work_kind === 'string' && ['team_management', 'progress', 'research'].includes(route.fast_read_work_kind)
+      ? route.fast_read_work_kind
+      : null;
+    if (workKind) {
+      const matterKey = String(route.fast_read_matter_key || 'default').slice(0, 48);
+      if (workKind === 'research' && route.fast_read_deep_backend === 'engine') {
+        const deepRunner = typeof this.deepEngineRunner === 'function' ? this.deepEngineRunner() : this.deepEngineRunner;
+        if (deepRunner) {
+          pushDeepBatch(space.id, 'research', route);
+          return;
+        }
+      }
+      const key = recordKey(refKey(space), 'work', workKind, matterKey);
+      if (!unassigned.has(key)) unassigned.set(key, { space, related, workKind, matterKey, routes: [] });
       unassigned.get(key).routes.push(route);
       return;
     }
-    const key = recordKey(refKey(space), refKey(related), 'normal');
+    // P2: Unified core main conversation per (bot, room) — raising reasoning/model depth continues the SAME conversation!
+    // Read-only deep research engine runs still delegate to deepEngineRunner only as read-only research helper.
+    if (!related && space.kind === 'room' && route.fast_read_decision === 'main' && route.fast_read_track === 'deep' && route.fast_read_deep_backend === 'engine') {
+      const deepRunner = typeof this.deepEngineRunner === 'function' ? this.deepEngineRunner() : this.deepEngineRunner;
+      if (deepRunner) {
+        pushDeepBatch(space.id, 'main', route);
+        return;
+      }
+    }
+    const key = recordKey(refKey(space), refKey(related), 'main');
     if (!unassigned.has(key)) unassigned.set(key, { space, related, track: 'normal', routes: [] });
     unassigned.get(key).routes.push(route);
   }
@@ -126,7 +222,8 @@ export class DeliveryDispatcher {
     if (!deepEngineBatches.size) return;
     const deepRunner = typeof this.deepEngineRunner === 'function' ? this.deepEngineRunner() : this.deepEngineRunner;
     if (!deepRunner) return;
-    for (const [roomId, routes] of deepEngineBatches) {
+    for (const entry of deepEngineBatches.values()) {
+      const { roomId, routes } = entry;
       if (this.platform.isRoomArchived?.(roomId)) {
         this.ledger.discard(inbox, routes, 'cancelled');
         continue;
@@ -174,7 +271,7 @@ export class DeliveryDispatcher {
     }
   }
 
-  assignGroup(inbox, bot, { space, routes, related, receiptGroup, track = 'normal' }) {
+  assignGroup(inbox, bot, { space, routes, related, receiptGroup, track = 'normal', workKind = null, matterKey = null }) {
     if (space.kind === 'room' && this.platform.isRoomArchived?.(space.id)) {
       this.ledger.discard(inbox, routes, 'cancelled');
       return;
@@ -183,19 +280,28 @@ export class DeliveryDispatcher {
       this.ledger.discard(inbox, routes, 'access_revoked');
       return;
     }
-    const targetTrack = track === 'deep' ? 'deep' : 'normal';
     const retained = related?.kind === 'conversation' ? inbox.conversation(related.id) : null;
-    const conversations = inbox.list(R.conversation, 'space.id', space.id).filter(item =>
-      item.kind === 'room' && sameRef(item.space, space) && (item.track || 'normal') === targetTrack);
+    const conversations = inbox.list(R.conversation, 'space.id', space.id).filter(item => {
+      if (item.kind !== 'room' || !sameRef(item.space, space)) return false;
+      if (workKind) return item.work_kind === workKind && (item.matter_key || 'default') === (matterKey || 'default');
+      // Unified core main conversation: exclude work sub-conversations and legacy split deep-track conversations
+      return !item.work_kind && (item.track || 'normal') === 'normal';
+    });
     const available = conversation => this.controls.conversationActive(conversation);
     let conversation = retained ? (available(retained) ? retained : null) : conversations.reverse().find(available);
     if (!conversation && (retained || conversations.length)) return;
     if (!conversation) {
       conversation = this.controls.register(inbox, inbox.putConversation({
         id: randomUUID(), kind: 'room', space, owner: botRef(bot.id),
-        ...(targetTrack === 'deep' ? { track: 'deep' } : {}),
+        ...(workKind ? { work_kind: workKind, matter_key: matterKey || 'default' } : {}),
       }));
     }
+    const wantsDeepElevation = routes.some(r => r?.fast_read_track === 'deep' || r?.elevated_deep === true);
+    const requestedEffort = routes.find(r => typeof r?.elevated_effort === 'string' && r.elevated_effort)?.elevated_effort || null;
+    const elevationPatch = {
+      ...(wantsDeepElevation ? { elevated_deep: true } : {}),
+      ...(requestedEffort ? { requested_effort: requestedEffort } : {}),
+    };
     const prioritized = routes
       .map((route, index) => ({ route, index, priority: routePriority(inbox, route) }))
       .sort((left, right) => left.priority - right.priority || left.index - right.index)
@@ -215,24 +321,26 @@ export class DeliveryDispatcher {
       running.cycleOpenedSession === true ||
       activePendingRoutes.some(r => r.event?.type === 'call.receipt')
     );
-    if (!handlingWork && running?.accepting && !running.signal.aborted && activePendingRoutes.length < 64)
+    if (!handlingWork && running?.accepting && !running.signal.aborted && activePendingRoutes.length < 64) {
       inbox.associate(running.runId, newRoutes);
-    else if (!running && !this.jobs.starting.has(conversation.id) && !inbox.runsInStates(['pending','interrupted','retry'], conversation.id).length) {
+      if (Object.keys(elevationPatch).length) inbox.putRun({ id: running.runId, ...elevationPatch });
+    } else if (!running && !this.jobs.starting.has(conversation.id) && !inbox.runsInStates(['pending','interrupted','retry'], conversation.id).length) {
       const waitingMainRun = conversation.kind === 'room' && !conversation.session_id
         ? inbox.runsInStates(['waiting'], conversation.id).find(r => !r.receipt_group)
         : null;
       if (waitingMainRun) {
         inbox.associate(waitingMainRun.id, newRoutes);
+        if (Object.keys(elevationPatch).length) inbox.putRun({ id: waitingMainRun.id, ...elevationPatch });
       } else if (retainedRun) {
         inbox.associate(retainedRun.id, newRoutes);
-        inbox.putRun({ id: retainedRun.id, state: 'pending' });
+        inbox.putRun({ id: retainedRun.id, state: 'pending', ...elevationPatch });
       } else {
-        this.startWithCarriedMessages(inbox, conversation, newRoutes);
+        this.startWithCarriedMessages(inbox, conversation, newRoutes, { elevatedDeep: wantsDeepElevation, requestedEffort });
       }
     }
   }
 
-  startWithCarriedMessages(inbox, conversation, newRoutes) {
+  startWithCarriedMessages(inbox, conversation, newRoutes, { elevatedDeep = false, requestedEffort = null } = {}) {
     const carried = [];
     const supersededRuns = [];
     if (conversation.kind === 'room') {
@@ -249,7 +357,11 @@ export class DeliveryDispatcher {
     }
     const combined = [...carried, ...newRoutes].filter((route, index, all) =>
       all.findIndex(other => other.id === route.id) === index);
-    inbox.createRun(conversation, combined);
+    const runExtra = {
+      ...(elevatedDeep ? { elevated_deep: true } : {}),
+      ...(requestedEffort ? { requested_effort: requestedEffort } : {}),
+    };
+    inbox.createRun(conversation, combined, runExtra);
     for (const prior of supersededRuns) inbox.putRun({ id: prior.id, state: 'cancelled' });
   }
 
@@ -259,14 +371,11 @@ export class DeliveryDispatcher {
       if (!this.controls.registered(conversation)) this.controls.register(inbox, conversation);
       if (this.jobs.active.has(conversation.id) || this.jobs.starting.has(conversation.id)) continue;
       if (!this.controls.conversationActive(conversation)) continue;
-      if (conversation.kind === 'room' && conversation.space?.kind === 'room' && !conversation.session_id) {
+      // Core main conversation waits if its own read-only deepEngineRunner is active, but dedicated work conversations (e.g. progress queries) run in parallel without blocking!
+      if (conversation.kind === 'room' && conversation.space?.kind === 'room' && !conversation.session_id && !conversation.work_kind) {
         const roomId = conversation.space.id;
         const deepRunner = typeof this.deepEngineRunner === 'function' ? this.deepEngineRunner() : this.deepEngineRunner;
         if (deepRunner?.isActive?.(bot.id, roomId)) continue;
-        const peerTrackBusy = [...this.jobs.active.values()].some(j =>
-          j.botId === bot.id && j.conversation?.kind === 'room' && !j.conversation?.session_id &&
-          j.conversation?.space?.id === roomId && j.conversation?.id !== conversation.id);
-        if (peerTrackBusy) continue;
       }
       this.recovery.resumeAuthorizedRuns(inbox, conversation, bot);
       let runs = inbox.runsInStates([...activeRunStates], conversation.id);

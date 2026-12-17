@@ -105,14 +105,8 @@ export function observerPatch(manager, task, { live_summary, milestone, step_upd
     }
   }
 
-  // Only allow observer to auto-close a single-step, ungated solo task with 0 live sessions when revision is current
-  if (!revisionStale && complete_solo_task === true && !task.gate && (task.steps || []).length <= 1 && !manager.taskHasLiveSessions(task)) {
-    patch.status = 'completed';
-    patch.steps = (patch.steps || task.steps || []).map(s => ({ ...s, status: 'done', updated_at: nowIso }));
-    patch.milestones = manager.appendMilestone({ milestones: patch.milestones || task.milestones }, `已完成：${task.title}`, 'done');
-    changed = true;
-  }
-
+  // P2: TaskObserver NEVER unilaterally judges direction or marks user goals completed.
+  // Goal completion and direction decisions always return to Summon's core main conversation.
   if (!changed) return null;
   patch.last_progress_at = nowIso;
   patch.updated_at = nowIso;

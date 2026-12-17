@@ -237,7 +237,7 @@ function composerQuotes(room, selectedReply, anchoredTask) {
     inlineQuoteItems.push(`<div class="composer-inline-quote is-reply is-idea-tweak">
       <div class="composer-quote-body">
         <span class="task-anchor-badge">微调建议</span>
-        <span class="composer-quote-text">${esc(tw.title || tw.summary || 'EggBot 建议')}</span>
+        <span class="composer-quote-text">${esc(tw.title || tw.summary || 'Summon 建议')}</span>
       </div>
       <button type="button" class="icon-button composer-quote-close" data-action="cancel-idea-tweak" aria-label="取消微调建议">${icon('close', 14)}</button>
     </div>`);

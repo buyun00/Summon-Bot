@@ -96,6 +96,14 @@ export class UsageLedger {
         sent_model TEXT,
         response_model TEXT,
         usage_source TEXT,
+        requested_effort TEXT,
+        policy_effort TEXT,
+        user_requested_effort TEXT,
+        sent_effort TEXT,
+        sent_effort_source TEXT,
+        reasoning_status TEXT,
+        turn_kind TEXT,
+        prune_stage INTEGER,
         error TEXT,
         PRIMARY KEY (bot_id, id)
       );
@@ -104,7 +112,11 @@ export class UsageLedger {
       CREATE TABLE IF NOT EXISTS usage_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS provider_usage(id TEXT PRIMARY KEY,day TEXT NOT NULL,data TEXT NOT NULL);`);
       const existingCols = new Set(this.db.prepare('PRAGMA table_info(model_usage)').all().map(c => c.name));
-      for (const [col, def] of [['connection_id', 'TEXT'], ['http_status', 'INTEGER'], ['sent_model', 'TEXT'], ['response_model', 'TEXT'], ['usage_source', 'TEXT']]) {
+      for (const [col, def] of [
+        ['connection_id', 'TEXT'], ['http_status', 'INTEGER'], ['sent_model', 'TEXT'], ['response_model', 'TEXT'], ['usage_source', 'TEXT'],
+        ['requested_effort', 'TEXT'], ['policy_effort', 'TEXT'], ['user_requested_effort', 'TEXT'],
+        ['sent_effort', 'TEXT'], ['sent_effort_source', 'TEXT'], ['reasoning_status', 'TEXT'], ['turn_kind', 'TEXT'], ['prune_stage', 'INTEGER'],
+      ]) {
         if (!existingCols.has(col)) this.db.exec(`ALTER TABLE model_usage ADD COLUMN ${col} ${def}`);
       }
       this.db.prepare("INSERT OR IGNORE INTO usage_meta VALUES('collectionStartedAt',?)").run(new Date().toISOString());
@@ -115,8 +127,10 @@ export class UsageLedger {
         cost_min, cost_max, latency_ms, finish_reason,
         message_count, tool_count, system_chars, tool_def_chars,
         historical, session_id, run_id, response_id,
-        connection_id, http_status, sent_model, response_model, usage_source, error
-      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        connection_id, http_status, sent_model, response_model, usage_source,
+        requested_effort, policy_effort, user_requested_effort, sent_effort, sent_effort_source,
+        reasoning_status, turn_kind, prune_stage, error
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(bot_id, id) DO UPDATE SET
         model=excluded.model,
         status=excluded.status,
@@ -145,6 +159,14 @@ export class UsageLedger {
         sent_model=COALESCE(excluded.sent_model, model_usage.sent_model),
         response_model=COALESCE(excluded.response_model, model_usage.response_model),
         usage_source=COALESCE(excluded.usage_source, model_usage.usage_source),
+        requested_effort=COALESCE(excluded.requested_effort, model_usage.requested_effort),
+        policy_effort=COALESCE(excluded.policy_effort, model_usage.policy_effort),
+        user_requested_effort=COALESCE(excluded.user_requested_effort, model_usage.user_requested_effort),
+        sent_effort=COALESCE(excluded.sent_effort, model_usage.sent_effort),
+        sent_effort_source=COALESCE(excluded.sent_effort_source, model_usage.sent_effort_source),
+        reasoning_status=COALESCE(excluded.reasoning_status, model_usage.reasoning_status),
+        turn_kind=COALESCE(excluded.turn_kind, model_usage.turn_kind),
+        prune_stage=COALESCE(excluded.prune_stage, model_usage.prune_stage),
         error=excluded.error`);
     } catch (error) { this.db.close(); throw error; }
   }
@@ -183,6 +205,14 @@ export class UsageLedger {
       cleanText(record.sentModel, 200),
       cleanText(record.responseModel, 200),
       cleanText(record.usageSource, 80),
+      cleanText(record.requestedEffort ?? record.thinkingLevel, 64),
+      cleanText(record.policyEffort, 64),
+      cleanText(record.userRequestedEffort, 64),
+      cleanText(record.sentReasoningEffort, 64),
+      cleanText(record.sentReasoningEffortSource, 80),
+      cleanText(record.reasoningStatus, 64),
+      cleanText(record.turnKind, 32),
+      count(record.pruneStage),
       cleanText(record.error, 2000),
     );
   }
@@ -345,6 +375,14 @@ function rowToRequest(row) {
     sentModel: row.sent_model ?? null,
     responseModel: row.response_model ?? null,
     usageSource: row.usage_source ?? null,
+    requestedEffort: row.requested_effort ?? null,
+    policyEffort: row.policy_effort ?? null,
+    userRequestedEffort: row.user_requested_effort ?? null,
+    sentEffort: row.sent_effort ?? null,
+    sentEffortSource: row.sent_effort_source ?? null,
+    reasoningStatus: row.reasoning_status ?? null,
+    turnKind: row.turn_kind ?? null,
+    pruneStage: row.prune_stage ?? null,
     error: row.error ?? null,
   };
 }
@@ -353,6 +391,8 @@ export function readUsage(db, range, { offset = 0, limit = 25, detail = true, ro
   const empty = { totals: finishUsageTotals(emptyUsageTotals()), purposes: [], models: [], days: [], rooms: [], bots: [], requests: [], offset, limit, hasMore: false, firstRecordAt: null };
   if (!db || !db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_usage'").get()) return empty;
   if (botIds?.length === 0) return empty;
+  const cols = new Set(db.prepare('PRAGMA table_info(model_usage)').all().map(c => c.name));
+  const optCol = name => (cols.has(name) ? name : `NULL AS ${name}`);
   const allowed = botIds ? ` AND bot_id IN (${botIds.map(() => '?').join(',')})`
     : excludeBotIds?.length ? ` AND bot_id NOT IN (${excludeBotIds.map(() => '?').join(',')})` : '';
   const filter = (roomId !== undefined ? ' AND room_id IS ?' : '') + (botId ? ' AND bot_id=?' : '') + allowed;
@@ -388,7 +428,10 @@ export function readUsage(db, range, { offset = 0, limit = 25, detail = true, ro
     cost_min, cost_max, latency_ms, finish_reason,
     message_count, tool_count, system_chars, tool_def_chars,
     historical, session_id, run_id, response_id,
-    connection_id, http_status, sent_model, response_model, usage_source, error
+    connection_id, http_status, sent_model, response_model, usage_source,
+    ${optCol('requested_effort')}, ${optCol('policy_effort')}, ${optCol('user_requested_effort')},
+    ${optCol('sent_effort')}, ${optCol('sent_effort_source')}, ${optCol('reasoning_status')},
+    ${optCol('turn_kind')}, ${optCol('prune_stage')}, error
     FROM model_usage WHERE ${where} ORDER BY started_at DESC, bot_id, id DESC LIMIT ? OFFSET ?`)
     .all(...args, limit + 1, offset)
     .map(rowToRequest);

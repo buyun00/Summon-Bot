@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { connectionPath, readConnectionCatalog, saveModelJson, modelConnection, connectionModel, connectionRuntime,
   ModelCredentialStore, localCodexAuthPath, localGrokAuthPath, modelError, modelPurposes,
-  defaultEngineTiers, resolveConnectionPurpose, resolveBotModelSelection, resolveTaskObserverSelection } from '../../bot/src/agent/connections.mjs';
+  defaultEngineTiers, resolveConnectionPurpose, resolveBotModelSelection, resolveTaskObserverSelection, resolveRoomDreamerSelection } from '../../bot/src/agent/connections.mjs';
 import { setDefaultVisionCachePath, visionCachePath } from '../shared/vision-cache.mjs';
 import { buildQuotaTanks, formatEngineStamina, selectPrimaryEngineId, selectSidebarSlots } from './quota-summary.mjs';
 import { accountUsage, supportsQuota } from './account-usage.mjs';
@@ -116,6 +116,10 @@ export class ModelConnections {
     try { return resolveTaskObserverSelection(this.catalog()); }
     catch { return null; }
   }
+  resolveRoomDreamer() {
+    try { return resolveRoomDreamerSelection(this.catalog()); }
+    catch { return null; }
+  }
   resolveForBot(botOrModel, purpose = 'conversation', options = {}) {
     const botModel = botOrModel && typeof botOrModel === 'object' && Object.hasOwn(botOrModel, 'model') ? botOrModel.model : botOrModel;
     if (!botModel) return null;
@@ -132,7 +136,7 @@ export class ModelConnections {
       return { fast_read: null, conversation: null, pi_session: null };
     }
   }
-  resolveDeepTrack(bot = null, { roomId = null, hasWorkspace = null, hasImages = false, catalog = null, availableEngines = null, tanks = null } = {}) {
+  resolveDeepTrack(bot = null, { roomId = null, hasWorkspace = null, hasImages = false, needsCodeInspection = false, originalsToInspect = null, catalog = null, availableEngines = null, tanks = null } = {}) {
     try {
       const cat = catalog || this.catalog();
       const enginesList = Array.isArray(availableEngines) ? availableEngines : (this.engines?.available?.() || []);
@@ -150,6 +154,8 @@ export class ModelConnections {
         baseConversationSelection: baseConv,
         hasWorkspace: Boolean(roomHasWorkspace),
         hasImages: Boolean(hasImages),
+        needsCodeInspection: Boolean(needsCodeInspection),
+        originalsToInspect,
         configuredCheck: entry => this.isConfigured(entry),
         canBotUseConnection: connId => (!actor || !this.platform?.canUseModel ? true : this.platform.canUseModel(actor, connId)),
         visionStatus: (conn, modelId) => this.vision.status(conn, modelId),

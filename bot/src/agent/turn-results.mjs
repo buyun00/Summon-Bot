@@ -77,8 +77,12 @@ function finishResponse(turn, message) {
       };
       return { action: 'continue' };
     }
-    const needsUnsentNudge = (!hasOpenWaits && (turn.cycleClosedTask || (wokenByUserOrReceipt && plainText.length >= 40)))
-      || (hasOpenWaits && wokenByUser && !turn.cycleDispatchedWork && plainText.length >= 40);
+    // #6: Internal read-only research work conversations intentionally do not have `send`; never nag them to call `send`!
+    const isResearchWork = turn.job.conversation?.work_kind === 'research';
+    const needsUnsentNudge = !isResearchWork && (
+      (!hasOpenWaits && (turn.cycleClosedTask || (wokenByUserOrReceipt && plainText.length >= 40)))
+      || (hasOpenWaits && wokenByUser && !turn.cycleDispatchedWork && plainText.length >= 40)
+    );
     if (!looksIntentionalSilence && needsUnsentNudge) {
       turn.nudgedUnsentCycleKey = turn.currentCycleKey;
       turn.pendingUnsentCheckMessage = {

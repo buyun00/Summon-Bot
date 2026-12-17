@@ -539,9 +539,9 @@ function mountOrPatchDraftChat(main) {
     refs._avatarSig = avatarSig;
     window.SummonAvatars?.update?.(refs.avatarHost, eggAppearance, { state: ui.creatingRoomBusy ? 'work' : 'idle' });
   }
-  const bubbleHtml = `<span class="draft-group-sender">${esc(egg?.name || 'EggBot')} · 团队孵化</span>
+  const bubbleHtml = `<span class="draft-group-sender">${esc(egg?.name || 'Summon')} · 团队统筹</span>
     <h1>${ui.creatingRoomBusy ? '正在为你建群并安排伙伴…' : '你想要建一个什么群呢？'}</h1>
-    <p>${ui.creatingRoomBusy ? '群主控与 EggBot 正在就位，马上进入对话。' : '直接告诉我你想推进的项目、长期事务或想要的专员，我会立刻建群、命名并为你配齐团队。'}</p>`;
+    <p>${ui.creatingRoomBusy ? 'Summon 正在就位，马上进入对话。' : '直接告诉我你想推进的项目、长期事务或想要的专员，我会立刻建群、命名并为你配齐团队。'}</p>`;
   if (refs._bubbleSig !== bubbleHtml) { refs._bubbleSig = bubbleHtml; refs.bubble.innerHTML = bubbleHtml; }
   if (refs._suggSig !== suggestions) { refs._suggSig = suggestions; refs.suggestions.innerHTML = suggestions; }
   if (refs._wsSig !== wsPicker) {

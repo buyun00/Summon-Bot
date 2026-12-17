@@ -169,16 +169,84 @@ function extractCompactReadArgs(args) {
   return Object.keys(compact).length ? compact : null;
 }
 
-function buildFoldedToolSummary(msg, raw, callByModelId = null) {
+function extractToolTargetAndVersion(msg, callRec, parsedRaw = null) {
+  const details = msg?.details && typeof msg.details === 'object' ? msg.details : null;
+  const src = details || parsedRaw || callRec?.result || null;
+  const args = callRec?.args && typeof callRec.args === 'object' ? callRec.args : null;
+  let target = null;
+  if (args?.ref?.kind && args?.ref?.id) {
+    target = args.path ? `${args.ref.kind}:${args.ref.id}/${args.path}` : `${args.ref.kind}:${args.ref.id}`;
+  } else if (typeof args?.path === 'string' && args.path) {
+    target = args.path;
+  } else if (src?.execution_ref?.kind && src?.execution_ref?.id) {
+    target = `${src.execution_ref.kind}:${src.execution_ref.id}`;
+  } else if (src?.target?.kind && src?.target?.id) {
+    target = `${src.target.kind}:${src.target.id}`;
+  } else if (src?.ref?.kind && src?.ref?.id) {
+    target = src.path ? `${src.ref.kind}:${src.ref.id}/${src.path}` : `${src.ref.kind}:${src.ref.id}`;
+  } else if (src?.message_id || src?.message?.id) {
+    target = `msg:${src.message_id || src.message.id}`;
+  } else if (src?.kind && src?.id) {
+    target = `${src.kind}:${src.id}`;
+  }
+  const version = src?.revision
+    ?? src?.input_revision
+    ?? src?.sequence
+    ?? src?.message?.sequence
+    ?? src?.mtime_ms
+    ?? src?.updated_at
+    ?? null;
+  return { target, version };
+}
+
+function slimFoldedToolDetails(msg, callByModelId = null) {
+  const details = msg?.details;
+  const callRec = callByModelId?.get?.(msg?.toolCallId) || null;
+  const callId = callRec?.id || details?.result_ref?.id || null;
+  const resultRef = callId ? { kind: 'call', id: callId } : (details?.result_ref || undefined);
+  if (!details || typeof details !== 'object') {
+    return resultRef ? { compacted_tool_result: true, result_ref: resultRef } : undefined;
+  }
+  if (details.content_status === 'image') {
+    const slimImage = {
+      compacted_tool_result: true,
+      content_status: 'image',
+      ...(resultRef ? { result_ref: resultRef } : {}),
+    };
+    for (const key of ['ref', 'id', 'file_id', 'workspace_id', 'path', 'revision', 'mtime_ms', 'size', 'name', 'mimeType', 'image_source', 'width', 'height']) {
+      if (details[key] !== undefined) slimImage[key] = details[key];
+    }
+    return slimImage;
+  }
+  const slim = {
+    compacted_tool_result: true,
+    ...(resultRef ? { result_ref: resultRef } : {}),
+  };
+  for (const key of ['kind', 'id', 'status', 'code', 'sent', 'message_id', 'sequence', 'revision', 'input_revision', 'target', 'execution_ref', 'ref', 'path']) {
+    if (details[key] !== undefined) slim[key] = details[key];
+  }
+  return slim;
+}
+
+function buildFoldedToolSummary(msg, raw, callByModelId = null, { maxPreview = 520 } = {}) {
   const callRec = callByModelId?.get?.(msg.toolCallId) || null;
   const callId = callRec?.id || msg.details?.result_ref?.id || null;
   const readArgs = msg.toolName === 'read' ? extractCompactReadArgs(callRec?.args) : null;
+  let parsedRaw = null;
+  if (typeof raw === 'string' && raw.startsWith('{') && raw.length <= 16_000) {
+    try { parsedRaw = JSON.parse(raw); } catch {}
+  }
+  const { target, version } = extractToolTargetAndVersion(msg, callRec, parsedRaw);
   return JSON.stringify({
     compacted_tool_result: true,
     tool: msg.toolName,
+    ...(msg.toolCallId ? { tool_call_id: msg.toolCallId } : {}),
     ...(callId ? { call_id: callId, result_ref: { kind: 'call', id: callId } } : {}),
+    status: msg.isError ? 'error' : 'ok',
+    ...(target ? { target } : {}),
+    ...(version !== null && version !== undefined ? { version } : {}),
     ...(readArgs ? { read_args: readArgs } : {}),
-    preview: raw.slice(0, 600),
+    preview: raw.slice(0, maxPreview),
     characters: raw.length,
     ...(msg.toolName === 'read' && (callId || readArgs) ? {
       restore_hint: callId
@@ -186,6 +254,27 @@ function buildFoldedToolSummary(msg, raw, callByModelId = null) {
         : '排障如需回读可按 read_args 重新调用 read。',
     } : {}),
   });
+}
+
+function foldToolResultMessage(msg, callByModelId = null, { threshold = 1200, maxPreview = 520, force = false } = {}) {
+  const raw = msg.content?.[0]?.text || '';
+  const alreadyCompacted = raw.startsWith('{"compacted_tool_result":true');
+  const detailsBloated = msg.details && !msg.details.compacted_tool_result && (() => {
+    try { return JSON.stringify(msg.details).length > threshold; } catch { return true; }
+  })();
+  if (!force && alreadyCompacted && !detailsBloated) return null;
+  if (!force && raw.length <= threshold && !detailsBloated) return null;
+  const nextDetails = slimFoldedToolDetails(msg, callByModelId);
+  const nextText = (alreadyCompacted && !force)
+    ? raw
+    : buildFoldedToolSummary(msg, raw, callByModelId, { maxPreview });
+  const next = {
+    ...msg,
+    content: [{ type: 'text', text: nextText }],
+  };
+  if (nextDetails !== undefined) next.details = nextDetails;
+  else delete next.details;
+  return next;
 }
 
 export function compactResumedTranscript(transcript, tail, { callByModelId = null, keepRecentReads = 3, readFoldThreshold = 2_400 } = {}) {
@@ -199,11 +288,10 @@ export function compactResumedTranscript(transcript, tail, { callByModelId = nul
   let foldedReads = 0;
   const messages = deduped.messages.map((msg, idx) => {
     if (msg?.role === 'toolResult' && msg.toolName === 'read' && !protectedReads.has(idx)) {
-      const raw = msg.content?.[0]?.text || '';
-      if (raw.length > readFoldThreshold && !raw.startsWith('{"compacted_tool_result":true')) {
+      const folded = foldToolResultMessage(msg, callByModelId, { threshold: readFoldThreshold, maxPreview: 600 });
+      if (folded) {
         foldedReads++;
-        const summary = buildFoldedToolSummary(msg, raw, callByModelId);
-        return { ...msg, content: [{ type: 'text', text: summary }] };
+        return folded;
       }
     }
     return msg;
@@ -211,77 +299,303 @@ export function compactResumedTranscript(transcript, tail, { callByModelId = nul
   return { messages, removedFacts: deduped.removed, foldedReads };
 }
 
-function foldOversizedToolAndCallResults(messages, keepRecent = 4, callByModelId = null) {
-  const toolIndices = [];
-  const callFactIndices = [];
-  for (let i = 0; i < messages.length; i++) {
+function segmentTranscriptUnits(messages) {
+  const units = [];
+  let i = 0;
+  while (i < messages.length) {
     const msg = messages[i];
-    if (msg?.role === 'toolResult') toolIndices.push(i);
-    else if (msg?.runtime_fact && msg.content?.[0]?.text?.startsWith('{"type":"call_result"')) callFactIndices.push(i);
+    if (msg?.role === 'assistant') {
+      const callIds = new Set((msg.content || []).filter(part => part?.type === 'toolCall' && part.id).map(part => part.id));
+      if (callIds.size > 0) {
+        const group = [msg];
+        const remaining = new Set(callIds);
+        let j = i + 1;
+        while (j < messages.length && messages[j]?.role === 'toolResult' && remaining.has(messages[j].toolCallId)) {
+          group.push(messages[j]);
+          remaining.delete(messages[j].toolCallId);
+          j++;
+        }
+        units.push({
+          kind: 'tool_group',
+          messages: group,
+          callIds: [...callIds],
+          toolNames: [...new Set((msg.content || []).filter(part => part?.type === 'toolCall').map(part => part.name).filter(Boolean))],
+          unfinished: remaining.size > 0,
+        });
+        i = j;
+        continue;
+      }
+      units.push({ kind: 'assistant_text', messages: [msg] });
+      i++;
+      continue;
+    }
+    if (msg?.role === 'toolResult') {
+      units.push({ kind: 'orphan_tool_result', messages: [msg], toolNames: [msg.toolName].filter(Boolean) });
+      i++;
+      continue;
+    }
+    const isEssential = Boolean(msg?.origin_event_ids?.length || msg?.runtime_fact || msg?.fork_public_event || msg?.room_input_pointer);
+    units.push({ kind: isEssential ? 'essential' : 'other', messages: [msg] });
+    i++;
   }
-  const protectedTools = keepRecent > 0 ? new Set(toolIndices.slice(-keepRecent)) : new Set();
-  const protectedCallFacts = keepRecent > 0 ? new Set(callFactIndices.slice(-keepRecent)) : new Set();
+  return units;
+}
+
+const ACTION_RECEIPT_TOOLS = new Set(['send', 'open_session', 'send_input', 'stop_session', 'update_task', 'save_file']);
+
+function foldOversizedToolAndCallResults(messages, keepRecentGroups = 4, callByModelId = null, { threshold = 1200, maxPreview = 520, forceAll = false } = {}) {
+  const units = segmentTranscriptUnits(messages);
+  const toolGroupIndices = [];
+  const callFactIndices = [];
+  for (let u = 0; u < units.length; u++) {
+    if (units[u].kind === 'tool_group') toolGroupIndices.push(u);
+    else if (units[u].messages[0]?.runtime_fact && units[u].messages[0]?.content?.[0]?.text?.startsWith('{"type":"call_result"')) {
+      callFactIndices.push(u);
+    }
+  }
+  const protectedGroups = keepRecentGroups > 0 ? new Set(toolGroupIndices.slice(-keepRecentGroups)) : new Set();
+  const protectedCallFacts = keepRecentGroups > 0 ? new Set(callFactIndices.slice(-keepRecentGroups)) : new Set();
   let foldedAny = false;
-  const next = messages.map((msg, idx) => {
-    if (msg?.role === 'toolResult' && !protectedTools.has(idx)) {
-      const raw = msg.content?.[0]?.text || '';
-      if (raw.length > 1200 && !raw.startsWith('{"compacted_tool_result":true')) {
+  const next = [];
+  for (let u = 0; u < units.length; u++) {
+    const unit = units[u];
+    if (unit.kind === 'tool_group' && !protectedGroups.has(u)) {
+      for (const msg of unit.messages) {
+        if (msg?.role === 'toolResult') {
+          const folded = foldToolResultMessage(msg, callByModelId, { threshold, maxPreview, force: forceAll });
+          if (folded) {
+            foldedAny = true;
+            next.push(folded);
+            continue;
+          }
+        }
+        next.push(msg);
+      }
+      continue;
+    }
+    if (unit.kind === 'orphan_tool_result') {
+      const folded = foldToolResultMessage(unit.messages[0], callByModelId, { threshold, maxPreview, force: forceAll });
+      if (folded) {
         foldedAny = true;
-        const summary = buildFoldedToolSummary(msg, raw, callByModelId);
-        return { ...msg, content: [{ type: 'text', text: summary }] };
+        next.push(folded);
+        continue;
       }
     }
-    if (msg?.runtime_fact && !protectedCallFacts.has(idx)) {
-      const compacted = foldOversizedCallResultFact(msg);
+    if (!protectedCallFacts.has(u) && unit.messages[0]?.runtime_fact) {
+      const compacted = foldOversizedCallResultFact(unit.messages[0]);
       if (compacted) {
         foldedAny = true;
-        return compacted;
+        next.push(compacted);
+        continue;
       }
     }
-    return msg;
-  });
+    next.push(...unit.messages);
+  }
   return { messages: next, foldedAny };
 }
 
+function buildPrunedLedgerEntry(unit, callByModelId = null) {
+  if (unit.kind === 'tool_group') {
+    const resultsByCallId = new Map(unit.messages.filter(m => m.role === 'toolResult').map(m => [m.toolCallId, m]));
+    const calls = (unit.messages[0]?.content || [])
+      .filter(part => part?.type === 'toolCall')
+      .map(part => {
+        const resMsg = resultsByCallId.get(part.id) || null;
+        const callRec = callByModelId?.get?.(part.id) || null;
+        const raw = resMsg?.content?.[0]?.text || '';
+        const { target, version } = extractToolTargetAndVersion(resMsg, callRec);
+        return {
+          tool: part.name,
+          ...(callRec?.id ? { call_id: callRec.id } : {}),
+          status: resMsg ? (resMsg.isError ? 'error' : 'ok') : (callRec?.state || 'pending'),
+          ...(target ? { target } : {}),
+          ...(version != null ? { version } : {}),
+          ...(raw ? { preview: raw.slice(0, 140) } : {}),
+        };
+      });
+    return { kind: 'tool_group', calls };
+  }
+  if (unit.kind === 'assistant_text') {
+    const txt = (unit.messages[0]?.content || [])
+      .filter(part => part?.type === 'text' && typeof part.text === 'string')
+      .map(part => part.text)
+      .join(' ')
+      .trim();
+    if (!txt) return null;
+    return { kind: 'assistant_note', preview: txt.slice(0, 180) };
+  }
+  return null;
+}
+
+function buildContinuationState(job, compactedUnits, retainedCallIds) {
+  const allCalls = job?.inbox?.calls?.(job.runId) || [];
+  const sentMessages = [];
+  const dispatchedWork = [];
+  const recentDone = [];
+  const openCalls = [];
+  for (const call of allCalls) {
+    const entry = {
+      call_id: call.id,
+      tool: call.tool,
+      state: call.state,
+      ...(call.result?.target ? { target: call.result.target } : {}),
+      ...(call.result?.execution_ref ? { execution_ref: call.result.execution_ref } : {}),
+      ...(call.result?.message?.id ? { message_id: call.result.message.id, sequence: call.result.message.sequence } : {}),
+      ...(call.args?.ref ? { ref: call.args.ref } : {}),
+      ...(call.args?.path ? { path: call.args.path } : {}),
+    };
+    if (call.tool === 'send' && call.result?.message?.id) sentMessages.push(entry);
+    else if (['open_session', 'send_input', 'stop_session', 'update_task'].includes(call.tool)) dispatchedWork.push(entry);
+    if (['prepared', 'submitting', 'submitted'].includes(call.state)) openCalls.push(entry);
+    else recentDone.push(entry);
+  }
+  const hasOpenWaits = Boolean(job?.inbox?.hasOpenWaits?.(job.runId));
+  return {
+    type: 'context_continuation_state',
+    run_id: job?.runId || null,
+    retained_recent_call_ids: [...retainedCallIds].slice(-12),
+    sent_messages: sentMessages.slice(-8),
+    dispatched_work: dispatchedWork.slice(-8),
+    recent_completed_actions: recentDone.slice(-12),
+    pending_operations: openCalls.slice(-8),
+    has_open_waits: hasOpenWaits,
+    summarized_unit_count: compactedUnits.length,
+    guidance: '早先工作步骤已压缩至续做状态；请先依据 sent_messages、dispatched_work、recent_completed_actions 和最近保留的工具调用继续下一步，不要重复重读未变化对象或重复发同义消息。完整结果可用 read({ref:{kind:"call",id}}) 回查。',
+  };
+}
+
 export function pruneOversizedTranscript(job, transcript, tail, stageOrKeep = 0, callByModelId = null) {
-  // Progressive pruning stages (0 -> 1 -> 2 -> 3):
-  // 0: Deduplicate superseded grouped runtime_fact snapshots only (preserves all tool results & narrative).
-  // 1: Fold oversized older toolResult & call_result facts while keeping the most recent 4 of each.
-  // 2: Fold all oversized toolResult & call_result facts (keepRecent = 0).
-  // 3: Collapse narrative turns to minimal essential facts (deduped snapshots + compacted call results + origin events).
+  // Progressive action-preserving pruning stages (0 -> 1 -> 2 -> 3 -> 4):
+  // 0: Deduplicate superseded grouped runtime_fact snapshots only.
+  // 1: Fold oversized older toolResult & call_result facts while keeping the last 4 atomic tool groups intact (and stripping bloated details).
+  // 2: Fold oversized older toolResult & call_result facts while keeping the last 2 atomic tool groups intact.
+  // 3: Summarize older narrative/tool units into a structured ledger while STILL preserving essential facts, unfinished ops,
+  //    the latest 2 complete assistant/tool groups, and the most recent send/dispatch receipt group.
+  // 4: Emergency tight compaction of retained recent groups + structured continuation_state record so recent actions stay paired & visible.
   const stage = typeof stageOrKeep === 'number' ? stageOrKeep : 0;
+  const tokensBefore = contextTokens([...transcript, ...tail]);
+
+  const finish = (result, stageUsed, reason, retainedCallIds = [], continuationState = null) => {
+    const tokensAfter = contextTokens(result.privateTurn);
+    return {
+      ...result,
+      pruneMeta: {
+        stage: stageUsed,
+        reason,
+        tokens_before: tokensBefore,
+        tokens_after: tokensAfter,
+        retained_call_ids: retainedCallIds.slice(-12),
+        continuation_saved: Boolean(continuationState),
+      },
+      ...(continuationState ? { continuationState } : {}),
+    };
+  };
 
   if (stage <= 0) {
     const deduped = deduplicateGroupedFacts(transcript, tail);
     if (deduped.removed > 0) {
-      return { transcript: deduped.messages, privateTurn: [...deduped.messages, ...tail], collapsedAll: false, nextStage: 1 };
+      return finish(
+        { transcript: deduped.messages, privateTurn: [...deduped.messages, ...tail], collapsedAll: false, nextStage: 1 },
+        0, 'deduplicate_grouped_facts',
+      );
     }
   }
 
   const base = deduplicateGroupedFacts(transcript, tail).messages;
 
   if (stage <= 1) {
-    const folded = foldOversizedToolAndCallResults(base, 4, callByModelId);
+    const folded = foldOversizedToolAndCallResults(base, 4, callByModelId, { threshold: 1200, maxPreview: 520 });
     if (folded.foldedAny || base.length < transcript.length) {
-      return { transcript: folded.messages, privateTurn: [...folded.messages, ...tail], collapsedAll: false, nextStage: 2 };
+      return finish(
+        { transcript: folded.messages, privateTurn: [...folded.messages, ...tail], collapsedAll: false, nextStage: 2 },
+        1, 'fold_older_tools_keep_4',
+      );
     }
   }
 
   if (stage <= 2) {
-    const foldedAll = foldOversizedToolAndCallResults(base, 0, callByModelId);
-    if (foldedAll.foldedAny) {
-      return { transcript: foldedAll.messages, privateTurn: [...foldedAll.messages, ...tail], collapsedAll: false, nextStage: 3 };
+    const folded2 = foldOversizedToolAndCallResults(base, 2, callByModelId, { threshold: 800, maxPreview: 360 });
+    if (folded2.foldedAny) {
+      return finish(
+        { transcript: folded2.messages, privateTurn: [...folded2.messages, ...tail], collapsedAll: false, nextStage: 3 },
+        2, 'fold_older_tools_keep_2',
+      );
     }
   }
 
-  const calls = job.inbox.calls(job.runId).map(call => ({ ref: { kind: 'call', id: call.id }, state: call.state, tool: call.tool }));
-  const compactedBase = foldOversizedToolAndCallResults(base, 0, callByModelId).messages;
-  const minimal = [
-    ...compactedBase.filter(msg => msg.origin_event_ids?.length || msg.runtime_fact || msg.fork_public_event),
+  const foldedBase = foldOversizedToolAndCallResults(base, 2, callByModelId, { threshold: 800, maxPreview: 360 }).messages;
+  const units = segmentTranscriptUnits(foldedBase);
+  const actionIndices = [];
+  let lastActionReceiptIdx = -1;
+  for (let u = 0; u < units.length; u++) {
+    if (units[u].kind === 'tool_group' || units[u].kind === 'assistant_text') {
+      actionIndices.push(u);
+      if (units[u].toolNames?.some(name => ACTION_RECEIPT_TOOLS.has(name))) {
+        lastActionReceiptIdx = u;
+      }
+    }
+  }
+
+  if (stage <= 3) {
+    const keepActionUnits = new Set(actionIndices.slice(-2));
+    if (lastActionReceiptIdx >= 0) keepActionUnits.add(lastActionReceiptIdx);
+    const retainedMessages = [];
+    const summarizedLedger = [];
+    const retainedCallIds = [];
+    for (let u = 0; u < units.length; u++) {
+      const unit = units[u];
+      const keep = unit.kind === 'essential' || unit.unfinished || keepActionUnits.has(u);
+      if (keep) {
+        retainedMessages.push(...unit.messages);
+        if (unit.callIds?.length) retainedCallIds.push(...unit.callIds);
+      } else {
+        const entry = buildPrunedLedgerEntry(unit, callByModelId);
+        if (entry) summarizedLedger.push(entry);
+      }
+    }
+    const ledgerNotice = summarizedLedger.length
+      ? [textMessage({ type: 'pruned_turn_ledger', summarized_turns: summarizedLedger.slice(-24) })]
+      : [];
+    const privateTurn = [...ledgerNotice, ...retainedMessages, ...tail];
+    if (summarizedLedger.length > 0 || retainedMessages.length < foldedBase.length) {
+      return finish(
+        { transcript: retainedMessages, privateTurn, collapsedAll: false, nextStage: 4 },
+        3, 'summarize_older_keep_recent_actions', retainedCallIds,
+      );
+    }
+  }
+
+  // Stage 4: Tightest emergency compaction — shrink even the last retained group's payloads while preserving atomic pairing & continuation state.
+  const tightUnits = segmentTranscriptUnits(
+    foldOversizedToolAndCallResults(base, 0, callByModelId, { threshold: 240, maxPreview: 180, forceAll: true }).messages,
+  );
+  const tightActionIndices = [];
+  for (let u = 0; u < tightUnits.length; u++) {
+    if (tightUnits[u].kind === 'tool_group' || tightUnits[u].kind === 'assistant_text') tightActionIndices.push(u);
+  }
+  const keepLastUnit = new Set(tightActionIndices.slice(-1));
+  const emergencyMessages = [];
+  const droppedUnits = [];
+  const retainedCallIds = [];
+  for (let u = 0; u < tightUnits.length; u++) {
+    const unit = tightUnits[u];
+    if (unit.kind === 'essential' || unit.unfinished || keepLastUnit.has(u)) {
+      emergencyMessages.push(...unit.messages);
+      if (unit.callIds?.length) retainedCallIds.push(...unit.callIds);
+    } else {
+      droppedUnits.push(unit);
+    }
+  }
+  const continuationState = buildContinuationState(job, droppedUnits, retainedCallIds);
+  const privateTurn = [
+    textMessage(continuationState),
+    ...emergencyMessages,
     ...tail,
-    textMessage({ type: 'accessible_prior_calls', calls }),
   ];
-  return { transcript: [], privateTurn: minimal, collapsedAll: true, nextStage: 4 };
+  return finish(
+    { transcript: emergencyMessages, privateTurn, collapsedAll: true, nextStage: 5 },
+    4, 'emergency_continuation_compact', retainedCallIds, continuationState,
+  );
 }
 
 function extractCompressedRoomMemory(answer, previousSummary) {
@@ -382,6 +696,9 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
   let summary = publicRoom.summary;
   let start = 0;
   let pruneStage = 0;
+  let lastPruneMeta = null;
+  let lastContinuationState = null;
+  job.lastPruneMeta = null;
 
   while (true) {
     while (start < history.length && history[start].sequence <= (summary?.sequence ?? 0)) start++;
@@ -407,16 +724,26 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
     const fixed = [system, ...staticPrefixMessages, ...prefix, ...dynamicPrivateTurn, ...coveredNotice];
     if (contextTokens(fixed, calibrationRatio) + contextTokens(suffix, calibrationRatio) <= effectiveBudget) {
       publicRoom.usedSummary = summary ?? null;
+      job.lastPruneMeta = lastPruneMeta;
       return [system, ...staticPrefixMessages, ...prefix, ...suffix, ...dynamicPrivateTurn, ...coveredNotice];
     }
 
     const suffixTokens = contextTokens(suffix, calibrationRatio);
     // 0a) First, if superseded grouped runtime_fact snapshots exist inside currentTranscript, deduplicate them before triggering any LLM compression.
     if (currentTranscript.length && pruneStage === 0) {
+      const tokensBefore = contextTokens([...currentTranscript, ...normalizedTail], calibrationRatio);
       const deduped = deduplicateGroupedFacts(currentTranscript, normalizedTail);
       if (deduped.removed > 0) {
         currentTranscript = deduped.messages;
         privateTurn = [...currentTranscript, ...normalizedTail];
+        lastPruneMeta = {
+          stage: 0,
+          reason: 'deduplicate_grouped_facts',
+          tokens_before: tokensBefore,
+          tokens_after: contextTokens(privateTurn, calibrationRatio),
+          retained_call_ids: [],
+          continuation_saved: false,
+        };
         pruneStage = 1;
         continue;
       }
@@ -425,10 +752,12 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
 
     // 0b) If overflow is driven by oversized tool outputs in the active transcript while only a tiny live room tail remains,
     // prune the oversized tool transcript first instead of wiping the fresh room tail.
-    if (currentTranscript.length && pruneStage <= 3 && (suffix.length <= 15 || suffixTokens <= 12_000) &&
+    if (currentTranscript.length && pruneStage <= 4 && (suffix.length <= 15 || suffixTokens <= 12_000) &&
         contextTokens(currentTranscript, calibrationRatio) > suffixTokens) {
       const pruned = pruneOversizedTranscript(job, currentTranscript, normalizedTail, pruneStage, callByModelId);
       pruneStage = pruned.nextStage;
+      lastPruneMeta = pruned.pruneMeta || lastPruneMeta;
+      if (pruned.continuationState) lastContinuationState = pruned.continuationState;
       currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
       privateTurn = pruned.privateTurn;
       continue;
@@ -503,10 +832,12 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
     }
 
     // 2) Only if public history is fully compacted and the active turn's own transcript still exceeds the physical ceiling,
-    // progressively prune older oversized tool outputs / call results and finally collapse narrative turns.
-    if (currentTranscript.length && pruneStage <= 3) {
+    // progressively prune older oversized tool outputs / call results while keeping recent action groups paired.
+    if (currentTranscript.length && pruneStage <= 4) {
       const pruned = pruneOversizedTranscript(job, currentTranscript, normalizedTail, pruneStage, callByModelId);
       pruneStage = pruned.nextStage;
+      lastPruneMeta = pruned.pruneMeta || lastPruneMeta;
+      if (pruned.continuationState) lastContinuationState = pruned.continuationState;
       currentTranscript = pruned.collapsedAll ? [] : pruned.transcript;
       privateTurn = pruned.privateTurn;
       continue;
@@ -516,9 +847,21 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
     // and we have already compacted history and pruned the transcript, allow fitting within the true physical budget.
     if (effectiveBudget < budget && contextTokens(fixed, calibrationRatio) + contextTokens(suffix, calibrationRatio) <= budget) {
       publicRoom.usedSummary = summary ?? null;
+      job.lastPruneMeta = lastPruneMeta;
       return [system, ...staticPrefixMessages, ...prefix, ...suffix, ...dynamicPrivateTurn, ...coveredNotice];
     }
 
-    throw runtimeFailure('context_limit', 'The active turn and Room summary exceed the model window', 413);
+    job.lastPruneMeta = lastPruneMeta;
+    if (lastContinuationState && job?.inbox?.putRun && job?.runId) {
+      try {
+        job.inbox.putRun({ id: job.runId, continuation_state: lastContinuationState });
+      } catch {}
+    }
+    throw runtimeFailure(
+      'context_limit',
+      '当前关键工作依据与对话历史超出模型物理上下文上限，已保存续做状态并暂停当前动作，避免空白重试。',
+      413,
+      { ...(lastPruneMeta ? { prune_meta: lastPruneMeta } : {}), ...(lastContinuationState ? { continuation_state: lastContinuationState } : {}) },
+    );
   }
 }

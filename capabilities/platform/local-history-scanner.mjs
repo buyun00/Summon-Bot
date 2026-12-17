@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -504,91 +504,184 @@ function findCodexRolloutFile(codexHome, sessionId, hintedPath = '') {
   return null;
 }
 
-function extractTurnsFromJsonl(filePath, maxTurns = 12) {
-  if (!filePath || CREDENTIAL_FILE_RE.test(filePath) || !existsSync(filePath)) return [];
-  let raw = '';
-  try {
-    const info = statSync(filePath);
-    if (!info.isFile() || info.size > 12 * 1024 * 1024) return [];
-    if (filePath.endsWith('.zst')) {
-      const compressed = readFileSync(filePath);
-      raw = zstdDecompressSync(compressed).toString('utf8').slice(0, 16 * 1024 * 1024);
-    } else {
-      raw = readFileSync(filePath, 'utf8');
+const CORRECTION_OR_OUTCOME_RE = /(?:改用|改成|换成|不要|否决|失败|报错|已解决|已跑通|最终方案|结论|原因|fixed|resolved|failed|rejected|conclusion|workaround|root cause|deployed|connected)/i;
+
+function readBoundedJsonlText(filePath, { maxDirectBytes = 12 * 1024 * 1024, headBytes = 2 * 1024 * 1024, tailBytes = 6 * 1024 * 1024 } = {}) {
+  const info = statSync(filePath);
+  if (!info.isFile()) return null;
+  if (filePath.endsWith('.zst')) {
+    const compressed = readFileSync(filePath);
+    const full = zstdDecompressSync(compressed).toString('utf8');
+    if (full.length <= maxDirectBytes) {
+      return { raw: full, fileSizeBytes: info.size, truncated: false, readRange: 'full' };
     }
-  } catch {
-    return [];
+    const headCut = full.lastIndexOf('\n', headBytes);
+    const tailStart = full.indexOf('\n', Math.max(headBytes, full.length - tailBytes));
+    const headPart = headCut > 0 ? full.slice(0, headCut) : full.slice(0, headBytes);
+    const tailPart = tailStart > 0 ? full.slice(tailStart + 1) : full.slice(-tailBytes);
+    return { raw: `${headPart}\n${tailPart}`, fileSizeBytes: info.size, truncated: true, readRange: 'head+tail' };
   }
-  const userMessages = [];
-  for (const line of raw.split(/\r?\n/)) {
+  if (info.size <= maxDirectBytes) {
+    return { raw: readFileSync(filePath, 'utf8'), fileSizeBytes: info.size, truncated: false, readRange: 'full' };
+  }
+  const fd = openSync(filePath, 'r');
+  try {
+    const headLen = Math.min(headBytes, info.size);
+    const headBuf = Buffer.alloc(headLen);
+    readSync(fd, headBuf, 0, headLen, 0);
+    const tailLen = Math.min(tailBytes, Math.max(0, info.size - headLen));
+    const tailBuf = Buffer.alloc(tailLen);
+    if (tailLen > 0) readSync(fd, tailBuf, 0, tailLen, info.size - tailLen);
+    const headStr = headBuf.toString('utf8');
+    const tailStr = tailBuf.toString('utf8');
+    const headEnd = headStr.lastIndexOf('\n');
+    const tailStart = tailStr.indexOf('\n');
+    const cleanHead = headEnd > 0 ? headStr.slice(0, headEnd) : headStr;
+    const cleanTail = tailStart >= 0 ? tailStr.slice(tailStart + 1) : tailStr;
+    return { raw: `${cleanHead}\n${cleanTail}`, fileSizeBytes: info.size, truncated: true, readRange: 'head+tail' };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function extractMessageTextFromJsonl(obj) {
+  const content = obj?.payload?.message ?? obj?.payload?.content ?? obj?.message?.content ?? obj?.content ?? '';
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map(p => {
+        if (typeof p === 'string') return p;
+        if (!p || typeof p !== 'object') return '';
+        if (p.type === 'tool_use' || p.type === 'toolCall' || p.type === 'thinking') return '';
+        return p.text || p.input_text || p.output_text || '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  return '';
+}
+
+function extractTurnsFromJsonlDetailed(filePath, maxTurns = 16) {
+  const empty = { turns: [], coverage: { bidirectional: true, file_size_bytes: 0, truncated: false, read_range: 'missing', total_messages: 0 } };
+  if (!filePath || CREDENTIAL_FILE_RE.test(filePath) || !existsSync(filePath)) return empty;
+  let loaded;
+  try {
+    loaded = readBoundedJsonlText(filePath);
+  } catch {
+    return empty;
+  }
+  if (!loaded) return empty;
+  const messages = [];
+  for (const line of loaded.raw.split(/\r?\n/)) {
     if (!line || !line.startsWith('{')) continue;
     let obj;
     try { obj = JSON.parse(line); } catch { continue; }
-    const role = obj?.payload?.role || obj?.message?.role || obj?.role || '';
-    const isUser = role === 'user' || obj?.type === 'user_message' || obj?.payload?.type === 'user_message';
-    if (!isUser) continue;
-    let text = '';
-    const content = obj?.payload?.message ?? obj?.payload?.content ?? obj?.message?.content ?? obj?.content ?? '';
-    if (typeof content === 'string') text = content;
-    else if (Array.isArray(content)) {
-      text = content.map(p => (typeof p === 'string' ? p : (p?.text || p?.input_text || ''))).filter(Boolean).join('\n');
-    }
-    const clean = redactText(text, 420);
-    if (!clean || clean.length < 4) continue;
-    if (/^<environment_context>|^# AGENTS\.md instructions/i.test(clean)) continue;
-    userMessages.push({
+    const rawRole = String(obj?.payload?.role || obj?.message?.role || obj?.role || '').toLowerCase();
+    const isUser = rawRole === 'user' || obj?.type === 'user_message' || obj?.payload?.type === 'user_message';
+    const isAssistant = rawRole === 'assistant' || obj?.type === 'agent_message' || obj?.payload?.type === 'agent_message';
+    if (!isUser && !isAssistant) continue;
+    // Skip internal wrapper messages or pure tool calls with no public reply text
+    const text = extractMessageTextFromJsonl(obj);
+    const clean = redactText(text, isAssistant ? 560 : 420);
+    // #13: Keep short high-signal rejections/stops ("不要", "先停", "不对") — only drop 1-char noise.
+    if (!clean || clean.length < 2) continue;
+    if (/^<environment_context>|^# AGENTS\.md instructions|^<INSTRUCTIONS>|^<SYSTEM_MESSAGE>/i.test(clean)) continue;
+    messages.push({
+      role: isUser ? 'user' : 'assistant',
       at: obj.timestamp || obj.created_at || null,
       text: clean,
+      ...(DECISION_KEYWORD_RE.test(clean) ? { decision_hit: true } : {}),
+      ...(CORRECTION_OR_OUTCOME_RE.test(clean) ? { outcome_or_correction: true } : {}),
     });
   }
-  if (userMessages.length <= maxTurns) return userMessages;
-  // Prioritize first turn, last 3 turns, and turns matching decision/correction keywords.
-  const picked = new Map();
-  const add = idx => {
-    if (idx >= 0 && idx < userMessages.length && !picked.has(idx)) picked.set(idx, userMessages[idx]);
-  };
-  add(0);
-  add(1);
-  for (let i = Math.max(0, userMessages.length - 3); i < userMessages.length; i++) add(i);
-  for (let i = 2; i < userMessages.length - 3 && picked.size < maxTurns; i++) {
-    if (DECISION_KEYWORD_RE.test(userMessages[i].text)) add(i);
+  let selected = messages;
+  if (messages.length > maxTurns) {
+    // Preserve opening pair, closing turns (including final assistant conclusions), and high-signal decision/outcome/correction turns.
+    const picked = new Map();
+    const add = idx => {
+      if (idx >= 0 && idx < messages.length && !picked.has(idx)) picked.set(idx, messages[idx]);
+    };
+    add(0);
+    add(1);
+    for (let i = Math.max(0, messages.length - 5); i < messages.length; i++) add(i);
+    for (let i = 2; i < messages.length - 5 && picked.size < maxTurns; i++) {
+      if (messages[i].decision_hit || messages[i].outcome_or_correction) add(i);
+    }
+    selected = [...picked.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
   }
-  return [...picked.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
+  return {
+    turns: selected,
+    coverage: {
+      bidirectional: true,
+      file_size_bytes: loaded.fileSizeBytes,
+      truncated: loaded.truncated || messages.length > selected.length,
+      read_range: loaded.readRange,
+      total_messages: messages.length,
+      selected_messages: selected.length,
+    },
+  };
 }
 
-function readAgyFtsTurns(agyHome, conversationId, maxTurns = 10) {
-  if (!conversationId) return [];
+function readAgyFtsTurnsDetailed(agyHome, conversationId, maxTurns = 14) {
+  const empty = { turns: [], coverage: { bidirectional: false, has_agent_body: false, chunk_count: 0, truncated: false, read_range: 'missing' } };
+  if (!conversationId) return empty;
   for (const root of agyHomesList(agyHome)) {
     const db = openReadOnlySqlite(join(root.dir, 'conversation_summaries.db'));
     if (!db) continue;
     try {
       const hasFts = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations_fts'").get();
       if (!hasFts) continue;
-      const rows = db.prepare('SELECT user_body, last_modified_time FROM conversations_fts WHERE conversation_id = ? ORDER BY chunk_index ASC LIMIT 8').all(conversationId);
+      const colNames = new Set(db.prepare('PRAGMA table_info(conversations_fts)').all().map(c => c.name));
+      const agentCol = colNames.has('agent_body') ? 'agent_body' : (colNames.has('assistant_body') ? 'assistant_body' : null);
+      const selectCols = ['chunk_index', 'user_body', ...(agentCol ? [agentCol] : []), 'last_modified_time'].join(', ');
+      const rows = db.prepare(`SELECT ${selectCols} FROM conversations_fts WHERE conversation_id = ? ORDER BY chunk_index ASC LIMIT 12`).all(conversationId);
       if (!rows.length) continue;
-      const lines = [];
+      const items = [];
       for (const row of rows) {
-        const body = String(row.user_body || '');
-        for (const chunk of body.split(/\r?\n+/).map(s => s.trim()).filter(s => s.length >= 4)) {
-          lines.push({ at: parseTimestampIso(row.last_modified_time), text: redactText(chunk, 420) });
+        const chunkIndex = row.chunk_index ?? null;
+        const at = parseTimestampIso(row.last_modified_time);
+        const uBody = String(row.user_body || '').trim();
+        if (uBody.length >= 4) {
+          for (const part of uBody.split(/\r?\n+/).map(s => s.trim()).filter(s => s.length >= 4).slice(0, 4)) {
+            items.push({ role: 'user', chunk_index: chunkIndex, provenance: 'agy_fts_chunk', at, text: redactText(part, 420) });
+          }
+        }
+        if (agentCol && row[agentCol]) {
+          const aBody = String(row[agentCol] || '').trim();
+          if (aBody.length >= 4) {
+            // Preserve chunk-level provenance without guessing artificial Q/A pairings.
+            items.push({ role: 'assistant', chunk_index: chunkIndex, provenance: 'agy_fts_chunk', at, text: redactText(aBody, 560) });
+          }
         }
       }
-      if (!lines.length) continue;
-      if (lines.length <= maxTurns) return lines;
-      const picked = new Map();
-      const add = idx => { if (idx >= 0 && idx < lines.length && !picked.has(idx)) picked.set(idx, lines[idx]); };
-      add(0);
-      add(1);
-      for (let i = Math.max(0, lines.length - 3); i < lines.length; i++) add(i);
-      for (let i = 2; i < lines.length - 3 && picked.size < maxTurns; i++) {
-        if (DECISION_KEYWORD_RE.test(lines[i].text)) add(i);
+      if (!items.length) continue;
+      let selected = items;
+      if (items.length > maxTurns) {
+        const picked = new Map();
+        const add = idx => { if (idx >= 0 && idx < items.length && !picked.has(idx)) picked.set(idx, items[idx]); };
+        add(0);
+        add(1);
+        for (let i = Math.max(0, items.length - 4); i < items.length; i++) add(i);
+        for (let i = 2; i < items.length - 4 && picked.size < maxTurns; i++) {
+          if (DECISION_KEYWORD_RE.test(items[i].text) || CORRECTION_OR_OUTCOME_RE.test(items[i].text)) add(i);
+        }
+        selected = [...picked.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
       }
-      return [...picked.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
+      return {
+        turns: selected,
+        coverage: {
+          bidirectional: Boolean(agentCol),
+          has_agent_body: Boolean(agentCol),
+          chunk_count: rows.length,
+          truncated: items.length > selected.length || rows.length >= 12,
+          read_range: rows.length >= 12 ? 'first_12_chunks' : 'all_chunks',
+        },
+      };
     } catch {} finally {
       try { db.close(); } catch {}
     }
   }
-  return [];
+  return empty;
 }
 
 const HIGH_SIGNAL_LOCAL_TOOLS = Object.freeze([
@@ -921,6 +1014,7 @@ export function readProjectDeep(projectSelections = [], { sources = null, includ
       docs: [],
       git: cwd ? readGitMeta(cwd) : null,
       session_excerpts: [],
+      missing_sources: [],
     };
 
     if (cwd && existsSync(cwd)) {
@@ -946,12 +1040,17 @@ export function readProjectDeep(projectSelections = [], { sources = null, includ
     for (const s of matchedCodex) {
       seenCodexIds.add(s.id);
       const rollout = findCodexRolloutFile(codexHome, s.id, s.rollout_path);
-      const turns = rollout ? extractTurnsFromJsonl(rollout, 10) : [];
+      if (!rollout) {
+        entry.missing_sources.push({ source: `codex:${s.id}`, reason: 'rollout_file_not_found' });
+        continue;
+      }
+      const { turns, coverage } = extractTurnsFromJsonlDetailed(rollout, 16);
       entry.session_excerpts.push({
         source: `codex:${s.id}`,
         title: s.title,
         updated_at: s.updated_at,
         turns,
+        coverage,
       });
     }
 
@@ -960,13 +1059,14 @@ export function readProjectDeep(projectSelections = [], { sources = null, includ
     const appendAgyExcerpt = (cid, fallbackTitle = '', updatedAt = null) => {
       if (!cid || seenAgyIds.has(cid)) return;
       seenAgyIds.add(cid);
-      const ftsTurns = readAgyFtsTurns(agyHome, cid, 10);
+      const { turns: ftsTurns, coverage } = readAgyFtsTurnsDetailed(agyHome, cid, 14);
       if (ftsTurns.length) {
         entry.session_excerpts.push({
           source: `agy:${cid}`,
           title: fallbackTitle || `AGY ${cid.slice(0, 8)}`,
           updated_at: updatedAt,
           turns: ftsTurns,
+          coverage,
         });
         return;
       }
@@ -980,12 +1080,14 @@ export function readProjectDeep(projectSelections = [], { sources = null, includ
               source: `agy:${cid}/${md}`,
               title: fallbackTitle || md,
               updated_at: updatedAt,
-              turns: [{ at: updatedAt, text: redactText(safeReadText(join(dir, md), 3000), 1200) }],
+              turns: [{ role: 'assistant', provenance: 'agy_brain_artifact', at: updatedAt, text: redactText(safeReadText(join(dir, md), 3000), 1200) }],
+              coverage: { bidirectional: false, read_range: 'brain_md_excerpt', truncated: true },
             });
             return;
           }
         } catch {}
       }
+      entry.missing_sources.push({ source: `agy:${cid}`, reason: 'agy_fts_and_brain_unavailable' });
     };
 
     // Match explicit session_refs (e.g. codex:<id>, agy:<id>, or claude-code:<dir>)
@@ -998,14 +1100,17 @@ export function readProjectDeep(projectSelections = [], { sources = null, includ
         seenCodexIds.add(sid);
         const meta = codexIndex.find(item => item.id === sid);
         const rollout = findCodexRolloutFile(codexHome, sid, meta?.rollout_path);
-        const turns = rollout ? extractTurnsFromJsonl(rollout, 10) : [];
-        if (turns.length || meta) {
+        const detailed = rollout ? extractTurnsFromJsonlDetailed(rollout, 16) : null;
+        if (detailed?.turns?.length || meta) {
           entry.session_excerpts.push({
             source: `codex:${sid}`,
             title: meta?.title || sid,
             updated_at: meta?.updated_at || null,
-            turns,
+            turns: detailed?.turns || [],
+            coverage: detailed?.coverage || { bidirectional: false, read_range: 'missing', truncated: false },
           });
+        } else {
+          entry.missing_sources.push({ source: `codex:${sid}`, reason: 'rollout_file_not_found' });
         }
       } else if (str.startsWith('agy:') && allowSource('agy')) {
         const cid = str.replace(/^(?:agy:)+/, '');
@@ -1022,17 +1127,20 @@ export function readProjectDeep(projectSelections = [], { sources = null, includ
               .sort((a, b) => b.mtimeMs - a.mtimeMs)
               .slice(0, 2);
             for (const f of jsonlFiles) {
-              const turns = extractTurnsFromJsonl(f.path, 10);
+              const { turns, coverage } = extractTurnsFromJsonlDetailed(f.path, 16);
               if (turns.length) {
                 entry.session_excerpts.push({
                   source: `claude-code:${dirName}/${f.name}`,
                   title: f.name,
                   updated_at: new Date(f.mtimeMs).toISOString(),
                   turns,
+                  coverage,
                 });
               }
             }
           } catch {}
+        } else {
+          entry.missing_sources.push({ source: `claude-code:${dirName}`, reason: 'project_dir_not_found' });
         }
       }
     }

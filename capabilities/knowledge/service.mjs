@@ -124,7 +124,7 @@ export class KnowledgeManager {
    * - evergreen: root cross-project docs only (path + title, sorted stably by path, max 20)
    * - projectDocs: projects/<slug>/* docs matching current room/workspace/projectMemory references (path + title, max 10)
    */
-  listForContext({ roomName = '', workspaceName = '', workspacePath = '', workspaces = [], projectMemoryContent = '', maxEvergreen = 20, maxProject = 10 } = {}) {
+  listForContext({ roomName = '', projectSlug = '', workspaceName = '', workspacePath = '', workspaces = [], projectMemoryContent = '', maxEvergreen = 20, maxProject = 10 } = {}) {
     const all = this.list();
     const evergreenAll = all
       .filter(item => !item.path.startsWith('projects/'))
@@ -135,6 +135,10 @@ export class KnowledgeManager {
 
     const norm = v => String(v || '').trim().toLowerCase().replace(/[\s_./-]+/g, '');
     const explicitSlugs = new Set();
+    if (projectSlug) {
+      const ps = norm(projectSlug);
+      if (ps) explicitSlugs.add(ps);
+    }
     for (const m of String(projectMemoryContent || '').matchAll(/projects\/([a-z0-9._-]+)/gi)) {
       const slug = norm(m[1]);
       if (slug) explicitSlugs.add(slug);
@@ -152,22 +156,30 @@ export class KnowledgeManager {
     const wsAnchors = [...new Set(rawWsTerms.map(norm).filter(s => s.length >= 3))];
     const roomNorm = norm(roomName);
 
-    const matchedProjectDocs = projectAll.filter(item => {
+    const matchedProjectDocs = [];
+    const candidateProjectDocs = [];
+    for (const item of projectAll) {
       const rest = item.path.slice('projects/'.length);
       const firstSeg = rest.includes('/') ? rest.slice(0, rest.indexOf('/')) : rest.replace(/\.[^.]+$/, '');
       const slugNorm = norm(firstSeg);
-      if (!slugNorm || slugNorm.length < 2) return false;
-      if (explicitSlugs.has(slugNorm)) return true;
-      if (roomNorm && roomNorm === slugNorm) return true;
-      if (wsAnchors.some(a => a === slugNorm || a.replace(/^ws/, '') === slugNorm || (slugNorm.length >= 4 && a.startsWith(slugNorm)))) return true;
-      return false;
-    });
+      if (!slugNorm || slugNorm.length < 2) continue;
+      const confirmedByLink = explicitSlugs.has(slugNorm)
+        || wsAnchors.some(a => a === slugNorm || a.replace(/^ws/, '') === slugNorm || (slugNorm.length >= 4 && a.startsWith(slugNorm)));
+      if (confirmedByLink) {
+        matchedProjectDocs.push({ ...item, match_basis: explicitSlugs.has(slugNorm) ? 'explicit_project_link' : 'bound_workspace' });
+      } else if (roomNorm && (roomNorm === slugNorm || (slugNorm.length >= 3 && (roomNorm.includes(slugNorm) || slugNorm.includes(roomNorm))))) {
+        // Similar room names provide candidates only — never auto-treat as confirmed project facts (P1.2).
+        candidateProjectDocs.push({ ...item, match_basis: 'room_name_candidate' });
+      }
+    }
 
     const evergreen = evergreenAll.slice(0, maxEvergreen).map(({ path, title }) => ({ path, title }));
-    const projectDocs = matchedProjectDocs.slice(0, maxProject).map(({ path, title }) => ({ path, title }));
+    const projectDocs = matchedProjectDocs.slice(0, maxProject).map(({ path, title, match_basis }) => ({ path, title, match_basis }));
+    const projectCandidates = candidateProjectDocs.slice(0, 6).map(({ path, title, match_basis }) => ({ path, title, match_basis }));
     return {
       evergreen,
       projectDocs,
+      projectCandidates,
       totalCount: all.length,
       evergreenTotal: evergreenAll.length,
       projectMatchedTotal: matchedProjectDocs.length,

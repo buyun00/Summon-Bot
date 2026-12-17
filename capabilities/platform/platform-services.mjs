@@ -157,7 +157,7 @@ export function createHostSettings(host) {
     deliveries, nerves, capabilityProfile, getRoom: () => host.room, getRuntime, getSecrets,
   });
   const hostSettings = new HostSettings({
-    store, dataRoot, models, emit, engines, deliveries, capabilityProfile, nerves, selfUpdate, startup,
+    store, dataRoot, models, emit, engines, deliveries, capabilityProfile, nerves, selfUpdate, startup, knowledge,
     getRuntime, getSecrets, workspaceRecords: () => host.workspaceRecords(),
     revokeSessions: affected => host.revokeSessions(affected),
   });

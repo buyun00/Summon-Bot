@@ -254,6 +254,54 @@ export class Executions {
       }
     }
 
+    // P0.3 duplicate write-session guard (#17): compare bot, engine, task, AND workspace; settle call cleanly on dedup so call never hangs in 'prepared'!
+    if (context.actor.kind === 'bot' && originRoomId && args.access !== 'read' && args.engine !== 'exec' && args.allow_parallel !== true && args.force_new !== true) {
+      const reqEngine = typeof args.engine === 'string' ? args.engine.trim() : '';
+      const reqSummary = typeof args.work_summary === 'string' ? args.work_summary.trim() : '';
+      const reqTaskId = typeof args.task_id === 'string' && args.task_id.trim() ? args.task_id.trim() : null;
+      const reqWorkspaceKey = typeof args.workspace === 'string'
+        ? args.workspace.trim().toLowerCase()
+        : (args.workspace?.id ? String(args.workspace.id).trim().toLowerCase() : null);
+      const nowMs = Date.now();
+      const candidateSessions = (this.store.list(sessionRecords) || []).filter(s => {
+        if (!s || s.authority_revoked || s.access === 'read') return false;
+        if (s.origin_room?.id !== originRoomId && !(s.space?.kind === 'room' && s.space.id === originRoomId)) return false;
+        return ['opening', 'running', 'submitted', 'unknown'].includes(s.status);
+      });
+      const duplicateLive = candidateSessions.find(s => {
+        if ((s.bot_id || s.owner?.id) !== context.actor.id) return false;
+        if ((s.work_engine?.id || s.engine) !== reqEngine) return false;
+        if (reqTaskId && s.task_id && s.task_id !== reqTaskId) return false;
+        if (reqWorkspaceKey) {
+          const sessWsId = String(s.workspace_ref?.id || '').trim().toLowerCase();
+          const sessWsPath = String(s.workspace?.path || '').trim().toLowerCase();
+          if (sessWsId && sessWsPath && reqWorkspaceKey !== sessWsId && reqWorkspaceKey !== sessWsPath) return false;
+        }
+        const createdMs = Date.parse(s.created_at || '');
+        const recent = Number.isFinite(createdMs) && (nowMs - createdMs) <= 10 * 60_000;
+        const sameSummary = reqSummary && s.work_summary && s.work_summary.trim() === reqSummary;
+        const sameOriginMsg = args.origin_message_id && (s.trigger_message_id === args.origin_message_id || s.origin_message_id === args.origin_message_id);
+        return Boolean(sameSummary || (recent && sameOriginMsg));
+      });
+      if (duplicateLive) {
+        const dupTarget = { kind: 'session', id: duplicateLive.id };
+        const dedupReceipt = {
+          ...this.baseView(dupTarget, duplicateLive, context),
+          status: duplicateLive.status,
+          target: dupTarget,
+          call_id: call.id,
+          deduplicated: true,
+          already_running: true,
+          note: '同目标/同引擎/同工作区已有在途写型会话正在运行，已返回既有会话回执避免重复派工或产生第二个写入者；如需补充要求或纠偏请使用 send_input。',
+        };
+        this.store.transaction(() => {
+          this.calls.bind(call.id, { target: dupTarget, session_id: duplicateLive.id, execution_actor: context.actor });
+          this.calls.finish(call.id, 'completed', dedupReceipt);
+        });
+        return dedupReceipt;
+      }
+    }
+
     let session = this.platform.prepareSession(args, context, call, {
       sharing: (actor, space) => this.sharing(args, actor, space, context),
     });
@@ -268,13 +316,17 @@ export class Executions {
         started = true;
       };
       let execInput = args.input;
+      let preparedGoalRevision = null;
       if (session.work_engine) {
         const prepared = opening.prepareEngineInput(this, session, args);
         session = prepared.session;
         const matBatch = await materializeSessionResourcesBatch(this.platform, session, context);
         execInput = opening.withSessionResources(this, prepared, matBatch, context);
+        preparedGoalRevision = execInput._prepared_goal_revision ?? null;
+        delete execInput._prepared_goal_revision;
       } else if (session.engine === 'pi' && this.platform.cognitionResolver) {
         execInput = opening.piInput(this, session, context, execInput);
+        preparedGoalRevision = session.goal_revision ?? 1;
       } else if (session.engine === 'exec' && (args.env !== undefined || args.api_grants !== undefined)) {
         execInput = opening.shellInput(args, execInput);
       }
@@ -283,7 +335,12 @@ export class Executions {
       }
       const options = { session, call: this.calls.get(call.id), input: execInput, beforeSubmit, signal: context.signal };
       const result = session.engine === 'pi' ? await this.platform.runtime.pi.start(options) : await this.platform.exec.open(options);
-      facts = this.applyResponse(session, call.id, result);
+      // #06: Only commit delivered_goal_revision AFTER the engine actually accepted & started cleanly!
+      const acceptedStart = result && !['failed', 'not_submitted', 'unknown', 'stopped'].includes(result.status);
+      const enrichedResult = acceptedStart && preparedGoalRevision != null
+        ? { ...result, delivered_goal_revision: preparedGoalRevision }
+        : result;
+      facts = this.applyResponse(session, call.id, enrichedResult);
     } catch (error) {
       this.platform.cognitionResolver?.revokeSessionQueryTokens?.(session.id);
       this.failedSubmission(session, call.id, error);
@@ -311,7 +368,30 @@ export class Executions {
     if (input === undefined || input === null) reject('invalid_input', 'Input is required');
     this.active(current);
     this.checkSubmitResources(target, current, context);
-    if (this.platform.draining && kind !== 'reply') reject('updating', 'New execution input is temporarily paused', 503);
+    if (this.platform.draining && kind !== 'reply') {
+      const blockedRoomId = target.kind === 'session'
+        ? (current.origin_room?.id || (current.space?.kind === 'room' ? current.space.id : null))
+        : null;
+      const blockRecord = {
+        id: call?.id || `blk_${Date.now()}`,
+        tool: 'send_input',
+        status: 'blocked_by_update',
+        last_confirmed_state: 'not_submitted',
+        reason: '客户端正在更新排空，追加输入已暂缓提交',
+        next_action: '更新重启完成后自动核对目标版本与原会话状态并提示续接',
+        room_id: blockedRoomId,
+        bot_id: context.actor?.kind === 'bot' ? context.actor.id : null,
+        task_id: current.task_id || null,
+        target_session_id: target.kind === 'session' ? current.id : null,
+        goal_revision: current.goal_revision ?? 1,
+        stop_epoch: blockedRoomId ? (this.platform.deliveries?.roomStopEpoch?.(blockedRoomId) ?? 0) : 0,
+        engine: current.work_engine?.id || current.engine || null,
+        work_summary: current.work_summary || null,
+        blocked_at: new Date().toISOString(),
+      };
+      try { this.store.save('dispatch-blocks', blockRecord); } catch {}
+      reject('updating', 'New execution input is temporarily paused', 503, { dispatch_status: blockRecord });
+    }
 
     const { sessionRoomId, capturedGoalRevision, lockedGateAtPrep } = submission.authorizeInput(this, args, context, {
       target, kind, current, release_message_id,
@@ -352,7 +432,7 @@ export class Executions {
 
     try {
       const shouldInterrupt = interrupt === true;
-      const effectiveInput = submission.effectiveInput(this, current, {
+      const { payload: effectiveInput, preparedGoalRevision } = submission.effectiveInput(this, current, {
         target, kind, input, resource_refs, context, callGoalRevision, sessionRoomId, callStopEpoch,
       });
       const options = {
@@ -372,7 +452,14 @@ export class Executions {
         : current.engine === 'pi'
           ? await this.platform.runtime.pi.submit(options)
           : await this.platform.exec.input(options);
-      const facts = this.applyResponse(target.kind === 'session' ? current : null, call.id, result);
+      // #06 & #9: Only advance delivered_goal_revision AFTER the session actually confirmed receiving the input
+      // (NEVER advance on input_status: 'unconfirmed' timeout or 'queued_for_next_turn')!
+      const inputConfirmed = !result?.input_status || ['delivered', 'hard_redirected'].includes(result.input_status);
+      const acceptedSubmit = result && !['failed', 'not_submitted', 'unknown', 'stopped'].includes(result.status) && inputConfirmed;
+      const enrichedResult = target.kind === 'session' && acceptedSubmit && preparedGoalRevision != null
+        ? { ...result, delivered_goal_revision: Math.max(current.delivered_goal_revision ?? 0, preparedGoalRevision) }
+        : result;
+      const facts = this.applyResponse(target.kind === 'session' ? current : null, call.id, enrichedResult);
       return { ...facts, call_id: call.id, target, execution_ref: target };
     } catch (error) {
       this.failedSubmission(target.kind === 'session' ? current : null, call.id, error);

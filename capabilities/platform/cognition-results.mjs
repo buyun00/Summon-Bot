@@ -14,6 +14,9 @@ export function registerDeliveryResult(cognition, {
   bundled_results = null,
   channel = null,
   message_id = null,
+  source_call_id = null,
+  source_session_id = null,
+  artifacts = null,
   status = 'generated', // generated | pending | delivered | failed
 }) {
   if (!result_id) reject('invalid_delivery_result', 'result_id is required');
@@ -51,6 +54,9 @@ export function registerDeliveryResult(cognition, {
       summary: cleanShort(summary || existing?.summary || '', 400),
       unverified_items: Array.isArray(unverified_items) ? unverified_items.slice(0, 12) : (existing?.unverified_items || []),
       ...(cleanBundled.length ? { bundled_results: cleanBundled } : {}),
+      ...(source_call_id || existing?.source_call_id ? { source_call_id: source_call_id || existing?.source_call_id } : {}),
+      ...(source_session_id || existing?.source_session_id ? { source_session_id: source_session_id || existing?.source_session_id } : {}),
+      ...(Array.isArray(artifacts) && artifacts.length ? { artifacts: artifacts.slice(0, 20) } : (existing?.artifacts ? { artifacts: existing.artifacts } : {})),
       deliveries,
       generated_at: existing?.generated_at || nowIso,
       delivered_at: status === 'delivered' ? (existing?.delivered_at || nowIso) : (existing?.delivered_at || null),
@@ -146,19 +152,54 @@ export function recordClientVisibilitySnapshot(cognition, { user_id = 'user', de
   return { ok: true, updated_count: updated.length };
 }
 
-export function markResultConfirmed(cognition, { user_id = 'user', result_id, result_revision = 1, adopted_state = null } = {}) {
+export function markResultConfirmed(cognition, {
+  user_id = 'user',
+  result_id,
+  result_revision = 1,
+  adopted_state = null,
+  rejection_reason = null,
+  chosen_direction = null,
+  follow_up_change = null,
+  user_message_id = null,
+} = {}) {
   if (!result_id) return null;
   const id = cognition.deliveryKey(user_id, result_id, result_revision);
   const nowIso = new Date().toISOString();
   const existing = cognition.store.get(deliveryResultRecords, id);
   if (!existing) return null;
-  return cognition.store.save(deliveryResultRecords, {
+  const cleanState = ['adopted', 'rejected', 'needs_revision', 'pending'].includes(adopted_state) ? adopted_state : adopted_state;
+  const saved = cognition.store.save(deliveryResultRecords, {
     id: existing.id,
     read_at: existing.read_at || nowIso,
     confirmed_at: existing.confirmed_at || nowIso,
-    ...(adopted_state ? { adopted_state } : {}),
+    ...(cleanState ? { adopted_state: cleanState } : {}),
+    ...(rejection_reason ? { rejection_reason: String(rejection_reason).slice(0, 400) } : {}),
+    ...(chosen_direction ? { chosen_direction: String(chosen_direction).slice(0, 300) } : {}),
+    ...(follow_up_change ? { follow_up_change: String(follow_up_change).slice(0, 300) } : {}),
+    ...(user_message_id ? { user_message_id } : {}),
     updated_at: nowIso,
   });
+  // Link artifact version feedback directly back to its WorkCase so rejected/adopted versions stay traceable (P1.4)
+  if (existing.task_id && (cleanState === 'rejected' || cleanState === 'needs_revision' || cleanState === 'adopted' || rejection_reason)) {
+    try {
+      cognition.recordWorkCaseFeedback?.(existing.task_id, {
+        aspect: 'quality',
+        polarity: cleanState === 'adopted' ? 'positive' : (cleanState === 'rejected' || rejection_reason ? 'negative' : 'correction'),
+        summary: rejection_reason || (cleanState === 'adopted' ? `用户确认采纳作品版本 v${result_revision}` : `作品版本 v${result_revision} 状态更新为 ${cleanState}`),
+        source_kind: user_message_id ? 'user_message' : 'user_action',
+        source_id: user_message_id || `${result_id}:v${result_revision}:${cleanState || 'feedback'}`,
+        usability_status: cleanState === 'adopted' ? 'adopted' : (cleanState === 'rejected' ? 'rejected' : null),
+        artifact_version: `v${result_revision}`,
+        result_id,
+        result_revision,
+        chosen_direction,
+        rejection_reason,
+        follow_up_change,
+        user_message_id,
+      });
+    } catch {}
+  }
+  return saved;
 }
 
 export function hasDeliveredOrDisplayed(cognition, { user_id = 'user', result_id, result_revision = 1, channel = null } = {}) {

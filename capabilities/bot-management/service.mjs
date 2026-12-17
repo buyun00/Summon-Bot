@@ -6,7 +6,216 @@ import { assertRevision, idOf, reject, sameIdentity, user } from '../platform/co
 
 export const botRecords = 'platform-bots';
 export const deletedBotRecords = 'deleted-bots';
+export const memberFocusRecords = 'room-member-focus';
+export const memberWatchRecords = 'room-member-watches';
 const isProtectedSystemBot = id => id === 'bot-default-eggbot-local' || id === botMaintenanceLeadId;
+
+export function registerMemberWatch(store, {
+  roomId,
+  botId,
+  watchKey = 'default',
+  waitFor = '',
+  questionToAnswer = '',
+  expiresCondition = '',
+  goalId = null,
+  setBy = null,
+} = {}) {
+  if (!store || !roomId || !botId || !String(waitFor || '').trim()) {
+    reject('invalid_arguments', 'roomId, botId, and waitFor are required to register a watch');
+  }
+  const cleanKey = String(watchKey || 'default').trim().slice(0, 48);
+  const id = `${roomId}:${botId}:${cleanKey}`;
+  const existing = store.get(memberWatchRecords, id);
+  const nowIso = new Date().toISOString();
+  const parsedExpiresMs = expiresCondition ? Date.parse(expiresCondition) : NaN;
+  return store.save(memberWatchRecords, {
+    id,
+    room_id: roomId,
+    bot_id: botId,
+    watch_key: cleanKey,
+    wait_for: String(waitFor).trim().slice(0, 320),
+    question_to_answer: String(questionToAnswer || '').trim().slice(0, 320),
+    expires_condition: String(expiresCondition || '').trim().slice(0, 240),
+    ...(Number.isFinite(parsedExpiresMs) ? { expires_at: new Date(parsedExpiresMs).toISOString() } : {}),
+    ...(goalId ? { goal_id: String(goalId).trim() } : {}),
+    set_by: setBy || botId,
+    self_registered: !setBy || setBy === botId,
+    version: (existing?.version || 0) + 1,
+    active: true,
+    created_at: existing?.created_at || nowIso,
+    updated_at: nowIso,
+  });
+}
+
+export function clearMemberWatch(store, { roomId, botId = null, watchKey = null, actorId = null } = {}) {
+  if (!store || !roomId) return 0;
+  let removed = 0;
+  for (const rec of store.list(memberWatchRecords)) {
+    if (!rec || rec.room_id !== roomId) continue;
+    if (botId && rec.bot_id !== botId) continue;
+    if (watchKey && rec.watch_key !== watchKey) continue;
+    // Summon/convenor cannot silently erase a specialist's own self-registered watch (P3.2 / Section 4)
+    if (actorId && actorId !== 'user' && actorId !== rec.bot_id && rec.self_registered) continue;
+    store.remove(memberWatchRecords, rec.id);
+    removed++;
+  }
+  return removed;
+}
+
+export function listMemberWatches(store, { roomId, botId = null } = {}) {
+  if (!store || !roomId) return [];
+  const nowMs = Date.now();
+  return store.list(memberWatchRecords)
+    .filter(rec => {
+      if (!rec || rec.active === false || rec.room_id !== roomId) return false;
+      if (botId && rec.bot_id !== botId) return false;
+      if (rec.expires_at) {
+        const expMs = Date.parse(rec.expires_at);
+        if (Number.isFinite(expMs) && expMs <= nowMs) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => String(a.updated_at || '').localeCompare(String(b.updated_at || '')));
+}
+
+const LEGACY_PROJECT_TITLE_RE = /《([^《》\n]{2,32})》/g;
+const LEGACY_PROJECT_PATH_RE = /(?:[A-Za-z]:\\[^\s"'`<>|]{4,}|\/(?:Users|home|workspace|srv|opt)\/[^\s"'`<>|]{4,})/g;
+const LEGACY_EXCLUSIVE_REPO_RE = /(?:一个人独占这个工程的全部写权|独占(?:本|该|这个)(?:工程|仓库|项目)的(?:全部)?写权)/;
+
+function normProjectAnchor(text) {
+  return String(text || '').trim().toLowerCase().replace(/[\s_./\\-]+/g, '');
+}
+
+/**
+ * Separates general professional instructions from legacy single-project clauses (P1.5).
+ * When a specialist is reused in a different room/project, legacy clauses bound to an unrelated
+ * project title/path are isolated (with provenance preserved) instead of auto-applied.
+ */
+export function resolveScopedBotInstructions(rawInstructions, { roomName = '', workspaceNames = [], workspacePaths = [] } = {}) {
+  const text = String(rawInstructions || '').trim();
+  if (!text) return { instructions: '', isolatedLegacyClauses: [], hasProjectContamination: false };
+  const anchors = [...new Set([
+    roomName,
+    ...(Array.isArray(workspaceNames) ? workspaceNames : []),
+    ...(Array.isArray(workspacePaths) ? workspacePaths.map(p => String(p || '').replace(/\\/g, '/').split('/').filter(Boolean).pop() || '') : []),
+  ].map(normProjectAnchor).filter(s => s.length >= 2))];
+  if (!anchors.length) return { instructions: text, isolatedLegacyClauses: [], hasProjectContamination: false };
+
+  const matchesCurrentProject = candidate => {
+    const c = normProjectAnchor(candidate);
+    if (!c) return true;
+    return anchors.some(a => a === c || a.includes(c) || c.includes(a));
+  };
+
+  const keptLines = [];
+  const isolatedLegacyClauses = [];
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      keptLines.push(line);
+      continue;
+    }
+    const foreignTitles = [];
+    for (const m of trimmed.matchAll(LEGACY_PROJECT_TITLE_RE)) {
+      if (m[1] && !matchesCurrentProject(m[1])) foreignTitles.push(m[1]);
+    }
+    const foreignPaths = [];
+    for (const m of trimmed.matchAll(LEGACY_PROJECT_PATH_RE)) {
+      const pNorm = String(m[0] || '').toLowerCase().replace(/\\/g, '/');
+      const matchesWsPath = (workspacePaths || []).some(wp => wp && pNorm.includes(String(wp).toLowerCase().replace(/\\/g, '/')));
+      if (!matchesWsPath) foreignPaths.push(m[0]);
+    }
+    const hasForeignTitle = foreignTitles.length > 0;
+    const hasForeignExclusive = hasForeignTitle && LEGACY_EXCLUSIVE_REPO_RE.test(trimmed);
+    const hasForeignPath = foreignPaths.length > 0;
+    if (hasForeignTitle || hasForeignExclusive || hasForeignPath) {
+      isolatedLegacyClauses.push({
+        clause: trimmed.slice(0, 260),
+        reason: hasForeignTitle
+          ? `bound_to_other_project:${foreignTitles.join(',')}`
+          : `bound_to_other_path:${foreignPaths[0]}`,
+      });
+      continue;
+    }
+    keptLines.push(line);
+  }
+  if (!isolatedLegacyClauses.length) {
+    return { instructions: text, isolatedLegacyClauses: [], hasProjectContamination: false };
+  }
+  const cleaned = keptLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  const note = `[跨项目复用身份隔离] 已保留你的长期专业能力，并自动暂停套用 ${isolatedLegacyClauses.length} 条绑定旧项目/旧路径的历史指令（仅在所属原项目生效）。请严格以当前群的项目资料、工作区和用户原话为准。`;
+  return {
+    instructions: cleaned ? `${cleaned}\n\n${note}` : note,
+    isolatedLegacyClauses,
+    hasProjectContamination: true,
+  };
+}
+
+export function setMemberTemporaryFocus(store, {
+  roomId,
+  botId,
+  matterKey = 'default',
+  goal = '',
+  watchChanges = '',
+  allowedActions = '',
+  stopConditions = '',
+  scope = 'room',
+  setBy = 'summon',
+  expiresAt = null,
+} = {}) {
+  if (!store || !roomId || !botId) reject('invalid_arguments', 'roomId and botId are required for temporary focus');
+  const key = `${roomId}:${botId}:${String(matterKey || 'default').trim().slice(0, 48)}`;
+  const existing = store.get(memberFocusRecords, key);
+  const nowIso = new Date().toISOString();
+  const parsedExpiresMs = expiresAt ? Date.parse(expiresAt) : NaN;
+  return store.save(memberFocusRecords, {
+    id: key,
+    room_id: roomId,
+    bot_id: botId,
+    matter_key: String(matterKey || 'default').trim().slice(0, 48),
+    goal: String(goal || '').trim().slice(0, 400),
+    watch_changes: String(watchChanges || '').trim().slice(0, 400),
+    allowed_actions: String(allowedActions || '').trim().slice(0, 320),
+    stop_conditions: String(stopConditions || '').trim().slice(0, 320),
+    scope: String(scope || 'room').slice(0, 64),
+    set_by: setBy,
+    ...(Number.isFinite(parsedExpiresMs) ? { expires_at: new Date(parsedExpiresMs).toISOString() } : {}),
+    version: (existing?.version || 0) + 1,
+    active: true,
+    created_at: existing?.created_at || nowIso,
+    updated_at: nowIso,
+  });
+}
+
+export function clearMemberTemporaryFocus(store, { roomId, botId = null, matterKey = null } = {}) {
+  if (!store || !roomId) return 0;
+  let removed = 0;
+  for (const rec of store.list(memberFocusRecords)) {
+    if (!rec || rec.room_id !== roomId) continue;
+    if (botId && rec.bot_id !== botId) continue;
+    if (matterKey && rec.matter_key !== matterKey) continue;
+    store.remove(memberFocusRecords, rec.id);
+    removed++;
+  }
+  return removed;
+}
+
+export function listMemberTemporaryFocus(store, { roomId, botId = null } = {}) {
+  if (!store || !roomId) return [];
+  const nowMs = Date.now();
+  return store.list(memberFocusRecords)
+    .filter(rec => {
+      if (!rec || rec.active === false || rec.room_id !== roomId) return false;
+      if (botId && rec.bot_id !== botId) return false;
+      // #15: Respect expires_at so expired temporary focus directives automatically stop polluting future turns!
+      if (rec.expires_at) {
+        const expMs = Date.parse(rec.expires_at);
+        if (Number.isFinite(expMs) && expMs <= nowMs) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => String(a.updated_at || '').localeCompare(String(b.updated_at || '')));
+}
 
 export function activeControl() {
   return { state: 'active', control_version: 1, stop_id: null, requested_by: null, stop_status: null };
@@ -132,8 +341,8 @@ export class BotManager {
     return this.saveNew({
       id: botMaintenanceLeadId,
       name: 'Summon',
-      instructions: '说话利落自然、有主见、重本质，讨厌走过场套话和低效冗余设计；善于站在用户视角算清真实体验与维护账，对干活 AI 的半成品严格把关。',
-      public_duty: '全平台常驻主控搭档，跨群承接需求、把关方案与统筹交付',
+      instructions: '说话利落自然、有主见、重本质，讨厌走过场套话和低效冗余设计；善于站在用户视角算清真实体验与维护账，负责方案讨论、团队配人、技能与经验维护以及交付把关。',
+      public_duty: '全平台常驻主控搭档（SuperBot），统筹讨论、团队成员配置、任务推进与交付把关',
       model: { mode: 'follow_default' },
       owner: user,
       built_in_role: { id: groupLeadRole },
@@ -168,26 +377,10 @@ export class BotManager {
     if (!hadSummon) changed = true;
     ensureDefaultModelGrant(summon);
 
-    const eggId = 'bot-default-eggbot-local';
-    let egg = this.eggBot(existing) ?? this.store.get(botRecords, eggId);
-    if (!egg) {
-      changed = true;
-      const pkg = installBundledBotFiles(this.releaseRoot, this.dataRoot, 'eggbot', eggId);
-      egg = this.saveNew({
-        id: eggId,
-        name: pkg.name || 'EggBot',
-        instructions: pkg.instructions || '',
-        public_duty: pkg.public_duty || '',
-        bundled_id: 'eggbot',
-        env_slots: pkg.env_slots || [],
-        model,
-        owner: user,
-        built_in_role: { id: eggbotRole },
-      });
-    } else {
-      ensureDefaultModelGrant(egg);
-    }
-    return { bots: [summon, egg], changed };
+    // P2: Summon SuperBot takes over EggBot's team management duties. Preserve any existing historical EggBot record
+    // without creating a fresh standalone EggBot instance or injecting it into new rooms.
+    const existingEgg = this.eggBot(existing) ?? this.store.get(botRecords, 'bot-default-eggbot-local');
+    return { bots: existingEgg ? [summon, existingEgg] : [summon], changed };
   }
 
   roleOf(id, context, bot) {

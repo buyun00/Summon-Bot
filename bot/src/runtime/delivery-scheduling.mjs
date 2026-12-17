@@ -1,4 +1,3 @@
-import { groupLeadRole } from '../../../capabilities/bot-management/roles.mjs';
 import { cleanError } from '../storage/runtime-records.mjs';
 
 export class DeliveryScheduler {
@@ -33,10 +32,8 @@ export class DeliveryScheduler {
     try {
       await this.gate.checkInstallation();
       this.inputs.recoverInputs();
-      // Dispatch group-lead bots before specialists so lead fast_read runs first in the same tick
-      // and updates live room presence before peer fast_read evaluates.
-      const ordered = [...this.inboxes.values()].map(inbox => ({ inbox, bot: this.platform.store.get('platform-bots', inbox.botId) }))
-        .sort((a, b) => Number(b.bot?.built_in_role?.id === groupLeadRole) - Number(a.bot?.built_in_role?.id === groupLeadRole));
+      // P3: Every room member evaluates independently — no lead-first serialization bottleneck.
+      const ordered = [...this.inboxes.values()].map(inbox => ({ inbox, bot: this.platform.store.get('platform-bots', inbox.botId) }));
       const shared = this.platformChanges.get();
       for (const { inbox, bot } of ordered) {
         try {

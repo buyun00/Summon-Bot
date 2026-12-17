@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { clearMemberTemporaryFocus } from '../bot-management/service.mjs';
 import { idOf, reject } from './contract.mjs';
+import { buildOriginalRequestSnapshot, isDegradedOriginalSnapshot, resolveGoalOrigins } from './cognition-origin.mjs';
 import { cleanText } from './task-display.mjs';
 import { normalizeGate, normalizeIntent, normalizeOwner } from './task-plan.mjs';
 
@@ -73,10 +75,31 @@ export function taskDetails(manager, args, room, actor, existing) {
     ? (normalizeOwner(args.owner, room.members, memberNameMap) || (actor.kind === 'bot' ? actor.id : room.lead_bot_id || null))
     : (existing?.owner_bot_id || (actor.kind === 'bot' ? actor.id : room.lead_bot_id || null));
 
-  const origin_message_id = args.origin_message_id !== undefined
+  const raw_origin_message_id = args.origin_message_id !== undefined
     ? (args.origin_message_id ? idOf(args.origin_message_id, 'event') : null)
     : (existing?.origin_message_id ?? null);
-  return { title, done_criteria, owner_bot_id, origin_message_id, memberNameMap };
+  const resolvedOrigin = resolveGoalOrigins(manager.platform?.store, {
+    roomId: room?.id || null,
+    originMessageId: raw_origin_message_id,
+    triggerMessageId: raw_origin_message_id,
+    task: existing || null,
+    roomService: manager.platform?.room || null,
+  });
+  const existingSnapshotHealthy = existing?.original_request_snapshot && !isDegradedOriginalSnapshot(existing.original_request_snapshot);
+  const goal_origin_message_id = (existingSnapshotHealthy ? existing?.goal_origin_message_id : null)
+    || resolvedOrigin.goal_origin_message_id
+    || existing?.goal_origin_message_id
+    || null;
+  const origin_message_id = goal_origin_message_id || raw_origin_message_id;
+  const trigger_message_id = resolvedOrigin.trigger_message_id || raw_origin_message_id || existing?.trigger_message_id || null;
+  const original_request_snapshot = existingSnapshotHealthy
+    ? existing.original_request_snapshot
+    : (resolvedOrigin.goal_origin_message ? buildOriginalRequestSnapshot(resolvedOrigin.goal_origin_message) : existing?.original_request_snapshot || null);
+  const original_request_gap = (!original_request_snapshot || isDegradedOriginalSnapshot(original_request_snapshot)) && resolvedOrigin.original_request_gap;
+  return {
+    title, done_criteria, owner_bot_id, origin_message_id, goal_origin_message_id,
+    trigger_message_id, original_request_snapshot, original_request_gap, memberNameMap,
+  };
 }
 
 function goalRevision(args, existing, details, plan, actor, nowIso) {
@@ -105,12 +128,18 @@ function goalRevision(args, existing, details, plan, actor, nowIso) {
     && (existing?.steps || []).some(s => args.remove_step_ids.includes(s.id))
   );
 
+  const hasRejectionOrReopen = Boolean(
+    (typeof args.reopen_reason === 'string' && args.reopen_reason.trim())
+    || (typeof args.rejection_reason === 'string' && args.rejection_reason.trim())
+    || (typeof args.rejected_artifact_version === 'string' && args.rejected_artifact_version.trim()),
+  );
   const goalScopeChanged = !isCreating && (
     existing.title !== title
     || (existing.done_criteria || '') !== done_criteria
     || normalizeIntent(existing.intent) !== intent
     || stepsStructureActuallyChanged
     || constraintsActuallyChanged
+    || hasRejectionOrReopen
   );
   const goal_revision = isCreating ? 1 : (goalScopeChanged ? (prevGoalRevision + 1) : prevGoalRevision);
   const gate = goalScopeChanged && plan.gate?.locked
@@ -126,6 +155,7 @@ function goalRevision(args, existing, details, plan, actor, nowIso) {
   const active_constraints = normalizedNewConstraints !== null
     ? normalizedNewConstraints.map(c => ({ ...c, goal_revision: c.goal_revision ?? goal_revision }))
     : (existing?.active_constraints || []);
+  const changeNote = cleanText(args.rejection_reason || args.reopen_reason || '', 240);
   const constraint_changes = goalScopeChanged
     ? [...(existing?.constraint_changes || []), {
         goal_revision,
@@ -133,6 +163,8 @@ function goalRevision(args, existing, details, plan, actor, nowIso) {
         by: actor?.id || 'user',
         title,
         done_criteria,
+        ...(changeNote ? { note: changeNote } : {}),
+        ...(args.rejected_artifact_version ? { rejected_artifact_version: cleanText(String(args.rejected_artifact_version), 64) } : {}),
       }].slice(-20)
     : (existing?.constraint_changes || []);
   return { goalScopeChanged, gate, goal_revision, source_kind, mandate_id, mandate_version, active_constraints, constraint_changes };
@@ -140,7 +172,7 @@ function goalRevision(args, existing, details, plan, actor, nowIso) {
 
 export function taskChange({ args, existing, details, plan, actor, roomId, nowIso, appendMilestone }) {
   const isCreating = !existing;
-  const { title, done_criteria, owner_bot_id, origin_message_id } = details;
+  const { title, done_criteria, owner_bot_id, origin_message_id, goal_origin_message_id, trigger_message_id, original_request_snapshot, original_request_gap } = details;
   const { intent, steps, status, waiting_reason } = plan;
   const live_summary = args.live_summary !== undefined
     ? cleanText(args.live_summary, 140)
@@ -189,6 +221,13 @@ export function taskChange({ args, existing, details, plan, actor, roomId, nowIs
     auto_created: false,
     owner_bot_id,
     origin_message_id,
+    ...(goal_origin_message_id ? { goal_origin_message_id } : {}),
+    ...(trigger_message_id ? { trigger_message_id } : {}),
+    ...(original_request_snapshot ? { original_request_snapshot } : {}),
+    ...(original_request_gap ? { original_request_gap: true } : {}),
+    ...(typeof args.first_feedback_point === 'string' && args.first_feedback_point.trim()
+      ? { first_feedback_point: cleanText(args.first_feedback_point, 320) }
+      : (existing?.first_feedback_point ? { first_feedback_point: existing.first_feedback_point } : {})),
     session_ids: existing?.session_ids || [],
     steps,
     live_summary,
@@ -214,18 +253,85 @@ export function taskChange({ args, existing, details, plan, actor, roomId, nowIs
   return { record, goalScopeChanged };
 }
 
-function recordFeedback(platform, existing, saved, goalScopeChanged) {
+function recordFeedback(platform, existing, saved, goalScopeChanged, args = {}) {
   const { status, goal_revision } = saved;
+  const rejectReason = cleanText(args.rejection_reason || args.reopen_reason || '', 320);
+  const rejectedVersion = typeof args.rejected_artifact_version === 'string' && args.rejected_artifact_version.trim()
+    ? cleanText(args.rejected_artifact_version, 64)
+    : null;
+  const userMessageId = args.user_message_id ? idOf(args.user_message_id, 'event') : null;
+
+  if (rejectReason || rejectedVersion) {
+    // P4.4: Explicit artifact/direction rejection reopens affected decisions and binds feedback to the rejected version
+    try {
+      platform.cognitionStore?.recordWorkCaseFeedback?.(saved.id, {
+        aspect: 'direction',
+        polarity: 'negative',
+        summary: rejectReason || `版本 ${rejectedVersion} 被否决，重开相关选择`,
+        source_kind: userMessageId ? 'user_message' : 'user_action',
+        source_id: userMessageId || `reopen:${saved.id}:g${goal_revision}`,
+        artifact_version: rejectedVersion,
+        rejection_reason: rejectReason || null,
+        usability_status: 'needs_rework',
+      });
+    } catch {}
+    try {
+      platform.cognitionStore?.reopenDecisionsForGoal?.({
+        roomId: saved.room_id,
+        goalId: saved.id,
+        reason: rejectReason || `版本 ${rejectedVersion} 被否决`,
+        artifactVersion: rejectedVersion,
+        userMessageId,
+      });
+    } catch {}
+    if (rejectedVersion && platform.cognitionStore?.markResultConfirmed) {
+      try {
+        // #11: NEVER blindly reject the latest delivery when a non-numeric label (e.g. "蓝色那版") is passed (could overwrite a newer accepted version!).
+        // Only update delivery-results on an explicit numeric version (v2 / 2) OR a unique title/summary match.
+        const parsedMatch = /^v?(\d+)$/i.exec(rejectedVersion.trim());
+        let revNum = parsedMatch ? Number(parsedMatch[1]) : null;
+        const resultId = `task:${saved.id}`;
+        if (!revNum && platform.store) {
+          const needle = rejectedVersion.trim().toLowerCase();
+          const labelMatches = (platform.store.list('delivery-results') || [])
+            .filter(r => r && r.room_id === saved.room_id && r.result_id === resultId
+              && (String(r.title || '').toLowerCase().includes(needle) || String(r.summary || '').toLowerCase().includes(needle)));
+          if (labelMatches.length === 1) revNum = Number(labelMatches[0].result_revision) || null;
+        }
+        if (Number.isSafeInteger(revNum) && revNum > 0) {
+          platform.cognitionStore.markResultConfirmed({
+            result_id: resultId,
+            result_revision: revNum,
+            room_id: saved.room_id,
+            task_id: saved.id,
+            adopted_state: 'rejected',
+            rejection_reason: rejectReason || '用户否决此版本',
+            user_message_id: userMessageId,
+          });
+        }
+      } catch {}
+    }
+    return;
+  }
+
   if (status === 'completed' && existing?.status !== 'completed') {
-    // Task completion confirms delivery only (usability_status: 'delivered'), not automatic user adoption
+    // #21: Verify user_message_id actually belongs to a real user message in this room before recording 'adopted'!
+    const verifiedUserMsg = args.user_adopted === true && userMessageId
+      ? (() => {
+          const msg = platform.room?.getMessage?.(userMessageId) || platform.store?.get?.('messages', userMessageId);
+          return (msg && msg.senderId === 'user' && msg.roomId === saved.room_id) ? msg : null;
+        })()
+      : null;
+    const explicitAdoption = Boolean(verifiedUserMsg);
     try {
       platform.cognitionStore?.recordWorkCaseFeedback?.(saved.id, {
         aspect: 'quality',
-        polarity: 'unknown',
-        summary: `任务「${saved.title}」已执行完结`,
-        source_kind: 'engine_receipt',
-        source_id: `task_done:${saved.id}:r${saved.revision}`,
-        usability_status: 'delivered',
+        polarity: explicitAdoption ? 'positive' : 'unknown',
+        summary: explicitAdoption ? `任务「${saved.title}」已交付并获用户明确采纳` : `任务「${saved.title}」已执行完结交付`,
+        source_kind: explicitAdoption ? 'user_message' : 'engine_receipt',
+        source_id: explicitAdoption ? verifiedUserMsg.id : `task_done:${saved.id}:r${saved.revision}`,
+        user_message_id: explicitAdoption ? verifiedUserMsg.id : null,
+        usability_status: explicitAdoption ? 'adopted' : 'delivered',
       });
     } catch {}
   } else if (goalScopeChanged && existing) {
@@ -253,14 +359,15 @@ function completeTask(platform, saved, existing) {
     void platform.runtime?.dismissSuspendedRuns?.(roomId, { botId }).catch(() => {});
   }
   try { platform.room?.closeTaskPrompts?.(roomId, taskId, { reason: '任务已完成' }); } catch {}
+  try { clearMemberTemporaryFocus(platform.store, { roomId, matterKey: taskId }); } catch {}
   if (existing?.status !== 'completed') {
     try { platform.nerves?.noteTaskDelivered?.(saved); } catch {}
   }
 }
 
-export function notifyTaskChange(manager, saved, existing, goalScopeChanged, unlockedPriorGateTaskId) {
+export function notifyTaskChange(manager, saved, existing, goalScopeChanged, unlockedPriorGateTaskId, args = {}) {
   const { platform } = manager;
-  const { room_id: roomId, status, goal_revision } = saved;
+  const { room_id: roomId, status } = saved;
   const isCreating = !existing;
   if (isCreating || goalScopeChanged || status === 'completed') {
     manager.archiveTaskCase(saved, {
@@ -271,7 +378,7 @@ export function notifyTaskChange(manager, saved, existing, goalScopeChanged, unl
   if (unlockedPriorGateTaskId) {
     try { platform.room?.closeTaskPrompts?.(roomId, unlockedPriorGateTaskId, { reason: '用户已在对话中确认放行' }); } catch {}
   }
-  recordFeedback(platform, existing, saved, goalScopeChanged);
+  recordFeedback(platform, existing, saved, goalScopeChanged, args);
   if (status === 'completed') completeTask(platform, saved, existing);
 }
 

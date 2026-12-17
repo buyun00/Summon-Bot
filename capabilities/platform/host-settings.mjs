@@ -9,7 +9,7 @@ import { detectAvailableTools, quickPreview, readProjectDeep } from './local-his
 export class HostSettings {
   constructor({
     store, dataRoot, models, emit, engines, deliveries, capabilityProfile, nerves, selfUpdate,
-    startup, getRuntime, getSecrets, workspaceRecords, revokeSessions,
+    startup, knowledge = null, getRuntime, getSecrets, workspaceRecords, revokeSessions,
   }) {
     this.store = store;
     this.dataRoot = dataRoot;
@@ -21,6 +21,7 @@ export class HostSettings {
     this.nerves = nerves;
     this.selfUpdate = selfUpdate;
     this.startup = startup;
+    this.knowledge = knowledge;
     this.getSecrets = getSecrets;
     this.workspaceRecords = workspaceRecords;
     this.modelActions = {
@@ -238,20 +239,101 @@ export class HostSettings {
   }
 
   scanHistory(args, action) {
-    const stage = args.stage || 'preview';
-    if (stage === 'deep') {
+    const stage = typeof args.stage === 'string' && args.stage.trim() ? args.stage.trim().toLowerCase() : 'preview';
+    const sources = Array.isArray(args.sources) ? args.sources : null;
+    if (stage === 'deep' || stage === 'import') {
       const projects = Array.isArray(args.projects) ? args.projects : [];
-      if (!projects.length) reject('invalid_arguments', '深度扫描需要提供用户勾选的 projects 列表');
+      if (!projects.length) reject('invalid_arguments', '深度扫描/导入需要提供用户勾选的 projects 列表');
+      const onlyChanged = args.only_changed === true;
+      const manifestRec = this.store.get('platform-settings', 'history-import-index') || { id: 'history-import-index', sources: {} };
+      const prevSources = manifestRec.sources && typeof manifestRec.sources === 'object' ? { ...manifestRec.sources } : {};
+      const deep = readProjectDeep(projects, {
+        sources,
+        includeGlobalRules: args.include_global_rules !== false,
+        maxSessionsPerProject: Number.isSafeInteger(Number(args.max_sessions_per_project)) ? Math.min(8, Math.max(1, Number(args.max_sessions_per_project))) : 4,
+      });
+      const nowIso = new Date().toISOString();
+      const isImport = stage === 'import';
+      let skippedUnchanged = 0;
+      const importedDocs = [];
+      for (const proj of deep.projects || []) {
+        const kept = [];
+        for (const ex of proj.session_excerpts || []) {
+          const prev = prevSources[ex.source];
+          if (onlyChanged && prev && prev.imported_at && prev.updated_at && ex.updated_at && prev.updated_at === ex.updated_at && prev.bidirectional === true) {
+            skippedUnchanged++;
+            continue;
+          }
+          kept.push(ex);
+        }
+        if (onlyChanged) proj.session_excerpts = kept;
+
+        // #13: Only stage==="import" persists project excerpts into searchable knowledge/projects/<slug>/imported-history.md AND advances imported_at!
+        // stage==="deep" is strictly read-only preview and NEVER marks un-imported sources as imported.
+        if (isImport && this.knowledge && kept.length) {
+          const rawName = String(proj.name || proj.path || 'project').trim();
+          const slug = rawName
+            .toLowerCase()
+            .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 48) || 'project';
+          const docPath = `projects/${slug}/imported-history.md`;
+          let existingContent = '';
+          try {
+            const existing = this.knowledge.read(docPath);
+            if (existing?.content) existingContent = existing.content;
+          } catch {}
+          const sectionBlocks = [];
+          for (const ex of kept) {
+            const header = `## ${ex.source} (${ex.updated_at || nowIso})`;
+            const cov = ex.coverage ? `> 覆盖范围：${ex.coverage.read_range || 'unknown'}｜双向：${ex.coverage.bidirectional ? '是' : '否'}` : '';
+            const turnLines = (ex.turns || []).slice(0, 24).map(t => `- **${t.role === 'assistant' ? '助手' : '用户'}**：${String(t.text || '').replace(/\r?\n/g, ' ').trim()}`);
+            if (turnLines.length) {
+              sectionBlocks.push([header, cov, ...turnLines].filter(Boolean).join('\n'));
+            }
+          }
+          if (sectionBlocks.length) {
+            const headerBlock = existingContent.trim()
+              ? existingContent.trim()
+              : `# ${rawName} — 导入历史摘要\n\n> 项目路径：${proj.path || '未指定'}\n`;
+            const merged = `${headerBlock}\n\n${sectionBlocks.join('\n\n')}\n`;
+            try {
+              const written = this.knowledge.write(docPath, merged);
+              importedDocs.push(written.id || docPath);
+              for (const ex of kept) {
+                prevSources[ex.source] = {
+                  updated_at: ex.updated_at || nowIso,
+                  imported_at: nowIso,
+                  doc_path: docPath,
+                  bidirectional: Boolean(ex.coverage?.bidirectional),
+                  read_range: ex.coverage?.read_range || 'unknown',
+                };
+              }
+            } catch {}
+          }
+        }
+      }
+      if (isImport && importedDocs.length) {
+        try { this.startup?.rebuildKnowledgeIndex?.(); } catch {}
+        try { this.emit?.('knowledge'); } catch {}
+        try {
+          this.store.save('platform-settings', { id: 'history-import-index', sources: prevSources, updated_at: nowIso });
+        } catch {}
+      }
       return {
         action,
-        stage: 'deep',
-        ...readProjectDeep(projects, { sources: Array.isArray(args.sources) ? args.sources : null }),
+        stage,
+        mode: isImport ? 'content_import' : 'deep_read',
+        ...(onlyChanged ? { skipped_unchanged_sources: skippedUnchanged } : {}),
+        ...(isImport ? { imported_docs: importedDocs } : {}),
+        ...deep,
       };
     }
     return {
       action,
       stage: 'preview',
-      ...quickPreview({ sources: Array.isArray(args.sources) ? args.sources : null, dataRoot: this.dataRoot }),
+      mode: 'directory_preview',
+      ...quickPreview({ sources, dataRoot: this.dataRoot }),
     };
   }
 
