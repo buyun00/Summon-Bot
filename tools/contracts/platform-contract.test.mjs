@@ -74,7 +74,7 @@ const valid = {
   create_bot: { name: 'A', model: { mode: 'follow_connection', connection_id: 'c' }, role_id: roleIds[0] },
   configure_bot: { bot, revision: 0, avatar: { color: '#112233', image: null }, role_id: null },
   create_room: { members: [bot], opening_message: { text: 'hello', mentions: ['user'], references: [file] } },
-  configure_room: { room, revision: 1, workspace: null, pin_add: [file], remove_members: [bot] },
+  configure_room: { room, revision: 1, attached_workspaces: null, pin_add: [file], remove_members: [bot] },
   open_session: { engine: 'pi', input: { text: 'test' }, workspace: { kind: 'workspace', id: 'w' }, space: room },
   configure_session: { target: 's', work_summary: 'active' },
   update_task: { room, steps: [{ title: 'one' }], step_updates: [{ id: 'a', status: 'skipped' }], gate: null },

@@ -17,7 +17,10 @@ function fixture(t) {
   };
   const platform = {
     ensureRoomBase: record('ensure'), removeRoomBase: record('remove'), canReadSpace: () => true,
-    bindRoomWorkspace: name => ({ name }), recordRoomMessageActivity: record('activity'), queueMessage: record('queue'),
+    bindAttachedWorkspaces: ids => ids.map(id => ({ kind: 'workspace', id, name: id })),
+    ensureRoomWorkspace: room => ({ id: 'ws-room-' + room.id }),
+    roomWorkspaces: room => ({ roomWorkspace: platform.ensureRoomWorkspace(room), attachedWorkspaces: room.attached_workspaces || [] }),
+    recordRoomMessageActivity: record('activity'), queueMessage: record('queue'),
     messageDeliveries: () => [], assertShareable: () => ({ name: 'image.jpg', size: 10, revision: 0 }),
     files: { get: () => null },
   };
@@ -45,7 +48,9 @@ test('creation chooses direct or group members and announces the room before its
   assert.deepEqual(group.lastMessage.mentions, ['worker']);
   assert.deepEqual(topics(), ['ensure', 'ensure', 'activity', 'queue', 'room', 'message']);
   assert.throws(() => create({ title: ' team ' }, 'dup'), /同名|已存在/);
-  const welcome = create({ title: 'Second', skip_welcome: false, workspace: 'Project' }, 'other');
+  const welcome = create({ title: 'Second', skip_welcome: false, attached_workspaces: ['Project'] }, 'other');
+  assert.deepEqual(welcome.attached_workspaces.map(w => w.id), ['Project']);
+  assert.notEqual(welcome.room_workspace.id, group.room_workspace.id);
   assert.match(welcome.lastMessage.content, /Project/);
   assert.equal(welcome.lastMessage.senderId, 'lead');
 });
@@ -171,13 +176,14 @@ test('system cards trim summaries, bound result revisions and keep message ident
   assert.equal(service.getMessage(message.id).card.status, 'acked');
 });
 
-test('built-in room repair restores the lead and enabled egg, reuses the workspace and never opens a welcome message', t => {
+test('built-in room repair restores only the lead, leaves legacy bots out and opens no welcome message', t => {
   const { service, manager, store, events, topics, platform } = fixture(t);
   manager.eggBot = () => ({ id: 'egg', enabled: true });
   store.save('platform-bots', { id: 'egg', name: 'Egg' });
   const maintenance = service.ensureMaintenanceRoom({ defaultWorkspaceId: 'w' });
   assert.ok(maintenance.is_maintenance);
-  assert.deepEqual(maintenance.members, ['user', 'lead', 'egg']);
+  assert.deepEqual(maintenance.members, ['user', 'lead']);
+  assert.deepEqual(maintenance.attached_workspaces.map(w => w.id), ['w']);
   assert.equal(maintenance.lastMessage, null);
   const hub = service.ensureSummonHubRoom();
   assert.equal(hub.room_presentation, 'companion');
@@ -186,21 +192,22 @@ test('built-in room repair restores the lead and enabled egg, reuses the workspa
   assert.equal(hub.deletable, false);
   assert.throws(() => service.archiveRoom(hub.id, hub.revision, user), { status: 403 });
   store.save('rooms', { id: hub.id, archivedAt: at, members: ['worker'], lead_bot_id: null });
-  store.save('rooms', { id: maintenance.id, name: ' Summon ', workspace: null, members: ['user'] });
+  store.save('rooms', { id: maintenance.id, name: ' Summon ', attached_workspaces: [], members: ['user'] });
   events.length = 0;
   const repairedHub = service.ensureSummonHubRoom();
   assert.equal(repairedHub.archived_at, null);
-  assert.deepEqual(repairedHub.members, ['user', 'lead', 'worker', 'egg']);
+  assert.deepEqual(repairedHub.members, ['user', 'lead', 'worker']);
   assert.equal(repairedHub.lead_bot_id, 'lead');
-  assert.deepEqual(topics(), ['ensure', 'ensure', 'ensure', 'room']);
+  assert.deepEqual(topics(), ['ensure', 'ensure', 'room']);
   events.length = 0;
-  platform.bindRoomWorkspace = () => { throw new Error('no workspace'); };
+  platform.bindAttachedWorkspaces = () => { throw new Error('no workspace'); };
   const repaired = service.ensureMaintenanceRoom({ defaultWorkspaceId: 'w' });
   assert.equal(repaired.name, '系统维护');
-  assert.equal(repaired.workspace, null);
-  assert.deepEqual(repaired.members, ['user', 'lead', 'egg']);
+  assert.deepEqual(repaired.attached_workspaces, []);
+  assert.equal(repaired.room_workspace.id, maintenance.room_workspace.id);
+  assert.deepEqual(repaired.members, ['user', 'lead']);
   assert.equal(repaired.revision, 2);
-  assert.deepEqual(topics(), ['ensure', 'ensure', 'room']);
+  assert.deepEqual(topics(), ['ensure', 'room']);
   events.length = 0;
   service.ensureMaintenanceRoom();
   service.ensureSummonHubRoom();
@@ -221,7 +228,7 @@ test('group creation validates members, origin access and naming before binding 
   assert.equal(service.uniqueGroupTitle('新群聊', main.id), '新群聊');
   events.length = 0;
   platform.canReadSpace = () => false;
-  assert.throws(() => create({ origin_room: main.ref, workspace: 'w' }, 'bad'), { status: 404 });
+  assert.throws(() => create({ origin_room: main.ref, attached_workspaces: ['w'] }, 'bad'), { status: 404 });
   assert.deepEqual(topics(), []);
   assert.equal(store.get('rooms', 'bad'), undefined);
   const named = service.configureRoom('r', { revision: 1, title: 'Named', initiative_policy: 'off', room_presentation: 'companion' }, user);
@@ -285,12 +292,15 @@ test('group deletion is transactional, requires its current revision and retains
 
 test('room projection migrates old policies once, keeps raw access distinct and reuses a name per listing', t => {
   const { service, store, create } = fixture(t);
-  const legacy = { id: 'old', name: 'Old', mode: 'group', members: ['user'], pins: [], proactivity_tier: 'companion' };
+  const legacy = { id: 'old', name: 'Old', mode: 'group', members: ['user'], pins: [], proactivity_tier: 'companion',
+    workspace: { kind: 'workspace', id: 'previous' } };
   store.save('rooms', legacy);
   const projected = service.projectRoom(legacy, 'User');
   assert.equal(projected.initiative_policy, 'ambient');
   assert.equal(projected.room_presentation, 'companion');
   assert.equal(store.get('rooms', 'old').proactivity_tier, undefined);
+  assert.equal(Object.hasOwn(store.get('rooms', 'old'), 'workspace'), false);
+  assert.deepEqual(store.get('rooms', 'old').attached_workspaces, [legacy.workspace]);
   store.save('rooms', { ...legacy, id: 'late' });
   store.save('rooms', { ...legacy, id: 'archived', archivedAt: at });
   create();

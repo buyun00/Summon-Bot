@@ -115,6 +115,8 @@ contract('platform-lifecycle', 'capabilities/platform/execution-lifecycle.mjs', 
 contract('platform-messaging', 'capabilities/platform/platform.mjs', 'capabilities/platform/delivery.mjs',
   'capabilities/chatroom/service.mjs', 'bot/src/runtime/bot.mjs', 'bot/src/storage/inbox.mjs');
 contract('replay-settlement', 'tools/replay/observe.mjs');
+contract('superbot', 'bot/src/runtime/fast-read-decision.mjs', 'capabilities/bot-management/service.mjs',
+  'capabilities/platform/cognition-store.mjs', 'capabilities/platform/tool-execution.mjs');
 contract('platform-contract', 'capabilities/platform/contract.mjs');
 contract('cognition-store', 'capabilities/platform/cognition-store.mjs');
 contract('delivery-queue', 'capabilities/platform/delivery.mjs');
@@ -169,7 +171,10 @@ const hints = [
   [/^capabilities\/(?:services\/(?:secrets|secret-broker|vault-crypto)|shared\/redaction)\.mjs$/, ['21.14']],
   [/^web\/frontend\/app(?:\/[\w/-]+)?\.js$|^ios\/Summon\/(?:Views\/(?:ChatView|DetailsViews)|Store\/SummonStore|Models\/SummonModels)\.swift$|^android\/.*\/(?:Store|ChatScreen|DetailsScreens|Models)\.kt$/, ['21.01','21.04','21.05','23.01']],
   [/^tools\/replay\/(?:vision-fixture|server|world|gateway|gateway-client|protocol|scripted-model|scripted-background|procedure|engine|observe|container|state)\.mjs$/, ['08.01','21.03','21.06','21.07','21.08','21.09']],
-  [/^bundled-bots\/eggbot\//, ['09.08','14.01','14.02','14.03']],
+  [/^capabilities\/bot-management\/(?:roles|service)\.mjs$/, ['01.01','09.08','14.01','14.02','14.03']],
+  [/^capabilities\/(?:platform\/(?:platform|tool-execution|contract)|chatroom\/service|filesystem\/files)\.mjs$|^bot\/src\/context\/(?:prompt-context|run-context)\.mjs$/, ['24.01']],
+  [/^capabilities\/(?:platform\/(?:platform|executions|contract)|services\/exec-runner)\.mjs$|^bundled-engines\/codex\//, ['24.02']],
+  [/^tools\/replay\/(?:world|server|cases\/suites)\.(?:mjs|yaml)$|^\.github\/workflows\/replay\.yml$/, ['01.01','02.01','02.02','24.01','24.02']],
   [/^bundled-bots\/|^bundled-skills\//, ['09.08']],
   [/^capabilities\/bot-management\//, ['01.05','02.01','02.02','02.03']],
   [/^capabilities\/chatroom\//, ['02.02','03.01','03.02','03.03','03.04','03.05']],

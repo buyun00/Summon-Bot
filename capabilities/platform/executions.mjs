@@ -3,7 +3,7 @@ import { groupLeadRole } from '../bot-management/roles.mjs';
 import { reject, sameIdentity } from './contract.mjs';
 import { materializeSessionResources, materializeSessionResourcesBatch } from './session-work.mjs';
 import { indexExecutionPages } from './execution-pages.mjs';
-import { terminal, settledStop, deduplicateSessionOutput, slimStopControl } from './execution-records.mjs';
+import { sessionRecords, terminal, settledStop, deduplicateSessionOutput, slimStopControl } from './execution-records.mjs';
 import * as queries from './execution-queries.mjs';
 import * as receipts from './execution-receipts.mjs';
 import * as stopping from './execution-control.mjs';

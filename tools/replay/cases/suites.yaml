@@ -1,3 +1,20 @@
-release: [report-lookup, report-reverse, report-retry, engine-refusal, permission-denied, report-recovery, pi-lookup, engine-input, goal-revisions, case-memory, return-digest, onboarding-resume, room-revision-archive, member-reuse]
+release:
+  - report-lookup
+  - report-reverse
+  - report-retry
+  - engine-refusal
+  - permission-denied
+  - report-recovery
+  - pi-lookup
+  - engine-input
+  - goal-revisions
+  - case-memory
+  - return-digest
+  - onboarding-resume
+  - room-revision-archive
+  - member-reuse
+  - workspace-docs
+  - write-dispatch
+  - worker-pages
 proactive: [goal-revisions, case-memory, worker-pages, mandate-lifecycle, return-digest, reflection-cycle, constraint-reset]
 background: [observer-routing, dreamer-routing, reflection-cycle]

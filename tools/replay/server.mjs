@@ -56,6 +56,17 @@ export async function boundary(run) {
           j.on_start.input_contains && start.text?.includes(j.on_start.input_contains) && run.rooms[j.room]?.path === start.cwd);
         requireThat(matches.length === 1, matches.length ? 'scenario' : 'behavior', 'Expected one engine start rule for cwd=' + start.cwd + ' call=' + start.callId);
         const job = matches[0];
+        const room = run.rooms[job.room];
+        const mounts = start.mounted_workspaces || [];
+        const docs = mounts.find(w => w.role === 'room_default');
+        const project = mounts.find(w => w.role === 'attached');
+        const writable = job.dispatch.access === 'write';
+        requireThat(mounts.length === 2 && docs?.id === room.roomWorkspaceId && project?.id === room.workspaceId &&
+          project.path === start.cwd && start.extra_dirs?.length === 1 && start.extra_dirs[0] === docs.path &&
+          docs.write === writable && project.write === (writable && room.write),
+          'behavior', 'Engine received the wrong workspace set or permissions for ' + job.alias);
+        requireThat(writable ? !start.readOnly : start.readOnly === true && start.sandbox === 'read-only',
+          'behavior', 'Engine access differs from the requested ' + job.dispatch.access + ' mode');
         job.starts.push({ callId: start.callId, cwd: start.cwd });
         requireThat(job.starts.length <= job.expect.engine_starts, 'behavior', 'Excess engine starts for ' + job.alias);
         run.note('summonStart', { alias: job.alias, call: start.callId, cwd: start.cwd });

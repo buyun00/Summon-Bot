@@ -24,7 +24,8 @@ export function fixture(t) {
     calls: { begin: () => ({ record: { id: 'stop-call' } }), fail: record('failed') },
     room: { getMessage: id => store.get('messages', id), closeTaskPrompts: record('close') },
     deliveries: { enqueue: record('enqueue'), purgeTaskDeliveries: record('purge'), pauseRoomTimeWakeups: record('pause'), roomChainState: () => null },
-    cognitionStore: { archiveWorkCase: record('archive'), recordWorkCaseFeedback: record('feedback') },
+    cognitionStore: { archiveWorkCase: record('archive'), recordWorkCaseFeedback: record('feedback'),
+      getWorkCase: () => null, listWorkCases: () => [] },
     cognitionResolver: { revokeTokensForGoal: record('revoke') },
     nerves: { noteTaskDelivered: record('delivered') },
     runtime: {

@@ -4,8 +4,8 @@ import { taskRecords } from '../../capabilities/platform/tasks.mjs';
 import { sessionRecords } from '../../capabilities/platform/executions.mjs';
 import { fixture, at, lead, lock, user, worker } from './task-fixture.mjs';
 
-test('observer updates never reopen stages or close stale, gated or live tasks', t => {
-  const { create, tasks, session, effects, log } = fixture(t);
+test('observer can finish steps but only an explicit task update closes the goal', t => {
+  const { create, tasks, session, effects, log, update: edit } = fixture(t);
   const single = create();
   const update = (task, options) => tasks.recordObserverUpdate('r', task.id, options);
   const close = { complete_solo_task: true, expected_revision: 1, step_updates: [{ id: 's1', status: 'done' }] };
@@ -20,8 +20,12 @@ test('observer updates never reopen stages or close stale, gated or live tasks',
   assert.equal(unchanged.steps[0].status, 'done');
   assert.equal(tasks.recordObserverPanel(active.id, { milestone: '检查' }).milestones.length, 1);
   log.length = 0;
-  assert.equal(update(single, close).status, 'completed');
-  assert.deepEqual(effects(), ['archive', 'close', 'delivered', 'room', 'execution']);
+  const observed = update(single, close);
+  assert.deepEqual([observed.status, observed.steps[0].status], ['active', 'done']);
+  assert.deepEqual(effects(), ['room', 'execution']);
+  log.length = 0;
+  assert.equal(edit({ task_id: single.id, status: 'completed' }, lead).status, 'completed');
+  assert.deepEqual(effects(), ['archive', 'feedback', 'dismiss', 'close', 'delivered', 'room', 'execution']);
   assert.equal(update(single, close), null);
 });
 

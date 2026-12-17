@@ -106,7 +106,7 @@ export async function scripted(run, bot, purpose, request, signal) {
   if (!trigger && !receipts.length && !fs.some(f => f.type === 'current_event')) {
     // A room observation can run after the lead's own posted result. It may only acknowledge
     // the already-visible, correlated delivery. A new user input or receipt goes through its rule.
-    const roomId = fs.findLast(f => f.type === 'project_workspace')?.room?.id;
+    const roomId = fs.findLast(f => f.type === 'room_workspaces')?.room?.id;
     const visible = request.messages.filter(m => m.role === 'user').flatMap(content);
     const finished = run.jobs.filter(j => run.rooms[j.room].id === roomId && j.replyText && visible.some(text =>
       text.includes('(' + run.bots.lead + ')') && text.includes(j.replyText)));

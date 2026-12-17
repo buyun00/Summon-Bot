@@ -55,13 +55,15 @@ test('step merge, insertion, removal, explicit replacement and fallback preserve
   assert.equal(reset.goal_revision, 3);
 });
 
-test('scope change revokes stale writes only and persists explicit constraint removal', t => {
+test('scope change records the new revision without killing running sessions or silently upgrading them', t => {
   const { store, update, create, session, effects, log } = fixture(t);
   const { id: task_id } = create({ active_constraints: [' 原样 ', { text: '第二条' }] });
-  session('old', { task_id, goal_revision: 1 });
-  session('read', { task_id, access: 'read', goal_revision: 1 });
-  session('other', { task_id: 'other', goal_revision: 1 });
-  session('new', { task_id, goal_revision: 2 });
+  const running = [
+    session('old', { task_id, goal_revision: 1 }),
+    session('read', { task_id, access: 'read', goal_revision: 1 }),
+    session('other', { task_id: 'other', goal_revision: 1 }),
+    session('new', { task_id, goal_revision: 2 }),
+  ];
   const same = update({ task_id, active_constraints: ['原样', '第二条'], live_summary: '工作中' });
   assert.equal(same.goal_revision, 1);
   log.length = 0;
@@ -69,9 +71,9 @@ test('scope change revokes stale writes only and persists explicit constraint re
   assert.deepEqual([revised.goal_revision, revised.revision], [2, 3]);
   assert.deepEqual(store.get(taskRecords, task_id).active_constraints, []);
   assert.equal(revised.constraint_changes[0].by, 'user');
-  assert.deepEqual(effects(), ['archive', 'revoke', 'stale', 'feedback', 'room', 'execution']);
-  assert.deepEqual(log[2], ['stale', 'old', { reason: 'goal_revision_changed', goalRevision: 2 }]);
-  assert.equal(log[3][2].aspect, 'scope');
+  assert.deepEqual(effects(), ['archive', 'feedback', 'room', 'execution']);
+  assert.deepEqual(running.map(s => store.get('platform-sessions', s.id)), running);
+  assert.equal(log[1][2].aspect, 'scope');
 });
 
 test('lead reuses a task by title or origin, specialist proposals stay staged and bounded', t => {

@@ -988,6 +988,17 @@
           ]
         }
       ]
+    },
+    {
+      "area": "群工作区与附属项目",
+      "verification": "scripted",
+      "topics": [
+        { "behavior": "挂载、复制、文档索引和卸载", "targets": ["24.01"] },
+        { "behavior": "引擎工作目录、挂载权限和写型派工", "targets": ["24.02"] }
+      ],
+      "conditionalNeighbors": [
+        { "when": "改到工作者分页和版本校验", "targets": ["21.03"] }
+      ]
     }
   ],
   "scenarios": [

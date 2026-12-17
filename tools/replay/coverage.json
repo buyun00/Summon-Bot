@@ -3078,8 +3078,8 @@
   "21.03": [
     {
       "case": "worker-pages",
-      "instructions": "同一原生会话两次从摘要外取第 3 条消息和第 13 个文件，再换版续接。",
-      "evidence": "两轮读到指定原始消息 ID 和文件内容。换版后返回 409，无第三次执行。",
+      "instructions": "同一原生会话两次从摘要外取第 3 条消息和第 13 个文件，再明确携带已过期的目标版本续接。",
+      "evidence": "两轮读到指定原始消息 ID 和文件内容。显式旧版本返回 409，无第三次执行。",
       "readiness": "script-written"
     }
   ],
@@ -3313,6 +3313,28 @@
       "instructions": "回到主群立即输入，丢弃结束信号。滚动、折叠、更新同一张卡，重连后补报旧版。",
       "evidence": "输入优先且能到期重判，未展开不计展示，旧上报不消费新版。无泄漏和重复转达，按实测设备记录。",
       "readiness": "dedicated-environment"
+    }
+  ],
+  "24.01": [
+    {
+      "case": "workspace-docs",
+      "instructions": "挂载只读和可写项目，将校样复制到群 docs 目录，尝试反向写入。卸下项目后询问校样编号。",
+      "evidence": "挂载顺序和权限不变，项目不可改写。群文件仍可读，主控从当前群索引找到路径并读取正文，编号仅回到原群。",
+      "readiness": "script-written"
+    }
+  ],
+  "24.02": [
+    {
+      "case": "write-dispatch",
+      "instructions": "主控向脚本 Codex 派发一次写型会话，读回引擎收到的挂载配置和调用结果。",
+      "evidence": "主项目为工作目录，群目录额外挂载，两者可写。工作引擎只启动一次，主控在原群仅交付一次回执中的编号。",
+      "readiness": "script-written"
+    },
+    {
+      "case": "report-lookup",
+      "instructions": "主控以只读模式打开会话，检查实际启动参数。",
+      "evidence": "群目录和项目目录都只读，引擎收到 read-only 沙箱标记，回执正常交付。",
+      "readiness": "script-written"
     }
   ]
 }

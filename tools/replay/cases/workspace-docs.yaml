@@ -1,0 +1,14 @@
+id: workspace-docs
+kind: procedure
+procedure: workspace-docs
+modes: [scripted]
+rooms:
+  desk:
+    title: 校样文档
+    workspace: proofs
+    write: false
+    files:
+      draft.md: |
+        # 校样清单
+        校样编号 DOC-927
+  other: { title: 相邻项目, workspace: unrelated, write: true }

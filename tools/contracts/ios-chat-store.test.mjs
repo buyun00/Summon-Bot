@@ -14,6 +14,12 @@ function files(folder, pattern) {
 const chat = files('Views', /^Chat.*\.swift$/);
 const store = files('Store', /^Summon.*\.swift$/);
 
+test('creating a group omits empty projects while updating it can explicitly detach the last project', () => {
+  assert.match(body(store, 'func createConversationalGroup('), /attachedWorkspaceIDs: attachedWorkspaceIDs/);
+  assert.match(body(store, 'func createRoom('), /if !cleanedAttached\.isEmpty \{\s*body\["attached_workspaces"\] = \.array\(cleanedAttached\.map/);
+  assert.match(body(store, 'func updateRoom('), /if attachedWorkspaceIDs != currentIDs \{\s*changes\["attached_workspaces"\] = \.array\(attachedWorkspaceIDs\.map/);
+});
+
 function body(source, signature) {
   const start = source.indexOf(signature);
   assert.notEqual(start, -1, 'Missing ' + signature);

@@ -233,7 +233,7 @@ test('history scans, profile updates and unknown actions are constrained to thei
   assert.deepEqual((await manage({ action: 'scan_local_history' })).sources, null);
   await assert.rejects(manage({ action: 'scan_local_history', stage: 'deep' }), { code: 'invalid_arguments' });
   const input = { action: 'scan_local_history', stage: 'deep', projects: ['example'] };
-  assert.deepEqual(await manage(input), input);
+  assert.deepEqual(await manage(input), { ...input, mode: 'deep_read' });
   const updated = await manage({ action: 'update_profile', display_name: ' example ' });
   assert.equal(updated.cloud_synced, false);
   assert.equal(updated.user_profile.displayName, 'example');

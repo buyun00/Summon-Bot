@@ -38,19 +38,21 @@ Each YAML job defines a user action, per-member fast-read decisions, a tool or d
 
 ## Proactive assistance and background work
 
-In addition to the original eight cases, goal revisions, case retention and return digests, `release` checks single-lead restarts, archive and restore across rooms sharing a project, and specialist reuse with separate conversations. See the [suite definitions](cases/suites.yaml). The first seven cases below form `proactive`. Reflection, observation and consolidation form `background`. Manual GitHub Actions accept either a suite or a case name in `selection`. Release runs also include the missing-receipt negative control.
+In addition to the original eight cases, goal revisions, case retention and return digests, `release` checks single-lead restarts, archive and restore across rooms sharing a project, and specialist reuse with separate conversations. It also includes worker paging and the workspace cases below. See the [suite definitions](cases/suites.yaml). The first seven cases below form `proactive`. Reflection, observation and consolidation form `background`. Manual GitHub Actions accept either a suite or a case name in `selection`. Release runs also include the missing-receipt negative control.
 
 | Case | Observable criterion |
 | --- | --- |
 | `goal-revisions` | Equivalent updates preserve the stage lock. A scope change rotates it. Old and unversioned submissions and ordinary resume fail, and two simultaneous approvals consume one permit. |
 | `case-memory` | The case retains the original user request, correction and final constraints. Delivery leaves satisfaction unknown and the neighboring room cannot see the case. |
-| `worker-pages` | On open and continuation the worker uses its own channel to fetch message 3 of 18 outside the summary and read the marker inside file 13. A new goal version blocks another turn on the old session. |
+| `worker-pages` | On open and continuation the worker uses its own channel to fetch message 3 of 18 outside the summary and read the marker inside file 13. An explicit stale goal revision blocks continuation. |
 | `mandate-lifecycle` | A draft grants no rights. Confirmation and resume reject stale versions. Revocation survives restart. |
 | `return-digest` | Typing defers delivery. Two rooms produce one hub card. Sending leaves results unseen. Repeated visibility reports are idempotent and an old version cannot clear a newer result. The driver simulates client reports. |
 | `reflection-cycle` | A stored user message grounds a correction. An unsupported instruction is downgraded. Disabled mode makes zero reflection calls. Shadow decisions survive restart without publication or reprocessing. Formal mode attributes snooze, dismissal, adoption and retry to two distinct ideas in one room. Each reflection needs a matching usage row. |
 | `constraint-reset` | Clearing the constraints twice revises the goal once. At completion both the task and its archive should have empty constraints and retain the source request. |
 | `observer-routing` | Only the intended task receives the engine progress code. The room session and usage rows identify the observer. |
 | `dreamer-routing` | Past the history threshold the dreamer gets the room's historical prefix and short ID. The resulting knowledge file can be read back. |
+
+`workspace-docs` checks ordered projects, direct copying from a read-only project, rejected writes back to the original, and indexed document retrieval after detaching projects. `write-dispatch` and `report-lookup` check working directories, extra mounts and receipts for writable and read-only sessions.
 
 During startup and model binding the driver answers the product's four-quadrant vision probe locally. A `fixture.vision` event gives no credit for real vision support, business conversation or paid inference. Ordinary conversations still require a matching rule. Observation, consolidation, proactive fast reads and reflection each check their request format. The default clarification response denies stage release. A positive case must supply its own evidence.
 
@@ -96,7 +98,7 @@ Single-case execution checks the requested platform and registered variant. Nami
 
 ### Business coverage and independent runs
 
-The 178 target IDs cover 115 program behaviors, 28 model judgments, 32 component targets and three third-party evaluations. Use `--plan --scenarios R06,R08` or `--plan --scenarios all` to expand historical scenarios. [Historical selection](TEST_SELECTION.md#historical-scenarios-for-proactive-assistance) Each variant lists its actions and observable criteria. Runnable entries include a case name. Select the IDs affected by the change to produce a read-only plan. Run its selected commands on the disposable runner only when the user explicitly requests verification. [Business coverage](coverage.json)
+The 180 target IDs cover 117 program behaviors, 28 model judgments, 32 component targets and three third-party evaluations. Use `--plan --scenarios R06,R08` or `--plan --scenarios all` to expand historical scenarios. [Historical selection](TEST_SELECTION.md#historical-scenarios-for-proactive-assistance) Each variant lists its actions and observable criteria. Runnable entries include a case name. Select the IDs affected by the change to produce a read-only plan. Run its selected commands on the disposable runner only when the user explicitly requests verification. [Business coverage](coverage.json)
 
 | `readiness` | Next step |
 | --- | --- |
@@ -106,11 +108,11 @@ The 178 target IDs cover 115 program behaviors, 28 model judgments, 32 component
 | `evaluation-designed` | The contrasting inputs, Bot, purpose and scoring criteria are specified. A live evaluation requires its own connection and budget. |
 | `dedicated-environment` | Run the listed steps on the specified client, device, release environment or provider. |
 
-The table counts current target IDs. Of these, 54 have direct scripted assertions. Several targets can share a case. New entries only describe readiness. Historical outcomes apply to their cited commits. Through script commit `35150d7`, independent acceptance ran in batches. Of 44 targets with executable assertions, 43 met their criteria and 03.05 retained a product failure. Each variant's `lastRun` identifies the commit actually exercised.
+The table counts current target IDs. Of these, 56 have direct scripted assertions. Several targets can share a case. New entries only describe readiness. Historical outcomes apply to their cited commits. Through script commit `35150d7`, independent acceptance ran in batches. Of 44 targets with executable assertions, 43 met their criteria and 03.05 retained a product failure. Each variant's `lastRun` identifies the commit actually exercised.
 
 | Target type | Executable assertions | Designed, awaiting script | Driver needed | Live judgment needed | Dedicated environment needed |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Program behavior (115) | 43 | 60 | 12 | 0 | 0 |
+| Program behavior (117) | 45 | 60 | 12 | 0 | 0 |
 | Role or background judgment (28) | 0 | 0 | 0 | 28 | 0 |
 | Real component (32) | 11 | 0 | 2 | 0 | 19 |
 | Third party (3) | 0 | 0 | 0 | 0 | 3 |
@@ -127,4 +129,4 @@ The ordered and interleaved controls for 05.04 send each tool's full name and ca
 
 Exit 0 requires a nonempty selection completing every required stage. Exit 1 indicates a business failure. Exit 2 indicates an incomplete result, invalid scenario, missing coverage or infrastructure failure. When a batch has both failures and incomplete cases it returns 1. Each case emits a JSON line with its first failed condition, last observed state, relative timeline and actual object IDs. Rerun a single case to follow its user message, provider tool call, engine call, session, receipt and public delivery.
 
-The **End-to-end replay** Actions workflow automatically runs `selection: release` (the deterministic suite plus the negative control, with zero live model calls) when `main` receives changes to runtime code, bundled assets, replay tooling or `release.json`. It also supports manual `workflow_dispatch` selection and reusable `workflow_call` at the caller's commit. All pushes and pull requests continue to run the lightweight source and docs check workflow.
+The **End-to-end replay** Actions workflow automatically runs `selection: release` (the deterministic suite plus the negative control, with zero live model calls) when `main` receives changes to runtime code, bundled assets, replay tooling or `release.json`. It also supports manual `workflow_dispatch` selection and reusable `workflow_call` at the caller's commit. For all pushes and pull requests, **Source and docs checks** runs a separate Node job alongside source validation. It checks replay definitions and runs `tools/contracts/*.test.mjs`, including SuperBot routing, proposal authorization, temporary focus, dispatch deduplication and goal revision delivery.

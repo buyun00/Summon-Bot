@@ -18,6 +18,10 @@ function fixture(t) {
     roomMembers: () => [worker.id], canReadReference: () => false,
     roomWork: { scope: () => null, origin: () => 'first' },
     projectRoom: () => room, workspaceRecords: () => [{ id: 'w' }],
+    roomWorkspaces: () => ({
+      roomWorkspace: { id: 'ws-room-r', path: 'room-docs', write: true },
+      attachedWorkspaces: [{ id: 'w', path: 'example', write: true }],
+    }),
     workspace: () => ({ ref: { kind: 'workspace', id: 'w' }, path: 'example', root: 'example', write: true }),
     workEngines: () => [{ id: 'codex', script: 'worker.mjs' }],
     getBot: () => ({ ...worker, revision: 2, instructions: 'instructions' }),
@@ -143,7 +147,9 @@ test('opening binds actor, stop epoch, task and deduplicated resources before pu
   assert.equal(session.status, 'opening');
   assert.equal(session.task_id, 'g');
   assert.deepEqual(session.origin_execution, { kind: 'conversation', id: 'thread' });
-  assert.deepEqual(session.resource_refs, [event, { kind: 'workspace', id: 'w' }]);
+  assert.deepEqual(session.resource_refs, [event, { kind: 'workspace', id: 'w' }, { kind: 'workspace', id: 'ws-room-r' }]);
+  assert.deepEqual(session.mounted_workspaces.map(w => [w.id, w.role, w.write]),
+    [['ws-room-r', 'room_default', true], ['w', 'attached', true]]);
   assert.equal(f.store.get(sessionRecords, 's').instructions, 'instructions');
 });
 

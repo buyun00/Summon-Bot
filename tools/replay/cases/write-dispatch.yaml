@@ -1,0 +1,13 @@
+id: write-dispatch
+extends: report-lookup
+rooms:
+  ops: { title: 工单归档, workspace: writable-project, write: true }
+jobs:
+  lookup:
+    send: { client_id: archive-request, text: 请用 Codex 在项目里归档工单 N17，完成后把归档编号发回本群。 }
+    dispatch: { access: write, input: 归档工单 N17, work_summary: 归档 N17 }
+    emit:
+      - { type: result, text: 归档编号 AR-725, confirmed: true }
+      - { type: outcome, status: completed }
+    on_receipt: { capture: '编号 (AR-[0-9]+)', reply: '归档编号 {{capture}}' }
+    expect: { contains: AR-725 }

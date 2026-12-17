@@ -72,10 +72,15 @@ test('home swipe stays item keyed, bounded, and handles release and cancellation
   assert.match(home, /onDragCancel = /);
 });
 
-test('settings refreshes on node changes and group creation waits for protocol and a writable workspace selection', () => {
+test('settings refreshes on node changes and a new group accepts multiple optional writable projects', () => {
   assert.match(home, /LaunchedEffect\(store\.activeNodeID, store\.protocolReady\)/);
   assert.match(home, /LaunchedEffect\(store\.protocolReady\)/);
   assert.match(home, /it\["write"\]\.bool != false && !it\["id"\]\.string\.isNullOrEmpty\(\)/);
   assert.match(home, /trimmed\.isEmpty\(\) \|\| (?:\w+\.)?busy \|\| !store\.protocolReady/);
-  assert.match(home, /store\.createConversationalGroup\(trimmed, (?:\w+\.)?selectedWorkspaceId\)[\s\S]{0,160}onCreated\(room\.id\)/);
+  assert.match(home, /selectedWorkspaceIds - wsId[\s\S]{0,120}selectedWorkspaceIds \+ wsId/);
+  assert.match(home, /store\.createConversationalGroup\(trimmed, draft\.selectedWorkspaceIds\)[\s\S]{0,160}draft\.selectedWorkspaceIds = emptyList\(\)[\s\S]{0,160}onCreated\(room\.id\)/);
+  const rooms = sources(/^StoreRooms\.kt$/);
+  assert.match(rooms, /attachedWorkspaceIDs = attachedWorkspaceIDs/);
+  assert.match(rooms, /if \(cleanedAttached\.isNotEmpty\(\)\) put\("attached_workspaces", cleanedAttached\.toJsonStrings\(\)\)/);
+  assert.match(rooms, /attachedWorkspaceIDs != room\.attachedWorkspaces\.map \{ it\.id \}\)\s*\{\s*put\("attached_workspaces", attachedWorkspaceIDs\.toJsonStrings\(\)\)/);
 });

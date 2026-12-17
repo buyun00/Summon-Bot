@@ -13,7 +13,7 @@ const replacements = new Map([
   ['installation-state.mjs', 'export const assertInstallationWritable = async () => {}, readInstallationState = async () => null;'],
   ['service-lock.mjs', 'export const inspectServiceLock = async () => ({ pid: process.pid });'],
   ['folders.mjs', 'export const botStateDbPath = (_, id) => id, readBotInstructions = () => "instructions";'],
-  ['store.mjs', `export class BotStore {
+  ['../storage/store.mjs', `export class BotStore {
     constructor(file) { this.file = file; this.log = []; }
     transaction(fn) { this.log.push('start'); const result = fn(); this.log.push('end'); return result; }
     listRecords() { return []; }
@@ -67,7 +67,7 @@ async function isolatedRuntime() {
   const hooks = registerHooks({
     resolve(specifier, context, next) {
       if (!context.parentURL?.startsWith(root) || !context.parentURL.endsWith(tag)) return next(specifier, context);
-      const name = specifier === 'node:fs/promises' ? specifier : specifier.split('/').at(-1);
+      const name = replacements.has(specifier) ? specifier : specifier.split('/').at(-1);
       if (replacements.has(name)) {
         installed.add(name);
         return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(substitute(name)) };
@@ -138,7 +138,7 @@ test('startup restores pending calls, self-hosted callbacks and worker shutdown 
   assert.deepEqual(runtime.usage.log.slice(-2), [256, 'close']);
 });
 
-test('concurrent lookups share an opening, then the scheduler checks lead inboxes first and caches stamps', async t => {
+test('concurrent lookups share an opening and the scheduler respects inbox order without prioritizing the lead', async t => {
   const { runtime, log } = fixture();
   t.after(() => runtime.close());
   await runtime.initialize();
@@ -151,7 +151,7 @@ test('concurrent lookups share an opening, then the scheduler checks lead inboxe
   runtime.wake();
   runtime.wake();
   await tick();
-  assert.deepEqual(log, ['reconcile:lead', 'reconcile:other', 'reconcile:other2']);
+  assert.deepEqual(log, ['reconcile:other', 'reconcile:lead', 'reconcile:other2']);
   runtime.wake();
   await tick();
   assert.equal(log.length, 3);
@@ -193,8 +193,8 @@ test('dispatch classifies pulse and fast read before ranking room work and prese
   log.length = 0;
   await tick();
   assert.deepEqual(log, [
-    'reconcile:lead', ['pulse', 'pulse'], ['fast', 'room', 'fast'],
-    ['c', 'user', 'urgent', 'second', 'background'], 'reconcile:other',
+    'reconcile:other', 'reconcile:lead', ['pulse', 'pulse'], ['fast', 'room', 'fast'],
+    ['c', 'user', 'urgent', 'second', 'background'],
   ]);
 });
 
@@ -210,7 +210,7 @@ test('dispatch suppresses inaccessible and archived batches with distinct route 
   platform.canReadSpace = () => false;
   log.length = 0;
   await tick();
-  assert.deepEqual(log, ['reconcile:lead', ['fast', 'access_revoked'], ['ordinary', 'access_revoked'], 'reconcile:other']);
+  assert.deepEqual(log, ['reconcile:other', 'reconcile:lead', ['fast', 'access_revoked'], ['ordinary', 'access_revoked']]);
   platform.isRoomArchived = () => true;
   runtime.wake();
   await tick();
@@ -303,7 +303,7 @@ test('wait receipts return to their owning run and settled progress is discarded
   inbox.associate = (id, rows) => log.push([id, ...rows.map(row => row.id)]);
   log.length = 0;
   await tick();
-  assert.deepEqual(log, ['reconcile:lead', ['progress', 'cancelled'], ['r', 'done'], 'reconcile:other']);
+  assert.deepEqual(log, ['reconcile:other', 'reconcile:lead', ['progress', 'cancelled'], ['r', 'done']]);
 });
 
 test('dispatch hands a resumed Pi run into real authorization and commits its receipt before notifying the observer', async t => {

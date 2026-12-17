@@ -18,11 +18,13 @@ function fixture(t) {
     dataRoot: resolve('unused-host-path'), releaseRoot: resolve('unused-release-path'),
   });
   platform.nerves.start = record('start');
+  platform.projects.ensureRoomWorkspace = room => ({ kind: 'workspace', id: 'ws-room-' + room.id,
+    name: 'Room', path: resolve('unused-host-path', room.id), write: true, role: 'room_default' });
   const runtime = { notifyRoomActivity: record('activity'), setDraining: record('drain') };
   const exec = {};
   const chat = { attachments: {}, messageRow: { get: id => ({ id }) }, projectMessage: m => ({ ...m, projected: true }) };
   platform.attach({ room: chat, runtime, exec });
-  store.save('rooms', { ...room, name: 'Planning', mode: 'group', members: [worker.id], workspace: { kind: 'workspace', id: workspace.id } });
+  store.save('rooms', { ...room, name: 'Planning', mode: 'group', members: [worker.id], attached_workspaces: [{ kind: 'workspace', id: workspace.id }] });
   store.save(botRecords, { ...worker, name: 'Worker', enabled: true, control: { control_version: 1 } });
   const send = (id, sender = worker, options = {}) => platform.recordRoomMessageActivity({
     roomId: room.id, id, senderId: sender.id, senderName: sender.id, content: '  note  ' + id, createdAt: at, ...options,
@@ -129,8 +131,8 @@ test('group history visibility does not grant file writes, and a read-only works
   assert.equal(platform.canReadRoomHistory(lead, room), false);
   assert.equal(platform.canReadRoomHistory(worker, room), true);
   const ref = { kind: 'workspace', id: workspace.id };
-  assert.deepEqual(platform.bindRoomWorkspace(ref, user, 'group'), ref);
-  assert.throws(() => platform.bindRoomWorkspace(ref, user, 'direct'), { code: 'workspace_forbidden' });
+  assert.deepEqual(platform.bindAttachedWorkspaces([ref, ref.id, 'ws-room-r'], user, 'group'), [ref]);
+  assert.throws(() => platform.bindAttachedWorkspaces([ref], user, 'direct'), { code: 'workspace_forbidden' });
   assert.equal(platform.files.projectFileAccess(ref, { actor: user }).write, false);
   assert.throws(() => platform.files.projectFileAccess(ref, { actor: user }, true), { code: 'workspace_forbidden' });
   assert.throws(() => platform.authorizedDirectory('relative'), { code: 'workspace_forbidden' });

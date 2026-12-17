@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Executions, sessionRecords } from '../../capabilities/platform/executions.mjs';
-import { callRecords } from '../../capabilities/platform/calls.mjs';
+import { Calls, callRecords } from '../../capabilities/platform/calls.mjs';
+import { CognitionStore } from '../../capabilities/platform/cognition-store.mjs';
 import { at, lead, memory, room, user, worker } from './platform-fixture.mjs';
 
 const target = { kind: 'session', id: 's' };
@@ -19,14 +20,14 @@ function fixture(t, session = {}) {
     status: 'idle', control: { state: 'active', control_version: 1 }, access: 'write',
     goal_revision: 1, latest_call_id: 'call', input_revision: 1, updated_at: at, ...session });
   store.save(callRecords, call);
-  const calls = {
+  const calls = Object.assign(new Calls({ store }), {
     get: id => store.get(callRecords, id),
     reserveExternal: id => { emit('reserve', id); store.save(callRecords, { id, status: 'submitted' }); },
     bind: (id, patch) => { emit('bind', patch); return store.save(callRecords, { id, ...patch }); },
-    finish: (id, status, result) => { emit('finish', status); return result; },
+    finish: (id, status, result) => { emit('finish', status); store.save(callRecords, { id, status, result }); return result; },
     fail: record('fail'), recordReceipt: record('receipt'),
     saveReceiptEvent: (_, facts) => { emit('stale', facts); return facts; },
-  };
+  });
   const platform = {
     store, emit, dataRoot: 'example-in-memory', roomMembers: () => members,
     actorLabel: id => id, canReadRoomHistory: () => true, canReadSpace: () => true, canReadReference: () => true,
@@ -35,7 +36,7 @@ function fixture(t, session = {}) {
     resourceSource: () => 'local', isActiveSession: s => s.status === 'running',
     deliveries: { roomStopEpoch: () => 0, noteRoomActivity: record('activity') },
     cognitionResolver: { revokeSessionQueryTokens: record('revoke') },
-    cognitionStore: { recordEngineTurnReceipt: record('archive') },
+    cognitionStore: Object.assign(new CognitionStore(base), { recordEngineTurnReceipt: record('archive') }),
     deliverResultToHost: record('host'),
   };
   const resources = {
@@ -135,7 +136,7 @@ test('input rechecks goal revision and gate inside the commit, then closes promp
   const { store, x, platform, events, topics } = fixture(t, { task_id: 'g' });
   const gate = { id: 'g', gate: { gate_id: 'a' }, goal_revision: 2 };
   platform.tasks.get = () => gate;
-  const args = { target, input: 'work', kind: 'next', release_message_id: 'msg' };
+  const args = { target, input: 'work', kind: 'next', release_message_id: 'msg', expected_goal_revision: 1 };
   await assert.rejects(x.submit(args, context, call), { code: 'goal_revision_stale' });
   gate.goal_revision = 1;
   platform.tasks.findLockedGateForRoom = () => gate;
@@ -160,6 +161,46 @@ test('a mid-flight revision change rejects before submission and rolls back the 
   assert.ok(!topics().includes('reserve'));
 });
 
+test('an active write for the same bot, task, engine and project is returned once and the duplicate call settles', async t => {
+  const { x, platform, calls, topics } = fixture(t, {
+    status: 'running', work_engine: { id: 'codex' }, task_id: 'g', work_summary: 'Build index',
+    workspace_ref: { kind: 'workspace', id: 'project' }, workspace: { path: '/projects/a' },
+  });
+  const request = { engine: 'codex', workspace: 'project', access: 'write', task_id: 'g', work_summary: 'Build index', input: 'build' };
+  const result = await x.open(request, context, call);
+  assert.deepEqual(result.target, target);
+  assert.equal(result.deduplicated, true);
+  assert.equal(result.already_running, true);
+  assert.equal(calls.get(call.id).status, 'completed');
+  assert.deepEqual(calls.get(call.id).result.target, target);
+  assert.deepEqual(topics(), ['bind', 'finish']);
+
+  const fresh = new Error('requires session preparation');
+  platform.prepareSession = () => { throw fresh; };
+  for (const change of [{ task_id: 'g2' }, { workspace: 'second' }, { engine: 'pi' }, { access: 'read' }]) {
+    await assert.rejects(x.open({ ...request, ...change }, context, { id: 'new' }), error => error === fresh);
+  }
+  assert.deepEqual(topics(), ['bind', 'finish']);
+});
+
+for (const inputStatus of ['queued_for_next_turn', 'unconfirmed', 'delivered']) {
+  test('a revised goal reaches the worker but only confirmed input advances delivery: ' + inputStatus, async t => {
+    const { x, platform } = fixture(t, { task_id: 'g', delivered_goal_revision: 1 });
+    platform.tasks.get = () => ({ id: 'g', goal_revision: 2, title: 'Revised draft' });
+    platform.cognitionResolver.assembleWorkerPacket = () => ({ active_constraints: [{ text: 'Outline only' }] });
+    platform.cognitionResolver.writeSessionSnapshotFile = () => null;
+    platform.exec.input = ({ input, beforeSubmit }) => {
+      beforeSubmit();
+      assert.equal(x.record(target).delivered_goal_revision, 1);
+      assert.match(input, /g1 -> g2[\s\S]+Revised draft[\s\S]+Outline only/);
+      return { status: 'running', input_status: inputStatus };
+    };
+    await x.submit({ target, input: 'continue', kind: 'next', expected_goal_revision: 2 }, context, call);
+    assert.equal(x.record(target).goal_revision, 2);
+    assert.equal(x.record(target).delivered_goal_revision, inputStatus === 'delivered' ? 2 : 1);
+  });
+}
+
 test('terminal receipts archive, revoke and fence stale calls without reviving stopped work', t => {
   const { x, store, platform, topics } = fixture(t, { status: 'running', stop_epoch: 2 });
   store.save(callRecords, { id: 'call', status: 'submitted', lease_id: 'lease', stop_epoch: 2 });
@@ -169,7 +210,8 @@ test('terminal receipts archive, revoke and fence stale calls without reviving s
   const event = x.receipt('s', 'call', facts);
   assert.equal(event.stale_stop_epoch, true);
   assert.equal(x.record(target).status, 'stopped');
-  assert.deepEqual(topics(), ['archive', 'revoke', 'cleanup', 'release', 'stale']);
+  assert.deepEqual(topics(), ['archive', 'revoke', 'cleanup', 'stale', 'release']);
+  assert.equal(store.get(callRecords, call.id).status, 'stopped');
 });
 
 test('stop settles live sessions and releases the old lease even if the runner failed and receipts are suppressed', async t => {

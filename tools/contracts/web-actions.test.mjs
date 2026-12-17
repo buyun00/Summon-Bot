@@ -71,9 +71,12 @@ test('draft workspace, room task anchor and replies are scoped to the selected r
   const { ui, act, key, room } = await page();
   const k = key(room.id);
   await act('select-draft-workspace', { id: 'project' });
-  assert.equal(ui.draftWorkspaceId, 'project');
+  await act('select-draft-workspace', { id: 'second' });
+  assert.deepEqual([...ui.draftWorkspaceIds], ['project', 'second']);
+  await act('select-draft-workspace', { id: 'project' });
+  assert.deepEqual([...ui.draftWorkspaceIds], ['second']);
   await act('clear-draft-workspace');
-  assert.equal(ui.draftWorkspaceId, '');
+  assert.deepEqual([...ui.draftWorkspaceIds], []);
   ui.messages = [{ id: 'm', senderId: 'a', content: 'source' }];
   await act('reply-message', { id: 'm', room: 'foreign' });
   assert.equal(ui.draftReplies[k], undefined);

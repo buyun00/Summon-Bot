@@ -68,7 +68,7 @@ try {
   else if (opt.check) {
     coverage();
     for (const name of names) scenario(name);
-    for (const suite of Object.keys(suites)) selected({ suite });
+    for (const suite of Object.keys(suites)) selected({ suite, mode: 'scripted' });
     console.log('Validated ' + names.length + ' YAML cases and ' + Object.keys(suites).length + ' suite(s).');
   } else {
     const cases = selected(opt);
