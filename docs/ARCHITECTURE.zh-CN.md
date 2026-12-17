@@ -61,7 +61,7 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 
 ## 从这里继续读
 
-- 想知道 Summon 如何统一统筹团队配人、专员如何跨项目复用，读 [内置角色与团队管理（含历史 EggBot 演进）](EGGBOT.zh-CN.md)。
+- 想知道 Summon SuperBot 如何统一统筹团队配人、多目标快读、工作入口边界及专员跨项目复用，读 [SuperBot 体系、内置角色与同伴协作](SUPERBOT.zh-CN.md)。
 - 想知道一个 Bot 怎么选模型、怎么派给执行引擎，读[模型路由与执行连接](MODEL_CONNECTIONS.zh-CN.md)。工具清单和各参数的校验定义在[平台契约](../capabilities/platform/contract.mjs#L9)，Bot 在每种会话中可用的工具由[主对话引擎](../bot/src/agent/engine.mjs)选取。
 - 想追踪客户端请求，Web 后端负责页面、认证和转发。本机网关承载业务 API 和事件流，客户端使用协议 3。异地访问由中转服务定位已配对的节点，工作仍在所选节点上执行。[Web 与 App 认证](WEB_AUTH.zh-CN.md) · [网关](../capabilities/gateway/index.mjs) · [节点中转](../relay/src/server.mjs)
 - 想运行或发布项目，读[运行维护](OPERATIONS.zh-CN.md)和[客户端发行与更新](CLIENT_RELEASES.zh-CN.md)。

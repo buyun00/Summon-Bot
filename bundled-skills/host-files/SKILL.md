@@ -9,7 +9,7 @@ env_slots: []
 
 ## 怎么用
 - **Summon Bot**：
-  - **三层活记忆（`record_memory`）**：单项目线上基线、生效口径与实操避坑统一用 `record_memory({ topic, section, text })`（默认 `scope:"room"`，同群与工作引擎共读，同 `topic` 原地覆盖；读全文用 `read({ ref: { kind: "room" }, path: "playbook.md" })`）；跨项目本机活经验（`host-experience.md`）与个人画像（`host-profile.md`）仅由群主/EggBot 通过 `record_memory({ scope:"host_experience"|"host_profile", topic, section, text })` 维护（`host-experience.md` 禁走 `save_file` 整文件直覆）。
+  - **三层活记忆（`record_memory`）**：单项目线上基线、生效口径与实操避坑统一用 `record_memory({ topic, section, text })`（默认 `scope:"room"`，同群与工作引擎共读，同 `topic` 原地覆盖；读全文用 `read({ ref: { kind: "room" }, path: "playbook.md" })`）；跨项目本机活经验（`host-experience.md`）与个人画像（`host-profile.md`）仅由 Summon / 群主通过 `record_memory({ scope:"host_experience"|"host_profile", topic, section, text })` 维护（`host-experience.md` 禁走 `save_file` 整文件直覆）。
   - **共享知识库（冷文档事实源）**：`find({ kind: "knowledge", query? })`、`read({ ref: { kind: "knowledge", id: "<path>" } })`、`save_file({ space: { kind: "knowledge", id: "shared" }, path: "<topic>.md", content_or_source: "..." })`——根目录只存跨项目长青手册，单项目大型专题放 `projects/<slug>/<doc>.md` 原地合并（禁存密钥，禁按轮次新建流水文件）。
   - **跨群检索**。`find({ kind: "room" })` 查群，`find({ kind: "event", query })`（省略 `scope`）和 `find({ kind: "session", query })` 查记录，命中后用 `read` 取全文。非成员可查未归档普通群中可读的消息和会话。私聊与私有工作会话按各自权限读取，发言与唤醒仍按群成员处理。
   - **能力文档**。用 `find({ kind: "capability" })` 查目录，`read({ ref: { kind: "capability", id } })` 读正文。新建或更新自己有权维护的自定义能力时用 `save_file({ space: { kind: "capability", id }, path: "SKILL.md", content_or_source: "..." })`。

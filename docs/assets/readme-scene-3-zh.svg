@@ -46,7 +46,7 @@
       
         <g transform="translate(38, 161)">
           <use href="#sc3zh-av-lead" transform="translate(20.00 42.00) scale(0.18987)"/>
-          <text x="52" y="15" class="font" font-size="12.8" font-weight="700" fill="#4B4840">主控 Bot <tspan font-weight="400" fill="#A8A193">15:20</tspan></text>
+          <text x="52" y="15" class="font" font-size="12.8" font-weight="700" fill="#4B4840">Summon <tspan font-weight="400" fill="#A8A193">15:20</tspan></text>
           
           <path d="M 56 24 H 656 Q 674 24 674 42 V 82 Q 674 100 656 100 H 68 Q 50 100 50 82 V 30 Q 50 24 56 24 Z" fill="#EFECE4" stroke="#E5E0D5"/>
           <text x="68" y="55" class="font" font-size="14" fill="#1F1E1B">收到，后端迁移脚本与前端登录页改造已拆成两路在后台并行开工。</text><text x="68" y="78" class="font" font-size="14" fill="#1F1E1B">后台写代码不影响我们聊天，趁现在要不要先把下一阶段「安全通知邮件」的字段定了？</text>

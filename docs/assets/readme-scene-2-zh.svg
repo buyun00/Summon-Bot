@@ -46,7 +46,7 @@
   <text x="52" y="41" class="font" font-size="14" font-weight="700" fill="#1F1E1B">线上服务运维群</text>
   <rect x="166" y="24" width="217" height="24" rx="12" fill="#E7F2EA"/>
   <text x="274.5" y="40" text-anchor="middle" class="font" font-size="11.8" font-weight="700" fill="#2E633D">服务器维护 · 静默旁听与免 @ 救场</text>
-  <use href="#sc2zh-av-ops" transform="translate(848.00 36.00) scale(0.11392)"/><use href="#sc2zh-av-tool" transform="translate(870.00 36.00) scale(0.11392)"/><use href="#sc2zh-av-lead" transform="translate(892.00 36.00) scale(0.11392)"/><use href="#sc2zh-av-egg" transform="translate(914.00 36.00) scale(0.11392)"/>
+  <use href="#sc2zh-av-ops" transform="translate(870.00 36.00) scale(0.11392)"/><use href="#sc2zh-av-tool" transform="translate(892.00 36.00) scale(0.11392)"/><use href="#sc2zh-av-lead" transform="translate(914.00 36.00) scale(0.11392)"/>
 
   
         <g transform="translate(285, 84)">
@@ -56,7 +56,7 @@
           
           <rect x="107" y="67" width="530" height="26" rx="13" fill="#EFECE4" stroke="#E0DACB"/>
           
-          <text x="372" y="84" text-anchor="middle" class="font" font-size="11.8" fill="#4B4840"><tspan font-weight="700" fill="#7D7669">快读分流：</tspan> 运维专员已「收到」接手；主控 Bot 与 EggBot 判为 quiet 保持静默</text>
+          <text x="372" y="84" text-anchor="middle" class="font" font-size="11.8" fill="#4B4840"><tspan font-weight="700" fill="#7D7669">独立快读：</tspan> 运维专员直接接手；Summon 与架构专员旁听保持静默</text>
         
         </g>
       

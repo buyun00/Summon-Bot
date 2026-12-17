@@ -40,7 +40,7 @@
   <text x="52" y="41" class="font" font-size="14" font-weight="700" fill="#1F1E1B">官网改版项目群</text>
   <rect x="166" y="24" width="162" height="24" rx="12" fill="#F6EEDF"/>
   <text x="247" y="40" text-anchor="middle" class="font" font-size="11.8" font-weight="700" fill="#7D5821">网页开发 · 自动招人组队</text>
-  <use href="#sc1zh-av-lead" transform="translate(870.00 36.00) scale(0.11392)"/><use href="#sc1zh-av-egg" transform="translate(892.00 36.00) scale(0.11392)"/><use href="#sc1zh-av-ui" transform="translate(914.00 36.00) scale(0.11392)"/>
+  <use href="#sc1zh-av-lead" transform="translate(892.00 36.00) scale(0.11392)"/><use href="#sc1zh-av-ui" transform="translate(914.00 36.00) scale(0.11392)"/>
 
   
         <g transform="translate(491, 84)">
@@ -52,18 +52,18 @@
       
         <g transform="translate(38, 184)">
           <use href="#sc1zh-av-lead" transform="translate(20.00 42.00) scale(0.18987)"/>
-          <text x="52" y="15" class="font" font-size="12.8" font-weight="700" fill="#4B4840">主控 Bot <tspan font-weight="400" fill="#A8A193">14:10</tspan></text>
+          <text x="52" y="15" class="font" font-size="12.8" font-weight="700" fill="#4B4840">Summon <tspan font-weight="400" fill="#A8A193">14:10</tspan></text>
           
           <path d="M 56 24 H 617 Q 635 24 635 42 V 82 Q 635 100 617 100 H 68 Q 50 100 50 82 V 30 Q 50 24 56 24 Z" fill="#EFECE4" stroke="#E5E0D5"/>
           <text x="68" y="55" class="font" font-size="14" fill="#1F1E1B">没问题，Next.js 框架、交互演示组件和部署脚本由我负责。</text><text x="68" y="78" class="font" font-size="14" fill="#1F1E1B">不过视觉规范、亮暗配色 Token 和响应式细节，最好有位专职前端视觉长期把关。</text>
         </g>
       
         <g transform="translate(38, 302)">
-          <use href="#sc1zh-av-egg" transform="translate(20.00 42.00) scale(0.18987)"/>
-          <text x="52" y="15" class="font" font-size="12.8" font-weight="700" fill="#4B4840">EggBot <tspan font-weight="400" fill="#A8A193">14:11</tspan></text>
+          <use href="#sc1zh-av-lead" transform="translate(20.00 42.00) scale(0.18987)"/>
+          <text x="52" y="15" class="font" font-size="12.8" font-weight="700" fill="#4B4840">Summon <tspan font-weight="400" fill="#A8A193">14:11</tspan></text>
           
-          <rect x="138" y="1" width="112" height="20" rx="10" fill="#F6EEDF" stroke="#E5D3B3"/>
-          <text x="194" y="14.5" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#7D5821">自动发现职责缺口</text>
+          <rect x="148" y="1" width="176" height="20" rx="10" fill="#F6EEDF" stroke="#E5D3B3"/>
+          <text x="236" y="14.5" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#7D5821">team_management · 自动配人</text>
         
           <path d="M 56 24 H 619 Q 637 24 637 42 V 63 Q 637 81 619 81 H 68 Q 50 81 50 63 V 30 Q 50 24 56 24 Z" fill="#EFECE4" stroke="#E5E0D5"/>
           

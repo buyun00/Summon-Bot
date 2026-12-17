@@ -40,7 +40,7 @@
   <text x="52" y="41" class="font" font-size="14" font-weight="700" fill="#1F1E1B">Website Redesign Room</text>
   <rect x="224" y="24" width="181" height="24" rx="12" fill="#F6EEDF"/>
   <text x="314.5" y="40" text-anchor="middle" class="font" font-size="11.8" font-weight="700" fill="#7D5821">Web Dev · Auto-Recruiting</text>
-  <use href="#sc1en-av-lead" transform="translate(870.00 36.00) scale(0.11392)"/><use href="#sc1en-av-egg" transform="translate(892.00 36.00) scale(0.11392)"/><use href="#sc1en-av-ui" transform="translate(914.00 36.00) scale(0.11392)"/>
+  <use href="#sc1en-av-lead" transform="translate(892.00 36.00) scale(0.11392)"/><use href="#sc1en-av-ui" transform="translate(914.00 36.00) scale(0.11392)"/>
 
   
         <g transform="translate(291, 84)">
@@ -52,18 +52,18 @@
       
         <g transform="translate(38, 184)">
           <use href="#sc1en-av-lead" transform="translate(20.00 42.00) scale(0.18987)"/>
-          <text x="52" y="15" class="font" font-size="12.8" font-weight="700" fill="#4B4840">Lead Bot <tspan font-weight="400" fill="#A8A193">14:10</tspan></text>
+          <text x="52" y="15" class="font" font-size="12.8" font-weight="700" fill="#4B4840">Summon <tspan font-weight="400" fill="#A8A193">14:10</tspan></text>
           
           <path d="M 56 24 H 681 Q 699 24 699 42 V 82 Q 699 100 681 100 H 68 Q 50 100 50 82 V 30 Q 50 24 56 24 Z" fill="#EFECE4" stroke="#E5E0D5"/>
           <text x="68" y="55" class="font" font-size="14" fill="#1F1E1B">I can own the Next.js app, interactive demo components, and deploy scripts.</text><text x="68" y="78" class="font" font-size="14" fill="#1F1E1B">For visual tokens, dark-mode polish, and mobile grids, a dedicated UI owner will help.</text>
         </g>
       
         <g transform="translate(38, 302)">
-          <use href="#sc1en-av-egg" transform="translate(20.00 42.00) scale(0.18987)"/>
-          <text x="52" y="15" class="font" font-size="12.8" font-weight="700" fill="#4B4840">EggBot <tspan font-weight="400" fill="#A8A193">14:11</tspan></text>
+          <use href="#sc1en-av-lead" transform="translate(20.00 42.00) scale(0.18987)"/>
+          <text x="52" y="15" class="font" font-size="12.8" font-weight="700" fill="#4B4840">Summon <tspan font-weight="400" fill="#A8A193">14:11</tspan></text>
           
-          <rect x="138" y="1" width="114" height="20" rx="10" fill="#F6EEDF" stroke="#E5D3B3"/>
-          <text x="195" y="14.5" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#7D5821">Spotted Role Gap</text>
+          <rect x="148" y="1" width="184" height="20" rx="10" fill="#F6EEDF" stroke="#E5D3B3"/>
+          <text x="240" y="14.5" text-anchor="middle" class="font" font-size="11" font-weight="700" fill="#7D5821">team_management · Auto-Staff</text>
         
           <path d="M 56 24 H 626 Q 644 24 644 42 V 63 Q 644 81 626 81 H 68 Q 50 81 50 63 V 30 Q 50 24 56 24 Z" fill="#EFECE4" stroke="#E5E0D5"/>
           

@@ -46,7 +46,7 @@
       
         <g transform="translate(38, 161)">
           <use href="#sc3en-av-lead" transform="translate(20.00 42.00) scale(0.18987)"/>
-          <text x="52" y="15" class="font" font-size="12.8" font-weight="700" fill="#4B4840">Lead Bot <tspan font-weight="400" fill="#A8A193">15:20</tspan></text>
+          <text x="52" y="15" class="font" font-size="12.8" font-weight="700" fill="#4B4840">Summon <tspan font-weight="400" fill="#A8A193">15:20</tspan></text>
           
           <path d="M 56 24 H 666 Q 684 24 684 42 V 82 Q 684 100 666 100 H 68 Q 50 100 50 82 V 30 Q 50 24 56 24 Z" fill="#EFECE4" stroke="#E5E0D5"/>
           <text x="68" y="55" class="font" font-size="14" fill="#1F1E1B">Started both jobs in parallel in the background. Coding will not freeze our chat—</text><text x="68" y="78" class="font" font-size="14" fill="#1F1E1B">want to finalize fields for the next security alert email template while they build?</text>

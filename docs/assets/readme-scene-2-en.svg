@@ -46,7 +46,7 @@
   <text x="52" y="41" class="font" font-size="14" font-weight="700" fill="#1F1E1B">Server Ops Room</text>
   <rect x="183" y="24" width="297" height="24" rx="12" fill="#E7F2EA"/>
   <text x="331.5" y="40" text-anchor="middle" class="font" font-size="11.8" font-weight="700" fill="#2E633D">Server Ops · Quiet Triage &amp; Proactive Rescue</text>
-  <use href="#sc2en-av-ops" transform="translate(848.00 36.00) scale(0.11392)"/><use href="#sc2en-av-tool" transform="translate(870.00 36.00) scale(0.11392)"/><use href="#sc2en-av-lead" transform="translate(892.00 36.00) scale(0.11392)"/><use href="#sc2en-av-egg" transform="translate(914.00 36.00) scale(0.11392)"/>
+  <use href="#sc2en-av-ops" transform="translate(870.00 36.00) scale(0.11392)"/><use href="#sc2en-av-tool" transform="translate(892.00 36.00) scale(0.11392)"/><use href="#sc2en-av-lead" transform="translate(914.00 36.00) scale(0.11392)"/>
 
   
         <g transform="translate(242, 84)">
@@ -56,7 +56,7 @@
           
           <rect x="83" y="67" width="597" height="26" rx="13" fill="#EFECE4" stroke="#E0DACB"/>
           
-          <text x="381.5" y="84" text-anchor="middle" class="font" font-size="11.8" fill="#4B4840"><tspan font-weight="700" fill="#7D7669">Fast-Read Triage:</tspan> Ops Bot acked &amp; took over; Lead Bot &amp; EggBot stayed quiet</text>
+          <text x="381.5" y="84" text-anchor="middle" class="font" font-size="11.8" fill="#4B4840"><tspan font-weight="700" fill="#7D7669">Fast-Read:</tspan> Ops Bot took over directly; Summon &amp; Infra Bot stayed quiet</text>
         
         </g>
       

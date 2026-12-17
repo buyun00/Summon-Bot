@@ -71,7 +71,7 @@
       <text x="403.5" y="175.5" text-anchor="middle" class="font" font-size="15.2" fill="#433F37"><tspan font-weight="700" fill="#7A7366">Fast-Read Summary · 3 peers ▾</tspan></text>
     
       <rect x="14" y="194" width="536" height="110" rx="14" fill="#EFECE4" stroke="#E2DDD1"/>
-      <text x="30" y="221" class="font" font-size="15.2" fill="#4B4840"><tspan font-weight="700" fill="#1F1E1B">LevelDesigner</tspan> +1 medal per storm on Coast table</text><text x="30" y="249" class="font" font-size="15.2" fill="#4B4840"><tspan font-weight="700" fill="#1F1E1B">Lead Bot</tspan> Balance tweak only; code intact (quiet)</text><text x="30" y="277" class="font" font-size="15.2" fill="#4B4840"><tspan font-weight="700" fill="#1F1E1B">EggBot</tspan> LevelDesigner handling feedback (quiet)</text>
+      <text x="30" y="221" class="font" font-size="15.2" fill="#4B4840"><tspan font-weight="700" fill="#1F1E1B">LevelDesigner</tspan> +1 medal per storm on Coast table</text><text x="30" y="249" class="font" font-size="15.2" fill="#4B4840"><tspan font-weight="700" fill="#1F1E1B">Summon</tspan> Balance tweak only; code intact (quiet)</text><text x="30" y="277" class="font" font-size="15.2" fill="#4B4840"><tspan font-weight="700" fill="#1F1E1B">Infra Bot</tspan> Not a tooling or host issue (quiet)</text>
     
     </g>
   
@@ -116,7 +116,7 @@
   
     <g transform="translate(63, 1092)">
       <path d="M 20 0 H 517 Q 537 0 537 20 V 95 Q 537 102 530 102 H 20 Q 0 102 0 82 V 20 Q 0 0 20 0 Z" fill="#E1EAE4" stroke="#CFE0D4" stroke-width="1.2"/>
-      <text x="20" y="36" class="font" font-size="21" fill="#1E221E">Great! Lead Bot, build the Coast route/diff CLI</text>
+      <text x="20" y="36" class="font" font-size="21" fill="#1E221E">Great! Summon, build the Coast route/diff CLI</text>
       <text x="20" y="67" class="font" font-size="21" fill="#1E221E">and a standalone offline HTML report.</text>
       <text x="521" y="94" text-anchor="end" class="font" font-size="14" fill="#728577">10:03</text>
       
@@ -124,7 +124,7 @@
   
     <g transform="translate(18, 1216)">
       <use href="#en2-av-lead" transform="translate(22.00 50.00) scale(0.20886)"/>
-      <text x="58" y="20" class="font" font-size="16.5" font-weight="700" fill="#4B4840">Lead Bot <tspan font-weight="400" fill="#A6A093" font-size="14.5">10:03</tspan></text>
+      <text x="58" y="20" class="font" font-size="16.5" font-weight="700" fill="#4B4840">Summon <tspan font-weight="400" fill="#A6A093" font-size="14.5">10:03</tspan></text>
       <path d="M 64 28 H 559 Q 579 28 579 48 V 100 Q 579 120 559 120 H 76 Q 56 120 56 100 V 36 Q 56 28 64 28 Z" fill="#EFECE4" stroke="#E4DFD2" stroke-width="1.1"/>
       <text x="76" y="63" class="font" font-size="21" fill="#1F1E1B">Started CLI &amp; HTML report in parallel.</text><text x="76" y="94" class="font" font-size="21" fill="#1F1E1B">Chat stays live—want to design Chapter 2?</text>
     </g>
@@ -149,7 +149,7 @@
       <text x="512" y="94" text-anchor="end" class="font" font-size="14" fill="#728577">10:05</text>
       
       <rect x="131" y="110" width="397" height="32" rx="16" fill="#E8F4EC" stroke="#C9E2D0"/>
-      <text x="329.5" y="131.5" text-anchor="middle" class="font" font-size="15.2" fill="#2C4A35"><tspan font-weight="700" fill="#235E34">Main Chat Steer · Lead Bot:</tspan> 0-byte &amp; 2 cols</text>
+      <text x="329.5" y="131.5" text-anchor="middle" class="font" font-size="15.2" fill="#2C4A35"><tspan font-weight="700" fill="#235E34">Main Chat Steer · Summon:</tspan> 0-byte &amp; 2 cols</text>
     
     </g>
   
@@ -166,19 +166,19 @@
     <g transform="translate(682, 81.7)">
       <circle cx="28" cy="30" r="22" fill="#477A54"/>
       <text x="28" y="36.5" text-anchor="middle" class="mono" font-size="16" font-weight="800" fill="#FFF">02</text>
-      <text x="62" y="21" class="font" font-size="15" font-weight="700" fill="#2E633D">① FAST-READ TRIAGE &amp; PROACTIVE RESCUE</text>
-      <text x="62" y="50" class="font" font-size="24" font-weight="800" fill="#1F1E1B">4 Bots never spam,</text><text x="62" y="81" class="font" font-size="24" font-weight="800" fill="#1F1E1B">yet catch mistakes live</text>
+      <text x="62" y="21" class="font" font-size="15" font-weight="700" fill="#2E633D">① INDEPENDENT FAST-READ &amp; PROACTIVE RESCUE</text>
+      <text x="62" y="50" class="font" font-size="24" font-weight="800" fill="#1F1E1B">Peers never spam,</text><text x="62" y="81" class="font" font-size="24" font-weight="800" fill="#1F1E1B">yet catch mistakes live</text>
       <g transform="translate(0, 102)" filter="url(#cardShadow)">
         <rect width="578" height="353" rx="18" fill="#FFFDF8" stroke="#E0DACB" stroke-width="1.3"/>
-        <text x="22" y="38" class="font" font-size="20.5" fill="#413D35">• <tspan x="42" font-weight="700" fill="#1F1E1B">Silent when unrelated (quiet)</tspan>: Every message runs</text>
-        <text x="42" y="69" class="font" font-size="20.5" fill="#413D35">① <tspan font-weight="700" fill="#2E633D">Fast-Read</tspan> (thinking off by default), staying quiet.</text>
-        <text x="42" y="100" class="font" font-size="20.5" fill="#413D35">At 10:00 Lead Bot &amp; EggBot stay quiet, avoiding</text>
+        <text x="22" y="38" class="font" font-size="20.5" fill="#413D35">• <tspan x="42" font-weight="700" fill="#1F1E1B">No lead-first bottleneck</tspan>: Every peer independently</text>
+        <text x="42" y="69" class="font" font-size="20.5" fill="#413D35">runs ① <tspan font-weight="700" fill="#2E633D">Fast-Read</tspan> to stay quiet, wake, or interrupt.</text>
+        <text x="42" y="100" class="font" font-size="20.5" fill="#413D35">At 10:00 Summon &amp; Infra Bot stay quiet, avoiding</text>
         <text x="42" y="131" class="font" font-size="20.5" fill="#413D35">chatter spam and unnecessary main-model runs.</text>
         <text x="22" y="176" class="font" font-size="20.5" fill="#413D35">• <tspan x="42" font-weight="700" fill="#B2634F">Proactive rescue without @mention</tspan>: Nobody tagged</text>
         <text x="42" y="207" class="font" font-size="20.5" fill="#413D35"><tspan font-weight="700" fill="#1F1E1B">Infra Bot</tspan> at 10:02, yet it caught a redundant FFmpeg</text>
         <text x="42" y="238" class="font" font-size="20.5" fill="#413D35">download and shared the host ffmpeg skill right away!</text>
       <rect x="22" y="263" width="534" height="68" rx="11" fill="#EBF4EE"/>
-      <text x="36" y="289" class="mono" font-size="14.8" font-weight="600" fill="#2E633D">Quiet routes stay in each Bot's local inbox—no spam;</text><text x="36" y="314" class="mono" font-size="14.8" font-weight="600" fill="#2E633D">members entering Main Chat ack the user message</text>
+      <text x="36" y="289" class="mono" font-size="14.8" font-weight="600" fill="#2E633D">Routine progress is absorbed by code; only the right</text><text x="36" y="314" class="mono" font-size="14.8" font-weight="600" fill="#2E633D">specialist wakes—and any peer can raise direct dissent</text>
     
       </g>
     </g>
@@ -221,11 +221,11 @@
       <g transform="translate(0, 102)" filter="url(#cardShadow)">
         <rect width="578" height="322" rx="18" fill="#FFFDF8" stroke="#E0DACB" stroke-width="1.3"/>
         <text x="22" y="38" class="font" font-size="20.5" fill="#413D35">• <tspan x="42" font-weight="700" fill="#235E34">Same session</tspan> · At 10:05 you add a 0-byte blank.png</text>
-        <text x="42" y="69" class="font" font-size="20.5" fill="#413D35">and two columns. Fast-Read wakes Lead Bot,</text>
-        <text x="42" y="100" class="font" font-size="20.5" fill="#413D35">and Main Chat updates Session #2 with <tspan class="mono" font-weight="700" fill="#235E34">send_input</tspan>.</text>
+        <text x="42" y="69" class="font" font-size="20.5" fill="#413D35">and two columns. Fast-Read wakes Summon, and Main</text>
+        <text x="42" y="100" class="font" font-size="20.5" fill="#413D35">Chat syncs <tspan class="mono" font-weight="700" fill="#235E34">send_input</tspan> + <tspan class="mono">goal_revision</tspan> to #2.</text>
         <text x="22" y="145" class="font" font-size="20.5" fill="#413D35">• <tspan x="42" font-weight="700" fill="#5E4B73">Out-of-band engine self-repair</tspan>: When a local CLI</text>
-        <text x="42" y="176" class="font" font-size="20.5" fill="#413D35">update breaks parsing, the <tspan font-weight="700" fill="#1F1E1B">Maintenance Lead</tspan></text>
-        <text x="42" y="207" class="font" font-size="20.5" fill="#413D35">patches the engine bridge out-of-band without spam.</text>
+        <text x="42" y="176" class="font" font-size="20.5" fill="#413D35">update breaks parsing, <tspan font-weight="700" fill="#1F1E1B">Summon</tspan> in the Maintenance</text>
+        <text x="42" y="207" class="font" font-size="20.5" fill="#413D35">Room patches the bridge out-of-band without spam.</text>
       <rect x="22" y="232" width="534" height="68" rx="11" fill="#E8F4EC"/>
       <text x="36" y="258" class="mono" font-size="14.8" font-weight="600" fill="#235E34">The built-in Maintenance Room checks engine bridges,</text><text x="36" y="283" class="mono" font-size="14.8" font-weight="600" fill="#235E34">fixes CLI drift, and saves shared runbooks</text>
     

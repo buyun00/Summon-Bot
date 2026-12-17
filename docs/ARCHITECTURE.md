@@ -61,7 +61,7 @@ Memory is organized into **three scopes (Host Global / Room Project Playbook / B
 
 ## Where to read next
 
-- For how Summon handles team staffing and how specialists are reused cleanly across projects, see [Built-in roles and team management (including legacy EggBot evolution)](EGGBOT.md).
+- For how Summon SuperBot unifies team staffing, multi-target fast-read, execution entry boundaries, and cross-project specialist reuse, see [SuperBot Architecture, Built-in Roles & Peer Collaboration](SUPERBOT.md).
 - For model selection and work dispatch, see [Model routing and execution connections](MODEL_CONNECTIONS.md). The [platform contract](../capabilities/platform/contract.mjs#L9) defines the tools and their validation, and the [conversation engine](../bot/src/agent/engine.mjs) selects the tools available in a given session.
 - For client requests, the web backend serves pages, authenticates clients and forwards requests. The local gateway hosts the business APIs and event stream for protocol 3. The relay routes remote clients to a paired node, where work executes. [Web and app authentication](WEB_AUTH.md) · [Gateway](../capabilities/gateway/index.mjs) · [Node relay](../relay/src/server.mjs)
 - For installation and distribution, see [Operations](OPERATIONS.md) and [Client releases](CLIENT_RELEASES.md).

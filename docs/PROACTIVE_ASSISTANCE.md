@@ -2,9 +2,11 @@ English | [简体中文](PROACTIVE_ASSISTANCE.zh-CN.md)
 
 # Summon Bot proposal for attention, initiative and collaboration
 
-**Final design · 2026-12-14 · Source baseline v0.8.50**
+**Design baseline · 2026-12-14 · Initial source baseline v0.8.50**
 
-This document defines product behavior, implementation boundaries, rollout order and acceptance criteria for proactive collaboration in Summon Bot. Section 7 distinguishes existing code from planned changes. Finalizing the design neither signals a release nor authorizes experiments or background execution.
+> **Current status**: This document defines the long-term design for L1–L5 proactive collaboration, work cases and cognition claims, authorization boundaries, and background attention scheduling. For the current implemented architecture covering role ownership, unified core/work conversations, need-driven research, and execution entry boundaries, see [SuperBot Architecture, Built-in Roles & Peer Collaboration](SUPERBOT.md) and [System Architecture](ARCHITECTURE.md); remaining L4 external subscription and L5 autonomous experiment wiring items are tracked in [Known Issues & Bug Backlog](BUGS.md).
+
+This document defines product behavior, implementation boundaries, rollout order and acceptance criteria for proactive collaboration in Summon Bot. Section 7 preserves the original distinction between baseline code and planned changes. The design itself does not authorize experiments or background execution.
 
 When a request is incomplete, Summon should find missing information and tell the difference between a question it can investigate and a choice the user needs to make. While the user is away, it should connect past difficulties with new possibilities and deliver useful work within its mandate. It can remain quiet indefinitely when there is nothing worth doing.
 

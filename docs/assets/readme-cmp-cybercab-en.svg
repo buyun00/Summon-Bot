@@ -102,7 +102,7 @@
       <use href="#cmp-cybercab-en-av-tool" transform="translate(138.00 46.00) scale(0.195)"/>
 
       <text x="172" y="30" class="font" font-size="14.5" font-weight="800" fill="#1F1E1B">Cybercab on Autopilot</text>
-      <text x="172" y="56" class="font" font-size="12.8" font-weight="600" fill="#3F3C35">• EggBot recruits specialists</text>
+      <text x="172" y="56" class="font" font-size="12.8" font-weight="600" fill="#3F3C35">• Summon auto-staffs specialists</text>
       <text x="172" y="80" class="font" font-size="12.8" font-weight="600" fill="#3F3C35">• Peers triage and catch mistakes</text>
       <text x="172" y="104" class="font" font-size="12.8" font-weight="600" fill="#3F3C35">• Coding runs in parallel as you chat</text>
       <rect x="18" y="86" width="140" height="26" rx="13" fill="#E6EFE9" stroke="#C8DDD0"/>

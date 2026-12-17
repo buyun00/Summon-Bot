@@ -11,7 +11,7 @@ env_slots: []
 
 ## 资料与显示
 
-`manage_settings` 的 `update_profile` 用 `display_name` 改昵称，`update_ui_preferences` 调整主题、桌面及手机的缩放和字号，实时同步在线前端。项目活规矩与跨项目活经验/用户画像统一使用一等工具 `record_memory({ scope?:"room"|"host_experience"|"host_profile", topic, section?, text?, replaces?, remove? })` 按 `[topic]` 槽位原地更新（默认 `scope:"room"` 写入当前群活规矩板；全局 `host_experience` / `host_profile` 仅群主与 EggBot 可写；`host-experience.md` 禁止通过 `save_file` 整文件直覆）。
+`manage_settings` 的 `update_profile` 用 `display_name` 改昵称，`update_ui_preferences` 调整主题、桌面及手机的缩放和字号，实时同步在线前端。项目活规矩与跨项目活经验/用户画像统一使用一等工具 `record_memory({ scope?:"room"|"host_experience"|"host_profile", topic, section?, text?, replaces?, remove? })` 按 `[topic]` 槽位原地更新（默认 `scope:"room"` 写入当前群活规矩板；全局 `host_experience` / `host_profile` 仅 Summon / 群主可写；`host-experience.md` 禁止通过 `save_file` 整文件直覆）。
 
 ## 聊天模型连接与 OAuth
 

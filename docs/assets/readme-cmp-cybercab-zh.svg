@@ -101,7 +101,7 @@
       <use href="#cmp-cybercab-zh-av-tool" transform="translate(138.00 46.00) scale(0.195)"/>
 
       <text x="172" y="30" class="font" font-size="14.5" font-weight="800" fill="#1F1E1B">Cybercab 全程自动驾驶带你抵达</text>
-      <text x="172" y="56" class="font" font-size="12.8" font-weight="600" fill="#3F3C35">• 缺人时 EggBot 自动招专员，免配角色</text>
+      <text x="172" y="56" class="font" font-size="12.8" font-weight="600" fill="#3F3C35">• 缺人时 Summon 自动配专员，免配角色</text>
       <text x="172" y="80" class="font" font-size="12.8" font-weight="600" fill="#3F3C35">• 群内自主判断谁该接话、谁来纠错</text>
       <text x="172" y="104" class="font" font-size="12.8" font-weight="600" fill="#3F3C35">• 后台并行写代码、修工具，群里秒回</text>
       <rect x="18" y="86" width="140" height="26" rx="13" fill="#E6EFE9" stroke="#C8DDD0"/>

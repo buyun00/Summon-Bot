@@ -13,7 +13,7 @@ The main-conversation Bot handles settings requests in rooms and direct chats. F
 
 ## Profile and display
 
-In `manage_settings`, `update_profile` sets the nickname with `display_name`. `update_ui_preferences` updates theme, desktop and mobile zoom and font size across connected clients immediately. Update room playbooks, cross-project host experience, and host profile via the dedicated `record_memory({ scope?:"room"|"host_experience"|"host_profile", topic, section?, text?, replaces?, remove? })` tool using `[topic]` slot atomic overwrites (`scope` defaults to `"room"`; global `host_experience`/`host_profile` writes are restricted to Room Leads and EggBot; whole-file `save_file` overwrites on `host-experience.md` are blocked).
+In `manage_settings`, `update_profile` sets the nickname with `display_name`. `update_ui_preferences` updates theme, desktop and mobile zoom and font size across connected clients immediately. Update room playbooks, cross-project host experience, and host profile via the dedicated `record_memory({ scope?:"room"|"host_experience"|"host_profile", topic, section?, text?, replaces?, remove? })` tool using `[topic]` slot atomic overwrites (`scope` defaults to `"room"`; global `host_experience`/`host_profile` writes are restricted to Summon / Room Leads; whole-file `save_file` overwrites on `host-experience.md` are blocked).
 
 ## Chat connections and OAuth
 

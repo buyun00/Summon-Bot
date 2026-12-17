@@ -21,7 +21,7 @@ Choose the required action from an external Windows maintenance session. Summon 
 - Local access is live as soon as the gateway and Web are ready. Web restores registered self-managed remote connectors (Tailscale / Cloudflare Tunnel) in the background and reports status via `summon:status`; remote connector failures never block local access.
 - Configuration layout:
   - `config/deployment.json` (schema 4, data format 3) holds the active release root, listen addresses, `web.accessToken`, and log rotation settings.
-  - `config/model-connections.json`, `config/model-credentials.json`, and `config/runtime.env`: model connections, purpose routing table, API keys, and env references. Day-to-day changes are managed from Web settings.
+  - `config/model-connections.json`, `config/model-credentials.json`, and the OS-key-protected encrypted vault `config/vault.enc` (see [Security & Credentials Architecture](SECURITY_ARCHITECTURE.md)): model connections, purpose routing table, API keys, and bound secret variables. Day-to-day changes are managed from Web settings.
 - Primary logs live under `web/logs/`, `web/watchdog/`, and `capabilities/gateway/logs/`. Rotation can be tuned via `logs.maxFileBytes`, `logs.maxFiles`, `logs.retentionDays`, and `logs.sweepIntervalMs` in `config/deployment.json` (with per-service overrides for Web and gateway). If managed log writes fail, services keep running and report the log error in `summon:status`.
 
 ## 2. Releases & Upgrades

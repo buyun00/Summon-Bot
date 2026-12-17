@@ -80,7 +80,7 @@ Tauri 并行查询本机与 GitHub 清单，Android 先查本机再查 GitHub。
 | 用途 | 文档 |
 | --- | --- |
 | 模块 | [Android](../android/README.md) · [iOS](../ios/README.md) · [Web](../web/README.md) · [Bot 运行时](../bot/README.zh-CN.md) · [能力服务](../capabilities/README.zh-CN.md) · [Relay Hub](../relay/README.md) |
-| 角色 | [EggBot 角色指令](../bundled-bots/eggbot/instructions.md) |
+| 角色 | [SuperBot 体系与内置角色](SUPERBOT.zh-CN.md) · [历史兼容：EggBot 角色指令](../bundled-bots/eggbot/instructions.md) |
 | 工作引擎 | [AGY](../bundled-engines/agy/guide.md) · [Claude Code](../bundled-engines/claude-code/guide.md) · [Codex](../bundled-engines/codex/guide.md) · [Grok Build](../bundled-engines/grok-build/guide.md) · [OpenCode](../bundled-engines/opencode/guide.md) |
 | 平台技能 | [群消息](../bundled-skills/chatroom/SKILL.md) · [文件与知识](../bundled-skills/host-files/SKILL.md) · [凭据](../bundled-skills/secrets/SKILL.md) · [自更新](../bundled-skills/self-update/SKILL.md) · [工作会话](../bundled-skills/sessions/SKILL.md) · [设置](../bundled-skills/settings/SKILL.md) · [唤醒](../bundled-skills/wakeups/SKILL.md) · [入站钩子](../bundled-skills/webhooks/SKILL.md) |
 | 问题跟踪 | [已知问题与待修清单](BUGS.zh-CN.md) |

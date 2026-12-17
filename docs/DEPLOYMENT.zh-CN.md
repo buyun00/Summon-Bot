@@ -43,7 +43,7 @@ Windows、macOS 和 Android 的公开包均由 Actions 发布，iOS 经 TestFlig
 - 外部用户直接安装桌面发行包时，新机器默认将数据存放在系统用户目录；若需要在本机指定自定义数据根或默认 Hub 地址，可复制 [`.env.example`](../.env.example) 为 `.env`（或设置用户级环境变量 `SUMMON_DATA_ROOT` / `SUMMON_HUB_URL`）。
 
 - 运行需要 Node.js 24+，Windows 构建所用运行时须避开受 libuv TCP keepalive 缺陷影响的旧版本（详见 [运行维护 · 发行与升级](OPERATIONS.zh-CN.md#2-发行与升级)）。依赖由 `package-lock.json` 锁定，需要安装时在源码根目录运行 `npm ci`。
-- 模型连接与用途路由表保存在数据根 `config/model-connections.json`，API Key 与独立订阅授权保存在 `config/model-credentials.json`，既有 `config/runtime.env` 凭据按显式变量名引用。本机 Codex / Grok 导入直接引用其登录文件，绝不将密钥写入聊天或代码。客户端签名与发布凭据沿用既有私有配置及当前应用 ID。
+- 模型连接与用途路由表保存在数据根 `config/model-connections.json`，托管模型凭据保存在 `config/model-credentials.json`，环境变量与自定义密钥统一加密保存在 `config/vault.enc`（升级首启时自动迁移旧版明文 `vault.json` / `runtime.env`，详见[安全与凭据架构](SECURITY_ARCHITECTURE.zh-CN.md)）。本机 Codex / Grok 导入直接引用其登录文件，绝不将密钥写入聊天或代码。客户端签名与发布凭据沿用既有私有配置及当前应用 ID。
 - 首次启动后可在网页设置中配置模型连接、用途路由表与执行连接，并创建群聊与 Bot。网页与 Tauri 桌面端共用正式页面；iOS 与 Android 为原生客户端，统一使用协议 3。
 
 ## 3. 按任务选择操作入口

@@ -75,7 +75,7 @@ The runtime reads the Chinese originals at `instructions.md`, `guide.md` and `SK
 | Reference | Documents |
 | --- | --- |
 | Modules | [Android](../android/README.en.md) · [iOS](../ios/README.en.md) · [Web](../web/README.en.md) · [Bot runtime](../bot/README.md) · [Capabilities](../capabilities/README.md) · [Relay Hub](../relay/README.en.md) |
-| Role | [EggBot role instructions](../bundled-bots/eggbot/instructions.en.md) |
+| Roles | [SuperBot architecture and built-in roles](SUPERBOT.md) · [Legacy compatibility: EggBot instructions](../bundled-bots/eggbot/instructions.en.md) |
 | Work engines | [AGY](../bundled-engines/agy/guide.en.md) · [Claude Code](../bundled-engines/claude-code/guide.en.md) · [Codex](../bundled-engines/codex/guide.en.md) · [Grok Build](../bundled-engines/grok-build/guide.en.md) · [OpenCode](../bundled-engines/opencode/guide.en.md) |
 | Platform skills | [Room messages](../bundled-skills/chatroom/SKILL.en.md) · [Files and knowledge](../bundled-skills/host-files/SKILL.en.md) · [Credentials](../bundled-skills/secrets/SKILL.en.md) · [Self-update](../bundled-skills/self-update/SKILL.en.md) · [Sessions](../bundled-skills/sessions/SKILL.en.md) · [Settings](../bundled-skills/settings/SKILL.en.md) · [Wakeups](../bundled-skills/wakeups/SKILL.en.md) · [Webhooks](../bundled-skills/webhooks/SKILL.en.md) |
 | Issue backlog | [Known issues and bug backlog](BUGS.md) |

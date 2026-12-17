@@ -4,6 +4,8 @@ English | [简体中文](REAL_WORLD_CASES.zh-CN.md)
 
 This document records two production workflows run on the author's always-on Summon Bot host, alongside measured usage telemetry from that host's ledger. Personal health values, server IPs, physical addresses, local drive paths, and account identifiers have been redacted while preserving real timing, role division, cross-checking behavior, session counts, and durable outputs.
 
+> **Architecture note**: The traces below preserve verbatim history as observed on `0.7.x` builds in late Nov / early Dec 2026. The specialist reuse, recruiting, and topic-room spawning handled by standalone EggBot in those traces have since been unified into **Summon (SuperBot)** (see [SuperBot Architecture, Built-in Roles & Peer Collaboration](SUPERBOT.md)).
+
 ## Case 1: Fitness & Health Management (openGym End-to-End Rollout, 2026-12-01)
 
 The user wanted one room to manage personal recovery and training around a self-hosted `openGym` backend (running in cloud containers), a mobile frontend, and a phone Shortcut uploading daily sleep, weight, and recovery metrics.

@@ -31,10 +31,10 @@
 
 ## 配置、用量与额度
 
-实例数据根里的 `config/model-connections.json`（schema 3）保存模型与路由设置，`config/model-credentials.json` 保存单独管理的凭据，`config/runtime.env` 可按显式环境变量名提供凭据。群对话使用配置好的连接引用。[模型配置与凭据](../bot/src/agent/connections.mjs) · [设置服务](../capabilities/models/service.mjs)
+实例数据根里的 `config/model-connections.json`（schema 3）保存模型与路由设置，`config/model-credentials.json` 保存托管模型凭据，环境变量与自定义密钥统一加密保存在 `config/vault.enc`（OS 密钥保护，详见[安全与凭据架构](SECURITY_ARCHITECTURE.zh-CN.md)）。群对话使用配置好的连接引用。[模型配置与凭据](../bot/src/agent/connections.mjs) · [设置服务](../capabilities/models/service.mjs)
 
 `usage.sqlite` 按 Summon 自身发起的每次模型请求记录用途、可得用量及端到端推理档位审计字段（`requested_effort`、`policy_effort`、`sent_effort`、`reasoning_status` 区分显式关闭/不支持降档/未报告/报告为零、`turn_kind` 区分工具调用轮与终答轮、`prune_stage`），便于核对策略意图与实际发出档位的真实差异。供应商额度快照保存在 `config/model-usage.json`，支持查询额度的工作引擎通过各自 `quota.mjs` 或本地订阅接口统一刷新，并按真实账号/凭据去重合并为前端与移动端展示的真实油箱（`tanks`）。[模型账本](../bot/src/agent/usage.mjs) · [额度与配置服务](../capabilities/models/service.mjs) · [引擎额度脚本示例](../bundled-engines/agy/quota.mjs)
 
 比较快读的缓存表现时，选同一时段、连接和用途，再看有用量回执的调用数、已知缓存口径的输入量和缓存命中量。只有供应商给出相应计数的请求才进入命中率分母；临时关注点通过独立版本随 `state_diff` 增量更新，避免日常调整重写静态前缀。[汇总口径](../bot/src/agent/usage.mjs)
 
-[系统总体架构](ARCHITECTURE.zh-CN.md) · [内置角色与团队管理](EGGBOT.zh-CN.md) · [其他 Agent 的接入调研](AGENT_CONNECTION_SUPPORT.zh-CN.md)
+[系统总体架构](ARCHITECTURE.zh-CN.md) · [SuperBot 体系与内置角色](SUPERBOT.zh-CN.md) · [其他 Agent 的接入调研](AGENT_CONNECTION_SUPPORT.zh-CN.md)

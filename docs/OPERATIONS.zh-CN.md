@@ -21,7 +21,7 @@ Windows 主机由独立安装的 Tauri 桌面端运行 `%LOCALAPPDATA%/Summon Bo
 - 网关与 Web 就绪后本机入口立即可用，Web 在后台恢复已登记的自管远程连接器（Tailscale / Cloudflare Tunnel），恢复结果体现在 `summon:status` 中；远程连接不可用时不影响本机正常使用。
 - 配置文件说明：
   - `config/deployment.json`（Schema 4，数据格式 3）保存当前发行目录、监听地址、`web.accessToken` 与日志轮转设置。
-  - `config/model-connections.json`、`config/model-credentials.json` 与 `config/runtime.env`：管理模型连接、用途模型表、API Key 与凭据引用。日常模型、执行连接与工作区配置均可在网页设置中完成。
+  - `config/model-connections.json`、`config/model-credentials.json` 与加密凭据库 `config/vault.enc`（OS 密钥保护，详见[安全与凭据架构](SECURITY_ARCHITECTURE.zh-CN.md)）：管理模型连接、用途模型表、API Key 与环境变量凭据。日常模型、执行连接与工作区配置均可在网页设置中完成。
 - 主要日志位于 `web/logs/`、`web/watchdog/` 与 `capabilities/gateway/logs/`。可在 `config/deployment.json` 中设置 `logs.maxFileBytes`、`logs.maxFiles`、`logs.retentionDays` 与 `logs.sweepIntervalMs`（或按 Web / 网关分别覆写）。托管日志写入失败时服务继续运行，并在 `summon:status` 中报告日志错误。
 
 ## 2. 发行与升级
