@@ -187,7 +187,7 @@ export class DeepEngineRunner {
       controller,
       sessionId: null,
       callId: null,
-      hasWorkspace: Boolean(this.platform.store.get('rooms', roomId)?.workspace),
+      hasWorkspace: Boolean(this.platform.store.get('rooms', roomId)?.attached_workspaces?.length),
       settled: false,
       resolveOutcome: null,
       done: null,
@@ -241,7 +241,7 @@ export class DeepEngineRunner {
     const liveBot = this.platform.store.get('platform-bots', bot.id) || bot;
     const botWithInstructions = { ...liveBot, instructions: readBotInstructions(this.platform.dataRoot, liveBot) };
     const room = this.platform.room.room(roomId, bot.id);
-    const hasWorkspace = Boolean(room?.workspace);
+    const hasWorkspace = Boolean(room?.attached_workspaces?.length);
     entry.hasWorkspace = hasWorkspace;
     const sticky = this.deepTrack.get(roomId);
     const target = sticky?.lead_bot_id === bot.id && sticky?.backend === 'engine'

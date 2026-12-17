@@ -654,7 +654,7 @@ export class CognitionResolver {
                 );
                 if (mat?.host_path) item.host_path = mat.host_path;
               } else {
-                const ws = this.platform.store.get('platform-workspaces', item.workspace_id);
+                const ws = this.platform.workspace?.({ kind: 'workspace', id: item.workspace_id }, { actor: binding.actor, session });
                 if (ws?.path) item.host_path = join(ws.path, item.path);
               }
             } else if (this.platform.files?.materializeToHostPath) {

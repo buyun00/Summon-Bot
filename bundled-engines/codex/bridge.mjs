@@ -39,6 +39,15 @@ async function runBridge(startPayload) {
   let nextId = 0, threadId = null, turnId = null, finalText = null, lastMessage = null;
   let ending = false, stopping = false, pendingRedirect = null, threadModel = null, threadEffort = null;
   const readOnly = startPayload.sandbox === 'read-only' || startPayload.readOnly === true;
+  const extraWritableDirs = Array.isArray(startPayload.extra_dirs)
+    ? [...new Set(startPayload.extra_dirs.filter(d => typeof d === 'string' && d.trim()))]
+    : [];
+  const effectiveSandbox = (startPayload.sandbox || 'danger-full-access') === 'workspace-write'
+    ? 'workspace-write'
+    : (startPayload.sandbox || 'danger-full-access');
+  const workspaceWritePolicy = effectiveSandbox === 'workspace-write' && extraWritableDirs.length
+    ? { type: 'workspaceWrite', writableRoots: [...new Set([process.cwd(), ...extraWritableDirs])] }
+    : null;
 
   const send = msg => {
     if (!server.stdin.writable) throw new Error('Codex app-server stdin is closed');
@@ -177,6 +186,7 @@ async function runBridge(startPayload) {
             ...(nextRedirect.id ? { clientUserMessageId: nextRedirect.id } : {}),
             ...(threadModel ? { model: threadModel } : {}),
             ...(threadEffort ? { effort: threadEffort } : {}),
+            ...(workspaceWritePolicy ? { sandboxPolicy: workspaceWritePolicy } : {}),
           }, 60_000).then(receipt => {
             if (receipt?.turn?.id && !turnId) {
               turnId = receipt.turn.id;
@@ -247,12 +257,15 @@ async function runBridge(startPayload) {
     send({ method: 'initialized' });
     if (stopping) return finish('stopped');
 
-    const { text, sessionId, model, effort, sandbox = 'danger-full-access', approvalPolicy = 'never', callId } = startPayload;
-    const effectiveSandbox = sandbox === 'workspace-write' ? 'workspace-write' : sandbox;
+    const { text, sessionId, model, effort, approvalPolicy = 'never', callId } = startPayload;
+    const threadConfig = {
+      ...(effort ? { model_reasoning_effort: effort } : {}),
+      ...(workspaceWritePolicy ? { 'sandbox_workspace_write.writable_roots': extraWritableDirs } : {}),
+    };
     const response = await rpc(sessionId ? 'thread/resume' : 'thread/start', {
       cwd: process.cwd(),
       ...(model ? { model } : {}),
-      ...(effort ? { config: { model_reasoning_effort: effort } } : {}),
+      ...(Object.keys(threadConfig).length ? { config: threadConfig } : {}),
       ...(effectiveSandbox && effectiveSandbox !== 'inherit' ? { sandbox: effectiveSandbox } : {}),
       ...(approvalPolicy && approvalPolicy !== 'inherit' ? { approvalPolicy } : {}),
       ...(sessionId ? { threadId: sessionId, excludeTurns: true } : { ephemeral: false, threadSource: 'automation', allowProviderModelFallback: false }),
@@ -275,6 +288,7 @@ async function runBridge(startPayload) {
       ...(callId ? { clientUserMessageId: callId } : {}),
       ...(threadModel ? { model: threadModel } : {}),
       ...(threadEffort ? { effort: threadEffort } : {}),
+      ...(workspaceWritePolicy ? { sandboxPolicy: workspaceWritePolicy } : {}),
     }, 60_000);
     if (receipt?.turn?.id && !turnId) {
       turnId = receipt.turn.id;

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { join } from 'node:path';
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const windows = process.platform === 'win32';
@@ -27,6 +28,32 @@ function killChildTree(child) {
 let activeChild = null;
 let stopping = false;
 
+function collectAddDirArgs(payload) {
+  const dirs = new Set();
+  const addDir = raw => {
+    if (typeof raw !== 'string' || !raw.trim()) return;
+    const abs = resolve(raw.trim());
+    if (existsSync(abs)) dirs.add(abs);
+  };
+  if (Array.isArray(payload.extra_dirs)) {
+    for (const dir of payload.extra_dirs) addDir(dir);
+  }
+  if (typeof payload.session_resources_dir === 'string' && payload.session_resources_dir.trim()) {
+    try { mkdirSync(payload.session_resources_dir.trim(), { recursive: true }); } catch {}
+    addDir(payload.session_resources_dir);
+  }
+  if (Array.isArray(payload.materialized_resources)) {
+    for (const item of payload.materialized_resources) {
+      if (typeof item?.host_path === 'string' && item.host_path.trim()) {
+        addDir(dirname(item.host_path.trim()));
+      }
+    }
+  }
+  const out = [];
+  for (const dir of dirs) out.push('--add-dir', dir);
+  return out;
+}
+
 async function run(payload) {
   const exe = payload.executable || 'claude';
   const model = typeof payload.model === 'string' && payload.model.trim() ? payload.model.trim() : '';
@@ -41,6 +68,7 @@ async function run(payload) {
     ...(readOnly ? ['--permission-mode', 'plan', '--disallowedTools', 'Edit,Write,NotebookEdit,MultiEdit'] : []),
     ...(model ? ['--model', model] : []),
     ...(effort ? ['--effort', effort] : []),
+    ...collectAddDirArgs(payload),
     ...(payload.sessionId ? ['--resume', String(payload.sessionId)] : []),
     ...(Array.isArray(payload.extraArgs) ? payload.extraArgs.map(String) : []),
   ];

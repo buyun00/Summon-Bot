@@ -246,20 +246,28 @@ export class SummonPlatform {
     return this.projects.records();
   }
 
+  ensureRoomWorkspace(roomOrId) {
+    return this.projects.ensureRoomWorkspace(roomOrId);
+  }
+
+  roomWorkspaces(roomOrId) {
+    return this.projects.roomWorkspaces(roomOrId);
+  }
+
   projectRoom(context) {
     return this.projects.projectRoom(context);
   }
 
-  bindRoomWorkspace(value, actor, mode) {
-    return this.projects.bindRoom(value, actor, mode);
+  bindAttachedWorkspaces(values, actor, mode) {
+    return this.projects.bindAttached(values, actor, mode);
   }
 
   authorizedDirectory(path) {
     return this.projects.authorizedDirectory(path);
   }
 
-  workspaceAvailable(id) {
-    return this.projects.available(id);
+  workspaceAvailable(id, actor = null, context = null) {
+    return this.projects.available(id, actor, context);
   }
 
   workspace(pathOrRef, context) {
@@ -299,6 +307,8 @@ export class SummonPlatform {
       canUseModel: (actor, id) => this.canUseModel(actor, id),
       canReadReference: (ref, ctx) => this.canReadReference(ref, ctx),
       projectRoom: ctx => this.projectRoom(ctx),
+      ensureRoomWorkspace: roomOrId => this.ensureRoomWorkspace(roomOrId),
+      roomWorkspaces: roomOrId => this.roomWorkspaces(roomOrId),
       workspace: (selection, ctx) => this.workspace(selection, ctx),
       workspaceRecords: () => this.workspaceRecords(),
       workEngines: () => this.workEngines(),

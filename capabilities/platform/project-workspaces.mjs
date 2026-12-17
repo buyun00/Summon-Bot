@@ -1,8 +1,33 @@
-import { mkdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { protectedRuntimeDirs } from '../bot-management/folders.mjs';
 import { assertRevision, idOf, identity, reject, sameRef } from './contract.mjs';
+
+export const ROOM_WORKSPACE_PREFIX = 'ws-room-';
+const SAFE_ROOM_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}$/;
+
+export function roomWorkspaceId(roomId) {
+  const id = typeof roomId === 'string' ? roomId.trim() : '';
+  if (!id || !SAFE_ROOM_ID_RE.test(id)) reject('invalid_workspace', 'Invalid Room ID for room workspace');
+  return `${ROOM_WORKSPACE_PREFIX}${id}`;
+}
+
+export function isRoomWorkspaceId(value) {
+  return typeof value === 'string' && value.startsWith(ROOM_WORKSPACE_PREFIX) && value.length > ROOM_WORKSPACE_PREFIX.length;
+}
+
+export function roomIdFromWorkspaceId(value) {
+  if (!isRoomWorkspaceId(value)) return null;
+  const id = value.slice(ROOM_WORKSPACE_PREFIX.length).trim();
+  return SAFE_ROOM_ID_RE.test(id) ? id : null;
+}
+
+export function roomWorkspaceDir(dataRoot, roomId) {
+  const id = typeof roomId === 'string' ? roomId.trim() : '';
+  if (!id || !SAFE_ROOM_ID_RE.test(id)) reject('invalid_workspace', 'Invalid Room ID for room workspace');
+  return join(resolve(dataRoot), 'workspace', 'rooms', id);
+}
 
 const inside = (root, path) => {
   const part = relative(root, path);
@@ -18,6 +43,7 @@ export class ProjectWorkspaces {
     const dir = join(this.dataRoot, 'workspace');
     try {
       mkdirSync(join(dir, 'scripts'), { recursive: true });
+      mkdirSync(join(dir, 'rooms'), { recursive: true });
     } catch {}
     const existing = this.store.get('platform-workspaces', 'ws-summon-home') ||
       this.records().find(item => {
@@ -31,21 +57,89 @@ export class ProjectWorkspaces {
     }
   }
 
+  ensureRoomWorkspace(roomOrId) {
+    const room = typeof roomOrId === 'string' ? this.store.get('rooms', roomOrId) : roomOrId;
+    const roomId = typeof roomOrId === 'string' ? roomOrId.trim() : String(room?.id || '').trim();
+    if (!roomId || !SAFE_ROOM_ID_RE.test(roomId)) return null;
+    const dir = roomWorkspaceDir(this.dataRoot, roomId);
+    try {
+      mkdirSync(dir, { recursive: true });
+      mkdirSync(join(dir, 'docs'), { recursive: true });
+      mkdirSync(join(dir, 'refs'), { recursive: true });
+      mkdirSync(join(dir, 'artifacts'), { recursive: true });
+    } catch {}
+    const actual = existsSync(dir) ? (() => { try { return realpathSync(dir); } catch { return resolve(dir); } })() : resolve(dir);
+    return {
+      id: roomWorkspaceId(roomId),
+      kind: 'workspace',
+      role: 'room_default',
+      room_workspace: true,
+      room_id: roomId,
+      name: room?.name ? `${room.name} · 群工作区` : '群工作区',
+      path: actual,
+      write: true,
+    };
+  }
+
+  roomWorkspaceDescriptor(roomOrId) {
+    const room = typeof roomOrId === 'string' ? this.store.get('rooms', roomOrId) : roomOrId;
+    if (!room?.id) return null;
+    return this.ensureRoomWorkspace(room);
+  }
+
+  attachedWorkspaceDescriptors(roomOrId) {
+    const room = typeof roomOrId === 'string' ? this.store.get('rooms', roomOrId) : roomOrId;
+    if (!room) return [];
+    const rawList = Array.isArray(room.attached_workspaces) ? room.attached_workspaces : [];
+    const registered = this.records();
+    const seen = new Set();
+    const out = [];
+    for (const ref of rawList) {
+      const id = typeof ref === 'string' ? ref : ref?.id;
+      if (!id || isRoomWorkspaceId(id) || seen.has(id)) continue;
+      const found = registered.find(item => item.id === id);
+      if (!found) continue;
+      seen.add(id);
+      out.push({
+        id: found.id,
+        kind: 'workspace',
+        role: 'attached',
+        name: found.name,
+        path: found.path,
+        write: found.write !== false,
+      });
+    }
+    return out;
+  }
+
+  roomWorkspaces(roomOrId) {
+    const room = typeof roomOrId === 'string' ? this.store.get('rooms', roomOrId) : roomOrId;
+    if (!room) return { roomWorkspace: null, attachedWorkspaces: [], all: [] };
+    const roomWorkspace = this.ensureRoomWorkspace(room);
+    const attachedWorkspaces = this.attachedWorkspaceDescriptors(room);
+    const all = [
+      ...(roomWorkspace ? [roomWorkspace] : []),
+      ...attachedWorkspaces,
+    ];
+    return { roomWorkspace, attachedWorkspaces, all };
+  }
+
   records() {
-    return [...this.workspaces, ...this.store.list('platform-workspaces')];
+    return [...this.workspaces, ...this.store.list('platform-workspaces')]
+      .filter(item => !isRoomWorkspaceId(item?.id));
   }
 
   projectRoom(context) {
-    if (context.project_room || context.session) return context.project_room ?? context.session.project_room;
-    const space = context.conversation?.space;
-    return space?.kind === 'room' && this.store.get('rooms', space.id)?.mode === 'group' ? space : null;
+    if (context?.project_room || context?.session) return context.project_room ?? context.session.project_room;
+    const space = context?.conversation?.space;
+    return space?.kind === 'room' && this.store.get('rooms', space.id) ? space : null;
   }
 
   bindRoom(value, actor, mode) {
     identity(actor);
     const id = value === null ? null : idOf(value, 'workspace');
-    if (id && mode !== 'group') reject('workspace_forbidden', 'Project directories are shared in group Rooms', 403);
-    if (!id) return null;
+    if (id && mode !== 'group') reject('workspace_forbidden', 'Attached project directories are shared in group Rooms', 403);
+    if (!id || isRoomWorkspaceId(id)) return null;
     const existingById = this.records().find(item => item.id === id);
     if (existingById) return { kind: 'workspace', id: existingById.id };
     const actual = this.authorizedDirectory(id);
@@ -55,6 +149,23 @@ export class ProjectWorkspaces {
     if (existingByPath) return { kind: 'workspace', id: existingByPath.id };
     const saved = this.configure({ name: basename(actual) || actual, path: actual, write: true });
     return { kind: 'workspace', id: saved.id };
+  }
+
+  bindAttached(values, actor, mode) {
+    identity(actor);
+    if (values === null || values === undefined) return [];
+    const items = Array.isArray(values) ? values : [values];
+    if (items.length > 16) reject('invalid_workspace', 'Attach at most 16 project directories to one Room');
+    const seen = new Set();
+    const out = [];
+    for (const item of items) {
+      if (item === null || item === undefined || item === '') continue;
+      const bound = this.bindRoom(item, actor, mode);
+      if (!bound || seen.has(bound.id)) continue;
+      seen.add(bound.id);
+      out.push(bound);
+    }
+    return out;
   }
 
   protectedDirectories() {
@@ -76,7 +187,34 @@ export class ProjectWorkspaces {
     return actual;
   }
 
-  available(id) {
+  #canAccessRoomWorkspace(targetRoomId, actor, context = null) {
+    const room = this.store.get('rooms', targetRoomId);
+    if (!room) return { allowed: false, write: false, room: null };
+    if (!actor || actor.kind === 'user' || actor.kind === 'platform' || actor.kind === 'system') {
+      return { allowed: true, write: true, room };
+    }
+    if (room.members?.includes(actor.id)) {
+      return { allowed: true, write: true, room };
+    }
+    const callerRoomId = context?.project_room?.id || (context?.conversation?.space?.kind === 'room' ? context.conversation.space.id : null);
+    if (callerRoomId) {
+      const callerRoom = this.store.get('rooms', callerRoomId);
+      if (callerRoom?.origin_room?.id === targetRoomId && callerRoom.members?.includes(actor.id)) {
+        return { allowed: true, write: false, room };
+      }
+    }
+    if (room.mode === 'group' && !room.archivedAt) {
+      return { allowed: true, write: false, room };
+    }
+    return { allowed: false, write: false, room };
+  }
+
+  available(id, actor = null, context = null) {
+    if (isRoomWorkspaceId(id)) {
+      const targetRoomId = roomIdFromWorkspaceId(id);
+      if (!targetRoomId) return false;
+      return this.#canAccessRoomWorkspace(targetRoomId, actor, context).allowed;
+    }
     if (this.records().some(item => item.id === id)) return true;
     if (typeof id === 'string' && isAbsolute(id)) {
       try { this.authorizedDirectory(id); return true; } catch { return false; }
@@ -86,11 +224,52 @@ export class ProjectWorkspaces {
 
   workspace(pathOrRef, context) {
     if (!pathOrRef) return null;
-    const registered = this.records();
     const refId = typeof pathOrRef === 'object' ? idOf(pathOrRef, 'workspace') : pathOrRef;
+    if (isRoomWorkspaceId(refId)) {
+      const targetRoomId = roomIdFromWorkspaceId(refId);
+      if (!targetRoomId) reject('workspace_not_found', 'Room workspace not found', 404);
+      const access = this.#canAccessRoomWorkspace(targetRoomId, context?.actor || null, context);
+      if (!access.room) reject('workspace_not_found', 'Room workspace not found', 404);
+      if (!access.allowed) reject('workspace_forbidden', 'This Room workspace is unavailable to the caller', 403);
+      const ensured = this.ensureRoomWorkspace(access.room);
+      return {
+        ref: { kind: 'workspace', id: ensured.id },
+        path: ensured.path,
+        root: ensured.path,
+        write: access.write,
+        name: ensured.name,
+        role: 'room_default',
+        room_workspace: true,
+        room_id: targetRoomId,
+      };
+    }
+    const registered = this.records();
     const selected = registered.find(item => item.id === refId);
     const given = selected?.path ?? (typeof refId === 'string' ? refId : null);
     const actual = this.authorizedDirectory(given);
+    const roomsBase = resolve(this.dataRoot, 'workspace', 'rooms');
+    if (inside(roomsBase, actual) && actual !== roomsBase) {
+      const rel = relative(roomsBase, actual);
+      const firstSeg = rel.split(sep)[0];
+      if (firstSeg && SAFE_ROOM_ID_RE.test(firstSeg)) {
+        const room = this.store.get('rooms', firstSeg);
+        if (room) {
+          const access = this.#canAccessRoomWorkspace(firstSeg, context?.actor || null, context);
+          if (!access.allowed) reject('workspace_forbidden', 'This Room workspace is unavailable to the caller', 403);
+          const ensured = this.ensureRoomWorkspace(room);
+          return {
+            ref: { kind: 'workspace', id: ensured.id },
+            path: actual,
+            root: ensured.path,
+            write: access.write,
+            name: ensured.name,
+            role: 'room_default',
+            room_workspace: true,
+            room_id: firstSeg,
+          };
+        }
+      }
+    }
     const matches = (selected ? [selected] : registered).flatMap(item => {
       try {
         const root = this.authorizedDirectory(item.path);
@@ -98,8 +277,17 @@ export class ProjectWorkspaces {
       } catch { return []; }
     }).sort((left, right) => right.root.length - left.root.length);
     const match = matches[0];
-    if (match) return { ref: { kind: 'workspace', id: match.item.id }, path: actual, root: match.root, write: match.item.write !== false };
-    return { ref: { kind: 'workspace', id: actual }, path: actual, root: actual, write: true };
+    if (match) {
+      return {
+        ref: { kind: 'workspace', id: match.item.id },
+        path: actual,
+        root: match.root,
+        write: match.item.write !== false,
+        name: match.item.name,
+        role: 'attached',
+      };
+    }
+    return { ref: { kind: 'workspace', id: actual }, path: actual, root: actual, write: true, name: basename(actual) || actual, role: 'attached' };
   }
 
   fileAccess(ref, context, write = false) {
@@ -110,6 +298,12 @@ export class ProjectWorkspaces {
     if (session && sameRef(ref, session.workspace_ref)) {
       workspace.root = session.workspace.path;
       workspace.write &&= session.workspace.write;
+    } else if (session && Array.isArray(session.mounted_workspaces)) {
+      const mounted = session.mounted_workspaces.find(item => item?.id && item.id === workspace.ref?.id);
+      if (mounted) {
+        workspace.root = mounted.path || workspace.root;
+        workspace.write &&= mounted.write !== false;
+      }
     }
     if (write && !workspace.write)
       reject('workspace_forbidden', 'The project directory is read-only', 403);
@@ -118,6 +312,7 @@ export class ProjectWorkspaces {
 
   configure(input) {
     if (Object.keys(input).some(key => !['id', 'revision', 'name', 'path', 'write', 'remove'].includes(key))) reject('invalid_workspace', 'Unsupported execution directory setting');
+    if (isRoomWorkspaceId(input.id)) reject('workspace_forbidden', 'Room default workspaces are managed automatically per Room', 403);
     if (input.remove === true) {
       if (!input.id) reject('invalid_workspace', 'Provide workspace id to remove');
       if (input.id === 'ws-summon-home') reject('workspace_forbidden', 'Summon’s default workspace cannot be removed', 403);
@@ -132,7 +327,7 @@ export class ProjectWorkspaces {
     }
     return this.store.transaction(() => {
       const id = input.id || randomUUID();
-      if (typeof id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(id)) reject('invalid_workspace', 'Invalid execution directory ID');
+      if (typeof id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(id) || isRoomWorkspaceId(id)) reject('invalid_workspace', 'Invalid execution directory ID');
       const previous = this.store.get('platform-workspaces', id);
       if (previous) {
         if (input.revision !== undefined) assertRevision(previous.revision, input.revision);

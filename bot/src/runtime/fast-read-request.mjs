@@ -17,32 +17,38 @@ export function resolveFastReadAuthAndWorkspace(platform, botId, room, connectio
   const modelIds = [...new Set(access.model_ids || [])].sort();
   const workspaceIds = [...new Set(access.workspace_ids || [])].sort();
   const obsGen = platform.deliveries?.roomObservation?.(botId, room.id)?.generation ?? null;
-  const rawWsRef = room.workspace && typeof room.workspace === 'object' ? room.workspace : null;
-  const workspaceId = rawWsRef?.id || null;
-  let workspaceDisplay = null;
-  let workspaceAuthorized = false;
-  if (rawWsRef && workspaceId) {
+  const rw = platform.roomWorkspaces?.(room.id) || { roomWorkspace: null, attachedWorkspaces: [] };
+  const roomWorkspaceId = rw.roomWorkspace?.id || null;
+  const roomWorkspaceDisplay = rw.roomWorkspace?.name || rw.roomWorkspace?.path || roomWorkspaceId;
+  const attachedWorkspaces = [];
+  for (const item of (rw.attachedWorkspaces || [])) {
     try {
-      const ws = platform.workspace?.(rawWsRef, { actor, project_room: { kind: 'room', id: room.id } });
-      if (ws) {
-        workspaceAuthorized = true;
-        workspaceDisplay = ws.name || ws.path || ws.id;
-      }
-    } catch {
-      workspaceAuthorized = false;
-    }
+      const ws = platform.workspace?.({ kind: 'workspace', id: item.id }, { actor, project_room: { kind: 'room', id: room.id } });
+      if (ws) attachedWorkspaces.push({ id: item.id, name: ws.name || ws.path || item.id });
+    } catch {}
   }
+  const primaryAttached = attachedWorkspaces[0] || null;
+  const workspaceId = primaryAttached?.id || roomWorkspaceId;
+  const workspaceDisplay = primaryAttached?.name || roomWorkspaceDisplay;
+  const workspaceAuthorized = Boolean(primaryAttached || roomWorkspaceId);
   const authStamp = JSON.stringify({
     connectionId: connectionId || null,
     modelIds,
     workspaceIds,
     obsGen,
     roomRevision: room.revision ?? null,
-    workspaceId,
-    workspaceAuthorized,
-    workspaceDisplay,
+    roomWorkspaceId,
+    attachedWorkspaces,
   });
-  return { workspaceId, workspaceDisplay, workspaceAuthorized, authStamp };
+  return {
+    roomWorkspaceId,
+    roomWorkspaceDisplay,
+    attachedWorkspaces,
+    workspaceId,
+    workspaceDisplay,
+    workspaceAuthorized,
+    authStamp,
+  };
 }
 
 const roomEvent = message => ({
@@ -326,7 +332,15 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
         }))
     : [];
 
-  const { workspaceId, workspaceDisplay, workspaceAuthorized, authStamp } = resolveFastReadAuthAndWorkspace(
+  const {
+    roomWorkspaceId,
+    roomWorkspaceDisplay,
+    attachedWorkspaces,
+    workspaceId,
+    workspaceDisplay,
+    workspaceAuthorized,
+    authStamp,
+  } = resolveFastReadAuthAndWorkspace(
     intake.platform,
     bot.id,
     room,
@@ -349,6 +363,8 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
       ...(isSummonHub ? { is_summon_hub: true } : {}),
       ...(isNewEmptyGroup ? { is_new_group: true } : {}),
       ...(availableTeamBots.length ? { available_team_bots: availableTeamBots } : {}),
+      ...(roomWorkspaceId ? { room_workspace: { id: roomWorkspaceId, name: roomWorkspaceDisplay } } : {}),
+      ...(attachedWorkspaces.length ? { attached_workspaces: attachedWorkspaces } : {}),
       ...(workspaceAuthorized && workspaceId ? { workspace_id: workspaceId } : {}),
       ...(workspaceAuthorized && workspaceDisplay ? { workspace: workspaceDisplay } : {}),
     },

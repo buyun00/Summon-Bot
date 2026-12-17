@@ -33,12 +33,16 @@ function shortPathLabel(value) {
 export function describeToolActivity(name, args = {}, platform = null) {
   switch (name) {
     case 'configure_room': {
-      if (args.workspace !== undefined) {
-        if (args.workspace === null) return '正在解绑工作区';
-        const rawWs = typeof args.workspace === 'string' ? args.workspace : args.workspace?.id;
-        const wsRecord = rawWs && platform?.store?.get('platform-workspaces', rawWs);
-        const label = compactActivityText(wsRecord?.name || shortPathLabel(wsRecord?.path || rawWs || ''), 20);
-        return label ? `正在绑定工作区 ${label}` : '正在绑定工作区';
+      if (args.attached_workspaces !== undefined) {
+        const list = Array.isArray(args.attached_workspaces) ? args.attached_workspaces : [];
+        if (!list.length) return '正在解绑附属工作区';
+        const labels = list.slice(0, 2).map(item => {
+          const rawWs = typeof item === 'string' ? item : item?.id;
+          const wsRecord = rawWs && platform?.store?.get('platform-workspaces', rawWs);
+          return compactActivityText(wsRecord?.name || shortPathLabel(wsRecord?.path || rawWs || ''), 16);
+        }).filter(Boolean);
+        const suffix = list.length > 2 ? ` 等 ${list.length} 个` : '';
+        return labels.length ? `正在绑定附属工作区 ${labels.join('、')}${suffix}` : '正在绑定附属工作区';
       }
       if (args.add_members?.length || args.remove_members?.length) return '正在调整群成员';
       if (args.title) return '正在更新群名称';

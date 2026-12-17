@@ -3,6 +3,7 @@ import { waitRecords } from './calls.mjs';
 import { reject } from './contract.mjs';
 import { wakeupRecords } from './delivery.mjs';
 import { conversationRecords, sessionRecords } from './executions.mjs';
+import { isRoomWorkspaceId, roomWorkspaceId } from './project-workspaces.mjs';
 
 export function stripHandlePrefix(value) {
   if (typeof value !== 'string') return '';
@@ -38,7 +39,7 @@ export class ToolHandles {
       case 'task': return this.#task(match, roomId);
       case 'event': return this.#event(match, context, roomId);
       case 'bot': return this.#bot(match);
-      case 'workspace': return this.#workspace(match);
+      case 'workspace': return this.#workspace(match, roomId);
       case 'session': case 'conversation': case 'call': case 'wait': case 'file': case 'wakeup':
         return this.#record(match, kind, context);
       default: return value;
@@ -120,7 +121,12 @@ export class ToolHandles {
     return wrap(cleaned || exact);
   }
 
-  #workspace({ exact, cleaned, wrap, pickUnique }) {
+  #workspace({ exact, cleaned, wrap, pickUnique }, roomId = null) {
+    if (roomId && /^(?:room|room_workspace|room-workspace|群工作区|群默认工作区)$/i.test(cleaned || exact)) {
+      return wrap(roomWorkspaceId(roomId));
+    }
+    if (isRoomWorkspaceId(exact)) return wrap(exact);
+    if (cleaned && isRoomWorkspaceId(cleaned)) return wrap(cleaned);
     const list = this.workspaceRecords();
     if (list.some(ws => ws.id === exact)) return wrap(exact);
     if (cleaned && list.some(ws => ws.id === cleaned)) return wrap(cleaned);

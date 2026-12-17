@@ -42,6 +42,8 @@ export function prepareEngineInput(executions, session, args) {
   // Never trust caller-supplied host paths; only platform-authorized resource_refs may populate these.
   delete basePayload.materialized_resources;
   delete basePayload.session_resources_dir;
+  delete basePayload.mounted_workspaces;
+  delete basePayload.extra_dirs;
   delete basePayload.cognition_snapshot_path;
   delete basePayload.cognition_query_token;
   const tiers = executions.platform.models?.engineTiers?.(session.work_engine.id) || {};

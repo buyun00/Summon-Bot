@@ -465,10 +465,24 @@ export async function find(platform, { kind, scope, query, cursor }, context) {
       break;
     case 'workspace': {
       const origin = platform.projects.projectRoom(context);
-      const room = scope?.kind === 'room' && (actor.kind === 'user' || sameRef(origin, scope)) ? platform.store.get('rooms', scope.id) : null;
-      items = platform.projects.records().filter(item => (!scope || room?.workspace?.id === item.id) &&
-        platform.projects.available(item.id, actor, room ? { ...context, project_room: scope } : context))
-        .map(({ id, name, path, write, revision }) => ({ id, name, path, write, revision, kind: 'workspace' }));
+      if (scope?.kind === 'room') {
+        const room = (actor.kind === 'user' || sameRef(origin, scope) || platform.canReadSpace(actor, scope, context))
+          ? platform.store.get('rooms', scope.id)
+          : null;
+        if (room) {
+          const { roomWorkspace, attachedWorkspaces } = platform.projects.roomWorkspaces(room);
+          items = [
+            ...(roomWorkspace ? [{ id: roomWorkspace.id, name: roomWorkspace.name, path: roomWorkspace.path, write: true, role: 'room_default', room_workspace: true, room_id: room.id, kind: 'workspace' }] : []),
+            ...attachedWorkspaces.map(({ id, name, path, write }) => ({ id, name, path, write, role: 'attached', kind: 'workspace' })),
+          ];
+        } else {
+          items = [];
+        }
+      } else {
+        items = platform.projects.records().filter(item =>
+          platform.projects.available(item.id, actor, context))
+          .map(({ id, name, path, write, revision }) => ({ id, name, path, write, revision, kind: 'workspace' }));
+      }
       break;
     }
     case 'wakeup': items = platform.deliveries.list(context, scope); break;

@@ -436,14 +436,23 @@ function patchChatDetails(layout, room) {
 
 function draftWorkspacePicker() {
   const writableWorkspaces = (state.workspaces || []).filter(item => item.write !== false);
-  const selectedWs = writableWorkspaces.find(item => item.id === ui.draftWorkspaceId) || null;
+  const selectedIds = Array.isArray(ui.draftWorkspaceIds) ? ui.draftWorkspaceIds : [];
+  const selectedList = writableWorkspaces.filter(item => selectedIds.includes(item.id));
+  const selectedLabel = selectedList.length === 1
+    ? `附属工作区：${selectedList[0].name}`
+    : selectedList.length > 1
+      ? `附属工作区：${selectedList[0].name} 等 ${selectedList.length} 个`
+      : '挂载附属工作区（可选）';
   const wsMenu = ui.menu === 'draft-workspace' && writableWorkspaces.length
-    ? `<div class="context-menu draft-workspace-menu" aria-label="选择群项目目录">
-        ${writableWorkspaces.map(ws => `<button type="button" class="draft-ws-option ${ws.id === ui.draftWorkspaceId ? 'selected' : ''}" data-action="select-draft-workspace" data-id="${esc(ws.id)}">
+    ? `<div class="context-menu draft-workspace-menu" aria-label="选择附属项目工作区（可多选）">
+        ${writableWorkspaces.map(ws => {
+          const picked = selectedIds.includes(ws.id);
+          return `<button type="button" class="draft-ws-option ${picked ? 'selected' : ''}" data-action="select-draft-workspace" data-id="${esc(ws.id)}">
           <span class="draft-ws-copy"><strong>${esc(ws.name)}</strong><small>${esc(ws.path)}</small></span>
-          ${ws.id === ui.draftWorkspaceId ? icon('check', 15) : ''}
-        </button>`).join('')}
-        ${selectedWs ? `<button type="button" class="draft-ws-option clear" data-action="select-draft-workspace" data-id="">${icon('close', 14)}<span>暂不绑定目录</span></button>` : ''}
+          ${picked ? icon('check', 15) : ''}
+        </button>`;
+        }).join('')}
+        ${selectedList.length ? `<button type="button" class="draft-ws-option clear" data-action="select-draft-workspace" data-id="">${icon('close', 14)}<span>清空附属工作区</span></button>` : ''}
       </div>`
     : '';
   const hubOnlineNodes = window.SummonHub?.onlineNodes?.() || [];
@@ -452,10 +461,10 @@ function draftWorkspacePicker() {
     : '';
   return (writableWorkspaces.length || draftNodePicker)
     ? `<div class="draft-composer-bar">${draftNodePicker}${writableWorkspaces.length ? `<div class="menu-anchor">
-        <button type="button" class="draft-ws-pill ${selectedWs ? 'has-value' : ''}" data-action="toggle-draft-workspace" aria-expanded="${ui.menu === 'draft-workspace'}" ${ui.creatingRoomBusy ? 'disabled' : ''}>
-          ${icon('folder', 15)}<span>${selectedWs ? `目录：${esc(selectedWs.name)}` : '绑定项目目录（可选）'}</span>
+        <button type="button" class="draft-ws-pill ${selectedList.length ? 'has-value' : ''}" data-action="toggle-draft-workspace" aria-expanded="${ui.menu === 'draft-workspace'}" ${ui.creatingRoomBusy ? 'disabled' : ''}>
+          ${icon('folder', 15)}<span>${esc(selectedLabel)}</span>
         </button>${wsMenu}</div>
-        ${selectedWs ? `<button type="button" class="draft-ws-clear" data-action="clear-draft-workspace" aria-label="取消绑定目录" title="取消绑定目录">${icon('close', 14)}</button>` : ''}` : ''}
+        ${selectedList.length ? `<button type="button" class="draft-ws-clear" data-action="clear-draft-workspace" aria-label="清空附属工作区" title="清空附属工作区">${icon('close', 14)}</button>` : ''}` : ''}
       </div>`
     : '';
 }

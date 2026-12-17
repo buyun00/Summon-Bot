@@ -964,7 +964,7 @@ export class FastReadRuntime {
       for (const eventId of mainEventIds) {
         this.platform.room?.ackMessage?.(roomId, eventId, bot.id, '收到');
       }
-      const deepDefaultActivity = resolvedDeepBackend === 'engine' && liveRoom?.workspace
+      const deepDefaultActivity = resolvedDeepBackend === 'engine' && Boolean(liveRoom?.attached_workspaces?.length)
         ? '正在结合源码深度推演方案'
         : '正在深度推演方案';
       const displayActivity = resolvedTrack === 'deep'

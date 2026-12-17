@@ -115,6 +115,14 @@ function renderRoomMembers(room) {
         </div>
       </form>
     </details>` : '';
+  const attachedList = Array.isArray(room.attached_workspaces) ? room.attached_workspaces : [];
+  const workspacesHtml = (room.room_workspace?.path || room.mode === 'group') ? `<div class="room-workspaces-card" style="margin:12px 0;padding:10px 12px;border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;gap:8px">
+      <div class="profile-section-heading" style="margin:0"><span>双工作区</span>${room.mode === 'group' && !isArchivedRoom(room) ? '<button type="button" class="text-button" data-action="edit-room">配置</button>' : ''}</div>
+      ${room.room_workspace?.path ? `<div style="display:flex;flex-direction:column;gap:2px"><small class="subtle">群默认工作区（文档/参考/产出）</small><code style="font-size:12px;word-break:break-all">${esc(room.room_workspace.path)}</code></div>` : ''}
+      ${room.mode === 'group' ? `<div style="display:flex;flex-direction:column;gap:4px"><small class="subtle">附属项目工作区（代码/工程）</small>${attachedList.length
+        ? attachedList.map(ws => `<div style="display:flex;flex-direction:column;gap:1px"><strong style="font-size:12px">${esc(ws.name)}</strong><code style="font-size:11px;word-break:break-all;opacity:.85">${esc(ws.path)}</code></div>`).join('')
+        : '<span class="subtle" style="font-size:12px">未挂载（当前仅使用群默认工作区）</span>'}</div>` : ''}
+    </div>` : '';
   return `<div class="profile-members">${room.members.map(id => {
     const memberBot = botById(id);
     const badge = room.lead_bot_id === id || memberBot?.role_id === 'group-lead' ? '主控'
@@ -124,7 +132,7 @@ function renderRoomMembers(room) {
     const liveKey = memberBot && (isWorking || window.SummonAvatars?.has?.(memberKey)) ? memberKey : '';
     return `<button ${id === 'user' ? 'disabled' : 'data-action="open-bot-details"'} data-id="${esc(id)}">${avatar(id,44,liveKey,isWorking ? 'work' : 'idle')}<span>${esc(nameOf(id))}${badge ? ` <em class="member-role-badge">${esc(badge)}</em>` : ''}</span></button>`;
   }).join('')}
-      ${isArchivedRoom(room) ? '' : `<button data-action="edit-room" class="add-member">${icon('edit',22)}<span>编辑成员</span></button>`}</div>${playbookHtml}`;
+      ${isArchivedRoom(room) ? '' : `<button data-action="edit-room" class="add-member">${icon('edit',22)}<span>编辑成员</span></button>`}</div>${workspacesHtml}${playbookHtml}`;
 }
 
 function renderRoomLibrary(room) {

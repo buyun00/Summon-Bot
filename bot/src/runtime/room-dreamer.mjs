@@ -309,13 +309,14 @@ export class RoomDreamer {
       const hostProfile = hostProfileSnap.content.trim();
       const hostExpSnap = readHostExperience(this.platform.dataRoot);
       const hostExperience = hostExpSnap.content.trim();
-      const boundWs = snapshot.room?.workspace?.id
-        ? this.platform.workspaceRecords?.().find(w => w.id === snapshot.room.workspace.id)
-        : null;
+      const roomWs = snapshot.room?.id ? this.platform.roomWorkspaces?.(snapshot.room.id) : null;
+      const attachedWsList = roomWs?.attachedWorkspaces || [];
+      const primaryAttachedWs = attachedWsList[0] || null;
       const knowledgeSplit = this.platform.knowledge?.listForContext?.({
         roomName: snapshot.room?.name || '',
-        workspaceName: boundWs?.name || '',
-        workspacePath: boundWs?.path || '',
+        workspaceName: primaryAttachedWs?.name || '',
+        workspacePath: primaryAttachedWs?.path || '',
+        workspaces: attachedWsList,
         projectMemoryContent: projectMemory,
         maxEvergreen: 20,
         maxProject: 10,

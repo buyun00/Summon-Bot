@@ -23,17 +23,28 @@ function memberChoices(selected = [], { excludeBuiltin = false, legend = 'Bot �
   }).join('')}</fieldset>`;
 }
 
-async function roomWorkspaceField(current) {
-  const choices = (await readList('/api/workspaces')).filter(item => item.write !== false || item.id === current);
-  return selectField('群项目目录', 'workspace', [{ value:'', label:'未绑定' },
-    ...choices.map(item => ({ value:item.id, label:item.name + ' · ' + item.path }))],current || '');
+async function roomWorkspacesSection(room) {
+  const defaultBlock = room.room_workspace?.path
+    ? `<div class="form-field"><span>群默认工作区（自动分配）</span><div class="subtle" style="font-size:var(--text-caption);word-break:break-all;padding:6px 10px;border:1px solid var(--line);border-radius:8px">${esc(room.room_workspace.path)}</div><small class="subtle">存放本群 Summon 协作文档（docs/）、参考资料（refs/）与临时产物（artifacts/），自动向 Pi 与所有工作引擎挂载开放。</small></div>`
+    : '';
+  if (room.mode !== 'group') return { html: defaultBlock, hasAttached: false, currentIds: [] };
+  const currentIds = (Array.isArray(room.attached_workspaces) ? room.attached_workspaces : []).map(w => w?.id).filter(Boolean);
+  const all = await readList('/api/workspaces');
+  const choices = all.filter(item => item.write !== false || currentIds.includes(item.id));
+  const attachedHtml = choices.length
+    ? `<fieldset class="form-field member-options"><legend>附属项目工作区（代码/工程目录，可多选）</legend>${choices.map(item => `<label class="member-choice">
+      <span style="min-width:0;flex:1"><strong>${esc(item.name)}</strong><br><small class="subtle" style="word-break:break-all">${esc(item.path)}</small></span>
+      <input type="checkbox" name="attached_workspaces" value="${esc(item.id)}" ${currentIds.includes(item.id) ? 'checked' : ''}></label>`).join('')}
+      <small class="subtle">附属工作区仅存放干净的项目源码与工程资产，与群默认工作区同时挂载并开放给 Pi 与工作引擎。</small></fieldset>`
+    : `<div class="form-field"><span>附属项目工作区</span><small class="subtle">暂无可选宿主机目录，可先在「设置 → 工作区」添加项目目录。</small></div>`;
+  return { html: defaultBlock + attachedHtml, hasAttached: choices.length > 0 || currentIds.length > 0, currentIds };
 }
 
 export async function openRoomEdit() {
   const room = roomById(ui.roomId);
   if (!room || isArchivedRoom(room)) return;
   const old = room.members.filter(id => id !== 'user');
-  const workspaceField = room.mode === 'group' ? await roomWorkspaceField(room.workspace?.id) : '';
+  const wsSection = await roomWorkspacesSection(room);
   const currentPolicy = roomInitiativePolicy(room);
   const currentPres = roomPresentation(room);
   const policyField = selectField('主动探索与提醒策略', 'initiative_policy', [
@@ -45,12 +56,17 @@ export async function openRoomEdit() {
     { value: 'work', label: '工作模式（保留任务栏，只引入当前问题需要的材料）' },
     { value: 'companion', label: '随身陪伴（可带入获准近况，折叠任务栏，保留确认与撤销入口）' },
   ], currentPres, '仅控制界面展示与近况带入，切换展示方式不会打开已关闭的探索。');
-  openModal('编辑会话', '', field('会话名称', 'title', room.name, { placeholder:'留空保留原名称' }) + workspaceField + policyField + presField + memberChoices(old), async data => {
+  openModal('编辑会话', '', field('会话名称', 'title', room.name, { placeholder:'留空保留原名称' }) + wsSection.html + policyField + presField + memberChoices(old), async data => {
     const selected = data.getAll('members'), previous = old.filter(id => botById(id)), title = data.get('title').trim();
     const nextPolicy = String(data.get('initiative_policy') || currentPolicy);
     const nextPres = String(data.get('room_presentation') || currentPres);
+    const nextAttached = data.getAll('attached_workspaces').filter(Boolean);
+    const attachedChanged = wsSection.hasAttached && (
+      nextAttached.length !== wsSection.currentIds.length ||
+      nextAttached.some((id, idx) => id !== wsSection.currentIds[idx])
+    );
     await api(roomPath(room.id), 'PATCH', { revision:room.revision, ...(title && title !== room.name ? { title } : {}),
-      ...(workspaceField && data.get('workspace') !== (room.workspace?.id || '') ? {workspace:data.get('workspace') || null} : {}),
+      ...(attachedChanged ? { attached_workspaces: nextAttached } : {}),
       ...(nextPolicy !== currentPolicy ? { initiative_policy: nextPolicy } : {}),
       ...(nextPres !== currentPres ? { room_presentation: nextPres } : {}),
       add_members:selected.filter(id => !old.includes(id)), remove_members:previous.filter(id => !selected.includes(id)) });

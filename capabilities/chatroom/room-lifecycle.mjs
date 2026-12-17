@@ -12,7 +12,7 @@ export class RoomLifecycle {
 
   constructor({
     store, getBot, ensureLead, eggBot, requireRoom, canReadSpace,
-    bindWorkspace, ensureBase, removeBase, retainResults, assertShareable,
+    bindAttachedWorkspaces, ensureRoomWorkspace, ensureBase, removeBase, retainResults, assertShareable,
   }) {
     this.store = store;
     this.getBot = getBot;
@@ -20,7 +20,8 @@ export class RoomLifecycle {
     this.eggBot = eggBot;
     this.requireRoom = requireRoom;
     this.canReadSpace = canReadSpace;
-    this.bindWorkspace = bindWorkspace;
+    this.bindAttachedWorkspaces = bindAttachedWorkspaces;
+    this.ensureRoomWorkspace = ensureRoomWorkspace;
     this.ensureBase = ensureBase;
     this.removeBase = removeBase;
     this.retainResults = retainResults;
@@ -33,12 +34,18 @@ export class RoomLifecycle {
     try {
       this.store.transaction(() => {
         for (const room of this.store.list('rooms')) {
-          if (room.proactivity_tier === undefined && VALID_INITIATIVE_POLICIES.has(room.initiative_policy) && VALID_ROOM_PRESENTATIONS.has(room.room_presentation)) {
-            continue;
-          }
+          this.ensureRoomWorkspace?.(room);
+          const policyOk = room.proactivity_tier === undefined
+            && VALID_INITIATIVE_POLICIES.has(room.initiative_policy)
+            && VALID_ROOM_PRESENTATIONS.has(room.room_presentation);
+          const workspacesOk = !Object.hasOwn(room, 'workspace') && Array.isArray(room.attached_workspaces);
+          if (policyOk && workspacesOk) continue;
           const { initiative_policy, room_presentation } = migrateLegacyRoomPolicy(room);
-          const { proactivity_tier: _dropped, ...rest } = room;
-          this.store.replace('rooms', { ...rest, initiative_policy, room_presentation });
+          const attached_workspaces = Array.isArray(room.attached_workspaces)
+            ? room.attached_workspaces
+            : (room.workspace?.id ? [{ kind: 'workspace', id: room.workspace.id }] : []);
+          const { proactivity_tier: _droppedTier, workspace: _droppedWorkspace, ...rest } = room;
+          this.store.replace('rooms', { ...rest, initiative_policy, room_presentation, attached_workspaces });
         }
       });
     } catch {}
@@ -63,13 +70,14 @@ export class RoomLifecycle {
         title: hub ? 'Summon' : '系统维护',
         members,
         mode: 'group',
-        ...(!hub ? { workspace: defaultWorkspaceId || undefined } : {}),
+        ...(!hub && defaultWorkspaceId ? { attached_workspaces: [defaultWorkspaceId] } : {}),
         lead_bot: summon.id,
         ...(hub ? { initiative_policy: 'ambient', room_presentation: 'companion' } : {}),
         skip_welcome: true,
       };
       return { create };
     }
+    this.ensureRoomWorkspace?.(existing);
     let changed = false;
     const next = { ...existing };
     if (!hub && normalizeRoomNameKey(next.name) === normalizeRoomNameKey('Summon')) {
@@ -89,9 +97,9 @@ export class RoomLifecycle {
     }
     if (egg?.enabled && !members.includes(egg.id)) { members.push(egg.id); changed = true; }
     if (hub && next.archivedAt) { next.archivedAt = null; changed = true; }
-    if (!hub && !next.workspace && defaultWorkspaceId) {
+    if (!hub && (!Array.isArray(next.attached_workspaces) || !next.attached_workspaces.length) && defaultWorkspaceId) {
       try {
-        next.workspace = this.bindWorkspace(defaultWorkspaceId, 'user', 'group');
+        next.attached_workspaces = this.bindAttachedWorkspaces([defaultWorkspaceId], 'user', 'group');
         changed = true;
       } catch {}
     }
@@ -181,15 +189,16 @@ export class RoomLifecycle {
   }
 
   create({
-    title, members, mode, workspace, lead_bot, skip_welcome, auto_title,
+    title, members, mode, attached_workspaces, lead_bot, skip_welcome, auto_title,
     origin_room, opening_message, initiative_policy, room_presentation,
   }, actor, { id = randomUUID(), sourceRoomId = null } = {}, writeOpening) {
     actor = identity(actor).id;
     const explicitMembers = [...new Set(list(members, '成员').map(member => identity(member).id))];
     const explicitLeadId = lead_bot != null ? identity(lead_bot).id : null;
     if (explicitLeadId === 'user') fail('群主责成员必须是 Bot');
+    const hasAttachedInput = Array.isArray(attached_workspaces) ? attached_workspaces.length > 0 : attached_workspaces != null;
     const hasGroupSignals = Boolean(
-      explicitLeadId || auto_title === true || origin_room || opening_message || workspace != null || isBuiltinSystemRoom(id),
+      explicitLeadId || auto_title === true || origin_room || opening_message || hasAttachedInput || isBuiltinSystemRoom(id),
     );
     let openingMessage = null;
     const saved = this.store.transaction(() => {
@@ -214,7 +223,7 @@ export class RoomLifecycle {
         id, mode, title, requested, auto_title, skip_welcome, isStandardGroup,
       });
       const { included, leadBotId } = this.#initialMembers({ requested, isStandardGroup, mode, id, explicitLeadId });
-      const boundWorkspace = workspace == null ? null : this.bindWorkspace(workspace, actor, mode);
+      const boundAttached = hasAttachedInput ? this.bindAttachedWorkspaces(attached_workspaces, actor, mode) : [];
       const cleanPolicy = VALID_INITIATIVE_POLICIES.has(initiative_policy) ? initiative_policy : defaultInitiativePolicy(id);
       const cleanPresentation = VALID_ROOM_PRESENTATIONS.has(room_presentation) ? room_presentation : defaultRoomPresentation(id);
       const room = this.store.save('rooms', {
@@ -224,8 +233,9 @@ export class RoomLifecycle {
         ...(leadBotId ? { lead_bot_id: leadBotId } : {}),
         ...(originRoomRef ? { origin_room: originRoomRef } : {}),
         ...(autoNameGroup ? { auto_title_pending: true } : {}),
-        workspace: boundWorkspace,
+        attached_workspaces: boundAttached,
       });
+      this.ensureRoomWorkspace?.(room);
       for (const member of included) if (member !== 'user') this.ensureBase(member, id);
       if (opening_message != null || (isStandardGroup && leadBotId && !skip_welcome)) {
         openingMessage = writeOpening({
@@ -235,7 +245,7 @@ export class RoomLifecycle {
           included,
           id,
           leadBotId,
-          boundWorkspace,
+          boundWorkspace: boundAttached[0] || null,
           sourceRoomId: sourceRoomId || originRoomRef?.id || null,
         });
       }
@@ -279,8 +289,9 @@ export class RoomLifecycle {
         ...(input.title !== undefined && room.auto_title_pending ? { auto_title_pending: false } : {}),
         ...(input.initiative_policy !== undefined && VALID_INITIATIVE_POLICIES.has(input.initiative_policy) ? { initiative_policy: input.initiative_policy } : {}),
         ...(input.room_presentation !== undefined && VALID_ROOM_PRESENTATIONS.has(input.room_presentation) ? { room_presentation: input.room_presentation } : {}),
-        ...(input.workspace !== undefined && { workspace: this.bindWorkspace(input.workspace, actor, mode) }),
+        ...(input.attached_workspaces !== undefined && { attached_workspaces: this.bindAttachedWorkspaces(input.attached_workspaces, actor, mode) }),
       });
+      this.ensureRoomWorkspace?.(updated);
       for (const member of removed) if (member !== 'user') this.removeBase(member, id);
       const changedMembers = mode !== room.mode ? members : added;
       for (const member of changedMembers) if (member !== 'user') this.ensureBase(member, id);

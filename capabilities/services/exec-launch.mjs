@@ -32,8 +32,53 @@ function resolveBridge(runner, data) {
   return { engineId, engineDir, meta, isAcp, scriptPath };
 }
 
-function appendEngineContext(runner, basePayload, env, cognitionQuery) {
+function sessionWorkspaceInfo(session) {
+  return {
+    roomWorkspace: session?.room_workspace || null,
+    attachedWorkspaces: Array.isArray(session?.attached_workspaces) ? session.attached_workspaces : [],
+    mountedWorkspaces: Array.isArray(session?.mounted_workspaces) ? session.mounted_workspaces : [],
+  };
+}
+
+function collectExtraWorkspaceDirs(session, cwd) {
+  const norm = p => {
+    if (typeof p !== 'string' || !p.trim()) return '';
+    const abs = resolve(p.trim());
+    return windows ? abs.toLowerCase() : abs;
+  };
+  const cwdKey = norm(cwd);
+  const seen = new Set(cwdKey ? [cwdKey] : []);
+  const dirs = [];
+  for (const item of (Array.isArray(session?.mounted_workspaces) ? session.mounted_workspaces : [])) {
+    if (!item?.path || !existsSync(item.path)) continue;
+    const abs = resolve(item.path);
+    const key = norm(abs);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    dirs.push(abs);
+  }
+  return dirs;
+}
+
+function appendEngineContext(runner, basePayload, env, cognitionQuery, session = null, cwd = null) {
   const contextBlocks = [];
+  const roomWs = session?.room_workspace || null;
+  const attachedWs = Array.isArray(session?.attached_workspaces) ? session.attached_workspaces : [];
+  if ((roomWs?.path || attachedWs.length) && !basePayload.text.includes('[双工作区已同时挂载开放]')) {
+    const wsLines = ['[双工作区已同时挂载开放]'];
+    if (cwd) wsLines.push(`- 当前默认工作目录 (cwd)：${cwd}`);
+    if (roomWs?.path) {
+      wsLines.push(`- 群默认工作区 ($SUMMON_ROOM_WORKSPACE)：${roomWs.path}（存放本群协作文档 docs/、参考资料 refs/、截图录屏与临时产出 artifacts/；Summon 过程文件与非代码资料一律放此目录，严禁污染附属代码仓）`);
+    }
+    if (attachedWs.length) {
+      wsLines.push(`- 附属项目工作区（${attachedWs.length === 1 ? '$SUMMON_CODE_WORKSPACE' : '$SUMMON_ATTACHED_WORKSPACES'}）：`);
+      for (const att of attachedWs) {
+        wsLines.push(`  - ${att.name || att.id} (${att.id}, ${att.write === false ? '只读' : '可写'}): ${att.path}`);
+      }
+      wsLines.push('  （仅存放干净的项目源码与工程资产，切勿把 Summon 讨论稿、临时脚本或截图放进代码仓）');
+    }
+    contextBlocks.push(wsLines.join('\n'));
+  }
   if (basePayload.cognition_snapshot_path && existsSync(basePayload.cognition_snapshot_path)) {
     contextBlocks.push(`[一手需求与约束快照] 已物化于只读文件 ${basePayload.cognition_snapshot_path}（包含用户原话、生效约束、反例与上游建议区分；上游建议非硬约束，如与用户原话冲突以一手资料为准）。`);
   }
@@ -123,6 +168,7 @@ function prepareEngine(runner, session, call, data, prior, cwd) {
   delete basePayload.cognition_query_token;
   const cognitionQueryUrl = runner.getCognitionQueryUrl?.() || null;
   const cognitionQuery = cognitionToken && cognitionQueryUrl ? { url: cognitionQueryUrl, token: cognitionToken } : null;
+  const sessionWorkspaces = sessionWorkspaceInfo(session);
   const { env, secrets, placeholderMap } = buildSafeEnv(
     data.env,
     optionalSlots,
@@ -132,7 +178,7 @@ function prepareEngine(runner, session, call, data, prior, cwd) {
     nativeSearch,
     originRoomId,
     runner.secrets,
-    { cognitionQuery, autonomousIsolation },
+    { cognitionQuery, autonomousIsolation, sessionWorkspaces },
   );
   const brokerSummaries = autonomousIsolation ? [] : runner.attachBrokerGrants(session.id, data.api_grants, env, secrets);
   const rejectInlineSecrets = values => {
@@ -143,14 +189,17 @@ function prepareEngine(runner, session, call, data, prior, cwd) {
   const scriptArgs = Array.isArray(data.args) ? data.args.map(String) : [];
   const resumeSessionId = prior?.native_session_id ?? data.payload?.sessionId ?? null;
   if (typeof basePayload.text === 'string' && basePayload.text.trim()) {
-    if (!resumeSessionId) appendEngineContext(runner, basePayload, env, cognitionQuery);
+    if (!resumeSessionId) appendEngineContext(runner, basePayload, env, cognitionQuery, session, cwd);
     appendEngineResources(basePayload, brokerSummaries);
   }
   const { originModel, originEffort, originTier, acpDefaults } = engineDefaults(data, prior, basePayload, engineId, meta, isAcp);
+  const extraDirs = collectExtraWorkspaceDirs(session, cwd);
   const initialInput = JSON.stringify({
     summonStart: {
       ...acpDefaults,
       ...basePayload,
+      ...(extraDirs.length ? { extra_dirs: extraDirs } : {}),
+      ...(sessionWorkspaces.mountedWorkspaces.length ? { mounted_workspaces: sessionWorkspaces.mountedWorkspaces } : {}),
       ...(resumeSessionId ? { sessionId: resumeSessionId } : {}),
       callId: call.id, cwd, engineDir,
     },
@@ -310,7 +359,18 @@ export function prepareLaunch(runner, session, call, input, prior, cwd) {
 
   const actorBotId = session.execution_actor?.kind === 'bot' ? session.execution_actor.id : null;
   const originRoomId = session.origin_room?.id || (session.space?.kind === 'room' ? session.space.id : null);
-  const { env, secrets, placeholderMap } = buildSafeEnv(data.env, null, runner.dataRoot, actorBotId, runner.releaseRoot, runner.getNativeSearchConfig?.() || null, originRoomId, runner.secrets);
+  const sessionWorkspaces = sessionWorkspaceInfo(session);
+  const { env, secrets, placeholderMap } = buildSafeEnv(
+    data.env,
+    null,
+    runner.dataRoot,
+    actorBotId,
+    runner.releaseRoot,
+    runner.getNativeSearchConfig?.() || null,
+    originRoomId,
+    runner.secrets,
+    { sessionWorkspaces },
+  );
   runner.attachBrokerGrants(session.id, data.api_grants, env, secrets);
   const resolveVault = value => runner.resolveVaultText(value, secrets, placeholderMap);
   const rejectInlineSecrets = values => {

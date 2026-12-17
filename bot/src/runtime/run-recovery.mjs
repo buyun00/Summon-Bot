@@ -144,14 +144,18 @@ export class RunRecovery {
     if (scope.kind === 'bot_access') {
       if (bot.id !== scope.bot_id) return false;
       const room = conversation.space?.kind === 'room' ? this.platform.store.get('rooms', conversation.space.id) : null;
+      const attachedIds = (room?.attached_workspaces || []).map(w => w?.id).filter(Boolean);
       return Boolean(scope.model_ids?.length && (run.error?.code === 'connection_forbidden' || scope.model_ids.includes(details?.connection_id))) ||
         Boolean(scope.workspace_ids?.length && (scope.workspace_ids.includes(details?.workspace_id) ||
-          scope.workspace_ids.includes(convSession?.workspace_ref?.id) || scope.workspace_ids.includes(room?.workspace?.id)));
+          scope.workspace_ids.includes(convSession?.workspace_ref?.id) ||
+          attachedIds.some(id => scope.workspace_ids.includes(id))));
     }
     if (scope.kind === 'workspace') {
       if (!scope.id || !this.platform.workspaceAvailable(scope.id, actor)) return false;
       const room = conversation.space?.kind === 'room' ? this.platform.store.get('rooms', conversation.space.id) : null;
-      return details?.workspace_id === scope.id || convSession?.workspace_ref?.id === scope.id || room?.workspace?.id === scope.id;
+      const attachedIds = (room?.attached_workspaces || []).map(w => w?.id).filter(Boolean);
+      const roomWsId = room?.id ? `ws-room-${room.id}` : null;
+      return details?.workspace_id === scope.id || convSession?.workspace_ref?.id === scope.id || roomWsId === scope.id || attachedIds.includes(scope.id);
     }
     return false;
   }

@@ -36,6 +36,10 @@ Summon Bot 把长期协作放在群里。一个成员可以在群里接下“把
 
 群任务统一采用**顶层并行目标 + 宏观阶段路线图**，不再维护多层 `parent_id` 子任务树，阶段更新默认按 `id` 增量合并以防误删前后阶段。非群主专员调用 `update_task` 时，变更进入本房**任务暂存池**，由一房一轨的 `TaskObserver`（群主的任务专属快读）统一分流：小进展（`live_summary`、里程碑、单调前进的阶段推进）直接更新面板而不唤醒群主；新建/改写目标、阶段拍板与统一收官则通过 `task.escalation` 升级给群主裁决。待答确认卡（`open_prompts`）与任务生命周期彻底解耦，网页、Tauri 桌面端、SwiftUI iOS 与 Compose Android 共享同一份 `work_state` 与垂直路线图面板，当前阶段下缩进直显重型活会话的 `work_summary`、耗时与日志入口。[任务状态机](../capabilities/platform/tasks.mjs) · [房级观察轨](../bot/src/runtime/task-observer.mjs)
 
+### 双工作区模型（群默认工作区 × 附属项目工作区）
+
+每个群都自动拥有独立的**群默认工作区**（`ws-room-<roomId>`，位于 `<SUMMON_DATA_ROOT>/workspace/rooms/<roomId>/`，预置 `docs/`、`refs/`、`artifacts/`），用于沉淀本群的 Summon 协作文档、调研资料、参考图、截图录屏与临时产出；同时普通群聊可按需挂载 0 至多个外部**附属项目工作区**（`attached_workspaces`），专门承载干净的项目源码与工程资产，避免 Summon 文件污染代码仓。启动 `pi`、`exec` 或外部工作引擎会话时，两类工作区同时挂载并向引擎开放（注入 `SUMMON_ROOM_WORKSPACE`、`SUMMON_CODE_WORKSPACE`、`SUMMON_ATTACHED_WORKSPACES`、`SUMMON_MOUNTED_WORKSPACES`，并为支持目录沙箱的引擎自动追加授权目录）；未显式传 `workspace` 时，有附属工作区默认以主附属工作区为 `cwd`，否则以群默认工作区为 `cwd`。[工作区与权限](../capabilities/platform/project-workspaces.mjs) · [会话准备](../capabilities/platform/session-preparation.mjs) · [引擎启动装配](../capabilities/services/exec-launch.mjs)
+
 ### 三层作用域记忆与统一写入内核
 
 记忆系统采用**三层作用域（全局层 / 项目群活体层 / 专员个体层）× 单一写入内核**设计，并通过一等工具 `record_memory`（`[topic]` 主题槽位原地覆写、超长 400 拒收禁静默截断、原子重命名与 `mtime` 并发保护）收口所有活体记忆写入：

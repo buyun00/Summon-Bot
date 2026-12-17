@@ -58,10 +58,10 @@ extension SummonStore {
         return result
     }
 
-    func createConversationalGroup(text rawText: String, workspaceID: String? = nil) async throws -> SummonRoom {
+    func createConversationalGroup(text rawText: String, attachedWorkspaceIDs: [String] = []) async throws -> SummonRoom {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, protocolReady else { throw SummonAPIError.invalidResponse }
-        let room = try await createRoom(name: "", members: [], mode: "group", workspaceID: workspaceID, skipWelcome: true, autoTitle: true)
+        let room = try await createRoom(name: "", members: [], mode: "group", attachedWorkspaceIDs: attachedWorkspaceIDs, skipWelcome: true, autoTitle: true)
         await refresh()
         let leadID: String? = {
             if let id = room.lead_bot_id, room.members.contains(id) {
@@ -86,13 +86,16 @@ extension SummonStore {
         return room
     }
 
-    private func createRoom(name: String, members: [String], mode: String, workspaceID: String? = nil, skipWelcome: Bool = false, autoTitle: Bool = false) async throws -> SummonRoom {
+    private func createRoom(name: String, members: [String], mode: String, attachedWorkspaceIDs: [String] = [], skipWelcome: Bool = false, autoTitle: Bool = false) async throws -> SummonRoom {
         var body: [String: SummonJSONValue] = [
             "members": .array(members.map(SummonJSONValue.string)),
             "mode": .string(mode)
         ]
         if !name.isEmpty { body["title"] = .string(name) }
-        if let workspaceID, !workspaceID.isEmpty { body["workspace"] = .string(workspaceID) }
+        let cleanedAttached = attachedWorkspaceIDs.filter { !$0.isEmpty }
+        if !cleanedAttached.isEmpty {
+            body["attached_workspaces"] = .array(cleanedAttached.map(SummonJSONValue.string))
+        }
         if skipWelcome { body["skip_welcome"] = .bool(true) }
         if autoTitle { body["auto_title"] = .bool(true) }
         let result = try await business(SummonRoom.self, "/api/rooms", "POST", .object(body), clientID: Self.newID())
@@ -100,7 +103,7 @@ extension SummonStore {
         return result
     }
 
-    func updateRoom(_ room: SummonRoom, name: String, members: [String], initiativePolicy: String? = nil, roomPresentation: String? = nil) async throws {
+    func updateRoom(_ room: SummonRoom, name: String, members: [String], initiativePolicy: String? = nil, roomPresentation: String? = nil, attachedWorkspaceIDs: [String]? = nil) async throws {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
         var changes: [String: SummonJSONValue] = [
             "add_members": .array(members.filter { !room.members.contains($0) }.map(SummonJSONValue.string)),
@@ -112,6 +115,12 @@ extension SummonStore {
         }
         if let roomPresentation, roomPresentation != room.resolvedRoomPresentation {
             changes["room_presentation"] = .string(roomPresentation)
+        }
+        if let attachedWorkspaceIDs {
+            let currentIDs = (room.attached_workspaces ?? []).map(\.id)
+            if attachedWorkspaceIDs != currentIDs {
+                changes["attached_workspaces"] = .array(attachedWorkspaceIDs.map(SummonJSONValue.string))
+            }
         }
         try await changeRoom(room, changes)
     }

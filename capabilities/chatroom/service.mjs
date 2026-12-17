@@ -15,6 +15,7 @@ export { isInternalOnlyMessage, messageEvent } from './message-data.mjs';
 
 export class ChatroomService {
   #dataRoot;
+  #describeRoomWorkspaces;
   #index;
   #access;
   #writer;
@@ -25,6 +26,7 @@ export class ChatroomService {
     this.store = store;
     this.attachments = attachments;
     this.#dataRoot = () => platform?.dataRoot;
+    this.#describeRoomWorkspaces = room => platform?.roomWorkspaces?.(room) || { roomWorkspace: null, attachedWorkspaces: [] };
     this.emit = emit;
     const currentUserName = () => this.currentUserName();
     const requireRoom = (id, actor) => this.room(id, actor);
@@ -71,7 +73,8 @@ export class ChatroomService {
       ensureLead: () => manager.ensureSummonLead(),
       eggBot: () => manager.eggBot(),
       canReadSpace: (actor, ref) => platform.canReadSpace(actor, ref),
-      bindWorkspace: (workspace, actor, mode) => platform.bindRoomWorkspace(workspace, actor, mode),
+      bindAttachedWorkspaces: (values, actor, mode) => platform.bindAttachedWorkspaces(values, actor, mode),
+      ensureRoomWorkspace: room => platform.ensureRoomWorkspace(room),
       ensureBase: (member, id) => platform.ensureRoomBase(member, id),
       removeBase: (member, id) => platform.removeRoomBase(member, id),
       retainResults: id => platform.executions.retainRoomResults(id),
@@ -114,6 +117,7 @@ export class ChatroomService {
     const { initiative_policy, room_presentation } = migrateLegacyRoomPolicy(room);
     const pendingPrompts = this.#prompts.pending(room, userName);
     const pendingPrompt = pendingPrompts.length ? { ...pendingPrompts[0], count: pendingPrompts.length } : null;
+    const { roomWorkspace, attachedWorkspaces } = this.#describeRoomWorkspaces(room);
     return { id, ref: { kind: 'room', id }, name, members, mode, pins,
       is_hub: id === summonHubRoomId,
       is_maintenance: id === botMaintenanceRoomId,
@@ -127,7 +131,9 @@ export class ChatroomService {
       ...(auto_title_pending ? { auto_title_pending: true } : {}),
       ...(pendingPrompt ? { pending_prompt: pendingPrompt } : {}),
       ...(pendingPrompts.length ? { pending_prompts: pendingPrompts } : {}),
-      workspace: room.workspace ?? null, revision, createdAt, updatedAt,
+      room_workspace: roomWorkspace ? { kind: 'workspace', id: roomWorkspace.id, name: roomWorkspace.name, path: roomWorkspace.path, write: true } : null,
+      attached_workspaces: attachedWorkspaces.map(w => ({ kind: 'workspace', id: w.id, name: w.name, path: w.path, write: w.write !== false })),
+      revision, createdAt, updatedAt,
       lastMessage: rowMessage(this.latestMessage.get(id), userName) };
   }
 
@@ -239,6 +245,10 @@ export class ChatroomService {
     const userName = this.currentUserName();
     const messages = rows.slice(0, limit).map(row => this.projectMessage(row, userName)).reverse();
     return { room: this.projectRoom(room, userName), messages, cursor: rows.length > limit ? messages[0].id : null };
+  }
+
+  ensureRoomsMigrated() {
+    this.#lifecycle.ensureRoomsMigrated();
   }
 
   ensureMaintenanceRoom(input = {}) {

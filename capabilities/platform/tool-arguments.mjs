@@ -35,12 +35,29 @@ export class ToolArguments {
         if (args.target != null) args.target = this.handles.resolve(args.target, 'session', context);
         break;
       }
+      case 'create_room': {
+        if (Array.isArray(args.attached_workspaces)) {
+          args.attached_workspaces = args.attached_workspaces.map(item => (
+            typeof item === 'string' && !/^[a-zA-Z]:[\\/]|^\//.test(item)
+              ? this.handles.resolve(item, 'workspace', context, { roomId: currentRoomId })
+              : item
+          ));
+        }
+        break;
+      }
       case 'configure_room': {
         if (args.room == null || args.room === '') {
           if (currentRoomId) args.room = currentRoomId;
           else reject('invalid_arguments', 'Invalid arguments for configure_room: missing "room"');
         } else {
           args.room = this.handles.resolve(args.room, 'room', context);
+        }
+        if (Array.isArray(args.attached_workspaces)) {
+          args.attached_workspaces = args.attached_workspaces.map(item => (
+            typeof item === 'string' && !/^[a-zA-Z]:[\\/]|^\//.test(item)
+              ? this.handles.resolve(item, 'workspace', context, { roomId: currentRoomId })
+              : item
+          ));
         }
         break;
       }
@@ -133,7 +150,7 @@ export class ToolArguments {
     }
     if (args.task_id != null) args.task_id = this.handles.resolve(args.task_id, 'task', context, { roomId: currentRoomId });
     if (typeof args.workspace === 'string' && !/^[a-zA-Z]:[\\/]|^\//.test(args.workspace)) {
-      args.workspace = this.handles.resolve(args.workspace, 'workspace', context);
+      args.workspace = this.handles.resolve(args.workspace, 'workspace', context, { roomId: currentRoomId });
     }
     if (args.work_room != null) args.work_room = this.handles.resolve(args.work_room, 'room', context);
     if (args.work_source != null) {
@@ -167,7 +184,7 @@ export class ToolArguments {
         ref.id = this.handles.resolve(ref.id, ref.kind, context, { roomId: currentRoomId });
       }
       if (ref.kind === 'workspace_file' && typeof ref.workspace_id === 'string') {
-        ref.workspace_id = this.handles.resolve(ref.workspace_id, 'workspace', context);
+        ref.workspace_id = this.handles.resolve(ref.workspace_id, 'workspace', context, { roomId: currentRoomId });
       }
       args.ref = ref;
     }
@@ -286,7 +303,7 @@ export class ToolArguments {
       if (!item || typeof item !== 'object') return item;
       if (item.kind === 'workspace_file') {
         const wsId = typeof item.workspace_id === 'string' && item.workspace_id.trim()
-          ? this.handles.resolve(item.workspace_id, 'workspace', context)
+          ? this.handles.resolve(item.workspace_id, 'workspace', context, { roomId: currentRoomId })
           : item.workspace_id;
         return { kind: 'workspace_file', workspace_id: wsId, path: item.path };
       }

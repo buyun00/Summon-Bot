@@ -46,12 +46,29 @@ export function chooseAttachments(accept = '') {
   ui.menu = null; render();
 }
 export function matchAuthorizedWorkspaceFile(localPath) {
-  if (!localPath || !Array.isArray(state.workspaces) || !state.workspaces.length) return null;
+  if (!localPath) return null;
+  const candidates = [...(state.workspaces || [])];
+  const seen = new Set(candidates.map(w => w?.id).filter(Boolean));
+  const currentRoom = roomById(ui.roomId);
+  const roomsToCheck = [currentRoom, ...(state.rooms || [])].filter(Boolean);
+  for (const r of roomsToCheck) {
+    if (r.room_workspace?.id && !seen.has(r.room_workspace.id)) {
+      seen.add(r.room_workspace.id);
+      candidates.push(r.room_workspace);
+    }
+    for (const att of (r.attached_workspaces || [])) {
+      if (att?.id && !seen.has(att.id)) {
+        seen.add(att.id);
+        candidates.push(att);
+      }
+    }
+  }
+  if (!candidates.length) return null;
   const norm = value => String(value || '').replace(/\\/g, '/').replace(/\/+$/, '');
   const target = norm(localPath);
   const lowerTarget = target.toLowerCase();
   let best = null;
-  for (const ws of state.workspaces) {
+  for (const ws of candidates) {
     const root = norm(ws.path);
     if (!root) continue;
     const prefix = root.toLowerCase() + '/';

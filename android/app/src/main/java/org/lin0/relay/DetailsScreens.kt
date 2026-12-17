@@ -175,6 +175,7 @@ fun RoomDetailsScreen(store: SummonStore, roomID: String, onBack: () -> Unit) {
                     if (room.isHub) HubSettings()
                     RoomShortcuts(room, directBot)
                     if (room.isGroup || directBot == null) Members(room, canEdit)
+                    if (room.roomWorkspace != null || room.isGroup) RoomWorkspaces(room, canEdit)
                     if (room.isProjectPlaybookRoom) ProjectPlaybook()
                     if (room.pins.isNotEmpty()) Pins(room)
                     RoomActions(room, canEdit)
@@ -410,6 +411,51 @@ private fun RowScope.MemberCell(details: RoomDetailsContext, room: SummonRoom, m
                         }
                     }
                     Text(store.name(memberId), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoomDetailsContext.RoomWorkspaces(room: SummonRoom, canEdit: Boolean) {
+    with(form) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("双工作区", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = palette.textSecondary)
+                if (room.isGroup && canEdit) {
+                    TextButton(onClick = { editing = room }) { Text("配置") }
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = palette.surfaceElevated,
+                border = BorderStroke(0.7.dp, palette.bubbleStroke),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    room.roomWorkspace?.let { rw ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("群默认工作区（文档/参考/产出）", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                            Text(rw.path, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (room.isGroup) {
+                        if (room.roomWorkspace != null) HorizontalDivider(thickness = 0.6.dp, color = palette.hairline)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("附属项目工作区（代码/工程）", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                            if (room.attachedWorkspaces.isEmpty()) {
+                                Text("未挂载（当前仅使用群默认工作区）", style = MaterialTheme.typography.bodySmall, color = palette.textTertiary)
+                            } else {
+                                room.attachedWorkspaces.forEach { ws ->
+                                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        Text(ws.name, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold))
+                                        Text(ws.path, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -682,15 +728,67 @@ private fun QuickActionTile(title: String, icon: ImageVector, modifier: Modifier
 
 @Composable
 private fun RoomEditor(store: SummonStore, room: SummonRoom, onBack: () -> Unit) {
+    val palette = LocalSummonPalette.current
     val scope = rememberCoroutineScope()
     var name by remember(room) { mutableStateOf(room.name) }
     var members by remember(room) { mutableStateOf(room.members.toSet()) }
     var initiativePolicy by remember(room) { mutableStateOf(room.resolvedInitiativePolicy) }
     var roomPresentation by remember(room) { mutableStateOf(room.resolvedRoomPresentation) }
+    var availableWorkspaces by remember(room) { mutableStateOf<List<SummonJson>>(emptyList()) }
+    var attachedWorkspaceIds by remember(room) { mutableStateOf(room.attachedWorkspaces.map { it.id }.toSet()) }
+    var workspacesLoaded by remember(room) { mutableStateOf(!room.isGroup) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(room.id, room.isGroup, store.protocolReady) {
+        if (room.isGroup && store.protocolReady) {
+            runCatching { store.list("/api/workspaces") }.onSuccess { availableWorkspaces = it }
+            workspacesLoaded = true
+        }
+    }
+    val selectableWorkspaces = remember(availableWorkspaces, attachedWorkspaceIds) {
+        availableWorkspaces.filter { item ->
+            val id = item["id"].string.orEmpty()
+            id.isNotEmpty() && (item["write"].bool != false || id in attachedWorkspaceIds)
+        }
+    }
     SummonDetailsPage("编辑会话", onBack) {
         SummonTextField("名称", name, { name = it })
+        room.roomWorkspace?.let { rw ->
+            Text("群默认工作区（自动分配）", style = MaterialTheme.typography.titleMedium)
+            Text(rw.path, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+            Text("存放本群 Summon 协作文档（docs/）、参考资料（refs/）与临时产出（artifacts/），自动向 Pi 与工作引擎挂载开放。", style = MaterialTheme.typography.labelSmall, color = palette.textTertiary)
+        }
+        if (room.isGroup) {
+            Text("附属项目工作区（代码/工程目录，可多选）", style = MaterialTheme.typography.titleMedium)
+            if (!workspacesLoaded) {
+                Text("正在加载工作区列表…", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+            } else if (selectableWorkspaces.isEmpty()) {
+                Text("暂无可选宿主机目录，可先在工作区设置中添加项目目录。", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+            } else {
+                selectableWorkspaces.forEach { ws ->
+                    val wsId = ws["id"].string.orEmpty()
+                    val wsName = ws["name"].string?.takeIf { it.isNotBlank() } ?: wsId
+                    val wsPath = ws["path"].string.orEmpty()
+                    val checked = wsId in attachedWorkspaceIds
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            attachedWorkspaceIds = if (checked) attachedWorkspaceIds - wsId else attachedWorkspaceIds + wsId
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = checked, onCheckedChange = {
+                            attachedWorkspaceIds = if (it) attachedWorkspaceIds + wsId else attachedWorkspaceIds - wsId
+                        })
+                        Column(Modifier.weight(1f)) {
+                            Text(wsName, style = MaterialTheme.typography.bodyMedium)
+                            if (wsPath.isNotEmpty()) {
+                                Text(wsPath, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Text("主动探索与提醒策略", style = MaterialTheme.typography.titleMedium)
         val policyOptions = listOf(
             "important_only" to "重要变化（默认）",
@@ -732,7 +830,13 @@ private fun RoomEditor(store: SummonStore, room: SummonRoom, onBack: () -> Unit)
         Button(enabled = !busy && store.protocolReady, onClick = {
             busy = true; error = null
             scope.launch {
-                try { store.updateRoom(room, name, members.sorted(), initiativePolicy, roomPresentation); onBack() }
+                val orderedAttached = if (room.isGroup && workspacesLoaded) {
+                    selectableWorkspaces.mapNotNull { it["id"].string }.filter { it in attachedWorkspaceIds }
+                } else null
+                try {
+                    store.updateRoom(room, name, members.sorted(), initiativePolicy, roomPresentation, orderedAttached)
+                    onBack()
+                }
                 catch (failure: Exception) { error = failure.localizedMessage }
                 finally { busy = false }
             }

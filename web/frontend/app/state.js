@@ -45,7 +45,7 @@ export const NEW_GROUP_SUGGESTIONS = [
 ];
 export const state = { bots: [], archivedBots: [], engines: [], roles: [], rooms: [], archivedRooms: [], executions: [], files: [], wakeups: [], workspaces: [], hostProfile: { content: '', updated_at: null, loaded: false }, userProfile: null, proactiveSettings: null, openIdeas: [], fieldSummary: { active_tensions: 0, open_ideas: 0 }, fieldOverview: null };
 export const ui = {
-  view:'chat', lastPanelView:'overview', settingsTab:'general', returnToSettingsTab:null, hostProfileSaving:false, userProfileSaving:false, fieldModalLoading:false, fieldOverviewTab:'all', roomId:null, creatingRoom:false, creatingRoomBusy:false, draftWorkspaceId:'',
+  view:'chat', lastPanelView:'overview', settingsTab:'general', returnToSettingsTab:null, hostProfileSaving:false, userProfileSaving:false, fieldModalLoading:false, fieldOverviewTab:'all', roomId:null, creatingRoom:false, creatingRoomBusy:false, draftWorkspaceIds:[],
   hubFilter:'all', summonDetail:null, summonDetailLoading:false, hubShowWebhooks:false,
   exitingHubItems:new Map(), hubIdeaBusy:new Set(), hubCrossReply:null, draftIdeaTweak:null,
   messages:[], roomActivities:[], roomTasks:[], roomWorkState:null, roomStopEpochByRoom:{}, workMenuOpen:false, expandedDoneStagesByTask:{}, selectedTaskIdByRoom:{}, draftTaskByRoom:{}, roomDrawerMode:'plan', optimisticRoomWork:{}, roomWorkEpoch:{}, roomSuspendedRuns:[], activityTickerIndex:0, mobileRoom:false, draftReplies:{}, drafts:{}, draftTargets:{}, draftAttachments:{},
@@ -63,6 +63,17 @@ export const composerKey = (roomId, nodeId = activeNodeId()) => JSON.stringify([
 
 export const newClientId = () => globalThis.crypto?.randomUUID?.() || `web-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 export const roomPath = id => '/api/rooms/' + encodeURIComponent(id);
+export const workspaceById = id => {
+  if (!id) return null;
+  const host = (state.workspaces || []).find(item => item.id === id);
+  if (host) return host;
+  for (const r of [...(state.rooms || []), ...(state.archivedRooms || [])]) {
+    if (r?.room_workspace?.id === id) return r.room_workspace;
+    const att = (r?.attached_workspaces || []).find(item => item?.id === id);
+    if (att) return att;
+  }
+  return null;
+};
 export const refKey = ref => ref && JSON.stringify([ref.kind, ref.id]);
 export const sameRef = (left, right) => !!left && !!right && left.kind === right.kind &&
   (left.kind === 'workspace_file' ? left.workspace_id === right.workspace_id && left.path === right.path : left.id === right.id);

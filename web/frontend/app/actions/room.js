@@ -40,12 +40,21 @@ export const roomActions = {
     return submitDraftGroupMessage(item.prompt);
   },
   'select-draft-workspace'({ id }) {
-    ui.draftWorkspaceId = id || '';
-    ui.menu = null;
+    if (!id) {
+      ui.draftWorkspaceIds = [];
+      ui.menu = null;
+      return render();
+    }
+    const list = Array.isArray(ui.draftWorkspaceIds) ? [...ui.draftWorkspaceIds] : [];
+    const idx = list.indexOf(id);
+    if (idx >= 0) list.splice(idx, 1);
+    else list.push(id);
+    ui.draftWorkspaceIds = list;
     return render();
   },
   'clear-draft-workspace'() {
-    ui.draftWorkspaceId = '';
+    ui.draftWorkspaceIds = [];
+    ui.menu = null;
     return render();
   },
   'edit-room'() { return openRoomEdit(); },

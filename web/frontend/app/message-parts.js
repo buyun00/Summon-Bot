@@ -1,7 +1,7 @@
 import { esc, icon } from './dom.js';
 import { botAvatar, messagePreview, nameOf } from './identity.js';
 import { renderSendStatus } from './outbox.js';
-import { activeNodeId, botById, refType, roomById, state, ui } from './state.js';
+import { activeNodeId, botById, refType, roomById, state, ui, workspaceById } from './state.js';
 
 export function botMention(id, label) {
   const bot = botById(id); if (!bot) return esc(label || nameOf(id));
@@ -10,7 +10,7 @@ export function botMention(id, label) {
 
 export function refLabel(ref) {
   if (ref.kind === 'workspace_file') {
-    const ws = (state.workspaces || []).find(item => item.id === ref.workspace_id);
+    const ws = workspaceById(ref.workspace_id);
     const name = String(ref.path || '').split('/').pop() || ref.path;
     return ws ? `${ws.name}/${ref.path}` : name;
   }

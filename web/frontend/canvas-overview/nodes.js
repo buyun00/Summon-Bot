@@ -15,6 +15,7 @@ function renderNodeInner(node) {
       liveCount ? `<em class="cv-stat-live">${liveCount} 进行中</em>` : execCount ? `${execCount} 条执行` : '',
       fileCount ? `${fileCount} 份资料` : '',
     ].filter(Boolean).join(' · ');
+    const attachedLabel = (room.attached_workspaces || []).map(w => w?.name).filter(Boolean).join(' · ');
     return `<div class="cv-node-body cv-room-node">
         <div class="cv-node-avatar">${groupAvatar(room, 44, '')}</div>
         <div class="cv-node-copy">
@@ -23,7 +24,7 @@ function renderNodeInner(node) {
             ${archived ? '<span class="cv-chip">已归档</span>' : ''}
             ${liveCount ? '<i class="cv-live-dot" title="有任务正在进行"></i>' : ''}
           </div>
-          ${room.workspace?.name ? `<div class="cv-node-sub">${icon('folder', 12)}<span>${esc(room.workspace.name)}</span></div>` : ''}
+          ${attachedLabel ? `<div class="cv-node-sub">${icon('folder', 12)}<span>${esc(attachedLabel)}</span></div>` : ''}
           <div class="cv-node-meta">${stats}</div>
         </div>
         <button type="button" class="cv-quick-btn" data-cv-enter-room="${esc(room.id)}" title="进入群聊" aria-label="进入 ${esc(room.name)}">${icon('arrow', 14)}</button>

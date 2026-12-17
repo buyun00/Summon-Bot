@@ -15,8 +15,28 @@ import { plain } from './exec-records.mjs';
 const envNameRe = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 function setServicePaths(env, secrets, {
-  dataRoot, botId, releaseRoot, originRoomId, nativeSearch, cognitionQuery, autonomousIsolation,
+  dataRoot, botId, releaseRoot, originRoomId, nativeSearch, cognitionQuery, autonomousIsolation, sessionWorkspaces,
 }) {
+  if (sessionWorkspaces?.roomWorkspace?.path) {
+    env.SUMMON_ROOM_WORKSPACE = sessionWorkspaces.roomWorkspace.path;
+  }
+  if (Array.isArray(sessionWorkspaces?.attachedWorkspaces) && sessionWorkspaces.attachedWorkspaces.length) {
+    if (sessionWorkspaces.attachedWorkspaces[0]?.path) {
+      env.SUMMON_CODE_WORKSPACE = sessionWorkspaces.attachedWorkspaces[0].path;
+    }
+    try {
+      env.SUMMON_ATTACHED_WORKSPACES = JSON.stringify(sessionWorkspaces.attachedWorkspaces.map(w => ({
+        id: w.id, name: w.name, path: w.path, write: w.write !== false,
+      })));
+    } catch {}
+  }
+  if (Array.isArray(sessionWorkspaces?.mountedWorkspaces) && sessionWorkspaces.mountedWorkspaces.length) {
+    try {
+      env.SUMMON_MOUNTED_WORKSPACES = JSON.stringify(sessionWorkspaces.mountedWorkspaces.map(w => ({
+        id: w.id, name: w.name, path: w.path, write: w.write !== false, role: w.role || 'attached',
+      })));
+    } catch {}
+  }
   if (dataRoot && !autonomousIsolation) {
     env.SUMMON_CAPABILITIES_DIR = capabilitiesDataRoot(dataRoot);
     env.SUMMON_KNOWLEDGE_DIR = knowledgeDataRoot(dataRoot);
@@ -88,7 +108,7 @@ function addBindings(rawEnv, env, secretsService, trackResolved, resolveEnvSlot)
   }
 }
 
-export function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId = null, releaseRoot = null, nativeSearch = null, originRoomId = null, secretsService = null, { cognitionQuery = null, autonomousIsolation = false } = {}) {
+export function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId = null, releaseRoot = null, nativeSearch = null, originRoomId = null, secretsService = null, { cognitionQuery = null, autonomousIsolation = false, sessionWorkspaces = null } = {}) {
   const env = cleanEnvironment();
   if (env.PYTHONUTF8 === undefined) env.PYTHONUTF8 = '1';
   if (env.PYTHONIOENCODING === undefined) env.PYTHONIOENCODING = 'utf-8';
@@ -121,7 +141,7 @@ export function buildSafeEnv(rawEnv, optionalEnv = null, dataRoot = null, botId 
     return undefined;
   };
   setServicePaths(env, secrets, {
-    dataRoot, botId, releaseRoot, originRoomId, nativeSearch, cognitionQuery, autonomousIsolation,
+    dataRoot, botId, releaseRoot, originRoomId, nativeSearch, cognitionQuery, autonomousIsolation, sessionWorkspaces,
   });
 
   // Autonomous experiments NEVER receive host optionalEnv/deploy/prod credentials!

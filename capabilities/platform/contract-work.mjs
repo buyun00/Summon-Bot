@@ -9,7 +9,7 @@ const executionRefOrId = { anyOf: [executionRef, text] };
 const mExecRef = { type: 'string', description: 'Session/conversation id or 8-char prefix (omit for your sole active session in this room).' };
 
 const sessionEngine = { type: 'string', description: 'Execution engine: "pi" (lightweight multi-step task, log/status/CI check, one-off script, or doc synthesis), "exec" (deterministic one-shot shell or Bot script), or any available session tool id listed in workbench_static.tools (e.g. "agy", "codex", "opencode", "claude-code", "grok-build", or custom ACP tools).' };
-const sessionWorkspace = { ...text, description: 'A workspace id from find(kind=workspace) or any absolute host directory path (e.g. D:\\Worktrees\\project).' };
+const sessionWorkspace = { ...text, description: 'Optional working directory (cwd) override: a workspace id ("room" / ws-room-<id> for this Room’s default workspace, an attached project workspace id, or any absolute host directory path). When omitted, defaults to the Room’s primary attached project workspace if configured, otherwise the Room’s default workspace. Both the Room default workspace and all attached workspaces are always mounted and open to Pi and work engines.' };
 const openSessionInput = object({
   engine: sessionEngine,
   tier: oneOf('fast', 'standard', 'deep'),

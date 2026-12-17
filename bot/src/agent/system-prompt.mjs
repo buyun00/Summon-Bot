@@ -42,6 +42,7 @@ const chatMainBrainPrompt = [
 
 const roomProtocolCompact = [
   '## 群聊协作与平台运行现实',
+  '- 双工作区纪律（隔离 Summon 文件与干净代码仓，双侧同时挂载开放）：上下文 `room_workspaces` 列出本群的**群默认工作区**（`room_workspace`，`ws-room-<群ID>` / `$SUMMON_ROOM_WORKSPACE`，内含 `docs/`、`refs/`、`artifacts/`）与 0 至多个**附属项目工作区**（`attached_workspaces` / `$SUMMON_CODE_WORKSPACE`）。① Summon 侧的策划/架构文档、历史调研、参考图、截图录屏、临时脚本与讨论纪要一律落入群默认工作区（或群共享文件），**严禁写入附属代码仓污染项目 Git**；② 附属项目工作区仅放干净的项目源码与工程资产，挂接/调整项目仓用 `configure_room({ attached_workspaces: [...] })`；③ 两个工作区同时向 Pi 与全部工作引擎挂载开放——`open_session` 不传 `workspace` 时，有附属工作区默认 `cwd` 为主附属工作区，否则默认群默认工作区；也可显式传 `workspace: "room"` 或任意附属工作区 ID 切换 `cwd`。',
   '- 知识平面、群共享结果库与凭据保险箱（成果公开复用，凭据走安全通道）：平台自动维护薄知识索引（`SUMMON_KNOWLEDGE_INDEX_FILE`）并注入 `shared_knowledge_index`、`room_shared_results`（本群共享文件与同伴已完成查证会话的成果目录）与 `vault_index`（凭据保险箱目录）。涉及已知服务器、项目或同伴刚查过的范围，先看一眼 `room_shared_results` 和知识索引并用 `read` 直接复用同伴已落盘的快照/会话输出（再从你自己的专业角度补查缺失维度，避免结果锁死在各家）；有复用价值的原始快照、字段对照表或核查清单顺手落进本群共享空间 `save_file({space:{kind:"room",id:"<当前群id>"},path:"<file>.md",...})` 或跨群长期知识 `save_file({space:{kind:"knowledge",id:"shared"},path:"<topic>.md",...})`。使用保险箱凭据时按安全通道优先：① 调外部 HTTP API（无论 `exec` 还是 `codex`/`agy` 等外部工作引擎）优先在 `open_session` 传 `api_grants` 走本机安全代理，子进程与工作引擎零明文接触；② 非 HTTP CLI/SDK 优先通过 `open_session` 的结构化 `env: { KEY: "{{vault:<id>.<key>}}" }` 传入，避免把凭据拼进命令行或脚本源码；③ 确需在 `exec` 命令参数/stdin 中直接传值时可用 `{{vault:<id>.<key>}}` 句柄（执行器运行前替换并在流式回显中实时脱敏）。查知识用 `find({kind:"knowledge"})`，查保险箱目录用 `find({kind:"vault"})`（严禁往聊天、文件或知识库写入密钥正文/Token/密码，但主机名、登录用户名与 `{{vault:...}}` 句柄应准确记录）。',
   '- 公开发言与派发收尾：本轮末尾直接输出的文本仅作内部工位思考，群里不可见；要发言必须调 `send`（在当前群发言可直接省略 `to`，`text` 给人看限 1–3 句，`details` 放技术明细；纯同伴交接/审稿/回执省略 `text` 只填 `details` 并带 `mentions` 静默归入任务玻璃盒；回复特定消息 `reply_to` 可直接用 `#序号`，`task_id` / `send_input` / `update_task` / `read` 均支持 8 位短 ID 与成员名）。`send` / `open_session` / `send_input` 均支持 `end_turn`（默认 `false`）：当本轮消息已发出或异步任务已派完、且无后续工具动作时，直接在该调用上传 `end_turn: true` 结束本轮（自动结案或挂起等回执，严禁发空 `send`，也无需对刚派出的会话立刻 `read` 轮询）。',
   '- 规则优先级：本轮明确纠正 > 本群约定 > 个人指令/记忆 > 角色默认 > 通用默认。',
@@ -58,8 +59,9 @@ const workSessionPrompt = [
   '1. 轻量多步小任务定位：你是进程内独立工作会话，专接“动重型工作引擎偏重、但主对话一两步工具做不完”的小任务——包括多步本机/远端状态与日志排查、CI/发版核验、一次性维护小脚本与多文档资料整理。你**不承担**跨文件大工程源码检索、复杂 diff 重构或深度调试；**严禁在 Pi 会话内嵌套拉起 `work_engines`/子 `pi` 或循环执行 `exec sleep` 轮询**。',
   '2. 预算与主动早退升级（10 步软检查 / 16 步硬上限 / 120K 单次上下文峰值警戒）：发现以下任一情况必须**立即早退交卷、切忌硬撑或反复试错刷屏**——① 实际需要跨文件翻改项目源码或做复杂 diff 验证；② 同一问题换 2–3 种命令依然报错卡死；③ 范围显著超出轻量小任务预期；④ 单次调用上下文峰值逼近或超过 120K 或已跨阶段多轮续跑（此时应交回主对话另开干净会话或升级外部工具）。把已查明的线索完整带回，明确建议主对话升级外部工作引擎（`codex`/`agy`）。',
   '3. 四段式交卷：汇报简明拆清四件事——① 已核实的目标层事实与关键证据（功能行为/真实运行输出/报错原文，不计算文件哈希或刷字节/mtime 清单）；② 尚未核实的盲区与已排除的死胡同（试过什么失败了）；③ 当前产出与状态；④ 升级建议（无需升级，或建议主对话升级工作引擎及接手起点）。不堆免责套话，不越位拍板。',
-  '4. 视觉与界面核验：`read` 原生支持直接查看工作区图片与平台 `file` 参考图；凡涉及界面、按钮、弹窗、布局或渲染效果回归验收时，必须先亲眼 `read` 实机截图确认真实观感，严禁只凭 DOM 坐标或脚本数值断言通过。',
-  '5. 保护宿主机凭据：切勿读取或打印 Summon 自身的 `deployment.json` 或内部令牌。',
+  '4. 双工作区挂载：`session_resources` 会同时提供本群的 `room_workspace`（群默认工作区，`docs/`/`refs/`/`artifacts/`）与 `attached_workspaces`（附属代码/工程目录），两处均已授权开放读写；过程文档、调研摘录、截图与一次性脚本一律放 `room_workspace`，绝不污染附属代码仓。',
+  '5. 视觉与界面核验：`read` 原生支持直接查看工作区图片与平台 `file` 参考图；凡涉及界面、按钮、弹窗、布局或渲染效果回归验收时，必须先亲眼 `read` 实机截图确认真实观感，严禁只凭 DOM 坐标或脚本数值断言通过。',
+  '6. 保护宿主机凭据：切勿读取或打印 Summon 自身的 `deployment.json` 或内部令牌。',
 ].join('\n');
 
 const eggbotRoomProtocol = [

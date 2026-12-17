@@ -117,20 +117,19 @@ export class TaskObserver {
     const leadId = this.platform.tasks?.stewardBotId?.(room) || room.lead_bot_id || null;
     const leadName = leadId ? (this.platform.actorLabel?.(leadId) || leadId) : null;
     const hostProfile = readHostProfile(this.platform.dataRoot).content.trim().slice(0, 1200);
-    const wsRecord = room.workspace?.id
-      ? this.platform.workspaceRecords?.().find(w => w.id === room.workspace.id)
-      : null;
+    const roomWs = this.platform.roomWorkspaces?.(roomId) || { roomWorkspace: null, attachedWorkspaces: [] };
+    const attachedWsList = roomWs.attachedWorkspaces || [];
     let projectDocExcerpt = readRoomMemory(this.platform.dataRoot, roomId).content.trim().slice(0, 1200);
     if (!projectDocExcerpt) {
       try {
         const candidates = (this.platform.knowledge?.list?.() || []).filter(item => item.path.startsWith('projects/'));
         const norm = v => String(v || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
-        const wsNorm = norm(wsRecord?.name);
+        const wsNorms = attachedWsList.map(w => norm(w?.name)).filter(s => s.length >= 2);
         const roomNorm = norm(room.name);
         const exactMatches = candidates.filter(doc => {
           const stem = norm(doc.path.replace(/^projects\//, '').replace(/\.[^.]+$/, ''));
           const title = norm(doc.title);
-          return (wsNorm.length >= 2 && (stem === wsNorm || title === wsNorm))
+          return wsNorms.some(wsNorm => stem === wsNorm || title === wsNorm)
             || (roomNorm.length >= 2 && (stem === roomNorm || title === roomNorm));
         });
         if (exactMatches.length === 1) {
@@ -143,7 +142,8 @@ export class TaskObserver {
       type: 'room_observer_anchor',
       room_name: room.name || String(room.id).slice(0, 8),
       ...(leadName ? { lead_bot: leadName } : {}),
-      ...(wsRecord ? { project_workspace: { id: wsRecord.id, name: wsRecord.name, path: wsRecord.path } } : {}),
+      ...(roomWs.roomWorkspace ? { room_workspace: { id: roomWs.roomWorkspace.id, name: roomWs.roomWorkspace.name, path: roomWs.roomWorkspace.path } } : {}),
+      ...(attachedWsList.length ? { attached_workspaces: attachedWsList.map(w => ({ id: w.id, name: w.name, path: w.path })) } : {}),
       ...(projectDocExcerpt ? { project_context: projectDocExcerpt } : {}),
       knowledge_index_file: knowledgeIndexPath(this.platform.dataRoot),
       ...(hostProfile ? { host_red_lines: hostProfile } : {}),

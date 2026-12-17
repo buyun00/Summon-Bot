@@ -161,6 +161,38 @@ data class SummonPendingPrompt(
     }
 }
 
+data class SummonWorkspaceRef(
+    val id: String,
+    val name: String,
+    val path: String,
+    val write: Boolean = true,
+    val kind: String = "workspace",
+) {
+    fun toJson(): SummonJson = SummonJson.obj(
+        "kind" to SummonJson.Str(kind),
+        "id" to SummonJson.Str(id),
+        "name" to SummonJson.Str(name),
+        "path" to SummonJson.Str(path),
+        "write" to SummonJson.Bool(write),
+    )
+
+    companion object {
+        fun parse(json: SummonJson): SummonWorkspaceRef? {
+            if (json.obj == null) return null
+            val id = json["id"].string?.takeIf { it.isNotEmpty() } ?: return null
+            val path = json["path"].string.orEmpty()
+            val name = json["name"].string?.takeIf { it.isNotBlank() } ?: id
+            return SummonWorkspaceRef(
+                id = id,
+                name = name,
+                path = path,
+                write = json["write"].bool != false,
+                kind = json["kind"].string ?: "workspace",
+            )
+        }
+    }
+}
+
 data class SummonRoom(
     val id: String,
     val name: String,
@@ -174,6 +206,8 @@ data class SummonRoom(
     val archivable: Boolean = false,
     val archivedAt: String? = null,
     val leadBotId: String? = null,
+    val roomWorkspace: SummonWorkspaceRef? = null,
+    val attachedWorkspaces: List<SummonWorkspaceRef> = emptyList(),
     val initiativePolicy: String? = null,
     val roomPresentation: String? = null,
     val autoTitlePending: Boolean = false,
@@ -206,6 +240,8 @@ data class SummonRoom(
         "archivable" to SummonJson.Bool(archivable),
         "archived_at" to archivedAt.strOrNull(),
         "lead_bot_id" to leadBotId.strOrNull(),
+        "room_workspace" to (roomWorkspace?.toJson() ?: SummonJson.Null),
+        "attached_workspaces" to SummonJson.Arr(attachedWorkspaces.map(SummonWorkspaceRef::toJson)),
         "initiative_policy" to initiativePolicy.strOrNull(),
         "room_presentation" to roomPresentation.strOrNull(),
         "auto_title_pending" to SummonJson.Bool(autoTitlePending),
@@ -234,6 +270,8 @@ data class SummonRoom(
             createdAt = json["createdAt"].string,
             updatedAt = json["updatedAt"].string,
             leadBotId = json["lead_bot_id"].string,
+            roomWorkspace = SummonWorkspaceRef.parse(json["room_workspace"]),
+            attachedWorkspaces = json["attached_workspaces"].array.orEmpty().mapNotNull(SummonWorkspaceRef::parse),
             initiativePolicy = json["initiative_policy"].string,
             roomPresentation = json["room_presentation"].string,
             autoTitlePending = json["auto_title_pending"].bool == true,

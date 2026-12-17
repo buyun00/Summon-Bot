@@ -35,8 +35,39 @@ function selectEngine(platform, args, context) {
   return { engine, work_engine };
 }
 
+function buildMountedWorkspaces(roomWs, primaryWorkspace, readOnly = false) {
+  const byKey = new Map();
+  const norm = p => (typeof p === 'string' && p ? (process.platform === 'win32' ? p.toLowerCase() : p) : '');
+  const push = item => {
+    if (!item?.id || !item?.path) return;
+    const key = norm(item.path) || item.id;
+    if (byKey.has(key)) return;
+    byKey.set(key, {
+      id: item.id,
+      name: item.name || item.id,
+      path: item.path,
+      write: readOnly ? false : item.write !== false,
+      role: item.role || (item.room_workspace ? 'room_default' : 'attached'),
+    });
+  };
+  if (roomWs?.roomWorkspace) push({ ...roomWs.roomWorkspace, role: 'room_default' });
+  for (const att of (roomWs?.attachedWorkspaces || [])) push({ ...att, role: 'attached' });
+  if (primaryWorkspace?.ref?.id && primaryWorkspace?.path) {
+    push({
+      id: primaryWorkspace.ref.id,
+      name: primaryWorkspace.name || primaryWorkspace.ref.id,
+      path: primaryWorkspace.path,
+      write: primaryWorkspace.write,
+      role: primaryWorkspace.role || (primaryWorkspace.room_workspace ? 'room_default' : 'attached'),
+    });
+  }
+  return [...byKey.values()];
+}
+
 function prepareResources(platform, args, context, project_room, engine) {
-  const roomWorkspace = project_room && platform.store.get('rooms', project_room.id)?.workspace;
+  const roomWs = project_room
+    ? (platform.roomWorkspaces?.(project_room.id) || { roomWorkspace: null, attachedWorkspaces: [], all: [] })
+    : { roomWorkspace: null, attachedWorkspaces: [], all: [] };
   const projectContext = { ...context, project_room };
   const selected = [...(args.resource_refs || [])];
   if (selected.some(ref => !['workspace', 'workspace_file', 'file', 'event'].includes(ref?.kind))) {
@@ -49,7 +80,7 @@ function prepareResources(platform, args, context, project_room, engine) {
   }
   const inherited = context.session?.workspace?.path;
   const isInternalDeep = args.internal_deep_discuss === true;
-  if (isInternalDeep && !roomWorkspace && !args.workspace) {
+  if (isInternalDeep && !roomWs.attachedWorkspaces.length && !roomWs.roomWorkspace && !args.workspace) {
     const safeKey = String(project_room?.id || context.conversation?.space?.id || 'general')
       .replace(/[^a-zA-Z0-9_-]/g, '')
       .slice(0, 16) || 'general';
@@ -61,20 +92,35 @@ function prepareResources(platform, args, context, project_room, engine) {
     ])).values()];
     return {
       roomWorkspace: null,
+      attachedWorkspaces: [],
+      mountedWorkspaces: [],
       workspace: { path: scratchDir, root: scratchDir, write: false, ref: null },
       resource_refs,
     };
   }
+  const primaryDefault = roomWs.attachedWorkspaces[0]?.id || roomWs.roomWorkspace?.id || null;
   const fallbackWorkspace = platform.workspaceRecords()[0]?.id;
-  const workspaceSelection = args.workspace ?? (inherited || roomWorkspace || fallbackWorkspace);
+  const workspaceSelection = args.workspace ?? (isInternalDeep ? primaryDefault : (inherited || primaryDefault || fallbackWorkspace));
   if (engine !== 'pi' && !workspaceSelection) reject('workspace_required', `Specify a working directory for ${engine}`, 409);
-  const workspace = workspaceSelection ? platform.workspace(workspaceSelection, projectContext) : null;
-  if (workspace && !selected.some(ref => sameRef(ref, workspace.ref))) selected.push(workspace.ref);
+  const resolvedWorkspace = workspaceSelection ? platform.workspace(workspaceSelection, projectContext) : null;
+  const workspace = resolvedWorkspace && isInternalDeep ? { ...resolvedWorkspace, write: false } : resolvedWorkspace;
+  const mountedWorkspaces = buildMountedWorkspaces(roomWs, workspace, isInternalDeep);
+  if (workspace?.ref && !selected.some(ref => sameRef(ref, workspace.ref))) selected.push(workspace.ref);
+  for (const mounted of mountedWorkspaces) {
+    const ref = { kind: 'workspace', id: mounted.id };
+    if (!selected.some(item => sameRef(item, ref))) selected.push(ref);
+  }
   const resource_refs = [...new Map(selected.map(ref => [
     ref.kind === 'workspace_file' ? keyOf(ref.kind, ref.workspace_id, ref.path) : keyOf(ref.kind, ref.id),
     ref,
   ])).values()];
-  return { roomWorkspace, workspace, resource_refs };
+  return {
+    roomWorkspace: roomWs.roomWorkspace,
+    attachedWorkspaces: roomWs.attachedWorkspaces,
+    mountedWorkspaces,
+    workspace,
+    resource_refs,
+  };
 }
 
 function selectModel(platform, args, context, actor, engine) {
@@ -148,7 +194,7 @@ function createSession(platform, args, context, call, {
   owner_conversation_id, work_summary, selected, resources, modelConfig, policy, stop_epoch, nowIso,
 }) {
   const { engine, work_engine } = selected;
-  const { roomWorkspace, workspace, resource_refs } = resources;
+  const { roomWorkspace, attachedWorkspaces = [], mountedWorkspaces = [], workspace, resource_refs } = resources;
   const { bot, rawRequestedTier, piTier, model, binding } = modelConfig;
   const {
     access, explicitTaskId, sourceKind, mandateId, experimentId, lockedGateForOpen,
@@ -184,7 +230,9 @@ function createSession(platform, args, context, call, {
       ...(explicitTaskId ? { task_id: explicitTaskId } : {}),
       pending_input: [],
       created_at: nowIso, updated_at: nowIso,
-      ...(roomWorkspace && resource_refs.some(ref => sameRef(ref, roomWorkspace)) ? { room_workspace_id: roomWorkspace.id } : {}),
+      ...(roomWorkspace ? { room_workspace: { id: roomWorkspace.id, name: roomWorkspace.name, path: roomWorkspace.path, write: roomWorkspace.write !== false } } : {}),
+      ...(attachedWorkspaces.length ? { attached_workspaces: attachedWorkspaces.map(w => ({ id: w.id, name: w.name, path: w.path, write: w.write !== false })) } : {}),
+      ...(mountedWorkspaces.length ? { mounted_workspaces: mountedWorkspaces } : {}),
       execution_actor: actor, submitted_by: actor, model, model_binding: binding,
       instructions: sharing ? '' : context.session?.instructions ?? bot?.instructions ?? '',
       ...(engine === 'pi' ? { built_in_role: sharing ? null : (context.session ? context.session.built_in_role : bot.built_in_role) ?? null } : {}),
@@ -215,7 +263,7 @@ export function prepareSession(platform, args, context, call, options) {
   const space = args.space ?? context.session?.space ?? actor;
   const sharing = options.sharing(actor, space);
   const group_work = platform.roomWork.scope(args, context, sharing, space);
-  const project_room = platform.projectRoom(context) ?? (sharing && space.kind === 'room' && platform.store.get('rooms', space.id)?.mode === 'group' ? space : null);
+  const project_room = platform.projectRoom(context) ?? (sharing && space.kind === 'room' && platform.store.get('rooms', space.id) ? space : null);
   const resources = prepareResources(platform, args, context, project_room, engine);
   const modelConfig = selectModel(platform, args, context, actor, engine);
   const origin_room = context.session?.origin_room ??

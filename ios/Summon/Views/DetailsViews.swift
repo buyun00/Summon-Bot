@@ -50,6 +50,9 @@ struct RoomDetailsView: View {
                     if room.isGroup || directBot == nil {
                         memberGrid(room)
                     }
+                    if room.room_workspace != nil || room.isGroup {
+                        roomWorkspacesCard(room)
+                    }
 
                     // Project Playbook ("项目活规矩") for regular project group rooms
                     if room.isProjectPlaybookRoom {
@@ -275,6 +278,70 @@ struct RoomDetailsView: View {
             .padding(.vertical, 16)
             .background(SummonTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 22))
             .overlay { RoundedRectangle(cornerRadius: 22).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
+        }
+    }
+
+    @ViewBuilder
+    private func roomWorkspacesCard(_ room: SummonRoom) -> some View {
+        let attached = room.attached_workspaces ?? []
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("双工作区")
+                    .summonFont(.footnote, weight: .semibold)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if room.isGroup && canEdit {
+                    Button("配置") { editing = true }
+                        .summonFont(.caption)
+                }
+            }
+            .padding(.horizontal, 6)
+
+            VStack(alignment: .leading, spacing: 10) {
+                if let rw = room.room_workspace {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("群默认工作区（文档/参考/产出）")
+                            .summonFont(.caption2, weight: .semibold)
+                            .foregroundStyle(.secondary)
+                        Text(rw.path)
+                            .summonFont(.caption)
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                    }
+                }
+                if room.isGroup {
+                    if room.room_workspace != nil {
+                        Rectangle().fill(SummonTheme.hairline).frame(height: 0.6)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("附属项目工作区（代码/工程）")
+                            .summonFont(.caption2, weight: .semibold)
+                            .foregroundStyle(.secondary)
+                        if attached.isEmpty {
+                            Text("未挂载（当前仅使用群默认工作区）")
+                                .summonFont(.caption)
+                                .foregroundStyle(.tertiary)
+                        } else {
+                            ForEach(attached) { ws in
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(ws.name)
+                                        .summonFont(.caption, weight: .semibold)
+                                        .foregroundStyle(.primary)
+                                    Text(ws.path)
+                                        .summonFont(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(SummonTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 20))
+            .overlay { RoundedRectangle(cornerRadius: 20).stroke(SummonTheme.bubbleStroke, lineWidth: 0.7) }
         }
     }
 
@@ -632,13 +699,68 @@ private struct RoomEditView: View {
     @State private var members: Set<String> = []
     @State private var initiativePolicy = "important_only"
     @State private var roomPresentation = "work"
+    @State private var availableWorkspaces: [SummonJSONValue] = []
+    @State private var attachedWorkspaceIDs: Set<String> = []
+    @State private var workspacesLoaded = false
     @State private var busy = false
     @State private var error: String?
+
+    private var selectableWorkspaces: [SummonJSONValue] {
+        availableWorkspaces.filter { item in
+            let id = item["id"].stringValue
+            return !id.isEmpty && (item["write"].bool != false || attachedWorkspaceIDs.contains(id))
+        }
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 TextField("名称", text: $name)
+                if let rw = room.room_workspace {
+                    Section {
+                        Text(rw.path)
+                            .summonFont(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    } header: {
+                        Text("群默认工作区（自动分配）")
+                    } footer: {
+                        Text("存放本群 Summon 协作文档（docs/）、参考资料（refs/）与临时产出（artifacts/），自动向 Pi 与工作引擎挂载开放。")
+                    }
+                }
+                if room.isGroup {
+                    Section {
+                        if !workspacesLoaded {
+                            ProgressView()
+                        } else if selectableWorkspaces.isEmpty {
+                            Text("暂无可选宿主机目录，可先在工作区设置中添加项目目录。")
+                                .summonFont(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(selectableWorkspaces, id: \.prettyPrinted) { item in
+                                let wsID = item["id"].stringValue
+                                let wsName = item["name"].stringValue.isEmpty ? wsID : item["name"].stringValue
+                                let wsPath = item["path"].stringValue
+                                Toggle(isOn: Binding(get: { attachedWorkspaceIDs.contains(wsID) }, set: {
+                                    if $0 { attachedWorkspaceIDs.insert(wsID) } else { attachedWorkspaceIDs.remove(wsID) }
+                                })) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(wsName)
+                                        if !wsPath.isEmpty {
+                                            Text(wsPath)
+                                                .summonFont(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("附属项目工作区（代码/工程目录，可多选）")
+                    } footer: {
+                        Text("仅放干净的项目源码与工程资产，与群默认工作区同时挂载开放。")
+                    }
+                }
                 Section("主动探索与提醒策略") {
                     Picker("探索策略", selection: $initiativePolicy) {
                         Text("重要变化（默认）").tag("important_only")
@@ -673,12 +795,16 @@ private struct RoomEditView: View {
                         Task {
                             defer { busy = false }
                             do {
+                                let orderedAttached: [String]? = room.isGroup && workspacesLoaded
+                                    ? selectableWorkspaces.map { $0["id"].stringValue }.filter { attachedWorkspaceIDs.contains($0) }
+                                    : nil
                                 try await store.updateRoom(
                                     room,
                                     name: name,
                                     members: members.sorted(),
                                     initiativePolicy: initiativePolicy,
-                                    roomPresentation: roomPresentation
+                                    roomPresentation: roomPresentation,
+                                    attachedWorkspaceIDs: orderedAttached
                                 )
                                 dismiss()
                             }
@@ -692,6 +818,14 @@ private struct RoomEditView: View {
                 members = Set(room.members)
                 initiativePolicy = room.resolvedInitiativePolicy
                 roomPresentation = room.resolvedRoomPresentation
+                attachedWorkspaceIDs = Set((room.attached_workspaces ?? []).map(\.id))
+            }
+            .task(id: room.id) {
+                guard room.isGroup else { workspacesLoaded = true; return }
+                if let list = try? await store.list("/api/workspaces") {
+                    availableWorkspaces = list
+                }
+                workspacesLoaded = true
             }
         }
     }

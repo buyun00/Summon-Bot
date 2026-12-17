@@ -124,7 +124,7 @@ export class KnowledgeManager {
    * - evergreen: root cross-project docs only (path + title, sorted stably by path, max 20)
    * - projectDocs: projects/<slug>/* docs matching current room/workspace/projectMemory references (path + title, max 10)
    */
-  listForContext({ roomName = '', workspaceName = '', workspacePath = '', projectMemoryContent = '', maxEvergreen = 20, maxProject = 10 } = {}) {
+  listForContext({ roomName = '', workspaceName = '', workspacePath = '', workspaces = [], projectMemoryContent = '', maxEvergreen = 20, maxProject = 10 } = {}) {
     const all = this.list();
     const evergreenAll = all
       .filter(item => !item.path.startsWith('projects/'))
@@ -140,10 +140,16 @@ export class KnowledgeManager {
       if (slug) explicitSlugs.add(slug);
     }
 
-    const wsBase = workspacePath ? String(workspacePath).replace(/\\/g, '/').split('/').filter(Boolean).pop() || '' : '';
-    const wsAnchors = [workspaceName, wsBase]
-      .map(norm)
-      .filter(s => s.length >= 3);
+    const baseName = p => (p ? String(p).replace(/\\/g, '/').split('/').filter(Boolean).pop() || '' : '');
+    const rawWsTerms = [workspaceName, baseName(workspacePath)];
+    if (Array.isArray(workspaces)) {
+      for (const ws of workspaces) {
+        if (!ws) continue;
+        if (ws.name) rawWsTerms.push(ws.name);
+        if (ws.path) rawWsTerms.push(baseName(ws.path));
+      }
+    }
+    const wsAnchors = [...new Set(rawWsTerms.map(norm).filter(s => s.length >= 3))];
     const roomNorm = norm(roomName);
 
     const matchedProjectDocs = projectAll.filter(item => {

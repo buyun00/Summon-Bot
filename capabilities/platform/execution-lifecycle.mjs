@@ -234,12 +234,14 @@ export class ExecutionLifecycle {
 
   #sessionDependsOn(session, ref) {
     const resources = session.resource_refs ?? [];
+    const mounted = Array.isArray(session.mounted_workspaces) ? session.mounted_workspaces : [];
     if (ref.kind === 'bot') return sameIdentity(session.execution_actor, ref) &&
       (ref.model_ids.includes(session.model_binding?.connection_id ?? session.model?.connection_id) ||
         ref.workspace_ids.includes(session.workspace_ref?.id) ||
+        mounted.some(item => item?.id && ref.workspace_ids.includes(item.id)) ||
         resources.some(item => item.kind === 'workspace' && ref.workspace_ids.includes(item.id)));
     if (ref.kind === 'model') return session.model_binding?.connection_id === ref.id || session.model?.connection_id === ref.id;
-    if (ref.kind === 'workspace') return sameRef(session.workspace_ref, ref) || resources.some(item => sameRef(item, ref));
+    if (ref.kind === 'workspace') return sameRef(session.workspace_ref, ref) || mounted.some(item => item?.id === ref.id) || resources.some(item => sameRef(item, ref));
     if (ref.kind !== 'room') return false;
     if (sameRef(session.space, ref) || sameRef(session.project_room, ref) || (!session.sharing && sameRef(session.origin_room, ref))) return true;
     return resources.some(item => {

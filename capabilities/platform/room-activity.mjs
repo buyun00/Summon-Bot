@@ -29,7 +29,7 @@ function describeRoomWriteActivity(name, args) {
     if (args.title) parts.push(`改名「${args.title}」`);
     if (args.add_members?.length) parts.push(`拉入 ${args.add_members.length} 位成员`);
     if (args.remove_members?.length) parts.push(`移除 ${args.remove_members.length} 位成员`);
-    if (args.workspace !== undefined) parts.push('变更工作区');
+    if (args.attached_workspaces !== undefined) parts.push('变更附属工作区');
     return { summary: `更新群配置${parts.length ? `（${parts.join('、')}）` : ''}` };
   }
   return { summary: `执行 ${name}` };
@@ -182,7 +182,8 @@ export class RoomActivity {
     }
     const details = describeRoomWriteActivity(name, args);
     if (name === 'open_session' && !details.workspace) {
-      const roomWsId = this.store.get('rooms', roomId)?.workspace?.id || null;
+      const room = this.store.get('rooms', roomId);
+      const roomWsId = room?.attached_workspaces?.[0]?.id || (roomId ? `ws-room-${roomId}` : null);
       if (roomWsId) details.workspace = roomWsId;
     }
     const activity = this.#record(roomId, {

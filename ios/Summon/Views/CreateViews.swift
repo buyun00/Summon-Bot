@@ -188,7 +188,7 @@ struct NewGroupDraftView: View {
     let onCreated: (SummonRoom) -> Void
     @State private var draftText = ""
     @State private var workspaces: [SummonJSONValue] = []
-    @State private var selectedWorkspaceID: String?
+    @State private var selectedWorkspaceIDs: [String] = []
     @State private var busy = false
     @State private var errorMessage: String?
     @FocusState private var inputFocused: Bool
@@ -206,9 +206,13 @@ struct NewGroupDraftView: View {
         workspaces.filter { $0["write"].bool != false && !$0["id"].stringValue.isEmpty }
     }
 
-    private var selectedWorkspaceName: String? {
-        guard let selectedWorkspaceID else { return nil }
-        return writableWorkspaces.first { $0["id"].stringValue == selectedWorkspaceID }?["name"].string
+    private var selectedWorkspaceLabel: String {
+        let names = selectedWorkspaceIDs.compactMap { id in
+            writableWorkspaces.first { $0["id"].stringValue == id }?["name"].string
+        }
+        if names.isEmpty { return "挂载附属工作区（可选）" }
+        if names.count == 1 { return "附属工作区：\(names[0])" }
+        return "附属工作区：\(names[0]) 等 \(names.count) 个"
     }
 
     private var canSend: Bool {
@@ -284,20 +288,25 @@ struct NewGroupDraftView: View {
                             ForEach(writableWorkspaces, id: \.prettyPrinted) { item in
                                 let wsID = item["id"].stringValue
                                 let wsName = item["name"].stringValue.isEmpty ? wsID : item["name"].stringValue
+                                let isPicked = selectedWorkspaceIDs.contains(wsID)
                                 Button {
-                                    selectedWorkspaceID = wsID
+                                    if let idx = selectedWorkspaceIDs.firstIndex(of: wsID) {
+                                        selectedWorkspaceIDs.remove(at: idx)
+                                    } else {
+                                        selectedWorkspaceIDs.append(wsID)
+                                    }
                                 } label: {
-                                    Label(wsName, systemImage: selectedWorkspaceID == wsID ? "checkmark" : "folder")
+                                    Label(wsName, systemImage: isPicked ? "checkmark" : "folder")
                                 }
                             }
-                            if selectedWorkspaceID != nil {
+                            if !selectedWorkspaceIDs.isEmpty {
                                 Divider()
-                                Button("暂不绑定目录", role: .destructive) { selectedWorkspaceID = nil }
+                                Button("清空附属工作区", role: .destructive) { selectedWorkspaceIDs.removeAll() }
                             }
                         } label: {
-                            Label(selectedWorkspaceName.map { "目录：\($0)" } ?? "绑定项目目录（可选）", systemImage: "folder")
+                            Label(selectedWorkspaceLabel, systemImage: "folder")
                                 .summonFont(.caption, weight: .medium)
-                                .foregroundStyle(selectedWorkspaceID == nil ? .secondary : .primary)
+                                .foregroundStyle(selectedWorkspaceIDs.isEmpty ? .secondary : .primary)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
                                 .background(SummonTheme.surface, in: Capsule())
@@ -361,10 +370,10 @@ struct NewGroupDraftView: View {
         do {
             let room = try await store.createConversationalGroup(
                 text: trimmed,
-                workspaceID: selectedWorkspaceID
+                attachedWorkspaceIDs: selectedWorkspaceIDs
             )
             draftText = ""
-            selectedWorkspaceID = nil
+            selectedWorkspaceIDs.removeAll()
             onCreated(room)
         } catch {
             errorMessage = error.localizedDescription

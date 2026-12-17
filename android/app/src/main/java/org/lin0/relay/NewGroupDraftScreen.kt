@@ -90,7 +90,7 @@ private val newGroupSuggestions = listOf(
 private class NewGroupDraft {
     var draftText by mutableStateOf("")
     var workspaces by mutableStateOf<List<SummonJson>>(emptyList())
-    var selectedWorkspaceId by mutableStateOf<String?>(null)
+    var selectedWorkspaceIds by mutableStateOf<List<String>>(emptyList())
     var workspaceMenuOpen by mutableStateOf(false)
     var busy by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
@@ -113,9 +113,14 @@ fun NewGroupDraftScreen(
     val writableWorkspaces = remember(draft.workspaces) {
         draft.workspaces.filter { it["write"].bool != false && !it["id"].string.isNullOrEmpty() }
     }
-    val selectedWorkspaceName = remember(writableWorkspaces, draft.selectedWorkspaceId) {
-        draft.selectedWorkspaceId?.let { id ->
+    val selectedWorkspaceLabel = remember(writableWorkspaces, draft.selectedWorkspaceIds) {
+        val names = draft.selectedWorkspaceIds.mapNotNull { id ->
             writableWorkspaces.firstOrNull { it["id"].string == id }?.get("name")?.string ?: id
+        }
+        when (names.size) {
+            0 -> "挂载附属工作区（可选）"
+            1 -> "附属工作区：${names[0]}"
+            else -> "附属工作区：${names[0]} 等 ${names.size} 个"
         }
     }
 
@@ -132,9 +137,9 @@ fun NewGroupDraftScreen(
         draft.error = null
         scope.launch {
             try {
-                val room = store.createConversationalGroup(trimmed, draft.selectedWorkspaceId)
+                val room = store.createConversationalGroup(trimmed, draft.selectedWorkspaceIds)
                 draft.draftText = ""
-                draft.selectedWorkspaceId = null
+                draft.selectedWorkspaceIds = emptyList()
                 onCreated(room.id)
             } catch (failure: Exception) {
                 draft.error = failure.localizedMessage ?: "创建群聊失败"
@@ -153,7 +158,7 @@ fun NewGroupDraftScreen(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            WorkspacePicker(draft, writableWorkspaces, selectedWorkspaceName)
+            WorkspacePicker(draft, writableWorkspaces, selectedWorkspaceLabel)
             GroupDescription(store, draft, ::startGroup)
         }
     }
@@ -259,13 +264,14 @@ private fun ColumnScope.DraftSuggestions(
 }
 
 @Composable
-private fun WorkspacePicker(draft: NewGroupDraft, writableWorkspaces: List<SummonJson>, selectedWorkspaceName: String?) {
+private fun WorkspacePicker(draft: NewGroupDraft, writableWorkspaces: List<SummonJson>, selectedWorkspaceLabel: String) {
     val palette = LocalSummonPalette.current
+    val hasSelected = draft.selectedWorkspaceIds.isNotEmpty()
     if (writableWorkspaces.isNotEmpty()) {
         Box {
             Surface(
                 shape = CircleShape,
-                color = if (draft.selectedWorkspaceId != null) palette.selectionBg else palette.glassPill,
+                color = if (hasSelected) palette.selectionBg else palette.glassPill,
                 border = BorderStroke(0.7.dp, palette.bubbleStroke),
                 modifier = Modifier.clip(CircleShape).clickable(enabled = !draft.busy) { draft.workspaceMenuOpen = true },
             ) {
@@ -276,9 +282,9 @@ private fun WorkspacePicker(draft: NewGroupDraft, writableWorkspaces: List<Summo
                 ) {
                     Icon(Icons.Filled.Folder, null, tint = palette.textSecondary, modifier = Modifier.size(15.dp))
                     Text(
-                        selectedWorkspaceName?.let { "目录：$it" } ?: "绑定项目目录（可选）",
+                        selectedWorkspaceLabel,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (draft.selectedWorkspaceId != null) MaterialTheme.colorScheme.onSurface else palette.textSecondary,
+                        color = if (hasSelected) MaterialTheme.colorScheme.onSurface else palette.textSecondary,
                     )
                 }
             }
@@ -286,24 +292,28 @@ private fun WorkspacePicker(draft: NewGroupDraft, writableWorkspaces: List<Summo
                 writableWorkspaces.forEach { ws ->
                     val wsId = ws["id"].string.orEmpty()
                     val wsName = ws["name"].string?.takeIf { it.isNotBlank() } ?: wsId
+                    val isPicked = wsId in draft.selectedWorkspaceIds
                     DropdownMenuItem(
                         text = { Text(wsName) },
                         leadingIcon = {
-                            Icon(if (draft.selectedWorkspaceId == wsId) Icons.Filled.Check else Icons.Filled.Folder, null)
+                            Icon(if (isPicked) Icons.Filled.Check else Icons.Filled.Folder, null)
                         },
                         onClick = {
-                            draft.selectedWorkspaceId = wsId
-                            draft.workspaceMenuOpen = false
+                            draft.selectedWorkspaceIds = if (isPicked) {
+                                draft.selectedWorkspaceIds - wsId
+                            } else {
+                                draft.selectedWorkspaceIds + wsId
+                            }
                         },
                     )
                 }
-                if (draft.selectedWorkspaceId != null) {
+                if (hasSelected) {
                     HorizontalDivider(color = palette.hairline)
                     DropdownMenuItem(
-                        text = { Text("暂不绑定目录") },
+                        text = { Text("清空附属工作区") },
                         leadingIcon = { Icon(Icons.Filled.Close, null) },
                         onClick = {
-                            draft.selectedWorkspaceId = null
+                            draft.selectedWorkspaceIds = emptyList()
                             draft.workspaceMenuOpen = false
                         },
                     )

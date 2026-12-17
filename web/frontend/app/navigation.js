@@ -48,14 +48,14 @@ export async function submitDraftGroupMessage(rawText) {
   ui.creatingRoomBusy = true;
   render();
   const generation = ui.nodeGeneration;
-  const workspace = ui.draftWorkspaceId || '';
+  const attachedWorkspaces = Array.isArray(ui.draftWorkspaceIds) ? ui.draftWorkspaceIds.filter(Boolean) : [];
   try {
     const room = await api('/api/rooms', 'POST', {
       members: [],
       mode: 'group',
       auto_title: true,
       skip_welcome: true,
-      ...(workspace ? { workspace } : {}),
+      ...(attachedWorkspaces.length ? { attached_workspaces: attachedWorkspaces } : {}),
     });
     if (generation !== ui.nodeGeneration) return;
     const latestBots = await readList('/api/bots').catch(() => null);
@@ -64,7 +64,7 @@ export async function submitDraftGroupMessage(rawText) {
     if (!state.rooms.some(item => item.id === room.id)) state.rooms.push(room);
     ui.creatingRoom = false;
     ui.creatingRoomBusy = false;
-    ui.draftWorkspaceId = '';
+    ui.draftWorkspaceIds = [];
     ui.drafts[composerKey(DRAFT_ROOM_ID)] = '';
     ui.navigationSeq++;
     ui.roomId = room.id;
@@ -109,7 +109,7 @@ export function resetNodeView(nodeId) {
   ui.messagesRoomId = null; ui.messages = []; ui.historyCursor = null; ui.listPages = {};
   ui.roomTasks = []; ui.roomWorkState = null; ui.roomStopEpochByRoom = {}; ui.workMenuOpen = false; ui.roomActivities = []; ui.roomSuspendedRuns = []; ui.roomExecutions = [];
   ui.roomWakeups = []; ui.roomWebhooks = []; ui.roomFiles = [];
-  ui.optimisticRoomWork = {}; ui.roomWorkEpoch = {}; ui.protocolReady = false; ui.draftWorkspaceId = '';
+  ui.optimisticRoomWork = {}; ui.roomWorkEpoch = {}; ui.protocolReady = false; ui.draftWorkspaceIds = [];
   ui.creatingRoomBusy = false;
   window.SummonSecretInput?.close();
   const snap = window.SummonHub?.state.nodeSnapshots.get(nodeId);

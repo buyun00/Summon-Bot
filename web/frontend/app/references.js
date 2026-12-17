@@ -6,7 +6,7 @@ import { nameOf } from './identity.js';
 import { renderReference } from './message-parts.js';
 import { field, selectField } from './modals.js';
 import { navigate, selectRoom } from './navigation.js';
-import { attachmentDrafts, composerKey, newClientId, refType, roomById, roomPath, state, ui } from './state.js';
+import { attachmentDrafts, composerKey, newClientId, refType, roomById, roomPath, state, ui, workspaceById } from './state.js';
 
 export async function addReference() {
   const room = roomById(ui.roomId);
@@ -18,8 +18,23 @@ export async function addReference() {
   if (workspaces.length) state.workspaces = workspaces;
   if (ui.roomId !== room.id) return;
   const options = [{ value:'',label:'选择平台资料' }, ...items.map(item => ({ value:item.id, label:item.name || item.path }))];
-  const wsOptions = [{ value:'', label:'选择授权工作区（活文件引用）' }, ...workspaces.map(ws => ({ value: ws.id, label: `${ws.name} (${ws.path})` }))];
-  const defaultWs = room.workspace?.id || workspaces[0]?.id || '';
+  const wsOptions = [{ value:'', label:'选择授权工作区（活文件引用）' }];
+  const seenWsIds = new Set();
+  if (room.room_workspace?.id) {
+    seenWsIds.add(room.room_workspace.id);
+    wsOptions.push({ value: room.room_workspace.id, label: `[群默认工作区] ${room.room_workspace.name} (${room.room_workspace.path})` });
+  }
+  for (const att of (room.attached_workspaces || [])) {
+    if (!att?.id || seenWsIds.has(att.id)) continue;
+    seenWsIds.add(att.id);
+    wsOptions.push({ value: att.id, label: `[附属工作区] ${att.name} (${att.path})` });
+  }
+  for (const ws of workspaces) {
+    if (!ws?.id || seenWsIds.has(ws.id)) continue;
+    seenWsIds.add(ws.id);
+    wsOptions.push({ value: ws.id, label: `${ws.name} (${ws.path})` });
+  }
+  const defaultWs = room.room_workspace?.id || room.attached_workspaces?.[0]?.id || workspaces[0]?.id || '';
   openModal('添加资料或工作区文件引用','',
     selectField('平台资料','file',options,'') +
     field('或填写平台文件 ID','file_id','',{ placeholder:'可引用的平台文件 ID' }) +
@@ -188,7 +203,7 @@ export async function openReference(ref) {
     const rawDownloadUrl = `/api/workspaces/${encodeURIComponent(ref.workspace_id)}/file?path=${encodeURIComponent(ref.path)}`;
     const downloadUrl = window.SummonHub?.apiPath?.(rawDownloadUrl) || rawDownloadUrl;
     const previewUrl = `${downloadUrl}&preview=1`;
-    const ws = (state.workspaces || []).find(item => item.id === ref.workspace_id);
+    const ws = workspaceById(ref.workspace_id);
     const fileName = ref.path.split('/').pop() || ref.path;
     let contentLength = 0;
     try {

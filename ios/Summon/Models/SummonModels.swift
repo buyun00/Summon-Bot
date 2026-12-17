@@ -551,6 +551,14 @@ struct SummonPendingPrompt: Codable, Equatable, Sendable {
     var isStrongConfirm: Bool { ["confirm", "permission", "secret"].contains(kind) }
 }
 
+struct SummonWorkspaceRef: Codable, Identifiable, Equatable, Hashable, Sendable {
+    var kind: String? = "workspace"
+    var id: String
+    var name: String
+    var path: String
+    var write: Bool? = true
+}
+
 struct SummonRoom: Codable, Identifiable, Equatable, Sendable {
     var deletable: Bool?
     var archivable: Bool?
@@ -560,6 +568,8 @@ struct SummonRoom: Codable, Identifiable, Equatable, Sendable {
     var mode: String?
     var members: [String]
     var lead_bot_id: String?
+    var room_workspace: SummonWorkspaceRef? = nil
+    var attached_workspaces: [SummonWorkspaceRef]? = nil
     var initiative_policy: String? = nil
     var room_presentation: String? = nil
     var auto_title_pending: Bool? = nil

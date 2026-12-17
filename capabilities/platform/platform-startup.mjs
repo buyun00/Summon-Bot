@@ -57,6 +57,7 @@ export class PlatformStartup {
     this.capabilities.ensureDefaults();
     this.knowledge.ensureRoot();
     const { changed } = this.store.transaction(() => this.manager.ensureDefaults());
+    this.getRoom().ensureRoomsMigrated?.();
     this.getRoom().ensureMaintenanceRoom({ defaultWorkspaceId: defaultWs?.id || null });
     this.getRoom().ensureSummonHubRoom();
     this.store.transaction(() => {

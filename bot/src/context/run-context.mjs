@@ -82,10 +82,12 @@ export function authorizationView(runtime, context, conversation, inbox, run) {
     runtime.platform.room.rooms(context.actor.id).map(room => room.ref).sort((left, right) => left.id.localeCompare(right.id));
   const scope = [conversation.space, rooms, view.resources ?? [], scopeGrants(access)];
   const projectRoom = runtime.platform.projectRoom(view);
-  const projectWorkspace = projectRoom && runtime.platform.store.get('rooms', projectRoom.id)?.workspace;
-  if (projectWorkspace) {
-    const grant = runtime.platform.workspaceRecords().find(item => sameRef(projectWorkspace, { kind: 'workspace', id: item.id }));
-    scope.push({ project_room: projectRoom.id, workspace: projectWorkspace.id, path: grant?.path, write: grant?.write });
+  const roomWs = projectRoom ? runtime.platform.roomWorkspaces?.(projectRoom.id) : null;
+  if (roomWs?.all?.length) {
+    scope.push({
+      project_room: projectRoom.id,
+      workspaces: roomWs.all.map(item => ({ id: item.id, path: item.path, write: item.write, role: item.role })),
+    });
   }
   const observation = conversation.kind === 'room' && conversation.space.kind === 'room' &&
     runtime.platform.deliveries.roomObservation(context.actor.id, conversation.space.id);
@@ -141,8 +143,31 @@ export async function contextBoundary(runtime, job) {
   const roomRecord = conversation.kind === 'room' && conversation.space.kind === 'room'
     ? runtime.platform.store.get('rooms', conversation.space.id)
     : null;
-  if (roomRecord?.workspace) {
-    facts.push(textMessage({ type: 'project_workspace', room: conversation.space, workspace: roomRecord.workspace }));
+  if (roomRecord) {
+    const rw = runtime.platform.roomWorkspaces?.(roomRecord.id) || { roomWorkspace: null, attachedWorkspaces: [] };
+    if (rw.roomWorkspace || rw.attachedWorkspaces.length) {
+      facts.push(textMessage({
+        type: 'room_workspaces',
+        room: conversation.space,
+        ...(rw.roomWorkspace ? {
+          room_workspace: {
+            kind: 'workspace',
+            id: rw.roomWorkspace.id,
+            name: rw.roomWorkspace.name,
+            path: rw.roomWorkspace.path,
+            write: true,
+          },
+        } : {}),
+        attached_workspaces: rw.attachedWorkspaces.map(w => ({
+          kind: 'workspace',
+          id: w.id,
+          name: w.name,
+          path: w.path,
+          write: w.write !== false,
+        })),
+        note: '每个群自带群默认工作区（docs/、refs/、artifacts/）用于存放 Summon 协作文档、参考资料、截图与临时产出；附属项目工作区仅放干净的项目源码与工程资产。两者同时挂载并向 Pi 与所有工作引擎开放；open_session 不传 workspace 时，有附属工作区默认 cwd 为主附属工作区，否则为群默认工作区。',
+      }));
+    }
   }
   if (roomRecord?.origin_room?.id) {
     const originRoomRecord = runtime.platform.store.get('rooms', roomRecord.origin_room.id);
@@ -218,8 +243,16 @@ export async function contextBoundary(runtime, job) {
     job.seenRoomSequence = Math.max(job.seenRoomSequence ?? 0, latestEnd);
     inbox.putRun({ id: runId, history_read_through: tailMessages.at(-1)?.event.id ?? history.at(-1)?.id ?? prefixSummary?.through ?? null });
   }
-  if (view.session && view.resources?.length) facts.push(textMessage({ type: 'session_resources', references: view.resources,
-    ...(view.session.workspace_ref && { workspace: view.session.workspace_ref, cwd: view.session.workspace.path, project_room: view.session.project_room }) }));
+  if (view.session && (view.resources?.length || view.session.mounted_workspaces?.length)) {
+    facts.push(textMessage({
+      type: 'session_resources',
+      references: view.resources ?? [],
+      ...(view.session.workspace_ref ? { workspace: view.session.workspace_ref, cwd: view.session.workspace?.path, project_room: view.session.project_room } : {}),
+      ...(view.session.room_workspace ? { room_workspace: view.session.room_workspace } : {}),
+      ...(Array.isArray(view.session.attached_workspaces) && view.session.attached_workspaces.length ? { attached_workspaces: view.session.attached_workspaces } : {}),
+      ...(Array.isArray(view.session.mounted_workspaces) && view.session.mounted_workspaces.length ? { mounted_workspaces: view.session.mounted_workspaces } : {}),
+    }));
+  }
   if (conversation.session_id) {
     history = runtime.sessionHistory(inbox, conversation, runId, view);
     const sources = runtime.platform.roomWork.readSources(runtime.platform.context(context));

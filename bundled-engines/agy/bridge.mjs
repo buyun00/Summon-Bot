@@ -69,6 +69,9 @@ function collectAddDirArgs(payload) {
     const abs = resolve(raw.trim());
     if (existsSync(abs)) dirs.add(abs);
   };
+  if (Array.isArray(payload.extra_dirs)) {
+    for (const dir of payload.extra_dirs) addDir(dir);
+  }
   if (typeof payload.session_resources_dir === 'string' && payload.session_resources_dir.trim()) {
     try { mkdirSync(payload.session_resources_dir.trim(), { recursive: true }); } catch {}
     addDir(payload.session_resources_dir);

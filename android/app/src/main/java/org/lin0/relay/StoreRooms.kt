@@ -21,10 +21,10 @@ suspend fun SummonStore.setAvatar(avatar: SummonAvatar, botID: String): SummonBo
     return SummonBot.parse(result).also(::upsertBot)
 }
 
-suspend fun SummonStore.createConversationalGroup(rawText: String, workspaceID: String? = null): SummonRoom {
+suspend fun SummonStore.createConversationalGroup(rawText: String, attachedWorkspaceIDs: List<String> = emptyList()): SummonRoom {
     val text = rawText.trim()
     if (text.isEmpty() || !protocolReady) throw SummonApiException.invalidResponse
-    val room = createRoom("", emptyList(), mode = "group", workspaceID = workspaceID, skipWelcome = true, autoTitle = true)
+    val room = createRoom("", emptyList(), mode = "group", attachedWorkspaceIDs = attachedWorkspaceIDs, skipWelcome = true, autoTitle = true)
     refresh()
     val leadId = room.leadBotId?.takeIf { id -> id in room.members && bots.firstOrNull { it.id == id }?.isPaused != true }
         ?: bots.firstOrNull { it.roleId == "group-lead" && !it.isPaused && it.id in room.members }?.id
@@ -44,19 +44,27 @@ suspend fun SummonStore.createConversationalGroup(rawText: String, workspaceID: 
     return room
 }
 
-private suspend fun SummonStore.createRoom(name: String, members: List<String>, mode: String, workspaceID: String? = null, skipWelcome: Boolean = false, autoTitle: Boolean = false): SummonRoom {
+private suspend fun SummonStore.createRoom(name: String, members: List<String>, mode: String, attachedWorkspaceIDs: List<String> = emptyList(), skipWelcome: Boolean = false, autoTitle: Boolean = false): SummonRoom {
+    val cleanedAttached = attachedWorkspaceIDs.filter { it.isNotEmpty() }
     val body = SummonJson.Obj(buildMap {
         put("members", members.toJsonStrings())
         put("mode", SummonJson.Str(mode))
         if (name.isNotEmpty()) put("title", SummonJson.Str(name))
-        if (!workspaceID.isNullOrEmpty()) put("workspace", SummonJson.Str(workspaceID))
+        if (cleanedAttached.isNotEmpty()) put("attached_workspaces", cleanedAttached.toJsonStrings())
         if (skipWelcome) put("skip_welcome", SummonJson.Bool(true))
         if (autoTitle) put("auto_title", SummonJson.Bool(true))
     })
     return SummonRoom.parse(request("/api/rooms", "POST", body, newID())).also(::upsertRoom)
 }
 
-suspend fun SummonStore.updateRoom(room: SummonRoom, name: String, members: List<String>, initiativePolicy: String? = null, roomPresentation: String? = null) {
+suspend fun SummonStore.updateRoom(
+    room: SummonRoom,
+    name: String,
+    members: List<String>,
+    initiativePolicy: String? = null,
+    roomPresentation: String? = null,
+    attachedWorkspaceIDs: List<String>? = null,
+) {
     val title = name.trim()
     changeRoom(room, buildMap {
         if (title.isNotEmpty() && title != room.name) put("title", SummonJson.Str(title))
@@ -65,6 +73,9 @@ suspend fun SummonStore.updateRoom(room: SummonRoom, name: String, members: List
         }
         if (!roomPresentation.isNullOrBlank() && roomPresentation != room.resolvedRoomPresentation) {
             put("room_presentation", SummonJson.Str(roomPresentation))
+        }
+        if (attachedWorkspaceIDs != null && attachedWorkspaceIDs != room.attachedWorkspaces.map { it.id }) {
+            put("attached_workspaces", attachedWorkspaceIDs.toJsonStrings())
         }
         put("add_members", members.filterNot { it in room.members }.toJsonStrings())
         put("remove_members", room.members.filter { it != "user" && it !in members }.toJsonStrings())

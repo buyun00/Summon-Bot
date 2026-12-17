@@ -83,13 +83,15 @@ export function activeAllRoomSessions(executions, roomId) {
 export function activeWorkspaceWriteSessions(executions, { roomId = null, workspacePath = null, workspaceId = null, botId = null, excludeSessionId = null } = {}) {
   let targetWsPath = normalizeWorkspacePath(workspacePath || '');
   let targetWsId = typeof workspaceId === 'string' && workspaceId.trim() ? workspaceId.trim() : null;
-  let roomWsPath = '';
-  let roomWsId = null;
+  const roomWsIds = new Set();
+  const roomWsPaths = new Set();
   if (roomId && !targetWsPath && !targetWsId) {
-    const room = executions.store.get('rooms', roomId);
-    roomWsId = room?.workspace?.id || null;
-    const wsRec = roomWsId ? executions.platform.workspaceRecords?.().find(item => item.id === roomWsId) : null;
-    roomWsPath = normalizeWorkspacePath(wsRec?.path || '');
+    const rw = executions.platform.roomWorkspaces?.(roomId);
+    for (const item of (rw?.all || [])) {
+      if (item?.id) roomWsIds.add(item.id);
+      const norm = normalizeWorkspacePath(item?.path || '');
+      if (norm) roomWsPaths.add(norm);
+    }
   }
   const readContext = botId ? { actor: { kind: 'bot', id: botId } } : null;
   const items = [];
@@ -106,8 +108,8 @@ export function activeWorkspaceWriteSessions(executions, { roomId = null, worksp
     } else if (roomId) {
       matched = s.origin_room?.id === roomId
         || s.project_room?.id === roomId
-        || Boolean(roomWsId && sWsId && roomWsId === sWsId)
-        || Boolean(roomWsPath && sWsPath && roomWsPath === sWsPath);
+        || Boolean(sWsId && roomWsIds.has(sWsId))
+        || Boolean(sWsPath && roomWsPaths.has(sWsPath));
     } else {
       matched = true;
     }

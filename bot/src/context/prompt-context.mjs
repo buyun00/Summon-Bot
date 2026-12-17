@@ -369,9 +369,9 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
   const duty = builtInInstructions(binding.built_in_role, conversation.bot_id, roomId);
   const currentFolderBundle = collectBotContextBundle(platform.dataRoot, conversation.bot_id);
   const effectiveRoomRec = effectiveRoomId ? platform.store.get('rooms', effectiveRoomId) : null;
-  const boundWs = effectiveRoomRec?.workspace?.id
-    ? platform.workspaceRecords?.().find(w => w.id === effectiveRoomRec.workspace.id)
-    : null;
+  const effectiveRoomWs = effectiveRoomRec ? platform.roomWorkspaces?.(effectiveRoomRec.id) : null;
+  const attachedWsList = effectiveRoomWs?.attachedWorkspaces || [];
+  const primaryAttachedWs = attachedWsList[0] || null;
   const currentProjectMemory = effectiveRoomId ? readRoomMemory(platform.dataRoot, effectiveRoomId).content.trim() : '';
 
   const alreadyHasMemoryFact = sameRun.some(message => message.runtime_fact && message.content[0]?.text?.startsWith('{"type":"bot_memory"'));
@@ -426,8 +426,9 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
   if (platform.knowledge && !alreadyHasSharedKnowledgeFact) {
     const split = platform.knowledge.listForContext({
       roomName: effectiveRoomRec?.name || '',
-      workspaceName: boundWs?.name || '',
-      workspacePath: boundWs?.path || '',
+      workspaceName: primaryAttachedWs?.name || '',
+      workspacePath: primaryAttachedWs?.path || '',
+      workspaces: attachedWsList,
       projectMemoryContent: currentProjectMemory,
       maxEvergreen: 20,
       maxProject: 10,

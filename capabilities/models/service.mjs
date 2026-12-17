@@ -140,7 +140,7 @@ export class ModelConnections {
       let roomHasWorkspace = hasWorkspace;
       if (roomHasWorkspace === null && roomId) {
         const room = this.platform?.store?.get?.('rooms', roomId);
-        roomHasWorkspace = Boolean(room?.workspace);
+        roomHasWorkspace = Boolean(room?.attached_workspaces?.length);
       }
       const actor = bot?.id ? { kind: 'bot', id: bot.id } : null;
       const baseConv = bot ? this.resolveForBot(bot, 'conversation') : resolveBotModelSelection(cat, { mode: 'follow_default' }, 'conversation');
