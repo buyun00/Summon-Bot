@@ -165,6 +165,22 @@ test('draining, cancellation and stale controls precede fast-read space checks',
   assert.deepEqual(events, []);
 });
 
+test('deep discussion uses room membership and live bot controls without a persisted conversation', t => {
+  const { access, events, store } = fixture(t);
+  const source = { conversation_kind: 'deep_engine', event_ids: ['question'], space: room };
+  const ctx = access.assertRunAllowed({ actor: worker, origin: source, input_refs: [file] });
+  assert.deepEqual(ctx.conversation, { id: '["deep_engine","worker","r"]', kind: 'deep_engine', bot_id: worker.id, space: room });
+  assert.equal(ctx.session, null);
+  assert.deepEqual(ctx.resource_refs, []);
+  assert.deepEqual(events, []);
+  assert.throws(() => access.context({ actor: worker, origin: { ...source, event_ids: undefined } }),
+    { code: 'runtime_origin_required', status: 403 });
+  assert.throws(() => access.assertRunAllowed({ ...ctx, controls: [{ target: worker, control_version: 0 }] }),
+    { code: 'revision_conflict' });
+  store.save('rooms', { ...room, mode: 'group', members: [lead.id] });
+  assert.throws(() => access.assertRunAllowed(ctx), { code: 'room_forbidden', status: 403 });
+});
+
 test('session authority handles shared rooms, revoked principals, Pi model bindings and workspace paths', t => {
   const { access, store, session } = fixture(t);
   const revoked = { code: 'session_authority_revoked', status: 403 };

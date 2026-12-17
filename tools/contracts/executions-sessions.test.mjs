@@ -104,6 +104,31 @@ test('opening a work engine sanitizes caller paths, binds one lease, and preserv
   assert.deepEqual(topics(), ['authorize', 'reserve', 'acquire', 'bind', 'authorize', 'bind']);
 });
 
+for (const action of ['open', 'continue']) {
+  for (const [access, internal, allowed] of [['read', true, true], ['read', false, false], ['write', true, false]]) {
+    const label = (internal ? 'internal' : 'ordinary') + ' session with ' + access + ' access';
+    test('deep discussion ' + (allowed ? 'can ' : 'cannot ') + action + ' an ' + label, async t => {
+      const deep = { actor: worker, conversation: { kind: 'deep_engine', space: room, bot_id: worker.id } };
+      const { x, platform, topics } = fixture(t, { access, internal_deep_discuss: internal });
+      platform.prepareSession = () => x.record(target);
+      platform.exec.open = platform.exec.input = ({ beforeSubmit }) => {
+        beforeSubmit();
+        return { status: 'running' };
+      };
+      const result = action === 'open'
+        ? x.open({ input: 'review', access, internal_deep_discuss: internal }, deep, call)
+        : x.submit({ target, input: 'review', kind: 'next' }, deep, call);
+      if (allowed) {
+        assert.equal((await result).status, 'running');
+        assert.ok(topics().includes('reserve'));
+      } else {
+        await assert.rejects(result, { code: 'deep_engine_read_only', status: 403 });
+        assert.ok(!topics().includes('reserve'));
+      }
+    });
+  }
+}
+
 test('Pi opening augments user context and only permits control of descendant sessions', async t => {
   const { x, save, platform, calls } = fixture(t, { engine: 'pi' });
   platform.prepareSession = () => x.record(target);
