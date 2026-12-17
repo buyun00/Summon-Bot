@@ -72,7 +72,7 @@ export async function execute(run, { expect, until }) {
     logs.items.some(l => l.result?.event_id === one.body.event_id));
 
   // Remove ordinary recipients in this isolated group to exercise the separate no-target branch.
-  for (const id of [bots.lead, bots.egg]) {
+  for (const id of Object.values(bots)) {
     const bot = await api.get('/bots/' + id);
     await api.request('/bots/' + id, 'PATCH', { revision: bot.revision, enabled: false });
   }

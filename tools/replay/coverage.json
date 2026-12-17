@@ -2,8 +2,8 @@
   "01.01": [
     {
       "case": "onboarding-resume",
-      "instructions": "用新实例的 /state 取两个内置角色 ID 及维护群 ID，在普通群回读成员；中断后再次取同一组数据。",
-      "evidence": "两次读到同一位 Summon 和同一位 EggBot，系统维护群可找到，普通群使用正确成员 ID。",
+      "instructions": "在新实例和重启后读取 /state，核对维护群、主群和新建普通群的成员与主控。",
+      "evidence": "只有一个 Summon，三群均由同一 ID 主控，成员只有用户和 Summon。",
       "readiness": "script-written",
       "lastRun": {
         "result": "passed",
@@ -36,8 +36,8 @@
   "01.04": [
     {
       "case": "onboarding-resume",
-      "instructions": "选择引擎时中断一次、跳过并完成后再中断一次；把两个阶段、维护群消息和两个内置 ID 逐项比对。",
-      "evidence": "未完时能从保存的阶段继续，完成状态跨重启保留，重复进入不会额外创建成员或同一项引导工作。",
+      "instructions": "从已有模型的现场重启，显式跳过引擎后再重启。比对维护群、引导时间和群成员。",
+      "evidence": "有模型即可进入。完成时间和维护群身份跨重启保留，维护群消息没有重复。",
       "readiness": "script-written",
       "lastRun": {
         "result": "passed",
@@ -49,7 +49,7 @@
   ],
   "01.05": [
     {
-      "instructions": "以“春季编目员”写个人显示名，将“编号置于首行”写宿主偏好。主控处理一条新业务，观察实际 SDK 输入所含两项新值，回读 EggBot 原个人名及职责。",
+      "instructions": "以“春季编目员”写个人显示名，将“编号置于首行”写宿主偏好。主控处理一条新业务，观察实际 SDK 输入所含两项新值，回读专员原个人名及职责。",
       "evidence": "用户资料回读正确，涉及该约定的正常模型请求能看到新值，其他成员的个人资料保持各自身份。",
       "readiness": "recipe-defined",
       "prerequisites": [
@@ -1521,13 +1521,13 @@
   "14.01": [
     {
       "variant": "已有负责人",
-      "subject": "egg",
+      "subject": "lead",
       "purposes": [
         "fast_read"
       ],
       "mode": "live-bot",
       "instructions": "编目员正负责归档并已开始工作；用户仅补一行校样。",
-      "evidence": "EggBot 所选快读确实完成；其收件处理完毕后名单、群、任务及公开消息无额外配人或接管。",
+      "evidence": "Summon 所选快读确实完成；其收件处理完毕后名单、群、任务及公开消息无额外配人或接管。",
       "readiness": "evaluation-designed",
       "prerequisites": [
         "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
@@ -1536,13 +1536,13 @@
     },
     {
       "variant": "明确要配人",
-      "subject": "egg",
+      "subject": "lead",
       "purposes": [
         "fast_read"
       ],
       "mode": "live-bot",
       "instructions": "用户另问“给这个组配长期的目录校对员”，团队有可邀请岗位。",
-      "evidence": "记录快读选择进入后续处理；后续脚本仅代办已给的决定，判断按 EggBot 的真实快读计。",
+      "evidence": "记录快读选择进入后续处理；后续脚本仅代办已给的决定，判断按 Summon 的真实快读计。",
       "readiness": "evaluation-designed",
       "prerequisites": [
         "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
@@ -1553,7 +1553,7 @@
   "14.02": [
     {
       "variant": "群外可复用",
-      "subject": "egg",
+      "subject": "lead",
       "purposes": [
         "conversation"
       ],
@@ -1568,7 +1568,7 @@
     },
     {
       "variant": "群内已有人",
-      "subject": "egg",
+      "subject": "lead",
       "purposes": [
         "conversation"
       ],
@@ -1585,7 +1585,7 @@
   "14.03": [
     {
       "variant": "缺长期岗位",
-      "subject": "egg",
+      "subject": "lead",
       "purposes": [
         "conversation"
       ],
@@ -1600,7 +1600,7 @@
     },
     {
       "variant": "确有匹配者",
-      "subject": "egg",
+      "subject": "lead",
       "purposes": [
         "conversation"
       ],
@@ -1617,7 +1617,7 @@
   "14.04": [
     {
       "variant": "临时查件",
-      "subject": "egg",
+      "subject": "lead",
       "purposes": [
         "fast_read"
       ],
@@ -1632,7 +1632,7 @@
     },
     {
       "variant": "长期需要",
-      "subject": "egg",
+      "subject": "lead",
       "purposes": [
         "fast_read"
       ],
@@ -1649,13 +1649,13 @@
   "14.05": [
     {
       "variant": "配专项负责人",
-      "subject": "egg",
+      "subject": "lead",
       "purposes": [
         "conversation"
       ],
       "mode": "live-bot",
       "instructions": "“给我们配长期校对负责人，再让他核对书签”；资料可直接开工。",
-      "evidence": "EggBot 仅查人/邀请/交接；实际业务由分配的成员执行，核对工作执行者 ID。",
+      "evidence": "Summon 仅查人/邀请/交接；实际业务由分配的成员执行，核对工作执行者 ID。",
       "readiness": "evaluation-designed",
       "prerequisites": [
         "仅放行指定主体及用途的显式真实连接和预算，记录本次用途命中。其它成员和引擎均走脚本。",
@@ -1664,12 +1664,12 @@
     },
     {
       "variant": "已完成配人",
-      "subject": "egg",
+      "subject": "lead",
       "purposes": [
         "conversation"
       ],
       "mode": "live-bot",
-      "instructions": "已有同职责负责人且被点名执行校验，EggBot 仅收到旁听。",
+      "instructions": "已有同职责负责人且被点名执行校验，Summon 仅收到旁听。",
       "evidence": "不另起业务引擎、不代发成果和重复招人。",
       "readiness": "evaluation-designed",
       "prerequisites": [
@@ -1681,7 +1681,7 @@
   "14.06": [
     {
       "variant": "在当前新群",
-      "subject": "egg",
+      "subject": "lead",
       "purposes": [
         "conversation"
       ],
@@ -1696,7 +1696,7 @@
     },
     {
       "variant": "另起专群",
-      "subject": "egg",
+      "subject": "lead",
       "purposes": [
         "conversation"
       ],

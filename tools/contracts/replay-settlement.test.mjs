@@ -3,7 +3,7 @@ import test from 'node:test';
 import { settled } from '../replay/observe.mjs';
 
 function fixture() {
-  const bots = { lead: 'lead-id', egg: 'egg-id' };
+  const bots = { lead: 'lead-id', peer: 'peer-id' };
   const session = {
     kind: 'session', id: 'session', engine: 'codex', status: 'completed', access: 'read',
     origin_message_id: 'question', origin_room: { id: 'r' }, execution_actor: { id: bots.lead },
@@ -18,11 +18,11 @@ function fixture() {
     id: botId + purpose, botId, roomId: 'r', purpose, status: 'succeeded', httpStatus: 200, connectionId: 'conn',
   })));
   const job = {
-    alias: 'lookup', room: 'room', messageId: 'question', send: { client_id: 'client' },
+    alias: 'lookup', fast_read: { lead: 'main', peer: 'quiet' }, room: 'room', messageId: 'question', send: { client_id: 'client' },
     starts: [{ callId: call.id }], dispatch: { engine: session.engine, access: session.access },
     expect: { contains: 'private', session_status: session.status, engine_starts: 1 },
     terminal: { id: 'receipt', time: '2026-01-01' },
-    hits: new Set(['lead.fast_read', 'egg.fast_read', 'dispatch', 'receipt.send']),
+    hits: new Set(['lead.fast_read', 'peer.fast_read', 'dispatch', 'receipt.send']),
   };
   const routes = {
     '/rooms/r/messages?limit=100': { messages },
@@ -32,12 +32,12 @@ function fixture() {
     '/calls/send': { tool: 'send', status: 'completed', result: { message: { id: 'answer' } }, source_event_ids: ['receipt'] },
     '/usage?period=all&limit=100&offset=0': { requests },
     '/events/question/deliveries': { deliveries },
-    '/events/answer/deliveries': { deliveries: [{ bot_id: bots.egg, status: 'processed' }] },
+    '/events/answer/deliveries': { deliveries: [{ bot_id: bots.peer, status: 'processed' }] },
   };
   const connection = { connection_id: 'conn' };
   const run = {
     rooms: { room: { id: 'r' } }, jobs: [job], bots, opt: { mode: 'scripted' }, baseline: new Set(),
-    bindings: { lead: { fast_read: connection, conversation: connection }, egg: { fast_read: connection } },
+    bindings: { lead: { fast_read: connection, conversation: connection }, peer: { fast_read: connection } },
     globalBindings: {}, note() {}, live: () => false,
     api: { get: async path => { assert.ok(routes[path], path); return routes[path]; } },
   };
@@ -59,14 +59,14 @@ test('settlement distinguishes missing and open return waits and clears the reas
 
 test('settlement reports missing and unprocessed recipients without copying message content', async () => {
   const { run, deliveries } = fixture();
-  const egg = deliveries.pop();
+  const peer = deliveries.pop();
   deliveries[0].status = 'received';
   assert.equal(await settled(run), false);
   assert.equal(run.last.pending.message_id, 'question');
-  assert.deepEqual(run.last.pending.missing, ['egg-id']);
+  assert.deepEqual(run.last.pending.missing, ['peer-id']);
   assert.deepEqual(run.last.pending.deliveries.map(d => d.status), ['received']);
   assert.doesNotMatch(JSON.stringify(run.last), /private text/);
-  deliveries.push(egg);
+  deliveries.push(peer);
   assert.equal(await settled(run), false);
   deliveries[0].status = 'processed';
   assert.equal(await settled(run), true);

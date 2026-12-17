@@ -25,7 +25,7 @@ The disposable gateway permits the declared Codex bridge in a case workspace. It
 
 | Case | Observation |
 | --- | --- |
-| report-lookup | Lead and EggBot receive the user message. One real read-only Codex dispatch produces a receipt. The lead extracts the code from that call's terminal model input and sends it once in its source room. |
+| report-lookup | Summon and an explicitly added specialist both receive and evaluate the message. Only Summon replies. One real read-only Codex dispatch produces a receipt. The lead extracts the code from that call's terminal model input and sends it once in its source room. |
 | report-reverse | Two distinct workspaces and call IDs reach a wait before either engine completes. The south delivery releases the north engine. A retry and a stream reconnect preserve both results. |
 | report-retry | Retrying before and after completion returns the same message and user call. Exactly one engine starts. |
 | engine-refusal | The bridge returns a failed outcome. The lead reports the reason from its receipt. |
@@ -38,7 +38,7 @@ Each YAML job defines a user action, per-member fast-read decisions, a tool or d
 
 ## Proactive assistance and background work
 
-The `release` suite adds goal revisions, case retention and return digests to its original eight cases for a total of 11. The first seven cases below form `proactive`. Reflection, observation and consolidation form `background`. Manual GitHub Actions accept either a suite or a case name in `selection`. Release runs also include the missing-receipt negative control.
+In addition to the original eight cases, goal revisions, case retention and return digests, `release` checks single-lead restarts, archive and restore across rooms sharing a project, and specialist reuse with separate conversations. See the [suite definitions](cases/suites.yaml). The first seven cases below form `proactive`. Reflection, observation and consolidation form `background`. Manual GitHub Actions accept either a suite or a case name in `selection`. Release runs also include the missing-receipt negative control.
 
 | Case | Observable criterion |
 | --- | --- |
@@ -60,13 +60,13 @@ Only a procedure declaring both `modes: [scripted]` and `drive_idle: true` can c
 
 ## Procedure cases
 
-Declare `kind: procedure`, `procedure: <slug>` and `rooms` in a case YAML for workflows such as member revisions, messages or interactive cards. The isolated driver loads a fresh instance of `tools/replay/procedures/<slug>.mjs` per case. Export `async execute(run, controls)`. Use the actual `run.rooms[alias].id/workspaceId/path` and `run.bots.lead/egg`. Successful JSON calls use `run.api.get(path)`, `post(path, body)` or `request(path, method, body)`. To observe an expected failure, use `controls.http(method, path, body?)` which returns status, body and a headers object. Omit the leading `/api` from paths.
+Declare `kind: procedure`, `procedure: <slug>` and `rooms` in a case YAML for workflows such as member revisions, messages or interactive cards. The isolated driver loads a fresh instance of `tools/replay/procedures/<slug>.mjs` per case. Export `async execute(run, controls)`. Use the actual `run.rooms[alias].id/roomWorkspaceId/workspaceId/path` and `run.bots.lead`. Successful JSON calls use `run.api.get(path)`, `post(path, body)` or `request(path, method, body)`. To observe an expected failure, use `controls.http(method, path, body?)` which returns status, body and a headers object. Omit the leading `/api` from paths.
 
 Call `controls.expect(label, condition, evidence?)` at least once to record an observed business assertion. Use `controls.until(label, asyncProbe)` for event-driven readback, `controls.reconnect()` to reconnect the user stream, and `controls.restart()` to restart the gateway with its database. Use `controls.incomplete(reason)` if an external prerequisite is missing. The driver applies the same usage and process limits to each case.
 
 Optionally export `scriptModel(run, {bot, purpose, request, signal})` to handle the actual SDK request. Return `{text}`, `tool(name, args, request)` from protocol.mjs, `{httpStatus, body}`, or `{frames: [{delta, finish_reason?, usage?}], end: 'done' | 'eof' | 'disconnect'}`. Returning undefined uses quiet per-message fast reads and scripted background replies. An unhandled conversation fails. Export `scriptEngine(run, {start, input, startCall, worker, signal})` to return an array of engine events in response to actual protocol input.
 
-Declare a specialist with `bots: {curator: {name, public_duty, instructions}}` and set `rooms.<alias>.members: [lead, egg, curator]` on the relevant rooms. Read the generated ID from `run.bots.curator`; select that role with `--bot curator`. Omitting members creates a room with lead and egg. A live-only case can declare `modes: [live-bot]`.
+Declare a specialist with `bots: {curator: {name, public_duty, instructions}}` and set `rooms.<alias>.members: [lead, curator]` on the relevant rooms. Read the generated ID from `run.bots.curator`; select that role with `--bot curator`. Omitting members adds only Summon alongside the user. The automatic writable room workspace has its own `roomWorkspaceId`. The project mounted via `attached_workspaces` retains its `workspaceId` and write policy. A live-only case can declare `modes: [live-bot]`.
 
 ### Real Web, Hub and nodes
 

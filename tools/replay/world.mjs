@@ -44,7 +44,7 @@ export async function prepare(run, root, server) {
   run.bindings = {};
   run.observerBinding = routing.task_observer.connection_id;
   run.globalBindings = Object.fromEntries([...purposes,'task_observer','room_dream','gate'].map(p => [p, run.live('global',p) ? run.opt.connection : 'global-' + p]));
-  for (const alias of ['lead','egg',...Object.keys(run.spec.bots || {})]) {
+  for (const alias of ['lead', ...Object.keys(run.spec.bots || {})]) {
     const entries = {};
     for (const purpose of purposes) entries[purpose] = { connection_id: run.live(alias, purpose) ? run.opt.connection : script(alias, purpose) };
     run.bindings[alias] = entries;
@@ -74,11 +74,9 @@ export async function prepare(run, root, server) {
 export async function setup(run) {
   const { api } = run;
   const { bots } = await api.get('/state');
-  for (const [alias, role] of Object.entries({ lead: 'group-lead', egg: 'eggbot' })) {
-    const botsForRole = bots.filter(b => b.role_id === role);
-    requireThat(botsForRole.length === 1, 'scenario', 'Cannot bind built-in role ' + role);
-    run.bots[alias] = botsForRole[0].id;
-  }
+  const leads = bots.filter(b => b.role_id === 'group-lead');
+  requireThat(leads.length === 1, 'behavior', 'Expected one Summon lead on first boot, found ' + leads.length);
+  run.bots.lead = leads[0].id;
   for (const [alias, fixture] of Object.entries(run.spec.bots || {})) {
     const bot = await api.post('/bots', { name: fixture.name, public_duty: fixture.public_duty, instructions: fixture.instructions });
     requireThat(bot.id, 'scenario', 'Could not create specialist ' + alias);
@@ -99,11 +97,16 @@ export async function setup(run) {
   requireThat(engine.available && engine.script === 'replay-engine.mjs' && !engine.detected_path, 'scenario', 'Scripted Codex bridge is unavailable or resolves a host CLI');
   for (const room of Object.values(run.rooms)) {
     room.workspaceId = (await api.post('/workspaces', { name: room.workspace, path: room.path, write: room.write })).id;
-    const members = (room.members || ['lead','egg']).map(alias => run.bots[alias]);
+    const members = (room.members || ['lead']).map(alias => run.bots[alias]);
     const created = await api.post('/rooms', { mode: 'group', members, lead_bot: run.bots.lead,
-      title: room.title, workspace: room.workspaceId, skip_welcome: true });
+      title: room.title, attached_workspaces: [room.workspaceId], skip_welcome: true });
     room.id = created.id;
-    run.note('room.ready', { room: room.id, workspace: room.workspaceId });
+    const saved = (await api.get('/rooms/' + encodeURIComponent(room.id))).room;
+    room.roomWorkspaceId = saved.room_workspace?.id;
+    requireThat(room.roomWorkspaceId && room.roomWorkspaceId !== room.workspaceId && saved.room_workspace.write &&
+      saved.attached_workspaces?.length === 1 && saved.attached_workspaces[0].id === room.workspaceId &&
+      saved.attached_workspaces[0].write === room.write, 'behavior', 'Wrong room or attached workspace for ' + room.title);
+    run.note('room.ready', { room: room.id, room_workspace: room.roomWorkspaceId, attached: room.workspaceId });
   }
   console.log('Bindings', JSON.stringify({ ...run.bindings, global: run.globalBindings }));
 }

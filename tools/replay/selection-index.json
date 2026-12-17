@@ -568,7 +568,7 @@
       "conditionalNeighbors": []
     },
     {
-      "area": "EggBot 配人和组群的判断",
+      "area": "Summon 配人和组群的判断",
       "verification": "live-bot",
       "topics": [
         {
@@ -1254,7 +1254,7 @@
       "why": "让两单同时在途并逆序完成。如果修的是两群共用的归属逻辑，再补 08.02。"
     },
     {
-      "change": "修改 EggBot 邀请已有成员后的保存逻辑",
+      "change": "修改 Summon 邀请已有成员后的保存逻辑",
       "selection": [
         {
           "verification": "scripted",
@@ -1267,7 +1267,7 @@
       "why": "给定邀请决定，核对入群的是原成员 ID。若还改了并发修订，再取 02.03。"
     },
     {
-      "change": "修改 EggBot 应优先邀请已有专员的岗位指令，并评估它的判断",
+      "change": "修改 Summon 应优先邀请已有专员的岗位指令，并评估它的判断",
       "selection": [
         {
           "verification": "scripted",
@@ -1281,7 +1281,7 @@
             "14.02",
             "14.03"
           ],
-          "subject": "EggBot",
+          "subject": "Summon",
           "purpose": "本次修改实际影响的快读或主对话"
         }
       ],

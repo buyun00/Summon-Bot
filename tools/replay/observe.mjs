@@ -114,7 +114,9 @@ export async function snapshot(run) {
     if (j.dispatch && j.session && !j.terminal && ['failed','stopped','unknown'].includes(j.call?.status) && j.call.status !== j.expect.session_status)
       check(false, 'Unexpected session terminal status for ' + j.alias + ': ' + j.call.status);
   }
-  check(!messages.some(m => m.senderId === run.bots.egg), 'EggBot publicly replied to a lookup');
+  for (const [alias, id] of Object.entries(run.bots)) {
+    if (alias !== 'lead') check(!messages.some(m => m.senderId === id), alias + ' publicly replied to a lookup');
+  }
   await usage(run);
   run.last = { sessions: sessions.map(({ id, engine, status }) => ({ id, engine, status })),
     messages: messages.map(m => [m.senderId, m.id]), conversations: conversations.map(c => [c.id, c.status]) };
@@ -145,7 +147,7 @@ export async function settled(run) {
       const file = await run.api.get('/workspaces/' + apiId(run.rooms[j.room].workspaceId) + '?path=' + apiId(j.expect.file.path));
       check(file.content === j.expect.file.content, 'Read-only file changed: ' + j.expect.file.path);
     }
-    for (const bot of ['lead','egg']) if (!run.live(bot,'fast_read')) check(j.hits.has(bot + '.fast_read'), 'Missing required fast-read stage for ' + bot + '/' + j.alias);
+    for (const bot of Object.keys(j.fast_read)) if (!run.live(bot,'fast_read')) check(j.hits.has(bot + '.fast_read'), 'Missing required fast-read stage for ' + bot + '/' + j.alias);
     if (!run.live('lead','conversation')) {
       check(j.hits.has('dispatch') && j.hits.has(j.dispatch ? 'receipt.send' : 'tool.rejected'), 'Uncovered scripted stage for ' + j.alias);
     }
@@ -154,7 +156,7 @@ export async function settled(run) {
     const relevant = messages.filter(m => m.id === j.messageId || m.id === j.delivery.id);
     for (const message of relevant) {
       const { deliveries } = await run.api.get('/events/' + apiId(message.id) + '/deliveries');
-      const expected = message.senderId === 'user' ? Object.values(run.bots) : [];
+      const expected = message.senderId === 'user' ? Object.keys(j.fast_read).map(alias => run.bots[alias]) : [];
       const missing = expected.filter(bot => !deliveries.some(d => d.bot_id === bot));
       if (missing.length || deliveries.some(d => d.status !== 'processed')) {
         return pending('message_deliveries', { job: j.alias, message_id: message.id, missing,
@@ -173,7 +175,8 @@ export async function settled(run) {
 
 async function verifyEvidence(run, job, conversations) {
   const room = run.rooms[job.room];
-  const required = [['lead','fast_read'], ['egg','fast_read'], ['lead','conversation']];
+  const required = Object.keys(job.fast_read).map(alias => [alias, 'fast_read']);
+  required.push(['lead', 'conversation']);
   if (job.pi_read) required.push(['lead','pi_session']);
   for (const [bot, purpose] of required) {
     const connection = run.bindings[bot][purpose].connection_id;

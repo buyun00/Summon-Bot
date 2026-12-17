@@ -29,8 +29,8 @@ async function fastRead(run, bot, batch) {
     } else {
       const message = await run.api.get('/events/' + encodeURIComponent(id));
       const roomJobs = run.jobs.filter(j => run.rooms[j.room].id === batch.room.id);
-      requireThat(bot === 'egg' && message.senderId === run.bots.lead && message.roomId === batch.room.id &&
-        roomJobs.length, 'scenario', 'Unmatched pending message ' + id + ' for ' + bot);
+      requireThat(message.senderId === run.bots.lead && message.roomId === batch.room.id &&
+        roomJobs.some(j => j.fast_read[bot] === 'quiet'), 'scenario', 'Unmatched pending message ' + id + ' for ' + bot);
       // A live lead can choose different words or deliver intermediate updates.
       run.note('peer.fast_read', { bot, message: id });
       route = 'quiet';

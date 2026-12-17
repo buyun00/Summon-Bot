@@ -63,9 +63,9 @@ export function scenario(name, ancestors = []) {
   const spec = raw.extends ? merge(scenario(raw.extends, [...ancestors, name]), raw) : raw;
   schema(spec.rooms && typeof spec.rooms === 'object' && !Array.isArray(spec.rooms), 'Missing rooms: ' + name);
   if (spec.modes) schema(Array.isArray(spec.modes) && spec.modes.length && spec.modes.every(mode => ['scripted','live-bot'].includes(mode)), 'Invalid modes: ' + name);
-  const botAliases = ['lead', 'egg', ...Object.keys(spec.bots || {})];
+  const botAliases = ['lead', ...Object.keys(spec.bots || {})];
   for (const [alias, bot] of Object.entries(spec.bots || {})) {
-    schema(!['lead', 'egg', 'global', 'constructor', 'prototype'].includes(alias) && slug.test(alias) &&
+    schema(!['lead', 'global', 'constructor', 'prototype'].includes(alias) && slug.test(alias) &&
       [bot?.name, bot?.public_duty, bot?.instructions].every(v => typeof v === 'string' && v.trim()), 'Invalid specialist: ' + alias);
   }
   for (const [alias, room] of Object.entries(spec.rooms)) {
@@ -90,7 +90,10 @@ export function scenario(name, ancestors = []) {
   for (const [key, job] of jobs) {
     schema(slug.test(key) && Object.hasOwn(spec.rooms, job.room) && job.send?.text && job.send.client_id && !ids.has(job.send.client_id), 'Invalid request: ' + key);
     ids.add(job.send.client_id);
-    schema(['main','quiet'].includes(job.fast_read?.lead) && ['main','quiet'].includes(job.fast_read?.egg), 'Missing fast-read rules: ' + key);
+    const members = spec.rooms[job.room].members || ['lead'];
+    schema(members.length === Object.keys(job.fast_read || {}).length &&
+      members.every(alias => job.fast_read[alias] === (alias === 'lead' ? 'main' : 'quiet')),
+      'Lookup needs one lead and a quiet rule for each specialist in ' + name + '/' + key);
     schema(job.expect?.contains && Number.isInteger(job.expect.engine_starts) && job.expect.engine_starts >= 0, 'Missing business expectations: ' + key);
     if (job.dispatch) {
       schema(job.on_receipt?.reply.includes('{{capture}}') && job.expect.session_status && job.dispatch.access, 'Invalid receipt rule: ' + key);
@@ -148,7 +151,7 @@ export function selected(args) {
     if (args.mode) requireThat(!spec.modes || spec.modes.includes(args.mode), 'incomplete', id + ' cannot be scored in ' + args.mode);
     if (spec.components?.length && args.mode === 'live-bot') throw new ReplayError('incomplete', 'Component procedures use scripted model connections');
     if (args.mode === 'live-bot')
-      schema(['global','lead','egg',...Object.keys(spec.bots || {})].includes(args.bot), 'Unknown live subject for ' + id + ': ' + args.bot);
+      schema(['global', 'lead', ...Object.keys(spec.bots || {})].includes(args.bot), 'Unknown live subject for ' + id + ': ' + args.bot);
     return args.mode ? { ...spec, selection: executionScope(spec, args, entries) } : spec;
   });
 }

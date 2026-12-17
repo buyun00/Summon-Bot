@@ -25,7 +25,7 @@ npm run summon:replay -- --case report-lookup --fault missing-receipt-body
 
 | 案例 | 实际观察 |
 | --- | --- |
-| report-lookup | 主控与 EggBot 收到用户消息。Codex 接到一次只读派工。主控从模型请求里与该调用关联的终态回执提取编号，在原群交付一次。 |
+| report-lookup | Summon 和显式加入的专员各自快读同一条用户消息，只有 Summon 公开回复。Codex 接到一次只读派工。主控从模型请求里与该调用关联的终态回执提取编号，在原群交付一次。 |
 | report-reverse | 两个工作区和调用均进入等待，先释放南区，南区交付后才释放北区。重连及重发后两群各有一份正确结果。 |
 | report-retry | 等待时和完成后以原 clientId 重发，核对消息和用户调用 ID 相同，引擎仅启动一次。 |
 | engine-refusal | 引擎按协议发回失败终态，主控从回执读出拒绝原因并告知群内用户。 |
@@ -38,7 +38,7 @@ YAML 中每个任务分别定义用户动作、各成员快读决策、工具或
 
 ## 主动协助与后台回放
 
-`release` 保留原有 8 例，加入目标换版、案例归档和主群简报，共 11 例。`proactive` 包含下表前 7 例。`background` 包含反思、观察、整理 3 例。手动触发 GitHub Actions 时，`selection` 可填集合名或单例名。发布集合另有回执正文丢失的反向对照。
+`release` 在原有 8 例和目标换版、案例归档、主群简报之外，还检查单主控重启、共用项目的群归档恢复、专员跨群复用与会话隔离。完整列表见[集合定义](cases/suites.yaml)。`proactive` 包含下表前 7 例。`background` 包含反思、观察、整理 3 例。手动触发 GitHub Actions 时，`selection` 可填集合名或单例名。发布集合另有回执正文丢失的反向对照。
 
 | 案例 | 判定依据 |
 | --- | --- |
@@ -60,13 +60,13 @@ YAML 中每个任务分别定义用户动作、各成员快读决策、工具或
 
 ## 自定义业务剧本
 
-成员、消息或交互卡等场景可在 YAML 中声明 `kind: procedure`、`procedure: <名称>` 和 `rooms`。一次性容器只在驱动进程加载 `tools/replay/procedures/<名称>.mjs`，每个案例独立加载。模块导出 `async execute(run, controls)`。通过 `run.rooms[别名].id/workspaceId/path` 和 `run.bots.lead/egg` 取现场真实值。`run.api.get(path)`、`post(path, body)`、`request(path, method, body)` 返回成功应答；`controls.http(method, path, body?)` 返回含 status、body 和 headers 对象的结果，可核对预期错误。路径从 `/api` 后写起。
+成员、消息或交互卡等场景可在 YAML 中声明 `kind: procedure`、`procedure: <名称>` 和 `rooms`。一次性容器只在驱动进程加载 `tools/replay/procedures/<名称>.mjs`，每个案例独立加载。模块导出 `async execute(run, controls)`。通过 `run.rooms[别名].id/roomWorkspaceId/workspaceId/path` 和 `run.bots.lead` 取现场真实值。`run.api.get(path)`、`post(path, body)`、`request(path, method, body)` 返回成功应答；`controls.http(method, path, body?)` 返回含 status、body 和 headers 对象的结果，可核对预期错误。路径从 `/api` 后写起。
 
 每例至少用一次 `controls.expect(label, condition, evidence?)` 核对业务结果，报告保留断言和证据。`controls.until(label, asyncProbe)` 支持在事件唤醒后读回产品状态，`controls.reconnect()` 重连用户流，`controls.restart()` 用相同数据库重启网关。用量和外部进程约束在所有剧本上生效。
 
 可选的 `scriptModel(run, {bot, purpose, request, signal})` 接收真实 SDK 请求。可返回 `{text}`、`protocol.mjs` 的 `tool(name, args, request)`、`{httpStatus, body}` 或 `{frames: [{delta, finish_reason?, usage?}], end: 'done' | 'eof' | 'disconnect'}`。返回 undefined 时，未指定的快读会逐条静默，后台用途得到脚本应答，未编排的主对话报错。外部引擎可用 `scriptEngine(run, {start, input, startCall, worker, signal})` 根据实际协议输入返回事件数组。
 
-YAML 可通过 `bots: {curator: {name, public_duty, instructions}}` 建立专员，再以 `rooms.<别名>.members: [lead, egg, curator]` 指定成员。脚本从 `run.bots.curator` 读取实际 ID，可用 `--bot curator` 选择该专员。省略 members 时群包含 lead 与 egg。用 `modes: [live-bot]` 约束只能实评的剧本。前提不足时调用 `controls.incomplete(reason)`，退出码为 2。
+YAML 可通过 `bots: {curator: {name, public_duty, instructions}}` 建立专员，再以 `rooms.<别名>.members: [lead, curator]` 指定成员。脚本从 `run.bots.curator` 读取实际 ID，可用 `--bot curator` 选择该专员。省略 members 时只加入用户和 Summon。自动创建的可写群工作区使用 `roomWorkspaceId`，通过 `attached_workspaces` 挂载的项目保留 `workspaceId` 和读写权限。用 `modes: [live-bot]` 约束只能实评的剧本。前提不足时调用 `controls.incomplete(reason)`，退出码为 2。
 
 ### 真实 Web、Hub 和节点
 

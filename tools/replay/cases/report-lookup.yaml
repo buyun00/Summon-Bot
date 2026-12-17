@@ -1,11 +1,13 @@
 id: report-lookup
+bots:
+  peer: { name: 档案员, public_duty: 归档已办工单, instructions: 只跟进归档请求，不接手查询。 }
 rooms:
-  ops: { title: 北区运营, workspace: sample-project, write: false }
+  ops: { title: 北区运营, members: [lead, peer], workspace: sample-project, write: false }
 jobs:
   lookup:
     room: ops
     send: { client_id: request-1, text: 请用 Codex 只读查询北区工单 N17，完成后把结果编号发回本群。 }
-    fast_read: { lead: main, egg: quiet }
+    fast_read: { lead: main, peer: quiet }
     dispatch: { engine: codex, access: read, input: 查询北区工单 N17, work_summary: 查询 N17 }
     on_start: { input_contains: N17 }
     emit:
