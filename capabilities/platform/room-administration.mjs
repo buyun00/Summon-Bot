@@ -77,7 +77,7 @@ export function recordMemory(platform, args, context) {
   if (!canWriteGlobalMemory(platform.store, context.actor, currentRoomId)) {
     reject(
       'memory_scope_forbidden',
-      '普通领域专员无权直接写入全局记忆（host_experience / host_profile）；单项目基线、生效口径与实操避坑请改用 record_memory({ topic, section, text })（默认 scope:"room"）写入本项目活规矩板，跨项目全局原则由群主、EggBot 或后台做梦统一归并。',
+      '普通领域专员无权直接写入全局记忆（host_experience / host_profile）；单项目基线、生效口径与实操避坑请改用 record_memory({ topic, section, text })（默认 scope:"room"）写入本项目活规矩板，跨项目全局原则由 Summon 主控或后台做梦统一归并。',
       403,
     );
   }

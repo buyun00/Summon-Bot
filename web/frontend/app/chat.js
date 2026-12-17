@@ -513,7 +513,7 @@ function mountDraftLayout(main, viewKey, accent, egg, eggAppearance) {
 function mountOrPatchDraftChat(main) {
   const viewKey = 'chat:' + DRAFT_ROOM_ID;
   const egg = eggBotMember();
-  const eggAppearance = egg ? botAvatar(egg) : window.SummonAvatars.defaults('bot-default-eggbot-local');
+  const eggAppearance = egg ? botAvatar(egg) : window.SummonAvatars.defaults('bot-lead-room-default-bot-maintenance');
   const accent = eggAppearance.color || '#7D824B';
   const modelBanner = ui.protocolReady && state.modelSettings && !state.modelSettings.activeId
     ? `<div class="message-delivery" role="status" style="margin:8px 16px"><span>尚未配置默认聊天模型，配置后 Bot 即可开始响应。</span>

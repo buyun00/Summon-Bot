@@ -8,7 +8,7 @@ export const botRecords = 'platform-bots';
 export const deletedBotRecords = 'deleted-bots';
 export const memberFocusRecords = 'room-member-focus';
 export const memberWatchRecords = 'room-member-watches';
-const isProtectedSystemBot = id => id === 'bot-default-eggbot-local' || id === botMaintenanceLeadId;
+const isProtectedSystemBot = id => id === botMaintenanceLeadId;
 
 export function registerMemberWatch(store, {
   roomId,
@@ -282,8 +282,16 @@ export class BotManager {
     return botRootDir(this.dataRoot, id);
   }
 
+  isTeamLead(actor) {
+    if (actor?.kind !== 'bot') return false;
+    const caller = this.store.get(botRecords, actor.id);
+    if (!caller || caller.archivedAt) return false;
+    return caller.id === botMaintenanceLeadId || caller.built_in_role?.id === groupLeadRole;
+  }
+
   canConfigure(actor, bot) {
-    return actor.kind === 'user' || actor.id === bot.id || sameIdentity(actor, bot.owner);
+    if (actor.kind === 'user' || actor.id === bot.id || sameIdentity(actor, bot.owner)) return true;
+    return this.isTeamLead(actor) && !isProtectedSystemBot(bot.id) && bot.built_in_role?.id !== groupLeadRole;
   }
 
   eggBot(bots = this.list()) {
@@ -297,21 +305,23 @@ export class BotManager {
 
   bundledCatalog() {
     const installed = this.list().filter(bot => !bot.archivedAt);
-    return listBundledBots(this.releaseRoot).map(pkg => {
-      const active = installed.find(bot => bot.bundled_id === pkg.id || (pkg.id === 'eggbot' && bot.id === 'bot-default-eggbot-local'));
-      return {
-        id: pkg.id,
-        name: pkg.name,
-        role_id: pkg.role_id,
-        public_duty: pkg.public_duty,
-        model_provider: pkg.model_provider,
-        env_slots: pkg.env_slots,
-        skills: pkg.skills,
-        scripts: pkg.scripts,
-        installed: Boolean(active),
-        bot_id: active?.id || null,
-      };
-    });
+    return listBundledBots(this.releaseRoot)
+      .filter(pkg => pkg.id !== 'eggbot')
+      .map(pkg => {
+        const active = installed.find(bot => bot.bundled_id === pkg.id);
+        return {
+          id: pkg.id,
+          name: pkg.name,
+          role_id: pkg.role_id,
+          public_duty: pkg.public_duty,
+          model_provider: pkg.model_provider,
+          env_slots: pkg.env_slots,
+          skills: pkg.skills,
+          scripts: pkg.scripts,
+          installed: Boolean(active),
+          bot_id: active?.id || null,
+        };
+      });
   }
 
   summonLead(bots = this.list()) {
@@ -377,15 +387,17 @@ export class BotManager {
     if (!hadSummon) changed = true;
     ensureDefaultModelGrant(summon);
 
-    // P2: Summon SuperBot takes over EggBot's team management duties. Preserve any existing historical EggBot record
-    // without creating a fresh standalone EggBot instance or injecting it into new rooms.
-    const existingEgg = this.eggBot(existing) ?? this.store.get(botRecords, 'bot-default-eggbot-local');
-    return { bots: existingEgg ? [summon, existingEgg] : [summon], changed };
+    return { bots: [summon], changed };
   }
 
   roleOf(id, context, bot) {
-    if (context.actor.kind !== 'user' && id === eggbotRole && bot?.built_in_role?.id !== eggbotRole) {
-      reject('configuration_forbidden', 'Only the host can assign the EggBot role', 403);
+    if (context.actor.kind !== 'user') {
+      if (id === eggbotRole && bot?.built_in_role?.id !== eggbotRole) {
+        reject('configuration_forbidden', 'Only the host can assign the EggBot role', 403);
+      }
+      if (id === groupLeadRole && bot?.built_in_role?.id !== groupLeadRole) {
+        reject('configuration_forbidden', 'Only the host can assign the group-lead role', 403);
+      }
     }
     return id == null ? id : { id };
   }
@@ -572,7 +584,8 @@ export class BotManager {
     }
     if (args.enabled === true && !before.enabled) {
       if (before.archivedAt) reject('bot_archived', 'Restore the archived Bot before enabling it', 409);
-      if (!canResume(actor, before.control, before.owner || user))
+      const leadCanResume = before.control?.requested_by?.kind !== 'user' && this.isTeamLead(actor) && before.id !== actor.id;
+      if (!canResume(actor, before.control, before.owner || user) && !leadCanResume)
         reject('restore_forbidden', 'Only the host or pausing principal can re-enable this Bot', 403);
       changes.enabled = true;
       changes.control = { state: 'active', control_version: before.control.control_version + 1, stop_id: null, requested_by: null, stop_status: null };
@@ -584,8 +597,10 @@ export class BotManager {
 
   archive(id, revision, actor, callId) {
     const before = this.get(id);
-    if (actor.kind !== 'user' && !sameIdentity(actor, before.owner))
-      reject('configuration_forbidden', 'Bot archive requires the host or owner', 403);
+    const canManage = actor.kind === 'user' || sameIdentity(actor, before.owner)
+      || (this.isTeamLead(actor) && before.id !== actor.id && before.built_in_role?.id !== groupLeadRole);
+    if (!canManage)
+      reject('configuration_forbidden', 'Bot archive requires the host, owner, or Summon lead', 403);
     if (isProtectedSystemBot(before.id))
       reject('bot_protected', 'Default system Bots cannot be archived', 403);
     if (revision !== undefined) assertRevision(before.revision, revision);
@@ -601,8 +616,10 @@ export class BotManager {
 
   restore(id, revision, actor) {
     const before = this.get(id);
-    if (actor.kind !== 'user' && !sameIdentity(actor, before.owner))
-      reject('configuration_forbidden', 'Bot restore requires the host or owner', 403);
+    const canManage = actor.kind === 'user' || sameIdentity(actor, before.owner)
+      || (this.isTeamLead(actor) && before.id !== actor.id && before.built_in_role?.id !== groupLeadRole);
+    if (!canManage)
+      reject('configuration_forbidden', 'Bot restore requires the host, owner, or Summon lead', 403);
     if (revision !== undefined) assertRevision(before.revision, revision);
     if (!before.archivedAt) return before;
     return this.store.save(botRecords, {

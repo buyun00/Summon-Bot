@@ -1,4 +1,3 @@
-import { eggbotRole } from '../bot-management/roles.mjs';
 import { validateBotRelPath, writeBotFolderFile } from '../bot-management/folders.mjs';
 import { writeHostProfile } from '../memory/store.mjs';
 import { detectPlaintextSecret } from '../shared/redaction.mjs';
@@ -165,12 +164,7 @@ export class ToolFileWrites {
   #bot(args, context, record) {
     const targetBot = this.manager.get(args.space.id);
     const cleanPath = validateBotRelPath(args.path);
-    const callerBot = context.actor.kind === 'bot' ? this.store.get(botRecords, context.actor.id) : null;
-    const isTeamLead = callerBot?.id === 'bot-default-summon-lead' || callerBot?.built_in_role?.id === 'group-lead' || callerBot?.built_in_role?.id === eggbotRole;
-    const teamHandoffWrite = isTeamLead
-      && targetBot.id !== callerBot?.id
-      && /^(skills|scripts|\.local\/memory)\//.test(cleanPath);
-    if (!this.manager.canConfigure(context.actor, targetBot) && !teamHandoffWrite) {
+    if (!this.manager.canConfigure(context.actor, targetBot)) {
       reject('configuration_forbidden', 'Cannot write files into another Bot’s folder', 403);
     }
     const content = typeof args.content_or_source === 'string' ? args.content_or_source : args.content_or_source?.text;

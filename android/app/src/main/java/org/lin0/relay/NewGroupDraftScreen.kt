@@ -106,12 +106,12 @@ fun NewGroupDraftScreen(
     val scope = rememberCoroutineScope()
     val draft = remember { NewGroupDraft() }
     val eggBot = remember(store.bots) {
-        store.bots.firstOrNull { it.id == "bot-default-summon-lead" && !it.isPaused }
+        store.bots.firstOrNull { it.id == "bot-lead-room-default-bot-maintenance" && !it.isPaused }
             ?: store.bots.firstOrNull { it.roleId == "group-lead" && !it.isPaused }
             ?: store.bots.firstOrNull { it.roleId == "eggbot" && !it.isPaused }
-            ?: store.bots.firstOrNull { it.id == "bot-default-summon-lead" || it.roleId == "group-lead" || it.roleId == "eggbot" }
+            ?: store.bots.firstOrNull { it.id == "bot-lead-room-default-bot-maintenance" || it.roleId == "group-lead" || it.roleId == "eggbot" }
     }
-    val eggAvatar = eggBot?.resolvedAvatar ?: SummonAvatar.defaultFor("bot-default-eggbot-local")
+    val eggAvatar = eggBot?.resolvedAvatar ?: SummonAvatar.defaultFor("bot-lead-room-default-bot-maintenance")
     val writableWorkspaces = remember(draft.workspaces) {
         draft.workspaces.filter { it["write"].bool != false && !it["id"].string.isNullOrEmpty() }
     }

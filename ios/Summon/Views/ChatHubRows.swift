@@ -374,7 +374,7 @@ struct HubIdeaBubbleRow: View {
     private var ideaID: String { idea["id"].stringValue }
     private var senderBot: SummonBot? {
         if let id = idea["source_bot_id"].string, let bot = store.bot(id: id) { return bot }
-        return store.bots.first { $0.id == "bot-default-summon-lead" || $0.role_id == "group-lead" || $0.role_id == "eggbot" }
+        return store.bots.first { $0.id == "bot-lead-room-default-bot-maintenance" || $0.role_id == "group-lead" || $0.role_id == "eggbot" }
     }
     private var senderName: String { idea["source_bot_name"].string ?? senderBot?.name ?? "Summon" }
     private var sourceRoomID: String? {

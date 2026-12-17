@@ -15,6 +15,7 @@ export const tabs = [
 export const protocolVersion = 3;
 export const DRAFT_ROOM_ID = '__new_group__';
 export const BOT_MAINTENANCE_ROOM_ID = 'room-default-bot-maintenance';
+export const BOT_MAINTENANCE_LEAD_ID = 'bot-lead-room-default-bot-maintenance';
 export const SUMMON_HUB_ROOM_ID = 'room-default-summon';
 export const isSummonHubRoom = room => (typeof room === 'string' ? room : room?.id) === SUMMON_HUB_ROOM_ID;
 export const NEW_GROUP_SUGGESTIONS = [
@@ -162,10 +163,10 @@ export function groupRooms() {
 }
 
 export function eggBotMember() {
-  return state.bots.find(bot => bot.id === 'bot-default-summon-lead' && bot.enabled)
+  return state.bots.find(bot => bot.id === BOT_MAINTENANCE_LEAD_ID && bot.enabled)
     || state.bots.find(bot => bot.role_id === 'group-lead' && bot.enabled)
     || state.bots.find(bot => bot.role_id === 'eggbot' && bot.enabled)
-    || state.bots.find(bot => bot.id === 'bot-default-summon-lead' || bot.role_id === 'group-lead' || bot.role_id === 'eggbot')
+    || state.bots.find(bot => bot.id === BOT_MAINTENANCE_LEAD_ID || bot.role_id === 'group-lead' || bot.role_id === 'eggbot')
     || null;
 }
 

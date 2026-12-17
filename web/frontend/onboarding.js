@@ -63,7 +63,7 @@
     if (ob.oauthTimer) { clearTimeout(ob.oauthTimer); ob.oauthTimer = null; }
   }
 
-  function avatarSvg(id = 'bot-default-eggbot-local', size = 60, state = 'idle', { key = null, staticOnly = false } = {}) {
+  function avatarSvg(id = 'bot-lead-room-default-bot-maintenance', size = 60, state = 'idle', { key = null, staticOnly = false } = {}) {
     const avatars = window.SummonAvatars;
     if (avatars?.render) {
       const style = avatars.defaults(id);
@@ -280,7 +280,7 @@
       </div>
       <div class="ob-model-scroll">
         <header class="ob-hero">
-          <div class="ob-hero-face ${faceClass}">${avatarSvg('bot-default-eggbot-local', 60, faceState)}</div>
+          <div class="ob-hero-face ${faceClass}">${avatarSvg('bot-lead-room-default-bot-maintenance', 60, faceState)}</div>
           <h1>点亮你的第一个 AI</h1>
           <p>选择本机订阅或任意模型 API，接通后即可直接进入维护群；本机已安装的工具会平等自动感知，无需预设主引擎。</p>
         </header>

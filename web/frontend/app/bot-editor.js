@@ -37,8 +37,7 @@ function botEditorFields(bot, model, initialMode, settings) {
   const catalogRoles = (state.roles || []).map(item => ({ value: item.id, label: `${item.name} (${item.id})` }));
   const roles = [{ value:'', label:'未指定内置角色' }, ...(catalogRoles.length ? catalogRoles : [
     { value:'default', label:'默认成员 (default)' },
-    { value:'group-lead', label:'群主控 (group-lead)' },
-    { value:'eggbot', label:'EggBot (eggbot)' },
+    { value:'group-lead', label:'主控（Summon） (group-lead)' },
   ])];
   if (role && !roles.some(item => item.value === role)) roles.push({ value:role, label:role });
   const modes = [

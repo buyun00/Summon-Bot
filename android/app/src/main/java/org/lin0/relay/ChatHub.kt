@@ -392,7 +392,7 @@ internal fun HubIdeaBubbleRow(
     var feedback by remember(ideaId) { mutableStateOf<String?>(null) }
 
     val senderBot = idea["source_bot_id"].string?.let { store.bot(it) }
-        ?: store.bots.firstOrNull { it.id == "bot-default-summon-lead" || it.roleId == "group-lead" || it.roleId == "eggbot" }
+        ?: store.bots.firstOrNull { it.id == "bot-lead-room-default-bot-maintenance" || it.roleId == "group-lead" || it.roleId == "eggbot" }
     val senderName = idea["source_bot_name"].string ?: senderBot?.name ?: "Summon"
     val sourceRoomId = idea["room_id"].string?.takeIf { it.isNotBlank() && store.room(it) != null }
     val sourceRoomName = idea["source_room_name"].string ?: sourceRoomId?.let { store.room(it)?.name }

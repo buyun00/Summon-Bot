@@ -194,14 +194,14 @@ struct NewGroupDraftView: View {
     @FocusState private var inputFocused: Bool
 
     private var eggBot: SummonBot? {
-        store.bots.first { $0.id == "bot-default-summon-lead" && !$0.isPaused }
+        store.bots.first { $0.id == "bot-lead-room-default-bot-maintenance" && !$0.isPaused }
             ?? store.bots.first { $0.role_id == "group-lead" && !$0.isPaused }
             ?? store.bots.first { $0.role_id == "eggbot" && !$0.isPaused }
-            ?? store.bots.first { $0.id == "bot-default-summon-lead" || $0.role_id == "group-lead" || $0.role_id == "eggbot" }
+            ?? store.bots.first { $0.id == "bot-lead-room-default-bot-maintenance" || $0.role_id == "group-lead" || $0.role_id == "eggbot" }
     }
 
     private var eggAvatar: SummonAvatar {
-        eggBot?.resolvedAvatar ?? SummonAvatar.defaultAvatar(for: "bot-default-eggbot-local")
+        eggBot?.resolvedAvatar ?? SummonAvatar.defaultAvatar(for: "bot-lead-room-default-bot-maintenance")
     }
 
     private var writableWorkspaces: [SummonJSONValue] {

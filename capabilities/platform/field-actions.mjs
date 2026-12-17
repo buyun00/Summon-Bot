@@ -3,7 +3,7 @@ import { isLowSignalNudgeMessage } from './cognition-origin.mjs';
 import {
   clearMemberTemporaryFocus, clearMemberWatch, registerMemberWatch, setMemberTemporaryFocus,
 } from '../bot-management/service.mjs';
-import { groupLeadRole } from '../bot-management/roles.mjs';
+import { botMaintenanceLeadId, groupLeadRole } from '../bot-management/roles.mjs';
 
 const resolveRoomId = val => (val == null ? null : (typeof val === 'string' ? val : val.id));
 const resolveBotId = val => (val == null ? null : (typeof val === 'string' ? val : val.id));
@@ -26,7 +26,7 @@ function assertRoomAccess(platform, roomId, actor) {
 function canLeadRoom(platform, roomId, actor) {
   if (actor.kind === 'user') return true;
   if (actor.kind !== 'bot') return false;
-  if (actor.id === 'bot-default-summon-lead') return true;
+  if (actor.id === botMaintenanceLeadId) return true;
   const room = platform.store?.get?.('rooms', roomId);
   if (room?.lead_bot_id && room.lead_bot_id === actor.id) return true;
   const bot = platform.store?.get?.('platform-bots', actor.id);
