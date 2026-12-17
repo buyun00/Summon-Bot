@@ -102,14 +102,17 @@ export class PlatformAccess {
       target,
       control_version: input.controls?.find(value => sameRef(value.target, target))?.control_version ?? version,
     });
-    if (actor.kind === 'bot' && origin?.conversation_kind === 'fast_read') {
-      if (!origin.run_id || !Array.isArray(origin.event_ids) || !['room', 'bot'].includes(origin.space?.kind) ||
+    if (actor.kind === 'bot' && (origin?.conversation_kind === 'fast_read' || origin?.conversation_kind === 'deep_engine')) {
+      const isDeepEngine = origin.conversation_kind === 'deep_engine';
+      if ((!isDeepEngine && !origin.run_id) || !Array.isArray(origin.event_ids) || !['room', 'bot'].includes(origin.space?.kind) ||
           typeof origin.space.id !== 'string' || !origin.space.id) {
-        reject('runtime_origin_required', 'A Bot fast-read invocation must have a host-provided room or bot space and source', 403);
+        reject('runtime_origin_required', isDeepEngine
+          ? 'A Bot deep-discussion invocation must have a host-provided room space and source'
+          : 'A Bot fast-read invocation must have a host-provided room or bot space and source', 403);
       }
       const conversation = {
-        id: origin.conversation_id || keyOf('fast_read', actor.id, origin.space.id),
-        kind: 'fast_read', bot_id: actor.id, space: origin.space,
+        id: origin.conversation_id || keyOf(origin.conversation_kind, actor.id, origin.space.id),
+        kind: origin.conversation_kind, bot_id: actor.id, space: origin.space,
       };
       const controls = [control(actor, this.getBot(actor.id).control.control_version)];
       return { ...input, actor, origin, conversation, session: null, controls, resource_refs: [] };
@@ -141,8 +144,12 @@ export class PlatformAccess {
     const bot = this.getBot(context.actor.id);
     if (!bot.enabled) reject('bot_paused', 'Bot is paused', 409);
     assertRevision(bot.control.control_version, context.controls.find(item => item.target.kind === 'bot')?.control_version, 'control_version');
-    if (context.conversation?.kind === 'fast_read') {
-      if (!this.canReadSpace(context.actor, context.conversation.space, context)) reject('room_forbidden', 'Room is not available for fast-read intake', 403);
+    if (context.conversation?.kind === 'fast_read' || context.conversation?.kind === 'deep_engine') {
+      if (!this.canReadSpace(context.actor, context.conversation.space, context)) {
+        reject('room_forbidden', context.conversation.kind === 'deep_engine'
+          ? 'Room is not available for read-only deep discussion'
+          : 'Room is not available for fast-read intake', 403);
+      }
       return context;
     }
     const target = { kind: 'conversation', id: context.conversation.id };

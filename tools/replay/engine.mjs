@@ -24,9 +24,11 @@ async function inspectWorkerPages() {
     const materialized = file?.readable && file.path === 'p13.txt' && file.host_path
       ? await readFile(file.host_path, 'utf8') : '';
     return {
-      first: packet.user_originals.at(0)?.message_id, last: packet.user_originals.at(-1)?.message_id,
-      originalCount: packet.user_originals_total, summaryCount: packet.user_originals.length,
-      middle: page.user_originals[0]?.message_id, middleInSummary: packet.user_originals.some(m => m.message_id === page.user_originals[0]?.message_id),
+      originalCount: packet.user_originals_total, truncated: packet.user_originals_truncated,
+      summary: packet.user_originals.map(m => m.message_id),
+      origin: packet.user_originals.find(m => m.is_goal_origin)?.message_id,
+      correction: packet.user_originals.find(m => m.is_correction)?.message_id,
+      middle: page.user_originals[0]?.message_id, pageSize: page.user_originals.length, nextMessage: page.next_offset,
       total: packet.attachments.total, offset: packet.attachments.next_offset, batch: packet.attachments.items.length,
       lastFile: file?.path, marker: materialized.match(/PAGE-[0-9]+/)?.[0], version: page.goal_revision,
     };

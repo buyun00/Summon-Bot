@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { requireThat } from '../scenarios.mjs';
 
 const native = 'synthetic-worker-721';
@@ -19,7 +20,8 @@ export async function execute(run, { expect, until, http, pauseChatBots }) {
   const path = '/rooms/' + room.id;
   await pauseChatBots();
   for (let n = 1; n <= 18; n++) {
-    const posted = await api.post(path + '/messages', { text: '合成需求第 ' + n + ' 条', clientId: 'brief-' + n });
+    const text = n === 6 ? '改用第十三份文件核对。' : '合成需求第 ' + n + ' 条';
+    const posted = await api.post(path + '/messages', { text, clientId: 'brief-' + n });
     originals.push(posted.message.id);
   }
   const task = await api.post(path + '/tasks', { title: '核实原件', intent: 'inquiry', owner: bots.lead,
@@ -39,10 +41,13 @@ export async function execute(run, { expect, until, http, pauseChatBots }) {
   expect('The second call resumes the same native worker', run.turns.length === 2 &&
     run.turns[0].call === work.call_id && !run.turns[0].resumed && run.turns[1].call === more.call_id &&
     run.turns[1].resumed && more.call_id !== work.call_id);
+  const summary = [...originals.slice(0, 2), originals[5], ...originals.slice(-10)];
   for (const [index, turn] of run.turns.entries()) {
+    expect('Turn ' + (index + 1) + ' keeps the origin, correction and latest requirements in order',
+      turn.originalCount === 18 && turn.truncated && turn.origin === originals[0] &&
+      turn.correction === originals[5] && isDeepStrictEqual(turn.summary, summary));
     expect('Turn ' + (index + 1) + ' reads an omitted original through the worker channel',
-      turn.originalCount === 18 && turn.summaryCount === 16 && turn.first === originals[0] &&
-      turn.last === originals[17] && !turn.middleInSummary && turn.middle === originals[2] &&
+      turn.pageSize === 1 && turn.nextMessage === 3 && turn.middle === originals[2] &&
       turn.version === task.goal_revision);
     expect('Turn ' + (index + 1) + ' reads the actual thirteenth workspace file',
       turn.batch === 12 && turn.total === 13 && turn.offset === 12 && turn.lastFile === 'p13.txt' && turn.marker === 'PAGE-813');

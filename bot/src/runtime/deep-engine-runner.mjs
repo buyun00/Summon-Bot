@@ -290,14 +290,15 @@ export class DeepEngineRunner {
 
     const actor = botRef(bot.id);
     const botVersion = liveBot.control?.control_version;
+    const roomSpace = { kind: 'room', id: roomId };
     const execContext = {
       actor,
       execution_actor: actor,
       submitted_by: actor,
       controls: [{ target: actor, control_version: botVersion }],
       signal: entry.controller.signal,
-      conversation: { kind: 'room', space: { kind: 'room', id: roomId } },
-      origin: { bot_id: bot.id, event_ids: batch.map(r => r.event_id), space: { kind: 'room', id: roomId } },
+      conversation: { id: keyOf('deep_engine', bot.id, roomId), kind: 'deep_engine', bot_id: bot.id, space: roomSpace },
+      origin: { bot_id: bot.id, conversation_kind: 'deep_engine', event_ids: batch.map(r => r.event_id), space: roomSpace },
     };
 
     try {

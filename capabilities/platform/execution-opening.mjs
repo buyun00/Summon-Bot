@@ -5,6 +5,9 @@ import { sessionRecords } from './execution-records.mjs';
 
 export function assertCanStart(executions, target, context) {
   const liveSession = executions.record(target);
+  if (context.conversation?.kind === 'deep_engine' && !(liveSession?.internal_deep_discuss === true && liveSession?.access === 'read')) {
+    reject('deep_engine_read_only', 'Deep-discussion runner can only start read-only internal_deep_discuss sessions', 403);
+  }
   executions.platform.assertCanSubmit(context, liveSession);
   if (liveSession?.mandate_id) {
     const mAuth = executions.platform.cognitionStore?.checkMandateAuthority?.(liveSession.mandate_id, {

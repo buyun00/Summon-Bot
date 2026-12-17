@@ -44,7 +44,7 @@ In addition to the original eight cases, goal revisions, case retention and retu
 | --- | --- |
 | `goal-revisions` | Equivalent updates preserve the stage lock. A scope change rotates it. Old and unversioned submissions and ordinary resume fail, and two simultaneous approvals consume one permit. |
 | `case-memory` | The case retains the original user request, correction and final constraints. Delivery leaves satisfaction unknown and the neighboring room cannot see the case. |
-| `worker-pages` | On open and continuation the worker uses its own channel to fetch message 3 of 18 outside the summary and read the marker inside file 13. An explicit stale goal revision blocks continuation. |
+| `worker-pages` | On open and continuation the summary keeps the first two messages, the correction in message 6 and the last ten messages. The worker uses its own channel to fetch message 3 of 18 outside the summary and read the marker inside file 13. An explicit stale goal revision blocks continuation. |
 | `mandate-lifecycle` | A draft grants no rights. Confirmation and resume reject stale versions. Revocation survives restart. |
 | `return-digest` | Typing defers delivery. Two rooms produce one hub card. Sending leaves results unseen. Repeated visibility reports are idempotent and an old version cannot clear a newer result. The driver simulates client reports. |
 | `reflection-cycle` | A stored user message grounds a correction. An unsupported instruction is downgraded. Disabled mode makes zero reflection calls. Shadow decisions survive restart without publication or reprocessing. Formal mode attributes snooze, dismissal, adoption and retry to two distinct ideas in one room. Each reflection needs a matching usage row. |

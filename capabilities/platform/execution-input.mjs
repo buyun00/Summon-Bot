@@ -2,6 +2,9 @@ import { reject } from './contract.mjs';
 import { sessionRecords } from './execution-records.mjs';
 
 export function authorizeInput(executions, args, context, { target, kind, current, release_message_id }) {
+  if (context.conversation?.kind === 'deep_engine' && !(target.kind === 'session' && current?.internal_deep_discuss === true && current?.access === 'read')) {
+    reject('deep_engine_read_only', 'Deep-discussion runner can only submit input to read-only internal_deep_discuss sessions', 403);
+  }
   // Unified pre-materialization authorization check across ALL kinds (next, steer, reply) BEFORE staging any files!
   const sessionRoomId = target.kind === 'session'
     ? (current.origin_room?.id || (current.space?.kind === 'room' ? current.space.id : null))
