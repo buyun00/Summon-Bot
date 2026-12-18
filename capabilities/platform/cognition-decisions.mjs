@@ -405,6 +405,7 @@ export function addDecisionFeedback(cognition, decisionId, {
   summary = '',
   revised_choice = null,
   artifact_version = null,
+  authorization_scope = null, // optional: partial_sample | full_execute on user_decision
   verified_user_message = null,
   verified_evidence_ref = null,
 } = {}) {
@@ -485,6 +486,10 @@ export function addDecisionFeedback(cognition, decisionId, {
     const priorChoices = Array.isArray(current.prior_choices) ? [...current.prior_choices] : [];
     const objections = Array.isArray(current.objections) ? [...current.objections] : [];
     let userApprovedExecution = Boolean(current.user_approved_execution);
+    let nextOriginalUserReq = current.original_user_request ? { ...current.original_user_request } : null;
+    const requestedAuthScope = ['discuss_only', 'partial_sample', 'full_execute'].includes(authorization_scope)
+      ? authorization_scope
+      : null;
 
     if (cleanVerdict === 'reject') {
       nextStatus = source_kind === 'user_decision' ? 'rejected' : 'contested';
@@ -506,9 +511,20 @@ export function addDecisionFeedback(cognition, decisionId, {
       priorChoices.push({ choice: nextChoice, replaced_at: nowIso, by: actor_id || source_kind });
       nextChoice = cleanShort(revised_choice, 360);
       if (source_kind === 'user_decision') {
-        nextStatus = 'approved';
-        userApprovedExecution = true;
         for (const o of objections) o.resolved = true;
+        if (requestedAuthScope === 'discuss_only') {
+          nextStatus = 'revised';
+          userApprovedExecution = false;
+          nextOriginalUserReq = { ...(nextOriginalUserReq || {}), authorization_scope: 'discuss_only' };
+        } else if (requestedAuthScope === 'partial_sample') {
+          nextStatus = 'revised';
+          userApprovedExecution = false;
+          nextOriginalUserReq = { ...(nextOriginalUserReq || {}), authorization_scope: 'partial_sample' };
+        } else {
+          nextStatus = 'approved';
+          userApprovedExecution = true;
+          nextOriginalUserReq = { ...(nextOriginalUserReq || {}), authorization_scope: 'full_execute' };
+        }
       } else if (current.original_user_request?.authorization_scope !== 'discuss_only' && !objections.some(o => !o.resolved && o.actor_kind === 'user')) {
         // Peer or sample-backed revision still needs clean state: resolves bot-only objections if backed by sample evidence, otherwise enters revised (non-broad-escalating) or stays contested if unresolved objections exist
         if (source_kind === 'sample_evidence' || source_kind === 'tool_result') {
@@ -523,8 +539,17 @@ export function addDecisionFeedback(cognition, decisionId, {
     } else if (cleanVerdict === 'approve') {
       if (source_kind === 'user_decision') {
         nextStatus = 'approved';
-        userApprovedExecution = true;
         for (const o of objections) o.resolved = true;
+        if (requestedAuthScope === 'discuss_only') {
+          userApprovedExecution = false;
+          nextOriginalUserReq = { ...(nextOriginalUserReq || {}), authorization_scope: 'discuss_only' };
+        } else if (requestedAuthScope === 'partial_sample') {
+          userApprovedExecution = false;
+          nextOriginalUserReq = { ...(nextOriginalUserReq || {}), authorization_scope: 'partial_sample' };
+        } else {
+          userApprovedExecution = true;
+          nextOriginalUserReq = { ...(nextOriginalUserReq || {}), authorization_scope: 'full_execute' };
+        }
       } else if (source_kind === 'sample_evidence' || source_kind === 'tool_result') {
         if (current.original_user_request?.authorization_scope !== 'discuss_only') {
           nextStatus = 'approved';
@@ -548,6 +573,7 @@ export function addDecisionFeedback(cognition, decisionId, {
       prior_choices: priorChoices.slice(-8),
       proposal_status: nextStatus,
       user_approved_execution: userApprovedExecution,
+      ...(nextOriginalUserReq ? { original_user_request: nextOriginalUserReq } : {}),
       objections: objections.slice(-20),
       independent_feedback: feedbackList.slice(-20),
       updated_at: nowIso,

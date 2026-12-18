@@ -156,6 +156,8 @@ export function markResultConfirmed(cognition, {
   user_id = 'user',
   result_id,
   result_revision = 1,
+  task_id = null,
+  goal_revision = null,
   adopted_state = null,
   rejection_reason = null,
   chosen_direction = null,
@@ -168,8 +170,12 @@ export function markResultConfirmed(cognition, {
   const existing = cognition.store.get(deliveryResultRecords, id);
   if (!existing) return null;
   const cleanState = ['adopted', 'rejected', 'needs_revision', 'pending'].includes(adopted_state) ? adopted_state : adopted_state;
+  const resolvedTaskId = task_id || existing.task_id || null;
+  const resolvedGoalRev = goal_revision ?? existing.goal_revision ?? null;
   const saved = cognition.store.save(deliveryResultRecords, {
     id: existing.id,
+    ...(resolvedTaskId ? { task_id: resolvedTaskId } : {}),
+    ...(resolvedGoalRev != null ? { goal_revision: resolvedGoalRev } : {}),
     read_at: existing.read_at || nowIso,
     confirmed_at: existing.confirmed_at || nowIso,
     ...(cleanState ? { adopted_state: cleanState } : {}),
@@ -180,9 +186,9 @@ export function markResultConfirmed(cognition, {
     updated_at: nowIso,
   });
   // Link artifact version feedback directly back to its WorkCase so rejected/adopted versions stay traceable (P1.4)
-  if (existing.task_id && (cleanState === 'rejected' || cleanState === 'needs_revision' || cleanState === 'adopted' || rejection_reason)) {
+  if (resolvedTaskId && (cleanState === 'rejected' || cleanState === 'needs_revision' || cleanState === 'adopted' || rejection_reason)) {
     try {
-      cognition.recordWorkCaseFeedback?.(existing.task_id, {
+      cognition.recordWorkCaseFeedback?.(resolvedTaskId, {
         aspect: 'quality',
         polarity: cleanState === 'adopted' ? 'positive' : (cleanState === 'rejected' || rejection_reason ? 'negative' : 'correction'),
         summary: rejection_reason || (cleanState === 'adopted' ? `用户确认采纳作品版本 v${result_revision}` : `作品版本 v${result_revision} 状态更新为 ${cleanState}`),

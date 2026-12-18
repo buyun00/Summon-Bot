@@ -317,6 +317,29 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
       view_revision: authorizedView,
     });
   }
+  if (isRoomConversation && job.inbox) {
+    const curRun = job.inbox.run?.(job.runId);
+    const curRoutes = (curRun?.route_ids || [])
+      .map(id => job.inbox.store.getRecord(R.route, id))
+      .filter(Boolean);
+    const siblingTargets = [...new Set(curRoutes.flatMap(r => Array.isArray(r.sibling_work_targets) ? r.sibling_work_targets : []))];
+    if (siblingTargets.length) {
+      const currentChannel = conversation.work_kind || 'main';
+      const sliceSig = `${currentChannel}:${siblingTargets.join(',')}:${curRoutes.map(r => r.event_id).slice(-2).join(',')}`;
+      if (sliceSig !== (job.lastParallelSliceSig ?? null)) {
+        job.lastParallelSliceSig = sliceSig;
+        facts.push({
+          ...textMessage({
+            type: 'parallel_work_slice',
+            current_channel: currentChannel,
+            sibling_channels: siblingTargets,
+            guidance: `本条用户消息已由平台并行分派至兄弟通道 [${siblingTargets.join(', ')}]；当前你是 [${currentChannel}] 通道，请只处理本通道职责切片，勿重复起草、抢答或覆盖兄弟通道的工作。`,
+          }),
+          view_revision: authorizedView,
+        });
+      }
+    }
+  }
   if (isRoomConversation && platform.currentRoomActivitySeq) {
     const roomId = conversation.space.id;
     const latestActivitySeq = platform.currentRoomActivitySeq(roomId);

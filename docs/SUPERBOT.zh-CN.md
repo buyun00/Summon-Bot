@@ -86,8 +86,8 @@ flowchart TB
 ### 单一事实投影与按需只读研究
 
 - **可恢复的群状态摘要（`room_state_summary`）**：每次组装上下文时由程序直接从群成员、工作区、目标、在途会话、提议与异议、未决问题、交付版本、临时关注点及更新阻塞记录生成紧凑状态摘要，成员之间不再靠内部长消息互相复述全群进度。[群状态摘要](../capabilities/platform/room-state-summary.mjs) · [统一分发](../bot/src/runtime/dispatch.mjs)
-- **统一主对话内动态升档**：高难度判断在原核心主对话内通过 `elevated_deep` / `requested_effort` 提高推理深度，不再分裂出与普通主对话抢活的独立深聊公开会话，也解除“每群同一时间仅一人可深思”的独占限制。
-- **按需只读研究助手**：确需翻查工程原件或做深度方案对比时，平台结合是否需读源码、可用工作区、研究价值与油箱余量在增强聊天模型与硬只读工作引擎之间择优，并记录明确的 `selection_reason` / `downgrade_reason`；研究结论回到原核心主对话，不单独对外作承诺或另起竞争工程线。[深思后端解析](../capabilities/models/deep-resolver.mjs) · [成员级深思状态](../bot/src/runtime/deep-track-state.mjs) · [只读引擎研究](../bot/src/runtime/deep-engine-runner.mjs)
+- **统一主对话内动态升档与通道隔离**：高难度判断在原核心主对话内通过 `elevated_deep` / `requested_effort` 升级聊天推理深度，不再分裂出与普通主对话抢活的独立深聊公开会话，也解除“每群同一时间仅一人可深思”的独占限制；`team_management` 与 `progress` 工作对话保持常规推理档位、按 `work_kind` 限制 `manage_field` 子动作范围（提案与授权裁决归口核心主对话），并在多目标并行扇出时感知兄弟通道避免重复起草。
+- **按需只读研究助手（并行不阻塞主对话）**：仅当 `research` 目标确需翻查真实非空工程原件或做深度方案对比时，平台结合原件需求、可用工作区、研究价值与油箱余量在增强聊天模型与 OS 级硬只读工作引擎之间择优（若 Windows 盘符 ACL 阻断引擎只读沙盒则于工具失败信号处快速熔断降级至使用平台受控 `read`/`find` 的聊天研究；聊天研究亦禁止直接拉起无沙盒隔离的裸 `exec`），并记录明确的 `selection_reason` / `downgrade_reason`；研究会话绑定活跃目标版本、不干扰 `TaskObserver` 正式工程进度并与核心主对话并行运行，所有研究结论一律通过 `research.findings` 私下回传核心主对话，绝不绕过主对话直接公开发言或另起竞争工程线。[深思后端解析](../capabilities/models/deep-resolver.mjs) · [成员级深思状态](../bot/src/runtime/deep-track-state.mjs) · [只读引擎研究](../bot/src/runtime/deep-engine-runner.mjs)
 
 ---
 
@@ -128,7 +128,7 @@ flowchart TB
 | 用户仅要求讨论（`inquiry`），或只授权了局部范围 | 严格沿用已授权范围；内部计划、Bot 转述或同伴赞同都不能擅自扩大授权。 |
 | 已授权的明确工作，无关联争议 | 直接交给负责成员执行，不额外增加多余评审仪式。 |
 | 操作依赖尚未解决的重大 AI 提议（`proposal`） | 提议先落盘并公开到群里；在收到独立同伴反馈、局部小样结果或用户明确取舍之前，暂缓同一轮次、换其他 Bot 或向既有 ADE 追加的大规模写操作；只读调研（`access: "read"`）与限定小样（`sample_scope: true`）可并行推进。 |
-| 收到同伴反例、小样结果或用户决定 | 结合原目标明确保留、调整或撤销哪项选择，更新依据后按新范围续接。 |
+| 收到同伴反例、小样结果或用户决定 | 结合原目标明确保留、调整或撤销哪项选择，更新依据后按新范围续接；用户经 `decision_feedback` 仅放行 `authorization_scope: "partial_sample"` 时立刻放行局部小样并继续拦截全面工程写入，直至取得 `full_execute` 放行。 |
 
 ### 5.2 向同一条 ADE 会话交接与持续纠偏
 

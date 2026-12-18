@@ -83,8 +83,12 @@ export class RunFailures {
     const stopped = controller.signal.aborted || code === 'execution_paused' || code === 'bot_paused' || code === 'execution_interrupted';
     const diagnostic = this.clean.error(cleanError(error));
     const deepRecoverableCodes = new Set(['quota_exhausted', 'auth_expired', 'connection_forbidden', 'model_binding_changed', 'vision_unsupported_for_chat']);
+    const isElevatedDeep = conversation.track === 'deep'
+      || latestRun?.elevated_deep === true
+      || run?.elevated_deep === true
+      || Boolean(job.binding?.deep_meta);
     if (!retry && !stopped && !roomRevoked && conversation.kind === 'room' && !conversation.session_id &&
-        conversation.track === 'deep' && deepRecoverableCodes.has(code)) {
+        isElevatedDeep && deepRecoverableCodes.has(code)) {
       const roomId = conversation.space?.id || null;
       if (job.binding?.deep_meta?.candidate_key) {
         this.platform.models?.markDeepCooldown?.(job.binding.deep_meta.candidate_key, code);
@@ -101,6 +105,8 @@ export class RunFailures {
               fast_read_decision: 'main',
               fast_read_track: 'normal',
               fast_read_deep_backend: null,
+              elevated_deep: false,
+              elevated_effort: null,
             });
           }
           inbox.putRun({ id: run.id, state: 'cancelled', retry_at: null, error: diagnostic });

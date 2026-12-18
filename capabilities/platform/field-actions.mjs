@@ -271,6 +271,7 @@ export function manageField(platform, args, context) {
       summary: args.summary || args.resolution || '',
       revised_choice: args.revised_choice || null,
       artifact_version: args.artifact_version || null,
+      authorization_scope: args.authorization_scope || null,
       verified_user_message: verifiedUserMessage,
       verified_evidence_ref: verifiedEvidenceRef,
     });

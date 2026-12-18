@@ -262,25 +262,30 @@ function recordFeedback(platform, existing, saved, goalScopeChanged, args = {}) 
   const userMessageId = args.user_message_id ? idOf(args.user_message_id, 'event') : null;
 
   if (rejectReason || rejectedVersion) {
-    // P4.4: Explicit artifact/direction rejection reopens affected decisions and binds feedback to the rejected version
+    const priorGoalRev = Number.isSafeInteger(existing?.goal_revision)
+      ? existing.goal_revision
+      : Math.max(1, (goal_revision || 1) - 1);
+    const effectiveRejectedVersion = rejectedVersion || `g${priorGoalRev}`;
+    // P4.4: Explicit artifact/direction rejection reopens affected decisions and binds feedback to the rejected (prior) version
     try {
       platform.cognitionStore?.recordWorkCaseFeedback?.(saved.id, {
         aspect: 'direction',
         polarity: 'negative',
-        summary: rejectReason || `版本 ${rejectedVersion} 被否决，重开相关选择`,
+        summary: rejectReason || `版本 ${effectiveRejectedVersion} 被否决，重开相关选择`,
         source_kind: userMessageId ? 'user_message' : 'user_action',
-        source_id: userMessageId || `reopen:${saved.id}:g${goal_revision}`,
-        artifact_version: rejectedVersion,
+        source_id: userMessageId || `reopen:${saved.id}:${effectiveRejectedVersion}`,
+        artifact_version: effectiveRejectedVersion,
         rejection_reason: rejectReason || null,
         usability_status: 'needs_rework',
+        user_message_id: userMessageId,
       });
     } catch {}
     try {
       platform.cognitionStore?.reopenDecisionsForGoal?.({
         roomId: saved.room_id,
         goalId: saved.id,
-        reason: rejectReason || `版本 ${rejectedVersion} 被否决`,
-        artifactVersion: rejectedVersion,
+        reason: rejectReason || `版本 ${effectiveRejectedVersion} 被否决`,
+        artifactVersion: effectiveRejectedVersion,
         userMessageId,
       });
     } catch {}
@@ -314,7 +319,8 @@ function recordFeedback(platform, existing, saved, goalScopeChanged, args = {}) 
     return;
   }
 
-  if (status === 'completed' && existing?.status !== 'completed') {
+  const postCompletionAdoption = status === 'completed' && existing?.status === 'completed' && args.user_adopted === true && Boolean(userMessageId);
+  if (status === 'completed' && (existing?.status !== 'completed' || postCompletionAdoption)) {
     // #21: Verify user_message_id actually belongs to a real user message in this room before recording 'adopted'!
     const verifiedUserMsg = args.user_adopted === true && userMessageId
       ? (() => {
@@ -323,6 +329,7 @@ function recordFeedback(platform, existing, saved, goalScopeChanged, args = {}) 
         })()
       : null;
     const explicitAdoption = Boolean(verifiedUserMsg);
+    if (postCompletionAdoption && !explicitAdoption) return;
     try {
       platform.cognitionStore?.recordWorkCaseFeedback?.(saved.id, {
         aspect: 'quality',
@@ -334,6 +341,35 @@ function recordFeedback(platform, existing, saved, goalScopeChanged, args = {}) 
         usability_status: explicitAdoption ? 'adopted' : 'delivered',
       });
     } catch {}
+    if (explicitAdoption && platform.cognitionStore?.registerDeliveryResult) {
+      try {
+        const resultId = `task:${saved.id}`;
+        const existingDeliveries = (platform.store?.list?.('delivery-results') || [])
+          .filter(r => r && r.room_id === saved.room_id && r.result_id === resultId);
+        const latestRev = existingDeliveries.reduce((max, r) => Math.max(max, Number(r.result_revision) || 0), 0);
+        const rev = latestRev > 0 ? latestRev : (saved.goal_revision || 1);
+        platform.cognitionStore.registerDeliveryResult({
+          user_id: 'user',
+          result_id: resultId,
+          result_revision: rev,
+          room_id: saved.room_id,
+          task_id: saved.id,
+          goal_revision: saved.goal_revision || 1,
+          title: String(saved.title || '').slice(0, 120),
+          channel: 'source_room',
+          status: 'delivered',
+        });
+        platform.cognitionStore.markResultConfirmed?.({
+          user_id: 'user',
+          result_id: resultId,
+          result_revision: rev,
+          task_id: saved.id,
+          goal_revision: saved.goal_revision || 1,
+          adopted_state: 'adopted',
+          user_message_id: verifiedUserMsg.id,
+        });
+      } catch {}
+    }
   } else if (goalScopeChanged && existing) {
     // Record substantive scope revision signal on the work case for the learning loop
     try {

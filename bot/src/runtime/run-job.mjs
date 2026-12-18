@@ -35,15 +35,18 @@ export class RunJobFactory {
       const sticky = roomId ? this.deepTrack?.get?.(roomId, Date.now(), bot.id) : null;
       const lockedTarget = sticky?.lead_bot_id === bot.id && sticky?.backend === 'chat'
         ? sticky.target_snapshot
-        : this.platform.models.resolveDeepTrack?.(bot, { roomId });
-      if (lockedTarget?.mode === 'chat' && !this.platform.modelAccessBlocker(botRef(bot.id), lockedTarget.connection_id)) {
+        : this.platform.models.resolveDeepTrack?.(bot, { roomId, allowEngine: false });
+      const chatTarget = lockedTarget?.mode === 'chat'
+        ? lockedTarget
+        : (lockedTarget?.fallback?.mode === 'chat' ? lockedTarget.fallback : null);
+      if (chatTarget && !this.platform.modelAccessBlocker(botRef(bot.id), chatTarget.connection_id)) {
         try {
           const selection = {
-            connection_id: lockedTarget.connection_id,
-            id: lockedTarget.model_id,
-            thinking_level: run?.requested_effort || lockedTarget.thinking_level || null,
+            connection_id: chatTarget.connection_id,
+            id: chatTarget.model_id,
+            thinking_level: run?.requested_effort || chatTarget.thinking_level || null,
           };
-          const beforePct = lockedTarget.tank_id ? this.platform.models.tankPercentFor?.(lockedTarget.tank_id) : null;
+          const beforePct = chatTarget.tank_id ? this.platform.models.tankPercentFor?.(chatTarget.tank_id) : null;
           return {
             name: bot.name,
             instructions: readBotInstructions(this.dataRoot, bot),
@@ -52,8 +55,8 @@ export class RunJobFactory {
             built_in_role: bot.built_in_role ?? null,
             model: bindModel(this.model, selection, 'deep_discuss'),
             deep_meta: {
-              candidate_key: lockedTarget.candidate_key || null,
-              tank_id: lockedTarget.tank_id || null,
+              candidate_key: chatTarget.candidate_key || null,
+              tank_id: chatTarget.tank_id || null,
               before_tank_pct: beforePct,
             },
           };

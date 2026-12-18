@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
 import { readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
 import { resolveScopedBotInstructions } from '../../../capabilities/bot-management/service.mjs';
 import { readRoomMemory } from '../../../capabilities/memory/store.mjs';
+import { roomHasInspectableAttachedWorkspace } from '../../../capabilities/models/service.mjs';
 import { keyOf } from '../../../capabilities/platform/contract.mjs';
 import { wakeupRecords } from '../../../capabilities/platform/delivery.mjs';
 import { terminal } from '../../../capabilities/platform/execution-records.mjs';
@@ -11,16 +11,13 @@ import { botRef, now, recordKey, runtimeFailure, runtimeRecords as R } from '../
 import { compactActivityText } from './tool-activity.mjs';
 
 const DETAILS_DELIMITER_RE = /\n?\s*<!--\s*SUMMON_DETAILS\s*-->\s*\n?/i;
-const DIRECT_TEXT_MAX_CHARS = 600;
-const DIRECT_TEXT_MAX_LINES = 10;
-const FALLBACK_LEAD_MAX_CHARS = 420;
 const ENGINE_TURN_TIMEOUT_MS = 10 * 60_000;
+const SANDBOX_FATAL_RE = /CreateProcessWithLogonW\s+failed|ERROR_DIRECTORY|windows sandbox/i;
+const SANDBOX_ACCESS_DENIED_RE = /UnauthorizedAccessException|Access to the path .* is denied|Access is denied|拒绝访问/i;
 
 export function formatDeepReplyForRoom(rawOutput) {
   const cleaned = String(rawOutput || '').replace(/\r\n/g, '\n').trim();
   if (!cleaned) return { text: '', details: '' };
-
-  // 1. Explicit delimiter from engine
   const split = cleaned.split(DETAILS_DELIMITER_RE);
   if (split.length >= 2) {
     const lead = split[0].trim();
@@ -32,45 +29,20 @@ export function formatDeepReplyForRoom(rawOutput) {
       };
     }
   }
-
-  // 2. Concise direct follow-up reply -> send directly in text without folding
-  const lineCount = cleaned.split('\n').length;
-  const hasStructuredHeadings = /(?:^|\n)#{1,3}\s+/.test(cleaned) || /(?:^|\n)\|.+\|\s*\n\|[-:\s|]+\|/.test(cleaned);
-  if (cleaned.length <= DIRECT_TEXT_MAX_CHARS && lineCount <= DIRECT_TEXT_MAX_LINES && !hasStructuredHeadings) {
-    return { text: cleaned, details: '' };
-  }
-
-  // 3. Long structured output without explicit delimiter -> deterministic anti-flood fold (zero LLM rewriting)
-  const blocks = cleaned.split(/\n{2,}/).map(b => b.trim()).filter(Boolean);
-  const leadParts = [];
-  let leadLen = 0;
-  for (const block of blocks) {
-    if (/^```|^\|/.test(block)) break;
-    const stripped = block.replace(/^#{1,6}\s+/, '').trim();
-    if (!stripped) continue;
-    if (leadParts.length > 0 && leadLen + stripped.length > FALLBACK_LEAD_MAX_CHARS) break;
-    leadParts.push(stripped.length > FALLBACK_LEAD_MAX_CHARS ? `${stripped.slice(0, FALLBACK_LEAD_MAX_CHARS - 1)}…` : stripped);
-    leadLen += stripped.length;
-    if (leadParts.length >= 2) break;
-  }
-
-  // Keep any trailing decision/question lines visible in front text so open questions are never hidden in details.
-  const trailingBlock = blocks.length > 2 ? blocks.at(-1) : '';
-  const questionLines = trailingBlock
-    ? trailingBlock.split('\n').filter(line => /[？?]\s*$/.test(line.trim())).slice(0, 4)
-    : [];
-  if (questionLines.length) {
-    const qText = questionLines.join('\n').trim();
-    if (!leadParts.some(p => p.includes(qText))) {
-      leadParts.push(qText);
-    }
-  }
-
-  const lead = (leadParts.join('\n\n').trim() || cleaned.slice(0, 320).trim()) + '\n\n（完整结构化方案已默认折叠在下方明细中，点开可看全文）';
+  const summary = cleaned.length <= 600
+    ? cleaned
+    : `${cleaned.slice(0, 599).trim()}…`;
   return {
-    text: lead.length > 2400 ? `${lead.slice(0, 2399)}…` : lead,
-    details: cleaned.slice(0, 64000),
+    text: summary,
+    details: cleaned.length > 600 ? cleaned.slice(0, 64000) : '',
   };
+}
+
+function isSelfDevWorkspaceList(roomWorkspaces = []) {
+  return (Array.isArray(roomWorkspaces) ? roomWorkspaces : []).some(ws => {
+    const p = String(ws?.path || '').replace(/\\/g, '/').toLowerCase();
+    return p.endsWith('/relay-bot') || p.endsWith('/summon-bot') || p.includes('/summon-runtime');
+  });
 }
 
 function collectBatchResourceRefs(batch, msgById, room, includePins = false) {
@@ -119,8 +91,8 @@ function formatHistoryLine(msg, currentUserName) {
 
 function buildFirstTurnPrompt({ bot, room, snapshot, projectMemory, currentUserName, batchText, hasWorkspace, roomWorkspaces = [] }) {
   const duty = bot.public_duty ? `核心职责：${bot.public_duty}` : '';
-  // #13 & #15: Pass exact workspaceNames & workspacePaths expected by resolveScopedBotInstructions so current-project paths are NEVER stripped!
   const wsList = Array.isArray(roomWorkspaces) ? roomWorkspaces : [];
+  const selfDevRoom = isSelfDevWorkspaceList(wsList);
   const scoped = bot.instructions
     ? resolveScopedBotInstructions(bot.instructions, {
         roomName: room?.name || '',
@@ -128,35 +100,36 @@ function buildFirstTurnPrompt({ bot, room, snapshot, projectMemory, currentUserN
         workspacePaths: wsList.map(w => w?.path).filter(Boolean),
       })
     : { instructions: '' };
-  const instructions = scoped.instructions ? `个人风格与指令：\n${scoped.instructions.slice(0, 2000)}` : '';
+  const instructions = scoped.instructions ? `个人专业指令：\n${scoped.instructions.slice(0, 2000)}` : '';
   const summaryText = snapshot.summary?.summary ? `【本群前期对话活体摘要】\n${snapshot.summary.summary}` : '';
   const recentMessages = (snapshot.messages || []).slice(-18).map(m => formatHistoryLine(m, currentUserName)).join('\n');
   const workspaceRule = hasWorkspace
-    ? '当前群已挂载项目代码仓库（只读）。涉及源码架构、现状核查或改造方案时，请直接只读翻阅相关源码文件核实事实后再给出深度方案，严禁纸面空谈。'
-    : '当前为纯方案讨论会话（只读环境），请基于上下文和工程第一性原理充分推演。';
+    ? '当前群已挂载非空项目代码/资料目录（只读）。请直接只读翻阅相关项目文件核实事实并给出源码路径/符号依据，严禁纸面空谈。'
+    : '当前无待查代码文件（只读研究环境），请基于上下文、已挂载原件与第一性原理深入推演。';
+  const runtimeIsolationRule = selfDevRoom
+    ? ''
+    : '严禁读取、搜索或引用 Summon 宿主机自身安装目录（如 `summon-runtime`、`deployment.json`、`vault.enc`）内的任何源码或路径，也严禁把宿主内部运行报错当作当前业务项目故障。';
 
   return [
-    `你是工作群「${room.name || room.id}」里的成员「${bot.name}」，正在和 ${currentUserName || '用户'} 进行深度方案讨论。`,
+    `你是工作群「${room.name || room.id}」里成员「${bot.name}」的**内部只读专项研究助手**。你的结论将私下回传给「${bot.name}」的核心主对话，由核心主对话统一结合群状态与平台工具决定公开发言、提案或派工（你不会直接对群公开广播，无需写寒暄或称呼开场）。`,
     duty,
     instructions,
     '【硬边界与只读研究铁律】',
-    `1. 当前是**硬只读深度研究与方案讨论模式**：严禁修改任何文件、严禁执行有副作用的写命令、严禁另开工程执行线或对外擅自做出范围承诺；所有工程改动仍归属原主对话与原 ADE 会话。${workspaceRule}`,
-    `2. 像懂行的真实同事一样直接交流（称呼用户「${currentUserName && currentUserName !== '用户' ? currentUserName : '你'}」），给出证据、替代方案、分歧与未核实的缺口；把影响取舍的关键理由和分歧直接写进正文，技术明细可折叠。`,
-    '3. 【输出防刷屏分层格式（必须遵守）】：',
-    '   - 若本轮只是简短回应或追问（约 ≤500 字），直接输出正文即可；',
-    '   - 若本轮输出较长的结构化方案、多方案对比表或完整设计稿：先写 3–6 行精炼核心结论、明确工程立场以及需要用户拍板的问题（**待拍板问题必须放在前面，绝不藏在折叠区**），随后独占一行写 `<!-- SUMMON_DETAILS -->`，再在下方展开完整结构化方案、详细推导、表格与源码依据（下方内容将在聊天窗中默认折叠，不刷屏）。',
+    `1. 当前是**硬只读研究会话**：严禁修改任何文件、严禁执行写型命令、严禁另开工程执行线。${workspaceRule}`,
+    runtimeIsolationRule ? `2. **边界隔离**：${runtimeIsolationRule}` : '',
+    `${runtimeIsolationRule ? '3' : '2'}. **交卷结构（面向核心主对话）**：简洁直给四部分——① 已核实事实与原件/代码依据（写明路径或原话）；② 关键权衡与替代方案对比；③ 隐蔽风险、盲区或未核实缺口；④ 给主对话的明确立场与建议下一步。`,
     projectMemory ? `【本项目活规矩板（project_memory）】\n${projectMemory.slice(0, 4000)}` : '',
     summaryText,
     recentMessages ? `【本群近期公开对话】\n${recentMessages}` : '',
-    `【本轮待回应消息】\n${batchText}`,
+    `【本轮研究议题与触发消息】\n${batchText}`,
   ].filter(Boolean).join('\n\n');
 }
 
 function buildDeltaTurnPrompt({ deltaLines, batchText }) {
   return [
-    '【自上一轮以来的群内新增消息】',
+    '【自上一轮研究以来的群内新增消息】',
     deltaLines || batchText,
-    '请沿用之前的只读方案讨论上下文继续深入回应（严禁修改文件；若为长篇结构化方案，仍用前 3–6 行结论+待拍板点 + 独占一行 `<!-- SUMMON_DETAILS -->` + 下方完整方案，避免刷屏）。',
+    '请沿用此前的只读研究上下文继续补充核查与判断（严禁修改文件，直接按“已核实事实 / 权衡替代 / 风险盲区 / 给主对话建议”交卷回传核心主对话）。',
   ].join('\n\n');
 }
 
@@ -197,7 +170,9 @@ export class DeepEngineRunner {
       controller,
       sessionId: null,
       callId: null,
-      hasWorkspace: Boolean(this.platform.store.get('rooms', roomId)?.attached_workspaces?.length),
+      hasWorkspace: roomHasInspectableAttachedWorkspace(this.platform, roomId),
+      sandboxErrorCount: 0,
+      sandboxAbortTriggered: false,
       settled: false,
       resolveOutcome: null,
       done: null,
@@ -221,18 +196,72 @@ export class DeepEngineRunner {
       });
   }
 
+  #abortForSandboxDenied(entry) {
+    if (!entry || entry.settled || entry.sandboxAbortTriggered) return;
+    entry.sandboxAbortTriggered = true;
+    entry.controller.abort(runtimeFailure('deep_engine_sandbox_denied', 'Read-only research engine sandbox blocked workspace access', 503));
+    if (entry.sessionId) {
+      const actor = botRef(entry.botId);
+      try {
+        const { record: stopCall } = this.platform.calls.begin('stop_session', { actor });
+        void this.platform.executions.stop(
+          { target: { kind: 'session', id: entry.sessionId }, scope: 'target' },
+          { actor },
+          stopCall,
+          { suppressReceipt: true, suppressWake: true },
+        ).catch(() => {});
+      } catch {}
+    }
+  }
+
+  onToolSignal(sessionId, signal) {
+    const entry = this.bySessionId.get(sessionId);
+    if (!entry || entry.settled || !signal) return;
+    const isFailedTool = signal.type === 'tool' && signal.status === 'failed';
+    const isFinishedError = signal.type === 'finished' && Boolean(signal.error);
+    if (!isFailedTool && !isFinishedError) return;
+    const sample = String(signal.text || signal.error || '');
+    if (!sample) return;
+    const isSandboxFatal = SANDBOX_FATAL_RE.test(sample);
+    const isSandboxDenied = SANDBOX_ACCESS_DENIED_RE.test(sample);
+    if (!isSandboxFatal && !isSandboxDenied) return;
+    entry.sandboxErrorCount += isSandboxFatal ? 2 : 1;
+    this.presence.setLiveActivity(entry.botId, entry.roomId, {
+      phase: 'thinking',
+      text: entry.hasWorkspace ? '正在只读核查项目资料与方案' : '正在深度研究方案',
+    });
+    if (entry.sandboxErrorCount >= 2) {
+      this.#abortForSandboxDenied(entry);
+    }
+  }
+
   onProgress(sessionId) {
     const entry = this.bySessionId.get(sessionId);
     if (!entry || entry.settled) return;
     const session = this.platform.executions?.record?.({ kind: 'session', id: sessionId });
     const raw = session?.live_progress;
+    const recentTail = Array.isArray(session?.recent_progress) ? session.recent_progress.at(-1) : '';
+    const checkText = `${String(raw || '')}\n${String(recentTail || '')}`;
+    const isSandboxFatal = SANDBOX_FATAL_RE.test(checkText);
+    const isSandboxDenied = SANDBOX_ACCESS_DENIED_RE.test(checkText);
+    if (isSandboxFatal || isSandboxDenied) {
+      this.presence.setLiveActivity(entry.botId, entry.roomId, {
+        phase: 'thinking',
+        text: entry.hasWorkspace ? '正在只读核查项目资料与方案' : '正在深度研究方案',
+      });
+      if (isSandboxFatal) {
+        entry.sandboxErrorCount += 2;
+        this.#abortForSandboxDenied(entry);
+      }
+      return;
+    }
     if (!raw) {
       this.presence.touchLiveActivity(entry.botId, entry.roomId);
       return;
     }
-    const prefix = entry.hasWorkspace ? '正在结合源码推演方案：' : '正在深度推演方案：';
+    const prefix = entry.hasWorkspace ? '正在只读研判源码与方案：' : '正在深度研究方案：';
     const compact = compactActivityText(raw, 28);
-    const text = compact ? `${prefix}${compact}` : (entry.hasWorkspace ? '正在结合源码深度推演方案' : '正在深度推演方案');
+    const text = compact ? `${prefix}${compact}` : (entry.hasWorkspace ? '正在只读研判源码与方案' : '正在深度研究方案');
     this.presence.setLiveActivity(entry.botId, entry.roomId, { phase: 'thinking', text });
   }
 
@@ -251,13 +280,13 @@ export class DeepEngineRunner {
     const liveBot = this.platform.store.get('platform-bots', bot.id) || bot;
     const botWithInstructions = { ...liveBot, instructions: readBotInstructions(this.platform.dataRoot, liveBot) };
     const room = this.platform.room.room(roomId, bot.id);
-    const hasWorkspace = Boolean(room?.attached_workspaces?.length);
+    const hasWorkspace = roomHasInspectableAttachedWorkspace(this.platform, roomId);
     entry.hasWorkspace = hasWorkspace;
     // #10: Always pass bot.id to deepTrack.get so concurrent peer researchers never overwrite or read each other's sessions!
     const sticky = this.deepTrack.get(roomId, Date.now(), bot.id);
     const target = sticky?.lead_bot_id === bot.id && sticky?.backend === 'engine'
       ? sticky.target_snapshot
-      : this.platform.models?.resolveDeepTrack?.(liveBot, { roomId, needsCodeInspection: hasWorkspace });
+      : this.platform.models?.resolveDeepTrack?.(liveBot, { roomId, hasWorkspace, needsCodeInspection: hasWorkspace, allowEngine: true });
 
     if (!target || target.mode !== 'engine') {
       this.fallbackRoutes(inbox, bot, roomId, batch, target?.mode === 'chat' ? target : null, 'target_changed');
@@ -278,7 +307,7 @@ export class DeepEngineRunner {
         : formatRoomMessage(route.event || {}, currentUserName, { includeDetails: true });
     }).join('\n');
 
-    const baseStatus = hasWorkspace ? '正在结合源码深度推演方案' : '正在深度推演方案';
+    const baseStatus = hasWorkspace ? '正在只读研判源码与方案' : '正在深度研究方案';
     this.presence.setLiveActivity(bot.id, roomId, { phase: 'thinking', text: baseStatus });
 
     let heartbeat = setInterval(() => {
@@ -302,9 +331,16 @@ export class DeepEngineRunner {
     };
 
     try {
+      const liveTasks = (this.platform.tasks?.rawForRoom?.(roomId) || []).filter(t => ['active', 'waiting'].includes(t.status));
+      const batchTaskId = batch.map(r => r.event?.task_id || msgById.get(r.event_id)?.taskId).find(Boolean) || null;
+      const linkedTask = (batchTaskId ? liveTasks.find(t => t.id === batchTaskId) : null)
+        || (liveTasks.length === 1 ? liveTasks[0] : null);
+      const linkedTaskId = linkedTask?.id || null;
+      const linkedGoalRev = linkedTask?.goal_revision || 1;
+
       const existingSessionId = sticky?.engine_session_id || null;
       const existingSession = existingSessionId ? this.platform.executions.record({ kind: 'session', id: existingSessionId }) : null;
-      // #10: Verify existingSession actually belongs to THIS bot before reusing!
+      // #10: Verify existingSession belongs to THIS bot AND matches current task_id + goal_revision before reusing!
       const canReuse = Boolean(
         existingSession &&
         (existingSession.bot_id === bot.id || existingSession.owner?.id === bot.id) &&
@@ -312,7 +348,9 @@ export class DeepEngineRunner {
         existingSession.engine === target.engine_id &&
         existingSession.control?.state === 'active' &&
         !existingSession.authority_revoked &&
-        existingSession.can_continue === true,
+        existingSession.can_continue === true &&
+        (existingSession.task_id || null) === linkedTaskId &&
+        (existingSession.goal_revision || 1) === linkedGoalRev,
       );
 
       let outcomePromise;
@@ -392,7 +430,8 @@ export class DeepEngineRunner {
           sandbox: 'read-only',
           private_work: true,
           internal_deep_discuss: true,
-          work_summary: hasWorkspace ? '结合源码深度推演方案' : '深度推演方案',
+          ...(linkedTask ? { task_id: linkedTask.id, goal_revision: linkedGoalRev } : {}),
+          work_summary: hasWorkspace ? '只读源码深度研究' : '专项深度研究',
           input: {
             text: prompt,
             ...(target.model_id ? { model: target.model_id } : {}),
@@ -433,33 +472,25 @@ export class DeepEngineRunner {
       }
 
       const originMsg = batch.find(r => r.event?.author?.kind === 'user')?.event_id || batch.at(-1)?.event_id || null;
-      const isInternalResearchWork = batch.every(r => r.fast_read_work_kind === 'research');
-      let sendReceipt = null;
-      if (isInternalResearchWork && this.platform.tasks?.enqueueStewardEvent) {
-        // #09: Research work-conversation findings return privately to THIS Bot's core main conversation instead of bypassing main with public room.send!
-        const roomRec = this.platform.store?.get?.('rooms', roomId);
-        if (roomRec) {
-          this.platform.tasks.enqueueStewardEvent(roomRec, bot.id, {
-            id: `research_findings:${roomId}:${bot.id}:${Date.now()}`,
-            type: 'research.findings',
-            session_id: activeSessionId,
-            origin_message_id: originMsg,
-            summary: formatted.text.slice(0, 600),
-            ...(formatted.details ? { details: formatted.details.slice(0, 4000) } : {}),
-            guidance: '只读深度研究已完成并传回证据、分歧与缺口；请由你的核心主对话结合群状态与用户原话决定公开发言、纠偏或后续行动。',
-            revision: 1,
-          });
-          this.runtime?.wake?.();
-        }
-      } else {
-        sendReceipt = this.platform.room.send(roomId, {
-          text: formatted.text,
-          ...(formatted.details ? { details: formatted.details } : {}),
-          ...(originMsg ? { origin_message_id: originMsg } : {}),
-        }, bot.id);
+      // All deep_engine research findings return privately to THIS Bot's core main conversation (never bypass main with direct room.send).
+      const roomRec = this.platform.store?.get?.('rooms', roomId);
+      if (roomRec && this.platform.tasks?.enqueueStewardEvent) {
+        const matterKey = batch.find(r => r.fast_read_matter_key)?.fast_read_matter_key || 'default';
+        this.platform.tasks.enqueueStewardEvent(roomRec, bot.id, {
+          id: `research_findings:${roomId}:${bot.id}:${Date.now()}`,
+          type: 'research.findings',
+          matter_key: matterKey,
+          session_id: activeSessionId,
+          origin_message_id: originMsg,
+          ...(linkedTaskId ? { task_id: linkedTaskId, goal_revision: linkedGoalRev } : {}),
+          summary: formatted.text.slice(0, 600),
+          ...(formatted.details ? { details: formatted.details.slice(0, 8000) } : {}),
+          guidance: '只读深度研究已完成并传回证据、权衡与缺口；请由你的核心主对话结合群状态、用户原话与平台工具决定公开发言、提案、纠偏或派工。',
+          revision: 1,
+        });
+        this.runtime?.wake?.();
       }
-      const sentSeq = sendReceipt?.message?.sequence;
-      const newSyncedSeq = Math.max(maxBatchSeq, Number.isSafeInteger(sentSeq) ? sentSeq : 0);
+      const newSyncedSeq = maxBatchSeq;
 
       const processedEventIds = [];
       let maxPos = null;
@@ -471,7 +502,6 @@ export class DeepEngineRunner {
             ...live,
             state: 'processed',
             processed_at: now(),
-            ...(sendReceipt?.message?.id ? { public_reply: sendReceipt.message.id } : {}),
           });
           processedEventIds.push(route.event_id);
           const seq = route.event?.sequence ?? 0;
@@ -509,17 +539,19 @@ export class DeepEngineRunner {
         effort: facts?.reported_effort || target.effort,
         reused: canReuse,
         folded: Boolean(formatted.details),
-        message_id: sendReceipt?.message?.id || null,
+        delivered_to_main: Boolean(roomRec && this.platform.tasks?.enqueueStewardEvent),
       });
     } catch (error) {
-      if (entry.controller.signal.aborted || ['execution_interrupted', 'bot_paused', 'updating', 'runtime_closed', 'cancelled'].includes(error?.code)) {
+      const abortCode = error?.code || entry.controller.signal.reason?.code || null;
+      if (abortCode !== 'deep_engine_sandbox_denied' && (entry.controller.signal.aborted || ['execution_interrupted', 'bot_paused', 'updating', 'runtime_closed', 'cancelled'].includes(abortCode))) {
         return;
       }
       this.deepTrack.resetEngineSession(roomId, bot.id);
       if (target?.candidate_key) {
-        this.platform.models?.markDeepCooldown?.(target.candidate_key, error?.code || 'launch_failed');
+        const cooldownMs = abortCode === 'deep_engine_sandbox_denied' ? 60 * 60_000 : 15 * 60_000;
+        this.platform.models?.markDeepCooldown?.(target.candidate_key, abortCode || 'launch_failed', cooldownMs);
       }
-      this.fallbackRoutes(inbox, bot, roomId, batch, target?.fallback || null, error?.code || 'deep_engine_error');
+      this.fallbackRoutes(inbox, bot, roomId, batch, target?.fallback || null, abortCode || 'deep_engine_error');
     } finally {
       clearInterval(heartbeat);
       heartbeat = null;
@@ -540,11 +572,19 @@ export class DeepEngineRunner {
       for (const route of batch) {
         const live = inbox.store.getRecord(R.route, route.id);
         if (!live || live.state !== 'pending' || live.run_id) continue;
+        const hasMainSibling = Array.isArray(live.sibling_work_targets) && live.sibling_work_targets.includes('main');
+        const nextWorkKind = hasMainSibling && live.fast_read_work_kind === 'research' ? 'research' : null;
         inbox.store.putRecord(R.route, {
           ...live,
           fast_read_decision: 'main',
+          fast_read_work_kind: nextWorkKind,
           fast_read_track: canFallbackToChatDeep ? 'deep' : 'normal',
           fast_read_deep_backend: canFallbackToChatDeep ? 'chat' : null,
+          ...(Array.isArray(live.fast_read_targets) ? {
+            fast_read_targets: live.fast_read_targets.map(t => (
+              t?.to === 'research' && !nextWorkKind ? { ...t, to: 'main' } : t
+            )),
+          } : {}),
         });
       }
     });

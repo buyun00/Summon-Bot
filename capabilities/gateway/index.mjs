@@ -272,7 +272,10 @@ export async function startGateway(options = {}) {
         runtime?.deepEngineRunner?.onProgress?.(sessionId);
         emitSessionExecution(sessionId);
       },
-      onObserverSignal: (sessionId, signal) => runtime?.taskObserver?.onSignal(sessionId, signal),
+      onObserverSignal: (sessionId, signal) => {
+        runtime?.deepEngineRunner?.onToolSignal?.(sessionId, signal);
+        runtime?.taskObserver?.onSignal(sessionId, signal);
+      },
       onSessionStateChange: (sessionId, status, meta) => {
         platform.tasks?.onSessionStateChange(sessionId, status, meta);
       },

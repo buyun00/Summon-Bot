@@ -2,7 +2,7 @@
 
 - 命令名：`codex`（Windows 下常见路径包含 `%APPDATA%\npm\codex.cmd`、npm vendor 内置 `codex.exe` 或 `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe`；macOS/Linux 常见 `~/.local/bin/codex` 或 `/opt/homebrew/bin/codex`）。
 - 桥接脚本：`bridge.mjs` 启动 `codex app-server` 并通过 JSON-RPC 维护原生 `thread`、`turn`、实时进度、审批与 `turn/steer`。
-- 执行策略归属：`bridge.mjs` 默认以用户授权策略运行（`sandbox: "danger-full-access"`、`approvalPolicy: "never"`），日常业务任务只需在 `input.text` 中表达业务边界（如只读排查、不改线上），无需手动覆写底层沙盒或审批参数。仅在维护排查或用户明确要求改变引擎隔离策略时，才通过 `open_session` 的 `input.sandbox` 或 `input.approvalPolicy` 传入覆盖值，例如 `input:{text:"检查项目说明",sandbox:"read-only"}`（注意 `sandbox: "read-only"` 会启用 OS 级文件与网络隔离，限制本机凭据读取与外网访问）。
+- 执行策略归属：`bridge.mjs` 默认以用户授权策略运行（`sandbox: "danger-full-access"`、`approvalPolicy: "never"`），日常业务任务只需在 `input.text` 中表达业务边界（如只读排查、不改线上），无需手动覆写底层沙盒或审批参数。仅在维护排查、只读研究（`access: "read"`）或用户明确要求改变引擎隔离策略时，使用 `sandbox: "read-only"`（启用 OS 级文件与网络只读隔离，可能限制本机凭据读取与外网访问；Windows 下若目标盘符对 `CodexSandboxUsers` 存在拒绝权限，只读研究会自动快速熔断并降级至平台原生聊天研究）。
 - 自检与排障：
   1. 用 `open_session({ engine: "exec", access: "read", work_summary: "检查 Codex 版本与协议参数", input: { shell: "codex --version; codex app-server --help" } })` 检查本机版本和 app-server 参数。
   2. 用 `open_session({ engine: "codex", workspace: "ws-summon-home", access: "read", work_summary: "验证 Codex 桥接连通性", input: { text: "只回复 OK，不修改任何文件。" } })` 验证端到端响应。

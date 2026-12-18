@@ -352,6 +352,7 @@ export function resolveDeepTrackTarget({
   hasImages = false,
   needsCodeInspection = false,
   originalsToInspect = null,
+  allowEngine = true,
   configuredCheck = () => true,
   canBotUseConnection = () => true,
   visionStatus = null,
@@ -413,7 +414,7 @@ export function resolveDeepTrackTarget({
       }
     }
   }
-  if (deepCfg.mode === 'engine') {
+  if (allowEngine && deepCfg.mode === 'engine') {
     const eng = (enginesList || []).find(e => e.id === deepCfg.engine_id && e.available && !e.runtime_error && engineSupportsReadOnly(e));
     if (eng) {
       const cand = buildEngineCandidate({
@@ -476,7 +477,7 @@ export function resolveDeepTrackTarget({
   });
 
   const engineCandidates = [];
-  if (workStyle !== 'economy') {
+  if (allowEngine && workStyle !== 'economy') {
     for (const eng of (enginesList || [])) {
       if (!eng?.available || eng.runtime_error || !engineSupportsReadOnly(eng)) continue;
       const tank = tankForEngine(eng.id);
@@ -527,9 +528,11 @@ export function resolveDeepTrackTarget({
     return {
       ...bestChat,
       source: 'auto',
-      reason: workStyle === 'economy' ? '经济档优先聊天深思以控成本' : '当前无可用只读工作引擎，采用聊天深思模型',
-      selection_reason: 'chat_only_available',
-      downgrade_reason: workStyle === 'economy' ? 'engine_skipped_for_economy_cost' : 'no_read_only_engine_available',
+      reason: !allowEngine
+        ? '核心主对话内动态升档聊天深思模型'
+        : (workStyle === 'economy' ? '经济档优先聊天深思以控成本' : '当前无可用只读工作引擎，采用聊天深思模型'),
+      selection_reason: !allowEngine ? 'main_chat_deep_upgrade' : 'chat_only_available',
+      downgrade_reason: !allowEngine ? null : (workStyle === 'economy' ? 'engine_skipped_for_economy_cost' : 'no_read_only_engine_available'),
       fallback: null,
     };
   }

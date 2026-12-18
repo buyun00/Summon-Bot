@@ -223,6 +223,7 @@ export class TaskObserver {
   onSignal(sessionId, signal) {
     if (this.closed || !sessionId || !signal) return;
     const session = this.platform.store.get('platform-sessions', sessionId);
+    if (session?.internal_deep_discuss === true) return;
     const roomId = this.resolveRoomForSession(sessionId, session);
     if (!roomId) return;
     const room = this.platform.store.get('rooms', roomId);

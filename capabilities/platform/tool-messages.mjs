@@ -155,8 +155,33 @@ export class RoomMessageTool {
       } : {}),
     });
     this.#closePrompts(id, args, actor, sendResult);
+    this.#backfillProposalMessageId(id, actor, context, sendResult);
     this.#relay(id, args, context, sendResult);
     return this.#report(id, args, context, sendResult);
+  }
+
+  #backfillProposalMessageId(roomId, actor, context, sendResult) {
+    const msg = sendResult?.message;
+    const runId = context?.origin?.run_id || null;
+    if (!msg?.id || msg.internalOnly || actor?.kind !== 'bot' || !runId || !this.store) return;
+    try {
+      const proposals = (this.store.list('cognition-decisions') || []).filter(d =>
+        d && d.decision_type === 'proposal'
+        && d.room_id === roomId
+        && !d.public_message_id
+        && d.proposed_by_bot_id === actor.id
+        && d.proposed_turn_id === runId,
+      );
+      if (!proposals.length) return;
+      const nowIso = new Date().toISOString();
+      for (const prop of proposals) {
+        this.store.save('cognition-decisions', {
+          id: prop.id,
+          public_message_id: msg.id,
+          updated_at: nowIso,
+        });
+      }
+    } catch {}
   }
 
   #reminder(id, args, context) {

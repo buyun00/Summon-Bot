@@ -125,6 +125,8 @@ export function buildRoomStateSummary(platform, roomId, { actor = null, maxMatte
       ...(d.goal_id ? { goal_id: d.goal_id } : {}),
       ...(d.goal_revision != null ? { goal_revision: d.goal_revision } : {}),
       ...(d.impact_scope ? { impact_scope: d.impact_scope } : {}),
+      ...(d.original_user_request?.authorization_scope ? { authorization_scope: d.original_user_request.authorization_scope } : {}),
+      ...(d.decision_type === 'proposal' ? { user_approved_execution: Boolean(d.user_approved_execution) } : {}),
       ...(d.proposed_by_bot_id ? { proposed_by: d.proposed_by_bot_id } : {}),
       ...(d.proposed_turn_id ? { proposed_turn_id: d.proposed_turn_id } : {}),
       ...(Array.isArray(d.objections) && d.objections.length ? {
@@ -164,7 +166,7 @@ export function buildRoomStateSummary(platform, roomId, { actor = null, maxMatte
     members.map(m => `${m.id}:${(m.focus_versions || []).join(',')}`),
     matters.map(m => `${m.goal_id}:g${m.goal_revision}:r${m.revision}:${m.status}:${m.active_sessions.map(s => `${s.session_id}:${s.status}:${s.delivered_goal_revision ?? ''}`).join(',')}:${m.recent_deliverables.map(d => `${d.result_id}:v${d.revision}:${d.adopted_state}`).join(',')}`),
     orphanSessions.slice(-4).map(s => `${s.session_id}:${s.status}:${s.delivered_goal_revision ?? ''}`),
-    decisions.map(d => `${d.id}:${d.status}:${d.objection_count || 0}:${d.feedback_count || 0}:${(d.objections || []).map(o => o.impact).join('|')}`),
+    decisions.map(d => `${d.id}:${d.status}:${d.authorization_scope || ''}:${d.user_approved_execution ? '1' : '0'}:${d.objection_count || 0}:${d.feedback_count || 0}:${(d.objections || []).map(o => o.impact).join('|')}`),
     openQuestions.map(q => `${q.id}:${q.status}`),
     openPrompts.map(p => p.message_id),
     blockedDispatches.map(b => `${b.id}:${b.status}`),

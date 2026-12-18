@@ -756,6 +756,8 @@ export class ActivationNerves {
         result_id: `task:${task.id}`,
         result_revision: task.goal_revision || 1,
         room_id: task.room_id,
+        task_id: task.id,
+        goal_revision: task.goal_revision || 1,
         title: String(task.title || '').slice(0, 120),
         channel: 'source_room',
         status: viewingSource ? 'displayed' : 'delivered',

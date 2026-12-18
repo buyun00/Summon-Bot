@@ -112,11 +112,28 @@ export class DeliveryDispatcher {
       if (!deepEngineBatches.has(bKey)) deepEngineBatches.set(bKey, { roomId: roomIdKey, routes: [] });
       deepEngineBatches.get(bKey).routes.push(item);
     };
-    const allocateSecondaryRoute = (targetTo, matterKey, tgt) => {
+    const normalizeWorkMatterKey = (kind, rawKey) => {
+      if (kind === 'team_management') return 'default';
+      if (kind === 'progress') {
+        const candidate = String(rawKey || '').trim().toLowerCase();
+        if (candidate && candidate !== 'default' && space.kind === 'room') {
+          const liveTasks = (this.platform.tasks?.rawForRoom?.(space.id) || []).filter(t => ['active', 'waiting'].includes(t.status));
+          const matched = liveTasks.find(t => {
+            const id = String(t.id || '').toLowerCase();
+            return id === candidate || (candidate.length >= 6 && id.startsWith(candidate));
+          });
+          if (matched?.id) return String(matched.id).slice(0, 8);
+        }
+        return 'default';
+      }
+      return String(rawKey || 'default').trim().slice(0, 48) || 'default';
+    };
+    const allocateSecondaryRoute = (targetTo, matterKey, tgt, siblingTargets = []) => {
       const fanoutId = recordKey('fanout', route.id, targetTo, matterKey || 'main');
       const existingFanout = inbox.store.getRecord(R.route, fanoutId);
       if (existingFanout) return null;
       const { event: _ev, ...storedBase } = route;
+      const allowTargetElevation = targetTo === 'main' || targetTo === 'research';
       const fanoutRecord = {
         ...storedBase,
         id: fanoutId,
@@ -125,7 +142,11 @@ export class DeliveryDispatcher {
         fast_read_decision: 'main',
         fast_read_work_kind: targetTo === 'main' ? null : targetTo,
         fast_read_matter_key: targetTo === 'main' ? null : (matterKey || 'default'),
+        fast_read_track: allowTargetElevation ? storedBase.fast_read_track : 'normal',
+        fast_read_deep_backend: targetTo === 'research' ? storedBase.fast_read_deep_backend : (allowTargetElevation && storedBase.fast_read_track === 'deep' ? 'chat' : null),
+        elevated_effort: allowTargetElevation ? storedBase.elevated_effort : null,
         fast_read_targets: [tgt],
+        ...(siblingTargets.length ? { sibling_work_targets: siblingTargets } : {}),
         secondary_fanout_of: route.id,
       };
       inbox.store.putRecord(R.route, fanoutRecord);
@@ -135,40 +156,51 @@ export class DeliveryDispatcher {
       ? route.fast_read_targets.filter(t => t && ['wake', 'hint', 'interrupt'].includes(t.action))
       : [];
     if (rawTargets.length > 0) {
+      const uniqueTargetKinds = [...new Set(rawTargets.map(t => t.to).filter(Boolean))];
       const dispatchedKeys = new Set();
       let primaryAssigned = false;
       for (const tgt of rawTargets) {
+        const siblingTargets = uniqueTargetKinds.filter(k => k !== tgt.to);
         if (tgt.to === 'main') {
           if (dispatchedKeys.has('main')) continue;
           dispatchedKeys.add('main');
-          let mainEntry = { ...route, fast_read_work_kind: null };
+          let mainEntry = { ...route, fast_read_work_kind: null, ...(siblingTargets.length ? { sibling_work_targets: siblingTargets } : {}) };
           if (primaryAssigned) {
-            const secondary = allocateSecondaryRoute('main', null, tgt);
+            const secondary = allocateSecondaryRoute('main', null, tgt, siblingTargets);
             if (!secondary) continue;
             mainEntry = secondary;
+          } else if (siblingTargets.length) {
+            const { event: _ev, ...storedPrimary } = route;
+            inbox.store.putRecord(R.route, { ...storedPrimary, fast_read_work_kind: null, sibling_work_targets: siblingTargets });
           }
-          if (route.fast_read_decision === 'main' && route.fast_read_track === 'deep' && route.fast_read_deep_backend === 'engine') {
-            const deepRunner = typeof this.deepEngineRunner === 'function' ? this.deepEngineRunner() : this.deepEngineRunner;
-            if (deepRunner) {
-              pushDeepBatch(space.id, 'main', mainEntry);
-              primaryAssigned = true;
-              continue;
-            }
-          }
+          // Core main conversation NEVER gets hijacked to deepEngineRunner; deep elevation happens in-place inside main!
           const key = recordKey(refKey(space), refKey(related), 'main');
           if (!unassigned.has(key)) unassigned.set(key, { space, related, track: 'normal', routes: [] });
           unassigned.get(key).routes.push(mainEntry);
           primaryAssigned = true;
         } else if (['team_management', 'progress', 'research'].includes(tgt.to)) {
-          const matterKey = String(tgt.matter_key || route.fast_read_matter_key || 'default').slice(0, 48);
+          const matterKey = normalizeWorkMatterKey(tgt.to, tgt.matter_key || route.fast_read_matter_key);
           const targetDedup = `${tgt.to}:${matterKey}`;
           if (dispatchedKeys.has(targetDedup)) continue;
           dispatchedKeys.add(targetDedup);
-          let routedEntry = { ...route, fast_read_work_kind: tgt.to, fast_read_matter_key: matterKey };
+          let routedEntry = {
+            ...route,
+            fast_read_work_kind: tgt.to,
+            fast_read_matter_key: matterKey,
+            ...(siblingTargets.length ? { sibling_work_targets: siblingTargets } : {}),
+          };
           if (primaryAssigned) {
-            const secondary = allocateSecondaryRoute(tgt.to, matterKey, tgt);
+            const secondary = allocateSecondaryRoute(tgt.to, matterKey, tgt, siblingTargets);
             if (!secondary) continue;
             routedEntry = secondary;
+          } else if (siblingTargets.length) {
+            const { event: _ev, ...storedPrimary } = route;
+            inbox.store.putRecord(R.route, {
+              ...storedPrimary,
+              fast_read_work_kind: tgt.to,
+              fast_read_matter_key: matterKey,
+              sibling_work_targets: siblingTargets,
+            });
           }
           if (tgt.to === 'research' && route.fast_read_deep_backend === 'engine') {
             const deepRunner = typeof this.deepEngineRunner === 'function' ? this.deepEngineRunner() : this.deepEngineRunner;
@@ -191,7 +223,7 @@ export class DeliveryDispatcher {
       ? route.fast_read_work_kind
       : null;
     if (workKind) {
-      const matterKey = String(route.fast_read_matter_key || 'default').slice(0, 48);
+      const matterKey = normalizeWorkMatterKey(workKind, route.fast_read_matter_key);
       if (workKind === 'research' && route.fast_read_deep_backend === 'engine') {
         const deepRunner = typeof this.deepEngineRunner === 'function' ? this.deepEngineRunner() : this.deepEngineRunner;
         if (deepRunner) {
@@ -205,14 +237,7 @@ export class DeliveryDispatcher {
       return;
     }
     // P2: Unified core main conversation per (bot, room) — raising reasoning/model depth continues the SAME conversation!
-    // Read-only deep research engine runs still delegate to deepEngineRunner only as read-only research helper.
-    if (!related && space.kind === 'room' && route.fast_read_decision === 'main' && route.fast_read_track === 'deep' && route.fast_read_deep_backend === 'engine') {
-      const deepRunner = typeof this.deepEngineRunner === 'function' ? this.deepEngineRunner() : this.deepEngineRunner;
-      if (deepRunner) {
-        pushDeepBatch(space.id, 'main', route);
-        return;
-      }
-    }
+    // deep_engine runs EXCLUSIVELY for explicit `research` work targets (never hijacks `main`).
     const key = recordKey(refKey(space), refKey(related), 'main');
     if (!unassigned.has(key)) unassigned.set(key, { space, related, track: 'normal', routes: [] });
     unassigned.get(key).routes.push(route);
@@ -232,8 +257,7 @@ export class DeliveryDispatcher {
         this.ledger.discard(inbox, routes, 'access_revoked');
         continue;
       }
-      // Wait for any active room main conversation of this bot to settle before launching engine deep turn.
-      if (this.jobs.activeRoomMainJob?.(bot.id, roomId)) continue;
+      // Read-only research engine runs in parallel with core main without waiting for main to finish.
       deepRunner.enqueue(inbox, bot, roomId, routes);
     }
   }
@@ -296,8 +320,12 @@ export class DeliveryDispatcher {
         ...(workKind ? { work_kind: workKind, matter_key: matterKey || 'default' } : {}),
       }));
     }
-    const wantsDeepElevation = routes.some(r => r?.fast_read_track === 'deep' || r?.elevated_deep === true);
-    const requestedEffort = routes.find(r => typeof r?.elevated_effort === 'string' && r.elevated_effort)?.elevated_effort || null;
+    // Only core main and research elevate reasoning depth; team_management and progress stay on standard effort.
+    const allowElevation = !workKind || workKind === 'research';
+    const wantsDeepElevation = allowElevation && routes.some(r => r?.fast_read_track === 'deep' || r?.elevated_deep === true);
+    const requestedEffort = allowElevation
+      ? (routes.find(r => typeof r?.elevated_effort === 'string' && r.elevated_effort)?.elevated_effort || null)
+      : null;
     const elevationPatch = {
       ...(wantsDeepElevation ? { elevated_deep: true } : {}),
       ...(requestedEffort ? { requested_effort: requestedEffort } : {}),
@@ -371,12 +399,7 @@ export class DeliveryDispatcher {
       if (!this.controls.registered(conversation)) this.controls.register(inbox, conversation);
       if (this.jobs.active.has(conversation.id) || this.jobs.starting.has(conversation.id)) continue;
       if (!this.controls.conversationActive(conversation)) continue;
-      // Core main conversation waits if its own read-only deepEngineRunner is active, but dedicated work conversations (e.g. progress queries) run in parallel without blocking!
-      if (conversation.kind === 'room' && conversation.space?.kind === 'room' && !conversation.session_id && !conversation.work_kind) {
-        const roomId = conversation.space.id;
-        const deepRunner = typeof this.deepEngineRunner === 'function' ? this.deepEngineRunner() : this.deepEngineRunner;
-        if (deepRunner?.isActive?.(bot.id, roomId)) continue;
-      }
+      // Core main conversation and read-only research engine run independently without blocking each other.
       this.recovery.resumeAuthorizedRuns(inbox, conversation, bot);
       let runs = inbox.runsInStates([...activeRunStates], conversation.id);
       if (runs.length && conversation.kind === 'room' && conversation.space?.kind === 'room' &&

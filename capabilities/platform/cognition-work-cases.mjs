@@ -123,6 +123,7 @@ function saveWorkCase(cognition, task, id, {
     ? null
     : (terminalStatus || (['completed', 'cancelled', 'failed', 'stopped'].includes(task.status) ? task.status : existing?.terminal_status || null));
   const reworkCount = existingTurns.filter(t => t.status === 'failed' || t.is_repair === true).length;
+  const existingRejectedVersions = Array.isArray(existing?.rejected_versions) ? existing.rejected_versions : [];
   const firstPassTurn = existingTurns.find(t => t.first_pass) || existingTurns[0] || null;
   const tags = [...new Set([
     ...(existing?.capability_tags || []),
@@ -154,7 +155,8 @@ function saveWorkCase(cognition, task, id, {
     session_ids: mergedSessionIds,
     turns: existingTurns.slice(-60),
     first_pass_status: existing?.first_pass_status || firstPassTurn?.status || null,
-    repair_count: Math.max(existing?.repair_count || 0, reworkCount),
+    repair_count: Math.max(existing?.repair_count || 0, reworkCount, existingRejectedVersions.length),
+    ...(existingRejectedVersions.length ? { rejected_versions: existingRejectedVersions } : {}),
     terminal_status: resolvedTerminal,
     usability_status: usabilityStatus || existing?.usability_status || 'unknown',
     verified_scope: verifiedScope ? cleanShort(verifiedScope, 400) : (existing?.verified_scope || null),
@@ -389,18 +391,36 @@ export function recordWorkCaseFeedback(cognition, goalOrCaseId, {
 
     // Preserve rejected artifact versions explicitly so future similar tasks recall what failed and why (P1.4)
     const rejectedVersions = Array.isArray(current.rejected_versions) ? [...current.rejected_versions] : [];
-    if (cleanPolarity === 'negative' || usability_status === 'rejected' || rejection_reason) {
-      rejectedVersions.push({
-        feedback_id: entry.id,
-        artifact_version: entry.artifact_version || (entry.result_revision ? `v${entry.result_revision}` : `g${current.goal_revision || 1}`),
-        ...(entry.result_id ? { result_id: entry.result_id } : {}),
-        ...(entry.user_message_id ? { user_message_id: entry.user_message_id } : {}),
-        ...(entry.chosen_direction ? { chosen_direction: entry.chosen_direction } : {}),
-        rejection_reason: entry.rejection_reason || entry.summary,
-        ...(entry.follow_up_change ? { follow_up_change: entry.follow_up_change } : {}),
-        observed_at,
-      });
+    let addedRejection = false;
+    if (cleanPolarity === 'negative' || usability_status === 'rejected' || usability_status === 'needs_rework' || rejection_reason) {
+      const existingRvIdx = rejectedVersions.findIndex(rv =>
+        rv.feedback_id === entry.id
+        || (entry.user_message_id && rv.user_message_id && rv.user_message_id === entry.user_message_id),
+      );
+      if (existingRvIdx >= 0) {
+        const prevRv = rejectedVersions[existingRvIdx];
+        rejectedVersions[existingRvIdx] = {
+          ...prevRv,
+          ...(entry.result_id && !prevRv.result_id ? { result_id: entry.result_id } : {}),
+          ...(entry.artifact_version && !prevRv.artifact_version ? { artifact_version: entry.artifact_version } : {}),
+        };
+      } else {
+        addedRejection = true;
+        rejectedVersions.push({
+          feedback_id: entry.id,
+          artifact_version: entry.artifact_version || (entry.result_revision ? `v${entry.result_revision}` : `g${current.goal_revision || 1}`),
+          ...(entry.result_id ? { result_id: entry.result_id } : {}),
+          ...(entry.user_message_id ? { user_message_id: entry.user_message_id } : {}),
+          ...(entry.chosen_direction ? { chosen_direction: entry.chosen_direction } : {}),
+          rejection_reason: entry.rejection_reason || entry.summary,
+          ...(entry.follow_up_change ? { follow_up_change: entry.follow_up_change } : {}),
+          observed_at,
+        });
+      }
     }
+    const nextRepairCount = addedRejection
+      ? Math.max((current.repair_count || 0) + 1, rejectedVersions.length)
+      : Math.max(current.repair_count || 0, rejectedVersions.length);
 
     // Only record usability_status='adopted' when backed by explicit positive user evidence (P1.4)
     let nextUsability = usability_status;
@@ -411,6 +431,7 @@ export function recordWorkCaseFeedback(cognition, goalOrCaseId, {
       id: current.id,
       user_feedback: list.slice(-40),
       ...(rejectedVersions.length ? { rejected_versions: rejectedVersions.slice(-20) } : {}),
+      ...(nextRepairCount > (current.repair_count || 0) ? { repair_count: nextRepairCount } : {}),
       ...(nextUsability ? { usability_status: nextUsability } : {}),
       ...(verified_scope ? { verified_scope: cleanShort(verified_scope, 400) } : {}),
       revision: (current.revision || 0) + 1,

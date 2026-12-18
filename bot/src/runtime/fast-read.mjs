@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { botMaintenanceRoomId, eggbotRole, groupLeadRole, roleNames } from '../../../capabilities/bot-management/roles.mjs';
 import { listMemberWatches } from '../../../capabilities/bot-management/service.mjs';
+import { roomHasInspectableAttachedWorkspace } from '../../../capabilities/models/service.mjs';
 import { keyOf } from '../../../capabilities/platform/contract.mjs';
 import { wakeupRecords } from '../../../capabilities/platform/delivery.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
@@ -861,6 +862,7 @@ export class FastReadRuntime {
     const isEggBot = (liveBot.built_in_role?.id || 'default') === eggbotRole;
     const liveRoom = this.platform.store.get('rooms', roomId) || room;
     let batchWantsDeep = false;
+    let batchHasResearch = false;
     let batchHasMain = false;
     let explicitlyAddressed = false;
     for (const route of batch) {
@@ -868,45 +870,63 @@ export class FastReadRuntime {
       if (dec?.route === 'main') {
         batchHasMain = true;
         if (dec.track === 'deep') batchWantsDeep = true;
+        const hasResearchTarget = dec.work_kind === 'research'
+          || (Array.isArray(dec.targets) && dec.targets.some(t => t.to === 'research' && ['wake', 'hint', 'interrupt'].includes(t.action)));
+        if (hasResearchTarget) batchHasResearch = true;
         const mentions = route.event?.mentions || msgById?.get?.(route.event_id)?.mentions || [];
         if (Array.isArray(mentions) && mentions.includes(bot.id)) explicitlyAddressed = true;
       }
     }
 
-    let resolvedTrack = 'normal';
-    let resolvedDeepBackend = null;
+    let resolvedMainTrack = 'normal';
+    let resolvedResearchTrack = 'normal';
+    let resolvedResearchBackend = null;
     const deepTrack = this.runtime.deepTrack || null;
     if (!isEggBot && batchHasMain && deepTrack) {
-      if (batchWantsDeep) {
-        // P3: Every member can independently elevate reasoning / deep research without being blocked by a peer monopoly!
+      const hasImages = batchHasImages(batch, msgById, liveRoom);
+      if (batchHasResearch) {
         const existing = deepTrack.get(roomId, Date.now(), bot.id);
-        if (existing) {
+        if (existing && existing.backend === 'engine') {
           deepTrack.touch(roomId, Date.now(), bot.id);
-          resolvedTrack = 'deep';
-          resolvedDeepBackend = existing.backend;
+          resolvedResearchTrack = 'deep';
+          resolvedResearchBackend = 'engine';
         } else {
-          const hasImages = batchHasImages(batch, msgById, liveRoom);
-          // #12: Derive needsCodeInspection & originalsToInspect from batch content + attached workspaces so deep-resolver chooses engine vs chat by real inspection need!
           const batchTexts = batch.map(r => String(r.event?.text || msgById?.get?.(r.event_id)?.content || '')).join('\n');
-          const hasAttachedWs = Boolean(liveRoom?.attached_workspaces?.length);
+          const hasAttachedWs = roomHasInspectableAttachedWorkspace(this.platform, roomId);
           const mentionsCode = /\b(?:repo|src|code|bug|stack|error|diff|commit|branch|build|test|api|schema|function|class|\.mjs|\.js|\.ts|\.py|\.swift|\.kt|\.rs|\.cpp)\b|源码|代码|仓库|架构|重构|报错|排查|接口|文件|工程/i.test(batchTexts);
           const needsCodeInspection = hasAttachedWs && mentionsCode;
           const originalsToInspect = needsCodeInspection ? ['workspace_code'] : (hasImages ? ['attachments'] : []);
           const target = this.platform.models?.resolveDeepTrack?.(liveBot, {
             roomId,
+            hasWorkspace: hasAttachedWs,
             hasImages,
             needsCodeInspection,
             originalsToInspect,
+            allowEngine: true,
           });
           if (target && target.mode !== 'none') {
             const entered = deepTrack.enter(roomId, bot.id, target);
             if (entered) {
-              resolvedTrack = 'deep';
-              resolvedDeepBackend = entered.backend;
+              resolvedResearchTrack = 'deep';
+              resolvedResearchBackend = entered.backend;
             }
           }
         }
-      } else {
+      }
+      if (batchWantsDeep) {
+        // Core main conversation ALWAYS elevates in-place via chat deep upgrade (never hijacked to deep_engine).
+        const chatTarget = this.platform.models?.resolveDeepTrack?.(liveBot, {
+          roomId,
+          hasImages,
+          allowEngine: false,
+        });
+        if (chatTarget && chatTarget.mode === 'chat') {
+          if (!batchHasResearch) deepTrack.enter(roomId, bot.id, chatTarget);
+          resolvedMainTrack = 'deep';
+        } else {
+          resolvedMainTrack = 'deep';
+        }
+      } else if (!batchHasResearch) {
         // Explicit normal route for this member cleanly exits its own deep elevation window.
         deepTrack.exit(roomId, 'switched_to_normal', { onlyIfBotId: bot.id });
       }
@@ -934,15 +954,20 @@ export class FastReadRuntime {
             maxQuietPos = { id: route.event_id, sequence: seq };
           }
         } else {
-          // #12: Only stamp deep track onto routes that actually asked for deep (or research) rather than smearing across unrelated items in the same batch!
-          const routeTrack = (decision.track === 'deep' || (Array.isArray(decision.targets) && decision.targets.some(t => t.to === 'research' && t.action === 'wake')))
-            ? resolvedTrack
-            : 'normal';
+          // #12: Only stamp deep track onto routes that actually asked for deep (or research); only research may use engine backend!
+          const routeWantsResearch = decision.work_kind === 'research'
+            || (Array.isArray(decision.targets) && decision.targets.some(t => t.to === 'research' && ['wake', 'hint', 'interrupt'].includes(t.action)));
+          const routeTrack = routeWantsResearch
+            ? (resolvedResearchBackend ? resolvedResearchTrack : (decision.track === 'deep' ? resolvedMainTrack : 'normal'))
+            : (decision.track === 'deep' ? resolvedMainTrack : 'normal');
+          const routeDeepBackend = routeWantsResearch
+            ? resolvedResearchBackend
+            : (routeTrack === 'deep' ? 'chat' : null);
           inbox.store.putRecord(R.route, {
             ...live,
             fast_read_decision: 'main',
             fast_read_track: routeTrack,
-            ...(routeTrack === 'deep' && resolvedDeepBackend ? { fast_read_deep_backend: resolvedDeepBackend } : {}),
+            ...(routeTrack === 'deep' && routeDeepBackend ? { fast_read_deep_backend: routeDeepBackend } : {}),
             ...(decision.work_kind ? { fast_read_work_kind: decision.work_kind } : {}),
             ...(decision.matter_key ? { fast_read_matter_key: decision.matter_key } : {}),
             ...(decision.elevated_effort ? { elevated_effort: decision.elevated_effort } : {}),

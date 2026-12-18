@@ -660,6 +660,8 @@ export class TaskManager {
   }
 
   onSessionStateChange(sessionId, status, meta = {}) {
+    const sess = this.platform.store.get('platform-sessions', sessionId);
+    if (sess?.internal_deep_discuss === true) return;
     const task = this.findBySession(sessionId);
     if (!task) return;
     if (['completed', 'cancelled'].includes(task.status)) return;

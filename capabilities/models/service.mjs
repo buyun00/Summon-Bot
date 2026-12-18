@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { connectionPath, readConnectionCatalog, saveModelJson, modelConnection, connectionModel, connectionRuntime,
   ModelCredentialStore, localCodexAuthPath, localGrokAuthPath, modelError, modelPurposes,
@@ -15,6 +15,46 @@ import { connectionChoices, cachedConnectionModels, engineOverview, settingsSnap
 import { recommendRouting, applyRecommendation } from './recommendation.mjs';
 import { DeepBurnTracker, describeDeepTrackSummary, resolveDeepTrackTarget } from './deep-resolver.mjs';
 import { ModelVision } from './vision.mjs';
+
+const WORKSPACE_PLACEHOLDER_ENTRIES = new Set(['.git', '.ds_store', 'thumbs.db', 'desktop.ini', 'node_modules']);
+
+export function workspaceHasInspectableFiles(wsPath, { maxDepth = 3, maxEntries = 64 } = {}) {
+  if (typeof wsPath !== 'string' || !wsPath.trim() || !existsSync(wsPath)) return false;
+  let scanned = 0;
+  const walk = (dir, depth) => {
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return false; }
+    for (const entry of entries) {
+      if (++scanned > maxEntries) return true;
+      const name = entry?.name;
+      if (!name || WORKSPACE_PLACEHOLDER_ENTRIES.has(name.toLowerCase())) continue;
+      if (entry.isFile()) return true;
+      if (entry.isDirectory() && depth < maxDepth) {
+        if (walk(join(dir, name), depth + 1)) return true;
+      }
+    }
+    return false;
+  };
+  return walk(wsPath, 0);
+}
+
+export function roomHasInspectableAttachedWorkspace(platform, roomId) {
+  if (!platform || !roomId) return false;
+  try {
+    const roomWs = platform.roomWorkspaces?.(roomId);
+    const attached = Array.isArray(roomWs?.attachedWorkspaces) ? roomWs.attachedWorkspaces : [];
+    if (attached.length) {
+      return attached.some(ws => workspaceHasInspectableFiles(ws?.path));
+    }
+    const room = platform.store?.get?.('rooms', roomId);
+    const ids = Array.isArray(room?.attached_workspaces) ? room.attached_workspaces : [];
+    for (const id of ids) {
+      const rec = platform.store?.get?.('workspaces', id);
+      if (workspaceHasInspectableFiles(rec?.path)) return true;
+    }
+  } catch {}
+  return false;
+}
 
 const requireEntry = (catalog, id) => { const entry = catalog.connections.find(item => item.id === id); if (!entry) throw new Error('找不到这个模型连接'); return entry; };
 const unavailable = { name: '模型设置暂不可用', configured: false, usage: { status: 'unavailable' } };
@@ -136,15 +176,14 @@ export class ModelConnections {
       return { fast_read: null, conversation: null, pi_session: null };
     }
   }
-  resolveDeepTrack(bot = null, { roomId = null, hasWorkspace = null, hasImages = false, needsCodeInspection = false, originalsToInspect = null, catalog = null, availableEngines = null, tanks = null } = {}) {
+  resolveDeepTrack(bot = null, { roomId = null, hasWorkspace = null, hasImages = false, needsCodeInspection = false, originalsToInspect = null, allowEngine = true, catalog = null, availableEngines = null, tanks = null } = {}) {
     try {
       const cat = catalog || this.catalog();
       const enginesList = Array.isArray(availableEngines) ? availableEngines : (this.engines?.available?.() || []);
       const liveTanks = Array.isArray(tanks) ? tanks : this.buildQuotaTanks(cat, enginesList);
       let roomHasWorkspace = hasWorkspace;
       if (roomHasWorkspace === null && roomId) {
-        const room = this.platform?.store?.get?.('rooms', roomId);
-        roomHasWorkspace = Boolean(room?.attached_workspaces?.length);
+        roomHasWorkspace = roomHasInspectableAttachedWorkspace(this.platform, roomId);
       }
       const actor = bot?.id ? { kind: 'bot', id: bot.id } : null;
       const baseConv = bot ? this.resolveForBot(bot, 'conversation') : resolveBotModelSelection(cat, { mode: 'follow_default' }, 'conversation');
@@ -156,6 +195,7 @@ export class ModelConnections {
         hasImages: Boolean(hasImages),
         needsCodeInspection: Boolean(needsCodeInspection),
         originalsToInspect,
+        allowEngine: allowEngine !== false,
         configuredCheck: entry => this.isConfigured(entry),
         canBotUseConnection: connId => (!actor || !this.platform?.canUseModel ? true : this.platform.canUseModel(actor, connId)),
         visionStatus: (conn, modelId) => this.vision.status(conn, modelId),

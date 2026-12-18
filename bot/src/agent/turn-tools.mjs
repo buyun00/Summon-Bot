@@ -251,6 +251,11 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
     progress: new Set(['find', 'read', 'send', 'update_task', 'manage_field', 'set_wakeup', 'web_search']),
     research: new Set(['find', 'read', 'web_search', 'manage_field', 'open_session']),
   };
+  const workKindFieldActions = {
+    team_management: new Set(['set_temporary_focus', 'clear_temporary_focus', 'register_watch', 'clear_watch', 'signal', 'record_idea']),
+    progress: new Set(['post', 'signal', 'claim_step', 'contribute_step', 'resolve', 'dismiss']),
+    research: new Set(['register_watch', 'clear_watch', 'record_idea', 'object_decision', 'signal']),
+  };
   const specs = isPiSession
     ? engine.toolSpecs.filter(spec => !piDisallowedTools.has(spec.name))
     : (workKind && workKindAllowedTools[workKind])
@@ -261,15 +266,36 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
   const tools = specs.map(({ name, description, inputSchema, toPlatformArgs }) => ({ name, label: name, description, parameters: inputSchema,
     execute: async (modelId, args, toolSignal) => {
       const platformArgs = toPlatformArgs ? toPlatformArgs(args) : args;
-      if (workKind === 'research' && name === 'open_session' && platformArgs?.access !== 'read') {
-        return {
-          content: [{ type: 'text', text: JSON.stringify({
-            code: 'research_readonly_only',
-            message: '研究工作对话仅允许只读调研（open_session 须传 access:"read"）；写型工程与对外拍板必须交回核心主对话。',
-          }) }],
-          details: { code: 'research_readonly_only' },
-          isError: true,
-        };
+      if (workKind === 'research' && name === 'open_session') {
+        const reqEngine = String(platformArgs?.engine || '').trim();
+        if (platformArgs?.access !== 'read' || reqEngine === 'exec') {
+          return {
+            content: [{ type: 'text', text: JSON.stringify({
+              code: 'research_readonly_only',
+              message: reqEngine === 'exec'
+                ? '研究工作对话禁止直接启动无沙盒隔离的 exec Shell；请直接使用平台只读工具 read / find / web_search 查证原件。'
+                : '研究工作对话仅允许只读调研（open_session 须传 access:"read"）；写型工程与对外拍板必须交回核心主对话。',
+            }) }],
+            details: { code: 'research_readonly_only' },
+            isError: true,
+          };
+        }
+      }
+      if (workKind && name === 'manage_field' && workKindFieldActions[workKind]) {
+        const fieldAction = String(platformArgs?.action || '').trim();
+        if (!workKindFieldActions[workKind].has(fieldAction)) {
+          return {
+            content: [{ type: 'text', text: JSON.stringify({
+              code: 'work_kind_field_action_forbidden',
+              work_kind: workKind,
+              action: fieldAction,
+              allowed_actions: [...workKindFieldActions[workKind]],
+              message: `工作对话（${workKind}）无权执行 manage_field(action:"${fieldAction}")；提案、异议裁决与用户授权反馈归属核心主对话（main）统一处理。`,
+            }) }],
+            details: { code: 'work_kind_field_action_forbidden', work_kind: workKind, action: fieldAction },
+            isError: true,
+          };
+        }
       }
       const targetEngine = name === 'open_session' ? String(platformArgs?.engine || '').trim() : '';
       const isMainExec = isRoomConversation && name === 'open_session' && targetEngine === 'exec';
