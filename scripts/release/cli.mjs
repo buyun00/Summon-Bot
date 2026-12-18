@@ -171,11 +171,25 @@ async function deployWeb({ releaseRoot }) {
   console.log(JSON.stringify({ deployed: true, buildId: installed.buildId, sourceCommit: installed.sourceCommit, state: installed.runtimeState,
     ...(installed.cleanupPending ? { cleanupPending: installed.cleanupPending } : {}) }));
 }
+async function setTauriCargoVersion(version) {
+  const directory = join(sourceRoot, 'desktop-tauri/src-tauri');
+  const manifestPath = join(directory, 'Cargo.toml');
+  if (!existsSync(manifestPath)) return;
+  const lockPath = join(directory, 'Cargo.lock');
+  const manifest = await readFile(manifestPath, 'utf8');
+  const lock = await readFile(lockPath, 'utf8');
+  // Only change the local app package. Cargo's lock format and dependency versions stay intact.
+  const appVersion = /^(\[\[package\]\]\r?\nname = "summon-bot-tauri"\r?\nversion = )"[^"\r\n]+"$/gm;
+  if (lock.match(appVersion)?.length !== 1) throw new Error('Expected exactly one summon-bot-tauri package in Cargo.lock');
+  await writeFile(manifestPath, manifest.replace(/^version = "[^"]+"$/m, `version = "${version}"`));
+  await writeFile(lockPath, lock.replace(appVersion, `$1"${version}"`));
+}
 async function setVersion() {
   const current = await readJson(join(sourceRoot, 'release.json'));
   const nextVersion = current.version.split('.').map(Number); nextVersion[2]++;
   const release = { ...current, version: options.version || nextVersion.join('.'), buildNumber: Number(options['build-number'] || current.buildNumber + 1) };
   if (!/^\d+\.\d+\.\d+$/.test(release.version) || !Number.isSafeInteger(release.buildNumber) || release.buildNumber < 1) throw new Error('Use a numeric x.y.z version and a positive build number');
+  await setTauriCargoVersion(release.version);
   await writeJson(join(sourceRoot, 'release.json'), release);
   for (const directory of ['', 'bot', 'web', 'capabilities', 'desktop-tauri']) {
     const path = join(sourceRoot, directory, 'package.json');
@@ -193,10 +207,6 @@ async function setVersion() {
   if (existsSync(tauriConf)) {
     const value = await readJson(tauriConf);
     await writeJson(tauriConf, { ...value, version: release.version });
-  }
-  const cargoToml = join(sourceRoot, 'desktop-tauri/src-tauri/Cargo.toml');
-  if (existsSync(cargoToml)) {
-    await writeFile(cargoToml, (await readFile(cargoToml, 'utf8')).replace(/^version = "[^"]+"$/m, `version = "${release.version}"`));
   }
   const project = join(sourceRoot, 'ios/Summon.xcodeproj/project.pbxproj');
   await writeFile(project, (await readFile(project, 'utf8')).replace(/CURRENT_PROJECT_VERSION = \d+;/g, `CURRENT_PROJECT_VERSION = ${release.buildNumber};`)
