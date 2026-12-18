@@ -1,0 +1,42 @@
+[package]
+name = "summon-bot-lite"
+version = "0.0.0"
+description = "Summon Bot Lite"
+authors = ["Summon Bot"]
+edition = "2021"
+publish = false
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = "2.12.7"
+tauri-plugin-single-instance = "2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+socket2 = "0.6"
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
+http-body-util = "0.1"
+futures-util = "0.3"
+serde_json = "1"
+percent-encoding = "2"
+getrandom = "0.4"
+base64 = "0.22"
+cookie = "0.18"
+subtle = "2"
+rfd = { version = "0.17", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security_Credentials"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+security-framework-sys = "2"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = "s"
+strip = true

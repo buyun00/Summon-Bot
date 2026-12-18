@@ -1,0 +1,273 @@
+use std::{
+    convert::Infallible,
+    io,
+    net::TcpListener,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full};
+use hyper::{
+    body::{Bytes, Incoming},
+    header::{self, HeaderValue},
+    server::conn::http1,
+    service::service_fn,
+    Method, Request, Response, StatusCode,
+};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use percent_encoding::percent_decode_str;
+use socket2::{Domain, Socket, Type};
+use subtle::ConstantTimeEq;
+use tauri::{Assets, Url, Wry};
+
+use crate::hub;
+
+const ADDRESS: &str = "127.0.0.1:43871";
+pub const ORIGIN: &str = "http://127.0.0.1:43871";
+pub const COOKIE_NAME: &str = "summon_lite_window";
+
+pub type Body = UnsyncBoxBody<Bytes, hyper::Error>;
+pub type Reply = Response<Body>;
+
+pub fn random_key() -> Result<String, &'static str> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(|_| "无法创建 Lite 窗口授权。")?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+pub fn local(url: &Url) -> bool {
+    url.username().is_empty()
+        && url.password().is_none()
+        && url.origin().ascii_serialization() == ORIGIN
+}
+
+pub fn bind() -> io::Result<TcpListener> {
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, None)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{
+            setsockopt, SOCKET, SOCKET_ERROR, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+        };
+        // Windows otherwise lets another process bind with SO_REUSEADDR.
+        let yes = 1i32.to_ne_bytes();
+        let result = unsafe {
+            setsockopt(
+                socket.as_raw_socket() as SOCKET,
+                SOL_SOCKET,
+                SO_EXCLUSIVEADDRUSE,
+                yes.as_ptr(),
+                yes.len() as i32,
+            )
+        };
+        if result == SOCKET_ERROR {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    socket.bind(&ADDRESS.parse::<std::net::SocketAddr>().unwrap().into())?;
+    socket.listen(128)?;
+    socket.set_nonblocking(true)?;
+    Ok(socket.into())
+}
+
+pub fn full(data: impl Into<Bytes>) -> Body {
+    Full::new(data.into())
+        .map_err(|never| match never {})
+        .boxed_unsync()
+}
+
+pub fn error(status: StatusCode, code: &str, message: &str) -> Reply {
+    let json = serde_json::json!({ "code": code, "error": message });
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+        .body(full(json.to_string()))
+        .unwrap()
+}
+
+pub struct Bridge {
+    assets: Box<dyn Assets<Wry>>,
+    bootstrap: Mutex<Option<String>>,
+    secret: String,
+    hub: hub::Hub,
+}
+
+impl Bridge {
+    pub fn new(assets: Box<dyn Assets<Wry>>, bootstrap: String) -> Result<Self, &'static str> {
+        if !assets.iter().any(|(name, _)| name == "/index.html") {
+            return Err("安装包缺少 Lite 前端。");
+        }
+        Ok(Self {
+            assets,
+            bootstrap: Mutex::new(Some(bootstrap)),
+            secret: random_key()?,
+            hub: hub::Hub::new()?,
+        })
+    }
+
+    pub async fn serve(self, listener: TcpListener) {
+        let bridge = Arc::new(self);
+        let listener = tokio::net::TcpListener::from_std(listener).expect("Lite listener");
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            };
+            let bridge = bridge.clone();
+            tokio::spawn(async move {
+                let service = service_fn(|request| async {
+                    Ok::<_, Infallible>(bridge.handle(request).await)
+                });
+                // Half-close is disabled so a disconnected tab also drops a pending hub request.
+                let _ = http1::Builder::new()
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(Duration::from_secs(10))
+                    .half_close(false)
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    }
+
+    fn authorized(&self, request: &Request<Incoming>) -> bool {
+        let headers = request.headers();
+        let uri = request.uri();
+        if uri.scheme().is_some()
+            || uri.authority().is_some()
+            || headers.get_all(header::HOST).iter().count() != 1
+            || headers[header::HOST] != ADDRESS
+            || headers.contains_key(header::UPGRADE)
+        {
+            return false;
+        }
+        if headers.get_all(header::ORIGIN).iter().any(|v| v != ORIGIN)
+            || (!matches!(*request.method(), Method::GET | Method::HEAD)
+                && !headers.contains_key(header::ORIGIN))
+            || headers
+                .get("sec-fetch-site")
+                .is_some_and(|v| v != "same-origin" && v != "none")
+        {
+            return false;
+        }
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|value| value.split(';'))
+            .filter_map(|pair| pair.trim().split_once('='))
+            .filter(|(name, _)| *name == COOKIE_NAME)
+            .any(|(_, value)| {
+                let matches = |key: &str| bool::from(value.as_bytes().ct_eq(key.as_bytes()));
+                // Only a single GET of the exact entry point can exchange the native bootstrap.
+                matches(&self.secret)
+                    || (request.method() == Method::GET
+                        && uri.path() == "/"
+                        && uri.query().is_none()
+                        && self
+                            .bootstrap
+                            .lock()
+                            .unwrap()
+                            .take_if(|key| matches(key))
+                            .is_some())
+            })
+    }
+
+    async fn handle(&self, request: Request<Incoming>) -> Reply {
+        let path = request.uri().path();
+        let mut reply = if !self.authorized(&request) {
+            error(StatusCode::FORBIDDEN, "forbidden", "仅允许 Lite 窗口访问")
+        } else if !valid_path(path) {
+            error(StatusCode::BAD_REQUEST, "invalid_path", "路径无效")
+        } else if path.starts_with("/hub/") || path.starts_with("/nodes/") {
+            self.hub.forward(request).await
+        } else if matches!(*request.method(), Method::GET | Method::HEAD) {
+            self.asset(path)
+                .unwrap_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "资源不存在"))
+        } else {
+            error(StatusCode::NOT_FOUND, "not_found", "路径不存在")
+        };
+        let headers = reply.headers_mut();
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store, no-transform"),
+        );
+        headers.insert(
+            "x-content-type-options",
+            HeaderValue::from_static("nosniff"),
+        );
+        headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+        headers.insert("referrer-policy", HeaderValue::from_static("same-origin"));
+        headers.insert(
+            "cross-origin-resource-policy",
+            HeaderValue::from_static("same-origin"),
+        );
+        headers.entry("content-security-policy").or_insert(HeaderValue::from_static(
+            "sandbox; default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        ));
+        reply
+    }
+
+    fn asset(&self, path: &str) -> Option<Reply> {
+        if path == "/" {
+            let bytes = self.assets.get(&"index.html".into())?;
+            let nonce = random_key().ok()?;
+            // Only the trusted embedded index gets an executable document policy.
+            let index = std::str::from_utf8(&bytes)
+                .ok()?
+                .replace("<script>", &format!(r#"<script nonce="{nonce}">"#));
+            let policy = format!(
+                "default-src 'none'; script-src 'self' 'nonce-{nonce}'; script-src-attr 'none'; \
+                 style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; \
+                 font-src 'self' data:; connect-src 'self'; worker-src 'none'; frame-src 'none'; \
+                 frame-ancestors 'none'; form-action 'none'; object-src 'none'; base-uri 'none'"
+            );
+            // Replace the one-use native value with a host-only session cookie before
+            // any script runs. The upstream is never allowed to supply Set-Cookie.
+            let mut cookie = HeaderValue::from_str(&format!(
+                "{COOKIE_NAME}={}; Path=/; HttpOnly; SameSite=Strict",
+                self.secret
+            ))
+            .ok()?;
+            cookie.set_sensitive(true);
+            return Response::builder()
+                .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+                .header(header::SET_COOKIE, cookie)
+                .header("content-security-policy", policy)
+                .body(full(index))
+                .ok();
+        }
+        if path.starts_with("/api/") || path.contains('%') {
+            return None;
+        }
+        let mime = match path.rsplit_once('.')?.1 {
+            "js" | "mjs" => "text/javascript; charset=utf-8",
+            "css" => "text/css; charset=utf-8",
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "svg" => "image/svg+xml",
+            "woff2" => "font/woff2",
+            "txt" => "text/plain; charset=utf-8",
+            _ => return None,
+        };
+        let bytes = self.assets.get(&path.into())?;
+        Response::builder()
+            .header(header::CONTENT_TYPE, mime)
+            .body(full(bytes.into_owned()))
+            .ok()
+    }
+}
+
+fn valid_path(path: &str) -> bool {
+    path == "/"
+        || path.strip_prefix('/').is_some_and(|tail| {
+            tail.split('/').all(|part| {
+                percent_decode_str(part).decode_utf8().is_ok_and(|v| {
+                    !matches!(v.as_ref(), "" | "." | "..")
+                        && !v.contains(['/', '\\'])
+                        && !v.chars().any(char::is_control)
+                })
+            })
+        })
+}

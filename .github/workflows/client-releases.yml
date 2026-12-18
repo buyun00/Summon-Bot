@@ -11,7 +11,7 @@ on:
         description: Client to build and publish on GitHub Actions
         type: choice
         default: cloud
-        options: [cloud, macos-tauri, android, windows-tauri]
+        options: [cloud, macos-tauri, macos-lite, android, windows-tauri, windows-lite]
       candidate:
         description: Build candidate artifacts without publishing
         type: boolean
@@ -100,127 +100,102 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-  windows-tauri:
+  desktop:
+    name: ${{ matrix.os }}-${{ matrix.edition }}
     needs: prepare
-    if: ${{ !cancelled() && (inputs.candidate || needs.prepare.result == 'success') && (github.event_name == 'push' || inputs.platform == 'cloud' || inputs.platform == 'windows-tauri') }}
-    runs-on: windows-latest
-    timeout-minutes: 90
+    if: ${{ !cancelled() && (inputs.candidate || needs.prepare.result == 'success') && inputs.platform != 'android' }}
+    strategy:
+      fail-fast: false
+      # Push and cloud build all four. A manual platform selects one cell.
+      matrix:
+        os: ${{ fromJSON(startsWith(inputs.platform, 'windows-') && '["windows"]' || startsWith(inputs.platform, 'macos-') && '["macos"]' || '["windows","macos"]') }}
+        edition: ${{ fromJSON(endsWith(inputs.platform, '-tauri') && '["tauri"]' || endsWith(inputs.platform, '-lite') && '["lite"]' || '["tauri","lite"]') }}
+    runs-on: ${{ matrix.os }}-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          # The full client embeds this Node runtime. Avoid the affected Windows 24.15.0 build.
+          node-version: '^24.21.0'
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos' && 'aarch64-apple-darwin' || 'x86_64-pc-windows-msvc' }}
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: desktop-tauri/src-tauri -> target
-      - run: npm ci --prefix desktop-tauri --no-audit --no-fund
-      - run: npm ci --omit=dev --no-audit --no-fund
-      - name: Build Windows x64 (Tauri)
-        id: package
+          key: desktop-${{ matrix.edition }}
+          workspaces: desktop-${{ matrix.edition }}/src-tauri -> target
+      - name: Install full desktop and bundled runtime dependencies
+        if: matrix.edition == 'tauri'
+        shell: bash
         run: |
-          if ($env:CANDIDATE -eq 'true') {
-            npm run release:desktop:tauri -- --arch x64 --candidate
-          } else {
-            npm run release:desktop:tauri -- --arch x64 --github
-          }
+          npm ci --prefix desktop-tauri --no-audit --no-fund
+          npm ci --omit=dev --no-audit --no-fund
+      - name: Install Lite dependencies
+        if: matrix.edition == 'lite'
+        run: npm ci --prefix desktop-lite --no-audit --no-fund
+
+      - name: Build desktop candidate without signing credentials
+        id: candidate
+        if: inputs.candidate
+        run: node scripts/release/cli.mjs desktop-${{ matrix.edition }} --candidate
         env:
-          CANDIDATE: ${{ inputs.candidate }}
-          GH_TOKEN: ${{ github.token }}
           SUMMON_HUB_URL: ${{ vars.SUMMON_HUB_URL }}
       - uses: actions/upload-artifact@v4
         if: inputs.candidate
         with:
-          name: summon-candidate-windows-x64-tauri
+          name: summon-candidate-${{ matrix.os }}-${{ matrix.os == 'macos' && 'arm64' || 'x64' }}-${{ matrix.edition }}
           path: |
-            ${{ steps.package.outputs.output }}/*.exe
-            ${{ steps.package.outputs.output }}/artifact.json
+            ${{ steps.candidate.outputs.output }}/*.${{ matrix.os == 'macos' && 'dmg' || 'exe' }}
+            ${{ steps.candidate.outputs.output }}/artifact.json
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
 
-  macos-tauri:
-    needs: prepare
-    if: ${{ !cancelled() && (inputs.candidate || needs.prepare.result == 'success') && (github.event_name == 'push' || inputs.platform == 'cloud' || inputs.platform == 'macos-tauri') }}
-    runs-on: macos-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: desktop-tauri/src-tauri -> target
-      - run: npm ci --prefix desktop-tauri --no-audit --no-fund
-      - run: npm ci --omit=dev --no-audit --no-fund
       - name: Prepare Apple notarization key
-        if: ${{ !inputs.candidate }}
+        if: matrix.os == 'macos' && !inputs.candidate
+        id: apple
+        run: node scripts/release/macos-dmg.mjs prepare
         env:
           SUMMON_ASC_PRIVATE_KEY: ${{ secrets.SUMMON_ASC_PRIVATE_KEY }}
-          SUMMON_ASC_KEY_ID: ${{ secrets.SUMMON_ASC_KEY_ID }}
-          SUMMON_ASC_ISSUER_ID: ${{ secrets.SUMMON_ASC_ISSUER_ID }}
-          SUMMON_MACOS_P12_BASE64: ${{ secrets.SUMMON_MACOS_P12_BASE64 }}
-          SUMMON_MACOS_P12_PASSWORD: ${{ secrets.SUMMON_MACOS_P12_PASSWORD }}
-        run: |
-          umask 077
-          python3 - <<'PY'
-          import os, pathlib
-          names = ['SUMMON_MACOS_P12_BASE64', 'SUMMON_MACOS_P12_PASSWORD', 'SUMMON_ASC_PRIVATE_KEY',
-                   'SUMMON_ASC_KEY_ID', 'SUMMON_ASC_ISSUER_ID']
-          missing = [name for name in names if not os.environ.get(name)]
-          if missing: raise SystemExit('Missing macOS signing configuration: ' + ', '.join(missing))
-          root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'summon-macos-tauri-signing'
-          root.mkdir(mode=0o700, exist_ok=True)
-          root.joinpath('AuthKey.p8').write_text(os.environ['SUMMON_ASC_PRIVATE_KEY'])
-          PY
-      - name: Build Apple Silicon DMG (Tauri)
+      - name: Build release installer and seal final macOS disk image
         id: package
-        run: |
-          if [[ "$CANDIDATE" == true ]]; then
-            npm run release:desktop:tauri -- --candidate --arch arm64
-          else
-            npm run release:desktop:tauri -- --github --arch arm64
-          fi
+        if: ${{ !inputs.candidate }}
+        run: node scripts/release/cli.mjs desktop-${{ matrix.edition }} --package-only
         env:
-          CANDIDATE: ${{ inputs.candidate }}
-          GH_TOKEN: ${{ github.token }}
           SUMMON_HUB_URL: ${{ vars.SUMMON_HUB_URL }}
-          APPLE_CERTIFICATE: ${{ !inputs.candidate && secrets.SUMMON_MACOS_P12_BASE64 || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ !inputs.candidate && secrets.SUMMON_MACOS_P12_PASSWORD || '' }}
-          APPLE_API_KEY: ${{ !inputs.candidate && secrets.SUMMON_ASC_KEY_ID || '' }}
-          APPLE_API_ISSUER: ${{ !inputs.candidate && secrets.SUMMON_ASC_ISSUER_ID || '' }}
-          APPLE_API_KEY_PATH: ${{ !inputs.candidate && format('{0}/summon-macos-tauri-signing/AuthKey.p8', runner.temp) || '' }}
-      - uses: actions/upload-artifact@v4
-        if: inputs.candidate
-        with:
-          name: summon-candidate-macos-arm64-tauri
-          path: |
-            ${{ steps.package.outputs.output }}/*.dmg
-            ${{ steps.package.outputs.output }}/artifact.json
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
-      - name: Remove macOS signing material
-        if: always()
-        continue-on-error: true
-        run: rm -rf "$RUNNER_TEMP/summon-macos-tauri-signing"
+          APPLE_CERTIFICATE: ${{ matrix.os == 'macos' && secrets.SUMMON_MACOS_P12_BASE64 || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ matrix.os == 'macos' && secrets.SUMMON_MACOS_P12_PASSWORD || '' }}
+          APPLE_API_KEY: ${{ matrix.os == 'macos' && secrets.SUMMON_ASC_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ matrix.os == 'macos' && secrets.SUMMON_ASC_ISSUER_ID || '' }}
+          APPLE_API_KEY_PATH: ${{ steps.apple.outputs.key_path }}
+      - name: Remove Apple signing material before upload
+        if: ${{ always() && matrix.os == 'macos' && !inputs.candidate }}
+        run: node scripts/release/macos-dmg.mjs cleanup
+      - name: Verify and upload the installer to the shared draft
+        if: ${{ success() && !inputs.candidate && steps.package.outcome == 'success' }}
+        shell: bash
+        run: node scripts/release/cli.mjs publish --input "$PACKAGE_DIR" --github
+        env:
+          PACKAGE_DIR: ${{ steps.package.outputs.output }}
+          GH_TOKEN: ${{ github.token }}
 
   publish:
-    needs: [android, windows-tauri, macos-tauri]
-    if: ${{ !cancelled() && !inputs.candidate && !contains(needs.*.result, 'failure') && contains(needs.*.result, 'success') }}
+    needs: [android, desktop]
+    if: >-
+      ${{ !cancelled() && !inputs.candidate &&
+          (needs.desktop.result == 'success' || inputs.platform == 'android') &&
+          (needs.android.result == 'success' || startsWith(inputs.platform, 'windows-') || startsWith(inputs.platform, 'macos-')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Publish the three installers together
+      - name: Publish all five installers together (iOS uses the same push in ios-testflight.yml)
         run: node scripts/release/cli.mjs finalize-github --github ${{ github.event_name == 'workflow_dispatch' && inputs.platform != 'cloud' && '--allow-partial' || '' }}
         env:
           GH_TOKEN: ${{ github.token }}

@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { githubRecord, manifestName, normalizeTestFlightUrl, releaseTag, releaseTargets } from './targets.mjs';
-import { assertNewerRelease, sameRelease, validateRelease } from './repository.mjs';
+import { assertNewerRelease, sameRelease } from './repository.mjs';
+import { verifyMacDmg } from './macos-dmg.mjs';
 
 async function gh(args, input) {
   return new Promise((resolve, reject) => {
@@ -11,7 +12,7 @@ async function gh(args, input) {
     child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
     child.stderr.setEncoding('utf8').on('data', chunk => { error += chunk; });
     child.once('error', reject);
-    child.once('exit', code => code === 0 ? resolve(output) : reject(new Error(error.trim() || `gh exited with code ${code}`)));
+    child.once('close', code => code === 0 ? resolve(output) : reject(new Error(error.trim() || `gh exited with code ${code}`)));
     child.stdin.on('error', () => {});
     child.stdin.end(input);
   });
@@ -62,29 +63,31 @@ export async function prepareGithubRelease(repository, expected) {
   });
 }
 
-export async function stageGithubPackage(input, repository) {
-  const metadata = validateRelease(JSON.parse(await readFile(join(input, 'artifact.json'), 'utf8')));
-  const release = selectedRelease(await listClientReleases(repository), metadata);
+export async function stageGithubPackage(input, repository, artifact) {
+  const record = githubRecord(repository, { ...artifact, publishedAt: new Date().toISOString() });
+  // Also gate "publish --input" on the file being uploaded, never on a flag in artifact.json.
+  if (record.platform === 'macos') verifyMacDmg(join(input, record.mainFile), record);
+  const release = selectedRelease(await listClientReleases(repository), record);
   if (!release) throw new Error('Prepare the GitHub release draft before uploading packages');
   if (!release.draft) return;
-  const name = manifestName(metadata.platform, metadata.arch);
-  const record = githubRecord(repository, { ...metadata, publishedAt: new Date().toISOString() });
+  const name = manifestName(record.platform, record.arch);
   await writeFile(join(input, name), JSON.stringify(record, null, 2) + '\n');
-  const upload = files => gh(['release', 'upload', release.tag_name, '--repo', repository, '--clobber',
-    ...files.map(file => join(input, file))]);
-  await upload(metadata.files.map(file => file.name));
-  await upload([name]);
-  console.log(`Staged ${metadata.mainFile} for ${release.name}`);
+  const upload = file => gh(['release', 'upload', release.tag_name, '--repo', repository, '--clobber', join(input, file)]);
+  await upload(record.mainFile);
+  await upload(name);
+  console.log(`Staged ${record.mainFile} for ${release.name}`);
 }
 
 function releaseDescription(records, testflightUrl) {
   const platforms = {
-    windows: ['Windows x64', '下载 EXE', '运行安装程序'],
-    macos: ['macOS · Apple Silicon（M 系列）', '下载 DMG', '打开后将 Summon Bot 拖入「应用程序」'],
-    android: ['Android', '下载 APK', '在手机上打开安装包'],
+    'windows/x64-tauri': ['Windows x64 · 完整版', '下载 EXE', '在工作机上安装 Summon Bot，包含本机运行时'],
+    'windows/x64-lite': ['Windows x64 · Lite 轻端', '下载 Lite EXE', '安装 Summon Bot Lite，连接已有工作机'],
+    'macos/arm64-tauri': ['macOS · Apple Silicon · 完整版', '下载 DMG', '将 Summon Bot 拖入「应用程序」，包含本机运行时'],
+    'macos/arm64-lite': ['macOS · Apple Silicon · Lite 轻端', '下载 Lite DMG', '将 Summon Bot Lite 拖入「应用程序」，连接已有工作机'],
+    'android/universal': ['Android', '下载 APK', '在手机上打开安装包'],
   };
   const rows = records.map(record => {
-    const [platform, label, instructions] = platforms[record.platform];
+    const [platform, label, instructions] = platforms[`${record.platform}/${record.arch}`];
     return `| ${platform} | [${label}](${record.downloadUrl}) | ${instructions} |`;
   });
   const tfUrl = normalizeTestFlightUrl(testflightUrl);
@@ -119,9 +122,11 @@ export async function finalizeGithubRelease(repository, expected, allowPartial) 
   const records = await Promise.all(releaseTargets.map(async ([platform, arch]) => {
     const manifest = assets.get(manifestName(platform, arch));
     const raw = await gh(['api', `${endpoint}/assets/${manifest.id}`, '-H', 'Accept: application/octet-stream']);
-    const record = githubRecord(repository, JSON.parse(raw));
+    const uploaded = JSON.parse(raw);
+    const record = githubRecord(repository, uploaded);
     if (record.platform !== platform || record.arch !== arch || !sameRelease(record, expected) ||
-        record.files.some(file => assets.get(file.name)?.size !== file.size)) {
+        uploaded.downloadUrl !== record.downloadUrl ||
+        record.files.some((file, index) => uploaded.files[index].url !== file.url || assets.get(file.name)?.size !== file.size)) {
       throw new Error(`Incomplete or mismatched ${platform}/${arch} package in ${release.name}`);
     }
     return record;
@@ -136,5 +141,5 @@ export async function finalizeGithubRelease(repository, expected, allowPartial) 
     const path = `${endpoint}/${draft.id}`;
     if ((await api('GET', path)).draft) await api('DELETE', path);
   }
-  console.log(`Published ${release.name} for Windows, macOS and Android`);
+  console.log(`Published ${release.name} for Windows and macOS (full and Lite), and Android`);
 }

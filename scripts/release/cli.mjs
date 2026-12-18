@@ -1,10 +1,12 @@
-import { appendFile, copyFile, mkdir, readFile, writeFile, mkdtemp } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, readdir, readFile, writeFile, mkdtemp } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { copyTree, parseArgs, readJson, writeJson } from '../build/files.mjs';
-import { describeArtifacts, inside, publishRelease, removeInside, validateRelease } from './repository.mjs';
+import { describeArtifacts, inside, publishRelease, removeInside, sameRelease, validateRelease } from './repository.mjs';
+import { installerName } from './targets.mjs';
+import { signMacDmg } from './macos-dmg.mjs';
 import { finalizeGithubRelease, prepareGithubRelease, stageGithubPackage } from './github.mjs';
 import { localWindowsRelease } from './availability.mjs';
 import { readInstallationState } from '../installation/installation-state.mjs';
@@ -30,26 +32,30 @@ const sourceCommit = () => {
   const result = spawnSync('git', ['-C', sourceRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true });
   return result.status === 0 ? result.stdout.trim() : null;
 };
-const buildSourceCommit = ['web', 'desktop', 'desktop-tauri', 'android', 'ios', 'all'].includes(command) ? sourceCommit() : null;
+const buildSourceCommit = ['web', 'desktop', 'desktop-tauri', 'desktop-lite', 'android', 'ios', 'all'].includes(command) ? sourceCommit() : null;
 async function outputDirectory(name) {
   await mkdir(buildRoot, { recursive: true });
   return mkdtemp(join(buildRoot, name + '-'));
 }
 async function describeBuild(input, platform, arch, { release, sourceCommit, candidate, mainFile }) {
   const files = await describeArtifacts(input);
-  const metadata = validateRelease({ platform, arch, ...release, files, mainFile, sourceCommit, notes: options.notes || '' });
+  const metadata = validateRelease({ ...release, platform, arch, files, mainFile, sourceCommit, notes: options.notes || '' });
   await writeJson(join(input, 'artifact.json'), { ...metadata, ...(candidate ? { candidate: true } : {}) });
 }
-async function reportCandidate(platform, arch, output) {
+async function reportBuild(platform, arch, output) {
   console.log(JSON.stringify({ built: true, platform, arch, output }));
   if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `output=${output.replaceAll('\\', '/')}\n`);
 }
-async function publish(input, release) {
+async function publish(input) {
   const artifact = await readJson(join(input, 'artifact.json'));
   if (artifact.candidate || !artifact.sourceCommit) throw new Error('Build the release from its selected commit before publishing');
   const metadata = validateRelease(artifact);
   if (flag('github')) {
-    await stageGithubPackage(input, (release || await readJson(join(sourceRoot, 'release.json'))).githubRepository);
+    const expected = await readJson(join(sourceRoot, 'release.json'));
+    if (!sameRelease(metadata, { ...expected, sourceCommit: process.env.GITHUB_SHA })) {
+      throw new Error('Package does not match release.json and the selected GitHub Actions commit');
+    }
+    await stageGithubPackage(input, expected.githubRepository, artifact);
   } else {
     if (metadata.platform !== 'windows' || process.platform !== 'win32') throw new Error('Local publishing is for Windows packages only; GitHub releases build in GitHub Actions');
     const record = await publishRelease(repositoryRoot, input, metadata);
@@ -58,22 +64,50 @@ async function publish(input, release) {
   }
   if (inside(buildRoot, input)) await removeInside(buildRoot, input).catch(error => console.warn(`Published package; build cleanup pending: ${error.message}`));
 }
+async function buildLiteDesktop({ platform, arch, output, candidate, commit }) {
+  const release = await readJson(join(sourceRoot, 'release.json'));
+  const mainFile = installerName({ ...release, platform, arch });
+  const env = candidate
+    ? Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('APPLE_')))
+    : process.env;
+  // The Lite entry point selects the host target and reads the root release.json.
+  await run(process.execPath, ['desktop-lite/build.mjs', ...(candidate ? ['--candidate'] : [])], { env });
+  const bundle = join(sourceRoot, 'desktop-lite/src-tauri/target/release/bundle', platform === 'macos' ? 'dmg' : 'nsis');
+  const extension = platform === 'macos' ? '.dmg' : '.exe';
+  const packages = (await readdir(bundle, { withFileTypes: true }))
+    .filter(file => file.isFile() && file.name.toLowerCase().endsWith(extension));
+  if (packages.length !== 1) throw new Error(`Expected exactly one Lite ${extension} installer in ${bundle}`);
+  await copyFile(join(bundle, packages[0].name), join(output, mainFile));
+  return { release, mainFile, sourceCommit: candidate ? null : commit };
+}
+
 async function buildDesktopTauri(expected = null) {
   if (!['win32', 'darwin'].includes(process.platform)) throw new Error('Tauri desktop builds run on Windows or macOS');
+  const lite = command === 'desktop-lite';
   const platform = process.platform === 'win32' ? 'windows' : 'macos';
-  const baseArch = (options.arch || (platform === 'macos' ? 'arm64' : process.arch)).replace(/-tauri$/, '');
-  if (baseArch !== (platform === 'macos' ? 'arm64' : 'x64')) throw new Error('Unsupported Tauri desktop architecture');
-  const arch = `${baseArch}-tauri`;
+  const edition = lite ? 'lite' : 'tauri';
+  const arch = `${process.arch}-${edition}`;
+  if (process.arch !== (platform === 'macos' ? 'arm64' : 'x64') ||
+      (options.arch && ![process.arch, arch].includes(options.arch))) throw new Error('Unsupported Tauri desktop architecture');
   const candidate = flag('candidate');
+  const packageOnly = flag('package-only');
+  if (packageOnly && (process.env.GITHUB_ACTIONS !== 'true' || candidate || flag('github') || flag('publish') || command === 'all')) {
+    throw new Error('Use --package-only for the separate GitHub Actions packaging step');
+  }
   if (candidate && (flag('github') || flag('publish') || command === 'all')) throw new Error('Candidate builds cannot publish');
   if (!candidate && !buildSourceCommit) throw new Error('Select a Git commit to build a Tauri desktop release');
   if (expected && platform === 'windows' && await localWindowsRelease(repositoryRoot, expected)) return;
   const output = await outputDirectory(`${platform}-${arch}`);
-  const { buildTauriDesktop } = await import(pathToFileURL(join(sourceRoot, 'desktop-tauri/build.mjs')));
-  const built = await buildTauriDesktop({ platform, arch, output, candidate, commit: buildSourceCommit });
+  const build = lite ? buildLiteDesktop : (await import(pathToFileURL(join(sourceRoot, 'desktop-tauri/build.mjs')))).buildTauriDesktop;
+  const built = await build({ platform, arch, output, candidate, commit: buildSourceCommit });
+  if (platform === 'macos' && !candidate && process.env.GITHUB_ACTIONS === 'true') {
+    // The full build converts the DMG after Tauri exits. Staple the final bytes
+    // before measuring the installer for either edition's update manifest.
+    signMacDmg(join(output, built.mainFile), arch);
+  }
   await describeBuild(output, platform, arch, { ...built, candidate });
-  if (!candidate && (platform === 'windows' || flag('publish') || flag('github'))) await publish(output, built.release);
-  else await reportCandidate(platform, arch, output);
+  if (!candidate && !packageOnly && (platform === 'windows' || flag('publish') || flag('github'))) await publish(output);
+  else await reportBuild(platform, arch, output);
 }
 
 async function androidEnvironment() {
@@ -121,14 +155,14 @@ async function buildAndroid() {
     await run(java, ['-classpath', join(android, 'gradle/wrapper/gradle-wrapper.jar'), 'org.gradle.wrapper.GradleWrapperMain',
       '--no-daemon', '--console=plain', 'assembleRelease'], { cwd: android, env });
     release = await readJson(join(stage, 'release.json'));
-    const mainFile = `Summon-Bot-${release.version}-${release.buildNumber}-android.apk`;
+    const mainFile = installerName({ ...release, platform: 'android', arch: 'universal' });
     await copyFile(join(android, 'app/build/outputs/apk/release/app-release.apk'), join(output, mainFile));
     await describeBuild(output, 'android', 'universal', { release, candidate, mainFile, sourceCommit: candidate ? null : buildSourceCommit });
   } finally {
     if (!flag('keep-build-cache')) await removeInside(output, stage);
   }
-  if (candidate) await reportCandidate('android', 'universal', output);
-  else await publish(output, release);
+  if (candidate) await reportBuild('android', 'universal', output);
+  else await publish(output);
 }
 async function buildIos() {
   if (process.platform !== 'darwin') throw new Error('iOS archives must be built on Mac with Xcode');
@@ -214,7 +248,7 @@ async function setVersion() {
   console.log(JSON.stringify(release));
 }
 async function main() {
-  if (command === 'help') { console.log('Summon Bot release: version | web | desktop | desktop-tauri | android | ios | publish --input DIR | all | prepare-github | finalize-github; Windows desktop builds publish locally; --publish (Windows local only) | --github (GitHub Actions only)'); return; }
+  if (command === 'help') { console.log('Summon Bot release: version | web | desktop | desktop-tauri | desktop-lite | android | ios | publish --input DIR | all | prepare-github | finalize-github; Windows desktop builds publish locally; --publish (Windows local only) | --package-only / --github (GitHub Actions only)'); return; }
   if (flag('github') && process.env.GITHUB_ACTIONS !== 'true') throw new Error('GitHub packages must build and publish in GitHub Actions; local Windows builds stay in the local release directory');
   if (command === 'prepare-github' || command === 'finalize-github') {
     if (!flag('github') || !process.env.GITHUB_SHA) throw new Error('Manage the shared release in GitHub Actions with --github');
@@ -225,7 +259,7 @@ async function main() {
   }
   if (command === 'version') return setVersion();
   if (command === 'web') return deployWeb(await prepareWeb({ committedOnly: flag('committed-only') }));
-  if (command === 'desktop' || command === 'desktop-tauri') return buildDesktopTauri();
+  if (['desktop', 'desktop-tauri', 'desktop-lite'].includes(command)) return buildDesktopTauri();
   if (command === 'android') return buildAndroid();
   if (command === 'ios') return buildIos();
   if (command === 'publish') { if (!options.input) throw new Error('Provide --input with the completed build directory'); return publish(resolve(options.input)); }

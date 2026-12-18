@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { inside, readJson, removeInside, writeJson } from '../installation/files.mjs';
 import { acquireServiceLock } from '../installation/service-lock.mjs';
-import { validateRelease } from '../../web/backend/release-meta.mjs';
+import { validateRelease } from './targets.mjs';
 
 export { inside, removeInside, validateRelease };
 

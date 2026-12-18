@@ -1,0 +1,145 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod bridge;
+mod credentials;
+mod hub;
+mod session;
+
+use std::path::PathBuf;
+
+use cookie::{Cookie, SameSite};
+use rfd::{FileDialog, MessageDialog, MessageLevel};
+use tauri::{
+    webview::{DownloadEvent, NewWindowResponse},
+    App, Assets, Manager, Url, WebviewUrl, WebviewWindowBuilder, Wry,
+};
+
+const TITLE: &str = "Summon Bot Lite";
+
+// WKWebView can turn a download link into a request before the normal navigation
+// callback. Cookies are host-scoped, so also block cross-port link actions at source.
+const LINK_POLICY: &str = r#"
+(() => {
+  function checkLink(event) {
+    const link = event.target.closest?.('a[href], area[href]');
+    if (!link) return;
+    try {
+      const target = new URL(link.getAttribute('href'), location.href);
+      if (target.origin === location.origin && !target.username && !target.password) return;
+    } catch {}
+    // Let the UI's click handler offer a copyable link without navigating.
+    event.preventDefault();
+  }
+  for (const type of ['click', 'auxclick', 'contextmenu', 'dragstart']) {
+    window.addEventListener(type, checkLink, true);
+  }
+})();
+"#;
+
+fn main() {
+    let mut context = tauri::generate_context!();
+    // The bridge alone serves the embedded files, with exact keys and no SPA fallback.
+    let empty =
+        tauri::utils::assets::EmbeddedAssets::new(Default::default(), &[], Default::default());
+    let assets = context.set_assets(Box::new(empty));
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
+        .setup(move |app| {
+            if let Err(message) = start(app, assets) {
+                MessageDialog::new()
+                    .set_level(MessageLevel::Error)
+                    .set_title(TITLE)
+                    .set_description(message)
+                    .show();
+                app.handle().exit(1);
+            }
+            Ok(())
+        })
+        .run(context)
+        .expect("Failed to run Summon Bot Lite");
+}
+
+fn start(app: &mut App, assets: Box<dyn Assets<Wry>>) -> Result<(), &'static str> {
+    // Do not create even the blank webview until our process owns the listening socket.
+    let listener = bridge::bind()
+        .map_err(|_| "无法独占 127.0.0.1:43871。端口可能已被占用，Summon Bot Lite 已停止启动。")?;
+    let bootstrap = bridge::random_key()?;
+    let bridge = bridge::Bridge::new(assets, bootstrap.clone())?;
+    let server = listener
+        .try_clone()
+        .map_err(|_| "无法建立 Lite 本机连接。")?;
+    // Keep the port reserved for the entire lifetime of the trusted window.
+    app.manage(listener);
+    tauri::async_runtime::spawn(bridge.serve(server));
+
+    let home = Url::parse(bridge::ORIGIN).unwrap();
+    let initial = WebviewUrl::External(Url::parse("about:blank").unwrap());
+    let builder = WebviewWindowBuilder::new(app, "main", initial)
+        .title(TITLE)
+        .inner_size(1200.0, 800.0)
+        .min_inner_size(760.0, 520.0)
+        .decorations(true)
+        .devtools(false)
+        .general_autofill_enabled(false)
+        .disable_drag_drop_handler()
+        .initialization_script(LINK_POLICY)
+        .on_navigation(|url| {
+            url.as_str() == "about:blank"
+                || (bridge::local(url) && url.path() == "/" && url.query().is_none())
+        })
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_download(|_, event| match event {
+            DownloadEvent::Requested { url, destination } => {
+                bridge::local(&url) && hub::is_file(url.path()) && choose_destination(destination)
+            }
+            _ => true,
+        });
+
+    #[cfg(windows)]
+    let builder = builder.data_directory(
+        app.path()
+            .app_local_data_dir()
+            .map_err(|_| "无法定位 Lite 数据目录。")?
+            .join("WebView2"),
+    );
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .data_store_identifier(*b"SummonBotLite001")
+        .allow_link_preview(false);
+
+    let window = builder.build().map_err(|_| "无法创建 Lite 窗口。")?;
+    // Only this WebView profile receives the per-process capability. No page script,
+    // URL, command-line argument or user agent ever carries it.
+    let cookie = Cookie::build((bridge::COOKIE_NAME, bootstrap))
+        .domain("127.0.0.1")
+        .path("/")
+        .http_only(true)
+        .same_site(SameSite::Strict)
+        .build();
+    window
+        .set_cookie(cookie)
+        .map_err(|_| "无法授权 Lite 窗口。")?;
+    window.navigate(home).map_err(|_| "无法载入 Lite 界面。")
+}
+
+fn choose_destination(destination: &mut PathBuf) -> bool {
+    let name = destination
+        .file_name()
+        .and_then(|v| v.to_str())
+        .filter(|v| !v.contains(['/', '\\', ':']) && !v.chars().any(char::is_control))
+        .unwrap_or("download");
+    let Some(path) = FileDialog::new()
+        .set_title("保存文件")
+        .set_file_name(name)
+        .save_file()
+    else {
+        return false;
+    };
+    *destination = path;
+    true
+}
