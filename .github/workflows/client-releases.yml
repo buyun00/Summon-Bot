@@ -155,11 +155,13 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-      - name: Prepare Apple notarization key
+      - name: Import the Developer ID identity and prepare the notarization key
         if: matrix.os == 'macos' && !inputs.candidate
         id: apple
         run: node scripts/release/macos-dmg.mjs prepare
         env:
+          APPLE_CERTIFICATE: ${{ secrets.SUMMON_MACOS_P12_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.SUMMON_MACOS_P12_PASSWORD }}
           SUMMON_ASC_PRIVATE_KEY: ${{ secrets.SUMMON_ASC_PRIVATE_KEY }}
       - name: Build release installer and seal final macOS disk image
         id: package
@@ -167,8 +169,8 @@ jobs:
         run: node scripts/release/cli.mjs desktop-${{ matrix.edition }} --package-only
         env:
           SUMMON_HUB_URL: ${{ vars.SUMMON_HUB_URL }}
-          APPLE_CERTIFICATE: ${{ matrix.os == 'macos' && secrets.SUMMON_MACOS_P12_BASE64 || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ matrix.os == 'macos' && secrets.SUMMON_MACOS_P12_PASSWORD || '' }}
+          # Leave both certificate variables unset. Tauri otherwise imports its own short-lived keychain.
+          APPLE_SIGNING_IDENTITY: ${{ steps.apple.outputs.signing_identity }}
           APPLE_API_KEY: ${{ matrix.os == 'macos' && secrets.SUMMON_ASC_KEY_ID || '' }}
           APPLE_API_ISSUER: ${{ matrix.os == 'macos' && secrets.SUMMON_ASC_ISSUER_ID || '' }}
           APPLE_API_KEY_PATH: ${{ steps.apple.outputs.key_path }}
@@ -181,6 +183,7 @@ jobs:
         run: node scripts/release/cli.mjs publish --input "$PACKAGE_DIR" --github
         env:
           PACKAGE_DIR: ${{ steps.package.outputs.output }}
+          APPLE_SIGNING_IDENTITY: ${{ steps.apple.outputs.signing_identity }}
           GH_TOKEN: ${{ github.token }}
 
   publish:

@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { randomBytes, X509Certificate } from 'node:crypto';
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 
 // Match the Developer ID Application identity provisioned by scripts/macos/signing.py.
 const team = '6Y29E7PSVF';
@@ -15,26 +16,41 @@ function signingPaths() {
     throw new Error('The macOS release gate requires a macOS Actions runner');
   }
   const dir = join(process.env.RUNNER_TEMP, 'summon-macos-signing');
-  return { dir, key: join(dir, 'AuthKey.p8'), p12: join(dir, 'DeveloperID.p12'), keychain: join(dir, 'dmg.keychain-db') };
+  return { dir, key: join(dir, 'AuthKey.p8'), p12: join(dir, 'DeveloperID.p12'),
+    keychain: join(dir, 'signing.keychain-db'), searchList: join(dir, 'search-list.json') };
 }
 
-function prepare() {
-  const { dir, key } = signingPaths();
-  if (!process.env.SUMMON_ASC_PRIVATE_KEY) throw new Error('Missing SUMMON_ASC_PRIVATE_KEY');
-  mkdirSync(dir, { mode: 0o700 });
-  writeFileSync(key, process.env.SUMMON_ASC_PRIVATE_KEY, { mode: 0o600, flag: 'wx' });
-  appendFileSync(process.env.GITHUB_OUTPUT, 'key_path=' + key + '\n');
+function safeDiagnostic(stderr, privateValues) {
+  let message = stripVTControlCharacters(stderr || '');
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value && /^(?:APPLE_|SUMMON_(?:ASC|MACOS)_|GH_TOKEN$|GITHUB_TOKEN$)/.test(key)) {
+      message = message.replaceAll(value, '[redacted]');
+    }
+  }
+  for (const value of privateValues) {
+    if (value) message = message.replaceAll(JSON.stringify(value), '[redacted]').replaceAll(value, '[redacted]');
+  }
+  return message
+    .replace(/-----BEGIN [^-]+-----[\s\S]*?(?:-----END [^-]+-----|$)/g, '[PEM redacted]')
+    .replace(/(?:authorization:|bearer\s|https?:\/\/)[^\r\n]*/gi, '[redacted]')
+    .replace(/Developer ID Application: [^\r\n"]*?\([A-Z0-9]{10}\)/g, 'Developer ID Application [redacted]')
+    .replace(/[A-Za-z0-9+/_=-]{40,}/g, '[redacted]')
+    .replaceAll('::', ': :').replaceAll('##[', '# #[').trim();
 }
 
-// No shell, inherited CI credentials, command arguments or private tool output in errors.
-function run(tool, args, { input, label = tool + ' ' + args[0], timeout = 120_000 } = {}) {
-  const { HOME, TMPDIR, DEVELOPER_DIR } = process.env;
+// Keep the runner's macOS security session and Xcode settings. Never log argv,
+// stdin or stdout (security can return key material and certificate details).
+function run(tool, args, { input, privateValues = [], label = tool + ' ' + args[0], timeout = 120_000 } = {}) {
+  const { HOME, TMPDIR, DEVELOPER_DIR, CODESIGN_ALLOCATE, SECURITYSESSIONID, USER, LOGNAME, LANG } = process.env;
   const result = spawnSync(tool, args, {
     input, encoding: 'utf8', timeout, killSignal: 'SIGKILL',
-    env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME, TMPDIR, DEVELOPER_DIR, LC_ALL: 'C' },
+    env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME, TMPDIR, DEVELOPER_DIR, CODESIGN_ALLOCATE,
+      SECURITYSESSIONID, USER, LOGNAME, LANG },
   });
   if (result.status !== 0) {
-    throw new Error(label + ' failed (' + (result.error?.code || result.signal || result.status) + ')');
+    const detail = safeDiagnostic(result.stderr, privateValues);
+    throw new Error(label + ' failed (' + (result.error?.code || result.signal || result.status) + ')' +
+      (detail ? '\n' + detail : ' — no stderr'));
   }
   return result.stdout.trim();
 }
@@ -43,15 +59,82 @@ function run(tool, args, { input, label = tool + ' ' + args[0], timeout = 120_00
 function keychainCommand(...args) {
   const input = args.map(arg => JSON.stringify(arg)).join(' ') + '\n';
   if (Buffer.byteLength(input) >= 4096) throw new Error('security command exceeds its input buffer');
-  run('security', ['-i'], { input, label: 'security ' + args[0] });
+  const privateValues = args.filter((_, index) => ['-p', '-P', '-k'].includes(args[index - 1]));
+  run('security', ['-i'], { input, label: 'security ' + args[0], privateValues });
+}
+
+function developerId(keychain) {
+  const identities = (...paths) => {
+    const listing = run('security', ['find-identity', '-v', '-p', 'codesigning', ...paths]);
+    return [...listing.matchAll(/"(Developer ID Application: [^"\r\n]+)"/g)]
+      .map(match => match[1]).filter(name => name.endsWith(' (' + team + ')'));
+  };
+  const scoped = identities(keychain);
+  if (scoped.length !== 1) throw new Error('Expected one valid Summon Developer ID Application identity in the CI keychain');
+  const [identity] = scoped;
+  if (identities().filter(name => name === identity).length !== 1) {
+    throw new Error('The imported Developer ID must resolve uniquely on the user keychain search list');
+  }
+  return identity;
+}
+
+function prepare() {
+  const { dir, key, p12, keychain, searchList } = signingPaths();
+  const { APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, SUMMON_ASC_PRIVATE_KEY } = process.env;
+  if (!APPLE_CERTIFICATE || !APPLE_CERTIFICATE_PASSWORD || !SUMMON_ASC_PRIVATE_KEY) {
+    throw new Error('Missing macOS signing certificate, password or notarization key');
+  }
+  mkdirSync(dir, { mode: 0o700 });
+  const options = { mode: 0o600, flag: 'wx' };
+  try {
+    writeFileSync(key, SUMMON_ASC_PRIVATE_KEY, options);
+    const previous = run('security', ['list-keychains', '-d', 'user']).split(/\r?\n/)
+      .map(line => line.trim().replace(/^"(.*)"$/, '$1')).filter(Boolean);
+    writeFileSync(searchList, JSON.stringify(previous), options);
+
+    // One CI-owned keychain outlives Tauri's app and DMG bundlers. Leave the
+    // default keychain alone and restore the search list on every exit path.
+    const password = randomBytes(32).toString('hex');
+    keychainCommand('create-keychain', '-p', password, keychain);
+    run('security', ['set-keychain-settings', '-lut', '10800', keychain]);
+    keychainCommand('unlock-keychain', '-p', password, keychain);
+    writeFileSync(p12, Buffer.from(APPLE_CERTIFICATE, 'base64'), options);
+    try {
+      keychainCommand('import', p12, '-f', 'pkcs12', '-t', 'agg', '-P', APPLE_CERTIFICATE_PASSWORD, '-k', keychain, '-T', '/usr/bin/codesign');
+    } finally {
+      rmSync(p12, { force: true });
+    }
+    keychainCommand('set-key-partition-list', '-S', 'apple-tool:,apple:,codesign:', '-s', '-k', password, keychain);
+    run('security', ['list-keychains', '-d', 'user', '-s', keychain, ...previous]);
+
+    const pem = run('security', ['find-certificate', '-c', 'Developer ID Application:', '-p', keychain]);
+    const cert = new X509Certificate(pem);
+    const from = cert.validFromDate, until = cert.validToDate;
+    console.log('Developer ID Application certificate validity (UTC) ' + from.toISOString() + ' to ' + until.toISOString());
+    if (Date.now() < from.getTime() || Date.now() >= until.getTime()) throw new Error('Developer ID certificate outside validity period');
+    const identity = developerId(keychain);
+    console.log('::add-mask::' + identity.replaceAll('%', '%25'));
+    appendFileSync(process.env.GITHUB_OUTPUT, 'key_path=' + key + '\nsigning_identity=' + identity + '\n');
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
 }
 
 function removeIdentity() {
-  const { keychain, p12 } = signingPaths();
+  const { keychain, p12, searchList } = signingPaths();
   try {
-    if (existsSync(keychain)) run('security', ['delete-keychain', keychain]);
+    if (existsSync(searchList)) {
+      const previous = JSON.parse(readFileSync(searchList, 'utf8'));
+      run('security', ['list-keychains', '-d', 'user', '-s', ...previous]);
+      rmSync(searchList);
+    }
   } finally {
-    rmSync(p12, { force: true });
+    try {
+      if (existsSync(keychain)) run('security', ['delete-keychain', keychain]);
+    } finally {
+      rmSync(p12, { force: true });
+    }
   }
 }
 
@@ -65,26 +148,23 @@ function cleanup() {
 }
 
 export function signMacDmg(dmg, arch) {
-  const { key, p12, keychain } = signingPaths();
-  const { APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_API_KEY, APPLE_API_ISSUER, APPLE_API_KEY_PATH } = process.env;
-  if (!APPLE_CERTIFICATE || !APPLE_CERTIFICATE_PASSWORD || !APPLE_API_KEY || !APPLE_API_ISSUER ||
-      APPLE_API_KEY_PATH !== key || !existsSync(key)) throw new Error('Missing macOS release signing or notarization credentials');
-
-  // Tauri deletes its own temporary keychain. Import the same identity only for
-  // the final DMG and explicitly scope both lookup and signing to this keychain.
+  const { key, keychain } = signingPaths();
+  const { APPLE_SIGNING_IDENTITY, APPLE_API_KEY, APPLE_API_ISSUER, APPLE_API_KEY_PATH } = process.env;
   const product = products[arch];
-  const password = randomBytes(32).toString('hex');
   try {
-    writeFileSync(p12, Buffer.from(APPLE_CERTIFICATE, 'base64'), { mode: 0o600, flag: 'wx' });
-    keychainCommand('create-keychain', '-p', password, keychain);
-    keychainCommand('unlock-keychain', '-p', password, keychain);
-    keychainCommand('import', p12, '-f', 'pkcs12', '-P', APPLE_CERTIFICATE_PASSWORD, '-k', keychain, '-T', '/usr/bin/codesign');
-    keychainCommand('set-key-partition-list', '-S', 'apple-tool:,apple:,codesign:', '-s', '-k', password, keychain);
-    const identities = run('security', ['find-identity', '-v', '-p', 'codesigning', keychain]);
-    const matches = [...identities.matchAll(/"(Developer ID Application: [^"\r\n]+)"/g)]
-      .map(match => match[1]).filter(name => name.endsWith(' (' + team + ')'));
-    if (matches.length !== 1) throw new Error('Expected one valid Summon Developer ID Application identity');
-    run('codesign', ['--force', '--timestamp', '--keychain', keychain, '--sign', matches[0], '--identifier', product.id + '.dmg', dmg]);
+    if (!APPLE_API_KEY || !APPLE_API_ISSUER || APPLE_API_KEY_PATH !== key || !existsSync(key)) {
+      throw new Error('Missing macOS notarization credentials');
+    }
+    if (!APPLE_SIGNING_IDENTITY || developerId(keychain) !== APPLE_SIGNING_IDENTITY) {
+      throw new Error('The Developer ID used by Tauri is no longer available for the final DMG');
+    }
+    const file = lstatSync(dmg);
+    if (!file.isFile() || !dmg.endsWith('.dmg') || !file.size) throw new Error('Missing final macOS disk image');
+    // Both the signature and the stapled ticket modify the staged installer.
+    if (!(file.mode & 0o200)) chmodSync(dmg, file.mode | 0o200);
+    console.log('Signing final ' + basename(dmg) + ' with the Tauri Developer ID');
+    run('codesign', ['--force', '--timestamp', '--sign', APPLE_SIGNING_IDENTITY, '--identifier', product.id + '.dmg', dmg],
+      { label: 'codesign final ' + basename(dmg) });
   } finally {
     removeIdentity();
   }
@@ -100,7 +180,10 @@ export function signMacDmg(dmg, arch) {
 }
 
 function verifySignature(path, identifier, isApp) {
+  const identity = process.env.APPLE_SIGNING_IDENTITY;
+  if (!identity) throw new Error('Missing the expected Developer ID for release verification');
   const requirement = '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' +
+    ' and certificate leaf[subject.CN] = ' + JSON.stringify(identity) +
     ' and certificate leaf[subject.OU] = "' + team + '" and identifier "' + identifier + '"';
   run('codesign', ['--verify', '--strict', '--verbose=2', ...(isApp ? ['--deep'] : []), '-R', requirement, path],
     { label: 'Developer ID signature check for ' + identifier });
