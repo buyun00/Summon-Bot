@@ -52,7 +52,7 @@ export function createToolExecutor(host) {
       webhooks: { store, webhooks },
       search: { models, capabilityProfile, nerves, workEngines: () => host.workEngines() },
       memory: {
-        store, dataRoot, emit, rebuildKnowledgeIndex,
+        store, dataRoot, emit, nerves, rebuildKnowledgeIndex,
         cognitionStore: host.cognitionStore,
         canReadSpace: (actor, space, context) => visibility.canReadSpace(actor, space, context),
       },

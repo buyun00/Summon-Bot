@@ -8,7 +8,6 @@ import { backoffMinutesFor, effectiveEnergy } from './attention-field.mjs';
 import { keyOf, reject } from './contract.mjs';
 
 const SETTINGS_KEY = 'proactive-settings';
-const COUNTERS_KEY = 'reflection-counters';
 const DEBOUNCE_MS = 3_000;
 const DEFAULT_SUPPRESS_TTL_MS = 15_000;
 const TICK_MIN_INTERVAL_MS = 15_000;
@@ -17,8 +16,9 @@ const ACTIVE_DEVICE_TTL_MS = 60_000;
 const COMPOSING_TTL_MS = 12_000;
 const ROOM_SUBJECT_COOLDOWN_MS = 60 * 60_000;
 const MAX_EXTERNAL_CHECK_RETRIES = 5;
-const TASK_REFLECT_THRESHOLD = 3;
-const MEMORY_REFLECT_INTERVAL_MS = 24 * 60 * 60_000;
+const SUBSTANTIVE_TASK_MIN_MS = 3 * 60_000;
+const CONSOLIDATE_SILENCE_BUFFER_MS = 2 * 60_000;
+const PROMOTE_SILENCE_BUFFER_MS = 3 * 60_000;
 
 const DEFAULT_PROACTIVE_SETTINGS = Object.freeze({
   implicit_proactive_enabled: true,
@@ -655,6 +655,7 @@ export class ActivationNerves {
       actor: { kind: 'user', id: 'user' },
       platform: this.platform,
     }).filter(t => {
+      if (t.meta?.dream_mode || String(t.subject || '').startsWith('dream:')) return false;
       if (t.effective_energy < 0.25) return false;
       if (type === 'room_entered' && eventRoomId) {
         return t.room_id === eventRoomId;
@@ -729,16 +730,7 @@ export class ActivationNerves {
     }
   }
 
-  // --- Activity-Driven Reflection (zero idle timers) ---
-
-  readReflectionCounters() {
-    const stored = this.platform.store.get('platform-settings', COUNTERS_KEY);
-    return {
-      id: COUNTERS_KEY,
-      room_deliveries: stored?.room_deliveries && typeof stored.room_deliveries === 'object' ? { ...stored.room_deliveries } : {},
-      last_platform_reflect_at: stored?.last_platform_reflect_at || null,
-    };
-  }
+  // --- Zero-Token Tension Producers for Unified Dream Consolidation ---
 
   eggBotId() {
     const egg = this.platform.manager?.eggBot?.();
@@ -746,8 +738,137 @@ export class ActivationNerves {
     return null;
   }
 
+  postDreamTension({ mode, roomId = null, summary, evidenceRefs = [], energy = 0.7, delayMs = 0, meta = {}, preserveExistingSchedule = false }) {
+    if (this.closed || !this.platform.field) return null;
+    if (!['digest', 'consolidate', 'promote'].includes(mode)) return null;
+    const nowMs = Date.now();
+    const roomShort = roomId ? String(roomId).slice(0, 8) : 'global';
+    const subject = mode === 'promote' ? 'dream:promote:global' : `dream:${mode}:${roomShort}`;
+    const targetRoomId = mode === 'promote' ? null : roomId;
+
+    const existing = this.platform.field.listTensions({
+      actor: { kind: 'user', id: 'user' },
+      platform: this.platform,
+      domain: 'team.reflect',
+      tension_type: 'cognitive',
+    }).find(t => t.subject === subject && (t.room_id || null) === (targetRoomId || null));
+
+    const shouldSetNextCheck = delayMs > 0 && !(preserveExistingSchedule && existing);
+    const nextCheckAt = shouldSetNextCheck ? new Date(nowMs + delayMs).toISOString() : undefined;
+    return this.platform.field.postTension({
+      domain: 'team.reflect',
+      tension_type: 'cognitive',
+      subject,
+      summary: summary || `后台记忆整理张力（${mode}）`,
+      // Keep ALL dream tensions domain_private (readable by platform/user/Summon lead only, never broadcast to sibling domain bots)
+      visibility: 'domain_private',
+      room_id: targetRoomId,
+      evidence_refs: evidenceRefs,
+      energy,
+      expires_in_hours: mode === 'promote' ? 168 : 72,
+      ...(nextCheckAt !== undefined ? { next_check_at: nextCheckAt } : {}),
+      meta: {
+        dream_mode: mode,
+        ...(roomId ? { source_room_id: roomId } : {}),
+        ...meta,
+      },
+      now_ms: nowMs,
+    }, { kind: 'platform', id: 'platform' });
+  }
+
+  noteRoomMemorySoftWatermark(roomId, { chars = 0, entryCount = 0, mtimeMs = 0, fromScan = false } = {}) {
+    if (this.closed || !roomId || !this.platform.field) return null;
+    const nowMs = Date.now();
+    const roomShort = String(roomId).slice(0, 8);
+    const subject = `dream:consolidate:${roomShort}`;
+    const existing = this.platform.field.listTensions({
+      actor: { kind: 'user', id: 'user' },
+      platform: this.platform,
+      domain: 'team.reflect',
+      tension_type: 'cognitive',
+    }).find(t => t.subject === subject && (t.room_id || null) === roomId);
+
+    // Prevent periodic scans from repeatedly pushing next_check_at forward on unchanged files!
+    if (existing) {
+      if (fromScan) return existing;
+      if (mtimeMs > 0 && Number(existing.meta?.memory_mtime_ms || 0) === mtimeMs) return existing;
+    }
+
+    const roomName = this.platform.store.get('rooms', roomId)?.name || roomShort;
+    const evTag = mtimeMs > 0 ? Math.floor(mtimeMs) : Math.floor(nowMs / (10 * 60_000));
+    return this.postDreamTension({
+      mode: 'consolidate',
+      roomId,
+      summary: `群「${roomName}」项目活规矩板已达软整理水位（${chars} 字 / ${entryCount} 条），待群静默后执行无损整板整理与详略下沉。`,
+      evidenceRefs: [{ kind: 'external_event', id: `mem_soft:${roomShort}:${evTag}`, at: new Date(nowMs).toISOString() }],
+      energy: 0.68,
+      delayMs: CONSOLIDATE_SILENCE_BUFFER_MS,
+      preserveExistingSchedule: fromScan,
+      meta: {
+        trigger_reason: 'memory_soft_watermark',
+        memory_chars: chars,
+        memory_entries: entryCount,
+        ...(mtimeMs > 0 ? { memory_mtime_ms: mtimeMs } : {}),
+      },
+    });
+  }
+
+  notePromotionCandidates(candidates = [], { roomId = null, reason = 'consolidate_candidates', evidenceRefs = [] } = {}) {
+    if (this.closed || !this.platform.field) return null;
+    const cleanIncoming = (Array.isArray(candidates) ? candidates : [])
+      .filter(c => c && typeof c === 'object' && (c.summary || c.topic))
+      .map(c => ({
+        topic: String(c.topic || '').trim().slice(0, 60),
+        category: ['host_experience', 'knowledge', 'policy_idea'].includes(c.category) ? c.category : 'host_experience',
+        summary: String(c.summary || '').replace(/\s+/g, ' ').trim().slice(0, 320),
+        rationale: String(c.rationale || '').replace(/\s+/g, ' ').trim().slice(0, 240),
+        capability_tags: Array.isArray(c.capability_tags) ? c.capability_tags.map(t => String(t).trim()).filter(Boolean).slice(0, 8) : [],
+        source_room_id: roomId || c.source_room_id || null,
+        observed_at: new Date().toISOString(),
+      }))
+      .filter(c => c.summary);
+    if (!cleanIncoming.length && !evidenceRefs.length) return null;
+
+    const existing = this.platform.field.listTensions({
+      actor: { kind: 'user', id: 'user' },
+      platform: this.platform,
+      domain: 'team.reflect',
+      tension_type: 'cognitive',
+    }).find(t => t.subject === 'dream:promote:global');
+
+    const mergedMap = new Map();
+    for (const prev of (Array.isArray(existing?.meta?.promotion_candidates) ? existing.meta.promotion_candidates : [])) {
+      const k = `${prev.topic || ''}|${String(prev.summary || '').slice(0, 60).toLowerCase()}`;
+      if (k !== '|') mergedMap.set(k, prev);
+    }
+    for (const next of cleanIncoming) {
+      const k = `${next.topic || ''}|${next.summary.slice(0, 60).toLowerCase()}`;
+      mergedMap.set(k, next);
+    }
+    const mergedCandidates = [...mergedMap.values()].slice(-24);
+    const nowIso = new Date().toISOString();
+    const refs = evidenceRefs.length
+      ? evidenceRefs
+      : [{ kind: 'external_event', id: `promote_cand:${String(roomId || 'global').slice(0, 8)}:${Date.now().toString(36)}`, at: nowIso }];
+
+    return this.postDreamTension({
+      mode: 'promote',
+      roomId: null,
+      summary: `跨群知识晋升候选已累计 ${mergedCandidates.length} 条（触发来源：${reason}），待系统静默且配额充裕时对照全局经验与知识库晋升/修订。`,
+      evidenceRefs: refs,
+      energy: 0.72,
+      delayMs: PROMOTE_SILENCE_BUFFER_MS,
+      meta: {
+        trigger_reason: reason,
+        promotion_candidates: mergedCandidates,
+      },
+    });
+  }
+
   noteTaskDelivered(task) {
     if (this.closed || !task?.id || !task.room_id || !this.platform.field) return;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     // Register completed key task in versioned delivery ledger so focus_return digest knows whether the user has seen it!
     try {
       const viewingSource = this.isUserActivelyViewingRoom(task.room_id);
@@ -763,89 +884,56 @@ export class ActivationNerves {
         status: viewingSource ? 'displayed' : 'delivered',
       });
     } catch {}
-    const counters = this.readReflectionCounters();
-    const bucket = counters.room_deliveries[task.room_id] || { count: 0, items: [] };
-    const items = Array.isArray(bucket.items) ? [...bucket.items] : [];
-    if (items.some(i => i.task_id === task.id)) return;
-    const nowIso = new Date().toISOString();
-    items.push({
-      task_id: task.id,
-      title: String(task.title || '').slice(0, 80),
-      at: nowIso,
-    });
-    const nextCount = items.length;
-    if (nextCount < TASK_REFLECT_THRESHOLD) {
-      counters.room_deliveries[task.room_id] = { count: nextCount, items };
-      this.platform.store.save('platform-settings', counters);
-      return;
+
+    const workCase = this.platform.cognitionStore?.getWorkCase?.(task.id) || null;
+    const createdMs = Date.parse(task.created_at || workCase?.created_at || 0) || nowMs;
+    const elapsedMs = Math.max(0, nowMs - createdMs);
+    const hasHeavySession = Boolean(
+      (workCase?.turns || []).some(t => t?.engine && t.engine !== 'exec')
+      || (workCase?.session_ids || []).length > 0
+      || (task.sessions || []).length > 0,
+    );
+    const stepCount = Array.isArray(task.steps) ? task.steps.length : 0;
+    const repairCount = Number(workCase?.repair_count) || 0;
+    const hasExplicitCorrection = Boolean(
+      (workCase?.user_feedback || []).some(f => f?.polarity === 'correction' || f?.polarity === 'negative'),
+    );
+    const isSubstantive = hasHeavySession || elapsedMs >= SUBSTANTIVE_TASK_MIN_MS || stepCount >= 2 || repairCount >= 1 || hasExplicitCorrection;
+
+    if (isSubstantive) {
+      const roomName = this.platform.store.get('rooms', task.room_id)?.name || String(task.room_id).slice(0, 8);
+      this.postDreamTension({
+        mode: 'consolidate',
+        roomId: task.room_id,
+        summary: `群「${roomName}」实质任务「${String(task.title || task.id).slice(0, 60)}」已结案，待群静默 2 分钟后执行结案深梦整板整理与经验提炼。`,
+        evidenceRefs: [{ kind: 'tool_result', id: `task:${task.id}`, at: nowIso }],
+        energy: 0.78,
+        delayMs: CONSOLIDATE_SILENCE_BUFFER_MS,
+        meta: {
+          trigger_reason: 'task_completed',
+          task_id: task.id,
+          task_title: String(task.title || '').slice(0, 80),
+          repair_count: repairCount,
+          explicit_correction: hasExplicitCorrection,
+        },
+      });
     }
 
-    counters.room_deliveries[task.room_id] = { count: 0, items: [] };
-    this.platform.store.save('platform-settings', counters);
-
-    // P2: Route team reflection directly to Summon SuperBot instead of standalone EggBot.
-    const targetBotId = botMaintenanceLeadId;
-    const roomName = this.platform.store.get('rooms', task.room_id)?.name || task.room_id;
-    const summaryList = items.map(i => `「${i.title}」(${i.task_id.slice(0, 8)})`).join('、');
-    const roomShort = String(task.room_id).slice(0, 8);
-    const tension = this.platform.field.postTension({
-      domain: 'team.reflect',
-      subject: `reflect:room:${roomShort}`,
-      summary: `群「${roomName}」刚累计完成 ${items.length} 次真实任务交付：${summaryList}。请静默复盘近期执行轨迹，按决策权直接分类落地：(1) 单项目基线/口径/避坑请直接调 record_memory({ scope: "room", room: "${roomName}", topic, section, text }) 原地覆盖写入该项目活规矩板（长手册用 save_file 原地合并进 knowledge/projects/<slug>/，严禁按轮次新建流水文件），无需用户审批，严禁为此发 record_idea；(2) 跨群本机工具/环境实操避坑或用户长期取向，调 record_memory({ scope: "host_experience", topic, section, text }) 写入 host-experience.md；(3) 仅当确需用户拍板新建/停用长期专员、拆分独立群或改动付费/红线策略时，才调用 record_idea 递交决策卡，否则静默结案。`,
-      visibility: 'domain_private',
-      room_id: task.room_id,
-      owner_hint: targetBotId,
-      evidence_refs: items.map(i => ({ kind: 'tool_result', id: `task:${i.task_id}`, at: i.at })),
-      energy: 0.65,
-      expires_in_hours: 72,
-      meta: { reflection_kind: 'task_deliveries', delivered_tasks: items },
-    }, { kind: 'platform', id: 'platform' });
-
-    this.triggerFieldActivate(targetBotId, tension, {
-      sourceKey: `reflect:room:${task.room_id}`,
-      fingerprint: items.map(i => i.task_id).join(','),
-      triggerType: 'activity_reflect_tasks',
-    });
-  }
-
-  noteMemoryConsolidated(roomId, summaryMeta = {}) {
-    if (this.closed || !roomId || !this.platform.field) return;
-    const counters = this.readReflectionCounters();
-    const nowMs = Date.now();
-    const lastMs = Date.parse(counters.last_platform_reflect_at || 0) || 0;
-    if (lastMs && nowMs - lastMs < MEMORY_REFLECT_INTERVAL_MS) return;
-
-    const nowIso = new Date(nowMs).toISOString();
-    counters.last_platform_reflect_at = nowIso;
-    this.platform.store.save('platform-settings', counters);
-
-    // P2: Route team reflection directly to Summon SuperBot instead of standalone EggBot.
-    const targetBotId = botMaintenanceLeadId;
-    const roomName = this.platform.store.get('rooms', roomId)?.name || roomId;
-    const parts = [`群「${roomName}」刚完成新一轮记忆沉淀`];
-    if (summaryMeta.updatedProjectMemory) parts.push('更新了项目活规矩板');
-    if (summaryMeta.updatedHostProfile) parts.push('更新了 host-profile.md');
-    if (summaryMeta.updatedHostExperience) parts.push('更新了 host-experience.md');
-    if (summaryMeta.updatedKnowledgePaths?.length) parts.push(`更新了共享知识 ${summaryMeta.updatedKnowledgePaths.join('、')}`);
-
-    const tension = this.platform.field.postTension({
-      domain: 'team.reflect',
-      subject: 'reflect:platform:memory',
-      summary: `${parts.join('，')}。请以全平台视角静默复盘：单项目规矩与避坑调 record_memory({ scope: "room", room: "${roomName}", topic, section, text }) 写入对应群项目活规矩板；跨项目工具/环境实操避坑调 record_memory({ scope: "host_experience", topic, section, text }) 原地槽位覆写 host-experience.md；无需用户审批、不要发 record_idea；仅在确需用户拍板新建/停用长期专员、拆分独立群或改动账号/红线策略时，才调用 record_idea 递交决策卡。`,
-      visibility: 'shared_signal',
-      room_id: roomId,
-      owner_hint: targetBotId,
-      evidence_refs: [{ kind: 'external_event', id: `dream:${String(roomId).slice(0, 8)}:${String(summaryMeta.through || nowMs).slice(0, 8)}`, at: nowIso }],
-      energy: 0.6,
-      expires_in_hours: 48,
-      meta: { reflection_kind: 'memory_consolidated', room_short_id: String(roomId).slice(0, 8), room_name: roomName, ...summaryMeta },
-    }, { kind: 'platform', id: 'platform' });
-
-    this.triggerFieldActivate(targetBotId, tension, {
-      sourceKey: 'reflect:platform:memory',
-      fingerprint: `${roomId}:${summaryMeta.through || nowIso.slice(0, 10)}`,
-      triggerType: 'activity_reflect_memory',
-    });
+    if (hasExplicitCorrection || repairCount >= 3) {
+      const candidate = {
+        topic: `task-${String(task.id).slice(0, 8)}`,
+        category: 'host_experience',
+        summary: `任务「${String(task.title || task.id).slice(0, 80)}」出现${hasExplicitCorrection ? '用户显式纠偏' : `高返修(${repairCount}次)`}，请核查其中是否沉淀出跨项目通用避坑或原则。`,
+        rationale: `work_case:${workCase?.id || task.id} repair_count=${repairCount} explicit_correction=${hasExplicitCorrection}`,
+        capability_tags: Array.isArray(workCase?.capability_tags) ? workCase.capability_tags : [],
+        source_room_id: task.room_id,
+      };
+      this.notePromotionCandidates([candidate], {
+        roomId: task.room_id,
+        reason: hasExplicitCorrection ? 'explicit_correction' : 'high_rework',
+        evidenceRefs: [{ kind: 'tool_result', id: `task:${task.id}:promote`, at: nowIso }],
+      });
+    }
   }
 
   // --- Dispatching field.activate onto Lane 2 (guarded by autonomous-wake-guard) ---

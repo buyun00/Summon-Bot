@@ -119,6 +119,9 @@ export function sessionChange(manager, task, sessionId, status, meta) {
       const anySiblingLive = siblingSessions.some(s => LIVE_SESSION_STATUSES.has(s.status));
       if (alertMatchesSession || !anySiblingLive) {
         patch.alert = { ...task.alert, resolved: true, resolved_at: nowIso };
+        if (task.alert.open_question_id) {
+          try { platform.cognitionStore?.resolveOpenQuestion?.(task.alert.open_question_id, { reason: `session_${status}` }); } catch {}
+        }
       }
     }
   }
@@ -157,13 +160,16 @@ export function recordUserReply(manager, roomId, roomTasks, { taskId, isPromptRe
         changed = true;
       }
     } else if (task.stalled || (explicitTarget && task.id === explicitTarget.id && task.alert && !task.alert.resolved)) {
+      if (task.alert && !task.alert.resolved && task.alert.open_question_id) {
+        try { platform.cognitionStore?.resolveOpenQuestion?.(task.alert.open_question_id, { reason: 'user_reply_cleared_alert' }); } catch {}
+      }
       platform.store.save(taskRecords, {
         id: task.id,
         audit_count: 0,
         last_audit_at: null,
         stalled: false,
         stall_reason: null,
-        ...(task.alert && !task.alert.resolved ? { alert: { ...task.alert, resolved: true } } : {}),
+        ...(task.alert && !task.alert.resolved ? { alert: { ...task.alert, resolved: true, resolved_at: nowIso } } : {}),
         last_progress_at: nowIso,
         updated_at: nowIso,
       });

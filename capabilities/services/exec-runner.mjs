@@ -7,6 +7,7 @@ import { terminateTree } from '../../bot/src/runtime/process-tools.mjs';
 import { protectedRuntimeDirs } from '../bot-management/folders.mjs';
 import { keyOf, reject } from '../platform/contract.mjs';
 import { operationRecords, executionRecords, settled, rejectUnsubmitted } from './exec-records.mjs';
+import { CodexDaemonManager } from './codex-daemon.mjs';
 import { hostCredentialPaths, resolveVaultText, attachBrokerGrants } from './exec-environment.mjs';
 import * as launches from './exec-launch.mjs';
 import { readLogPage, readLogTail } from './exec-logs.mjs';
@@ -51,6 +52,13 @@ export class ExecRunner {
     this.starting = new Map(); // sessionId -> callId while preparing a process
     this.running = new Map(); // sessionId -> LiveRun
     this.closing = false;
+    this.codexDaemon = new CodexDaemonManager({
+      dataRoot: this.dataRoot,
+      releaseRoot: this.releaseRoot,
+      getNativeSearchConfig: this.getNativeSearchConfig,
+      secrets: this.secrets,
+      hasActiveClients: () => [...this.running.values()].some(live => !live.settled && live.engineId === 'codex'),
+    });
     store.db.exec(`CREATE INDEX IF NOT EXISTS exec_op_session ON records(json_extract(data,'$.session_id'),created_at) WHERE kind='session-operations';
       CREATE INDEX IF NOT EXISTS exec_op_active ON records(created_at)
       WHERE kind='session-operations' AND COALESCE(json_extract(data,'$.status'),'') NOT IN ('completed','failed','stopped','cancelled','not_submitted','unsupported')`);
@@ -105,9 +113,18 @@ export class ExecRunner {
     return cwd;
   }
 
+  async ensureCodexDaemon(options = {}) {
+    if (this.closing || !this.codexDaemon) return null;
+    try {
+      return await this.codexDaemon.ensureRunning(options);
+    } catch {
+      return null;
+    }
+  }
+
   async prepareLaunch(session, call, input, prior) {
     const cwd = await this.resolveCwd(session);
-    return launches.prepareLaunch(this, session, call, input, prior, cwd);
+    return await launches.prepareLaunch(this, session, call, input, prior, cwd);
   }
 
   async open({ session, call, input, beforeSubmit, signal }) {
@@ -354,7 +371,8 @@ export class ExecRunner {
     if (live.protocol === 'summon-jsonl' && live.child.stdin.writable) {
       try { live.child.stdin.write(JSON.stringify({ summonInput: { type: 'stop' } }) + '\n'); } catch {}
     }
-    const deadline = Date.now() + 1200;
+    const stopGraceMs = live.protocol === 'summon-jsonl' && live.engineId === 'codex' ? 3500 : 1200;
+    const deadline = Date.now() + stopGraceMs;
     while (!live.settled && Date.now() < deadline) await new Promise(r => setTimeout(r, 80));
     if (!live.settled) {
       await terminateTree(live.child).catch(() => {});
@@ -441,8 +459,12 @@ export class ExecRunner {
     }
 
     let removedResources = 0;
-    const resourcesRoot = join(this.dataRoot, 'capabilities', 'session-resources');
-    if (existsSync(resourcesRoot)) {
+    const sessionRoots = [
+      join(this.dataRoot, 'capabilities', 'session-resources'),
+      join(this.dataRoot, 'workspace', 'research-scratch'),
+    ];
+    for (const resourcesRoot of sessionRoots) {
+      if (!existsSync(resourcesRoot)) continue;
       let dirents = [];
       try { dirents = await readdir(resourcesRoot, { withFileTypes: true }); } catch {}
       for (const dirent of dirents) {
@@ -487,5 +509,6 @@ export class ExecRunner {
       await terminateTree(live.child).catch(() => {});
     }));
     this.running.clear();
+    await this.codexDaemon?.close?.().catch(() => {});
   }
 }

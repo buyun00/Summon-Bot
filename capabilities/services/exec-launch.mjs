@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { botRootDir, validateBotRelPath } from '../bot-management/folders.mjs';
 import { acpBridgeScriptPath, detectHostCommand, engineRootDir, validateEngineRelPath } from '../engines/service.mjs';
@@ -61,15 +61,23 @@ function collectExtraWorkspaceDirs(session, cwd) {
   return dirs;
 }
 
-function appendEngineContext(runner, basePayload, env, cognitionQuery, session = null, cwd = null) {
+function appendEngineContext(runner, basePayload, env, cognitionQuery, session = null, cwd = null, { sharedDaemon = false } = {}) {
   const contextBlocks = [];
   const roomWs = session?.room_workspace || null;
   const attachedWs = Array.isArray(session?.attached_workspaces) ? session.attached_workspaces : [];
-  if ((roomWs?.path || attachedWs.length) && !basePayload.text.includes('[双工作区已同时挂载开放]')) {
-    const wsLines = ['[双工作区已同时挂载开放]'];
-    if (cwd) wsLines.push(`- 当前默认工作目录 (cwd)：${cwd}`);
+  const isReadOnlySession = session?.access === 'read' || session?.internal_deep_discuss === true;
+  const isScratchCwd = session?.workspace?.scratch === true;
+  if ((roomWs?.path || attachedWs.length || isScratchCwd) && !basePayload.text.includes('[双工作区已同时挂载开放]') && !basePayload.text.includes('[隔离研究 Scratch 工作目录]')) {
+    const wsLines = [roomWs?.path || attachedWs.length ? '[双工作区已同时挂载开放]' : '[隔离研究 Scratch 工作目录]'];
+    if (cwd) {
+      wsLines.push(isScratchCwd
+        ? `- 当前默认工作目录 (cwd)：${cwd}（本会话专属隔离 scratch 目录：临时排查脚本、数值测算与中间文件一律落此目录，严禁修改下方正式项目/群目录）`
+        : `- 当前默认工作目录 (cwd)：${cwd}`);
+    }
     if (roomWs?.path) {
-      wsLines.push(`- 群默认工作区 ($SUMMON_ROOM_WORKSPACE)：${roomWs.path}（存放本群协作文档 docs/、参考资料 refs/、截图录屏与临时产出 artifacts/；Summon 过程文件与非代码资料一律放此目录，严禁污染附属代码仓）`);
+      const envHint = sharedDaemon ? '' : '$SUMMON_ROOM_WORKSPACE';
+      const labelMeta = [envHint, isReadOnlySession ? '只读参考' : ''].filter(Boolean).join('，');
+      wsLines.push(`- 群默认工作区${labelMeta ? ` (${labelMeta})` : ''}：${roomWs.path}（存放本群协作文档 docs/、参考资料 refs/、截图录屏与临时产出 artifacts/；Summon 过程文件与非代码资料一律放此目录，严禁污染附属代码仓）`);
       const docsSnap = listRoomWorkspaceDocs(roomWs.path, { maxFiles: 12 });
       if (docsSnap.docs.length) {
         wsLines.push(`  - 群工作区现有文档（docs/，开工前按需直读${docsSnap.total > docsSnap.docs.length ? `，共 ${docsSnap.total} 份，列前 ${docsSnap.docs.length} 份` : ''}）：`);
@@ -79,11 +87,14 @@ function appendEngineContext(runner, basePayload, env, cognitionQuery, session =
       }
     }
     if (attachedWs.length) {
-      wsLines.push(`- 附属项目工作区（${attachedWs.length === 1 ? '$SUMMON_CODE_WORKSPACE' : '$SUMMON_ATTACHED_WORKSPACES'}）：`);
+      const attHint = sharedDaemon ? '' : `（${attachedWs.length === 1 ? '$SUMMON_CODE_WORKSPACE' : '$SUMMON_ATTACHED_WORKSPACES'}）`;
+      wsLines.push(`- 附属项目工作区${attHint}：`);
       for (const att of attachedWs) {
-        wsLines.push(`  - ${att.name || att.id} (${att.id}, ${att.write === false ? '只读' : '可写'}): ${att.path}`);
+        wsLines.push(`  - ${att.name || att.id} (${att.id}, ${isReadOnlySession || att.write === false ? '只读参考' : '可写'}): ${att.path}`);
       }
-      wsLines.push('  （仅存放干净的项目源码与工程资产，切勿把 Summon 讨论稿、临时脚本或截图放进代码仓）');
+      wsLines.push(isReadOnlySession
+        ? '  （当前为研究/只读核查会话：以上正式项目目录严禁修改或写入，临时脚本请放当前 scratch cwd）'
+        : '  （仅存放干净的项目源码与工程资产，切勿把 Summon 讨论稿、临时脚本或截图放进代码仓）');
     }
     contextBlocks.push(wsLines.join('\n'));
   }
@@ -91,7 +102,8 @@ function appendEngineContext(runner, basePayload, env, cognitionQuery, session =
     contextBlocks.push(`[一手需求与约束快照] 已物化于只读文件 ${basePayload.cognition_snapshot_path}（包含用户原话、生效约束、反例与上游建议区分；上游建议非硬约束，如与用户原话冲突以一手资料为准）。`);
   }
   if (cognitionQuery && env.SUMMON_COGNITION_QUERY_CLI) {
-    contextBlocks.push(`[只读认知回查通道] 可通过 node "${env.SUMMON_COGNITION_QUERY_CLI}" --op packet|messages|attachments|constraints|search [--offset N --limit 12] 按当前会话授权范围回查原话、分页附件或反例。`);
+    const cfgFlag = cognitionQuery.configPath ? ` --config "${cognitionQuery.configPath}"` : '';
+    contextBlocks.push(`[只读认知回查通道] 可通过 node "${env.SUMMON_COGNITION_QUERY_CLI}"${cfgFlag} --op packet|messages|attachments|constraints|search [--offset N --limit 12] 按当前会话授权范围回查原话、分页附件或反例。`);
   }
   if (basePayload.resource_batch_meta?.has_more) {
     contextBlocks.push(`[附件分批提示] 共有 ${basePayload.resource_batch_meta.total} 项关联附件，当前首批已挂载 ${basePayload.materialized_resources?.length || 0} 项；如需检查后续批次请用认知回查 --op attachments --offset ${basePayload.resource_batch_meta.next_offset}，严禁跳过未读附件宣称已核对。`);
@@ -103,7 +115,8 @@ function appendEngineContext(runner, basePayload, env, cognitionQuery, session =
   if (projectMemoryFile && existsSync(projectMemoryFile)) {
     try {
       if (readFileSync(projectMemoryFile, 'utf8').trim() && !basePayload.text.includes(projectMemoryFile)) {
-        contextBlocks.push(`[本项目活规矩与避坑] 已挂载于环境变量 SUMMON_PROJECT_MEMORY_FILE（${projectMemoryFile}，含当前项目的线上基线、生效口径与实操避坑，开工前优先直读）。`);
+        const memPrefix = sharedDaemon ? `位于 ${projectMemoryFile}` : `已挂载于环境变量 SUMMON_PROJECT_MEMORY_FILE（${projectMemoryFile}）`;
+        contextBlocks.push(`[本项目活规矩与避坑] ${memPrefix}（含当前项目的线上基线、生效口径与实操避坑，开工前优先直读）。`);
       }
     } catch {}
   }
@@ -162,8 +175,9 @@ function engineDefaults(data, prior, basePayload, engineId, meta, isAcp) {
   return { originModel, originEffort, originTier, acpDefaults };
 }
 
-function prepareEngine(runner, session, call, data, prior, cwd) {
+async function prepareEngine(runner, session, call, data, prior, cwd) {
   const { engineId, engineDir, meta, isAcp, scriptPath } = resolveBridge(runner, data);
+  const defaultBridge = !isAcp && scriptPath === resolve(engineDir, 'bridge.mjs');
   const actorBotId = session.execution_actor?.kind === 'bot' ? session.execution_actor.id : null;
   const originRoomId = session.origin_room?.id || (session.space?.kind === 'room' ? session.space.id : null);
   const optionalSlots = Array.isArray(meta.env_slots) ? meta.env_slots : [];
@@ -189,6 +203,31 @@ function prepareEngine(runner, session, call, data, prior, cwd) {
     { cognitionQuery, autonomousIsolation, sessionWorkspaces },
   );
   const brokerSummaries = autonomousIsolation ? [] : runner.attachBrokerGrants(session.id, data.api_grants, env, secrets);
+
+  // Use persistent shared loopback codex app-server daemon for standard Codex runs
+  // (preserves loaded threads, MCP servers, and upstream KV cache across turns).
+  // Fall back seamlessly to isolated stdio when custom env/api_grants/extraArgs/isolation are used.
+  let codexDaemon = null;
+  const hasCustomEnv = data.env !== undefined && (Array.isArray(data.env) ? data.env.length > 0 : Object.keys(data.env || {}).length > 0);
+  const hasApiGrants = Array.isArray(data.api_grants) && data.api_grants.length > 0;
+  const hasExtraArgs = Array.isArray(basePayload.extraArgs) && basePayload.extraArgs.length > 0;
+  if (defaultBridge && engineId === 'codex' && !autonomousIsolation && !hasCustomEnv && !hasApiGrants && !hasExtraArgs && typeof runner.ensureCodexDaemon === 'function') {
+    const resolvedCmd = typeof meta.command === 'string' && meta.command.trim() ? (detectHostCommand(meta.command) || meta.command.trim()) : null;
+    codexDaemon = await runner.ensureCodexDaemon({ executable: basePayload.executable || resolvedCmd || null });
+    if (codexDaemon?.daemonUrl && codexDaemon?.daemonToken) {
+      env.SUMMON_CODEX_DAEMON_TOKEN = codexDaemon.daemonToken;
+      secrets.push(codexDaemon.daemonToken);
+      if (cognitionQuery && basePayload.session_resources_dir) {
+        try {
+          mkdirSync(basePayload.session_resources_dir, { recursive: true });
+          const cfgPath = join(basePayload.session_resources_dir, '.cognition-query.json');
+          writeFileSync(cfgPath, JSON.stringify({ url: cognitionQuery.url, token: cognitionQuery.token }), { encoding: 'utf8', mode: 0o600 });
+          cognitionQuery.configPath = cfgPath;
+        } catch {}
+      }
+    }
+  }
+
   const rejectInlineSecrets = values => {
     if (secrets.length && values.some(v => typeof v === 'string' && secrets.some(s => v.includes(s)))) {
       reject('inline_credential_forbidden', 'Pass secret handles via env or api_grants instead of inline plaintext values');
@@ -198,7 +237,7 @@ function prepareEngine(runner, session, call, data, prior, cwd) {
   const resumeSessionId = prior?.native_session_id ?? data.payload?.sessionId ?? null;
   if (typeof basePayload.text === 'string' && basePayload.text.trim()) {
     if (!resumeSessionId) {
-      appendEngineContext(runner, basePayload, env, cognitionQuery, session, cwd);
+      appendEngineContext(runner, basePayload, env, cognitionQuery, session, cwd, { sharedDaemon: Boolean(codexDaemon?.daemonUrl) });
     } else {
       // P4.3: Even when resuming an existing native ADE session, explicitly deliver refreshed snapshot / goal_revision / query CLI if updated!
       const resumeBlocks = [];
@@ -210,7 +249,8 @@ function prepareEngine(runner, session, call, data, prior, cwd) {
         resumeBlocks.push(`[续接目标版本提醒] 当前目标已更新至 g${currentGoalRev}（此前送达 g${prevDeliveredRev}），请优先按本轮最新要求与生效约束执行。`);
       }
       if (cognitionQuery && env.SUMMON_COGNITION_QUERY_CLI && !basePayload.text.includes('SUMMON_COGNITION_QUERY_CLI') && !basePayload.text.includes(env.SUMMON_COGNITION_QUERY_CLI)) {
-        resumeBlocks.push(`[只读认知回查通道已续期] 可通过 node "${env.SUMMON_COGNITION_QUERY_CLI}" --op packet|messages|attachments|constraints|search 回查最新原话与约束。`);
+        const cfgFlag = cognitionQuery.configPath ? ` --config "${cognitionQuery.configPath}"` : '';
+        resumeBlocks.push(`[只读认知回查通道已续期] 可通过 node "${env.SUMMON_COGNITION_QUERY_CLI}"${cfgFlag} --op packet|messages|attachments|constraints|search 回查最新原话与约束。`);
       }
       if (resumeBlocks.length) {
         basePayload.text = `${basePayload.text}\n\n${resumeBlocks.join('\n')}`;
@@ -224,6 +264,7 @@ function prepareEngine(runner, session, call, data, prior, cwd) {
     summonStart: {
       ...acpDefaults,
       ...basePayload,
+      ...(codexDaemon?.daemonUrl ? { daemonUrl: codexDaemon.daemonUrl } : {}),
       ...(extraDirs.length ? { extra_dirs: extraDirs } : {}),
       ...(sessionWorkspaces.mountedWorkspaces.length ? { mounted_workspaces: sessionWorkspaces.mountedWorkspaces } : {}),
       ...(resumeSessionId ? { sessionId: resumeSessionId } : {}),
@@ -231,7 +272,6 @@ function prepareEngine(runner, session, call, data, prior, cwd) {
     },
   }) + '\n';
   rejectInlineSecrets([...scriptArgs, initialInput]);
-  const defaultBridge = !isAcp && scriptPath === resolve(engineDir, 'bridge.mjs');
   const canSteer = !defaultBridge || !['claude-code', 'grok-build'].includes(engineId);
   const steerMode = !canSteer ? 'none' : (defaultBridge && engineId === 'codex') ? 'live' : 'queued_or_interrupt';
   return {
@@ -371,7 +411,7 @@ function prepareShell(data, launch) {
   };
 }
 
-export function prepareLaunch(runner, session, call, input, prior, cwd) {
+export async function prepareLaunch(runner, session, call, input, prior, cwd) {
   const data = normalizeExecInput(input);
   if (!plain(data)) reject('invalid_exec_input', 'Exec input must be a shell string or { engine | script | shell | node } object');
   const hasEngine = data.engine !== undefined;
@@ -381,7 +421,7 @@ export function prepareLaunch(runner, session, call, input, prior, cwd) {
   if (Number(hasEngine) + Number(hasScript) + Number(hasShell) + Number(hasNode) !== 1) {
     reject('invalid_exec_input', 'Provide exactly one of shell (inline command, or pass input as a string), node (inline UTF-8 JavaScript source), script (relative Bot file scripts/<file>.mjs), or engine');
   }
-  if (hasEngine) return prepareEngine(runner, session, call, data, prior, cwd);
+  if (hasEngine) return await prepareEngine(runner, session, call, data, prior, cwd);
 
   const actorBotId = session.execution_actor?.kind === 'bot' ? session.execution_actor.id : null;
   const originRoomId = session.origin_room?.id || (session.space?.kind === 'room' ? session.space.id : null);

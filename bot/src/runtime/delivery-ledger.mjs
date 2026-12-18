@@ -5,6 +5,7 @@ import {
 const isTerminalReceipt = (event, wait) => event?.type === 'call.receipt' && event.call_id === wait.call_id && terminalCallStates.has(event.status);
 
 const callSettled = status => status !== 'unknown' && terminalCallStates.has(status);
+const terminalRunStates = new Set(['completed', 'stopped', 'failed', 'cancelled', 'access_revoked', 'archived']);
 
 export class DeliveryLedger {
   constructor({ platform, inboxes, active, controls }) {
@@ -190,7 +191,43 @@ export class DeliveryLedger {
     }
   }
 
+  reconcileOrphanRoutes(inbox) {
+    const pendingRoutes = inbox.list(R.route, 'state', 'pending');
+    if (!pendingRoutes.length) return 0;
+    const orphaned = [];
+    for (const route of pendingRoutes) {
+      if (!route?.run_id) continue;
+      const run = inbox.run(route.run_id);
+      // Strictly preserve active runs AND suspended runs (which may resume later).
+      if (run && !terminalRunStates.has(run.state)) continue;
+      orphaned.push(route);
+    }
+    if (!orphaned.length) return 0;
+    const ts = now();
+    const eventIds = [];
+    inbox.store.transaction(() => {
+      for (const route of orphaned) {
+        const live = inbox.store.getRecord(R.route, route.id);
+        if (!live || live.state !== 'pending') continue;
+        inbox.store.putRecord(R.route, { ...live, state: 'cancelled', processed_at: ts, orphan_cleanup: true });
+        if (live.event_id) eventIds.push(live.event_id);
+        if (live.wait_id) {
+          const wait = inbox.wait(live.wait_id);
+          if (wait && wait.status === 'waiting') {
+            const waitRun = inbox.run(wait.run_id);
+            if (!waitRun || terminalRunStates.has(waitRun.state)) {
+              inbox.store.putRecord(R.wait, { ...wait, status: 'cancelled', result_position: wait.result_position || 'cancelled' });
+            }
+          }
+        }
+      }
+    });
+    if (eventIds.length) this.consumeDeliveries(inbox, eventIds);
+    return orphaned.length;
+  }
+
   reconcileDeliveries(inbox) {
+    this.reconcileOrphanRoutes(inbox);
     for (const row of this.platform.deliveries.receivedByBot.all(inbox.botId)) {
       const delivery = JSON.parse(row.data);
       const ev = this.platform.deliveries.resolveEvent(delivery);

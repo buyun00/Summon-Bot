@@ -49,6 +49,26 @@ export function upsertOpenQuestion(cognition, input = {}) {
   return saved;
 }
 
+export function resolveOpenQuestion(cognition, id, { reason = '', status = 'resolved' } = {}) {
+  if (!id) return null;
+  const nowIso = new Date().toISOString();
+  return cognition.store.transaction(() => {
+    const existing = cognition.store.get(openQuestionRecords, id);
+    if (!existing) return null;
+    if (!['open', 'waiting'].includes(existing.status)) return existing;
+    const nextStatus = status === 'abandoned' ? 'abandoned' : 'resolved';
+    const rec = cognition.store.save(openQuestionRecords, {
+      id: existing.id,
+      status: nextStatus,
+      ...(reason ? { resolution_reason: cleanShort(reason, 240) } : {}),
+      resolved_at: nowIso,
+      updated_at: nowIso,
+    });
+    cognition._indexOpenQuestion(rec);
+    return rec;
+  });
+}
+
 export function listOpenQuestions(cognition, { status = null, room_id = null } = {}) {
   const allowed = status ? new Set(Array.isArray(status) ? status : [status]) : null;
   return cognition.store.list(openQuestionRecords)

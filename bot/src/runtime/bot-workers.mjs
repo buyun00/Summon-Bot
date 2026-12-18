@@ -44,7 +44,6 @@ export class BotWorkers {
     this.disambiguateGateRelease = options => this.reflection.disambiguateGateRelease(options);
     this.taskObserver = new TaskObserver({ ...shared, get draining() { return gate.draining; } });
     this.roomDreamer = new RoomDreamer({ ...shared, emit, clean, get draining() { return gate.draining; } });
-    this.roomDreamer.start();
   }
 
   drainSnapshot() {
@@ -52,6 +51,7 @@ export class BotWorkers {
       fast_read: this.fastRead ? this.fastRead.drainActive().map(item => item.id) : [],
       pulse_glance: this.pulseGlance ? this.pulseGlance.drainActive().map(item => item.id) : [],
       reflection: this.reflection ? this.reflection.activeList().map(item => item.id) : [],
+      room_dreamer: this.roomDreamer ? this.roomDreamer.activeList().map(item => item.id) : [],
     };
   }
 
@@ -60,6 +60,7 @@ export class BotWorkers {
       ...(this.fastRead ? this.fastRead.drainActive() : []),
       ...(this.pulseGlance ? this.pulseGlance.drainActive() : []),
       ...(this.reflection ? this.reflection.activeList() : []),
+      ...(this.roomDreamer ? this.roomDreamer.activeList() : []),
     ];
   }
 

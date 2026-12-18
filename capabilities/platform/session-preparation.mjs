@@ -65,7 +65,7 @@ function buildMountedWorkspaces(roomWs, primaryWorkspace, readOnly = false) {
   return [...byKey.values()];
 }
 
-function prepareResources(platform, args, context, project_room, engine) {
+function prepareResources(platform, args, context, project_room, engine, callId) {
   const roomWs = project_room
     ? (platform.roomWorkspaces?.(project_room.id) || { roomWorkspace: null, attachedWorkspaces: [], all: [] })
     : { roomWorkspace: null, attachedWorkspaces: [], all: [] };
@@ -81,33 +81,30 @@ function prepareResources(platform, args, context, project_room, engine) {
   }
   const inherited = context.session?.workspace?.path;
   const isInternalDeep = args.internal_deep_discuss === true;
-  if (isInternalDeep && !roomWs.attachedWorkspaces.length && !roomWs.roomWorkspace && !args.workspace) {
-    const safeKey = String(project_room?.id || context.conversation?.space?.id || 'general')
-      .replace(/[^a-zA-Z0-9_-]/g, '')
-      .slice(0, 16) || 'general';
-    const scratchDir = join(platform.dataRoot, 'workspace', 'deep-discuss', safeKey);
-    try { mkdirSync(scratchDir, { recursive: true }); } catch {}
-    const resource_refs = [...new Map(selected.map(ref => [
-      ref.kind === 'workspace_file' ? keyOf(ref.kind, ref.workspace_id, ref.path) : keyOf(ref.kind, ref.id),
-      ref,
-    ])).values()];
-    return {
-      roomWorkspace: null,
-      attachedWorkspaces: [],
-      mountedWorkspaces: [],
-      workspace: { path: scratchDir, root: scratchDir, write: false, ref: null },
-      resource_refs,
-    };
-  }
+  const isReadOnlyOpen = isInternalDeep || args.access === 'read';
+  const useResearchScratchCwd = isReadOnlyOpen && engine !== 'pi' && engine !== 'exec';
   const primaryDefault = roomWs.attachedWorkspaces[0]?.id || roomWs.roomWorkspace?.id || null;
   const fallbackWorkspace = platform.workspaceRecords()[0]?.id;
-  const workspaceSelection = args.workspace ?? (isInternalDeep ? primaryDefault : (inherited || primaryDefault || fallbackWorkspace));
-  if (engine !== 'pi' && !workspaceSelection) reject('workspace_required', `Specify a working directory for ${engine}`, 409);
+  const workspaceSelection = args.workspace ?? (useResearchScratchCwd ? primaryDefault : (inherited || primaryDefault || fallbackWorkspace));
+  if (!useResearchScratchCwd && engine !== 'pi' && !workspaceSelection) {
+    reject('workspace_required', `Specify a working directory for ${engine}`, 409);
+  }
   const resolvedWorkspace = workspaceSelection ? platform.workspace(workspaceSelection, projectContext) : null;
-  const isReadOnlyOpen = isInternalDeep || args.access === 'read';
-  const workspace = resolvedWorkspace && isReadOnlyOpen ? { ...resolvedWorkspace, write: false } : resolvedWorkspace;
-  const mountedWorkspaces = buildMountedWorkspaces(roomWs, workspace, isReadOnlyOpen);
-  if (workspace?.ref && !selected.some(ref => sameRef(ref, workspace.ref))) selected.push(workspace.ref);
+  let workspace;
+  let mountedWorkspaces;
+  if (useResearchScratchCwd) {
+    const safeId = String(callId || 'scratch').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'scratch';
+    const scratchDir = join(platform.dataRoot, 'workspace', 'research-scratch', safeId);
+    try { mkdirSync(scratchDir, { recursive: true }); } catch {}
+    const readRefWorkspace = resolvedWorkspace ? { ...resolvedWorkspace, write: false } : null;
+    mountedWorkspaces = buildMountedWorkspaces(roomWs, readRefWorkspace, true);
+    if (resolvedWorkspace?.ref && !selected.some(ref => sameRef(ref, resolvedWorkspace.ref))) selected.push(resolvedWorkspace.ref);
+    workspace = { path: scratchDir, root: scratchDir, write: true, ref: null, scratch: true };
+  } else {
+    workspace = resolvedWorkspace && isReadOnlyOpen ? { ...resolvedWorkspace, write: false } : resolvedWorkspace;
+    mountedWorkspaces = buildMountedWorkspaces(roomWs, workspace, isReadOnlyOpen);
+    if (workspace?.ref && !selected.some(ref => sameRef(ref, workspace.ref))) selected.push(workspace.ref);
+  }
   for (const mounted of mountedWorkspaces) {
     const ref = { kind: 'workspace', id: mounted.id };
     if (!selected.some(item => sameRef(item, ref))) selected.push(ref);
@@ -204,10 +201,10 @@ function sessionPolicy(platform, args, context, { actor, origin_room, engine, wo
     reject('gate_locked', `目标「${lockedGateForOpen.title}」已命中用户确认门禁，正在等待用户验收放行，暂不可发起下一阶段写型会话（只读排查请传 access:"read"，如用户已在群内明确放行请附带 release_message_id）。`, 409, { gate_id: lockedGateForOpen.gate?.gate_id });
   }
   const goal_revision = linkedTask?.goal_revision ?? (Number.isSafeInteger(Number(args.goal_revision)) ? Number(args.goal_revision) : 1);
-  // #1: Enforce hard read-only sandbox whenever access === 'read' so Codex/engines never default to danger-full-access on read-only research!
-  const sandbox = access === 'read'
-    ? 'read-only'
-    : (args.sandbox || ((sourceKind === 'autonomous' || sourceKind === 'mandate' || experimentId) && engine === 'codex' ? 'workspace-write' : null));
+  // Only apply OS-level sandbox when explicitly requested or for autonomous/mandate Codex runs.
+  // Read-only research sessions run in an isolated scratch cwd so engines can freely write/run investigation scripts without touching project repos.
+  const sandbox = args.sandbox
+    || ((sourceKind === 'autonomous' || sourceKind === 'mandate' || experimentId) && engine === 'codex' ? 'workspace-write' : null);
   const private_work = Boolean(args.private_work || context.session?.private_work);
   return {
     access, explicitTaskId, sourceKind, mandateId, experimentId, isSample, lockedGateForOpen,
@@ -267,7 +264,7 @@ function createSession(platform, args, context, call, {
       execution_actor: actor, submitted_by: actor, model, model_binding: binding,
       instructions: sharing ? '' : context.session?.instructions ?? bot?.instructions ?? '',
       ...(engine === 'pi' ? { built_in_role: sharing ? null : (context.session ? context.session.built_in_role : bot.built_in_role) ?? null } : {}),
-      bot_revision: bot?.revision ?? null, sharing, resource_refs, workspace: workspace ? { path: workspace.path, root: workspace.root, write: workspace.write } : null,
+      bot_revision: bot?.revision ?? null, sharing, resource_refs, workspace: workspace ? { path: workspace.path, root: workspace.root, write: workspace.write, ...(workspace.scratch ? { scratch: true } : {}) } : null,
       workspace_ref: workspace?.ref ?? null, status: 'opening', native: null, input_revision: 0,
       ...(engine === 'pi' ? {
         open_call_id: call.id,
@@ -323,7 +320,7 @@ export function prepareSession(platform, args, context, call, options) {
   const sharing = options.sharing(actor, space);
   const group_work = platform.roomWork.scope(args, context, sharing, space);
   const project_room = platform.projectRoom(context) ?? (sharing && space.kind === 'room' && platform.store.get('rooms', space.id) ? space : null);
-  const resources = prepareResources(platform, args, context, project_room, engine);
+  const resources = prepareResources(platform, args, context, project_room, engine, call.id);
   const modelConfig = selectModel(platform, args, context, actor, engine);
   const origin_room = context.session?.origin_room ??
     (context.conversation?.space?.kind === 'room' ? context.conversation.space : null) ?? project_room ?? group_work?.room ?? null;

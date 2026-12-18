@@ -1,11 +1,8 @@
 #!/usr/bin/env node
-const url = process.env.SUMMON_COGNITION_QUERY_URL;
-const token = process.env.SUMMON_COGNITION_QUERY_TOKEN;
+import { readFileSync } from 'node:fs';
 
-if (!url || !token) {
-  console.error('Summon read-only cognition query endpoint is unavailable in this session.');
-  process.exit(2);
-}
+let url = process.env.SUMMON_COGNITION_QUERY_URL;
+let token = process.env.SUMMON_COGNITION_QUERY_TOKEN;
 
 const argv = process.argv.slice(2);
 let op = 'packet';
@@ -16,7 +13,13 @@ const tags = [];
 
 for (let i = 0; i < argv.length; i++) {
   const arg = argv[i];
-  if ((arg === '--op' || arg === '-o') && argv[i + 1]) {
+  if ((arg === '--config' || arg === '-c') && argv[i + 1]) {
+    try {
+      const cfg = JSON.parse(readFileSync(argv[++i], 'utf8'));
+      if (cfg?.url) url = String(cfg.url);
+      if (cfg?.token) token = String(cfg.token);
+    } catch {}
+  } else if ((arg === '--op' || arg === '-o') && argv[i + 1]) {
     op = argv[++i];
   } else if ((arg === '--query' || arg === '-q') && argv[i + 1]) {
     query = argv[++i];
@@ -27,6 +30,11 @@ for (let i = 0; i < argv.length; i++) {
   } else if ((arg === '--tag' || arg === '-t') && argv[i + 1]) {
     tags.push(argv[++i]);
   }
+}
+
+if (!url || !token) {
+  console.error('Summon read-only cognition query endpoint is unavailable in this session.');
+  process.exit(2);
 }
 
 try {

@@ -664,10 +664,10 @@ export class TaskObserver {
           if (severity === 'critical' || Date.now() - lastAlertAt >= ALERT_COOLDOWN_MS) {
             track.lastAlertAtByKind.set(alertKey, Date.now());
             const taskSessionId = sessionByTaskSnapshot.get(targetId) || null;
-            this.platform.tasks.deliverTaskAlert(targetId, alert, { sessionId: taskSessionId });
-            // Opportunistically record counterexample / open question from TaskObserver alert (0 extra LLM calls)
+            // Opportunistically record counterexample / open question from TaskObserver alert and link its ID to task.alert for automatic closure.
+            let linkedOpenQuestionId = null;
             try {
-              this.platform.cognitionStore?.upsertOpenQuestion?.({
+              const oq = this.platform.cognitionStore?.upsertOpenQuestion?.({
                 decision_impact: `避免任务「${tasks.find(t => t.id === targetId)?.title || targetId.slice(0, 8)}」同类 ${kind} 问题复发`,
                 unresolved_reason: alert.summary.trim(),
                 related_case_ids: [this.platform.cognitionStore.workCaseIdForGoal(targetId)],
@@ -676,7 +676,13 @@ export class TaskObserver {
                 rework_count: 1,
                 bump_evidence: true,
               });
+              linkedOpenQuestionId = oq?.id || null;
             } catch {}
+            this.platform.tasks.deliverTaskAlert(
+              targetId,
+              linkedOpenQuestionId ? { ...alert, open_question_id: linkedOpenQuestionId } : alert,
+              { sessionId: taskSessionId },
+            );
           }
         }
       }

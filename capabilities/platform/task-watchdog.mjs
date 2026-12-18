@@ -10,7 +10,43 @@ const STALE_WAITING_AUDIT_MS = 15 * 60_000;
 const MAX_TASK_AUDITS = 2;
 const COMPLETED_CLEAR_MS = 20_000;
 const SESSION_RECONCILE_GRACE_MS = 15_000;
+const SILENT_RUNNING_ALERT_MS = 8 * 60_000;
+const SILENT_RUNNING_COOLDOWN_MS = 10 * 60_000;
 const TERMINAL_OP_STATUSES = new Set(['completed', 'failed', 'stopped', 'cancelled', 'not_submitted', 'unsupported']);
+const lastSilentAlertAtMs = new Map(); // sessionId -> timestampMs
+
+function auditSilentRunningSessions(manager, task, nowMs) {
+  const { platform } = manager;
+  const exec = platform.exec;
+  if (!exec?.liveSilenceInfo) return;
+  const liveSessions = manager.liveSessionsForTask(task);
+  for (const session of liveSessions) {
+    if (!session || session.status !== 'running') continue;
+    if (Array.isArray(session.pending_input) && session.pending_input.length > 0) continue;
+    const isHeavy = Boolean(session.engine && session.engine !== 'exec' && session.engine !== 'pi');
+    if (!isHeavy) continue;
+    const silence = exec.liveSilenceInfo(session.id);
+    if (!silence || silence.silentMs < SILENT_RUNNING_ALERT_MS) continue;
+    const lastAlert = lastSilentAlertAtMs.get(session.id) || 0;
+    if (nowMs - lastAlert < SILENT_RUNNING_COOLDOWN_MS) continue;
+    lastSilentAlertAtMs.set(session.id, nowMs);
+    const silentMin = Math.max(8, Math.round(silence.silentMs / 60_000));
+    const tail = silence.lastActivity ? `（最后进展：${String(silence.lastActivity).slice(0, 60)}）` : '';
+    try {
+      manager.deliverTaskAlert(task.id, {
+        severity: 'warn',
+        kind: 'stall',
+        suggested_action: 'inspect',
+        summary: `重型会话 ${session.engine}(${session.id.slice(0, 8)}) 已连续 ${silentMin} 分钟无任何进展输出${tail}，可能遭遇上游断连或静默卡死，请检查日志或介入纠偏/重启。`,
+      }, { sessionId: session.id });
+    } catch {}
+  }
+  if (lastSilentAlertAtMs.size > 120) {
+    for (const [sid, ts] of lastSilentAlertAtMs.entries()) {
+      if (nowMs - ts > 60 * 60_000 && !exec.running?.has?.(sid)) lastSilentAlertAtMs.delete(sid);
+    }
+  }
+}
 
 function reconcileStaleRunningSessions(manager, task, nowMs) {
   const { platform } = manager;
@@ -222,6 +258,11 @@ export function checkTaskWatchdog(manager, rows, nowMs, nowIso) {
     // Locked gates wait patiently for the user; never auto-delete any waiting/active task (BUG-LT-21)!
     if (task.gate?.locked || task.stalled) continue;
     if (platform.deliveries.roomChainState(room.id)?.paused) continue;
+
+    // Even if another prompt is awaiting user reply in the room, still monitor live running heavy sessions for 8m silent hangs!
+    if (task.status === 'active') {
+      auditSilentRunningSessions(manager, task, nowMs);
+    }
 
     if (!roomOpenPromptsCache.has(room.id)) {
       roomOpenPromptsCache.set(room.id, platform.room?.listOpenPrompts?.(room.id) || []);

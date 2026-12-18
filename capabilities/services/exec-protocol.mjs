@@ -19,9 +19,14 @@ function progressReporter(runner, session, live, launch, cleanRun) {
   if (launch.protocol === 'stdin' && launch.programLabel) {
     pushStep(`执行: ${launch.programLabel}`);
   }
-  const emitProgress = text => {
+  const emitProgress = (text, { silentHeartbeat = false } = {}) => {
     const cleaned = String(cleanRun(String(text || ''))).replace(/\s+/g, ' ').trim().slice(0, 60);
     if (!cleaned) return;
+    if (silentHeartbeat) {
+      runner.store.save(executionRecords, { id: session.id, live_progress: cleaned });
+      runner.onProgressChange?.(session.id);
+      return;
+    }
     live.lastSignalAtMs = Date.now();
     live.lastActivityLabel = cleaned;
     runner.store.save(executionRecords, { id: session.id, live_progress: cleaned, updated_at: new Date().toISOString() });
@@ -112,6 +117,9 @@ function eventHandler(runner, session, live, { opId, launch, writeLog, cleanRun,
     let ev;
     try { ev = JSON.parse(rawLine)?.summonEvent; } catch { return; }
     if (!plain(ev) || typeof ev.type !== 'string') return;
+    if (!(ev.type === 'progress' && ev.silent_heartbeat === true)) {
+      live.lastSignalAtMs = Date.now();
+    }
     writeLog('events.jsonl', JSON.stringify(cleanRun({ at: new Date().toISOString(), ...ev })) + '\n');
 
     if (ev.type === 'session' && typeof ev.sessionId === 'string' && ev.sessionId) {
@@ -134,10 +142,14 @@ function eventHandler(runner, session, live, { opId, launch, writeLog, cleanRun,
         pendingAck.resolve(ev);
       }
     } else if (ev.type === 'progress' && typeof ev.text === 'string' && ev.text.trim()) {
-      live.hasReadableProgress = true;
-      emitProgress(ev.text);
-      pushStep(`进展: ${ev.text}`);
-      runner.onObserverSignal?.(session.id, { type: 'progress', opId, text: String(cleanRun(ev.text)).slice(0, 600), phase: ev.phase || null });
+      if (ev.silent_heartbeat === true) {
+        emitProgress(ev.text, { silentHeartbeat: true });
+      } else {
+        live.hasReadableProgress = true;
+        emitProgress(ev.text);
+        pushStep(`进展: ${ev.text}`);
+        runner.onObserverSignal?.(session.id, { type: 'progress', opId, text: String(cleanRun(ev.text)).slice(0, 600), phase: ev.phase || null });
+      }
     } else if (ev.type === 'tool') {
       reportTool(runner, session, live, ev, { opId, launch, emitProgress, pushStep, cleanRun });
     } else if (ev.type === 'request' && !live.stopping && typeof ev.id === 'string' && ev.id) {
@@ -182,7 +194,7 @@ export function attachStreams(runner, session, live, { opId, launch, dir, child 
     : { push: chunk => emitCleanStderr(cleanRun(chunk)), flush() {}, close() {} };
 
   const onStdout = chunk => {
-    live.lastSignalAtMs = Date.now();
+    if (live.protocol !== 'summon-jsonl') live.lastSignalAtMs = Date.now();
     stdoutRedactor.push(chunk);
     if (live.protocol === 'summon-jsonl') {
       stdoutBuf += chunk;

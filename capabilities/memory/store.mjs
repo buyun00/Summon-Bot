@@ -27,29 +27,39 @@ export const HOST_PROFILE_SECTIONS = Object.freeze([
   '通知与上浮偏好',
 ]);
 
+export const ROOM_GC_SOFT_CHARS = 3500;
+export const ROOM_GC_SOFT_ENTRIES = 15;
+
 export const MEMORY_LIMITS = Object.freeze({
   room: Object.freeze({
     maxEntryChars: 320,
-    maxPerSection: 20,
-    maxTotalChars: 8000,
+    maxPerSection: 60,
+    maxTotalChars: 24000,
+    softChars: ROOM_GC_SOFT_CHARS,
+    softEntries: ROOM_GC_SOFT_ENTRIES,
     defaultSection: '实操避坑与探针口径',
     sections: ROOM_SECTIONS,
   }),
   host_experience: Object.freeze({
     maxEntryChars: 320,
-    maxPerSection: 20,
-    maxTotalChars: 6000,
+    maxPerSection: 40,
+    maxTotalChars: 16000,
     defaultSection: '工具实操与避坑经验',
     sections: HOST_EXPERIENCE_SECTIONS,
   }),
   host_profile: Object.freeze({
     maxEntryChars: 240,
-    maxPerSection: 24,
-    maxTotalChars: 8000,
+    maxPerSection: 32,
+    maxTotalChars: 12000,
     defaultSection: '通用工程与交互红线',
     sections: HOST_PROFILE_SECTIONS,
   }),
 });
+
+export function isRoomMemoryOverSoftWatermark(content, entryCount) {
+  const chars = typeof content === 'string' ? content.length : 0;
+  return chars > ROOM_GC_SOFT_CHARS || Number(entryCount || 0) >= ROOM_GC_SOFT_ENTRIES;
+}
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_SEMANTIC_ROOM_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
@@ -501,7 +511,7 @@ export function readMemory(dataRoot, scope, { roomId = null } = {}) {
   const entries = listMemoryEntries(snap.content, scope);
   return {
     scope,
-    ...(scope === 'room' ? { rel_path: roomMemoryRelPath(dataRoot, roomId) } : {}),
+    ...(scope === 'room' ? { rel_path: roomMemoryRelPath(dataRoot, roomId), needs_gc: isRoomMemoryOverSoftWatermark(snap.content, entries.length) } : {}),
     ...snap,
     entry_count: entries.length,
     entries,
@@ -528,7 +538,7 @@ export function writeMemoryRaw(dataRoot, scope, content, { roomId = null, expect
   const entries = listMemoryEntries(written.content, scope);
   return {
     scope,
-    ...(scope === 'room' ? { rel_path: roomMemoryRelPath(dataRoot, roomId) } : {}),
+    ...(scope === 'room' ? { rel_path: roomMemoryRelPath(dataRoot, roomId), needs_gc: isRoomMemoryOverSoftWatermark(written.content, entries.length) } : {}),
     ...written,
     entry_count: entries.length,
     entries,
@@ -743,7 +753,7 @@ export function mutateMemory(dataRoot, scope, opsInput, {
     const entries = listMemoryEntries(before.content, scope);
     return {
       scope,
-      ...(scope === 'room' ? { rel_path: roomMemoryRelPath(dataRoot, roomId) } : {}),
+      ...(scope === 'room' ? { rel_path: roomMemoryRelPath(dataRoot, roomId), needs_gc: isRoomMemoryOverSoftWatermark(before.content, entries.length) } : {}),
       ...before,
       changed: false,
       applied: appliedOps,
@@ -759,7 +769,7 @@ export function mutateMemory(dataRoot, scope, opsInput, {
   const entries = listMemoryEntries(written.content, scope);
   return {
     scope,
-    ...(scope === 'room' ? { rel_path: roomMemoryRelPath(dataRoot, roomId) } : {}),
+    ...(scope === 'room' ? { rel_path: roomMemoryRelPath(dataRoot, roomId), needs_gc: isRoomMemoryOverSoftWatermark(written.content, entries.length) } : {}),
     ...written,
     changed: true,
     applied: appliedOps,

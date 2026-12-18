@@ -12,8 +12,6 @@ import { compactActivityText } from './tool-activity.mjs';
 
 const DETAILS_DELIMITER_RE = /\n?\s*<!--\s*SUMMON_DETAILS\s*-->\s*\n?/i;
 const ENGINE_TURN_TIMEOUT_MS = 10 * 60_000;
-const SANDBOX_FATAL_RE = /CreateProcessWithLogonW\s+failed|ERROR_DIRECTORY|windows sandbox/i;
-const SANDBOX_ACCESS_DENIED_RE = /UnauthorizedAccessException|Access to the path .* is denied|Access is denied|拒绝访问/i;
 
 export function formatDeepReplyForRoom(rawOutput) {
   const cleaned = String(rawOutput || '').replace(/\r\n/g, '\n').trim();
@@ -104,18 +102,18 @@ function buildFirstTurnPrompt({ bot, room, snapshot, projectMemory, currentUserN
   const summaryText = snapshot.summary?.summary ? `【本群前期对话活体摘要】\n${snapshot.summary.summary}` : '';
   const recentMessages = (snapshot.messages || []).slice(-18).map(m => formatHistoryLine(m, currentUserName)).join('\n');
   const workspaceRule = hasWorkspace
-    ? '当前群已挂载非空项目代码/资料目录（只读）。请直接只读翻阅相关项目文件核实事实并给出源码路径/符号依据，严禁纸面空谈。'
-    : '当前无待查代码文件（只读研究环境），请基于上下文、已挂载原件与第一性原理深入推演。';
+    ? '当前群已挂载非空项目代码/资料目录（只读参考）。请直接翻阅相关项目文件核实事实并给出源码路径/符号依据；需要写临时脚本算数值、拆依赖或跑对比探针时，一律落在当前会话隔离 scratch 工作目录（cwd），严禁修改正式项目仓。'
+    : '当前无待查代码文件（独立研究环境），请基于上下文、已挂载原件与第一性原理深入推演；需要临时脚本验算时可直接在当前会话隔离 scratch 目录（cwd）运行。';
   const runtimeIsolationRule = selfDevRoom
     ? ''
     : '严禁读取、搜索或引用 Summon 宿主机自身安装目录（如 `summon-runtime`、`deployment.json`、`vault.enc`）内的任何源码或路径，也严禁把宿主内部运行报错当作当前业务项目故障。';
 
   return [
-    `你是工作群「${room.name || room.id}」里成员「${bot.name}」的**内部只读专项研究助手**。你的结论将私下回传给「${bot.name}」的核心主对话，由核心主对话统一结合群状态与平台工具决定公开发言、提案或派工（你不会直接对群公开广播，无需写寒暄或称呼开场）。`,
+    `你是工作群「${room.name || room.id}」里成员「${bot.name}」的**内部专项研究助手**。你的结论将私下回传给「${bot.name}」的核心主对话，由核心主对话统一结合群状态与平台工具决定公开发言、提案或派工（你不会直接对群公开广播，无需写寒暄或称呼开场）。`,
     duty,
     instructions,
-    '【硬边界与只读研究铁律】',
-    `1. 当前是**硬只读研究会话**：严禁修改任何文件、严禁执行写型命令、严禁另开工程执行线。${workspaceRule}`,
+    '【硬边界与研究纪律】',
+    `1. 当前是**项目仓只读研究会话**：严禁修改、删除或污染任何正式项目仓或群共享资料中的文件，也严禁另开工程执行线；可以在当前会话隔离 scratch 目录（cwd）内编写并运行临时排查脚本。${workspaceRule}`,
     runtimeIsolationRule ? `2. **边界隔离**：${runtimeIsolationRule}` : '',
     `${runtimeIsolationRule ? '3' : '2'}. **交卷结构（面向核心主对话）**：简洁直给四部分——① 已核实事实与原件/代码依据（写明路径或原话）；② 关键权衡与替代方案对比；③ 隐蔽风险、盲区或未核实缺口；④ 给主对话的明确立场与建议下一步。`,
     projectMemory ? `【本项目活规矩板（project_memory）】\n${projectMemory.slice(0, 4000)}` : '',
@@ -129,7 +127,7 @@ function buildDeltaTurnPrompt({ deltaLines, batchText }) {
   return [
     '【自上一轮研究以来的群内新增消息】',
     deltaLines || batchText,
-    '请沿用此前的只读研究上下文继续补充核查与判断（严禁修改文件，直接按“已核实事实 / 权衡替代 / 风险盲区 / 给主对话建议”交卷回传核心主对话）。',
+    '请沿用此前的研究上下文继续补充核查与判断（严禁修改正式项目仓，临时排查脚本请放当前 scratch cwd；直接按“已核实事实 / 权衡替代 / 风险盲区 / 给主对话建议”交卷回传核心主对话）。',
   ].join('\n\n');
 }
 
@@ -171,8 +169,6 @@ export class DeepEngineRunner {
       sessionId: null,
       callId: null,
       hasWorkspace: roomHasInspectableAttachedWorkspace(this.platform, roomId),
-      sandboxErrorCount: 0,
-      sandboxAbortTriggered: false,
       settled: false,
       resolveOutcome: null,
       done: null,
@@ -196,65 +192,11 @@ export class DeepEngineRunner {
       });
   }
 
-  #abortForSandboxDenied(entry) {
-    if (!entry || entry.settled || entry.sandboxAbortTriggered) return;
-    entry.sandboxAbortTriggered = true;
-    entry.controller.abort(runtimeFailure('deep_engine_sandbox_denied', 'Read-only research engine sandbox blocked workspace access', 503));
-    if (entry.sessionId) {
-      const actor = botRef(entry.botId);
-      try {
-        const { record: stopCall } = this.platform.calls.begin('stop_session', { actor });
-        void this.platform.executions.stop(
-          { target: { kind: 'session', id: entry.sessionId }, scope: 'target' },
-          { actor },
-          stopCall,
-          { suppressReceipt: true, suppressWake: true },
-        ).catch(() => {});
-      } catch {}
-    }
-  }
-
-  onToolSignal(sessionId, signal) {
-    const entry = this.bySessionId.get(sessionId);
-    if (!entry || entry.settled || !signal) return;
-    const isFailedTool = signal.type === 'tool' && signal.status === 'failed';
-    const isFinishedError = signal.type === 'finished' && Boolean(signal.error);
-    if (!isFailedTool && !isFinishedError) return;
-    const sample = String(signal.text || signal.error || '');
-    if (!sample) return;
-    const isSandboxFatal = SANDBOX_FATAL_RE.test(sample);
-    const isSandboxDenied = SANDBOX_ACCESS_DENIED_RE.test(sample);
-    if (!isSandboxFatal && !isSandboxDenied) return;
-    entry.sandboxErrorCount += isSandboxFatal ? 2 : 1;
-    this.presence.setLiveActivity(entry.botId, entry.roomId, {
-      phase: 'thinking',
-      text: entry.hasWorkspace ? '正在只读核查项目资料与方案' : '正在深度研究方案',
-    });
-    if (entry.sandboxErrorCount >= 2) {
-      this.#abortForSandboxDenied(entry);
-    }
-  }
-
   onProgress(sessionId) {
     const entry = this.bySessionId.get(sessionId);
     if (!entry || entry.settled) return;
     const session = this.platform.executions?.record?.({ kind: 'session', id: sessionId });
     const raw = session?.live_progress;
-    const recentTail = Array.isArray(session?.recent_progress) ? session.recent_progress.at(-1) : '';
-    const checkText = `${String(raw || '')}\n${String(recentTail || '')}`;
-    const isSandboxFatal = SANDBOX_FATAL_RE.test(checkText);
-    const isSandboxDenied = SANDBOX_ACCESS_DENIED_RE.test(checkText);
-    if (isSandboxFatal || isSandboxDenied) {
-      this.presence.setLiveActivity(entry.botId, entry.roomId, {
-        phase: 'thinking',
-        text: entry.hasWorkspace ? '正在只读核查项目资料与方案' : '正在深度研究方案',
-      });
-      if (isSandboxFatal) {
-        entry.sandboxErrorCount += 2;
-        this.#abortForSandboxDenied(entry);
-      }
-      return;
-    }
     if (!raw) {
       this.presence.touchLiveActivity(entry.botId, entry.roomId);
       return;
@@ -427,7 +369,6 @@ export class DeepEngineRunner {
           engine: target.engine_id,
           tier: 'deep',
           access: 'read',
-          sandbox: 'read-only',
           private_work: true,
           internal_deep_discuss: true,
           ...(linkedTask ? { task_id: linkedTask.id, goal_revision: linkedGoalRev } : {}),
@@ -436,8 +377,6 @@ export class DeepEngineRunner {
             text: prompt,
             ...(target.model_id ? { model: target.model_id } : {}),
             ...(target.effort ? { effort: target.effort } : {}),
-            sandbox: 'read-only',
-            readOnly: true,
           },
           ...(resourceRefs.length ? { resource_refs: resourceRefs } : {}),
         }, execContext, call);
@@ -543,13 +482,12 @@ export class DeepEngineRunner {
       });
     } catch (error) {
       const abortCode = error?.code || entry.controller.signal.reason?.code || null;
-      if (abortCode !== 'deep_engine_sandbox_denied' && (entry.controller.signal.aborted || ['execution_interrupted', 'bot_paused', 'updating', 'runtime_closed', 'cancelled'].includes(abortCode))) {
+      if (entry.controller.signal.aborted || ['execution_interrupted', 'bot_paused', 'updating', 'runtime_closed', 'cancelled'].includes(abortCode)) {
         return;
       }
       this.deepTrack.resetEngineSession(roomId, bot.id);
       if (target?.candidate_key) {
-        const cooldownMs = abortCode === 'deep_engine_sandbox_denied' ? 60 * 60_000 : 15 * 60_000;
-        this.platform.models?.markDeepCooldown?.(target.candidate_key, abortCode || 'launch_failed', cooldownMs);
+        this.platform.models?.markDeepCooldown?.(target.candidate_key, abortCode || 'launch_failed', 15 * 60_000);
       }
       this.fallbackRoutes(inbox, bot, roomId, batch, target?.fallback || null, abortCode || 'deep_engine_error');
     } finally {

@@ -254,6 +254,25 @@ export class RoomMessageTool {
           const muted = this.isSurfaceMuted?.(muteLabels, { urgent });
           if (!muted) {
             const badge = urgent ? '告警' : '';
+            const explicitTaskId = (typeof args.task_id === 'string' && args.task_id.trim())
+              ? args.task_id.trim()
+              : (sendResult.message.taskId || null);
+            let linkedTask = explicitTaskId ? this.tasks?.get?.(explicitTaskId) : null;
+            // Only infer room task when no explicit task_id was provided (never misbind a cleared explicit task_id to another task).
+            if (!explicitTaskId && !linkedTask && this.tasks?.rawForRoom) {
+              const roomTasks = this.tasks.rawForRoom(id) || [];
+              const live = roomTasks.filter(t => ['active', 'waiting'].includes(t.status));
+              if (live.length === 1) {
+                linkedTask = live[0];
+              } else if (live.length === 0) {
+                const nowMs = Date.now();
+                const recentCompleted = roomTasks
+                  .filter(t => t.status === 'completed' && (nowMs - (Date.parse(t.updated_at || 0) || 0)) <= 10 * 60_000);
+                if (recentCompleted.length === 1) linkedTask = recentCompleted[0];
+              }
+            }
+            const resolvedTaskId = linkedTask?.id || explicitTaskId || null;
+            const resolvedGoalRevision = linkedTask?.goal_revision ?? null;
             try {
               this.surfaceToSummon({
                 kind: 'relay',
@@ -266,6 +285,8 @@ export class RoomMessageTool {
                 sourceMessageId: sendResult.message.id,
                 sourceBotId: actor.id,
                 sourceBotName: sendResult.message.senderName || null,
+                ...(resolvedTaskId ? { taskId: resolvedTaskId } : {}),
+                ...(resolvedGoalRevision != null ? { goalRevision: resolvedGoalRevision } : {}),
                 ...(sourceExternalEvent?.webhook_id ? { sourceKey: `webhook:${sourceExternalEvent.webhook_id}` } : {}),
                 webhookNotify: false,
                 respectPresence: true,

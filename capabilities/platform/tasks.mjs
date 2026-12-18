@@ -444,6 +444,7 @@ export class TaskManager {
     const saved = this.platform.store.save(taskRecords, patch);
     if (saved.status === 'completed') {
       this.archiveTaskCase(saved, { reason: 'observer_completed', terminalStatus: 'completed' });
+      this.closeAlertOpenQuestions(saved, 'task_completed');
       try { this.platform.room?.closeTaskPrompts?.(roomId, saved.id, { reason: '任务已完成' }); } catch {}
       try { this.platform.nerves?.noteTaskDelivered?.(saved); } catch {}
     }
@@ -684,14 +685,29 @@ export class TaskManager {
     return publishAlert(this, task, room, alert, sessionId);
   }
 
+  closeAlertOpenQuestions(task, reason = 'alert_resolved') {
+    if (!task || !this.platform.cognitionStore?.resolveOpenQuestion) return;
+    const ids = new Set([
+      ...(Array.isArray(task.alert_open_question_ids) ? task.alert_open_question_ids : []),
+      ...(task.alert?.open_question_id ? [task.alert.open_question_id] : []),
+    ]);
+    for (const oqId of ids) {
+      if (!oqId) continue;
+      try { this.platform.cognitionStore.resolveOpenQuestion(oqId, { reason }); } catch {}
+    }
+  }
+
   resolveAlert(taskId) {
     const task = this.get(taskId);
     if (!task?.alert || task.alert.resolved) return;
     this.platform.store.save(taskRecords, {
       id: task.id,
-      alert: { ...task.alert, resolved: true },
+      alert: { ...task.alert, resolved: true, resolved_at: new Date().toISOString() },
       updated_at: new Date().toISOString(),
     });
+    if (task.alert.open_question_id) {
+      try { this.platform.cognitionStore?.resolveOpenQuestion?.(task.alert.open_question_id, { reason: 'alert_resolved' }); } catch {}
+    }
     notifyTaskState(this.platform, task.room_id, task.id);
   }
 

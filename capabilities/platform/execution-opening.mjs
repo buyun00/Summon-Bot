@@ -88,10 +88,6 @@ export function prepareEngineInput(executions, session, args) {
   const effectiveEffort = typeof basePayload.effort === 'string' && basePayload.effort.trim() ? basePayload.effort.trim().toLowerCase() : null;
   if (effectiveEffort) basePayload.effort = effectiveEffort;
   if (session.sandbox) basePayload.sandbox = session.sandbox;
-  if (session.access === 'read') {
-    basePayload.readOnly = true;
-    if (!basePayload.sandbox) basePayload.sandbox = 'read-only';
-  }
   session = executions.platform.store.save(sessionRecords, {
     id: session.id,
     requested_tier: rawTier || null,

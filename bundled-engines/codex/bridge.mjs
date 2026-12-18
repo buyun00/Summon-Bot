@@ -4,6 +4,11 @@ import { createInterface } from 'node:readline';
 const windows = process.platform === 'win32';
 const emit = (type, fields = {}) => process.stdout.write(JSON.stringify({ summonEvent: { type, ...fields } }) + '\n');
 
+const WS_CONNECT_TIMEOUT_MS = 10_000;
+const SILENT_HINT_MS = 4 * 60_000;
+const SILENT_ABORT_MS = 12 * 60_000;
+const SILENT_CHECK_INTERVAL_MS = 30_000;
+
 function buildUserInput(text, resources = []) {
   const input = [{ type: 'text', text: String(text ?? '') }];
   if (Array.isArray(resources)) {
@@ -21,7 +26,76 @@ function buildUserInput(text, resources = []) {
   return input;
 }
 
-async function runBridge(startPayload) {
+function connectDaemonWebSocket(daemonUrl, daemonToken) {
+  return new Promise((resolveWs, rejectWs) => {
+    let settled = false;
+    let ws;
+    try {
+      ws = new WebSocket(daemonUrl, {
+        headers: { Authorization: `Bearer ${daemonToken}` },
+      });
+    } catch (err) {
+      rejectWs(err);
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { ws.close(); } catch {}
+      rejectWs(new Error('Codex daemon WebSocket connect timed out'));
+    }, WS_CONNECT_TIMEOUT_MS);
+
+    ws.addEventListener('open', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveWs(ws);
+    }, { once: true });
+
+    ws.addEventListener('error', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      rejectWs(new Error('Codex daemon WebSocket connect failed'));
+    }, { once: true });
+  });
+}
+
+async function openTransport(startPayload, onMessage, onUnexpectedClose, onError) {
+  const daemonUrl = typeof startPayload.daemonUrl === 'string' && startPayload.daemonUrl.trim() ? startPayload.daemonUrl.trim() : '';
+  const daemonToken = process.env.SUMMON_CODEX_DAEMON_TOKEN || startPayload.daemonToken || '';
+  if (daemonUrl && daemonToken && typeof WebSocket === 'function') {
+    try {
+      const ws = await connectDaemonWebSocket(daemonUrl, daemonToken);
+      let intentionallyClosed = false;
+      ws.addEventListener('message', ev => {
+        const raw = typeof ev.data === 'string' ? ev.data : String(ev.data ?? '');
+        onMessage(raw);
+      });
+      ws.addEventListener('close', () => {
+        if (!intentionallyClosed) onUnexpectedClose('Codex daemon WebSocket closed unexpectedly');
+      });
+      ws.addEventListener('error', () => {
+        if (!intentionallyClosed) onUnexpectedClose('Codex daemon WebSocket error');
+      });
+      return {
+        mode: 'ws',
+        send(msg) {
+          if (ws.readyState !== WebSocket.OPEN) throw new Error('Codex daemon WebSocket is not open');
+          ws.send(JSON.stringify(msg));
+        },
+        close(doneExit) {
+          // Close ONLY our client socket — NEVER kill the shared persistent codex app-server!
+          intentionallyClosed = true;
+          try { ws.close(1000, 'turn_done'); } catch {}
+          setTimeout(doneExit, 30).unref();
+        },
+      };
+    } catch {
+      // Seamless fallback to isolated stdio app-server if shared daemon is unavailable/restarting
+    }
+  }
+
   const exe = startPayload.executable || 'codex';
   const extraArgs = Array.isArray(startPayload.extraArgs) ? startPayload.extraArgs.map(String) : [];
   const server = spawn(exe, ['app-server', ...extraArgs], {
@@ -31,27 +105,61 @@ async function runBridge(startPayload) {
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   server.stderr.pipe(process.stderr, { end: false });
-
   const output = createInterface({ input: server.stdout });
+  output.on('line', line => onMessage(line));
+  server.on('error', err => onError(`无法启动 codex：${err.message}`));
+  server.once('close', () => onUnexpectedClose('Codex app-server closed unexpectedly'));
+
+  return {
+    mode: 'stdio',
+    send(msg) {
+      if (!server.stdin.writable) throw new Error('Codex app-server stdin is closed');
+      server.stdin.write(JSON.stringify(msg) + '\n');
+    },
+    close(doneExit) {
+      try { server.stdin.end(); } catch {}
+      const cleanup = () => {
+        try { output.close(); } catch {}
+        doneExit();
+      };
+      server.once('exit', cleanup);
+      setTimeout(() => {
+        try { server.kill(); } catch {}
+        cleanup();
+      }, 250).unref();
+    },
+  };
+}
+
+async function runBridge(startPayload) {
   const requests = new Map();
   const prompts = new Map();
   const filesByItem = new Map();
   let nextId = 0, threadId = null, turnId = null, finalText = null, lastMessage = null;
   let ending = false, stopping = false, pendingRedirect = null, threadModel = null, threadEffort = null;
+  let lastActivityAt = Date.now();
+  let silentHintSent = false;
+  let silentTimer = null;
+  let transport = null;
+
+  // Only engage OS-level read-only sandbox when explicitly specified by caller.
   const readOnly = startPayload.sandbox === 'read-only' || startPayload.readOnly === true;
   const extraWritableDirs = Array.isArray(startPayload.extra_dirs)
     ? [...new Set(startPayload.extra_dirs.filter(d => typeof d === 'string' && d.trim()))]
     : [];
-  const effectiveSandbox = (startPayload.sandbox || 'danger-full-access') === 'workspace-write'
-    ? 'workspace-write'
-    : (startPayload.sandbox || 'danger-full-access');
+  const effectiveSandbox = startPayload.sandbox || 'danger-full-access';
   const workspaceWritePolicy = effectiveSandbox === 'workspace-write' && extraWritableDirs.length
     ? { type: 'workspaceWrite', writableRoots: [...new Set([process.cwd(), ...extraWritableDirs])] }
     : null;
 
+  const markActivity = () => {
+    lastActivityAt = Date.now();
+    silentHintSent = false;
+  };
+
   const send = msg => {
-    if (!server.stdin.writable) throw new Error('Codex app-server stdin is closed');
-    server.stdin.write(JSON.stringify(msg) + '\n');
+    if (!transport) throw new Error('Codex transport is not connected');
+    transport.send(msg);
   };
 
   const rpc = (method, params, timeoutMs = 20_000) => {
@@ -66,6 +174,8 @@ async function runBridge(startPayload) {
   const finish = (status, error) => {
     if (ending) return;
     ending = true;
+    clearInterval(silentTimer);
+    silentTimer = null;
     const code = status === 'completed' || status === 'stopped' ? 0 : 1;
     process.exitCode = code;
     for (const req of requests.values()) { clearTimeout(req.timer); req.reject(new Error(error || status)); }
@@ -79,22 +189,15 @@ async function runBridge(startPayload) {
       ...(error ? { error } : {}),
     });
     try { stdinRl.close(); } catch {}
-    try { server.stdin.end(); } catch {}
-    const doneExit = () => {
-      try { output.close(); } catch {}
-      process.exit(code);
-    };
-    server.once('exit', doneExit);
-    setTimeout(() => {
-      try { server.kill(); } catch {}
-      doneExit();
-    }, 250).unref();
+    const doneExit = () => process.exit(code);
+    if (transport) transport.close(doneExit);
+    else doneExit();
   };
 
   const interrupt = async ({ throwOnError = false } = {}) => {
     if (!turnId || ending) return;
     try {
-      await rpc('turn/interrupt', { threadId, turnId });
+      await rpc('turn/interrupt', { threadId, turnId }, 15_000);
     } catch (err) {
       if (throwOnError) throw err;
     }
@@ -102,6 +205,7 @@ async function runBridge(startPayload) {
 
   function handleServerRequest({ method, params: p, id }) {
     if (p?.threadId !== threadId || !turnId) return send({ id, error: { code: -32602, message: 'Outside active turn' } });
+    markActivity();
     const key = String(id);
     if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
       if (readOnly) {
@@ -134,7 +238,7 @@ async function runBridge(startPayload) {
     send({ id, error: { code: -32601, message: 'Unsupported request' } });
   }
 
-  output.on('line', line => {
+  function handleProtocolMessage(line) {
     let msg;
     try { msg = JSON.parse(line); } catch { process.stderr.write(line + '\n'); return; }
     if (msg.method && msg.id !== undefined) {
@@ -144,6 +248,7 @@ async function runBridge(startPayload) {
     if (msg.method) {
       const p = msg.params;
       if (p?.threadId !== threadId) return;
+      markActivity();
       if (msg.method === 'turn/started' && p.turn?.id && !turnId) {
         turnId = p.turn.id;
         emit('turn', { sessionId: threadId, turnId });
@@ -179,6 +284,7 @@ async function runBridge(startPayload) {
           turnId = null;
           finalText = null;
           lastMessage = null;
+          markActivity();
           emit('progress', { text: '已中断跑偏轮次，正在沿同一会话原地纠偏…' });
           void rpc('turn/start', {
             threadId,
@@ -208,10 +314,39 @@ async function runBridge(startPayload) {
     clearTimeout(req.timer);
     if (msg.error) req.reject(new Error(msg.error.message || 'Codex app-server error'));
     else req.resolve(msg.result);
-  });
+  }
 
-  server.on('error', err => finish('failed', `无法启动 codex：${err.message}`));
-  server.once('close', () => finish(turnId ? 'unknown' : 'failed', 'Codex app-server closed unexpectedly'));
+  transport = await openTransport(
+    startPayload,
+    handleProtocolMessage,
+    reason => finish(turnId ? 'unknown' : 'failed', reason),
+    errMsg => finish('failed', errMsg),
+  );
+
+  // Silent-hang safety net: 4m transparent progress hint + 12m zero-event abort (does NOT drop healthy KV cache!)
+  silentTimer = setInterval(() => {
+    if (ending || stopping || !turnId) return;
+    if (prompts.size > 0) {
+      markActivity();
+      return;
+    }
+    const silentMs = Date.now() - lastActivityAt;
+    if (silentMs >= SILENT_ABORT_MS) {
+      stopping = true;
+      void interrupt().finally(() => {
+        finish('failed', 'engine_stream_silent_timeout: Codex 上游连续 12 分钟无任何流式事件或工具活动，已自动中断');
+      });
+      return;
+    }
+    if (silentMs >= SILENT_HINT_MS && !silentHintSent) {
+      silentHintSent = true;
+      emit('progress', {
+        silent_heartbeat: true,
+        text: 'Codex 上游响应静默已达 4 分钟，仍在等待流式事件…',
+      });
+    }
+  }, SILENT_CHECK_INTERVAL_MS);
+  silentTimer.unref?.();
 
   globalThis.__handleInput = async msg => {
     if (msg.type === 'stop') { stopping = true; pendingRedirect = null; await interrupt(); return; }
@@ -223,6 +358,7 @@ async function runBridge(startPayload) {
       const pr = prompts.get(msg.requestId);
       if (pr) {
         prompts.delete(msg.requestId);
+        markActivity();
         send({ id: pr.id, result: pr.answer(msg.text) });
         emit('resolved', { id: msg.requestId });
       }
@@ -230,6 +366,7 @@ async function runBridge(startPayload) {
     }
     if (msg.interrupt === true) {
       pendingRedirect = { id: msg.id, text: msg.text, resources: msg.materialized_resources || [] };
+      markActivity();
       emit('progress', { text: '收到硬改道指令，正在中断当前跑偏轮次…' });
       try {
         await interrupt({ throwOnError: true });
@@ -243,6 +380,7 @@ async function runBridge(startPayload) {
       return;
     }
     try {
+      markActivity();
       await rpc('turn/steer', { threadId, expectedTurnId: turnId, input: buildUserInput(msg.text, msg.materialized_resources), clientUserMessageId: msg.id });
       if (msg.id) emit('input_ack', { id: msg.id, ok: true, mode: 'delivered' });
     } catch (err) {
@@ -282,6 +420,7 @@ async function runBridge(startPayload) {
     });
     if (stopping) return finish('stopped');
 
+    markActivity();
     const receipt = await rpc('turn/start', {
       threadId,
       input: buildUserInput(text, startPayload.materialized_resources),

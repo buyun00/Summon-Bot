@@ -60,6 +60,16 @@ export function recordMemory(platform, args, context) {
     const saved = mutateRoomMemory(platform.dataRoot, room.id, op, { strict: true });
     if (saved.changed) {
       platform.emit('room_memory', { roomId: room.id });
+      if (saved.needs_gc) {
+        try {
+          platform.nerves?.noteRoomMemorySoftWatermark?.(room.id, {
+            chars: saved.content.length,
+            entryCount: saved.entry_count,
+            mtimeMs: saved.mtime_ms,
+            fromScan: false,
+          });
+        } catch {}
+      }
     }
     const applied = saved.applied?.[0] || null;
     return {

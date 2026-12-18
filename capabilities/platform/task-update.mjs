@@ -384,7 +384,8 @@ function recordFeedback(platform, existing, saved, goalScopeChanged, args = {}) 
   }
 }
 
-function completeTask(platform, saved, existing) {
+function completeTask(manager, saved, existing) {
+  const { platform } = manager;
   const { room_id: roomId, id: taskId, steps } = saved;
   const clearBots = new Set();
   if (saved.owner_bot_id && saved.owner_bot_id !== 'user') clearBots.add(saved.owner_bot_id);
@@ -394,6 +395,7 @@ function completeTask(platform, saved, existing) {
   for (const botId of clearBots) {
     void platform.runtime?.dismissSuspendedRuns?.(roomId, { botId }).catch(() => {});
   }
+  try { manager.closeAlertOpenQuestions?.(saved, 'task_completed'); } catch {}
   try { platform.room?.closeTaskPrompts?.(roomId, taskId, { reason: '任务已完成' }); } catch {}
   try { clearMemberTemporaryFocus(platform.store, { roomId, matterKey: taskId }); } catch {}
   if (existing?.status !== 'completed') {
@@ -415,7 +417,7 @@ export function notifyTaskChange(manager, saved, existing, goalScopeChanged, unl
     try { platform.room?.closeTaskPrompts?.(roomId, unlockedPriorGateTaskId, { reason: '用户已在对话中确认放行' }); } catch {}
   }
   recordFeedback(platform, existing, saved, goalScopeChanged, args);
-  if (status === 'completed') completeTask(platform, saved, existing);
+  if (status === 'completed') completeTask(manager, saved, existing);
 }
 
 export function completionView(manager, roomId, taskId, view) {

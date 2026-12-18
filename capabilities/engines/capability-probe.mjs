@@ -36,7 +36,6 @@ function canaryStartPayload({ engine, probeDir, activeModel }, pngPath, pngSize)
     text: prompt,
     ...(activeModel ? { model: activeModel } : {}),
     effort: 'low',
-    sandbox: 'read-only',
     approvalPolicy: 'never',
     session_resources_dir: probeDir,
     materialized_resources: [{

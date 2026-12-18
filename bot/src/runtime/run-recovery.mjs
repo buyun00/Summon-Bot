@@ -3,6 +3,8 @@ import {
   activeRunStates, botRef, now, recordKey, runtimeRecords as R, sessionRef, terminalCallStates,
 } from '../storage/runtime-records.mjs';
 
+const terminalRunStates = new Set(['completed', 'stopped', 'failed', 'cancelled', 'access_revoked', 'archived']);
+
 export class RunRecovery {
   constructor({ platform, inboxes, controls, receipts, inspection, wake, readFor }) {
     this.platform = platform;
@@ -17,9 +19,14 @@ export class RunRecovery {
   reconcileReturnWaits(inbox) {
     const owners = new Set();
     for (const wait of inbox.list(R.wait, 'status', 'waiting')) {
+      const ownerRun = inbox.run(wait.run_id);
+      if (!ownerRun || terminalRunStates.has(ownerRun.state)) {
+        inbox.store.putRecord(R.wait, { ...wait, status: 'cancelled', result_position: wait.result_position || 'cancelled' });
+        continue;
+      }
       const published = this.platform.store.get(waitRecords, wait.id);
       if (!published) {
-        if (inbox.run(wait.run_id)?.conversation_id !== wait.conversation_id) continue;
+        if (ownerRun.conversation_id !== wait.conversation_id) continue;
         const call = this.platform.store.get(callRecords, wait.call_id);
         if (call && terminalCallStates.has(call.status)) {
           inbox.store.putRecord(R.wait, { ...wait, status: call.status, result_position: call.result_ref?.id || call.status });
@@ -29,7 +36,7 @@ export class RunRecovery {
       }
       if (published.bot_id !== inbox.botId || published.run_id !== wait.run_id ||
           published.call_id !== wait.call_id || published.conversation_id !== wait.conversation_id ||
-          inbox.run(wait.run_id)?.conversation_id !== wait.conversation_id) continue;
+          ownerRun.conversation_id !== wait.conversation_id) continue;
       if (published.status === 'pending_delivery') {
         this.platform.deliveries.resumeAwaitedReceipt(published);
       } else if (published.status === 'inline' || terminalCallStates.has(published.status)) {

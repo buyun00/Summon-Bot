@@ -189,6 +189,9 @@ export function publishAlert(manager, task, room, alert, sessionId) {
   const kind = cleanText(alert?.kind || 'drift', 32) || 'drift';
   const suggestedAction = cleanText(alert?.suggested_action || 'inspect', 32) || 'inspect';
   const { ownerBot, resolvedSessionId } = alertRecipient(manager, task, room, sessionId);
+  const openQuestionId = typeof alert?.open_question_id === 'string' && alert.open_question_id.trim()
+    ? alert.open_question_id.trim()
+    : null;
   const alertRecord = {
     id: randomUUID().slice(0, 8),
     severity,
@@ -196,13 +199,20 @@ export function publishAlert(manager, task, room, alert, sessionId) {
     summary,
     suggested_action: suggestedAction,
     ...(resolvedSessionId ? { target_session_id: resolvedSessionId } : {}),
+    ...(openQuestionId ? { open_question_id: openQuestionId } : {}),
     at: nowIso,
     resolved: false,
   };
+  const trackedOqs = [...new Set([
+    ...(Array.isArray(task.alert_open_question_ids) ? task.alert_open_question_ids : []),
+    ...(task.alert?.open_question_id ? [task.alert.open_question_id] : []),
+    ...(openQuestionId ? [openQuestionId] : []),
+  ])].slice(-12);
   const milestones = manager.appendMilestone(task, `观察提示：${summary.slice(0, 80)}`, 'alert');
   platform.store.save(taskRecords, {
     id: task.id,
     alert: alertRecord,
+    ...(trackedOqs.length ? { alert_open_question_ids: trackedOqs } : {}),
     milestones,
     updated_at: nowIso,
   });

@@ -225,6 +225,10 @@ export class CognitionStore {
     return decisions.upsertOpenQuestion(this, input);
   }
 
+  resolveOpenQuestion(id, options = {}) {
+    return decisions.resolveOpenQuestion(this, id, options);
+  }
+
   listOpenQuestions(input = {}) {
     return decisions.listOpenQuestions(this, input);
   }
