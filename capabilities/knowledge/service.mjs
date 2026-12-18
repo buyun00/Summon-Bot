@@ -10,12 +10,12 @@ const ADOPTION_HALF_LIFE_MS = 30 * 24 * 3600 * 1000;
 export function extractRelevanceTerms(text) {
   const clean = String(text || '').toLowerCase();
   const latin = clean.match(/[a-z0-9][a-z0-9_.-]{1,}/g) || [];
-  const cjkSeqs = clean.match(/[\u4e00-\u9fff]{2,}/g) || [];
-  const cjkBigrams = [];
-  for (const seq of cjkSeqs) {
-    for (let i = 0; i < seq.length - 1; i++) cjkBigrams.push(seq.slice(i, i + 2));
+  const unspaced = clean.match(/\p{Lo}{2,}/gu) || [];
+  const bigrams = [];
+  for (const seq of unspaced) {
+    for (let i = 0; i < seq.length - 1; i++) bigrams.push(seq.slice(i, i + 2));
   }
-  return [...new Set([...latin, ...cjkBigrams])].slice(0, 64);
+  return [...new Set([...latin, ...bigrams])];
 }
 
 export function knowledgeDataRoot(dataRoot) {
@@ -55,15 +55,23 @@ function walkFiles(baseDir, prefix = '', out = []) {
 }
 
 function summarizeFile(relPath, raw) {
-  const lines = String(raw || '').replace(/\r\n/g, '\n').split('\n').map(l => l.trim()).filter(Boolean);
-  const heading = lines.find(l => l.startsWith('#'))?.replace(/^#+\s*/, '').trim();
-  const title = heading || posix.basename(relPath, posix.extname(relPath));
-  const summaryLines = lines
-    .filter(l => !l.startsWith('#') && l !== '---')
-    .slice(0, 3)
-    .join(' ');
-  const summary = summaryLines.slice(0, 220) || title;
-  return { title, summary };
+  const normalized = String(raw || '').replace(/\r\n/g, '\n');
+  let explicitSummary = null;
+  let explicitTitle = null;
+  if (normalized.startsWith('---\n')) {
+    const endIdx = normalized.indexOf('\n---', 4);
+    if (endIdx > 4) {
+      const fm = normalized.slice(4, endIdx);
+      const sumMatch = fm.match(/^summary\s*:\s*(.+)$/mi);
+      if (sumMatch && sumMatch[1].trim()) explicitSummary = sumMatch[1].trim().replace(/^["']|["']$/g, '');
+      const titleMatch = fm.match(/^title\s*:\s*(.+)$/mi);
+      if (titleMatch && titleMatch[1].trim()) explicitTitle = titleMatch[1].trim().replace(/^["']|["']$/g, '');
+    }
+  }
+  const lines = normalized.split('\n').map(l => l.trim()).filter(Boolean);
+  const heading = lines.find(l => /^#+\s+/.test(l))?.replace(/^#+\s*/, '').trim();
+  const title = explicitTitle || heading || posix.basename(relPath, posix.extname(relPath));
+  return { title, summary: explicitSummary || '' };
 }
 
 export class KnowledgeManager {
@@ -173,9 +181,9 @@ export class KnowledgeManager {
       }
     }
 
-    const evergreen = evergreenAll.slice(0, maxEvergreen).map(({ path, title }) => ({ path, title }));
-    const projectDocs = matchedProjectDocs.slice(0, maxProject).map(({ path, title, match_basis }) => ({ path, title, match_basis }));
-    const projectCandidates = candidateProjectDocs.slice(0, 6).map(({ path, title, match_basis }) => ({ path, title, match_basis }));
+    const evergreen = evergreenAll.map(({ path, title, summary, size, updated_at }) => ({ path, title, ...(summary ? { summary } : {}), size, updated_at }));
+    const projectDocs = matchedProjectDocs.map(({ path, title, summary, size, updated_at, match_basis }) => ({ path, title, ...(summary ? { summary } : {}), size, updated_at, match_basis }));
+    const projectCandidates = candidateProjectDocs.map(({ path, title, summary, size, updated_at, match_basis }) => ({ path, title, ...(summary ? { summary } : {}), size, updated_at, match_basis }));
     return {
       evergreen,
       projectDocs,
@@ -213,7 +221,7 @@ export class KnowledgeManager {
       if (file.path === INDEX_FILE_NAME || file.path === ADOPTION_FILE_NAME) continue;
       let raw = '';
       try {
-        raw = file.size <= 512_000 ? readFileSync(file.abs, 'utf8') : readFileSync(file.abs, 'utf8').slice(0, 16_384);
+        raw = readFileSync(file.abs, 'utf8');
       } catch {
         continue;
       }
@@ -226,7 +234,7 @@ export class KnowledgeManager {
         summary,
         size: file.size,
         updated_at: file.updated_at,
-        ...(includeSnippet ? { _text: raw.slice(0, 16_384) } : {}),
+        ...(includeSnippet ? { _text: raw } : {}),
       });
     }
     return items.sort((a, b) => (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0) || a.id.localeCompare(b.id));

@@ -3,34 +3,6 @@ import { idOf, identity, reject } from './contract.mjs';
 
 const normalize = (value, kind) => typeof value === 'string' ? { kind, id: value } : value;
 
-function normalizeReplyForDedup(text) {
-  return String(text || '')
-    .toLowerCase()
-    .replace(/[\s\p{P}\p{S}]+/gu, '');
-}
-
-function extractNumericTokens(text) {
-  const matches = String(text || '').match(/\d+(?:\.\d+)?%?/g) || [];
-  return matches.join('|');
-}
-
-function bigramSimilarity(a, b) {
-  if (!a || !b) return 0;
-  if (a === b) return 1;
-  if (a.length < 4 || b.length < 4) return a === b ? 1 : 0;
-  const grams = s => {
-    const set = new Set();
-    for (let i = 0; i < s.length - 1; i++) set.add(s.slice(i, i + 2));
-    return set;
-  };
-  const sa = grams(a);
-  const sb = grams(b);
-  let overlap = 0;
-  for (const g of sa) if (sb.has(g)) overlap++;
-  const union = sa.size + sb.size - overlap;
-  return union > 0 ? overlap / union : 0;
-}
-
 export class RoomMessageTool {
   constructor({ store, calls, tasks, resources, deliveries, nerves, visibility, resourceSource,
     getRoom, getRuntime, isSurfaceMuted, surfaceToSummon }) {
@@ -61,34 +33,23 @@ export class RoomMessageTool {
       return ev && ['call.receipt', 'wakeup.time', 'external.event', 'goal.gate_approved'].includes(ev.type);
     });
     if (hasFreshReceiptTrigger) return null;
-    const extractPolarityTokens = text => (String(text || '').match(/(?:不建议|不要|不能|不可|不行|不对|别|勿|暂停|先停|停止|取消|拒绝|反对|否决|改为|换成|不同意|不赞成|\b(?:not|no|don't|do not|never|stop|cancel|reject|disagree|instead)\b)/gi) || [])
-      .map(s => s.toLowerCase())
-      .join('|');
-    const nextNorm = normalizeReplyForDedup(rawText);
-    const nextNums = extractNumericTokens(rawText);
-    const nextPolarity = extractPolarityTokens(rawText);
     const nextReplyTo = args.reply_to ? (typeof args.reply_to === 'string' ? args.reply_to : args.reply_to.id || null) : null;
     const nextTaskId = args.task_id || null;
     const nextMentions = Array.isArray(args.mentions)
       ? [...new Set(args.mentions.map(m => (typeof m === 'string' ? m : m?.id)).filter(Boolean))].sort().join(',')
       : '';
-    if (!nextNorm) return null;
     const nowMs = Date.now();
     for (let i = sinceUser.length - 1; i >= 0; i--) {
       const prev = sinceUser[i];
       if (!prev || prev.senderId !== actor.id || prev.internalOnly || prev.prompt || prev.details) continue;
       const prevMs = Date.parse(prev.createdAt || '');
       if (Number.isFinite(prevMs) && nowMs - prevMs > 5 * 60_000) continue;
-      // #16: Different reply target, different task, different mentions, numeric change, OR polarity/negation change is NEVER a duplicate!
       if ((prev.replyTo || null) !== nextReplyTo) continue;
       if ((prev.taskId || null) !== nextTaskId) continue;
       const prevMentions = Array.isArray(prev.mentions) ? [...new Set(prev.mentions)].sort().join(',') : '';
       if (prevMentions !== nextMentions) continue;
-      const prevNorm = normalizeReplyForDedup(prev.content || '');
-      const prevNums = extractNumericTokens(prev.content || '');
-      const prevPolarity = extractPolarityTokens(prev.content || '');
-      if (nextNums !== prevNums || nextPolarity !== prevPolarity) continue;
-      if (nextNorm === prevNorm || bigramSimilarity(nextNorm, prevNorm) >= 0.90) {
+      // Strict exact-text + same-target debounce only (never fuzzy similarity or polarity wordlists!)
+      if (String(prev.content || '').trim() === rawText) {
         return prev;
       }
     }
@@ -196,7 +157,7 @@ export class RoomMessageTool {
         reminderCard = {
           kind: 'reminder',
           title: '提醒',
-          summary: args.text.trim().slice(0, 1200),
+          summary: args.text.trim(),
           badge: '提醒',
           status: 'open',
           ...(matchedWakeup?.id ? { wakeup_id: matchedWakeup.id } : {}),
@@ -246,12 +207,29 @@ export class RoomMessageTool {
         && !this.nerves?.isQuietHours?.()
         && Boolean(sourceExternalEvent);
       if (explicitSurface || autoSurface) {
-        const surfaceSummary = explicitSummary || String(sendResult.message.content || '').trim().slice(0, 320);
+        const surfaceSummary = explicitSummary || String(sendResult.message.content || '').trim();
         if (surfaceSummary) {
-          const urgent = Boolean(/(告警|故障|掉线|报错|失败|异常|紧急)/u.test(surfaceSummary));
+          const severity = String(
+            args.severity
+            || sourceExternalEvent?.severity
+            || sourceExternalEvent?.payload?.severity
+            || sourceExternalEvent?.payload?.level
+            || sourceExternalEvent?.payload?.priority
+            || '',
+          ).trim().toLowerCase();
+          const urgent = Boolean(
+            args.urgent === true
+            || sourceExternalEvent?.urgent === true
+            || sourceExternalEvent?.payload?.urgent === true
+            || ['critical', 'error', 'urgent', 'high', 'alert', 'fatal', 'p0', 'p1'].includes(severity),
+          );
           const sourceRoom = this.store.get('rooms', id);
           const muteLabels = [sourceRoom?.name, sourceExternalEvent?.webhook_name, sendResult.message.senderName];
-          const muted = this.isSurfaceMuted?.(muteLabels, { urgent });
+          const muted = this.isSurfaceMuted?.(muteLabels, {
+            urgent,
+            sourceRoomId: id,
+            sourceKey: sourceExternalEvent?.webhook_id ? `webhook:${sourceExternalEvent.webhook_id}` : `room:${id}`,
+          });
           if (!muted) {
             const badge = urgent ? '告警' : '';
             const explicitTaskId = (typeof args.task_id === 'string' && args.task_id.trim())

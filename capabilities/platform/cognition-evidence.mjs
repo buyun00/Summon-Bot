@@ -27,33 +27,33 @@ const SECRET_RE = [
   /(["']?(?:access_token|refresh_token|api_key|apiKey|password|passwd|secret|cookie|private_key|authorization)["']?\s*[:=]\s*["']?)[^\s,"'\\}]{6,}/gi,
 ];
 
-export function redactText(raw, maxLen = 1200) {
+export function redactText(raw) {
   if (typeof raw !== 'string') return '';
   let text = raw.replace(/\r\n/g, '\n').trim();
   for (const re of SECRET_RE) {
     text = text.replace(re, '$1[redacted]');
   }
-  return text.slice(0, maxLen);
+  return text;
 }
 
-export function cleanShort(raw, maxLen = 240) {
-  return redactText(raw, maxLen).replace(/\s+/g, ' ').trim().slice(0, maxLen);
+export function cleanShort(raw) {
+  return redactText(raw).replace(/\s+/g, ' ').trim();
 }
 
-/** Generate space-separated CJK bigrams + latin tokens so SQLite FTS5 unicode61 matches Chinese and English queries cleanly. */
+/** Generate space-separated character bigrams for non-space-delimited scripts (Unicode Lo) + whitespace tokens so SQLite FTS5 unicode61 matches all scripts cleanly without language-specific rules. */
 export function buildFtsTokens(text) {
-  const clean = redactText(String(text || ''), 8000).toLowerCase();
+  const clean = redactText(String(text || '')).toLowerCase();
   if (!clean) return '';
   const parts = [clean];
-  const cjkRuns = clean.match(/[\u4e00-\u9fff]{2,}/g) || [];
+  const unspacedRuns = clean.match(/\p{Lo}{2,}/gu) || [];
   const bigrams = new Set();
-  for (const run of cjkRuns) {
+  for (const run of unspacedRuns) {
     for (let i = 0; i < run.length - 1; i++) {
       bigrams.add(run.slice(i, i + 2));
     }
   }
   if (bigrams.size) parts.push([...bigrams].join(' '));
-  return parts.join(' ').slice(0, 16000);
+  return parts.join(' ');
 }
 
 export function normalizeIndependentEvidence(rawList, fallbackIso = new Date().toISOString()) {
@@ -86,7 +86,7 @@ export function normalizeIndependentEvidence(rawList, fallbackIso = new Date().t
       learned_at: learnedAt,
     });
   }
-  return out.slice(-40);
+  return out;
 }
 
 export function mergeEvidenceLists(existing = [], incoming = []) {
@@ -104,7 +104,7 @@ export function mergeEvidenceLists(existing = [], incoming = []) {
       if (item.independent) addedIndependent++;
     }
   }
-  return { merged: [...byKey.values()].slice(-40), addedIndependent };
+  return { merged: [...byKey.values()], addedIndependent };
 }
 
 export function decayWeight(evidenceIso, nowMs = Date.now(), halfLifeHours = 168) {

@@ -33,9 +33,9 @@ export function registerMemberWatch(store, {
     room_id: roomId,
     bot_id: botId,
     watch_key: cleanKey,
-    wait_for: String(waitFor).trim().slice(0, 320),
-    question_to_answer: String(questionToAnswer || '').trim().slice(0, 320),
-    expires_condition: String(expiresCondition || '').trim().slice(0, 240),
+    wait_for: String(waitFor).trim(),
+    question_to_answer: String(questionToAnswer || '').trim(),
+    expires_condition: String(expiresCondition || '').trim(),
     ...(Number.isFinite(parsedExpiresMs) ? { expires_at: new Date(parsedExpiresMs).toISOString() } : {}),
     ...(goalId ? { goal_id: String(goalId).trim() } : {}),
     set_by: setBy || botId,
@@ -78,77 +78,9 @@ export function listMemberWatches(store, { roomId, botId = null } = {}) {
     .sort((a, b) => String(a.updated_at || '').localeCompare(String(b.updated_at || '')));
 }
 
-const LEGACY_PROJECT_TITLE_RE = /《([^《》\n]{2,32})》/g;
-const LEGACY_PROJECT_PATH_RE = /(?:[A-Za-z]:\\[^\s"'`<>|]{4,}|\/(?:Users|home|workspace|srv|opt)\/[^\s"'`<>|]{4,})/g;
-const LEGACY_EXCLUSIVE_REPO_RE = /(?:一个人独占这个工程的全部写权|独占(?:本|该|这个)(?:工程|仓库|项目)的(?:全部)?写权)/;
-
-function normProjectAnchor(text) {
-  return String(text || '').trim().toLowerCase().replace(/[\s_./\\-]+/g, '');
-}
-
-/**
- * Separates general professional instructions from legacy single-project clauses (P1.5).
- * When a specialist is reused in a different room/project, legacy clauses bound to an unrelated
- * project title/path are isolated (with provenance preserved) instead of auto-applied.
- */
-export function resolveScopedBotInstructions(rawInstructions, { roomName = '', workspaceNames = [], workspacePaths = [] } = {}) {
+export function resolveScopedBotInstructions(rawInstructions) {
   const text = String(rawInstructions || '').trim();
-  if (!text) return { instructions: '', isolatedLegacyClauses: [], hasProjectContamination: false };
-  const anchors = [...new Set([
-    roomName,
-    ...(Array.isArray(workspaceNames) ? workspaceNames : []),
-    ...(Array.isArray(workspacePaths) ? workspacePaths.map(p => String(p || '').replace(/\\/g, '/').split('/').filter(Boolean).pop() || '') : []),
-  ].map(normProjectAnchor).filter(s => s.length >= 2))];
-  if (!anchors.length) return { instructions: text, isolatedLegacyClauses: [], hasProjectContamination: false };
-
-  const matchesCurrentProject = candidate => {
-    const c = normProjectAnchor(candidate);
-    if (!c) return true;
-    return anchors.some(a => a === c || a.includes(c) || c.includes(a));
-  };
-
-  const keptLines = [];
-  const isolatedLegacyClauses = [];
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) {
-      keptLines.push(line);
-      continue;
-    }
-    const foreignTitles = [];
-    for (const m of trimmed.matchAll(LEGACY_PROJECT_TITLE_RE)) {
-      if (m[1] && !matchesCurrentProject(m[1])) foreignTitles.push(m[1]);
-    }
-    const foreignPaths = [];
-    for (const m of trimmed.matchAll(LEGACY_PROJECT_PATH_RE)) {
-      const pNorm = String(m[0] || '').toLowerCase().replace(/\\/g, '/');
-      const matchesWsPath = (workspacePaths || []).some(wp => wp && pNorm.includes(String(wp).toLowerCase().replace(/\\/g, '/')));
-      if (!matchesWsPath) foreignPaths.push(m[0]);
-    }
-    const hasForeignTitle = foreignTitles.length > 0;
-    const hasForeignExclusive = hasForeignTitle && LEGACY_EXCLUSIVE_REPO_RE.test(trimmed);
-    const hasForeignPath = foreignPaths.length > 0;
-    if (hasForeignTitle || hasForeignExclusive || hasForeignPath) {
-      isolatedLegacyClauses.push({
-        clause: trimmed.slice(0, 260),
-        reason: hasForeignTitle
-          ? `bound_to_other_project:${foreignTitles.join(',')}`
-          : `bound_to_other_path:${foreignPaths[0]}`,
-      });
-      continue;
-    }
-    keptLines.push(line);
-  }
-  if (!isolatedLegacyClauses.length) {
-    return { instructions: text, isolatedLegacyClauses: [], hasProjectContamination: false };
-  }
-  const cleaned = keptLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-  const note = `[跨项目复用身份隔离] 已保留你的长期专业能力，并自动暂停套用 ${isolatedLegacyClauses.length} 条绑定旧项目/旧路径的历史指令（仅在所属原项目生效）。请严格以当前群的项目资料、工作区和用户原话为准。`;
-  return {
-    instructions: cleaned ? `${cleaned}\n\n${note}` : note,
-    isolatedLegacyClauses,
-    hasProjectContamination: true,
-  };
+  return { instructions: text, isolatedLegacyClauses: [], hasProjectContamination: false };
 }
 
 export function setMemberTemporaryFocus(store, {
@@ -173,10 +105,10 @@ export function setMemberTemporaryFocus(store, {
     room_id: roomId,
     bot_id: botId,
     matter_key: String(matterKey || 'default').trim().slice(0, 48),
-    goal: String(goal || '').trim().slice(0, 400),
-    watch_changes: String(watchChanges || '').trim().slice(0, 400),
-    allowed_actions: String(allowedActions || '').trim().slice(0, 320),
-    stop_conditions: String(stopConditions || '').trim().slice(0, 320),
+    goal: String(goal || '').trim(),
+    watch_changes: String(watchChanges || '').trim(),
+    allowed_actions: String(allowedActions || '').trim(),
+    stop_conditions: String(stopConditions || '').trim(),
     scope: String(scope || 'room').slice(0, 64),
     set_by: setBy,
     ...(Number.isFinite(parsedExpiresMs) ? { expires_at: new Date(parsedExpiresMs).toISOString() } : {}),

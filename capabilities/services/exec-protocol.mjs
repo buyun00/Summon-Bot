@@ -68,12 +68,12 @@ function reportTool(runner, session, live, ev, { opId, launch, emitProgress, pus
     tool: ev.tool || 'cmd',
     phase: ev.phase || 'call',
     status: ev.status || 'running',
-    command: safeCmd.slice(0, 300),
-    text: safeText.slice(0, 600),
+    command: safeCmd,
+    text: safeText,
   });
   runner.onWorkEvent?.(session.id, opId, ['item', ev.itemId || randomUUID(), ev.phase || 'call', ev.status || 'running'], {
     program: launch.programLabel, cwd: launch.cwd, phase: ev.phase, status: ev.status, tool: ev.tool, command: safeCmd,
-    text: typeof ev.text === 'string' ? safeText.slice(0, 8000) : undefined,
+    text: typeof ev.text === 'string' ? safeText : undefined,
   });
 }
 
@@ -103,7 +103,7 @@ function recordOutcome(runner, live, ev, opId, cleanRun, child) {
       ...(reportedEffort ? { reported_effort: reportedEffort } : {}),
     });
   }
-  live.nativeOutcome = { status: ev.status, error: ev.error ? String(cleanRun(String(ev.error))).slice(0, 4000) : null };
+  live.nativeOutcome = { status: ev.status, error: ev.error ? String(cleanRun(String(ev.error))) : null };
   live.drainTimer = setTimeout(() => {
     if (!live.settled) { void terminateTree(child).catch(() => {}); }
   }, 1500);
@@ -148,7 +148,7 @@ function eventHandler(runner, session, live, { opId, launch, writeLog, cleanRun,
         live.hasReadableProgress = true;
         emitProgress(ev.text);
         pushStep(`进展: ${ev.text}`);
-        runner.onObserverSignal?.(session.id, { type: 'progress', opId, text: String(cleanRun(ev.text)).slice(0, 600), phase: ev.phase || null });
+        runner.onObserverSignal?.(session.id, { type: 'progress', opId, text: String(cleanRun(ev.text)), phase: ev.phase || null });
       }
     } else if (ev.type === 'tool') {
       reportTool(runner, session, live, ev, { opId, launch, emitProgress, pushStep, cleanRun });
@@ -158,14 +158,15 @@ function eventHandler(runner, session, live, { opId, launch, writeLog, cleanRun,
       live.pending = live.pending.filter(p => p.id !== ev.id);
       runner.store.save(operationRecords, { id: opId, status: live.stopping ? 'stopping' : live.pending.length ? 'needs_input' : 'running', pending: live.pending });
     } else if (ev.type === 'result' && (typeof ev.text === 'string' && ev.text.trim() || Array.isArray(ev.artifacts) || Array.isArray(ev.files))) {
-      // #10: Preserve engine-reported artifacts/files alongside result text so execution-receipts & TaskObserver receive real deliverable refs!
+      // #10: Preserve full intact engine-reported result text and artifacts/files without silent truncation
       const rawArtifacts = Array.isArray(ev.artifacts) && ev.artifacts.length
         ? ev.artifacts
         : (Array.isArray(ev.files) && ev.files.length ? ev.files : null);
+      const fullResultText = typeof ev.text === 'string' ? String(cleanRun(ev.text)) : '';
       live.finalResult = {
-        text: typeof ev.text === 'string' ? String(cleanRun(ev.text)).slice(0, 32_000) : '',
+        text: fullResultText,
         confirmed: ev.confirmed === true,
-        ...(rawArtifacts ? { artifacts: rawArtifacts.slice(0, 20) } : {}),
+        ...(rawArtifacts ? { artifacts: rawArtifacts } : {}),
       };
     } else if (ev.type === 'outcome' && settled(ev.status)) {
       recordOutcome(runner, live, ev, opId, cleanRun, child);

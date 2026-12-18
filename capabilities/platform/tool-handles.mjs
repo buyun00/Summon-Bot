@@ -122,7 +122,7 @@ export class ToolHandles {
   }
 
   #workspace({ exact, cleaned, wrap, pickUnique }, roomId = null) {
-    if (roomId && /^(?:room|room_workspace|room-workspace|群工作区|群默认工作区)$/i.test(cleaned || exact)) {
+    if (roomId && /^(?:room|room_workspace|room-workspace)$/i.test(cleaned || exact)) {
       return wrap(roomWorkspaceId(roomId));
     }
     const candidateRoomWs = isRoomWorkspaceId(exact) ? exact : (cleaned && isRoomWorkspaceId(cleaned) ? cleaned : null);

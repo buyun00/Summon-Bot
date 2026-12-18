@@ -102,6 +102,20 @@ export class PlatformAccess {
       target,
       control_version: input.controls?.find(value => sameRef(value.target, target))?.control_version ?? version,
     });
+    if (origin?.conversation_kind === 'aux_investigation') {
+      if (!origin.run_id || !Array.isArray(origin.event_ids) || !['room', 'bot', 'platform'].includes(origin.space?.kind) ||
+          typeof origin.space.id !== 'string' || !origin.space.id) {
+        reject('runtime_origin_required', 'An auxiliary investigation invocation must have a host-provided space and run source', 403);
+      }
+      const conversation = {
+        id: origin.conversation_id || keyOf('aux_investigation', actor.id, origin.space.id),
+        kind: 'aux_investigation',
+        bot_id: actor.kind === 'bot' ? actor.id : null,
+        space: origin.space,
+      };
+      const controls = actor.kind === 'bot' ? [control(actor, this.getBot(actor.id).control.control_version)] : [];
+      return { ...input, actor, origin, conversation, session: null, controls, resource_refs: [] };
+    }
     if (actor.kind === 'bot' && (origin?.conversation_kind === 'fast_read' || origin?.conversation_kind === 'deep_engine')) {
       const isDeepEngine = origin.conversation_kind === 'deep_engine';
       if ((!isDeepEngine && !origin.run_id) || !Array.isArray(origin.event_ids) || !['room', 'bot'].includes(origin.space?.kind) ||
@@ -144,11 +158,13 @@ export class PlatformAccess {
     const bot = this.getBot(context.actor.id);
     if (!bot.enabled) reject('bot_paused', 'Bot is paused', 409);
     assertRevision(bot.control.control_version, context.controls.find(item => item.target.kind === 'bot')?.control_version, 'control_version');
-    if (context.conversation?.kind === 'fast_read' || context.conversation?.kind === 'deep_engine') {
-      if (!this.canReadSpace(context.actor, context.conversation.space, context)) {
+    if (context.conversation?.kind === 'fast_read' || context.conversation?.kind === 'deep_engine' || context.conversation?.kind === 'aux_investigation') {
+      if (['room', 'bot'].includes(context.conversation.space?.kind) && !this.canReadSpace(context.actor, context.conversation.space, context)) {
         reject('room_forbidden', context.conversation.kind === 'deep_engine'
           ? 'Room is not available for read-only deep discussion'
-          : 'Room is not available for fast-read intake', 403);
+          : context.conversation.kind === 'aux_investigation'
+            ? 'Room is not available for auxiliary investigation'
+            : 'Room is not available for fast-read intake', 403);
       }
       return context;
     }

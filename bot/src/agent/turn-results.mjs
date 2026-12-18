@@ -60,35 +60,21 @@ function finishResponse(turn, message) {
       .map(part => part.text)
       .join('')
       .trim();
-    const looksIntentionalSilence = !plainText || /^(?:静默|保持静默|无需发言|无需回复|不打扰|已处理|跳过|silent|no reply)[\s。！.!]*$/i.test(plainText);
     const hasOpenWaits = inbox.hasOpenWaits(runId);
-    const claimsAsyncWaitWithoutWait = !hasOpenWaits && Boolean(plainText) && /(?:等待.{0,12}(?:回执|完成|跑完|结果)|已启动.{0,12}(?:后台|会话|执行)|waiting for.{0,20}(?:receipt|session|result))/i.test(plainText);
     const wokenByUser = (turn.boundary?.current || []).some(event => event?.type === 'message' && event.author?.kind === 'user');
     const wokenByUserOrReceipt = wokenByUser || (turn.boundary?.current || []).some(event => event?.type === 'call.receipt' && event.status === 'completed');
-    if (claimsAsyncWaitWithoutWait) {
-      turn.nudgedUnsentCycleKey = turn.currentCycleKey;
-      turn.pendingUnsentCheckMessage = {
-        ...textMessage({
-          type: 'empty_wait_check',
-          note: '你刚才提到正在等待后台会话/回执，但平台核查到你当前并没有任何在途异步等待（open_waits = 0）。若遗漏了派工请立即调用 open_session 启动，若任务已结束请直接通过 send 汇报结果或结束。',
-        }),
-        view_revision: turn.authorizedView,
-        unsent_check: true,
-      };
-      return { action: 'continue' };
-    }
-    // #6: Internal read-only research work conversations intentionally do not have `send`; never nag them to call `send`!
     const isResearchWork = turn.job.conversation?.work_kind === 'research';
-    const needsUnsentNudge = !isResearchWork && (
-      (!hasOpenWaits && (turn.cycleClosedTask || (wokenByUserOrReceipt && plainText.length >= 40)))
-      || (hasOpenWaits && wokenByUser && !turn.cycleDispatchedWork && plainText.length >= 40)
+    // Purely structural check: zero natural-language wordlists or character-length gates.
+    const needsUnsentNudge = !isResearchWork && Boolean(plainText) && (
+      (!hasOpenWaits && (turn.cycleClosedTask || wokenByUserOrReceipt))
+      || (hasOpenWaits && wokenByUser && !turn.cycleDispatchedWork)
     );
-    if (!looksIntentionalSilence && needsUnsentNudge) {
+    if (needsUnsentNudge) {
       turn.nudgedUnsentCycleKey = turn.currentCycleKey;
       turn.pendingUnsentCheckMessage = {
         ...textMessage({
           type: 'unsent_text_check',
-          note: '你刚才输出了一段总结文本，但未调用 send，群里用户看不到。若这是要给用户的回复或任务交付汇报，请立即调用 send（省略 to 默认发本群，带 end_turn:true）发出；若你本意就是保持静默不打扰，请直接回复“静默”结束。',
+          note: '你刚才输出了文本但未调用 send，群里用户看不到。若这是要给用户的回复或汇报，请调用 send（省略 to 默认发本群，带 end_turn:true）发出；若你本意就是保持静默，直接结束即可。',
         }),
         view_revision: turn.authorizedView,
         unsent_check: true,
@@ -141,11 +127,7 @@ function finishRoomTools(turn, message, toolResults) {
           const rec = callRecordsByModelId.get(part.id);
           return ['completed', 'submitted'].includes(rec?.state) && rec.result?.executed !== false && rec.result?.status !== 'room_activity_changed';
         });
-        const emptyWaitClaim = dispatchCalls.length === 0 && !inbox.hasOpenWaits(runId) && sendCalls.some(part => {
-          const txt = String(part.arguments?.message?.text || part.arguments?.text || '');
-          return /(?:等待.{0,12}(?:回执|完成|跑完|结果)|已启动.{0,12}(?:后台|会话|执行)|waiting for.{0,20}(?:receipt|session|result))/i.test(txt);
-        });
-        if (endTurnCandidates.length > 0 && requestedEndTurn && allSendsDelivered && allDispatchesAccepted && !emptyWaitClaim) {
+        if (endTurnCandidates.length > 0 && requestedEndTurn && allSendsDelivered && allDispatchesAccepted) {
           turn.outcome = responseResult(message, completedEvents);
           inbox.putRun({ id: runId, model_outcome: turn.outcome, model_outcome_uses_view: turn.authorizedView });
           job.finishInput();

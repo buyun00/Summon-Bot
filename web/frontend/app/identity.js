@@ -41,8 +41,7 @@ function userProfileAvatarUrl(profile = serverUserProfile()) {
 
 export function userProfileErrorMessage(error, fallback = '操作失败，请稍后重试') {
   const msg = typeof error?.message === 'string' ? error.message.trim() : '';
-  if (msg && /[\u4e00-\u9fff]/.test(msg)) return msg;
-  return fallback;
+  return msg || fallback;
 }
 
 export function ownerIdentity() {

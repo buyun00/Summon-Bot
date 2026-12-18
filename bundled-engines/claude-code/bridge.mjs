@@ -92,7 +92,7 @@ async function run(payload) {
   const errRl = createInterface({ input: child.stderr, crlfDelay: Infinity });
   errRl.on('line', line => {
     if (line.trim()) {
-      stderrTail = (stderrTail ? `${stderrTail}\n${line}` : line).slice(-4000);
+      stderrTail = stderrTail ? `${stderrTail}\n${line}` : line;
       emit('progress', { text: line.slice(0, 400), phase: 'stderr' });
     }
   });
@@ -126,7 +126,7 @@ async function run(payload) {
   child.once('close', (code, signal) => finishExit({ code, signal }));
 
   for await (const line of outRl) {
-    if (!line.trimStart().startsWith('{')) { finalText = (finalText + line + '\n').slice(-16000); continue; }
+    if (!line.trimStart().startsWith('{')) { finalText = finalText + line + '\n'; continue; }
     let frame;
     try { frame = JSON.parse(line); } catch { continue; }
     if (frame.session_id) emit('session', { sessionId: String(frame.session_id) });
@@ -138,7 +138,7 @@ async function run(payload) {
       for (const t of tools) emit('tool', { itemId: t.id, tool: t.name, phase: 'call', status: 'running', command: t.input?.command });
     }
     if (frame.type === 'result') {
-      if (typeof frame.result === 'string') finalText = frame.result.slice(-16000);
+      if (typeof frame.result === 'string') finalText = frame.result;
       if (frame.is_error || (frame.subtype && frame.subtype !== 'success')) {
         resultSucceeded = false;
         error ||= frame.errors?.join?.('\n') || frame.result || frame.subtype;
@@ -158,7 +158,7 @@ async function run(payload) {
   }
   const result = finalText.trim();
   if (result) emit('result', { text: result, confirmed: !error });
-  emit('outcome', stopping ? { status: 'stopped' } : error ? { status: 'failed', error: error.slice(0, 4000) } : { status: 'completed' });
+  emit('outcome', stopping ? { status: 'stopped' } : error ? { status: 'failed', error: String(error) } : { status: 'completed' });
   if (error && !stopping) process.exitCode = 1;
 }
 

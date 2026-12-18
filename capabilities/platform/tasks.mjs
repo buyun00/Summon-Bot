@@ -140,12 +140,22 @@ export class TaskManager {
     const activities = roomActivities ?? (this.platform.runtime?.roomActivities?.(task.room_id, activeSessions) || []);
     const liveness = this.computeTaskLiveness(task, activities, activeTasks, liveForTask);
     const status_label = task.gate?.locked ? '等你确认' : null;
+    const openPrompts = this.platform.room?.listOpenPrompts?.(task.room_id) || [];
+    const has_prompt = openPrompts.some(p => p?.task_id === task.id);
+    const awaiting_user = Boolean(
+      task.gate?.locked
+      || has_prompt
+      || task.status === 'awaiting_user'
+      || steps.some(s => s?.status === 'awaiting_user'),
+    );
     return {
       ...task,
       kind: 'task',
       gate: task.gate ?? null,
       intent: normalizeIntent(task.intent),
       status_label,
+      has_prompt,
+      awaiting_user,
       liveness,
       session_ids: sessionIds,
       sessions,
@@ -308,7 +318,7 @@ export class TaskManager {
     const first = this.evaluateNaturalLanguageRelease({ roomId, task, releaseMessageId, actor });
     if (!first.needs_disambiguation) return first;
 
-    let semanticDecision = 'reject';
+    let semanticDecision = 'unavailable';
     try {
       const disambiguator = this.platform.runtime?.disambiguateGateRelease;
       if (typeof disambiguator === 'function') {
@@ -316,10 +326,11 @@ export class TaskManager {
           roomId,
           task,
           message: first.message,
+          lockedTasks: first.locked_tasks || null,
         });
       }
     } catch {
-      semanticDecision = 'reject';
+      semanticDecision = 'unavailable';
     }
     return this.evaluateNaturalLanguageRelease({ roomId, task, releaseMessageId, actor, semanticDecision });
   }
@@ -542,16 +553,22 @@ export class TaskManager {
     const plan = taskPlan(args, existing, {
       ...details, actor, room, nowIso, hasLiveSessions: task => this.taskHasLiveSessions(task),
     });
-    // #20: Block Bots from closing a task while an unresolved contested direction objection specifically bound to this goal is active!
+    // #20: Block Bots from closing a task while an active unresolved contested/user-objected proposal for this goal exists (ignoring superseded stop_epoch proposals).
     if (plan.status === 'completed' && actor.kind === 'bot' && existing?.id && this.platform.cognitionStore?.listDecisions) {
-      const contestedForTask = this.platform.cognitionStore.listDecisions({ room_id: roomId, goal_id: existing.id, limit: 12 })
-        .find(d => d && d.decision_type === 'proposal' && d.proposal_status === 'contested');
+      const liveStopEpoch = this.platform.deliveries?.roomStopEpoch?.(roomId);
+      const contestedForTask = this.platform.cognitionStore.listDecisions({ room_id: roomId, goal_id: existing.id, limit: null })
+        .find(d => {
+          if (!d || d.decision_type !== 'proposal') return false;
+          if (Number.isSafeInteger(liveStopEpoch) && Number.isSafeInteger(d.stop_epoch) && d.stop_epoch < liveStopEpoch) return false;
+          const hasUnresolvedUserObj = (d.objections || []).some(o => !o.resolved && o.actor_kind === 'user');
+          return d.proposal_status === 'contested' || hasUnresolvedUserObj;
+        });
       if (contestedForTask) {
         reject(
           'proposal_contested',
           `目标「${existing.title}」仍存在未解决的方向异议（${contestedForTask.ai_introduced_choice}），暂不可直接结案；请先消解异议或取得用户拍板后再完成。`,
           409,
-          { proposal_id: contestedForTask.id, objections: (contestedForTask.objections || []).slice(-3) },
+          { proposal_id: contestedForTask.id, objections: (contestedForTask.objections || []).filter(o => !o.resolved) },
         );
       }
     }

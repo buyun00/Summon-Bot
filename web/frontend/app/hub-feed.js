@@ -71,8 +71,8 @@ export function collectHubLiveItems() {
 export function isLegacySupersededHubCard(message) {
   const card = message?.card;
   if (!card) return false;
+  if (card.superseded === true) return true;
   if (card.kind === 'idea') return true;
-  if (card.kind === 'relay' && ['待确认', '等你回复'].includes(card.badge)) return true;
   return false;
 }
 

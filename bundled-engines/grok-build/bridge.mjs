@@ -40,8 +40,8 @@ async function run(payload) {
     const errRl = createInterface({ input: child.stderr, crlfDelay: Infinity });
     errRl.on('line', line => {
       if (line.trim()) {
-        stderrTail = (stderrTail ? `${stderrTail}\n${line}` : line).slice(-4000);
-        emit('progress', { text: line.slice(0, 4000), phase: 'stderr' });
+        stderrTail = stderrTail ? `${stderrTail}\n${line}` : line;
+        emit('progress', { text: line.slice(0, 400), phase: 'stderr' });
       }
     });
 
@@ -52,20 +52,20 @@ async function run(payload) {
 
     const outRl = createInterface({ input: child.stdout, crlfDelay: Infinity });
     for await (const line of outRl) {
-      if (!line.trimStart().startsWith('{')) { finalText = (finalText + line + '\n').slice(-16000); continue; }
+      if (!line.trimStart().startsWith('{')) { finalText = finalText + line + '\n'; continue; }
       let frame;
       try { frame = JSON.parse(line); } catch { continue; }
       const sid = frame.sessionId || frame.session_id;
       if (typeof sid === 'string' && sid) emit('session', { sessionId: sid });
-      if (frame.type === 'text' && typeof frame.data === 'string') deltas = (deltas + frame.data).slice(-16000);
-      if (frame.type === 'final_assistant_message') finalText = String(frame.text ?? frame.data ?? '').slice(-16000);
+      if (frame.type === 'text' && typeof frame.data === 'string') deltas = deltas + frame.data;
+      if (frame.type === 'final_assistant_message') finalText = String(frame.text ?? frame.data ?? '');
       if (frame.type === 'tool_call') {
         deltas = '';
         emit('progress', { text: String(frame.title || frame.toolName || 'tool').slice(0, 400) });
         emit('tool', { itemId: frame.toolCallId, tool: frame.toolName, phase: 'call', status: frame.status || 'running', command: frame.command ?? frame.input?.command, text: frame.title });
       }
       if (frame.type === 'result') {
-        if (typeof frame.result === 'string') finalText = frame.result.slice(-16000);
+        if (typeof frame.result === 'string') finalText = frame.result;
         if (frame.is_error) error ||= frame.errors?.join?.('\n') || frame.result || 'Grok returned an error';
       }
       if (frame.type === 'error' && frame.message) error ||= String(frame.message);
@@ -78,7 +78,7 @@ async function run(payload) {
     }
     const result = (finalText || deltas).trim();
     if (result) emit('result', { text: result, confirmed: !error });
-    emit('outcome', stopping ? { status: 'stopped' } : error ? { status: 'failed', error: error.slice(0, 4000) } : { status: 'completed' });
+    emit('outcome', stopping ? { status: 'stopped' } : error ? { status: 'failed', error: String(error) } : { status: 'completed' });
     if (error && !stopping) process.exitCode = 1;
   } finally {
     activeChild = null;

@@ -256,6 +256,7 @@ export class HostSettings {
       const isImport = stage === 'import';
       let skippedUnchanged = 0;
       const importedDocs = [];
+      const failedImports = [];
       for (const proj of deep.projects || []) {
         const kept = [];
         for (const ex of proj.session_excerpts || []) {
@@ -274,7 +275,7 @@ export class HostSettings {
           const rawName = String(proj.name || proj.path || 'project').trim();
           const slug = rawName
             .toLowerCase()
-            .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '-')
+            .replace(/[^\p{L}\p{N}_-]+/gu, '-')
             .replace(/^-+|-+$/g, '')
             .slice(0, 48) || 'project';
           const docPath = `projects/${slug}/imported-history.md`;
@@ -287,7 +288,7 @@ export class HostSettings {
           for (const ex of kept) {
             const header = `## ${ex.source} (${ex.updated_at || nowIso})`;
             const cov = ex.coverage ? `> 覆盖范围：${ex.coverage.read_range || 'unknown'}｜双向：${ex.coverage.bidirectional ? '是' : '否'}` : '';
-            const turnLines = (ex.turns || []).slice(0, 24).map(t => `- **${t.role === 'assistant' ? '助手' : '用户'}**：${String(t.text || '').replace(/\r?\n/g, ' ').trim()}`);
+            const turnLines = (ex.turns || []).map(t => `- **${t.role === 'assistant' ? '助手' : '用户'}**：${String(t.text || '').replace(/\r?\n/g, ' ').trim()}`);
             if (turnLines.length) {
               sectionBlocks.push([header, cov, ...turnLines].filter(Boolean).join('\n'));
             }
@@ -309,7 +310,14 @@ export class HostSettings {
                   read_range: ex.coverage?.read_range || 'unknown',
                 };
               }
-            } catch {}
+            } catch (err) {
+              failedImports.push({
+                project: rawName,
+                doc_path: docPath,
+                code: err?.code || 'knowledge_write_failed',
+                message: err?.message || String(err),
+              });
+            }
           }
         }
       }
@@ -326,6 +334,7 @@ export class HostSettings {
         mode: isImport ? 'content_import' : 'deep_read',
         ...(onlyChanged ? { skipped_unchanged_sources: skippedUnchanged } : {}),
         ...(isImport ? { imported_docs: importedDocs } : {}),
+        ...(failedImports.length ? { failed_imports: failedImports } : {}),
         ...deep,
       };
     }

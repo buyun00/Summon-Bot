@@ -194,7 +194,7 @@ export class Executions {
 
   async read(target, context, args = {}) {
     const record = this.requireReadable(target, context);
-    const observation = await this.inspect(target, record, { cursor: args.cursor, limit: args.limit, modelPage: context.actor.kind === 'bot' });
+    const observation = await this.inspect(target, record, { cursor: args.cursor, limit: args.limit, lines: args.lines, modelPage: context.actor.kind === 'bot' });
     const current = this.requireReadable(target, context);
     const safe = observation.safe_to_disconnect;
     if (target.kind === 'session' && current.control.state === 'paused' && current.control.stop_status !== 'stopped' &&
@@ -307,10 +307,12 @@ export class Executions {
     });
     const target = { kind: 'session', id: session.id };
     let facts;
+    let proposalNotices = [];
     try {
       let started = false;
       const beforeSubmit = () => {
-        opening.assertCanStart(this, target, context);
+        const notices = opening.assertCanStart(this, target, context);
+        if (Array.isArray(notices) && notices.length) proposalNotices = notices;
         if (started) return;
         this.bindSubmission(call.id, session, context);
         started = true;
@@ -346,7 +348,7 @@ export class Executions {
       this.failedSubmission(session, call.id, error);
       throw error;
     }
-    return opening.openingReceipt(this, target, context, call, facts);
+    return opening.openingReceipt(this, target, context, call, facts, proposalNotices);
   }
 
   bindSubmission(callId, session, context) {
@@ -393,7 +395,7 @@ export class Executions {
       reject('updating', 'New execution input is temporarily paused', 503, { dispatch_status: blockRecord });
     }
 
-    const { sessionRoomId, capturedGoalRevision, lockedGateAtPrep } = submission.authorizeInput(this, args, context, {
+    const { sessionRoomId, capturedGoalRevision, lockedGateAtPrep, proposalNotices } = submission.authorizeInput(this, args, context, {
       target, kind, current, release_message_id,
     });
     if (lockedGateAtPrep) {
@@ -460,7 +462,13 @@ export class Executions {
         ? { ...result, delivered_goal_revision: Math.max(current.delivered_goal_revision ?? 0, preparedGoalRevision) }
         : result;
       const facts = this.applyResponse(target.kind === 'session' ? current : null, call.id, enrichedResult);
-      return { ...facts, call_id: call.id, target, execution_ref: target };
+      return {
+        ...facts,
+        call_id: call.id,
+        target,
+        execution_ref: target,
+        ...(proposalNotices?.length ? { proposal_notices: proposalNotices } : {}),
+      };
     } catch (error) {
       this.failedSubmission(target.kind === 'session' ? current : null, call.id, error);
       throw error;

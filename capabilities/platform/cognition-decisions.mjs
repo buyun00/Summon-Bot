@@ -14,9 +14,9 @@ export function upsertOpenQuestion(cognition, input = {}) {
           ['open', 'waiting'].includes(q.status)
           && (q.room_id || null) === (input.room_id || null)
           && q.decision_impact.toLowerCase() === decisionImpact.toLowerCase());
-    const relatedCases = [...new Set([...(existing?.related_case_ids || []), ...(input.related_case_ids || [])])].slice(-20);
-    const counterexamples = [...new Set([...(existing?.counterexample_ids || []), ...(input.counterexample_ids || [])])].slice(-20);
-    const tags = [...new Set([...(existing?.capability_tags || []), ...(input.capability_tags || [])])].slice(0, 16);
+    const relatedCases = [...new Set([...(existing?.related_case_ids || []), ...(input.related_case_ids || [])])];
+    const counterexamples = [...new Set([...(existing?.counterexample_ids || []), ...(input.counterexample_ids || [])])];
+    const tags = [...new Set([...(existing?.capability_tags || []), ...(input.capability_tags || [])])];
     const evidenceVersion = input.bump_evidence === true
       ? ((existing?.evidence_version || 1) + 1)
       : (input.evidence_version ?? existing?.evidence_version ?? 1);
@@ -103,7 +103,7 @@ export function recordDecision(cognition, input = {}) {
     question_id: input.question_id || null,
     tension_id: input.tension_id || null,
     evidence_version: Number.isSafeInteger(Number(input.evidence_version)) ? Number(input.evidence_version) : null,
-    allowed_options: Array.isArray(input.allowed_options) ? input.allowed_options.slice(0, 12) : [],
+    allowed_options: Array.isArray(input.allowed_options) ? input.allowed_options : [],
     chosen_option: cleanShort(input.chosen_option || 'wait', 120),
     stop_reason: input.stop_reason ? cleanShort(input.stop_reason, 220) : null,
     rationale: redactText(input.rationale || '', 800),
@@ -168,7 +168,7 @@ export function recordDecisionOutcome(cognition, decisionId, {
     const saved = cognition.store.save(decisionRecords, {
       id: current.id,
       // Never overwrite current.prediction!
-      outcomes: outcomes.slice(-20),
+      outcomes,
       calibrated_confidence: calibrated,
       updated_at: nowIso,
     });
@@ -203,13 +203,13 @@ export function recordDecisionOutcome(cognition, decisionId, {
   });
 }
 
-export function listDecisions(cognition, { room_id = null, decision_type = null, goal_id = null, limit = 50 } = {}) {
-  return cognition.store.list(decisionRecords)
+export function listDecisions(cognition, { room_id = null, decision_type = null, goal_id = null, limit = null } = {}) {
+  const sorted = cognition.store.list(decisionRecords)
     .filter(d => (!room_id || d.room_id === room_id)
       && (!decision_type || d.decision_type === decision_type)
       && (!goal_id || d.goal_id === goal_id))
-    .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
-    .slice(0, limit);
+    .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+  return Number.isFinite(limit) && limit > 0 ? sorted.slice(0, limit) : sorted;
 }
 
 export function hasCompletedShadow(cognition, problemId, evidenceVersion = 1) {
@@ -249,16 +249,16 @@ export function recordProposalDecision(cognition, input = {}) {
         : 'partial_sample'),
   };
   const affectedOperations = Array.isArray(input.affected_operations)
-    ? input.affected_operations.map(op => cleanShort(String(op || ''), 120)).filter(Boolean).slice(0, 12)
+    ? input.affected_operations.map(op => cleanShort(String(op || ''))).filter(Boolean)
     : [];
   const alternatives = Array.isArray(input.alternatives)
     ? input.alternatives.map(alt => (typeof alt === 'string'
-      ? { summary: cleanShort(alt, 260), by_bot_id: input.proposed_by_bot_id || null }
+      ? { summary: cleanShort(alt), by_bot_id: input.proposed_by_bot_id || null }
       : {
-          summary: cleanShort(alt?.summary || '', 260),
+          summary: cleanShort(alt?.summary || ''),
           by_bot_id: alt?.by_bot_id || null,
           message_id: alt?.message_id || null,
-        })).filter(a => a.summary).slice(0, 8)
+        })).filter(a => a.summary)
     : [];
 
   let openQuestionId = input.question_id || null;
@@ -350,7 +350,7 @@ export function addDecisionObjection(cognition, decisionIdOrInput, maybeInput = 
           authorization_scope: 'partial_sample',
         },
         impact_scope: IMPACT_SCOPES.has(input.impact_scope) ? input.impact_scope : 'broad_engineering',
-        affected_operations: Array.isArray(input.affected_operations) ? input.affected_operations.slice(0, 12) : [],
+        affected_operations: Array.isArray(input.affected_operations) ? input.affected_operations : [],
         alternatives: [],
         public_message_id: input.message_id || null,
         proposed_by_bot_id: null,
@@ -400,13 +400,14 @@ export function addDecisionObjection(cognition, decisionIdOrInput, maybeInput = 
       openQuestionId = oq?.id || openQuestionId;
     } catch {}
 
+    const nextStatus = current.proposal_status === 'rejected' ? 'rejected' : 'contested';
     const saved = cognition.store.save(decisionRecords, {
       id: current.id,
       question_id: openQuestionId,
-      proposal_status: 'contested',
+      proposal_status: nextStatus,
       ...(objEntry.actor_kind === 'user' ? { user_approved_execution: false } : {}),
-      objections: objections.slice(-20),
-      alternatives: alternatives.slice(-12),
+      objections,
+      alternatives,
       updated_at: nowIso,
     });
     cognition.emit('cognition', { action: 'proposal_objected', id: saved.id, room_id: saved.room_id, goal_id: saved.goal_id });
@@ -511,11 +512,18 @@ export function addDecisionFeedback(cognition, decisionId, {
       ? authorization_scope
       : null;
 
+    const isUserRejected = current.proposal_status === 'rejected';
     if (cleanVerdict === 'reject') {
-      nextStatus = source_kind === 'user_decision' ? 'rejected' : 'contested';
-      if (source_kind === 'user_decision') userApprovedExecution = false;
+      if (source_kind === 'user_decision') {
+        nextStatus = 'rejected';
+        userApprovedExecution = false;
+      } else if (!isUserRejected) {
+        nextStatus = 'contested';
+      }
     } else if (cleanVerdict === 'object') {
-      nextStatus = 'contested';
+      if (!isUserRejected || source_kind === 'user_decision') {
+        nextStatus = isUserRejected ? 'rejected' : 'contested';
+      }
       if (source_kind === 'user_decision') userApprovedExecution = false;
       objections.push({
         id: `obj_${randomUUID().slice(0, 8)}`,
@@ -528,8 +536,10 @@ export function addDecisionFeedback(cognition, decisionId, {
         created_at: nowIso,
       });
     } else if (cleanVerdict === 'revise') {
-      priorChoices.push({ choice: nextChoice, replaced_at: nowIso, by: actor_id || source_kind });
-      nextChoice = cleanShort(revised_choice, 360);
+      if (source_kind === 'user_decision' || !isUserRejected) {
+        priorChoices.push({ choice: nextChoice, replaced_at: nowIso, by: actor_id || source_kind });
+        nextChoice = cleanShort(revised_choice);
+      }
       if (source_kind === 'user_decision') {
         for (const o of objections) o.resolved = true;
         if (requestedAuthScope === 'discuss_only') {
@@ -540,12 +550,16 @@ export function addDecisionFeedback(cognition, decisionId, {
           nextStatus = 'revised';
           userApprovedExecution = false;
           nextOriginalUserReq = { ...(nextOriginalUserReq || {}), authorization_scope: 'partial_sample' };
-        } else {
+        } else if (requestedAuthScope === 'full_execute') {
           nextStatus = 'approved';
           userApprovedExecution = true;
           nextOriginalUserReq = { ...(nextOriginalUserReq || {}), authorization_scope: 'full_execute' };
+        } else {
+          // Omitted optional authorization_scope MUST strictly preserve the existing authorization scope without silent escalation!
+          const existingScope = nextOriginalUserReq?.authorization_scope || 'partial_sample';
+          nextStatus = existingScope === 'full_execute' || userApprovedExecution ? 'approved' : 'revised';
         }
-      } else if (current.original_user_request?.authorization_scope !== 'discuss_only' && !objections.some(o => !o.resolved && o.actor_kind === 'user')) {
+      } else if (!isUserRejected && current.original_user_request?.authorization_scope !== 'discuss_only' && !objections.some(o => !o.resolved && o.actor_kind === 'user')) {
         // Peer or sample-backed revision still needs clean state: resolves bot-only objections if backed by sample evidence, otherwise enters revised (non-broad-escalating) or stays contested if unresolved objections exist
         if (source_kind === 'sample_evidence' || source_kind === 'tool_result') {
           for (const o of objections) {
@@ -566,12 +580,15 @@ export function addDecisionFeedback(cognition, decisionId, {
         } else if (requestedAuthScope === 'partial_sample') {
           userApprovedExecution = false;
           nextOriginalUserReq = { ...(nextOriginalUserReq || {}), authorization_scope: 'partial_sample' };
-        } else {
+        } else if (requestedAuthScope === 'full_execute') {
           userApprovedExecution = true;
           nextOriginalUserReq = { ...(nextOriginalUserReq || {}), authorization_scope: 'full_execute' };
+        } else if (nextOriginalUserReq?.authorization_scope === 'full_execute') {
+          userApprovedExecution = true;
         }
       } else if (source_kind === 'sample_evidence' || source_kind === 'tool_result') {
-        if (current.original_user_request?.authorization_scope !== 'discuss_only') {
+        const hasUnresolvedUserObj = objections.some(o => !o.resolved && o.actor_kind === 'user');
+        if (current.proposal_status !== 'rejected' && current.original_user_request?.authorization_scope !== 'discuss_only' && !hasUnresolvedUserObj) {
           nextStatus = 'approved';
           for (const o of objections) {
             if (o.actor_kind !== 'user') o.resolved = true;
@@ -588,14 +605,14 @@ export function addDecisionFeedback(cognition, decisionId, {
 
     const saved = cognition.store.save(decisionRecords, {
       id: current.id,
-      chosen_option: cleanShort(nextChoice, 160),
+      chosen_option: cleanShort(nextChoice),
       ai_introduced_choice: nextChoice,
-      prior_choices: priorChoices.slice(-8),
+      prior_choices: priorChoices,
       proposal_status: nextStatus,
       user_approved_execution: userApprovedExecution,
       ...(nextOriginalUserReq ? { original_user_request: nextOriginalUserReq } : {}),
-      objections: objections.slice(-20),
-      independent_feedback: feedbackList.slice(-20),
+      objections,
+      independent_feedback: feedbackList,
       updated_at: nowIso,
     });
 
@@ -648,7 +665,7 @@ export function reopenDecisionsForGoal(cognition, {
       const saved = cognition.store.save(decisionRecords, {
         id: dec.id,
         proposal_status: rejectDirection ? 'rejected' : 'contested',
-        independent_feedback: fb.slice(-20),
+        independent_feedback: fb,
         updated_at: nowIso,
       });
       reopened.push(saved);
@@ -725,6 +742,7 @@ export function checkExecutionProposalBoundary(cognition, {
     d && d.decision_type === 'proposal' && d.room_id === roomId,
   );
   const currentStopEpoch = Number.isSafeInteger(liveStopEpoch) ? liveStopEpoch : null;
+  const notices = [];
   for (const p of proposals) {
     // Ignore proposals superseded by a room stop epoch reset
     if (currentStopEpoch !== null && Number.isSafeInteger(p.stop_epoch) && p.stop_epoch < currentStopEpoch) continue;
@@ -733,7 +751,7 @@ export function checkExecutionProposalBoundary(cognition, {
     if (p.goal_id && goalId && p.goal_id !== goalId) continue;
     if (p.goal_id && !goalId) continue;
 
-    // Discuss-only authorization blocks ALL write executions (including sample_scope!) until verified user approval
+    // 4a. Hard user boundary: discuss_only blocks ALL write executions (including sample_scope) until verified user approval
     if (p.original_user_request?.authorization_scope === 'discuss_only' && !p.user_approved_execution) {
       return {
         allowed: false,
@@ -746,7 +764,7 @@ export function checkExecutionProposalBoundary(cognition, {
       };
     }
 
-    // Rejected proposals block continuing broad execution on the same goal_revision unless a newer goal_revision, sample exploration, or in-flight brake/steer supersedes it
+    // 4b. Hard user boundary: rejected proposals block continuing broad execution on the same goal_revision unless superseded
     if (p.proposal_status === 'rejected') {
       const movedToNewerGoalRev = Number.isSafeInteger(liveGoalRevision) && Number.isSafeInteger(p.goal_revision) && liveGoalRevision > p.goal_revision;
       if (!movedToNewerGoalRev && !isSample && !experimentId && !isInFlightSteer) {
@@ -766,36 +784,62 @@ export function checkExecutionProposalBoundary(cognition, {
     // Bounded local sample / experiment is allowed once discuss_only is cleared
     if (isSample === true || Boolean(experimentId)) continue;
 
-    // #3: Allow owning Bot (or interrupt:true) to steer/brake an ALREADY-RUNNING session in place when a proposal becomes contested,
-    // so live engineering can immediately narrow scope or pivot without lifting open_session / next expansion blocks!
+    // Allow owning Bot (or interrupt:true) to steer/brake an ALREADY-RUNNING session in place when contested
     if (isInFlightSteer === true && p.proposal_status === 'contested') continue;
 
-    // #4: Separate scheme feasibility (proposal_status) from user authorization scope (partial_sample)!
-    // Even if sample_evidence proved feasibility (proposal_status==='approved'), partial_sample STILL requires real user_approved_execution before expanding to full engineering!
     const isBroad = BROAD_IMPACT_SCOPES.has(p.impact_scope || 'broad_engineering');
     const partialNeedsUserExpansion = p.original_user_request?.authorization_scope === 'partial_sample' && !p.user_approved_execution;
-    if (isBroad && (['pending_review', 'contested'].includes(p.proposal_status) || partialNeedsUserExpansion)) {
-      const sameTurn = Boolean(turnId && p.proposed_turn_id && turnId === p.proposed_turn_id);
-      const isContested = p.proposal_status === 'contested';
-      const isScopeLimited = !isContested && p.proposal_status === 'approved' && partialNeedsUserExpansion;
+    const unresolvedUserObjections = (p.objections || []).filter(o => !o.resolved && o.actor_kind === 'user');
+
+    // 4c. Hard user boundaries: explicit partial_sample scope limit or unresolved user objection
+    if (isBroad && partialNeedsUserExpansion) {
       return {
         allowed: false,
-        code: isScopeLimited ? 'authorization_sample_only' : (isContested ? 'proposal_contested' : 'proposal_review_pending'),
-        reason: isScopeLimited
-          ? `方案「${p.ai_introduced_choice}」虽已获小样验证，但用户当前仅授权局部小样（partial_sample），尚未授权扩大到全面工程；请先向用户展示小样结果取得放行（或以 sample_scope:true 继续完善小样）。`
-          : isContested
-            ? `关键提议「${p.ai_introduced_choice}」存在未解决的同伴异议（${(p.objections || []).length} 条），暂缓扩大到全面工程写入；可先用 access:"read" 调研、用 sample_scope:true 做局部小样验证、用 send_input(kind:"steer") 收缩在途会话，或在群内消解异议后再扩围。`
-            : `关键提议「${p.ai_introduced_choice}」尚在等待独立同伴意见、小样结果或用户取舍（${sameTurn ? '同一决策轮次内不可提议后立即大面积施工，' : ''}换其他成员或向既有会话追加大单同样受此约束）；可先做只读调研（access:"read"）或局部小样（sample_scope:true）。`,
+        code: 'authorization_sample_only',
+        reason: `方案「${p.ai_introduced_choice}」当前仅获局部小样授权（partial_sample），尚未取得用户扩围至全面工程的放行；请先向用户展示小样结果取得放行（或以 sample_scope:true 继续完善小样）。`,
         proposal_id: p.id,
         proposal_status: p.proposal_status,
         impact_scope: p.impact_scope,
         ai_introduced_choice: p.ai_introduced_choice,
         affected_operations: p.affected_operations || [],
-        objections: (p.objections || []).slice(-4),
+        objections: p.objections || [],
         public_message_id: p.public_message_id || null,
-        same_turn_blocked: sameTurn,
       };
     }
+    if (isBroad && unresolvedUserObjections.length > 0) {
+      return {
+        allowed: false,
+        code: 'proposal_contested',
+        reason: `关键提议「${p.ai_introduced_choice}」存在未解决的用户异议（${unresolvedUserObjections.length} 条），暂缓扩大到全面工程写入；请先响应用户异议或以 sample_scope:true 做局部验证。`,
+        proposal_id: p.id,
+        proposal_status: p.proposal_status,
+        impact_scope: p.impact_scope,
+        ai_introduced_choice: p.ai_introduced_choice,
+        affected_operations: p.affected_operations || [],
+        objections: unresolvedUserObjections,
+        public_message_id: p.public_message_id || null,
+      };
+    }
+
+    // 4d. Soft notice (NOT hard block!) for AI-internal pending_review / same_turn / bot-only contested proposals when user already authorized execution
+    if (isBroad && ['pending_review', 'contested'].includes(p.proposal_status)) {
+      const sameTurn = Boolean(turnId && p.proposed_turn_id && turnId === p.proposed_turn_id);
+      const isContested = p.proposal_status === 'contested';
+      notices.push({
+        code: isContested ? 'proposal_peer_objection_notice' : 'proposal_review_pending_notice',
+        proposal_id: p.id,
+        proposal_status: p.proposal_status,
+        impact_scope: p.impact_scope,
+        ai_introduced_choice: p.ai_introduced_choice,
+        affected_operations: p.affected_operations || [],
+        objections: (p.objections || []).filter(o => !o.resolved),
+        public_message_id: p.public_message_id || null,
+        same_turn: sameTurn,
+        message: isContested
+          ? `软提醒：提议「${p.ai_introduced_choice}」存在未解决的同伴异议（${(p.objections || []).filter(o => !o.resolved).length} 条）；平台已放行但请评估是否需要先响应异议、收敛范围或做局部小样。`
+          : `软提醒：提议「${p.ai_introduced_choice}」尚未收齐独立同伴反馈${sameTurn ? '（与提议在同一轮次内）' : ''}；平台已放行但请自行权衡是否值得先听同伴意见或先做局部小样再大面积推进。`,
+      });
+    }
   }
-  return { allowed: true };
+  return notices.length ? { allowed: true, notices } : { allowed: true };
 }

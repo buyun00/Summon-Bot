@@ -2,9 +2,6 @@ import { keyOf, reject } from './contract.mjs';
 import { gateVerificationCacheRecords } from './cognition-store.mjs';
 import { taskRecords } from './task-records.mjs';
 
-const GATE_NEGATIVE_OR_QUESTION_RE = /(不同意|不批准|不通过|不放行|暂不|先不|别急|别动|别做|拒绝|否决|反对|退回|打回|不是|不要|不行|不对|先别|别继续|先停|暂停|取消|算了|改一下|重新|修改|调整|再议|稍后|缓一缓|等等|进度如何|怎么样了|到哪一步|我先看看|先看看|先等等|等一下|\bno\b|\bnot\b|\bnope\b|\breject|\bdeny|\bdecline|\brefuse|\bdon'?t\b|\bdo not\b|\bhold\b|\bwait\b|\bstop\b|\bcancel\b|\bpause\b|status\?|[？?]\s*$)/iu;
-const GATE_CLEAR_AFFIRMATIVE_RE = /^(?:(?:好|好的|可以|没问题|同意|批准|放行|通过|确认|继续|继续吧|继续下一阶段|推进下一阶段|进入下一阶段|按这个做|就这么做|开始下一阶段|ok|okay|lgtm|approved|approve|proceed|go ahead|continue|looks good)[！!。.,，\s]*)+$/iu;
-
 function promptError(room, msg, task) {
   const pr = msg.promptResponse;
   if (pr.skipped === true) {
@@ -24,30 +21,29 @@ function promptError(room, msg, task) {
   }
 }
 
-function targetError(room, lockedTasks, msg, task, text) {
+function targetCheck(room, lockedTasks, msg, task) {
   if (msg.taskId && msg.taskId !== task.id) {
-    return { approved: false, code: 'release_wrong_target', reason: 'Message is bound to a different task' };
+    return { error: { approved: false, code: 'release_wrong_target', reason: 'Message is bound to a different task' } };
   }
-  if (lockedTasks.length > 1) {
-    const lower = text.toLowerCase();
-    const matchesTask = t => {
-      if (msg.taskId && msg.taskId === t.id) return true;
-      if (msg.promptResponse && msg.replyTo) {
-        const replied = room?.getMessage?.(msg.replyTo);
-        if (replied?.taskId === t.id) return true;
-      }
-      const shortId = t.id.slice(0, 8).toLowerCase();
-      if (lower.includes(shortId)) return true;
-      const titleClean = String(t.title || '').trim().toLowerCase();
-      if (titleClean.length >= 2 && lower.includes(titleClean)) return true;
-      if (t.gate?.label && lower.includes(String(t.gate.label).trim().toLowerCase())) return true;
-      return false;
-    };
-    const matched = lockedTasks.filter(matchesTask);
-    if (matched.length !== 1 || matched[0].id !== task.id) {
-      return { approved: false, code: 'release_ambiguous_target', reason: 'Multiple locked stage gates exist; message does not uniquely identify this target' };
-    }
+  const replied = msg.replyTo ? room?.getMessage?.(msg.replyTo) : null;
+  const repliedTaskId = replied?.taskId || replied?.prompt?.task_id || null;
+  if (repliedTaskId && repliedTaskId !== task.id) {
+    return { error: { approved: false, code: 'release_wrong_target', reason: 'Replied message belongs to a different task' } };
   }
+  const uniquelyAnchored = Boolean(
+    lockedTasks.length <= 1
+    || msg.taskId === task.id
+    || repliedTaskId === task.id,
+  );
+  return {
+    error: null,
+    multiLockCandidates: uniquelyAnchored ? null : lockedTasks.map(t => ({
+      id: t.id,
+      title: t.title,
+      stage_label: t.gate?.label || t.gate?.reason || '',
+      locked_at: t.gate?.locked_at || null,
+    })),
+  };
 }
 
 function promptAnswer(pr, text) {
@@ -70,21 +66,33 @@ if (text) answerParts.push(text);
   return answerParts.join(' ').trim();
 }
 
-function judgeMessage(msg, text, semanticDecision, cacheKey) {
+function judgeMessage(msg, text, semanticDecision, cacheKey, lockedTasks = null) {
   const pr = msg.promptResponse;
+  if (!lockedTasks && (pr?.approved === true || pr?.action === 'approve')) return 'approve';
+  if (pr?.approved === false || ['reject', 'cancel', 'deny', 'decline'].includes(pr?.action)) return 'reject';
   const answer = pr ? promptAnswer(pr, text) : text;
-  if (!answer || GATE_NEGATIVE_OR_QUESTION_RE.test(answer)) return 'reject';
-  if (pr?.approved === true || pr?.action === 'approve' || GATE_CLEAR_AFFIRMATIVE_RE.test(answer)) return 'approve';
+  if (!answer) return 'reject';
   if (semanticDecision === 'approve' || semanticDecision === 'reject') return semanticDecision;
+  if (semanticDecision === 'unavailable') {
+    return {
+      approved: false,
+      unavailable: true,
+      code: 'release_verification_unavailable',
+      reason: 'Semantic gate verification is currently unavailable; stage gate remains locked and may be retried later',
+    };
+  }
   return {
     approved: false,
     needs_disambiguation: true,
     code: 'release_needs_disambiguation',
     cache_key: cacheKey,
     message: pr ? { ...msg, content: answer } : msg,
-    reason: pr
-      ? 'Prompt response wording requires lightweight semantic disambiguation before unlocking the gate'
-      : 'User message wording requires lightweight semantic disambiguation before unlocking the gate',
+    ...(lockedTasks ? { locked_tasks: lockedTasks } : {}),
+    reason: lockedTasks
+      ? 'Multiple locked stage gates exist; semantic verification is required to confirm this specific target'
+      : (pr
+        ? 'Prompt response wording requires semantic verification before unlocking the gate'
+        : 'User message requires semantic verification before unlocking the gate'),
   };
 }
 
@@ -127,16 +135,16 @@ export function evaluateRelease(platform, tasksInRoom, { roomId, task, releaseMe
     if (invalid) return invalid;
   }
   const locked = tasksInRoom(roomId).filter(t => t.gate?.locked);
-  const mismatch = targetError(platform.room, locked, msg, task, text);
-  if (mismatch) return mismatch;
+  const { error: targetMismatch, multiLockCandidates } = targetCheck(platform.room, locked, msg, task);
+  if (targetMismatch) return targetMismatch;
 
   const msgVersion = msg.updatedAt || msg.createdAt || 'v1';
-  const cacheKey = keyOf('gate-judge', cleanMsgId, msgVersion, task.gate.gate_id, task.goal_revision || 1);
+  const cacheKey = keyOf('gate-judge', cleanMsgId, msgVersion, task.gate.gate_id, task.goal_revision || 1, multiLockCandidates ? locked.map(t => t.id).sort().join(',') : 'single');
   const cached = platform.store.get(gateVerificationCacheRecords, cacheKey);
 
   let verdict = cached?.verdict || null;
   if (!verdict) {
-    verdict = judgeMessage(msg, text, semanticDecision, cacheKey);
+    verdict = judgeMessage(msg, text, semanticDecision, cacheKey, multiLockCandidates);
     if (typeof verdict !== 'string') return verdict;
     platform.store.save(gateVerificationCacheRecords, {
       id: cacheKey,
@@ -185,7 +193,7 @@ export function consumeEvidence(store, liveTask, evaluated, releaseMessageId, ac
     goal_revision: liveTask.goal_revision || 1,
     consumed_at: nowIso,
   });
-  const consumedList = [...new Set([...(liveTask.gate.consumed_evidence_ids || []), cleanMsgId])].slice(-20);
+  const consumedList = [...new Set([...(liveTask.gate.consumed_evidence_ids || []), cleanMsgId])];
   const unlockedGate = {
     ...liveTask.gate,
     locked: false,
@@ -260,7 +268,7 @@ function checkApproval(task, roomId, { gate_id, goal_revision, revision, stage_i
 export function approveInTransaction(store, task, roomId, actor, versions, nowIso) {
   checkApproval(task, roomId, versions);
   const evidenceId = versions.source_message_id || `panel:${task.gate.gate_id}:r${task.revision ?? 0}`;
-  const consumedList = [...new Set([...(task.gate.consumed_evidence_ids || []), evidenceId])].slice(-20);
+  const consumedList = [...new Set([...(task.gate.consumed_evidence_ids || []), evidenceId])];
   const curVal = task.gate.current ?? 0;
   const unlocked = {
     ...task.gate,

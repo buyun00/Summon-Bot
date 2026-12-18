@@ -1,7 +1,6 @@
-const MAIN_EXEC_SOFT_LIMIT = 3;
-const MAIN_EXEC_HARD_LIMIT = 6;
-const PI_STEP_SOFT_LIMIT = 10;
-const PI_STEP_HARD_LIMIT = 16;
+const MAIN_EXEC_REFLECT_EVERY = 3;
+const PI_STEP_REFLECT_START = 10;
+const PI_STEP_REFLECT_EVERY = 6;
 const PI_ALERT_COOLDOWN_MS = 90_000;
 const PI_MAX_ALERTS_PER_SESSION = 2;
 
@@ -228,7 +227,7 @@ function recordPiSignal(platform, sessionId, piWatch, { failed, errCode = null, 
       `轻量 Pi 会话连续 3 次执行同一失败命令（${preview}），疑似原地打转。`,
       'steer',
     );
-  } else if (piWatch.stepCount === PI_STEP_SOFT_LIMIT && piWatch.execCount >= 6) {
+  } else if (piWatch.stepCount === PI_STEP_REFLECT_START && piWatch.execCount >= 6) {
     emitPiAlert(platform, sessionId, piWatch,
       'call_storm',
       'warn',
@@ -247,8 +246,8 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
   // #09: Scope internal work conversations by work_kind so research/progress/team_management cannot bypass main conversation authority!
   const workKind = conversation?.work_kind || null;
   const workKindAllowedTools = {
-    team_management: new Set(['find', 'read', 'send', 'create_bot', 'configure_bot', 'create_room', 'configure_room', 'save_file', 'record_memory', 'manage_field', 'manage_settings']),
-    progress: new Set(['find', 'read', 'send', 'update_task', 'manage_field', 'set_wakeup', 'web_search']),
+    team_management: new Set(['find', 'read', 'send', 'web_search', 'open_session', 'create_bot', 'configure_bot', 'create_room', 'configure_room', 'save_file', 'record_memory', 'manage_field', 'manage_settings']),
+    progress: new Set(['find', 'read', 'send', 'update_task', 'manage_field', 'set_wakeup', 'web_search', 'open_session']),
     research: new Set(['find', 'read', 'web_search', 'manage_field', 'open_session']),
   };
   const workKindFieldActions = {
@@ -266,17 +265,16 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
   const tools = specs.map(({ name, description, inputSchema, toPlatformArgs }) => ({ name, label: name, description, parameters: inputSchema,
     execute: async (modelId, args, toolSignal) => {
       const platformArgs = toPlatformArgs ? toPlatformArgs(args) : args;
-      if (workKind === 'research' && name === 'open_session') {
+      if (workKind && ['research', 'progress', 'team_management'].includes(workKind) && name === 'open_session') {
         const reqEngine = String(platformArgs?.engine || '').trim();
-        if (platformArgs?.access !== 'read' || reqEngine === 'exec') {
+        // Full investigation empowerment: exec is ALWAYS allowed in real workspace; external work engines stay read-only so write engineering stays coordinated by main.
+        if (reqEngine !== 'exec' && platformArgs?.access !== 'read') {
           return {
             content: [{ type: 'text', text: JSON.stringify({
-              code: 'research_readonly_only',
-              message: reqEngine === 'exec'
-                ? '研究工作对话禁止直接启动无沙盒隔离的 exec Shell；请直接使用平台只读工具 read / find / web_search 查证原件。'
-                : '研究工作对话仅允许只读调研（open_session 须传 access:"read"）；写型工程与对外拍板必须交回核心主对话。',
+              code: 'work_channel_engine_readonly',
+              message: `内部工作对话（${workKind}）可直接调用 exec 写脚本查证，或调用外部工作引擎做只读调研（access:"read"）；写型工程派单请交回核心主对话统一协调。`,
             }) }],
-            details: { code: 'research_readonly_only' },
+            details: { code: 'work_channel_engine_readonly' },
             isError: true,
           };
         }
@@ -298,42 +296,17 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
         }
       }
       const targetEngine = name === 'open_session' ? String(platformArgs?.engine || '').trim() : '';
-      const isMainExec = isRoomConversation && name === 'open_session' && targetEngine === 'exec';
-      if (isMainExec && cycleExecCount + 1 >= MAIN_EXEC_HARD_LIMIT) {
-        return {
-          content: [{ type: 'text', text: JSON.stringify({
-            code: 'main_exec_budget_exceeded',
-            cycle_exec_count: cycleExecCount,
-            hard_limit: MAIN_EXEC_HARD_LIMIT,
-            message: `本唤醒周期内主对话已连续执行 ${cycleExecCount} 次 exec（达到第 ${MAIN_EXEC_HARD_LIMIT} 次硬截断阈值），禁止继续把主对话当交互终端。请立即收口并把当前已核实线索整包派给 pi（轻量多步小任务/核查/脚本）或工作台中对口的可用工具（读改源码/复杂排障），派发时带 end_turn:true 等待异步回执。`,
-          }) }],
-          details: { code: 'main_exec_budget_exceeded', cycle_exec_count: cycleExecCount },
-          isError: true,
-        };
-      }
-      if (isPiSession && piWatch && piWatch.stepCount >= PI_STEP_HARD_LIMIT) {
-        return {
-          content: [{ type: 'text', text: JSON.stringify({
-            code: 'pi_step_limit',
-            step_count: piWatch.stepCount,
-            hard_limit: PI_STEP_HARD_LIMIT,
-            message: `已达到轻量 Pi 会话单轮最大工具步数上限（${PI_STEP_HARD_LIMIT} 步），请立即按四段结构交卷返回主对话：① 已核实事实与证据；② 盲区与已排除死胡同；③ 当前产出与状态；④ 明确说明是否建议主对话升级交给外部工作引擎（codex/agy）。`,
-          }) }],
-          details: { code: 'pi_step_limit', step_count: piWatch.stepCount },
-          isError: true,
-        };
-      }
       let observation = await engine.invoke(job, name, modelId, platformArgs, toolSignal, model);
       let parsedObs = null;
       try { parsedObs = JSON.parse(observation?.content?.[0]?.text || ''); } catch {}
       if (isRoomConversation && name === 'open_session' && !observation?.isError && parsedObs?.executed !== false) {
         if (targetEngine === 'exec') {
           cycleExecCount++;
-          if (cycleExecCount >= MAIN_EXEC_SOFT_LIMIT) {
+          if (cycleExecCount >= MAIN_EXEC_REFLECT_EVERY && cycleExecCount % MAIN_EXEC_REFLECT_EVERY === 0) {
             observation = appendToolNotice(
               observation,
-              'main_exec_notice',
-              `软提醒（${cycleExecCount}/${MAIN_EXEC_HARD_LIMIT}）：本唤醒周期内主对话已连续执行 ${cycleExecCount} 次 exec（第 ${MAIN_EXEC_HARD_LIMIT} 次将硬截断）。若仅剩收尾步骤请尽快完成；若已进入多步排查、反复试错或写临时脚本，请把当前线索整包转交 pi（轻量多步小任务）或工作台中对口的可用工具（读改源码/复杂排障）。`,
+              'exec_reflection_checkpoint',
+              `【强反思检查点 · 已连续执行 ${cycleExecCount} 次 exec】停下来严肃评估一下：你已经连续用 exec 跑了 ${cycleExecCount} 轮命令。如果这其实是一个需要多步读改代码、深度排查或反复试错的工作，请立刻改派工作台里最合适的工作引擎（如 codex / agy / claude-code）或 pi 去专注完成，别把主对话当成交互终端一点点磨。平台不会硬断你——如果你认真评估后认为确实没必要启工作引擎、再补几步 exec 就能干净收尾，完全可以继续。`,
             );
           }
         } else if (targetEngine) {
@@ -367,12 +340,11 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
             errText,
           });
         }
-        if (piWatch.stepCount === PI_STEP_SOFT_LIMIT && piWatch.softNoticeTurnKey !== piWatch.turnKey) {
-          piWatch.softNoticeTurnKey = piWatch.turnKey;
+        if (piWatch.stepCount >= PI_STEP_REFLECT_START && (piWatch.stepCount - PI_STEP_REFLECT_START) % PI_STEP_REFLECT_EVERY === 0) {
           observation = appendToolNotice(
             observation,
-            'pi_step_notice',
-            `软检查点：当前轻量 Pi 会话已执行 ${piWatch.stepCount}/${PI_STEP_HARD_LIMIT} 步。请立刻自评：若剩几步内可干净收尾请继续；若发现需读改多文件源码、陷入试错死胡同或超出轻量任务范围，请立即早退按四段结构带证据交卷，建议主对话升级外部工作引擎。`,
+            'pi_reflection_checkpoint',
+            `【强反思检查点 · Pi 已执行 ${piWatch.stepCount} 步（含 ${piWatch.execCount} 次 exec）】请立刻严肃评估：当前工作是否已经超出轻量 Pi 的最佳效率区间，需要按四段结构带证据交卷回主对话并建议升级交给外部重型工作引擎（codex / agy / claude-code）？平台不会硬断你——如果你判断确实快收尾且无需换引擎，完全可以继续执行。`,
           );
         }
         const piConvRec = inbox.conversation(conversation.id);
@@ -454,7 +426,7 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
     }
   }
 
-  const isPiToolsExhausted = () => Boolean(isPiSession && piWatch && piWatch.stepCount >= PI_STEP_HARD_LIMIT);
+  const isPiToolsExhausted = () => false;
 
   return { tools, refreshToolProgress, isPiToolsExhausted };
 }

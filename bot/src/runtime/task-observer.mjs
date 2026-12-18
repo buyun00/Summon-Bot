@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { readHostProfile, readRoomMemory } from '../../../capabilities/memory/store.mjs';
+import { readHostProfile, summarizeMemoryCatalog } from '../../../capabilities/memory/store.mjs';
 import { knowledgeIndexPath } from '../../../capabilities/knowledge/service.mjs';
 import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
 import { textMessage } from '../context/projection.mjs';
+import { runAuxModelWithTools } from './aux-tool-loop.mjs';
 
 const OBSERVER_TIMEOUT_MS = 30_000;
 const SHORT_RUN_BYPASS_MS = 20_000;
@@ -149,37 +150,48 @@ export class TaskObserver {
     if (!room || room.archivedAt) return null;
     const leadId = this.platform.tasks?.stewardBotId?.(room) || room.lead_bot_id || null;
     const leadName = leadId ? (this.platform.actorLabel?.(leadId) || leadId) : null;
-    const hostProfile = readHostProfile(this.platform.dataRoot).content.trim().slice(0, 1200);
+    const hostProfileSnap = readHostProfile(this.platform.dataRoot);
+    const hostProfile = hostProfileSnap.content.trim();
     const roomWs = this.platform.roomWorkspaces?.(roomId) || { roomWorkspace: null, attachedWorkspaces: [] };
     const attachedWsList = roomWs.attachedWorkspaces || [];
-    let projectDocExcerpt = readRoomMemory(this.platform.dataRoot, roomId).content.trim().slice(0, 1200);
-    if (!projectDocExcerpt) {
-      try {
-        const candidates = (this.platform.knowledge?.list?.() || []).filter(item => item.path.startsWith('projects/'));
-        const norm = v => String(v || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
-        const wsNorms = attachedWsList.map(w => norm(w?.name)).filter(s => s.length >= 2);
-        const roomNorm = norm(room.name);
-        const exactMatches = candidates.filter(doc => {
-          const stem = norm(doc.path.replace(/^projects\//, '').replace(/\.[^.]+$/, ''));
-          const title = norm(doc.title);
-          return wsNorms.some(wsNorm => stem === wsNorm || title === wsNorm)
-            || (roomNorm.length >= 2 && (stem === roomNorm || title === roomNorm));
-        });
-        if (exactMatches.length === 1) {
-          projectDocExcerpt = this.platform.knowledge.read(exactMatches[0].path).content.trim().slice(0, 800);
+    const projectMemoryCatalog = summarizeMemoryCatalog(this.platform.dataRoot, 'room', { roomId });
+    const hostExperienceCatalog = summarizeMemoryCatalog(this.platform.dataRoot, 'host_experience');
+    const matchedProjectKnowledge = [];
+    try {
+      const candidates = (this.platform.knowledge?.list?.() || []).filter(item => item.path.startsWith('projects/'));
+      const norm = v => String(v || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+      const wsNorms = attachedWsList.map(w => norm(w?.name)).filter(s => s.length >= 2);
+      const roomNorm = norm(room.name);
+      for (const doc of candidates) {
+        const stem = norm(doc.path.replace(/^projects\//, '').replace(/\.[^.]+$/, ''));
+        const title = norm(doc.title);
+        if (wsNorms.some(wsNorm => stem === wsNorm || title === wsNorm)
+          || (roomNorm.length >= 2 && (stem === roomNorm || title === roomNorm))) {
+          matchedProjectKnowledge.push({
+            path: doc.path,
+            title: doc.title || null,
+            ...(doc.summary ? { summary: doc.summary } : {}),
+            read_handle: { tool: 'read', ref: { kind: 'knowledge', id: doc.path } },
+          });
         }
-      } catch {}
-    }
+      }
+    } catch {}
 
     const anchor = {
       type: 'room_observer_anchor',
+      room_id: room.id,
       room_name: room.name || String(room.id).slice(0, 8),
       ...(leadName ? { lead_bot: leadName } : {}),
       ...(roomWs.roomWorkspace ? { room_workspace: { id: roomWs.roomWorkspace.id, name: roomWs.roomWorkspace.name, path: roomWs.roomWorkspace.path } } : {}),
       ...(attachedWsList.length ? { attached_workspaces: attachedWsList.map(w => ({ id: w.id, name: w.name, path: w.path })) } : {}),
-      ...(projectDocExcerpt ? { project_context: projectDocExcerpt } : {}),
+      ...(projectMemoryCatalog.exists ? { project_memory_index: projectMemoryCatalog } : {}),
+      ...(hostExperienceCatalog.exists ? { host_experience_index: hostExperienceCatalog } : {}),
+      ...(matchedProjectKnowledge.length ? { project_knowledge_index: matchedProjectKnowledge } : {}),
       knowledge_index_file: knowledgeIndexPath(this.platform.dataRoot),
-      ...(hostProfile ? { host_red_lines: hostProfile } : {}),
+      ...(hostProfile ? {
+        host_red_lines: hostProfile,
+        host_profile_file: hostProfileSnap.file_path,
+      } : {}),
     };
 
     const track = {
@@ -247,7 +259,7 @@ export class TaskObserver {
       const wsLabel = compactWorkspaceLabel(session);
       const accessTag = session?.access === 'read' ? '[只读]' : '';
       const wsTag = wsLabel ? `@${wsLabel}` : '';
-      const wsText = session?.work_summary ? `(${String(session.work_summary).slice(0, 36)})` : '';
+      const wsText = session?.work_summary ? `(${String(session.work_summary).trim()})` : '';
       sessionTag = `${sessionTag}${accessTag}${wsTag}${wsText}`;
     }
 
@@ -273,20 +285,27 @@ export class TaskObserver {
     if (signal.type === 'progress' && signal.text) {
       if (isReadOnlyExec) return;
       const trimmedText = String(signal.text).trim();
-      // Routine identical/heartbeat progress updates are absorbed deterministically with 0 LLM calls (P0.7)
+      if (!trimmedText) return;
       const isArtifactOrMilestone = Boolean(
         signal.deliverable_ready === true
-        || (Array.isArray(signal.artifacts) && signal.artifacts.length > 0)
-        || /(?:首版|首个可玩|首剪|成品|产出已就绪|已生成|里程碑|阻塞|blocker|first.?playable|deliverable)/i.test(trimmedText),
+        || signal.milestone === true
+        || signal.critical === true
+        || (Array.isArray(signal.artifacts) && signal.artifacts.length > 0),
       );
       if (boundTaskId) this.platform.tasks?.noteDeterministicProgress?.(roomId, boundTaskId, { sessionId });
-      if (!isArtifactOrMilestone) {
+      // Deduplicate identical consecutive progress strings without hiding new progress semantics from the observer model.
+      if (!isArtifactOrMilestone && trimmedText === book.lastProgressText) {
         book.routineCount++;
-        book.lastProgressText = trimmedText.slice(0, 180);
         return;
       }
-      pushPendingDelta(track, `[+${elapsedSec}s ${sessionTag}] 关键进展：${trimmedText.slice(0, 200)}`, true);
-      this.scheduleFlush(track, { minGapMs: RESPONSIVE_FLUSH_GAP_MS });
+      book.lastProgressText = trimmedText;
+      const label = isArtifactOrMilestone ? '关键进展' : '进展';
+      pushPendingDelta(track, `[+${elapsedSec}s ${sessionTag}] ${label}：${trimmedText}`, isArtifactOrMilestone);
+      if (isArtifactOrMilestone) {
+        this.scheduleFlush(track, { minGapMs: RESPONSIVE_FLUSH_GAP_MS });
+      } else {
+        this.scheduleFlush(track, { minGapMs: MIN_FLUSH_GAP_MS });
+      }
       return;
     } else if (signal.type === 'tool') {
       const failed = signal.status === 'failed';
@@ -301,7 +320,7 @@ export class TaskObserver {
         }
         return;
       }
-      const detail = String(signal.text || signal.command || '').slice(0, 180);
+      const detail = String(signal.text || signal.command || '').trim();
       const errKey = normalizeObserverErrorKey(`${signal.tool || ''}:${detail}`);
       const bucket = book.errorBuckets.get(errKey) || { firstAtMs: nowMs, lastAtMs: nowMs, count: 0, recovered: false };
       bucket.count++;
@@ -337,8 +356,8 @@ export class TaskObserver {
         ? ` [约定首个可看成果未附产物: ${expectedFeedbackPoint}]`
         : (expectedFeedbackPoint ? ` [首个可看成果节点: ${expectedFeedbackPoint}]` : '');
       const preview = signal.error
-        ? `失败：${signal.error.slice(0, 220)}`
-        : (signal.resultPreview ? `摘要：${signal.resultPreview.slice(0, 220)}` : `结束(${signal.status})`);
+        ? `失败：${String(signal.error)}`
+        : (signal.resultPreview ? `摘要：${String(signal.resultPreview)}` : `结束(${signal.status})`);
       const isHeavyFinish = engine !== 'exec' || durationMs >= SHORT_RUN_BYPASS_MS || hasArtifacts || Boolean(expectedFeedbackPoint);
       if (boundTaskId) this.platform.tasks?.noteDeterministicProgress?.(roomId, boundTaskId, { sessionId, recovered: !failed });
       // #10: Delivery version registration happens ONLY in execution-receipts.mjs (single authoritative registrar) to avoid double-bumping revisions!
@@ -369,7 +388,7 @@ export class TaskObserver {
     if (proposal.owner) parts.push(`负责人:${proposal.owner}`);
     if (proposal.requested_status) parts.push(`期望状态:${proposal.requested_status}`);
     if (proposal.clear) parts.push('请求清除');
-    if (proposal.done_criteria) parts.push(`验收:${proposal.done_criteria.slice(0, 120)}`);
+    if (proposal.done_criteria) parts.push(`验收:${proposal.done_criteria}`);
     if (proposal.live_summary) parts.push(`摘要:${proposal.live_summary}`);
     if (proposal.waiting_reason) parts.push(`等待原因:${proposal.waiting_reason}`);
     if (proposal.replace_steps) parts.push('请求替换全部阶段');
@@ -379,14 +398,14 @@ export class TaskObserver {
     if (proposal.gate !== undefined) {
       const gateStr = proposal.gate === null
         ? '解除门控'
-        : `门控(${proposal.gate?.locked ? '锁' : '开'}${proposal.gate?.reason ? `:${String(proposal.gate.reason).slice(0, 80)}` : ''})`;
+        : `门控(${proposal.gate?.locked ? '锁' : '开'}${proposal.gate?.reason ? `:${String(proposal.gate.reason)}` : ''})`;
       parts.push(gateStr);
     }
     if (Array.isArray(proposal.steps) && proposal.steps.length) {
-      parts.push(`提议阶段:${proposal.steps.map(s => `${s.id || ''}:${s.title || ''}(${s.status || ''})`).join('; ').slice(0, 180)}`);
+      parts.push(`提议阶段:${proposal.steps.map(s => `${s.id || ''}:${s.title || ''}(${s.status || ''})`).join('; ')}`);
     }
     if (Array.isArray(proposal.step_updates) && proposal.step_updates.length) {
-      parts.push(`步骤更新:${proposal.step_updates.map(s => `${s.id}:${s.status || ''}${s.note ? `(${s.note.slice(0, 40)})` : ''}`).join('; ').slice(0, 180)}`);
+      parts.push(`步骤更新:${proposal.step_updates.map(s => `${s.id}:${s.status || ''}${s.note ? `(${s.note})` : ''}`).join('; ')}`);
     }
     if (!parts.length) parts.push('空变更建议');
     pushPendingDelta(track, `[+${elapsedSec}s 暂存提报/${proposal.bot_name}] ${parts.join(' | ')}`, true);
@@ -415,7 +434,7 @@ export class TaskObserver {
     if (!room || room.mode !== 'group' || room.archivedAt) return;
     const hasTasks = this.hasObservableRoomTasks(roomId);
     const hasTrack = this.tracks.has(roomId);
-    const body = String(message.content || message.details || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+    const body = String(message.content || message.details || '').replace(/\s+/g, ' ').trim();
     if (!body) return;
     // Do not spin up an observer track on casual chat in rooms with no tasks & no active track
     if (!hasTasks && !hasTrack) return;
@@ -425,21 +444,23 @@ export class TaskObserver {
     const elapsedSec = Math.max(0, Math.round((Date.now() - track.createdAtMs) / 1000));
     const speaker = isUser ? '用户' : (message.senderName || message.senderId || '成员');
     const tag = isUser ? '用户发言' : hasPrompt ? `确认卡/${speaker}` : isHandoff ? `交接/${speaker}` : `公开发言/${speaker}`;
-    const isImportant = isUser || (!isHandoff && /(收官|完成|结案|验收通过|已上线|已修复|新需求|加上|改为|门控)/.test(body));
+    const isImportant = isUser || hasPrompt || !isHandoff;
     pushPendingDelta(track, `[+${elapsedSec}s ${tag}] ${body}`, isImportant);
-    if (isImportant) {
+    if (isUser || hasPrompt) {
       this.scheduleFlush(track, { minGapMs: RESPONSIVE_FLUSH_GAP_MS });
+    } else if (isImportant) {
+      this.scheduleFlush(track, { minGapMs: MIN_FLUSH_GAP_MS });
     } else {
       this.armHeartbeat(track);
     }
   }
 
   armHeartbeat(track, delayMs = HEARTBEAT_FLUSH_MS) {
-    if (track.heartbeatTimer || this.closed || !hasCriticalPending(track)) return;
+    if (track.heartbeatTimer || this.closed || !track.pendingDelta.length) return;
     track.heartbeatTimer = setTimeout(() => {
       track.heartbeatTimer = null;
       if (this.closed || !this.tracks.has(track.roomId)) return;
-      if (hasCriticalPending(track) && !track.inFlight) {
+      if (track.pendingDelta.length > 0 && !track.inFlight) {
         this.scheduleFlush(track, { minGapMs: MIN_FLUSH_GAP_MS });
       }
     }, delayMs);
@@ -451,12 +472,12 @@ export class TaskObserver {
     clearTimeout(track.heartbeatTimer);
     track.heartbeatTimer = null;
     if (track.inFlight) return;
-    if (!hasCriticalPending(track) && !force) return;
     if (!track.pendingDelta.length) return;
     const nowMs = Date.now();
     const gap = track.lastFlushMs > 0 ? (nowMs - track.lastFlushMs) : Infinity;
-    if (!force && gap < minGapMs) {
-      this.armHeartbeat(track, Math.max(2_000, minGapMs - gap));
+    const effectiveGap = hasCriticalPending(track) ? minGapMs : Math.max(minGapMs, MIN_FLUSH_GAP_MS);
+    if (!force && gap < effectiveGap) {
+      this.armHeartbeat(track, Math.max(2_000, effectiveGap - gap));
       return;
     }
     void this.evaluateTrack(track);
@@ -468,9 +489,9 @@ export class TaskObserver {
       const gateTag = t.gate?.locked ? '[门控已锁]' : (t.gate ? '[有门控]' : '');
       const stepsStr = (t.steps || []).map(s => {
         const m = s.status === 'done' ? '✓' : s.status === 'in_progress' ? '●' : '○';
-        return `${m}${s.id}:${String(s.title).slice(0, 32)}`;
+        return `${m}${s.id}:${String(s.title)}`;
       }).join(' | ');
-      return `- ${sid}(${t.status}${gateTag}) ${String(t.title).slice(0, 60)}${stepsStr ? ` :: ${stepsStr}` : ''}`;
+      return `- ${sid}(${t.status}${gateTag}) ${String(t.title)}${stepsStr ? ` :: ${stepsStr}` : ''}`;
     });
 
     const activeSessions = (this.platform.activeSessionRecords?.() || [])
@@ -480,7 +501,7 @@ export class TaskObserver {
 
     const sessLines = activeSessions.map(s => {
       const actor = s.bot_id ? this.platform.actorLabel?.(s.bot_id) : '';
-      const ws = s.work_summary ? `:${String(s.work_summary).slice(0, 40)}` : '';
+      const ws = s.work_summary ? `:${String(s.work_summary)}` : '';
       const tid = s.task_id ? `@${String(s.task_id).slice(0, 8)}` : '';
       return `${actor ? `${actor}/` : ''}${s.engine}/${String(s.id).slice(0, 8)}${tid}(${s.status}${ws})`;
     });
@@ -564,30 +585,35 @@ export class TaskObserver {
         ? `summon-room-observer:${track.roomId}`
         : undefined;
 
-      const stream = this.runtime.engine.provider.stream(model, { messages }, {
-        signal: controller.signal,
-        maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 520, reasoningHeadroom: 3584, cap: 4096 }),
-        timeoutMs: OBSERVER_TIMEOUT_MS,
-        reasoning: lowestThinkingLevel(model),
-        cacheSessionId,
-        usageContext: {
-          purpose: 'task_observer',
-          botId: 'platform-observer',
-          roomId: track.roomId,
-          sessionId: `room-observer:${track.roomId}`,
-          runId: randomUUID(),
-          chargeAccount: 'host',
-          submittedBy: { kind: 'platform', id: 'platform' },
+      const auxRes = await runAuxModelWithTools({
+        runtime: this.runtime,
+        model,
+        messages,
+        roomId: track.roomId,
+        actor: { kind: 'platform', id: 'platform' },
+        allowReadOnlyEngine: true,
+        streamOptions: {
+          signal: controller.signal,
+          maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 520, reasoningHeadroom: 3584, cap: 4096 }),
+          timeoutMs: OBSERVER_TIMEOUT_MS,
+          reasoning: lowestThinkingLevel(model),
+          cacheSessionId,
+          usageContext: {
+            purpose: 'task_observer',
+            botId: 'platform-observer',
+            roomId: track.roomId,
+            sessionId: `room-observer:${track.roomId}`,
+            runId: randomUUID(),
+            chargeAccount: 'host',
+            submittedBy: { kind: 'platform', id: 'platform' },
+          },
         },
       });
-      const answer = await stream.result();
+      const answer = auxRes.message;
       if (controller.signal.aborted || !this.tracks.has(track.roomId)) return;
       if (answer?.stopReason !== 'stop') return;
 
-      const raw = (answer.content || [])
-        .filter(part => part?.type === 'text' && typeof part.text === 'string')
-        .map(part => part.text)
-        .join('\n');
+      const raw = auxRes.text || '';
       const parsed = extractJson(raw);
       if (!parsed) return;
 
@@ -610,7 +636,7 @@ export class TaskObserver {
           ? { ...fallbackUsage, ...answer.usage, cost: { ...fallbackUsage.cost, ...(answer.usage.cost || {}) } }
           : fallbackUsage,
         timestamp: Date.now(),
-        content: [{ type: 'text', text: JSON.stringify(parsed).slice(0, 700) }],
+        content: [{ type: 'text', text: JSON.stringify(parsed) }],
       });
 
       // 1. Apply whitelisted minor panel updates directly (0 Summon wakeup!)

@@ -32,7 +32,7 @@ export function buildRoomStateSummary(platform, roomId, { actor = null, maxMatte
       id: memberId,
       name: bot?.name || memberId,
       role: bot?.built_in_role?.id || 'specialist',
-      duty: (bot?.public_duty || defaultPublicDuty(bot) || '').slice(0, 64),
+      duty: bot?.public_duty || defaultPublicDuty(bot) || '',
       ...(focuses.length ? { temporary_focus_count: focuses.length, focus_versions: focuses.map(f => `${f.matter_key}:v${f.version}`) } : {}),
     };
   });
@@ -63,7 +63,7 @@ export function buildRoomStateSummary(platform, roomId, { actor = null, maxMatte
       delivered_goal_revision: s.delivered_goal_revision ?? null,
       can_continue: Boolean(s.can_continue),
       has_native: Boolean(s.native?.session_id),
-      ...(s.work_summary ? { work_summary: String(s.work_summary).slice(0, 80) } : {}),
+      ...(s.work_summary ? { work_summary: String(s.work_summary) } : {}),
       ...(s.first_feedback_point ? { first_feedback_point: s.first_feedback_point } : {}),
     };
     if (s.task_id) {
@@ -113,10 +113,9 @@ export function buildRoomStateSummary(platform, roomId, { actor = null, maxMatte
     recent_deliverables: (deliverablesByTask.get(t.id) || []).slice(-3),
   }));
 
-  const rawDecisions = platform.cognitionStore?.listDecisions?.({ room_id: roomId, limit: 12 }) || [];
+  const rawDecisions = platform.cognitionStore?.listDecisions?.({ room_id: roomId, limit: null }) || [];
   const decisions = rawDecisions
     .filter(d => d && d.decision_type !== 'l4_shadow')
-    .slice(0, 8)
     .map(d => ({
       id: d.id,
       decision_type: d.decision_type,
@@ -131,7 +130,7 @@ export function buildRoomStateSummary(platform, roomId, { actor = null, maxMatte
       ...(d.proposed_turn_id ? { proposed_turn_id: d.proposed_turn_id } : {}),
       ...(Array.isArray(d.objections) && d.objections.length ? {
         objection_count: d.objections.length,
-        objections: d.objections.slice(-2).map(o => ({
+        objections: d.objections.map(o => ({
           by: o.bot_id || o.actor_kind || 'bot',
           impact: o.impact,
           ...(o.alternative ? { alternative: o.alternative } : {}),

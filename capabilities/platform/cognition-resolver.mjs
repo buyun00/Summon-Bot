@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { claimRecords, cleanShort, decayWeight, openQuestionRecords, redactText, workCaseRecords } from './cognition-store.mjs';
-import { isCorrectionOrStopMessage, isLowSignalNudgeMessage, resolveGoalOrigins } from './cognition-origin.mjs';
+import { resolveGoalOrigins } from './cognition-origin.mjs';
 import { reject } from './contract.mjs';
 import { sessionResourcesDir } from './session-work.mjs';
 
@@ -178,7 +178,7 @@ export class CognitionResolver {
         auto_apply_paused: Boolean(c.auto_apply_paused),
         sample_bias: c.sample_bias || null,
         evidence_count: (c.positive_evidence || []).length + (c.negative_evidence || []).length,
-        evidence_refs: [...(c.positive_evidence || []).slice(-3), ...(c.negative_evidence || []).slice(-3)],
+        evidence_refs: [...(c.positive_evidence || []), ...(c.negative_evidence || [])],
         observed_at: c.observed_at,
         learned_at: c.learned_at,
         score: Number(vEvidence.toFixed(4)),
@@ -208,7 +208,7 @@ export class CognitionResolver {
       if (!sameGoal && ftsScore === 0 && tagOverlap === 0) continue;
 
       const canReadRaw = this.canActorReadRoom(actor, wc.room_id);
-      const rejectedVersions = Array.isArray(wc.rejected_versions) ? wc.rejected_versions.slice(-3) : [];
+      const rejectedVersions = Array.isArray(wc.rejected_versions) ? wc.rejected_versions : [];
       const score = (sameGoal ? 2.0 : 0) + ftsScore * 1.1 + tagOverlap * 0.55 + Math.min(0.6, (wc.repair_count || 0) * 0.2) + (rejectedVersions.length ? 0.35 : 0);
       scoredCases.push({
         kind: 'work_case',
@@ -223,7 +223,7 @@ export class CognitionResolver {
         repair_count: wc.repair_count || 0,
         verified_scope: wc.verified_scope || null,
         capability_tags: wc.capability_tags || [],
-        ...(wc.original_request_snapshot?.text ? { original_request_preview: cleanShort(wc.original_request_snapshot.text, 180) } : {}),
+        ...(wc.original_request_snapshot?.text ? { original_request_preview: redactText(wc.original_request_snapshot.text) } : {}),
         ...(rejectedVersions.length ? {
           rejected_versions: rejectedVersions.map(rv => ({
             version: rv.artifact_version,
@@ -232,7 +232,7 @@ export class CognitionResolver {
             ...(rv.follow_up_change ? { follow_up_change: rv.follow_up_change } : {}),
           })),
         } : {}),
-        feedback_summary: (wc.user_feedback || []).slice(-3).map(f => `[${f.aspect}/${f.polarity}] ${f.summary}`),
+        feedback_summary: (wc.user_feedback || []).map(f => `[${f.aspect}/${f.polarity}] ${f.summary}`),
         score: Number(score.toFixed(4)),
         why_relevant: [
           ...(sameGoal ? ['same_goal'] : []),
@@ -328,8 +328,7 @@ export class CognitionResolver {
           sender_id: tm.senderId || 'user',
           seq: tm.sequence ?? null,
           created_at: tm.createdAt || null,
-          is_nudge_or_ping: tm.senderId === 'user' && isLowSignalNudgeMessage(tm.content || ''),
-          text: redactText(tm.content || '', 600),
+          text: redactText(tm.content || ''),
         };
       }
       const windowMsgs = originResolution.window_messages;
@@ -351,21 +350,20 @@ export class CognitionResolver {
           }
         }
         if (m.senderId === 'user') {
-          const isNudge = isLowSignalNudgeMessage(m.content || '') && !(Array.isArray(m.attachments) && m.attachments.length) && !m.promptResponse;
-          // Exclude pure "?" / progress-nudge messages from displacing substantive user_originals when substantive originals exist.
-          if (isNudge && goal_origin_message_id && m.id !== goal_origin_message_id) continue;
+          const userBody = m.content && m.details
+            ? `${m.content}\n\n${m.details}`
+            : (m.content || m.details || '');
           user_originals.push({
             message_id: m.id,
             seq: m.sequence ?? null,
             created_at: m.createdAt || null,
             is_goal_origin: m.id === goal_origin_message_id,
-            ...(isCorrectionOrStopMessage(m) ? { is_correction: true } : {}),
-            text: redactText(m.content || '', 1200),
+            text: redactText(userBody),
             ...(m.promptResponse ? { prompt_response: m.promptResponse } : {}),
             ...(Array.isArray(m.attachments) && m.attachments.length ? { attachment_ids: m.attachments.map(a => a.id) } : {}),
           });
         } else if (m.senderId && m.senderId !== 'system') {
-          const text = redactText(m.content || m.details || '', 600);
+          const text = redactText(m.content || m.details || '');
           if (text) {
             upstream_suggestions.push({
               message_id: m.id,
@@ -470,13 +468,19 @@ export class CognitionResolver {
       .map(q => ({ id: q.id, decision_impact: q.decision_impact, unresolved_reason: q.unresolved_reason }));
 
     // P4.3: Structured Section 6 handoff layers (validated direction, unsettled choices, rejected approaches, first feedback point)
+    // Preserve full chronological/latest-first decision state without lossy caps, while skipping proposals superseded by a newer room stop_epoch.
+    const liveStopEpoch = targetRoomId ? this.platform?.deliveries?.roomStopEpoch?.(targetRoomId) : null;
     const roomDecisions = targetRoomId
-      ? (this.cognitionStore.listDecisions({ room_id: targetRoomId, limit: 24 }) || [])
-          .filter(d => d && d.decision_type === 'proposal' && (!d.goal_id || !task?.id || d.goal_id === task.id))
+      ? (this.cognitionStore.listDecisions({ room_id: targetRoomId, limit: null }) || [])
+          .filter(d => {
+            if (!d || d.decision_type !== 'proposal') return false;
+            if (d.goal_id && task?.id && d.goal_id !== task.id) return false;
+            if (Number.isSafeInteger(liveStopEpoch) && Number.isSafeInteger(d.stop_epoch) && d.stop_epoch < liveStopEpoch) return false;
+            return true;
+          })
       : [];
     const validated_direction = roomDecisions
-      .filter(d => ['approved', 'revised'].includes(d.proposal_status))
-      .slice(0, 6)
+      .filter(d => ['approved', 'revised'].includes(d.proposal_status) && !(d.objections || []).some(o => !o.resolved && o.actor_kind === 'user'))
       .map(d => ({
         decision_id: d.id,
         status: d.proposal_status,
@@ -485,8 +489,7 @@ export class CognitionResolver {
         ...(d.public_message_id ? { public_message_id: d.public_message_id } : {}),
       }));
     const unsettled_choices = roomDecisions
-      .filter(d => ['pending_review', 'contested'].includes(d.proposal_status))
-      .slice(0, 6)
+      .filter(d => ['pending_review', 'contested'].includes(d.proposal_status) || (d.objections || []).some(o => !o.resolved && o.actor_kind === 'user'))
       .map(d => ({
         decision_id: d.id,
         status: d.proposal_status,
@@ -494,13 +497,20 @@ export class CognitionResolver {
         impact_scope: d.impact_scope || 'broad_engineering',
         ...(Array.isArray(d.affected_operations) && d.affected_operations.length ? { affected_operations: d.affected_operations } : {}),
         ...(Array.isArray(d.objections) && d.objections.length
-          ? { objections: d.objections.slice(-3).map(o => ({ by: o.bot_id || o.actor_kind, impact: o.impact, alternative: o.alternative || null })) }
+          ? {
+              objections: d.objections.map(o => ({
+                by: o.bot_id || o.actor_kind,
+                actor_kind: o.actor_kind || 'bot',
+                impact: o.impact,
+                alternative: o.alternative || null,
+                resolved: Boolean(o.resolved),
+              })),
+            }
           : {}),
       }));
     const rejected_approaches = [
       ...roomDecisions
         .filter(d => d.proposal_status === 'rejected')
-        .slice(0, 4)
         .map(d => ({
           source: 'rejected_proposal',
           decision_id: d.id,
@@ -514,21 +524,9 @@ export class CognitionResolver {
         choice: rv.chosen_direction || rc.title,
         reason: rv.rejection_reason,
         ...(rv.follow_up_change ? { follow_up_change: rv.follow_up_change } : {}),
-      }))).slice(0, 6),
+      }))),
     ];
     const first_feedback_point = session?.first_feedback_point || task?.first_feedback_point || null;
-
-    // Preserve goal-defining origin + all corrections + most recent user requirements so long threads never lose original intent or rejections!
-    let compactOriginals = user_originals;
-    if (user_originals.length > 16) {
-      const mustKeep = new Set();
-      for (let i = 0; i < Math.min(2, user_originals.length); i++) mustKeep.add(i);
-      for (let i = 0; i < user_originals.length; i++) {
-        if (user_originals[i].is_goal_origin || user_originals[i].is_correction) mustKeep.add(i);
-      }
-      for (let i = Math.max(0, user_originals.length - 10); i < user_originals.length; i++) mustKeep.add(i);
-      compactOriginals = [...mustKeep].sort((a, b) => a - b).map(i => user_originals[i]);
-    }
 
     return {
       schema: 'summon.primary_source_packet.v1',
@@ -540,9 +538,9 @@ export class CognitionResolver {
       ...(trigger_message ? { trigger_message } : {}),
       original_request_gap,
       ...(original_request_gap_reason ? { original_request_gap_reason } : {}),
-      user_originals: compactOriginals,
+      user_originals,
       user_originals_total: user_originals.length,
-      user_originals_truncated: user_originals.length > compactOriginals.length,
+      user_originals_truncated: false,
       _all_user_originals: user_originals,
       active_constraints: [
         ...(Array.isArray(task?.active_constraints) ? task.active_constraints : []),
@@ -558,7 +556,7 @@ export class CognitionResolver {
       ...(unsettled_choices.length ? { unsettled_choices } : {}),
       ...(rejected_approaches.length ? { rejected_approaches } : {}),
       ...(first_feedback_point ? { first_feedback_point } : {}),
-      upstream_suggestions: upstream_suggestions.slice(-10),
+      upstream_suggestions,
       open_items: openQuestions,
       counterexamples: resolved.counterexamples,
       related_cases: resolved.related_cases,

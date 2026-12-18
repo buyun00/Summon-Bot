@@ -40,13 +40,14 @@ export function authorizeInput(executions, args, context, { target, kind, curren
     // even when another Bot appends work onto an existing ADE session!
     // #05: Only inherit current.sample_scope if no new contested/pending proposal arrived AFTER this sample session started.
     const inheritedSampleValid = Boolean(current.sample_scope === true) && !(
-      sessionRoomId && (executions.platform.cognitionStore?.listDecisions?.({ room_id: sessionRoomId, limit: 16 }) || []).some(d =>
+      sessionRoomId && (executions.platform.cognitionStore?.listDecisions?.({ room_id: sessionRoomId, limit: null }) || []).some(d =>
         d && d.decision_type === 'proposal'
         && ['pending_review', 'contested', 'rejected'].includes(d.proposal_status)
         && (!d.goal_id || !current.task_id || d.goal_id === current.task_id)
         && Date.parse(d.created_at || '') > Date.parse(current.created_at || ''),
       )
     );
+    let proposalNotices = [];
     if (kind !== 'reply') {
       const isSessionOwner = context.actor.kind === 'bot' && (current.owner?.id === context.actor.id || current.bot_id === context.actor.id);
       const isInFlightSteer = kind === 'steer' && executions.platform.isActiveSession(current) && (args.interrupt === true || isSessionOwner);
@@ -67,6 +68,7 @@ export function authorizeInput(executions, args, context, { target, kind, curren
       if (proposalBoundary && !proposalBoundary.allowed) {
         reject(proposalBoundary.code || 'proposal_review_pending', proposalBoundary.reason, 409, proposalBoundary);
       }
+      if (proposalBoundary?.notices?.length) proposalNotices = proposalBoundary.notices;
     }
     capturedGoalRevision = liveGoalRevision;
     if (kind !== 'reply' && context.actor.kind === 'bot' && sessionRoomId && current.access !== 'read') {
@@ -78,8 +80,9 @@ export function authorizeInput(executions, args, context, { target, kind, curren
       }
       if (lockedGate) lockedGateAtPrep = lockedGate;
     }
+    return { sessionRoomId, capturedGoalRevision, lockedGateAtPrep, proposalNotices };
   }
-  return { sessionRoomId, capturedGoalRevision, lockedGateAtPrep };
+  return { sessionRoomId, capturedGoalRevision, lockedGateAtPrep, proposalNotices: [] };
 }
 
 export function bindInput(executions, call, { target, current, sessionRoomId, capturedGoalRevision }) {
@@ -201,7 +204,7 @@ function buildGoalRevisionDeltaBlock(packet, prevRev, nextRev, snapPath, task) {
   const lines = [`[目标版本与需求变更同步 g${prevRev} -> g${nextRev}]`];
   if (task?.title) lines.push(`- 当前目标：${task.title}${task.done_criteria ? `（完成标准：${task.done_criteria}）` : ''}`);
   const changes = Array.isArray(task?.constraint_changes)
-    ? task.constraint_changes.filter(c => (c.goal_revision || 0) > prevRev).slice(-4)
+    ? task.constraint_changes.filter(c => (c.goal_revision || 0) > prevRev)
     : [];
   if (changes.length) {
     lines.push('- 新增/调整记录：');
@@ -209,29 +212,33 @@ function buildGoalRevisionDeltaBlock(packet, prevRev, nextRev, snapPath, task) {
       lines.push(`  - g${c.goal_revision}: ${c.title || ''}${c.done_criteria ? ` / ${c.done_criteria}` : ''}${c.note ? `（${c.note}）` : ''}`);
     }
   }
-  const constraints = Array.isArray(packet?.active_constraints) ? packet.active_constraints.slice(-8) : [];
+  const constraints = Array.isArray(packet?.active_constraints) ? packet.active_constraints : [];
   if (constraints.length) {
     lines.push('- 当前仍生效的约束：');
     for (const c of constraints) lines.push(`  - ${c.text || c}`);
   }
-  const originals = Array.isArray(packet?.user_originals) ? packet.user_originals.slice(-4) : [];
+  const originals = Array.isArray(packet?.user_originals) ? packet.user_originals : [];
   if (originals.length) {
-    lines.push('- 相关用户原话引用：');
-    for (const u of originals) {
-      lines.push(`  - [${String(u.message_id || '').slice(0, 8)}${u.is_correction ? '/纠偏' : ''}] ${String(u.text || '').slice(0, 220)}`);
+    const origLines = originals.map(u => `  - [${String(u.message_id || '').slice(0, 8)}] ${String(u.text || '')}`);
+    const joinedOrig = origLines.join('\n');
+    if (joinedOrig.length > 24000 && snapPath) {
+      lines.push(`- 相关用户原话共 ${originals.length} 条（体量较大已完整无截断落盘，请直接读取下方快照文件）。`);
+    } else {
+      lines.push('- 相关用户原话引用：');
+      lines.push(...origLines);
     }
   }
-  const rejected = Array.isArray(packet?.rejected_approaches) ? packet.rejected_approaches.slice(-4) : [];
+  const rejected = Array.isArray(packet?.rejected_approaches) ? packet.rejected_approaches : [];
   if (rejected.length) {
     lines.push('- 已撤销/否决的做法（请勿沿用）：');
     for (const r of rejected) lines.push(`  - ${r.summary || r.rejection_reason || r.choice}${r.reason ? `（原因：${r.reason}）` : ''}`);
   }
-  const unsettled = Array.isArray(packet?.unsettled_choices) ? packet.unsettled_choices.slice(-4) : [];
+  const unsettled = Array.isArray(packet?.unsettled_choices) ? packet.unsettled_choices : [];
   if (unsettled.length) {
-    lines.push('- 尚未最终拍板的选择（先勿按单边假设全面铺开）：');
+    lines.push('- 尚未最终拍板的选择：');
     for (const u of unsettled) lines.push(`  - ${u.choice} [${u.status}]`);
   }
-  if (snapPath) lines.push(`- 最新完整一手快照已写入：${snapPath}`);
+  if (snapPath) lines.push(`- 最新完整无截断一手快照已写入：${snapPath}`);
   return lines.join('\n');
 }
 

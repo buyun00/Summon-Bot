@@ -162,30 +162,74 @@ export function selectBotMemoryItems(items, { limit = 10 } = {}) {
   return list.slice(0, limit);
 }
 
-function directoryText(root, subDir, folderFiles, maxFiles = 250) {
+function extractExplicitSummary(raw) {
+  const text = String(raw || '').replace(/\r\n/g, '\n');
+  if (text.startsWith('---\n')) {
+    const endIdx = text.indexOf('\n---', 4);
+    if (endIdx > 4) {
+      const fm = text.slice(4, endIdx);
+      const sumMatch = fm.match(/^summary\s*:\s*(.+)$/mi);
+      if (sumMatch && sumMatch[1].trim()) return sumMatch[1].trim().replace(/^["']|["']$/g, '');
+      const titleMatch = fm.match(/^title\s*:\s*(.+)$/mi);
+      if (titleMatch && titleMatch[1].trim()) return titleMatch[1].trim().replace(/^["']|["']$/g, '');
+    }
+  }
+  const headingMatch = text.match(/^#\s+(.+)$/m);
+  if (headingMatch && headingMatch[1].trim()) return headingMatch[1].trim();
+  return null;
+}
+
+function directoryText(root, subDir, folderFiles) {
   const files = (folderFiles
     ? folderFiles.filter(file => file.path.startsWith(subDir + '/'))
     : walkRelativeFiles(join(root, subDir), subDir)
   ).filter(file => textExts.has(extname(file.path).toLowerCase()));
-  // Prefer most recently updated files before applying safety cap so active memories are never cut off alphabetically
   files.sort((a, b) => (Date.parse(b.updated_at || 0) || 0) - (Date.parse(a.updated_at || 0) || 0) || a.path.localeCompare(b.path));
   const items = [];
-  for (const file of files.slice(0, maxFiles)) {
+  for (const file of files) {
     try {
       const abs = join(root, file.path);
       const cached = directoryTextCache.get(abs);
       let content;
+      let summary;
       if (cached && cached.size === file.size && cached.updated_at === file.updated_at) {
         content = cached.content;
+        summary = cached.summary;
       } else {
-        content = readFileSync(abs, 'utf8').trim().slice(0, 24_000);
+        content = readFileSync(abs, 'utf8').trim();
+        summary = extractExplicitSummary(content);
         if (directoryTextCache.size >= 512) directoryTextCache.clear();
-        directoryTextCache.set(abs, { size: file.size, updated_at: file.updated_at, content });
+        directoryTextCache.set(abs, { size: file.size, updated_at: file.updated_at, content, summary });
       }
-      if (content) items.push({ path: file.path, content, updated_at: file.updated_at });
+      if (content) items.push({ path: file.path, abs_path: abs, content, summary, size: file.size, updated_at: file.updated_at });
     } catch {}
   }
   return items;
+}
+
+export function listBotPrivateMemoryCatalog(dataRoot, botId, folderFiles = null) {
+  const root = botRootDir(dataRoot, botId);
+  const files = (folderFiles
+    ? folderFiles.filter(file => file.path.startsWith('.local/memory/'))
+    : walkRelativeFiles(join(root, '.local/memory'), '.local/memory')
+  ).filter(file => textExts.has(extname(file.path).toLowerCase()));
+  files.sort((a, b) => (Date.parse(b.updated_at || 0) || 0) - (Date.parse(a.updated_at || 0) || 0) || a.path.localeCompare(b.path));
+  return files.map(file => {
+    const abs = join(root, file.path);
+    let summary = null;
+    try {
+      const cached = directoryTextCache.get(abs);
+      if (cached && cached.size === file.size && cached.updated_at === file.updated_at) {
+        summary = cached.summary;
+      } else {
+        const content = readFileSync(abs, 'utf8').trim();
+        summary = extractExplicitSummary(content);
+        if (directoryTextCache.size >= 512) directoryTextCache.clear();
+        directoryTextCache.set(abs, { size: file.size, updated_at: file.updated_at, content, summary });
+      }
+    } catch {}
+    return { path: file.path, abs_path: abs, size: file.size, updated_at: file.updated_at, summary };
+  });
 }
 
 export function collectBotContextBundle(dataRoot, botId) {

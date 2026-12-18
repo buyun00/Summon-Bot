@@ -5,10 +5,7 @@ export const LIVE_EXEC_STATUSES = new Set(['opening', 'running', 'submitted', 'w
 
 function formatLiveStatusText(raw) {
   const cleaned = String(raw || '').replace(/\s+/g, ' ').trim().replace(/[。！？!?,，；;…\.]+$/u, '');
-  if (!cleaned) return '正在处理中';
-  if (/^(正在|等待|准备|已)/.test(cleaned)) return cleaned;
-  const sep = /^[A-Za-z0-9]/.test(cleaned) ? ' ' : '';
-  return `正在${sep}${cleaned}`;
+  return cleaned || '正在处理中';
 }
 
 export const WORK_QUIET_THRESHOLD_MS = 75000;

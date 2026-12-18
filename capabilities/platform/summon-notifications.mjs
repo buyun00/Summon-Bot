@@ -1,5 +1,6 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { summonHubRoomId } from '../bot-management/roles.mjs';
-import { readHostProfile, writeHostProfile } from '../memory/store.mjs';
 import { botRecords } from '../bot-management/service.mjs';
 import { reject } from './contract.mjs';
 
@@ -123,7 +124,7 @@ export function surfaceToSummon({ room, store, nerves, cognitionStore }, {
   unverifiedItems = [],
   bundledResults = null,
 } = {}) {
-  const cleanSummary = String(summary || '').replace(/\r\n/g, '\n').trim().slice(0, 1200);
+  const cleanSummary = String(summary || '').replace(/\r\n/g, '\n').trim();
   if (!cleanSummary) return { surfaced: false, reason: 'empty_summary' };
   if (kind === 'relay' && sourceRoomId === summonHubRoomId) {
     return { surfaced: false, reason: 'already_in_summon' };
@@ -170,87 +171,91 @@ export function surfaceToSummon({ room, store, nerves, cognitionStore }, {
   return { surfaced: true, folded: false, message: receipt.message, delivery_meta: deliveryMeta };
 }
 
-export function readSurfacePreferences(dataRoot) {
-  const { content } = readHostProfile(dataRoot);
-  if (!content) return [];
-  const lines = content.replace(/\r\n/g, '\n').split('\n');
-  const headingIdx = lines.findIndex(line => /^##\s*通知与上浮偏好\s*$/.test(line.trim()));
-  if (headingIdx < 0) return [];
-  const items = [];
-  for (let i = headingIdx + 1; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
-    if (/^##\s+/.test(trimmed)) break;
-    const m = trimmed.match(/^[-*]\s+(.+)$/);
-    if (m && m[1].trim()) items.push(m[1].trim());
-  }
-  return items;
+function surfaceMuteRulesPath(dataRoot) {
+  return join(resolve(dataRoot), 'config', 'surface-mute-rules.json');
 }
 
-export function isSurfaceMuted(dataRoot, labels = [], { urgent = false } = {}) {
-  const cleanLabels = (Array.isArray(labels) ? labels : [labels])
-    .map(v => String(v || '').trim())
-    .filter(Boolean);
-  if (!cleanLabels.length) return false;
-  const prefs = readSurfacePreferences(dataRoot);
-  if (!prefs.length) return false;
-  return prefs.some(line => {
-    if (!cleanLabels.some(label => line.includes(label))) return false;
-    if (/(不再|不要|别|停止|静音|少推|减少)/u.test(line)) {
-      if (urgent && /仅保留/u.test(line)) return false;
-      return true;
+function readStructuredMuteRules(dataRoot) {
+  const file = surfaceMuteRulesPath(dataRoot);
+  try {
+    if (!existsSync(file)) return [];
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    return Array.isArray(parsed) ? parsed.filter(item => item && typeof item === 'object' && typeof item.rule === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStructuredMuteRules(dataRoot, rules) {
+  const file = surfaceMuteRulesPath(dataRoot);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(rules, null, 2) + '\n', 'utf8');
+}
+
+export function readSurfacePreferences(dataRoot) {
+  return readStructuredMuteRules(dataRoot).map(item => item.rule);
+}
+
+export function isSurfaceMuted(dataRoot, labels = [], { urgent = false, sourceRoomId = null, sourceKey = null } = {}) {
+  const cleanLabels = new Set(
+    (Array.isArray(labels) ? labels : [labels])
+      .map(v => String(v || '').trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const rules = readStructuredMuteRules(dataRoot);
+  if (!rules.length) return false;
+  return rules.some(entry => {
+    if (entry.action === 'allow') return false;
+    if (urgent && entry.allow_urgent !== false) return false;
+    // When a rule is scoped to a stable source_key or source_room_id, match strictly on that scope
+    // so display names / Bot labels never bleed mute status across unrelated rooms or webhooks.
+    if (entry.source_key) {
+      return Boolean(sourceKey && entry.source_key === sourceKey);
+    }
+    if (entry.source_room_id) {
+      return Boolean(sourceRoomId && entry.source_room_id === sourceRoomId);
+    }
+    if (Array.isArray(entry.labels) && entry.labels.length) {
+      return entry.labels.some(l => cleanLabels.has(String(l || '').trim().toLowerCase()));
     }
     return false;
   });
 }
 
-export function addSurfacePreference(dataRoot, emit, rawRule) {
-  const rule = String(rawRule || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+export function addSurfacePreference(dataRoot, emit, rawRule, meta = {}) {
+  const rule = String(rawRule || '').replace(/\s+/g, ' ').trim();
   if (!rule) reject('invalid_preference', '偏好内容不能为空');
-  const current = readHostProfile(dataRoot).content || '';
-  const existing = readSurfacePreferences(dataRoot);
-  if (existing.some(item => item === rule)) return { items: existing, added: false };
-  const lines = current ? current.replace(/\r\n/g, '\n').split('\n') : [];
-  const headingIdx = lines.findIndex(line => /^##\s*通知与上浮偏好\s*$/.test(line.trim()));
-  if (headingIdx < 0) {
-    const next = `${current.trim() ? `${current.trim()}\n\n` : ''}## 通知与上浮偏好\n- ${rule}`;
-    writeHostProfile(dataRoot, next);
-  } else {
-    let insertAt = headingIdx + 1;
-    while (insertAt < lines.length && !/^##\s+/.test(lines[insertAt].trim())) insertAt++;
-    while (insertAt > headingIdx + 1 && !lines[insertAt - 1].trim()) insertAt--;
-    lines.splice(insertAt, 0, `- ${rule}`);
-    writeHostProfile(dataRoot, lines.join('\n'));
+  const rules = readStructuredMuteRules(dataRoot);
+  if (rules.some(item => item.rule === rule)) {
+    return { items: rules.map(item => item.rule), added: false };
   }
+  const cleanLabels = [...new Set(
+    (Array.isArray(meta.labels) ? meta.labels : [])
+      .map(v => String(v || '').trim())
+      .filter(Boolean),
+  )];
+  rules.push({
+    rule,
+    action: meta.action === 'allow' ? 'allow' : 'mute',
+    allow_urgent: meta.allowUrgent !== false,
+    ...(cleanLabels.length ? { labels: cleanLabels } : {}),
+    ...(meta.sourceRoomId ? { source_room_id: String(meta.sourceRoomId) } : {}),
+    ...(meta.sourceKey ? { source_key: String(meta.sourceKey) } : {}),
+    created_at: new Date().toISOString(),
+  });
+  writeStructuredMuteRules(dataRoot, rules);
   emit('host_profile');
-  return { items: readSurfacePreferences(dataRoot), added: true };
+  return { items: rules.map(item => item.rule), added: true };
 }
 
 export function removeSurfacePreference(dataRoot, emit, rawRule) {
   const target = String(rawRule || '').trim();
-  if (!target) return { items: readSurfacePreferences(dataRoot), removed: false };
-  const current = readHostProfile(dataRoot).content || '';
-  if (!current) return { items: [], removed: false };
-  const lines = current.replace(/\r\n/g, '\n').split('\n');
-  const headingIdx = lines.findIndex(line => /^##\s*通知与上浮偏好\s*$/.test(line.trim()));
-  if (headingIdx < 0) return { items: [], removed: false };
-  let endIdx = headingIdx + 1;
-  while (endIdx < lines.length && !/^##\s+/.test(lines[endIdx].trim())) endIdx++;
-  let removed = false;
-  const sectionLines = [];
-  for (let i = headingIdx + 1; i < endIdx; i++) {
-    const m = lines[i].trim().match(/^[-*]\s+(.+)$/);
-    if (m && m[1].trim() === target && !removed) {
-      removed = true;
-      continue;
-    }
-    sectionLines.push(lines[i]);
-  }
-  if (!removed) return { items: readSurfacePreferences(dataRoot), removed: false };
-  const hasRemainingBullets = sectionLines.some(line => /^[-*]\s+/.test(line.trim()));
-  const nextLines = hasRemainingBullets
-    ? [...lines.slice(0, headingIdx + 1), ...sectionLines, ...lines.slice(endIdx)]
-    : [...lines.slice(0, headingIdx), ...lines.slice(endIdx)];
-  writeHostProfile(dataRoot, nextLines.join('\n').replace(/\n{3,}/g, '\n\n'));
+  const rules = readStructuredMuteRules(dataRoot);
+  if (!target) return { items: rules.map(item => item.rule), removed: false };
+  const idx = rules.findIndex(item => item.rule === target);
+  if (idx < 0) return { items: rules.map(item => item.rule), removed: false };
+  rules.splice(idx, 1);
+  writeStructuredMuteRules(dataRoot, rules);
   emit('host_profile');
-  return { items: readSurfacePreferences(dataRoot), removed: true };
+  return { items: rules.map(item => item.rule), removed: true };
 }

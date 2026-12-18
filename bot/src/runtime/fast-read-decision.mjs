@@ -77,25 +77,24 @@ export function buildFastReadSystemPrompt({ role }) {
   return buildFastReadRoleSystemPrompt(role);
 }
 
-const FORBIDDEN_ROOM_TITLES = new Set(['新群聊', '群聊', '未命名', '默认群聊', 'null', 'undefined', 'none']);
+const FORBIDDEN_ROOM_TITLES = new Set(['null', 'undefined', 'none']);
 
-function cleanGeneratedLabel(value, { maxLen = 32, forbidden = null } = {}) {
+function cleanGeneratedLabel(value, { forbidden = null } = {}) {
   if (typeof value !== 'string') return null;
   let text = value.replace(/\s+/g, ' ').trim();
   text = text.replace(/^[「『"“'‘《【(\[]+|[」』"”'’》】)\]]+$/g, '').trim();
   text = text.replace(/[。！？!?,，；;…\.]+$/u, '').trim();
   if (!text) return null;
   if (forbidden && forbidden.has(text.toLowerCase())) return null;
-  return text.slice(0, maxLen).trim() || null;
+  return text || null;
 }
 
 function cleanActivity(value) {
   if (typeof value !== 'string') return null;
-  let text = value.replace(/\s+/g, ' ').trim().replace(/[。！？!?,，；;…\.]+$/u, '');
+  const text = value.replace(/\s+/g, ' ').trim().replace(/[。！？!?,，；;…\.]+$/u, '');
   if (!text) return null;
-  if (/^(quiet|main|静默|交主对话|无需回复|跳过|忽略)/i.test(text)) return null;
-  if (!/^(正在|等待|准备)/.test(text)) text = `正在${text}`;
-  return text.slice(0, 48);
+  if (/^(?:quiet|main)$/i.test(text)) return null;
+  return text;
 }
 
 export function extractJsonObject(raw) {
@@ -159,7 +158,7 @@ export function parseFastReadResponse(answer, pendingIds, namingContext = null, 
   if (!parsed) return { ok: false, reason: 'invalid_json', decisions: fallbackDecisions(pendingIds, fallbackRouteForId), naming: null, closePrompts: [] };
 
   const roomTitle = namingContext?.needsRoomTitle
-    ? cleanGeneratedLabel(parsed.room_title ?? parsed.roomTitle, { maxLen: 32, forbidden: FORBIDDEN_ROOM_TITLES })
+    ? cleanGeneratedLabel(parsed.room_title ?? parsed.roomTitle, { forbidden: FORBIDDEN_ROOM_TITLES })
     : null;
   const naming = roomTitle ? { roomTitle } : null;
 
@@ -173,7 +172,7 @@ export function parseFastReadResponse(answer, pendingIds, namingContext = null, 
       if (!msgId || !openPromptIds.has(msgId) || seenClose.has(msgId)) continue;
       seenClose.add(msgId);
       const reason = typeof item === 'object' && typeof item?.reason === 'string'
-        ? item.reason.replace(/\s+/g, ' ').trim().slice(0, 60)
+        ? item.reason.replace(/\s+/g, ' ').trim()
         : '';
       closePrompts.push({ message_id: msgId, ...(reason ? { reason } : {}) });
     }
@@ -184,7 +183,7 @@ export function parseFastReadResponse(answer, pendingIds, namingContext = null, 
     : '';
   const mainAction = ['hint', 'interrupt'].includes(rawMainAction) ? rawMainAction : null;
   const mainReason = mainAction
-    ? String(parsed.self_main_reason ?? parsed.main_reason ?? parsed.reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
+    ? String(parsed.self_main_reason ?? parsed.main_reason ?? parsed.reason ?? '').replace(/\s+/g, ' ').trim()
     : '';
   const mainDirective = mainAction ? { action: mainAction, reason: mainReason } : null;
 
@@ -216,7 +215,7 @@ export function parseFastReadResponse(answer, pendingIds, namingContext = null, 
       const to = typeof t.to === 'string' ? t.to.trim().toLowerCase() : '';
       const action = typeof t.action === 'string' ? t.action.trim().toLowerCase() : 'wake';
       if (!VALID_TARGETS.has(to) || !VALID_ACTIONS.has(action)) continue;
-      const matterKey = typeof t.matter_key === 'string' && t.matter_key.trim() ? t.matter_key.trim().slice(0, 48) : '';
+      const matterKey = typeof t.matter_key === 'string' && t.matter_key.trim() ? t.matter_key.trim() : '';
       // #5: Include matter_key in dedupKey so two distinct matters on the same target (e.g. two progress queries) are never collapsed!
       const dedupKey = `${to}:${action}:${matterKey}`;
       if (seen.has(dedupKey)) continue;
@@ -224,7 +223,7 @@ export function parseFastReadResponse(answer, pendingIds, namingContext = null, 
       out.push({
         to,
         action,
-        ...(typeof t.reason === 'string' && t.reason.trim() ? { reason: t.reason.trim().slice(0, 160) } : {}),
+        ...(typeof t.reason === 'string' && t.reason.trim() ? { reason: t.reason.trim() } : {}),
         ...(matterKey ? { matter_key: matterKey } : {}),
       });
     }

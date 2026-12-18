@@ -42,13 +42,7 @@ struct ModelBrandImage: View {
     var body: some View { Image("AI-\(ModelBrandLibrary.brand(item))").resizable().renderingMode(.template).scaledToFit().foregroundStyle(tint).frame(width: size, height: size) }
 }
 private func modelWindowDuration(_ window: SummonJSONValue) -> Int? {
-    if let minutes = window["durationMinutes"].int { return minutes }
-    let name = window["name"].stringValue
-    if name.range(of: "每周|周额|week", options: [.regularExpression, .caseInsensitive]) != nil { return 10080 }
-    if name.range(of: "5\\s*小时|5\\s*hour", options: [.regularExpression, .caseInsensitive]) != nil { return 300 }
-    if name.range(of: "每日|day|daily", options: [.regularExpression, .caseInsensitive]) != nil { return 1440 }
-    if name.range(of: "每月|month", options: [.regularExpression, .caseInsensitive]) != nil { return 43200 }
-    return nil
+    window["durationMinutes"].int
 }
 private func modelWindowShortTag(_ window: SummonJSONValue) -> String {
     switch modelWindowDuration(window) {

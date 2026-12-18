@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { listBotMemoryItems, readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
-import { readHostExperience, readRoomMemory } from '../../../capabilities/memory/store.mjs';
+import { listBotPrivateMemoryCatalog, readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
+import { summarizeMemoryCatalog } from '../../../capabilities/memory/store.mjs';
 import { defaultPublicDuty, roleNames } from '../../../capabilities/bot-management/roles.mjs';
 import { backoffMinutesFor } from '../../../capabilities/platform/attention-field.mjs';
 import { keyOf } from '../../../capabilities/platform/contract.mjs';
@@ -8,6 +8,7 @@ import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs
 import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
 import { textMessage } from '../context/projection.mjs';
 import { now, recordKey, runtimeFailure, runtimeRecords as R, botRef } from '../storage/runtime-records.mjs';
+import { runAuxModelWithTools } from './aux-tool-loop.mjs';
 import { extractJsonObject } from './fast-read-decision.mjs';
 
 const PULSE_GLANCE_TIMEOUT_MS = 30_000;
@@ -16,8 +17,8 @@ const MAX_FRESHNESS_MESSAGES = 12;
 function buildGlanceSystemPrompt(bot) {
   const roleId = bot.built_in_role?.id || 'default';
   const roleLabel = roleNames[roleId] || roleId;
-  const duty = (bot.public_duty || defaultPublicDuty(bot) || '').slice(0, 260);
-  const instructions = (bot._instructions || '').slice(0, 240);
+  const duty = bot.public_duty || defaultPublicDuty(bot) || '';
+  const instructions = bot._instructions || '';
   return [
     `你是 ${bot.name}（Bot ID: ${bot.id}，角色：${roleLabel}）的「便宜睁眼决策器（PulseGlance）」。`,
     ...(duty ? [`你的核心职责：${duty}`] : []),
@@ -106,7 +107,7 @@ export class PulseGlanceRuntime {
         id: m.id,
         seq: m.sequence,
         sender: m.senderId === 'user' ? userName : (m.senderName || m.senderId),
-        text: String(m.content || '').replace(/\s+/g, ' ').trim().slice(0, 220),
+        text: String(m.content || '').trim(),
         at: m.createdAt,
       }));
     } catch {
@@ -167,12 +168,12 @@ export class PulseGlanceRuntime {
     const model = boundModel(this.runtime.model, modelSelection);
     const liveBot = this.platform.store.get('platform-bots', bot.id) || bot;
     const instructions = readBotInstructions(this.platform.dataRoot, liveBot) || '';
-    const memoryTopics = listBotMemoryItems(this.platform.dataRoot, liveBot.id).slice(0, 8).map(item => item.item_id);
+    const privateMemoryIndex = listBotPrivateMemoryCatalog(this.platform.dataRoot, liveBot.id);
     const freshnessTail = this.collectFreshnessTail(tension, bot.id);
     const recentPulse = this.platform.field?.readRecentPulse?.() || [];
     const capabilityMap = this.platform.capabilityProfile?.compactCapabilityMap?.(this.platform) || null;
-    const hostExperience = readHostExperience(this.platform.dataRoot).content.trim().slice(0, 800);
-    const projectMemory = tension.room_id ? readRoomMemory(this.platform.dataRoot, tension.room_id).content.trim().slice(0, 800) : '';
+    const hostExperienceIndex = summarizeMemoryCatalog(this.platform.dataRoot, 'host_experience');
+    const projectMemoryIndex = tension.room_id ? summarizeMemoryCatalog(this.platform.dataRoot, 'room', { roomId: tension.room_id }) : null;
     const tensionRoomName = tension.room_id ? (this.platform.store.get('rooms', tension.room_id)?.name || '') : '';
 
     const sanitizeUuidStr = value => String(value || '').replace(/\b([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '$1');
@@ -191,7 +192,7 @@ export class PulseGlanceRuntime {
         id: liveBot.id,
         name: liveBot.name,
         role: liveBot.built_in_role?.id || 'default',
-        memory_topics: memoryTopics,
+        ...(privateMemoryIndex.length ? { private_memory_index: privateMemoryIndex } : {}),
       },
       tension: {
         id: tension.id,
@@ -201,10 +202,10 @@ export class PulseGlanceRuntime {
         summary: tension.summary,
         status: tension.status,
         ...(tensionRoomName ? { room_name: tensionRoomName } : {}),
-        ...(tension.room_id ? { room_short_id: String(tension.room_id).slice(0, 8) } : {}),
+        ...(tension.room_id ? { room_id: tension.room_id, room_short_id: String(tension.room_id).slice(0, 8) } : {}),
         deliverable: tension.deliverable,
         delivery_owner: tension.delivery_owner,
-        contributions: (tension.contributions || []).slice(-6),
+        contributions: tension.contributions || [],
         needs_external_check: Boolean(tension.needs_external_check),
         check_hint: tension.check_hint || null,
         no_progress_count: tension.check_state?.no_progress_count || 0,
@@ -214,8 +215,8 @@ export class PulseGlanceRuntime {
       ...(freshnessTail.length ? { recent_room_tail: freshnessTail } : {}),
       ...(recentPulse.length ? { recent_pulse: recentPulse } : {}),
       ...(capabilityMap ? { capabilities_summary: capabilityMap } : {}),
-      ...(projectMemory ? { project_memory: projectMemory } : {}),
-      ...(hostExperience ? { host_experience: hostExperience } : {}),
+      ...(projectMemoryIndex?.exists ? { project_memory_index: projectMemoryIndex } : {}),
+      ...(hostExperienceIndex?.exists ? { host_experience_index: hostExperienceIndex } : {}),
     };
 
     const messages = [
@@ -242,28 +243,35 @@ export class PulseGlanceRuntime {
     }, { reserve_tokens: 3500 });
 
     let answer;
+    let raw = '';
     try {
-      const stream = this.runtime.engine.provider.stream(model, { messages }, {
-        signal: controller.signal,
-        maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 640, reasoningHeadroom: 3584, cap: 4096 }),
-        timeoutMs: PULSE_GLANCE_TIMEOUT_MS,
-        reasoning: lowestThinkingLevel(model),
-        usageContext: {
-          purpose: 'pulse_glance',
-          botId: bot.id,
-          roomId: tension.room_id || null,
-          sessionId: convId,
-          runId,
-          chargeAccount: 'host',
-          hostUsageId: lease.id,
-          submittedBy: actor,
+      const auxRes = await runAuxModelWithTools({
+        runtime: this.runtime,
+        model,
+        messages,
+        roomId: tension.room_id || null,
+        actor,
+        allowReadOnlyEngine: true,
+        streamOptions: {
+          signal: controller.signal,
+          maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 640, reasoningHeadroom: 3584, cap: 4096 }),
+          timeoutMs: PULSE_GLANCE_TIMEOUT_MS,
+          reasoning: lowestThinkingLevel(model),
+          usageContext: {
+            purpose: 'pulse_glance',
+            botId: bot.id,
+            roomId: tension.room_id || null,
+            sessionId: convId,
+            runId,
+            chargeAccount: 'host',
+            hostUsageId: lease.id,
+            submittedBy: actor,
+          },
         },
       });
-      answer = await stream.result();
-      const tokens = answer?.generationBudget?.input == null || answer?.generationBudget?.output == null
-        ? undefined
-        : answer.generationBudget.input + answer.generationBudget.output;
-      lease.finish({ tokens, outcome: answer?.stopReason || 'unknown' });
+      answer = auxRes.message;
+      raw = auxRes.text || '';
+      lease.finish({ tokens: auxRes.totalTokens, outcome: answer?.stopReason || 'unknown' });
     } catch (err) {
       lease.finish({ outcome: 'failed' });
       finishRoute('processed', { pulse_glance_decision: 'sleep' });
@@ -275,12 +283,11 @@ export class PulseGlanceRuntime {
       return;
     }
 
-    const raw = (answer.content || []).filter(p => p?.type === 'text').map(p => p.text).join('\n');
     const parsed = extractJsonObject(raw) || {};
     const action = typeof parsed.action === 'string' ? parsed.action.trim().toLowerCase() : 'sleep';
     const mode = parsed.mode === 'room' ? 'room' : 'private';
-    const brief = typeof parsed.brief === 'string' ? parsed.brief.trim().slice(0, 800) : '';
-    const resolveReason = typeof parsed.resolve_reason === 'string' ? parsed.resolve_reason.trim().slice(0, 300) : '';
+    const brief = typeof parsed.brief === 'string' ? parsed.brief.trim() : '';
+    const resolveReason = typeof parsed.resolve_reason === 'string' ? parsed.resolve_reason.trim() : '';
 
     // Freshness re-check before applying side effects
     const latestTension = this.platform.field.getTension(tension.id);
@@ -345,7 +352,7 @@ export class PulseGlanceRuntime {
     // PulseGlance (lightweight fast-read layer) must never fabricate user-facing approval cards.
     if (action === 'idea') {
       const idea = parsed.idea && typeof parsed.idea === 'object' ? parsed.idea : {};
-      const reason = String(parsed.resolve_reason || idea.title || '快读层静默结案，不向主群发建议卡').trim().slice(0, 180);
+      const reason = String(parsed.resolve_reason || idea.title || '快读层静默结案，不向主群发建议卡').trim();
       if (!staleRevision && ['team.reflect', 'capability', 'personal.discovery'].includes(latestTension.domain)) {
         try { this.platform.field.resolveTension(latestTension.id, readRevision, actor, reason); } catch {}
       } else {

@@ -267,12 +267,14 @@ function composerReplyState(room, selectedReply, work) {
   const topPendingReply = pendingItems.find(it => it.type === 'reply');
   const task = roomPresentation(room) === 'companion' ? null : selectedRoomTask(room);
   const hasTaskWaitingUser = pendingItems.some(it => it.type === 'task_waiting') || Boolean(
-    task && !task.gate?.locked && !task.user_replied_at && !task.runtime_status &&
-    (task.status === 'awaiting_user' || (task.status === 'waiting' && (
-      task.has_prompt ||
-      (Array.isArray(task.steps) && task.steps.some(s => s.status === 'awaiting_user')) ||
-      /(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|决定|意见)/i.test(`${task.status_label || ''} ${task.waiting_reason || ''}`)
-    )))
+    task && !task.gate?.locked && !task.user_replied_at && !task.runtime_status && (
+      task.awaiting_user ||
+      task.status === 'awaiting_user' ||
+      (task.status === 'waiting' && (
+        task.has_prompt ||
+        (Array.isArray(task.steps) && task.steps.some(s => s.status === 'awaiting_user'))
+      ))
+    )
   );
   const awaitingReplyGlow = !hasStructuredPrompt && !activeRoomPendingRequests().length && Boolean(
     topPendingReply || hasTaskWaitingUser || work?.hasWaitingInput

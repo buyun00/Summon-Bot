@@ -109,11 +109,11 @@ function goalRevision(args, existing, details, plan, actor, nowIso) {
   const prevGoalRevision = existing?.goal_revision || 1;
   const normalizedNewConstraints = Array.isArray(args.active_constraints)
     ? args.active_constraints.map(c => (typeof c === 'string'
-      ? { text: cleanText(c, 320), updated_at: nowIso }
-      : { ...c, text: cleanText(c?.text || '', 320), updated_at: c?.updated_at || nowIso }
-    )).filter(c => c.text).slice(0, 32)
+      ? { text: cleanText(c), updated_at: nowIso }
+      : { ...c, text: cleanText(c?.text || ''), updated_at: c?.updated_at || nowIso }
+    )).filter(c => c.text)
     : null;
-  const prevConstraintTexts = (existing?.active_constraints || []).map(c => cleanText(typeof c === 'string' ? c : (c?.text || ''), 320)).filter(Boolean);
+  const prevConstraintTexts = (existing?.active_constraints || []).map(c => cleanText(typeof c === 'string' ? c : (c?.text || ''))).filter(Boolean);
   const nextConstraintTexts = normalizedNewConstraints ? normalizedNewConstraints.map(c => c.text) : prevConstraintTexts;
   const constraintsActuallyChanged = normalizedNewConstraints !== null && (
     prevConstraintTexts.length !== nextConstraintTexts.length
@@ -155,7 +155,7 @@ function goalRevision(args, existing, details, plan, actor, nowIso) {
   const active_constraints = normalizedNewConstraints !== null
     ? normalizedNewConstraints.map(c => ({ ...c, goal_revision: c.goal_revision ?? goal_revision }))
     : (existing?.active_constraints || []);
-  const changeNote = cleanText(args.rejection_reason || args.reopen_reason || '', 240);
+  const changeNote = cleanText(args.rejection_reason || args.reopen_reason || '');
   const constraint_changes = goalScopeChanged
     ? [...(existing?.constraint_changes || []), {
         goal_revision,
@@ -164,8 +164,8 @@ function goalRevision(args, existing, details, plan, actor, nowIso) {
         title,
         done_criteria,
         ...(changeNote ? { note: changeNote } : {}),
-        ...(args.rejected_artifact_version ? { rejected_artifact_version: cleanText(String(args.rejected_artifact_version), 64) } : {}),
-      }].slice(-20)
+        ...(args.rejected_artifact_version ? { rejected_artifact_version: cleanText(String(args.rejected_artifact_version)) } : {}),
+      }]
     : (existing?.constraint_changes || []);
   return { goalScopeChanged, gate, goal_revision, source_kind, mandate_id, mandate_version, active_constraints, constraint_changes };
 }
@@ -355,7 +355,7 @@ function recordFeedback(platform, existing, saved, goalScopeChanged, args = {}) 
           room_id: saved.room_id,
           task_id: saved.id,
           goal_revision: saved.goal_revision || 1,
-          title: String(saved.title || '').slice(0, 120),
+          title: String(saved.title || ''),
           channel: 'source_room',
           status: 'delivered',
         });

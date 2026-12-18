@@ -176,8 +176,7 @@ function buildRequestTail(turn, { sameRun, currentUserName, forkPublicTail, room
         view_revision: turn.authorizedView,
       }]
     : [];
-  const piToolsExhausted = isPiSession && isPiToolsExhausted();
-  const requestTools = piToolsExhausted ? [] : tools;
+  const requestTools = tools;
   const tail = [
     ...continuationFacts,
     ...newFacts,
@@ -185,13 +184,6 @@ function buildRequestTail(turn, { sameRun, currentUserName, forkPublicTail, room
     ...roomInputs,
     ...fresh,
     ...(unsentReminder ? [unsentReminder] : []),
-    ...(piToolsExhausted ? [{
-      ...textMessage({
-        type: 'pi_step_limit_reached',
-        note: '已达到轻量 Pi 会话单轮最大工具步数上限（16 步），工具调用已禁用。请立即基于已有证据按四段结构纯文本汇总交卷返回主对话：① 已核实事实与证据；② 盲区与已排除死胡同；③ 当前产出与状态；④ 明确说明是否建议主对话升级外部工作引擎。',
-      }),
-      view_revision: turn.authorizedView,
-    }] : []),
   ];
   const roomIdForScope = conversation.space?.kind === 'room' ? conversation.space.id : null;
   const roomRecForScope = roomIdForScope ? engine.platform.store?.get?.('rooms', roomIdForScope) : null;
@@ -203,7 +195,7 @@ function buildRequestTail(turn, { sameRun, currentUserName, forkPublicTail, room
     workspacePaths: (roomWsForScope?.attachedWorkspaces || []).map(w => w?.path).filter(Boolean),
   } : null;
   const system = buildSystemMessage(
-    piToolsExhausted ? { ...systemBase, toolsAdded: [] } : systemBase,
+    systemBase,
     { isRoomConversation, isDeepDiscuss, binding, duty, botId: conversation.bot_id, folderBundle: currentFolderBundle, roomScope },
   );
   return { requestTools, system, tail };

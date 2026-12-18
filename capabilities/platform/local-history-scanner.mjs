@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -15,21 +15,18 @@ const BLACKLIST_DIRS = new Set([
 
 const CREDENTIAL_FILE_RE = /(?:^|[\\/])(?:\.env(?:\.[^\\/]+)?|auth\.json|credentials\.json|model-credentials\.json|deployment\.json|vault\.(?:json|enc|key(?:\.dpapi)?)|apns\.json|relay\.json|.*\.(?:key|pem|p8|p12|pfx|jks))$/i;
 
-const DECISION_KEYWORD_RE = /(?:决定|约定|规则|不要|必须|改用|禁止|偏好|下次|优先|固定|统一|记住|红线|以后|不要再|别再|decided|decision|must|never|prefer|always|convention|rule|don't|do not)/i;
-
 const RECENT_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
 
-export function redactText(raw, maxLen = 600) {
-  const text = kernelRedactText(String(raw || '').replace(/\r\n/g, '\n')).trim();
-  return text.length > maxLen ? `${text.slice(0, maxLen - 1)}…` : text;
+export function redactText(raw) {
+  return kernelRedactText(String(raw || '').replace(/\r\n/g, '\n')).trim();
 }
 
-function safeReadText(filePath, maxBytes = 16_384) {
+function safeReadText(filePath) {
   if (!filePath || CREDENTIAL_FILE_RE.test(filePath) || !existsSync(filePath)) return '';
   try {
     const info = statSync(filePath);
     if (!info.isFile()) return '';
-    return readFileSync(filePath, 'utf8').slice(0, maxBytes);
+    return readFileSync(filePath, 'utf8');
   } catch {
     return '';
   }
@@ -504,44 +501,15 @@ function findCodexRolloutFile(codexHome, sessionId, hintedPath = '') {
   return null;
 }
 
-const CORRECTION_OR_OUTCOME_RE = /(?:改用|改成|换成|不要|否决|失败|报错|已解决|已跑通|最终方案|结论|原因|fixed|resolved|failed|rejected|conclusion|workaround|root cause|deployed|connected)/i;
-
-function readBoundedJsonlText(filePath, { maxDirectBytes = 12 * 1024 * 1024, headBytes = 2 * 1024 * 1024, tailBytes = 6 * 1024 * 1024 } = {}) {
+function readFullJsonlText(filePath) {
   const info = statSync(filePath);
   if (!info.isFile()) return null;
   if (filePath.endsWith('.zst')) {
     const compressed = readFileSync(filePath);
     const full = zstdDecompressSync(compressed).toString('utf8');
-    if (full.length <= maxDirectBytes) {
-      return { raw: full, fileSizeBytes: info.size, truncated: false, readRange: 'full' };
-    }
-    const headCut = full.lastIndexOf('\n', headBytes);
-    const tailStart = full.indexOf('\n', Math.max(headBytes, full.length - tailBytes));
-    const headPart = headCut > 0 ? full.slice(0, headCut) : full.slice(0, headBytes);
-    const tailPart = tailStart > 0 ? full.slice(tailStart + 1) : full.slice(-tailBytes);
-    return { raw: `${headPart}\n${tailPart}`, fileSizeBytes: info.size, truncated: true, readRange: 'head+tail' };
+    return { raw: full, fileSizeBytes: info.size, truncated: false, readRange: 'full', filePath };
   }
-  if (info.size <= maxDirectBytes) {
-    return { raw: readFileSync(filePath, 'utf8'), fileSizeBytes: info.size, truncated: false, readRange: 'full' };
-  }
-  const fd = openSync(filePath, 'r');
-  try {
-    const headLen = Math.min(headBytes, info.size);
-    const headBuf = Buffer.alloc(headLen);
-    readSync(fd, headBuf, 0, headLen, 0);
-    const tailLen = Math.min(tailBytes, Math.max(0, info.size - headLen));
-    const tailBuf = Buffer.alloc(tailLen);
-    if (tailLen > 0) readSync(fd, tailBuf, 0, tailLen, info.size - tailLen);
-    const headStr = headBuf.toString('utf8');
-    const tailStr = tailBuf.toString('utf8');
-    const headEnd = headStr.lastIndexOf('\n');
-    const tailStart = tailStr.indexOf('\n');
-    const cleanHead = headEnd > 0 ? headStr.slice(0, headEnd) : headStr;
-    const cleanTail = tailStart >= 0 ? tailStr.slice(tailStart + 1) : tailStr;
-    return { raw: `${cleanHead}\n${cleanTail}`, fileSizeBytes: info.size, truncated: true, readRange: 'head+tail' };
-  } finally {
-    closeSync(fd);
-  }
+  return { raw: readFileSync(filePath, 'utf8'), fileSizeBytes: info.size, truncated: false, readRange: 'full', filePath };
 }
 
 function extractMessageTextFromJsonl(obj) {
@@ -561,12 +529,12 @@ function extractMessageTextFromJsonl(obj) {
   return '';
 }
 
-function extractTurnsFromJsonlDetailed(filePath, maxTurns = 16) {
-  const empty = { turns: [], coverage: { bidirectional: true, file_size_bytes: 0, truncated: false, read_range: 'missing', total_messages: 0 } };
+function extractTurnsFromJsonlDetailed(filePath) {
+  const empty = { turns: [], file_path: filePath || null, coverage: { bidirectional: true, file_size_bytes: 0, truncated: false, read_range: 'missing', total_messages: 0 } };
   if (!filePath || CREDENTIAL_FILE_RE.test(filePath) || !existsSync(filePath)) return empty;
   let loaded;
   try {
-    loaded = readBoundedJsonlText(filePath);
+    loaded = readFullJsonlText(filePath);
   } catch {
     return empty;
   }
@@ -580,53 +548,37 @@ function extractTurnsFromJsonlDetailed(filePath, maxTurns = 16) {
     const isUser = rawRole === 'user' || obj?.type === 'user_message' || obj?.payload?.type === 'user_message';
     const isAssistant = rawRole === 'assistant' || obj?.type === 'agent_message' || obj?.payload?.type === 'agent_message';
     if (!isUser && !isAssistant) continue;
-    // Skip internal wrapper messages or pure tool calls with no public reply text
     const text = extractMessageTextFromJsonl(obj);
-    const clean = redactText(text, isAssistant ? 560 : 420);
-    // #13: Keep short high-signal rejections/stops ("不要", "先停", "不对") — only drop 1-char noise.
-    if (!clean || clean.length < 2) continue;
+    const clean = redactText(text);
+    if (!clean) continue;
     if (/^<environment_context>|^# AGENTS\.md instructions|^<INSTRUCTIONS>|^<SYSTEM_MESSAGE>/i.test(clean)) continue;
     messages.push({
       role: isUser ? 'user' : 'assistant',
       at: obj.timestamp || obj.created_at || null,
       text: clean,
-      ...(DECISION_KEYWORD_RE.test(clean) ? { decision_hit: true } : {}),
-      ...(CORRECTION_OR_OUTCOME_RE.test(clean) ? { outcome_or_correction: true } : {}),
     });
   }
-  let selected = messages;
-  if (messages.length > maxTurns) {
-    // Preserve opening pair, closing turns (including final assistant conclusions), and high-signal decision/outcome/correction turns.
-    const picked = new Map();
-    const add = idx => {
-      if (idx >= 0 && idx < messages.length && !picked.has(idx)) picked.set(idx, messages[idx]);
-    };
-    add(0);
-    add(1);
-    for (let i = Math.max(0, messages.length - 5); i < messages.length; i++) add(i);
-    for (let i = 2; i < messages.length - 5 && picked.size < maxTurns; i++) {
-      if (messages[i].decision_hit || messages[i].outcome_or_correction) add(i);
-    }
-    selected = [...picked.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
-  }
   return {
-    turns: selected,
+    turns: messages,
+    file_path: filePath,
     coverage: {
       bidirectional: true,
+      file_path: filePath,
       file_size_bytes: loaded.fileSizeBytes,
-      truncated: loaded.truncated || messages.length > selected.length,
-      read_range: loaded.readRange,
+      truncated: false,
+      read_range: 'full',
       total_messages: messages.length,
-      selected_messages: selected.length,
+      selected_messages: messages.length,
     },
   };
 }
 
-function readAgyFtsTurnsDetailed(agyHome, conversationId, maxTurns = 14) {
-  const empty = { turns: [], coverage: { bidirectional: false, has_agent_body: false, chunk_count: 0, truncated: false, read_range: 'missing' } };
+function readAgyFtsTurnsDetailed(agyHome, conversationId) {
+  const empty = { turns: [], file_path: null, coverage: { bidirectional: false, has_agent_body: false, chunk_count: 0, truncated: false, read_range: 'missing' } };
   if (!conversationId) return empty;
   for (const root of agyHomesList(agyHome)) {
-    const db = openReadOnlySqlite(join(root.dir, 'conversation_summaries.db'));
+    const dbPath = join(root.dir, 'conversation_summaries.db');
+    const db = openReadOnlySqlite(dbPath);
     if (!db) continue;
     try {
       const hasFts = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversations_fts'").get();
@@ -634,47 +586,34 @@ function readAgyFtsTurnsDetailed(agyHome, conversationId, maxTurns = 14) {
       const colNames = new Set(db.prepare('PRAGMA table_info(conversations_fts)').all().map(c => c.name));
       const agentCol = colNames.has('agent_body') ? 'agent_body' : (colNames.has('assistant_body') ? 'assistant_body' : null);
       const selectCols = ['chunk_index', 'user_body', ...(agentCol ? [agentCol] : []), 'last_modified_time'].join(', ');
-      const rows = db.prepare(`SELECT ${selectCols} FROM conversations_fts WHERE conversation_id = ? ORDER BY chunk_index ASC LIMIT 12`).all(conversationId);
+      const rows = db.prepare(`SELECT ${selectCols} FROM conversations_fts WHERE conversation_id = ? ORDER BY chunk_index ASC`).all(conversationId);
       if (!rows.length) continue;
       const items = [];
       for (const row of rows) {
         const chunkIndex = row.chunk_index ?? null;
         const at = parseTimestampIso(row.last_modified_time);
         const uBody = String(row.user_body || '').trim();
-        if (uBody.length >= 4) {
-          for (const part of uBody.split(/\r?\n+/).map(s => s.trim()).filter(s => s.length >= 4).slice(0, 4)) {
-            items.push({ role: 'user', chunk_index: chunkIndex, provenance: 'agy_fts_chunk', at, text: redactText(part, 420) });
-          }
+        if (uBody) {
+          items.push({ role: 'user', chunk_index: chunkIndex, provenance: 'agy_fts_chunk', at, text: redactText(uBody) });
         }
         if (agentCol && row[agentCol]) {
           const aBody = String(row[agentCol] || '').trim();
-          if (aBody.length >= 4) {
-            // Preserve chunk-level provenance without guessing artificial Q/A pairings.
-            items.push({ role: 'assistant', chunk_index: chunkIndex, provenance: 'agy_fts_chunk', at, text: redactText(aBody, 560) });
+          if (aBody) {
+            items.push({ role: 'assistant', chunk_index: chunkIndex, provenance: 'agy_fts_chunk', at, text: redactText(aBody) });
           }
         }
       }
       if (!items.length) continue;
-      let selected = items;
-      if (items.length > maxTurns) {
-        const picked = new Map();
-        const add = idx => { if (idx >= 0 && idx < items.length && !picked.has(idx)) picked.set(idx, items[idx]); };
-        add(0);
-        add(1);
-        for (let i = Math.max(0, items.length - 4); i < items.length; i++) add(i);
-        for (let i = 2; i < items.length - 4 && picked.size < maxTurns; i++) {
-          if (DECISION_KEYWORD_RE.test(items[i].text) || CORRECTION_OR_OUTCOME_RE.test(items[i].text)) add(i);
-        }
-        selected = [...picked.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
-      }
       return {
-        turns: selected,
+        turns: items,
+        file_path: dbPath,
         coverage: {
           bidirectional: Boolean(agentCol),
           has_agent_body: Boolean(agentCol),
+          file_path: dbPath,
           chunk_count: rows.length,
-          truncated: items.length > selected.length || rows.length >= 12,
-          read_range: rows.length >= 12 ? 'first_12_chunks' : 'all_chunks',
+          truncated: false,
+          read_range: 'all_chunks',
         },
       };
     } catch {} finally {
@@ -991,9 +930,9 @@ export function readProjectDeep(projectSelections = [], { sources = null, includ
       ['claude-code', join(claudeHome, 'CLAUDE.md')],
     ]) {
       if (!allowSource(source)) continue;
-      const content = safeReadText(filePath, 6000);
+      const content = safeReadText(filePath);
       if (content) {
-        globalRules.push({ source, path: filePath, excerpt: redactText(content, 2400) });
+        globalRules.push({ source, path: filePath, size: content.length, content: redactText(content) });
       }
     }
   }
@@ -1020,10 +959,13 @@ export function readProjectDeep(projectSelections = [], { sources = null, includ
     if (cwd && existsSync(cwd)) {
       for (const docName of ['AGENTS.md', 'AGENTS.zh-CN.md', 'CLAUDE.md', 'README.md', 'README.zh-CN.md']) {
         const docPath = join(cwd, docName);
-        const text = safeReadText(docPath, 5000);
-        if (text) {
-          entry.docs.push({ file: docName, excerpt: redactText(text, 2000) });
-          if (entry.docs.length >= 2) break;
+        if (existsSync(docPath) && !CREDENTIAL_FILE_RE.test(docPath)) {
+          try {
+            const info = statSync(docPath);
+            if (info.isFile() && info.size > 0) {
+              entry.docs.push({ file: docName, path: docPath, size: info.size });
+            }
+          } catch {}
         }
       }
     }
@@ -1044,10 +986,11 @@ export function readProjectDeep(projectSelections = [], { sources = null, includ
         entry.missing_sources.push({ source: `codex:${s.id}`, reason: 'rollout_file_not_found' });
         continue;
       }
-      const { turns, coverage } = extractTurnsFromJsonlDetailed(rollout, 16);
+      const { turns, coverage } = extractTurnsFromJsonlDetailed(rollout);
       entry.session_excerpts.push({
         source: `codex:${s.id}`,
         title: s.title,
+        file_path: rollout,
         updated_at: s.updated_at,
         turns,
         coverage,
@@ -1059,11 +1002,12 @@ export function readProjectDeep(projectSelections = [], { sources = null, includ
     const appendAgyExcerpt = (cid, fallbackTitle = '', updatedAt = null) => {
       if (!cid || seenAgyIds.has(cid)) return;
       seenAgyIds.add(cid);
-      const { turns: ftsTurns, coverage } = readAgyFtsTurnsDetailed(agyHome, cid, 14);
+      const { turns: ftsTurns, file_path: ftsFilePath, coverage } = readAgyFtsTurnsDetailed(agyHome, cid);
       if (ftsTurns.length) {
         entry.session_excerpts.push({
           source: `agy:${cid}`,
           title: fallbackTitle || `AGY ${cid.slice(0, 8)}`,
+          file_path: ftsFilePath,
           updated_at: updatedAt,
           turns: ftsTurns,
           coverage,
@@ -1076,12 +1020,14 @@ export function readProjectDeep(projectSelections = [], { sources = null, includ
         try {
           const md = readdirSync(dir).find(f => f.endsWith('.md') && !CREDENTIAL_FILE_RE.test(f));
           if (md) {
+            const mdPath = join(dir, md);
             entry.session_excerpts.push({
               source: `agy:${cid}/${md}`,
               title: fallbackTitle || md,
+              file_path: mdPath,
               updated_at: updatedAt,
-              turns: [{ role: 'assistant', provenance: 'agy_brain_artifact', at: updatedAt, text: redactText(safeReadText(join(dir, md), 3000), 1200) }],
-              coverage: { bidirectional: false, read_range: 'brain_md_excerpt', truncated: true },
+              turns: [{ role: 'assistant', provenance: 'agy_brain_artifact', at: updatedAt, text: redactText(safeReadText(mdPath)) }],
+              coverage: { bidirectional: false, file_path: mdPath, read_range: 'full', truncated: false },
             });
             return;
           }
@@ -1100,11 +1046,12 @@ export function readProjectDeep(projectSelections = [], { sources = null, includ
         seenCodexIds.add(sid);
         const meta = codexIndex.find(item => item.id === sid);
         const rollout = findCodexRolloutFile(codexHome, sid, meta?.rollout_path);
-        const detailed = rollout ? extractTurnsFromJsonlDetailed(rollout, 16) : null;
+        const detailed = rollout ? extractTurnsFromJsonlDetailed(rollout) : null;
         if (detailed?.turns?.length || meta) {
           entry.session_excerpts.push({
             source: `codex:${sid}`,
             title: meta?.title || sid,
+            ...(rollout ? { file_path: rollout } : {}),
             updated_at: meta?.updated_at || null,
             turns: detailed?.turns || [],
             coverage: detailed?.coverage || { bidirectional: false, read_range: 'missing', truncated: false },
@@ -1127,11 +1074,12 @@ export function readProjectDeep(projectSelections = [], { sources = null, includ
               .sort((a, b) => b.mtimeMs - a.mtimeMs)
               .slice(0, 2);
             for (const f of jsonlFiles) {
-              const { turns, coverage } = extractTurnsFromJsonlDetailed(f.path, 16);
+              const { turns, coverage } = extractTurnsFromJsonlDetailed(f.path);
               if (turns.length) {
                 entry.session_excerpts.push({
                   source: `claude-code:${dirName}/${f.name}`,
                   title: f.name,
+                  file_path: f.path,
                   updated_at: new Date(f.mtimeMs).toISOString(),
                   turns,
                   coverage,

@@ -923,7 +923,7 @@ export class ActivationNerves {
       const candidate = {
         topic: `task-${String(task.id).slice(0, 8)}`,
         category: 'host_experience',
-        summary: `任务「${String(task.title || task.id).slice(0, 80)}」出现${hasExplicitCorrection ? '用户显式纠偏' : `高返修(${repairCount}次)`}，请核查其中是否沉淀出跨项目通用避坑或原则。`,
+        summary: `任务「${String(task.title || task.id)}」出现${hasExplicitCorrection ? '用户显式纠偏' : `高返修(${repairCount}次)`}，请核查其中是否沉淀出跨项目通用避坑或原则。`,
         rationale: `work_case:${workCase?.id || task.id} repair_count=${repairCount} explicit_correction=${hasExplicitCorrection}`,
         capability_tags: Array.isArray(workCase?.capability_tags) ? workCase.capability_tags : [],
         source_room_id: task.room_id,
@@ -965,38 +965,6 @@ export class ActivationNerves {
     if (tension.room_id) {
       const room = this.platform.store.get('rooms', tension.room_id);
       if (room && !room.archivedAt) {
-        // Prefer a specialist member whose public_duty/name matches the tension (0-token keyword/bigram score).
-        const haystack = `${tension.summary || ''} ${tension.subject || ''} ${tension.deliverable || ''} ${tension.check_hint || ''}`.toLowerCase();
-        const extractTerms = text => {
-          const clean = String(text || '').toLowerCase();
-          const latin = clean.match(/[a-z0-9][a-z0-9_-]{1,}/g) || [];
-          const cjkSeqs = clean.match(/[\u4e00-\u9fff]{2,}/g) || [];
-          const cjkBigrams = [];
-          for (const seq of cjkSeqs) {
-            for (let i = 0; i < seq.length - 1; i++) cjkBigrams.push(seq.slice(i, i + 2));
-          }
-          return [...new Set([...latin, ...cjkBigrams])];
-        };
-        let bestSpecialist = null;
-        let bestScore = 0;
-        for (const memberId of (room.members || [])) {
-          const picked = usable(memberId);
-          if (!picked) continue;
-          const bot = this.platform.store.get('platform-bots', picked);
-          const roleId = bot?.built_in_role?.id || null;
-          if (roleId === 'eggbot' || roleId === 'group-lead' || roleId === 'tool-onboarding' || picked === room.lead_bot_id) continue;
-          const terms = extractTerms(`${bot.name || ''} ${bot.public_duty || ''}`);
-          let score = 0;
-          for (const term of terms) {
-            if (term.length >= 2 && haystack.includes(term)) score += term.length >= 3 ? 2 : 1;
-          }
-          if (score > bestScore) {
-            bestScore = score;
-            bestSpecialist = picked;
-          }
-        }
-        if (bestSpecialist && bestScore >= 2) return bestSpecialist;
-
         const lead = usable(room.lead_bot_id);
         if (lead) return lead;
         for (const m of (room.members || [])) {

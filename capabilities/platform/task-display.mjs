@@ -1,8 +1,8 @@
 export const WORK_QUIET_THRESHOLD_MS = 120_000;
 
-export function cleanText(value, maxLen = 200) {
+export function cleanText(value) {
   if (typeof value !== 'string') return '';
-  return value.replace(/\s+/g, ' ').trim().slice(0, maxLen);
+  return value.replace(/\s+/g, ' ').trim();
 }
 
 export function cleanDisplayText(value, maxLen = 90) {

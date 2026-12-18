@@ -47,7 +47,7 @@
 
 1. **长期专业身份**：岗位职责、核心方法论与用户明确写下的长期红线，随成员永久保留。
 2. **个人经验与技能**：成员在 `skills/`、`scripts/` 与 `.local/memory/` 中沉淀的可复用方法；Summon 可在确有真实教训、跨项目串味、职责漂移或用户要求时修订非系统专员的设定与技能文件。
-3. **项目绑定资料与规矩**：项目代码路径、附属工作区、项目活规矩板（`memory/rooms/<shortKey>.md`）与 `knowledge/projects/<slug>/` 严格绑定项目与群；当旧专员指令中夹带其他项目的路径或单仓排他条款时，运行时自动识别隔离，不再跨群误套。
+3. **项目绑定资料与规矩**：项目代码路径、附属工作区、项目活规矩板（`memory/rooms/<shortKey>.md`）与 `knowledge/projects/<slug>/` 严格绑定项目与群，并统一以**目录 + 简要摘要 + 完整可读文件入口**交付给模型按需直读（不再用自然语言正则删改专员指令行）。
 4. **临时关注点与独立关注项**：Summon 可通过 `manage_field(action: "set_temporary_focus")` 为群内成员设置带独立版本号的临时关注点，随 `state_diff` 增量送达并在事项结束时显式清除，不污染跨群复用的同一专员，也不破坏静态前缀缓存；专员自身通过 `register_watch` 登记的关注项与 `object_decision` 异议通道受平台保护，召集人无权抹除或关闭。[身份组装](../bot/src/agent/system-prompt.mjs) · [动态关注与异议入口](../capabilities/platform/field-actions.mjs)
 
 ---
@@ -87,7 +87,7 @@ flowchart TB
 
 - **可恢复的群状态摘要（`room_state_summary`）**：每次组装上下文时由程序直接从群成员、工作区、目标、在途会话、提议与异议、未决问题、交付版本、临时关注点及更新阻塞记录生成紧凑状态摘要，成员之间不再靠内部长消息互相复述全群进度。[群状态摘要](../capabilities/platform/room-state-summary.mjs) · [统一分发](../bot/src/runtime/dispatch.mjs)
 - **统一主对话内动态升档与通道隔离**：高难度判断在原核心主对话内通过 `elevated_deep` / `requested_effort` 升级聊天推理深度，不再分裂出与普通主对话抢活的独立深聊公开会话，也解除“每群同一时间仅一人可深思”的独占限制；`team_management` 与 `progress` 工作对话保持常规推理档位、按 `work_kind` 限制 `manage_field` 子动作范围（提案与授权裁决归口核心主对话），并在多目标并行扇出时感知兄弟通道避免重复起草。
-- **按需只读研究助手（并行不阻塞主对话）**：仅当 `research` 目标确需翻查真实非空工程原件或做深度方案对比时，平台结合原件需求、可用工作区、研究价值与油箱余量在增强聊天模型与 OS 级硬只读工作引擎之间择优（若 Windows 盘符 ACL 阻断引擎只读沙盒则于工具失败信号处快速熔断降级至使用平台受控 `read`/`find` 的聊天研究；聊天研究亦禁止直接拉起无沙盒隔离的裸 `exec`），并记录明确的 `selection_reason` / `downgrade_reason`；研究会话绑定活跃目标版本、不干扰 `TaskObserver` 正式工程进度并与核心主对话并行运行，所有研究结论一律通过 `research.findings` 私下回传核心主对话，绝不绕过主对话直接公开发言或另起竞争工程线。[深思后端解析](../capabilities/models/deep-resolver.mjs) · [成员级深思状态](../bot/src/runtime/deep-track-state.mjs) · [只读引擎研究](../bot/src/runtime/deep-engine-runner.mjs)
+- **赋能型调查与按需只读研究助手（并行不阻塞主对话）**：主对话、内部工作对话（`research` / `progress` / `team_management`）及全部辅助模型（`fast_read`、`task_observer`、`pulse_glance`、`reflection`、`room_dreamer`、门禁语义核验）通过受管调查通道（`aux_investigation` / `aux-tool-loop.mjs`）默认开放完整的调查取证工具：`read`、`find`、`web_search`、直挂真实工作区的 `exec`（不再强切入空 `research-scratch` 隔离目录）以及按需只读工作引擎 `open_session(access:"read")`。`research` 目标并行运行不阻塞主对话、绑定活跃目标版本、不干扰 `TaskObserver` 正式工程进度，所有研究结论（含超大结果无损落盘路径）通过 `research.findings` 私下回传核心主对话，绝不绕过主对话直接公开发言或另起竞争工程线。[共享辅助工具循环](../bot/src/runtime/aux-tool-loop.mjs) · [深思后端解析](../capabilities/models/deep-resolver.mjs) · [成员级深思状态](../bot/src/runtime/deep-track-state.mjs) · [只读引擎研究](../bot/src/runtime/deep-engine-runner.mjs)
 
 ---
 
@@ -127,7 +127,7 @@ flowchart TB
 | --- | --- |
 | 用户仅要求讨论（`inquiry`），或只授权了局部范围 | 严格沿用已授权范围；内部计划、Bot 转述或同伴赞同都不能擅自扩大授权。 |
 | 已授权的明确工作，无关联争议 | 直接交给负责成员执行，不额外增加多余评审仪式。 |
-| 操作依赖尚未解决的重大 AI 提议（`proposal`） | 提议先落盘并公开到群里；在收到独立同伴反馈、局部小样结果或用户明确取舍之前，暂缓同一轮次、换其他 Bot 或向既有 ADE 追加的大规模写操作；只读调研（`access: "read"`）与限定小样（`sample_scope: true`）可并行推进。 |
+| 操作依赖尚未解决的重大 AI 提议（`proposal`） | 提议先落盘并公开到群里；若存在明确用户边界（`discuss_only`、`partial_sample` 未扩权、`rejected` 否决、未解决的用户异议或锁定的阶段门禁），入口继续硬拦；若用户已授权全面执行（`full_execute`），AI 内部 `pending_review`、同轮提议或纯 Bot 异议以**软提醒（`proposal_notices`）**告知主对话，由 AI 自行权衡是先收齐同伴意见/做小样还是直接推进；只读调研（`access: "read"`）与限定小样（`sample_scope: true`）可随时并行推进。 |
 | 收到同伴反例、小样结果或用户决定 | 结合原目标明确保留、调整或撤销哪项选择，更新依据后按新范围续接；用户经 `decision_feedback` 仅放行 `authorization_scope: "partial_sample"` 时立刻放行局部小样并继续拦截全面工程写入，直至取得 `full_execute` 放行。 |
 
 ### 5.2 向同一条 ADE 会话交接与持续纠偏
@@ -144,9 +144,9 @@ SuperBot 体系建立在一整套防“假性失忆”与防信息丢失的运�
 
 - **动作保留裁剪与精准估算**：按供应商实际输入结构估算上下文 token，裁剪时优先保住当前用户要求、最新纠正与停止指令、未完成操作及最近完整的工具调用/回执整组（避免只剩半截工具调用或刚读完文件就被裁掉），极端超长时保存最小续做状态而不空转重试。[估算与投影](../bot/src/context/projection.mjs) · [群历史裁剪](../bot/src/context/room-history.mjs)
 - **读图事实与重载状态分离**：分别记录“当时读到的版本”与“此刻能否重新读取”；旧图换版、过大或不可访问时保留历史状态并附当前原因，不把旧成功误报成过去读图失败。[读图事实保护](../bot/src/agent/model-images.mjs)
-- **防重复读、防重复发、防重复派工**：按对象、版本、参数和分页识别无增量重复读取；消息发送与派工复用已落盘调用记录，重启、更新排空或丢回执时先核对原会话与回执，绝不凭空起第二个写入者；取消事务同步落盘状态，避免旧回执复活已停任务。[工具调用去重](../bot/src/agent/tool-invocation.mjs) · [同步取消事务](../capabilities/platform/tool-execution.mjs) · [启动恢复](../capabilities/platform/platform-startup.mjs)
-- **原话溯源防覆盖**：严格分开保存“引发本轮的消息”与“定义目标的用户原话”，用户催一句“？”或追加并行度不会覆盖最初目标与否决记录。[原话溯源](../capabilities/platform/cognition-origin.mjs)
-- **双向历史导入与推理档位审计**：本地历史扫描支持双向读取用户提问与助手公开答复（含大文件头尾有界读取与增量索引）；`usage.sqlite` 端到端记录 `requested_effort`、`policy_effort`、`sent_effort`、`reasoning_status`、`turn_kind` 与 `prune_stage`，让策略意图与实际推理档位完全透明可查。[本地历史扫描](../capabilities/platform/local-history-scanner.mjs) · [用量与推理审计](../bot/src/agent/usage.mjs)
+- **周期强反思检查点与防重复发/派工**：主对话连续 `exec`、轻量 `pi` 多步与同版本重复 `read` 全部取消硬阻断，改为在触发点注入强硬反思提示（经 AI 判断确实需要时允许继续执行）；`read` 缓存签名含 `lines` 且仅在非活跃终态且新旧版本均可信相等时复用；消息发送（精确同文+同目标防抖，移除模糊相似度吞消息）与派工复用已落盘调用记录，取消事务同步落盘防止旧回执复活已停任务。[工具调用与反思检查点](../bot/src/agent/tool-invocation.mjs) · [同步取消事务](../capabilities/platform/tool-execution.mjs) · [启动恢复](../capabilities/platform/platform-startup.mjs)
+- **全仓零语言依赖与原话完整溯源**：移除全部自然语言词表、正则和字数阈值预判，严格按结构化身份、引用与回复关系区分“引发本轮的消息”与“定义目标的用户原话”；用户原话、决策、异议与引擎/工具结果零静默截断，超大内容无损落盘至 `capabilities/tool-spills/` 并交付路径与总字数/总行数。[原话溯源](../capabilities/platform/cognition-origin.mjs)
+- **完整本地历史读取与推理档位审计**：本地历史扫描取消 2M+6M 切头切尾与关键词抽样，直接提供完整可读会话文件与双向问答提取；`usage.sqlite` 端到端记录 `requested_effort`、`policy_effort`、`sent_effort`、`reasoning_status`、`turn_kind` 与 `prune_stage`，让策略意图与实际推理档位完全透明可查。[本地历史扫描](../capabilities/platform/local-history-scanner.mjs) · [用量与推理审计](../bot/src/agent/usage.mjs)
 
 ---
 

@@ -1,6 +1,9 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
 import { resolveScopedBotInstructions } from '../../../capabilities/bot-management/service.mjs';
-import { readRoomMemory } from '../../../capabilities/memory/store.mjs';
+import { summarizeMemoryCatalog } from '../../../capabilities/memory/store.mjs';
+import { knowledgeIndexPath } from '../../../capabilities/knowledge/service.mjs';
 import { roomHasInspectableAttachedWorkspace } from '../../../capabilities/models/service.mjs';
 import { keyOf } from '../../../capabilities/platform/contract.mjs';
 import { wakeupRecords } from '../../../capabilities/platform/delivery.mjs';
@@ -21,18 +24,12 @@ export function formatDeepReplyForRoom(rawOutput) {
     const lead = split[0].trim();
     const rest = split.slice(1).join('\n\n').trim();
     if (lead && rest) {
-      return {
-        text: lead.length > 2400 ? `${lead.slice(0, 2399)}…` : lead,
-        details: rest.slice(0, 64000),
-      };
+      return { text: lead, details: rest };
     }
   }
-  const summary = cleaned.length <= 600
-    ? cleaned
-    : `${cleaned.slice(0, 599).trim()}…`;
   return {
-    text: summary,
-    details: cleaned.length > 600 ? cleaned.slice(0, 64000) : '',
+    text: cleaned,
+    details: '',
   };
 }
 
@@ -87,7 +84,19 @@ function formatHistoryLine(msg, currentUserName) {
   return formatRoomMessage(ev, currentUserName, { includeDetails: true });
 }
 
-function buildFirstTurnPrompt({ bot, room, snapshot, projectMemory, currentUserName, batchText, hasWorkspace, roomWorkspaces = [] }) {
+function formatCatalogBlock(title, catalog) {
+  if (!catalog?.exists) return '';
+  const sections = (catalog.sections || [])
+    .map(sec => `- ${sec.title}（${sec.entry_count}条）：${sec.topics?.length ? sec.topics.map(t => `[${t}]`).join(', ') : '(无主题槽位)'}`)
+    .join('\n');
+  return [
+    `【${title}（目录索引，需查原文请直接读取完整文件）】`,
+    `文件路径：${catalog.file_path}（共 ${catalog.entry_count} 条，${catalog.size} 字节）`,
+    sections,
+  ].filter(Boolean).join('\n');
+}
+
+function buildFirstTurnPrompt({ bot, room, snapshot, projectMemoryCatalog, hostExperienceCatalog, knowledgeIndexFile, currentUserName, batchText, hasWorkspace, roomWorkspaces = [] }) {
   const duty = bot.public_duty ? `核心职责：${bot.public_duty}` : '';
   const wsList = Array.isArray(roomWorkspaces) ? roomWorkspaces : [];
   const selfDevRoom = isSelfDevWorkspaceList(wsList);
@@ -98,12 +107,15 @@ function buildFirstTurnPrompt({ bot, room, snapshot, projectMemory, currentUserN
         workspacePaths: wsList.map(w => w?.path).filter(Boolean),
       })
     : { instructions: '' };
-  const instructions = scoped.instructions ? `个人专业指令：\n${scoped.instructions.slice(0, 2000)}` : '';
-  const summaryText = snapshot.summary?.summary ? `【本群前期对话活体摘要】\n${snapshot.summary.summary}` : '';
+  const instructions = scoped.instructions ? `个人专业指令：\n${scoped.instructions}` : '';
+  const summaryMeta = Number.isSafeInteger(snapshot.summary?.sequence)
+    ? `（覆盖至消息序号 #${snapshot.summary.sequence}；完整原始记录可查群历史）`
+    : '';
+  const summaryText = snapshot.summary?.summary ? `【本群前期对话活体摘要${summaryMeta}】\n${snapshot.summary.summary}` : '';
   const recentMessages = (snapshot.messages || []).slice(-18).map(m => formatHistoryLine(m, currentUserName)).join('\n');
   const workspaceRule = hasWorkspace
-    ? '当前群已挂载非空项目代码/资料目录（只读参考）。请直接翻阅相关项目文件核实事实并给出源码路径/符号依据；需要写临时脚本算数值、拆依赖或跑对比探针时，一律落在当前会话隔离 scratch 工作目录（cwd），严禁修改正式项目仓。'
-    : '当前无待查代码文件（独立研究环境），请基于上下文、已挂载原件与第一性原理深入推演；需要临时脚本验算时可直接在当前会话隔离 scratch 目录（cwd）运行。';
+    ? '当前群已挂载非空项目代码/资料目录（直接位于真实工作区，只读参考）。请直接翻阅相关项目文件核实事实并给出源码路径/符号依据；严禁修改、删除或污染正式项目仓；如需写临时脚本算数值、拆依赖或跑探针，请自行使用临时目录并在需要时清理，勿在正式仓库残留改动。'
+    : '当前无待查代码文件（独立研究环境），请基于上下文、已挂载原件与第一性原理深入推演；需要临时脚本验算时可自行编写运行。';
   const runtimeIsolationRule = selfDevRoom
     ? ''
     : '严禁读取、搜索或引用 Summon 宿主机自身安装目录（如 `summon-runtime`、`deployment.json`、`vault.enc`）内的任何源码或路径，也严禁把宿主内部运行报错当作当前业务项目故障。';
@@ -113,10 +125,12 @@ function buildFirstTurnPrompt({ bot, room, snapshot, projectMemory, currentUserN
     duty,
     instructions,
     '【硬边界与研究纪律】',
-    `1. 当前是**项目仓只读研究会话**：严禁修改、删除或污染任何正式项目仓或群共享资料中的文件，也严禁另开工程执行线；可以在当前会话隔离 scratch 目录（cwd）内编写并运行临时排查脚本。${workspaceRule}`,
+    `1. 当前是**项目仓只读研究会话**：严禁修改、删除或污染任何正式项目仓或群共享资料中的文件，也严禁另开工程执行线；可自由编写并运行只读排查/验算脚本。${workspaceRule}`,
     runtimeIsolationRule ? `2. **边界隔离**：${runtimeIsolationRule}` : '',
     `${runtimeIsolationRule ? '3' : '2'}. **交卷结构（面向核心主对话）**：简洁直给四部分——① 已核实事实与原件/代码依据（写明路径或原话）；② 关键权衡与替代方案对比；③ 隐蔽风险、盲区或未核实缺口；④ 给主对话的明确立场与建议下一步。`,
-    projectMemory ? `【本项目活规矩板（project_memory）】\n${projectMemory.slice(0, 4000)}` : '',
+    formatCatalogBlock('本项目活规矩板（project_memory）', projectMemoryCatalog),
+    formatCatalogBlock('本机跨项目活经验（host_experience）', hostExperienceCatalog),
+    knowledgeIndexFile ? `【共享知识库索引文件】${knowledgeIndexFile}（按需直接读取全文）` : '',
     summaryText,
     recentMessages ? `【本群近期公开对话】\n${recentMessages}` : '',
     `【本轮研究议题与触发消息】\n${batchText}`,
@@ -127,7 +141,7 @@ function buildDeltaTurnPrompt({ deltaLines, batchText }) {
   return [
     '【自上一轮研究以来的群内新增消息】',
     deltaLines || batchText,
-    '请沿用此前的研究上下文继续补充核查与判断（严禁修改正式项目仓，临时排查脚本请放当前 scratch cwd；直接按“已核实事实 / 权衡替代 / 风险盲区 / 给主对话建议”交卷回传核心主对话）。',
+    '请沿用此前的研究上下文继续补充核查与判断（严禁修改正式项目仓；直接按“已核实事实 / 权衡替代 / 风险盲区 / 给主对话建议”交卷回传核心主对话）。',
   ].join('\n\n');
 }
 
@@ -345,14 +359,17 @@ export class DeepEngineRunner {
         }, execContext, call);
         if (terminal.has(submitRes?.status)) immediateFacts = submitRes;
       } else {
-        let projectMemory = '';
-        try { projectMemory = readRoomMemory(this.platform.dataRoot, roomId)?.content || ''; } catch {}
+        const projectMemoryCatalog = summarizeMemoryCatalog(this.platform.dataRoot, 'room', { roomId });
+        const hostExperienceCatalog = summarizeMemoryCatalog(this.platform.dataRoot, 'host_experience');
+        const knowledgeIndexFile = knowledgeIndexPath(this.platform.dataRoot);
         const roomWs = this.platform.roomWorkspaces?.(roomId)?.all || [];
         const prompt = buildFirstTurnPrompt({
           bot: botWithInstructions,
           room,
           snapshot,
-          projectMemory,
+          projectMemoryCatalog,
+          hostExperienceCatalog,
+          knowledgeIndexFile,
           currentUserName,
           batchText: batchLines,
           hasWorkspace,
@@ -394,12 +411,17 @@ export class DeepEngineRunner {
       const facts = immediateFacts || await outcomePromise;
       if (entry.controller.signal.aborted) return;
 
+      const outputObj = facts?.output && typeof facts.output === 'object' && !Array.isArray(facts.output) ? facts.output : null;
+      const spilledOutputFile = typeof outputObj?.output_file === 'string' && outputObj.output_file.trim()
+        ? outputObj.output_file.trim()
+        : null;
       const outputText = typeof facts?.output === 'string'
         ? facts.output
-        : (typeof facts?.output?.text === 'string' ? facts.output.text : '');
+        : (typeof outputObj?.text === 'string' ? outputObj.text : '');
       const formatted = formatDeepReplyForRoom(outputText);
+      const hasValidOutput = Boolean(spilledOutputFile || formatted.text || formatted.details);
 
-      if (facts?.status !== 'completed' || (!formatted.text && !formatted.details)) {
+      if (facts?.status !== 'completed' || !hasValidOutput) {
         const failCode = facts?.code || (facts?.status === 'stopped' ? 'execution_interrupted' : 'deep_engine_failed');
         if (failCode === 'execution_interrupted' || facts?.status === 'stopped') return;
         this.deepTrack.resetEngineSession(roomId, bot.id);
@@ -415,6 +437,21 @@ export class DeepEngineRunner {
       const roomRec = this.platform.store?.get?.('rooms', roomId);
       if (roomRec && this.platform.tasks?.enqueueStewardEvent) {
         const matterKey = batch.find(r => r.fast_read_matter_key)?.fast_read_matter_key || 'default';
+        const fullFindings = formatted.details
+          ? `${formatted.text}\n\n${formatted.details}`
+          : formatted.text;
+        let findingsFile = spilledOutputFile;
+        let findingsTotalChars = outputObj?.total_chars ?? fullFindings.length;
+        let findingsTotalLines = outputObj?.total_lines ?? null;
+        if (!findingsFile && fullFindings.length > 24_000 && this.platform?.dataRoot) {
+          try {
+            const dir = join(this.platform.dataRoot, 'capabilities', 'tool-spills');
+            mkdirSync(dir, { recursive: true });
+            const targetFile = join(dir, `research-findings-${String(activeSessionId || Date.now()).replace(/[^A-Za-z0-9._-]/g, '_')}-${Date.now()}.md`);
+            writeFileSync(targetFile, fullFindings, 'utf8');
+            findingsFile = targetFile;
+          } catch {}
+        }
         this.platform.tasks.enqueueStewardEvent(roomRec, bot.id, {
           id: `research_findings:${roomId}:${bot.id}:${Date.now()}`,
           type: 'research.findings',
@@ -422,8 +459,17 @@ export class DeepEngineRunner {
           session_id: activeSessionId,
           origin_message_id: originMsg,
           ...(linkedTaskId ? { task_id: linkedTaskId, goal_revision: linkedGoalRev } : {}),
-          summary: formatted.text.slice(0, 600),
-          ...(formatted.details ? { details: formatted.details.slice(0, 8000) } : {}),
+          ...(findingsFile ? {
+            findings_file: findingsFile,
+            findings_total_chars: findingsTotalChars,
+            ...(findingsTotalLines != null ? { findings_total_lines: findingsTotalLines } : {}),
+            ...(Array.isArray(outputObj?.artifacts) && outputObj.artifacts.length ? { artifacts: outputObj.artifacts } : {}),
+            summary: outputObj?.note || `完整研究报告（共 ${findingsTotalChars} 字符）已无损写入文件：${findingsFile}，请使用 read 或 exec 读取全文。`,
+          } : {
+            summary: formatted.text,
+            ...(formatted.details ? { details: formatted.details } : {}),
+            ...(Array.isArray(outputObj?.artifacts) && outputObj.artifacts.length ? { artifacts: outputObj.artifacts } : {}),
+          }),
           guidance: '只读深度研究已完成并传回证据、权衡与缺口；请由你的核心主对话结合群状态、用户原话与平台工具决定公开发言、提案、纠偏或派工。',
           revision: 1,
         });

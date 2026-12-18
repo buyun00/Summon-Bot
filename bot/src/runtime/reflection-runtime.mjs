@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { keyOf } from '../../../capabilities/platform/contract.mjs';
 import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
 import { textMessage } from '../context/projection.mjs';
+import { runAuxModelWithTools } from './aux-tool-loop.mjs';
 import { extractJsonObject } from './fast-read-decision.mjs';
 
 const REFLECTION_TIMEOUT_MS = 45_000;
-const GATE_DISAMBIG_TIMEOUT_MS = 20_000;
+const GATE_DISAMBIG_TIMEOUT_MS = 30_000;
 
 const REFLECTION_SYSTEM_PROMPT = [
   '你是 Summon Bot 的单次独立认知反思会话（ReflectionRuntime）。',
@@ -16,9 +17,10 @@ const REFLECTION_SYSTEM_PROMPT = [
 ].join('\n');
 
 const GATE_DISAMBIG_PROMPT = [
-  '你是 Summon Bot 阶段门禁放行核验器。判断用户在群里的这条原话是否明确表示“同意/放行当前锁定的任务阶段，可以继续推进下一阶段”。',
+  '你是 Summon Bot 阶段门禁放行核验器。判断用户在群里的这条原话是否明确表示“同意/放行当前锁定的目标任务阶段，可以继续推进下一阶段”。',
   '判断准则：',
-  '- 只有明确肯定或授权继续推进当前阶段时输出 "approve"；',
+  '- 只有明确肯定或授权继续推进当前目标阶段时输出 "approve"；',
+  '- 若输入包含 `other_locked_tasks`（同时存在多个被锁定的阶段门禁），只有能确认用户明确针对当前 `task_title` / `stage_label` 放行时才输出 "approve"，指代不明时输出 "reject"；',
   '- 询问进度、表示先看看、提出修改意见、犹豫、讨论、否定或指代不明时一律输出 "reject"。',
   '严格只输出单个 JSON 对象：{"verdict":"approve"|"reject","reason":"15字内原因"}',
 ].join('\n');
@@ -145,7 +147,6 @@ export class ReflectionRuntime {
       roomId,
       query: queryText,
       capabilityTags: record?.capability_tags || record?.meta?.capability_tags || [],
-      budgetChars: 3600,
       allowCrossRoom: !roomId || record?.visibility === 'shared_signal',
     }) || { instructions: [], claims: [], counterexamples: [], related_cases: [] };
 
@@ -156,14 +157,14 @@ export class ReflectionRuntime {
       decision_to_change: record?.decision_impact || record?.summary || '',
       trigger_evidence: kind === 'cognitive_tension' ? (record?.evidence_refs || []) : (record?.related_case_ids || []),
       structural_score: structuralScore,
-      existing_claims: resolvedContext.claims.slice(0, 8),
-      counterexamples: resolvedContext.counterexamples.slice(0, 6),
-      related_cases: resolvedContext.related_cases.slice(0, 5),
-      active_instructions: resolvedContext.instructions.slice(0, 6).map(i => ({ scope: i.scope, subject: i.subject, proposition: i.proposition })),
+      existing_claims: resolvedContext.claims,
+      counterexamples: resolvedContext.counterexamples,
+      related_cases: resolvedContext.related_cases,
+      active_instructions: resolvedContext.instructions.map(i => ({ scope: i.scope, subject: i.subject, proposition: i.proposition })),
       stop_conditions: [
         '证据足以做决定即停',
         '继续无收益或缺少关键外部证据即停并写明重启条件',
-        '严禁越权发言、放行或派发重型执行',
+        '严禁越权发言、放行或派发重型写执行',
       ],
     };
 
@@ -187,30 +188,37 @@ export class ReflectionRuntime {
     let parsed = null;
     let totalTokens = null;
     try {
-      const stream = this.runtime.engine.provider.stream(model, {
+      const auxRes = await runAuxModelWithTools({
+        runtime: this.runtime,
+        model,
         messages: [
           { role: 'system', timestamp: 0, content: REFLECTION_SYSTEM_PROMPT },
           textMessage(inputPacket),
         ],
-      }, {
-        signal: controller.signal,
-        maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 1200, reasoningHeadroom: 3072, cap: 4096 }),
-        timeoutMs: REFLECTION_TIMEOUT_MS,
-        usageContext: {
-          purpose: 'reflection',
-          botId: bot?.id || 'platform-reflection',
-          roomId,
-          sessionId: convId,
-          runId,
-          chargeAccount: 'host',
-          hostUsageId: lease.id,
-          submittedBy: actor,
+        roomId,
+        actor,
+        allowReadOnlyEngine: true,
+        streamOptions: {
+          signal: controller.signal,
+          maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 1200, reasoningHeadroom: 3072, cap: 4096 }),
+          timeoutMs: REFLECTION_TIMEOUT_MS,
+          usageContext: {
+            purpose: 'reflection',
+            botId: bot?.id || 'platform-reflection',
+            roomId,
+            sessionId: convId,
+            runId,
+            chargeAccount: 'host',
+            hostUsageId: lease.id,
+            submittedBy: actor,
+          },
         },
       });
-      const answer = await stream.result();
-      totalTokens = Number.isSafeInteger(answer?.usage?.totalTokens) ? answer.usage.totalTokens : null;
-      const text = (answer?.content || []).filter(p => p.type === 'text').map(p => p.text).join('\n');
-      parsed = extractJsonObject(text);
+      const answer = auxRes.message;
+      totalTokens = Number.isSafeInteger(auxRes.totalTokens)
+        ? auxRes.totalTokens
+        : (Number.isSafeInteger(answer?.usage?.totalTokens) ? answer.usage.totalTokens : null);
+      parsed = extractJsonObject(auxRes.text || '');
       lease.finish({ outcome: parsed ? 'complete' : 'unparseable', tokens: totalTokens });
     } catch (error) {
       lease.finish({ outcome: controller.signal.aborted ? 'aborted' : 'failed', tokens: totalTokens });
@@ -250,7 +258,7 @@ export class ReflectionRuntime {
 
     // Persist derived claims strictly as derived (source_kind: 'reflection', NEVER counting as independent evidence!)
     if (Array.isArray(parsed.claim_updates)) {
-      for (const cu of parsed.claim_updates.slice(0, 4)) {
+      for (const cu of parsed.claim_updates) {
         if (!cu?.subject || !cu?.proposition) continue;
         const cType = cu.claim_type === 'counterexample' ? 'counterexample' : 'hypothesis';
         try {
@@ -287,7 +295,7 @@ export class ReflectionRuntime {
     });
 
     // Mark processed so identical evidence version never re-triggers reflection!
-    const restartConds = Array.isArray(parsed.restart_conditions) ? parsed.restart_conditions.map(String).slice(0, 6) : [];
+    const restartConds = Array.isArray(parsed.restart_conditions) ? parsed.restart_conditions.map(String) : [];
     if (kind === 'open_question' && record) {
       this.platform.cognitionStore.upsertOpenQuestion({
         id: record.id,
@@ -320,7 +328,7 @@ export class ReflectionRuntime {
             room_id: roomId,
             visibility: roomId ? 'domain_private' : 'shared_signal',
             subject: `reflect:${problemId}`,
-            title: String(proposeOpt.summary || parsed.conclusion).slice(0, 100),
+            title: String(proposeOpt.summary || parsed.conclusion),
             summary: parsed.conclusion,
             suggested_action: proposeOpt.summary || null,
             blocked_by: restartConds,
@@ -341,45 +349,59 @@ export class ReflectionRuntime {
    * Lightweight single-shot semantic disambiguation for ambiguous natural-language stage-gate approvals.
    * Always called strictly OUTSIDE any SQLite transaction (Section 4.3 / R04).
    */
-  async disambiguateGateRelease({ roomId, task, message } = {}) {
-    if (!task || !message || this.closed || this.runtime.closed) return 'reject';
+  async disambiguateGateRelease({ roomId, task, message, lockedTasks = null } = {}) {
+    if (!task || !message || this.closed || this.runtime.closed) return 'unavailable';
     const selection = this.platform.models?.resolveTaskObserver?.()
       || this.resolveReflectionModel(null);
-    if (!selection) return 'reject';
+    if (!selection) return 'unavailable';
 
     const modelSelection = bindModel(this.runtime.model, { ...selection, thinking_level: 'off' }, 'fast_read');
     const model = boundModel(this.runtime.model, modelSelection);
+    const otherLocked = Array.isArray(lockedTasks)
+      ? lockedTasks.filter(t => t && t.id !== task.id)
+      : [];
     const payload = {
+      room_id: roomId || null,
+      task_id: task.id || null,
       task_title: task.title,
       stage_label: task.gate?.label || task.gate?.reason || '',
       locked_at: task.gate?.locked_at || null,
-      user_message_text: String(message.content || '').slice(0, 600),
+      ...(otherLocked.length ? { other_locked_tasks: otherLocked } : {}),
+      message_id: message.id || null,
+      user_message_text: String(message.content || ''),
       user_message_at: message.createdAt || null,
     };
 
     try {
-      const stream = this.runtime.engine.provider.stream(model, {
+      const auxRes = await runAuxModelWithTools({
+        runtime: this.runtime,
+        model,
         messages: [
           { role: 'system', timestamp: 0, content: GATE_DISAMBIG_PROMPT },
           textMessage(payload),
         ],
-      }, {
-        maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 120, reasoningHeadroom: 512, cap: 1024 }),
-        timeoutMs: GATE_DISAMBIG_TIMEOUT_MS,
-        reasoning: lowestThinkingLevel(model),
-        usageContext: {
-          purpose: 'fast_read',
-          roomId,
-          runId: randomUUID(),
-          chargeAccount: 'host',
+        roomId,
+        actor: { kind: 'platform', id: 'platform' },
+        allowReadOnlyEngine: true,
+        streamOptions: {
+          maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 120, reasoningHeadroom: 512, cap: 1024 }),
+          timeoutMs: GATE_DISAMBIG_TIMEOUT_MS,
+          reasoning: lowestThinkingLevel(model),
+          usageContext: {
+            purpose: 'fast_read',
+            roomId,
+            runId: randomUUID(),
+            chargeAccount: 'host',
+          },
         },
       });
-      const answer = await stream.result();
-      const text = (answer?.content || []).filter(p => p.type === 'text').map(p => p.text).join('\n');
-      const obj = extractJsonObject(text);
-      return obj?.verdict === 'approve' ? 'approve' : 'reject';
+      if (auxRes.aborted || auxRes.message?.stopReason !== 'stop') return 'unavailable';
+      const obj = extractJsonObject(auxRes.text || '');
+      if (obj?.verdict === 'approve') return 'approve';
+      if (obj?.verdict === 'reject') return 'reject';
+      return 'unavailable';
     } catch {
-      return 'reject';
+      return 'unavailable';
     }
   }
 }

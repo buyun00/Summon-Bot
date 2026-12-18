@@ -225,7 +225,7 @@ export class ExecRunner {
     });
   }
 
-  async inspect(session, { cursor, limit, stream, modelPage = false } = {}) {
+  async inspect(session, { cursor, limit, lines, stream, modelPage = false } = {}) {
     const ops = this.operations(session.id);
     const latest = ops.at(-1);
     if (!latest) return {};
@@ -234,33 +234,37 @@ export class ExecRunner {
     const latestDone = settled(latest.status);
     if (modelPage && !cursor) {
       const facts = this.factsFor(latest);
-      if (!explicitStream && limit === undefined && (facts.output || facts.error || latestDone)) {
+      const logFilePath = join(this.dataRoot, 'capabilities', 'exec-logs', latest.id, resolvedStream === 'events' ? 'events.jsonl' : `${resolvedStream}.log`);
+      if (!explicitStream && limit === undefined && lines === undefined && (facts.output || facts.error || latestDone)) {
         return {
           ...facts,
           in_progress: !latestDone,
           output_call_id: latest.id,
+          log_file: logFilePath,
           next_cursor: keyOf(latest.id, 0, resolvedStream),
         };
       }
-      const file = join(this.dataRoot, 'capabilities', 'exec-logs', latest.id, resolvedStream === 'events' ? 'events.jsonl' : `${resolvedStream}.log`);
-      const tailMaxLines = Number.isSafeInteger(limit) && limit >= 1 && limit <= 100 ? limit : null;
-      const tailBytes = tailMaxLines ? 16_384 : 12_288;
-      const out = await readLogTail(file, tailBytes, tailMaxLines);
+      const tailMaxLines = Number.isSafeInteger(lines) && lines > 0 ? lines : null;
+      const tailBytes = Number.isSafeInteger(limit) && limit > 0
+        ? Math.max(1024, Math.min(limit, 262_144))
+        : (tailMaxLines ? 65_536 : 24_576);
+      const out = await readLogTail(logFilePath, tailBytes, tailMaxLines);
       const isRunning = !latestDone;
       return {
         ...facts,
         in_progress: isRunning,
+        log_file: logFilePath,
         output_truncated: out.has_earlier,
         ...(isRunning
-          ? { read_warning: '该后台会话仍在运行中，当前返回最新尾部进展片段；严禁据此抢跑定论或断言某项“不存在”，请等会话完结拿完整回执或用 send_input 纠偏。' }
+          ? { read_warning: '该后台会话仍在运行中，当前返回最新尾部进展；严禁据此抢跑定论或断言某项“不存在”，请等会话完结拿完整回执或直接读 log_file。' }
           : out.has_earlier
-            ? { read_warning: '当前返回日志末尾最新片段（更早内容可通过 prev_cursor 向前翻阅）。' }
+            ? { read_warning: `当前返回日志末尾片段（共 ${out.total_bytes} 字节），完整文件见 log_file 或通过 prev_cursor 向前翻阅。` }
             : {}),
         output_page: this.clean(out),
         output_call_id: latest.id,
         tail_start_offset: out.start_offset,
         total_bytes: out.total_bytes,
-        prev_cursor: out.has_earlier ? keyOf(latest.id, Math.max(0, out.start_offset - 12_288), resolvedStream) : null,
+        prev_cursor: out.has_earlier ? keyOf(latest.id, Math.max(0, out.start_offset - tailBytes), resolvedStream) : null,
         next_cursor: null,
       };
     }
@@ -272,20 +276,21 @@ export class ExecRunner {
       offset = Number.isSafeInteger(parsed?.[1]) && parsed[1] >= 0 ? parsed[1] : 0;
       targetStream = ['stdout', 'stderr', 'events'].includes(parsed?.[2]) ? parsed[2] : targetStream;
     }
-    const defaultLimit = modelPage ? 12_288 : 65_536;
+    const defaultLimit = modelPage ? 24_576 : 65_536;
     const effectiveLimit = Number.isSafeInteger(limit) && limit > 0 ? limit : defaultLimit;
     const file = join(this.dataRoot, 'capabilities', 'exec-logs', selected.id, targetStream === 'events' ? 'events.jsonl' : `${targetStream}.log`);
-    const out = await readLogPage(file, offset, Math.max(1024, Math.min(effectiveLimit, modelPage ? 32_768 : 262_144)));
+    const out = await readLogPage(file, offset, Math.max(1024, Math.min(effectiveLimit, 262_144)));
     const isRunning = !settled(selected.status);
     const truncated = Boolean(out?.more);
     return {
       ...this.factsFor(latest),
       in_progress: isRunning,
+      log_file: file,
       output_truncated: truncated,
       ...(isRunning
-        ? { read_warning: '该后台会话仍在运行中，当前仅返回阶段性不完整/截断日志片段；严禁据此抢跑定论或断言某服务、容器或配置“不存在”，请等会话完结后再下结论。' }
+        ? { read_warning: '该后台会话仍在运行中，当前仅返回阶段性日志片段；严禁据此抢跑定论，请等会话完结或直接读 log_file。' }
         : truncated
-          ? { read_warning: '当前仅返回单页截断输出（尚有后续内容），请带 next_cursor 翻页读完，勿凭单页片段断言某项不存在。' }
+          ? { read_warning: '当前仅返回单页日志（尚有后续内容），请带 next_cursor 翻页或直接读 log_file。' }
           : {}),
       output_page: this.clean(out),
       output_call_id: selected.id,
@@ -453,6 +458,36 @@ export class ExecRunner {
         try {
           await rm(item.dirPath, { recursive: true, force: true });
           totalBytes = Math.max(0, totalBytes - item.bytes);
+          removedOps++;
+        } catch {}
+      }
+    }
+
+    // Prune spilled tool/message/report files individually by file age & total size (never wiping active files via parent dir deletion).
+    const spillsRoot = join(this.dataRoot, 'capabilities', 'tool-spills');
+    if (existsSync(spillsRoot)) {
+      const spillFiles = [];
+      let spillBytes = 0;
+      let dirents = [];
+      try { dirents = await readdir(spillsRoot, { withFileTypes: true }); } catch {}
+      for (const dirent of dirents) {
+        if (!dirent.isFile()) continue;
+        const filePath = join(spillsRoot, dirent.name);
+        try {
+          const st = await stat(filePath);
+          spillBytes += st.size;
+          spillFiles.push({ filePath, bytes: st.size, mtimeMs: st.mtimeMs });
+        } catch {}
+      }
+      const minProtectMs = 10 * 60_000;
+      spillFiles.sort((a, b) => a.mtimeMs - b.mtimeMs);
+      for (const item of spillFiles) {
+        if ((nowMs - item.mtimeMs) < minProtectMs) continue;
+        const expired = (nowMs - item.mtimeMs) > maxAgeMs;
+        if (!expired && spillBytes <= maxBytes) break;
+        try {
+          await rm(item.filePath, { force: true });
+          spillBytes = Math.max(0, spillBytes - item.bytes);
           removedOps++;
         } catch {}
       }

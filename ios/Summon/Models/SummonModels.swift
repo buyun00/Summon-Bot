@@ -421,6 +421,8 @@ struct SummonRoomTask: Codable, Identifiable, Equatable, Sendable {
     var handoffs: [SummonTaskHandoff]?
     var alert: SummonTaskAlert?
     var waiting_reason: String?
+    var awaiting_user: Bool? = nil
+    var has_prompt: Bool? = nil
     var steps: [SummonTaskStep]
     var stalled: Bool?
     var stall_reason: String?
@@ -430,7 +432,8 @@ struct SummonRoomTask: Codable, Identifiable, Equatable, Sendable {
     var updated_at: String?
 
     var isStalled: Bool { stalled == true }
-    var isWaiting: Bool { status == "waiting" }
+    var isWaiting: Bool { status == "waiting" || status == "awaiting_user" }
+    var isAwaitingUser: Bool { awaiting_user == true || status == "awaiting_user" || has_prompt == true || steps.contains(where: { $0.status == "awaiting_user" }) }
     var isGateLocked: Bool { gate?.isLocked == true }
     var effectiveRuntimeStatus: String? {
         if let rt = runtime_status, !rt.isEmpty { return rt }

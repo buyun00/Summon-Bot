@@ -47,12 +47,9 @@ import kotlinx.coroutines.launch
 
 internal fun isLegacySupersededHubCard(message: SummonMessage): Boolean {
     val card = message.card ?: return false
+    if (card["superseded"].bool == true) return true
     val kind = card["kind"].string ?: ""
     if (kind == "idea") return true
-    if (kind == "relay") {
-        val badge = card["badge"].string ?: ""
-        if (badge == "待确认" || badge == "等你回复") return true
-    }
     return false
 }
 

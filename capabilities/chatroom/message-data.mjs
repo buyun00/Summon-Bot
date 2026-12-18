@@ -118,6 +118,7 @@ export function normalizeCard(raw) {
     ...(cleanCardText(raw.summary, 1600) ? { summary: cleanCardText(raw.summary, 1600) } : {}),
     ...(cleanCardText(raw.badge, 40) ? { badge: cleanCardText(raw.badge, 40) } : {}),
     ...(raw.urgent === true ? { urgent: true } : {}),
+    ...(raw.superseded === true ? { superseded: true } : {}),
     ...(cleanCardText(raw.source_room_id, 200) ? { source_room_id: cleanCardText(raw.source_room_id, 200) } : {}),
     ...(cleanCardText(raw.source_room_name, 120) ? { source_room_name: cleanCardText(raw.source_room_name, 120) } : {}),
     ...(cleanCardText(raw.source_message_id, 200) ? { source_message_id: cleanCardText(raw.source_message_id, 200) } : {}),

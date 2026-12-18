@@ -400,7 +400,7 @@ export class AttentionScheduler {
       this.promotedTagStamps.set(tag, bucket.latestMs);
       const sampleTail = bucket.safeSamples.length ? `：${bucket.safeSamples.join('；')}` : '（跨群复现信号，详细原件由全局整理器按权限核验）';
       candidates.push({
-        topic: `tag-${tag.replace(/[^a-z0-9\u4e00-\u9fff_-]+/g, '-').slice(0, 36)}`,
+        topic: `tag-${tag.replace(/[^\p{L}\p{N}_-]+/gu, '-').slice(0, 36)}`,
         category: 'host_experience',
         summary: `能力标签「${tag}」已在 ${Math.max(bucket.rooms.size, 1)} 个群 / ${bucket.cases.size} 个独立来源中复现${sampleTail}`,
         rationale: `recurring_capability_tag:${tag} rooms=${bucket.rooms.size} cases=${bucket.cases.size}`,

@@ -1,3 +1,6 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
 export const operationRecords = 'session-operations';
 export const executionRecords = 'platform-sessions';
 export const windows = process.platform === 'win32';
@@ -10,49 +13,62 @@ export const DEFAULT_EXEC_TIMEOUT_MS = 180_000;
 const MIN_EXEC_TIMEOUT_MS = 5_000;
 const MAX_EXEC_TIMEOUT_MS = 1_800_000;
 
-function trimHeadTail(text, headChars, tailChars) {
-  if (typeof text !== 'string' || text.length <= headChars + tailChars) return { text, truncated: false };
-  return {
-    text: `${text.slice(0, headChars)}\n...[truncated ${text.length - headChars - tailChars} chars; read full log via session cursor]...\n${text.slice(-tailChars)}`,
-    truncated: true,
-    total_chars: text.length,
-  };
+function countLines(text) {
+  if (typeof text !== 'string' || !text.length) return 0;
+  let count = 1;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) count++;
+  return count;
 }
 
-export function slimOperationResult(result, opId, maxText = 4096) {
+/**
+ * Deliver operation outputs intact inline when within maxInlineChars; when larger, persist
+ * the complete untouched text to disk and return the exact readable file path + total size/lines.
+ * NEVER perform lossy head/tail splicing that discards middle content.
+ */
+export function prepareOperationResult(result, opId, { logDir = null, maxInlineChars = 24_000 } = {}) {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
-  const head = Math.floor(maxText * 0.35);
-  const tail = maxText - head;
   const out = { ...result };
-  let truncated = false;
-  if (typeof out.text === 'string' && out.text.length > maxText) {
-    const trimmed = trimHeadTail(out.text, head, tail);
-    out.text = trimmed.text;
-    out.total_chars = trimmed.total_chars;
-    truncated = true;
+  const spillFile = (filename, content) => {
+    if (!logDir) return null;
+    try {
+      const target = join(logDir, filename);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, content, 'utf8');
+      return target;
+    } catch {
+      return null;
+    }
+  };
+  if (typeof out.text === 'string' && out.text.length > maxInlineChars) {
+    const filePath = spillFile('result.txt', out.text);
+    const totalChars = out.text.length;
+    const totalLines = countLines(out.text);
+    if (filePath) {
+      delete out.text;
+      out.output_file = filePath;
+      out.total_chars = totalChars;
+      out.total_lines = totalLines;
+      out.log_op_id = opId;
+      out.note = `完整输出共 ${totalChars} 字符 / ${totalLines} 行，已无损落盘至 ${filePath}；请直接读取该文件或通过 exec 检索查看完整内容。`;
+    }
   }
-  if (typeof out.stderr === 'string' && out.stderr.length > 2048) {
-    out.stderr = out.stderr.slice(-2048);
-    truncated = true;
-  }
-  const serialized = JSON.stringify(out);
-  if (serialized.length > maxText + 2048) {
-    return {
-      ...(typeof out.text === 'string' ? { text: trimHeadTail(out.text, head, tail).text } : {}),
-      ...(typeof out.stderr === 'string' ? { stderr: out.stderr.slice(-2048) } : {}),
-      ...(out.status ? { status: out.status } : {}),
-      ...(out.code ? { code: out.code } : {}),
-      ...(out.error ? { error: String(out.error).slice(0, 1024) } : {}),
-      truncated: true,
-      log_op_id: opId,
-      total_chars: out.total_chars ?? serialized.length,
-    };
-  }
-  if (truncated) {
-    out.truncated = true;
-    out.log_op_id = opId;
+  if (typeof out.stderr === 'string' && out.stderr.length > maxInlineChars) {
+    const stderrPath = spillFile('stderr-full.txt', out.stderr);
+    const totalChars = out.stderr.length;
+    const totalLines = countLines(out.stderr);
+    if (stderrPath) {
+      delete out.stderr;
+      out.stderr_file = stderrPath;
+      out.stderr_total_chars = totalChars;
+      out.stderr_total_lines = totalLines;
+      out.log_op_id = opId;
+    }
   }
   return out;
+}
+
+export function slimOperationResult(result, opId, maxText = 24_000, logDir = null) {
+  return prepareOperationResult(result, opId, { logDir, maxInlineChars: maxText });
 }
 
 export function rejectUnsubmitted(code, message) {

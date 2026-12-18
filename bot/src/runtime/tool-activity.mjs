@@ -14,12 +14,7 @@ export function compactActivityText(value, maxLen = 44) {
 }
 
 export function ensureDoingText(value, maxLen = 44) {
-  const cleaned = compactActivityText(value, maxLen);
-  if (!cleaned) return null;
-  if (/^(正在|等待|准备|已)/.test(cleaned)) return cleaned;
-  const sep = /^[A-Za-z0-9]/.test(cleaned) ? ' ' : '';
-  const prefixed = `正在${sep}${cleaned}`;
-  return prefixed.length > maxLen ? `${prefixed.slice(0, maxLen - 1)}…` : prefixed;
+  return compactActivityText(value, maxLen);
 }
 
 function shortPathLabel(value) {

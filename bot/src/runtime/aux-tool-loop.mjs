@@ -1,0 +1,658 @@
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { toToolDeclaration } from '@earendil-works/pi-ai';
+import { protectedRuntimeDirs } from '../../../capabilities/bot-management/folders.mjs';
+import { terminal } from '../../../capabilities/platform/execution-records.mjs';
+import { buildSafeEnv, hostCredentialPaths } from '../../../capabilities/services/exec-environment.mjs';
+import { createPathAccess, pathWithin } from '../capabilities/file-policy.mjs';
+import { toolObservation, toolObservationLimitFor } from '../context/projection.mjs';
+import { terminateTree } from './process-tools.mjs';
+
+const AUX_EXEC_TIMEOUT_MS = 90_000;
+const AUX_ENGINE_WAIT_TIMEOUT_MS = 5 * 60_000;
+const AUX_DEFAULT_MAX_STEPS = 12;
+
+const AUX_EXEC_TOOL_SPEC = {
+  name: 'exec',
+  description: 'Run a shell command or script directly in the real attached/room workspace to inspect files, query data, run verification scripts, or check system state. Full stdout/stderr is returned intact (or spilled to a readable file if very large).',
+  parameters: {
+    type: 'object',
+    properties: {
+      command: { type: 'string', description: 'Shell command (PowerShell on Windows, sh on POSIX) to execute.' },
+      workspace: { type: 'string', description: 'Optional workspace id, name, or absolute directory path within your authorized room/workspace scope (defaults to the current room/attached workspace).' },
+      timeout_sec: { type: 'integer', minimum: 5, maximum: 300, description: 'Optional timeout in seconds (default 90).' },
+    },
+    required: ['command'],
+  },
+};
+
+function countLines(text) {
+  if (typeof text !== 'string' || !text.length) return 0;
+  let n = 1;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) n++;
+  return n;
+}
+
+function normalizeAuxPrincipal(rawActor, runtime) {
+  if (rawActor?.kind === 'bot' && typeof rawActor.id === 'string' && rawActor.id.trim()) {
+    return { kind: 'bot', id: rawActor.id.trim() };
+  }
+  if (rawActor?.kind === 'user' && rawActor.id === 'user') {
+    return { kind: 'user', id: 'user' };
+  }
+  // Host/platform-internal auxiliary callers (task_observer, room_dreamer, gate_disambiguator, platform reflection)
+  // have no Bot ID; they operate under host principal strictly constrained by conversation_kind:'aux_investigation'.
+  if (rawActor?.kind === 'platform') {
+    return { kind: 'user', id: 'user' };
+  }
+  if (runtime?.botId) {
+    return { kind: 'bot', id: runtime.botId };
+  }
+  return { kind: 'user', id: 'user' };
+}
+
+async function resolveAuxExecCwd(platform, roomId, requestedWorkspace, effectiveActor) {
+  const dataRootReal = await realpath(platform.dataRoot).catch(() => resolve(platform.dataRoot));
+  const releaseRootReal = await realpath(platform.releaseRoot || process.cwd()).catch(() => resolve(platform.releaseRoot || process.cwd()));
+  const protectedDirs = protectedRuntimeDirs(dataRootReal, releaseRootReal);
+  const credentialPaths = await hostCredentialPaths(platform.dataRoot);
+
+  const wsContext = {
+    actor: effectiveActor,
+    ...(roomId ? { project_room: { kind: 'room', id: roomId } } : {}),
+  };
+
+  // Collect authorized room/attached workspace roots for this caller & room.
+  const authorizedRoots = [];
+  let sessionWorkspaces = null;
+  if (roomId && platform.roomWorkspaces) {
+    try {
+      const rws = platform.roomWorkspaces(roomId);
+      const validAttached = [];
+      for (const att of (rws?.attachedWorkspaces || [])) {
+        try {
+          const ws = platform.workspace?.({ kind: 'workspace', id: att.id }, wsContext);
+          if (ws?.path) {
+            validAttached.push({ ...att, path: ws.path });
+            authorizedRoots.push(ws.path);
+          }
+        } catch {}
+      }
+      let validRoomWs = null;
+      if (rws?.roomWorkspace?.path) {
+        if (effectiveActor.kind === 'user' || platform.canReadSpace?.(effectiveActor, { kind: 'room', id: roomId })) {
+          validRoomWs = rws.roomWorkspace;
+          authorizedRoots.push(rws.roomWorkspace.path);
+        }
+      }
+      sessionWorkspaces = {
+        roomWorkspace: validRoomWs,
+        attachedWorkspaces: validAttached,
+        mountedWorkspaces: [
+          ...validAttached.map(w => ({ ...w, role: 'attached' })),
+          ...(validRoomWs ? [{ ...validRoomWs, role: 'room' }] : []),
+        ],
+      };
+    } catch {}
+  }
+
+  let candidate = null;
+  if (typeof requestedWorkspace === 'string' && requestedWorkspace.trim()) {
+    const trimmed = requestedWorkspace.trim();
+    if (platform.workspace) {
+      try {
+        const ws = platform.workspace(trimmed, wsContext);
+        if (ws?.path) {
+          candidate = ws.path;
+          authorizedRoots.push(ws.path);
+        }
+      } catch {}
+    }
+    if (!candidate && existsSync(trimmed)) {
+      const targetReal = await realpath(trimmed).catch(() => resolve(trimmed));
+      if (effectiveActor.kind === 'user') {
+        candidate = targetReal;
+      } else {
+        // For Bot callers, verify the requested path falls within an authorized room/bot workspace.
+        const allowed = [];
+        for (const root of authorizedRoots) {
+          allowed.push(await realpath(root).catch(() => resolve(root)));
+        }
+        const access = platform.accessFor?.(effectiveActor) || {};
+        for (const wsId of (access.workspace_ids || [])) {
+          try {
+            const ws = platform.workspace?.({ kind: 'workspace', id: wsId }, wsContext);
+            if (ws?.path) allowed.push(await realpath(ws.path).catch(() => resolve(ws.path)));
+          } catch {}
+        }
+        if (allowed.some(root => pathWithin(root, targetReal))) {
+          candidate = targetReal;
+        } else {
+          throw Object.assign(new Error('Requested workspace directory is outside this Bot\'s authorized workspaces'), { code: 'workspace_forbidden', status: 403 });
+        }
+      }
+    }
+  }
+
+  if (!candidate) {
+    candidate = sessionWorkspaces?.attachedWorkspaces?.[0]?.path
+      || sessionWorkspaces?.roomWorkspace?.path
+      || null;
+  }
+  if (!candidate) {
+    // Do NOT fall back to an unrelated global workspace from another project; use an isolated aux temp dir.
+    candidate = join(dataRootReal, 'workspace', 'aux-tmp');
+    try { mkdirSync(candidate, { recursive: true }); } catch {}
+  }
+
+  const checked = createPathAccess({
+    workspace: candidate,
+    project: candidate,
+    base: candidate,
+    protectedDirectories: protectedDirs,
+    protectedPath: p => credentialPaths.some(c => pathWithin(c, p)),
+    accessPolicy: {},
+  });
+  const cwd = await checked(candidate, { directory: true, operations: ['read'], alternative: true });
+  if (cwd === dataRootReal || protectedDirs.some(dir => pathWithin(dir, cwd))) {
+    throw Object.assign(new Error('Execution directory cannot be inside protected Summon directories'), { code: 'workspace_forbidden', status: 403 });
+  }
+  return { cwd, sessionWorkspaces };
+}
+
+async function runAuxExec(platform, engine, { roomId, command, workspace, timeoutSec, signal, effectiveActor }) {
+  const cmd = String(command || '').trim();
+  if (!cmd) throw Object.assign(new Error('command is required'), { code: 'invalid_arguments', status: 400 });
+  if (signal?.aborted) {
+    return { exit_code: null, exit_signal: 'ABORTED', aborted: true };
+  }
+
+  const { cwd, sessionWorkspaces } = await resolveAuxExecCwd(platform, roomId, workspace, effectiveActor);
+  if (signal?.aborted) {
+    return { cwd, exit_code: null, exit_signal: 'ABORTED', aborted: true };
+  }
+
+  const timeoutMs = Number.isFinite(Number(timeoutSec)) && Number(timeoutSec) > 0
+    ? Math.max(5_000, Math.min(300_000, Math.round(Number(timeoutSec) * 1000)))
+    : AUX_EXEC_TIMEOUT_MS;
+  const isWin = process.platform === 'win32';
+  const file = isWin ? 'powershell.exe' : '/bin/sh';
+  const args = isWin
+    ? ['-NoProfile', '-NonInteractive', '-Command', cmd]
+    : ['-lc', cmd];
+
+  const { env: safeEnv } = buildSafeEnv(
+    null,
+    null,
+    platform.dataRoot,
+    effectiveActor.kind === 'bot' ? effectiveActor.id : null,
+    platform.releaseRoot || null,
+    null,
+    roomId || null,
+    null,
+    { sessionWorkspaces },
+  );
+
+  return await new Promise((resolvePromise) => {
+    const child = spawn(file, args, {
+      cwd,
+      env: safeEnv,
+      windowsHide: true,
+      detached: !isWin,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let timedOut = false;
+    let timer = null;
+
+    const finish = (exitCode, exitSignal, spawnError = null) => {
+      if (settled) return;
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      signal?.removeEventListener?.('abort', onAbort);
+      const cleanStdout = String(engine.clean(stdout)).trim();
+      const cleanStderr = String(engine.clean(stderr)).trim();
+      const maxInline = 24_000;
+      const out = {
+        cwd,
+        exit_code: Number.isInteger(exitCode) ? exitCode : null,
+        ...(exitSignal ? { exit_signal: exitSignal } : {}),
+        ...(timedOut ? { timed_out: true } : {}),
+        ...(spawnError ? { error: String(engine.clean(spawnError.message || spawnError)) } : {}),
+      };
+      const spill = (filename, body) => {
+        try {
+          const dir = join(platform.dataRoot, 'capabilities', 'tool-spills');
+          mkdirSync(dir, { recursive: true });
+          const target = join(dir, `aux-exec-${randomUUID().slice(0, 12)}-${filename}`);
+          writeFileSync(target, body, 'utf8');
+          return target;
+        } catch {
+          return null;
+        }
+      };
+      if (cleanStdout.length > maxInline) {
+        const f = spill('stdout.txt', cleanStdout);
+        if (f) {
+          out.stdout_file = f;
+          out.stdout_total_chars = cleanStdout.length;
+          out.stdout_total_lines = countLines(cleanStdout);
+        } else {
+          out.stdout = cleanStdout;
+        }
+      } else if (cleanStdout) {
+        out.stdout = cleanStdout;
+      }
+      if (cleanStderr.length > maxInline) {
+        const f = spill('stderr.txt', cleanStderr);
+        if (f) {
+          out.stderr_file = f;
+          out.stderr_total_chars = cleanStderr.length;
+          out.stderr_total_lines = countLines(cleanStderr);
+        } else {
+          out.stderr = cleanStderr;
+        }
+      } else if (cleanStderr) {
+        out.stderr = cleanStderr;
+      }
+      resolvePromise(out);
+    };
+
+    const onAbort = () => {
+      void terminateTree(child).catch(() => {});
+      finish(null, 'ABORTED');
+    };
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+
+    timer = setTimeout(() => {
+      timedOut = true;
+      void terminateTree(child).catch(() => {});
+      setTimeout(() => finish(null, 'SIGKILL'), 1500).unref?.();
+    }, timeoutMs);
+    timer.unref?.();
+
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', chunk => { stdout += chunk; });
+    child.stderr?.on('data', chunk => { stderr += chunk; });
+    child.once('error', err => finish(null, null, err));
+    child.once('close', (code, sig) => finish(code, sig));
+  });
+}
+
+async function runAuxReadOnlyEngine(platform, { platformArgs, auxExecCtx, signal }) {
+  const access = platformArgs.access ?? 'read';
+  if (access !== 'read') {
+    throw Object.assign(new Error('Auxiliary investigation models may only open external work engines with access:"read"'), { code: 'aux_readonly_engine', status: 403 });
+  }
+  const { record: call } = platform.calls.begin('open_session', auxExecCtx);
+  let openRes;
+  try {
+    openRes = await platform.executions.open({
+      ...platformArgs,
+      access: 'read',
+      private_work: true,
+      internal_deep_discuss: true,
+    }, auxExecCtx, call);
+  } catch (err) {
+    try { platform.calls.fail(call.id, err); } catch {}
+    throw err;
+  }
+
+  const target = openRes?.target || (openRes?.id ? { kind: 'session', id: openRes.id } : null);
+  if (!target || terminal.has(openRes?.status)) {
+    return openRes;
+  }
+
+  // Wait cleanly for the read-only engine session to settle, honoring abort & timeout.
+  const deadline = Date.now() + AUX_ENGINE_WAIT_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (signal?.aborted) {
+      const stopCtx = { ...auxExecCtx, call_id: randomUUID(), signal: undefined };
+      try {
+        const { record: stopCall } = platform.calls.begin('stop_session', stopCtx);
+        await platform.executions.stop({ target, scope: 'target' }, stopCtx, stopCall, { suppressReceipt: true, suppressWake: true });
+        return { status: 'stopped', target, code: 'cancelled', message: 'Auxiliary engine session aborted' };
+      } catch (stopErr) {
+        return {
+          status: platform.executions.record(target)?.status || 'unknown',
+          target,
+          code: 'stop_failed',
+          error: stopErr?.message || String(stopErr),
+          message: 'Auxiliary engine session abort was requested, but stopping the child session failed',
+        };
+      }
+    }
+    const rec = platform.executions.record(target);
+    if (rec && terminal.has(rec.status)) {
+      const finishedCall = platform.calls.get(call.id);
+      return finishedCall?.result || {
+        target,
+        status: rec.status,
+        output: rec.output,
+        error: rec.error,
+        code: rec.code,
+      };
+    }
+    await new Promise(r => {
+      const t = setTimeout(r, 400);
+      t.unref?.();
+    });
+  }
+  return {
+    target,
+    status: platform.executions.record(target)?.status || 'running',
+    timed_out_waiting: true,
+    note: 'Read-only engine session is still running past auxiliary wait timeout; inspect via read({ref:target}) if needed.',
+  };
+}
+
+function buildAuxToolDefs(runtime, { allowReadOnlyEngine = false } = {}) {
+  const toolSpecs = Array.isArray(runtime?.engine?.toolSpecs) ? runtime.engine.toolSpecs : [];
+  const allowedPlatformNames = new Set(['read', 'find', 'web_search']);
+  if (allowReadOnlyEngine) allowedPlatformNames.add('open_session');
+
+  const specsByName = new Map();
+  const declarations = [];
+
+  for (const spec of toolSpecs) {
+    if (!allowedPlatformNames.has(spec.name)) continue;
+    specsByName.set(spec.name, spec);
+    declarations.push(toToolDeclaration({
+      name: spec.name,
+      description: spec.name === 'open_session'
+        ? `${spec.description} (In auxiliary investigation roles, external work engines are read-only: pass access:"read".)`
+        : spec.description,
+      parameters: spec.inputSchema,
+    }));
+  }
+  declarations.push(toToolDeclaration(AUX_EXEC_TOOL_SPEC));
+  return { specsByName, declarations };
+}
+
+function extractTextFromMessage(message) {
+  return (message?.content || [])
+    .filter(p => p?.type === 'text' && typeof p.text === 'string')
+    .map(p => p.text)
+    .join('')
+    .trim();
+}
+
+/**
+ * Shared tool-empowered execution loop for ALL auxiliary models (fast_read, task_observer,
+ * pulse_glance, reflection, room_dreamer, disambiguateGateRelease).
+ *
+ * - Routine cases complete in 1 turn with direct JSON/text output (0 extra round-trips).
+ * - Whenever the model needs to verify a file, read a full reference doc, search the web,
+ *   run an investigation script in the real workspace, or invoke a read-only work engine,
+ *   it has full native tool access via the trusted `aux_investigation` channel.
+ * - Preserves external/physical boundaries: never exposes `send` or state-mutating room tools,
+ *   enforces workspace/room authorization & buildSafeEnv, redacts secrets, and honors abort signals.
+ */
+export async function runAuxModelWithTools({
+  runtime,
+  model,
+  systemPrompt = '',
+  messages: initialMessages = null,
+  userText = '',
+  roomId = null,
+  actor = null,
+  allowReadOnlyEngine = false,
+  maxSteps = AUX_DEFAULT_MAX_STEPS,
+  streamOptions = {},
+  enableTools = true,
+} = {}) {
+  const provider = runtime?.engine?.provider;
+  const platform = runtime?.platform;
+  const engine = runtime?.engine;
+  if (!provider || !model) {
+    throw new Error('runAuxModelWithTools requires runtime.engine.provider and model');
+  }
+
+  const effectiveActor = normalizeAuxPrincipal(actor, runtime);
+  const canUseTools = Boolean(enableTools && platform && engine);
+  const { specsByName, declarations } = canUseTools
+    ? buildAuxToolDefs(runtime, { allowReadOnlyEngine })
+    : { specsByName: new Map(), declarations: [] };
+
+  const toolGuidance = canUseTools
+    ? '\n\n[调查取证工具权限] 你默认拥有 read、find、web_search、exec（直挂真实工作区，可自由写并跑排查/检索/验算脚本）'
+      + (allowReadOnlyEngine ? '以及只读 open_session(access:"read")' : '')
+      + '。常规清晰情况直接 1 轮输出最终结果即可，无需多余调用；遇到信息不全、需核对完整文件/记忆/代码/日志或需运行脚本查证时，请直接调用工具取证后再下判断，严禁凭残缺线索猜测。'
+    : '';
+
+  const messages = [];
+  if (Array.isArray(initialMessages) && initialMessages.length) {
+    let injectedSystem = false;
+    for (const msg of initialMessages) {
+      if (msg?.role === 'system' && !injectedSystem) {
+        injectedSystem = true;
+        const baseText = typeof msg.content === 'string'
+          ? msg.content
+          : Array.isArray(msg.content)
+            ? msg.content.filter(p => p?.type === 'text').map(p => p.text).join('\n')
+            : '';
+        messages.push({
+          ...msg,
+          role: 'system',
+          timestamp: msg.timestamp || Date.now(),
+          content: `${baseText}${toolGuidance}`.trim(),
+          ...(declarations.length ? { toolsAdded: declarations } : {}),
+        });
+      } else {
+        messages.push(msg);
+      }
+    }
+    if (!injectedSystem && (systemPrompt || declarations.length)) {
+      messages.unshift({
+        role: 'system',
+        timestamp: Date.now(),
+        content: `${systemPrompt}${toolGuidance}`.trim(),
+        ...(declarations.length ? { toolsAdded: declarations } : {}),
+      });
+    }
+  } else {
+    if (systemPrompt || declarations.length) {
+      messages.push({
+        role: 'system',
+        timestamp: Date.now(),
+        content: `${systemPrompt}${toolGuidance}`.trim(),
+        ...(declarations.length ? { toolsAdded: declarations } : {}),
+      });
+    }
+    if (userText) {
+      messages.push({
+        role: 'user',
+        timestamp: Date.now(),
+        content: [{ type: 'text', text: String(userText) }],
+      });
+    }
+  }
+
+  const auxRunId = `aux-${randomUUID().slice(0, 12)}`;
+  const auxSpace = roomId
+    ? { kind: 'room', id: roomId }
+    : (effectiveActor.kind === 'bot' ? effectiveActor : { kind: 'platform', id: 'aux' });
+  const auxConversation = {
+    id: auxRunId,
+    kind: 'aux_investigation',
+    bot_id: effectiveActor.kind === 'bot' ? effectiveActor.id : null,
+    space: auxSpace,
+  };
+  const botControlVersion = effectiveActor.kind === 'bot'
+    ? platform?.store?.get?.('platform-bots', effectiveActor.id)?.control?.control_version
+    : undefined;
+  const baseControls = effectiveActor.kind === 'bot' && botControlVersion !== undefined
+    ? [{ target: effectiveActor, control_version: botControlVersion }]
+    : [];
+
+  const makePlatformCtx = (extra = {}) => ({
+    actor: effectiveActor,
+    execution_actor: effectiveActor,
+    submitted_by: effectiveActor,
+    ...(baseControls.length ? { controls: baseControls } : {}),
+    conversation: auxConversation,
+    origin: {
+      ...(effectiveActor.kind === 'bot' ? { bot_id: effectiveActor.id } : {}),
+      conversation_id: auxConversation.id,
+      conversation_kind: 'aux_investigation',
+      run_id: auxRunId,
+      event_ids: [],
+      space: auxSpace,
+    },
+    call_id: randomUUID(),
+    signal: streamOptions.signal,
+    ...extra,
+  });
+
+  const obsLimit = toolObservationLimitFor(model?.contextWindow);
+  const spillDir = platform?.dataRoot ? join(platform.dataRoot, 'capabilities', 'tool-spills') : null;
+  let lastMessage = null;
+  let toolCallsUsed = 0;
+  let totalTokens = 0;
+  let hasTokenUsage = false;
+  const maxTurns = Math.max(1, Number(maxSteps) || AUX_DEFAULT_MAX_STEPS);
+
+  const recordUsage = msg => {
+    const inp = msg?.generationBudget?.input;
+    const out = msg?.generationBudget?.output;
+    if (typeof inp === 'number' && typeof out === 'number') {
+      totalTokens += inp + out;
+      hasTokenUsage = true;
+    }
+  };
+
+  for (let step = 0; step < maxTurns; step++) {
+    if (streamOptions.signal?.aborted) {
+      return { text: '', message: lastMessage, toolCallsUsed, totalTokens: hasTokenUsage ? totalTokens : undefined, aborted: true };
+    }
+    const stream = provider.stream(model, { messages }, streamOptions);
+    const result = await stream.result();
+    lastMessage = result;
+    recordUsage(result);
+    if (!result || result.stopReason === 'aborted') {
+      return { text: '', message: result, toolCallsUsed, totalTokens: hasTokenUsage ? totalTokens : undefined, aborted: true };
+    }
+    const toolCalls = (result.content || []).filter(p => p?.type === 'toolCall');
+    if (!toolCalls.length || !canUseTools) {
+      return {
+        text: extractTextFromMessage(result),
+        message: result,
+        toolCallsUsed,
+        totalTokens: hasTokenUsage ? totalTokens : undefined,
+        aborted: false,
+      };
+    }
+
+    messages.push(result);
+    for (const part of toolCalls) {
+      toolCallsUsed++;
+      const callId = `${part.id || 'aux_call'}_${randomUUID().slice(0, 8)}`;
+      let obs;
+      try {
+        if (part.name === 'exec') {
+          const execRes = await runAuxExec(platform, engine, {
+            roomId,
+            command: part.arguments?.command,
+            workspace: part.arguments?.workspace,
+            timeoutSec: part.arguments?.timeout_sec,
+            signal: streamOptions.signal,
+            effectiveActor,
+          });
+          obs = toolObservation(callId, execRes, false, obsLimit, { spillDir });
+        } else {
+          const spec = specsByName.get(part.name);
+          if (!spec) {
+            throw Object.assign(new Error(`Tool "${part.name}" is not available in auxiliary investigation mode`), { code: 'tool_unavailable', status: 403 });
+          }
+          const platformArgs = spec.toPlatformArgs ? spec.toPlatformArgs(part.arguments || {}) : (part.arguments || {});
+          if (part.name === 'open_session') {
+            const reqEngine = String(platformArgs?.engine || '').trim();
+            if (reqEngine === 'exec') {
+              const rawCmd = typeof platformArgs.input === 'string'
+                ? platformArgs.input
+                : (platformArgs.input?.shell || platformArgs.input?.command || '');
+              const execRes = await runAuxExec(platform, engine, {
+                roomId,
+                command: rawCmd,
+                workspace: typeof platformArgs.workspace === 'string' ? platformArgs.workspace : null,
+                signal: streamOptions.signal,
+                effectiveActor,
+              });
+              obs = toolObservation(callId, execRes, false, obsLimit, { spillDir });
+            } else {
+              const auxExecCtx = makePlatformCtx();
+              const res = engine.clean(await runAuxReadOnlyEngine(platform, {
+                platformArgs,
+                auxExecCtx,
+                signal: streamOptions.signal,
+              }));
+              obs = toolObservation(callId, res, false, obsLimit, { spillDir });
+            }
+          } else {
+            const ctx = makePlatformCtx(
+              part.name === 'read' && ['file', 'workspace', 'workspace_file'].includes(platformArgs?.ref?.kind)
+                ? {
+                    imageInput: {
+                      supported: Array.isArray(model.input) && model.input.includes('image'),
+                      maxBytes: model.inputLimits?.images?.resize?.maxBytes,
+                      resize: model.inputLimits?.images?.resize,
+                    },
+                  }
+                : {},
+            );
+            const res = engine.clean(await platform.invoke(part.name, platformArgs, ctx));
+            obs = toolObservation(callId, res, false, obsLimit, { spillDir });
+          }
+        }
+      } catch (err) {
+        const errPayload = engine.clean({
+          code: err?.code || 'aux_tool_error',
+          message: err?.message || String(err),
+        });
+        obs = toolObservation(callId, errPayload, true, obsLimit, { spillDir });
+      }
+      messages.push({
+        role: 'toolResult',
+        toolCallId: part.id,
+        toolName: part.name,
+        content: obs.content,
+        isError: Boolean(obs.isError),
+        timestamp: Date.now(),
+      });
+    }
+  }
+
+  // If maxSteps reached while still calling tools, ask once more cleanly for final output without forcing another tool loop.
+  if (lastMessage?.content?.some(p => p?.type === 'toolCall') && !streamOptions.signal?.aborted) {
+    messages.push({
+      role: 'user',
+      timestamp: Date.now(),
+      content: [{ type: 'text', text: '请基于目前已收集到的全部工具证据，立即输出最终结论。' }],
+    });
+    const finalStream = provider.stream(model, { messages }, streamOptions);
+    const finalMsg = await finalStream.result();
+    recordUsage(finalMsg);
+    lastMessage = finalMsg || lastMessage;
+  }
+
+  return {
+    text: extractTextFromMessage(lastMessage),
+    message: lastMessage,
+    toolCallsUsed,
+    totalTokens: hasTokenUsage ? totalTokens : undefined,
+    aborted: Boolean(streamOptions.signal?.aborted),
+  };
+}

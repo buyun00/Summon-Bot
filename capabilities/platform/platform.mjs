@@ -178,8 +178,8 @@ export class SummonPlatform {
     return summon.isSurfaceMuted(this.dataRoot, labels, options);
   }
 
-  addSurfacePreference(rawRule) {
-    return summon.addSurfacePreference(this.dataRoot, this.emit, rawRule);
+  addSurfacePreference(rawRule, meta = {}) {
+    return summon.addSurfacePreference(this.dataRoot, this.emit, rawRule, meta);
   }
 
   removeSurfacePreference(rawRule) {

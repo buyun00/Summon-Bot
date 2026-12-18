@@ -1,8 +1,8 @@
-import { collectBotContextBundle, selectBotMemoryItems } from '../../../capabilities/bot-management/folders.mjs';
+import { collectBotContextBundle, listBotPrivateMemoryCatalog } from '../../../capabilities/bot-management/folders.mjs';
 import { builtInInstructions } from '../../../capabilities/bot-management/roles.mjs';
 import { listMemberTemporaryFocus } from '../../../capabilities/bot-management/service.mjs';
 import { buildRoomStateSummary } from '../../../capabilities/platform/room-state-summary.mjs';
-import { readHostExperience, readHostProfile, readRoomMemory } from '../../../capabilities/memory/store.mjs';
+import { readHostProfile, readRoomMemory, summarizeMemoryCatalog } from '../../../capabilities/memory/store.mjs';
 import { runtimeRecords as R } from '../storage/runtime-records.mjs';
 import { textMessage } from './projection.mjs';
 
@@ -407,47 +407,59 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
   const currentProjectMemory = effectiveRoomId ? readRoomMemory(platform.dataRoot, effectiveRoomId).content.trim() : '';
 
   const alreadyHasMemoryFact = sameRun.some(message => message.runtime_fact && message.content[0]?.text?.startsWith('{"type":"bot_memory"'));
-  if (!alreadyHasMemoryFact && currentFolderBundle?.privateMemory?.length) {
-    const selectedMemory = selectBotMemoryItems(currentFolderBundle.privateMemory, { limit: 10 });
-    const omittedCount = Math.max(0, currentFolderBundle.privateMemory.length - selectedMemory.length);
-    let inlinedCount = 0;
-    const leanFiles = selectedMemory.map(item => {
-      if (item.content.length <= 400 && inlinedCount < 3) {
-        inlinedCount++;
-        return { path: item.path, content: item.content };
-      }
-      const firstLine = item.content.split('\n').map(l => l.trim()).find(Boolean) || '';
-      const summary = firstLine.length > 120 ? `${firstLine.slice(0, 120)}…` : firstLine;
-      return {
-        path: item.path,
-        summary,
-        size: item.content.length,
-        read_hint: '按需用 read({ref:{kind:"bot",id},path}) 读取全文',
-      };
-    });
-    facts.push({
-      ...textMessage({
-        type: 'bot_memory',
-        files: leanFiles,
-        ...(omittedCount > 0 ? { more_files_hint: `另有 ${omittedCount} 份历史私有笔记未展开，可按需 read({ref:{kind:"bot",id:"${conversation.bot_id}"},directory:".local/memory"}) 查阅。` } : {}),
-      }),
-      view_revision: authorizedView,
-    });
+  if (!alreadyHasMemoryFact) {
+    const privateCatalog = listBotPrivateMemoryCatalog(platform.dataRoot, conversation.bot_id);
+    if (privateCatalog.length) {
+      facts.push({
+        ...textMessage({
+          type: 'bot_memory',
+          note: '个人私有笔记目录（仅列路径、显式标题/摘要与大小，不将正文塞进上下文；需要哪份请直接用 read({ref:{kind:"bot",id:"' + conversation.bot_id + '"},path}) 读取完整原文）。',
+          files: privateCatalog.map(item => ({
+            path: item.path,
+            ...(item.summary ? { summary: item.summary } : {}),
+            size: item.size,
+            updated_at: item.updated_at,
+          })),
+        }),
+        view_revision: authorizedView,
+      });
+    }
   }
 
   const alreadyHasProjectMemoryFact = sameRun.some(message => message.runtime_fact && message.content[0]?.text?.startsWith('{"type":"project_memory"'));
   if ((isRoomConversation || isPiSession) && effectiveRoomId && !alreadyHasProjectMemoryFact) {
     const originRoomId = effectiveRoomRec?.origin_room?.id || null;
     const originRoomRec = originRoomId ? platform.store.get('rooms', originRoomId) : null;
-    const originProjectMemory = originRoomId ? readRoomMemory(platform.dataRoot, originRoomId).content.trim() : '';
-    if (currentProjectMemory || originProjectMemory) {
+    const currentCatalog = summarizeMemoryCatalog(platform.dataRoot, 'room', { roomId: effectiveRoomId });
+    const originCatalog = originRoomId ? summarizeMemoryCatalog(platform.dataRoot, 'room', { roomId: originRoomId }) : null;
+    if (currentCatalog.exists || originCatalog?.exists) {
       facts.push({
         ...textMessage({
           type: 'project_memory',
           room_name: effectiveRoomRec?.name || '',
-          note: '本项目/群的活规矩与踩坑板（同群与工作引擎共读；更新或新增单项目基线/口径/避坑请直接调 record_memory({ topic, section, text })，无需传 room，同 topic 自动覆盖）',
-          ...(currentProjectMemory ? { content: currentProjectMemory } : {}),
-          ...(originProjectMemory ? { origin_room_name: originRoomRec?.name || '', origin_content: originProjectMemory.slice(0, 2000) } : {}),
+          note: '本项目活规矩与踩坑板目录（仅列分区与 [topic] 主题目录，不直接塞正文；请按需用 read({ref:{kind:"room"},path:"playbook.md"}) 或直接读取 file_path 查看全文；更新请调 record_memory({ topic, section, text })）。',
+          ...(currentCatalog.exists ? {
+            playbook: {
+              read_handle: { ref: { kind: 'room', id: effectiveRoomId }, path: 'playbook.md' },
+              file_path: currentCatalog.file_path,
+              size: currentCatalog.size,
+              updated_at: currentCatalog.updated_at,
+              entry_count: currentCatalog.entry_count,
+              sections: currentCatalog.sections,
+            },
+          } : {}),
+          ...(originCatalog?.exists ? {
+            origin_room_playbook: {
+              room_id: originRoomId,
+              room_name: originRoomRec?.name || '',
+              read_handle: { ref: { kind: 'room', id: originRoomId }, path: 'playbook.md' },
+              file_path: originCatalog.file_path,
+              size: originCatalog.size,
+              updated_at: originCatalog.updated_at,
+              entry_count: originCatalog.entry_count,
+              sections: originCatalog.sections,
+            },
+          } : {}),
         }),
         view_revision: authorizedView,
       });
@@ -462,8 +474,6 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
       workspacePath: primaryAttachedWs?.path || '',
       workspaces: attachedWsList,
       projectMemoryContent: currentProjectMemory,
-      maxEvergreen: 20,
-      maxProject: 10,
     });
     if (split.evergreen.length || split.projectDocs.length || split.projectCandidates?.length) {
       const shownCount = split.evergreen.length + split.projectDocs.length;
@@ -471,13 +481,15 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
       facts.push({
         ...textMessage({
           type: 'shared_knowledge_index',
+          note: '共享知识库目录（仅列路径、标题、显式摘要与大小，不塞正文；按需用 read({ref:{kind:"knowledge",id:"shared"},path}) 读全文或 find({kind:"knowledge",query}) 检索）。',
+          knowledge_dir: platform.knowledge.dir(),
           ...(split.evergreen.length ? { evergreen: split.evergreen } : {}),
           ...(split.projectDocs.length ? { project_docs: split.projectDocs } : {}),
           ...(split.projectCandidates?.length ? {
             project_candidates: split.projectCandidates,
             project_candidates_note: '以下文档仅因群名相近列出为候选，请先核对是否属于同一项目再引用。',
           } : {}),
-          ...(omittedKnowledge > 0 ? { more_hint: `共 ${split.totalCount} 份知识文档（以上仅列跨项目长青目录与当前项目文档标题），其余按需 find({kind:"knowledge",query}) 检索。` } : {}),
+          ...(omittedKnowledge > 0 ? { more_hint: `知识库共 ${split.totalCount} 份文档，其余项目文档可按需 find({kind:"knowledge",query}) 或 read({ref:{kind:"knowledge",id:"shared"}}) 浏览完整目录。` } : {}),
         }),
         view_revision: authorizedView,
       });
@@ -485,17 +497,15 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
   }
   const alreadyHasRoomDocsFact = sameRun.some(message => message.runtime_fact && message.content[0]?.text?.startsWith('{"type":"room_workspace_docs"'));
   if ((isRoomConversation || isPiSession) && effectiveRoomWs?.roomWorkspace && !alreadyHasRoomDocsFact && platform.roomWorkspaceDocs) {
-    const docsSnap = platform.roomWorkspaceDocs(effectiveRoomRec.id, { maxFiles: 24 });
+    const docsSnap = platform.roomWorkspaceDocs(effectiveRoomRec.id, { maxFiles: 1000 });
     if (docsSnap?.docs?.length) {
-      const omittedDocs = Math.max(0, docsSnap.total - docsSnap.docs.length);
       facts.push({
         ...textMessage({
           type: 'room_workspace_docs',
           workspace_id: docsSnap.workspace_id,
           room_name: effectiveRoomRec?.name || '',
-          usage: `当前群默认工作区 docs/ 下的现成项目文档清单；按需直接用 read({ref:{kind:"workspace",id:"${docsSnap.workspace_id}"},path}) 直读全文，勿重复盲查。`,
+          usage: `当前群默认工作区 docs/ 下的项目文档目录（仅列目录与摘要，不塞正文）；按需直接用 read({ref:{kind:"workspace",id:"${docsSnap.workspace_id}"},path}) 直读全文。`,
           docs: docsSnap.docs,
-          ...(omittedDocs > 0 ? { more_hint: `docs/ 下共 ${docsSnap.total} 份文件（以上仅列前 ${docsSnap.docs.length} 份），其余可用 read({ref:{kind:"workspace",id:"${docsSnap.workspace_id}"},directory:"docs"}) 查看。` } : {}),
         }),
         view_revision: authorizedView,
       });
@@ -531,7 +541,7 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
         ...textMessage({
           type: 'vault_index',
           usage: '调用 HTTP API 时优先在 open_session 传 api_grants（exec 与外部工作引擎通用，子进程零明文接触）；非 HTTP 工具优先通过 open_session 的 env: { KEY: "{{vault:<id>.<key>}}" } 绑定；仅在必要时于 exec 的 shell/node/args/stdin 直接写 {{vault:<id>.<key>}} 句柄。明文永不进上下文。',
-          items: vaultItems.slice(0, 24).map(item => ({
+          items: vaultItems.map(item => ({
             id: item.id,
             name: item.name,
             category: item.category,
@@ -560,14 +570,22 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
   }
   const alreadyHasHostProfileFact = sameRun.some(message => message.runtime_fact && message.content[0]?.text?.startsWith('{"type":"host_profile"'));
   if ((isRoomConversation || isPiSession) && !alreadyHasHostProfileFact) {
-    const currentHostProfile = readHostProfile(platform.dataRoot).content.trim();
+    const hostProfileSnap = readHostProfile(platform.dataRoot);
+    const currentHostProfile = hostProfileSnap.content.trim();
     if (currentHostProfile || isRoomConversation) {
       facts.push({
         ...textMessage({
           type: 'host_profile',
           path: 'host-profile.md',
+          file_path: hostProfileSnap.file_path,
+          full_archive_handles: {
+            host_profile: { read: { ref: { kind: 'user', id: 'user' }, path: 'host-profile.md' }, file_path: hostProfileSnap.file_path },
+            host_experience: { read: { ref: { kind: 'user', id: 'user' }, path: 'host-experience.md' } },
+            knowledge_dir: platform.knowledge ? platform.knowledge.dir() : null,
+            note: '完整个人画像与延伸长篇档案见 host-profile.md、host-experience.md 及 knowledge/ 目录（可用 read 或 find({kind:"knowledge"}) 读取完整原文）。',
+          },
           content: currentHostProfile || null,
-          ...(!currentHostProfile && isRoomConversation ? { hint: '暂无记录；群主/EggBot 摸清用户背景或跨项目个人底线后，可用 record_memory({ scope:"host_profile", topic, section, text }) 精简记下（严禁密钥/隐私）。' } : {}),
+          ...(!currentHostProfile && isRoomConversation ? { hint: '暂无记录；群主摸清用户背景或跨项目个人底线后，可用 record_memory({ scope:"host_profile", topic, section, text }) 记下（严禁密钥/隐私）。' } : {}),
         }),
         view_revision: authorizedView,
       });
@@ -575,14 +593,19 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
   }
   const alreadyHasHostExpFact = sameRun.some(message => message.runtime_fact && message.content[0]?.text?.startsWith('{"type":"host_experience"'));
   if ((isRoomConversation || isPiSession) && !alreadyHasHostExpFact) {
-    const currentHostExp = readHostExperience(platform.dataRoot).content.trim();
-    if (currentHostExp) {
+    const hostExpCatalog = summarizeMemoryCatalog(platform.dataRoot, 'host_experience');
+    if (hostExpCatalog.exists) {
       facts.push({
         ...textMessage({
           type: 'host_experience',
           path: 'host-experience.md',
-          note: '跨项目本机活经验（用户工具/资源取向与本机通用避坑，Bot 与工作引擎共读；仅群主/EggBot 可用 record_memory({ scope:"host_experience", topic, section, text }) 维护；单项目规矩请用默认 scope:"room" 写入本项目活规矩板）。',
-          content: currentHostExp,
+          file_path: hostExpCatalog.file_path,
+          read_handle: { ref: { kind: 'user', id: 'user' }, path: 'host-experience.md' },
+          size: hostExpCatalog.size,
+          updated_at: hostExpCatalog.updated_at,
+          entry_count: hostExpCatalog.entry_count,
+          sections: hostExpCatalog.sections,
+          note: '跨项目本机活经验目录（仅列分区与 [topic] 目录，不塞正文；按需用 read({ref:{kind:"user",id:"user"},path:"host-experience.md"}) 或直接读 file_path 查看全文；更新用 record_memory({ scope:"host_experience", topic, section, text })）。',
         }),
         view_revision: authorizedView,
       });
@@ -644,12 +667,12 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
       actor: { kind: 'bot', id: conversation.bot_id },
       platform,
       ...(roomId ? { room_id: roomId } : {}),
-    }).slice(0, 8).map(t => ({
+    }).map(t => ({
       id: t.id,
       revision: t.revision,
       domain: t.domain,
       subject: t.subject,
-      summary: t.summary.slice(0, 180),
+      summary: t.summary,
       status: t.status,
       delivery_owner: t.delivery_owner,
       ...(t.deliverable ? { deliverable: t.deliverable } : {}),
@@ -747,12 +770,11 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
         const recentUserTexts = (platform.room?.recentMessages?.(roomId, conversation.bot_id, 6) || [])
           .filter(m => m?.senderId === 'user' && typeof m.content === 'string' && m.content.trim())
           .slice(-3)
-          .map(m => m.content.trim().slice(0, 180));
-        // #14: Include titles/criteria of ALL active parallel room tasks (not only activeRoomTasks[0]) so parallel matters both recall relevant docs!
-        const taskTerms = activeRoomTasks.slice(0, 4).flatMap(t => [
+          .map(m => m.content.trim());
+        const taskTerms = activeRoomTasks.flatMap(t => [
           t.title,
           t.done_criteria,
-          t.original_request_snapshot?.text?.slice?.(0, 140),
+          t.original_request_snapshot?.text,
         ]);
         const qText = [
           ...taskTerms,
@@ -764,13 +786,13 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
           roomId,
           goalId: primaryTask?.id || null,
           query: qText,
-          limit: 6,
-          budgetChars: 2000,
+          limit: 24,
+          budgetChars: 16000,
         });
         const activePrefs = (platform.cognitionResolver.resolvePreferences({
           actor: { kind: 'bot', id: conversation.bot_id },
           roomId,
-        }) || []).filter(p => !p.unknown && !p.auto_apply_paused).slice(0, 5);
+        }) || []).filter(p => !p.unknown && !p.auto_apply_paused);
         const hasCog = cog.instructions.length || activePrefs.length || cog.counterexamples.length || cog.related_cases.length;
         if (hasCog) {
           const cogSig = JSON.stringify([
@@ -785,7 +807,7 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
               ...textMessage({
                 type: 'cognition_context',
                 note: '按当前权限、项目关联与当前问题召回的生效指令、偏好、反例、历史案例与被否决版本（反例与被否决理由不可忽略；跨群结论须先核实当前环境）。',
-                instructions: cog.instructions.slice(0, 5).map(i => ({ scope: i.scope, subject: i.subject, proposition: i.proposition })),
+                instructions: cog.instructions.map(i => ({ scope: i.scope, subject: i.subject, proposition: i.proposition })),
                 ...(activePrefs.length ? {
                   preferences: activePrefs.map(p => ({
                     subject: p.subject,
@@ -794,8 +816,8 @@ export function collectPromptContext(platform, job, { boundaryFacts, authorizedV
                     sample_bias: p.sample_bias,
                   })),
                 } : {}),
-                counterexamples: cog.counterexamples.slice(0, 4).map(c => ({ subject: c.subject, proposition: c.proposition })),
-                related_cases: cog.related_cases.slice(0, 3).map(rc => ({
+                counterexamples: cog.counterexamples.map(c => ({ subject: c.subject, proposition: c.proposition })),
+                related_cases: cog.related_cases.map(rc => ({
                   title: rc.title,
                   status: rc.terminal_status,
                   usability: rc.usability_status,

@@ -173,8 +173,15 @@ export class ToolArguments {
   }
 
   #read(args, context, currentRoomId) {
+    const refKind = args.ref && typeof args.ref === 'object' ? args.ref.kind : null;
     if (args.limit != null && Number.isFinite(Number(args.limit))) {
-      args.limit = Math.max(1, Math.min(100, Math.round(Number(args.limit))));
+      // Do NOT clamp byte-paged file/session/knowledge/workspace reads down to 100!
+      const isBytePaged = ['session', 'file', 'workspace', 'workspace_file', 'knowledge'].includes(refKind);
+      const maxLim = isBytePaged ? 262_144 : 100;
+      args.limit = Math.max(1, Math.min(maxLim, Math.round(Number(args.limit))));
+    }
+    if (args.lines != null && Number.isFinite(Number(args.lines))) {
+      args.lines = Math.max(1, Math.min(5000, Math.round(Number(args.lines))));
     }
     if (args.ref && typeof args.ref === 'object') {
       const ref = { ...args.ref };

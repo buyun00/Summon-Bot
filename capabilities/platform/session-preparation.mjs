@@ -8,15 +8,9 @@ import { sessionRecords } from './executions.mjs';
 
 function selectEngine(platform, args, context) {
   const rawEngine = typeof args.engine === 'string' ? args.engine.trim() : '';
-  // Enforce Pi boundary: lightweight Pi sessions must never nest work_engines/pi or run sleep loops
-  if (context.session?.engine === 'pi') {
-    if (rawEngine !== 'exec') {
-      reject('pi_nesting_forbidden', 'Lightweight Pi sessions cannot spawn work_engines or nested Pi sessions; return to your main Room conversation to delegate directly.', 403);
-    }
-    const shellCmd = typeof args.input === 'string' ? args.input : (typeof args.input?.shell === 'string' ? args.input.shell : '');
-    if (/\b(?:start-sleep|sleep\s+\d+|timeout\s+\/t|wait-event|ping\s+-[nc]\s+\d+)\b/i.test(shellCmd)) {
-      reject('exec_sleep_forbidden', 'Do not run sleep/polling loops inside exec; return immediately or rely on platform timers.', 400);
-    }
+  // Enforce Pi session topology order: lightweight Pi sessions must never nest work_engines or child Pi sessions
+  if (context.session?.engine === 'pi' && rawEngine !== 'exec') {
+    reject('pi_nesting_forbidden', 'Lightweight Pi sessions cannot spawn work_engines or nested Pi sessions; return to your main Room conversation to delegate directly.', 403);
   }
   let engine;
   let work_engine = null;
@@ -82,23 +76,21 @@ function prepareResources(platform, args, context, project_room, engine, callId)
   const inherited = context.session?.workspace?.path;
   const isInternalDeep = args.internal_deep_discuss === true;
   const isReadOnlyOpen = isInternalDeep || args.access === 'read';
-  const useResearchScratchCwd = isReadOnlyOpen && engine !== 'pi' && engine !== 'exec';
   const primaryDefault = roomWs.attachedWorkspaces[0]?.id || roomWs.roomWorkspace?.id || null;
   const fallbackWorkspace = platform.workspaceRecords()[0]?.id;
-  const workspaceSelection = args.workspace ?? (useResearchScratchCwd ? primaryDefault : (inherited || primaryDefault || fallbackWorkspace));
-  if (!useResearchScratchCwd && engine !== 'pi' && !workspaceSelection) {
+  const workspaceSelection = args.workspace ?? (inherited || primaryDefault || fallbackWorkspace);
+  if (!isReadOnlyOpen && engine !== 'pi' && !workspaceSelection) {
     reject('workspace_required', `Specify a working directory for ${engine}`, 409);
   }
   const resolvedWorkspace = workspaceSelection ? platform.workspace(workspaceSelection, projectContext) : null;
   let workspace;
   let mountedWorkspaces;
-  if (useResearchScratchCwd) {
+  if (!resolvedWorkspace && isReadOnlyOpen && engine !== 'pi' && engine !== 'exec') {
+    // Only synthesize a fallback directory when no workspace exists at all; otherwise always run directly in the real workspace!
     const safeId = String(callId || 'scratch').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'scratch';
     const scratchDir = join(platform.dataRoot, 'workspace', 'research-scratch', safeId);
     try { mkdirSync(scratchDir, { recursive: true }); } catch {}
-    const readRefWorkspace = resolvedWorkspace ? { ...resolvedWorkspace, write: false } : null;
-    mountedWorkspaces = buildMountedWorkspaces(roomWs, readRefWorkspace, true);
-    if (resolvedWorkspace?.ref && !selected.some(ref => sameRef(ref, resolvedWorkspace.ref))) selected.push(resolvedWorkspace.ref);
+    mountedWorkspaces = buildMountedWorkspaces(roomWs, null, true);
     workspace = { path: scratchDir, root: scratchDir, write: true, ref: null, scratch: true };
   } else {
     workspace = resolvedWorkspace && isReadOnlyOpen ? { ...resolvedWorkspace, write: false } : resolvedWorkspace;
@@ -201,8 +193,7 @@ function sessionPolicy(platform, args, context, { actor, origin_room, engine, wo
     reject('gate_locked', `目标「${lockedGateForOpen.title}」已命中用户确认门禁，正在等待用户验收放行，暂不可发起下一阶段写型会话（只读排查请传 access:"read"，如用户已在群内明确放行请附带 release_message_id）。`, 409, { gate_id: lockedGateForOpen.gate?.gate_id });
   }
   const goal_revision = linkedTask?.goal_revision ?? (Number.isSafeInteger(Number(args.goal_revision)) ? Number(args.goal_revision) : 1);
-  // Only apply OS-level sandbox when explicitly requested or for autonomous/mandate Codex runs.
-  // Read-only research sessions run in an isolated scratch cwd so engines can freely write/run investigation scripts without touching project repos.
+  // Only apply OS-level sandbox when explicitly requested or for unattended autonomous/mandate Codex runs.
   const sandbox = args.sandbox
     || ((sourceKind === 'autonomous' || sourceKind === 'mandate' || experimentId) && engine === 'codex' ? 'workspace-write' : null);
   const private_work = Boolean(args.private_work || context.session?.private_work);
@@ -242,7 +233,7 @@ function createSession(platform, args, context, call, {
       origin_room, origin_message_id,
       ...(goal_origin_message_id ? { goal_origin_message_id } : {}),
       ...(trigger_message_id ? { trigger_message_id } : {}),
-      ...(typeof args.first_feedback_point === 'string' && args.first_feedback_point.trim() ? { first_feedback_point: args.first_feedback_point.trim().slice(0, 320) } : {}),
+      ...(typeof args.first_feedback_point === 'string' && args.first_feedback_point.trim() ? { first_feedback_point: args.first_feedback_point.trim() } : {}),
       owner_conversation_id, owner_run_id: context.origin?.run_id ?? null, work_summary,
       stop_epoch,
       goal_revision,
@@ -305,7 +296,7 @@ export function prepareSession(platform, args, context, call, options) {
       goal_revision: linkedTask?.goal_revision ?? (Number.isSafeInteger(Number(args.goal_revision)) ? Number(args.goal_revision) : 1),
       stop_epoch: stopEpoch,
       engine: typeof args.engine === 'string' ? args.engine.trim() : null,
-      work_summary: typeof args.work_summary === 'string' ? args.work_summary.trim().slice(0, 240) : null,
+      work_summary: typeof args.work_summary === 'string' ? args.work_summary.trim() : null,
       blocked_at: new Date().toISOString(),
     };
     try { platform.store?.save?.('dispatch-blocks', blockRecord); } catch {}

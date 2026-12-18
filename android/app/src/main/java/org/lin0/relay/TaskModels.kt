@@ -223,6 +223,8 @@ data class SummonRoomTask(
     val runtimeStatus: String? = null,
     val runtimeReason: String? = null,
     val waitingReason: String? = null,
+    val awaitingUser: Boolean = false,
+    val hasPrompt: Boolean = false,
     val ownerBotId: String? = null,
     val progress: SummonTaskProgress? = null,
     val gate: SummonTaskGate? = null,
@@ -241,7 +243,8 @@ data class SummonRoomTask(
     val createdAt: String? = null,
     val updatedAt: String? = null,
 ) {
-    val isWaiting: Boolean get() = status == "waiting"
+    val isWaiting: Boolean get() = status == "waiting" || status == "awaiting_user"
+    val isAwaitingUser: Boolean get() = awaitingUser || status == "awaiting_user" || hasPrompt || steps.any { it.status == "awaiting_user" }
     val isGateLocked: Boolean get() = gate?.locked == true
     val effectiveRuntimeStatus: String?
         get() = runtimeStatus?.takeIf { it.isNotBlank() }
@@ -268,6 +271,8 @@ data class SummonRoomTask(
         "runtime_status" to runtimeStatus.strOrNull(),
         "runtime_reason" to runtimeReason.strOrNull(),
         "waiting_reason" to waitingReason.strOrNull(),
+        "awaiting_user" to SummonJson.Bool(awaitingUser),
+        "has_prompt" to SummonJson.Bool(hasPrompt),
         "owner_bot_id" to ownerBotId.strOrNull(),
         "progress" to (progress?.toJson() ?: SummonJson.Null),
         "gate" to (gate?.toJson() ?: SummonJson.Null),
@@ -301,6 +306,8 @@ data class SummonRoomTask(
                 runtimeStatus = json["runtime_status"].string,
                 runtimeReason = json["runtime_reason"].string,
                 waitingReason = json["waiting_reason"].string,
+                awaitingUser = json["awaiting_user"].bool == true,
+                hasPrompt = json["has_prompt"].bool == true,
                 ownerBotId = json["owner_bot_id"].string,
                 progress = SummonTaskProgress.parse(json["progress"]),
                 gate = SummonTaskGate.parse(json["gate"]),

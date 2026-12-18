@@ -223,7 +223,7 @@ async function submit(form) {
   } catch (error) {
     view.error = error.message;
     bindings.toast(error.message, true);
-    if (error.code === 'vision_unsupported_for_chat' || error.code === 'vision_probe_inconclusive' || /不支持图片输入|连接已保存/.test(String(error.message || ''))) {
+    if (error.code === 'vision_unsupported_for_chat' || error.code === 'vision_probe_inconclusive') {
       try {
         view.data = await bindings.api('/api/model-settings');
         view.summary = view.data;
@@ -301,7 +301,7 @@ async function submitRouting() {
   } catch (error) {
     view.error = error.message;
     bindings.toast(error.message, true);
-    if (error.code === 'vision_unsupported_for_chat' || error.code === 'vision_probe_inconclusive' || /不支持图片输入|连接已保存/.test(String(error.message || ''))) {
+    if (error.code === 'vision_unsupported_for_chat' || error.code === 'vision_probe_inconclusive') {
       try {
         view.data = await bindings.api('/api/model-settings');
         view.summary = view.data;

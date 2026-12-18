@@ -11,6 +11,7 @@ import {
   readHostProfile,
   readRoomMemory,
   resolveRoomMemoryKey,
+  summarizeMemoryCatalog,
 } from '../../../capabilities/memory/store.mjs';
 import { validateKnowledgeRelPath } from '../../../capabilities/knowledge/service.mjs';
 import { detectPlaintextSecret } from '../../../capabilities/shared/redaction.mjs';
@@ -25,6 +26,7 @@ import {
   formatLivingMemoryForPrompt,
 } from '../context/living-memory.mjs';
 import { contextTokens, formatRoomMessage, roomChatMessage, textMessage } from '../context/projection.mjs';
+import { runAuxModelWithTools } from './aux-tool-loop.mjs';
 
 const IDLE_THRESHOLD_MS = 20 * 60_000;
 const IDLE_MIN_MESSAGES = 12;
@@ -35,16 +37,9 @@ const DREAM_TIMEOUT_MS = 90_000;
 const DEEP_DREAM_TIMEOUT_MS = 120_000;
 const MAX_DREAM_CHUNK_TOKENS = 120_000;
 const MAX_CONSOLIDATE_MSG_TOKENS = 32_000;
-const MAX_SINGLE_DETAILS_CHARS = 12_000;
-const MAX_CONSOLIDATE_MEMORY_OPS = 24;
-const MAX_HOST_PROFILE_APPENDS = 2;
-const MAX_HOST_EXPERIENCE_OPS = 8;
-const MAX_KNOWLEDGE_UPDATES = 4;
-const MAX_ROOM_DOC_UPDATES = 3;
-const MAX_PROMOTION_CANDIDATES = 6;
+const MAX_SINGLE_DETAILS_INLINE_CHARS = 24_000;
 const RETRY_BACKOFF_MS = 5 * 60_000;
 const DIRECT_ROOM_MIN_MESSAGES = 12;
-const ROUND_LOG_FILENAME_RE = /(?:^|[/_-])(?:第?\d+轮|r\d{1,3}[a-z]?|cutover|切版|复盘轮次|流水账)/i;
 const PLATFORM_ACTOR = Object.freeze({ kind: 'platform', id: 'platform' });
 const DREAM_META_STORE = 'room-dream-meta';
 
@@ -52,16 +47,26 @@ const LIVE_SESSION_STATUSES = new Set([
   'opening', 'running', 'submitted', 'waiting', 'queued', 'needs_input', 'awaiting_input',
 ]);
 
-const TRANSIENT_HOST_PROFILE_PATTERNS = [
-  /\b(?:127\.0\.0\.1|localhost|0\.0\.0\.0):\d{2,5}\b/i,
-  /\b(?:remote-debugging-port|cdp)\b/i,
-  /(?:调试端口|临时端口|临时授权|一次性授权|单次授权|本次允许|此次允许|本轮|当前阶段|仅限本群|仅限此群|当前群|本群结论|阶段结论)/,
-];
+function spillDreamMessageField(dataRoot, msgId, fieldName, body) {
+  if (!dataRoot || typeof body !== 'string') return body;
+  try {
+    const dir = join(dataRoot, 'capabilities', 'tool-spills');
+    mkdirSync(dir, { recursive: true });
+    const safeId = String(msgId || randomUUID().slice(0, 8)).replace(/[^A-Za-z0-9._-]/g, '_');
+    const target = join(dir, `dream-${safeId}-${fieldName}-${randomUUID().slice(0, 6)}.txt`);
+    writeFileSync(target, body, 'utf8');
+    let lines = 1;
+    for (let i = 0; i < body.length; i++) if (body.charCodeAt(i) === 10) lines++;
+    return `[${fieldName} 完整原文共 ${body.length} 字符 / ${lines} 行，已完整落盘，请使用 read 或 exec 读取全文：${target}]`;
+  } catch {
+    return body;
+  }
+}
 
 const DIGEST_SYSTEM_PROMPT = [
   '你是 Summon Bot 的后台增量浅梦消化器（RoomDreamer · digest）。你只做三件轻量增量工作：维护短期活体记忆、关闭已翻篇的提问与建议、抽取有原话依据的结构化认知条目。长期项目活规矩板整理与跨群晋升交由专门的深梦处理，本轮不要改写它们。',
   '',
-  '## 任务一：`memory_ops`（四区群短期活体记忆增量编辑，总字数硬控 ≤2800 字、单条 ≤240 字）',
+  '## 任务一：`memory_ops`（四区群短期活体记忆增量编辑，篇幅由你自行把控精炼、避免冗余堆砌）',
   LIVING_ROOM_MEMORY_RULES,
   LIVING_MEMORY_PATCH_SPEC,
   '- 凡 `active_anchors`（当前未结案任务或在途活跃工作会话）列出的事项，必须保留或写入 `open_loops` 区，绝不能提前删除；临时“待验/待接包/阶段中间状态”只放在 `open_loops`，若 `active_anchors` 为空且对话已明确终局，请及时清理旧断点与过时 `open_loops`。',
@@ -544,15 +549,21 @@ export class RoomDreamer {
     let chunkCount = 0;
     for (const msg of candidates) {
       const rawEvent = this.platform.room.messageEventFor(msg);
-      const boundedEvent = typeof rawEvent.details === 'string' && rawEvent.details.length > MAX_SINGLE_DETAILS_CHARS
-        ? { ...rawEvent, details: `${rawEvent.details.slice(0, MAX_SINGLE_DETAILS_CHARS)}…[truncated]` }
-        : rawEvent;
+      const boundedEvent = { ...rawEvent };
+      if (typeof boundedEvent.text === 'string' && boundedEvent.text.length > MAX_SINGLE_DETAILS_INLINE_CHARS) {
+        boundedEvent.text = spillDreamMessageField(this.platform.dataRoot, msg.id, 'text', boundedEvent.text);
+      }
+      if (typeof boundedEvent.details === 'string' && boundedEvent.details.length > MAX_SINGLE_DETAILS_INLINE_CHARS) {
+        boundedEvent.details = spillDreamMessageField(this.platform.dataRoot, msg.id, 'details', boundedEvent.details);
+      }
       const formatted = formatRoomMessage(boundedEvent, userName, { includeDetails: true });
       const cost = contextTokens([textMessage(formatted)]);
       if (chunkCount > 0 && usedTokens + cost > maxChunkTokens) break;
-      formattedChunk.push(chunkCount === 0 && cost > maxChunkTokens
-        ? formatted.slice(0, maxChunkTokens * 2)
-        : formatted);
+      formattedChunk.push(
+        chunkCount === 0 && cost > maxChunkTokens
+          ? spillDreamMessageField(this.platform.dataRoot, msg.id, 'formatted', formatted)
+          : formatted,
+      );
       usedTokens += cost;
       chunkCount++;
     }
@@ -563,6 +574,7 @@ export class RoomDreamer {
 
     const throughMessage = candidates[chunkCount - 1];
     const roomMemorySnap = readRoomMemory(this.platform.dataRoot, roomId);
+    const roomMemoryCatalog = summarizeMemoryCatalog(this.platform.dataRoot, 'room', { roomId });
     const roomShortId = resolveRoomMemoryKey(this.platform.dataRoot, roomId);
     const openPrompts = (this.platform.room?.listOpenPrompts?.(roomId, userName) || []).map(item => ({
       message_id: item.message_id,
@@ -574,19 +586,18 @@ export class RoomDreamer {
     }));
     const openIdeas = (this.platform.field?.listIdeas?.({ room_id: roomId }) || [])
       .filter(item => item.status === 'open')
-      .slice(0, 8)
       .map(item => ({
         idea_id: item.id,
         title: item.title,
-        summary: String(item.summary || '').slice(0, 220),
-        ...(item.suggested_action ? { suggested_action: String(item.suggested_action).slice(0, 160) } : {}),
+        summary: String(item.summary || ''),
+        ...(item.suggested_action ? { suggested_action: String(item.suggested_action) } : {}),
       }));
 
     const payload = {
-      room: { short_id: roomShortId, name: snapshot.room?.name || roomShortId },
+      room: { id: roomId, short_id: roomShortId, name: snapshot.room?.name || roomShortId },
       trigger: triggerReason,
       previous_room_memory: formatLivingMemoryForPrompt(snapshot.summary?.summary),
-      current_project_memory: roomMemorySnap.content.trim() || null,
+      current_project_memory_index: roomMemoryCatalog.exists ? roomMemoryCatalog : null,
       active_anchors: anchors,
       ...(openPrompts.length ? { open_prompts: openPrompts } : {}),
       ...(openIdeas.length ? { open_ideas: openIdeas } : {}),
@@ -599,22 +610,30 @@ export class RoomDreamer {
     ];
 
     const reasoning = lowestThinkingLevel(model);
-    const stream = this.runtime.engine.provider.stream(model, { messages }, {
-      signal: controller.signal,
-      maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 3072, reasoningHeadroom: 8192, cap: 16384, reasoning }),
-      timeoutMs: DREAM_TIMEOUT_MS,
-      reasoning,
-      usageContext: {
-        purpose: 'room_dream',
-        botId: 'platform-dreamer',
-        roomId,
-        sessionId: `room-dream:digest:${roomId}`,
-        runId: randomUUID(),
-        chargeAccount: 'host',
-        submittedBy: PLATFORM_ACTOR,
+    const auxRes = await runAuxModelWithTools({
+      runtime: this.runtime,
+      model,
+      messages,
+      roomId,
+      actor: PLATFORM_ACTOR,
+      allowReadOnlyEngine: true,
+      streamOptions: {
+        signal: controller.signal,
+        maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 3072, reasoningHeadroom: 8192, cap: 16384, reasoning }),
+        timeoutMs: DREAM_TIMEOUT_MS,
+        reasoning,
+        usageContext: {
+          purpose: 'room_dream',
+          botId: 'platform-dreamer',
+          roomId,
+          sessionId: `room-dream:digest:${roomId}`,
+          runId: randomUUID(),
+          chargeAccount: 'host',
+          submittedBy: PLATFORM_ACTOR,
+        },
       },
     });
-    const answer = await stream.result();
+    const answer = auxRes.message;
     if (this.closed || controller.signal.aborted) return;
     if (answer?.stopReason !== 'stop') {
       this.backoffUntil.set(`digest:${roomId}`, Date.now() + RETRY_BACKOFF_MS);
@@ -622,10 +641,7 @@ export class RoomDreamer {
       return;
     }
 
-    const raw = (answer.content || [])
-      .filter(part => part?.type === 'text' && typeof part.text === 'string')
-      .map(part => part.text)
-      .join('\n');
+    const raw = auxRes.text || '';
     const applied = applyLivingMemoryResponse(raw, snapshot.summary?.summary, {
       maxChars: MAX_LIVING_MEMORY_CHARS,
       opsField: 'memory_ops',
@@ -713,7 +729,7 @@ export class RoomDreamer {
     const projectSlug = String(primaryAttachedWs?.name || room.name || roomShortId)
       .trim()
       .toLowerCase()
-      .replace(/[^a-z0-9\u4e00-\u9fff._-]+/g, '-')
+      .replace(/[^\p{L}\p{N}._-]+/gu, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 40) || roomShortId;
 
@@ -723,12 +739,10 @@ export class RoomDreamer {
       workspacePath: primaryAttachedWs?.path || '',
       workspaces: attachedWsList,
       projectMemoryContent: roomMemorySnap.content,
-      maxEvergreen: 8,
-      maxProject: 16,
     });
     const projectKnowledgeIndex = knowledgeSplit?.projectDocs || [];
 
-    const recentCases = (this.platform.cognitionStore?.listWorkCases?.({ room_id: roomId, limit: 5 }) || []).map(wc => ({
+    const recentCases = (this.platform.cognitionStore?.listWorkCases?.({ room_id: roomId, limit: 20 }) || []).map(wc => ({
       id: wc.id,
       title: wc.title,
       terminal_status: wc.terminal_status || 'active',
@@ -736,7 +750,7 @@ export class RoomDreamer {
       done_criteria: wc.done_criteria || null,
       verified_scope: wc.verified_scope || null,
       capability_tags: wc.capability_tags || [],
-      user_feedback: (wc.user_feedback || []).slice(-4).map(f => ({ polarity: f.polarity, summary: f.summary })),
+      user_feedback: (wc.user_feedback || []).map(f => ({ polarity: f.polarity, summary: f.summary })),
       updated_at: wc.updated_at,
     }));
 
@@ -749,9 +763,13 @@ export class RoomDreamer {
       let tokensUsed = 0;
       for (const msg of tail) {
         const rawEv = this.platform.room.messageEventFor(msg);
-        const boundedEv = typeof rawEv.details === 'string' && rawEv.details.length > 6000
-          ? { ...rawEv, details: `${rawEv.details.slice(0, 6000)}…[truncated]` }
-          : rawEv;
+        const boundedEv = { ...rawEv };
+        if (typeof boundedEv.text === 'string' && boundedEv.text.length > MAX_SINGLE_DETAILS_INLINE_CHARS) {
+          boundedEv.text = spillDreamMessageField(this.platform.dataRoot, msg.id, 'text', boundedEv.text);
+        }
+        if (typeof boundedEv.details === 'string' && boundedEv.details.length > MAX_SINGLE_DETAILS_INLINE_CHARS) {
+          boundedEv.details = spillDreamMessageField(this.platform.dataRoot, msg.id, 'details', boundedEv.details);
+        }
         const line = formatRoomMessage(boundedEv, userName, { includeDetails: true });
         const cost = contextTokens([textMessage(line)]);
         if (recentFormatted.length > 0 && tokensUsed + cost > MAX_CONSOLIDATE_MSG_TOKENS) break;
@@ -762,6 +780,7 @@ export class RoomDreamer {
 
     const payload = {
       room: {
+        id: roomId,
         short_id: roomShortId,
         name: room.name || roomShortId,
         suggested_project_slug: projectSlug,
@@ -770,6 +789,7 @@ export class RoomDreamer {
       },
       trigger: tension.meta?.trigger_reason || 'consolidate',
       soft_watermark: { chars: ROOM_GC_SOFT_CHARS, entries: ROOM_GC_SOFT_ENTRIES },
+      current_project_memory_file: roomMemorySnap.file_path,
       current_project_memory_stats: {
         chars: roomMemorySnap.content.length,
         entry_count: roomMemorySnap.entry_count,
@@ -780,6 +800,7 @@ export class RoomDreamer {
       active_anchors: activeAnchors,
       recent_work_cases: recentCases,
       existing_project_knowledge: projectKnowledgeIndex,
+      current_host_profile_file: hostProfileSnap.file_path,
       current_host_profile: hostProfileSnap.content || null,
       recent_messages: recentFormatted,
     };
@@ -790,22 +811,30 @@ export class RoomDreamer {
     ];
 
     const reasoning = resolveBalancedThinking(model);
-    const stream = this.runtime.engine.provider.stream(model, { messages }, {
-      signal: controller.signal,
-      maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 4096, reasoningHeadroom: 12288, cap: 24576, reasoning }),
-      timeoutMs: DEEP_DREAM_TIMEOUT_MS,
-      reasoning,
-      usageContext: {
-        purpose: 'room_dream',
-        botId: 'platform-dreamer',
-        roomId,
-        sessionId: `room-dream:consolidate:${roomId}`,
-        runId: randomUUID(),
-        chargeAccount: 'host',
-        submittedBy: PLATFORM_ACTOR,
+    const auxRes = await runAuxModelWithTools({
+      runtime: this.runtime,
+      model,
+      messages,
+      roomId,
+      actor: PLATFORM_ACTOR,
+      allowReadOnlyEngine: true,
+      streamOptions: {
+        signal: controller.signal,
+        maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 4096, reasoningHeadroom: 12288, cap: 24576, reasoning }),
+        timeoutMs: DEEP_DREAM_TIMEOUT_MS,
+        reasoning,
+        usageContext: {
+          purpose: 'room_dream',
+          botId: 'platform-dreamer',
+          roomId,
+          sessionId: `room-dream:consolidate:${roomId}`,
+          runId: randomUUID(),
+          chargeAccount: 'host',
+          submittedBy: PLATFORM_ACTOR,
+        },
       },
     });
-    const answer = await stream.result();
+    const answer = auxRes.message;
     if (this.closed || controller.signal.aborted) return;
     if (answer?.stopReason !== 'stop') {
       this.backoffUntil.set(`consolidate:${roomId}`, Date.now() + RETRY_BACKOFF_MS);
@@ -813,10 +842,7 @@ export class RoomDreamer {
       return;
     }
 
-    const raw = (answer.content || [])
-      .filter(part => part?.type === 'text' && typeof part.text === 'string')
-      .map(part => part.text)
-      .join('\n');
+    const raw = auxRes.text || '';
     const parsed = parseJsonObject(raw);
     if (!parsed) {
       this.backoffUntil.set(`consolidate:${roomId}`, Date.now() + RETRY_BACKOFF_MS);
@@ -831,24 +857,13 @@ export class RoomDreamer {
     const updatedRoomDocs = roomDocsRes.updated;
     const failedArchives = [...knowledgeRes.failed, ...roomDocsRes.failed];
 
-    // Strict lossless guard: if any requested L2 archive write failed/rejected, NEVER delete L1 slots or point to unpersisted paths!
-    let safeProjectOps = Array.isArray(parsed.project_memory_ops) ? parsed.project_memory_ops : [];
-    if (failedArchives.length > 0 && safeProjectOps.length > 0) {
-      const failedTokens = failedArchives.flatMap(p => {
-        const lower = String(p || '').toLowerCase();
-        const base = posix.basename(lower);
-        return [lower, base].filter(Boolean);
-      });
-      safeProjectOps = safeProjectOps.filter(op => {
-        if (!op || typeof op !== 'object') return false;
-        if (op.remove === true || op.op === 'remove' || op.op === 'delete') return false;
-        const body = String(op.text ?? op.rule ?? op.content ?? '').toLowerCase();
-        if (failedTokens.some(tok => tok.length >= 4 && body.includes(tok))) return false;
-        return true;
-      });
-    }
+    // Strict lossless guard: if any requested L2 archive write failed/rejected, defer ALL L1 memory edits
+    // in this batch so existing details are NEVER overwritten by summary/pointer edits before archiving succeeds.
+    const safeProjectOps = failedArchives.length > 0
+      ? []
+      : (Array.isArray(parsed.project_memory_ops) ? parsed.project_memory_ops : []);
 
-    const updatedProjectMemory = this.applyProjectMemoryOps(roomId, safeProjectOps, roomMemorySnap, MAX_CONSOLIDATE_MEMORY_OPS);
+    const updatedProjectMemory = this.applyProjectMemoryOps(roomId, safeProjectOps, roomMemorySnap);
     const updatedHostProfile = this.applyHostProfileAppends(parsed.host_profile_append, hostProfileSnap);
 
     const afterSnap = readRoomMemory(this.platform.dataRoot, roomId);
@@ -867,7 +882,7 @@ export class RoomDreamer {
     }
 
     const promoCandidates = Array.isArray(parsed.promotion_candidates)
-      ? parsed.promotion_candidates.slice(0, MAX_PROMOTION_CANDIDATES)
+      ? parsed.promotion_candidates
       : [];
     if (promoCandidates.length) {
       try {
@@ -919,18 +934,16 @@ export class RoomDreamer {
     const allKnowledge = this.platform.knowledge?.list?.() || [];
     const evergreenDocs = allKnowledge
       .filter(doc => doc?.path && !doc.path.startsWith('projects/') && doc.path !== '_index.md')
-      .slice(0, 24)
-      .map(({ path, title }) => ({ path, title }));
+      .map(({ path, title, summary }) => ({ path, title, ...(summary ? { summary } : {}) }));
 
     const promotionCandidates = Array.isArray(tension.meta?.promotion_candidates)
-      ? tension.meta.promotion_candidates.slice(-24)
+      ? tension.meta.promotion_candidates
       : [];
 
     const recentClaims = (this.platform.cognitionStore?.listClaims?.({ status: 'active' }) || [])
       .filter(c => (c.allowed_reuse === true || c.visibility === 'shared_signal' || c.scope?.kind === 'global')
         && (c.claim_type === 'counterexample' || c.claim_type === 'preference' || c.claim_type === 'instruction' || (c.capability_tags || []).length > 0))
       .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
-      .slice(0, 24)
       .map(c => ({
         id: c.id,
         claim_type: c.claim_type,
@@ -942,16 +955,15 @@ export class RoomDreamer {
         neg: (c.negative_evidence || []).length,
       }));
 
-    const notableCases = (this.platform.cognitionStore?.listWorkCases?.({ limit: 30 }) || [])
+    const notableCases = (this.platform.cognitionStore?.listWorkCases?.({ limit: 50 }) || [])
       .filter(wc => (Number(wc.repair_count) || 0) >= 2 || (wc.user_feedback || []).some(f => f?.polarity === 'correction' || f?.polarity === 'negative'))
-      .slice(0, 12)
       .map(wc => ({
         id: wc.id,
         repair_count: wc.repair_count || 0,
         capability_tags: wc.capability_tags || [],
         ...(wc.visibility === 'shared_signal' ? {
           title: wc.title,
-          user_feedback: (wc.user_feedback || []).slice(-3).map(f => ({ polarity: f.polarity, summary: f.summary })),
+          user_feedback: (wc.user_feedback || []).map(f => ({ polarity: f.polarity, summary: f.summary })),
         } : {
           feedback_count: (wc.user_feedback || []).filter(f => f?.polarity === 'correction' || f?.polarity === 'negative').length,
         }),
@@ -962,7 +974,9 @@ export class RoomDreamer {
       promotion_candidates: promotionCandidates,
       recent_cognition_claims: recentClaims,
       notable_work_cases: notableCases,
+      current_host_experience_file: hostExpSnap.file_path,
       current_host_experience: hostExpSnap.content || null,
+      current_host_profile_file: hostProfileSnap.file_path,
       current_host_profile: hostProfileSnap.content || null,
       existing_evergreen_knowledge: evergreenDocs,
     };
@@ -973,22 +987,30 @@ export class RoomDreamer {
     ];
 
     const reasoning = resolveBalancedThinking(model);
-    const stream = this.runtime.engine.provider.stream(model, { messages }, {
-      signal: controller.signal,
-      maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 4096, reasoningHeadroom: 12288, cap: 24576, reasoning }),
-      timeoutMs: DEEP_DREAM_TIMEOUT_MS,
-      reasoning,
-      usageContext: {
-        purpose: 'room_dream',
-        botId: 'platform-dreamer',
-        roomId: null,
-        sessionId: 'room-dream:promote:global',
-        runId: randomUUID(),
-        chargeAccount: 'host',
-        submittedBy: PLATFORM_ACTOR,
+    const auxRes = await runAuxModelWithTools({
+      runtime: this.runtime,
+      model,
+      messages,
+      roomId: null,
+      actor: PLATFORM_ACTOR,
+      allowReadOnlyEngine: true,
+      streamOptions: {
+        signal: controller.signal,
+        maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 4096, reasoningHeadroom: 12288, cap: 24576, reasoning }),
+        timeoutMs: DEEP_DREAM_TIMEOUT_MS,
+        reasoning,
+        usageContext: {
+          purpose: 'room_dream',
+          botId: 'platform-dreamer',
+          roomId: null,
+          sessionId: 'room-dream:promote:global',
+          runId: randomUUID(),
+          chargeAccount: 'host',
+          submittedBy: PLATFORM_ACTOR,
+        },
       },
     });
-    const answer = await stream.result();
+    const answer = auxRes.message;
     if (this.closed || controller.signal.aborted) return;
     if (answer?.stopReason !== 'stop') {
       this.backoffUntil.set('promote:global', Date.now() + RETRY_BACKOFF_MS);
@@ -996,10 +1018,7 @@ export class RoomDreamer {
       return;
     }
 
-    const raw = (answer.content || [])
-      .filter(part => part?.type === 'text' && typeof part.text === 'string')
-      .map(part => part.text)
-      .join('\n');
+    const raw = auxRes.text || '';
     const parsed = parseJsonObject(raw);
     if (!parsed) {
       this.backoffUntil.set('promote:global', Date.now() + RETRY_BACKOFF_MS);
@@ -1009,20 +1028,28 @@ export class RoomDreamer {
 
     const knowledgeRes = this.applyKnowledgeUpdates(parsed.knowledge_updates, { evergreenOnly: true });
     const updatedKnowledgePaths = knowledgeRes.updated;
-    const updatedHostExperience = this.applyHostExperienceOps(parsed.host_experience_ops, hostExpSnap);
+    const failedArchives = knowledgeRes.failed || [];
+
+    // Strict lossless guard: if any evergreen knowledge archive failed to persist, defer ALL host_experience
+    // edits in this batch so original entries are NEVER replaced with pointers before the archive is on disk.
+    const safeHostExpOps = failedArchives.length > 0
+      ? []
+      : (Array.isArray(parsed.host_experience_ops) ? parsed.host_experience_ops : []);
+
+    const updatedHostExperience = this.applyHostExperienceOps(safeHostExpOps, hostExpSnap);
     const updatedHostProfile = this.applyHostProfileAppends(parsed.host_profile_append, hostProfileSnap);
 
     let recordedIdeas = 0;
     if (Array.isArray(parsed.policy_ideas) && this.platform.field?.recordIdea) {
-      for (const idea of parsed.policy_ideas.slice(0, 1)) {
+      for (const idea of parsed.policy_ideas) {
         if (!idea?.title || !idea?.summary) continue;
         if (this.hasSecret(idea.title) || this.hasSecret(idea.summary)) continue;
         try {
           this.platform.field.recordIdea({
             domain: 'team.reflect',
-            title: String(idea.title).slice(0, 100),
-            summary: String(idea.summary).slice(0, 500),
-            suggested_action: idea.suggested_action ? String(idea.suggested_action).slice(0, 200) : '',
+            title: String(idea.title),
+            summary: String(idea.summary),
+            suggested_action: idea.suggested_action ? String(idea.suggested_action) : '',
             visibility: 'shared_signal',
             evidence_refs: tension.evidence_refs || [],
           }, PLATFORM_ACTOR);
@@ -1031,22 +1058,28 @@ export class RoomDreamer {
       }
     }
 
-    try {
-      this.platform.store.save(DREAM_META_STORE, {
-        id: 'global:promote',
-        last_promote_at: new Date().toISOString(),
-        candidates_processed: promotionCandidates.length,
-        updated_host_experience: updatedHostExperience,
-        updated_knowledge_paths: updatedKnowledgePaths,
-      });
-    } catch {}
+    if (failedArchives.length === 0) {
+      try {
+        this.platform.store.save(DREAM_META_STORE, {
+          id: 'global:promote',
+          last_promote_at: new Date().toISOString(),
+          candidates_processed: promotionCandidates.length,
+          updated_host_experience: updatedHostExperience,
+          updated_knowledge_paths: updatedKnowledgePaths,
+        });
+      } catch {}
+    }
 
     this.backoffUntil.delete('promote:global');
-    this.#resolveTension(
-      tension.id,
-      `promoted(exp=${updatedHostExperience}, knowledge=${updatedKnowledgePaths.length}, ideas=${recordedIdeas})`,
-      tension.revision,
-    );
+    if (failedArchives.length > 0) {
+      this.#deferTension(tension.id, RETRY_BACKOFF_MS);
+    } else {
+      this.#resolveTension(
+        tension.id,
+        `promoted(exp=${updatedHostExperience}, knowledge=${updatedKnowledgePaths.length}, ideas=${recordedIdeas})`,
+        tension.revision,
+      );
+    }
 
     this.runtime.emit('room_dream.completed', {
       mode: 'promote',
@@ -1072,7 +1105,7 @@ export class RoomDreamer {
             : (typeof item?.message_id === 'string' ? item.message_id.trim() : typeof item?.id === 'string' ? item.id.trim() : '');
           if (!msgId || !openPromptIdSet.has(msgId)) return null;
           const reason = typeof item === 'object' && typeof item?.reason === 'string'
-            ? item.reason.replace(/\s+/g, ' ').trim().slice(0, 60)
+            ? item.reason.replace(/\s+/g, ' ').trim()
             : '已随对话翻篇';
           return { message_id: msgId, reason: reason || '已随对话翻篇' };
         })
@@ -1128,7 +1161,7 @@ export class RoomDreamer {
     };
 
     if (Array.isArray(parsed.cognition_claims)) {
-      for (const item of parsed.cognition_claims.slice(0, 6)) {
+      for (const item of parsed.cognition_claims) {
         if (!item?.subject || !item?.proposition) continue;
         if (this.hasSecret(item.subject) || this.hasSecret(item.proposition)) continue;
         try {
@@ -1158,7 +1191,7 @@ export class RoomDreamer {
       }
     }
     if (Array.isArray(parsed.open_questions)) {
-      for (const q of parsed.open_questions.slice(0, 4)) {
+      for (const q of parsed.open_questions) {
         if (!q?.decision_impact || this.hasSecret(q.decision_impact)) continue;
         try {
           const qMsg = resolveBatchMessage(q.source_message_id);
@@ -1199,11 +1232,10 @@ export class RoomDreamer {
     return mutateFn(safeOps, { expectedMtimeMs: freshSnap?.mtime_ms ?? 0, strict: false });
   }
 
-  applyProjectMemoryOps(roomId, items, beforeSnap = null, maxOps = MAX_CONSOLIDATE_MEMORY_OPS) {
+  applyProjectMemoryOps(roomId, items, beforeSnap = null) {
     if (!Array.isArray(items) || !items.length) return false;
     const ops = [];
     for (const item of items) {
-      if (ops.length >= maxOps) break;
       if (!item || typeof item !== 'object') continue;
       const remove = item.remove === true || item.op === 'remove' || item.op === 'delete';
       const topic = typeof item.topic === 'string' ? item.topic.trim() : '';
@@ -1243,7 +1275,6 @@ export class RoomDreamer {
     if (!Array.isArray(items) || !items.length) return false;
     const ops = [];
     for (const item of items) {
-      if (ops.length >= MAX_HOST_PROFILE_APPENDS) break;
       if (!item || typeof item !== 'object') continue;
       const remove = item.remove === true || item.op === 'remove';
       const rawText = typeof (item.text ?? item.rule) === 'string'
@@ -1257,7 +1288,6 @@ export class RoomDreamer {
       if (!topic && !(remove && replaces)) continue;
       if (!remove && !rawText) continue;
       if (this.hasSecret(rawText) || this.hasSecret(section) || this.hasSecret(replaces) || this.hasSecret(topic)) continue;
-      if (TRANSIENT_HOST_PROFILE_PATTERNS.some(re => re.test(rawText) || re.test(section))) continue;
       ops.push({
         ...(topic ? { topic } : {}),
         ...(section ? { section } : {}),
@@ -1289,7 +1319,6 @@ export class RoomDreamer {
     if (!Array.isArray(items) || !items.length) return false;
     const ops = [];
     for (const item of items) {
-      if (ops.length >= MAX_HOST_EXPERIENCE_OPS) break;
       if (!item || typeof item !== 'object') continue;
       const remove = item.remove === true || item.op === 'remove' || item.op === 'delete';
       const rawText = typeof item.text === 'string' ? item.text.replace(/\s+/g, ' ').trim() : '';
@@ -1301,7 +1330,6 @@ export class RoomDreamer {
       if (!topic && !(remove && replaces)) continue;
       if (!remove && !rawText) continue;
       if (this.hasSecret(rawText) || this.hasSecret(replaces) || this.hasSecret(topic)) continue;
-      if (TRANSIENT_HOST_PROFILE_PATTERNS.some(re => re.test(rawText))) continue;
       ops.push({
         ...(topic ? { topic } : {}),
         ...(section ? { section } : {}),
@@ -1336,16 +1364,15 @@ export class RoomDreamer {
     const dateTag = formatDateTag();
 
     for (const item of items) {
-      if (updated.length >= MAX_KNOWLEDGE_UPDATES) break;
       if (!item || typeof item !== 'object') continue;
       const rawPath = typeof item.path === 'string' ? item.path.trim() : '';
       const rawContent = typeof item.content === 'string' ? item.content.replace(/\r\n/g, '\n').trim() : '';
-      const summary = typeof item.summary === 'string' ? item.summary.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
-      const section = typeof item.section === 'string' ? item.section.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
-      const replaces = typeof item.replaces === 'string' ? item.replaces.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+      const summary = typeof item.summary === 'string' ? item.summary.replace(/\s+/g, ' ').trim() : '';
+      const section = typeof item.section === 'string' ? item.section.replace(/\s+/g, ' ').trim() : '';
+      const replaces = typeof item.replaces === 'string' ? item.replaces.replace(/\s+/g, ' ').trim() : '';
       const mode = item.mode === 'replace' ? 'replace' : 'merge';
       if (!rawPath) continue;
-      if (!rawContent || rawContent.length > 24_000) {
+      if (!rawContent) {
         failed.push(rawPath);
         continue;
       }
@@ -1360,7 +1387,6 @@ export class RoomDreamer {
       if (relPath === '_index.md' || !relPath.toLowerCase().endsWith('.md')) { failed.push(rawPath); continue; }
       if (projectOnly && !relPath.startsWith('projects/')) { failed.push(rawPath); continue; }
       if (evergreenOnly && relPath.startsWith('projects/')) { failed.push(rawPath); continue; }
-      if (!this.platform.knowledge.exists(relPath) && ROUND_LOG_FILENAME_RE.test(relPath)) { failed.push(rawPath); continue; }
       if (this.hasSecret(relPath) || this.hasSecret(summary) || this.hasSecret(rawContent)) { failed.push(rawPath); continue; }
 
       try {
@@ -1411,21 +1437,19 @@ export class RoomDreamer {
     const dateTag = formatDateTag();
 
     for (const item of items) {
-      if (updated.length >= MAX_ROOM_DOC_UPDATES) break;
       if (!item || typeof item !== 'object') continue;
       const rawPath = typeof item.path === 'string' ? item.path.trim().replace(/\\/g, '/').replace(/^\/+/, '') : '';
       const rawContent = typeof item.content === 'string' ? item.content.replace(/\r\n/g, '\n').trim() : '';
-      const summary = typeof item.summary === 'string' ? item.summary.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
-      const section = typeof item.section === 'string' ? item.section.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
-      const replaces = typeof item.replaces === 'string' ? item.replaces.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+      const summary = typeof item.summary === 'string' ? item.summary.replace(/\s+/g, ' ').trim() : '';
+      const section = typeof item.section === 'string' ? item.section.replace(/\s+/g, ' ').trim() : '';
+      const replaces = typeof item.replaces === 'string' ? item.replaces.replace(/\s+/g, ' ').trim() : '';
       const mode = item.mode === 'replace' ? 'replace' : 'merge';
       if (!rawPath) continue;
-      if (!rawContent || rawContent.length > 24_000) { failed.push(rawPath); continue; }
+      if (!rawContent) { failed.push(rawPath); continue; }
       const stripped = rawPath.startsWith('docs/') ? rawPath.slice(5) : rawPath;
       if (!stripped || !stripped.toLowerCase().endsWith('.md') || stripped.includes('..') || /[\\:\0]/.test(stripped)) { failed.push(rawPath); continue; }
       const absTarget = resolve(docsRoot, stripped);
       if (!absTarget.startsWith(docsRoot + sep)) { failed.push(rawPath); continue; }
-      if (!existsSync(absTarget) && ROUND_LOG_FILENAME_RE.test(stripped)) { failed.push(rawPath); continue; }
       if (this.hasSecret(stripped) || this.hasSecret(summary) || this.hasSecret(rawContent)) { failed.push(rawPath); continue; }
 
       try {

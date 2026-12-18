@@ -8,8 +8,6 @@ export const MEMORY_SCOPES = Object.freeze(['room', 'host_experience', 'host_pro
 
 export const MEMORY_ENTRY_KINDS = Object.freeze(['user_rule', 'env_fact', 'assistant_proposal', 'transient_failure']);
 
-const TRANSIENT_FAILURE_RULE_RE = /(?:刚才|刚刚|本次|此次|一次|偶发|临时).{0,16}(?:报错|失败|超时|拒答|限流|429|503|timeout|rate.?limit|refused)/i;
-
 export const ROOM_SECTIONS = Object.freeze([
   '项目基线与现状',
   '生效口径与红线',
@@ -32,25 +30,16 @@ export const ROOM_GC_SOFT_ENTRIES = 15;
 
 export const MEMORY_LIMITS = Object.freeze({
   room: Object.freeze({
-    maxEntryChars: 320,
-    maxPerSection: 60,
-    maxTotalChars: 24000,
     softChars: ROOM_GC_SOFT_CHARS,
     softEntries: ROOM_GC_SOFT_ENTRIES,
     defaultSection: '实操避坑与探针口径',
     sections: ROOM_SECTIONS,
   }),
   host_experience: Object.freeze({
-    maxEntryChars: 320,
-    maxPerSection: 40,
-    maxTotalChars: 16000,
     defaultSection: '工具实操与避坑经验',
     sections: HOST_EXPERIENCE_SECTIONS,
   }),
   host_profile: Object.freeze({
-    maxEntryChars: 240,
-    maxPerSection: 32,
-    maxTotalChars: 12000,
     defaultSection: '通用工程与交互红线',
     sections: HOST_PROFILE_SECTIONS,
   }),
@@ -63,17 +52,8 @@ export function isRoomMemoryOverSoftWatermark(content, entryCount) {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_SEMANTIC_ROOM_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
-const SLOT_LINE_RE = /^[-*•]\s+\[([a-z0-9\u4e00-\u9fff][a-z0-9\u4e00-\u9fff._-]{0,47})\]\s*(.+)$/i;
+const SLOT_LINE_RE = /^[-*•]\s+\[([\p{L}\p{N}][\p{L}\p{N}._-]{0,47})\]\s*(.+)$/iu;
 const BULLET_LINE_RE = /^[-*•]\s+(.+)$/;
-
-const GLOBAL_SINGLE_PROJECT_PATTERNS = [
-  { label: '单轮次编号', re: /(?:第\s*\d+\s*轮|\br\d{1,3}[a-z]?\b(?=[^a-z0-9]|$))/i },
-  { label: '单项目版本/切版号', re: /\b(?:pvp-v\d+|v\d+\.\d+\.\d+[-_]r\d+|cutover)\b/i },
-  { label: '单群/当前阶段语境', re: /(?:本群|本轮验收|当前阶段|本项目阶段)/ },
-  { label: '具体业务节点/探针号', re: /(?:HandSlot_\d|PvpErrorText|qagh92kqa)/i },
-];
-
-const PROFILE_TEMP_PORT_RE = /(?:localhost|127\.0\.0\.1|192\.168\.\d+\.\d+):\d{4,5}\b/i;
 
 const sleepSyncBuf = new Int32Array(new SharedArrayBuffer(4));
 function sleepSync(ms) {
@@ -229,7 +209,7 @@ export function normalizeTopicSlug(raw) {
     .trim()
     .toLowerCase()
     .replace(/[\s/\\:：]+/g, '-')
-    .replace(/[^a-z0-9\u4e00-\u9fff._-]+/g, '-')
+    .replace(/[^\p{L}\p{N}._-]+/gu, '-')
     .replace(/-{2,}/g, '-')
     .replace(/^[-._]+|[-._]+$/g, '');
   if (!cleaned || cleaned.length > 48) {
@@ -244,21 +224,6 @@ export function normalizeSectionName(scope, rawSection) {
   const raw = String(rawSection || '').trim();
   if (!raw) return cfg.defaultSection;
   if (cfg.sections.includes(raw)) return raw;
-
-  if (scope === 'room') {
-    if (/基线|现状|部署|线上|版本|架构|baseline|status|infra|deploy/i.test(raw)) return '项目基线与现状';
-    if (/口径|红线|规矩|原则|约束|验收|规范|rule|policy|redline|contract/i.test(raw)) return '生效口径与红线';
-    return '实操避坑与探针口径';
-  }
-  if (scope === 'host_experience') {
-    if (/取向|偏好|套餐|额度|资源|原则|路由|pref|policy|resource|routing/i.test(raw)) return '用户取向与资源原则';
-    return '工具实操与避坑经验';
-  }
-  if (scope === 'host_profile') {
-    if (/身份|称呼|沟通|风格|语气|画像|identity|style|profile/i.test(raw)) return '身份与沟通偏好';
-    if (/通知|上浮|静音|提醒|surface|notify|alert/i.test(raw)) return '通知与上浮偏好';
-    return '通用工程与交互红线';
-  }
   return cfg.defaultSection;
 }
 
@@ -269,32 +234,14 @@ export function assertNoSecrets(text) {
   }
 }
 
-export function assertGlobalScopeHygiene(scope, topic, text) {
-  if (scope === 'room') return;
-  const combined = `${topic || ''} ${text || ''}`;
-  for (const { label, re } of GLOBAL_SINGLE_PROJECT_PATTERNS) {
-    if (re.test(combined)) {
-      reject(
-        'memory_scope_mismatch',
-        `全局记忆（${scope}）仅存跨项目原则与本机通用避坑，检测到单项目/轮次特征（${label}）；请改用 record_memory({ scope: "room", topic, text }) 写入当前群的项目活规矩板。`,
-      );
-    }
-  }
-  if (scope === 'host_profile' && PROFILE_TEMP_PORT_RE.test(combined)) {
-    reject(
-      'memory_scope_mismatch',
-      '个人画像（host_profile）不记录临时本机/局域网端口；若属项目基线请写入 scope: "room"，若属跨项目本机工具经验请写入 scope: "host_experience"。',
-    );
-  }
+export function assertGlobalScopeHygiene() {
+  // No natural-language or project-specific regex restrictions on memory scope writes.
 }
 
-export function assertMemoryEntryPolicy(scope, section, text, { entryKind = null } = {}) {
+export function assertMemoryEntryPolicy(scope, section, _text, { entryKind = null } = {}) {
   const isRuleSection = section === '生效口径与红线' || section === '通用工程与交互红线' || scope === 'host_profile';
   if (entryKind === 'transient_failure' && isRuleSection) {
     reject('transient_failure_not_rule', '一次临时失败或偶发拒答不能直接升级为长期用户规则或红线；请核实真实权限/环境后再记录到实操避坑或保留在案例中。');
-  }
-  if (isRuleSection && TRANSIENT_FAILURE_RULE_RE.test(String(text || ''))) {
-    reject('transient_failure_not_rule', '检测到单次偶发失败/限流/拒答表述，禁止自动写入长期规则或红线；请确认属于明确用户规则或复现的稳定环境事实后再写入。');
   }
 }
 
@@ -331,21 +278,8 @@ export function parseMemoryDocument(rawContent, scope) {
     if (!trimmed) continue;
     if (/^##\s+/.test(trimmed)) {
       const headingText = trimmed.replace(/^##\s+/, '').trim();
-      const canonical = cfg.sections.includes(headingText)
-        ? headingText
-        : (
-          (scope === 'room' && /^(?:项目基线与现状|生效口径与红线|实操避坑与探针口径)$/.test(headingText))
-          || (scope === 'host_experience' && /^(?:用户取向与资源原则|工具实操与避坑经验)$/.test(headingText))
-          || (scope === 'host_profile' && /^(?:身份与沟通偏好|通用工程与交互红线|通知与上浮偏好)$/.test(headingText))
-            ? headingText
-            : null
-        );
-      if (canonical) {
-        activeSection = canonical;
-      } else if (scope === 'host_experience' && /取向|偏好|套餐|额度|资源|pref/i.test(headingText)) {
-        activeSection = '用户取向与资源原则';
-      } else if (scope === 'host_experience' && /工具|实操|避坑|经验/i.test(headingText)) {
-        activeSection = '工具实操与避坑经验';
+      if (cfg.sections.includes(headingText)) {
+        activeSection = headingText;
       } else {
         activeSection = headingText;
         if (!sections.has(activeSection)) {
@@ -511,10 +445,41 @@ export function readMemory(dataRoot, scope, { roomId = null } = {}) {
   const entries = listMemoryEntries(snap.content, scope);
   return {
     scope,
+    file_path: file,
     ...(scope === 'room' ? { rel_path: roomMemoryRelPath(dataRoot, roomId), needs_gc: isRoomMemoryOverSoftWatermark(snap.content, entries.length) } : {}),
     ...snap,
     entry_count: entries.length,
     entries,
+  };
+}
+
+/**
+ * Summarize a memory document as a directory + concise topic index (no body text inlined).
+ * Uses only explicit section titles and [topic] tags — never blind head slicing of entry bodies.
+ */
+export function summarizeMemoryCatalog(dataRoot, scope, { roomId = null } = {}) {
+  const mem = readMemory(dataRoot, scope, { roomId });
+  if (!mem.content) {
+    return { exists: false, scope, file_path: mem.file_path, ...(mem.rel_path ? { rel_path: mem.rel_path } : {}), size: 0, entry_count: 0, sections: [] };
+  }
+  const doc = parseMemoryDocument(mem.content, scope);
+  const sections = [];
+  for (const title of doc.sectionOrder) {
+    const items = doc.sections.get(title) || [];
+    if (!items.length) continue;
+    const topics = items.filter(i => i.kind === 'slot').map(i => i.topic);
+    const bulletCount = items.filter(i => i.kind === 'slot' || i.kind === 'bullet').length;
+    sections.push({ title, entry_count: bulletCount, topics });
+  }
+  return {
+    exists: true,
+    scope,
+    file_path: mem.file_path,
+    ...(mem.rel_path ? { rel_path: mem.rel_path } : {}),
+    size: mem.size,
+    updated_at: mem.updated_at,
+    entry_count: mem.entry_count,
+    sections,
   };
 }
 
@@ -525,12 +490,6 @@ export function writeMemoryRaw(dataRoot, scope, content, { roomId = null, expect
     reject('invalid_content', '记忆内容必须是合法 UTF-8 文本');
   }
   const normalized = content.replace(/\r\n/g, '\n').trim();
-  if (normalized.length > cfg.maxTotalChars) {
-    reject(
-      'memory_capacity_exceeded',
-      `内容长度 ${normalized.length} 字超过 ${scope} 上限 ${cfg.maxTotalChars} 字；请删减过时条目或将详细手册外置至知识库后保留精炼指针。`,
-    );
-  }
   if (!skipSecretCheck && normalized) assertNoSecrets(normalized);
   const file = resolveFileForScope(dataRoot, scope, roomId, { persistKey: true });
   const written = atomicWriteUtf8Sync(file, normalized, { expectedMtimeMs });
@@ -538,6 +497,7 @@ export function writeMemoryRaw(dataRoot, scope, content, { roomId = null, expect
   const entries = listMemoryEntries(written.content, scope);
   return {
     scope,
+    file_path: file,
     ...(scope === 'room' ? { rel_path: roomMemoryRelPath(dataRoot, roomId), needs_gc: isRoomMemoryOverSoftWatermark(written.content, entries.length) } : {}),
     ...written,
     entry_count: entries.length,
@@ -547,8 +507,8 @@ export function writeMemoryRaw(dataRoot, scope, content, { roomId = null, expect
 
 /**
  * Apply one or more atomic [topic]-slotted mutations to a memory layer.
- * - Rejects oversized entries (400 memory_entry_too_long) — NEVER silently truncates.
- * - Rejects secrets and single-project noise on global scopes.
+ * - Rejects plaintext secrets (security boundary).
+ * - Imposes NO artificial entry/section/total character caps and never truncates.
  * - Preserves human-written free bullets and custom sections.
  */
 export function mutateMemory(dataRoot, scope, opsInput, {
@@ -634,20 +594,11 @@ export function mutateMemory(dataRoot, scope, opsInput, {
       handleFailure('invalid_arguments', '记忆正文 text 不能为空（如需删除请传 remove: true）', rawOp);
       continue;
     }
-    if (text.length > cfg.maxEntryChars) {
-      handleFailure(
-        'memory_entry_too_long',
-        `记忆条目「${topic}」长度 ${text.length} 字，超过单条上限 ${cfg.maxEntryChars} 字（系统禁止静默腰斩）。请将详细步骤/长手册用 save_file 写入文档，此处仅保留 1 句核心断言 + 文件路径指针。`,
-        rawOp,
-      );
-      continue;
-    }
 
     const sectionForPolicy = normalizeSectionName(scope, rawOp.section);
     const entryKind = MEMORY_ENTRY_KINDS.includes(rawOp.entry_kind) ? rawOp.entry_kind : null;
     try {
       assertNoSecrets(text);
-      if (!allowGlobalHygieneBypass) assertGlobalScopeHygiene(scope, topic, text);
       assertMemoryEntryPolicy(scope, sectionForPolicy, text, { entryKind });
     } catch (err) {
       handleFailure(err.code || 'invalid_memory_content', err.message, rawOp);
@@ -684,15 +635,6 @@ export function mutateMemory(dataRoot, scope, opsInput, {
       if (match.section === targetSection) {
         doc.sections.get(match.section)[match.index] = nextItem;
       } else {
-        if (countSectionEntries(targetList) >= cfg.maxPerSection) {
-          const topics = listAllTopics(doc).slice(0, 12).join(', ');
-          handleFailure(
-            'memory_capacity_exceeded',
-            `分区「${targetSection}」已达上限 ${cfg.maxPerSection} 条；请先覆写或删除旧槽位（当前槽位：${topics || '无'}）。`,
-            rawOp,
-          );
-          continue;
-        }
         if (match.section === '__preamble__') doc.preamble.splice(match.index, 1);
         else doc.sections.get(match.section).splice(match.index, 1);
         targetList.push(nextItem);
@@ -712,41 +654,12 @@ export function mutateMemory(dataRoot, scope, opsInput, {
         }
         continue;
       }
-      if (countSectionEntries(targetList) >= cfg.maxPerSection) {
-        const topics = listAllTopics(doc).slice(0, 12).join(', ');
-        handleFailure(
-          'memory_capacity_exceeded',
-          `分区「${targetSection}」已达上限 ${cfg.maxPerSection} 条；请用已有 topic 原地覆盖或传 remove:true 清理过时条目（当前槽位：${topics || '无'}）。`,
-          rawOp,
-        );
-        continue;
-      }
       targetList.push(nextItem);
-      const previewRendered = renderMemoryDocument(doc);
-      if (previewRendered.length > cfg.maxTotalChars) {
-        targetList.pop();
-        const topics = listAllTopics(doc).slice(0, 12).join(', ');
-        handleFailure(
-          'memory_capacity_exceeded',
-          `写入「${topic}」后总长将达 ${previewRendered.length} 字，超过 ${scope} 上限 ${cfg.maxTotalChars} 字；请用已有 topic 原地覆盖或先删除过时条目（当前槽位：${topics || '无'}）。`,
-          rawOp,
-        );
-        continue;
-      }
       appliedOps.push({ op: 'add', topic, section: targetSection });
     }
   }
 
   const rendered = renderMemoryDocument(doc);
-  if (rendered.length > cfg.maxTotalChars) {
-    if (strict) {
-      reject(
-        'memory_capacity_exceeded',
-        `更新后总长 ${rendered.length} 字超过 ${scope} 上限 ${cfg.maxTotalChars} 字；请精炼条目或移除过时槽位。`,
-      );
-    }
-    return { skipped: true, reason: 'capacity_exceeded', rejected: rejectedOps };
-  }
 
   const changed = rendered !== before.content;
   if (!changed) {

@@ -152,8 +152,7 @@ export function collectRoomPendingActions(room) {
     const waitingTasks = (ui.roomTasks || []).filter(t => {
       if (!t || !['waiting', 'awaiting_user'].includes(t.status) || t.gate?.locked || t.user_replied_at || t.runtime_status) return false;
       const hasAwaitingStep = Array.isArray(t.steps) && t.steps.some(s => s.status === 'awaiting_user');
-      const text = `${t.status_label || ''} ${t.waiting_reason || ''}`;
-      return Boolean(t.status === 'awaiting_user' || t.has_prompt || hasAwaitingStep || /(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|决定|意见)/i.test(text));
+      return Boolean(t.awaiting_user || t.status === 'awaiting_user' || t.has_prompt || hasAwaitingStep);
     });
     if (waitingTasks.length) {
       items.push({ type: 'task_waiting', kind: 'task_waiting', task: waitingTasks[0] });

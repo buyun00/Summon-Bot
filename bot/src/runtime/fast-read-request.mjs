@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { listBotMemoryItems, readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { listBotPrivateMemoryCatalog, readBotInstructions } from '../../../capabilities/bot-management/folders.mjs';
 import { defaultPublicDuty, eggbotRole, groupLeadRole, isBuiltinSystemRoom, summonHubRoomId } from '../../../capabilities/bot-management/roles.mjs';
 import { listMemberTemporaryFocus, listMemberWatches, resolveScopedBotInstructions } from '../../../capabilities/bot-management/service.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
@@ -9,8 +11,9 @@ import { contextTokens, formatRoomMessage, textMessage } from '../context/projec
 import { runtimeFailure, botRef } from '../storage/runtime-records.mjs';
 
 export const FAST_READ_MAX_TRACK_TURNS = 14;
-export const FAST_READ_MAX_TRACK_TOKENS = 10_000;
+export const FAST_READ_MAX_TRACK_TOKENS = 24_000;
 export const FAST_READ_TRACK_IDLE_TTL_MS = 20 * 60_000;
+const FAST_READ_INLINE_MESSAGE_LIMIT = 24_000;
 
 export function resolveFastReadAuthAndWorkspace(platform, botId, room, connectionId = null) {
   const actor = { kind: 'bot', id: botId };
@@ -90,19 +93,33 @@ const roomEvent = message => ({
   ...(message.card ? { card: message.card } : {}),
 });
 
-function clip(value, maxLen) {
-  if (typeof value !== 'string') return '';
-  const trimmed = value.trim();
-  return trimmed.length <= maxLen ? trimmed : `${trimmed.slice(0, Math.max(1, maxLen - 1))}…`;
+function countLines(text) {
+  if (typeof text !== 'string' || !text.length) return 0;
+  let lines = 1;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) lines++;
+  return lines;
 }
 
-function compactEventEntry(ev, currentUserName, { includeDetails = false, limit = 260 } = {}) {
-  const next = { ...ev };
-  if (typeof next.text === 'string' && next.text.length > limit) {
-    next.text = `${next.text.slice(0, limit)}…`;
+function spillLargeMessageText(spillDir, eventId, kind, body) {
+  if (!spillDir || typeof body !== 'string') return body;
+  try {
+    mkdirSync(spillDir, { recursive: true });
+    const safeId = String(eventId || randomUUID().slice(0, 8)).replace(/[^A-Za-z0-9._-]/g, '_');
+    const target = join(spillDir, `msg-${safeId}-${kind}.txt`);
+    writeFileSync(target, body, 'utf8');
+    return `[${kind} 完整原文共 ${body.length} 字符 / ${countLines(body)} 行，已完整落盘，请调用 read 或 exec 读取全文：${target}]`;
+  } catch {
+    return body;
   }
-  if (typeof next.details === 'string' && next.details.length > limit) {
-    next.details = `${next.details.slice(0, limit)}…`;
+}
+
+function compactEventEntry(ev, currentUserName, { includeDetails = false, spillDir = null } = {}) {
+  const next = { ...ev };
+  if (typeof next.text === 'string' && next.text.length > FAST_READ_INLINE_MESSAGE_LIMIT) {
+    next.text = spillLargeMessageText(spillDir, ev.id, 'text', next.text);
+  }
+  if (includeDetails && typeof next.details === 'string' && next.details.length > FAST_READ_INLINE_MESSAGE_LIMIT) {
+    next.details = spillLargeMessageText(spillDir, ev.id, 'details', next.details);
   }
   return {
     message_id: ev.id,
@@ -120,7 +137,7 @@ function mergeRoomLiveState(intake, { bot, selfRole, roomId, memberNameById }) {
       bot: memberNameById.get(item.bot_id) || item.bot_id,
       bot_id: item.bot_id,
       phase: item.phase,
-      text: clip(item.text || '', 60),
+      text: String(item.text || '').trim(),
     }));
 
   // Merge self active sessions and room-wide active sessions by id so complementary fields (task_id, pending_requests, is_self) are preserved.
@@ -136,7 +153,7 @@ function mergeRoomLiveState(intake, { bot, selfRole, roomId, memberNameById }) {
         engine: s.engine,
         status: s.status,
         ...(s.task_id ? { task_id: s.task_id } : {}),
-        ...(s.work_summary ? { work_summary: clip(s.work_summary, 80) } : {}),
+        ...(s.work_summary ? { work_summary: String(s.work_summary).trim() } : {}),
         ...(s.pending_requests?.length ? { pending_requests: s.pending_requests.length } : {}),
       });
     }
@@ -146,7 +163,7 @@ function mergeRoomLiveState(intake, { bot, selfRole, roomId, memberNameById }) {
     const prev = mergedById.get(s.session_id);
     if (prev) {
       if (!prev.task_id && s.task_id) prev.task_id = s.task_id;
-      if (!prev.work_summary && s.work_summary) prev.work_summary = clip(s.work_summary, 80);
+      if (!prev.work_summary && s.work_summary) prev.work_summary = String(s.work_summary).trim();
       continue;
     }
     mergedById.set(s.session_id, {
@@ -156,7 +173,7 @@ function mergeRoomLiveState(intake, { bot, selfRole, roomId, memberNameById }) {
       engine: s.engine,
       status: s.status,
       ...(s.task_id ? { task_id: s.task_id } : {}),
-      ...(s.work_summary ? { work_summary: clip(s.work_summary, 80) } : {}),
+      ...(s.work_summary ? { work_summary: String(s.work_summary).trim() } : {}),
     });
   }
   const mergedSessions = [...mergedById.values()];
@@ -167,7 +184,7 @@ function mergeRoomLiveState(intake, { bot, selfRole, roomId, memberNameById }) {
       actor: item.actor_name || item.actor_id,
       tool: item.tool,
       ...(item.engine ? { engine: item.engine } : {}),
-      summary: clip(item.summary || '', 80),
+      summary: String(item.summary || '').trim(),
       status: item.status,
     }));
 
@@ -189,27 +206,26 @@ function buildStateSnapshots(intake, { bot, selfRole, roomId, pendingSet, curren
         .filter(t => ['active', 'waiting', 'awaiting_user'].includes(t.status))
         .map(task => ({
           id: String(task.id).slice(0, 8),
-          title: clip(task.title || '', 100),
+          title: String(task.title || '').trim(),
           intent: task.intent || 'inquiry',
           status: task.status,
           goal_revision: task.goal_revision || 1,
-          ...(task.gate?.locked ? { gate_locked: true, gate_id: task.gate.gate_id, gate_reason: clip(task.gate.reason || '', 100) } : {}),
+          ...(task.gate?.locked ? { gate_locked: true, gate_id: task.gate.gate_id, gate_reason: String(task.gate.reason || '').trim() } : {}),
           owner_bot_id: task.owner_bot_id,
           steps: (task.steps || [])
             .filter(s => !['done', 'completed', 'skipped'].includes(s.status))
-            .map(s => ({ id: s.id, title: clip(s.title || '', 80), owner: s.owner, status: s.status })),
+            .map(s => ({ id: s.id, title: String(s.title || '').trim(), owner: s.owner, status: s.status })),
         }));
 
   const openPrompts = (intake.platform.room?.listOpenPrompts?.(roomId, currentUserName) || [])
     .filter(item => !pendingSet.has(item.message_id))
     .filter(item => selfRole === groupLeadRole || item.sender_id === bot.id)
-    .slice(0, 6)
     .map(item => ({
       message_id: item.message_id,
       sender: item.sender_name,
       kind: item.kind,
       title: item.title,
-      summary: clip(item.preview || '', 120),
+      summary: String(item.preview || '').trim(),
       ...(item.task_id ? { task_id: String(item.task_id).slice(0, 8) } : {}),
     }));
   const openPromptIds = new Set(openPrompts.map(item => item.message_id));
@@ -219,12 +235,12 @@ function buildStateSnapshots(intake, { bot, selfRole, roomId, pendingSet, curren
         actor: botRef(bot.id),
         platform: intake.platform,
         room_id: roomId,
-      }).slice(0, 5).map(t => ({
+      }).map(t => ({
         id: String(t.id).slice(0, 8),
         domain: t.domain,
-        subject: clip(t.subject || '', 100),
+        subject: String(t.subject || '').trim(),
         delivery_owner: t.delivery_owner,
-        ...(t.deliverable ? { deliverable: clip(t.deliverable, 80) } : {}),
+        ...(t.deliverable ? { deliverable: String(t.deliverable).trim() } : {}),
         contributions: (t.contributions || []).map(c => ({ step_key: c.step_key, owner_bot_id: c.owner_bot_id, status: c.status })),
       }))
     : [];
@@ -238,18 +254,18 @@ function buildStateSnapshots(intake, { bot, selfRole, roomId, pendingSet, curren
     ? listMemberTemporaryFocus(intake.platform.store, { roomId, botId: bot.id }).map(f => ({
         matter_key: f.matter_key,
         version: f.version,
-        ...(f.goal ? { goal: clip(f.goal, 140) } : {}),
-        ...(f.watch_changes ? { watch_changes: clip(f.watch_changes, 140) } : {}),
-        ...(f.stop_conditions ? { stop_conditions: clip(f.stop_conditions, 120) } : {}),
+        ...(f.goal ? { goal: String(f.goal).trim() } : {}),
+        ...(f.watch_changes ? { watch_changes: String(f.watch_changes).trim() } : {}),
+        ...(f.stop_conditions ? { stop_conditions: String(f.stop_conditions).trim() } : {}),
       }))
     : [];
   const memberWatches = intake.platform.store
     ? listMemberWatches(intake.platform.store, { roomId, botId: bot.id }).map(w => ({
         watch_key: w.watch_key,
         version: w.version,
-        wait_for: clip(w.wait_for, 140),
-        ...(w.question_to_answer ? { question: clip(w.question_to_answer, 140) } : {}),
-        ...(w.expires_condition ? { expires: clip(w.expires_condition, 100) } : {}),
+        wait_for: String(w.wait_for || '').trim(),
+        ...(w.question_to_answer ? { question: String(w.question_to_answer).trim() } : {}),
+        ...(w.expires_condition ? { expires: String(w.expires_condition).trim() } : {}),
       }))
     : [];
 
@@ -315,7 +331,7 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
         kind: 'bot',
         name: memberBot?.name || memberId,
         role: memberRole,
-        ...(memberRole === 'default' && memberBot?.public_duty ? { duty: memberBot.public_duty.slice(0, 64) } : {}),
+        ...(memberRole === 'default' && memberBot?.public_duty ? { duty: memberBot.public_duty } : {}),
       };
     });
   const memberNameById = new Map(members.map(member => [member.id, member.name]));
@@ -323,7 +339,7 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
   const selfRole = liveBot.built_in_role?.id || 'default';
   const selfDuty = defaultPublicDuty(liveBot) || '';
   const rawInstructions = readBotInstructions(intake.platform.dataRoot, liveBot) || '';
-  const memoryTopics = listBotMemoryItems(intake.platform.dataRoot, liveBot.id).slice(0, 8).map(item => item.item_id);
+  const privateMemoryCatalog = listBotPrivateMemoryCatalog(intake.platform.dataRoot, liveBot.id);
 
   const systemMessage = {
     role: 'system',
@@ -354,11 +370,10 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
     ? (intake.platform.store.list('platform-bots') || [])
         .filter(b => b && !b.archivedAt && b.enabled !== false && !roomMemberIdSet.has(b.id)
           && (b.built_in_role?.id || 'default') !== groupLeadRole && b.built_in_role?.id !== eggbotRole)
-        .slice(0, 16)
         .map(b => ({
           id: b.id,
           name: b.name || b.id,
-          duty: (b.public_duty || defaultPublicDuty(b) || '').slice(0, 64),
+          duty: b.public_duty || defaultPublicDuty(b) || '',
         }))
     : [];
 
@@ -395,9 +410,9 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
           workspaceNames: [roomWorkspaceDisplay, ...wsList.map(w => w?.name || w?.id)].filter(Boolean),
           workspacePaths: [roomWorkspacePath, ...(Array.isArray(attachedWorkspacePaths) ? attachedWorkspacePaths : [])].filter(Boolean),
         });
-        return scoped.instructions ? { instructions: scoped.instructions.slice(0, 320) } : {};
+        return scoped.instructions ? { instructions: scoped.instructions } : {};
       })(),
-      ...(memoryTopics.length ? { memory_topics: memoryTopics } : {}),
+      ...(privateMemoryCatalog.length ? { private_memory_index: privateMemoryCatalog } : {}),
     },
     room: {
       id: room.id,
@@ -414,7 +429,12 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
     ...(snapshot.summary?.summary ? {
       derived_history: {
         covered_through: snapshot.summary.through,
+        ...(Number.isSafeInteger(snapshot.summary.sequence) ? { covered_through_sequence: snapshot.summary.sequence } : {}),
         text: snapshot.summary.summary,
+        raw_history_handle: {
+          read_room: { tool: 'read', ref: { kind: 'room', id: room.id } },
+          find_events: { tool: 'find', kind: 'event', scope: { kind: 'room', id: room.id } },
+        },
       },
     } : {}),
   };
@@ -436,9 +456,12 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
     }
   }
 
+  const spillDir = intake.platform?.dataRoot
+    ? join(intake.platform.dataRoot, 'capabilities', 'tool-spills')
+    : null;
   const stateBundle = buildStateSnapshots(intake, { bot, selfRole, roomId, pendingSet, currentUserName, memberNameById });
   const pendingEvents = rawHistoryEvents.filter(ev => pendingSet.has(ev.id));
-  const pendingEntries = pendingEvents.map(ev => compactEventEntry(ev, currentUserName, { includeDetails: true, limit: 260 }));
+  const pendingEntries = pendingEvents.map(ev => compactEventEntry(ev, currentUserName, { includeDetails: true, spillDir }));
   const firstPendingIdx = rawHistoryEvents.findIndex(ev => pendingSet.has(ev.id));
   const pendingSeqs = pendingEvents.map(ev => ev.sequence).filter(Number.isSafeInteger);
   const firstPendingSeq = pendingSeqs.length ? Math.min(...pendingSeqs) : Infinity;
@@ -459,13 +482,13 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
     let interveningBrief = [];
     if (!reuseTrack) {
       if (firstPendingIdx > 0) {
-        precedingMessage = compactEventEntry(rawHistoryEvents[firstPendingIdx - 1], currentUserName, { includeDetails: false, limit: 120 });
+        precedingMessage = compactEventEntry(rawHistoryEvents[firstPendingIdx - 1], currentUserName, { includeDetails: false, spillDir });
       }
     } else if (track.lastSeenSeq > 0) {
       const skipped = rawHistoryEvents
         .filter(ev => !pendingSet.has(ev.id) && Number.isSafeInteger(ev.sequence) && ev.sequence > track.lastSeenSeq && ev.sequence < firstPendingSeq)
         .slice(-2);
-      interveningBrief = skipped.map(ev => compactEventEntry(ev, currentUserName, { includeDetails: false, limit: 80 }));
+      interveningBrief = skipped.map(ev => compactEventEntry(ev, currentUserName, { includeDetails: false, spillDir }));
     }
     return textMessage({
       type: 'fast_read_delta',

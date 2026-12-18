@@ -88,14 +88,14 @@ function summarizeAcpTool(call) {
 }
 
 function summarizeAcpToolOutput(call) {
-  if (typeof call?.rawOutput === 'string') return call.rawOutput.slice(-2000);
+  if (typeof call?.rawOutput === 'string') return call.rawOutput;
   if (call?.rawOutput && typeof call.rawOutput === 'object') {
     const text = call.rawOutput.output ?? call.rawOutput.stdout ?? call.rawOutput.stderr ?? call.rawOutput.error ?? call.rawOutput.message;
-    if (typeof text === 'string' && text.trim()) return text.slice(-2000);
-    try { return JSON.stringify(call.rawOutput).slice(-2000); } catch {}
+    if (typeof text === 'string' && text.trim()) return text;
+    try { return JSON.stringify(call.rawOutput); } catch {}
   }
   const contentText = extractTextContent(call?.content);
-  return contentText ? contentText.slice(-2000) : '';
+  return contentText || '';
 }
 
 function normalizeAcpToolStatus(status) {
@@ -473,7 +473,7 @@ async function runAcpBridge(startPayload) {
     if (kind === 'agent_message_chunk') {
       const chunk = extractTextContent(u.content ?? u.text);
       if (!chunk) return;
-      turnText = (turnText + chunk).slice(-32_000);
+      turnText += chunk;
       const nowMs = Date.now();
       if (nowMs - lastProgressAt >= 1200) {
         lastProgressAt = nowMs;

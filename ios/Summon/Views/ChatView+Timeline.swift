@@ -9,12 +9,9 @@ extension ChatView {
 
     private func isLegacySupersededHubCard(_ msg: SummonMessage) -> Bool {
         guard let card = msg.card else { return false }
+        if card["superseded"].bool == true { return true }
         let kind = card["kind"].string ?? ""
         if kind == "idea" { return true }
-        if kind == "relay" {
-            let badge = card["badge"].string ?? ""
-            if badge == "待确认" || badge == "等你回复" { return true }
-        }
         return false
     }
 

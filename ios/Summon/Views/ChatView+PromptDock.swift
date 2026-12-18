@@ -34,12 +34,7 @@ extension ChatView {
     var waitingUserTask: SummonRoomTask? {
         guard room?.isArchived != true else { return nil }
         return roomTasks.first { task in
-            guard task.isWaiting, !task.isGateLocked, task.effectiveRuntimeStatus == nil else { return false }
-            let reason = task.waiting_reason ?? ""
-            for keyword in ["用户", "拍板", "确认", "回复", "回答", "选择", "授权", "审批", "点头", "等你", "待你", "决定", "意见"] {
-                if reason.contains(keyword) { return true }
-            }
-            return false
+            task.isWaiting && !task.isGateLocked && task.effectiveRuntimeStatus == nil && task.isAwaitingUser
         }
     }
     var isAwaitingReply: Bool {

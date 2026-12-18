@@ -87,9 +87,14 @@ export async function runCardAction(context, messageId, args) {
   if (cleanAction === 'less_like_this') {
     const sourceLabel = card.source_room_name || card.title || card.source_bot_name || '该来源';
     const customRule = typeof args.rule === 'string' && args.rule.trim()
-      ? args.rule.trim().slice(0, 160)
+      ? args.rule.trim()
       : `尽量减少「${sourceLabel}」常规动态上浮到 Summon 主群，仅保留真正需要处理或异常告警的消息`;
-    const prefRes = platform.addSurfacePreference(customRule);
+    const prefRes = platform.addSurfacePreference(customRule, {
+      labels: [sourceLabel, card.source_room_name, card.title, card.source_bot_name].filter(Boolean),
+      sourceRoomId: card.source_room_id || null,
+      sourceKey: card.source_key || null,
+      allowUrgent: true,
+    });
     const updated = room.updateMessageCard(messageId, {
       status: 'dismissed',
       status_label: '已记住少推这类',

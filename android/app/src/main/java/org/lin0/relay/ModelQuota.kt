@@ -134,15 +134,7 @@ private data class ModelCardMetrics(
     val isLow: Boolean = false,
     val isStale: Boolean = false,
 )
-private fun modelWindowDuration(window: SummonJson): Int? {
-    window["durationMinutes"].int?.let { return it }
-    val name = window["name"].stringValue
-    if (Regex("每周|周额|week", RegexOption.IGNORE_CASE).containsMatchIn(name)) return 10080
-    if (Regex("5\\s*小时|5\\s*hour", RegexOption.IGNORE_CASE).containsMatchIn(name)) return 300
-    if (Regex("每日|day|daily", RegexOption.IGNORE_CASE).containsMatchIn(name)) return 1440
-    if (Regex("每月|month", RegexOption.IGNORE_CASE).containsMatchIn(name)) return 43200
-    return null
-}
+private fun modelWindowDuration(window: SummonJson): Int? = window["durationMinutes"].int
 private fun modelWindowShortTag(window: SummonJson): String = when (modelWindowDuration(window)) {
     300 -> "5h"
     10080 -> "周"

@@ -149,7 +149,7 @@ async function runSingleProcess(payload, sessionId, initialText, initialResource
     const trimmed = line.trim();
     if (!trimmed) return;
     if (/^warning:\s+--mode auto is not available/i.test(trimmed)) return;
-    stderrTail = (stderrTail ? `${stderrTail}\n${trimmed}` : trimmed).slice(-4000);
+    stderrTail = stderrTail ? `${stderrTail}\n${trimmed}` : trimmed;
     emit('progress', { text: trimmed.slice(0, 400), phase: 'stderr' });
   });
 
@@ -188,7 +188,7 @@ async function runSingleProcess(payload, sessionId, initialText, initialResource
 
   for await (const line of outRl) {
     if (!line.trimStart().startsWith('{')) {
-      turnDeltas = (turnDeltas + line + '\n').slice(-24_000);
+      turnDeltas = turnDeltas + line + '\n';
       continue;
     }
     let frame;
@@ -217,10 +217,10 @@ async function runSingleProcess(payload, sessionId, initialText, initialResource
           phase: done ? 'completed' : 'started',
           status: failed ? 'failed' : (done ? 'completed' : 'running'),
           command,
-          text: String(outputText || '').slice(-2000),
+          text: String(outputText || ''),
         });
       } else if (u.step_type === 'agent_response' && typeof u.text_delta === 'string' && u.text_delta) {
-        turnDeltas = (turnDeltas + u.text_delta).slice(-24_000);
+        turnDeltas = turnDeltas + u.text_delta;
         const nowMs = Date.now();
         if (u.state === 'DONE' || nowMs - lastProgressAt >= 1200) {
           lastProgressAt = nowMs;
@@ -236,9 +236,9 @@ async function runSingleProcess(payload, sessionId, initialText, initialResource
       turnInFlight = false;
       const status = String(r.status || '').toUpperCase();
       if (typeof r.response === 'string' && r.response.trim()) {
-        finalText = r.response.trim().slice(-32_000);
+        finalText = r.response.trim();
       } else if (turnDeltas.trim()) {
-        finalText = turnDeltas.trim().slice(-32_000);
+        finalText = turnDeltas.trim();
       }
       turnDeltas = '';
 
@@ -302,7 +302,7 @@ async function run(payload) {
   }
   const result = (lastRun.finalText || lastRun.turnDeltas).trim();
   if (result) emit('result', { text: result, confirmed: !error && !stopping });
-  emit('outcome', stopping ? { status: 'stopped' } : error ? { status: 'failed', error: String(error).slice(0, 4000) } : { status: 'completed' });
+  emit('outcome', stopping ? { status: 'stopped' } : error ? { status: 'failed', error: String(error) } : { status: 'completed' });
   if (error && !stopping) process.exitCode = 1;
 }
 

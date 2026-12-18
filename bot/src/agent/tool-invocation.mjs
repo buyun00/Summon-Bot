@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { toolObservation, toolObservationLimitFor } from '../context/projection.mjs';
+import { setToolSpillRoot, toolObservation, toolObservationLimitFor } from '../context/projection.mjs';
 import { now, runtimeRecords as R } from '../storage/runtime-records.mjs';
 
 const readTools = new Set(['find', 'read']);
@@ -68,7 +68,7 @@ function compactUpdateTaskModelResult(result) {
     id: result.id,
     title: result.title,
     intent: result.intent,
-    ...(result.done_criteria ? { done_criteria: String(result.done_criteria).slice(0, 220) } : {}),
+    ...(result.done_criteria ? { done_criteria: String(result.done_criteria) } : {}),
     status: result.status,
     ...(result.runtime_status ? { runtime_status: result.runtime_status } : {}),
     ...(result.waiting_reason ? { waiting_reason: result.waiting_reason } : {}),
@@ -79,12 +79,12 @@ function compactUpdateTaskModelResult(result) {
     ...(Array.isArray(result.steps) ? {
       steps: result.steps.map(step => ({
         id: step.id,
-        title: typeof step.title === 'string' ? step.title.slice(0, 80) : step.title,
+        title: step.title,
         status: step.status,
         ...(step.owner ? { owner: step.owner } : {}),
         ...(step.gate_hint ? { gate_hint: step.gate_hint } : {}),
         ...(typeof step.note === 'string' && step.note && step.status !== 'done' && step.status !== 'skipped'
-          ? { note: step.note.slice(0, 120) }
+          ? { note: step.note }
           : {}),
       })),
     } : {}),
@@ -221,6 +221,7 @@ function modelObservation(id, name, result, model) {
       can_continue: result.can_continue,
       ...(result.wait_guidance ? { wait_guidance: result.wait_guidance } : {}),
       ...(result.workspace_occupancy_notice ? { workspace_occupancy_notice: result.workspace_occupancy_notice } : {}),
+      ...(Array.isArray(result.proposal_notices) && result.proposal_notices.length ? { proposal_notices: result.proposal_notices } : {}),
       ...(result.next_step ? { next_step: result.next_step } : {}),
       ...(result.output !== undefined ? { output: result.output } : {}),
       ...(result.error ? { error: result.error } : {}),
@@ -243,6 +244,7 @@ function normalizeReadSignature(args) {
     revision: args.revision ?? null,
     cursor: args.cursor ?? null,
     limit: args.limit ?? null,
+    lines: args.lines ?? null,
     stream: args.stream ?? null,
     offset: args.offset ?? null,
     start_line: args.start_line ?? null,
@@ -262,7 +264,7 @@ function readResultVersion(args, result) {
   if (result.updatedAt || result.updated_at) return `upd:${result.updatedAt || result.updated_at}`;
   if (result.mtime_ms !== undefined) return `mtime:${result.mtime_ms}:${result.size ?? ''}`;
   if (args?.ref?.kind === 'event' && result.id) return `ev:${result.id}:${result.updatedAt || ''}`;
-  return `len:${JSON.stringify(result).length}`;
+  return null;
 }
 
 function liveReadVersion(platform, args) {
@@ -282,7 +284,11 @@ function liveReadVersion(platform, args) {
       if (latest) return `room_latest:${latest.sequence ?? latest.rowid ?? ''}:${latest.updated_at || ''}`;
     } else if (ref.kind === 'session') {
       const sess = platform.executions?.record?.(ref);
-      if (sess) return `irev:${sess.input_revision ?? 0}:${sess.status || ''}:${sess.updated_at || ''}`;
+      // Only treat settled/idle sessions as statically cacheable; live running sessions produce growing logs without bumping updated_at.
+      if (sess && ['completed', 'failed', 'stopped', 'unknown', 'unsupported', 'not_submitted', 'idle'].includes(sess.status)) {
+        return `irev:${sess.input_revision ?? 0}:${sess.status || ''}:${sess.updated_at || ''}`;
+      }
+      return null;
     }
   } catch {}
   return null;
@@ -307,30 +313,17 @@ function checkDuplicateRead(engine, job, args, model, persisted) {
     return null;
   }
   const liveVer = liveReadVersion(engine.platform, args);
-  if (liveVer !== null && entry.liveVersion !== null && liveVer !== entry.liveVersion) {
+  // Only reuse a cached read when BOTH stored and live versions are trustworthy (non-null) and identical.
+  if (liveVer === null || entry.liveVersion === null || liveVer !== entry.liveVersion) {
     cache.delete(sig);
-    return null;
-  }
-  // #16: When we cannot verify a trustworthy live version, let the read execute cleanly rather than returning stale cached output!
-  if (liveVer === null) {
     return null;
   }
   entry.repeatCount = (entry.repeatCount || 1) + 1;
   entry.lastAt = now();
   const { inbox } = job;
-  if (entry.repeatCount >= 3) {
-    const blocked = {
-      duplicate_read_blocked: true,
-      repeat_count: entry.repeatCount,
-      previous_call_id: entry.callId,
-      result_ref: { kind: 'call', id: entry.callId },
-      version_unchanged: true,
-      previous_preview: entry.preview,
-      instruction: '已连续多次用完全相同的参数读取同一未变化对象且未产生新信息，已阻断本次重复读取。请直接基于上次结果推进下一步、改换其他取证方式或说明阻塞，不要继续重复调用同一 read。',
-    };
-    inbox.store.putRecord(R.call, { ...persisted, state: 'completed', result: blocked, finished_at: now() });
-    return toolObservation(persisted.id, blocked, false, toolObservationLimitFor(model?.contextWindow));
-  }
+  const reflectionMsg = entry.repeatCount >= 3
+    ? `【强反思提醒】你已连续 ${entry.repeatCount} 次用完全相同的参数读取同一未变化对象（版本未变）。请停下来评估是否陷入原地空转——改换其他文件/工具/exec 排查或直接推进下一步。平台不会阻断你，已仍将完整内容返回给你。`
+    : '该对象自上次读取以来内容与版本均未变化，已直接返回上次完整结果；请基于现有内容推进下一步。';
   const coalesced = (entry.result && typeof entry.result === 'object' && !Array.isArray(entry.result))
     ? {
         ...entry.result,
@@ -338,13 +331,14 @@ function checkDuplicateRead(engine, job, args, model, persisted) {
         repeat_count: entry.repeatCount,
         previous_call_id: entry.callId,
         version_unchanged: true,
-        note: '该对象自上次读取以来内容与版本均未变化，已直接返回上次结果；请基于现有内容继续下一步，不要重复读取同一对象。',
+        duplicate_read_reflection: reflectionMsg,
       }
     : {
         duplicate_read_coalesced: true,
         repeat_count: entry.repeatCount,
         previous_call_id: entry.callId,
         version_unchanged: true,
+        duplicate_read_reflection: reflectionMsg,
         value: entry.result,
       };
   inbox.store.putRecord(R.call, { ...persisted, state: 'completed', result: coalesced, finished_at: now() });
@@ -359,24 +353,20 @@ function recordCompletedRead(engine, job, args, callId, result, model, persisted
   const cycleKey = hasFreshUserOrWakeupInput(job);
   const resVer = readResultVersion(args, result);
   const liveVer = liveReadVersion(engine.platform, args);
-  const preview = (() => {
-    try { return JSON.stringify(result).slice(0, 420); } catch { return ''; }
-  })();
   const prev = cache.get(sig);
-  if (prev && prev.cycleKey === cycleKey && prev.resultVersion === resVer) {
+  if (prev && prev.cycleKey === cycleKey && resVer !== null && prev.resultVersion === resVer) {
     prev.repeatCount = (prev.repeatCount || 1) + 1;
     prev.lastAt = now();
     if (prev.repeatCount >= 3) {
-      const blocked = {
-        duplicate_read_blocked: true,
-        repeat_count: prev.repeatCount,
-        previous_call_id: prev.callId,
-        result_ref: { kind: 'call', id: prev.callId },
-        version_unchanged: true,
-        previous_preview: prev.preview,
-        instruction: '已连续多次读取到同一未变化内容且未产生新信息。请停止重复读取该对象，改换其他取证方式或基于已有内容推进下一步。',
-      };
-      return toolObservation(callId, blocked, false, toolObservationLimitFor(model?.contextWindow));
+      const reflected = (result && typeof result === 'object' && !Array.isArray(result))
+        ? {
+            ...result,
+            repeat_count: prev.repeatCount,
+            version_unchanged: true,
+            duplicate_read_reflection: `【强反思提醒】你已连续 ${prev.repeatCount} 次读取到完全未变化的同一对象。请评估是否需要换一种查证手段或直接推进下一步（平台不硬阻断）。`,
+          }
+        : result;
+      return toolObservation(callId, reflected, false, toolObservationLimitFor(model?.contextWindow));
     }
   } else {
     cache.set(sig, {
@@ -385,7 +375,6 @@ function recordCompletedRead(engine, job, args, callId, result, model, persisted
       liveVersion: liveVer,
       resultVersion: resVer,
       repeatCount: 1,
-      preview,
       result,
       lastAt: now(),
     });
@@ -398,6 +387,7 @@ function recordCompletedRead(engine, job, args, callId, result, model, persisted
 }
 
 export async function invokeTool(engine, job, name, modelCallId, args, signal, model) {
+  if (engine.platform?.dataRoot) setToolSpillRoot(engine.platform.dataRoot);
   const { inbox, runId } = job;
   job.check();
   signal?.throwIfAborted();

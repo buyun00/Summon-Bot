@@ -33,8 +33,7 @@ function usageBody(usage, esc, compact = false) {
       ${!compact && usage?.checkedAt ? `<small class="model-usage-note">更新于 ${esc(new Date(usage.checkedAt).toLocaleString('zh-CN'))}</small>` : ''}`;
 }
 
-const duration = window => Number.isFinite(window.durationMinutes) ? window.durationMinutes
-  : /每周|周额|week/i.test(window.name || '') ? 10080 : /(?:5\s*小时|5\s*hour)/i.test(window.name || '') ? 300 : null;
+const duration = window => (Number.isFinite(window.durationMinutes) ? window.durationMinutes : null);
 
 function tankIconDescriptor(tank) {
   const brandLower = String(tank?.brand || tank?.shortLabel || '').toLowerCase();

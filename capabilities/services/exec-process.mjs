@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { terminateTree } from '../../bot/src/runtime/process-tools.mjs';
-import { operationRecords, executionRecords, windows, DEFAULT_EXEC_TIMEOUT_MS, slimOperationResult, detectQuotaExhausted } from './exec-records.mjs';
+import { operationRecords, executionRecords, windows, DEFAULT_EXEC_TIMEOUT_MS, prepareOperationResult, detectQuotaExhausted } from './exec-records.mjs';
 import { cleanPowerShellCliXml } from './exec-shell.mjs';
 import { attachStreams } from './exec-protocol.mjs';
 
@@ -65,19 +67,45 @@ function terminalResult(runner, live, { opId, launch, cleanRun, exitCode, exitSi
 
   let result = live.finalResult;
   if (!result && live.protocol === 'stdin') {
-    const text = live.stdoutTail.trim(), stderr = cleanedStderr;
-    if (text || stderr) result = { ...(text ? { text } : {}), ...(stderr ? { stderr } : {}) };
+    const stdoutFile = join(live.dir, 'stdout.log');
+    const stderrFile = join(live.dir, 'stderr.log');
+    let text = live.stdoutTail.trim();
+    let stderr = cleanedStderr;
+    try {
+      if (existsSync(stdoutFile)) {
+        const st = statSync(stdoutFile);
+        if (st.size <= 2 * 1024 * 1024) {
+          text = readFileSync(stdoutFile, 'utf8').trim();
+        } else {
+          result = {
+            output_file: stdoutFile,
+            total_bytes: st.size,
+            log_op_id: opId,
+            note: `标准输出共 ${st.size} 字节，已完整落盘至 ${stdoutFile}，请直接读取或检索。`,
+            ...(stderr ? { stderr } : {}),
+          };
+        }
+      }
+      if (!result && existsSync(stderrFile)) {
+        const est = statSync(stderrFile);
+        if (est.size <= 2 * 1024 * 1024) {
+          stderr = cleanPowerShellCliXml(readFileSync(stderrFile, 'utf8')).trim();
+        }
+      }
+    } catch {}
+    if (!result && (text || stderr)) {
+      result = { ...(text ? { text } : {}), ...(stderr ? { stderr } : {}) };
+    }
   }
   return { restarted, timedOut, status, error, quotaHit, result };
 }
 
 function saveTerminalReceipt(runner, live, opId, exitCode, exitSignal, outcome) {
   const { restarted, timedOut, status, error, quotaHit, result } = outcome;
-  const storedError = typeof error === 'string' && error.length > 2048 ? error.slice(0, 2048) : error;
-  const storedResult = slimOperationResult(result, opId, 4096);
-  const liveReceiptResult = slimOperationResult(result, opId, 12_288);
+  const storedResult = prepareOperationResult(result, opId, { logDir: live.dir, maxInlineChars: 24_000 });
+  const liveReceiptResult = prepareOperationResult(result, opId, { logDir: live.dir, maxInlineChars: 24_000 });
 
-  const artifacts = Array.isArray(result?.artifacts) && result.artifacts.length ? result.artifacts.slice(0, 20) : null;
+  const artifacts = Array.isArray(result?.artifacts) && result.artifacts.length ? result.artifacts : null;
   const saved = runner.store.save(operationRecords, {
     id: opId, status, pending: [],
     exit_code: Number.isInteger(exitCode) ? exitCode : null,
@@ -87,7 +115,7 @@ function saveTerminalReceipt(runner, live, opId, exitCode, exitSignal, outcome) 
     ...(quotaHit ? { quota_exhausted: true, ...(quotaHit.retryAfterMs ? { retry_after_ms: quotaHit.retryAfterMs } : {}) } : {}),
     ...(live.recentProgress.length ? { recent_progress: live.recentProgress } : {}),
     ...(artifacts ? { artifacts } : {}),
-    error: storedError, result: storedResult,
+    error, result: storedResult,
     finished_at: new Date().toISOString(),
   });
   if (!live.suppressReceipt) {
@@ -110,19 +138,20 @@ function notifyFinished(runner, session, live, { launch, opId, exitCode }, outco
     duration_ms: Date.now() - live.startedMs,
     error,
   });
-  const finishedArtifacts = Array.isArray(result?.artifacts) && result.artifacts.length ? result.artifacts.slice(0, 20) : null;
+  const finishedArtifacts = Array.isArray(result?.artifacts) && result.artifacts.length ? result.artifacts : null;
   runner.onObserverSignal?.(session.id, {
     type: 'finished',
     opId,
     status,
     duration_ms: Date.now() - live.startedMs,
-    error: error ? String(error).slice(0, 600) : null,
-    resultPreview: result?.text ? String(result.text).slice(0, 800) : null,
+    error: error ? String(error) : null,
+    resultPreview: result?.text ? String(result.text) : (result?.output_file ? `output_file:${result.output_file}` : null),
+    ...(result?.output_file ? { output_file: result.output_file } : {}),
     ...(finishedArtifacts ? { artifacts: finishedArtifacts } : {}),
   });
   if (session.group_work) {
     runner.onWorkEvent?.(session.id, opId, ['status', status], {
-      program: launch.programLabel, cwd: launch.cwd, phase: 'execution', status, text: error?.slice(0, 8000), exit_code: exitCode,
+      program: launch.programLabel, cwd: launch.cwd, phase: 'execution', status, text: error || undefined, exit_code: exitCode,
     });
   }
 }

@@ -714,8 +714,18 @@ export async function fitRoomHistory(job, compress, system, transcript, tail, bu
       ...dynamicPrivateTurn.filter(message => message.fork_public_event).map(message => message.public_event_id),
     ]);
     const coveredInputs = [...active].filter(id => !visiblePublicIds.has(id));
-    const prefix = summary?.summary?.trim() ? [textMessage({ type: 'derived_history', room,
-      covered_through: summary.through, text: summary.summary }, summary.time)] : [];
+    const prefix = summary?.summary?.trim() ? [textMessage({
+      type: 'derived_history',
+      room,
+      covered_through: summary.through,
+      covered_through_sequence: summary.sequence ?? null,
+      raw_history_handle: {
+        read_room: { kind: 'room', id: room },
+        search_events: { kind: 'event', scope: { kind: 'room', id: room } },
+        note: `以上短期群摘要覆盖至 #${summary.sequence ?? '?'} 的历史对话；完整原始群历史永久留存数据库，如需核查任意原话、细节或早先决策，请直接用 read({ref:{kind:"room",id:"${room}"}}) 或 find({kind:"event",scope:{kind:"room",id:"${room}"},query:"..."}) 查阅原文。`,
+      },
+      text: summary.summary,
+    }, summary.time)] : [];
     const coveredNotice = coveredInputs.length ? [{
       ...textMessage({ type: 'summarized_room_inputs', room,
         references: coveredInputs.map(id => ({ kind: 'event', id })) }),

@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { botMaintenanceRoomId, eggbotRole, groupLeadRole, roleNames } from '../../../capabilities/bot-management/roles.mjs';
-import { listMemberWatches } from '../../../capabilities/bot-management/service.mjs';
 import { roomHasInspectableAttachedWorkspace } from '../../../capabilities/models/service.mjs';
 import { keyOf } from '../../../capabilities/platform/contract.mjs';
 import { wakeupRecords } from '../../../capabilities/platform/delivery.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
 import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
+import { runAuxModelWithTools } from './aux-tool-loop.mjs';
 import { classifyFallbackRoute, extractJsonObject, fallbackDecisions, parseFastReadResponse } from './fast-read-decision.mjs';
 import { contextTokens, textMessage } from '../context/projection.mjs';
 import { now, recordKey, runtimeFailure, runtimeRecords as R, botRef } from '../storage/runtime-records.mjs';
@@ -84,25 +84,6 @@ function permissionFallback(stage, connectionId) {
       `发送快读请求前，模型连接 ${connectionId} 的权限检查未通过（平台 403）。消息已转交群主对话。` };
 }
 
-const TRIVIAL_ACK_RE = /^(?:好(?:的|吧|呀|啊|滴)?|行(?:的|吧)?|收到|明白|了解|知道了|ok|okay|yes|yep|no|nope|嗯+|哦+|谢谢|多谢|辛苦了?|可以|没问题|继续|改吧|发吧|开工|执行|动手|开始吧?)[!！。.~～?？]*$/i;
-const DEEP_CUE_RE = /(?:方案|架构|设计|重构|权衡|对比|比较|取舍|怎么(?:设计|做|搞|实现|兼顾|解决|选|规划|拆)|如何(?:设计|实现|兼顾|选型|重构)|思路|讨论|聊一?聊|想法|建议|优缺点|利弊|策略|机制|原理|评估|评审|根因|为什么会)/i;
-
-function looksWorthDeepEval(batch, directMainIds, msgById, activeSelfDeep) {
-  if (activeSelfDeep) return true;
-  for (const route of batch) {
-    if (!directMainIds.has(route.event_id)) continue;
-    const ev = route.event;
-    const stored = msgById.get(route.event_id);
-    const authorKind = ev?.author?.kind || (stored?.senderId === 'user' ? 'user' : 'other');
-    if (authorKind !== 'user') continue;
-    const text = String(ev?.text ?? stored?.content ?? '').trim();
-    if (!text) continue;
-    if (TRIVIAL_ACK_RE.test(text)) continue;
-    if (DEEP_CUE_RE.test(text) || text.length >= 18) return true;
-  }
-  return false;
-}
-
 function batchHasImages(batch, msgById, room) {
   if (Array.isArray(room?.pins) && room.pins.some(p => p?.kind === 'file' || p?.kind === 'workspace_file')) return true;
   for (const route of batch) {
@@ -124,12 +105,9 @@ function buildTaskOwnershipMaps(roomTasks) {
 
 function classifyBatchTargets(batch, botId, msgById, roomTasks, { isGroupLead = false, hasSpecialistMember = false } = {}) {
   const directMainIds = new Set();
-  const directQuietIds = new Set();
   const needsEvalRoutes = [];
   let directFromUser = false;
   let directFromKickoff = false;
-  let allDirectedToOthers = true;
-  let allExplicitlyMentionedOthersUnrelated = batch.length > 0;
   const { taskOwnerById, taskStepOwnersById } = buildTaskOwnershipMaps(roomTasks);
   for (const route of batch) {
     const ev = route.event;
@@ -148,7 +126,6 @@ function classifyBatchTargets(batch, botId, msgById, roomTasks, { isGroupLead = 
     const isPureDetailsBot = authorKind === 'bot'
       && !(ev?.text || stored?.content || '').trim()
       && Boolean((ev?.details || stored?.details || '').trim());
-    const isUnmentionedInternalHandoff = isPureDetailsBot && mentions.length === 0;
     const isKickoff = Boolean(ev?.room_kickoff || stored?.roomKickoff);
 
     const mentionedSelf = mentions.includes(botId);
@@ -158,34 +135,22 @@ function classifyBatchTargets(batch, botId, msgById, roomTasks, { isGroupLead = 
     );
     const isUnclaimedLeadKickoff = Boolean(isGroupLead && !hasSpecialistMember && isKickoff && mentions.length === 0);
     const anchoredToSelf = Boolean(isSelfTask && authorKind === 'user');
-    const anchoredToOther = Boolean(taskOwner && taskOwner !== botId && !isStepOwner && !mentionedSelf && !repliedSelf && !isUnmentionedInternalHandoff);
-    const explicitMentionOthers = mentions.length > 0 && !mentionedSelf && !repliedSelf;
 
     if ((mentionedSelf && !isLeadMultiMentionHandoff) || repliedSelf || anchoredToSelf || isUnclaimedLeadKickoff) {
       directMainIds.add(route.event_id);
       if (authorKind === 'user') directFromUser = true;
       if (isKickoff) directFromKickoff = true;
-    } else if (explicitMentionOthers || anchoredToOther) {
-      directQuietIds.add(route.event_id);
     } else {
+      // Never blindly quiet non-mentioned or other-owner task messages in code;
+      // let each member's own fast_read model decide whether to stay quiet or chime in.
       needsEvalRoutes.push(route);
-    }
-    const directedElsewhere = !anchoredToSelf && !isUnclaimedLeadKickoff && (explicitMentionOthers || anchoredToOther);
-    if (!directedElsewhere) {
-      allDirectedToOthers = false;
-    }
-    if (!explicitMentionOthers || isSelfTask || isUnclaimedLeadKickoff) {
-      allExplicitlyMentionedOthersUnrelated = false;
     }
   }
   return {
     directMainIds,
-    directQuietIds,
     needsEvalRoutes,
     directFromUser,
     directFromKickoff,
-    allDirectedToOthers,
-    allExplicitlyMentionedOthersUnrelated,
   };
 }
 
@@ -301,29 +266,37 @@ export class FastReadRuntime {
         event_ids: mainJob.context().origin.event_ids, space: { kind: 'room', id: room.id } },
     }, { reserve_tokens: 1500 });
     try {
-      const stream = this.runtime.engine.provider.stream(model, { messages }, {
-        signal: controller.signal,
-        maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 256, reasoningHeadroom: 3584, cap: 4096, reasoning: model.thinkingLevel || lowestThinkingLevel(model) }),
-        timeoutMs: PEER_WATCH_TIMEOUT_MS,
-        // #12: Honor configured fast_read thinkingLevel instead of hard-locking to lowestThinkingLevel!
-        reasoning: model.thinkingLevel || lowestThinkingLevel(model),
-        cacheSessionId: peerSessionKey,
-        usageContext: {
-          purpose: 'fast_read',
-          botId: bot.id,
-          roomId: room.id,
-          sessionId: peerSessionKey,
-          runId,
-          chargeAccount: 'host',
-          hostUsageId: lease.id,
-          submittedBy: actor,
+      const auxRes = await runAuxModelWithTools({
+        runtime: this.runtime,
+        model,
+        messages,
+        roomId: room.id,
+        actor,
+        allowReadOnlyEngine: true,
+        streamOptions: {
+          signal: controller.signal,
+          maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 256, reasoningHeadroom: 3584, cap: 4096, reasoning: model.thinkingLevel || lowestThinkingLevel(model) }),
+          timeoutMs: PEER_WATCH_TIMEOUT_MS,
+          // #12: Honor configured fast_read thinkingLevel instead of hard-locking to lowestThinkingLevel!
+          reasoning: model.thinkingLevel || lowestThinkingLevel(model),
+          cacheSessionId: peerSessionKey,
+          usageContext: {
+            purpose: 'fast_read',
+            botId: bot.id,
+            roomId: room.id,
+            sessionId: peerSessionKey,
+            runId,
+            chargeAccount: 'host',
+            hostUsageId: lease.id,
+            submittedBy: actor,
+          },
         },
       });
-      const answer = await stream.result();
-      lease.finish({ outcome: answer?.stopReason || 'unknown' });
+      const answer = auxRes.message;
+      lease.finish({ tokens: auxRes.totalTokens, outcome: answer?.stopReason || 'unknown' });
       if (controller.signal.aborted || answer?.stopReason !== 'stop') return;
       if (this.runtime.activeRoomMainJob?.(bot.id, room.id)?.runId !== mainJob.runId) return;
-      const raw = (answer.content || []).filter(p => p?.type === 'text').map(p => p.text).join('\n');
+      const raw = auxRes.text || '';
       const parsed = extractJsonObject(raw);
       const action = typeof parsed?.action === 'string' ? parsed.action.trim().toLowerCase() : 'continue';
       if (action === 'hint' || action === 'interrupt') {
@@ -510,7 +483,6 @@ export class FastReadRuntime {
       const forcedMainIds = new Set();
 
       if (!namingContext) {
-        const activeSessions = this.listActiveSessions(bot, roomId);
         const hasSpecialistMember = (room.members || []).some(memberId => {
           if (memberId === 'user') return false;
           const memberRole = this.platform.store.get('platform-bots', memberId)?.built_in_role?.id || 'default';
@@ -518,64 +490,33 @@ export class FastReadRuntime {
         });
         const {
           directMainIds,
-          directQuietIds,
           needsEvalRoutes,
           directFromUser,
           directFromKickoff,
-          allDirectedToOthers,
-          allExplicitlyMentionedOthersUnrelated,
         } = classifyBatchTargets(batch, bot.id, msgById, roomTasks, { isGroupLead, hasSpecialistMember });
 
-        // #08: Check active member watches BEFORE early-quiet shortcuts so specialists with registered watches still evaluate incoming messages!
-        const activeWatches = listMemberWatches(this.platform.store, { roomId, botId: bot.id });
-        const hasActiveWatches = activeWatches.length > 0;
-
-        if (allExplicitlyMentionedOthersUnrelated && !hasActiveWatches) {
-          const quietDecisions = new Map(eventIds.map(id => [id, { route: 'quiet', track: 'normal', activity: null, fallback: false }]));
-          await this.commitDecisions(inbox, bot, room, batch, quietDecisions, null, check);
-          return;
-        }
         if (!selfMainJobEarly && directMainIds.size > 0) {
-          const existingDeep = this.runtime.deepTrack?.get?.(roomId, Date.now(), bot.id) || null;
-          const activeSelfDeep = Boolean(existingDeep && existingDeep.lead_bot_id === bot.id);
-          const deepAvailable = selfRoleEarly !== eggbotRole && directFromUser && (
-            activeSelfDeep || (this.platform.models?.resolveDeepTrack?.(liveBot, { roomId })?.mode !== 'none')
-          );
-          const needsDeepClassify = deepAvailable && looksWorthDeepEval(batch, directMainIds, msgById, activeSelfDeep);
-
-          if (needsDeepClassify) {
+          if (selfRoleEarly !== eggbotRole && directFromUser) {
+            // Route all user messages directly through fast_read (with forcedMainIds ensuring the
+            // directly-addressed member still responds) so track/targets/close_prompts/activity are
+            // judged directly by the AI without any length or keyword pre-filtering.
             for (const id of directMainIds) forcedMainIds.add(id);
-            const resolvedQuiet = new Map();
-            for (const id of directQuietIds) resolvedQuiet.set(id, { route: 'quiet', track: 'normal', activity: null, fallback: false });
-            if (resolvedQuiet.size) preResolvedDecisions = resolvedQuiet;
-            evalBatch = batch.filter(r => !directQuietIds.has(r.event_id));
-            evalEventIds = evalBatch.map(r => r.event_id);
+            evalBatch = batch;
+            evalEventIds = eventIds;
           } else {
             const activity = directFromUser
               ? '正在查看你的消息'
               : (directFromKickoff ? '正在承接新群开场任务' : '正在承接同伴交接');
             const resolvedMap = new Map();
             for (const id of directMainIds) resolvedMap.set(id, { route: 'main', track: 'normal', activity, fallback: false });
-            for (const id of directQuietIds) resolvedMap.set(id, { route: 'quiet', track: 'normal', activity: null, fallback: false });
             if (needsEvalRoutes.length === 0) {
               await this.commitDecisions(inbox, bot, room, batch, resolvedMap, null, check);
               return;
             }
-            // Mixed batch: preserve directMain/directQuiet decisions and run fast_read only on remaining ambiguous items.
             preResolvedDecisions = resolvedMap;
             evalBatch = needsEvalRoutes;
             evalEventIds = needsEvalRoutes.map(r => r.event_id);
           }
-        } else if (allDirectedToOthers && activeSessions.length === 0 && !selfMainJobEarly && !hasActiveWatches) {
-          const quietDecisions = new Map(eventIds.map(id => [id, { route: 'quiet', track: 'normal', activity: null, fallback: false }]));
-          await this.commitDecisions(inbox, bot, room, batch, quietDecisions, null, check);
-          return;
-        } else if (!selfMainJobEarly && activeSessions.length === 0 && directQuietIds.size > 0 && needsEvalRoutes.length > 0 && !hasActiveWatches) {
-          const resolvedMap = new Map();
-          for (const id of directQuietIds) resolvedMap.set(id, { route: 'quiet', track: 'normal', activity: null, fallback: false });
-          preResolvedDecisions = resolvedMap;
-          evalBatch = needsEvalRoutes;
-          evalEventIds = needsEvalRoutes.map(r => r.event_id);
         }
       }
 
@@ -643,6 +584,7 @@ export class FastReadRuntime {
       let beforeFetchError = null;
       let answer = null;
       let usedAttempt = 0;
+      let toolCallsUsed = 0;
       try {
         const estimate = contextTokens(messages);
 
@@ -653,43 +595,49 @@ export class FastReadRuntime {
           let lease = null;
           try {
             lease = this.platform.acquireModel(context(), { reserve_tokens: estimate + maxTokens });
-            const stream = this.runtime.engine.provider.stream(model, { messages }, {
-              signal: controller.signal,
-              maxTokens,
-              timeoutMs: FAST_READ_TIMEOUT_MS,
-              // #12: Honor configured fast_read thinkingLevel instead of hard-locking to lowestThinkingLevel!
-              reasoning: model.thinkingLevel || lowestThinkingLevel(model),
-              cacheSessionId,
-              usageContext: {
-                purpose: 'fast_read',
-                botId: bot.id,
-                roomId,
-                sessionId: cacheSessionId,
-                runId: attempt === 0 ? fastReadRunId : randomUUID(),
-                chargeAccount: 'host',
-                hostUsageId: lease.id,
-                submittedBy: actor,
-              },
-              beforeFetch: async () => {
-                try {
-                  await this.runtime.checkInstallation();
-                  check();
-                  if (!this.platform.canUseModel(actor, modelSelection.connection_id)) {
-                    throw runtimeFailure('connection_forbidden', 'The fast-read model connection is no longer authorized', 403,
-                      permissionFallback('before_fetch', modelSelection.connection_id));
+            const auxRes = await runAuxModelWithTools({
+              runtime: this.runtime,
+              model,
+              messages,
+              roomId,
+              actor,
+              allowReadOnlyEngine: true,
+              streamOptions: {
+                signal: controller.signal,
+                maxTokens,
+                timeoutMs: FAST_READ_TIMEOUT_MS,
+                // #12: Honor configured fast_read thinkingLevel instead of hard-locking to lowestThinkingLevel!
+                reasoning: model.thinkingLevel || lowestThinkingLevel(model),
+                cacheSessionId,
+                usageContext: {
+                  purpose: 'fast_read',
+                  botId: bot.id,
+                  roomId,
+                  sessionId: cacheSessionId,
+                  runId: attempt === 0 ? fastReadRunId : randomUUID(),
+                  chargeAccount: 'host',
+                  hostUsageId: lease.id,
+                  submittedBy: actor,
+                },
+                beforeFetch: async () => {
+                  try {
+                    await this.runtime.checkInstallation();
+                    check();
+                    if (!this.platform.canUseModel(actor, modelSelection.connection_id)) {
+                      throw runtimeFailure('connection_forbidden', 'The fast-read model connection is no longer authorized', 403,
+                        permissionFallback('before_fetch', modelSelection.connection_id));
+                    }
+                    boundModel(this.runtime.model, modelSelection);
+                  } catch (error) {
+                    beforeFetchError = error;
+                    throw error;
                   }
-                  boundModel(this.runtime.model, modelSelection);
-                } catch (error) {
-                  beforeFetchError = error;
-                  throw error;
-                }
+                },
               },
             });
-            answer = await stream.result();
-            const tokens = answer?.generationBudget?.input == null || answer?.generationBudget?.output == null
-              ? undefined
-              : answer.generationBudget.input + answer.generationBudget.output;
-            lease.finish({ tokens, outcome: answer?.stopReason || 'unknown' });
+            answer = auxRes.message;
+            toolCallsUsed = auxRes.toolCallsUsed || 0;
+            lease.finish({ tokens: auxRes.totalTokens, outcome: answer?.stopReason || 'unknown' });
           } catch (error) {
             lease?.finish({ outcome: 'failed' });
             const effectiveErr = beforeFetchError || error;
@@ -756,9 +704,9 @@ export class FastReadRuntime {
         }
       }
 
-      // Commit to FastReadTrack ONLY when: first-attempt clean parse, all evaluated items actually committed,
-      // same epoch & auth stamp still valid, and resulting track fits within 10K token budget.
-      if (parsed.ok && usedAttempt === 0 && allEvalCommitted && trackPlan && !controller.signal.aborted) {
+      // Commit to FastReadTrack ONLY when: first-attempt clean 1-turn parse (no intermediate tool loop),
+      // all evaluated items actually committed, same epoch & auth stamp still valid, and resulting track fits budget.
+      if (parsed.ok && usedAttempt === 0 && toolCallsUsed === 0 && allEvalCommitted && trackPlan && !controller.signal.aborted) {
         const latestRoom = this.platform.room.room(roomId, bot.id);
         const latestAuth = resolveFastReadAuthAndWorkspace(this.platform, bot.id, latestRoom, modelSelection.connection_id);
         if (latestAuth.authStamp !== trackPlan.authStamp || (namingContext && parsed.naming?.roomTitle)) {
@@ -891,11 +839,9 @@ export class FastReadRuntime {
           resolvedResearchTrack = 'deep';
           resolvedResearchBackend = 'engine';
         } else {
-          const batchTexts = batch.map(r => String(r.event?.text || msgById?.get?.(r.event_id)?.content || '')).join('\n');
           const hasAttachedWs = roomHasInspectableAttachedWorkspace(this.platform, roomId);
-          const mentionsCode = /\b(?:repo|src|code|bug|stack|error|diff|commit|branch|build|test|api|schema|function|class|\.mjs|\.js|\.ts|\.py|\.swift|\.kt|\.rs|\.cpp)\b|源码|代码|仓库|架构|重构|报错|排查|接口|文件|工程/i.test(batchTexts);
-          const needsCodeInspection = hasAttachedWs && mentionsCode;
-          const originalsToInspect = needsCodeInspection ? ['workspace_code'] : (hasImages ? ['attachments'] : []);
+          const needsCodeInspection = hasAttachedWs;
+          const originalsToInspect = hasAttachedWs ? ['workspace_code'] : (hasImages ? ['attachments'] : []);
           const target = this.platform.models?.resolveDeepTrack?.(liveBot, {
             roomId,
             hasWorkspace: hasAttachedWs,
@@ -1009,11 +955,12 @@ export class FastReadRuntime {
       for (const eventId of mainEventIds) {
         this.platform.room?.ackMessage?.(roomId, eventId, bot.id, '收到');
       }
-      const deepDefaultActivity = resolvedDeepBackend === 'engine' && Boolean(liveRoom?.attached_workspaces?.length)
+      const anyDeep = resolvedMainTrack === 'deep' || resolvedResearchTrack === 'deep';
+      const deepDefaultActivity = resolvedResearchBackend === 'engine' && Boolean(liveRoom?.attached_workspaces?.length)
         ? '正在结合源码深度推演方案'
         : '正在深度推演方案';
-      const displayActivity = resolvedTrack === 'deep'
-        ? (plannedActivity && /深|推演|方案|架构/.test(plannedActivity) ? plannedActivity : deepDefaultActivity)
+      const displayActivity = anyDeep
+        ? (plannedActivity || deepDefaultActivity)
         : (plannedActivity || '正在分析需求');
       this.runtime.setLiveActivity?.(bot.id, roomId, {
         phase: 'planned',

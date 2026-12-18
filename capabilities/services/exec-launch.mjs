@@ -93,7 +93,9 @@ function appendEngineContext(runner, basePayload, env, cognitionQuery, session =
         wsLines.push(`  - ${att.name || att.id} (${att.id}, ${isReadOnlySession || att.write === false ? '只读参考' : '可写'}): ${att.path}`);
       }
       wsLines.push(isReadOnlySession
-        ? '  （当前为研究/只读核查会话：以上正式项目目录严禁修改或写入，临时脚本请放当前 scratch cwd）'
+        ? (isScratchCwd
+          ? '  （当前为研究/只读核查会话：以上正式项目目录严禁修改或写入，临时脚本请放当前 scratch cwd）'
+          : '  （当前为研究/只读核查会话：以上正式项目目录严禁修改或写入；如需写临时排查脚本请自行选临时目录并在完成后清理，勿在正式仓库残留改动）')
         : '  （仅存放干净的项目源码与工程资产，切勿把 Summon 讨论稿、临时脚本或截图放进代码仓）');
     }
     contextBlocks.push(wsLines.join('\n'));

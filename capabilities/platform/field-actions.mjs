@@ -1,5 +1,4 @@
 import { reject } from './contract.mjs';
-import { isLowSignalNudgeMessage } from './cognition-origin.mjs';
 import {
   clearMemberTemporaryFocus, clearMemberWatch, registerMemberWatch, setMemberTemporaryFocus,
 } from '../bot-management/service.mjs';
@@ -72,7 +71,7 @@ function recordIdea(platform, args, actor) {
     room_id: ideaRoomId,
     visibility: args.visibility,
     subject: args.subject,
-    title: args.title || args.summary?.slice(0, 80),
+    title: args.title || args.summary,
     summary: args.summary,
     suggested_action: args.suggested_action,
     blocked_by: args.blocked_by,
@@ -198,14 +197,14 @@ export function manageField(platform, args, context) {
       : (args.source_kind || 'peer_bot');
     const msgId = resolveEventId(args.message_id || args.public_message_id);
     const proposalRec = platform.store?.get?.('cognition-decisions', decisionId) || null;
-    // #01 & #4: Verify real user message (non-nudge, same room, not explicitly bound to another task) or real same-goal completed sample receipt!
+    // #01 & #4: Verify real non-empty user message (same room, not explicitly bound to another task) or real same-goal completed sample receipt
     let verifiedUserMessage = null;
     if (sourceKind === 'user_decision' && actor.kind !== 'user') {
       const msg = msgId ? (platform.room?.getMessage?.(msgId) || platform.store?.get?.('messages', msgId)) : null;
       const msgTaskId = msg?.taskId || msg?.task_id || null;
       const differentTask = Boolean(proposalRec?.goal_id && msgTaskId && msgTaskId !== proposalRec.goal_id);
-      const isPureNudge = msg ? (isLowSignalNudgeMessage(msg.content || '') && !msg.promptResponse) : false;
-      if (msg && msg.senderId === 'user' && msg.roomId === roomId && !differentTask && !isPureNudge) {
+      const hasBody = Boolean(msg && (String(msg.content || '').trim() || msg.promptResponse || (Array.isArray(msg.attachments) && msg.attachments.length > 0)));
+      if (msg && msg.senderId === 'user' && msg.roomId === roomId && !differentTask && hasBody) {
         verifiedUserMessage = { id: msg.id, room_id: msg.roomId, sender_id: msg.senderId, created_at: msg.createdAt };
       }
     }

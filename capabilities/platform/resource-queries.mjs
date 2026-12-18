@@ -82,7 +82,7 @@ function goalDrivenCapabilitySearch(platform, rawQuery, context = null) {
     const webOk = supportsSearchSource(conn, 'web') && cp?.native_tools?.web_search?.status !== 'unsupported';
     const xOk = supportsSearchSource(conn, 'x') && cp?.native_tools?.x_search?.status !== 'unsupported';
     if (webOk) {
-      const { score, matchedTerm } = scoreText(`web_search 联网 搜索 网页 检索 ${conn.id} ${conn.name} ${conn.provider || ''}`, `${conn.model || ''} search web news realtime`);
+      const { score, matchedTerm } = scoreText(`web_search ${conn.id} ${conn.name} ${conn.provider || ''}`, `${conn.model || ''} search web`);
       if (score > 0) {
         candidates.push({
           kind: 'capability',
@@ -93,13 +93,13 @@ function goalDrivenCapabilitySearch(platform, rawQuery, context = null) {
           status: cp?.native_tools?.web_search?.status === 'supported' ? 'verified' : 'ready',
           connection_id: conn.id,
           invoke: `web_search({ query: "...", source: "web", connection: "${conn.id}" })`,
-          evidence: excerptFor(`直连网页检索，连接 ${conn.id}（${conn.name} / ${conn.model}）`, matchedTerm),
+          evidence: excerptFor(`${conn.id} (${conn.name} / ${conn.model})`, matchedTerm),
           _score: score + 1.5,
         });
       }
     }
     if (xOk) {
-      const { score, matchedTerm } = scoreText(`x_search twitter x 推特 推文 原帖 实时 动态 grok ${conn.id} ${conn.name}`, `${conn.model || ''} x.com tweets posts`);
+      const { score, matchedTerm } = scoreText(`x_search twitter x grok ${conn.id} ${conn.name}`, `${conn.model || ''} x.com posts`);
       if (score > 0) {
         candidates.push({
           kind: 'capability',
@@ -110,7 +110,7 @@ function goalDrivenCapabilitySearch(platform, rawQuery, context = null) {
           status: cp?.native_tools?.x_search?.status === 'supported' ? 'verified' : 'ready',
           connection_id: conn.id,
           invoke: `web_search({ query: "...", source: "x", connection: "${conn.id}" })`,
-          evidence: excerptFor(`直连 X (Twitter) 原帖检索，连接 ${conn.id}（${conn.name} / ${conn.model}）`, matchedTerm),
+          evidence: excerptFor(`${conn.id} (${conn.name} / ${conn.model})`, matchedTerm),
           _score: score + 2.0,
         });
       }
@@ -180,58 +180,64 @@ function goalDrivenCapabilitySearch(platform, rawQuery, context = null) {
     }
   }
 
-  // 6. Host Living Experience (preferences & operational lessons)
-  const expText = readHostExperience(platform.dataRoot).content.trim();
+  // 6. Host Living Experience (collect ALL matching entries; never stop on first line)
+  const expSnap = readHostExperience(platform.dataRoot);
+  const expText = expSnap.content.trim();
   if (expText) {
+    let expIdx = 0;
     for (const line of expText.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'))) {
-      const { score, matchedTerm } = scoreText(line);
+      expIdx++;
+      const { score } = scoreText(line);
       if (score >= 2.5) {
         candidates.push({
           kind: 'capability',
           source: 'host_experience',
-          id: 'host-experience.md',
+          id: `host-experience.md#${expIdx}`,
           name: '本机活经验',
+          file_path: expSnap.file_path,
           runtime_shape: 'knowledge',
           status: 'active',
           invoke: 'read({ ref: { kind: "user", id: "user" }, path: "host-experience.md" })',
-          evidence: excerptFor(line, matchedTerm),
+          evidence: line,
           _score: score + 0.6,
         });
-        break;
       }
     }
   }
 
-  // 7. Current Room Project Playbook (if invoked inside a Room or Room-owned Session)
+  // 7. Current Room Project Playbook (collect ALL matching entries; never stop on first line)
   const currentRoomId = context?.conversation?.space?.kind === 'room'
     ? context.conversation.space.id
     : (context?.session?.origin_room?.id ?? null);
   if (currentRoomId) {
-    const roomPlaybook = readRoomMemory(platform.dataRoot, currentRoomId).content.trim();
+    const roomSnap = readRoomMemory(platform.dataRoot, currentRoomId);
+    const roomPlaybook = roomSnap.content.trim();
     if (roomPlaybook) {
       const roomName = platform.store.get('rooms', currentRoomId)?.name || '当前群';
+      let lineIdx = 0;
       for (const line of roomPlaybook.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'))) {
-        const { score, matchedTerm } = scoreText(line);
+        lineIdx++;
+        const { score } = scoreText(line);
         if (score >= 2.0) {
           candidates.push({
             kind: 'capability',
             source: 'project_memory',
-            id: 'room-playbook',
+            id: `room-playbook#${lineIdx}`,
             name: `项目活规矩（${roomName}）`,
+            file_path: roomSnap.file_path,
             runtime_shape: 'knowledge',
             status: 'active',
             invoke: 'read({ ref: { kind: "room" }, path: "playbook.md" })',
-            evidence: excerptFor(line, matchedTerm),
+            evidence: line,
             _score: score + 1.0,
           });
-          break;
         }
       }
     }
   }
 
   candidates.sort((a, b) => b._score - a._score || a.id.localeCompare(b.id));
-  return candidates.slice(0, 8).map(({ _score, ...rest }) => rest);
+  return candidates.map(({ _score, ...rest }) => rest);
 }
 
 function sessionReceiptPreview(platform, session, context) {
@@ -258,7 +264,7 @@ function sessionReceiptPreview(platform, session, context) {
     if (typeof callOut.text === 'string') texts.push(callOut.text);
     if (typeof callOut.stdout === 'string') texts.push(callOut.stdout);
   }
-  return texts.join('\n').slice(0, 8000);
+  return texts.join('\n');
 }
 
 function searchableTexts(platform, kind, item, context) {
@@ -372,9 +378,10 @@ export async function find(platform, { kind, scope, query, cursor }, context) {
     case 'capability': {
       if (hasQuery) {
         const unified = goalDrivenCapabilitySearch(platform, query, context);
+        const pagedCaps = page(unified, cursor, pageLimit);
         return {
-          items: unified,
-          next_cursor: null,
+          ...pagedCaps,
+          total: unified.length,
           ...(unified.length ? {} : { hint: '当前本机能力、活经验与本项目活规矩中未命中该目标；可按需用 exec 只读探测本机 PATH/环境，或告知用户具体缺失环节。' }),
         };
       }

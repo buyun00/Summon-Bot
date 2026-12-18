@@ -27,6 +27,7 @@ export function createCallRouting({
   });
   const calls = new Calls({
     store,
+    dataRoot: manager?.dataRoot || null,
     deliver(event, waits, matchWakeups) {
       for (const botId of new Set(waits.map(wait => wait.bot_id))) retainUndelivered(event, botId);
       deliveries.queueEvent(event, waits, matchWakeups);

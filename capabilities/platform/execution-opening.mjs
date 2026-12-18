@@ -49,7 +49,9 @@ export function assertCanStart(executions, target, context) {
     if (boundary && !boundary.allowed) {
       reject(boundary.code || 'proposal_review_pending', boundary.reason, 409, boundary);
     }
+    return boundary?.notices || [];
   }
+  return [];
 }
 
 export function prepareEngineInput(executions, session, args) {
@@ -129,19 +131,22 @@ export function withSessionResources(executions, prepared, matBatch, context) {
       const snap = executions.platform.cognitionResolver.writeSessionSnapshotFile(session, packet);
       if (snap?.path) basePayload.cognition_snapshot_path = snap.path;
       basePayload.goal_revision = deliveredRev;
-      // Inject concise three-layer handoff highlights directly so ADE cannot miss rejected approaches, unsettled choices, or first_feedback_point
+      // Inject complete three-layer handoff highlights in latest-first order (never drop newest via .slice(-3)!)
       const handoffLines = [];
       if (packet.first_feedback_point) {
         handoffLines.push(`- 首个可见反馈点：${packet.first_feedback_point}`);
       }
       if (Array.isArray(packet.validated_direction) && packet.validated_direction.length) {
-        handoffLines.push(`- 已认可的方向：${packet.validated_direction.slice(-3).map(v => v.choice).join('；')}`);
+        handoffLines.push(`- 已认可的方向：${packet.validated_direction.map(v => v.choice).join('；')}`);
       }
       if (Array.isArray(packet.unsettled_choices) && packet.unsettled_choices.length) {
-        handoffLines.push(`- 尚未确定的选择（勿先按单边假设全面铺开）：${packet.unsettled_choices.slice(-3).map(u => `${u.choice}[${u.status}]`).join('；')}`);
+        handoffLines.push(`- 尚未确定的选择：${packet.unsettled_choices.map(u => `${u.choice}[${u.status}]`).join('；')}`);
       }
       if (Array.isArray(packet.rejected_approaches) && packet.rejected_approaches.length) {
-        handoffLines.push(`- 已被否决/撤销的做法（避免重复，如与上游建议冲突以用户原话与否定记录为准）：${packet.rejected_approaches.slice(-3).map(r => `${r.choice || r.summary}${r.reason ? `(${r.reason})` : ''}`).join('；')}`);
+        handoffLines.push(`- 已被否决/撤销的做法（避免重复，如与上游建议冲突以用户原话与否定记录为准）：${packet.rejected_approaches.map(r => `${r.choice || r.summary}${r.reason ? `(${r.reason})` : ''}`).join('；')}`);
+      }
+      if (snap?.path) {
+        handoffLines.push(`- 完整无截断一手原话与上下文快照：${snap.path}`);
       }
       if (handoffLines.length && typeof basePayload.text === 'string' && !basePayload.text.includes('[三层交接与反馈要点]')) {
         basePayload.text = `${basePayload.text}\n\n[三层交接与反馈要点]\n${handoffLines.join('\n')}\n- 交付回传时请标明实际验证过的效果、已知缺口和仍待判断的地方，不只回报退出码 0。`;
@@ -184,18 +189,22 @@ export function piInput(executions, session, context, execInput) {
       task: linkedTask,
       roomId: session.origin_room?.id || null,
       goalRevision: session.goal_revision || linkedTask?.goal_revision || 1,
-      budgetChars: 3200,
     });
+    const snap = executions.platform.cognitionResolver.writeSessionSnapshotFile(session, packet);
     if (packet.user_originals.length || packet.active_constraints.length || packet.unavailable_refs.length) {
-      const origLines = packet.user_originals.slice(-4).map(u => `- [${u.message_id?.slice(0, 8)}] ${u.text.slice(0, 260)}`);
-      const conLines = packet.active_constraints.slice(-6).map(c => `- ${c.text}`);
-      const note = [
+      const origLines = packet.user_originals.map(u => `- [${u.message_id?.slice(0, 8)}] ${u.text}`);
+      const conLines = packet.active_constraints.map(c => `- ${c.text}`);
+      const rawNote = [
         '[平台一手需求与生效约束]',
         ...(origLines.length ? ['用户原话：', ...origLines] : []),
         ...(conLines.length ? ['当前生效约束：', ...conLines] : []),
         ...(packet.attachments.has_more ? [`附件分页：共 ${packet.attachments.total} 项（当前批次 ${packet.attachments.items.length} 项），剩余项可按需查阅，勿跳过后宣称已核对。`] : []),
         ...(packet.unavailable_refs.length ? [`不可读材料：${packet.unavailable_refs.map(u => `${u.kind}:${u.id || u.path}(${u.reason})`).join('、')}`] : []),
+        ...(snap?.path ? [`完整一手原话快照文件：${snap.path}`] : []),
       ].join('\n');
+      const note = rawNote.length > 24000 && snap?.path
+        ? `[平台一手需求与生效约束]\n用户原话共 ${packet.user_originals.length} 条、生效约束共 ${packet.active_constraints.length} 条，因体量较大已完整落盘（零截断），请直接读取：${snap.path}`
+        : rawNote;
       if (typeof execInput === 'string') execInput = `${execInput}\n\n${note}`;
       else if (execInput && typeof execInput === 'object' && !Array.isArray(execInput)) {
         execInput = { ...execInput, text: `${execInput.text || ''}\n\n${note}` };
@@ -222,7 +231,7 @@ export function shellInput(args, execInput) {
   return execInput;
 }
 
-export function openingReceipt(executions, target, context, call, facts) {
+export function openingReceipt(executions, target, context, call, facts, proposalNotices = []) {
   const updated = executions.record(target);
   const isAsyncActive = ['running', 'submitted', 'opening'].includes(facts.status);
   let workspace_occupancy_notice = null;
@@ -257,6 +266,7 @@ export function openingReceipt(executions, target, context, call, facts) {
     target,
     call_id: call.id,
     ...(workspace_occupancy_notice ? { workspace_occupancy_notice } : {}),
+    ...(Array.isArray(proposalNotices) && proposalNotices.length ? { proposal_notices: proposalNotices } : {}),
     ...(isAsyncActive && context.actor.kind === 'bot' ? {
       next_step: '后台会话已启动，完成会自动唤醒并推回执；若本轮无其他消息或派单动作，勿调 read(session) 轮询，直接结束本轮等待（下次派单可直接带 end_turn:true 省一轮）。',
     } : {}),

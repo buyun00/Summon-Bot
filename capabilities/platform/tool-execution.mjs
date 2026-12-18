@@ -223,11 +223,17 @@ export class ToolExecutor {
     const args = this.toolArguments.normalize(name, rawArgs, context);
     validateTool(name, args);
     if ((name === 'stop_session' || (name === 'send_input' && args.kind === 'reply')) && context.actor.kind === 'user') context.allowDraining = true;
+    const isAuxInvestigation = context.origin?.conversation_kind === 'aux_investigation' || context.conversation?.kind === 'aux_investigation';
+    if (isAuxInvestigation && !readTools.has(name) && name !== 'web_search') {
+      reject('aux_investigation_readonly', 'Auxiliary investigation is limited to read-only investigation tools', 403);
+    }
     if (context.actor.kind === 'bot') {
       if ((context.origin?.conversation_kind === 'fast_read' || context.conversation?.kind === 'fast_read') && !readTools.has(name)) {
         reject('fast_read_readonly', 'Fast-read intake is read-only and cannot execute writable tools', 403);
       }
       if (!readTools.has(name) && !context.call_id) reject('call_id_required', 'A writable invocation requires a host call ID', 400);
+      this.authority.assertRunAllowed(context);
+    } else if (isAuxInvestigation) {
       this.authority.assertRunAllowed(context);
     }
     if (!readTools.has(name) && this.isDraining() && !(context.actor.kind === 'user' && (name === 'send' || context.allowDraining))) {

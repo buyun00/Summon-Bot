@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { modelError } from '../../bot/src/agent/connections.mjs';
 import { redactData } from '../shared/redaction.mjs';
 import { keyOf, reject, sameIdentity } from './contract.mjs';
@@ -45,43 +47,71 @@ function slimOrigin(origin) {
   };
 }
 
-function capHeadTailText(text, maxChars = 4096) {
-  if (typeof text !== 'string' || text.length <= maxChars) return text;
-  const head = Math.floor(maxChars * 0.35);
-  const tail = maxChars - head;
-  return `${text.slice(0, head)}\n...[truncated ${text.length - maxChars} chars]...\n${text.slice(-tail)}`;
+function countLines(text) {
+  if (typeof text !== 'string' || !text.length) return 0;
+  let n = 1;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) n++;
+  return n;
 }
 
-export function slimReceiptOutput(output, maxChars = 4096) {
+function spillReceiptText(spillDir, callId, suffix, body) {
+  if (!spillDir || typeof body !== 'string') return null;
+  try {
+    mkdirSync(spillDir, { recursive: true });
+    const safeId = String(callId || 'call').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 36) || 'call';
+    const target = join(spillDir, `receipt-${safeId}-${suffix}-${randomUUID().slice(0, 8)}.txt`);
+    writeFileSync(target, body, 'utf8');
+    return target;
+  } catch {
+    return null;
+  }
+}
+
+export function slimReceiptOutput(output, maxChars = 24_000, { spillDir = null, callId = null } = {}) {
   if (output === null || output === undefined) return output;
-  if (typeof output === 'string') return capHeadTailText(output, maxChars);
+  if (typeof output === 'string') {
+    if (output.length <= maxChars) return output;
+    const filePath = spillReceiptText(spillDir, callId, 'text', output);
+    if (!filePath) return output;
+    const totalLines = countLines(output);
+    return {
+      output_file: filePath,
+      total_chars: output.length,
+      total_lines: totalLines,
+      note: `完整输出共 ${output.length} 字符 / ${totalLines} 行，已无损落盘至 ${filePath}；请使用 read 或 exec 读取全文。`,
+    };
+  }
   if (typeof output !== 'object' || Array.isArray(output)) return output;
   const next = { ...output };
   if (typeof next.text === 'string' && next.text.length > maxChars) {
-    next.total_chars ??= next.text.length;
-    next.text = capHeadTailText(next.text, maxChars);
-    next.truncated = true;
+    const filePath = spillReceiptText(spillDir, callId, 'text', next.text);
+    if (filePath) {
+      const totalChars = next.text.length;
+      const totalLines = countLines(next.text);
+      delete next.text;
+      next.output_file = filePath;
+      next.total_chars = totalChars;
+      next.total_lines = totalLines;
+      next.note = next.note || `完整输出共 ${totalChars} 字符 / ${totalLines} 行，已无损落盘至 ${filePath}；请使用 read 或 exec 读取全文。`;
+    }
   }
   if (typeof next.stdout === 'string' && next.stdout.length > maxChars) {
-    next.stdout = capHeadTailText(next.stdout, maxChars);
-    next.truncated = true;
+    const filePath = spillReceiptText(spillDir, callId, 'stdout', next.stdout);
+    if (filePath) {
+      next.stdout_file = filePath;
+      next.stdout_total_chars = next.stdout.length;
+      next.stdout_total_lines = countLines(next.stdout);
+      delete next.stdout;
+    }
   }
-  if (typeof next.stderr === 'string' && next.stderr.length > 2048) {
-    next.stderr = next.stderr.slice(-2048);
-    next.truncated = true;
-  }
-  const serialized = JSON.stringify(next);
-  if (serialized.length > maxChars + 2048) {
-    return {
-      ...(typeof next.text === 'string' ? { text: capHeadTailText(next.text, maxChars) } : {}),
-      ...(typeof next.stderr === 'string' ? { stderr: next.stderr.slice(-2048) } : {}),
-      ...(next.log_op_id ? { log_op_id: next.log_op_id } : {}),
-      ...(next.status ? { status: next.status } : {}),
-      ...(next.code ? { code: next.code } : {}),
-      ...(next.error ? { error: String(next.error).slice(0, 1024) } : {}),
-      truncated: true,
-      total_chars: next.total_chars ?? serialized.length,
-    };
+  if (typeof next.stderr === 'string' && next.stderr.length > maxChars) {
+    const filePath = spillReceiptText(spillDir, callId, 'stderr', next.stderr);
+    if (filePath) {
+      next.stderr_file = filePath;
+      next.stderr_total_chars = next.stderr.length;
+      next.stderr_total_lines = countLines(next.stderr);
+      delete next.stderr;
+    }
   }
   return next;
 }
@@ -181,8 +211,9 @@ export function errorResult(error) {
 }
 
 export class Calls {
-  constructor({ store, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner, resolveMessage, onSilentSettle }) {
-    Object.assign(this, { store, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner, resolveMessage, onSilentSettle });
+  constructor({ store, dataRoot = null, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner, resolveMessage, onSilentSettle }) {
+    Object.assign(this, { store, dataRoot, deliver, canReadTarget, spaceFor, sessionMeta, inSharedRoom, resolveTargetOwner, resolveMessage, onSilentSettle });
+    this.spillDir = dataRoot ? join(dataRoot, 'capabilities', 'tool-spills') : null;
     this._settledWaitWrites = 0;
     store.db.exec(`CREATE INDEX IF NOT EXISTS platform_unfinished_calls ON records(json_extract(data,'$.origin.conversation_id'),created_at)
       WHERE kind='platform-calls' AND json_extract(data,'$.status') IN ('prepared','submitted','unknown');
@@ -441,8 +472,8 @@ export class Calls {
   }
 
   saveReceiptEvent(call, receipt, target, position) {
-    const output = slimReceiptOutput(receipt.output, 12_288);
-    const errorText = typeof receipt.error === 'string' && receipt.error.length > 2048 ? receipt.error.slice(0, 2048) : receipt.error;
+    const output = slimReceiptOutput(receipt.output, 24_000, { spillDir: this.spillDir, callId: call.id });
+    const errorText = receipt.error;
     const result = { kind: 'call', id: call.id, status: receipt.status, target, output,
       native: receipt.native, safe_to_disconnect: receipt.safe_to_disconnect,
       ...(receipt.input_status ? { input_status: receipt.input_status } : {}),
@@ -544,7 +575,7 @@ export class Calls {
       const terminal = receiptOutcomes.has(receipt.status);
       const canAdvance = mayAdvanceReceipt(call, receipt.status);
       if (canAdvance) this.store.save(callRecords, { id, status: terminal ? receipt.status : 'submitted', safe_to_disconnect: receipt.safe_to_disconnect,
-        result: { ...event.result, output: slimReceiptOutput(event.result?.output, 4096), event: { kind: 'event', id: event.id } }, result_ref: { kind: 'event', id: event.id },
+        result: { ...event.result, output: slimReceiptOutput(event.result?.output, 24_000, { spillDir: this.spillDir, callId: call.id }), event: { kind: 'event', id: event.id } }, result_ref: { kind: 'event', id: event.id },
         receipt_time: event.time });
       const waits = canAdvance ? call.return_refs.map(waitId => this.store.get(waitRecords, waitId)).filter(wait => wait &&
         (wait.status !== 'inline' || call.status === 'unknown' || terminal && event.target?.kind === 'session')) : [];

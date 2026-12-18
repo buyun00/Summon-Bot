@@ -620,7 +620,7 @@ export class WebhookManager {
         ? {
             kind: 'relay',
             title: webhook.name,
-            summary: text.slice(0, 1200),
+            summary: text,
             badge: '通知',
             source_room_id: room.id,
             source_room_name: webhook.name,
@@ -640,14 +640,22 @@ export class WebhookManager {
         },
       );
       if (!isHubRoom && !this.platform.nerves?.isQuietHours?.()) {
-        const urgent = /(告警|故障|掉线|报错|失败|异常|紧急)/u.test(text);
-        const muted = this.platform.isSurfaceMuted?.([room.name, webhook.name], { urgent });
+        const sev = String(safePayload?.severity || safePayload?.level || safePayload?.priority || '').trim().toLowerCase();
+        const urgent = Boolean(
+          safePayload?.urgent === true
+          || ['critical', 'error', 'urgent', 'high', 'alert', 'fatal', 'p0', 'p1'].includes(sev),
+        );
+        const muted = this.platform.isSurfaceMuted?.([room.name, webhook.name], {
+          urgent,
+          sourceRoomId: room.id,
+          sourceKey: `webhook:${webhook.id}`,
+        });
         if (!muted) {
           try {
             this.platform.surfaceToSummon({
               kind: 'relay',
               title: webhook.name,
-              summary: text.slice(0, 320),
+              summary: text,
               ...(urgent ? { badge: '告警', urgent: true } : {}),
               sourceRoomId: room.id,
               sourceRoomName: room.name,

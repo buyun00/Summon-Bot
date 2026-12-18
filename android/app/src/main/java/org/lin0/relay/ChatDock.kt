@@ -78,9 +78,7 @@ internal fun ChatRoomContext.rememberPrompts(visibleMessages: List<SummonMessage
     val waitingUserTask = remember(roomTasks, room?.isArchived) {
         if (room?.isArchived == true) null
         else roomTasks.firstOrNull { t ->
-            t.isWaiting && !t.isGateLocked && t.effectiveRuntimeStatus == null &&
-                Regex("(用户|拍板|确认|回复|回答|选择|授权|审批|点头|等你|待你|决定|意见)")
-                    .containsMatchIn(t.waitingReason.orEmpty())
+            t.isWaiting && !t.isGateLocked && t.effectiveRuntimeStatus == null && t.isAwaitingUser
         }
     }
     val isAwaitingReply = unansweredStructuredPrompts.isEmpty() && pendingInputExecutions.isEmpty() &&

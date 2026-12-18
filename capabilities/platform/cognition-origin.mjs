@@ -1,35 +1,18 @@
 import { redactText } from './cognition-evidence.mjs';
 
-const PURE_PUNCT_RE = /^[\s?？!！.。,，…~～\-_+=·]+$/u;
-const LOW_SIGNAL_NUDGE_RE = /^(?:[?？!！….\s]*|(?:在吗|还在吗|进度|进度呢|到哪了|到哪一步了|好了吗|好了没|弄好了吗|做完了吗|快点|快一点|加快|加速|催一下|催催|继续|接着来|接着做|并行|加并行|开几个并行|并行几个|有几个并行|当前并行|status|ping|update|progress|continue|go on|faster|hurry)[?？!！。.\s]*)$/iu;
-const CORRECTION_CUE_RE = /(?:不要|别用|别做|取消|停一下|暂停|先停|改用|改成|换成|不是这个|不对|方向不对|重做|推翻|否决|去掉|删掉|别走|stop|cancel|don't|do not|instead|reject|wrong)/iu;
-
-export function isLowSignalNudgeMessage(text) {
-  const trimmed = String(text || '').trim();
-  if (!trimmed) return true;
-  if (PURE_PUNCT_RE.test(trimmed)) return true;
-  if (trimmed.length <= 24 && LOW_SIGNAL_NUDGE_RE.test(trimmed)) return true;
-  return false;
-}
-
 export function isSubstantiveUserMessage(msg) {
   if (!msg || msg.senderId !== 'user') return false;
   if (Array.isArray(msg.attachments) && msg.attachments.length > 0) return true;
   if (msg.promptResponse) return true;
-  return !isLowSignalNudgeMessage(msg.content || msg.text || '');
-}
-
-export function isCorrectionOrStopMessage(msg) {
-  if (!msg || msg.senderId !== 'user') return false;
-  return CORRECTION_CUE_RE.test(String(msg.content || msg.text || ''));
+  return Boolean(String(msg.content || msg.text || '').trim());
 }
 
 export function isDegradedOriginalSnapshot(snap) {
   if (!snap || typeof snap !== 'object') return true;
   if (snap.sender_id && snap.sender_id !== 'user') return true;
   const hasAttachments = Array.isArray(snap.attachments) && snap.attachments.length > 0;
-  if (hasAttachments) return false;
-  return isLowSignalNudgeMessage(snap.text || '');
+  if (hasAttachments || snap.prompt_response) return false;
+  return !String(snap.text || '').trim();
 }
 
 export function buildOriginalRequestSnapshot(originMessage, fallbackCreatedAt = null, nowIso = new Date().toISOString()) {
@@ -37,9 +20,9 @@ export function buildOriginalRequestSnapshot(originMessage, fallbackCreatedAt = 
   return {
     message_id: originMessage.id,
     sender_id: originMessage.senderId || 'user',
-    text: redactText(originMessage.content || originMessage.text || '', 2000),
+    text: redactText(originMessage.content || originMessage.text || ''),
     attachments: Array.isArray(originMessage.attachments)
-      ? originMessage.attachments.map(a => ({ id: a.id, name: a.name, mimeType: a.mimeType })).slice(0, 32)
+      ? originMessage.attachments.map(a => ({ id: a.id, name: a.name, mimeType: a.mimeType }))
       : [],
     ...(originMessage.promptResponse ? { prompt_response: originMessage.promptResponse } : {}),
     observed_at: originMessage.createdAt || fallbackCreatedAt || nowIso,
@@ -165,11 +148,9 @@ export function resolveGoalOrigins(store, {
   });
 
   const substantiveUserMessages = [];
-  const correctionMessages = [];
   for (const m of windowMessages) {
     if (m.senderId !== 'user') continue;
     if (isSubstantiveUserMessage(m)) substantiveUserMessages.push(m);
-    if (isCorrectionOrStopMessage(m)) correctionMessages.push(m);
   }
 
   const original_request_gap = !goalOriginMessage;
@@ -182,6 +163,5 @@ export function resolveGoalOrigins(store, {
     gap_reason: original_request_gap ? 'no_substantive_user_origin_in_room' : null,
     window_messages: windowMessages,
     substantive_user_messages: substantiveUserMessages,
-    correction_messages: correctionMessages,
   };
 }

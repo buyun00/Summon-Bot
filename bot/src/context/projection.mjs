@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { botMaintenanceRoomId, defaultPublicDuty, eggbotRole, groupLeadRole, isBuiltinSystemRoom, summonHubRoomId } from '../../../capabilities/bot-management/roles.mjs';
 import { mediaKindOf } from '../../../capabilities/shared/media-image.mjs';
 import { repairTranscript } from './recovery.mjs';
@@ -307,7 +310,7 @@ export function projectRoomInputs({ events, roomId, userName, store, boundary, v
       id: memberId,
       name: memberBot?.name || memberId,
       role: memberBot?.built_in_role?.id || 'default',
-      ...(publicDuty ? { duty: publicDuty.slice(0, 28) } : {}),
+      ...(publicDuty ? { duty: publicDuty } : {}),
     };
   });
   const { resolvedMentions, fallbackRequests, incomingDetails } = collectRoomInputDetails(events, roomMembers, store);
@@ -330,7 +333,7 @@ export function projectRoomInputs({ events, roomId, userName, store, boundary, v
         .map(b => ({
           id: b.id,
           name: b.name || b.id,
-          duty: (b.public_duty || defaultPublicDuty(b) || '').slice(0, 72),
+          duty: b.public_duty || defaultPublicDuty(b) || '',
         }))
     : [];
   const pointer = {
@@ -452,12 +455,27 @@ export function transcriptPage(entries, cursor, limit, following = null, options
 
 export const DEFAULT_TOOL_OBSERVATION_LIMIT = 256_000;
 
+let defaultToolSpillDir = null;
+
+export function setToolSpillRoot(dataRoot) {
+  if (typeof dataRoot === 'string' && dataRoot.trim()) {
+    defaultToolSpillDir = join(dataRoot.trim(), 'capabilities', 'tool-spills');
+  }
+}
+
+function countTextLines(text) {
+  if (typeof text !== 'string' || !text.length) return 0;
+  let n = 1;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) n++;
+  return n;
+}
+
 export function toolObservationLimitFor(contextWindow) {
   if (!Number.isSafeInteger(contextWindow) || contextWindow <= 0) return DEFAULT_TOOL_OBSERVATION_LIMIT;
   return Math.max(DEFAULT_TOOL_OBSERVATION_LIMIT, Math.min(512_000, Math.floor(contextWindow * 0.6)));
 }
 
-export function toolObservation(callId, value, isError = false, limit = DEFAULT_TOOL_OBSERVATION_LIMIT) {
+export function toolObservation(callId, value, isError = false, limit = DEFAULT_TOOL_OBSERVATION_LIMIT, options = {}) {
   const raw = JSON.stringify(value ?? null);
   if (raw.length <= limit) return { content: [{ type: 'text', text: raw }], details: value, isError };
 
@@ -470,7 +488,6 @@ export function toolObservation(callId, value, isError = false, limit = DEFAULT_
       can_steer: value.can_steer, can_continue: value.can_continue,
       ...(value.pending_requests?.length ? { pending_requests: value.pending_requests } : {}),
     } : undefined;
-  const executionLength = execution ? JSON.stringify(execution).length : 0;
   if (execution && Array.isArray(value.messages) && (value.transcript_page || value.engine === 'pi' || kind === 'conversation') &&
       value.messages.every(item => typeof item?.run_id === 'string' && typeof item.id === 'string')) {
     const page = value.transcript_page ? { messages: value.messages, next_cursor: value.next_cursor } :
@@ -478,11 +495,58 @@ export function toolObservation(callId, value, isError = false, limit = DEFAULT_
     const details = { ...execution, status: value.status, ...page, result_ref: { kind: 'call', id: callId }, transcript_page: true };
     return { content: [{ type: 'text', text: JSON.stringify(details) }], details, isError };
   }
-  const previewLimit = Math.max(0, limit - executionLength);
+
+  // Spill oversized observation intact to a full readable file on disk instead of returning a lossy truncated preview!
+  const spillDir = options?.spillDir || defaultToolSpillDir;
+  let spilledFile = null;
+  const totalLines = countTextLines(raw);
+  if (spillDir) {
+    try {
+      mkdirSync(spillDir, { recursive: true });
+      const safeId = String(callId || randomUUID()).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'tool';
+      const uniq = randomUUID().slice(0, 8);
+      const isPureContentObj = value && typeof value === 'object' && !Array.isArray(value)
+        && typeof value.content === 'string' && Object.keys(value).length === 1;
+      const ext = isPureContentObj ? 'txt' : 'json';
+      const body = isPureContentObj ? value.content : JSON.stringify(value, null, 2);
+      const target = join(spillDir, `${safeId}-${uniq}.${ext}`);
+      writeFileSync(target, body, 'utf8');
+      spilledFile = {
+        path: target,
+        total_chars: body.length,
+        total_lines: countTextLines(body),
+      };
+    } catch {}
+  }
+
   const fallbackCursor = value?.next_cursor ?? (kind === 'session' && value?.output !== undefined ? 'output:0' : null);
-  const details = { ...execution, preview: raw.slice(0, previewLimit), characters: raw.length, truncated: true,
-    ...(callId ? { result_ref: { kind: 'call', id: callId } } : {}), status: value?.status, target: value?.target,
-    next_cursor: fallbackCursor, ref: value?.ref, wait_guidance: value?.wait_guidance };
+  const details = spilledFile
+    ? {
+        ...execution,
+        spilled_to_file: true,
+        output_file: spilledFile.path,
+        total_chars: spilledFile.total_chars,
+        total_lines: spilledFile.total_lines,
+        ...(callId ? { result_ref: { kind: 'call', id: callId } } : {}),
+        status: value?.status,
+        target: value?.target,
+        next_cursor: fallbackCursor,
+        ref: value?.ref,
+        wait_guidance: value?.wait_guidance,
+        note: `工具完整返回共 ${spilledFile.total_chars} 字符 / ${spilledFile.total_lines} 行，超过单次内联窗口上限，已完整无截断落盘至 ${spilledFile.path}；请直接通过 read 或 exec 按需查阅完整内容。`,
+      }
+    : {
+        ...execution,
+        characters: raw.length,
+        total_lines: totalLines,
+        ...(callId ? { result_ref: { kind: 'call', id: callId } } : {}),
+        status: value?.status,
+        target: value?.target,
+        next_cursor: fallbackCursor,
+        ref: value?.ref,
+        wait_guidance: value?.wait_guidance,
+        note: '工具返回体量超过单次内联上限，请通过 result_ref / next_cursor 分页读取完整内容。',
+      };
   return { content: [{ type: 'text', text: JSON.stringify(details) }], details, isError };
 }
 
