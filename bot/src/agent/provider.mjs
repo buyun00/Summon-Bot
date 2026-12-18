@@ -144,11 +144,11 @@ export class ModelProvider {
     const output = new AssistantMessageEventStream(), controller = new AbortController();
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
     const deadline = new AbortController(), requestSignal = AbortSignal.any([signal, deadline.signal]);
-    const { timeoutMs: totalWaitMs, onPayload, onProviderStreamEvent, roomCache, cacheSessionId, reasoning: requestedReasoning = null,
+    const { timeoutMs: _ignoredTimeoutMs, onPayload, onProviderStreamEvent, roomCache, cacheSessionId, reasoning: requestedReasoning = null,
       usageContext, beforeFetch, ...streamOptions } = options;
     this.controllers.add(controller);
     const started = Date.now(), secrets = new Set();
-    let record, received, ended = false, wireUsage, usageSource, stageTimer, totalTimer;
+    let record, received, ended = false, wireUsage, usageSource, stageTimer;
     let transportFault, fetchErrorText = '', outputStarted = false;
     let failureTag = `${model.provider}/${model.id}${requestedReasoning !== null ? ` · effort=${requestedReasoning}` : ''}`;
     const waitFor = (phase, ms) => {
@@ -271,7 +271,9 @@ export class ModelProvider {
               !model.baseUrl?.includes(responseModel) && ![...secrets].some(secret => secret && responseModel.includes(secret)) &&
               modelError(responseModel) === responseModel && this.config.redact(responseModel) === responseModel) record.responseModel = responseModel;
         };
-        const maxTokens = Math.min(options.maxTokens ?? model.maxTokens, model.outputTokenLimit ?? model.maxTokens);
+        const maxTokens = Number.isSafeInteger(options.maxTokens) && options.maxTokens > 0
+          ? Math.min(options.maxTokens, model.outputTokenLimit ?? model.maxTokens ?? options.maxTokens)
+          : undefined;
         record = { id: randomUUID(), botId: this.config.botId, ...usageContext,
           purpose: usageContext?.purpose || 'other', provider: connection.kind === 'api' ? connection.provider : connection.kind,
           connectionId: connection.id, billingMode: connection.kind === 'api' ? 'api' : 'subscription',
@@ -286,13 +288,10 @@ export class ModelProvider {
           reasoningStatus: unsupportedLevel ? 'downgraded_unsupported' : (requestedReasoning === 'off' ? 'explicit_off' : requestedReasoning === null ? 'provider_default' : 'pending'),
           turnKind: null,
           pruneStage: usageContext?.pruneStage ?? null,
-          api: model.api, contextWindow: model.contextWindow, requestedOutputTokens: maxTokens,
+          api: model.api, contextWindow: model.contextWindow, requestedOutputTokens: maxTokens ?? null,
           messageCount: context.messages?.length || 0, toolCount: getCurrentTools(normalizeContext(context).messages).length, maxOutputTokens: null };
         persist();
         waitFor('connection', connectionWaitMs);
-        if (totalWaitMs) totalTimer = setTimeout(() => {
-          record.timeoutPhase = 'total-budget'; deadline.abort(timeoutError('total-budget'));
-        }, totalWaitMs);
         let beforeFetchDone = false;
         const recordSentWire = wire => {
           if (!wire) return;
@@ -318,7 +317,7 @@ export class ModelProvider {
           record.sentTopLevelReasoningEffort = wireReasoningEffort(efforts.topLevel);
           persist();
         };
-        const stream = runtime.models.streamSimple(wireModel, context, { ...streamOptions, reasoning, maxTokens, signal: requestSignal,
+        const stream = runtime.models.streamSimple(wireModel, context, { ...streamOptions, reasoning, ...(maxTokens !== undefined ? { maxTokens } : {}), signal: requestSignal,
           // The SDK uses this for its HTTP header wait. Stream lifetime is
           // governed separately by meaningful deltas and the caller's stop.
           timeoutMs: connectionWaitMs + 1000,
@@ -456,7 +455,7 @@ export class ModelProvider {
               if (!record.cost && connection.kind === 'api' && received.usage.cost?.total > 0) record.cost = {
                 min: received.usage.cost.total, max: received.usage.cost.total, currency: 'USD', pricingSource: 'Pi model catalog' };
             }
-            received.generationBudget = { requested: maxTokens, sent: record.maxOutputTokens, contextWindow: model.contextWindow,
+            received.generationBudget = { requested: maxTokens ?? null, sent: record.maxOutputTokens, contextWindow: model.contextWindow,
               input: record.inputTokens, output: record.outputTokens, reasoning: record.reasoningTokens, httpStatus: record.httpStatus || null };
             const turnKind = received.stopReason === 'toolUse' ? 'tool_use'
               : received.stopReason === 'stop' ? 'final_answer'
@@ -499,7 +498,7 @@ export class ModelProvider {
           persist();
           output.push({ type: 'error', reason: failure.stopReason, error: failure });
         }
-      } finally { clearTimeout(stageTimer); clearTimeout(totalTimer); this.controllers.delete(controller); output.end(); }
+      } finally { clearTimeout(stageTimer); this.controllers.delete(controller); output.end(); }
     })();
     return output;
   }

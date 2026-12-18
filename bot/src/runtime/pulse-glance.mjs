@@ -5,13 +5,12 @@ import { defaultPublicDuty, roleNames } from '../../../capabilities/bot-manageme
 import { backoffMinutesFor } from '../../../capabilities/platform/attention-field.mjs';
 import { keyOf } from '../../../capabilities/platform/contract.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
-import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
+import { bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
 import { textMessage } from '../context/projection.mjs';
 import { now, recordKey, runtimeFailure, runtimeRecords as R, botRef } from '../storage/runtime-records.mjs';
 import { runAuxModelWithTools } from './aux-tool-loop.mjs';
 import { extractJsonObject } from './fast-read-decision.mjs';
 
-const PULSE_GLANCE_TIMEOUT_MS = 30_000;
 const MAX_FRESHNESS_MESSAGES = 12;
 
 function buildGlanceSystemPrompt(bot) {
@@ -254,8 +253,6 @@ export class PulseGlanceRuntime {
         allowReadOnlyEngine: true,
         streamOptions: {
           signal: controller.signal,
-          maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 640, reasoningHeadroom: 3584, cap: 4096 }),
-          timeoutMs: PULSE_GLANCE_TIMEOUT_MS,
           reasoning: lowestThinkingLevel(model),
           usageContext: {
             purpose: 'pulse_glance',

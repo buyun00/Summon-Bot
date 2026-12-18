@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { readHostProfile, summarizeMemoryCatalog } from '../../../capabilities/memory/store.mjs';
 import { knowledgeIndexPath } from '../../../capabilities/knowledge/service.mjs';
-import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
+import { bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
 import { textMessage } from '../context/projection.mjs';
 import { runAuxModelWithTools } from './aux-tool-loop.mjs';
 
-const OBSERVER_TIMEOUT_MS = 30_000;
 const SHORT_RUN_BYPASS_MS = 20_000;
 const MIN_FLUSH_GAP_MS = 30_000;
 const RESPONSIVE_FLUSH_GAP_MS = 8_000;
@@ -594,8 +593,6 @@ export class TaskObserver {
         allowReadOnlyEngine: true,
         streamOptions: {
           signal: controller.signal,
-          maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 520, reasoningHeadroom: 3584, cap: 4096 }),
-          timeoutMs: OBSERVER_TIMEOUT_MS,
           reasoning: lowestThinkingLevel(model),
           cacheSessionId,
           usageContext: {

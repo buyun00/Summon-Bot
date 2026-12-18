@@ -27,7 +27,7 @@ const overrides = new Map([
   ['/system-prompt.mjs', "export const buildSystemSections = () => ({ shared: 'policy', identity: 'bot' });"],
   ['/prompt-context.mjs', "export const collectPromptContext = () => ({ newFacts: [], duty: '', currentFolderBundle: {} });"],
   ['/turn-tools.mjs', 'export const getPiWatch = () => null, createTurnTools = () => ({ tools: [], refreshToolProgress() {}, isPiToolsExhausted: () => false });'],
-  ['/model.mjs', "export const boundModel = (_, model) => model, lowestThinkingLevel = () => 'off', auxiliaryOutputBudget = () => 512;"],
+  ['/model.mjs', "export const boundModel = (_, model) => model, lowestThinkingLevel = () => 'off';"],
 ]);
 const hooks = registerHooks({
   resolve(specifier, ctx, next) {

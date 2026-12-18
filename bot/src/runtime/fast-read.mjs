@@ -5,7 +5,7 @@ import { roomHasInspectableAttachedWorkspace } from '../../../capabilities/model
 import { keyOf } from '../../../capabilities/platform/contract.mjs';
 import { wakeupRecords } from '../../../capabilities/platform/delivery.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
-import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
+import { bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
 import { runAuxModelWithTools } from './aux-tool-loop.mjs';
 import { classifyFallbackRoute, extractJsonObject, fallbackDecisions, parseFastReadResponse } from './fast-read-decision.mjs';
 import { contextTokens, textMessage } from '../context/projection.mjs';
@@ -13,10 +13,8 @@ import { now, recordKey, runtimeFailure, runtimeRecords as R, botRef } from '../
 import { buildFastReadRequest, FAST_READ_MAX_TRACK_TOKENS, resolveFastReadAuthAndWorkspace } from './fast-read-request.mjs';
 
 const MAX_BATCH_SIZE = 16;
-const FAST_READ_TIMEOUT_MS = 40_000;
 const FAST_READ_RETRY_DELAY_MS = 1_500;
 const FAST_READ_MAX_RETRIES = 1;
-const PEER_WATCH_TIMEOUT_MS = 45_000;
 const NON_RETRYABLE_CODES = new Set([
   'access_revoked', 'room_forbidden', 'bot_paused', 'updating', 'runtime_closed', 'cancelled',
   'connection_forbidden', 'model_grant_required', 'model_binding_changed', 'context_limit',
@@ -275,8 +273,6 @@ export class FastReadRuntime {
         allowReadOnlyEngine: true,
         streamOptions: {
           signal: controller.signal,
-          maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 256, reasoningHeadroom: 3584, cap: 4096, reasoning: model.thinkingLevel || lowestThinkingLevel(model) }),
-          timeoutMs: PEER_WATCH_TIMEOUT_MS,
           // #12: Honor configured fast_read thinkingLevel instead of hard-locking to lowestThinkingLevel!
           reasoning: model.thinkingLevel || lowestThinkingLevel(model),
           cacheSessionId: peerSessionKey,
@@ -551,7 +547,7 @@ export class FastReadRuntime {
         track: existingTrack,
       });
       if (!request) return this.runBatch(inbox, bot, roomId, batch.slice(0, Math.ceil(batch.length / 2)), controller);
-      const { messages, maxTokens, selfMainPresence, openPromptIds, trackPlan } = request;
+      const { messages, selfMainPresence, openPromptIds, trackPlan } = request;
       const mainRunId = selfMainPresence && this.runtime.activeRoomMainJob(bot.id, roomId)?.runId;
 
       const cacheSessionId = fastReadSessionKey('fr', bot.id, roomId);
@@ -594,7 +590,7 @@ export class FastReadRuntime {
           beforeFetchError = null;
           let lease = null;
           try {
-            lease = this.platform.acquireModel(context(), { reserve_tokens: estimate + maxTokens });
+            lease = this.platform.acquireModel(context(), { reserve_tokens: Math.max(0, Math.floor(estimate)) });
             const auxRes = await runAuxModelWithTools({
               runtime: this.runtime,
               model,
@@ -604,8 +600,6 @@ export class FastReadRuntime {
               allowReadOnlyEngine: true,
               streamOptions: {
                 signal: controller.signal,
-                maxTokens,
-                timeoutMs: FAST_READ_TIMEOUT_MS,
                 // #12: Honor configured fast_read thinkingLevel instead of hard-locking to lowestThinkingLevel!
                 reasoning: model.thinkingLevel || lowestThinkingLevel(model),
                 cacheSessionId,

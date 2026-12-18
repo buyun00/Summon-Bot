@@ -2,7 +2,7 @@ import { Agent } from '@earendil-works/pi-agent-core';
 import { toToolDeclaration } from '@earendil-works/pi-ai';
 import { collectBotContextBundle } from '../../../capabilities/bot-management/folders.mjs';
 import { eggbotRole } from '../../../capabilities/bot-management/roles.mjs';
-import { auxiliaryOutputBudget, boundModel, lowestThinkingLevel } from './model.mjs';
+import { boundModel, lowestThinkingLevel } from './model.mjs';
 import { textMessage } from '../context/projection.mjs';
 import { runtimeFailure } from '../storage/runtime-records.mjs';
 import { createTurnTools } from './turn-tools.mjs';
@@ -23,7 +23,6 @@ function createTurn(engine, job) {
     { isRoomConversation, isDeepDiscuss, binding, duty: '', botId: conversation.bot_id, folderBundle },
   );
   const outputReserve = Math.max(128, Math.min(model.maxTokens, 65536, Math.floor(model.contextWindow * 0.15)));
-  const outputTokens = outputReserve;
   const inputBudget = Math.max(1024, Math.min(
     Math.floor(model.contextWindow * 0.85),
     model.contextWindow - outputReserve - 512,
@@ -48,7 +47,7 @@ function createTurn(engine, job) {
   return {
     engine, job, inbox, conversation, binding, runId, signal, refresh, check, model, isPiSession,
     isRoomConversation, isDeepDiscuss, isEggBot, tools, refreshToolProgress, isPiToolsExhausted, systemBase,
-    outputReserve, outputTokens, inputBudget, calibrationRatio, lastReportedInputTokens,
+    outputReserve, inputBudget, calibrationRatio, lastReportedInputTokens,
     lastRawEstimate: 0,
     last: undefined,
     boundary: undefined,
@@ -72,7 +71,7 @@ function createTurn(engine, job) {
 }
 
 function createAgent(turn) {
-  const { conversation, engine, job, outputTokens, model, outputReserve, systemBase, tools, binding, check, isDeepDiscuss } = turn;
+  const { conversation, engine, job, model, systemBase, tools, binding, check, isDeepDiscuss } = turn;
   const inject = () => recordInjection(turn);
   const requestPurpose = conversation.kind === 'fast_read' ? 'fast_read'
     : conversation.session_id ? 'pi_session'
@@ -86,21 +85,16 @@ function createAgent(turn) {
       neededView: turn.authorizedView,
       onBeforeFetchError,
       currentInboundEvents: requestPurpose === 'conversation' || requestPurpose === 'deep_discuss' || requestPurpose === 'pi_session' ? (turn.boundary?.current || []) : [],
-    }, outputTokens, requestPurpose)
+    }, undefined, requestPurpose)
     .catch(error => { turn.failure = error; throw error; });
   const compressReasoning = lowestThinkingLevel(model);
-  const compressMaxTokens = auxiliaryOutputBudget(model, {
-    targetOutputTokens: 8192,
-    reasoningHeadroom: 16384,
-    cap: Math.max(24576, outputReserve),
-  });
   const compress = async messages => {
     const response = await engine.stream(
       job,
       model,
       { messages },
       { neededView: turn.authorizedView, onBeforeFetchError, reasoning: compressReasoning },
-      compressMaxTokens,
+      undefined,
       'compression',
     );
     const answer = await response.result();

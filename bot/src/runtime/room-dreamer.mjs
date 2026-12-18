@@ -17,7 +17,7 @@ import { validateKnowledgeRelPath } from '../../../capabilities/knowledge/servic
 import { detectPlaintextSecret } from '../../../capabilities/shared/redaction.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
 import { resolveSemanticThinkingLevel } from '../agent/connections.mjs';
-import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
+import { bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
 import {
   LIVING_MEMORY_PATCH_SPEC,
   LIVING_ROOM_MEMORY_RULES,
@@ -33,8 +33,6 @@ const IDLE_MIN_MESSAGES = 12;
 const IDLE_MIN_TOKENS = 10_000;
 const BUSY_SOFT_WATERMARK_TOKENS = 45_000;
 const KEEP_LIVE_TAIL_MESSAGES = 15;
-const DREAM_TIMEOUT_MS = 90_000;
-const DEEP_DREAM_TIMEOUT_MS = 120_000;
 const MAX_DREAM_CHUNK_TOKENS = 120_000;
 const MAX_CONSOLIDATE_MSG_TOKENS = 32_000;
 const MAX_SINGLE_DETAILS_INLINE_CHARS = 24_000;
@@ -619,8 +617,6 @@ export class RoomDreamer {
       allowReadOnlyEngine: true,
       streamOptions: {
         signal: controller.signal,
-        maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 3072, reasoningHeadroom: 8192, cap: 16384, reasoning }),
-        timeoutMs: DREAM_TIMEOUT_MS,
         reasoning,
         usageContext: {
           purpose: 'room_dream',
@@ -820,8 +816,6 @@ export class RoomDreamer {
       allowReadOnlyEngine: true,
       streamOptions: {
         signal: controller.signal,
-        maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 4096, reasoningHeadroom: 12288, cap: 24576, reasoning }),
-        timeoutMs: DEEP_DREAM_TIMEOUT_MS,
         reasoning,
         usageContext: {
           purpose: 'room_dream',
@@ -996,8 +990,6 @@ export class RoomDreamer {
       allowReadOnlyEngine: true,
       streamOptions: {
         signal: controller.signal,
-        maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 4096, reasoningHeadroom: 12288, cap: 24576, reasoning }),
-        timeoutMs: DEEP_DREAM_TIMEOUT_MS,
         reasoning,
         usageContext: {
           purpose: 'room_dream',

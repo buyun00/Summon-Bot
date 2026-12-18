@@ -57,21 +57,6 @@ export function lowestThinkingLevel(model) {
   return 'off';
 }
 
-export function auxiliaryOutputBudget(model, { targetOutputTokens = 1024, reasoningHeadroom = 4096, cap = 32768, reasoning = null } = {}) {
-  const level = reasoning ?? model?.thinkingLevel ?? lowestThinkingLevel(model);
-  const needsReasoningHeadroom = Boolean(model?.reasoning) && level !== 'off';
-  const headroom = needsReasoningHeadroom
-    ? (['high', 'xhigh', 'max'].includes(level) ? Math.max(reasoningHeadroom, 12288) : reasoningHeadroom)
-    : 0;
-  const desired = Math.max(256, Math.floor(targetOutputTokens + headroom));
-  const modelCeiling = Math.min(
-    model?.maxTokens || desired,
-    model?.outputTokenLimit || model?.maxTokens || desired,
-    Math.max(1024, Math.floor((model?.contextWindow || 64000) * 0.25)),
-  );
-  return Math.max(128, Math.min(modelCeiling, Math.max(targetOutputTokens, cap), desired));
-}
-
 export function boundModel(config, binding) {
   const connection = modelConnection(config, binding.connection_id);
   const actual = connectionModel({ ...connection, model: binding.model_id, reasoning: binding.reasoning,
@@ -82,7 +67,7 @@ export function boundModel(config, binding) {
   }
   return {
     ...actual,
-    // #7: Expose bound thinkingLevel directly on the model object so fast_read / peer_watch / auxiliaryOutputBudget read the exact bound effort!
+    // Expose bound thinkingLevel directly on the model object so fast_read / peer_watch read the exact bound effort.
     thinkingLevel: binding.thinking_level ?? null,
     maxTokens: binding.max_tokens,
     outputTokenLimit: binding.output_token_limit,

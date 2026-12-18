@@ -93,7 +93,8 @@ export async function streamModel(engine, job, model, context, { inject, neededV
   if (workingMessages !== context.messages) {
     context = { ...context, messages: workingMessages };
   }
-  const lease = engine.platform.acquireModel(job.context(), { reserve_tokens: estimate + maxTokens });
+  const reserveTokens = Math.max(0, Math.floor(estimate) + (Number.isSafeInteger(maxTokens) && maxTokens > 0 ? maxTokens : 0));
+  const lease = engine.platform.acquireModel(job.context(), { reserve_tokens: reserveTokens });
   const usageRoomId = usageRoom(engine, job, currentInboundEvents);
   const isChatMainPurpose = purpose === 'conversation' || purpose === 'deep_discuss';
   const streamController = isChatMainPurpose ? new AbortController() : null;
@@ -116,7 +117,7 @@ export async function streamModel(engine, job, model, context, { inject, neededV
     const requestedEffort = options.reasoning !== undefined ? options.reasoning : job.binding.model.thinking_level;
     const policyEffort = options.policyEffort ?? job.binding.model.policy_thinking_level ?? job.binding.model.thinking_level ?? null;
     const userRequestedEffort = options.userRequestedEffort ?? job.binding.model.user_thinking_level ?? null;
-    const result = engine.provider.stream(model, context, { ...options, signal: streamSignal, maxTokens,
+    const result = engine.provider.stream(model, context, { ...options, signal: streamSignal, ...(maxTokens != null ? { maxTokens } : {}),
       reasoning: requestedEffort,
       usageContext: { purpose, botId: origin.bot_id, roomId: usageRoomId,
         sessionId: origin.session_id || origin.conversation_id, runId: origin.run_id, parentCallId: job.conversation.open_call_id,

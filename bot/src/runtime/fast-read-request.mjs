@@ -6,7 +6,6 @@ import { defaultPublicDuty, eggbotRole, groupLeadRole, isBuiltinSystemRoom, summ
 import { listMemberTemporaryFocus, listMemberWatches, resolveScopedBotInstructions } from '../../../capabilities/bot-management/service.mjs';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
 import { buildFastReadRoleSystemPrompt } from './fast-read-decision.mjs';
-import { auxiliaryOutputBudget } from '../agent/model.mjs';
 import { contextTokens, formatRoomMessage, textMessage } from '../context/projection.mjs';
 import { runtimeFailure, botRef } from '../storage/runtime-records.mjs';
 
@@ -467,14 +466,7 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
   const firstPendingSeq = pendingSeqs.length ? Math.min(...pendingSeqs) : Infinity;
   const maxBatchSeq = pendingSeqs.length ? Math.max(...pendingSeqs) : 0;
 
-  const baseTarget = Math.max(512, eventIds.length * 160 + 256);
-  const maxTokens = auxiliaryOutputBudget(model, {
-    targetOutputTokens: baseTarget,
-    reasoningHeadroom: 4096,
-    cap: Math.max(8192, baseTarget),
-  });
-  const physicalBudget = Math.floor(model.contextWindow * 0.85);
-  const inputBudget = Math.max(1024, Math.min(physicalBudget, model.contextWindow - maxTokens - 512));
+  const inputBudget = Math.max(1024, Math.floor(model.contextWindow * 0.85));
 
   const buildDeltaMessage = reuseTrack => {
     const { field: stateField, value: stateVal } = buildStatePayload(stateBundle, reuseTrack ? track : null);
@@ -530,7 +522,6 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
     if (contextTokens(candidateMessages) <= trackTokenCap) {
       return {
         messages: candidateMessages,
-        maxTokens,
         selfMainPresence: stateBundle.selfMainPresence,
         openPromptIds: stateBundle.openPromptIds,
         trackPlan: {
@@ -570,7 +561,6 @@ export function buildFastReadRequest(intake, { bot, liveBot, room, roomId, batch
   const fitsTrackBudget = contextTokens(messages) <= trackTokenCap;
   return {
     messages,
-    maxTokens,
     selfMainPresence: stateBundle.selfMainPresence,
     openPromptIds: stateBundle.openPromptIds,
     trackPlan: fitsTrackBudget ? {

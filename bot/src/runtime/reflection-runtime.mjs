@@ -1,12 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { keyOf } from '../../../capabilities/platform/contract.mjs';
-import { auxiliaryOutputBudget, bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
+import { bindModel, boundModel, lowestThinkingLevel } from '../agent/model.mjs';
 import { textMessage } from '../context/projection.mjs';
 import { runAuxModelWithTools } from './aux-tool-loop.mjs';
 import { extractJsonObject } from './fast-read-decision.mjs';
-
-const REFLECTION_TIMEOUT_MS = 45_000;
-const GATE_DISAMBIG_TIMEOUT_MS = 30_000;
 
 const REFLECTION_SYSTEM_PROMPT = [
   '你是 Summon Bot 的单次独立认知反思会话（ReflectionRuntime）。',
@@ -200,8 +197,6 @@ export class ReflectionRuntime {
         allowReadOnlyEngine: true,
         streamOptions: {
           signal: controller.signal,
-          maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 1200, reasoningHeadroom: 3072, cap: 4096 }),
-          timeoutMs: REFLECTION_TIMEOUT_MS,
           usageContext: {
             purpose: 'reflection',
             botId: bot?.id || 'platform-reflection',
@@ -384,8 +379,6 @@ export class ReflectionRuntime {
         actor: { kind: 'platform', id: 'platform' },
         allowReadOnlyEngine: true,
         streamOptions: {
-          maxTokens: auxiliaryOutputBudget(model, { targetOutputTokens: 120, reasoningHeadroom: 512, cap: 1024 }),
-          timeoutMs: GATE_DISAMBIG_TIMEOUT_MS,
           reasoning: lowestThinkingLevel(model),
           usageContext: {
             purpose: 'fast_read',
