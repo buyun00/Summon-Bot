@@ -25,9 +25,9 @@ async function inspectWorkerPages() {
       ? await readFile(file.host_path, 'utf8') : '';
     return {
       originalCount: packet.user_originals_total, truncated: packet.user_originals_truncated,
-      summary: packet.user_originals.map(m => m.message_id),
+      originalIds: packet.user_originals.map(m => m.message_id),
       origin: packet.user_originals.find(m => m.is_goal_origin)?.message_id,
-      correction: packet.user_originals.find(m => m.is_correction)?.message_id,
+      sixthText: packet.user_originals[5]?.text,
       middle: page.user_originals[0]?.message_id, pageSize: page.user_originals.length, nextMessage: page.next_offset,
       total: packet.attachments.total, offset: packet.attachments.next_offset, batch: packet.attachments.items.length,
       lastFile: file?.path, marker: materialized.match(/PAGE-[0-9]+/)?.[0], version: page.goal_revision,

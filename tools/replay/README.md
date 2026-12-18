@@ -25,7 +25,7 @@ The disposable gateway permits the declared Codex bridge in a case workspace. It
 
 | Case | Observation |
 | --- | --- |
-| report-lookup | Summon and an explicitly added specialist both receive and evaluate the message. Only Summon replies. One real read-only Codex dispatch produces a receipt. The lead extracts the code from that call's terminal model input and sends it once in its source room. |
+| report-lookup | Summon and an explicitly added specialist both receive and evaluate the message. Only Summon replies. One Codex dispatch marks both mounts read-only and leaves the unspecified sandbox option unset. The lead extracts the code from that call's terminal model input and sends it once in its source room. |
 | report-reverse | Two distinct workspaces and call IDs reach a wait before either engine completes. The south delivery releases the north engine. A retry and a stream reconnect preserve both results. |
 | report-retry | Retrying before and after completion returns the same message and user call. Exactly one engine starts. |
 | engine-refusal | The bridge returns a failed outcome. The lead reports the reason from its receipt. |
@@ -44,7 +44,7 @@ In addition to the original eight cases, goal revisions, case retention and retu
 | --- | --- |
 | `goal-revisions` | Equivalent updates preserve the stage lock. A scope change rotates it. Old and unversioned submissions and ordinary resume fail, and two simultaneous approvals consume one permit. |
 | `case-memory` | The case retains the original user request, correction and final constraints. Delivery leaves satisfaction unknown and the neighboring room cannot see the case. |
-| `worker-pages` | On open and continuation the summary keeps the first two messages, the correction in message 6 and the last ten messages. The worker uses its own channel to fetch message 3 of 18 outside the summary and read the marker inside file 13. An explicit stale goal revision blocks continuation. |
+| `worker-pages` | On open and continuation the worker checks the requested read-only sandbox setting, the order of all 18 originals, the origin and the correction text in message 6. It uses its own channel to page through message 3 and read the marker inside file 13. An explicit stale goal revision blocks continuation. |
 | `mandate-lifecycle` | A draft grants no rights. Confirmation and resume reject stale versions. Revocation survives restart. |
 | `return-digest` | Typing defers delivery. Two rooms produce one hub card. Sending leaves results unseen. Repeated visibility reports are idempotent and an old version cannot clear a newer result. The driver simulates client reports. |
 | `reflection-cycle` | A stored user message grounds a correction. An unsupported instruction is downgraded. Disabled mode makes zero reflection calls. Shadow decisions survive restart without publication or reprocessing. Formal mode attributes snooze, dismissal, adoption and retry to two distinct ideas in one room. Each reflection needs a matching usage row. |

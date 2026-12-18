@@ -164,9 +164,9 @@ for (const [code, msg] of [
   ['release_message_predates_lock', { createdAt: '2025-01-01T00:00:00Z' }], ['release_empty_message', { content: '' }],
   ['release_wrong_target', { taskId: 'other' }], ['release_prompt_skipped', { promptResponse: { skipped: true } }],
   ['release_wrong_prompt', { promptResponse: { taskId: 'other' } }], ['release_unverified_prompt', { promptResponse: {} }],
-  ['release_not_approved', { content: '不要继续' }], ['release_not_approved', { content: '可以吗？' }],
+  ['release_needs_disambiguation', { content: '不要继续' }], ['release_needs_disambiguation', { content: '可以吗？' }],
 ]) {
-  test('reject release ' + code + ' ' + (msg.content || ''), t => {
+  test('keep the gate locked for ' + code + ' ' + (msg.content || ''), t => {
     const { tasks, create, message, store } = fixture(t);
     const task = create({ gate: lock });
     message(msg);
@@ -180,7 +180,7 @@ for (const [code, msg] of [
 test('submission validation and evidence consumption roll back in the caller transaction', t => {
   const { create, update, tasks, message, store } = fixture(t);
   const task = create({ gate: lock });
-  message();
+  message({ promptResponse: { taskId: task.id, action: 'approve' } });
   const args = { task_id: task.id, release_message_id: 'msg', status: 'active' };
   assert.throws(() => update({ ...args, steps: [{ id: 's1', status: 'bogus' }] }, lead), { code: 'invalid_task' });
   assert.equal(tasks.get(task.id).gate.locked, true);
@@ -193,18 +193,24 @@ test('submission validation and evidence consumption roll back in the caller tra
   assert.equal(tasks.evaluateNaturalLanguageRelease({ roomId: 'r', task: other, releaseMessageId: 'msg' }).code, 'release_message_consumed');
 });
 
-test('multiple gates require a unique target and prompt validation precedes semantic judgment', async t => {
+test('multiple gates go to semantic review unless linked, and prompt validation precedes review', async t => {
   const { create, tasks, platform, message, store } = fixture(t);
   const task = create({ gate: lock });
-  create({ gate: lock, title: '其他' });
+  const other = create({ gate: lock, title: '其他' });
   const request = { task, roomId: 'r', releaseMessageId: 'msg' };
   message();
-  assert.equal(tasks.evaluateNaturalLanguageRelease(request).code, 'release_ambiguous_target');
+  const pending = tasks.evaluateNaturalLanguageRelease(request);
+  assert.equal(pending.code, 'release_needs_disambiguation');
+  assert.deepEqual(pending.locked_tasks.map(item => item.id).sort(), [task.id, other.id].sort());
+  message({ id: 'reply-target', taskId: other.id });
+  message({ replyTo: 'reply-target' });
+  assert.equal(tasks.evaluateNaturalLanguageRelease(request).code, 'release_wrong_target');
   message({ id: 'p', taskId: task.id, prompt: { kind: 'secret' } });
   message({ replyTo: 'p', content: '', promptResponse: { answers: [{ selected: ['按计划开展'] }] } });
   assert.equal(tasks.evaluateNaturalLanguageRelease(request).code, 'release_wrong_prompt');
   message({ id: 'p', taskId: task.id, prompt: { kind: 'choice' } });
-  const judge = t.mock.fn(async ({ message: msg }) => {
+  const judge = t.mock.fn(async ({ message: msg, lockedTasks }) => {
+    assert.equal(lockedTasks, null);
     assert.equal(msg.content, '按计划开展');
     assert.ok(!store.inTransaction);
     return 'approve';
@@ -216,12 +222,13 @@ test('multiple gates require a unique target and prompt validation precedes sema
   assert.equal((await tasks.verifyNaturalLanguageReleaseAsync(request)).approved, true);
   assert.equal(judge.mock.callCount(), 1);
   assert.equal(tasks.get(task.id).gate.locked, false);
+  assert.equal(tasks.get(other.id).gate.locked, true);
 });
 
 test('creating another goal with valid evidence releases the previous gate only after validation', t => {
   const { create, tasks, update, message, effects, log } = fixture(t);
   const prior = create({ gate: lock });
-  message();
+  message({ promptResponse: { taskId: prior.id, approved: true } });
   const args = { title: '下一项', intent: 'execute', release_message_id: 'msg' };
   assert.throws(() => update({ ...args, replace_steps: true, steps: [] }, lead), { code: 'invalid_task' });
   assert.equal(tasks.get(prior.id).gate.locked, true);
@@ -232,10 +239,13 @@ test('creating another goal with valid evidence releases the previous gate only 
   assert.equal(tasks.get(prior.id).gate.locked, false);
 });
 
-test('invalid approval evidence blocks both a new goal and a change to the locked goal', t => {
-  const { tasks, create, update, message, log } = fixture(t);
+test('invalid approval evidence blocks both a new goal and a change to the locked goal', async t => {
+  const { tasks, create, update, message, log, platform } = fixture(t);
   const task = create({ gate: lock });
   message({ content: '请先暂停' });
+  platform.runtime.disambiguateGateRelease = async () => 'reject';
+  const verdict = await tasks.prepareNaturalLanguageReleaseAsync({ task, roomId: 'r', releaseMessageId: 'msg' });
+  assert.equal(verdict.code, 'release_not_approved');
   log.length = 0;
   for (const change of [{ title: '新任务', intent: 'execute' }, { task_id: task.id, status: 'completed' }]) {
     assert.throws(() => update({ ...change, release_message_id: 'msg' }, lead), error =>
@@ -252,11 +262,13 @@ test('semantic lookup failure stays conservative and consumed evidence is scoped
   const req = { task, roomId: 'r', releaseMessageId: 'msg' };
   message({ content: '先按刚才的方案' });
   platform.runtime.disambiguateGateRelease = async () => { throw new Error('unavailable'); };
-  assert.equal((await tasks.verifyNaturalLanguageReleaseAsync(req)).code, 'release_not_approved');
+  assert.equal((await tasks.verifyNaturalLanguageReleaseAsync(req)).code, 'release_verification_unavailable');
+  assert.equal(tasks.get(task.id).gate.locked, true);
+  assert.deepEqual(store.list(gateVerificationCacheRecords), []);
+  assert.deepEqual(store.list('gate-consumed-evidence'), []);
   assert.equal(tasks.consumeAndUnlockGateInTx({ ...req, task: { ...task, goal_revision: 2 } }).code, 'gate_stale');
-  t.mock.timers.tick(1);
-  message();
-  assert.equal(tasks.verifyNaturalLanguageRelease(req).approved, true);
+  platform.runtime.disambiguateGateRelease = async () => 'approve';
+  assert.equal((await tasks.verifyNaturalLanguageReleaseAsync(req)).approved, true);
   assert.equal(tasks.evaluateNaturalLanguageRelease(req).idempotent, true);
   assert.equal(tasks.consumeAndUnlockGateInTx(req).code, 'gate_not_locked');
   assert.equal(store.list('gate-consumed-evidence').length, 1);
@@ -265,7 +277,7 @@ test('semantic lookup failure stays conservative and consumed evidence is scoped
 test('a second evidence check protects the gate when consumption appears between reads', t => {
   const { create, tasks, message, store } = fixture(t);
   const task = create({ gate: lock });
-  message();
+  message({ promptResponse: { taskId: task.id, action: 'approve' } });
   const read = store.get.bind(store);
   let reads = 0;
   let concurrentGate = task.gate.gate_id;

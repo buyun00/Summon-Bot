@@ -28,14 +28,17 @@ test('fast read records a passive observation without a wake and treats hints an
 });
 
 for (const mainFirst of [true, false]) {
-  test('one message gives each matter its own run and reuses the main conversation, main first = ' + mainFirst, t => {
+  test('one message splits progress by live task and reuses main and team routes, main first = ' + mainFirst, t => {
     const store = new BotStore(':memory:');
     t.after(() => store.close());
     const inbox = new Inbox(store, lead.id);
     inbox.putConversation({ id: 'main', kind: 'room', owner: lead, space: room });
     inbox.receive({ id: 'delivery', bot_id: lead.id, event: { id: 'question', type: 'message', author: user, space: room } });
     const dispatcher = new DeliveryDispatcher({
-      platform: { canReadSpace: () => true, deliveries: { roomObservation: () => null } },
+      platform: { canReadSpace: () => true, deliveries: { roomObservation: () => null },
+        tasks: { rawForRoom: id => id === room.id ? [
+          { id: 'abcd1234-first', status: 'active' }, { id: 'efab5678-second', status: 'waiting' },
+        ] : [] } },
       jobs: { active: new Map(), starting: new Set() },
       controls: { register: (_, conv) => conv, conversationActive: () => true },
       ledger: { findCompletedRoomReply: () => null }, pulseGlance: () => null, fastRead: () => null,
@@ -43,9 +46,10 @@ for (const mainFirst of [true, false]) {
     const targets = [
       { to: 'main', action: 'interrupt' },
       { to: 'team_management', action: 'wake', matter_key: 'hire' },
-      { to: 'progress', action: 'hint', matter_key: 'a' },
-      { to: 'progress', action: 'wake', matter_key: 'a' },
-      { to: 'progress', action: 'wake', matter_key: 'b' },
+      { to: 'team_management', action: 'hint', matter_key: 'assign' },
+      { to: 'progress', action: 'hint', matter_key: 'abcd1234-first' },
+      { to: 'progress', action: 'wake', matter_key: 'abcd1234' },
+      { to: 'progress', action: 'wake', matter_key: 'efab5678' },
       { to: 'research', action: 'record' },
     ];
     const choice = decide(mainFirst ? targets : targets.toReversed());
@@ -57,7 +61,7 @@ for (const mainFirst of [true, false]) {
     const rows = store.listRecords(R.run);
     const owners = rows.map(run => inbox.conversation(run.conversation_id));
     assert.deepEqual(owners.map(c => c.work_kind ? c.work_kind + '/' + c.matter_key : c.id).sort(),
-      ['main', 'progress/a', 'progress/b', 'team_management/hire']);
+      ['main', 'progress/abcd1234', 'progress/efab5678', 'team_management/default']);
     assert.equal(new Set(rows.flatMap(r => r.route_ids)).size, 4);
     for (const row of rows) {
       assert.equal(row.route_ids.length, 1);
@@ -131,12 +135,14 @@ test('discussion permits notes and read-only investigation while project writes 
     { code: 'unverified_user_decision' });
   assert.throws(() => save('code'), { code: 'authorization_discuss_only' });
   feedback({ source_kind: 'user_decision', actor_kind: 'user', actor_id: user.id });
+  assert.throws(() => save('code'), { code: 'authorization_discuss_only' });
+  feedback({ source_kind: 'user_decision', actor_kind: 'user', actor_id: user.id, authorization_scope: 'full_execute' });
   assert.doesNotThrow(() => save('code'));
 });
 
 test('a verified sample does not expand partial authorization into a full implementation', t => {
   const { check, feedback } = proposal(t, 'partial_sample');
-  assert.equal(check().code, 'proposal_review_pending');
+  assert.equal(check().code, 'authorization_sample_only');
   assert.equal(check({ isSample: true }).allowed, true);
   assert.throws(() => feedback({ source_kind: 'sample_evidence' }), { code: 'unverified_sample_evidence' });
   const result = feedback({ source_kind: 'sample_evidence', verified_evidence_ref: { kind: 'session', id: 'sample' } });
@@ -145,16 +151,24 @@ test('a verified sample does not expand partial authorization into a full implem
   assert.equal(check({ isSample: true }).allowed, true);
 });
 
-test('an objection blocks expansion while allowing an in-flight correction and preserving stop and revision checks', t => {
+test('full execution keeps peer notices advisory and honors user objections, stops and revisions', t => {
   const { check, decision, cognition, feedback } = proposal(t, 'full_execute');
   assert.throws(() => feedback({ actor_id: lead.id }), { code: 'non_independent_feedback' });
   assert.throws(() => feedback({ actor_id: worker.id, turn_id: 'turn' }), { code: 'non_independent_feedback' });
-  assert.equal(check().code, 'proposal_review_pending');
+  const pending = check({ turnId: 'turn' });
+  assert.equal(pending.allowed, true);
+  assert.equal(pending.notices[0].code, 'proposal_review_pending_notice');
+  assert.equal(pending.notices[0].same_turn, true);
   feedback({ actor_id: worker.id, turn_id: 'peer' });
   assert.equal(check().allowed, true);
   const objection = { bot_id: worker.id, impact: 'Missing migration' };
   assert.throws(() => cognition.addDecisionObjection(decision.id, { ...objection, room_id: 'other' }), { code: 'decision_forbidden' });
   cognition.addDecisionObjection(decision.id, { ...objection, room_id: room.id });
+  const contested = check();
+  assert.equal(contested.allowed, true);
+  assert.equal(contested.notices[0].code, 'proposal_peer_objection_notice');
+  assert.equal(contested.notices[0].objections[0].impact, objection.impact);
+  feedback({ source_kind: 'user_decision', actor_kind: 'user', actor_id: user.id, verdict: 'object' });
   assert.equal(check().code, 'proposal_contested');
   assert.equal(check({ isInFlightSteer: true }).allowed, true);
   assert.equal(check({ isInFlightSteer: true, expectedGoalRevision: 1, liveGoalRevision: 2 }).code, 'goal_revision_stale');

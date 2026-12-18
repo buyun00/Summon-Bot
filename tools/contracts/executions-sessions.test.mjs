@@ -136,10 +136,12 @@ test('Pi opening augments user context and only permits control of descendant se
     user_originals: [{ message_id: 'msg', text: 'original' }], active_constraints: [{ text: 'condition' }],
     unavailable_refs: [{ kind: 'file', id: 'x', reason: 'missing' }], attachments: { has_more: true, total: 2, items: [] },
   });
+  platform.cognitionResolver.writeSessionSnapshotFile = () => ({ path: 'fixture/packet.json' });
   let text;
   platform.runtime.pi.start = async options => { options.beforeSubmit(); text = options.input.text; return { status: 'running' }; };
   await x.open({ input: { text: 'job' } }, context, call);
   assert.match(text, /job[\s\S]*original[\s\S]*condition[\s\S]*file:x\(missing\)/);
+  assert.ok(text.includes('fixture/packet.json'));
   assert.equal(calls.get(call.id).pi_writer_pid, process.pid);
   const pi = { ...context, session: { id: 's', engine: 'pi' } };
   assert.throws(() => x.assertPiControlScope(target, pi), { code: 'pi_control_scope_forbidden' });

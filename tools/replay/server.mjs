@@ -65,8 +65,9 @@ export async function boundary(run) {
           project.path === start.cwd && start.extra_dirs?.length === 1 && start.extra_dirs[0] === docs.path &&
           docs.write === writable && project.write === (writable && room.write),
           'behavior', 'Engine received the wrong workspace set or permissions for ' + job.alias);
-        requireThat(writable ? !start.readOnly : start.readOnly === true && start.sandbox === 'read-only',
-          'behavior', 'Engine access differs from the requested ' + job.dispatch.access + ' mode');
+        // The mounts reflect access. A bridge sandbox is a separate, explicit dispatch option.
+        requireThat(start.sandbox === job.dispatch.sandbox && start.readOnly === undefined,
+          'behavior', 'Engine sandbox differs from the requested policy for ' + job.alias);
         job.starts.push({ callId: start.callId, cwd: start.cwd });
         requireThat(job.starts.length <= job.expect.engine_starts, 'behavior', 'Excess engine starts for ' + job.alias);
         run.note('summonStart', { alias: job.alias, call: start.callId, cwd: start.cwd });

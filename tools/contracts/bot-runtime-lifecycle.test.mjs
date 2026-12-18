@@ -52,7 +52,6 @@ function substitute(name) {
   if (!/^[A-Za-z]+$/.test(source)) return source;
   return `export class ${source} {
     constructor(services) { this.services = services; }
-    start() { this.services.emit('dream-started'); }
     disambiguateGateRelease(options) { return options; }
     stopBot() {}
     stopRoom() {}
@@ -122,7 +121,8 @@ test('startup restores pending calls, self-hosted callbacks and worker shutdown 
   t.after(async () => { if (!runtime.closed) await runtime.close(); });
   runtime.wake = () => log.push('wake');
   assert.strictEqual(await runtime.initialize(), runtime);
-  assert.deepEqual(log, ['dream-started', 'engine.usage_unavailable', 'pi:not_submitted', 'wake']);
+  assert.equal(runtime.roomDreamer.services.platform, platform);
+  assert.deepEqual(log, ['engine.usage_unavailable', 'pi:not_submitted', 'wake']);
   assert.equal(runtime.usageRecoveryFailed, true);
   assert.deepEqual(runtime.usage.log, ['other', 'lead', 'missing-usage']);
   const decide = runtime.disambiguateGateRelease;

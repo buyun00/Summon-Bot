@@ -522,7 +522,7 @@ test('vision probe selects the bridge, prefers result over progress, cleans up o
   assert.equal(payload.cwd, dir);
   assert.equal(payload.session_resources_dir, dir);
   assert.equal(payload.effort, 'low');
-  assert.equal(payload.sandbox, 'read-only');
+  assert.equal(payload.sandbox, undefined);
   assert.equal(payload.approvalPolicy, 'never');
   assert.equal(payload.model, 'standard');
   assert.deepEqual(payload.extraArgs, []);

@@ -145,9 +145,9 @@ check('completed goals fill the rail', { tasks: [{ ...goal, status: 'completed',
   { ...warn, tone: 'ok', progress: '3/3 阶段', rail_pct: 100, detail: '已完成' });
 check('completed goal without stages still fills the rail', { tasks: [{ ...goal, status: 'completed' }] },
   { ...warn, tone: 'ok', rail_pct: 100, detail: '已完成' });
-check('waiting task keeps the minimum rail and cleans long text', {
+check('waiting task keeps the full title and minimum rail and formats its detail preview', {
   tasks: [{ ...goal, status: 'waiting', title: '题'.repeat(61), waiting_reason: '**等** '.repeat(50), progress: { total: 2 } }],
-}, { ...warn, title: '题'.repeat(60), detail: '等 '.repeat(45), progress: '阶段 1/2', rail_pct: 8 });
+}, { ...warn, title: '题'.repeat(61), detail: '等 '.repeat(45), progress: '阶段 1/2', rail_pct: 8 });
 check('waiting task without a reason', { tasks: [{ ...goal, status: 'waiting' }] }, { ...warn, detail: '等待中' });
 check('quiet task defaults to two minutes even with an input-only session', {
   tasks: [goal], executions: [{ ...session, status: 'awaiting_input' }],

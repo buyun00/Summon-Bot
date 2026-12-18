@@ -168,7 +168,6 @@ test('drain, Pi nesting, workspace access and autonomous write checks precede al
   const { prepare, platform, store, events } = fixture(t);
   const pi = { session: { engine: 'pi' } };
   assert.throws(() => prepare({ engine: 'codex' }, pi), { code: 'pi_nesting_forbidden' });
-  assert.throws(() => prepare({ input: { shell: 'sleep 5' } }, pi), { code: 'exec_sleep_forbidden' });
   assert.throws(() => prepare({ engine: 'missing' }), { code: 'work_engine_unavailable' });
   assert.throws(() => prepare({ resource_refs: [worker] }), { code: 'invalid_resource' });
   assert.throws(() => prepare({ resource_refs: [{ kind: 'workspace_file' }] }), { code: 'resource_forbidden' });
@@ -177,6 +176,8 @@ test('drain, Pi nesting, workspace access and autonomous write checks precede al
   assert.throws(() => prepare(), { code: 'updating' });
   assert.deepEqual(store.list(sessionRecords), []);
   assert.deepEqual(events, []);
+  platform.draining = false;
+  assert.equal(prepare({ input: { shell: 'sleep 5' } }, pi).engine, 'exec');
 });
 
 test('mandate validation uses the selected workspace and a later task binding syncs the goal revision', t => {

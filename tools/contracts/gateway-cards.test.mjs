@@ -98,12 +98,17 @@ for (const [minutes, expected] of [[0, 60], [-3, 5], ['90', 90], [2000, 1440]]) 
 
 for (const rule of ['', '  ' + 'a'.repeat(165)]) {
   test('surface preference uses ' + (rule ? 'trimmed custom text' : 'the source room'), async t => {
-    const { post, calls } = fixture(t, { source_room_name: 'desk', title: 'title' });
-    const expected = rule ? 'a'.repeat(160) : '尽量减少「desk」常规动态上浮到 Summon 主群，仅保留真正需要处理或异常告警的消息';
+    const { post, calls } = fixture(t, { source_room_name: 'desk', title: 'title',
+      source_room_id: 'room-1', source_key: 'bot:desk' });
+    const expected = rule ? 'a'.repeat(165) : '尽量减少「desk」常规动态上浮到 Summon 主群，仅保留真正需要处理或异常告警的消息';
     const result = await post('less_like_this', { rule });
     assert.equal(result.rule, expected);
     assert.deepEqual(result.preferences, ['saved']);
-    assert.deepEqual(calls, [['pref', expected], ['update', 'm/1',
+    const [method, savedRule, { labels, ...scope }] = calls.shift();
+    assert.deepEqual([method, savedRule], ['pref', expected]);
+    assert.deepEqual(new Set(labels), new Set(['desk', 'title']));
+    assert.deepEqual(scope, { sourceRoomId: 'room-1', sourceKey: 'bot:desk', allowUrgent: true });
+    assert.deepEqual(calls, [['update', 'm/1',
       { status: 'dismissed', status_label: '已记住少推这类', acted_at: now }], ['emit', 'host_profile']]);
   });
 }

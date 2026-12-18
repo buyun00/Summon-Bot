@@ -51,7 +51,7 @@ test('short ids filter sessions, conversations, calls, waits and events by their
     ['call', callRecords], ['wait', waitRecords], ['event', 'platform-events']]) {
     for (const actor of [lead, worker]) store.save(records, { id: 'abcdef-' + actor.id, owner: actor.id, bot_id: actor.id });
     const args = { ref: { kind, id: kind + ':abcdef' }, limit: '150' };
-    assert.deepEqual(normalize('read', args), { ref: { kind, id: 'abcdef-worker' }, limit: 100 });
+    assert.deepEqual(normalize('read', args), { ref: { kind, id: 'abcdef-worker' }, limit: kind === 'session' ? 150 : 100 });
   }
   assert.throws(() => normalize('read', { ref: { kind: 'event', id: 'abc123' } }, { actor: user }), { code: 'ambiguous_id' });
   assert.deepEqual(normalize('read', { ref: { kind: 'room' }, limit: 0 }), { ref: room, limit: 1 });

@@ -13,8 +13,10 @@ const hooks = registerHooks({
       if (name === 'node:fs') return localModule(`
         export const existsSync = path => path.endsWith('bridge.mjs') || path.endsWith('main.mjs');
         export const readFileSync = () => '{}';
+        export const statSync = () => { throw Error('Unexpected log read'); };
         export const mkdirSync = () => { throw Error('Unexpected log directory'); };
         export const appendFileSync = () => {};
+        export const writeFileSync = () => { throw Error('Unexpected result file'); };
       `);
       if (name.endsWith('/process-tools.mjs')) return localModule(`
         export const cleanEnvironment = () => ({});
@@ -278,9 +280,8 @@ test('a partial final line is consumed once, keeps a larger live result, and ord
   child.stdout.write(JSON.stringify({ summonEvent: { type: 'result', text } }));
   child.emit('close', 0, null);
   const stored = store.get(operationRecords, 'op').result;
-  assert.equal(stored.truncated, true);
-  assert.equal(stored.total_chars, text.length);
-  assert.equal(stored.log_op_id, 'op');
+  assert.equal(stored.text, text);
+  assert.equal(stored.output_file, undefined);
   assert.equal(events[0].output.text, text);
   assert.deepEqual(trace, [
     'state-running', 'observe-started', 'observe-tool', 'work-item', 'revoke',
