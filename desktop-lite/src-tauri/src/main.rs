@@ -117,9 +117,9 @@ fn start(app: &mut App, assets: Box<dyn Assets<Wry>>) -> Result<(), &'static str
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
-        // Wry 0.57 adds Y to the titlebar height. Add 18pt to shift the
-        // observed button center from 14pt to the 46pt toolbar's midpoint.
-        .traffic_light_position(tauri::LogicalPosition::new(16.0, 34.0))
+        // On the same Mac, Y = 16 and 34 put the centers 14pt and 32pt below
+        // the window top. Y = 25 targets the toolbar center at 23pt.
+        .traffic_light_position(tauri::LogicalPosition::new(16.0, 25.0))
         // Match the full client's left inset without exposing its desktop bridge.
         .initialization_script("window.__SUMMON_LITE_MAC_INSET__ = 80;")
         .data_store_identifier(*b"SummonBotLite001")

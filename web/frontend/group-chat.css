@@ -442,18 +442,21 @@ html.dark .user-avatar.is-initial { background: rgba(140, 166, 138, 0.24); color
   --mac-toolbar-height: calc(46px / var(--ui-zoom));
 }
 .desktop-overlay[data-desktop-platform="darwin"] .contact-sidebar {
-  /* Keep the left edge fixed in native points. Only the wordmark and toggle scale. */
-  --mac-wordmark-start: calc(var(--window-controls-left-inset) + 8px / var(--ui-zoom));
-  min-width: calc(var(--mac-wordmark-start) + 190px);
+  min-width: calc(var(--window-controls-left-inset) + 8px / var(--ui-zoom) + 190px);
 }
 .desktop-overlay[data-desktop-platform="darwin"] .sidebar-toolbar {
+  /* The green light ends 4 native points inside the reserved inset. Mirror the
+     toggle's 10 CSS px of space between its hit area and the painted icon. */
+  --mac-green-edge: calc(var(--window-controls-left-inset) - 4px / var(--ui-zoom));
   height: var(--mac-toolbar-height);
   min-height: var(--mac-toolbar-height);
-  padding: 0 12px 0 var(--mac-wordmark-start);
+  padding: 0 12px 0 calc(var(--mac-green-edge) + 10px);
+  column-gap: 0;
   justify-content: flex-start;
   align-items: center;
 }
 .desktop-overlay[data-desktop-platform="darwin"] .sidebar-toolbar summon-wordmark {
+  margin-inline: auto;
   font-size: 27px;
   letter-spacing: -.1em;
 }
