@@ -523,6 +523,12 @@ html.dark .summon-win-btn:active {
   color: #ffffff !important;
 }
 
+@media (width > 820px) {
+  html, body { overflow-y: hidden; overscroll-behavior-y: none; }
+  .main-content:has(> .chat-layout:not(.draft-group-layout)) { overflow-y: hidden; overscroll-behavior-y: none; }
+  .messages, .contacts-scroll { overscroll-behavior-y: contain; }
+}
+
 @media (max-width: 1200px) and (min-width: 821px) {
   .contact-sidebar { width: 280px; }
   .sidebar-toolbar { padding-left: 20px; padding-right: 16px; }

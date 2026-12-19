@@ -90,7 +90,7 @@ function handleMentionKey(event, target) {
     renderComposerMentionPopover(target);
     return true;
   }
-  if ((event.key === 'Enter' || event.key === 'Tab') && !event.isComposing) {
+  if (event.key === 'Enter' || event.key === 'Tab') {
     event.preventDefault();
     const chosen = composerMentionState.candidates[composerMentionState.activeIndex];
     if (chosen) insertInlineMention(target, chosen);
@@ -127,17 +127,33 @@ function removePreviousMention(event, target) {
   schedulePersistClientSession(500);
 }
 
+function editorFor(event) {
+  return event.target?.closest?.('#message-input, .prompt-custom-input, .exec-prompt-input');
+}
+
+function isCompositionKey(event, editor) {
+  // WebKit can fire compositionend before the confirming keydown, leaving only 229.
+  return event.isComposing || editor?._composing || event.keyCode === 229;
+}
+
 function onEditorKeydown(event) {
   if (window.SummonSecretInput?.isOpen?.()) return;
-  const target = event.target?.id === 'message-input' ? event.target : event.target?.closest?.('#message-input') || event.target;
+  const editor = editorFor(event);
+  if (isCompositionKey(event, editor)) return;
+  // Holding the confirmation key can produce ordinary Enter repeats after commit.
+  if (event.key === 'Enter' && event.repeat && !event.shiftKey) {
+    if (editor) event.preventDefault();
+    return;
+  }
+  const target = editor || event.target;
   if (target?.id === 'message-input' && isRichComposer(target)) {
     if (handleMentionKey(event, target)) return;
-    if (event.key === 'Backspace' && !event.isComposing) {
+    if (event.key === 'Backspace') {
       removePreviousMention(event, target);
       return;
     }
   }
-  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+  if (event.key !== 'Enter' || event.shiftKey) return;
   if (target?.id === 'message-input') {
     event.preventDefault();
     const button = $('#message-form button[type=submit]');
@@ -186,15 +202,16 @@ function onEditorKeydown(event) {
   }
 }
 
-function onEditorCompositionend(event) {
-  if (event.target.id === 'message-input') {
-    event.target._composing = false;
-    const form = composerFormOf(event.target);
-    if (form?.dataset.roomId) ui.drafts[composerKey(form.dataset.roomId)] = getComposerText(event.target);
-    syncComposerMentionPopover(event.target);
-    resizeComposer(event.target);
-    schedulePersistClientSession(500);
-  }
+function onEditorCompositionChange(event) {
+  const editor = editorFor(event);
+  if (!editor) return;
+  editor._composing = event.type === 'compositionstart';
+  if (event.type !== 'compositionend' || editor.id !== 'message-input') return;
+  const form = composerFormOf(editor);
+  if (form?.dataset.roomId) ui.drafts[composerKey(form.dataset.roomId)] = getComposerText(editor);
+  syncComposerMentionPopover(editor);
+  resizeComposer(editor);
+  schedulePersistClientSession(500);
 }
 
 function onEditorPaste(event) {
@@ -293,11 +310,9 @@ export function installEditorEvents() {
   document.addEventListener('input', onEditorInput);
   document.addEventListener('mousedown', onEditorMousedown);
   document.addEventListener('keyup', event => {
-    if (event.target?.id === 'message-input' && isRichComposer(event.target)) {
-      if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
-        syncComposerMentionPopover(event.target);
-      }
-    }
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    const editor = editorFor(event);
+    if (isRichComposer(editor) && !isCompositionKey(event, editor)) syncComposerMentionPopover(editor);
   });
   document.addEventListener('mouseup', event => {
     const editor = event.target?.id === 'message-input' ? event.target : event.target?.closest?.('#message-input');
@@ -306,8 +321,9 @@ export function installEditorEvents() {
     }
   });
   document.addEventListener('keydown', onEditorKeydown);
-  document.addEventListener('compositionstart', event => { if (event.target.id === 'message-input') event.target._composing = true; });
-  document.addEventListener('compositionend', onEditorCompositionend);
+  document.addEventListener('compositionstart', onEditorCompositionChange);
+  document.addEventListener('compositionend', onEditorCompositionChange);
+  document.addEventListener('focusout', onEditorCompositionChange);
   document.addEventListener('paste', onEditorPaste);
   document.addEventListener('dragover', event => {
     if (!ui.roomId || ui.creatingRoom || ui.view !== 'chat') return;
