@@ -312,7 +312,9 @@ pub(super) fn create_main_window(
             .decorations(true)
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
-            .traffic_light_position(LogicalPosition::new(16.0, 16.0));
+            // Wry 0.57 adds Y to the titlebar height. Add 18pt to shift the
+            // observed button center from 14pt to the 46pt toolbar's midpoint.
+            .traffic_light_position(LogicalPosition::new(16.0, 34.0));
     }
 
     let win = builder.build().map_err(|e| e.to_string())?;

@@ -179,11 +179,11 @@ html.desktop-onboarding-window.desktop-overlay[data-desktop-platform="win32"] .o
   justify-self: start;
 }
 
-/* Reserve symmetric space for macOS native Overlay traffic lights (positioned at 16,16) */
+/* Center the title on the same row as the native macOS traffic lights. */
 html.desktop-onboarding-window.is-mac .ob-window-bar,
 html.desktop-onboarding-window.desktop-overlay[data-desktop-platform="darwin"] .ob-window-bar {
   --ob-bar-side: max(calc(76px / var(--ui-zoom, 1)), var(--window-controls-left-inset, 0px));
-  min-height: calc(40px / var(--ui-zoom, 1));
+  min-height: var(--mac-toolbar-height, calc(40px / var(--ui-zoom, 1)));
   padding: calc(6px / var(--ui-zoom, 1)) 16px;
 }
 

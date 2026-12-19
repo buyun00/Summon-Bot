@@ -438,19 +438,28 @@ html.dark .user-avatar.is-initial { background: rgba(140, 166, 138, 0.24); color
 .desktop-overlay .connection-banner { padding-right: calc(22px + var(--window-controls-right-inset)); }
 
 /* macOS traffic lights share a single airy top bar with the Summon wordmark and sidebar toggle. */
+.desktop-overlay[data-desktop-platform="darwin"] {
+  --mac-toolbar-height: calc(46px / var(--ui-zoom));
+}
 .desktop-overlay[data-desktop-platform="darwin"] .contact-sidebar {
-  /* Leave room for the wordmark and toggle even when the inset grows at low zoom. */
-  min-width: calc(var(--window-controls-left-inset) + 176px);
+  /* Keep the left edge fixed in native points. Only the wordmark and toggle scale. */
+  --mac-wordmark-start: calc(var(--window-controls-left-inset) + 8px / var(--ui-zoom));
+  min-width: calc(var(--mac-wordmark-start) + 190px);
 }
 .desktop-overlay[data-desktop-platform="darwin"] .sidebar-toolbar {
-  height: max(48px, calc(46px / var(--ui-zoom)));
-  min-height: max(48px, calc(46px / var(--ui-zoom)));
-  padding: 0 12px 0 calc(8px + var(--window-controls-left-inset));
+  height: var(--mac-toolbar-height);
+  min-height: var(--mac-toolbar-height);
+  padding: 0 12px 0 var(--mac-wordmark-start);
   justify-content: flex-start;
   align-items: center;
 }
 .desktop-overlay[data-desktop-platform="darwin"] .sidebar-toolbar summon-wordmark {
-  font-size: 21px;
+  font-size: 27px;
+  letter-spacing: -.1em;
+}
+.desktop-overlay[data-desktop-platform="darwin"] .sidebar-toolbar-toggle {
+  flex: none;
+  max-height: 100%;
 }
 .desktop-overlay[data-desktop-platform="darwin"] .app-shell.sidebar-collapsed .contact-sidebar {
   /* Keep the chat header's expand button to the right of the native controls. */
