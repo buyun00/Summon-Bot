@@ -21,7 +21,7 @@ use socket2::{Domain, Socket, Type};
 use subtle::ConstantTimeEq;
 use tauri::{Assets, Url, Wry};
 
-use crate::hub;
+use crate::{hub, updates::Updater};
 
 const ADDRESS: &str = "127.0.0.1:43871";
 pub const ORIGIN: &str = "http://127.0.0.1:43871";
@@ -91,10 +91,11 @@ pub struct Bridge {
     bootstrap: Mutex<Option<String>>,
     secret: String,
     hub: hub::Hub,
+    updater: Arc<Updater>,
 }
 
 impl Bridge {
-    pub fn new(assets: Box<dyn Assets<Wry>>, bootstrap: String) -> Result<Self, &'static str> {
+    pub fn new(assets: Box<dyn Assets<Wry>>, bootstrap: String, updater: Arc<Updater>) -> Result<Self, &'static str> {
         if !assets.iter().any(|(name, _)| name == "/index.html") {
             return Err("安装包缺少 Lite 前端。");
         }
@@ -103,6 +104,7 @@ impl Bridge {
             bootstrap: Mutex::new(Some(bootstrap)),
             secret: random_key()?,
             hub: hub::Hub::new()?,
+            updater,
         })
     }
 
@@ -179,6 +181,23 @@ impl Bridge {
             error(StatusCode::FORBIDDEN, "forbidden", "仅允许 Lite 窗口访问")
         } else if !valid_path(path) {
             error(StatusCode::BAD_REQUEST, "invalid_path", "路径无效")
+        } else if path.starts_with("/lite/update/") {
+            // All operations, including status, require the exchanged window session,
+            // an explicit same-origin fetch, and an empty body. Never proxy this namespace.
+            let headers = request.headers();
+            if request.method() != Method::POST
+                || request.uri().query().is_some()
+                || headers.get_all(header::ORIGIN).iter().count() != 1
+                || headers.get("sec-fetch-site").is_some_and(|v| v != "same-origin")
+                || headers.get_all("x-summon-lite-update").iter().count() != 1
+                || headers["x-summon-lite-update"] != "1"
+                || headers.contains_key(header::TRANSFER_ENCODING)
+                || !hyper::body::Body::is_end_stream(request.body())
+            {
+                error(StatusCode::FORBIDDEN, "forbidden", "仅允许 Lite 窗口直接操作本机更新")
+            } else {
+                self.updater.handle(path)
+            }
         } else if path.starts_with("/hub/") || path.starts_with("/nodes/") {
             self.hub.forward(request).await
         } else if matches!(*request.method(), Method::GET | Method::HEAD) {

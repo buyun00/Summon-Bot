@@ -4,6 +4,7 @@ mod bridge;
 mod credentials;
 mod hub;
 mod session;
+mod updates;
 
 use std::path::PathBuf;
 
@@ -37,6 +38,9 @@ const LINK_POLICY: &str = r#"
 "#;
 
 fn main() {
+    if updates::handoff_mode() {
+        return;
+    }
     let mut context = tauri::generate_context!();
     // The bridge alone serves the embedded files, with exact keys and no SPA fallback.
     let empty =
@@ -69,7 +73,8 @@ fn start(app: &mut App, assets: Box<dyn Assets<Wry>>) -> Result<(), &'static str
     let listener = bridge::bind()
         .map_err(|_| "无法独占 127.0.0.1:43871。端口可能已被占用，Summon Bot Lite 已停止启动。")?;
     let bootstrap = bridge::random_key()?;
-    let bridge = bridge::Bridge::new(assets, bootstrap.clone())?;
+    let updater = updates::Updater::new(app.handle().clone());
+    let bridge = bridge::Bridge::new(assets, bootstrap.clone(), updater.clone())?;
     let server = listener
         .try_clone()
         .map_err(|_| "无法建立 Lite 本机连接。")?;
@@ -79,6 +84,7 @@ fn start(app: &mut App, assets: Box<dyn Assets<Wry>>) -> Result<(), &'static str
 
     let home = Url::parse(bridge::ORIGIN).unwrap();
     let initial = WebviewUrl::External(Url::parse("about:blank").unwrap());
+    let navigation = updater.clone();
     let builder = WebviewWindowBuilder::new(app, "main", initial)
         .title(TITLE)
         .inner_size(1200.0, 800.0)
@@ -88,9 +94,9 @@ fn start(app: &mut App, assets: Box<dyn Assets<Wry>>) -> Result<(), &'static str
         .general_autofill_enabled(false)
         .disable_drag_drop_handler()
         .initialization_script(LINK_POLICY)
-        .on_navigation(|url| {
-            url.as_str() == "about:blank"
-                || (bridge::local(url) && url.path() == "/" && url.query().is_none())
+        .on_navigation(move |url| {
+            !navigation.installing() && (url.as_str() == "about:blank"
+                || (bridge::local(url) && url.path() == "/" && url.query().is_none()))
         })
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_download(|_, event| match event {
@@ -113,6 +119,14 @@ fn start(app: &mut App, assets: Box<dyn Assets<Wry>>) -> Result<(), &'static str
         .allow_link_preview(false);
 
     let window = builder.build().map_err(|_| "无法创建 Lite 窗口。")?;
+    let close_guard = updater.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            if !close_guard.closing() {
+                api.prevent_close();
+            }
+        }
+    });
     // Only this WebView profile receives the per-process capability. No page script,
     // URL, command-line argument or user agent ever carries it.
     let cookie = Cookie::build((bridge::COOKIE_NAME, bootstrap))
@@ -124,7 +138,9 @@ fn start(app: &mut App, assets: Box<dyn Assets<Wry>>) -> Result<(), &'static str
     window
         .set_cookie(cookie)
         .map_err(|_| "无法授权 Lite 窗口。")?;
-    window.navigate(home).map_err(|_| "无法载入 Lite 界面。")
+    window.navigate(home).map_err(|_| "无法载入 Lite 界面。")?;
+    updater.on_started();
+    Ok(())
 }
 
 fn choose_destination(destination: &mut PathBuf) -> bool {

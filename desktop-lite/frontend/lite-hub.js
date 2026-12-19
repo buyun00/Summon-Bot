@@ -130,17 +130,18 @@
     return `/nodes/${encodeURIComponent(targetId)}${path}`;
   }
 
-  async function flushSession() {
-    let guardTimer = null;
+  async function flushSession(switching = false) {
+    await window.SummonLiteScope.afterUpdate();
     try {
-      const fn = window.SummonLiteFlushSession;
-      if (typeof fn !== 'function') return;
-      await Promise.race([
-        Promise.resolve(fn()),
-        new Promise(resolve => { guardTimer = setTimeout(resolve, 600); }),
-      ]);
-    } catch {} finally {
-      if (guardTimer) clearTimeout(guardTimer);
+      if (switching && hub.activeNodeId) {
+        await window.SummonLiteCommitSession();
+      } else {
+        await window.SummonLiteFlushSession?.();
+      }
+      return !window.SummonLiteScope.isFreezing();
+    } catch (error) {
+      if (switching) hub.callbacks?.toast?.(error.message || '未能保存当前工作电脑的草稿，请稍后重试。', true);
+      return false;
     }
   }
 
@@ -226,6 +227,7 @@
   }
 
   async function applyNodes(rawList, refreshOnline = false) {
+    await window.SummonLiteScope.afterUpdate();
     if (!Array.isArray(rawList) || window.SummonLiteScope?.isFreezing?.()) return;
     const list = rawList.map(sanitizeNode).filter(Boolean);
     const wasActiveOnline = activeNodeOnline();
@@ -251,8 +253,8 @@
     // Active node was explicitly unpaired/deleted from the account: reload cleanly to remaining node (or empty).
     if (hub.activeNodeId && !list.some(n => n.id === hub.activeNodeId)) {
       const nextId = resolveInitialActiveNodeId(hub.user?.id, list);
+      if (!await flushSession(true)) return;
       if (hub.user?.id) window.SummonLiteScope?.setActiveNodeForUser?.(hub.user.id, nextId);
-      await flushSession();
       teardown();
       window.SummonLiteScope?.beginReloadTransition?.({ userId: hub.user?.id || null, nodeId: nextId });
       return;
@@ -436,6 +438,7 @@
     if (window.SummonLiteScope?.isFreezing?.()) return;
     try {
       const res = await fetch('/hub/auth/me', { headers: { Accept: 'application/json' }, cache: 'no-store' });
+      await window.SummonLiteScope.afterUpdate();
       if (res.status === 401) {
         await handleUnauthorized();
         return;
@@ -476,6 +479,7 @@
 
     try {
       const res = await fetch('/hub/auth/me', { headers: { Accept: 'application/json' }, cache: 'no-store' });
+      await window.SummonLiteScope.afterUpdate();
       if (res.status === 401) {
         window.SummonLiteScope?.lockScope?.({ userId: null, nodeId: null });
         hub.authenticated = false;
@@ -547,7 +551,7 @@
       hub.callbacks?.toast?.('该工作电脑当前离线，暂无法切换', true);
       return false;
     }
-    await flushSession();
+    if (!await flushSession(true)) return false;
     teardown();
     window.SummonLiteScope?.setActiveNodeForUser?.(hub.user.id, nodeId);
     window.SummonLiteScope?.beginReloadTransition?.({ userId: hub.user.id, nodeId });
@@ -561,7 +565,7 @@
       hub.callbacks?.toast?.('该工作电脑当前离线，暂无法切换', true);
       return false;
     }
-    await flushSession();
+    if (!await flushSession(true)) return false;
     teardown();
     if (roomId) {
       window.SummonLiteScope?.setPendingRoomJump?.(hub.user.id, nodeId, { roomId, highlightMessageId });
@@ -639,6 +643,7 @@
           <h1>Summon Bot Lite</h1>
           <p>登录中枢账号，连接并操控你名下的在线工作电脑。</p>
         </div>
+        <button type="button" class="secondary-button small-button lite-update-entry" data-action="open-settings" data-tab="updates">检查更新</button>
       </div>
       <div class="hub-auth-tabs" role="tablist">
         <button type="button" role="tab" aria-selected="${!isReg}" class="${!isReg ? 'active' : ''}" data-hub-action="auth-tab" data-mode="login">账号登录</button>
@@ -729,6 +734,7 @@
           <div class="hub-empty-actions">
             <button type="button" class="secondary-button" data-hub-action="refresh-nodes">重新检查</button>
             <button type="button" class="secondary-button" data-action="open-settings" data-tab="connection">连接设置</button>
+            <button type="button" class="secondary-button" data-action="open-settings" data-tab="updates">更新本机 Lite</button>
           </div>
         </div>
       </div>`;
@@ -744,6 +750,7 @@
         <div class="hub-empty-actions">
           <button type="button" class="primary-button" data-hub-action="refresh-nodes">重新检查</button>
           <button type="button" class="secondary-button" data-action="open-settings" data-tab="connection">账号与连接设置</button>
+          <button type="button" class="secondary-button" data-action="open-settings" data-tab="updates">更新本机 Lite</button>
         </div>
       </div>
     </div>`;

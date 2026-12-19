@@ -48,6 +48,8 @@
 
   let scope = parseBootContext(rawRead(window.localStorage, BOOT_CONTEXT_KEY));
   let freezing = false;
+  let installing = false;
+  let updateDone = Promise.resolve(), finishUpdate;
 
   function activeNodeStorageKey(userId) {
     return `summon-lite:u:${encodeURIComponent(userId)}:active-node:v1`;
@@ -213,6 +215,11 @@
   }
 
   function beginReloadTransition(next) {
+    if (installing) {
+      void updateDone.then(() => beginReloadTransition(next));
+      return;
+    }
+    if (freezing) return;
     freezing = true;
     try { window.SummonHub?.teardown?.(); } catch {}
     try { window.SummonCache?.close?.(); } catch {}
@@ -257,7 +264,7 @@
     );
   });
 
-  const releaseMeta = window.__SUMMON_LITE_RELEASE__ || { version: '0.9.1', buildNumber: 0 };
+  const releaseMeta = window.__SUMMON_LITE_RELEASE__;
 
   window.SummonLite = Object.freeze({
     isLite: true,
@@ -268,6 +275,14 @@
   window.SummonLiteScope = Object.freeze({
     getScope: () => ({ ...scope }),
     isFreezing: () => freezing,
+    isInstalling: () => installing,
+    afterUpdate: () => updateDone,
+    setInstalling(value) {
+      if (installing === value) return;
+      installing = value;
+      if (value) updateDone = new Promise(resolve => { finishUpdate = resolve; });
+      else finishUpdate();
+    },
     lockScope,
     beginReloadTransition,
     reloadClean,

@@ -99,6 +99,7 @@ async function build() {
     ['lite-hub.js', 'hub.js'],
     ['lite-onboarding.js', 'onboarding.js'],
     ['lite-clients.js', 'clients.js'],
+    ['lite-session.js', 'lite-session.js'],
     ['lite-preview.js', 'lite-preview.js'],
     ['lite.css', 'lite.css'],
   ];
@@ -120,6 +121,8 @@ async function build() {
   await transformDistFile('index.html', (html, label) => {
     let out = html;
     out = replaceExactOnce(out, label, 'document-title', '<title>Summon Bot</title>', '<title>Summon Bot Lite</title>');
+    out = replaceExactOnce(out, label, 'update-before-handshake', '<p>正在打开你的工作空间</p>',
+      '<p>正在打开你的工作空间</p><button type="button" class="secondary-button small-button" data-action="open-settings" data-tab="updates">更新本机 Lite</button>');
     out = replaceExactOnce(
       out,
       label,
@@ -147,7 +150,7 @@ async function build() {
       label,
       'suppress-full-client-download-banner-button',
       '<button type="button" data-action="client-downloads" data-protocol-download hidden>客户端下载</button>',
-      '<span data-protocol-download hidden></span>',
+      '<span data-protocol-download hidden></span><button type="button" data-action="open-settings" data-tab="updates">更新本机 Lite</button>',
     );
     out = replaceExactOnce(out, label, 'inject-model-icon-sprite', '<!-- MODEL_ICON_SPRITE -->', hiddenSprite);
     return out;
@@ -170,7 +173,7 @@ async function build() {
       '  function resetHistory(historyEpoch, session = {}) {',
       [
         '  function resetHistory(historyEpoch, session = {}) {',
-        '    if (window.SummonLiteScope?.isFreezing?.() || !resolveDatabaseName()) return Promise.resolve(false);',
+        '    if (window.SummonLiteScope.isInstalling() || window.SummonLiteScope.isFreezing() || !resolveDatabaseName()) return Promise.resolve(false);',
       ].join('\n'),
     );
     out = replaceExactOnce(
@@ -220,6 +223,27 @@ async function build() {
       '        if (capturedGeneration !== generation) return false;',
       '        if (capturedGeneration !== generation || window.SummonLiteScope?.isFreezing?.()) return false;',
     );
+    // Only a completed transaction for this exact record is a durable session write.
+    out = replaceExactOnce(out, label, 'session-write-time',
+      "readSession: async () => (await read('session', 'current', sessionValid))?.value || null,",
+      `readSession: async () => {
+      const record = await read('session', 'current', sessionValid);
+      return record ? { savedAt: record.savedAt, ...record.value } : null;
+    },`);
+    out = replaceExactOnce(out, label, 'session-durability',
+      "tx = database.transaction(store, writing ? 'readwrite' : 'readonly');",
+      "tx = database.transaction(store, writing ? 'readwrite' : 'readonly', writing && store === 'session' ? { durability: 'strict' } : {});");
+    for (const guard of ['pendingLatest.get(queueKey) !== record', 'capturedGeneration !== generation || pendingLatest.get(queueKey) !== record']) {
+      out = replaceExactOnce(out, label, 'superseded-session', `if (${guard}) return true;`, `if (${guard}) return store !== 'session';`);
+    }
+    out = replaceExactOnce(out, label, 'session-commit',
+      "            await transact(store, key, record, true);",
+      `            if (store === 'session' && (database.name !== resolveDatabaseName() || capturedGeneration !== generation)) return false;
+            await transact(store, key, record, true);
+            if (store === 'session' && (capturedGeneration !== generation || pendingLatest.get(queueKey) !== record || database?.name !== resolveDatabaseName())) return false;`);
+    out = replaceExactOnce(out, label, 'volatile-session',
+      "        } else {\n          memory.set(queueKey, record);",
+      "        } else {\n          memory.set(queueKey, record);\n          if (store === 'session') return false;");
     out = replaceExactOnce(
       out,
       label,
@@ -239,6 +263,7 @@ async function build() {
         '  }',
         '  window.SummonCache = Object.freeze({',
         '    ready, close, applySync, resetHistory, removeRoom: id => removeRoom(nodeKey(id)),',
+        '    get sessionObserved() { return sessionObserved; },',
       ].join('\n'),
     );
     return out;
@@ -334,48 +359,24 @@ async function build() {
         '  const attachments = Object.fromEntries(Object.entries(ui.draftAttachments).map(([id, items]) => [id, items.map(({ preview, ...item }) => item)]));',
         '  const localMessages = Object.fromEntries(Object.entries(ui.localMessages).map(([id, entries]) => [id, Object.values(entries)]));',
         '  return { nodeId:activeNodeId(), tasks:ui.draftTaskByRoom, historyEpoch:ui.historyEpoch, roomId:ui.roomId, mobileRoom:ui.mobileRoom, drafts:ui.drafts, targets:ui.draftTargets,',
-        '    references:ui.draftReferences, attachments, localMessages, replies:ui.draftReplies, hubCrossReplies:serializeHubCrossReplies() };',
+        '    references:ui.draftReferences, attachments, localMessages, replies:ui.draftReplies, hubCrossReplies:serializeHubCrossReplies(),',
+        '    userId:window.SummonLiteScope.getScope().userId, creatingRoom:ui.creatingRoom, draftWorkspaceIds:ui.draftWorkspaceIds };',
         '}',
       ].join('\n'),
     );
-    out = replaceExactOnce(
-      out,
-      label,
-      'block-pagehide-write-during-freeze',
-      [
-        'export function schedulePersistClientSession(delay = 500) {',
-        '  if (!ui.cacheReady || !globalThis.SummonCache) return;',
-        '  if (sessionPersistTimer) clearTimeout(sessionPersistTimer);',
-        '  sessionPersistTimer = setTimeout(() => {',
-        '    sessionPersistTimer = 0;',
-        '    persistClientSession();',
-        '  }, delay);',
-        '}',
-        'export function persistClientSession() {',
-        '  if (sessionPersistTimer) { clearTimeout(sessionPersistTimer); sessionPersistTimer = 0; }',
-        '  if (!ui.cacheReady || !globalThis.SummonCache) return;',
-      ].join('\n'),
-      [
-        'function canPersistCurrentNodeSession() {',
-        '  if (window.SummonLiteScope?.isFreezing?.()) return false;',
-        '  const current = activeNodeId();',
-        '  const locked = window.SummonLiteScope?.getScope?.()?.nodeId ?? null;',
-        '  return Boolean(current && locked && current === locked);',
-        '}',
-        '',
-        'export function schedulePersistClientSession(delay = 500) {',
-        '  if (!ui.cacheReady || !globalThis.SummonCache || !canPersistCurrentNodeSession()) return;',
-        '  if (sessionPersistTimer) clearTimeout(sessionPersistTimer);',
-        '  sessionPersistTimer = setTimeout(() => {',
-        '    sessionPersistTimer = 0;',
-        '    persistClientSession();',
-        '  }, delay);',
-        '}',
-        'export function persistClientSession() {',
-        '  if (sessionPersistTimer) { clearTimeout(sessionPersistTimer); sessionPersistTimer = 0; }',
-        '  if (!ui.cacheReady || !globalThis.SummonCache || !canPersistCurrentNodeSession()) return;',
-      ].join('\n'),
-    );
+    const persistStart = out.indexOf('export function persistClientSession() {');
+    const persistEnd = out.indexOf('export function restoreClientSession(saved) {');
+    if (persistStart < 0 || persistEnd <= persistStart) throw new Error('Missing Lite session persistence anchors');
+    out = replaceExactOnce(out, label, 'commit-scoped-snapshot',
+      out.slice(persistStart, persistEnd),
+      `import { saveSnapshot } from '../lite-session.js';
+
+export function persistClientSession(force = false) {
+  if (sessionPersistTimer) { clearTimeout(sessionPersistTimer); sessionPersistTimer = 0; }
+  return saveSnapshot(clientSessionSnapshot, updateDraftKey, force === true);
+}
+
+`);
     out = replaceExactOnce(
       out,
       label,
@@ -445,177 +446,31 @@ async function build() {
         '  ui.drafts = scoped(saved.drafts); ui.draftTargets = scoped(saved.targets); ui.draftReferences = scoped(saved.references);',
         '  ui.draftReplies = scoped(saved.replies); ui.draftTaskByRoom = scoped(saved.tasks);',
         '  ui.hubCrossReplies = restoreHubCrossReplies(scoped(saved.hubCrossReplies));',
+        '  ui.creatingRoom = !!saved.creatingRoom;',
+        '  ui.draftWorkspaceIds = Array.isArray(saved.draftWorkspaceIds) ? saved.draftWorkspaceIds : [];',
       ].join('\n'),
     );
     return out;
   });
 
-  // 6. Isolate session & update-draft snapshots by node and bind reply targets strictly to their draft source snapshot in app/room-data.js.
+  // 6. All composer fields, including an empty reply map, come from one snapshot.
   await transformDistFile('app/room-data.js', (code, label) => {
-    let out = code;
-    out = replaceExactOnce(
-      out,
-      label,
-      'node-isolated-draft-source-session-restore',
-      [
-        '  const cache = globalThis.SummonCache, generation = ui.nodeGeneration;',
-        '  try {',
-        '    await cache?.ready();',
-        '    const [cached, session] = await Promise.all([cache?.readState(), cache?.readSession()]);',
-        '    let savedUpdateSession;',
-        "    try { savedUpdateSession = JSON.parse(sessionStorage.getItem(updateDraftKey) || localStorage.getItem(updateDraftKey) || 'null'); } catch {}",
-        '    if (generation === ui.nodeGeneration && cached) ui.historyEpoch = cached.snapshot.historyEpoch ?? null;',
-        '    restoreClientSession(session);',
-        '    if (savedUpdateSession) restoreClientSession({ ...session, ...savedUpdateSession, attachments: { ...session?.attachments, ...savedUpdateSession.attachments } });',
-      ].join('\n'),
-      [
-        '  const cache = globalThis.SummonCache, generation = ui.nodeGeneration;',
-        '  let keepUpdateDraftStorage = false;',
-        '  try {',
-        '    await cache?.ready();',
-        '    const [cached, session] = await Promise.all([cache?.readState(), cache?.readSession()]);',
-        '    let savedUpdateSession;',
-        '    const rawUpdateDraft = sessionStorage.getItem(updateDraftKey) || localStorage.getItem(updateDraftKey) || "";',
-        '    if (rawUpdateDraft) {',
-        '      try { savedUpdateSession = JSON.parse(rawUpdateDraft); } catch { keepUpdateDraftStorage = true; }',
-        '    }',
-        '    if (rawUpdateDraft && !keepUpdateDraftStorage && savedUpdateSession !== null && (typeof savedUpdateSession !== "object" || Array.isArray(savedUpdateSession))) {',
-        '      keepUpdateDraftStorage = true;',
-        '      savedUpdateSession = null;',
-        '    }',
-        '    if (generation === ui.nodeGeneration && cached) ui.historyEpoch = cached.snapshot.historyEpoch ?? null;',
-        '    const currentNode = activeNodeId();',
-        '    if (!currentNode && rawUpdateDraft) keepUpdateDraftStorage = true;',
-        '    const isPlainRecord = value => Boolean(value && typeof value === "object" && !Array.isArray(value));',
-        '    const hasOwn = (obj, prop) => Boolean(obj && Object.prototype.hasOwnProperty.call(obj, prop));',
-        '    const scopedFields = ["drafts", "targets", "references", "attachments", "localMessages", "replies", "tasks", "hubCrossReplies"];',
-        '    const inspectNodeSnapshot = snap => {',
-        '      if (!currentNode || !isPlainRecord(snap)) return { matchesCurrent: false, hasForeign: false };',
-        '      let hasCurrent = false, hasForeign = false;',
-        '      const implicitOwner = snap.nodeId === undefined ? currentNode : snap.nodeId;',
-        '      for (const field of scopedFields) {',
-        '        const map = snap[field];',
-        '        if (!isPlainRecord(map)) continue;',
-        '        for (const key of Object.keys(map)) {',
-        '          if (key.startsWith("[")) {',
-        '            try {',
-        '              const [n, r] = JSON.parse(key);',
-        '              if (typeof r === "string" && r.length > 0) {',
-        '                if (n === currentNode) hasCurrent = true;',
-        '                else if (n) hasForeign = true;',
-        '              }',
-        '            } catch {}',
-        '          } else if (key.length > 0) {',
-        '            if (implicitOwner === currentNode) hasCurrent = true;',
-        '            else if (implicitOwner) hasForeign = true;',
-        '          }',
-        '        }',
-        '      }',
-        '      if (snap.nodeId !== undefined) {',
-        '        return { matchesCurrent: snap.nodeId === currentNode, hasForeign: snap.nodeId !== currentNode || hasForeign };',
-        '      }',
-        '      return { matchesCurrent: !(hasForeign && !hasCurrent), hasForeign };',
-        '    };',
-        '    const scopeNodeEntries = (rawMap, ownerNode) => {',
-        '      if (!currentNode || !isPlainRecord(rawMap)) return {};',
-        '      const out = {};',
-        '      for (const [key, value] of Object.entries(rawMap)) {',
-        '        const scopedKey = key.startsWith("[") ? key : JSON.stringify([ownerNode, key]);',
-        '        try {',
-        '          const [n, r] = JSON.parse(scopedKey);',
-        '          if (n === currentNode && typeof r === "string" && r.length > 0) out[scopedKey] = value;',
-        '        } catch {}',
-        '      }',
-        '      return out;',
-        '    };',
-        '    const baseInfo = inspectNodeSnapshot(session);',
-        '    const updateInfo = inspectNodeSnapshot(savedUpdateSession);',
-        '    if (updateInfo.hasForeign) keepUpdateDraftStorage = true;',
-        '    const baseForNode = baseInfo.matchesCurrent ? session : null;',
-        '    const updateForNode = updateInfo.matchesCurrent ? savedUpdateSession : null;',
-        '    if (baseForNode && updateForNode) {',
-        '      const baseOwner = baseForNode.nodeId === undefined ? currentNode : baseForNode.nodeId;',
-        '      const updateOwner = updateForNode.nodeId === undefined ? currentNode : updateForNode.nodeId;',
-        '      const updateScopedDrafts = hasOwn(updateForNode, "drafts") && isPlainRecord(updateForNode.drafts)',
-        '        ? scopeNodeEntries(updateForNode.drafts, updateOwner)',
-        '        : null;',
-        '      const updateHasForeignDraftOnly = Boolean(',
-        '        updateScopedDrafts &&',
-        '        updateForNode.nodeId === undefined &&',
-        '        Object.keys(updateForNode.drafts).length > 0 &&',
-        '        Object.keys(updateScopedDrafts).length === 0',
-        '      );',
-        '      const draftFromUpdate = Boolean(updateScopedDrafts && !updateHasForeignDraftOnly);',
-        '      const draftSource = draftFromUpdate ? updateForNode : baseForNode;',
-        '      const draftSourceOwner = draftFromUpdate ? updateOwner : baseOwner;',
-        '      const pickCompanionMap = field => {',
-        '        if (draftFromUpdate) return scopeNodeEntries(draftSource[field], draftSourceOwner);',
-        '        if (hasOwn(updateForNode, field) && isPlainRecord(updateForNode[field])) {',
-        '          return scopeNodeEntries(updateForNode[field], updateOwner);',
-        '        }',
-        '        return scopeNodeEntries(draftSource[field], draftSourceOwner);',
-        '      };',
-        '      restoreClientSession({',
-        '        ...baseForNode,',
-        '        ...updateForNode,',
-        '        nodeId: currentNode,',
-        '        roomId: updateForNode.roomId ?? baseForNode.roomId,',
-        '        mobileRoom: updateForNode.mobileRoom ?? baseForNode.mobileRoom,',
-        '        historyEpoch: updateForNode.historyEpoch ?? baseForNode.historyEpoch,',
-        '        outbound: draftFromUpdate ? (hasOwn(updateForNode, "outbound") ? updateForNode.outbound : undefined) : (updateForNode.outbound ?? baseForNode.outbound),',
-        '        drafts: draftFromUpdate ? updateScopedDrafts : scopeNodeEntries(baseForNode.drafts, baseOwner),',
-        '        hubCrossReplies: pickCompanionMap("hubCrossReplies"),',
-        '        replies: pickCompanionMap("replies"),',
-        '        tasks: pickCompanionMap("tasks"),',
-        '        targets: pickCompanionMap("targets"),',
-        '        references: pickCompanionMap("references"),',
-        '        attachments: {',
-        '          ...scopeNodeEntries(baseForNode.attachments, baseOwner),',
-        '          ...scopeNodeEntries(updateForNode.attachments, updateOwner),',
-        '        },',
-        '        localMessages: hasOwn(updateForNode, "localMessages") && isPlainRecord(updateForNode.localMessages)',
-        '          ? scopeNodeEntries(updateForNode.localMessages, updateOwner)',
-        '          : scopeNodeEntries(baseForNode.localMessages, baseOwner),',
-        '      });',
-        '    } else if (updateForNode) {',
-        '      const updateOwner = updateForNode.nodeId === undefined ? currentNode : updateForNode.nodeId;',
-        '      restoreClientSession({',
-        '        ...updateForNode,',
-        '        nodeId: currentNode,',
-        '        drafts: scopeNodeEntries(updateForNode.drafts, updateOwner),',
-        '        hubCrossReplies: scopeNodeEntries(updateForNode.hubCrossReplies, updateOwner),',
-        '        replies: scopeNodeEntries(updateForNode.replies, updateOwner),',
-        '        tasks: scopeNodeEntries(updateForNode.tasks, updateOwner),',
-        '        targets: scopeNodeEntries(updateForNode.targets, updateOwner),',
-        '        references: scopeNodeEntries(updateForNode.references, updateOwner),',
-        '        attachments: scopeNodeEntries(updateForNode.attachments, updateOwner),',
-        '        localMessages: scopeNodeEntries(updateForNode.localMessages, updateOwner),',
-        '      });',
-        '    } else if (baseForNode) {',
-        '      const baseOwner = baseForNode.nodeId === undefined ? currentNode : baseForNode.nodeId;',
-        '      restoreClientSession({',
-        '        ...baseForNode,',
-        '        nodeId: currentNode,',
-        '        drafts: scopeNodeEntries(baseForNode.drafts, baseOwner),',
-        '        hubCrossReplies: scopeNodeEntries(baseForNode.hubCrossReplies, baseOwner),',
-        '        replies: scopeNodeEntries(baseForNode.replies, baseOwner),',
-        '        tasks: scopeNodeEntries(baseForNode.tasks, baseOwner),',
-        '        targets: scopeNodeEntries(baseForNode.targets, baseOwner),',
-        '        references: scopeNodeEntries(baseForNode.references, baseOwner),',
-        '        attachments: scopeNodeEntries(baseForNode.attachments, baseOwner),',
-        '        localMessages: scopeNodeEntries(baseForNode.localMessages, baseOwner),',
-        '      });',
-        '    }',
-      ].join('\n'),
-    );
-    out = replaceExactOnce(
-      out,
-      label,
-      'skip-clearing-update-draft-when-parse-failed-or-foreign',
-      '    if (saved && cache?.status.persistent) {',
-      '    if (saved && cache?.status.persistent && !keepUpdateDraftStorage) {',
-    );
-    return out;
+    let out = "import { restoreSnapshot } from '../lite-session.js';\n" + code;
+    out = replaceExactOnce(out, label, 'restore-one-snapshot',
+      `    let savedUpdateSession;
+    try { savedUpdateSession = JSON.parse(sessionStorage.getItem(updateDraftKey) || localStorage.getItem(updateDraftKey) || 'null'); } catch {}
+    if (generation === ui.nodeGeneration && cached) ui.historyEpoch = cached.snapshot.historyEpoch ?? null;
+    restoreClientSession(session);
+    if (savedUpdateSession) restoreClientSession({ ...session, ...savedUpdateSession, attachments: { ...session?.attachments, ...savedUpdateSession.attachments } });`,
+      `    if (generation !== ui.nodeGeneration) return;
+    if (cached) ui.historyEpoch = cached.snapshot.historyEpoch ?? null;
+    restoreSnapshot(session, updateDraftKey, restoreClientSession);`);
+    return replaceExactOnce(out, label, 'clear-only-after-commit',
+      `    const saved = await persistClientSession();
+    if (saved && cache?.status.persistent) {
+      try { sessionStorage.removeItem(updateDraftKey); localStorage.removeItem(updateDraftKey); } catch {}
+    }`,
+      '    if (generation === ui.nodeGeneration) await persistClientSession();');
   });
 
   // 7. Visual warning banner & placeholder for unrestorable hubCrossReply in app/composer.js.
@@ -757,7 +612,11 @@ async function build() {
       label,
       'expose-flush-session',
       'window.SummonOpenSettings = openSettingsModal;',
-      'window.SummonOpenSettings = openSettingsModal;\nwindow.SummonLiteFlushSession = persistClientSession;',
+      `import { clientSessionSnapshot } from './app/session.js';
+import { commitSession } from './lite-session.js';
+window.SummonOpenSettings = openSettingsModal;
+window.SummonLiteFlushSession = persistClientSession;
+window.SummonLiteCommitSession = () => commitSession(clientSessionSnapshot, persistClientSession);`,
     );
     out = replaceExactOnce(
       out,
@@ -1211,13 +1070,6 @@ async function build() {
     out = replaceExactOnce(
       out,
       label,
-      'rename-updates-tab-to-about',
-      "  { id: 'updates', title: '更新', icon: 'install' },",
-      "  { id: 'updates', title: '关于', icon: 'info' },",
-    );
-    out = replaceExactOnce(
-      out,
-      label,
       'settings-node-selector-with-pinned-offline-node',
       [
         'function renderSettingsNodeSelector() {',
@@ -1355,61 +1207,22 @@ async function build() {
     out = replaceExactOnce(
       out,
       label,
-      'about-lite-settings-panel',
-      [
-        'function renderUpdateSettings() {',
-        '  return `<div class="settings-section">',
-        '    <h3 class="settings-group-label">客户端下载与更新</h3>',
-        '    <div class="settings-card settings-card-clients">',
-        '      <div class="client-release-content" id="client-release-content"></div>',
-        '    </div>',
-        '  </div>',
-        '  <div class="settings-section">',
-        '    <h3 class="settings-group-label">网页界面与诊断</h3>',
-        '    <div class="settings-card">',
-        '      <div class="settings-row">',
-        '        <div class="settings-row-copy">',
-        '          <strong>网页界面</strong>',
-        '          <small>版本 ${esc(UI_BUILD)} · 服务端更新后重新加载生效</small>',
-        '        </div>',
-        '        <button type="button" class="secondary-button small-button" data-action="update-app">重新加载</button>',
-        '      </div>',
-        '      <div class="settings-row">',
-        '        <div class="settings-row-copy">',
-        '          <strong>显示诊断信息</strong>',
-        '          <small>复制视口、缩放与布局参数用于排查界面问题</small>',
-        '        </div>',
-        '        <button type="button" class="secondary-button small-button" data-action="copy-display-diagnostics">复制诊断</button>',
-        '      </div>',
-        '    </div>',
-        '  </div>`;',
-        '}',
-      ].join('\n'),
-      [
-        'function renderUpdateSettings() {',
-        "  const ver = window.SummonLite?.version ? `v${window.SummonLite.version}${window.SummonLite.buildNumber ? ` (${window.SummonLite.buildNumber})` : ''}` : UI_BUILD;",
-        '  return `<div class="settings-section">',
-        '    <h3 class="settings-group-label">关于 Summon Bot Lite</h3>',
-        '    <div class="settings-card">',
-        '      <div class="settings-row">',
-        '        <div class="settings-row-copy">',
-        '          <strong>Summon Bot Lite ${esc(ver)}</strong>',
-        '          <small>轻量化远程桌面端 · 通过云端中枢连接并操控你名下的在线工作电脑，当前电脑不运行后台与工作引擎</small>',
-        '        </div>',
-        '        <button type="button" class="secondary-button small-button" data-action="update-app">重新加载界面</button>',
-        '      </div>',
-        '      <div class="settings-row">',
-        '        <div class="settings-row-copy">',
-        '          <strong>显示诊断信息</strong>',
-        '          <small>复制视口、缩放与布局参数用于排查界面问题</small>',
-        '        </div>',
-        '        <button type="button" class="secondary-button small-button" data-action="copy-display-diagnostics">复制诊断</button>',
-        '      </div>',
-        '    </div>',
-        '  </div>`;',
-        '}',
-      ].join('\n'),
+      'lite-update-settings-panel',
+      '    <h3 class="settings-group-label">客户端下载与更新</h3>',
+      '    <h3 class="settings-group-label">本机 Summon Bot Lite</h3>',
     );
+    out = replaceExactOnce(out, label, 'lite-diagnostics',
+      `    <h3 class="settings-group-label">网页界面与诊断</h3>
+    <div class="settings-card">
+      <div class="settings-row">
+        <div class="settings-row-copy">
+          <strong>网页界面</strong>
+          <small>版本 \${esc(UI_BUILD)} · 服务端更新后重新加载生效</small>
+        </div>
+        <button type="button" class="secondary-button small-button" data-action="update-app">重新加载</button>
+      </div>`,
+      `    <h3 class="settings-group-label">诊断</h3>
+    <div class="settings-card">`);
     out = replaceExactOnce(
       out,
       label,
