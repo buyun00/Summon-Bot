@@ -1,5 +1,13 @@
 /* Summon Bot Lite remote-mode refinements (reusing existing Paper / Midnight theme tokens) */
 
+.desktop-overlay[data-desktop-platform="darwin"] .hub-auth-overlay {
+  padding-top: calc(44px / var(--ui-zoom));
+}
+.desktop-overlay[data-desktop-platform="darwin"] .hub-auth-card {
+  max-height: 100%;
+  overflow-y: auto;
+}
+
 .lite-preview-media {
   display: flex;
   justify-content: center;

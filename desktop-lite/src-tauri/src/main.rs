@@ -115,6 +115,11 @@ fn start(app: &mut App, assets: Box<dyn Assets<Wry>>) -> Result<(), &'static str
     );
     #[cfg(target_os = "macos")]
     let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .traffic_light_position(tauri::LogicalPosition::new(16.0, 16.0))
+        // Match the full client's left inset without exposing its desktop bridge.
+        .initialization_script("window.__SUMMON_LITE_MAC_INSET__ = 80;")
         .data_store_identifier(*b"SummonBotLite001")
         .allow_link_preview(false);
 

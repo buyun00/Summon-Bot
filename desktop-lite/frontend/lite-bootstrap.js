@@ -19,6 +19,30 @@
 
   document.documentElement.classList.add('is-lite');
 
+  // Lite replaces clients.js. Enable its shared overlay styles before the first render.
+  if (window.__SUMMON_LITE_MAC_INSET__) {
+    const root = document.documentElement;
+    root.classList.add('desktop-overlay');
+    root.dataset.desktopPlatform = 'darwin';
+    root.dataset.desktopEngine = 'tauri';
+    root.style.setProperty('--window-controls-left', window.__SUMMON_LITE_MAC_INSET__ + 'px');
+    root.style.setProperty('--window-controls-right', '0px');
+
+    // Mark only direct hits on empty chrome, before Tauri's bubbling drag/double-click
+    // handler. Re-rendered headers work without marking child buttons or login fields.
+    const backgrounds = [
+      '.sidebar-toolbar', '.contact-sidebar', '.floating-header', '.header-left',
+      '.chat-header-actions', '.detail-panel-toolbar', '.page-nav-bar', '.usage-header',
+      '.models-header', '.settings-main-header', '.connection-banner', '.initial-loading',
+      '.hub-empty-online', '.hub-auth-overlay', '.hub-auth-head',
+    ].join(', ');
+    document.addEventListener('mousedown', event => {
+      if (event.button === 0 && event.target.matches?.(backgrounds)) {
+        event.target.setAttribute('data-tauri-drag-region', '');
+      }
+    }, true);
+  }
+
   const rawGetItem = Storage.prototype.getItem;
   const rawSetItem = Storage.prototype.setItem;
   const rawRemoveItem = Storage.prototype.removeItem;

@@ -438,6 +438,10 @@ html.dark .user-avatar.is-initial { background: rgba(140, 166, 138, 0.24); color
 .desktop-overlay .connection-banner { padding-right: calc(22px + var(--window-controls-right-inset)); }
 
 /* macOS traffic lights share a single airy top bar with the Summon wordmark and sidebar toggle. */
+.desktop-overlay[data-desktop-platform="darwin"] .contact-sidebar {
+  /* Leave room for the wordmark and toggle even when the inset grows at low zoom. */
+  min-width: calc(var(--window-controls-left-inset) + 176px);
+}
 .desktop-overlay[data-desktop-platform="darwin"] .sidebar-toolbar {
   height: max(48px, calc(46px / var(--ui-zoom)));
   min-height: max(48px, calc(46px / var(--ui-zoom)));
@@ -449,7 +453,16 @@ html.dark .user-avatar.is-initial { background: rgba(140, 166, 138, 0.24); color
   font-size: 21px;
 }
 .desktop-overlay[data-desktop-platform="darwin"] .app-shell.sidebar-collapsed .contact-sidebar {
+  /* Keep the chat header's expand button to the right of the native controls. */
+  min-width: calc(74px / var(--ui-zoom));
   padding-top: calc(44px / var(--ui-zoom));
+}
+@media (max-width: 820px) {
+  /* The responsive rail also hides the toolbar, even without sidebar-collapsed. */
+  .desktop-overlay[data-desktop-platform="darwin"] .app-shell .contact-sidebar {
+    min-width: calc(72px / var(--ui-zoom)) !important;
+    padding-top: calc(44px / var(--ui-zoom)) !important;
+  }
 }
 
 /* Tauri handles window dragging natively via startDragging(); disable Chromium CSS app-region on WebView2 to avoid conflicts. */
