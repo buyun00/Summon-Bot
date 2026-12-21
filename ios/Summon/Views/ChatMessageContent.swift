@@ -1,86 +1,17 @@
 import SwiftUI
 import UIKit
 
-private enum MessageSegment: Identifiable {
-    case text(id: Int, value: String)
-    case code(id: Int, language: String, code: String)
-
-    var id: Int {
-        switch self {
-        case .text(let id, _): id
-        case .code(let id, _, _): id
-        }
-    }
-
-    static func parse(_ source: String) -> [MessageSegment] {
-        let lines = source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var segments: [MessageSegment] = []
-        var textLines: [String] = []
-        var codeLines: [String] = []
-        var inCode = false
-        var language = ""
-        var nextID = 0
-
-        func flushText() {
-            let joined = textLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !joined.isEmpty {
-                segments.append(.text(id: nextID, value: joined))
-                nextID += 1
-            }
-            textLines.removeAll()
-        }
-
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") {
-                if inCode {
-                    segments.append(.code(id: nextID, language: language, code: codeLines.joined(separator: "\n")))
-                    nextID += 1
-                    codeLines.removeAll()
-                    language = ""
-                    inCode = false
-                } else {
-                    flushText()
-                    language = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                    inCode = true
-                }
-            } else if inCode {
-                codeLines.append(line)
-            } else {
-                textLines.append(line)
-            }
-        }
-        if inCode {
-            segments.append(.code(id: nextID, language: language, code: codeLines.joined(separator: "\n")))
-        } else {
-            flushText()
-        }
-        return segments.isEmpty ? [.text(id: 0, value: source)] : segments
-    }
-}
-
 @MainActor
 private enum MessageContentCache {
-    private static var segmentCache: [String: [MessageSegment]] = [:]
-    private static var markdownCache: [String: AttributedString] = [:]
+    private static var blockCache: [String: [MarkdownBlock]] = [:]
 
-    static func segments(for text: String) -> [MessageSegment] {
-        if let cached = segmentCache[text] { return cached }
-        let parsed = MessageSegment.parse(text)
-        if segmentCache.count > 240 { segmentCache.removeAll(keepingCapacity: true) }
-        segmentCache[text] = parsed
-        return parsed
-    }
-
-    static func markdown(for value: String) -> AttributedString? {
-        if let cached = markdownCache[value] { return cached }
-        guard let parsed = try? AttributedString(
-            markdown: value,
-            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) else { return nil }
-        if markdownCache.count > 240 { markdownCache.removeAll(keepingCapacity: true) }
-        markdownCache[value] = parsed
-        return parsed
+    static func blocks(for text: String) -> [MarkdownBlock] {
+        if let cached = blockCache[text] { return cached }
+        let parsed = SummonMarkdown.parseBlocks(text)
+        let resolved = parsed.isEmpty ? [.paragraph(id: 0, text: text)] : parsed
+        if blockCache.count > 240 { blockCache.removeAll(keepingCapacity: true) }
+        blockCache[text] = resolved
+        return resolved
     }
 }
 
@@ -94,53 +25,296 @@ struct MessageContentView: View, Equatable {
     }
 
     var body: some View {
-        let segments = MessageContentCache.segments(for: text)
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(segments) { segment in
-                switch segment {
-                case .text(_, let value):
-                    markdownText(value)
-                        .foregroundStyle(isOwn ? SummonTheme.userBubbleText : Color.primary)
-                        .textSelection(.enabled)
-                case .code(_, let language, let code):
-                    CodeBlockCard(language: language, code: code)
-                }
+        let blocks = MessageContentCache.blocks(for: text)
+        MarkdownBlocksView(blocks: blocks, isOwn: isOwn, mentionTargets: mentionTargets, listDepth: 0)
+    }
+}
+
+private struct MarkdownBlocksView: View {
+    let blocks: [MarkdownBlock]
+    let isOwn: Bool
+    let mentionTargets: [SummonMentionParser.Target]
+    let listDepth: Int
+
+    private var foregroundColor: Color {
+        isOwn ? SummonTheme.userBubbleText : Color.primary
+    }
+
+    private var secondaryColor: Color {
+        isOwn ? SummonTheme.userBubbleText.opacity(0.75) : Color.secondary
+    }
+
+    private var inlineCodeBg: Color {
+        isOwn ? Color.white.opacity(0.14) : Color.primary.opacity(0.07)
+    }
+
+    private var linkColor: Color {
+        isOwn ? SummonTheme.userBubbleText : Color.accentColor
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(blocks) { block in
+                blockView(block)
             }
         }
     }
 
     @ViewBuilder
-    private func markdownText(_ value: String) -> some View {
-        let base = MessageContentCache.markdown(for: value) ?? AttributedString(value)
-        if !mentionTargets.isEmpty && (value.contains("@") || value.contains("＠")) {
-            Text(highlightMentions(in: base))
-        } else {
-            Text(base)
+    private func blockView(_ block: MarkdownBlock) -> some View {
+        switch block {
+        case .paragraph(_, let value):
+            inlineText(value)
+                .foregroundStyle(foregroundColor)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+
+        case .heading(_, let level, let value):
+            VStack(alignment: .leading, spacing: 4) {
+                inlineText(value)
+                    .summonFont(headingStyle(level), weight: .semibold)
+                    .foregroundStyle(level >= 5 ? secondaryColor : foregroundColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                if level <= 2 {
+                    Rectangle()
+                        .fill(isOwn ? Color.white.opacity(0.18) : SummonTheme.hairline)
+                        .frame(height: 0.7)
+                }
+            }
+            .padding(.top, level <= 2 ? 4 : 2)
+
+        case .code(_, let language, let code):
+            CodeBlockCard(language: language, code: code)
+
+        case .blockquote(_, let inner):
+            HStack(alignment: .top, spacing: 10) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(isOwn ? Color.white.opacity(0.45) : Color.secondary.opacity(0.5))
+                    .frame(width: 3)
+                MarkdownBlocksView(blocks: inner, isOwn: isOwn, mentionTargets: mentionTargets, listDepth: listDepth)
+                    .opacity(0.9)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                isOwn ? Color.white.opacity(0.08) : SummonTheme.quoteBackground,
+                in: RoundedRectangle(cornerRadius: 8)
+            )
+
+        case .list(_, let ordered, let start, let items):
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        listMarker(ordered: ordered, number: start + idx, taskChecked: item.taskChecked)
+                        if let nested = item.blocks {
+                            MarkdownBlocksView(
+                                blocks: nested,
+                                isOwn: isOwn,
+                                mentionTargets: mentionTargets,
+                                listDepth: listDepth + 1
+                            )
+                        } else {
+                            inlineText(item.inline ?? "")
+                                .foregroundStyle(foregroundColor)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+            .padding(.leading, listDepth > 0 ? 4 : 0)
+
+        case .table(_, let headers, let alignments, let rows):
+            MarkdownTableView(
+                headers: headers,
+                alignments: alignments,
+                rows: rows,
+                isOwn: isOwn,
+                mentionTargets: mentionTargets
+            )
+
+        case .thematicBreak:
+            Rectangle()
+                .fill(isOwn ? Color.white.opacity(0.22) : SummonTheme.hairline)
+                .frame(height: 1)
+                .padding(.vertical, 3)
         }
     }
 
-    private func highlightMentions(in source: AttributedString) -> AttributedString {
-        var result = source
-        let plain = String(result.characters)
-        let matches = SummonMentionParser.findMatches(in: plain, targets: mentionTargets)
-        guard !matches.isEmpty else { return result }
-        for match in matches {
-            guard let stringRange = Range(match.range, in: plain) else { continue }
-            let startOffset = plain.distance(from: plain.startIndex, to: stringRange.lowerBound)
-            let charCount = plain.distance(from: stringRange.lowerBound, to: stringRange.upperBound)
-            let lower = result.index(result.startIndex, offsetByCharacters: startOffset)
-            let upper = result.index(lower, offsetByCharacters: charCount)
-            let attrRange = lower..<upper
-            if isOwn {
-                result[attrRange].foregroundColor = Color.white
-                result[attrRange].backgroundColor = Color.white.opacity(0.18)
-            } else {
-                result[attrRange].foregroundColor = Color(summonHex: match.colorHex)
-            }
-            result[attrRange].inlinePresentationIntent = .stronglyEmphasized
+    @ViewBuilder
+    private func listMarker(ordered: Bool, number: Int, taskChecked: Bool?) -> some View {
+        if let checked = taskChecked {
+            Image(systemName: checked ? "checkmark.square.fill" : "square")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(checked ? SummonTheme.ok : secondaryColor)
+                .frame(width: 18, alignment: .center)
+        } else if ordered {
+            Text("\(number).")
+                .font(.body.monospacedDigit())
+                .foregroundStyle(secondaryColor)
+                .frame(minWidth: 20, alignment: .trailing)
+        } else {
+            let bullet = listDepth == 0 ? "•" : (listDepth == 1 ? "◦" : "▪")
+            Text(bullet)
+                .foregroundStyle(secondaryColor)
+                .frame(width: 14, alignment: .center)
         }
-        return result
     }
+
+    private func headingStyle(_ level: Int) -> Font.TextStyle {
+        switch level {
+        case 1: .title3
+        case 2: .headline
+        case 3: .callout
+        case 4: .subheadline
+        default: .footnote
+        }
+    }
+
+    private func inlineText(_ value: String) -> Text {
+        let base = SummonMarkdown.attributedInline(
+            value,
+            isOwn: isOwn,
+            codeBackground: inlineCodeBg,
+            linkColor: linkColor
+        )
+        if !mentionTargets.isEmpty && (value.contains("@") || value.contains("＠")) {
+            return Text(highlightMentions(in: base, isOwn: isOwn, mentionTargets: mentionTargets))
+        }
+        return Text(base)
+    }
+}
+
+private struct MarkdownTableView: View {
+    let headers: [String]
+    let alignments: [MarkdownColumnAlignment]
+    let rows: [[String]]
+    let isOwn: Bool
+    let mentionTargets: [SummonMentionParser.Target]
+
+    private var borderColor: Color {
+        isOwn ? Color.white.opacity(0.18) : SummonTheme.bubbleStroke
+    }
+
+    private var headerBg: Color {
+        isOwn ? Color.white.opacity(0.10) : Color.primary.opacity(0.05)
+    }
+
+    private var stripeBg: Color {
+        isOwn ? Color.white.opacity(0.04) : Color.primary.opacity(0.022)
+    }
+
+    private var cardBg: Color {
+        isOwn ? Color.white.opacity(0.05) : SummonTheme.surfaceElevated.opacity(0.55)
+    }
+
+    private var textColor: Color {
+        isOwn ? SummonTheme.userBubbleText : Color.primary
+    }
+
+    private var inlineCodeBg: Color {
+        isOwn ? Color.white.opacity(0.14) : Color.primary.opacity(0.07)
+    }
+
+    private var linkColor: Color {
+        isOwn ? SummonTheme.userBubbleText : Color.accentColor
+    }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: true) {
+            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+                GridRow {
+                    ForEach(Array(headers.enumerated()), id: \.offset) { col, cell in
+                        let align = col < alignments.count ? alignments[col] : .leading
+                        cellView(cell, isHeader: true, alignment: align)
+                            .overlay(alignment: .trailing) {
+                                if col < headers.count - 1 {
+                                    Rectangle().fill(borderColor).frame(width: 0.6)
+                                }
+                            }
+                    }
+                }
+                .background(headerBg)
+
+                ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
+                    Rectangle()
+                        .fill(borderColor)
+                        .frame(height: 0.6)
+                        .gridCellUnsizedAxes(.horizontal)
+                    GridRow {
+                        ForEach(Array(row.enumerated()), id: \.offset) { col, cell in
+                            let align = col < alignments.count ? alignments[col] : .leading
+                            cellView(cell, isHeader: false, alignment: align)
+                                .overlay(alignment: .trailing) {
+                                    if col < row.count - 1 {
+                                        Rectangle().fill(borderColor).frame(width: 0.6)
+                                    }
+                                }
+                        }
+                    }
+                    .background(rowIdx % 2 == 1 ? stripeBg : Color.clear)
+                }
+            }
+        }
+        .background(cardBg, in: RoundedRectangle(cornerRadius: 11))
+        .clipShape(RoundedRectangle(cornerRadius: 11))
+        .overlay {
+            RoundedRectangle(cornerRadius: 11).stroke(borderColor, lineWidth: 0.7)
+        }
+    }
+
+    private func cellView(_ value: String, isHeader: Bool, alignment: MarkdownColumnAlignment) -> some View {
+        let base = SummonMarkdown.attributedInline(
+            value,
+            isOwn: isOwn,
+            codeBackground: inlineCodeBg,
+            linkColor: linkColor
+        )
+        let styled = (!mentionTargets.isEmpty && (value.contains("@") || value.contains("＠")))
+            ? highlightMentions(in: base, isOwn: isOwn, mentionTargets: mentionTargets)
+            : base
+        return Text(styled)
+            .summonFont(.footnote, weight: isHeader ? .semibold : .regular)
+            .foregroundStyle(textColor)
+            .multilineTextAlignment(alignment.textAlignment)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(minWidth: 74, maxWidth: 230, alignment: alignment.frameAlignment)
+            .textSelection(.enabled)
+    }
+}
+
+private func highlightMentions(
+    in source: AttributedString,
+    isOwn: Bool,
+    mentionTargets: [SummonMentionParser.Target]
+) -> AttributedString {
+    var result = source
+    let plain = String(result.characters)
+    let matches = SummonMentionParser.findMatches(in: plain, targets: mentionTargets)
+    guard !matches.isEmpty else { return result }
+    for match in matches {
+        guard let stringRange = Range(match.range, in: plain) else { continue }
+        let startOffset = plain.distance(from: plain.startIndex, to: stringRange.lowerBound)
+        let charCount = plain.distance(from: stringRange.lowerBound, to: stringRange.upperBound)
+        let lower = result.index(result.startIndex, offsetByCharacters: startOffset)
+        let upper = result.index(lower, offsetByCharacters: charCount)
+        let attrRange = lower..<upper
+        if result[attrRange].link != nil || result[attrRange].inlinePresentationIntent?.contains(.code) == true {
+            continue
+        }
+        if isOwn {
+            result[attrRange].foregroundColor = Color.white
+            result[attrRange].backgroundColor = Color.white.opacity(0.18)
+        } else {
+            result[attrRange].foregroundColor = Color(summonHex: match.colorHex)
+        }
+        result[attrRange].inlinePresentationIntent = .stronglyEmphasized
+    }
+    return result
 }
 
 private struct CodeBlockCard: View {

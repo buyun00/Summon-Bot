@@ -148,7 +148,7 @@ internal fun HubCardRow(
                 onReply, onJumpRoom, ::runAction,
             )
             HubCardBody(
-                card, bubbleShape, isUrgent, kind, sourceLabel, bodyText, foldedItems, foldState,
+                store, card, bubbleShape, isUrgent, kind, sourceLabel, bodyText, foldedItems, foldState,
                 sourceRoom, onJumpRoom, isActed, busy, ::runAction,
             )
         }
@@ -201,12 +201,13 @@ private fun HubCardHeading(
 
 @Composable
 private fun HubCardBody(
-    card: SummonJson, bubbleShape: RoundedCornerShape, isUrgent: Boolean,
+    store: SummonStore, card: SummonJson, bubbleShape: RoundedCornerShape, isUrgent: Boolean,
     kind: String, sourceLabel: String, bodyText: String, foldedItems: List<SummonJson>,
     foldState: MutableState<Boolean>, sourceRoom: SummonRoom?, onJumpRoom: ((String) -> Unit)?,
     isActed: Boolean, busy: Boolean, runAction: (String) -> Unit,
 ) {
     val palette = LocalSummonPalette.current
+    val openLink = rememberSummonLinkOpener(store)
     var foldOpen by foldState
     Surface(
         shape = bubbleShape,
@@ -219,7 +220,13 @@ private fun HubCardBody(
                     Text(it, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
                 }
             }
-            Text(bodyText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+            MarkdownMessageContent(
+                text = bodyText,
+                color = MaterialTheme.colorScheme.onSurface,
+                linkColor = MaterialTheme.colorScheme.primary,
+                isOwn = false,
+                onOpenLink = openLink,
+            )
             if (foldedItems.isNotEmpty()) {
                 Text(
                     (if (foldOpen) "▾ " else "▸ ") + "已合并近 20 分钟内 ${foldedItems.size} 条同类动态",
@@ -231,7 +238,7 @@ private fun HubCardBody(
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         foldedItems.forEach { it ->
                             Text(
-                                "${formatSummonTime(it["at"].string)}  ${it["summary"].string.orEmpty()}",
+                                "${formatSummonTime(it["at"].string)}  ${SummonMarkdown.stripMarkdown(it["summary"].string.orEmpty(), singleLine = true)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.textSecondary,
                             )
@@ -331,7 +338,14 @@ internal fun HubQuestionBubbleRow(
                         )
                         val ctx = pending.content?.trim().orEmpty()
                         if (ctx.isNotEmpty() && ctx != prompt["title"].string) {
-                            Text(ctx, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                            val openLink = rememberSummonLinkOpener(store)
+                            MarkdownMessageContent(
+                                text = ctx,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                linkColor = MaterialTheme.colorScheme.primary,
+                                isOwn = false,
+                                onOpenLink = openLink,
+                            )
                         }
                         MessagePromptCard(store, sourceRoom.id, virtualMsg, prompt)
                     } else {
@@ -349,7 +363,14 @@ private fun QuickReply(
     reply: HubReplyState, scope: CoroutineScope,
 ) {
     val bodyText = pending.content?.takeIf { it.isNotBlank() } ?: pending.preview ?: pending.title ?: "等待你的回复"
-    Text(bodyText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+    val openLink = rememberSummonLinkOpener(store)
+    MarkdownMessageContent(
+        text = bodyText,
+        color = MaterialTheme.colorScheme.onSurface,
+        linkColor = MaterialTheme.colorScheme.primary,
+        isOwn = false,
+        onOpenLink = openLink,
+    )
     if (reply.replying) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
@@ -471,7 +492,14 @@ internal fun HubIdeaBubbleRow(
                             Text(it, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
                         }
                         idea["summary"].string?.takeIf { it.isNotBlank() }?.let {
-                            Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                            val openLink = rememberSummonLinkOpener(store)
+                            MarkdownMessageContent(
+                                text = it,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                linkColor = MaterialTheme.colorScheme.primary,
+                                isOwn = false,
+                                onOpenLink = openLink,
+                            )
                         }
                         idea["suggested_action"].string?.takeIf { it.isNotBlank() }?.let {
                             Text("建议：$it", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)

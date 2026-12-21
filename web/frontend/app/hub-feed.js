@@ -1,6 +1,7 @@
 import { avatar, groupAvatar } from './avatars.js';
 import { esc, formatTime, icon } from './dom.js';
 import { botAvatar, nameOf } from './identity.js';
+import { stripMarkdown } from './markdown.js';
 import { richText } from './message-parts.js';
 import { renderMessagePrompt } from './prompt-card.js';
 import { botById, composerKey, eggBotMember, isArchivedRoom, isSummonHubRoom, roomById, state, ui } from './state.js';
@@ -82,7 +83,7 @@ function renderNotificationFold(card, foldedItems, canJumpSource) {
         <summary>已合并近 20 分钟内 ${foldedItems.length} 条同类动态</summary>
         <ul class="bubble-fold-list">${foldedItems.map(it => `<li ${it.delivery_meta?.result_id ? `data-result-id="${esc(it.delivery_meta.result_id)}" data-result-revision="${esc(it.delivery_meta.result_revision || 1)}"` : ''}>
           <span class="bubble-fold-time">${esc(it.at ? formatTime(it.at) : '')}</span>
-          <span class="bubble-fold-text">${esc(it.summary || '')}</span>
+          <span class="bubble-fold-text">${esc(stripMarkdown(it.summary || ''))}</span>
           ${canJumpSource && it.source_message_id ? `<button type="button" class="text-button" data-action="jump-card-source" data-room="${esc(card.source_room_id)}" data-msg-id="${esc(it.source_message_id)}">定位</button>` : ''}
         </li>`).join('')}</ul>
       </details>`

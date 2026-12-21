@@ -1,4 +1,5 @@
 import { esc } from './dom.js';
+import { stripMarkdown } from './markdown.js';
 import { botById, currentBot, roomById, state, ui } from './state.js';
 
 const localProfileKey = 'summon:local-profile:v1';
@@ -101,11 +102,11 @@ export function ownerName() { return ownerIdentity().name; }
 export function messagePreview(message) {
   if (message?.card) {
     const c = message.card;
-    return String(c.summary || c.title || message.content || '动态').replace(/\s+/g, ' ').trim();
+    return stripMarkdown(c.summary || c.title || message.content || '动态') || '动态';
   }
-  return message?.content?.replace(/\s+/g, ' ').trim()
-    || message?.prompt?.title
-    || message?.prompt?.questions?.[0]?.label
+  return stripMarkdown(message?.content)
+    || stripMarkdown(message?.prompt?.title)
+    || stripMarkdown(message?.prompt?.questions?.[0]?.label)
     || message?.attachments?.map(file => file.name).join('、')
     || (message?.references?.length ? '共享了引用' : '消息');
 }

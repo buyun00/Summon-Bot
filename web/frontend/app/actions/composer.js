@@ -93,7 +93,11 @@ export const mediaActions = {
     return;
   },
   async 'copy-message'({ element }) {
-    const text = element.closest('.bubble-column')?.querySelector('.message-content')?.textContent || '';
+    const msgEl = element.closest('[data-message-id]');
+    const msgId = msgEl?.dataset.messageId;
+    const raw = msgId ? mergedRoomMessages(ui.roomId, ui.messages).find(item => item.id === msgId)?.content : '';
+    const contentEl = element.closest('.bubble-column')?.querySelector('.message-content');
+    const text = raw || contentEl?.innerText || contentEl?.textContent || '';
     await navigator.clipboard?.writeText(text);
     return toast('已复制消息文字');
   },

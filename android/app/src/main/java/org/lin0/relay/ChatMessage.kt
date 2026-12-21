@@ -47,7 +47,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -123,7 +122,7 @@ internal fun MessageRow(
                     MessageMentions(store, message, allMentionTargets)
                     val hasBubbleContent = message.content.isNotEmpty() || message.trimmedDetails != null
                     if (hasBubbleContent) {
-                        MessageBubble(store, message, saved, allMentionTargets, context, scope, actions, expansion)
+                        MessageBubble(store, message, saved, allMentionTargets, actions, expansion)
                     }
                     HandoffDetails(store, attachedHandoffs, expansion)
                     if (!message.isOwn && message.prompt != null && !message.prompt["questions"].array.isNullOrEmpty()) {
@@ -199,7 +198,7 @@ private fun MessageMentions(
 @Composable
 private fun MessageBubble(
     store: SummonStore, message: SummonMessage, saved: Boolean, allMentionTargets: List<SummonMentionParser.Target>,
-    context: Context, scope: CoroutineScope, actions: MessageActions, expansion: MessageExpansion,
+    actions: MessageActions, expansion: MessageExpansion,
 ) {
     val palette = LocalSummonPalette.current
     val bubbleShape = RoundedCornerShape(
@@ -208,8 +207,7 @@ private fun MessageBubble(
         bottomStart = if (message.isOwn) 20.dp else 6.dp,
         bottomEnd = if (message.isOwn) 6.dp else 20.dp,
     )
-    val segments = remember(message.content) { if (message.content.isNotEmpty()) parseMessageSegments(message.content) else emptyList() }
-    val uriHandler = LocalUriHandler.current
+    val openLink = rememberSummonLinkOpener(store) { actions.error = it }
     Surface(
         shape = bubbleShape,
         color = if (message.isOwn) palette.userBubble else palette.botBubble,
@@ -220,42 +218,28 @@ private fun MessageBubble(
         ),
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            segments.forEach { segment ->
-                when (segment) {
-                    is AndroidMessageSegment.Plain -> LinkedPlainText(
-                        text = segment.text,
-                        color = if (message.isOwn) palette.userBubbleText else MaterialTheme.colorScheme.onSurface,
-                        linkColor = if (message.isOwn) palette.userBubbleText else MaterialTheme.colorScheme.primary,
-                        isOwn = message.isOwn,
-                        mentionTargets = allMentionTargets,
-                        onOpenLink = { targetUrl, label ->
-                            if (targetUrl.startsWith("http://") || targetUrl.startsWith("https://")) {
-                                runCatching { uriHandler.openUri(targetUrl) }
-                                    .onFailure { actions.error = it.localizedMessage }
-                            } else if (targetUrl.startsWith("/api/")) {
-                                scope.launch {
-                                    try {
-                                        val fileName = label.substringAfterLast('/').ifBlank { "file" }
-                                        val downloaded = store.downloadRelativePath(targetUrl, fileName)
-                                        shareFile(context, downloaded, "application/octet-stream")
-                                    } catch (failure: Exception) {
-                                        actions.error = failure.localizedMessage
-                                    }
-                                }
-                            }
-                        },
-                    )
-                    is AndroidMessageSegment.Code -> CodeBlockCard(segment.language, segment.code)
-                }
+            if (message.content.isNotEmpty()) {
+                MarkdownMessageContent(
+                    text = message.content,
+                    color = if (message.isOwn) palette.userBubbleText else MaterialTheme.colorScheme.onSurface,
+                    linkColor = if (message.isOwn) palette.userBubbleText else MaterialTheme.colorScheme.primary,
+                    isOwn = message.isOwn,
+                    mentionTargets = allMentionTargets,
+                    onOpenLink = openLink,
+                )
             }
-            TechnicalDetails(message, expansion)
+            TechnicalDetails(message, expansion, openLink)
             if (message.acks.isNotEmpty()) Acknowledgments(store, message)
         }
     }
 }
 
 @Composable
-private fun TechnicalDetails(message: SummonMessage, expansion: MessageExpansion) {
+private fun TechnicalDetails(
+    message: SummonMessage,
+    expansion: MessageExpansion,
+    onOpenLink: (String, String) -> Unit,
+) {
     val palette = LocalSummonPalette.current
     message.trimmedDetails?.let { detailText ->
         if (message.content.isNotEmpty()) {
@@ -272,10 +256,13 @@ private fun TechnicalDetails(message: SummonMessage, expansion: MessageExpansion
                     .padding(vertical = 2.dp),
             )
             if (expansion.showDetails) {
-                Text(
-                    detailText,
-                    style = MaterialTheme.typography.bodySmall,
+                MarkdownMessageContent(
+                    text = detailText,
                     color = palette.textSecondary,
+                    linkColor = MaterialTheme.colorScheme.primary,
+                    isOwn = false,
+                    baseStyle = MaterialTheme.typography.bodySmall,
+                    onOpenLink = onOpenLink,
                 )
             }
         }
@@ -340,6 +327,7 @@ private fun HandoffDetails(store: SummonStore, attachedHandoffs: List<SummonTask
                         .padding(vertical = 2.dp),
                 )
                 if (expansion.showHandoffs) {
+                    val openLink = rememberSummonLinkOpener(store)
                     attachedHandoffs.forEach { handoff ->
                         Column(
                             Modifier
@@ -355,10 +343,13 @@ private fun HandoffDetails(store: SummonStore, attachedHandoffs: List<SummonTask
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.textSecondary,
                             )
-                            Text(
-                                handoff.details,
-                                style = MaterialTheme.typography.bodySmall,
+                            MarkdownMessageContent(
+                                text = handoff.details,
                                 color = MaterialTheme.colorScheme.onSurface,
+                                linkColor = MaterialTheme.colorScheme.primary,
+                                isOwn = false,
+                                baseStyle = MaterialTheme.typography.bodySmall,
+                                onOpenLink = openLink,
                             )
                         }
                     }

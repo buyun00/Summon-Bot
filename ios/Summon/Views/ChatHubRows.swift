@@ -176,7 +176,7 @@ struct HubCardRow: View {
                             HStack(alignment: .top, spacing: 6) {
                                 Text(SummonFormat.time(it["at"].string))
                                     .summonFont(.caption2).foregroundStyle(.tertiary)
-                                Text(it["summary"].string ?? "")
+                                Text(SummonMarkdown.stripMarkdown(it["summary"].string ?? "", singleLine: true))
                                     .summonFont(.caption).foregroundStyle(.secondary)
                             }
                         }

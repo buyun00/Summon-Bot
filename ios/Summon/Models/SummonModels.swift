@@ -201,15 +201,19 @@ struct SummonMessage: Codable, Identifiable, Equatable, Sendable {
     var isOwn: Bool { senderId == "user" }
     var previewText: String {
         if let card {
-            let summary = (card["summary"].string ?? card["title"].string ?? content)
-                .replacingOccurrences(of: "\n", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let summary = SummonMarkdown.stripMarkdown(card["summary"].string ?? card["title"].string ?? content, singleLine: true)
             if !summary.isEmpty { return summary }
         }
-        let text = content.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = SummonMarkdown.stripMarkdown(content, singleLine: true)
         if !text.isEmpty { return text }
-        if let title = prompt?["title"].string, !title.isEmpty { return title }
-        if let label = prompt?["questions"].array?.first?["label"].string { return label }
+        if let title = prompt?["title"].string {
+            let cleanTitle = SummonMarkdown.stripMarkdown(title, singleLine: true)
+            if !cleanTitle.isEmpty { return cleanTitle }
+        }
+        if let label = prompt?["questions"].array?.first?["label"].string {
+            let cleanLabel = SummonMarkdown.stripMarkdown(label, singleLine: true)
+            if !cleanLabel.isEmpty { return cleanLabel }
+        }
         if !attachments.isEmpty { return "[附件] " + attachments.map(\.name).joined(separator: "、") }
         return references.isEmpty ? "消息" : "共享了引用"
     }

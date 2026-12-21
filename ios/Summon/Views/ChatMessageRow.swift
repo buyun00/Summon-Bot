@@ -222,9 +222,9 @@ struct MessageRow: View {
                                 Text(item.sender_name ?? store.name(for: item.sender_id))
                                     .summonFont(.caption2, weight: .semibold)
                                     .foregroundStyle(.secondary)
-                                Text(item.details)
+                                MessageContentView(text: item.details, isOwn: false)
+                                    .equatable()
                                     .summonFont(.caption)
-                                    .foregroundStyle(.primary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             .padding(8)

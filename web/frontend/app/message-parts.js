@@ -1,7 +1,10 @@
 import { esc, icon } from './dom.js';
 import { botAvatar, messagePreview, nameOf } from './identity.js';
+import { richText, safeHref } from './markdown.js';
 import { renderSendStatus } from './outbox.js';
 import { activeNodeId, botById, refType, roomById, state, ui, workspaceById } from './state.js';
+
+export { richText, safeHref };
 
 export function botMention(id, label) {
   const bot = botById(id); if (!bot) return esc(label || nameOf(id));
@@ -94,66 +97,4 @@ export function renderRoomSuspendedBanner() {
     const dismissBtn = `<button type="button" class="text-button" data-action="dismiss-suspended" data-bot="${esc(run.bot_id)}" data-run="${esc(run.run_id)}">忽略</button>`;
     return `<div class="suspended-run-row" role="status"${detail ? ` title="${esc(detail)}"` : ''}><span>${esc(nameOf(run.bot_id))} · ${esc(summary)}</span><span class="suspended-run-actions">${actionBtn}${dismissBtn}</span></div>`;
   }).join('')}</div>`;
-}
-
-export function safeHref(raw) {
-  const value = String(raw || '').trim();
-  if (/^https?:\/\/[^\s<>"']+$/i.test(value)) return value;
-  if (/^\/(?!\/)[^\s<>"']*$/.test(value)) return value;
-  return '';
-}
-function linkifyPlain(text) {
-  const pattern = /\[([^\]\n]{1,200})\]\(([^)\s]{1,2048})\)|(https?:\/\/[^\s<>"'()]+|\/(?:api\/(?:files|attachments|workspaces|games|releases)\/[^\s<>"'()]+|view(?:[/?#][^\s<>"'()]*)?))/g;
-  let out = '', last = 0, m;
-  while ((m = pattern.exec(text)) !== null) {
-    if (m.index > last) out += esc(text.slice(last, m.index));
-    const label = m[1] || m[3];
-    let rawUrl = m[2] || m[3];
-    let trailing = '';
-    if (!m[1]) {
-      const punct = rawUrl.match(/[.,;:!?。，；：！？）】》]+$/);
-      if (punct) { trailing = punct[0]; rawUrl = rawUrl.slice(0, -trailing.length); }
-    }
-    const href = safeHref(rawUrl);
-    if (href) {
-      out += `<a class="message-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(m[1] ? label : rawUrl)}</a>${esc(trailing)}`;
-    } else {
-      out += esc(m[0]);
-    }
-    last = pattern.lastIndex;
-  }
-  if (last < text.length) out += esc(text.slice(last));
-  return out;
-}
-const richTextCache = new Map();
-export function richText(value) {
-  const raw = String(value || '');
-  if (!raw) return '';
-  const cached = richTextCache.get(raw);
-  if (cached !== undefined) return cached;
-  let result = '';
-  if (!/[`*\[\n]|https?:\/\/|\/(?:api|view)/.test(raw) && !/^[-*] /.test(raw)) {
-    result = esc(raw);
-  } else {
-    const regex = /```([\w+-]*)\n?([\s\S]*?)```/g;
-    let last = 0, match;
-    const formatInline = text => text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g).map((segment, index) => {
-      if (index % 2 && segment.startsWith('`')) return `<code>${esc(segment.slice(1, -1))}</code>`;
-      if (index % 2) return `<strong>${linkifyPlain(segment.slice(2, -2))}</strong>`;
-      return linkifyPlain(segment);
-    }).join('').replace(/^[-*] (.+)$/gm, '<span class="markdown-li">$1</span>');
-    while ((match = regex.exec(raw)) !== null) {
-      if (match.index > last) result += formatInline(raw.slice(last, match.index));
-      const lang = match[1] || 'code', code = match[2].replace(/\n$/, '');
-      result += `<div class="code-block"><div class="code-head"><span>${esc(lang)}</span><button type="button" class="code-copy" data-action="copy-code">复制</button></div><pre><code>${esc(code)}</code></pre></div>`;
-      last = regex.lastIndex;
-    }
-    if (last < raw.length) result += formatInline(raw.slice(last));
-  }
-  if (richTextCache.size >= 600) {
-    const oldest = richTextCache.keys().next().value;
-    if (oldest !== undefined) richTextCache.delete(oldest);
-  }
-  richTextCache.set(raw, result);
-  return result;
 }

@@ -149,7 +149,7 @@ internal fun HomeContext.rememberEntries(): List<HomeEntry> {
                     else -> "开始聊天"
                 }
                 val full = if (last != null) {
-                    last.content.trim().ifEmpty { summary }
+                    SummonMarkdown.stripMarkdown(last.content, singleLine = false).ifEmpty { summary }
                 } else if (room.isHub) "随手问点什么、搜动态，或说“几天后提醒我…”" else "还没有消息，点按开始对话。"
                 val entryKey = if (multiOnline && nodeId.isNotEmpty()) "room:$nodeId:${room.id}" else "room:${room.id}"
                 HomeEntry(
@@ -212,7 +212,7 @@ internal fun HomeContext.rememberSections(allEntries: List<HomeEntry>): HomeSect
                     room = room,
                     title = room.name,
                     preview = summary,
-                    fullPreview = last?.content?.trim().orEmpty().ifEmpty { summary },
+                    fullPreview = SummonMarkdown.stripMarkdown(last?.content.orEmpty(), singleLine = false).ifEmpty { summary },
                     timestamp = formatSummonTime(last?.createdAt),
                     sortDate = last?.createdAt ?: room.updatedAt ?: room.shelvedAt ?: room.archivedAt ?: room.createdAt.orEmpty(),
                     isHub = false,
@@ -266,13 +266,19 @@ internal fun HomeContext.rememberSections(allEntries: List<HomeEntry>): HomeSect
 
 internal fun messageSummary(message: SummonMessage): String {
     message.card?.let { c ->
-        val s = (c["summary"].string ?: c["title"].string ?: message.content).replace('\n', ' ').trim()
+        val s = SummonMarkdown.stripMarkdown(c["summary"].string ?: c["title"].string ?: message.content, singleLine = true)
         if (s.isNotEmpty()) return s
     }
-    val cleaned = message.content.replace('\n', ' ').trim()
+    val cleaned = SummonMarkdown.stripMarkdown(message.content, singleLine = true)
     if (cleaned.isNotEmpty()) return cleaned
-    message.prompt?.get("title")?.string?.takeIf { it.isNotBlank() }?.let { return it }
-    message.prompt?.get("questions")?.array?.firstOrNull()?.get("label")?.string?.let { return it }
+    message.prompt?.get("title")?.string?.let { title ->
+        val cleanTitle = SummonMarkdown.stripMarkdown(title, singleLine = true)
+        if (cleanTitle.isNotEmpty()) return cleanTitle
+    }
+    message.prompt?.get("questions")?.array?.firstOrNull()?.get("label")?.string?.let { label ->
+        val cleanLabel = SummonMarkdown.stripMarkdown(label, singleLine = true)
+        if (cleanLabel.isNotEmpty()) return cleanLabel
+    }
     if (message.attachments.isNotEmpty()) return "[附件] " + message.attachments.joinToString("、") { it.name }
     return if (message.references.isEmpty()) "消息" else "共享了引用"
 }

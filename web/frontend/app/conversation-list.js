@@ -3,6 +3,7 @@ import { renderTopbar } from './commands.js';
 import { contactTime, esc, formatTime } from './dom.js';
 import { collectHubLiveItems, isLegacySupersededHubCard } from './hub-feed.js';
 import { messagePreview, nameOf } from './identity.js';
+import { stripMarkdown } from './markdown.js';
 import { scheduleVisibilitySnapshot } from './presence.js';
 import {
   BOT_MAINTENANCE_ROOM_ID, SUMMON_HUB_ROOM_ID, directRoom, groupRooms, isArchivedRoom,
@@ -95,7 +96,7 @@ export function buildHomeEntries(sourceRooms = state.rooms) {
     const preview = active
       ? active.preview
       : last ? roomPreview(room) : (archived ? '已停用' : '开始聊天');
-    const fullPreview = last?.content?.trim() || preview;
+    const fullPreview = stripMarkdown(last?.content, { singleLine: false }) || preview;
     entries.push({
       key: nodeId && hub?.onlineNodes?.().length > 1 ? `room:${nodeId}:${room.id}` : `room:${room.id}`,
       kind: 'room',
@@ -180,11 +181,7 @@ export function renderFocusDropdownRow(entry) {
   </div>`;
 }
 function cleanHubSpeech(text) {
-  return String(text || '')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/[*_`~#>]+/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return stripMarkdown(text, { singleLine: true });
 }
 export function hubCardSpeech(entry) {
   const room = entry?.room;

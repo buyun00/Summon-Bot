@@ -170,6 +170,7 @@ html.dark .folder-action-btn.selected {
 .floating-menu-preview-bubble {
   padding: 8px 10px; border-radius: 12px; background: var(--bot-bubble);
   font-size: calc(12px * var(--ui-font-scale, 1)); line-height: 1.45; color: var(--ink);
+  white-space: pre-line;
   display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
   word-break: break-word;
 }

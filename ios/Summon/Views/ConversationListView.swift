@@ -77,6 +77,7 @@ struct ConversationListView: View {
             let last = room.lastMessage
             let summary = last.map { "\(store.name(for: $0))：\($0.previewText)" } ?? (room.isArchived ? "已停用" : "已收纳")
             let date = last?.createdAt ?? room.updatedAt ?? room.shelved_at ?? room.archived_at ?? room.createdAt ?? ""
+            let cleanFull = SummonMarkdown.stripMarkdown(last?.content ?? "", singleLine: false)
             return HomeEntry(
                 key: "room:\(room.id)",
                 nodeID: "",
@@ -84,7 +85,7 @@ struct ConversationListView: View {
                 room: room,
                 title: room.name,
                 preview: summary,
-                fullPreview: last?.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? (last?.content ?? summary) : summary,
+                fullPreview: cleanFull.isEmpty ? summary : cleanFull,
                 timestamp: SummonFormat.time(last?.createdAt),
                 sortDate: date,
                 isHub: false,

@@ -39,7 +39,7 @@ extension ConversationListView {
             let fullText: String
             if let activeBot {
                 singleLine = "\(activeBot.name) · 正在处理…"
-                let raw = last?.content.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let raw = SummonMarkdown.stripMarkdown(last?.content ?? "", singleLine: false)
                 fullText = raw.isEmpty ? singleLine : raw
             } else if let last {
                 let body = last.previewText
@@ -50,7 +50,7 @@ extension ConversationListView {
                     let sender = store.name(for: last)
                     singleLine = "\(sender)：\(body)"
                 }
-                let raw = last.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                let raw = SummonMarkdown.stripMarkdown(last.content, singleLine: false)
                 fullText = raw.isEmpty ? singleLine : raw
             } else {
                 singleLine = room.isHub ? "随手问 · 通知与提醒" : "开始聊天"

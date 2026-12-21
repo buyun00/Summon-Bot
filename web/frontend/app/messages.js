@@ -21,7 +21,7 @@ function formatBubbleContent(raw, room) {
       return (memberSet.has(b.id) ? 1 : 0) - (memberSet.has(a.id) ? 1 : 0);
     });
   if (!bots.length) return html;
-  const parts = html.split(/(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>|<[^>]+>)/g);
+  const parts = html.split(/(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>|<a\b[\s\S]*?<\/a>|<[^>]+>)/g);
   return parts.map((segment, index) => {
     if (index % 2 === 1 || !/[@＠]/.test(segment)) return segment;
     let out = '';
