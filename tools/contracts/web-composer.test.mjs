@@ -285,9 +285,14 @@ test('the mention menu intercepts arrows and Escape without submitting the chat'
   const text = { nodeType: 3, nodeValue: '@' };
   context.getSelection = () => ({ rangeCount: 1, isCollapsed: true, anchorNode: text, anchorOffset: 1 });
   context.document.querySelectorAll = selector => selector === '.composer-mention-popover-host' ? [menu] : [];
+  const shell = { querySelector: selector => selector === '.composer-mention-popover-host' ? menu : null };
   const input = {
     id: 'message-input', isContentEditable: true, form: { dataset: { roomId: room.id } },
-    closest: () => ({ querySelector: () => menu }), contains: node => node === text,
+    closest(selector) {
+      if (selector.split(',').some(part => part.trim() === '#message-input')) return this;
+      return selector === '.composer-shell-wrap' ? shell : null;
+    },
+    contains: node => node === text,
   };
   context.syncComposerMentionPopover(input);
   assert.match(menu.innerHTML, /aria-selected="true"[^>]*data-id="a"/);
