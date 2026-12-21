@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { summonHubRoomId } from '../../capabilities/bot-management/roles.mjs';
 import { ChatroomService } from '../../capabilities/chatroom/service.mjs';
@@ -180,14 +183,22 @@ test('drain, Pi nesting, workspace access and autonomous write checks precede al
   assert.equal(prepare({ input: { shell: 'sleep 5' } }, pi).engine, 'exec');
 });
 
-test('mandate validation uses the selected workspace and a later task binding syncs the goal revision', t => {
+test('mandate validation uses the prepared experiment workspace and a later task binding syncs the goal revision', t => {
   const { prepare, platform, events } = fixture(t);
+  const workspace = mkdtempSync(join(tmpdir(), 'summon-experiment-'));
+  t.after(() => rmdirSync(workspace));
+  const experiment = {
+    experiment_id: 'trial', status: 'prepared', room_id: room.id, engine_id: 'codex',
+    mandate_id: 'permit', mandate_version: 4, isolation: { experiment_workspace: workspace },
+  };
+  platform.attentionScheduler = { getExperiment: id => id === experiment.experiment_id ? experiment : null };
   const input = { engine: 'codex', mandate_id: 'permit', mandate_version: 4, experiment_id: 'trial', task_id: null };
   platform.cognitionStore.checkMandateAuthority = (id, args) => {
     assert.equal(id, 'permit');
     assert.deepEqual(args, {
       action: 'local_experiment', expectedVersion: 4, engineId: 'codex', roomId: room.id,
-      workspacePath: 'example', experimentId: 'trial',
+      workspacePath: workspace, expectedExperimentWorkspace: workspace, experimentId: 'trial',
+      reservedCostUsd: 0, experimentStartedAt: null,
     });
     return { allowed: false, code: 'version_mismatch' };
   };
@@ -196,6 +207,9 @@ test('mandate validation uses the selected workspace and a later task binding sy
   platform.tasks.bindSession = () => 'new';
   const session = prepare(input);
   assert.deepEqual(session.work_engine, { id: 'codex', script: 'worker.mjs' });
+  assert.equal(session.workspace.path, workspace);
+  assert.equal(session.experiment_isolated, true);
+  assert.deepEqual(session.mounted_workspaces ?? [], []);
   assert.equal(session.sandbox, 'workspace-write');
   assert.equal(session.task_id, 'new');
   assert.equal(session.goal_revision, 2);

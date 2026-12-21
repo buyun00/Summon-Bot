@@ -22,7 +22,8 @@ test('message snapshots keep task and history cursors independent of pagination'
   platform.read = () => ({ items: [1] });
   platform.runtime = { roomActivities: () => ['a'], suspendedRunsForRoom: () => ['s'] };
   platform.tasks = { buildWorkState: () => ({ tasks: ['t'], live_executions: ['run'] }) };
-  const full = { items: [1], activities: ['a'], suspendedRuns: ['s'], tasks: ['t'], work_state: { live_executions: ['run'] }, historyEpoch: 7 };
+  const full = { items: [1], activities: ['a'], suspendedRuns: ['s'], tasks: ['t'],
+    work_state: { live_executions: ['run'] }, inference_speed: null, historyEpoch: 7 };
   assert.deepEqual(await request('GET', roomPath, {}, 'sync=1'), full);
   assert.deepEqual(await request('GET', messages, {}, 'cursor=c&taskSync=1&active=1'), { items: [1], historyEpoch: 7 });
   sync.respond = fn('sync', { patch: 'response' });

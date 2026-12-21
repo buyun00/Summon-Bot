@@ -110,15 +110,17 @@ test('mandate confirmation checks actor and version, then enforces scope and rol
   assert.throws(() => c.confirmMandate(id, { actor: lead }), { code: 'mandate_forbidden', status: 403 });
   assert.throws(() => c.confirmMandate(id, { version: 4 }), { code: 'mandate_stale', status: 409 });
   assert.equal(c.confirmMandate(id, { version: 1 }).version, 2);
+  assert.equal(c.checkMandateAuthority(id).code, 'mandate_room_required');
+  const check = options => c.checkMandateAuthority(id, { roomId: 'r', ...options });
   for (const [input, code] of [
     [{ expectedVersion: 1 }, 'mandate_version_mismatch'], [{ roomId: 'x' }, 'mandate_room_forbidden'],
     [{ workspacePath: 'area/project' }, 'mandate_workspace_forbidden'], [{ action: 'publish' }, 'mandate_action_forbidden'],
     [{ engineId: 'other' }, 'mandate_engine_not_allowed'],
-  ]) assert.equal(c.checkMandateAuthority(id, input).code, code);
-  assert.equal(c.checkMandateAuthority(id, { workspacePath: 'area/experiments/test' }).allowed, true);
+  ]) assert.equal(check(input).code, code);
+  assert.equal(check({ workspacePath: 'area/experiments/test' }).allowed, true);
   c.recordMandateRun(id, { run_id: 'one', status: 'running', duration_minutes: 5 });
-  assert.equal(c.checkMandateAuthority(id).code, 'mandate_frequency_exhausted');
-  assert.equal(c.checkMandateAuthority(id, { experimentId: 'one' }).allowed, true);
+  assert.equal(check().code, 'mandate_frequency_exhausted');
+  assert.equal(check({ experimentId: 'one' }).allowed, true);
   const { usage_ledger: ledger } = c.recordMandateRun(id, { run_id: 'one', status: 'completed', duration_minutes: 12 });
   assert.deepEqual([ledger.total_runs, ledger.total_minutes], [1, 12]);
   c.pauseMandate(id); c.resumeMandate(id); c.revokeMandate(id);

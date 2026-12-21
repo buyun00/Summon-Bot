@@ -22,6 +22,13 @@ async function body(req) {
 }
 function json(res, status, obj) { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); }
 
+// A single model binding can serve several distinct request and usage types.
+function requestPurpose(binding, messages) {
+  if (binding === 'fast_read' && facts(messages).some(f => f.type === 'pulse_glance')) return 'pulse_glance';
+  if (binding === 'reflection' && facts(messages).some(f => f.type === 'discovery_input')) return 'discovery';
+  return binding;
+}
+
 export async function boundary(run) {
   const token = randomUUID(), nonce = randomUUID();
   let url;
@@ -62,9 +69,14 @@ export async function boundary(run) {
         const project = mounts.find(w => w.role === 'attached');
         const writable = job.dispatch.access === 'write';
         requireThat(mounts.length === 2 && docs?.id === room.roomWorkspaceId && project?.id === room.workspaceId &&
-          project.path === start.cwd && start.extra_dirs?.length === 1 && start.extra_dirs[0] === docs.path &&
+          project.path === start.cwd && docs.path && docs.path === room.roomWorkspacePath &&
           docs.write === writable && project.write === (writable && room.write),
           'behavior', 'Engine received the wrong workspace set or permissions for ' + job.alias);
+        // Both workspaces stay visible. Only a writable room is an extra write root.
+        const extraDirs = start.extra_dirs ?? [];
+        requireThat(Array.isArray(extraDirs) && (writable
+          ? extraDirs.length === 1 && extraDirs[0] === docs.path
+          : extraDirs.length === 0), 'behavior', 'Wrong extra writable directories for ' + job.alias);
         // The mounts reflect access. A bridge sandbox is a separate, explicit dispatch option.
         requireThat(start.sandbox === job.dispatch.sandbox && start.readOnly === undefined,
           'behavior', 'Engine sandbox differs from the requested policy for ' + job.alias);
@@ -105,9 +117,7 @@ export async function boundary(run) {
         return;
       }
       requireThat(!run.live(bot, binding), 'scenario', 'Selected live request reached script routing: ' + bot + '/' + binding);
-      // Pulse glances share the fast-read connection, but use their own ledger purpose.
-      const purpose = binding === 'fast_read' && facts(payload.messages).some(f => f.type === 'pulse_glance')
-        ? 'pulse_glance' : binding;
+      const purpose = requestPurpose(binding, payload.messages);
       run.note('model.request', { bot, purpose, binding, setup: !run.baseline, provider_request: id });
       const answer = run.procedure ? await procedureModel(run, { bot, purpose, request: payload, signal: cancel.signal })
         : await scripted(run, bot, purpose, payload, cancel.signal);

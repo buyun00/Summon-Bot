@@ -52,11 +52,13 @@ In addition to the original eight cases, goal revisions, case retention and retu
 | `observer-routing` | Only the intended task receives the engine progress code. The room session and usage rows identify the observer. |
 | `dreamer-routing` | Past the history threshold the dreamer gets the room's historical prefix and short ID. The resulting knowledge file can be read back. |
 
-`workspace-docs` checks ordered projects, direct copying from a read-only project, rejected writes back to the original, and indexed document retrieval after detaching projects. `write-dispatch` and `report-lookup` check working directories, extra mounts and receipts for writable and read-only sessions.
+`workspace-docs` checks ordered projects, direct copying from a read-only project, rejected writes back to the original, and indexed document retrieval after detaching projects. `write-dispatch` and `report-lookup` both check the project working directory, room directory, mount permissions and receipts. Only writable dispatches add the room directory to `extra_dirs`. Read-only dispatches must have no extra write roots.
 
 During startup and model binding the driver answers the product's four-quadrant vision probe locally. A `fixture.vision` event gives no credit for real vision support, business conversation or paid inference. Ordinary conversations still require a matching rule. Observation, consolidation, proactive fast reads and reflection each check their request format. The default clarification response denies stage release. A positive case must supply its own evidence.
 
-The work case, constraint reset, worker paging, dreamer and reflection scripts use `controls.pauseChatBots()` before seeding history. This pauses the scenario’s chat bots so an unanswered message cannot trigger an unrelated fallback reply. Messages, tasks, engine sessions and background jobs still use the product paths.
+Discovery and reflection share a model connection. The replay checks the batch and evidence directory for discovery, the problem and its type for reflection, and the usage records for each purpose.
+
+The room revision and archive, work case, constraint reset, worker paging, dreamer and reflection scripts use `controls.pauseChatBots()` before seeding history. This pauses the scenario’s chat bots so an unanswered message cannot trigger an unrelated fallback reply. Messages, tasks, engine sessions and background jobs still use the product paths.
 
 Only a procedure declaring both `modes: [scripted]` and `drive_idle: true` can call `finalizeIdleRoom(alias)` and `scanAttention(deltaMs)`. The former passes stored messages from an idle room to the product dreamer. The latter advances the scheduler checkpoint and waits for the resulting reflections. Storage, the host clock and system timers keep their normal time. Week-long silence, due commitments and foreground preemption have separate prerequisites.
 

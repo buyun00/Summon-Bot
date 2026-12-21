@@ -27,11 +27,12 @@ export async function usage(run, final = false) {
     requireThat(allowed.has(row.connectionId), 'runtime', 'Unexpected model connection for ' + row.botId + '/' + row.purpose + ': ' + row.connectionId);
     if (Object.hasOwn(backgroundActors, row.purpose)) requireThat(row.botId === backgroundActors[row.purpose] &&
       row.connectionId === run.globalBindings[row.purpose], 'runtime', 'Background request crossed its binding: ' + row.id);
-    if (row.purpose === 'reflection') {
-      const alias = row.botId === schedulerActor ? 'global' : Object.keys(run.bots).find(key => run.bots[key] === row.botId);
+    if (row.purpose === 'reflection' || row.purpose === 'discovery') {
+      const actor = row.purpose === 'discovery' ? 'platform-discovery' : schedulerActor;
+      const alias = row.botId === actor ? 'global' : Object.keys(run.bots).find(key => run.bots[key] === row.botId);
       const expected = alias === 'global' ? run.globalBindings.reflection : run.bindings[alias]?.reflection?.connection_id;
       requireThat(expected && row.connectionId === expected && row.runId && row.sessionId,
-        'runtime', 'Reflection actor or connection mismatch: ' + row.id);
+        'runtime', row.purpose + ' actor or connection mismatch: ' + row.id);
     }
   }
   run.usage = rows.map(({ id, botId, roomId, sessionId, runId, purpose, connectionId, model, status, totalTokens, responseModel, responseId, httpStatus, usageSource }) =>

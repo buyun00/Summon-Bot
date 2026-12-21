@@ -51,7 +51,13 @@ test('cognition and field views keep room filters, result limits and shadow coun
   assert.deepEqual(overview.undisplayed_results, [{ user_id: 'user', room_id }]);
   assert.deepEqual(await request('GET', 'field/overview', {}, 'room=r&include_closed=1'), {
     tensions: [user], ideas: [{ room_id, includeClosed: true }], mandates,
-    cognition_summary: { work_cases: 1, open_questions: 60, shadow_decisions: 1, active_mandates: 1 },
+    follow_up_actions: [], subscriptions: [], active_experiments: [], budget_ledger: null,
+    recent_decisions: [{ shadow: true, limit: 100 }, {}],
+    cognition_summary: {
+      work_cases: 1, open_questions: 60, external_event_tensions: 0, followup_tensions: 0,
+      autonomous_discoveries: 0, discovery_batches: 0, shadow_decisions: 1, calibrated_decisions: 0,
+      pending_actions: 0, active_experiments: 0, subscriptions: 0, active_mandates: 1,
+    },
     recent_pulse: 'pulse', wake_stats: 3, proactive_settings: 'settings', active_devices: 'active',
   });
 });

@@ -1,4 +1,6 @@
-export async function execute({ api, rooms, bots }, { expect, http }) {
+export async function execute({ api, rooms, bots, opt }, { expect, http, pauseChatBots }) {
+  // An unanswered opening can wake the lead while this case is archiving and restoring the room.
+  if (opt.mode === 'scripted') await pauseChatBots();
   const opening = '首批校样只登记目录 R-17。';
   const created = await api.post('/rooms', { mode: 'group', title: '校样目录', members: [bots.editor],
     attached_workspaces: [rooms.desk.workspaceId], lead_bot: bots.lead, opening_message: opening, clientId: 'open-catalog' });

@@ -61,7 +61,7 @@ test('shared account merges chat and engine, preferring ready then most recent u
   assert.deepEqual(summary.tanks[1], {
     id: 'codex:acct:acct', shortLabel: 'Codex', brand: 'Codex', name: 'Codex', identity: 'first',
     kind: 'window', status: 'ready', stale: false, alert: false, activeNow: true,
-    primaryPercent: 20, balanceLabel: null, checkedAt, error: null, usage: ready, sidebarRole: '聊天·引擎',
+    primaryPercent: 20, balanceLabel: null, resetCredits: null, checkedAt, error: null, usage: ready, sidebarRole: '聊天·引擎',
     connectionIds: ['a', 'b'], engineIds: ['codex'],
     uses: [
       { kind: 'chat', id: 'a', label: '聊天主脑', active: true },

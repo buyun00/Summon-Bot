@@ -31,8 +31,9 @@ function fixture({ current = idea, rooms = [hub, origin], sent = { message: { id
     },
     cognitionStore: {
       listDecisions: opts => { calls.push(['list', opts]); return decisions; },
-      recordDecisionOutcome(...args) {
-        calls.push(['outcome', ...args]);
+      recordDecisionOutcome: (...args) => calls.push(['outcome', ...args]),
+      recordDecisionBehavioralFact(...args) {
+        calls.push(['fact', ...args]);
         if (fail === 'record') throw new Error('record failed');
       },
     },
@@ -50,7 +51,7 @@ function fixture({ current = idea, rooms = [hub, origin], sent = { message: { id
   return { calls, post };
 }
 
-test('adoption sends once, then saves the idea and links its prediction to the sent message', async () => {
+test('adoption sends once, then saves the idea and links the adoption fact to the sent message', async () => {
   const { post, calls } = fixture();
   const result = await post(' Adopted ');
   assert.deepEqual(result, { ...idea, status: 'adopt', dispatched_room_id: 'work', dispatched_room_name: 'Work' });
@@ -60,8 +61,9 @@ test('adoption sends once, then saves the idea and links its prediction to the s
       to: { kind: 'room', id: 'work' }, text: '采纳后台建议「Daily」：action', mentions: [{ kind: 'bot', id: 'b1' }],
     }, { actor: { kind: 'user', id: 'user' }, clientId: 'r1' }],
     ['act', 'i/1', 'adopt', { dispatchedRoomId: 'work', dispatchedMessageId: 's1' }],
-    ['outcome', 'd1', {
-      verdict: 'hit', aspect: 'topic', source_kind: 'user_message', source_id: 's1', summary: '用户采纳了建议「Daily」',
+    ['fact', 'd1', {
+      event_type: 'user_adopted_idea', idea_id: 'i/1', source_kind: 'user_message', source_id: 's1',
+      summary: '用户采纳了建议「Daily」（仅记录方向采纳事实，实际效果待后续独立证据核验）',
     }],
   ]);
 });
@@ -80,7 +82,7 @@ for (const [target, choices] of [
   });
 }
 
-test('already adopted synchronizes the card without dispatch or a second outcome', async () => {
+test('already adopted synchronizes the card without dispatch or a second fact', async () => {
   const current = { ...idea, status: 'adopted' };
   const { post, calls } = fixture({ current });
   assert.deepEqual(await post('adopt'), { ...current, kind: 'idea', dispatched_room_id: null, already_adopted: true });
@@ -102,34 +104,38 @@ for (const [input, expected, operations] of [
 test('dispatch=false records a user action, ignoring a failed feedback write', async () => {
   const { post, calls } = fixture({ fail: 'record' });
   const result = await post('adopt', { dispatch: false });
-  assert.deepEqual(calls.map(([op]) => op), ['get', 'act', 'outcome']);
+  assert.deepEqual(calls.map(([op]) => op), ['get', 'act', 'fact']);
   assert.equal(result.dispatched_room_id, null);
   assert.equal(calls.at(-1)[2].source_kind, 'user_action');
   assert.equal(calls.at(-1)[2].source_id, 'idea_adopt:i/1');
 });
 
-for (const [action, verdict, aspect] of [
-  ['snooze', 'partial', 'timing'], ['dismiss', 'miss', 'topic'], [' Dismissed ', 'miss', 'topic'],
+for (const [action, eventType, sourceId] of [
+  ['snooze', 'user_snoozed_idea', 'idea_snooze:i/1'],
+  ['dismiss', 'user_dismissed_idea', 'idea_dismiss:i/1'],
+  [' Dismissed ', 'user_dismissed_idea', 'idea_dismiss:i/1'],
 ]) {
-  test('feedback for ' + action + ' only updates the matching prediction', async () => {
+  test('feedback for ' + action + ' records only a behavioral fact on the matching decision', async () => {
     const current = { ...idea, decision_id: null, tension_id: 't1' };
     const decisions = [{ id: 'unrelated', tension_id: 't2', prediction: {} }, { id: 'empty', tension_id: 't1' },
       { id: 'correct', tension_id: 't1', prediction: {} }];
     const { post, calls } = fixture({ current, decisions });
     const result = await post(action, { snooze_hours: 3 });
     assert.equal(result.dispatched_room_id, null);
-    assert.deepEqual(calls[0], ['act', 'i/1', action, { snoozeHours: 3 }]);
+    assert.deepEqual(calls[0], ['act', 'i/1', action, { snoozeHours: 3, reason: null }]);
     assert.deepEqual(calls[1], ['list', { room_id: 'work', limit: 40 }]);
-    const [op, id, feedback] = calls[2];
-    assert.deepEqual([op, id, feedback.verdict, feedback.aspect], ['outcome', 'correct', verdict, aspect]);
-    assert.equal(feedback.source_id, 'idea_' + action.trim().toLowerCase() + ':i/1');
+    assert.deepEqual(calls.map(([op]) => op), ['act', 'list', 'fact']);
+    const [, id, feedback] = calls[2];
+    assert.deepEqual([id, feedback.event_type, feedback.idea_id, feedback.source_kind, feedback.source_id],
+      ['correct', eventType, 'i/1', 'user_action', sourceId]);
+    assert.equal(Object.hasOwn(feedback, 'verdict'), false);
   });
 }
 
 test('idea card reads the updated message after applying the normalized action', async () => {
   const { post, calls } = fixture();
   const result = await post(' Snoozed ', { snooze_hours: 2 }, cardPath);
-  assert.deepEqual(calls, [['message', 'm/1'], ['act', 'i/1', 'snoozed', { snoozeHours: 2 }], ['message', 'm/1']]);
+  assert.deepEqual(calls, [['message', 'm/1'], ['act', 'i/1', 'snoozed', { snoozeHours: 2, reason: null }], ['message', 'm/1']]);
   assert.deepEqual(result, { ok: true, message: { id: 'm/1', card: { idea_id: 'i/1' }, updated: true },
     idea: { ...idea, status: 'snoozed', dispatched_room_id: null, dispatched_room_name: null }, dispatched_room_id: null });
 });

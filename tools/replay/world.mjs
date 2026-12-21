@@ -103,6 +103,7 @@ export async function setup(run) {
     room.id = created.id;
     const saved = (await api.get('/rooms/' + encodeURIComponent(room.id))).room;
     room.roomWorkspaceId = saved.room_workspace?.id;
+    room.roomWorkspacePath = saved.room_workspace?.path;
     requireThat(room.roomWorkspaceId && room.roomWorkspaceId !== room.workspaceId && saved.room_workspace.write &&
       saved.attached_workspaces?.length === 1 && saved.attached_workspaces[0].id === room.workspaceId &&
       saved.attached_workspaces[0].write === room.write, 'behavior', 'Wrong room or attached workspace for ' + room.title);

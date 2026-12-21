@@ -5,13 +5,21 @@ import { requireThat } from './scenarios.mjs';
 // its own input before this point. An unrecognized conversation still fails the case.
 export function scriptedBackground(run, { bot, purpose, request }) {
   const reply = data => ({ text: JSON.stringify(data) });
+  if (purpose === 'discovery') {
+    const input = facts(request.messages).findLast(f => f.type === 'discovery_input');
+    requireThat(input?.batch_id && input.trigger_reason && input.directory?.as_of &&
+      Array.isArray(input.directory.recent_signals) && Array.isArray(input.directory.work_cases_catalog?.items),
+      'behavior', 'Discovery lacks a batch identity or evidence directory');
+    run.note('discovery.input', { bot, batch: input.batch_id, trigger: input.trigger_reason });
+    return reply({ conclusion: 'No new work is warranted.', worth_notifying: false, chosen_actions: [{ kind: 'silent' }] });
+  }
   if (purpose === 'reflection') {
     const input = facts(request.messages).findLast(f => f.type === 'reflection_input');
     requireThat(input?.problem_id && input.kind, 'behavior', 'Reflection has no problem identity');
     run.note('reflection.input', { bot, problem: input.problem_id, kind: input.kind });
     return reply(run.spec.reflection ?? {
       conclusion: 'No new decision is warranted.', worth_notifying: false, claim_updates: [],
-      next_options: [{ kind: 'wait' }], restart_conditions: ['New independent evidence'], abandon: false,
+      chosen_actions: [{ kind: 'wait', reactivation_conditions: ['New independent evidence'] }], abandon: false,
     });
   }
   if (purpose === 'pulse_glance')
