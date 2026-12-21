@@ -127,15 +127,15 @@ $$
      `card: { kind: "focus_handoff", status: "open", title, target_room_id, folded_message_ids }`（视觉呈现为极克制的单行胶囊 `已单独展开「<title>」›`）；主群原始时间轴渲染时跳过已被 `folded_message_ids` 收纳的旧气泡，主群立刻恢复清爽；
   4. 为新 Focus 写入初始 `AttentionField` 生命周期张力（`domain: "room.work"`、`energy: 0.85`、`decay_half_life_hours: 24`、`evidence_refs` 绑定原始用户消息）；
   5. 若本轮还有未完成的回答或需要启动的后台小活，立刻在新 Focus 作用域内继续执行（**严禁在主群与新 Focus 两边同时跑会话**）；
-  6. 通过 SSE 广播结构化事件 `focus_detached: { source_room_id, target_room_id, title, trigger_message_id }`。
+  6. 通过 SSE 广播结构化事件 `focus_detached: { source_room_id, target_room_id, title, trigger_message_id, trigger_created_at, folded_message_ids }`（优先于主群路标消息刷新下发，避免主群先闪空再跳转）。
 
 ### 4.2 客户端温和跟焦规则（不打断、不抢屏、不加顶部大横幅）
 
-客户端收到 `focus_detached` 后，仅当**同时满足**以下全部条件时，才自动平滑切换视口进入新 Focus（并同步确保主群下拉处于展开态）：
+客户端收到 `focus_detached`（或主群实时刷新首次观测到新折叠路标时兜底触发，按 `target_room_id` 去重）后，当**同时满足**以下全部条件时，预取新 Focus 消息并平滑无闪烁切入新 Focus（同时确保主群下拉处于展开态）：
 
-1. 当前激活视图正停留在 `Summon` 主群且窗口处于前台可见状态；
-2. 主群输入框草稿为空且未处于输入法组合态（IME composing）；
-3. `trigger_message_id` 对应主群中用户刚发出的最新一轮消息（防止延迟到达的事件突然拉走正在看旧动态的用户）。
+1. 当前激活聊天视图正停留在 `Summon` 主群（移动端处于会话详情而非会话列表；**不要求**桌面窗口在模型思考的十几秒内始终保持 OS 焦点，避免切去查资料再切回时原地迷失）；
+2. 主群输入框草稿、附件、引用、回复/跨群回复均为空，且未处于发送中或输入法组合态（IME composing）；
+3. 主群中在 `trigger_message_id` / `trigger_created_at` 之后没有用户新发出的未折叠消息（穿插在前的历史问答不影响判断）。
 
 - **极简切换体验**：不往聊天窗口顶部加横幅或工具条，仅在主群原位保留单行路标，左侧 `Summon` 下拉平滑浮出并高亮该子行；若不满足自动跟焦条件，则绝不抢屏，仅在主群下拉内安静亮起新行。
 

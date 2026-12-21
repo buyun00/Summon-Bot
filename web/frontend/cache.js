@@ -10,7 +10,7 @@
     room: ['messages'],
   };
   const valuePaths = {
-    state: ['historyEpoch', 'modelSettings', 'limits', 'protocolVersion', 'onboarding', 'roles', 'engines', 'userProfile', 'uiPreferences', 'fieldSummary', 'proactiveSettings'],
+    state: ['historyEpoch', 'modelSettings', 'limits', 'protocolVersion', 'onboarding', 'roles', 'engines', 'userProfile', 'hostExperience', 'uiPreferences', 'openIdeas', 'mandates', 'fieldSummary', 'proactiveSettings'],
     room: ['historyEpoch', 'room', 'cursor', 'activities', 'suspendedRuns', 'goal', 'tasks', 'work_state'],
   };
   const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
@@ -45,8 +45,8 @@
       if (value === undefined) return true;
       if (path === 'historyEpoch' || path === 'cursor') return value === null || validId(value);
       if (path === 'protocolVersion') return value === 3;
-      if (path === 'activities' || path === 'suspendedRuns' || path === 'roles' || path === 'engines' || path === 'tasks') return Array.isArray(value);
-      if (path === 'onboarding' || path === 'goal' || path === 'work_state' || path === 'proactiveSettings' || path === 'fieldSummary') return value === null || object(value);
+      if (path === 'activities' || path === 'suspendedRuns' || path === 'roles' || path === 'engines' || path === 'tasks' || path === 'openIdeas' || path === 'mandates') return Array.isArray(value);
+      if (path === 'onboarding' || path === 'goal' || path === 'work_state' || path === 'proactiveSettings' || path === 'fieldSummary' || path === 'hostExperience') return value === null || object(value);
       return object(value);
     }) && collectionPaths[kind].every(path => {
       const value = getPath(snapshot, path);

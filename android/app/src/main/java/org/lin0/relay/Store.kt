@@ -44,6 +44,7 @@ class SummonStore(internal val app: Context) {
         internal set
     var lastFocusDetached by mutableStateOf<SummonJson?>(null)
         internal set
+    internal val handledFocusDetachIds = mutableSetOf<String>()
     var pendingMessages by mutableStateOf<List<SummonPendingMessage>>(emptyList())
         internal set
     var draftAttachments by mutableStateOf<Map<String, List<SummonAttachment>>>(emptyMap())
@@ -441,7 +442,7 @@ class SummonStore(internal val app: Context) {
         avatarFetchInFlight.values.forEach { it.cancel() }
         avatarFetchInFlight.clear()
         userProfile = null; userAvatarBitmaps = emptyMap()
-        bots = emptyList(); rooms = emptyList(); shelvedRooms = emptyList(); archivedRooms = emptyList(); lastFocusDetached = null; messageHistory = emptyMap(); deliveries = emptyMap(); messageSummaries = emptyMap(); cursors = emptyMap(); roomExecutions = emptyMap()
+        bots = emptyList(); rooms = emptyList(); shelvedRooms = emptyList(); archivedRooms = emptyList(); lastFocusDetached = null; handledFocusDetachIds.clear(); messageHistory = emptyMap(); deliveries = emptyMap(); messageSummaries = emptyMap(); cursors = emptyMap(); roomExecutions = emptyMap()
         roomActivities = emptyMap(); roomTasks = emptyMap(); roomWorkStates = emptyMap(); optimisticRoomWork = emptyMap(); roomSuspendedRuns = emptyMap(); roomMessageStates = emptyMap()
         pendingMessages = emptyList(); drafts = emptyMap(); draftAttachments = emptyMap(); draftMentions = emptyMap()
         draftReplies = emptyMap(); draftReferences = emptyMap(); draftTaskIds = emptyMap(); draftTaskTitles = emptyMap(); activeRoomID = null; historyEpoch = null; lastSyncAt = null

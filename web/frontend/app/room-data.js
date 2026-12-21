@@ -1,12 +1,12 @@
 import { applyServerUiPreferences } from './appearance.js';
 import { readList, showConnection } from './client.js';
-import { api, render, scheduleRefresh, scheduleRender, scheduleRoomRead, toast } from './commands.js';
+import { api, render, scheduleRefresh, scheduleRender, scheduleRoomRead, syncActiveView, toast } from './commands.js';
 import { defaultGroupRoom } from './conversation-list.js';
 import { $ } from './dom.js';
 import { reconcileOptimisticRoomWork } from './outbox.js';
 import { clientSessionSnapshot, persistClientSession, restoreClientSession, updateDraftKey } from './session.js';
 import {
-  activeNodeId, directRoom, isProjectPlaybookRoom, isSummonHubRoom, profileBot,
+  SUMMON_HUB_ROOM_ID, activeNodeId, directRoom, isProjectPlaybookRoom, isSummonHubRoom, profileBot,
   reconcileRoomMessages, roomById, roomPath, setListPage, state, ui,
 } from './state.js';
 
@@ -61,7 +61,7 @@ async function readRoomMessages(id) {
   const boundary = messages.length ? previous?.messages?.findIndex(item => item.id === messages[0].id) : -1;
   const earlier = boundary > 0 ? previous.messages.slice(0, boundary) : [];
   const historyCursor = earlier.length ? previous.historyCursor : cursor;
-  const cached = { ...synced, earlier, historyCursor, messages: [...earlier, ...messages] };
+  const cached = { ...synced, earlier, historyCursor, messages: [...earlier, ...messages], _liveSynced: true };
   ui.messageCache.set(id, cached);
   if (!unchanged) void globalThis.SummonCache?.writeRoom(id, synced);
   reconcileRoomMessages(id, messages);
@@ -89,6 +89,29 @@ async function readRoomMessages(id) {
   }
   reconcileOptimisticRoomWork(id, cached.messages, ui.roomActivities, ui.roomSuspendedRuns);
   render();
+  if (isSummonHubRoom(id) && previous?._liveSynced && previous.messages?.length && !unchanged) {
+    const prevIds = new Set(previous.messages.map(item => item?.id).filter(Boolean));
+    const newSignpost = [...messages].reverse().find(item => {
+      const card = item?.card;
+      if (card?.kind !== 'focus_handoff' || !card.target_room_id || prevIds.has(item.id)) return false;
+      if (ui.handledFocusDetaches.has(card.target_room_id)) return false;
+      const folded = Array.isArray(card.folded_message_ids) ? card.folded_message_ids : [];
+      return (card.trigger_message_id && (prevIds.has(card.trigger_message_id) || ui.lastSentHubMessageId === card.trigger_message_id))
+        || folded.some(fid => prevIds.has(fid));
+    });
+    if (newSignpost?.card?.target_room_id) {
+      const card = newSignpost.card;
+      queueMicrotask(() => syncActiveView({
+        type: 'focus_detached',
+        source_room_id: SUMMON_HUB_ROOM_ID,
+        target_room_id: card.target_room_id,
+        title: card.title,
+        trigger_message_id: card.trigger_message_id || null,
+        trigger_created_at: card.trigger_created_at || null,
+        folded_message_ids: Array.isArray(card.folded_message_ids) ? card.folded_message_ids : [],
+      }));
+    }
+  }
 }
 
 export async function loadRoomMemory(id, { silent = false, force = false } = {}) {

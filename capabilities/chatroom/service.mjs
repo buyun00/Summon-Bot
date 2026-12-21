@@ -325,6 +325,7 @@ export class ChatroomService {
     const userTriggerMsg = [...resolvedRows].reverse().find(item => item.raw.senderId === 'user')?.raw || null;
     const triggerMessageId = userTriggerMsg?.id || null;
     const evidenceSourceMsg = userTriggerMsg || resolvedRows.at(-1).raw;
+    const triggerCreatedAt = evidenceSourceMsg?.createdAt || null;
     const summonId = hubRoom.lead_bot_id || this.#lifecycle.ensureLead().id;
     const scrub = s => (typeof this.#writer.redact?.string === 'function' ? this.#writer.redact.string(s) : redactText(s));
     const cleanOpening = typeof opening_note === 'string' && opening_note.trim() ? scrub(opening_note.trim()) : '';
@@ -417,6 +418,7 @@ export class ChatroomService {
         title: focusSaved.name,
         target_room_id: focusSaved.id,
         trigger_message_id: triggerMessageId,
+        trigger_created_at: triggerCreatedAt,
         folded_message_ids: foldedOrigIds,
       });
       this.store.save('messages', {
@@ -481,15 +483,16 @@ export class ChatroomService {
     const projection = this.projectRoom(focusSaved);
     const emitEvents = () => {
       this.emit('room', this.projectRoom(this.store.get('rooms', focusSaved.id) || focusSaved));
-      if (signpostMessage) this.emit('message', signpostMessage);
-      this.emit('room', this.projectRoom(this.store.get('rooms', summonHubRoomId)));
       this.emit('focus_detached', {
         source_room_id: summonHubRoomId,
         target_room_id: focusSaved.id,
         title: focusSaved.name,
         trigger_message_id: triggerMessageId,
+        trigger_created_at: triggerCreatedAt,
         folded_message_ids: foldedOrigIds,
       });
+      if (signpostMessage) this.emit('message', signpostMessage);
+      this.emit('room', this.projectRoom(this.store.get('rooms', summonHubRoomId)));
     };
     if (!deferEmit) emitEvents();
     return {

@@ -19,6 +19,7 @@ final class SummonStore {
     private(set) var shelvedRooms: [SummonRoom] = []
     private(set) var archivedRooms: [SummonRoom] = []
     var lastFocusDetached: SummonJSONValue? = nil
+    var handledFocusDetachIDs: Set<String> = []
     private(set) var pendingMessages: [SummonPendingMessage] = []
     private(set) var drafts: [String: String] = [:]
     private(set) var draftAttachments: [String: [SummonAttachment]] = [:]
@@ -950,7 +951,7 @@ final class SummonStore {
         for task in avatarFetchTasks.values { task.cancel() }
         avatarFetchTasks.removeAll()
         userProfile = nil; userAvatarImages = [:]
-        bots = []; rooms = []; shelvedRooms = []; archivedRooms = []; lastFocusDetached = nil; messageHistory = [:]; deliveries = [:]; messageSummaries = [:]; cursors = [:]; roomExecutions = [:]
+        bots = []; rooms = []; shelvedRooms = []; archivedRooms = []; lastFocusDetached = nil; handledFocusDetachIDs = []; messageHistory = [:]; deliveries = [:]; messageSummaries = [:]; cursors = [:]; roomExecutions = [:]
         roomActivities = [:]; roomTasks = [:]; roomWorkStates = [:]; draftTaskIDs = [:]; draftTaskTitles = [:]; optimisticRoomWork = [:]; roomSuspendedRuns = [:]; roomMessageStates = [:]
         pendingMessages = []; drafts = [:]; draftAttachments = [:]; draftMentions = [:]; draftReplies = [:]; draftReferences = [:]
         selectedRoomID = nil; activeRoomID = nil; historyEpoch = nil; roomVersions = [:]; roomStopEpochs = [:]; taskSnapshots = [:]; lastSyncAt = nil; modelSummary = .null

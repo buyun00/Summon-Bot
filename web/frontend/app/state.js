@@ -47,7 +47,7 @@ export const NEW_GROUP_SUGGESTIONS = [
 export const state = { bots: [], archivedBots: [], engines: [], roles: [], rooms: [], shelvedRooms: [], archivedRooms: [], executions: [], files: [], wakeups: [], workspaces: [], hostProfile: { content: '', updated_at: null, loaded: false }, userProfile: null, proactiveSettings: null, openIdeas: [], fieldSummary: { active_tensions: 0, open_ideas: 0 }, fieldOverview: null };
 export const ui = {
   view:'chat', lastPanelView:'overview', settingsTab:'general', returnToSettingsTab:null, hostProfileSaving:false, userProfileSaving:false, fieldModalLoading:false, fieldOverviewTab:'all', roomId:null, creatingRoom:false, creatingRoomBusy:false, draftWorkspaceIds:[],
-  hubFilter:'all', summonDetail:null, summonDetailLoading:false, hubShowWebhooks:false, focusDropdownOpen:true, lastSentHubMessageId:null,
+  hubFilter:'all', summonDetail:null, summonDetailLoading:false, hubShowWebhooks:false, focusDropdownOpen:true, lastSentHubMessageId:null, handledFocusDetaches:new Set(),
   exitingHubItems:new Map(), hubIdeaBusy:new Set(), hubCrossReply:null, draftIdeaTweak:null,
   messages:[], roomActivities:[], roomTasks:[], roomWorkState:null, roomStopEpochByRoom:{}, workMenuOpen:false, expandedDoneStagesByTask:{}, selectedTaskIdByRoom:{}, draftTaskByRoom:{}, roomDrawerMode:'plan', optimisticRoomWork:{}, roomWorkEpoch:{}, roomSuspendedRuns:[], activityTickerIndex:0, mobileRoom:false, draftReplies:{}, drafts:{}, draftTargets:{}, draftAttachments:{},
   draftReferences:{}, localMessages:{}, loading:true, refreshing:false, streamConnected:false, connectionNotice:'',

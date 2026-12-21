@@ -126,25 +126,50 @@ struct ChatView: View {
         }
         .onChange(of: store.lastFocusDetached) { _, detached in
             guard isHub, let detached, let onJumpRoom else { return }
-            guard let targetID = detached["target_room_id"].string, !targetID.isEmpty,
-                  let triggerID = detached["trigger_message_id"].string, !triggerID.isEmpty else { return }
-            let draftEmpty = store.draft(for: roomID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            guard let targetID = detached["target_room_id"].string, !targetID.isEmpty else { return }
+            guard !store.handledFocusDetachIDs.contains(targetID) else { return }
+            let triggerID = detached["trigger_message_id"].string
+            let foldedIDs = Set(detached["folded_message_ids"].array?.compactMap(\.string) ?? [])
+            guard (triggerID != nil && !(triggerID ?? "").isEmpty) || !foldedIDs.isEmpty else { return }
+            let hasPendingHub = store.sendingRoomIDs.contains(roomID)
+                || store.pendingMessages.contains(where: { $0.roomID == roomID })
+            let draftEmpty = !hasPendingHub
+                && store.draft(for: roomID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && files.isEmpty && replyID == nil && references.isEmpty
+            store.handledFocusDetachIDs.insert(targetID)
             guard draftEmpty else { return }
             let currentMsgs = store.messagesForRoom(roomID)
-            let latestUser = currentMsgs.last { $0.isOwn && ($0.foldedIntoRoomId ?? "").isEmpty }
-            let matchesTrigger = latestUser?.id == triggerID || (
-                !currentMsgs.contains(where: { $0.id == triggerID })
-                && currentMsgs.contains(where: { $0.card?["kind"].string == "focus_handoff" && $0.card?["trigger_message_id"].string == triggerID })
-            )
-            guard matchesTrigger else { return }
+            let triggerMsg = triggerID.flatMap { tid in currentMsgs.first(where: { $0.id == tid }) }
+            let signpostMsg = currentMsgs.first(where: { $0.card?["kind"].string == "focus_handoff" && $0.card?["target_room_id"].string == targetID })
+            let triggerCreatedAt = detached["trigger_created_at"].string
+                ?? signpostMsg?.card?["trigger_created_at"].string
+                ?? triggerMsg?.createdAt
+                ?? currentMsgs.last(where: { foldedIDs.contains($0.id) })?.createdAt
+            let isRemainingOwn: (SummonMessage) -> Bool = { msg in
+                msg.isOwn && (msg.foldedIntoRoomId ?? "").isEmpty && !foldedIDs.contains(msg.id) && msg.id != triggerID
+            }
+            let hasNewerOwn: Bool
+            if let tid = triggerID, let idx = currentMsgs.firstIndex(where: { $0.id == tid }) {
+                hasNewerOwn = currentMsgs.suffix(from: currentMsgs.index(after: idx)).contains(where: isRemainingOwn)
+            } else if let ts = triggerCreatedAt, !ts.isEmpty {
+                hasNewerOwn = currentMsgs.contains(where: { isRemainingOwn($0) && ($0.createdAt ?? "") > ts })
+            } else if let sp = signpostMsg, let spIdx = currentMsgs.firstIndex(where: { $0.id == sp.id }) {
+                hasNewerOwn = currentMsgs.suffix(from: currentMsgs.index(after: spIdx)).contains(where: isRemainingOwn)
+            } else {
+                hasNewerOwn = true
+            }
+            guard !hasNewerOwn else { return }
             Task {
                 if store.room(id: targetID) == nil {
                     await store.refresh(includeRemote: false)
                 }
-                let stillEmpty = store.draft(for: roomID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let stillClean = !store.sendingRoomIDs.contains(roomID)
+                    && !store.pendingMessages.contains(where: { $0.roomID == roomID })
+                    && store.draft(for: roomID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     && (store.draftAttachments[roomID]?.isEmpty ?? true)
-                if store.room(id: targetID) != nil && stillEmpty {
+                    && (store.draftReplies[roomID] == nil)
+                    && (store.draftReferences[roomID]?.isEmpty ?? true)
+                if store.room(id: targetID) != nil && stillClean {
                     store.lastFocusDetached = nil
                     onJumpRoom(targetID)
                 }

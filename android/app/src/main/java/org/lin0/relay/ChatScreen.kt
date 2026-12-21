@@ -122,19 +122,45 @@ fun ChatScreen(
     LaunchedEffect(lastDetached, roomID) {
         if (room?.isHub != true || lastDetached == null || onJumpRoom == null) return@LaunchedEffect
         val targetId = lastDetached["target_room_id"].string?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
-        val triggerId = lastDetached["trigger_message_id"].string?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
-        val draftEmpty = store.draft(roomID).isBlank() && store.draftAttachments[roomID].isNullOrEmpty() && store.draftReplies[roomID].isNullOrBlank()
-        if (!draftEmpty) return@LaunchedEffect
+        if (!store.handledFocusDetachIds.add(targetId)) return@LaunchedEffect
+        val triggerId = lastDetached["trigger_message_id"].string?.takeIf { it.isNotBlank() }
+        val foldedIds = lastDetached["folded_message_ids"].array?.mapNotNull { it.string?.takeIf(String::isNotBlank) }?.toSet().orEmpty()
+        if (triggerId == null && foldedIds.isEmpty()) return@LaunchedEffect
+        fun hubComposerClean(): Boolean {
+            val sendingOrPending = store.sendingRoomIDs.contains(roomID) || store.pendingMessages.any { it.roomID == roomID }
+            return !sendingOrPending
+                && store.draft(roomID).isBlank()
+                && store.draftAttachments[roomID].isNullOrEmpty()
+                && store.draftReplies[roomID].isNullOrBlank()
+                && store.draftReferences[roomID].isNullOrEmpty()
+        }
+        if (!hubComposerClean()) return@LaunchedEffect
         val currentMsgs = store.messagesForRoom(roomID)
-        val latestUser = currentMsgs.lastOrNull { it.isOwn && it.foldedIntoRoomId.isNullOrBlank() }
-        val matchTrigger = latestUser?.id == triggerId || (
-            currentMsgs.none { it.id == triggerId } && currentMsgs.any { it.card?.get("kind")?.string == "focus_handoff" && it.card["trigger_message_id"].string == triggerId }
-        )
-        if (!matchTrigger) return@LaunchedEffect
+        val triggerMsg = triggerId?.let { tid -> currentMsgs.firstOrNull { it.id == tid } }
+        val signpostMsg = currentMsgs.firstOrNull { it.card?.get("kind")?.string == "focus_handoff" && it.card["target_room_id"].string == targetId }
+        val triggerCreatedAt = lastDetached["trigger_created_at"].string?.takeIf { it.isNotBlank() }
+            ?: signpostMsg?.card?.get("trigger_created_at")?.string?.takeIf { it.isNotBlank() }
+            ?: triggerMsg?.createdAt?.takeIf { it.isNotBlank() }
+            ?: currentMsgs.lastOrNull { it.id in foldedIds }?.createdAt?.takeIf { it.isNotBlank() }
+        fun isRemainingOwn(m: SummonMessage): Boolean =
+            m.isOwn && m.foldedIntoRoomId.isNullOrBlank() && m.id !in foldedIds && m.id != triggerId
+        val hasNewerOwn = when {
+            triggerId != null && currentMsgs.any { it.id == triggerId } -> {
+                val idx = currentMsgs.indexOfFirst { it.id == triggerId }
+                currentMsgs.drop(idx + 1).any(::isRemainingOwn)
+            }
+            triggerCreatedAt != null -> currentMsgs.any { isRemainingOwn(it) && (it.createdAt ?: "") > triggerCreatedAt }
+            signpostMsg != null -> {
+                val spIdx = currentMsgs.indexOf(signpostMsg)
+                if (spIdx >= 0) currentMsgs.drop(spIdx + 1).any(::isRemainingOwn) else true
+            }
+            else -> true
+        }
+        if (hasNewerOwn) return@LaunchedEffect
         if (store.room(targetId) == null) {
             store.refresh(includeRemote = false)
         }
-        if (store.room(targetId) != null && store.draft(roomID).isBlank() && store.draftAttachments[roomID].isNullOrEmpty()) {
+        if (store.room(targetId) != null && hubComposerClean()) {
             store.lastFocusDetached = null
             onJumpRoom(targetId)
         }

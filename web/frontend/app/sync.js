@@ -6,7 +6,6 @@ import { defaultGroupRoom } from './conversation-list.js';
 import { $ } from './dom.js';
 import { getComposerText } from './input-size.js';
 import { selectRoom } from './navigation.js';
-import { isPresenceWindowFocused } from './presence.js';
 import {
   loadRoomDetails, loadRoomMemory, loadRoomMessages, loadSummonDetail, projectRoomSnapshot,
   requestSyncedSnapshot, restoreRoomMessages,
@@ -15,11 +14,13 @@ import { homeOrg, persistClientSession, saveHomeOrg } from './session.js';
 import { renderModelsView } from './settings.js';
 import {
   BOT_MAINTENANCE_ROOM_ID, SUMMON_HUB_ROOM_ID, activeNodeId, attachmentDrafts, composerKey, directRoom, isFocusRoom,
-  isSummonHubRoom, protocolVersion, roomById, roomPath, roomShelfPolicy, state, ui,
+  isSummonHubRoom, mergedRoomMessages, protocolVersion, roomById, roomPath, roomShelfPolicy, state, ui,
 } from './state.js';
+import { displayMedia } from './viewport.js';
 
 let roomTimer, refreshTimer, syncRetryAt = 0, syncRetryDelay = 0;
 let activeRefreshPromise = null;
+let pendingFocusFollowRoomId = null;
 const migratingPinNodes = new Set();
 
 function pinMigrationStorageKey(nodeId) {
@@ -93,28 +94,66 @@ function syncLocalPinsWithServer(rooms = [], shelvedRooms = []) {
   }
 }
 
-function canGentleAutoFollowHub(triggerMessageId) {
-  if (!triggerMessageId) return false;
-  if (ui.view !== 'chat' || ui.creatingRoom || !isSummonHubRoom(ui.roomId)) return false;
-  if (document.hidden || !isPresenceWindowFocused()) return false;
-  if (ui.hubCrossReply || ui.replyTo) return false;
+function isHubComposerIdle() {
+  if (ui.hubCrossReply || ui.draftIdeaTweak) return false;
+  const hubKey = composerKey(SUMMON_HUB_ROOM_ID);
+  if (ui.draftReplies[hubKey]) return false;
+  if ((ui.draftReferences[hubKey] || []).length > 0) return false;
   if (attachmentDrafts(SUMMON_HUB_ROOM_ID).length > 0) return false;
-  if (ui.sendingRooms.has(composerKey(SUMMON_HUB_ROOM_ID))) return false;
+  if (ui.sendingRooms.has(hubKey)) return false;
   const inputEl = $('#message-input');
   if (inputEl?._composing) return false;
   const liveText = inputEl ? getComposerText(inputEl).trim() : '';
-  const storedDraft = String(ui.drafts[composerKey(SUMMON_HUB_ROOM_ID)] || '').trim();
-  if (liveText || storedDraft) return false;
-  const messages = ui.messages || [];
-  const latestUser = [...messages].reverse().find(m => m && m.senderId === 'user' && !m.foldedIntoRoomId);
-  if (latestUser?.id === triggerMessageId) return true;
-  if (messages.some(m => m && m.id === triggerMessageId)) return false;
-  const signpostIdx = messages.findIndex(m => m?.card?.kind === 'focus_handoff' && m.card.trigger_message_id === triggerMessageId);
-  if (signpostIdx >= 0) {
-    const newerUserAfterSignpost = messages.slice(signpostIdx + 1).some(m => m && m.senderId === 'user' && !m.foldedIntoRoomId);
-    return !newerUserAfterSignpost;
+  const storedDraft = String(ui.drafts[hubKey] || '').trim();
+  return !liveText && !storedDraft;
+}
+
+function resolveFocusDetachTrigger(change, messages) {
+  const targetRoomId = change?.target_room_id || null;
+  const triggerId = change?.trigger_message_id || null;
+  const foldedIds = Array.isArray(change?.folded_message_ids) ? change.folded_message_ids.filter(Boolean) : [];
+  const foldedSet = new Set(foldedIds);
+  const triggerMsg = triggerId ? messages.find(m => m && m.id === triggerId) : null;
+  const lastFoldedMsg = !triggerMsg && foldedIds.length
+    ? [...messages].reverse().find(m => m && foldedSet.has(m.id))
+    : null;
+  const signpostMsg = targetRoomId
+    ? messages.find(m => m?.card?.kind === 'focus_handoff' && m.card.target_room_id === targetRoomId)
+    : null;
+  const triggerCreatedAt = change?.trigger_created_at
+    || signpostMsg?.card?.trigger_created_at
+    || triggerMsg?.createdAt
+    || lastFoldedMsg?.createdAt
+    || null;
+  return { targetRoomId, triggerId, foldedIds, foldedSet, triggerMsg, lastFoldedMsg, signpostMsg, triggerCreatedAt };
+}
+
+function canGentleAutoFollowHub(change, knownTriggerCreatedAt = null) {
+  if (!change?.target_room_id) return false;
+  if (ui.view !== 'chat' || ui.creatingRoom || !isSummonHubRoom(ui.roomId)) return false;
+  if (displayMedia.matches && !ui.mobileRoom) return false;
+  if (!isHubComposerIdle()) return false;
+  const messages = mergedRoomMessages(SUMMON_HUB_ROOM_ID, ui.messages || []);
+  const ctx = resolveFocusDetachTrigger(change, messages);
+  const triggerCreatedAt = knownTriggerCreatedAt || ctx.triggerCreatedAt;
+  if (!ctx.triggerId && !ctx.foldedIds.length) return false;
+  const isRemainingUserMsg = m => m && m.senderId === 'user' && !m.foldedIntoRoomId
+    && !ctx.foldedSet.has(m.id) && m.id !== ctx.triggerId;
+  if (ctx.triggerId) {
+    const idx = messages.findIndex(m => m && m.id === ctx.triggerId);
+    if (idx >= 0) return !messages.slice(idx + 1).some(isRemainingUserMsg);
   }
-  return Boolean(ui.lastSentHubMessageId && ui.lastSentHubMessageId === triggerMessageId && !latestUser);
+  if (triggerCreatedAt) {
+    return !messages.some(m => isRemainingUserMsg(m) && String(m.createdAt || '') > String(triggerCreatedAt));
+  }
+  if (ctx.signpostMsg) {
+    const spIdx = messages.indexOf(ctx.signpostMsg);
+    if (spIdx >= 0) return !messages.slice(spIdx + 1).some(isRemainingUserMsg);
+  }
+  if (ui.lastSentHubMessageId && ctx.triggerId && ui.lastSentHubMessageId === ctx.triggerId) {
+    return !messages.some(isRemainingUserMsg);
+  }
+  return false;
 }
 
 async function ensureFreshStateForRoom(targetRoomId, generation) {
@@ -124,7 +163,7 @@ async function ensureFreshStateForRoom(targetRoomId, generation) {
       try { await activeRefreshPromise; } catch {}
     }
     if (generation !== ui.nodeGeneration) return false;
-    if (attempt > 0 && roomById(targetRoomId)) return true;
+    if (roomById(targetRoomId)) return true;
     await refresh(false, false);
     if (generation !== ui.nodeGeneration) return false;
     if (roomById(targetRoomId)) return true;
@@ -135,20 +174,45 @@ async function ensureFreshStateForRoom(targetRoomId, generation) {
 async function handleFocusDetached(change) {
   const targetRoomId = change?.target_room_id;
   if (!targetRoomId) return;
-  const triggerId = change.trigger_message_id || null;
+  if (ui.handledFocusDetaches.has(targetRoomId)) return;
+  ui.handledFocusDetaches.add(targetRoomId);
   const startNavSeq = ui.navigationSeq;
   const startGen = ui.nodeGeneration;
   ui.focusDropdownOpen = true;
-  const shouldFollow = canGentleAutoFollowHub(triggerId);
-  const found = await ensureFreshStateForRoom(targetRoomId, startGen);
-  if (!found || startGen !== ui.nodeGeneration) return;
-  if (shouldFollow && ui.navigationSeq === startNavSeq && canGentleAutoFollowHub(triggerId) && roomById(targetRoomId)) {
-    await selectRoom(targetRoomId);
+  const preMessages = mergedRoomMessages(SUMMON_HUB_ROOM_ID, ui.messages || []);
+  const preCtx = resolveFocusDetachTrigger(change, preMessages);
+  const shouldFollow = canGentleAutoFollowHub(change, preCtx.triggerCreatedAt);
+  if (shouldFollow) {
+    pendingFocusFollowRoomId = targetRoomId;
+    if (roomTimer?.id === SUMMON_HUB_ROOM_ID) {
+      clearTimeout(roomTimer.timer);
+      roomTimer = null;
+    }
+  }
+  let followed = false;
+  try {
+    const found = await ensureFreshStateForRoom(targetRoomId, startGen);
+    if (!found || startGen !== ui.nodeGeneration) return;
+    if (shouldFollow && ui.navigationSeq === startNavSeq && canGentleAutoFollowHub(change, preCtx.triggerCreatedAt) && roomById(targetRoomId)) {
+      await loadRoomMessages(targetRoomId).catch(() => {});
+      if (startGen === ui.nodeGeneration && ui.navigationSeq === startNavSeq && canGentleAutoFollowHub(change, preCtx.triggerCreatedAt) && roomById(targetRoomId)) {
+        followed = true;
+        await selectRoom(targetRoomId);
+        // Quietly refresh Hub cache in the background so returning to Hub shows the folded signpost immediately.
+        void loadRoomMessages(SUMMON_HUB_ROOM_ID);
+      }
+    }
+  } finally {
+    if (pendingFocusFollowRoomId === targetRoomId) pendingFocusFollowRoomId = null;
+    if (!followed && startGen === ui.nodeGeneration && isSummonHubRoom(ui.roomId) && ui.view === 'chat') {
+      scheduleRoomRead(0);
+    }
   }
 }
 
 export function scheduleRoomRead(delay = 60) {
   if (ui.view !== 'chat' || !ui.roomId || !ui.protocolReady || !navigator.onLine) return;
+  if (pendingFocusFollowRoomId && isSummonHubRoom(ui.roomId)) return;
   if (delay === 0) {
     clearTimeout(roomTimer?.timer); roomTimer = null;
     void loadRoomMessages(ui.roomId);

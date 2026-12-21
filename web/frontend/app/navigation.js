@@ -115,6 +115,7 @@ export function resetNodeView(nodeId) {
   const snap = window.SummonHub?.state.nodeSnapshots.get(nodeId);
   state.rooms = snap?.rooms || []; state.shelvedRooms = snap?.shelvedRooms || []; state.archivedRooms = snap?.archivedRooms || []; state.bots = snap?.bots || [];
   ui.lastSentHubMessageId = null;
+  ui.handledFocusDetaches.clear();
   state.workspaces = []; state.executions = []; state.files = []; state.wakeups = []; state.archivedBots = [];
   state.engines = []; state.roles = []; state.connections = []; state.userProfile = null; state.modelSettings = null;
   state.hostProfile = { content: '', updated_at: null, loaded: false };

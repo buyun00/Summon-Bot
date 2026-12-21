@@ -145,6 +145,7 @@ export function normalizeCard(raw) {
     ...(cleanCardText(raw.acted_at, 64) ? { acted_at: cleanCardText(raw.acted_at, 64) } : {}),
     ...(cleanCardText(raw.target_room_id, 200) ? { target_room_id: cleanCardText(raw.target_room_id, 200) } : {}),
     ...(cleanCardText(raw.trigger_message_id, 200) ? { trigger_message_id: cleanCardText(raw.trigger_message_id, 200) } : {}),
+    ...(cleanCardText(raw.trigger_created_at, 64) ? { trigger_created_at: cleanCardText(raw.trigger_created_at, 64) } : {}),
     ...(Array.isArray(raw.folded_message_ids) && raw.folded_message_ids.length
       ? {
           folded_message_ids: raw.folded_message_ids

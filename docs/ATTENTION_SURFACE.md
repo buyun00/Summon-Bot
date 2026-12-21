@@ -126,15 +126,15 @@ Add a lightweight tool `detach_to_focus` in [`contract-rooms.mjs`](../capabiliti
   3. Replaces those messages in the main room view with a whisper-quiet centered signpost: `card: { kind: "focus_handoff", status: "open", title, target_room_id, folded_message_ids }` (rendered as a single light pill `Expanded「<title>」›`); main-room timeline rendering hides folded bubbles so the Hub stays clean immediately.
   4. Seeds the Focus room's lifecycle tension in `AttentionField` (`domain: "room.work"`, `energy: 0.85`, `decay_half_life_hours: 24`, backed by the original user message evidence).
   5. Continues the current turn's reply or background job directly inside the new Focus (**never running duplicate sessions in both the Hub and the Focus**).
-  6. Broadcasts a structured SSE event `focus_detached: { source_room_id, target_room_id, title, trigger_message_id }`.
+  6. Broadcasts a structured SSE event `focus_detached: { source_room_id, target_room_id, title, trigger_message_id, trigger_created_at, folded_message_ids }` (emitted ahead of the Hub signpost message refresh so the client can prefetch and transition without a blank Hub flash).
 
 ### 4.2 Gentle Client Auto-Follow (Never Jarring, Zero Extra Banners)
 
-Upon receiving `focus_detached`, a client smoothly transitions the viewport to the new Focus (and ensures the Hub dropdown is open) **only if all three conditions hold**:
+Upon receiving `focus_detached` (with a deduplicated per-`target_room_id` fallback if a live Hub message sync first observes the newly folded signpost), a client prefetches the new Focus timeline and smoothly transitions the viewport (while ensuring the Hub dropdown is open) **when all three conditions hold**:
 
-1. The user is currently viewing the `Summon` main room in a visible foreground window;
-2. The composer draft is empty and not in IME composition;
-3. `trigger_message_id` matches the user's most recent turn in the Hub (avoiding delayed jumps while reading older items).
+1. The active chat view is currently on the `Summon` main room (not on a mobile conversation list; desktop OS window focus is **not** required at the exact instant the model finishes thinking, so briefly switching apps during a 10–30s reply still lands seamlessly in the detached Focus);
+2. The Hub composer has no draft text, attachments, references, replies, cross-room replies, in-flight sends, or active IME composition;
+3. The user has not sent any newer unfolded Hub message after `trigger_message_id` / `trigger_created_at` (older interleaved Q&A messages do not block auto-follow).
 
 - **Quiet transition**: Adds no extra banner or toolbar inside the chat canvas—only leaves the centered signpost in the main room and highlights the new indented row under the `Summon` card. When auto-follow conditions are not met, never hijacks focus; gently surfaces the row inside the dropdown.
 
