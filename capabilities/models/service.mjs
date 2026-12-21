@@ -465,6 +465,10 @@ export class ModelConnections {
       }
     }
     await this.mutate(catalog => applyRouting(catalog, change));
+    if (input.searchRouting !== undefined || input.search_routing !== undefined) {
+      try { this.platform?.capabilityProfile?.refreshConnections?.({ write: true }); } catch {}
+      try { this.platform?.rebuildKnowledgeIndex?.(); } catch {}
+    }
     if (!this.closing) void this.refreshUsage(false).catch(() => {});
     return this.snapshot();
   }
@@ -537,14 +541,23 @@ export class ModelConnections {
       ? activationError(candidate, await this.vision.probe(candidate, candidate.model, probeOptions))
       : null;
     await this.mutate(current => applyConnectionSave(current, change, plan.wantsActivate && !failure),
-      trimmedKey ? { id, key: trimmedKey } : null, () => this.clearUsage(id));
+      trimmedKey ? { id, key: trimmedKey } : null, () => {
+        this.clearUsage(id);
+        try { this.platform?.capabilityProfile?.invalidateConnection?.(id); } catch {}
+      });
     reportActivationError(candidate, failure);
-    if (!this.closing && plan.probeAfterSave) {
+    if (!this.closing) {
       const savedEntry = this.catalog().connections.find(c => c.id === id);
       if (savedEntry) {
-        void this.vision.probe(savedEntry, savedEntry.model, { force: Boolean(trimmedKey) })
-          .then(res => { if (res?.status === 'supported' || res?.status === 'unsupported') this.emit('models.changed', { id }); })
-          .catch(() => {});
+        if (plan.probeAfterSave) {
+          void this.vision.probe(savedEntry, savedEntry.model, { force: Boolean(trimmedKey) })
+            .then(res => { if (res?.status === 'supported' || res?.status === 'unsupported') this.emit('models.changed', { id }); })
+            .catch(() => {});
+        }
+        // Zero-cost server tool metadata discovery on connect (e.g. Anthropic /v1/models capabilities.server_tools).
+        if (savedEntry.kind === 'api' && savedEntry.api === 'anthropic-messages' && this.isConfigured(savedEntry)) {
+          void this.choices(id, true).catch(() => {});
+        }
       }
     }
     const afterCat = this.catalog();
@@ -587,6 +600,8 @@ export class ModelConnections {
       this.cancelLogin(id);
       this.clearUsage(id);
       this.vision.prune(id);
+      try { this.platform?.capabilityProfile?.invalidateConnection?.(id); } catch {}
+      try { this.platform?.rebuildKnowledgeIndex?.(); } catch {}
     });
     return this.snapshot();
   }
@@ -600,8 +615,11 @@ export class ModelConnections {
     if (!existing) await this.save({ kind, id, name: `本机 ${name} 订阅` });
     await this.mutate(catalog => { const entry = requireEntry(catalog, id);
       entry.authMode = authMode; entry.authFile = authFile; entry.identity = identity;
-      if (kind === 'grok') { entry.authScope = authScope; entry.baseUrl = 'https://cli-chat-proxy.grok.com/v1'; }
-      this.clearUsage(id); });
+      if (kind === 'grok') { entry.authScope = authScope; entry.baseUrl = 'https://cli-chat-proxy.grok.com/v1'; } },
+      null, () => {
+        this.clearUsage(id);
+        try { this.platform?.capabilityProfile?.invalidateConnection?.(id); } catch {}
+      });
     const importedEntry = requireEntry(this.catalog(), id);
     if (activate || !beforeCatalog.activeId) {
       await this.vision.ensure(importedEntry, importedEntry.model, { roleLabel: '默认聊天' });
@@ -642,6 +660,7 @@ export class ModelConnections {
         login.status = 'completed'; delete login.userCode; delete login.verificationUri;
         this.clearUsage(id);
         await this.syncConfigured().catch(() => {});
+        try { this.platform?.capabilityProfile?.invalidateConnection?.(id); } catch {}
         this.emit('models.changed', { id });
         if (!this.closing) void this.refreshUsage(false).catch(() => {});
       }).catch(error => { if (this.logins.get(id) === login) { login.status = controller.signal.aborted ? 'cancelled' : 'failed'; login.error = controller.signal.aborted ? null : modelError(error); delete login.userCode; delete login.verificationUri; } });
@@ -649,8 +668,14 @@ export class ModelConnections {
   }
   cancelLogin(id) { const login = this.logins.get(id); if (login) { login.controller.abort(); login.status = 'cancelled'; delete login.userCode; delete login.verificationUri; } }
 
-  choices(id, discover = false) {
-    return connectionChoices(this.path, this.credentials, id, discover);
+  async choices(id, discover = false) {
+    const startGen = this.platform?.capabilityProfile?.connectionGeneration?.(id) ?? 0;
+    const result = await connectionChoices(this.path, this.credentials, id, discover);
+    const sameGen = (this.platform?.capabilityProfile?.connectionGeneration?.(id) ?? 0) === startGen;
+    if (sameGen && result?.source === 'provider' && Array.isArray(result.models) && result.models.some(m => m?.serverTools)) {
+      try { this.platform?.capabilityProfile?.recordConnectionMetadataCapabilities?.(id, result.models); } catch {}
+    }
+    return result;
   }
 
   refreshOne(id, force = false) {

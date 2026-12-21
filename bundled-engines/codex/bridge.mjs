@@ -261,13 +261,16 @@ async function runBridge(startPayload) {
         const item = p.item;
         const done = msg.method === 'item/completed';
         if (item?.type === 'fileChange') filesByItem.set(item.id, item.changes?.map(c => c.path) || []);
-        if (['commandExecution', 'fileChange', 'mcpToolCall'].includes(item?.type)) {
+        if (['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch'].includes(item?.type)) {
+          const webSummary = item.type === 'webSearch'
+            ? (item.query || item.action?.query || item.action?.url || item.action?.type || 'web_search')
+            : '';
           emit('tool', {
             itemId: item.id,
             tool: item.tool || item.type,
             phase: done ? 'completed' : 'started',
             status: item.status || (done ? 'completed' : 'running'),
-            command: item.command || (item.changes?.map(c => c.path).join(', ') || ''),
+            command: item.command || webSummary || (item.changes?.map(c => c.path).join(', ') || ''),
             text: (item.aggregatedOutput || '').slice(-2000),
           });
         }

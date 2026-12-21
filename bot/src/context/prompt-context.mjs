@@ -156,13 +156,25 @@ export function runtimeFactSignature(text) {
           type: 'workbench_static',
           tools: (parsed.tools || []).map(t => [
             t.id,
+            Boolean(t.web_search_capable),
             t.tiers ?? null,
             t.skills ?? null,
             t.mcp_servers ?? null,
             t.input_modalities ?? null,
           ]),
           discovered: (parsed.discovered_tools || []).map(t => t.id),
-          search: (parsed.host_capabilities?.search_connections || []).map(c => [c.id, Boolean(c.web_search), Boolean(c.x_search)]),
+          search: parsed.search_capabilities ? [
+            parsed.search_capabilities.current_model?.connection_id ?? null,
+            parsed.search_capabilities.current_model?.model_id ?? null,
+            parsed.search_capabilities.current_model?.web_search?.status ?? null,
+            parsed.search_capabilities.current_model?.web_search?.mode ?? null,
+            parsed.search_capabilities.current_model?.web_search?.availability ?? null,
+            parsed.search_capabilities.current_model?.x_search?.status ?? null,
+            parsed.search_capabilities.current_model?.x_search?.mode ?? null,
+            parsed.search_capabilities.current_model?.x_search?.availability ?? null,
+            Boolean(parsed.search_capabilities.basic_fallback?.available),
+            (parsed.search_capabilities.other_connections || []).map(c => [c.id, c.web_search?.status, c.x_search?.status]),
+          ] : null,
         }),
       };
     case 'workbench_live':

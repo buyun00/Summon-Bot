@@ -199,6 +199,7 @@ export async function contextBoundary(runtime, job) {
   facts.push(...roomWorkFacts(runtime.platform, {
     conversation, actor: context.actor, room: roomRecord, taskRoomId: activeRoomId,
     canReadReference: ref => job.canReadReference(ref),
+    boundModel: job.binding?.model || null,
   }));
   let observation;
   const observing = conversation.kind === 'room' && conversation.space.kind === 'room' &&

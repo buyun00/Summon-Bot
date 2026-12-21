@@ -333,7 +333,7 @@ export class ToolExecutor {
           return complete(result);
         }
         case 'manage_field': return complete(admin.manageField(args, context));
-        case 'web_search': return complete(await runWebSearch(admin.search, args));
+        case 'web_search': return complete(await runWebSearch(admin.search, args, context));
         case 'open_session': case 'send_input': case 'stop_session': {
           const result = await dispatchSession(sessions, name, args, context, record);
           return sessionResult(sessions, name, result, args, context, record, trackedActivity);

@@ -1,5 +1,6 @@
 import { botMaintenanceLeadId, botMaintenanceRoomId, roleIds } from '../bot-management/roles.mjs';
 import { botRecords } from '../bot-management/service.mjs';
+import { isVerifiedNativeToolRecord, supportsSearchSource } from '../services/web-search.mjs';
 import { discoverLocalTools } from './local-history-scanner.mjs';
 import { conversationRecords, sessionRecords } from './executions.mjs';
 
@@ -29,12 +30,20 @@ export class PlatformStartup {
     try {
       const catalog = (() => { try { return this.models?.catalog?.(); } catch { return null; } })();
       const profileConns = this.capabilityProfile?.refreshConnections?.({ write: false })?.connections || {};
+      const webDisable = new Set(catalog?.searchRouting?.web_search?.disable || []);
+      const xDisable = new Set(catalog?.searchRouting?.x_search?.disable || []);
       const searchConnections = (catalog?.connections || [])
         .filter(c => this.models?.isConfigured?.(c))
         .map(c => {
           const p = profileConns[c.id];
-          const webOk = p?.native_tools?.web_search?.status !== 'unsupported';
-          const xOk = p?.native_tools?.x_search?.status !== 'unsupported';
+          const webRec = p?.model_tools?.[c.model]?.web_search || p?.native_tools?.web_search;
+          const xRec = p?.model_tools?.[c.model]?.x_search || p?.native_tools?.x_search;
+          const webOk = !webDisable.has(c.id)
+            && supportsSearchSource(c, 'web', c.model, { verifiedSupported: isVerifiedNativeToolRecord(webRec) })
+            && webRec?.status !== 'unsupported';
+          const xOk = !xDisable.has(c.id)
+            && supportsSearchSource(c, 'x', c.model, { verifiedSupported: isVerifiedNativeToolRecord(xRec) })
+            && xRec?.status !== 'unsupported';
           return (webOk || xOk) ? { id: c.id, name: c.name, web_search: webOk, x_search: xOk } : null;
         })
         .filter(Boolean);

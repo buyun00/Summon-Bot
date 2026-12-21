@@ -39,8 +39,19 @@ export async function connectionChoices(pathToCatalog, credentials, id, discover
   const discovered = entries.filter(entry => typeof entry?.id === 'string' || typeof entry?.slug === 'string').map(entry => {
     const id = entry.id || entry.slug;
     const levels = entry.thinkingLevels ?? entry.thinking_levels;
-    return { id, name: entry.display_name || entry.name || id,
-      thinkingLevels: Array.isArray(levels) ? levels.filter(level => typeof level === 'string' && validThinkingLevel(level)) : hints.get(id) };
+    const rawServerTools = entry?.capabilities?.server_tools;
+    const serverTools = rawServerTools && typeof rawServerTools === 'object'
+      ? {
+          ...(typeof rawServerTools.web_search?.supported === 'boolean' ? { web_search: rawServerTools.web_search.supported } : {}),
+          ...(typeof rawServerTools.x_search?.supported === 'boolean' ? { x_search: rawServerTools.x_search.supported } : {}),
+        }
+      : null;
+    return {
+      id,
+      name: entry.display_name || entry.name || id,
+      thinkingLevels: Array.isArray(levels) ? levels.filter(level => typeof level === 'string' && validThinkingLevel(level)) : hints.get(id),
+      ...(serverTools && Object.keys(serverTools).length ? { serverTools } : {}),
+    };
   });
   if (builtins.length && ['opencode-go', 'opencode'].includes(connection.provider)) {
     const merged = new Map(builtins.map(m => [m.id, m]));

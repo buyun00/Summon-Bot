@@ -316,10 +316,12 @@ export function normalizeModelCatalog(catalog) {
     const disable = cleanIds(cfg.disable);
     const disableSet = new Set(disable);
     const prefer = cleanIds(cfg.prefer).filter(id => !disableSet.has(id));
-    if (prefer.length || disable.length) {
+    const disableFallback = toolKey === 'web_search' && (cfg.disable_fallback === true || cfg.disableFallback === true);
+    if (prefer.length || disable.length || disableFallback) {
       searchRouting[toolKey] = {
         ...(prefer.length ? { prefer } : {}),
         ...(disable.length ? { disable } : {}),
+        ...(disableFallback ? { disable_fallback: true } : {}),
       };
     }
   }

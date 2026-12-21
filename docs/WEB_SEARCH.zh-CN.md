@@ -1,6 +1,6 @@
-# Summon Bot 联网搜索系统修改方案
+# Summon Bot 联网搜索系统设计与实现
 
-**本文为设计讨论稿，路由改造尚未实施。** 第 3 节记录了已完成的聊天接口实测。方案细化[工作引擎调度与联网搜索开发约定](DEVELOPMENT.zh-CN.md#engine-dispatch)。范围仅限公开网页和 X 原帖检索，群历史、记忆、文件及知识库检索沿用各自入口。
+**本方案的核心改造已按以下设计落地到代码仓。** 第 3 节记录了 2026-12-21 的聊天接口实测与对接依据。方案细化[工作引擎调度与联网搜索开发约定](DEVELOPMENT.zh-CN.md#engine-dispatch)。范围仅限公开网页和 X 原帖检索，群历史、记忆、文件及知识库检索沿用各自入口。
 
 **目标是让最适合完成任务的模型或工作引擎直接取得证据。** Summon 提供当前可用的能力、上下文、授权和派工入口。工作引擎启动次数不作为优化指标。平台无需预测自己的搜索能否答对，也不建设独立的抓取、索引、排序或深度研究服务。
 
@@ -18,15 +18,15 @@
 
 这些情形互相独立。禁止固定执行“基础搜索 → Pi → 工作引擎”，也不要求用户先说“用 Codex”。任务复杂度和证据是否充分由 AI 判断。程序只提供结构化能力与约束，不用关键词、字数、步骤数或失败次数分流。
 
-## 2. 现状与改动位置
+## 2. 模块改动与实现位置
 
-| 现有实现 | 拟修改内容 |
+| 原有局限 | 已落地的实现 |
 | --- | --- |
-| [搜索服务](../capabilities/services/web-search.mjs)按协议筛选连接。未指定连接时，`runWebSearch` 可以遍历其他已配置账号。没有候选时返回 `search_unavailable`。 | 默认绑定本轮实际使用的聊天连接和模型。当前连接不可用时向主对话返回原因和可用选项，停止自动遍历其他账号。 |
-| [能力档案](../capabilities/engines/capability-connections.mjs)以协议推断初始状态，[工作台](../bot/src/context/room-work-facts.mjs)展示全机候选连接。候选中包含未验证的工具。 | 对 API 与订阅使用相同的能力判定规则。区分当前模型、其他连接和工作引擎的能力，保留未知状态。 |
-| [搜索结果解析](../capabilities/services/web-search.mjs#L353)在核对证据前就写入支持状态。普通网页搜索即使没有引用，也可能因回复够长而不标记降级。 | 分开记录工具能力、本次执行和证据。去掉文本长度判断，区分结构化引用与模型正文中的链接。 |
-| [主对话和 Pi 提示](../bot/src/agent/system-prompt.mjs)将直接查网页与“不必起工作引擎”绑定。[工具执行入口](../capabilities/platform/tool-execution.mjs#L303)分别处理搜索和会话派发。 | 移除少启动引擎、先用轻量工具的倾向。主对话负责派工，搜索函数只返回检索结果和状态。 |
-| [工作引擎搜索脚本](../capabilities/services/summon-native-search.mjs)经[本机网关](../capabilities/gateway/index.mjs#L354)调用同一个搜索服务。 | 工作引擎自主使用自己的工具。保留显式调用的宿主原生搜索入口，禁止该入口再次启动引擎，避免递归派工。 |
+| 原搜索服务按旧协议白名单筛选并遍历其他已配置账号，无候选时直接返回 `search_unavailable`。 | [搜索服务](../capabilities/services/web-search.mjs)与[协议适配器](../capabilities/services/web-search-protocols.mjs)默认严格绑定本轮实际使用的聊天连接和模型；停止自动遍历其他账号，不可用时返回具体原因及可用工作引擎/显式连接选项。 |
+| 原能力档案以粗粒度协议推断初始状态，[工作台](../bot/src/context/room-work-facts.mjs)混列全机连接。 | [能力连接档案](../capabilities/engines/capability-connections.mjs)按「连接、端点、协议、模型、工具」统一记录 API 与订阅的能力、调用模式、当前可用性与依据，区分当前模型、其他账号与默认可联网的工作引擎，保留未知状态。 |
+| 原解析在核对证据前就写入支持状态，并用文本长度判断是否降级。 | [证据采集器](../capabilities/services/web-search-protocols.mjs)分开记录服务端工具执行事件、结构化引用与正文纯文本网址，去掉文本长度判断；未观测到真实执行事件时绝不标为支持。 |
+| 原[主对话与 Pi 提示](../bot/src/agent/system-prompt.mjs)倾向少启工作引擎，[工具执行入口](../capabilities/platform/tool-execution.mjs#L336)未透传本轮绑定模型。 | 移除少启动引擎与固定试错倾向；[模型流](../bot/src/agent/model-stream.mjs)与[本轮工具](../bot/src/agent/turn-tools.mjs)按同一份搜索视图动态决定随请求声明或独立 `web_search`；主对话负责派工，搜索函数只返回检索结果与状态。 |
+| [工作引擎搜索脚本](../capabilities/services/summon-native-search.mjs)经[本机网关](../capabilities/gateway/index.mjs#L355)调用同一个搜索服务。 | 工作引擎优先自主使用自身工具；宿主 `/api/internal/native-search` 入口标记 `internalEngineCall: true`，仅提供显式宿主原生搜索并禁止触发引擎派工或基础兜底递归。 |
 
 ## 3. 聊天 API 与订阅按协议查表，按需确认
 
@@ -34,7 +34,7 @@
 
 ### 2026-12-21 聊天接口实测
 
-**Codex 订阅可直接调用原生网页搜索。** 主对话和 Pi 所用的 `gpt-6.3-astra`、该连接默认的 `gpt-6.1-terra` 都返回了服务端搜索完成事件。DeepSeek 直连也有明确执行记录。OpenCode Go 仍待确认。当前[搜索服务的协议筛选](../capabilities/services/web-search.mjs#L107)仍会排除本次三条连接，日常聊天中的 Summon `web_search` 尚不能通过该路由使用这些原生能力。
+**Codex 订阅可直接调用原生网页搜索。** 主对话和 Pi 所用的 `gpt-6.3-astra`、该连接默认的 `gpt-6.1-terra` 都返回了服务端搜索完成事件。DeepSeek 直连也有明确执行记录。OpenCode Go 仍待确认。[协议适配器](../capabilities/services/web-search-protocols.mjs)已接入 Codex 订阅、DeepSeek 直连及速查表中的主流官方协议，OpenCode Go 继续保持未知（不假定支持）。
 
 本次使用 Summon Bot 0.9.8（311）随附的 Pi SDK 和已有聊天授权，在 `onPayload` 中为单次请求加入工具声明，通过 SSE 观察服务端事件。公开问题要求从 Python 官网查询 3.14 系列最新稳定版并给出来源。未启动工作引擎，未调用独立搜索服务。混合请求只额外声明了一个名为 `read` 的普通函数，未执行本地读取。结果用于判断原生工具是否执行，不评价答案准确率或搜索覆盖面。
 
@@ -47,9 +47,9 @@
 | DeepSeek 直连 · `deepseek-flash` | 同时声明普通函数和 `deepseek_web_search` | `thinking.type=disabled` 返回 HTTP 400，明确要求混用时开启思考。设为 `enabled` 后返回 HTTP 200，有已完成的 `deep_search`、`url_citation` 和 3 次搜索用量。 |
 | OpenCode Go · `deepseek-v4.1-flash` | `openai-completions`，分三次独立尝试 `tools[].type=deepseek_web_search`、`tools[].type=web_search`、顶层 `web_search_options: {}` | 均为 HTTP 200。前两次回复 `NO_SEARCH`，第三次正文带网址。三次均未见服务端搜索事件、搜索用量或结构化引用。保持未知，不能推断网关永久不支持，也不能据此判断 OpenCode 工作引擎。 |
 
-**对接时保留两种证据。** 在[聊天请求与流事件回调](../bot/src/agent/provider.mjs#L319)中，按协议分开提取工具执行记录与回答引用。Codex 可从 `response.output_item.done` 的 `item.type=web_search_call` 读取状态和动作。DeepSeek 要读取流式 `delta`。本次 Pi SDK 的 `onProviderStreamEvent` 能看到相应事件，单看最终回复正文会遗漏执行记录。没有引用时仍可确认执行过，正文有网址也不能单独证明执行过。
+**对接时保留两种证据。** 在[聊天请求与流事件回调](../bot/src/agent/provider.mjs#L355)及[独立原生搜索](../capabilities/services/web-search.mjs)中，均通过[证据采集器](../capabilities/services/web-search-protocols.mjs)按协议分开提取工具执行记录与回答引用。Codex 从 `response.web_search_call.*`、`response.output_item.done`（`item.type=web_search_call`）和 `response.output_text.annotation.added` 读取状态、动作与引用；DeepSeek 读取流式 `delta.server_tool_calls`、`delta.annotations` 与 `usage.server_tool_use`。没有引用时仍可确认执行过，正文有网址也不能单独证明执行过。
 
-**混用范围。** 这次只确认了原生搜索和一个不同名的函数可以共同声明，未验证完整工具列表或同名 `web_search` 函数并存。接入时保留派工、停止等已有工具。DeepSeek 关闭思考且需要普通函数时，可在同一连接单独搜索或直接派工，不擅自改变思考设置。
+**混用范围与安全降级。** 聊天请求内声明原生搜索时保留派工、停止等全部已有工具，同时在本轮省略同名自定义 `web_search` 函数以避免冲突；若服务端在输出开始前以 400/422 明确拒绝混用，自动记录混用限制并原地重试一次（剥离随请求注入的原生搜索），下一轮无缝回退到同一连接的独立 `web_search`。DeepSeek 关闭思考（或未显式开启思考）且存在普通工具时，直接走同一连接的独立搜索，不擅自改变思考设置。
 
 ### 能力记录与派工
 
@@ -89,10 +89,10 @@
 
 复用宿主的网页搜索入口，只向服务提供必要的公开查询词，按需读取公开页面。无需用户配置额外搜索密钥，无需 Summon 自建搜索服务或集中转发用户查询。不得发送群聊原文、工作区文件、凭据、内网地址或带签名的私有链接。
 
-讨论过的候选包括 [Parallel MCP](https://docs.parallel.ai/integrations/mcp/programmatic-use) 和 [You.com MCP](https://you.com/docs/agents/mcp-server)。**尚未选定或接入供应商。** 选型时考虑匿名额度、分发条款、隐私和用户所在网络的可达性。只需一个基础入口，无需多源聚合。服务限流或不可达时说明限制，不轮换账号、不隐式付费，也不把兜底扩展成深度调查。
+[基础公开网页搜索兜底](../capabilities/services/web-search-fallback.mjs)已采用单一免 Key 入口 [Parallel MCP](https://docs.parallel.ai/integrations/mcp/programmatic-use)（`https://mcp.parallel.ai/mcp`，Streamable HTTP JSON-RPC 2.0，支持 `web_search` 与按需公开页 `web_fetch`），不做多源聚合，并对查询词做凭据脱敏、对链接拦截本机/内网地址及带签名/令牌参数。服务限流或不可达时直接说明限制，不轮换账号、不隐式付费，也不把兜底扩展成深度调查。如需显式禁用兜底，可通过 `searchRouting.web_search.disable_fallback: true` 关闭。
 
-## 6. 建议实施顺序
+## 6. 落地状态
 
-1. 统一能力记录、当前模型绑定和工具说明，修正搜索成功与证据充分的判断。
-2. 调整主对话和 Pi 的提示及派工衔接，让没有原生搜索的用户先受益于已接入的工作引擎。此项不依赖第三方搜索选型。
-3. 补齐两种能力都不可用时的基础联网入口。用第 1 节的相同问题对照各类配置，确认选择随真实能力变化，且用户的指定、停用和停止指令始终有效。
+1. 已统一[能力档案](../capabilities/engines/capability-connections.mjs)、[当前模型绑定](../capabilities/services/web-search.mjs)与[工具/工作台状态](../bot/src/agent/turn-tools.mjs)，修正了搜索执行事件与结构化引用的判定，并在[模型目录](../capabilities/models/directory.mjs)接入了服务端工具元数据发现与变更作废。
+2. 已更新[主对话和 Pi 提示](../bot/src/agent/system-prompt.mjs)、[会话/设置技能](../bundled-skills/sessions/SKILL.md)、[快读与只读研究路由](../bot/src/runtime/fast-read.mjs)及 Codex/Claude Code 桥接的搜索事件上报。
+3. 已补齐严格满足三条件时触发的[免 Key 基础公开网页搜索兜底](../capabilities/services/web-search-fallback.mjs)，并保留用户指定、搜索路由禁用和停止控制的最高优先级。

@@ -415,7 +415,13 @@ export async function invokeTool(engine, job, name, modelCallId, args, signal, m
       maxBytes: model.inputLimits?.images?.resize?.maxBytes,
       resize: model.inputLimits?.images?.resize,
     };
-    const result = engine.clean(await engine.platform.invoke(name, args, { ...context, call_id: id, signal: job.signal, imageInput }));
+    const result = engine.clean(await engine.platform.invoke(name, args, {
+      ...context,
+      call_id: id,
+      signal: job.signal,
+      imageInput,
+      ...((name === 'web_search' || name === 'find') && job.binding?.model ? { boundModel: job.binding.model } : {}),
+    }));
     trackRoomActivity(engine, job, name, id, result);
     const returnWaits = !readTools.has(name) && result?.call_id === id
       ? (result.wait_refs ?? []).filter(wait => ['waiting', 'pending_delivery', 'received'].includes(wait.status)) : [];

@@ -404,21 +404,28 @@ export class ActivationNerves {
   onConnectionChanged(connectionId, { reason = 'updated' } = {}) {
     if (this.closed || !connectionId) return null;
     this.suppressSelfWrite(`connection:${connectionId}`, 15_000);
-    try { this.platform.capabilityProfile?.refreshConnections?.({ write: true }); } catch {}
+    try { this.platform.capabilityProfile?.invalidateConnection?.(connectionId, { write: true }); } catch {}
+    try { this.platform.rebuildKnowledgeIndex?.(); } catch {}
     return { connection_id: connectionId, reason };
   }
 
-  onCapabilityFailure(kind, id, errorCode, detail = '') {
+  onCapabilityFailure(kind, id, errorCode, detail = '', meta = {}) {
     if (this.closed || !kind || !id) return null;
     const suppressKey = `${kind}:${id}`;
     if (this.isSelfWriteSuppressed(suppressKey)) return null;
     try {
       if (kind === 'native_tool' && id.includes(':')) {
         const [connId, toolName] = id.split(':');
-        this.platform.capabilityProfile?.markConnectionNativeTool?.(connId, toolName, {
-          status: 'unsupported',
-          error_code: String(errorCode || '400'),
-        });
+        const numeric = Number(errorCode);
+        const isProtocolRejection = errorCode === 'unsupported' || [400, 404, 422].includes(numeric);
+        if (isProtocolRejection) {
+          this.platform.capabilityProfile?.markConnectionNativeTool?.(connId, toolName, {
+            status: 'unsupported',
+            ...(meta?.model ? { model: meta.model } : {}),
+            evidence: 'protocol_rejected',
+            error_code: String(errorCode || '400'),
+          });
+        }
       }
     } catch {}
     if (!this.platform.field) return null;

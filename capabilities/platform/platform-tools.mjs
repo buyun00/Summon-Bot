@@ -15,6 +15,7 @@ export function createResourceQueries(host) {
     get secrets() { return host.secrets; },
     visibleBot: (bot, context) => host.visibleBot(bot, context),
     actorLabel: id => host.actorLabel(id),
+    workEngines: options => host.workEngines(options),
     audience: { store, roomMembers: id => host.roomMembers(id) },
   };
   return {

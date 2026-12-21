@@ -25,7 +25,7 @@ env_slots: []
 
 ## 模型路由与工作引擎
 
-- `manage_settings` 的 `set_model_routing` 默认合并指定项。`role_routing` 配聊天角色，`engine_routing` 配各引擎的 `standard`、`deep`、`fast` 档位，`search_routing` 配 `web_search` / `x_search` 的结构化 `prefer` 与 `disable` 连接列表（直接生效于直连搜索，无需写进 Markdown 靠正则猜）。只问建议用 `manage_settings({action:"auto_recommend_models",apply:false})`，说明推荐理由，返回的路由是当前快照。要求自动分配时传 `apply:true`（省略也会应用），按 `recommendation.applied` 报告结果。Claude Code 与 Grok Build 可以保存档位配置，两者的桥接均不会把 `model` 或 `effort` 传给 CLI。
+- `manage_settings` 的 `set_model_routing` 默认合并指定项。`role_routing` 配聊天角色，`engine_routing` 配各引擎的 `standard`、`deep`、`fast` 档位，`search_routing` 配 `web_search` / `x_search` 的结构化 `prefer`、`disable` 连接列表与可选 `disable_fallback`（`prefer` 仅表偏好，不授予跨账号静默消费权限；`disable` 持续禁用对应连接搜索）。只问建议用 `manage_settings({action:"auto_recommend_models",apply:false})`，说明推荐理由，返回的路由是当前快照。要求自动分配时传 `apply:true`（省略也会应用），按 `recommendation.applied` 报告结果。Claude Code 与 Grok Build 可以保存档位配置，两者的桥接均不会把 `model` 或 `effort` 传给 CLI。
 - `find({kind:"engine"})` 列出所有平权工作工具 ID，含 OpenCode 和已登记的自定义 ACP。用目录中的 ID 调 `manage_settings({action:"set_engine_enabled",engine_id:id,enabled:true})` 启用，`enabled:false` 停用，`enabled:null` 恢复自动检测。`discover_engine_models` 加 `fresh:true` 刷新模型目录（传 `engine_id`）。`save_acp_engine` 登记自定义 ACP 工具，`remove_engine` 移除自定义项。
 - `check_work_engine` 默认只刷新检测。派发自检用 `manage_settings({action:"check_work_engine",engine_id:id,wake:true})`。非空 `wake_message_id` 表示已派发，自检结论看任务实际响应。
 - 记录新发现的真实本机可执行 CLI（如 `git`、`ffmpeg`；拒绝私钥/配置文件和已注册引擎）、保存实测确认的工作引擎能力，或按需触发一次轻量本机工具发现，调用 `manage_settings({action:"record_capability_memory", ...})`（支持 `tool_name` / `tool_path` / `tool_status` / `tool_note`、`engine_id` / `capabilities` / `input_modalities` / `best_for`、`discover:true`）。自然语言活规矩与经验一律改用 `record_memory`。

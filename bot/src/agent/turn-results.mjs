@@ -5,6 +5,17 @@ export function recordMessage(turn, event) {
   if (event.type === 'message_end' && event.message.role !== 'system' && event.message.role !== 'user') {
     const message = engine.clean(event.message);
     if (message.role === 'assistant' && message.stopReason === 'aborted' && (job.preemptedForActivity || job.fastReadInterrupted)) {
+      if (Array.isArray(message.nativeSearchEvidence) && message.nativeSearchEvidence.length) {
+        turn.pendingNativeSearchEvidence = message.nativeSearchEvidence.map(item => ({
+          source: item.source || 'web',
+          tool_execution_status: item.tool_execution_status || (item.tool_executed ? 'completed' : 'not_observed'),
+          evidence_status: item.evidence_status || 'unknown',
+          ...(Array.isArray(item.tool_calls) && item.tool_calls.length ? { tool_calls: item.tool_calls } : {}),
+          ...(Array.isArray(item.structured_citations) && item.structured_citations.length ? { structured_citations: item.structured_citations } : {}),
+          ...(Array.isArray(item.text_urls) && item.text_urls.length ? { text_urls: item.text_urls } : {}),
+          ...(item.tool_error ? { tool_error: item.tool_error } : {}),
+        }));
+      }
       turn.last = message;
       return;
     }
@@ -31,6 +42,17 @@ export function recordMessage(turn, event) {
       convPatch.last_model_call_at = Date.now();
       if (Object.keys(convPatch).length) {
         inbox.putConversation({ id: conversation.id, ...convPatch });
+      }
+      if (Array.isArray(message.nativeSearchEvidence) && message.nativeSearchEvidence.length) {
+        turn.pendingNativeSearchEvidence = message.nativeSearchEvidence.map(item => ({
+          source: item.source || 'web',
+          tool_execution_status: item.tool_execution_status || (item.tool_executed ? 'completed' : 'not_observed'),
+          evidence_status: item.evidence_status || 'unknown',
+          ...(Array.isArray(item.tool_calls) && item.tool_calls.length ? { tool_calls: item.tool_calls } : {}),
+          ...(Array.isArray(item.structured_citations) && item.structured_citations.length ? { structured_citations: item.structured_citations } : {}),
+          ...(Array.isArray(item.text_urls) && item.text_urls.length ? { text_urls: item.text_urls } : {}),
+          ...(item.tool_error ? { tool_error: item.tool_error } : {}),
+        }));
       }
       turn.last = message;
       if (['stop', 'toolUse'].includes(message.stopReason)) for (const id of turn.modelEventIds) completedEvents.add(id);
@@ -156,6 +178,13 @@ function finishRoomTools(turn, message, toolResults) {
 }
 
 function responseResult(message, events) {
-  return { eventIds: [...events], text: message.content.filter(part => part.type === 'text').map(part => part.text).join('\n'),
-    model: message.model, response_id: message.responseId };
+  return {
+    eventIds: [...events],
+    text: message.content.filter(part => part.type === 'text').map(part => part.text).join('\n'),
+    model: message.model,
+    response_id: message.responseId,
+    ...(Array.isArray(message.nativeSearchEvidence) && message.nativeSearchEvidence.length
+      ? { native_search_evidence: message.nativeSearchEvidence }
+      : {}),
+  };
 }

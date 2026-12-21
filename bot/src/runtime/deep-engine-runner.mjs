@@ -114,8 +114,8 @@ function buildFirstTurnPrompt({ bot, room, snapshot, projectMemoryCatalog, hostE
   const summaryText = snapshot.summary?.summary ? `【本群前期对话活体摘要${summaryMeta}】\n${snapshot.summary.summary}` : '';
   const recentMessages = (snapshot.messages || []).slice(-18).map(m => formatHistoryLine(m, currentUserName)).join('\n');
   const workspaceRule = hasWorkspace
-    ? '当前群已挂载非空项目代码/资料目录（直接位于真实工作区，只读参考）。请直接翻阅相关项目文件核实事实并给出源码路径/符号依据；严禁修改、删除或污染正式项目仓；如需写临时脚本算数值、拆依赖或跑探针，请自行使用临时目录并在需要时清理，勿在正式仓库残留改动。'
-    : '当前无待查代码文件（独立研究环境），请基于上下文、已挂载原件与第一性原理深入推演；需要临时脚本验算时可自行编写运行。';
+    ? '当前群已挂载非空项目代码/资料目录（直接位于真实工作区，只读参考）。若当前问题涉及本项目源码或本地资料，可直接翻阅相关文件核实事实并给出源码路径/符号依据；若当前问题主要属于外部互联网资料查询或外部生态调研，请优先联网取证并保留可靠来源链接，勿把外部查询硬转成本地仓库考古；严禁修改、删除或污染正式项目仓；如需写临时脚本算数值、拆依赖或跑探针，请自行使用临时目录并在需要时清理，勿在正式仓库残留改动。'
+    : '当前无待查代码文件（独立研究环境），请基于上下文、已挂载原件、必要的联网取证与第一性原理深入推演；需要临时脚本验算时可自行编写运行。';
   const runtimeIsolationRule = selfDevRoom
     ? ''
     : '严禁读取、搜索或引用 Summon 宿主机自身安装目录（如 `summon-runtime`、`deployment.json`、`vault.enc`）内的任何源码或路径，也严禁把宿主内部运行报错当作当前业务项目故障。';
@@ -242,7 +242,7 @@ export class DeepEngineRunner {
     const sticky = this.deepTrack.get(roomId, Date.now(), bot.id);
     const target = sticky?.lead_bot_id === bot.id && sticky?.backend === 'engine'
       ? sticky.target_snapshot
-      : this.platform.models?.resolveDeepTrack?.(liveBot, { roomId, hasWorkspace, needsCodeInspection: hasWorkspace, allowEngine: true });
+      : this.platform.models?.resolveDeepTrack?.(liveBot, { roomId, hasWorkspace, needsCodeInspection: false, allowEngine: true });
 
     if (!target || target.mode !== 'engine') {
       this.fallbackRoutes(inbox, bot, roomId, batch, target?.mode === 'chat' ? target : null, 'target_changed');

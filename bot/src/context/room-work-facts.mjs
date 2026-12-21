@@ -1,6 +1,7 @@
 import { posix } from 'node:path';
 import { botMaintenanceRoomId, eggbotRole, groupLeadRole } from '../../../capabilities/bot-management/roles.mjs';
 import { mediaKindOf } from '../../../capabilities/shared/media-image.mjs';
+import { resolveSearchSurface } from '../../../capabilities/services/web-search.mjs';
 import { refKey } from '../storage/runtime-records.mjs';
 import { textMessage } from './projection.mjs';
 
@@ -77,7 +78,7 @@ function compactTerminalTask(task) {
   };
 }
 
-export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId, canReadReference }) {
+export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId, canReadReference, boundModel = null }) {
   const facts = [];
   if (Array.isArray(room?.pins) && room.pins.length) {
     const readablePins = room.pins
@@ -171,6 +172,7 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
         id: eng.id,
         name: eng.name,
         runtime_shape: eng.runtime_shape || 'session',
+        web_search_capable: Boolean(eng.available && !eng.runtime_error),
         ...(eng.protocol === 'acp' ? { protocol: 'acp' } : {}),
         ...(cap?.capabilities?.length ? { capabilities: cap.capabilities } : {}),
         ...(cap?.input_modalities?.length ? { input_modalities: cap.input_modalities } : {}),
@@ -197,33 +199,62 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
         ...(t.note ? { note: t.note } : {}),
       }));
 
-    const hostCaps = platform.capabilityProfile?.hostCapabilities
-      ? platform.capabilityProfile.hostCapabilities()
-      : (platform.capabilityProfile?.hostSearchCapabilities?.() || null);
-    const searchConnections = (() => {
-      if (!catalog?.connections?.length) return [];
-      const profileConns = platform.capabilityProfile?.refreshConnections?.({ write: false })?.connections || {};
-      return catalog.connections
-        .filter(c => platform.models?.isConfigured?.(c))
-        .map(c => {
-          const p = profileConns[c.id];
-          const webOk = platform.capabilityProfile?.connectionSupportsSearch
-            ? platform.capabilityProfile.connectionSupportsSearch(c, 'web')
-            : p?.native_tools?.web_search?.status !== 'unsupported';
-          const xOk = platform.capabilityProfile?.connectionSupportsSearch
-            ? platform.capabilityProfile.connectionSupportsSearch(c, 'x')
-            : p?.native_tools?.x_search?.status !== 'unsupported';
-          if (!webOk && !xOk) return null;
-          return {
-            id: c.id,
-            name: c.name,
-            kind: c.kind,
-            web_search: webOk,
-            x_search: xOk,
-          };
-        })
-        .filter(Boolean);
+    const knownTools = platform.capabilityProfile?.knownHostTools?.() || {};
+    const searchSurface = (() => {
+      try {
+        return resolveSearchSurface(platform, {
+          connectionId: boundModel?.connection_id || null,
+          modelId: boundModel?.model_id || null,
+          thinkingLevel: boundModel?.thinking_level ?? null,
+          hasCustomTools: true,
+          purpose: conversation.session_id ? 'pi_session' : 'conversation',
+          catalog,
+        });
+      } catch {
+        return null;
+      }
     })();
+
+    const compactSearchSide = side => ({
+      status: side.status,
+      mode: side.mode,
+      usable: Boolean(side.usable),
+      availability: side.availability,
+      evidence: side.evidence,
+      ...(side.inline_reason ? { note: side.inline_reason } : {}),
+      ...(side.availability_error ? { availability_error: side.availability_error } : {}),
+      ...(side.cooldown_until ? { cooldown_until: side.cooldown_until } : {}),
+    });
+
+    const searchCapabilities = searchSurface ? {
+      current_model: {
+        connection_id: searchSurface.current_model.connection_id,
+        connection_name: searchSurface.current_model.connection_name,
+        model_id: searchSurface.current_model.model_id,
+        api: searchSurface.current_model.api,
+        web_search: compactSearchSide(searchSurface.current_model.web_search),
+        x_search: compactSearchSide(searchSurface.current_model.x_search),
+      },
+      ...(searchSurface.dispatchable_work_engines.length ? {
+        work_engines_web_policy: '已启用且获授权的工作引擎默认可承接联网与深度调研任务，无需预先检查搜索记录；深入调查、当前模型无法联网、搜索失败或证据不足时直接派工。',
+      } : {}),
+      ...(searchSurface.other_search_connections.length ? {
+        other_connections: searchSurface.other_search_connections,
+        other_connections_note: searchSurface.inline_native.has_web
+          ? '以上为本机其他账号连接，不代表当前模型能力，不会自动切换消费；本轮已随聊天请求直接声明当前模型的原生 web_search（已省略同名自定义 web_search 函数以避免冲突），如需其他渠道或 X 检索请优先直接派发对应工作引擎。'
+          : '以上为本机其他账号连接，不代表当前模型能力，不会自动切换消费；仅在用户明确指定或已授权时显式传 connection 调用。',
+      } : {}),
+      ...(searchSurface.basic_fallback.eligible ? {
+        basic_fallback: {
+          available: true,
+          scope: 'public_web_only',
+          note: searchSurface.basic_fallback.note,
+        },
+      } : {}),
+      ...(!searchSurface.current_model.web_search.usable && !searchSurface.dispatchable_work_engines.length && !searchSurface.basic_fallback.eligible ? {
+        web_unavailable_note: '当前模型无可用原生搜索、无可用工作引擎且基础搜索未启用，当前无法联网，请如实告知用户。',
+      } : {}),
+    } : null;
 
     // Collect warm resumable sessions (can_continue: true) in this room/space so Bot never loses warm context
     const warmSessions = [];
@@ -268,15 +299,15 @@ export function roomWorkFacts(platform, { conversation, actor, room, taskRoomId,
       }
     } catch {}
 
-    if (staticTools.length || discoveredTools.length || hostCaps) {
+    if (staticTools.length || discoveredTools.length || Object.keys(knownTools).length || searchCapabilities) {
       facts.push(textMessage({
         type: 'workbench_static',
         tools: staticTools,
         ...(discoveredTools.length ? { discovered_tools: discoveredTools } : {}),
-        ...(hostCaps ? {
+        ...(searchCapabilities ? { search_capabilities: searchCapabilities } : {}),
+        ...(Object.keys(knownTools).length ? {
           host_capabilities: {
-            ...hostCaps,
-            ...(searchConnections.length ? { search_connections: searchConnections } : {}),
+            known_tools: knownTools,
           },
         } : {}),
       }));

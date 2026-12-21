@@ -1,4 +1,5 @@
 import { groupLeadRole, summonHubRoomId } from '../../../capabilities/bot-management/roles.mjs';
+import { resolveSearchSurface } from '../../../capabilities/services/web-search.mjs';
 
 const MAIN_EXEC_REFLECT_EVERY = 3;
 const PI_STEP_REFLECT_START = 10;
@@ -440,4 +441,58 @@ export function createTurnTools(engine, job, model, { isPiSession, isRoomConvers
   const isPiToolsExhausted = () => false;
 
   return { tools, refreshToolProgress, isPiToolsExhausted };
+}
+
+/**
+ * Dynamically adjust turn tools from the live search surface so tool declarations
+ * stay synchronized with the bound model, inline native search, work engines, and fallback rules.
+ */
+export function resolveDynamicRequestTools(engine, job, model, baseTools, { isPiSession = false } = {}) {
+  const hasWebSearchTool = baseTools.some(t => t.name === 'web_search');
+  if (!hasWebSearchTool) return baseTools;
+  let surface;
+  try {
+    surface = resolveSearchSurface(engine.platform, {
+      connectionId: job.binding?.model?.connection_id || null,
+      modelId: model?.id || job.binding?.model?.model_id || null,
+      thinkingLevel: job.binding?.model?.thinking_level ?? null,
+      hasCustomTools: true,
+      purpose: isPiSession ? 'pi_session' : 'conversation',
+    });
+  } catch {
+    return baseTools;
+  }
+
+  // When native web_search is declared directly in this chat request, omit the duplicate custom function tool.
+  if (surface.inline_native.has_web) {
+    return baseTools.filter(t => t.name !== 'web_search');
+  }
+
+  const cur = surface.current_model;
+  const curWeb = cur.web_search;
+  const curX = cur.x_search;
+  const hasEngines = surface.dispatchable_work_engines.length > 0;
+  const hasOtherConns = surface.other_search_connections.length > 0;
+  const fallbackEligible = surface.basic_fallback.eligible;
+
+  // No usable isolated native search, no fallback, and no other search connections -> omit so AI dispatches engines directly.
+  if (!curWeb.usable && !curX.usable && !fallbackEligible && !hasOtherConns) {
+    return baseTools.filter(t => t.name !== 'web_search');
+  }
+
+  let dynamicDesc;
+  if (curWeb.usable && curWeb.mode === 'isolated') {
+    const connLabel = cur.connection_name || cur.connection_id || 'current connection';
+    const xNote = curX.usable ? ' Also supports source:"x".' : '';
+    dynamicDesc = `Isolated native search bound to current connection "${connLabel}" (${cur.model_id || ''}).${xNote} Never silently spends another account; pass explicit connection only when authorized. For deep investigation or insufficient evidence, dispatch a work engine directly via open_session.`;
+  } else if (fallbackEligible) {
+    dynamicDesc = 'Basic keyless public web search fallback (Parallel MCP; active only because current model has no native search and no dispatchable work engines are available). Use strictly for public queries, initial Q&A, and finding official work-engine setup docs; supports optional public url for reading. Never pass private context, workspace files, credentials, or internal/signed URLs. Does not support X posts or deep research.';
+  } else {
+    const engineHint = hasEngines
+      ? `Enabled work engines (${surface.dispatchable_work_engines.map(e => e.id).join(', ')}) are default web-capable — prefer dispatching open_session directly instead of spending another account. `
+      : '';
+    dynamicDesc = `Current model (${cur.model_id || 'bound'}) has no usable native search. ${engineHint}Call web_search only with an explicit authorized connection (from workbench_static.search_capabilities.other_connections); never auto-switches accounts.`;
+  }
+
+  return baseTools.map(tool => (tool.name === 'web_search' ? { ...tool, description: dynamicDesc } : tool));
 }

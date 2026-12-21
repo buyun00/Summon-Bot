@@ -11,9 +11,9 @@ English | [简体中文](SKILL.md)
 
 Use `open_session` to dispatch background work.
 
-- Use `engine:"exec"` for one to three deterministic local checks or to run the Bot's own `scripts/*.mjs`. On Windows it uses PowerShell 5.1. Separate top-level commands with `;`.
-- Use `engine:"pi"` for lightweight multi-step tasks such as checking logs or CI, writing a one-off script or organizing several documents.
-- Delegate multi-file engineering, complex root-cause investigations, and architecture analysis as a complete task to an available, well-suited external work engine from `workbench_static.tools` (external engines operate as equals with no global primary engine; honor user-specified engines when given). Choose `standard`, `deep`, or `fast` from its `tiers`, for example `input:{text:"分析模块依赖",tier:"deep"}`. The Claude Code and Grok Build bridges do not pass the dispatched `model` or `effort` to their CLIs. During a quota cooldown, either wait for automatic resumption or call `stop_session` before handing off to another available tool.
+- Use `engine:"exec"` for one to three deterministic local checks or to run the Bot's own `scripts/*.mjs` (not a mandatory precondition before dispatching a work engine). On Windows it uses PowerShell 5.1. Separate top-level commands with `;`.
+- Use `engine:"pi"` to isolate context for multi-step tasks such as checking logs or CI, writing a one-off script, or organizing several documents (not a mandatory precondition before dispatching a work engine; when hitting a capability or search gap, hand back to the main conversation with evidence).
+- Delegate deep web research, lookups where the current chat model cannot search or has insufficient evidence, multi-file engineering, complex root-cause investigations, and architecture analysis directly as a complete task to an available, well-suited external work engine from `workbench_static.tools` (enabled, authorized engines are default web-capable with no prior search-probe requirement; engines operate as equals with no global primary engine; honor user-specified engines when given). Choose `standard`, `deep`, or `fast` from its `tiers`, for example `input:{text:"分析模块依赖",tier:"deep"}`. The Claude Code and Grok Build bridges do not pass the dispatched `model` or `effort` to their CLIs. During a quota cooldown, either wait for automatic resumption or call `stop_session` before handing off to another available tool.
 
 ## Answer, redirect or continue
 

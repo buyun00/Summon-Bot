@@ -611,7 +611,17 @@ export async function runAuxModelWithTools({
                       resize: model.inputLimits?.images?.resize,
                     },
                   }
-                : {},
+                : (part.name === 'web_search' || part.name === 'find')
+                  ? {
+                      boundModel: {
+                        connection_id: model.provider || null,
+                        model_id: model.id || null,
+                        api: model.api || null,
+                        base_url: model.baseUrl || null,
+                        thinking_level: model.thinkingLevel ?? null,
+                      },
+                    }
+                  : {},
             );
             const res = engine.clean(await platform.invoke(part.name, platformArgs, ctx));
             obs = toolObservation(callId, res, false, obsLimit, { spillDir });

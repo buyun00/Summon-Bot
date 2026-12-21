@@ -834,8 +834,9 @@ export class FastReadRuntime {
           resolvedResearchBackend = 'engine';
         } else {
           const hasAttachedWs = roomHasInspectableAttachedWorkspace(this.platform, roomId);
-          const needsCodeInspection = hasAttachedWs;
-          const originalsToInspect = hasAttachedWs ? ['workspace_code'] : (hasImages ? ['attachments'] : []);
+          // Attached workspace is an environment fact; do not force every research topic into local code archaeology.
+          const needsCodeInspection = false;
+          const originalsToInspect = hasImages ? ['attachments'] : [];
           const target = this.platform.models?.resolveDeepTrack?.(liveBot, {
             roomId,
             hasWorkspace: hasAttachedWs,

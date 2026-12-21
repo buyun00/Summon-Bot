@@ -294,8 +294,8 @@ export class KnowledgeManager {
       if (existsSync(searchCli)) {
         const connHints = Array.isArray(searchConnections) && searchConnections.length
           ? searchConnections.map(c => `${c.id}(${[c.web_search ? 'web' : '', c.x_search ? 'x' : ''].filter(Boolean).join('/')})`).join('、')
-          : '自动匹配可用连接';
-        lines.push(`- \`node "${searchCli}" --source web|x --query "<关键词>" [--connection "<id>"]\` | 本机托管搜索直调入口（工作引擎可直接顺手用，无需经 Bot 绕路） | 可用连接：${cleanOneLine(connHints)}`);
+          : '无已适配原生搜索连接';
+        lines.push(`- \`node "${searchCli}" --source web|x --query "<关键词>" [--connection "<id>"]\` | 可选宿主原生搜索入口（工作引擎优先使用自身搜索/网页工具；仅显式需要宿主原生连接时调用，绝不经此入口再次派工） | 宿主连接：${cleanOneLine(connHints)}`);
         count++;
       }
     }

@@ -9,9 +9,9 @@ env_slots: []
 
 用 `open_session` 分派后台工作。
 
-- `engine:"exec"` 用于 1–3 步确定性的本机速查或运行 Bot 自身的 `scripts/*.mjs`。Windows 下使用 PowerShell 5.1，顶层命令用 `;` 分隔。
-- `engine:"pi"` 用于轻量多步任务，例如核查日志或 CI、写一次性脚本、整理多份文档。
-- 跨文件工程、复杂根因排障与架构分析整包派给 `workbench_static.tools` 中可用且对口的外部工作引擎（各工作引擎平等协作，无全局主引擎；用户指定引擎时依其要求）。按该引擎的 `tiers` 选择 `standard`、`deep` 或 `fast`，例如 `input:{text:"分析模块依赖",tier:"deep"}`。Claude Code 与 Grok Build 的桥接不会把派单的 `model`、`effort` 传给 CLI。遇到额度冷却时可等待原会话自动恢复，或先 `stop_session` 停掉冷却会话再交棒其他可用工具。
+- `engine:"exec"` 用于 1–3 步确定性的本机速查或运行 Bot 自身的 `scripts/*.mjs`（非派发工作引擎的前置步骤）。Windows 下使用 PowerShell 5.1，顶层命令用 `;` 分隔。
+- `engine:"pi"` 用于隔离上下文并处理多步任务，例如核查日志或 CI、写一次性脚本、整理多份文档（非派发工作引擎的前置步骤；遇到能力缺口或缺少联网能力时带证据交回主对话由主对话派工）。
+- 深度联网调研、当前聊天模型无法联网/搜索证据不足、跨文件工程、复杂根因排障与架构分析直接整包派给 `workbench_static.tools` 中可用且对口的外部工作引擎（各工作引擎平等协作且默认可承接联网任务，无需预查搜索记录；无全局主引擎；用户指定引擎时依其要求）。按该引擎的 `tiers` 选择 `standard`、`deep` 或 `fast`，例如 `input:{text:"分析模块依赖",tier:"deep"}`。Claude Code 与 Grok Build 的桥接不会把派单的 `model`、`effort` 传给 CLI。遇到额度冷却时可等待原会话自动恢复，或先 `stop_session` 停掉冷却会话再交棒其他可用工具。
 
 ## 回答、改向与续接
 

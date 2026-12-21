@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { acpBridgeScriptPath } from './service.mjs';
 import { probeAcpCapabilities } from './acp-bridge.mjs';
-import { supportsSearchSource } from '../services/web-search.mjs';
+import { isVerifiedNativeToolRecord, supportsSearchSource } from '../services/web-search.mjs';
 import { reject } from '../platform/contract.mjs';
 import { parseFourQuadrantAnswer, pickCanaryQuad, quadMatches } from '../shared/vision-probe.mjs';
 import {
@@ -10,7 +10,9 @@ import {
   readCapabilityMemory, readLegacyProfile,
 } from './capability-memory.mjs';
 import { codexInputModalities, normalizeDiscoveredTools, scanEngineResources, scanSkillsDirectory } from './capability-catalog.mjs';
-import { availableSearchSources, connectionProfiles, nativeToolRecord, supportsCachedSearch } from './capability-connections.mjs';
+import {
+  applyNativeToolUpdate, availableSearchSources, connectionProfiles, supportsCachedSearch,
+} from './capability-connections.mjs';
 import { hostToolEntry, hostToolInventory, hostToolKey, observedShellTools, trimHostTools } from './capability-host-tools.mjs';
 import { acpProtocolPatch, probeEnvironment, runVisionProbe } from './capability-probe.mjs';
 
@@ -23,6 +25,30 @@ export class CapabilityProfile {
     this.filePath = capabilitiesMemoryPath(this.dataRoot);
     this.legacyFilePath = legacyCapabilityProfilePath(this.dataRoot);
     this.cache = null;
+    this.connectionGenerations = new Map();
+  }
+
+  connectionGeneration(connectionId) {
+    if (!connectionId) return 0;
+    return this.connectionGenerations.get(connectionId) || 0;
+  }
+
+  bumpConnectionGeneration(connectionId) {
+    if (!connectionId) return 0;
+    const next = (this.connectionGenerations.get(connectionId) || 0) + 1;
+    this.connectionGenerations.set(connectionId, next);
+    return next;
+  }
+
+  invalidateConnection(connectionId, { write = true } = {}) {
+    if (connectionId) this.bumpConnectionGeneration(connectionId);
+    const current = this.read();
+    if (connectionId && current.connections?.[connectionId]) {
+      const nextConns = { ...current.connections };
+      delete nextConns[connectionId];
+      this.cache = { ...current, connections: nextConns };
+    }
+    return this.refreshConnections({ write });
   }
 
   migrateLegacyIfNeeded() {
@@ -333,13 +359,61 @@ export class CapabilityProfile {
     return this.read().discovered_tools || [];
   }
 
-  markConnectionNativeTool(connectionId, toolName, { status, error_code = null, model = null } = {}) {
+  markConnectionNativeTool(connectionId, toolName, patch = {}) {
     if (!connectionId || !['web_search', 'x_search'].includes(toolName)) return null;
     const current = this.refreshConnections({ write: false });
+    let conn = null;
+    try {
+      const catalog = this.platform.models?.catalog?.();
+      conn = catalog?.connections?.find(c => c.id === connectionId) || null;
+    } catch {}
+    if (!conn || !this.platform.models?.isConfigured?.(conn)) return null;
     const entry = current.connections?.[connectionId] || {
-      provider: 'unknown', api: '', model: '', native_tools: {}, input_modalities: ['text'],
+      kind: conn.kind || 'api',
+      provider: conn.provider || conn.kind || 'unknown',
+      api: conn.api || '',
+      base_url: conn.baseUrl || '',
+      model: conn.model || '',
+      model_tools: {},
+      native_tools: {},
+      input_modalities: ['text'],
+      configured: true,
     };
-    entry.native_tools = nativeToolRecord(entry, toolName, { status, error_code, model });
+    const updatedEntry = applyNativeToolUpdate(entry, toolName, patch, conn);
+    current.connections[connectionId] = updatedEntry;
+    this.write(current);
+    return updatedEntry;
+  }
+
+  recordConnectionMetadataCapabilities(connectionId, discoveredModels = []) {
+    if (!connectionId || !Array.isArray(discoveredModels) || !discoveredModels.length) return null;
+    let conn = null;
+    try {
+      const catalog = this.platform.models?.catalog?.();
+      conn = catalog?.connections?.find(c => c.id === connectionId) || null;
+    } catch {}
+    if (!conn || !this.platform.models?.isConfigured?.(conn)) return null;
+    const current = this.refreshConnections({ write: false });
+    let entry = current.connections?.[connectionId];
+    if (!entry) return null;
+    let changed = false;
+    for (const item of discoveredModels) {
+      if (!item?.id || !item.serverTools || typeof item.serverTools !== 'object') continue;
+      for (const toolName of ['web_search', 'x_search']) {
+        const supported = item.serverTools[toolName];
+        if (typeof supported !== 'boolean') continue;
+        const existing = entry.model_tools?.[item.id]?.[toolName];
+        // Never downgrade live verified tool_execution evidence with static metadata.
+        if (existing?.evidence === 'tool_execution' && existing.status === 'supported' && supported) continue;
+        entry = applyNativeToolUpdate(entry, toolName, {
+          model: item.id,
+          status: supported ? 'supported' : 'unsupported',
+          evidence: 'provider_metadata',
+        }, conn);
+        changed = true;
+      }
+    }
+    if (!changed) return entry;
     current.connections[connectionId] = entry;
     this.write(current);
     return entry;
@@ -454,9 +528,16 @@ export class CapabilityProfile {
     return out;
   }
 
-  connectionSupportsSearch(conn, source = 'web') {
-    if (!conn || !supportsSearchSource(conn, source)) return false;
-    return supportsCachedSearch(this.refreshConnections({ write: false }), conn, source);
+  connectionSupportsSearch(conn, source = 'web', modelId = null) {
+    if (!conn) return false;
+    const profile = this.refreshConnections({ write: false });
+    const toolKey = source === 'x' ? 'x_search' : 'web_search';
+    const effModel = modelId || conn.model || '';
+    const entry = profile?.connections?.[conn.id];
+    const cached = (effModel && entry?.model_tools?.[effModel]?.[toolKey]) || entry?.native_tools?.[toolKey];
+    const verifiedSupported = isVerifiedNativeToolRecord(cached);
+    if (!supportsSearchSource(conn, source, modelId, { verifiedSupported })) return false;
+    return supportsCachedSearch(profile, conn, source, modelId);
   }
 
   hostSearchCapabilities() {

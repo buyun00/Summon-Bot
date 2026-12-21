@@ -73,7 +73,7 @@ function settingsSchema(makeObject) {
       ? { type: 'object', description: 'Optional map of <engineId> -> {standard?, deep?, fast?} where each tier is {model?, effort?, when?} or null.' }
       : { type: 'object', additionalProperties: true },
     search_routing: modelFacing
-      ? { type: 'object', description: 'Optional map of web_search | x_search -> {prefer?: string[], disable?: string[]} or null.' }
+      ? { type: 'object', description: 'Optional map of web_search | x_search -> {prefer?: string[], disable?: string[], disable_fallback?: boolean} or null. Note: prefer expresses preference only and never authorizes silently spending another account; disable blocks search on those connections.' }
       : { anyOf: [{ type: 'object', additionalProperties: true }, { type: 'null' }] },
     deep_discuss: modelFacing
       ? { type: 'object', description: 'Optional deep discussion override: {mode:"auto"|"off"} | {mode:"chat", connection_id, model?, thinking_level?} | {mode:"engine", engine_id, model?, effort?}.' }
@@ -248,17 +248,19 @@ export const managementTools = [
   ['manage_field', 'Interact with the shared attention-field, proposals/objections/feedback (propose_decision | object_decision | decision_feedback), specialist watches (register_watch | clear_watch), per-room temporary focus (set_temporary_focus | clear_temporary_focus), silent platform-ideas, and desensitized recent-pulse signals.',
     fieldSchema(mObj),
     fieldSchema(object)],
-  ['web_search', 'Isolated real-time search on the open web or X (Twitter) using host native search connections (no custom tools mixed in, returns exact connection receipt). Pass optional connection (id or name) to pin a specific account — when pinned, errors return directly without silently spending another account’s quota.',
+  ['web_search', 'Isolated search on the open web or X (Twitter), bound by default to the current turn’s chat connection and model (never silently iterates across other accounts). Returns verifiable execution status, structured citations separated from unverified plain-text URLs, and available work engines or options if unavailable. Basic keyless public web fallback activates only when current model has no native search and no dispatchable work engines exist. Pass optional connection (id or name) only when authorized to pin a specific separate account; pass optional public url to read a public webpage when supported.',
     mObj({
-      query: { type: 'string', description: 'Search query string.' },
+      query: { type: 'string', description: 'Public search query or extraction objective (1–500 chars; never include secrets or private chat text).' },
       source: oneOf('web', 'x'),
-      connection: { type: 'string', description: 'Optional model connection id/name to pin (when specified, failures never silently fall over to other connections).' },
+      url: { type: 'string', description: 'Optional public HTTP(S) webpage URL to read when supported (never pass localhost, private IPs, credentials, or signed URLs).' },
+      connection: { type: 'string', description: 'Optional model connection id/name to pin (when specified, failures never silently fall over to other connections or fallback).' },
       recency: { type: 'string', description: 'Optional time window hint (e.g. "24h", "7d", "30d", "this week").' },
       max_results: { type: 'integer', minimum: 1, maximum: 10 },
     }, ['query']),
     object({
       query: text,
       source: oneOf('web', 'x'),
+      url: text,
       connection: text,
       recency: text,
       max_results: { type: 'integer', minimum: 1, maximum: 10 },

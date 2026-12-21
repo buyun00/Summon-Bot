@@ -1,8 +1,11 @@
+import { getCurrentTools, normalizeContext } from '@earendil-works/pi-ai';
 import { boundModel } from './model.mjs';
 import { contextTokens } from '../context/projection.mjs';
 import { runtimeFailure } from '../storage/runtime-records.mjs';
 import { inboundAttachments, injectInboundImages, injectReadImages } from './model-images.mjs';
 import { asError } from './tool-invocation.mjs';
+import { eggbotRole } from '../../../capabilities/bot-management/roles.mjs';
+import { resolveSearchSurface } from '../../../capabilities/services/web-search.mjs';
 
 function usageRoom(engine, job, currentInboundEvents) {
   const inboundRoomId = () => {
@@ -117,8 +120,103 @@ export async function streamModel(engine, job, model, context, { inject, neededV
     const requestedEffort = options.reasoning !== undefined ? options.reasoning : job.binding.model.thinking_level;
     const policyEffort = options.policyEffort ?? job.binding.model.policy_thinking_level ?? job.binding.model.thinking_level ?? null;
     const userRequestedEffort = options.userRequestedEffort ?? job.binding.model.user_thinking_level ?? null;
+    let nativeSearch = null;
+    const isEggBot = (job.binding?.built_in_role?.id || 'default') === eggbotRole;
+    if (!isEggBot && (purpose === 'conversation' || purpose === 'deep_discuss' || purpose === 'pi_session') && options.disableInlineNativeSearch !== true) {
+      try {
+        const hasCustomTools = (Array.isArray(context?.tools) && context.tools.length > 0)
+          || getCurrentTools(normalizeContext(context).messages).length > 0;
+        const searchSurface = resolveSearchSurface(engine.platform, {
+          connectionId: job.binding.model.connection_id,
+          modelId: model.id,
+          thinkingLevel: requestedEffort,
+          hasCustomTools,
+          purpose,
+        });
+        if (searchSurface.inline_native.active) {
+          const boundConnId = job.binding.model.connection_id;
+          const startGen = engine.platform.capabilityProfile?.connectionGeneration?.(boundConnId) ?? 0;
+          const isStillFresh = id => {
+            try {
+              if ((engine.platform.capabilityProfile?.connectionGeneration?.(id) ?? 0) !== startGen) return false;
+              const cat = engine.platform.models?.catalog?.();
+              const live = cat?.connections?.find(c => c.id === id);
+              return Boolean(live && engine.platform.models?.isConfigured?.(live));
+            } catch {
+              return false;
+            }
+          };
+          nativeSearch = {
+            tools: searchSurface.inline_native.tools,
+            include: searchSurface.inline_native.include,
+            isFresh: isStillFresh,
+            onObserved: ({ connectionId, modelId, api, baseUrl, toolKey, adapter, hasCustomTools: turnHasCustomTools, evidence }) => {
+              if (!isStillFresh(connectionId)) return;
+              if (evidence?.tool_error || evidence?.tool_execution_status === 'error') {
+                engine.platform.capabilityProfile?.markConnectionNativeTool?.(connectionId, toolKey, {
+                  model: modelId,
+                  api,
+                  base_url: baseUrl,
+                  adapter,
+                  availability: 'unknown',
+                  availability_error: String(evidence.tool_error || 'search_tool_error').slice(0, 140),
+                });
+                return;
+              }
+              if (evidence?.tool_execution_status !== 'completed') return;
+              engine.platform.capabilityProfile?.markConnectionNativeTool?.(connectionId, toolKey, {
+                status: 'supported',
+                model: modelId,
+                api,
+                base_url: baseUrl,
+                adapter,
+                method: 'inline',
+                ...(turnHasCustomTools ? { inline_with_tools: 'supported' } : {}),
+                availability: 'available',
+                evidence: 'tool_execution',
+              });
+            },
+            onRejected: ({ connectionId, modelId, api, baseUrl, tools: injectedTools, hasCustomTools, status, classification }) => {
+              if (!isStillFresh(connectionId)) return;
+              for (const entry of (injectedTools || [])) {
+                if (!entry?.toolKey) continue;
+                if (classification?.inlineRestriction === 'requires_thinking') {
+                  engine.platform.capabilityProfile?.markConnectionNativeTool?.(connectionId, entry.toolKey, {
+                    model: modelId,
+                    api,
+                    base_url: baseUrl,
+                    adapter: entry.adapter?.id || null,
+                    inline_with_tools: 'requires_thinking',
+                  });
+                } else if (classification?.inlineRestriction === 'unsupported' || hasCustomTools) {
+                  engine.platform.capabilityProfile?.markConnectionNativeTool?.(connectionId, entry.toolKey, {
+                    model: modelId,
+                    api,
+                    base_url: baseUrl,
+                    adapter: entry.adapter?.id || null,
+                    inline_with_tools: 'unsupported',
+                    method: 'isolated',
+                  });
+                } else if (classification?.capabilityStatus === 'unsupported') {
+                  engine.platform.capabilityProfile?.markConnectionNativeTool?.(connectionId, entry.toolKey, {
+                    status: 'unsupported',
+                    model: modelId,
+                    api,
+                    base_url: baseUrl,
+                    adapter: entry.adapter?.id || null,
+                    evidence: 'protocol_rejected',
+                    error_code: status ? `http_${status}` : 'unsupported',
+                  });
+                }
+              }
+            },
+          };
+        }
+      } catch {}
+    }
     const result = engine.provider.stream(model, context, { ...options, signal: streamSignal, ...(maxTokens != null ? { maxTokens } : {}),
       reasoning: requestedEffort,
+      ...(nativeSearch ? { nativeSearch } : {}),
       usageContext: { purpose, botId: origin.bot_id, roomId: usageRoomId,
         sessionId: origin.session_id || origin.conversation_id, runId: origin.run_id, parentCallId: job.conversation.open_call_id,
         chargeAccount: 'host', hostUsageId: lease.id, submittedBy: job.context().submitted_by,

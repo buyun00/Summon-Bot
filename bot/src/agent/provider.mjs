@@ -4,6 +4,7 @@ import { zstdDecompressSync } from 'node:zlib';
 import { modelConnection, connectionRuntime, modelError, officialDeepSeekCompletions, supportsOpenAIRoomCache, isOpenCodeGoConnection } from './connections.mjs';
 import { reportedUsage, referenceCost } from './usage.mjs';
 import { isVisionUnsupportedError } from '../../../capabilities/shared/vision-probe.mjs';
+import { classifySearchError, createSearchEvidenceCollector, normalizeServerSideSearchResponsesEvent } from '../../../capabilities/services/web-search-protocols.mjs';
 
 const connectionWaitMs = 180000;
 const CODEX_STATIC_INSTRUCTIONS = 'Follow the developer and user instructions in this conversation.';
@@ -145,7 +146,7 @@ export class ModelProvider {
     const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
     const deadline = new AbortController(), requestSignal = AbortSignal.any([signal, deadline.signal]);
     const { timeoutMs: _ignoredTimeoutMs, onPayload, onProviderStreamEvent, roomCache, cacheSessionId, reasoning: requestedReasoning = null,
-      usageContext, beforeFetch, ...streamOptions } = options;
+      usageContext, beforeFetch, nativeSearch = null, ...streamOptions } = options;
     this.controllers.add(controller);
     const started = Date.now(), secrets = new Set();
     let record, received, ended = false, wireUsage, usageSource, stageTimer;
@@ -274,6 +275,7 @@ export class ModelProvider {
         const maxTokens = Number.isSafeInteger(options.maxTokens) && options.maxTokens > 0
           ? Math.min(options.maxTokens, model.outputTokenLimit ?? model.maxTokens ?? options.maxTokens)
           : undefined;
+        const customToolCount = getCurrentTools(normalizeContext(context).messages).length;
         record = { id: randomUUID(), botId: this.config.botId, ...usageContext,
           purpose: usageContext?.purpose || 'other', provider: connection.kind === 'api' ? connection.provider : connection.kind,
           connectionId: connection.id, billingMode: connection.kind === 'api' ? 'api' : 'subscription',
@@ -289,7 +291,7 @@ export class ModelProvider {
           turnKind: null,
           pruneStage: usageContext?.pruneStage ?? null,
           api: model.api, contextWindow: model.contextWindow, requestedOutputTokens: maxTokens ?? null,
-          messageCount: context.messages?.length || 0, toolCount: getCurrentTools(normalizeContext(context).messages).length, maxOutputTokens: null };
+          messageCount: context.messages?.length || 0, toolCount: customToolCount, maxOutputTokens: null };
         persist();
         waitFor('connection', connectionWaitMs);
         let beforeFetchDone = false;
@@ -307,7 +309,7 @@ export class ModelProvider {
           }
           if (typeof wire.model === 'string') record.sentModel = wire.model;
           if (Array.isArray(wire.tools)) {
-            record.toolNames = wire.tools.map(tool => tool.name ?? tool.function?.name).filter(Boolean);
+            record.toolNames = wire.tools.map(tool => tool.name ?? tool.function?.name ?? tool.type).filter(Boolean);
             record.toolCount = record.toolNames.length;
           }
           const limit = wire.max_tokens ?? wire.max_completion_tokens ?? wire.max_output_tokens;
@@ -317,170 +319,338 @@ export class ModelProvider {
           record.sentTopLevelReasoningEffort = wireReasoningEffort(efforts.topLevel);
           persist();
         };
-        const stream = runtime.models.streamSimple(wireModel, context, { ...streamOptions, reasoning, ...(maxTokens !== undefined ? { maxTokens } : {}), signal: requestSignal,
-          // The SDK uses this for its HTTP header wait. Stream lifetime is
-          // governed separately by meaningful deltas and the caller's stop.
-          timeoutMs: connectionWaitMs + 1000,
-          sessionId: cacheSessionId || usageContext?.sessionId || options.sessionId || `summon-${connection.id}`, maxRetries: 0,
-          ...(connection.kind === 'codex' ? { transport: 'auto' } : {}),
-          onProviderStreamEvent: async (event, model) => {
-            if (event?.type === 'response.created') waitFor('first-progress', firstProgressWaitMs);
-            if (event?.type === 'response.output_item.added' && event.item?.type && !['message', 'reasoning'].includes(event.item.type))
-              outputStarted = true;
-            if (codex && event?.response && (event.type === 'response.created' || codexTerminalEvents.has(event.type))) {
-              try { observeUsage(event, 'sdk_provider_event'); } catch {}
-            }
-            await onProviderStreamEvent?.(event, model);
-          },
-          onPayload: async (payload, model) => {
-            const replacement = await onPayload?.(payload, model);
-            const original = replacement ?? payload;
-            let withReasoning = original;
-            if (effectiveRequestedReasoning === null) withReasoning = providerDefaults(original);
-            else if (responsesProtocol) withReasoning = { ...original, reasoning: { ...original.reasoning, effort } };
-            else if (deepseekThinking) {
-              const { reasoning_effort, ...body } = original;
-              withReasoning = { ...body, thinking: { ...body.thinking, type: thinking ? 'enabled' : 'disabled' },
-                ...(thinking ? { reasoning_effort: effort } : {}) };
-            } else if (completions && !hasReasoningDialect(original)) withReasoning = { ...original, reasoning_effort: effort };
-            const cached = cacheRoomHistory ? roomCacheRequest(withReasoning, roomCache) : null;
-            let sent = cached?.payload ?? withReasoning;
-            if (codex && Array.isArray(sent?.input) && typeof sent.instructions === 'string' &&
-                sent.instructions.trim() && sent.instructions !== CODEX_STATIC_INSTRUCTIONS) {
-              const leadingSystem = Array.isArray(context?.messages)
-                ? context.messages.find(msg => msg?.role === 'system')
-                : null;
-              const rawSections = Array.isArray(leadingSystem?.systemSections)
-                ? leadingSystem.systemSections.filter(part => typeof part === 'string' && part.trim())
-                : [];
-              const sanitize = text => text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
-              const devTexts = rawSections.length
-                ? rawSections.map(sanitize)
-                : [sent.instructions];
-              const devMessages = devTexts.map(text => ({
-                role: 'developer',
-                content: [{ type: 'input_text', text }],
-              }));
-              sent = {
-                ...sent,
-                instructions: CODEX_STATIC_INSTRUCTIONS,
-                input: [...devMessages, ...sent.input],
-              };
-            }
-            if (openCodeGo && completions && Array.isArray(sent?.messages)) {
-              let rewritten = false;
-              const messages = sent.messages.map(msg => {
-                if (msg?.role === 'assistant' && typeof msg.reasoning === 'string' && msg.reasoning.length > 0 && !msg.reasoning_content) {
-                  rewritten = true;
-                  const { reasoning: rawReasoning, ...rest } = msg;
-                  return { ...rest, reasoning_content: rawReasoning };
+        let nativeSearchActive = Boolean(nativeSearch && Array.isArray(nativeSearch.tools) && nativeSearch.tools.length);
+        const hasCustomTools = (Array.isArray(context?.tools) && context.tools.length > 0) || customToolCount > 0;
+        const mergeNativeSearchPayload = sent => {
+          if (!nativeSearchActive || !sent || typeof sent !== 'object') return sent;
+          const existing = Array.isArray(sent.tools) ? [...sent.tools] : [];
+          const hasTool = candidate => existing.some(item =>
+            item && item.type === candidate.type && (candidate.name ? item.name === candidate.name : !item.name));
+          for (const entry of nativeSearch.tools) {
+            if (entry?.tool && !hasTool(entry.tool)) existing.push(entry.tool);
+          }
+          const next = { ...sent, tools: existing };
+          if (Array.isArray(nativeSearch.include) && nativeSearch.include.length) {
+            const curInc = Array.isArray(sent.include) ? sent.include : [];
+            next.include = [...new Set([...curInc, ...nativeSearch.include])];
+          }
+          return next;
+        };
+
+        for (let attempt = 0; attempt < 2; attempt++) {
+          received = undefined;
+          wireUsage = undefined;
+          usageSource = undefined;
+          fetchErrorText = '';
+          transportFault = undefined;
+          outputStarted = false;
+          record.httpStatus = undefined;
+          const searchCollectors = nativeSearchActive
+            ? nativeSearch.tools.map(entry => ({
+                entry,
+                collector: createSearchEvidenceCollector({
+                  protocol: entry.adapter?.evidenceProtocol || 'responses',
+                  source: entry.source || 'web',
+                }),
+              }))
+            : [];
+          let retryWithoutNativeSearch = false;
+
+          const stream = runtime.models.streamSimple(wireModel, context, { ...streamOptions, reasoning, ...(maxTokens !== undefined ? { maxTokens } : {}), signal: requestSignal,
+            // The SDK uses this for its HTTP header wait. Stream lifetime is
+            // governed separately by meaningful deltas and the caller's stop.
+            timeoutMs: connectionWaitMs + 1000,
+            sessionId: cacheSessionId || usageContext?.sessionId || options.sessionId || `summon-${connection.id}`, maxRetries: 0,
+            ...(connection.kind === 'codex' ? { transport: 'auto' } : {}),
+            onProviderStreamEvent: async (event, model) => {
+              if (event?.type === 'response.created') waitFor('first-progress', firstProgressWaitMs);
+              if (event?.type === 'response.output_item.added' && event.item?.type && !['message', 'reasoning'].includes(event.item.type))
+                outputStarted = true;
+              if (codex && event?.response && (event.type === 'response.created' || codexTerminalEvents.has(event.type))) {
+                try { observeUsage(event, 'sdk_provider_event'); } catch {}
+              }
+              if (searchCollectors.length) {
+                let sawSearch = false;
+                for (const { collector } of searchCollectors) {
+                  try { if (collector.observeStreamEvent(event)) sawSearch = true; } catch {}
                 }
-                return msg;
-              });
-              if (rewritten) sent = { ...sent, messages };
-            }
-            roomCacheThroughMessageId = cached?.throughMessageId;
-            if (codex && !beforeFetchDone) {
-              await beforeFetch?.();
-              beforeFetchDone = true;
-            }
-            recordSentWire(sent);
-            return sent !== original ? sent : replacement;
-          },
-          fetch: async (input, init) => {
-            const headers = new Headers(init?.headers);
-            const bearer = headers.get('authorization'); if (bearer) secrets.add(bearer.replace(/^Bearer\s+/i, ''));
-            if (headers.get('x-api-key')) secrets.add(headers.get('x-api-key'));
-            const wire = readWirePayload(init?.body, headers);
-            if (!beforeFetchDone) {
-              await beforeFetch?.();
-              beforeFetchDone = true;
-            }
-            recordSentWire(wire);
-            let response;
-            try { response = await fetch(input, { ...init, redirect: 'error' }); }
-            catch (error) {
-              const causes = [error, error.cause, error.cause?.cause, ...(error.cause instanceof AggregateError ? error.cause.errors : [])];
-              const parts = [];
-              for (const cause of causes) {
-                if (!cause) continue;
-                const label = [cause.code, cause.message].filter(Boolean).join(': ');
-                if (label && !parts.includes(label)) parts.push(label);
+                if (sawSearch) {
+                  record.lastProgressAt = new Date().toISOString();
+                  record.firstProgressAt ||= record.lastProgressAt;
+                  waitFor('stream-idle', streamIdleWaitMs);
+                }
               }
-              fetchErrorText = parts.join(' | ');
-              if (causes.some(cause => transientNetworkCodes.has(cause?.code))) transportFault = 'network-before-headers';
-              throw error;
-            }
-            record.httpStatus = response.status;
-            waitFor('first-progress', firstProgressWaitMs);
-            if (codex || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) return response;
-            let tail = ''; const decoder = new TextDecoder();
-            // Observe billing fields while forwarding bytes; missing usage stays unknown.
-            const body = response.body.pipeThrough(new TransformStream({ transform(chunk, destination) {
-              destination.enqueue(chunk); tail += decoder.decode(chunk, { stream: true });
-              let split;
-              while ((split = tail.indexOf('\n')) >= 0) {
-                const line = tail.slice(0, split).trim(); tail = tail.slice(split + 1);
-                if (!line.startsWith('data:')) continue;
-                try { observeUsage(JSON.parse(line.slice(5)), 'sse'); } catch {}
+              await onProviderStreamEvent?.(event, model);
+            },
+            onPayload: async (payload, model) => {
+              const replacement = await onPayload?.(payload, model);
+              const original = replacement ?? payload;
+              let withReasoning = original;
+              if (effectiveRequestedReasoning === null) withReasoning = providerDefaults(original);
+              else if (responsesProtocol) withReasoning = { ...original, reasoning: { ...original.reasoning, effort } };
+              else if (deepseekThinking) {
+                const { reasoning_effort, ...body } = original;
+                withReasoning = { ...body, thinking: { ...body.thinking, type: thinking ? 'enabled' : 'disabled' },
+                  ...(thinking ? { reasoning_effort: effort } : {}) };
+              } else if (completions && !hasReasoningDialect(original)) withReasoning = { ...original, reasoning_effort: effort };
+              const cached = cacheRoomHistory ? roomCacheRequest(withReasoning, roomCache) : null;
+              let sent = cached?.payload ?? withReasoning;
+              if (codex && Array.isArray(sent?.input) && typeof sent.instructions === 'string' &&
+                  sent.instructions.trim() && sent.instructions !== CODEX_STATIC_INSTRUCTIONS) {
+                const leadingSystem = Array.isArray(context?.messages)
+                  ? context.messages.find(msg => msg?.role === 'system')
+                  : null;
+                const rawSections = Array.isArray(leadingSystem?.systemSections)
+                  ? leadingSystem.systemSections.filter(part => typeof part === 'string' && part.trim())
+                  : [];
+                const sanitize = text => text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
+                const devTexts = rawSections.length
+                  ? rawSections.map(sanitize)
+                  : [sent.instructions];
+                const devMessages = devTexts.map(text => ({
+                  role: 'developer',
+                  content: [{ type: 'input_text', text }],
+                }));
+                sent = {
+                  ...sent,
+                  instructions: CODEX_STATIC_INSTRUCTIONS,
+                  input: [...devMessages, ...sent.input],
+                };
               }
-              if (tail.length > 2 * 1024 * 1024) tail = '';
-            } }));
-            return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
-          } });
-        for await (const event of stream) {
-          if (event.type.startsWith('toolcall_') || event.type.endsWith('_delta') && event.delta?.length) outputStarted = true;
-          if (deadline.signal.aborted) throw deadline.signal.reason;
-          if (signal.aborted && event.type !== 'error') signal.throwIfAborted();
-          if (event.type.endsWith('_delta') && event.delta?.length) {
-            record.lastProgressAt = new Date().toISOString();
-            record.firstProgressAt ||= record.lastProgressAt;
-            waitFor('stream-idle', streamIdleWaitMs);
+              if (openCodeGo && completions && Array.isArray(sent?.messages)) {
+                let rewritten = false;
+                const messages = sent.messages.map(msg => {
+                  if (msg?.role === 'assistant' && typeof msg.reasoning === 'string' && msg.reasoning.length > 0 && !msg.reasoning_content) {
+                    rewritten = true;
+                    const { reasoning: rawReasoning, ...rest } = msg;
+                    return { ...rest, reasoning_content: rawReasoning };
+                  }
+                  return msg;
+                });
+                if (rewritten) sent = { ...sent, messages };
+              }
+              if (nativeSearchActive) {
+                sent = mergeNativeSearchPayload(sent);
+              }
+              roomCacheThroughMessageId = cached?.throughMessageId;
+              if (codex && !beforeFetchDone) {
+                await beforeFetch?.();
+                beforeFetchDone = true;
+              }
+              recordSentWire(sent);
+              return sent !== original ? sent : replacement;
+            },
+            fetch: async (input, init) => {
+              const headers = new Headers(init?.headers);
+              const bearer = headers.get('authorization'); if (bearer) secrets.add(bearer.replace(/^Bearer\s+/i, ''));
+              if (headers.get('x-api-key')) secrets.add(headers.get('x-api-key'));
+              const wire = readWirePayload(init?.body, headers);
+              if (!beforeFetchDone) {
+                await beforeFetch?.();
+                beforeFetchDone = true;
+              }
+              recordSentWire(wire);
+              let response;
+              try { response = await fetch(input, { ...init, redirect: 'error' }); }
+              catch (error) {
+                const causes = [error, error.cause, error.cause?.cause, ...(error.cause instanceof AggregateError ? error.cause.errors : [])];
+                const parts = [];
+                for (const cause of causes) {
+                  if (!cause) continue;
+                  const label = [cause.code, cause.message].filter(Boolean).join(': ');
+                  if (label && !parts.includes(label)) parts.push(label);
+                }
+                fetchErrorText = parts.join(' | ');
+                if (causes.some(cause => transientNetworkCodes.has(cause?.code))) transportFault = 'network-before-headers';
+                throw error;
+              }
+              record.httpStatus = response.status;
+              waitFor('first-progress', firstProgressWaitMs);
+              if (codex || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) return response;
+              const hasInlineWeb = nativeSearchActive && nativeSearch.tools.some(t => t?.source === 'web');
+              const hasInlineX = nativeSearchActive && nativeSearch.tools.some(t => t?.source === 'x');
+              const rewriteServerSearchSse = responses && nativeSearchActive && (hasInlineWeb || hasInlineX);
+              let tail = ''; const decoder = new TextDecoder();
+              // Observe billing fields while forwarding bytes; when Responses inline search is active,
+              // normalize provider server-side `custom_tool_call` search items (e.g. Grok x_keyword_search)
+              // before Pi SDK parses them so they are not misclassified as local client tools.
+              const body = rewriteServerSearchSse
+                ? (() => {
+                    const encoder = new TextEncoder();
+                    return response.body.pipeThrough(new TransformStream({
+                      transform(chunk, destination) {
+                        tail += decoder.decode(chunk, { stream: true });
+                        let split;
+                        while ((split = tail.indexOf('\n')) >= 0) {
+                          const rawLine = tail.slice(0, split + 1);
+                          tail = tail.slice(split + 1);
+                          const trimmed = rawLine.trim();
+                          if (!trimmed.startsWith('data:')) {
+                            destination.enqueue(encoder.encode(rawLine));
+                            continue;
+                          }
+                          let outLine = rawLine;
+                          try {
+                            const parsed = JSON.parse(trimmed.slice(5));
+                            observeUsage(parsed, 'sse');
+                            const rewritten = normalizeServerSideSearchResponsesEvent(parsed, { hasWeb: hasInlineWeb, hasX: hasInlineX });
+                            if (rewritten) {
+                              const eol = rawLine.endsWith('\r\n') ? '\r\n' : '\n';
+                              outLine = `data: ${JSON.stringify(rewritten)}${eol}`;
+                            }
+                          } catch {}
+                          destination.enqueue(encoder.encode(outLine));
+                        }
+                        if (tail.length > 2 * 1024 * 1024) {
+                          destination.enqueue(encoder.encode(tail));
+                          tail = '';
+                        }
+                      },
+                      flush(destination) {
+                        tail += decoder.decode();
+                        if (!tail) return;
+                        const trimmed = tail.trim();
+                        let outLine = tail;
+                        if (trimmed.startsWith('data:')) {
+                          try {
+                            const parsed = JSON.parse(trimmed.slice(5));
+                            observeUsage(parsed, 'sse');
+                            const rewritten = normalizeServerSideSearchResponsesEvent(parsed, { hasWeb: hasInlineWeb, hasX: hasInlineX });
+                            if (rewritten) outLine = `data: ${JSON.stringify(rewritten)}`;
+                          } catch {}
+                        }
+                        destination.enqueue(encoder.encode(outLine));
+                        tail = '';
+                      },
+                    }));
+                  })()
+                : response.body.pipeThrough(new TransformStream({ transform(chunk, destination) {
+                    destination.enqueue(chunk); tail += decoder.decode(chunk, { stream: true });
+                    let split;
+                    while ((split = tail.indexOf('\n')) >= 0) {
+                      const line = tail.slice(0, split).trim(); tail = tail.slice(split + 1);
+                      if (!line.startsWith('data:')) continue;
+                      try { observeUsage(JSON.parse(line.slice(5)), 'sse'); } catch {}
+                    }
+                    if (tail.length > 2 * 1024 * 1024) tail = '';
+                  } }));
+              return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+            } });
+
+          for await (const event of stream) {
+            if (event.type.startsWith('toolcall_') || event.type.endsWith('_delta') && event.delta?.length) outputStarted = true;
+            if (deadline.signal.aborted) throw deadline.signal.reason;
+            if (signal.aborted && event.type !== 'error') signal.throwIfAborted();
+            if (event.type.endsWith('_delta') && event.delta?.length) {
+              record.lastProgressAt = new Date().toISOString();
+              record.firstProgressAt ||= record.lastProgressAt;
+              waitFor('stream-idle', streamIdleWaitMs);
+            }
+            if (event.type === 'error' && attempt === 0 && nativeSearchActive && !outputStarted && !signal.aborted) {
+              const rawErr = [fetchErrorText, event.error?.errorMessage].filter(Boolean).join('\n');
+              const classification = classifySearchError(record.httpStatus || 0, rawErr);
+              if (['mixed_tools_requires_thinking', 'mixed_tools_unsupported', 'tool_unsupported'].includes(classification.kind)) {
+                const searchBindingFresh = !nativeSearch.isFresh || nativeSearch.isFresh(connection.id);
+                if (searchBindingFresh) {
+                  try {
+                    nativeSearch.onRejected?.({
+                      connectionId: connection.id,
+                      modelId: model.id,
+                      api: model.api,
+                      baseUrl: model.baseUrl,
+                      tools: nativeSearch.tools,
+                      hasCustomTools,
+                      status: record.httpStatus || 0,
+                      error: rawErr.slice(0, 300),
+                      classification,
+                    });
+                  } catch {}
+                }
+                nativeSearchActive = false;
+                retryWithoutNativeSearch = true;
+                break;
+              }
+            }
+            if (event.type === 'done' || event.type === 'error') {
+              received = event.type === 'done' ? event.message : event.error;
+              if (event.type === 'done' && roomCacheThroughMessageId) received.roomCacheThroughMessageId = roomCacheThroughMessageId;
+              if (event.type === 'done' && searchCollectors.length) {
+                const searchBindingFresh = !nativeSearch?.isFresh || nativeSearch.isFresh(connection.id);
+                if (searchBindingFresh) {
+                  const finalText = (received?.content || [])
+                    .filter(part => part?.type === 'text' && typeof part.text === 'string')
+                    .map(part => part.text)
+                    .join('\n')
+                    .trim();
+                  const observedList = [];
+                  for (const { entry, collector } of searchCollectors) {
+                    const ev = collector.finalize(finalText);
+                    if (ev.tool_observed || ev.tool_executed || ev.tool_error) {
+                      observedList.push({ source: entry.source, toolKey: entry.toolKey, adapter: entry.adapter?.id || null, ...ev });
+                    }
+                    if (ev.tool_execution_status === 'completed' || ev.tool_execution_status === 'error') {
+                      try {
+                        nativeSearch.onObserved?.({
+                          connectionId: connection.id,
+                          modelId: model.id,
+                          api: model.api,
+                          baseUrl: model.baseUrl,
+                          source: entry.source,
+                          toolKey: entry.toolKey,
+                          adapter: entry.adapter?.id || null,
+                          hasCustomTools,
+                          evidence: ev,
+                        });
+                      } catch {}
+                    }
+                  }
+                  if (observedList.length) received.nativeSearchEvidence = observedList;
+                }
+              }
+              let usage = providerUsage(wireUsage, model.api);
+              if (codex && !reportedUsage(usage).usageReported) {
+                const fallback = mergeCodexFinalUsage(wireUsage, codexFinalUsage(received));
+                if (fallback) {
+                  usage = fallback;
+                  usageSource = wireUsage ? 'sdk_provider_event_and_final_usage' : 'sdk_final_usage';
+                }
+              }
+              if (usage) {
+                Object.assign(record, reportedUsage(usage), { usageSource });
+                record.cost = connection.kind === 'api' ? referenceCost(record, model.id,
+                  connection.provider === 'deepseek' && new URL(model.baseUrl).hostname === 'api.deepseek.com') : null;
+                if (!record.cost && connection.kind === 'api' && received.usage.cost?.total > 0) record.cost = {
+                  min: received.usage.cost.total, max: received.usage.cost.total, currency: 'USD', pricingSource: 'Pi model catalog' };
+              }
+              received.generationBudget = { requested: maxTokens ?? null, sent: record.maxOutputTokens, contextWindow: model.contextWindow,
+                input: record.inputTokens, output: record.outputTokens, reasoning: record.reasoningTokens, httpStatus: record.httpStatus || null };
+              const turnKind = received.stopReason === 'toolUse' ? 'tool_use'
+                : received.stopReason === 'stop' ? 'final_answer'
+                : 'other';
+              const reasoningStatus = record.effortDowngraded ? 'downgraded_unsupported'
+                : record.requestedEffort === 'off' || record.sentReasoningEffort === 'disabled' || record.sentReasoningEffort === 'none' ? 'explicit_off'
+                : record.requestedEffort === null && !record.sentReasoningEffort ? 'provider_default'
+                : record.reasoningTokens === null ? 'active_unreported'
+                : record.reasoningTokens > 0 ? 'active_reported'
+                : 'active_reported_zero';
+              Object.assign(record, { finishReason: received.stopReason, responseId: received.responseId || null,
+                turnKind, reasoningStatus,
+                status: event.type === 'done' ? 'succeeded' : signal.aborted ? 'cancelled' : 'failed',
+                finishedAt: new Date().toISOString(), latencyMs: Date.now() - started });
+              if (event.type === 'error') {
+                const baseMsg = received.errorMessage || '模型调用失败';
+                const rawMsg = fetchErrorText && fetchErrorText !== baseMsg && !baseMsg.includes(fetchErrorText)
+                  ? `${baseMsg} (${fetchErrorText})`
+                  : baseMsg;
+                received.errorMessage = decorateError(cleanError(rawMsg)); record.error = received.errorMessage;
+                recordFailure(received, rawMsg);
+              }
+              persist(); ended = true;
+            }
+            output.push(event);
           }
-          if (event.type === 'done' || event.type === 'error') {
-            received = event.type === 'done' ? event.message : event.error;
-            if (event.type === 'done' && roomCacheThroughMessageId) received.roomCacheThroughMessageId = roomCacheThroughMessageId;
-            let usage = providerUsage(wireUsage, model.api);
-            if (codex && !reportedUsage(usage).usageReported) {
-              const fallback = mergeCodexFinalUsage(wireUsage, codexFinalUsage(received));
-              if (fallback) {
-                usage = fallback;
-                usageSource = wireUsage ? 'sdk_provider_event_and_final_usage' : 'sdk_final_usage';
-              }
-            }
-            if (usage) {
-              Object.assign(record, reportedUsage(usage), { usageSource });
-              record.cost = connection.kind === 'api' ? referenceCost(record, model.id,
-                connection.provider === 'deepseek' && new URL(model.baseUrl).hostname === 'api.deepseek.com') : null;
-              if (!record.cost && connection.kind === 'api' && received.usage.cost?.total > 0) record.cost = {
-                min: received.usage.cost.total, max: received.usage.cost.total, currency: 'USD', pricingSource: 'Pi model catalog' };
-            }
-            received.generationBudget = { requested: maxTokens ?? null, sent: record.maxOutputTokens, contextWindow: model.contextWindow,
-              input: record.inputTokens, output: record.outputTokens, reasoning: record.reasoningTokens, httpStatus: record.httpStatus || null };
-            const turnKind = received.stopReason === 'toolUse' ? 'tool_use'
-              : received.stopReason === 'stop' ? 'final_answer'
-              : 'other';
-            const reasoningStatus = record.effortDowngraded ? 'downgraded_unsupported'
-              : record.requestedEffort === 'off' || record.sentReasoningEffort === 'disabled' || record.sentReasoningEffort === 'none' ? 'explicit_off'
-              : record.requestedEffort === null && !record.sentReasoningEffort ? 'provider_default'
-              : record.reasoningTokens === null ? 'active_unreported'
-              : record.reasoningTokens > 0 ? 'active_reported'
-              : 'active_reported_zero';
-            Object.assign(record, { finishReason: received.stopReason, responseId: received.responseId || null,
-              turnKind, reasoningStatus,
-              status: event.type === 'done' ? 'succeeded' : signal.aborted ? 'cancelled' : 'failed',
-              finishedAt: new Date().toISOString(), latencyMs: Date.now() - started });
-            if (event.type === 'error') {
-              const baseMsg = received.errorMessage || '模型调用失败';
-              const rawMsg = fetchErrorText && fetchErrorText !== baseMsg && !baseMsg.includes(fetchErrorText)
-                ? `${baseMsg} (${fetchErrorText})`
-                : baseMsg;
-              received.errorMessage = decorateError(cleanError(rawMsg)); record.error = received.errorMessage;
-              recordFailure(received, rawMsg);
-            }
-            persist(); ended = true;
-          }
-          output.push(event);
+          if (retryWithoutNativeSearch) continue;
+          break;
         }
         if (!ended) throw deadline.signal.reason || new Error('模型连接在完整响应前结束');
       } catch (error) {

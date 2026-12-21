@@ -3,7 +3,7 @@ import { listBotMemoryItems, readBotFolderFile, validateBotRelPath } from '../bo
 import { readHostExperience, readHostProfile, readRoomMemory } from '../memory/store.mjs';
 import { extractRelevanceTerms } from '../knowledge/service.mjs';
 import { botRecords, directoryEntry } from '../bot-management/service.mjs';
-import { supportsSearchSource } from '../services/web-search.mjs';
+import { isVerifiedNativeToolRecord, resolveSearchSurface, supportsSearchSource } from '../services/web-search.mjs';
 import { waitRecords } from './calls.mjs';
 import { page, reject, sameRef } from './contract.mjs';
 import { canFindTeam } from './resource-visibility.mjs';
@@ -47,13 +47,14 @@ function goalDrivenCapabilitySearch(platform, rawQuery, context = null) {
   const profile = platform.capabilityProfile?.read?.() || {};
   const catalog = (() => { try { return platform.models?.catalog?.(); } catch { return null; } })();
 
-  // 1. Session work engines + skills + MCPs + live stamina
+  // 1. Session work engines + skills + MCPs + live stamina (enabled engines are default web-capable!)
   for (const eng of (platform.engines?.list?.({ fresh: false }) || [])) {
     const prof = profile.engines?.[eng.id] || {};
     const stamina = platform.models?.engineStaminaSummary?.(eng, catalog) || null;
     const skillText = (prof.skills || []).map(sk => `${sk.name} ${sk.summary || ''}`).join(' ');
     const mcpText = (prof.mcp_servers || []).join(' ');
-    const primary = `${eng.id} ${eng.name} ${eng.short_label || ''} ${(prof.capabilities || []).join(' ')} ${(prof.input_modalities || []).join(' ')} ${mcpText}`;
+    const webTag = eng.available && !eng.runtime_error ? 'web_search search internet research 联网 搜索 调研' : '';
+    const primary = `${eng.id} ${eng.name} ${eng.short_label || ''} ${(prof.capabilities || []).join(' ')} ${(prof.input_modalities || []).join(' ')} ${mcpText} ${webTag}`;
     const secondary = `${eng.summary || ''} ${prof.best_for || ''} ${skillText}`;
     const { score, matchedTerm } = scoreText(primary, secondary);
     if (score > 0) {
@@ -64,6 +65,7 @@ function goalDrivenCapabilitySearch(platform, rawQuery, context = null) {
         id: `engine:${eng.id}`,
         name: eng.name,
         runtime_shape: eng.runtime_shape || 'session',
+        default_web_capable: Boolean(eng.available && !eng.runtime_error),
         status: stamina?.text || (eng.available ? 'ready' : 'unavailable'),
         invoke: `open_session({ engine: "${eng.id}", ... })`,
         evidence: excerptFor(`${eng.summary || ''} ${prof.best_for || ''} ${skillText ? `skills: ${skillText}` : ''} ${mcpText ? `mcp: ${mcpText}` : ''}`, matchedTerm),
@@ -74,46 +76,152 @@ function goalDrivenCapabilitySearch(platform, rawQuery, context = null) {
     }
   }
 
-  // 2. Native hosted capabilities (web_search / x_search) with concrete connection IDs
+  // 2. Native hosted capabilities (web_search / x_search) from the unified search surface
+  const purpose = context?.session ? 'pi_session' : 'conversation';
+  const resolvedBound = (() => {
+    if (context?.boundModel?.connection_id || context?.boundModel?.model_id || context?.boundModel?.id) {
+      return {
+        connection_id: context.boundModel.connection_id || null,
+        model_id: context.boundModel.model_id || context.boundModel.id || null,
+        thinking_level: context.boundModel.thinking_level ?? null,
+      };
+    }
+    if (context?.session?.model?.connection_id || context?.session?.model?.model_id || context?.session?.model?.id) {
+      return {
+        connection_id: context.session.model.connection_id || null,
+        model_id: context.session.model.model_id || context.session.model.id || null,
+        thinking_level: context.session.model.thinking_level ?? null,
+      };
+    }
+    if (context?.actor?.kind === 'bot' && platform.models?.resolveForBot) {
+      const botRec = platform.store?.get?.(botRecords, context.actor.id);
+      if (botRec) {
+        const sel = platform.models.resolveForBot(botRec, purpose);
+        if (sel?.connection_id || sel?.model_id || sel?.id) {
+          return {
+            connection_id: sel.connection_id || null,
+            model_id: sel.model_id || sel.id || null,
+            thinking_level: sel.thinking_level ?? null,
+          };
+        }
+      }
+    }
+    return null;
+  })();
+  const searchSurface = (() => {
+    try {
+      return resolveSearchSurface(platform, {
+        connectionId: resolvedBound?.connection_id || null,
+        modelId: resolvedBound?.model_id || null,
+        thinkingLevel: resolvedBound?.thinking_level ?? null,
+        purpose,
+        catalog,
+      });
+    } catch { return null; }
+  })();
+  const activeConnId = searchSurface?.current_model?.connection_id
+    || resolvedBound?.connection_id
+    || catalog?.roleRouting?.[purpose]?.connection_id
+    || catalog?.roleRouting?.conversation?.connection_id
+    || catalog?.activeId
+    || null;
+  const activeModelId = searchSurface?.current_model?.model_id || resolvedBound?.model_id || null;
+  const inlineWebActive = Boolean(searchSurface?.inline_native?.has_web);
   const profileConns = platform.capabilityProfile?.refreshConnections?.({ write: false })?.connections || {};
+  const webDisable = new Set(catalog?.searchRouting?.web_search?.disable || []);
+  const xDisable = new Set(catalog?.searchRouting?.x_search?.disable || []);
   for (const conn of (catalog?.connections || [])) {
     if (!platform.models?.isConfigured?.(conn)) continue;
     const cp = profileConns[conn.id];
-    const webOk = supportsSearchSource(conn, 'web') && cp?.native_tools?.web_search?.status !== 'unsupported';
-    const xOk = supportsSearchSource(conn, 'x') && cp?.native_tools?.x_search?.status !== 'unsupported';
+    const isCurrent = conn.id === activeConnId;
+    const effectiveModel = (isCurrent && activeModelId) ? activeModelId : conn.model;
+    const webRec = cp?.model_tools?.[effectiveModel]?.web_search || cp?.native_tools?.web_search;
+    const xRec = cp?.model_tools?.[effectiveModel]?.x_search || cp?.native_tools?.x_search;
+    const webVerified = isVerifiedNativeToolRecord(webRec);
+    const xVerified = isVerifiedNativeToolRecord(xRec);
+    const curWebEval = isCurrent ? searchSurface?.current_model?.web_search : null;
+    const curXEval = isCurrent ? searchSurface?.current_model?.x_search : null;
+    const webOk = curWebEval
+      ? (curWebEval.usable || curWebEval.mode === 'temporarily_unavailable')
+      : (!webDisable.has(conn.id) && supportsSearchSource(conn, 'web', effectiveModel, { verifiedSupported: webVerified }) && webRec?.status !== 'unsupported');
+    const xOk = curXEval
+      ? (curXEval.usable || curXEval.mode === 'temporarily_unavailable')
+      : (!xDisable.has(conn.id) && supportsSearchSource(conn, 'x', effectiveModel, { verifiedSupported: xVerified }) && xRec?.status !== 'unsupported');
     if (webOk) {
-      const { score, matchedTerm } = scoreText(`web_search ${conn.id} ${conn.name} ${conn.provider || ''}`, `${conn.model || ''} search web`);
+      const { score, matchedTerm } = scoreText(`web_search ${conn.id} ${conn.name} ${conn.provider || ''} 联网 搜索`, `${effectiveModel || ''} search web`);
       if (score > 0) {
+        const tempDown = curWebEval?.mode === 'temporarily_unavailable';
+        const verified = (curWebEval?.status || webRec?.status) === 'supported';
         candidates.push({
           kind: 'capability',
           source: 'native_capability',
           id: `native:web_search:${conn.id}`,
-          name: `web_search (${conn.name})`,
+          name: `web_search (${conn.name}${isCurrent ? ' · 当前模型' : ' · 其他账号'})`,
           runtime_shape: 'oneshot',
-          status: cp?.native_tools?.web_search?.status === 'supported' ? 'verified' : 'ready',
+          status: tempDown ? 'temporarily_unavailable' : (verified ? 'verified' : 'unknown'),
+          availability: curWebEval?.availability || webRec?.availability || 'unknown',
+          ...(curWebEval?.cooldown_until ? { cooldown_until: curWebEval.cooldown_until } : {}),
+          current_model: isCurrent,
+          ...(!isCurrent ? { separate_account: true } : {}),
           connection_id: conn.id,
-          invoke: `web_search({ query: "...", source: "web", connection: "${conn.id}" })`,
-          evidence: excerptFor(`${conn.id} (${conn.name} / ${conn.model})`, matchedTerm),
-          _score: score + 1.5,
+          model: effectiveModel,
+          invoke: isCurrent
+            ? (tempDown
+                ? `当前临时不可用（${curWebEval.availability}，冷却至 ${curWebEval.cooldown_until}），请直接派发已启用的工作引擎`
+                : (inlineWebActive ? '已随本轮聊天请求直接声明原生搜索工具' : 'web_search({ query: "...", source: "web" })'))
+            : (inlineWebActive
+                ? '其他账号不代表当前模型能力；当前已随请求声明本模型原生 web_search，若需其他渠道请优先派发工作引擎'
+                : `web_search({ query: "...", source: "web", connection: "${conn.id}" })（需用户授权该账号）`),
+          evidence: excerptFor(`${conn.id} (${conn.name} / ${effectiveModel})`, matchedTerm),
+          _score: score + (isCurrent ? (tempDown ? 0.5 : 2.0) : 0.8),
         });
       }
     }
     if (xOk) {
-      const { score, matchedTerm } = scoreText(`x_search twitter x grok ${conn.id} ${conn.name}`, `${conn.model || ''} x.com posts`);
+      const { score, matchedTerm } = scoreText(`x_search twitter x grok ${conn.id} ${conn.name} 推文 原帖`, `${effectiveModel || ''} x.com posts`);
       if (score > 0) {
+        const tempDown = curXEval?.mode === 'temporarily_unavailable';
+        const verified = (curXEval?.status || xRec?.status) === 'supported';
         candidates.push({
           kind: 'capability',
           source: 'native_capability',
           id: `native:x_search:${conn.id}`,
-          name: `x_search (${conn.name})`,
+          name: `x_search (${conn.name}${isCurrent ? ' · 当前模型' : ' · 其他账号'})`,
           runtime_shape: 'oneshot',
-          status: cp?.native_tools?.x_search?.status === 'supported' ? 'verified' : 'ready',
+          status: tempDown ? 'temporarily_unavailable' : (verified ? 'verified' : 'unknown'),
+          availability: curXEval?.availability || xRec?.availability || 'unknown',
+          ...(curXEval?.cooldown_until ? { cooldown_until: curXEval.cooldown_until } : {}),
+          current_model: isCurrent,
+          ...(!isCurrent ? { separate_account: true } : {}),
           connection_id: conn.id,
-          invoke: `web_search({ query: "...", source: "x", connection: "${conn.id}" })`,
-          evidence: excerptFor(`${conn.id} (${conn.name} / ${conn.model})`, matchedTerm),
-          _score: score + 2.0,
+          model: effectiveModel,
+          invoke: isCurrent
+            ? (tempDown
+                ? `当前临时不可用（${curXEval.availability}，冷却至 ${curXEval.cooldown_until}），请直接派发支持 X 检索的工作引擎`
+                : (searchSurface?.inline_native?.has_x ? '已随本轮聊天请求直接声明原生 X 搜索工具' : 'web_search({ query: "...", source: "x" })'))
+            : (inlineWebActive
+                ? '其他账号不代表当前模型能力；当前已随请求声明本模型原生 web_search（省略自定义 web_search），如需 X 检索请优先直接派发对应工作引擎'
+                : `web_search({ query: "...", source: "x", connection: "${conn.id}" })（需用户授权该账号）`),
+          evidence: excerptFor(`${conn.id} (${conn.name} / ${effectiveModel})`, matchedTerm),
+          _score: score + (isCurrent ? (tempDown ? 0.5 : 2.2) : 1.0),
         });
       }
+    }
+  }
+  if (searchSurface?.basic_fallback?.eligible) {
+    const { score } = scoreText('web_search basic fallback search internet 联网 搜索 兜底', 'public web parallel');
+    if (score > 0) {
+      candidates.push({
+        kind: 'capability',
+        source: 'basic_fallback',
+        id: 'fallback:web_search:basic',
+        name: '基础公开网页搜索兜底（Parallel 免 Key）',
+        runtime_shape: 'oneshot',
+        status: 'available',
+        invoke: 'web_search({ query: "...", source: "web" })',
+        evidence: searchSurface.basic_fallback.note,
+        _score: score + 0.4,
+      });
     }
   }
 

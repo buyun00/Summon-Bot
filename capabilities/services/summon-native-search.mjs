@@ -11,6 +11,7 @@ const argv = process.argv.slice(2);
 let source = 'web';
 let connection = '';
 let recency = '';
+let urlArg = '';
 let maxResults = 5;
 const queryParts = [];
 
@@ -24,6 +25,8 @@ for (let i = 0; i < argv.length; i++) {
     connection = argv[++i];
   } else if ((arg === '--recency' || arg === '-r') && argv[i + 1]) {
     recency = argv[++i];
+  } else if ((arg === '--url' || arg === '-u') && argv[i + 1]) {
+    urlArg = argv[++i];
   } else if ((arg === '--max-results' || arg === '-n') && argv[i + 1]) {
     maxResults = Number(argv[++i]) || 5;
   } else if (!arg.startsWith('-')) {
@@ -33,7 +36,7 @@ for (let i = 0; i < argv.length; i++) {
 
 const query = queryParts.join(' ').trim();
 if (!query) {
-  console.error('Usage: node summon-native-search.mjs --source web|x --query "<keywords>" [--connection <id>] [--recency <range>] [--max-results <1-10>]');
+  console.error('Usage: node summon-native-search.mjs --source web|x --query "<keywords>" [--url "<public-url>"] [--connection <id>] [--recency <range>] [--max-results <1-10>]');
   process.exit(1);
 }
 
@@ -48,6 +51,7 @@ try {
     body: JSON.stringify({
       query,
       source: source === 'x' ? 'x' : 'web',
+      ...(urlArg ? { url: urlArg } : {}),
       ...(connection ? { connection } : {}),
       ...(recency ? { recency } : {}),
       max_results: Math.max(1, Math.min(10, Math.round(maxResults))),

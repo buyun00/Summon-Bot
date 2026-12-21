@@ -356,7 +356,7 @@ export async function startGateway(options = {}) {
             if (closing) reject('updating', 'Summon Bot is stopping', 503);
             if (!same(req.headers.authorization, `Bearer ${nativeSearchToken}`)) reject('unauthorized', 'Authorization required', 401);
             const body = await requestBody(req, 64 * 1024);
-            const result = await runWebSearch(platform, body || {});
+            const result = await runWebSearch(platform, body || {}, { internalEngineCall: true });
             return json(res, 200, result);
           }
           // Dedicated session-scoped read-only cognition query channel (Section 3.4 / R02)

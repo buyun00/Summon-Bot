@@ -272,10 +272,18 @@ function applySearchRouting(catalog, rawSearchInput, merge) {
       const disableSet = new Set(disable);
       const prefer = (validateList(cfg.prefer, 'prefer') ?? (merge ? (prevCfg.prefer || []) : []))
         .filter(id => !disableSet.has(id));
-      if (prefer.length || disable.length) {
+      const rawDisableFallback = toolKey === 'web_search' ? (cfg.disable_fallback ?? cfg.disableFallback) : undefined;
+      if (rawDisableFallback !== undefined && typeof rawDisableFallback !== 'boolean') {
+        reject('invalid_model_routing', 'search_routing.web_search.disable_fallback 必须是布尔值');
+      }
+      const disableFallback = toolKey === 'web_search'
+        ? (rawDisableFallback !== undefined ? rawDisableFallback : (merge ? Boolean(prevCfg.disable_fallback) : false))
+        : false;
+      if (prefer.length || disable.length || disableFallback) {
         nextSearch[toolKey] = {
           ...(prefer.length ? { prefer } : {}),
           ...(disable.length ? { disable } : {}),
+          ...(disableFallback ? { disable_fallback: true } : {}),
         };
       } else {
         delete nextSearch[toolKey];

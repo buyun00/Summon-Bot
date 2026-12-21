@@ -135,7 +135,10 @@ async function run(payload) {
       const text = parts.filter(p => p.type === 'text' && p.text).map(p => p.text).join('\n');
       const tools = parts.filter(p => p.type === 'tool_use');
       if (text || tools[0]?.name) emit('progress', { text: (text || tools[0].name).slice(0, 400) });
-      for (const t of tools) emit('tool', { itemId: t.id, tool: t.name, phase: 'call', status: 'running', command: t.input?.command });
+      for (const t of tools) {
+        const cmd = t.input?.command || t.input?.query || t.input?.url || undefined;
+        emit('tool', { itemId: t.id, tool: t.name, phase: 'call', status: 'running', ...(cmd ? { command: String(cmd).slice(0, 300) } : {}) });
+      }
     }
     if (frame.type === 'result') {
       if (typeof frame.result === 'string') finalText = frame.result;

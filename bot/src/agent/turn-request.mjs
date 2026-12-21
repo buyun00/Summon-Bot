@@ -1,5 +1,7 @@
+import { toToolDeclaration } from '@earendil-works/pi-ai';
 import { userDisplayName } from '../../../capabilities/platform/user-profile.mjs';
 import { buildSystemSections } from './system-prompt.mjs';
+import { resolveDynamicRequestTools } from './turn-tools.mjs';
 import { collectPromptContext } from '../context/prompt-context.mjs';
 import {
   contextTokens, eventInput, projectRoomInputs, repairRun, roomChatMessage, textMessage,
@@ -168,6 +170,19 @@ function buildRequestTail(turn, { sameRun, currentUserName, forkPublicTail, room
   });
   const unsentReminder = turn.pendingUnsentCheckMessage;
   turn.pendingUnsentCheckMessage = null;
+  const pendingSearchEvidence = turn.pendingNativeSearchEvidence;
+  turn.pendingNativeSearchEvidence = null;
+  const searchEvidenceFacts = Array.isArray(pendingSearchEvidence) && pendingSearchEvidence.length
+    ? [{
+        ...textMessage({
+          type: 'native_search_evidence',
+          items: pendingSearchEvidence,
+          note: '上一步随聊天请求执行原生搜索观测到的执行状态与结构化来源。仅 structured_citations 属于协议结构化引用；text_urls 为正文未核实链接；若无结构化来源、搜索未完成或返回工具错误，请如实说明或直接派发工作引擎进一步核查。',
+        }),
+        runtime_fact: true,
+        view_revision: turn.authorizedView,
+      }]
+    : [];
   const savedContinuation = turn.inbox?.run?.(turn.runId)?.continuation_state || null;
   const continuationFacts = savedContinuation && !sameRun.some(m => m?.content?.[0]?.text?.includes('"context_continuation_state"'))
     ? [{
@@ -176,9 +191,10 @@ function buildRequestTail(turn, { sameRun, currentUserName, forkPublicTail, room
         view_revision: turn.authorizedView,
       }]
     : [];
-  const requestTools = tools;
+  const requestTools = resolveDynamicRequestTools(engine, job, turn.model, tools, { isPiSession });
   const tail = [
     ...continuationFacts,
+    ...searchEvidenceFacts,
     ...newFacts,
     ...forkPublicTail,
     ...roomInputs,
@@ -200,7 +216,7 @@ function buildRequestTail(turn, { sameRun, currentUserName, forkPublicTail, room
     workspacePaths: (roomWsForScope?.attachedWorkspaces || []).map(w => w?.path).filter(Boolean),
   } : null;
   const system = buildSystemMessage(
-    systemBase,
+    { ...systemBase, toolsAdded: requestTools.map(toToolDeclaration) },
     { isRoomConversation, isDeepDiscuss, binding, duty, botId: conversation.bot_id, folderBundle: currentFolderBundle, roomScope },
   );
   return { requestTools, system, tail };
